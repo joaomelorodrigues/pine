@@ -24,7 +24,7 @@ agents/gonzo/
 
 ## Creating and meeting an agent
 
-Ask the main agent to create, change, rename or remove an agent (`create_agent`, `update_agent`, `rename_agent`, `remove_agent` — each requires confirmation; [setup.md](setup.md)). By hand: create `agents/<id>/agent.json` (`{}`) and `workspace/AGENTS.md`, run `pine check`, and restart.
+Ask the main agent to create, change, rename or remove an agent (`create_agent`, `update_agent`, `rename_agent`, `remove_agent`). In `auto`, pine asks before removing an agent or switching one to `bypass`, including through a reset ([setup.md](setup.md#agents)). By hand: create `agents/<id>/agent.json` (`{}`) and `workspace/AGENTS.md`, run `pine check`, and restart.
 
 When `create_agent` runs, it writes `workspace/AGENTS.md` from `instructions` and copies `SOUL.md`, `TOOLS.md` and `MEMORY.md` from `examples/home/agents/main/workspace/` (empty stubs in new homes). Older homes that still contain pine's former placeholder text in those files or in the global `AGENTS.md`, `TOOLS.md` or `USER.md` are treated as empty and omitted from prompts.
 
@@ -241,7 +241,7 @@ Moving copies the conversation to the target agent and removes the original. Mov
 
 - **Threads:** omit `thread` for a fresh run (on the conversation's board when in a swarm); pass `thread: "<any text>"` to continue a named thread with that agent.
 - **Async (`wait: false`):** returns immediately; the answer arrives later as a message (also when a daemon restart cut the task off).
-- **Worktrees (`worktree`):** `true` or `"<name>"` (owner conversations with a folder; incompatible with `thread`) runs in a dedicated sub-task worktree. Worktrees with edits or a moved `HEAD` stay open with no auto-commit (manage via `remove_worktree`); clean newly created ones auto-remove. Works with `wait: false` (the answer carries the worktree status, including after a daemon restart).
+- **Worktrees (`worktree`):** `true` or `"<name>"` (owner conversations with a folder; incompatible with `thread`) runs in a dedicated sub-task worktree. Worktrees with edits or a moved `HEAD` stay open with no auto-commit (manage via `remove_worktree`). When the task ends, pine removes a new, untouched worktree only if it can verify that the base already includes its commit. Works with `wait: false` (the answer carries the worktree status, including after a daemon restart).
 - **Mode & taint:** the target runs in the stricter of its mode and the caller's (`manual` < `safe` < `auto` < `bypass`; a tainted `bypass` caller passes `auto`). A `thread` held to a stricter mode runs in `<thread>~<mode>`, which is read/removed like any session and continued only via `delegate` with the same `thread`. After outside content, delegation asks for approval and taints the target.
 - **Roster blurb:** callers see the first non-heading paragraph of the target's `workspace/AGENTS.md` (up to 240 characters; falls back to `description` in `agent.json`).
 
@@ -293,7 +293,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
 | `tasks` | Array of self-contained tasks (one per sub-agent; name paths and required output). |
 | `model` | Optional `provider/model` override (owner runs only; list via `models`). |
 | `thinking` | Optional `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (default: agent's level; owner runs only). |
-| `worktree` | `true`, `"<name>"` (1 task), or `["n1", ...]` (1 per task): creates or re-enters open sub-task worktrees. Works with `pool`, `note`, `check`, `verify`, `stages` (`check` runs in the task's worktree). Edited/moved worktrees stay open without auto-commit; clean new ones auto-remove. Manage with `remove_worktree` ([coding.md](coding.md)). |
+| `worktree` | `true`, `"<name>"` (1 task), or `["n1", ...]` (1 per task): creates or re-enters open sub-task worktrees. Works with `pool`, `note`, `check`, `verify`, `stages` (`check` runs in the task's worktree). Edited worktrees and those with a moved `HEAD` stay open without auto-commit. Manage with `remove_worktree` ([coding.md](coding.md)). |
 | `wait` | `false` returns immediately and delivers all answers later as one message (owner runs only; ≤ `subagents.maxParallel` tasks; not with `worktree`, pools, goals or swarms; survives daemon restart). Overridden by `subagents.wait` / `defaults.subagentWait` (`agent`, `always`, `never`; default `agent`). |
 | `pool` | `true` (or > `subagents.maxParallel` tasks): runs up to `limits.maxPoolTasks` (`100`) tasks through the conversation's board ([boards.md](boards.md)). |
 | `note` | Shared instructions posted once to the board for all tasks (implies pool). |
@@ -301,7 +301,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
 | `check` | Per-task verifier sub-agent (`PASS`/`FAIL`; retries once on failure; implies pool). |
 | `verify` | Final whole-job verifier sub-agent that did none of the work (implies pool). |
 | `ids` | Existing board task numbers to settle in place (implies pool). |
-| `subagents.maxParallel` | Parallel cap per agent; defaults to `limits.maxSubagents` (`4`). |
+| `subagents.maxParallel` | Parallel cap per agent (positive integer); defaults to `limits.maxSubagents` (`4`). |
 
 **Permissions & transcripts.** Sub-agents inherit their conversation's grants and never prompt you — any step needing approval fails and tells the parent what to allow. In `manual` mode they can only read unless a tool was allowed "always". They inherit the agent's MCP servers (unless `subagents.mcp: false`) and tools (or `subagents.tools`), and borrow their waiting parent's model slot. Untrusted runs get sub-agents only when their `untrusted` profile allows them (always on the agent's own model). Inspect any sub-agent via `/task <id>`, `pine task <id>`, or `GET /tasks/<id>/transcript`; session files live under `agents/<id>/sessions/_tasks/<task-id>/`.
 

@@ -77,11 +77,17 @@ export type IceServer = { urls: string | string[] };
 /** A public STUN server, for a configuration that names none. */
 export const DEFAULT_ICE: IceServer[] = [{ urls: "stun:stun.cloudflare.com:3478" }];
 
+export function isIceServer(value: unknown): value is IceServer {
+	if (!value || typeof value !== "object" || !("urls" in value)) return false;
+	const { urls } = value;
+	const url = (u: unknown) => typeof u === "string" && /^(stun|stuns|turn|turns):[^\s]+$/.test(u);
+	return url(urls) || (Array.isArray(urls) && urls.length > 0 && urls.every(url));
+}
+
 /** What `GET /meet/config` answers: the servers that help a connection, and whether the SSH relay is on. */
 export function meetConfig(ice: unknown, relay: boolean): { ice: IceServer[]; relay: boolean } {
-	const url = (u: unknown) => typeof u === "string" && /^(stun|stuns|turn|turns):[^\s]+$/.test(u);
-	const valid = Array.isArray(ice) && ice.length > 0 && ice.every((s) => s && typeof s === "object" && (url(s.urls) || (Array.isArray(s.urls) && s.urls.length > 0 && s.urls.every(url))));
-	return { ice: valid ? (ice as IceServer[]).map((s) => ({ urls: s.urls })) : DEFAULT_ICE, relay };
+	const valid = Array.isArray(ice) && ice.length > 0 && ice.every(isIceServer);
+	return { ice: valid ? ice.map(({ urls }) => ({ urls })) : DEFAULT_ICE, relay };
 }
 
 function random(bytes: number) {
@@ -94,7 +100,7 @@ function base64url(bytes: Uint8Array) {
 	return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function fromBase64(text: unknown): Uint8Array | null {
+function fromBase64(text: unknown): Uint8Array<ArrayBuffer> | null {
 	if (typeof text !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) return null;
 	try {
 		return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
@@ -104,7 +110,7 @@ function fromBase64(text: unknown): Uint8Array | null {
 }
 
 /** The raw Ed25519 key of an SSH public key blob (RFC 8709), or null when it is anything else. */
-function ed25519Of(blob: Uint8Array): Uint8Array | null {
+function ed25519Of(blob: Uint8Array): Uint8Array<ArrayBuffer> | null {
 	const name = new TextEncoder().encode("ssh-ed25519");
 	if (blob.length !== 4 + name.length + 4 + 32) return null;
 	const view = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
@@ -140,32 +146,55 @@ function parse(data: unknown): Record<string, unknown> | null {
 	}
 }
 
-const bytes = (text: string) => new TextEncoder().encode(text).length;
+const encoder = new TextEncoder();
 
 /** One machine id's meeting, over the sockets of its room. */
 export function meeting(room: Room, options: Options = {}) {
 	const limits = { ...LIMITS, ...options.limits };
 	const now = options.now ?? Date.now;
 
-	const live = () => room.peers().filter((p) => p.note() && !p.note()!.gone);
-	const byKey = (k: string) => live().find((p) => p.note()!.k === k);
-	const waiting = () => live().find((p) => { const n = p.note()!; return n.role === "host" && n.proven; });
-	const browser = (s: unknown) => live().find((p) => { const n = p.note()!; return n.role === "join" && n.s === s; });
+	// Reading a note deserializes a socket attachment. Read it once per scan.
+	function* live() {
+		for (const peer of room.peers()) {
+			const note = peer.note();
+			if (note && !note.gone) yield { peer, note };
+		}
+	}
+	const find = (match: (note: Note) => boolean) => {
+		for (const { peer, note } of live()) if (match(note)) return peer;
+	};
+	const byKey = (k: string) => find((n) => n.k === k);
+	const waiting = () => find((n) => n.role === "host" && n.proven);
+	const browser = (s: unknown) => find((n) => n.role === "join" && n.s === s);
 
+	// Timers keep the object awake. Drop each one as soon as its proof or meeting ends.
+	const timers = new Map<string, ReturnType<typeof setTimeout>>();
+	const cancel = (k: string) => {
+		clearTimeout(timers.get(k));
+		timers.delete(k);
+	};
 	const leave = (peer: Peer, code: number, reason: string) => {
 		const note = peer.note();
-		if (note) peer.keep({ ...note, gone: true });
+		if (note) {
+			cancel(note.k);
+			peer.keep({ ...note, gone: true });
+		}
 		try {
 			peer.close(code, reason);
 		} catch {}
 	};
 
-	/** Ends a browser's session, and tells the computer unless it ended it itself. */
-	const end = (peer: Peer, code: number, reason: string, tell = true) => {
+	/** A protocol error ends the other half of a meeting just as a socket closing does. */
+	const departed = (note: Note) => {
+		if (note.role === "join") waiting()?.send(JSON.stringify({ t: "close", s: note.s }));
+		else if (note.proven) {
+			for (const { peer, note: other } of live()) if (other.role === "join") leave(peer, CLOSE.absent, "The computer left.");
+		}
+	};
+	const end = (peer: Peer, code: number, reason: string) => {
 		const note = peer.note();
 		leave(peer, code, reason);
-		const host = waiting();
-		if (tell && host && note?.role === "join") host.send(JSON.stringify({ t: "close", s: note.s }));
+		if (note) departed(note);
 	};
 
 	/** Whether a session may carry one more message of this size; ends it when not. */
@@ -182,16 +211,19 @@ export function meeting(room: Room, options: Options = {}) {
 	const MAX_UNPROVEN_HOSTS = 4;
 	const MAX_JOINERS = 16;
 
-	const later = (ms: number, then: () => void) => {
-		const timer = setTimeout(then, ms) as { unref?: () => void };
+	const later = (k: string, ms: number, then: () => void) => {
+		const timer = setTimeout(() => {
+			timers.delete(k);
+			then();
+		}, ms);
+		timers.set(k, timer);
 		timer.unref?.();
 	};
 
 	/** Reap expired unproven hosts and joiners even if in-memory timers were dropped across DO hibernation. */
 	const sweep = () => {
 		const t = now();
-		for (const p of live()) {
-			const n = p.note()!;
+		for (const { peer: p, note: n } of live()) {
 			if (n.role === "host" && !n.proven && t - n.at > limits.proofMs) leave(p, CLOSE.proof, "No proof in time.");
 			else if (n.role === "join" && t - n.at > limits.sessionMs) end(p, CLOSE.timeout, "The meeting took too long.");
 		}
@@ -199,8 +231,7 @@ export function meeting(room: Room, options: Options = {}) {
 
 	const nextDeadline = (): number | undefined => {
 		let earliest: number | undefined;
-		for (const p of live()) {
-			const n = p.note()!;
+		for (const { note: n } of live()) {
 			const at = n.role === "host" && !n.proven ? n.at + limits.proofMs : n.role === "join" ? n.at + limits.sessionMs : undefined;
 			if (at !== undefined && (earliest === undefined || at < earliest)) earliest = at;
 		}
@@ -213,12 +244,12 @@ export function meeting(room: Room, options: Options = {}) {
 			if (now() - note.at > limits.proofMs || message?.t !== "proof" || !(await proves(message, note.id, note.nonce, note.origin))) {
 				return leave(peer, CLOSE.proof, "The proof was refused.");
 			}
-			// The proof took a moment: the socket may have gone meanwhile.
-			const current = peer.note();
-			if (!current || current.gone) return;
-			for (const other of live()) {
-				const n = other.note()!;
-				if (other === peer || n.k === note.k) continue;
+			// A closed socket can still have its old attachment. Check the room again after verification.
+			const current = byKey(note.k)?.note();
+			if (current?.role !== "host" || current.proven) return;
+			cancel(note.k);
+			for (const { peer: other, note: n } of live()) {
+				if (n.k === note.k) continue;
 				if (n.role === "join") leave(other, CLOSE.absent, "The computer connected again; try again.");
 				else if (n.proven) leave(other, CLOSE.replaced, "A newer connection for this computer took this one's place.");
 			}
@@ -226,22 +257,40 @@ export function meeting(room: Room, options: Options = {}) {
 			peer.send(JSON.stringify({ t: "waiting" }));
 			return;
 		}
-		if (!message || typeof message.s !== "string" || (message.t !== "signal" && message.t !== "close")) return leave(peer, CLOSE.bad, "Not a message of the meeting.");
+		if (!message || typeof message.s !== "string" || (message.t !== "signal" && message.t !== "close")) return end(peer, CLOSE.bad, "Not a message of the meeting.");
 		const other = browser(message.s);
 		// A session that ended meanwhile: the computer learns it from the close it was sent.
 		if (!other) return;
-		if (message.t === "close") return end(other, 1000, "The computer ended the meeting.", false);
+		if (message.t === "close") return leave(other, 1000, "The computer ended the meeting.");
 		if (!("d" in message) || !admit(other, size)) return;
 		other.send(JSON.stringify({ t: "signal", d: message.d }));
 	}
 
 	function fromBrowser(peer: Peer, data: string, size: number) {
 		const message = parse(data);
-		if (!message || message.t !== "signal" || !("d" in message)) return leave(peer, CLOSE.bad, "Not a message of the meeting.");
+		if (!message || message.t !== "signal" || !("d" in message)) return end(peer, CLOSE.bad, "Not a message of the meeting.");
 		if (!admit(peer, size)) return;
 		const host = waiting();
 		if (!host) return leave(peer, CLOSE.absent, "The computer left.");
 		host.send(JSON.stringify({ t: "signal", s: (peer.note() as Extract<Note, { role: "join" }>).s, d: message.d }));
+	}
+
+	/** Used both before a hibernating upgrade and when admitting a socket directly. */
+	function refusal(kind: "host" | "join"): { code: number; reason: string } | null {
+		sweep();
+		let unproven = 0;
+		let joiners = 0;
+		let present = false;
+		for (const { note } of live()) {
+			if (note.role === "join") joiners++;
+			else if (note.proven) present = true;
+			else unproven++;
+		}
+		if (kind === "join") {
+			if (!present) return { code: CLOSE.absent, reason: "No computer waits under this id." };
+			if (joiners >= MAX_JOINERS) return { code: CLOSE.limits, reason: "Too many browsers trying to connect." };
+		} else if (unproven >= MAX_UNPROVEN_HOSTS) return { code: CLOSE.limits, reason: "Too many hosts trying to connect." };
+		return null;
 	}
 
 	return {
@@ -250,39 +299,20 @@ export function meeting(room: Room, options: Options = {}) {
 			sweep();
 			return Boolean(waiting());
 		},
-		/** If a new socket of `kind` would be refused right away, the close code and reason (so a DO can refuse before `acceptWebSocket`). */
-		refusal(kind: "host" | "join"): { code: number; reason: string } | null {
-			sweep();
-			if (kind === "join") {
-				if (!waiting()) return { code: CLOSE.absent, reason: "No computer waits under this id." };
-				const joiners = live().filter((p) => p.note()!.role === "join").length;
-				if (joiners >= MAX_JOINERS) return { code: CLOSE.limits, reason: "Too many browsers trying to connect." };
-				return null;
-			}
-			const unproven = live().filter((p) => {
-				const n = p.note()!;
-				return n.role === "host" && !n.proven;
-			}).length;
-			if (unproven >= MAX_UNPROVEN_HOSTS) return { code: CLOSE.limits, reason: "Too many hosts trying to connect." };
-			return null;
-		},
+		refusal,
 		/** Close any unproven hosts or joiners past their deadline. */
 		sweep,
 		/** Earliest deadline (ms epoch) among active unproven hosts and joiners, for Durable Object alarms. */
 		nextDeadline,
 		/** A computer's socket: it is challenged, and waits once it proved its key. */
 		host(peer: Peer, id: string, origin: string) {
-			sweep();
-			const unproven = live().filter((p) => {
-				const n = p.note()!;
-				return n.role === "host" && !n.proven;
-			}).length;
-			if (unproven >= MAX_UNPROVEN_HOSTS) return leave(peer, CLOSE.limits, "Too many hosts trying to connect.");
+			const no = refusal("host");
+			if (no) return leave(peer, no.code, no.reason);
 			const nonce = random(32);
 			const k = random(12);
 			peer.keep({ k, role: "host", at: now(), nonce, origin, id, proven: false });
 			peer.send(JSON.stringify({ t: "challenge", nonce }));
-			later(limits.proofMs, () => {
+			later(k, limits.proofMs, () => {
 				const p = byKey(k);
 				const n = p?.note();
 				if (p && n?.role === "host" && !n.proven) leave(p, CLOSE.proof, "No proof in time.");
@@ -290,17 +320,15 @@ export function meeting(room: Room, options: Options = {}) {
 		},
 		/** A browser's socket: put through to the computer, or told there is none. */
 		join(peer: Peer) {
-			sweep();
-			const host = waiting();
-			if (!host) return leave(peer, CLOSE.absent, "No computer waits under this id.");
-			const joiners = live().filter((p) => p.note()!.role === "join").length;
-			if (joiners >= MAX_JOINERS) return leave(peer, CLOSE.limits, "Too many browsers trying to connect.");
+			const no = refusal("join");
+			if (no) return leave(peer, no.code, no.reason);
+			const host = waiting()!;
 			const s = random(16);
 			const k = random(12);
 			peer.keep({ k, role: "join", at: now(), s, n: 0 });
 			host.send(JSON.stringify({ t: "open", s }));
 			peer.send(JSON.stringify({ t: "ready" }));
-			later(limits.sessionMs, () => {
+			later(k, limits.sessionMs, () => {
 				const p = byKey(k);
 				if (p) end(p, CLOSE.timeout, "The meeting took too long.");
 			});
@@ -310,12 +338,11 @@ export function meeting(room: Room, options: Options = {}) {
 			sweep();
 			const note = peer.note();
 			if (!note || note.gone) return;
-			if (typeof data !== "string") return leave(peer, CLOSE.bad, "Not a message of the meeting.");
-			// Check byte length before JSON.parse / signature decoding to prevent CPU/memory spikes.
-			const size = bytes(data);
-			if (note.role === "join" && size > limits.maxBytes) return end(peer, CLOSE.limits, "A message was too big.");
-			if (note.role === "host" && !note.proven && size > limits.maxBytes) return leave(peer, CLOSE.proof, "A message was too big.");
-			if (note.role === "host" && note.proven && size > Math.max(limits.maxBytes * 2, 64 * 1024)) return leave(peer, CLOSE.limits, "A message was too big.");
+			if (typeof data !== "string") return end(peer, CLOSE.bad, "Not a message of the meeting.");
+			// UTF-8 needs at least one byte per code unit. Don't encode an already oversized message.
+			const max = note.role === "host" && note.proven ? Math.max(limits.maxBytes * 2, 64 * 1024) : limits.maxBytes;
+			const size = data.length > max ? data.length : encoder.encode(data).length;
+			if (size > max) return end(peer, note.role === "host" && !note.proven ? CLOSE.proof : CLOSE.limits, "A message was too big.");
 			if (note.role === "host") return fromMac(peer, note, data, size);
 			return fromBrowser(peer, data, size);
 		},
@@ -324,14 +351,8 @@ export function meeting(room: Room, options: Options = {}) {
 			sweep();
 			const note = peer.note();
 			if (!note || note.gone) return;
-			// A socket that closed may still be listed for a moment, and its note can no longer be written.
-			const others = live().filter((p) => p.note()!.k !== note.k);
-			if (note.role === "join") {
-				others.find((p) => { const n = p.note()!; return n.role === "host" && n.proven; })?.send(JSON.stringify({ t: "close", s: note.s }));
-				return;
-			}
-			// The computer that left was the one browsers met: their sessions have nobody at the other end.
-			if (note.proven) for (const other of others) if (other.note()!.role === "join") leave(other, CLOSE.absent, "The computer left.");
+			cancel(note.k);
+			departed(note);
 		},
 	};
 }

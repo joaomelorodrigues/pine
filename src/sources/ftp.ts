@@ -1,9 +1,11 @@
+import { once } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { pruneFiles } from "../mime.ts";
-import { timingSafeEqual } from "../security.ts";
+import { pipeline } from "node:stream/promises";
 import { Type } from "typebox";
+import { PICTURES, receivedDir } from "../mime.ts";
+import { timingSafeEqual } from "../security.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { errText } from "../util.ts";
@@ -27,7 +29,11 @@ import { capped } from "../watching.ts";
  * only receive. Nothing can be listed, read, changed or deleted through it, and every file lands
  * under a name of pine's choosing inside the source's own folder.
  */
-const TYPES: Record<string, string> = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif" };
+function passiveRange(value: unknown): [number, number] | undefined {
+	if (value === undefined) return;
+	if (!Array.isArray(value) || value.length !== 2 || !value.every((p) => Number.isInteger(p) && p > 0 && p <= 65535) || value[0] > value[1]) throw new Error('"pasvPorts" needs two ports from 1 to 65535, lowest first');
+	return [value[0], value[1]];
+}
 
 export const type: SourceType = {
 	summary: "an FTP drop: a small server that accepts uploads and nothing else. For cameras, doorbells and scanners whose only way of sending a file is \"upload to FTP server\"",
@@ -47,7 +53,7 @@ export const type: SourceType = {
 	plan(o, setup) {
 		if (!Number.isInteger(o.port) || o.port < 1 || o.port > 65535) throw new Error(`"port" must be a port number, for example 2121`);
 		if (o.password !== undefined && String(o.password).length < 8) throw new Error("the password must have 8 characters or more");
-		if (o.pasvPorts && o.pasvPorts.length !== 2) throw new Error(`"pasvPorts" is two numbers: [from, to]`);
+		passiveRange(o.pasvPorts);
 		if (o.maxFileMb !== undefined && (!Number.isFinite(o.maxFileMb) || o.maxFileMb <= 0 || o.maxFileMb > 500)) throw new Error(`"maxFileMb" must be a number between 1 and 500`);
 		const user = o.user ?? "device";
 		return {
@@ -69,23 +75,14 @@ export default async function ftp(source: SourceApi): Promise<void> {
 	source.secret(password);
 	const host = String(o.host ?? "0.0.0.0");
 	const allow: string[] = (Array.isArray(o.allow) ? o.allow : []).map(String);
-	const range: [number, number] | undefined = Array.isArray(o.pasvPorts) && o.pasvPorts.length === 2 ? [Number(o.pasvPorts[0]), Number(o.pasvPorts[1])] : undefined;
+	const range = passiveRange(o.pasvPorts);
 	const maxFileMb = Number(o.maxFileMb ?? 50);
 	if (!Number.isFinite(maxFileMb) || maxFileMb <= 0 || maxFileMb > 500) throw new Error(`"maxFileMb" must be a number between 1 and 500`);
 	const maxBytes = maxFileMb * 1024 * 1024;
-	// How long uploads are kept is the owner's cleanup setting, unless this source says its own (`keepDays`).
-	const keepMs = () => source.keepMs();
-	const dir = path.join(source.dataDir, "files");
-	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-	source.media(dir);
-
-	const prune = () => pruneFiles(dir, keepMs());
-	prune();
-	const pruner = setInterval(prune, 6 * 3_600_000);
-	pruner.unref?.();
+	const dir = receivedDir(source);
 
 	const plain = (addr: string | undefined) => (addr ?? "").replace(/^::ffff:/, "");
-	const open = new Set<net.Socket>();
+	const open = new Map<net.Socket, () => Promise<unknown>>();
 	const activeData = new Set<net.Socket>();
 	const cap = capped(60);
 	let counter = 0;
@@ -93,7 +90,7 @@ export default async function ftp(source: SourceApi): Promise<void> {
 	const server = net.createServer((control) => {
 		const remote = plain(control.remoteAddress);
 		if (open.size >= 20 || (allow.length && !allow.some((a) => remote === a || (/[.:]$/.test(a) && remote.startsWith(a))))) return void control.destroy();
-		open.add(control);
+		open.set(control, () => busy);
 		control.setTimeout(120_000, () => control.destroy());
 		control.setEncoding("utf8");
 		let name = "";
@@ -151,25 +148,26 @@ export default async function ftp(source: SourceApi): Promise<void> {
 					sock.once("close", () => activeData.delete(sock));
 					resolve(sock);
 				});
-				s.on("close", () => clearTimeout(timer));
+				s.once("close", () => {
+					clearTimeout(timer);
+					if (!settled) reject(new Error("no data connection"));
+				});
 			});
 			data.catch(() => {});
-			const tryPort = (p: number) =>
-				new Promise<number>((resolve, reject) => {
-					s.once("error", reject);
-					s.listen(p, host === "0.0.0.0" ? plain(control.localAddress) : host, () => {
-						s.removeListener("error", reject);
-						s.on("error", () => {});
-						resolve((s.address() as net.AddressInfo).port);
-					});
-				});
+			const tryPort = async (p: number) => {
+				// A failed bind must also remove the listening handler before we try another port.
+				s.listen(p, plain(control.localAddress));
+				await once(s, "listening");
+				s.on("error", () => s.close());
+				return (s.address() as net.AddressInfo).port;
+			};
 			try {
 				if (!range) return await tryPort(0);
-				for (let p = range[0]; p <= range[1]; p++) {
+				for (let p = range[0]; p <= range[1] && !control.destroyed; p++) {
 					try {
 						return await tryPort(p);
-					} catch {
-						// taken; try the next one
+					} catch (e) {
+						if ((e as NodeJS.ErrnoException).code !== "EADDRINUSE") throw e;
 					}
 				}
 				throw new Error("no free data port");
@@ -193,48 +191,36 @@ export default async function ftp(source: SourceApi): Promise<void> {
 				return say("425 No data connection");
 			}
 			data = undefined;
+			if (control.destroyed) return void sock.destroy();
 			if (sock.destroyed) return say("425 No data connection");
 			activeSock = sock;
 			let size = 0;
-			let tooBig = false;
-			let writeErr = false;
-			// "wx": the name is new; nothing that exists is ever written over.
-			const out = fs.createWriteStream(target, { flags: "wx", mode: 0o600 });
-			sock.on("data", (chunk: Buffer) => {
-				size += chunk.length;
-				if (size > maxBytes) {
-					tooBig = true;
-					sock.destroy();
-				}
-			});
-			sock.pipe(out);
-			await new Promise<void>((resolve) => {
-				let done = false;
-				const finish = () => {
-					if (done) return;
-					done = true;
-					resolve();
-				};
-				out.on("close", finish);
-				out.on("error", () => {
-					writeErr = true;
-					sock.destroy();
-					finish();
+			let file: fs.promises.FileHandle | undefined;
+			let complete = false;
+			try {
+				// Until the exclusive open succeeds the target isn't ours to remove, even on error.
+				file = await fs.promises.open(target, "wx", 0o600);
+				sock.on("data", (chunk: Buffer) => {
+					size += chunk.length;
+					if (size > maxBytes) sock.destroy();
 				});
-				// A connection that is cut (by the device, or here because the file got too large) never
-				// says "end"; the file is closed all the same, so the transfer gets its answer.
-				sock.on("close", () => out.end());
-				sock.on("error", () => out.end());
-			});
-			if (activeSock === sock) activeSock = undefined;
-			if (writeErr || tooBig || size === 0) {
-				fs.rmSync(target, { force: true });
-				return say(tooBig ? "552 File too large" : writeErr ? "451 Write failed" : "451 Nothing received");
+				// A reset or timeout is not an EOF: never report a partial file as a successful upload.
+				await pipeline(sock, file.createWriteStream());
+				complete = size > 0 && size <= maxBytes;
+			} catch {
+				sock.destroy();
+			} finally {
+				activeSock = undefined;
+				if (file && !complete) {
+					await file.close();
+					await fs.promises.rm(target, { force: true });
+				}
 			}
+			if (!complete) return say(size > maxBytes ? "552 File too large" : file && !size ? "451 Nothing received" : "451 Write failed");
 			say("226 Stored");
-			if (!cap.ok()) return;
+			if (control.destroyed || !cap.ok()) return;
 			const dropped = cap.dropped();
-			const mimeType = TYPES[path.extname(clean).toLowerCase()];
+			const mimeType = PICTURES[`image/${path.extname(clean).slice(1).toLowerCase()}`];
 			try {
 				source.emit("upload", { file: wanted, path: target, size, from: remote, ...(dropped ? { dropped } : {}), images: mimeType && size < 10 * 1024 * 1024 ? [{ path: target, mimeType }] : undefined });
 			} catch (e) {
@@ -243,7 +229,7 @@ export default async function ftp(source: SourceApi): Promise<void> {
 		};
 
 		const handle = async (line: string) => {
-			if (closed) return;
+			if (closed || control.destroyed) return;
 			const [verb, ...rest] = line.trim().split(" ");
 			const arg = rest.join(" ");
 			const cmd = verb.toUpperCase();
@@ -270,9 +256,12 @@ export default async function ftp(source: SourceApi): Promise<void> {
 				case "XPWD":
 					return say(`257 "${cwd}"`);
 				case "CWD":
-				case "XCWD":
-					cwd = path.posix.resolve(cwd, arg || "/");
+				case "XCWD": {
+					const next = path.posix.resolve(cwd, arg || "/");
+					if (next.length > 8192) return say("550 Not available");
+					cwd = next;
 					return say("250 OK");
+				}
 				case "CDUP":
 					cwd = path.posix.resolve(cwd, "..");
 					return say("250 OK");
@@ -338,7 +327,9 @@ export default async function ftp(source: SourceApi): Promise<void> {
 					.catch((e) => (source.log.debug("ftp command failed", errText(e)), say("451 Failed")))
 					.finally(() => {
 						queued--;
-						if (!closed && queued === 0) control.resume();
+						if (closed || queued) return;
+						if (control.writableNeedDrain) control.once("drain", () => control.resume());
+						else control.resume();
 					});
 			}
 		});
@@ -353,14 +344,12 @@ export default async function ftp(source: SourceApi): Promise<void> {
 			resolve();
 		});
 	});
-	source.onStop(
-		() =>
-			new Promise<void>((resolve) => {
-				clearInterval(pruner);
-				for (const s of open) s.destroy();
-				for (const s of activeData) s.destroy();
-				server.close(() => resolve());
-			}),
-	);
+	source.onStop(async () => {
+		const pending = Array.from(open.values(), (busy) => busy());
+		for (const s of open.keys()) s.destroy();
+		for (const s of activeData) s.destroy();
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+		await Promise.allSettled(pending);
+	});
 	source.log.info(`accepting uploads on ${host}:${port}`);
 }

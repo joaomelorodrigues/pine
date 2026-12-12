@@ -56,17 +56,24 @@ export async function signInSearch(cfg: PineConfig, engine: KeyedEngine, key: st
 	if (/\s/.test(value)) throw new Error("a key has no spaces in it: copy it again from the provider's page");
 	await searchKeyWorks(engine, value);
 	setEnv(cfg.home, { [SEARCH[engine].keyName]: value });
+	clearPreviousKey(cfg, engine);
 	cfg.search[engine] = value;
 	if (value.length >= 8 && !cfg.secrets.includes(value)) cfg.secrets.push(value);
 }
 
 /** Take pine's key for an engine away. Search goes on with the engines that need none. */
 export function signOutSearch(cfg: PineConfig, engine: KeyedEngine): void {
-	const was = cfg.search[engine];
 	unsetEnv(cfg.home, [SEARCH[engine].keyName]);
+	clearPreviousKey(cfg, engine);
 	delete cfg.search[engine];
-	// pine.json's web entry may have taken the same .env entry when pine started (`${BRAVE_API_KEY:-}`, as `pine init` writes it).
-	if (was) for (const server of webServers(cfg)) if (server.options?.[SEARCH[engine].option] === was) delete server.options[SEARCH[engine].option];
+}
+
+// A web server may still have a copy from startup (`${BRAVE_API_KEY:-}`). Clear it on rotation as well as sign-out.
+function clearPreviousKey(cfg: PineConfig, engine: KeyedEngine): void {
+	const was = cfg.search[engine];
+	if (!was) return;
+	const option = SEARCH[engine].option;
+	for (const server of webServers(cfg)) if (server.options?.[option] === was) delete server.options[option];
 }
 
 function webServers(cfg: PineConfig): McpServerConfig[] {

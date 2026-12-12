@@ -1,8 +1,8 @@
 // Per-agent Design workspaces under `agents/<id>/designs/<slug>/`.
 // Each workspace is a folder holding HTML artboards, reference images, shared assets, and a
 // `workspace.json` manifest recording frame positions and sizes on the infinite canvas.
-// Every write/delete inside `designsRoot` uses pine's sandboxed file helpers (`putInto`,
-// `removeAll`) so symlink escapes inside an agent-writable folder are impossible.
+// Scope sandboxed frame writes and deletes to one workspace. Only whole-workspace cleanup
+// uses the designs folder as its boundary.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -27,7 +27,7 @@ import {
 } from "./design.ts";
 import { type DesignExportFormat, type DesignExportResult, exportFileName, renderDesignExport } from "./design-export.ts";
 import { helperArgv, isInside, realish } from "./security.ts";
-import { bundleDesignFile, type DesignBundle, exportStandaloneHtml, MAX_EDIT, putInto } from "./workspace-view.ts";
+import { bundleDesignFile, type DesignBundle, exportStandaloneHtml, inFolder, MAX_EDIT, putInto } from "./workspace-view.ts";
 
 const MANIFEST_FILE = "workspace.json";
 const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024;
@@ -47,88 +47,85 @@ const ASSET_MIME: Record<string, string> = {
 	".ico": "image/x-icon",
 };
 
-/** Reads up to `maxBytes` from a regular file (never blocking on FIFOs or OOMing on huge files). */
-function readHeadUtf8(filePath: string, maxBytes: number): string {
-	const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
-	try {
-		const st = fs.fstatSync(fd);
-		if (!st.isFile()) throw new Error("not a regular file");
-		const size = Math.min(st.size, maxBytes);
-		const buf = Buffer.allocUnsafe(size);
-		let got = 0;
-		while (got < size) {
-			const n = fs.readSync(fd, buf, got, size - got, got);
-			if (n === 0) break;
-			got += n;
-		}
-		return buf.subarray(0, got).toString("utf8");
-	} finally {
-		fs.closeSync(fd);
-	}
-}
-
-/** Reads a regular file up to `maxBytes` without following a final symlink. */
-function readBoundedFile(filePath: string, maxBytes: number): Buffer {
+/** Check size and read on the same descriptor. Only metadata reads may return a prefix. */
+function readBoundedFile(filePath: string, maxBytes: number, mode: "full" | "prefix" = "full"): Buffer {
 	const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
 	try {
 		const st = fs.fstatSync(fd);
 		if (!st.isFile()) throw new Error("not a regular file");
-		if (st.size > maxBytes) throw new Error(`file exceeds maximum size (${maxBytes} bytes)`);
-		const buf = Buffer.allocUnsafe(st.size);
+		if (mode === "full" && st.size > maxBytes) throw new Error(`file exceeds maximum size (${maxBytes} bytes)`);
+		const buf = Buffer.allocUnsafe(Math.min(st.size, maxBytes));
 		let got = 0;
-		while (got < st.size) {
-			const n = fs.readSync(fd, buf, got, st.size - got, got);
+		while (got < buf.length) {
+			const n = fs.readSync(fd, buf, got, buf.length - got, got);
 			if (n === 0) break;
 			got += n;
 		}
-		return got === st.size ? buf : buf.subarray(0, got);
+		if (mode === "full" && got !== st.size) throw new Error(`file changed while reading ${path.basename(filePath)}`);
+		return buf.subarray(0, got);
 	} finally {
 		fs.closeSync(fd);
 	}
 }
 
-/** Resolve a frame entry path by its real parent directory, keeping the entry name itself (so symlinks are never dereferenced on delete/rename). */
-function resolveFrameEntry(dir: string, clean: string): string {
-	const joined = path.join(dir, clean);
-	const realParent = realish(path.dirname(joined));
-	if (realParent !== dir && !isInside(dir, realParent)) throw new Error(`frame "${clean}" lies outside workspace`);
-	const entry = path.join(realParent, path.basename(joined));
-	if (entry === dir) throw new Error(`invalid frame path: ${clean}`);
+/** Keep the entry itself, not its link target. Both its name and its resolved parent must be in this workspace. */
+export function designEntryPath(dir: string, target: string, realParent: string): string {
+	if (!isInside(dir, target) || !isInside(dir, realParent)) throw new Error("file lies outside the design workspace");
+	const entry = path.join(realParent, path.basename(target));
+	if (entry === dir || !isInside(dir, entry)) throw new Error("invalid design file path");
 	return entry;
 }
 
-/** Writes bytes safely inside `base` via sandboxed `putInto`, falling back to direct write only where no OS sandbox exists. */
-async function safeWriteFile(base: string, target: string, bytes: Buffer, mode = 0o644): Promise<void> {
-	const realBase = realish(base);
-	const abs = path.resolve(target);
-	if (!isInside(realBase, abs)) throw new Error("target lies outside designs folder");
-	const parent = path.dirname(abs);
-	const realParent = realish(parent);
-	if (realParent !== realBase && !isInside(realBase, realParent)) throw new Error("symlink leads outside designs folder");
-	const safeTarget = path.join(realParent, path.basename(abs));
-	if (helperArgv([realBase])) {
-		// putInto runs `mkdir -p` and atomic temp-write + rename inside the OS sandbox bound to `realBase`.
-		const done = await putInto(realBase, safeTarget, bytes, mode);
+function resolveFrameEntry(dir: string, file: string): string {
+	const target = path.join(dir, file);
+	return designEntryPath(dir, target, realish(path.dirname(target)));
+}
+
+/** Never use recursive deletion for a frame, even if a folder takes its place during a rename. */
+async function removeFrameEntry(dir: string, entry: string): Promise<void> {
+	if (!helperArgv([dir])) return fs.rmSync(entry, { force: true });
+	const done = await inFolder(dir, 'rm -f -- "$1"', [entry]);
+	if (done.code !== 0) throw new Error(done.err.trim().split("\n")[0] || `could not remove ${path.basename(entry)}`);
+}
+
+/** The sandbox gets just this workspace, never its siblings. */
+async function safeWriteFile(dir: string, file: string, bytes: Buffer): Promise<void> {
+	const safeTarget = resolveFrameEntry(dir, file);
+	// The helper's mv would move the temporary file *into* a directory instead of replacing it.
+	if (fs.statSync(safeTarget, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`"${file}" is a folder`);
+	if (helperArgv([dir])) {
+		const done = await putInto(dir, safeTarget, bytes);
 		if (done.code !== 0) throw new Error(done.err.trim().split("\n")[0] || `could not write ${path.basename(safeTarget)}`);
 		return;
 	}
-	// No OS sandbox (e.g. Windows): ensure parents stay inside realBase and write atomically with O_EXCL ("wx").
+	// No OS sandbox (e.g. Windows): check each parent and write atomically with O_EXCL ("wx").
+	const parent = path.dirname(safeTarget);
 	if (!fs.existsSync(parent)) {
-		const relParts = path.relative(realBase, parent).split(path.sep).filter(Boolean);
-		let cur = realBase;
+		const relParts = path.relative(dir, parent).split(path.sep).filter(Boolean);
+		let cur = dir;
 		for (const part of relParts) {
 			cur = path.join(cur, part);
 			if (fs.existsSync(cur)) {
 				const r = realish(cur);
-				if (r !== realBase && !isInside(realBase, r)) throw new Error("symlink leads outside designs folder");
+				if (!isInside(dir, r)) throw new Error("symlink leads outside the design workspace");
 			} else {
 				fs.mkdirSync(cur, { mode: 0o755 });
 			}
 		}
 	}
 	const tmp = `${safeTarget}.pine-${crypto.randomBytes(9).toString("hex")}`;
-	fs.writeFileSync(tmp, bytes, { mode, flag: "wx" });
-	fs.renameSync(tmp, safeTarget);
+	const fd = fs.openSync(tmp, "wx", 0o644);
+	try {
+		try {
+			fs.writeFileSync(fd, bytes);
+		} finally {
+			fs.closeSync(fd);
+		}
+		fs.renameSync(tmp, safeTarget);
+	} catch (e) {
+		fs.rmSync(tmp, { force: true });
+		throw e;
+	}
 }
 
 /** Resolves a workspace directory strictly inside `designsRoot`, verifying it exists and is a real directory. */
@@ -229,36 +226,25 @@ function canvasImageSize(natural?: { width: number; height: number }): { width: 
 	};
 }
 
-function defaultFrameDimensions(wsDir: string, file: string, preset?: DesignPreset): { width: number; height: number; label?: string; preset?: DesignPreset } {
-	const full = path.join(wsDir, file);
+function defaultFrameDimensions(file: string, source: string | Buffer, preset?: DesignPreset): { width: number; height: number; label?: string; preset?: DesignPreset } {
+	const head = () => typeof source === "string" ? readBoundedFile(source, 64 * 1024, "prefix") : source.subarray(0, 64 * 1024);
 	if (isDesignHtmlFile(file)) {
+		const info = preset ? DESIGN_PRESETS.find((p) => p.id === preset) : undefined;
 		try {
-			const text = readHeadUtf8(full, 64 * 1024);
-			const meta = extractArtboardMeta(text);
+			const meta = extractArtboardMeta(head().toString("utf8"));
 			if (meta.width && meta.height) {
 				const matched = DESIGN_PRESETS.find((p) => p.width === meta.width && p.height === meta.height)?.id;
 				return { width: meta.width, height: meta.height, label: meta.label, preset: matched ?? preset };
 			}
-			const info = preset ? DESIGN_PRESETS.find((p) => p.id === preset) : undefined;
-			if (info?.width && info?.height) return { width: info.width, height: info.height, label: meta.label, preset };
-			return { width: 1280, height: 900, label: meta.label };
+			return { width: info?.width ?? 1280, height: info?.height ?? 900, label: meta.label, preset: info?.width ? preset : undefined };
 		} catch {
-			const info = preset ? DESIGN_PRESETS.find((p) => p.id === preset) : undefined;
 			return { width: info?.width ?? 1280, height: info?.height ?? 900, preset };
 		}
 	}
 	try {
-		const fd = fs.openSync(full, "r");
-		try {
-			const buf = Buffer.alloc(65536);
-			const n = fs.readSync(fd, buf, 0, buf.length, 0);
-			const dims = readImageDimensions(buf.subarray(0, n), path.extname(file));
-			return canvasImageSize(dims);
-		} finally {
-			fs.closeSync(fd);
-		}
+		return canvasImageSize(readImageDimensions(head(), path.extname(file)));
 	} catch {
-		return { width: 560, height: 420 };
+		return canvasImageSize();
 	}
 }
 
@@ -309,12 +295,9 @@ export function readDesignWorkspace(designsRoot: string, slug: string): DesignWo
 		}
 		seen.add(frame.file);
 		frameMtimes[frame.file] = mtime;
-		// Sync HTML meta label/dimensions only if frame didn't specify a custom label.
 		if (frame.kind === "html" && !frame.label) {
-			try {
-				const meta = extractArtboardMeta(readHeadUtf8(real, 64 * 1024));
-				if (meta.label) frame.label = meta.label;
-			} catch {}
+			const { label } = defaultFrameDimensions(frame.file, real);
+			if (label) frame.label = label;
 		}
 		kept.push(frame);
 	}
@@ -335,8 +318,9 @@ export function readDesignWorkspace(designsRoot: string, slug: string): DesignWo
 			if (b.name === "index.html") return 1;
 			return a.name.localeCompare(b.name);
 		});
+		let next = nextFramePosition(kept);
 		for (const entry of entries) {
-			if (entry.name.startsWith(".") || entry.name === MANIFEST_FILE) continue;
+			if (entry.name.startsWith(".") || entry.name === MANIFEST_FILE || seen.has(entry.name)) continue;
 			const full = path.join(dir, entry.name);
 			let st: fs.Stats;
 			let real: string;
@@ -348,21 +332,20 @@ export function readDesignWorkspace(designsRoot: string, slug: string): DesignWo
 			}
 			if (!isInside(dir, real)) continue;
 			if (st.mtimeMs > newestMtime) newestMtime = Math.round(st.mtimeMs);
-			if (!st.isFile() || !isDesignHtmlFile(entry.name) || seen.has(entry.name)) continue;
-			seen.add(entry.name);
+			if (!st.isFile() || !isDesignHtmlFile(entry.name)) continue;
 			frameMtimes[entry.name] = Math.round(st.mtimeMs);
-			const pos = nextFramePosition(kept, 80);
-			const dims = defaultFrameDimensions(dir, entry.name);
+			const dims = defaultFrameDimensions(entry.name, real);
 			kept.push({
 				file: entry.name,
 				kind: "html",
 				...(dims.label ? { label: dims.label } : {}),
-				x: pos.x,
-				y: pos.y,
+				...next,
 				width: dims.width,
 				height: dims.height,
 				...(dims.preset ? { preset: dims.preset } : {}),
 			});
+			// Each new frame is the rightmost one. Don't scan the whole row again.
+			next = nextFramePosition([kept[kept.length - 1]]);
 		}
 	}
 
@@ -422,7 +405,7 @@ async function writeManifest(designsRoot: string, slug: string, manifest: Design
 	const dir = resolveWorkspaceDir(designsRoot, slug);
 	if (!dir) throw new Error(`design workspace "${slug}" not found`);
 	const clean = sanitizeWorkspaceManifest({ ...manifest, updatedAt: Date.now() }, humanizeSlug(slug));
-	await safeWriteFile(designsRoot, path.join(dir, MANIFEST_FILE), Buffer.from(`${JSON.stringify(clean, null, 2)}\n`, "utf8"));
+	await safeWriteFile(dir, MANIFEST_FILE, Buffer.from(`${JSON.stringify(clean, null, 2)}\n`, "utf8"));
 	return readDesignWorkspace(designsRoot, slug) ?? { slug, ...clean };
 }
 
@@ -447,12 +430,12 @@ export async function createDesignWorkspace(
 		? cleanSlug
 		: uniqueSlug(designsRoot, opts.slug || name);
 	const dir = path.join(realish(designsRoot), slug);
-	fs.mkdirSync(dir, { recursive: true });
+	fs.mkdirSync(dir);
 
 	const frames: DesignFrameLayout[] = [];
 	if (opts.blank !== false) {
 		const html = blankDesignHtml(name, preset);
-		await safeWriteFile(designsRoot, path.join(dir, "index.html"), Buffer.from(html, "utf8"));
+		await safeWriteFile(dir, "index.html", Buffer.from(html, "utf8"));
 		const info = DESIGN_PRESETS.find((p) => p.id === preset);
 		frames.push({
 			file: "index.html",
@@ -477,7 +460,7 @@ export async function ensureDesignWorkspace(designsRoot: string, rawName: string
 		if (found) return found;
 	}
 	const slug = slugifyWorkspaceName(rawName);
-	const bySlug = readDesignWorkspace(designsRoot, slug);
+	const bySlug = slug !== existingSlug ? readDesignWorkspace(designsRoot, slug) : undefined;
 	if (bySlug) return bySlug;
 	return createDesignWorkspace(designsRoot, { name: rawName.trim() || humanizeSlug(slug), slug, blank: false });
 }
@@ -493,20 +476,15 @@ export async function syncWorkspaceFrames(
 	if (!cur) throw new Error(`design workspace "${slug}" not found`);
 	const dir = resolveWorkspaceDir(designsRoot, cur.slug)!;
 	const frames = [...cur.frames];
+	const byFile = new Map(frames.map((f) => [f.file, f]));
+	let next: { x: number; y: number } | undefined;
 	let changed = false;
 	for (const raw of files) {
 		const clean = cleanDesignFile(raw);
 		if (!clean) continue;
 		const kind = designFrameKind(clean);
 		if (!kind) continue;
-		const full = realish(path.join(dir, clean));
-		if (!isInside(dir, full)) continue;
-		try {
-			if (!fs.statSync(full).isFile()) continue;
-		} catch {
-			continue;
-		}
-		const existing = frames.find((f) => f.file === clean);
+		const existing = byFile.get(clean);
 		if (existing) {
 			if (preset && preset !== "auto" && kind === "html") {
 				const info = DESIGN_PRESETS.find((p) => p.id === preset);
@@ -514,23 +492,32 @@ export async function syncWorkspaceFrames(
 					existing.width = info.width;
 					existing.height = info.height;
 					existing.preset = preset;
+					next = undefined;
 					changed = true;
 				}
 			}
 			continue;
 		}
-		const pos = nextFramePosition(frames, 80);
-		const dims = defaultFrameDimensions(dir, clean, preset);
-		frames.push({
+		const full = realish(path.join(dir, clean));
+		if (!isInside(dir, full)) continue;
+		try {
+			if (!fs.statSync(full).isFile()) continue;
+		} catch {
+			continue;
+		}
+		const dims = defaultFrameDimensions(clean, full, preset);
+		const frame: DesignFrameLayout = {
 			file: clean,
 			kind,
 			...(dims.label ? { label: dims.label } : {}),
-			x: pos.x,
-			y: pos.y,
+			...(next ?? nextFramePosition(frames)),
 			width: dims.width,
 			height: dims.height,
 			...(dims.preset ? { preset: dims.preset } : {}),
-		});
+		};
+		frames.push(frame);
+		byFile.set(clean, frame);
+		next = nextFramePosition([frame]);
 		changed = true;
 	}
 	if (!changed) return cur;
@@ -613,7 +600,7 @@ export async function createDesignFrame(
 		? wanted
 		: uniqueFileName(dir, `${baseName}.html`);
 	const html = blankDesignHtml(title, preset);
-	await safeWriteFile(designsRoot, path.join(dir, file), Buffer.from(html, "utf8"));
+	await safeWriteFile(dir, file, Buffer.from(html, "utf8"));
 	const pos = nextFramePosition(cur.frames, 80);
 	const info = DESIGN_PRESETS.find((p) => p.id === preset);
 	const frame: DesignFrameLayout = {
@@ -644,7 +631,7 @@ export async function writeDesignFrame(designsRoot: string, slug: string, file: 
 	if (!clean) throw new Error(`invalid design frame path: ${file}`);
 	const bytes = Buffer.from(text, "utf8");
 	if (bytes.length > MAX_EDIT) throw new Error(`file is too large to edit (${bytes.length} bytes, max ${MAX_EDIT})`);
-	await safeWriteFile(designsRoot, path.join(dir, clean), bytes);
+	await safeWriteFile(dir, clean, bytes);
 	return { size: bytes.length };
 }
 
@@ -667,10 +654,10 @@ export async function duplicateDesignFrame(
 	const targetDir = relDir === "." ? dir : path.join(dir, relDir);
 	const copyName = uniqueFileName(targetDir, path.posix.basename(clean));
 	const copyRel = relDir === "." ? copyName : `${relDir}/${copyName}`;
-	await safeWriteFile(designsRoot, path.join(targetDir, copyName), bytes);
+	await safeWriteFile(dir, copyRel, bytes);
 	const existing = cur.frames.find((f) => f.file === clean);
 	const pos = existing ? { x: Math.round(existing.x + existing.width + 80), y: existing.y } : nextFramePosition(cur.frames, 80);
-	const dims = existing ? { width: existing.width, height: existing.height, preset: existing.preset } : defaultFrameDimensions(dir, copyRel);
+	const dims = existing ? { width: existing.width, height: existing.height, preset: existing.preset } : defaultFrameDimensions(copyRel, bytes);
 	const frame: DesignFrameLayout = {
 		file: copyRel,
 		kind: existing?.kind ?? designFrameKind(copyRel) ?? "html",
@@ -711,9 +698,8 @@ export async function renameDesignFrame(
 	if (!isInside(dir, fromReal) || !fs.existsSync(fromReal)) throw new Error(`frame "${fromClean}" not found`);
 	if (fs.existsSync(toFull)) throw new Error(`"${toClean}" already exists in this workspace`);
 	const bytes = readBoundedFile(fromReal, MAX_IMPORT_FILE_BYTES);
-	await safeWriteFile(designsRoot, toFull, bytes);
-	// Remove the frame entry path itself (not a symlink target) so a symlink cannot delete sibling files or the workspace dir.
-	await removeAll(designsRoot, [fromEntry]);
+	await safeWriteFile(dir, toClean, bytes);
+	await removeFrameEntry(dir, fromEntry);
 	const frames = cur.frames.map((f) => (f.file === fromClean ? { ...f, file: toClean } : f));
 	const workspace = await writeManifest(designsRoot, cur.slug, {
 		name: cur.name,
@@ -733,14 +719,7 @@ export async function deleteDesignFrame(designsRoot: string, slug: string, file:
 	const clean = cleanDesignFile(file);
 	if (!clean) throw new Error(`invalid frame path: ${file}`);
 	const entry = resolveFrameEntry(dir, clean);
-	let hasEntry = false;
-	try {
-		fs.lstatSync(entry);
-		hasEntry = true;
-	} catch {}
-	if (hasEntry) {
-		await removeAll(designsRoot, [entry]);
-	}
+	await removeFrameEntry(dir, entry);
 	const frames = cur.frames.filter((f) => f.file !== clean);
 	return writeManifest(designsRoot, cur.slug, {
 		name: cur.name,
@@ -776,7 +755,7 @@ export async function importDesignFile(
 	}
 	const dir = resolveWorkspaceDir(designsRoot, cur.slug)!;
 	const file = uniqueFileName(dir, rawName);
-	await safeWriteFile(designsRoot, path.join(dir, file), opts.bytes);
+	await safeWriteFile(dir, file, opts.bytes);
 
 	const pos = nextFramePosition(cur.frames, 80);
 	let dims: { width: number; height: number; label?: string; preset?: DesignPreset };
@@ -784,7 +763,7 @@ export async function importDesignFile(
 		const nat = opts.width && opts.height ? { width: opts.width, height: opts.height } : readImageDimensions(opts.bytes, path.extname(file));
 		dims = canvasImageSize(nat);
 	} else {
-		dims = defaultFrameDimensions(dir, file);
+		dims = defaultFrameDimensions(file, opts.bytes);
 	}
 	const frame: DesignFrameLayout = {
 		file,
@@ -895,15 +874,15 @@ export async function importDesignFolder(
 	const displayName = (customName ?? "").trim().slice(0, 120) || folderName;
 	const slug = uniqueSlug(designsRoot, displayName);
 	const destDir = path.join(realish(designsRoot), slug);
-	fs.mkdirSync(destDir, { recursive: true });
+	fs.mkdirSync(destDir);
 
 	try {
 		for (const f of files) {
 			if (f.rel === MANIFEST_FILE) continue;
-			const bytes = fs.readFileSync(f.full);
-			await safeWriteFile(designsRoot, path.join(destDir, ...f.rel.split("/")), bytes);
+			const bytes = readBoundedFile(f.full, f.size);
+			await safeWriteFile(destDir, f.rel, bytes);
 		}
-		const dims = defaultFrameDimensions(destDir, "index.html");
+		const dims = defaultFrameDimensions("index.html", path.join(destDir, "index.html"));
 		const now = Date.now();
 		const frame: DesignFrameLayout = {
 			file: "index.html",
@@ -952,22 +931,21 @@ export async function exportWorkspaceFrameFile(
 ): Promise<DesignExportResult | undefined> {
 	const clean = cleanDesignFile(file);
 	if (!clean || !isDesignHtmlFile(clean)) return undefined;
-	const exported = exportWorkspaceFrame(designsRoot, slug, clean);
-	if (!exported) return undefined;
-	const ws = readDesignWorkspace(designsRoot, slug);
-	const frame = ws?.frames.find((f) => f.file === clean);
-	const meta = extractArtboardMeta(exported.html.slice(0, 64 * 1024));
-	const width = Number.isFinite(opts.width) && (opts.width ?? 0) > 0 ? opts.width! : (frame?.width ?? meta.width ?? 1280);
-	const height = Number.isFinite(opts.height) && (opts.height ?? 0) > 0 ? opts.height! : (frame?.height ?? meta.height ?? 900);
 	return renderDesignExport({
-		html: exported.html,
-		fileName: exported.name,
-		format,
-		width,
-		height,
-		scale: opts.scale,
-		tmpDir: opts.tmpDir,
 		signal: opts.signal,
+		prepare() {
+			const exported = exportWorkspaceFrame(designsRoot, slug, clean);
+			if (!exported) return undefined;
+			let width = opts.width && Number.isFinite(opts.width) && opts.width > 0 ? opts.width : undefined;
+			let height = opts.height && Number.isFinite(opts.height) && opts.height > 0 ? opts.height : undefined;
+			if (!width || !height) {
+				const ws = readDesignWorkspace(designsRoot, slug);
+				const dims = ws?.frames.find((f) => f.file === clean) ?? extractArtboardMeta(exported.html.slice(0, 64 * 1024));
+				width ??= dims.width ?? 1280;
+				height ??= dims.height ?? 900;
+			}
+			return { html: exported.html, fileName: exported.name, format, width, height, scale: opts.scale, tmpDir: opts.tmpDir };
+		},
 	});
 }
 
@@ -982,9 +960,9 @@ export async function saveWorkspaceExport(
 	const dir = resolveWorkspaceDir(designsRoot, slug);
 	if (!dir) throw new Error("no such design workspace");
 	const name = exportFileName(file, format);
-	const target = path.join(dir, "exports", name);
-	await safeWriteFile(designsRoot, target, bytes, 0o644);
-	return { path: target, relativePath: `exports/${name}`, name };
+	const relativePath = `exports/${name}`;
+	await safeWriteFile(dir, relativePath, bytes);
+	return { path: path.join(dir, relativePath), relativePath, name };
 }
 
 /** Reads an image asset strictly inside a workspace directory. */
@@ -998,9 +976,7 @@ export function readWorkspaceAsset(designsRoot: string, slug: string, file: stri
 	const mime = ASSET_MIME[path.extname(clean).toLowerCase()];
 	if (!mime) return undefined;
 	try {
-		const st = fs.statSync(full);
-		if (!st.isFile() || st.size > MAX_IMPORT_FILE_BYTES) return undefined;
-		return { mime, bytes: fs.readFileSync(full) };
+		return { mime, bytes: readBoundedFile(full, MAX_IMPORT_FILE_BYTES) };
 	} catch {
 		return undefined;
 	}
@@ -1021,11 +997,16 @@ export async function pruneOldDesigns(designsRoot: string, days: number, keepSlu
 	} catch {
 		return 0;
 	}
+	// On case-insensitive volumes an open slug may not have the spelling readdir returns.
+	const keep = new Set(keepSlugs);
+	for (const slug of keepSlugs ?? []) {
+		const open = resolveWorkspaceDir(base, slug);
+		if (open) keep.add(path.basename(open));
+	}
 	const cutoff = Date.now() - days * DAY;
 	const stale: string[] = [];
 	for (const e of entries) {
-		if (e.name.startsWith(".")) continue;
-		if (keepSlugs?.has(e.name)) continue;
+		if (!e.isDirectory() || cleanWorkspaceSlug(e.name) !== e.name || keep.has(e.name)) continue;
 		const full = path.join(base, e.name);
 		let st: fs.Stats;
 		try {
@@ -1033,6 +1014,7 @@ export async function pruneOldDesigns(designsRoot: string, days: number, keepSlu
 		} catch {
 			continue;
 		}
+		if (!st.isDirectory()) continue;
 		const sz = await sizeOf(full);
 		const newest = sz.newest || st.mtimeMs;
 		if (newest < cutoff) stale.push(full);

@@ -20,9 +20,15 @@ export function editJson(file: string, change: (json: any) => void): void {
 const fileFor = (cfg: PineConfig, agentId?: string) => (agentId ? path.join(cfg.agents[agentId].dir, "agent.json") : path.join(cfg.home, "pine.json"));
 
 export function validateServer(cfg: PineConfig, name: string, server: McpServerConfig, agentId?: string): void {
-	if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) throw new Error(`"${name}" is not a usable server name (letters, digits, - and _)`);
-	if (agentId && !cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+	if (agentId && !Object.hasOwn(cfg.agents, agentId)) throw new Error(`unknown agent "${agentId}"`);
+	// An existing name may overlap with Object.prototype. Only replace it in its original scope.
+	const target = agentId ? cfg.agents[agentId].mcp : cfg.mcp;
+	if (!/^[A-Za-z0-9_-]{1,40}$/.test(name) || (Object.hasOwn(Object.prototype, name) && !Object.hasOwn(target, name))) throw new Error(`"${name}" is not a usable server name (letters, digits, - and _)`);
 	if (!server.url && !server.command && !server.pine) throw new Error("an MCP server needs a url, a command, or the name of a bundled server");
+	if (server.agents !== undefined) {
+		if (!Array.isArray(server.agents) || server.agents.some((id) => typeof id !== "string")) throw new Error("The agents field must be a list of agent IDs.");
+		if (!agentId) for (const id of server.agents) if (id !== "*" && !Object.hasOwn(cfg.agents, id)) throw new Error(`unknown agent "${id}"`);
+	}
 	if (server.url) {
 		let url: URL;
 		try {
@@ -62,17 +68,33 @@ export function splitCommand(line: string): string[] {
 	return out;
 }
 
+/** Only keys pine put in .env for this server, not ones the owner named. */
+function serverKeys(server?: McpServerConfig): string[] {
+	const keys: string[] = [];
+	for (const value of Object.values(server?.env ?? {})) {
+		const m = typeof value === "string" ? /^\$\{(PINE_MCP_[A-Z0-9_]+)\}$/.exec(value) : null;
+		if (m) keys.push(m[1]);
+	}
+	return keys;
+}
+
 /**
  * Add or replace an MCP server: in pine.json for everyone, or in one agent's agent.json. The file
  * and the loaded configuration are both updated; sessions pick the server up when they next start.
  */
 export function addServer(cfg: PineConfig, name: string, server: McpServerConfig, agentId?: string): void {
 	validateServer(cfg, name, server, agentId);
+	let drop: string[] = [];
 	editJson(fileFor(cfg, agentId), (json) => {
-		json.mcp ??= {};
-		json.mcp[name] = server;
+		// Promote a conversation server in place, keeping keys the replacement still uses.
+		if (agentId && json.mcp && Object.hasOwn(json.mcp, name) && json.mcp[name]?.session && !server.session) {
+			const kept = new Set(serverKeys(server));
+			drop = serverKeys(json.mcp[name]).filter((key) => !kept.has(key));
+		}
+		json.mcp = { ...json.mcp, [name]: server };
 	});
 	(agentId ? cfg.agents[agentId].mcp : cfg.mcp)[name] = server;
+	unsetEnv(cfg.home, drop);
 }
 
 const APPROVE_MODES = new Set(["never", "tainted", "always"]);
@@ -86,10 +108,8 @@ export function updateServer(cfg: PineConfig, name: string, patch: { approve?: "
 		allowTools = [...new Set(patch.allowTools.map((x) => String(x).trim()).filter(Boolean))];
 	}
 	const target = agentId ? cfg.agents[agentId]?.mcp : cfg.mcp;
-	if (!target || !(name in target)) return false;
-	editJson(fileFor(cfg, agentId), (json) => {
-		const entry = json.mcp?.[name];
-		if (!entry || typeof entry !== "object") return;
+	if (!target || !Object.hasOwn(target, name)) return false;
+	const apply = (entry: McpServerConfig) => {
 		if (patch.approve !== undefined) {
 			if (patch.approve === "never") delete entry.approve;
 			else entry.approve = patch.approve;
@@ -102,19 +122,11 @@ export function updateServer(cfg: PineConfig, name: string, patch: { approve?: "
 			if (allowTools.length) entry.allowTools = allowTools;
 			else delete entry.allowTools;
 		}
+	};
+	editJson(fileFor(cfg, agentId), (json) => {
+		if (json.mcp && Object.hasOwn(json.mcp, name) && json.mcp[name] && typeof json.mcp[name] === "object") apply(json.mcp[name]);
 	});
-	if (patch.approve !== undefined) {
-		if (patch.approve === "never") delete target[name].approve;
-		else target[name].approve = patch.approve;
-	}
-	if (patch.taints !== undefined) {
-		if (patch.taints) target[name].taints = true;
-		else delete target[name].taints;
-	}
-	if (allowTools !== undefined) {
-		if (allowTools.length) target[name].allowTools = allowTools;
-		else delete target[name].allowTools;
-	}
+	apply(target[name]);
 	return true;
 }
 
@@ -125,19 +137,15 @@ export function mcpEnvName(server: string, agentId: string | undefined, variable
 
 export function removeServer(cfg: PineConfig, name: string, agentId?: string): boolean {
 	const target = agentId ? cfg.agents[agentId]?.mcp : cfg.mcp;
-	if (!target || !(name in target)) return false;
-	const kept: string[] = [];
+	if (!target || !Object.hasOwn(target, name)) return false;
+	let drop: string[] = [];
 	editJson(fileFor(cfg, agentId), (json) => {
-		// The keys pine put into .env for it go too. One the owner wrote there under a name of their own stays.
-		for (const value of Object.values(json.mcp?.[name]?.env ?? {})) {
-			const m = typeof value === "string" ? /^\$\{(PINE_MCP_[A-Z0-9_]+)\}$/.exec(value) : null;
-			if (m) kept.push(m[1]);
-		}
+		if (json.mcp && Object.hasOwn(json.mcp, name)) drop = serverKeys(json.mcp[name]);
 		delete json.mcp?.[name];
 		// Nothing is left behind: an empty list of servers is no entry at all.
 		if (json.mcp && !Object.keys(json.mcp).length) delete json.mcp;
 	});
-	unsetEnv(cfg.home, kept);
+	unsetEnv(cfg.home, drop);
 	delete target[name];
 	return true;
 }
@@ -211,7 +219,7 @@ export function listServers(cfg: PineConfig): ServerInfo[] {
 	const out: ServerInfo[] = [];
 	for (const [name, s] of Object.entries(cfg.mcp)) {
 		const agents = Object.values(cfg.agents).filter((a) => {
-			if (name in a.mcp) return false;
+			if (Object.hasOwn(a.mcp, name)) return false;
 			const scope = s.agents ?? ["*"];
 			return a.globalMcp === true ? scope.includes("*") || scope.includes(a.id) : Array.isArray(a.globalMcp) && a.globalMcp.includes(name);
 		});
@@ -222,8 +230,9 @@ export function listServers(cfg: PineConfig): ServerInfo[] {
 }
 
 export function findServer(cfg: PineConfig, name: string, agentId?: string): McpServerConfig | undefined {
-	if (agentId) return cfg.agents[agentId]?.mcp[name];
-	return cfg.mcp[name] ?? Object.values(cfg.agents).map((a) => a.mcp[name]).find(Boolean);
+	const inScope = (servers?: Record<string, McpServerConfig>) => servers && Object.hasOwn(servers, name) ? servers[name] : undefined;
+	if (agentId) return inScope(cfg.agents[agentId]?.mcp);
+	return inScope(cfg.mcp) ?? Object.values(cfg.agents).find((a) => Object.hasOwn(a.mcp, name))?.mcp[name];
 }
 
 let piMcpQueue: Promise<unknown> = Promise.resolve();
@@ -246,49 +255,42 @@ export function piMcp(cfg: PineConfig, servers: Record<string, McpServerConfig>,
 		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 		const file = path.join(dir, "mcp.json");
 		const mcpServers = Object.fromEntries(Object.entries(servers).map(([name, s]) => [name, toPiMcp(name, s)]));
-		fs.writeFileSync(file, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 });
 		const cli = path.join(path.dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "bundle", "cli.js");
-		return new Promise((resolve) => {
+		return new Promise<{ code: number; out: string }>((resolve) => {
+			fs.writeFileSync(file, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 });
 			const child = spawn(process.execPath, [cli, "mcp", ...args], {
 				cwd: dir,
 				env: { ...process.env, PI_CODING_AGENT_DIR: dir, PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" },
 				stdio: opts.capture ? ["ignore", "pipe", "pipe"] : "inherit",
 			});
 			let out = "";
-			const take = (d: Buffer) => {
-				out += d;
-				opts.onOutput?.(d.toString("utf8"));
+			const take = (text: string) => {
+				out += text;
+				opts.onOutput?.(text);
 			};
-			child.stdout?.on("data", take);
-			child.stderr?.on("data", take);
-			let finished = false;
-			const done = (code: number) => {
-				if (finished) return;
-				finished = true;
-				fs.rmSync(file, { force: true });
-				resolve({ code, out });
-			};
-			child.on("error", (e) => ((out += e.message), done(1)));
-			child.on("close", (code) => done(code ?? 1));
-		});
+			child.stdout?.setEncoding("utf8").on("data", take);
+			child.stderr?.setEncoding("utf8").on("data", take);
+			child.on("error", (e) => resolve({ code: 1, out: out + e.message }));
+			child.on("close", (code) => resolve({ code: code ?? 1, out }));
+		}).finally(() => fs.rmSync(file, { force: true }));
 	};
-	const next = piMcpQueue.then(run, run);
-	piMcpQueue = next.catch(() => {});
+	const next = piMcpQueue.then(run);
+	piMcpQueue = next.then(() => {}, () => {});
 	return next;
 }
 
 /** Connection state of every configured server, as pi reports it ("connected", "needs sign-in", an error). */
 export async function serverStates(cfg: PineConfig): Promise<Record<string, string>> {
-	const all: Record<string, McpServerConfig> = {};
+	const all: Record<string, McpServerConfig> = Object.create(null);
 	for (const a of Object.values(cfg.agents)) Object.assign(all, a.mcp);
 	Object.assign(all, cfg.mcp);
 	const enabled = Object.fromEntries(Object.entries(all).filter(([, s]) => s.enabled !== false));
 	if (!Object.keys(enabled).length) return {};
 	const { out } = await piMcp(cfg, enabled, ["list"], { capture: true });
-	const states: Record<string, string> = {};
+	const states: Record<string, string> = Object.create(null);
 	for (const line of out.split("\n")) {
 		const m = line.match(/^([A-Za-z0-9_-]+): (.+?)(?: \([^)]*\))?$/);
-		if (m && m[1] in enabled) states[m[1]] = m[2];
+		if (m && Object.hasOwn(enabled, m[1])) states[m[1]] = m[2];
 	}
 	return states;
 }

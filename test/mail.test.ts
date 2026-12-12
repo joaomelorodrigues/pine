@@ -8,7 +8,7 @@ import { test } from "node:test";
 import tls from "node:tls";
 import { addresses, decodeWords, fileName, headerParams, parseMail } from "../src/mime.ts";
 import http from "node:http";
-import { composeMail, oauth, pace } from "../src/sources/mail.ts";
+import { composeMail, mailAddresses, mailTransport, oauth, pace } from "../src/sources/mail.ts";
 import { harness, mockMsg, sleep, until } from "./support/harness.ts";
 import { png } from "./support/png.ts";
 
@@ -522,6 +522,18 @@ test("mail: over TLS and with STARTTLS, and sending through a server that encryp
 	assert.match(await h.pine.sources.send("main", "later", { text: "encrypted first" }), /^sent to me@example\.net$/);
 	assert.deepEqual([out.logins, out.got.map((m) => [m.from, m.to])], [["encrypted"], [["agent@example.net", ["me@example.net"]]]], "the password went over the encrypted connection");
 	await h.close();
+});
+
+test("mail: direct configuration cannot silently disable TLS or add an SMTP recipient", () => {
+	const host = "mail.example.org";
+	assert.equal(mailTransport(host, {}).security, "tls");
+	for (const security of ["ssl", "none", ""]) assert.throws(() => mailTransport(host, { security }));
+	assert.equal(mailTransport("127.0.0.1", { security: "none" }).security, "none");
+	const address = "me@example.org";
+	const extra = `${address}>\r\nRCPT TO:<other@example.org`;
+	assert.throws(() => mailAddresses({ sendTo: [extra] }, address));
+	assert.throws(() => mailAddresses({ sendTo: [address], sender: extra }, address));
+	assert.deepEqual(mailAddresses({ sendTo: [address] }, address).sendTo, [address]);
 });
 
 test("mail: sending reaches the addresses on its list and nobody else, and nothing a message says can add a header", async (t) => {

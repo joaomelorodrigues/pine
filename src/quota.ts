@@ -190,11 +190,13 @@ export class Quotas {
 		const running = this.asking.get(provider);
 		if (running) return running;
 		const now = Date.now();
-		if (now - (this.asked.get(provider) ?? 0) < ASK_EVERY_MS) return this.get(provider);
+		const known = this.get(provider);
+		if (now - Math.max(this.asked.get(provider) ?? 0, known?.at ?? 0) < ASK_EVERY_MS) return known;
 		this.asked.set(provider, now);
 		const going = this.fetchUsage(provider, auth)
 			.then((q) => {
-				if (q) this.known.set(provider, q);
+				// A newer model response may have arrived while the usage request was in flight.
+				if (q && this.get(provider) === known) this.known.set(provider, q);
 				return this.get(provider);
 			})
 			.catch(() => this.get(provider))
@@ -214,7 +216,10 @@ export class Quotas {
 		}
 		// The token goes to the host it is for and nowhere else: no redirect is followed.
 		const res = await this.fetcher(KNOWN[provider].usage, { headers, redirect: "error", signal: AbortSignal.timeout(10_000) });
-		if (!res.ok) return undefined;
+		if (!res.ok) {
+			await res.body?.cancel().catch(() => {});
+			return undefined;
+		}
 		return fromUsage(provider, await res.json().catch(() => undefined));
 	}
 }

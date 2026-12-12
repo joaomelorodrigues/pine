@@ -52,6 +52,7 @@ export interface Now {
 	agent: Map<string, ViewAgent>;
 	work: Map<number, ViewWork>;
 	running: ViewWork[];
+	working: Map<string, ViewWork[]>;
 	inputs: ViewInput[];
 	input: Map<string, ViewInput>;
 	schedules: ViewSchedule[];
@@ -65,7 +66,13 @@ const ended = (w: ViewWork) => ENDED.includes(w.doing);
 
 export function nowOf(s: ViewState): Now {
 	const running = s.work.filter((w) => !ended(w)).sort((a, b) => a.started - b.started);
-	return { agents: s.agents, agent: new Map(s.agents.map((a) => [a.id, a])), work: new Map(s.work.map((w) => [w.id, w])), running, inputs: s.inputs, input: new Map(s.inputs.map((i) => [i.id, i])), schedules: s.schedules ?? [], boards: s.boards ?? [], dark: s.dark, focused: s.focused !== false };
+	const working = new Map<string, ViewWork[]>();
+	for (const job of running) {
+		const jobs = working.get(job.agent);
+		if (jobs) jobs.push(job);
+		else working.set(job.agent, [job]);
+	}
+	return { agents: s.agents, agent: new Map(s.agents.map((a) => [a.id, a])), work: new Map(s.work.map((w) => [w.id, w])), running, working, inputs: s.inputs, input: new Map(s.inputs.map((i) => [i.id, i])), schedules: s.schedules ?? [], boards: s.boards ?? [], dark: s.dark, focused: s.focused !== false };
 }
 
 /** The way in a piece of work came through, if it came through one. */
@@ -2504,7 +2511,7 @@ export class Workshop {
 	/** How you feel at your counter: asked, or glad of an answer. */
 	youMood?: { kind: "asked" | "glad"; until: number };
 	private nextWalker = 0;
-	private seen = new Set<string>();
+	private seen = new Map<number, boolean>();
 	private asking = new Set<number>();
 	private hot: Array<{ box: Box; until: number }> = [];
 	private aimedAt = 0;
@@ -2676,6 +2683,12 @@ export class Workshop {
 	sync(s: Now, now: number): void {
 		const first = this.fresh;
 		this.fresh = false;
+		// Only remember transitions for work the panel still tracks.
+		for (const id of this.seen.keys()) if (!s.work.has(id)) this.seen.delete(id);
+		for (const id of this.asking) if (!s.work.has(id)) this.asking.delete(id);
+		for (const [key, at] of this.hotAt) if (now - at >= 3000) this.hotAt.delete(key);
+		for (const agent of this.boardShown.keys()) if (!s.agent.has(agent)) this.boardShown.delete(agent);
+		for (const agent of this.trolleys) if (!s.agent.has(agent)) this.trolleys.delete(agent);
 		const primary = new Map<string, ViewWork>();
 		for (const w of s.running) if (!w.copy && !primary.has(w.agent)) primary.set(w.agent, w);
 		for (const room of this.rooms.values()) {
@@ -2711,8 +2724,9 @@ export class Workshop {
 			const recent = now - j.started < 8000;
 			const parent = j.parent !== undefined ? s.work.get(j.parent) : undefined;
 			const handed = parent && parent.agent !== j.agent && this.rooms.has(parent.agent);
-			if (!this.seen.has(`s${j.id}`)) {
-				this.seen.add(`s${j.id}`);
+			const wasDone = this.seen.get(j.id);
+			this.seen.set(j.id, ended(j));
+			if (wasDone === undefined) {
 				if (!first && recent && !j.copy) {
 					if (handed) {
 						this.fly(parent.agent, j.agent, now, this.colorOf(s, parent.agent));
@@ -2733,8 +2747,7 @@ export class Workshop {
 					this.youMood = { kind: "asked", until: now + 60_000 };
 				}
 			} else if (!j.asking && this.asking.delete(j.id) && this.youMood?.kind === "asked" && !this.asking.size) this.youMood = undefined;
-			if (ended(j) && !this.seen.has(`e${j.id}`)) {
-				this.seen.add(`e${j.id}`);
+			if (ended(j) && !wasDone) {
 				this.asking.delete(j.id);
 				if (first || j.finished === undefined || now - j.finished > 8000) continue;
 				const failed = j.doing === "failed";
@@ -2909,8 +2922,7 @@ export class Workshop {
 		this.pops = this.pops.filter((p) => now - p.at < 900);
 		this.floats = this.floats.filter((f) => now - f.at < 2600);
 		if (this.youMood && now > this.youMood.until) this.youMood = undefined;
-		const working = new Set(s.running.map((j) => j.agent));
-		for (const r of this.rooms.values()) r.lit = clamp(r.lit + (working.has(r.agent) ? 1 : -1) * (dt / 500));
+		for (const r of this.rooms.values()) r.lit = clamp(r.lit + (s.working.has(r.agent) ? 1 : -1) * (dt / 500));
 		for (const w of this.workers.values()) {
 			if (w.goneAt !== undefined && now - w.goneAt > 500) {
 				const room = this.rooms.get(w.agent);
@@ -2926,7 +2938,7 @@ export class Workshop {
 			const r = this.rooms.get(a);
 			return r && { x: r.x, y: r.y - 14, w: r.w, h: r.h + 16 };
 		};
-		for (const j of s.running) add(roomBox(j.agent));
+		for (const agent of s.working.keys()) add(roomBox(agent));
 		for (const c of this.capsules) {
 			const p = along(c.path, (now - c.at) / c.ms);
 			add({ x: p.x - 10, y: p.y - 10, w: 20, h: 20 });
@@ -3109,7 +3121,7 @@ export class Workshop {
 	/** What to write over the picture: door plates, bubbles, the names of the letter boxes, what just happened. */
 	tags(s: Now, now: number): Tag[] {
 		const out: Tag[] = [];
-		const busy = new Set(s.running.map((j) => j.agent));
+		const busy = s.working;
 		const outside = new Set(s.running.filter((j) => j.outside).map((j) => j.agent));
 		for (const r of this.rooms.values()) out.push({ k: "plate", x: r.x + 2, y: r.y + 1, agent: r.agent, mode: s.agent.get(r.agent)?.mode ?? "", main: r.main, busy: busy.has(r.agent), outside: outside.has(r.agent) });
 		for (const p of this.ports.values()) {
@@ -3184,8 +3196,7 @@ export class Workshop {
 
 		if (sees(this.house())) {
 			this.shell(s, now, sky, worldGlows);
-			const working = new Map<string, ViewWork[]>();
-			for (const j of s.running) working.set(j.agent, [...(working.get(j.agent) ?? []), j]);
+			const working = s.working;
 			for (const room of this.rooms.values()) {
 				// (Which board stands in a room is found for every room, seen or not: the pointer asks for it.)
 				this.boardOf(s, room.agent, now);
@@ -4496,7 +4507,7 @@ export class Workshop {
 			s.agents.slice(0, 24).forEach((a, i) => {
 				const px = b.x + 3 + (i % 8) * 5;
 				const py = b.y + 2 + Math.floor(i / 8) * 6;
-				const mine = s.running.filter((j) => j.agent === a.id);
+				const mine = s.working.get(a.id) ?? [];
 				const asks = mine.some((j) => j.asking);
 				const on = mine.length > 0;
 				T = on ? PLAIN : tint;
@@ -5057,7 +5068,11 @@ export default defineView((host: ViewHost) => {
 		followButton.setAttribute("aria-pressed", String(on));
 	};
 	setFollow(true);
-	const ro = new ResizeObserver(() => (size = { w: root.clientWidth, h: root.clientHeight }));
+	let changed = true;
+	const ro = new ResizeObserver(() => {
+		size = { w: root.clientWidth, h: root.clientHeight };
+		changed = true;
+	});
 	ro.observe(root);
 
 	const toShop = (e: MouseEvent) => {
@@ -5134,7 +5149,7 @@ export default defineView((host: ViewHost) => {
 			...s.agents.map((a) => {
 				const li = document.createElement("li");
 				li.dataset.agent = a.id;
-				const mine = s.running.filter((w) => w.agent === a.id);
+				const mine = s.working.get(a.id) ?? [];
 				const has = [a.mcp.length ? `MCP servers: ${a.mcp.join(", ")}` : "", a.skills.length ? `skills: ${a.skills.join(", ")}` : "", a.schedules.length ? `schedules: ${a.schedules.join(", ")}` : "", a.conversations?.length > 1 ? `${a.conversations.length} conversations, ${a.conversations.filter((c) => c.branchOf !== undefined).length} of them branches` : "", ...s.boards.filter((b) => b.agent === a.id && b.open + b.taken + b.blocked > 0).map((b) => `a board with ${b.done} of ${b.open + b.taken + b.done + b.failed + b.blocked} tasks done${b.blocked ? `, ${b.blocked} waiting for your answer` : ""}`)].filter(Boolean).join("; ");
 				li.textContent = `${a.id}, ${a.mode} mode${a.main ? ", the main agent, Santa, under the roof" : ""}: ${mine.length ? `${mine.length} task${mine.length === 1 ? "" : "s"} running` : "idle"}${has ? `. ${has}` : ""}`;
 				const ul = document.createElement("ul");
@@ -5149,9 +5164,15 @@ export default defineView((host: ViewHost) => {
 			}),
 		);
 	};
-	say(nowOf(host.state()));
-	const stopWords = host.on("state", (s) => say(nowOf(s)));
-	const stopHearing = host.on("happening", (h) => shop.hear(h, nowOf(host.state()), Date.now()));
+	// Index each snapshot once, not on every animation frame and every tool event.
+	let snapshot = nowOf(host.state());
+	say(snapshot);
+	const stopWords = host.on("state", (s) => {
+		snapshot = nowOf(s);
+		changed = true;
+		say(snapshot);
+	});
+	const stopHearing = host.on("happening", (h) => shop.hear(h, snapshot, Date.now()));
 
 	/** What the pointer is over, in a few lines. */
 	const tipOf = (s: Now, now: number): string[] => {
@@ -5198,7 +5219,7 @@ export default defineView((host: ViewHost) => {
 			const goal = c.filter((x) => x.goal === "active").length;
 			return wrap(`${c.length} conversation${c.length === 1 ? "" : "s"}${br ? `, ${br} branch${br === 1 ? "" : "es"}` : ""}${wt ? `, ${wt} in a worktree` : ""}${goal ? `, ${goal} with a goal` : ""}`, 190);
 		}
-		const mine = s.running.filter((x) => x.agent === a.id).length;
+		const mine = s.working.get(a.id)?.length ?? 0;
 		return [`${a.id} · ${a.mode} mode${a.main ? " · the main agent, Santa" : ""}`, mine ? `${mine} task${mine === 1 ? "" : "s"} running` : "idle", ...(a.sources.length ? wrap(`listens to ${a.sources.join(", ")}`, 190) : [])];
 	};
 
@@ -5211,24 +5232,23 @@ export default defineView((host: ViewHost) => {
 	// One frame, then sleep until the next is due: the page is not woken up at the screen's rate for nothing.
 	let timer = 0;
 	const tick = (t: number) => {
-		try {
-			draw();
-		} finally {
-			timer = window.setTimeout(() => (id = requestAnimationFrame(tick)), Math.max(0, wait - (performance.now() - t)));
-		}
+		draw();
+		timer = window.setTimeout(() => (id = requestAnimationFrame(tick)), Math.max(0, wait - (performance.now() - t)));
 	};
 	const draw = () => {
 		if (!size.w || !size.h) return;
 		const now = Date.now();
-		const state = host.state();
-		const s = nowOf(state);
-		const sel = state.selected;
+		const s = snapshot;
+		const sel = host.state().selected;
 		const focus: Hit = sel ? ("agent" in sel ? { k: "agent", id: sel.agent } : "work" in sel ? { k: "work", id: sel.work } : undefined) : undefined;
 		const dpr = window.devicePixelRatio || 1;
 		// On a screen with two pixels to a point, half a step is still a whole pixel.
 		shop.zoomStep = dpr >= 2 ? 0.5 : 1;
-		shop.layout(s, size);
-		shop.sync(s, now);
+		if (changed) {
+			shop.layout(s, size);
+			shop.sync(s, now);
+			changed = false;
+		}
 		shop.step(s, now, size, { focus, follow });
 		if (!follow && snapAt && now > snapAt) {
 			const st = shop.zoomStep;
@@ -5386,7 +5406,7 @@ export default defineView((host: ViewHost) => {
 		// On top: the hour and how much goes on; the key; what the pointer is over.
 		const time = clock();
 		const asks = s.running.filter((j) => j.asking).length;
-		const atWork = new Set(s.running.map((j) => j.agent)).size;
+		const atWork = s.working.size;
 		const hud = `${String(time.getHours()).padStart(2, "0")}:${String(time.getMinutes()).padStart(2, "0")}  ${atWork ? `${atWork} working` : "all idle"}`;
 		const hw = widthOf(hud) + 8;
 		slab(3, 3, hw + 2, 13, INK, 3);

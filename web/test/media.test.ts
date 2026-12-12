@@ -79,7 +79,8 @@ test("media: a listed path comes to the page as its bytes and kind, fetched with
 test("media: a path outside the rules is refused before anything is asked of the daemon", async () => {
 	const c = await ready();
 	const before = daemon.seen.length;
-	const bad = ["/agents", "/events/stream?topic=%23", "/media/tool/a/b", "/tasks/x/images/1", "/agents/main/message", "//evil.example/x", "https://evil.example/media/tool/t1", "/media/tool/t1\r\nX-Evil: 1", "/media/tool/t1#x"];
+	// Use a distinct topic so the bridge's legitimate startup stream can't match this probe.
+	const bad = ["/agents", "/events/stream?topic=media", "/media/tool/a/b", "/tasks/x/images/1", "/agents/main/message", "//evil.example/x", "https://evil.example/media/tool/t1", "/media/tool/t1\r\nX-Evil: 1", "/media/tool/t1#x"];
 	for (const target of bad) await assert.rejects(c.page.media(target), target);
 	// The stand-in daemon is shared with the other tests of this file, whose event streams may ask it meanwhile: only these paths must not have reached it.
 	const asked = daemon.seen.slice(before).map((x) => x.url);

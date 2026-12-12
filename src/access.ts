@@ -65,7 +65,7 @@ export class Denials {
 	private starting?: Promise<boolean>;
 	private starts = 0;
 	private seen = new Map<string, Denial[]>();
-	private marks = new Map<string, () => void>();
+	private marks = new Map<string, (seen?: boolean) => void>();
 	/** Commands that have a tag and have not been collected: while there is one, the reader stays. */
 	private open = new Set<string>();
 	private idle?: NodeJS.Timeout;
@@ -97,10 +97,12 @@ export class Denials {
 
 	/** What the sandbox refused the command with this tag. Call it once, after the command has ended. */
 	async collect(tag: string): Promise<Denial[]> {
-		if (this.state === "ready") await this.mark(tag, 1500);
-		const got = this.seen.get(tag) ?? [];
-		this.drop(tag);
-		return got;
+		try {
+			if (this.state === "ready") await this.mark(tag, 1500);
+			return this.seen.get(tag) ?? [];
+		} finally {
+			this.drop(tag);
+		}
 	}
 
 	/** A command whose refusals nobody will ask for. */
@@ -121,13 +123,15 @@ export class Denials {
 		this.state = "off";
 		clearTimeout(this.idle);
 		this.end();
+		this.open.clear();
+		this.seen.clear();
 	}
 
 	private end(): void {
 		const child = this.child;
 		this.child = undefined;
+		// EOF lets KEEP's EXIT trap reap the log reader. Killing its shell can leave the reader running.
 		child?.stdin?.end();
-		child?.kill();
 		for (const done of [...this.marks.values()]) done();
 	}
 
@@ -146,31 +150,28 @@ export class Denials {
 			return false;
 		}
 		this.child = child;
-		let alive = true;
 		let buf = "";
 		child.stdin?.on("error", () => {});
-		child.stdout?.on("data", (d: Buffer) => {
-			buf += d.toString("utf8");
+		child.stdout?.setEncoding("utf8").on("data", (d: string) => {
+			if (this.child !== child) return;
+			buf += d;
 			for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
 				this.line(buf.slice(0, i));
 				buf = buf.slice(i + 1);
 			}
 		});
 		const gone = () => {
-			if (!alive) return;
-			alive = false;
-			if (this.child === child) {
-				this.child = undefined;
-				// The reader can end for reasons of its own. The next command starts it again, a few times.
-				if (this.state === "ready") this.state = "idle";
-			}
+			// An idle reader may finish closing after the next reader has already started.
+			if (this.child !== child) return;
+			this.child = undefined;
+			if (this.state === "ready") this.state = "idle";
 			for (const done of [...this.marks.values()]) done();
 		};
 		child.on("error", gone);
 		child.on("close", gone);
 		// The reader says nothing when it has begun to read. A mark that comes back does.
-		for (let i = 0; i < 40 && alive && this.state === "idle"; i++) {
-			if (await this.mark("", 150)) {
+		for (let i = 0; i < 40 && this.child === child && this.state === "idle"; i++) {
+			if ((await this.mark("", 150)) && this.child === child) {
 				this.state = "ready";
 				this.starts = 0;
 				return true;
@@ -190,18 +191,17 @@ export class Denials {
 		const argv = this.tools.mark(tag, about);
 		if (!argv) return Promise.resolve(false);
 		return new Promise((resolve) => {
-			let over = false;
-			const done = (ok = false) => {
-				if (over) return;
-				over = true;
+			let marker: ChildProcess | undefined;
+			const done = (seen = false) => {
+				if (!this.marks.delete(tag)) return;
 				clearTimeout(timer);
-				this.marks.delete(tag);
-				resolve(ok);
+				if (!seen) marker?.kill("SIGKILL");
+				resolve(seen);
 			};
 			const timer = setTimeout(done, ms);
-			this.marks.set(tag, () => done(this.seen.delete(tag)));
+			this.marks.set(tag, done);
 			try {
-				spawn(argv[0], argv.slice(1), { stdio: "ignore" }).on("error", () => done());
+				marker = spawn(argv[0], argv.slice(1), { stdio: "ignore" }).on("error", () => done());
 			} catch {
 				done();
 			}
@@ -219,13 +219,16 @@ export class Denials {
 		if (typeof message !== "string") return;
 		const lines = message.trim().split("\n");
 		const tag = lines.at(-1)!.trim();
-		if (!tag.startsWith(`${this.base}:`)) return;
+		const mark = this.marks.get(tag);
+		if (mark) return mark(true);
+		// Late reports (including those replayed by a restarted reader) must not recreate a dropped tag.
+		if (!this.open.has(tag)) return;
 		const m = /Sandbox: (.+?)\(\d+\) deny\(\d+\) (\S+)(?: (.*))?$/.exec(lines[0]);
-		if (this.seen.size > 500) this.seen.delete(this.seen.keys().next().value!);
+		if (!m) return;
+		if (!this.seen.has(tag) && this.seen.size >= 500) this.seen.delete(this.seen.keys().next().value!);
 		const list = this.seen.get(tag) ?? [];
-		if (m && list.length < 400) list.push({ process: m[1], op: m[2], target: (m[3] ?? "").trim() });
+		if (list.length < 400) list.push({ process: m[1], op: m[2], target: (m[3] ?? "").trim() });
 		this.seen.set(tag, list);
-		this.marks.get(tag)?.();
 	}
 }
 
@@ -578,11 +581,27 @@ export function reaches(command: string, where: { cwd: string; shellHome: string
 		const args = simple.filter((w) => !w.redirect);
 		const first = firstVerb(args).index;
 		const verb = path.basename(args[first]?.text ?? "");
-		const named: Array<{ reach: Reach; redirect: boolean }> = [];
+		const last = WRITES_LAST.has(verb) ? args.slice(first + 1).filter((w) => !w.text.startsWith("-")).at(-1) : undefined;
+		let gitOptions = false;
+		let outputNext = false;
 		for (const w of simple) {
-			if (!w.redirect && w === args[first]) continue;
-			// "--output=/a/b" names /a/b.
-			let text = w.redirect ? w.text : (/^--?[A-Za-z][\w-]*=(.+)$/.exec(w.text)?.[1] ?? w.text);
+			if (w === args[first]) {
+				gitOptions = verb === "git";
+				continue;
+			}
+			let write = w.redirect || w === last || WRITES_ALL.has(verb);
+			let text = w.text;
+			if (!w.redirect) {
+				if (gitOptions) {
+					write ||= outputNext || text.startsWith("--output=");
+					outputNext = text === "--output";
+					if (text === "--") gitOptions = false;
+				}
+				if (verb === "dd" && /^(if|of)=/.test(text)) {
+					write = text.startsWith("of=");
+					text = text.slice(3);
+				} else text = /^--?[A-Za-z][\w-]*=(.+)$/.exec(text)?.[1] ?? text;
+			}
 			// Windows: a drive's path (C:\\x, C:/x, /c/x) is read with Windows' rules.
 			const win = WINDOWS ? windowsPath(text) : undefined;
 			if (win) {
@@ -591,7 +610,7 @@ export function reaches(command: string, where: { cwd: string; shellHome: string
 				const rest = (cut < 0 ? parts : parts.slice(0, cut)).join("\\");
 				// The root of a drive alone is as "/" is: nothing in particular.
 				if (/^[A-Za-z]:\\?$/.test(rest)) continue;
-				named.push({ reach: { path: path.normalize(rest).replace(/(.)\\+$/, "$1"), write: w.redirect || WRITES_ALL.has(verb), text: w.text }, redirect: w.redirect });
+				out.push({ path: path.normalize(rest).replace(/(.)\\+$/, "$1"), write, text: w.text });
 				continue;
 			}
 			let home = false;
@@ -603,7 +622,7 @@ export function reaches(command: string, where: { cwd: string; shellHome: string
 			} else if (namedTilde) {
 				home = true;
 				text = text.slice(namedTilde.length).replace(/^\//, "");
-			} else if (/(^|\/)\.\.(\/|$)/.test(text)) text = path.join(where.cwd, text);
+			} else if (/(^|\/)\.\.(\/|$)/.test(text)) text = path.resolve(where.cwd, text);
 			// A name without a folder lies where the command starts: only asked for where what is in the
 			// agent's own folders counts (its memory and instructions, `ownWrites` in src/agents.ts).
 			else if (!text.startsWith("/")) {
@@ -617,15 +636,10 @@ export function reaches(command: string, where: { cwd: string; shellHome: string
 			if (!home && (rest === "" || rest === "/")) continue;
 			const full = (home ? path.join(where.shellHome, rest) : path.normalize(rest)).replace(/(.)\/+$/, "$1");
 			if (full.startsWith("/dev/") || full === "/dev" || full.startsWith("/proc/")) continue;
-			const reach: Reach = { path: full, write: w.redirect || WRITES_ALL.has(verb), text: w.text };
+			const reach: Reach = { path: full, write, text: w.text };
 			if (home) reach.owner = path.join(where.ownerHome, rest).replace(/(.)\/+$/, "$1");
-			named.push({ reach, redirect: w.redirect });
+			out.push(reach);
 		}
-		// "cp a b" writes b: the last thing it is given, if that is one of the paths.
-		const target = WRITES_LAST.has(verb) ? args.slice(first + 1).filter((w) => !w.text.startsWith("-")).at(-1) : undefined;
-		const last = target ? named.find((x) => !x.redirect && x.reach.text === target.text) : undefined;
-		if (last) last.reach.write = true;
-		out.push(...named.map((x) => x.reach));
 	}
 	// One entry a path; a write counts for the path.
 	const by = new Map<string, Reach>();

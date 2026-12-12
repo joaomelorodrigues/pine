@@ -1,11 +1,19 @@
 // The page's bridge on `window.pine`: its parent is the web bridge, and only its parent is heard.
+import type { ServiceState } from "../../desktop/src/bridge.ts";
 import { frameBridge, MEDIA_BASE } from "./frame-bridge.ts";
 import { installMedia, mediaUrls } from "./page-media.ts";
 import { keptStorage } from "./page-storage.ts";
 
 const pine = frameBridge(window.parent, window);
 window.pine = pine;
-installMedia(window, mediaUrls({ base: MEDIA_BASE, media: pine.media, createObjectURL: (blob) => URL.createObjectURL(blob), revokeObjectURL: (url) => URL.revokeObjectURL(url) }));
+const urls = mediaUrls({ base: MEDIA_BASE, media: pine.media, createObjectURL: (blob) => URL.createObjectURL(blob), revokeObjectURL: (url) => URL.revokeObjectURL(url) });
+installMedia(window, urls);
+// Media paths contain no machine name. The same task id or file path can mean different bytes there.
+let host: string | undefined;
+pine.onService((state: ServiceState) => {
+	if (state.host !== host) urls.clear();
+	host = state.host;
+});
 
 // Under its opaque origin the page has no Web Storage: reading `localStorage` throws. What the
 // page keeps there (the side bar's width, what is folded) is kept by the web bridge with the

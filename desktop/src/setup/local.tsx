@@ -59,6 +59,7 @@ class Local extends Model {
 	}
 
 	choose(chosen: Chosen, ctx: SetupContext): void {
+		if (this.busy) return;
 		this.chosen = chosen;
 		this.error = undefined;
 		this.needs = undefined;
@@ -82,13 +83,17 @@ class Local extends Model {
 				for (let n = 2; taken.has(name); n++) name = `${c.id}-${n}`;
 				models = (await api.addModelServer({ name, url: c.url, key: c.key, context: c.context })).models;
 			}
+			// Back can leave this branch while the model server is answering.
+			if (this.chosen !== c) return;
 			if (c.mcp) await api.addMcp("pinecone", { url: c.mcp });
+			if (this.chosen !== c) return;
 			// Said once it is added: an address that answered nothing is no answer.
 			ctx.said(WHICH, c.answer);
 			this.added = models;
 			this.needs = undefined;
 			await ctx.changed();
 		} catch (e) {
+			if (this.chosen !== c) return;
 			// What it still needs, as the daemon says it (`locked`, `unsized`), never read from its words:
 			// a key it refused asks for the key again, with what it said.
 			const text = errText(e);
@@ -99,8 +104,10 @@ class Local extends Model {
 			} else if (data?.unsized) this.needs = "context";
 			else this.error = text;
 		} finally {
-			this.busy = false;
-			this.touch();
+			if (this.chosen === c) {
+				this.busy = false;
+				this.touch();
+			}
 		}
 	}
 
@@ -168,6 +175,7 @@ function AskCard({ title, about, field, label, help, secret, button, onSend, onB
 	useHostedCard(HOSTED[field]);
 	return (
 		<FieldCard
+			key={field}
 			data-card="setup-local"
 			title={title}
 			about={about}
@@ -193,10 +201,7 @@ function Card({ ctx }: { ctx: SetupContext }) {
 	useEffect(() => {
 		if (!local.found) void local.look();
 	}, []);
-	const back = () => {
-		local.stop();
-		ctx.back();
-	};
+	const back = ctx.back;
 	// Added, and pine chose no model by itself: the choice is the owner's, among the server's. Once a model answers, the engine goes on.
 	if (local.added && chosen && !local.busy && !local.needs && !local.error)
 		return (

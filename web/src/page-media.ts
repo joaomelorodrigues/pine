@@ -5,12 +5,15 @@
 // (`media` of host.ts), and the page makes its own object URL of them, which its policy allows
 // (`blob:` in img-src and media-src).
 
+import { MEDIA_MAX } from "./protocol.ts";
+
 type Media = { type: string; bytes: Uint8Array };
+type Entry = { url: string; size: number };
 
 /** The most object URLs kept at once: the browser's view asks for a new picture several times a second. */
 const KEPT = 64;
 
-/** Media addresses turned into object URLs, each made once while it is among the last `KEPT`. */
+/** Requests for the same address share a download. Only completed URLs count toward the cache limits. */
 export function mediaUrls(deps: {
 	base: string;
 	media(target: string): Promise<Media>;
@@ -18,8 +21,43 @@ export function mediaUrls(deps: {
 	revokeObjectURL(url: string): void;
 }) {
 	const prefix = `${deps.base}/`;
-	const made = new Map<string, Promise<string | undefined>>();
+	const pending = new Map<string, Promise<string | undefined>>();
+	const made = new Map<string, Entry>();
+	let size = 0;
+	// Several downloads can finish in one turn. Give the elements a chance to start loading
+	// their URLs before revoking any that fell out of the cache in that same turn.
+	const evicted: string[] = [];
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const revoke = () => {
+		timer = undefined;
+		for (const url of evicted) deps.revokeObjectURL(url);
+		evicted.length = 0;
+	};
+	const trim = () => {
+		while (made.size > KEPT || size > MEDIA_MAX) {
+			const [src, entry] = made.entries().next().value!;
+			made.delete(src);
+			size -= entry.size;
+			evicted.push(entry.url);
+		}
+		if (evicted.length) timer ??= setTimeout(revoke, 0);
+	};
+	const download = async (src: string) => {
+		try {
+			return await deps.media(src.slice(deps.base.length));
+		} catch {
+			return undefined;
+		}
+	};
 	return {
+		clear() {
+			pending.clear();
+			for (const entry of made.values()) evicted.push(entry.url);
+			made.clear();
+			size = 0;
+			clearTimeout(timer);
+			revoke();
+		},
 		/** Whether an address is one of the daemon's media. */
 		handles: (src: string) => src.startsWith(prefix),
 		/** The object URL for a media address; none when the bridge refused it or it could not be had. */
@@ -28,20 +66,23 @@ export function mediaUrls(deps: {
 			if (known) {
 				made.delete(src);
 				made.set(src, known);
-				return known;
+				return Promise.resolve(known.url);
 			}
-			const url = deps.media(src.slice(deps.base.length)).then(
-				(m) => deps.createObjectURL(new Blob([m.bytes as Uint8Array<ArrayBuffer>], { type: m.type })),
-				() => undefined,
-			);
-			made.set(src, url);
-			url.then((u) => u === undefined && made.get(src) === url && made.delete(src));
-			while (made.size > KEPT) {
-				const [oldest, gone] = made.entries().next().value!;
-				made.delete(oldest);
-				void gone.then((u) => u && deps.revokeObjectURL(u));
-			}
-			return url;
+			const running = pending.get(src);
+			if (running) return running;
+			const request = download(src).then((m) => {
+				if (pending.get(src) !== request) return undefined;
+				pending.delete(src);
+				if (!m) return undefined;
+				const blob = new Blob([m.bytes as Uint8Array<ArrayBuffer>], { type: m.type });
+				const url = deps.createObjectURL(blob);
+				made.set(src, { url, size: blob.size });
+				size += blob.size;
+				trim();
+				return url;
+			}).catch(() => undefined);
+			pending.set(src, request);
+			return request;
 		},
 	};
 }
@@ -53,7 +94,8 @@ export function mediaUrls(deps: {
  * runs) when there is none. Any other address is set as it is.
  */
 export function installMedia(win: Window & typeof globalThis, urls: ReturnType<typeof mediaUrls>): void {
-	const asked = new WeakMap<Element, string>();
+	// A host change can give the same path new bytes. Only the latest request may set src.
+	const asked = new WeakMap<Element, Promise<string | undefined>>();
 	let broken: string | undefined;
 	const setters = new Map<object, (this: Element, value: string) => void>();
 	for (const proto of [win.HTMLImageElement.prototype, win.HTMLMediaElement.prototype, win.HTMLSourceElement.prototype]) {
@@ -75,9 +117,11 @@ export function installMedia(win: Window & typeof globalThis, urls: ReturnType<t
 			asked.delete(el);
 			return set.call(el, value);
 		}
-		asked.set(el, value);
-		void urls.resolve(value).then((url) => {
-			if (asked.get(el) !== value) return;
+		const request = urls.resolve(value);
+		asked.set(el, request);
+		void request.then((url) => {
+			if (asked.get(el) !== request) return;
+			asked.delete(el);
 			set.call(el, url ?? (broken ??= win.URL.createObjectURL(new win.Blob([], { type: "image/png" }))));
 		});
 	};

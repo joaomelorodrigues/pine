@@ -14,7 +14,7 @@ import { bumpOf, nextVersion, previewOf } from "./version.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const dry = process.argv.includes("--dry-run");
-const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...opts }).trim();
+const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 }).trim();
 const attempt = (cmd, args) => {
 	try {
 		return run(cmd, args);
@@ -23,23 +23,36 @@ const attempt = (cmd, args) => {
 	}
 };
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-/** The messages of the commits since the last release. Without its tag, all of them. */
-function messagesSince(tag) {
-	const range = tag && attempt("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}`]) ? [`${tag}..HEAD`] : [];
-	return attempt("git", ["log", "--format=%B%n--", ...range]) ?? "";
+// npm run gives us the CLI directly, including on Windows where npm.cmd needs a shell.
+const cli = process.env.npm_execpath;
+const npm = (args, opts) => cli && path.basename(cli).toLowerCase() === "npm-cli.js" ? execFileSync(process.execPath, [cli, ...args], opts) : execFileSync("npm", args, opts);
+
+/** Read the stable version and all preview numbers together. Only a missing package means a first release. */
+function registryVersions() {
+	let raw;
+	try {
+		raw = npm(["view", pkg.name, "version", "versions", "--tag=latest", "--json"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+	} catch (e) {
+		if (/^npm (?:error|ERR!) code E404$/im.test(e.stderr)) return { versions: [] };
+		throw e;
+	}
+	const { version, versions } = JSON.parse(raw);
+	const all = [versions].flat();
+	if (!version || !all.includes(version)) throw new Error(`npm did not return the latest version of ${pkg.name}.`);
+	return { version, versions: all };
 }
 
-if (/\[skip release\]/i.test(attempt("git", ["log", "-1", "--format=%B"]) ?? "")) {
+if (/\[skip release\]/i.test(run("git", ["log", "-1", "--format=%B"]))) {
 	console.log("The last commit says [skip release]; nothing is published.");
 	process.exit(0);
 }
-const preview = process.argv.includes("--next") || (process.env.GITHUB_REF_NAME ?? attempt("git", ["rev-parse", "--abbrev-ref", "HEAD"])) === "next";
-// What npm hands out as the latest: the last release, never a preview.
-const published = attempt("npm", ["view", pkg.name, "version"]);
-const release = nextVersion(published, pkg.version, published ? bumpOf(messagesSince(`v${published}`)) : "patch");
-/** Every version npm has, previews included. (One version alone comes back as a text, not a list.) */
-const all = () => [JSON.parse(attempt("npm", ["view", pkg.name, "versions", "--json"]) ?? "[]")].flat();
-const version = preview ? previewOf(release.version, all()) : release.version;
+const preview = process.argv.includes("--next") || (process.env.GITHUB_REF_NAME ?? run("git", ["rev-parse", "--abbrev-ref", "HEAD"])) === "next";
+const { version: published, versions } = registryVersions();
+const stableTag = published && run("git", ["tag", "--list", `v${published}`]);
+// Without a local tag, count all commits. A failed git log must not turn a feature release into a patch.
+const messages = published ? run("git", ["log", "--format=%B%n--", ...(stableTag ? [`${stableTag}..HEAD`] : [])]) : "";
+const release = nextVersion(published, pkg.version, bumpOf(messages));
+const version = preview ? previewOf(release.version, versions) : release.version;
 console.log(`${pkg.name}: ${published ?? "not published yet"} -> ${version} (${preview ? `a preview of ${release.version}: ${release.why}` : release.why})`);
 
 execFileSync(process.execPath, [path.join(root, "scripts", "build.mjs")], { cwd: root, stdio: "inherit", env: { ...process.env, PINE_VERSION: version } });
@@ -48,7 +61,7 @@ execFileSync(process.execPath, [path.join(root, "scripts", "build.mjs")], { cwd:
 // in the GitHub workflow the package is set up for; on your own machine it is your npm login.
 const env = { ...process.env };
 if (process.env.NPM_TOKEN) env.NODE_AUTH_TOKEN = process.env.NPM_TOKEN;
-execFileSync("npm", ["publish", "./build", "--access", "public", ...(preview ? ["--tag", "next"] : []), ...(dry ? ["--dry-run"] : [])], { cwd: root, stdio: "inherit", env });
+npm(["publish", "./build", "--access", "public", ...(preview ? ["--tag", "next"] : []), ...(dry ? ["--dry-run"] : [])], { cwd: root, stdio: "inherit", env });
 if (dry) {
 	console.log(`Dry run: ${pkg.name}@${version} was built and checked, not published.`);
 	process.exit(0);
@@ -58,7 +71,6 @@ if (dry) {
 const tag = `v${version}`;
 if (process.env.GITHUB_ACTIONS) {
 	// A release's notes say what changed since the release before it, not since the last preview.
-	const stableTag = published && attempt("git", ["rev-parse", "--verify", "--quiet", `refs/tags/v${published}`]) ? `v${published}` : undefined;
 	const since = !preview && stableTag ? ["--notes-start-tag", stableTag] : [];
 	// Collect PR media for the commits entering this release (or this preview since the previous tag).
 	const mediaSince = !preview ? stableTag : (attempt("git", ["describe", "--tags", "--abbrev=0", "HEAD~1"]) ?? stableTag);

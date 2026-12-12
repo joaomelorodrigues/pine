@@ -368,17 +368,9 @@ export function rollLog(file: string, capMb: number): boolean {
 			} catch {}
 			throw e;
 		}
-		const sfd = fs.openSync(fresh, "r");
-		const dfd = fs.openSync(file, "w", 0o600);
 		try {
-			let n: number;
-			while ((n = fs.readSync(sfd, buf, 0, buf.length, null)) > 0) {
-				let off = 0;
-				while (off < n) off += fs.writeSync(dfd, buf, off, n - off);
-			}
+			fs.copyFileSync(fresh, file);
 		} finally {
-			fs.closeSync(sfd);
-			fs.closeSync(dfd);
 			try {
 				fs.unlinkSync(fresh);
 			} catch {}
@@ -425,8 +417,31 @@ function writeTrashMeta(file: string, meta: TrashMeta): void {
 	}
 	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
 	const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
-	fs.writeFileSync(tmp, JSON.stringify(meta, null, 2) + "\n", { mode: 0o600 });
-	fs.renameSync(tmp, file);
+	try {
+		fs.writeFileSync(tmp, JSON.stringify(meta, null, 2) + "\n", { mode: 0o600 });
+		fs.renameSync(tmp, file);
+	} catch (e) {
+		try {
+			fs.unlinkSync(tmp);
+		} catch {}
+		throw e;
+	}
+}
+
+/** Read after the move or deletion: another agent may have used the same manifest while we waited. */
+function forgetTrash(file: string, agent: string, rels: string[]): void {
+	const meta = readTrashMeta(file);
+	const removed = new Set(rels.map((rel) => `${agent}/${rel}`));
+	let changed = false;
+	for (const key of Object.keys(meta)) {
+		for (let p = key; p.includes("/"); p = p.slice(0, p.lastIndexOf("/"))) {
+			if (!removed.has(p)) continue;
+			delete meta[key];
+			changed = true;
+			break;
+		}
+	}
+	if (changed) writeTrashMeta(file, meta);
 }
 
 /** Rename with cross-device fallback (when an agent's workspace is on another volume than pine's home). */
@@ -475,7 +490,7 @@ function splitName(name: string, isDir: boolean): [string, string] {
  * nothing conflicts, or appends ` 2`, ` 3`, ... like macOS Trash. Never nests a newly trashed file
  * inside an already-tracked trashed folder.
  */
-function uniqueTrashRel(agentTrash: string, rel: string, agentId: string, isDir: boolean, meta: TrashMeta): string {
+function uniqueTrashRel(agentTrash: string, rel: string, agentId: string, isDir: boolean, meta: TrashMeta, parents = trashParents(meta)): string {
 	const parts = rel.split("/");
 	// If any ancestor is already a tracked trashed item or exists as a non-directory, disambiguate that ancestor.
 	for (let i = 0; i < parts.length - 1; i++) {
@@ -505,8 +520,7 @@ function uniqueTrashRel(agentTrash: string, rel: string, agentId: string, isDir:
 	const prefix = `${agentId}/`;
 	const conflicts = (cand: string): boolean => {
 		const key = `${prefix}${cand}`;
-		if (key in meta) return true;
-		if (Object.keys(meta).some((k) => k.startsWith(`${key}/`))) return true;
+		if (key in meta || parents.has(key)) return true;
 		try {
 			fs.lstatSync(path.join(agentTrash, cand));
 			return true;
@@ -521,6 +535,17 @@ function uniqueTrashRel(agentTrash: string, rel: string, agentId: string, isDir:
 		candidate = dir ? `${dir}/${numbered}` : numbered;
 		if (!conflicts(candidate)) return candidate;
 	}
+}
+
+/** Index occupied parents once per batch instead of scanning the manifest for each candidate. */
+function trashParents(meta: TrashMeta): Set<string> {
+	const parents = new Set<string>();
+	for (const key of Object.keys(meta)) addParents(parents, key);
+	return parents;
+}
+
+function addParents(parents: Set<string>, key: string): void {
+	for (let i = key.lastIndexOf("/"); i > 0; i = key.lastIndexOf("/", i - 1)) parents.add(key.slice(0, i));
 }
 
 /**
@@ -559,26 +584,37 @@ export async function toTrash(trashBase: string, agentId: string, workspace: str
 	if (!fs.lstatSync(agentTrash).isDirectory()) throw new Error(`${agentTrash} is not a folder; nothing was moved`);
 	const mfile = metaPath(realTrash, opts.metaFile);
 	const meta = readTrashMeta(mfile);
-	const moved: Array<{ src: string; dst: string; rel: string; original: string }> = [];
+	const parents = trashParents(meta);
+	const moved: Array<{ src: string; dst: string; rel: string; key: string }> = [];
 	for (const t of targets) {
 		const original = relOf(base, t);
 		const isDir = fs.lstatSync(t).isDirectory();
-		const rel = uniqueTrashRel(agentTrash, original, agentId, isDir, meta);
-		meta[`${agentId}/${rel}`] = { at: now, original };
-		moved.push({ src: t, dst: path.join(agentTrash, rel), rel, original });
+		const rel = uniqueTrashRel(agentTrash, original, agentId, isDir, meta, parents);
+		const key = `${agentId}/${rel}`;
+		meta[key] = { at: now, original };
+		addParents(parents, key);
+		moved.push({ src: t, dst: path.join(agentTrash, rel), rel, key });
 	}
 	const pairs = moved.flatMap((m) => [m.src, m.dst]);
 	const script = 'set -e; while [ $# -gt 1 ]; do mkdir -p -- "$(dirname -- "$2")"; mv -- "$1" "$2"; shift 2; done';
-	if (helperArgv([base, agentTrash])) {
-		// In batches: a released folder can be thousands of files, more than one command line holds.
-		for (let i = 0; i < pairs.length; i += 400) {
-			const done = await boxed([base, agentTrash], [bin("sh"), "-c", script, "sh", ...pairs.slice(i, i + 400)])!;
-			if (done.code !== 0) throw new Error(done.err.trim().split("\n")[0] || `the helper ended with ${done.code}`);
+	let complete = false;
+	try {
+		if (helperArgv([base, agentTrash])) {
+			// In batches: a released folder can be thousands of files, more than one command line holds.
+			for (let i = 0; i < pairs.length; i += 400) {
+				const done = await boxed([base, agentTrash], [bin("sh"), "-c", script, "sh", ...pairs.slice(i, i + 400)])!;
+				if (done.code !== 0) throw new Error(done.err.trim().split("\n")[0] || `the helper ended with ${done.code}`);
+			}
+		} else {
+			for (const m of moved) moveSync(m.src, m.dst);
 		}
-	} else {
-		for (const m of moved) moveSync(m.src, m.dst);
+		complete = true;
+	} finally {
+		// Keep the original names even when a later move in the batch failed.
+		const latest = readTrashMeta(mfile);
+		for (const { key, dst } of moved) if (complete || fs.lstatSync(dst, { throwIfNoEntry: false })) latest[key] = meta[key];
+		writeTrashMeta(mfile, latest);
 	}
-	writeTrashMeta(mfile, meta);
 	return moved.map((m) => m.rel);
 }
 
@@ -716,9 +752,7 @@ export async function restoreSessionFromTrash(
 		}
 	}
 	await removeAll(agentTrash, [src]);
-	const key = `${agentId}/${normRel}`;
-	for (const k of Object.keys(meta)) if (k === key || k.startsWith(`${key}/`)) delete meta[k];
-	writeTrashMeta(mfile, meta);
+	forgetTrash(mfile, agentId, [normRel]);
 	pruneEmptyUp(path.dirname(src), agentTrash);
 	removeIfEmpty(agentTrash);
 	return { restored: entry.original, tasks };
@@ -877,9 +911,7 @@ export async function restoreFromTrash(trashBase: string, agentId: string, rel: 
 	} else {
 		moveSync(src, dest);
 	}
-	const key = `${agentId}/${normRel}`;
-	for (const k of Object.keys(meta)) if (k === key || k.startsWith(`${key}/`)) delete meta[k];
-	writeTrashMeta(mfile, meta);
+	forgetTrash(mfile, agentId, [normRel]);
 	pruneEmptyUp(path.dirname(src), agentTrash);
 	removeIfEmpty(agentTrash);
 	return { restored: original };
@@ -894,17 +926,7 @@ export async function deleteFromTrash(trashBase: string, agentId: string, rel: s
 	const normRel = relOf(agentTrash, full);
 	const freed = (await sizeOf(full)).bytes;
 	await removeAll(agentTrash, [full]);
-	const mfile = metaPath(realTrash, metaFile);
-	const meta = readTrashMeta(mfile);
-	const key = `${agentId}/${normRel}`;
-	let changed = false;
-	for (const k of Object.keys(meta)) {
-		if (k === key || k.startsWith(`${key}/`)) {
-			delete meta[k];
-			changed = true;
-		}
-	}
-	if (changed) writeTrashMeta(mfile, meta);
+	forgetTrash(metaPath(realTrash, metaFile), agentId, [normRel]);
 	pruneEmptyUp(path.dirname(full), agentTrash);
 	removeIfEmpty(agentTrash);
 	return { freed };
@@ -923,20 +945,8 @@ export async function emptyTrash(trashBase: string, agentId: string, days: numbe
 		return 0;
 	}
 	await removeAll(agentTrash, going.map((t) => t.path));
-	const mfile = metaPath(realTrash, metaFile);
-	const meta = readTrashMeta(mfile);
-	let changed = false;
-	for (const g of going) {
-		const key = `${agentId}/${g.rel}`;
-		for (const k of Object.keys(meta)) {
-			if (k === key || k.startsWith(`${key}/`)) {
-				delete meta[k];
-				changed = true;
-			}
-		}
-		pruneEmptyUp(path.dirname(g.path), agentTrash);
-	}
-	if (changed) writeTrashMeta(mfile, meta);
+	forgetTrash(metaPath(realTrash, metaFile), agentId, going.map((g) => g.rel));
+	for (const dir of new Set(going.map((g) => path.dirname(g.path)))) pruneEmptyUp(dir, agentTrash);
 	removeIfEmpty(agentTrash);
 	return going.length;
 }
@@ -959,7 +969,6 @@ export async function emptyAllTrash(trashBase: string, metaFile?: string): Promi
 		freed += (await sizeOf(agentTrash)).bytes;
 		removed += await emptyTrash(realTrash, e.name, 0, metaFile);
 	}
-	writeTrashMeta(metaPath(realTrash, metaFile), {});
 	return { freed, removed };
 }
 

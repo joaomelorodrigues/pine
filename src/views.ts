@@ -67,8 +67,13 @@ function seedGuide(dir: string, kit: string): void {
 	const stampFile = path.join(dir, ".pine", "guide.json");
 	let stamp: { for?: string; wrote?: string } = {};
 	try {
-		stamp = JSON.parse(fs.readFileSync(stampFile, "utf8"));
+		const v: unknown = JSON.parse(fs.readFileSync(stampFile, "utf8"));
+		if (v && typeof v === "object" && "for" in v && typeof v.for === "string") {
+			stamp.for = v.for;
+			if ("wrote" in v && typeof v.wrote === "string") stamp.wrote = v.wrote;
+		}
 	} catch {}
+	const lastWrite = stamp.wrote;
 	const there = fs.existsSync(file) && fs.lstatSync(file).isFile() ? fs.readFileSync(file, "utf8") : undefined;
 	const put = () => {
 		fs.rmSync(file, { force: true });
@@ -81,7 +86,7 @@ function seedGuide(dir: string, kit: string): void {
 		if (hash(there) !== stamp.wrote) fs.writeFileSync(path.join(dir, "AGENTS.before.md"), there, { mode: 0o600 });
 		put();
 	}
-	if (stamp.for !== version || !fs.existsSync(stampFile)) {
+	if (stamp.for !== version || stamp.wrote !== lastWrite) {
 		stamp.for = version;
 		fs.writeFileSync(stampFile, `${JSON.stringify(stamp)}\n`, { mode: 0o600 });
 	}
@@ -122,17 +127,14 @@ function seedOwn(dir: string, fresh: boolean): ViewNews {
 	const before = JSON.stringify(wrote);
 	const hash = (b: Buffer) => createHash("sha256").update(b).digest("hex").slice(0, 16);
 	const own = fs.existsSync(bundled()) ? fs.readdirSync(bundled()).filter((n) => /\.(ts|js)$/.test(n)).sort() : [];
-	const add = own.filter((n) => !given.includes(n));
+	const seeded = new Set(given);
 	for (const name of own) {
 		const to = path.join(dir, name);
-		let there: Buffer | undefined;
 		try {
-			if (!fs.lstatSync(to).isFile()) continue;
-			there = fs.readFileSync(to);
-		} catch {}
-		// Taken out by the owner: it stays out.
-		if (!there && !add.includes(name)) continue;
-		try {
+			const stat = fs.lstatSync(to, { throwIfNoEntry: false });
+			// Never replace an unreadable file as though it were missing. An intentional removal stays removed.
+			if (stat ? !stat.isFile() : seeded.has(name)) continue;
+			const there = stat && fs.readFileSync(to);
 			const now = fs.readFileSync(path.join(bundled(), name));
 			if (there && !there.equals(now)) {
 				if (stamped && hash(there) !== wrote[name]) {
@@ -153,14 +155,15 @@ function seedOwn(dir: string, fresh: boolean): ViewNews {
 				fs.writeFileSync(tmp, now, { mode: 0o600 });
 				fs.renameSync(tmp, to);
 			}
+			seeded.add(name);
 			wrote[name] = hash(now);
 			// A view this home did not have, in a home that was there before: news. (A new home is given all of them.)
 			if (!there && !fresh && had) news.added.push(name.replace(/\.(ts|js)$/, ""));
 		} catch {}
 	}
-	if (add.length || !had) {
+	if (seeded.size !== given.length || !had) {
 		fs.mkdirSync(path.dirname(file), { recursive: true });
-		fs.writeFileSync(file, `${JSON.stringify([...given, ...add])}\n`, { mode: 0o600 });
+		fs.writeFileSync(file, `${JSON.stringify([...seeded])}\n`, { mode: 0o600 });
 	}
 	if (JSON.stringify(wrote) !== before || !stamped) {
 		fs.mkdirSync(path.dirname(stampFile), { recursive: true });

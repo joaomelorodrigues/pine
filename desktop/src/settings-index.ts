@@ -1,7 +1,7 @@
 // What the search of Settings finds, and where each thing is. A page asks the daemon for what it shows only
 // when it is open, so the search cannot look at the pages: it has an index of its own. Two parts:
 // - PLACES: what the page itself draws (the app's own switches, a page's sections, an agent's fields). Each
-//   names the element it points at by a selector, which `test/settings-index.test.ts` finds in the page's source.
+//   names the element it points at by a selector.
 // - entries(): what pine has (its settings, agents, providers, servers, skills, sources, schedules, routes,
 //   machines), built from the lists the pages ask for anyway.
 // No React, no store: the palette and the tests use it too.
@@ -95,7 +95,9 @@ export const GROUPS: Array<{ prefix: string; title: string; about: string }> = [
 	{ prefix: "ui.toolCalls", title: "Appearance & conversations", about: "How conversations show what an agent is doing in this app, the terminal, and the web client." },
 ];
 
-const at = (name: string) => `[data-find="${name}"]`;
+// CSS string escapes keep quotes and backslashes in paths (especially Windows skill directories) literal.
+const attr = (name: string, value: string) => `[data-${name}="${value.replace(/["\\\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)}"]`;
+const at = (name: string) => attr("find", name);
 
 type Static = { id: string; section: string; tab?: string; path?: string[]; title: string; about?: string; words?: string; find?: string; when?: (s: Shown) => boolean };
 
@@ -238,7 +240,7 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 			path: [LABELS[dest.section], dest.group],
 			about: x.about.split("\n")[0],
 			words: `${x.key}${extra}`,
-			place: { section: dest.section, tab: dest.tab, find: `[data-setting-key="${x.key}"]` },
+			place: { section: dest.section, tab: dest.tab, find: attr("setting-key", x.key) },
 		});
 	}
 	for (const a of lists.agents ?? []) {
@@ -260,7 +262,7 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 	for (const p of lists.providers ?? []) {
 		if (p.id !== "mock" && !mine.has(p.id)) {
 			const status = [p.signedIn ? "signed in" : "", p.hidden ? "hidden" : ""].filter(Boolean).join(" · ") || undefined;
-			add({ id: `provider:${p.id}`, title: providerName(p), path: [LABELS.models, "Subscriptions and API keys"], about: status, words: `${providerWords(p)} provider sign in api key${p.hidden ? " hidden hide show" : " hide"}`, place: { section: "models", tab: "providers", find: `[data-provider="${p.id}"]`, filter: p.id } });
+			add({ id: `provider:${p.id}`, title: providerName(p), path: [LABELS.models, "Subscriptions and API keys"], about: status, words: `${providerWords(p)} provider sign in api key${p.hidden ? " hidden hide show" : " hide"}`, place: { section: "models", tab: "providers", find: attr("provider", p.id), filter: p.id } });
 		}
 	}
 	for (const x of lists.modelServers ?? []) {
@@ -278,7 +280,7 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 	for (const x of lists.sources ?? []) add({ id: `source:${x.scope}:${x.name}`, title: x.name, about: x.description ?? x.type, words: `${x.type} source`, ...home(own(x.scope), "events", "Sources", `source:${x.scope}:${x.name}`, "sources") });
 	for (const x of lists.schedules ?? []) add({ id: `schedule:${x.scope}:${x.name}`, title: x.name, about: x.when, words: `schedule ${x.task ?? ""}`, ...home(own(x.scope), "events", "Schedules", `schedule:${x.scope}:${x.name}`, "schedules") });
 	for (const r of lists.routes ?? []) add({ id: `route:${r.name}`, title: r.name, words: `route ${r.on.join(" ")}`, ...home(r.of, "events", "Routes", `route:${r.name}`, "routes") });
-	for (const m of lists.machines ?? []) add({ id: `machine:${m.host}`, title: m.name, path: [LABELS.environments], about: m.name === m.host ? undefined : m.host, words: `${m.host} machine ssh`, place: { section: "environments", find: `[data-environment="${m.host}"]` } });
+	for (const m of lists.machines ?? []) add({ id: `machine:${m.host}`, title: m.name, path: [LABELS.environments], about: m.name === m.host ? undefined : m.host, words: `${m.host} machine ssh`, place: { section: "environments", find: attr("environment", m.host) } });
 	return out;
 }
 

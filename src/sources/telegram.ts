@@ -4,11 +4,25 @@ import path from "node:path";
 import { Lexer, type Token } from "marked";
 import { Type } from "typebox";
 import { fetch as undiciFetch, FormData as UndiciFormData } from "undici";
-import { pruneFiles } from "../mime.ts";
+import { receivedDir } from "../mime.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
-import { errText, sleep, truncate, unfolded } from "../util.ts";
+import { errText, truncate, unfolded } from "../util.ts";
+import { apiJson, pause } from "../watching.ts";
 import { guardFor, ownServer } from "./stream.ts";
+
+// A private chat has its user's positive id. Negative ids are groups or channels, never an owner.
+const isUserId = (id: number) => Number.isSafeInteger(id) && id > 0;
+export function telegramUsers(allow: unknown = []): number[] {
+	if (!Array.isArray(allow) || !allow.every(isUserId)) throw new Error('"allow" takes Telegram user IDs, not group or channel IDs. Leave it out to pair your account.');
+	return allow;
+}
+
+/** A command must stand alone. A message starting with e.g. "/allowance" is not a decision. */
+export function approvalCommand(text: string): { allow: boolean; id?: string } | undefined {
+	const match = /^\/(allow|deny)(?:[ \t]+([a-f0-9]{8}))?$/.exec(text);
+	return match ? { allow: match[1] === "allow", id: match[2] } : undefined;
+}
 
 /**
  * A Telegram bot: the owner writes to it from wherever they are, and the agent answers there.
@@ -49,7 +63,7 @@ export const type: SourceType = {
 		if (o.token !== undefined && !/^\d{5,}:[A-Za-z0-9_-]{20,}$/.test(String(o.token))) throw new Error("that is not a bot token. @BotFather gives one that looks like 123456789:AAH... when a bot is created with /newbot");
 		const base = ownServer(o.apiBase, "https://api.telegram.org");
 		const custom = base !== "https://api.telegram.org";
-		const ids: number[] = o.allow ?? [];
+		const ids = telegramUsers(o.allow);
 		return {
 			options: { ...o, ...(custom ? { apiBase: base } : {}) },
 			opens: true,
@@ -162,12 +176,23 @@ const blocks = (tokens: Token[], quoted = false) =>
 /** What Telegram counts against its limits: the text without the tags. */
 const shownLength = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&(amp|lt|gt);/g, "x").length;
 
+/** Keep both halves of a UTF-16 surrogate pair in the same message. */
+function* plainChunks(text: string, limit: number) {
+	for (let start = 0; start < text.length; ) {
+		let end = Math.min(start + limit, text.length);
+		if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end += end - start === 1 ? 1 : -1;
+		yield text.slice(start, end);
+		start = end;
+	}
+}
+
 /**
  * Markdown cut into messages Telegram takes, each as HTML and as the Markdown it came from (sent
  * as it is if Telegram refuses the HTML). The cuts fall between blocks; a block too long for one
  * message is sent as plain text in pieces.
  */
 export function telegramChunks(markdown: string, limit = 4000): { html?: string; text: string }[] {
+	if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("the message limit must be a positive integer");
 	const out: { html?: string; text: string }[] = [];
 	let html = "";
 	let text = "";
@@ -181,7 +206,7 @@ export function telegramChunks(markdown: string, limit = 4000): { html?: string;
 		if (piece.length > limit) {
 			flush();
 			const raw = String(t.raw).trim();
-			for (let i = 0; i < raw.length; i += limit) out.push({ text: raw.slice(i, i + limit) });
+			for (const text of plainChunks(raw, limit)) out.push({ text });
 			continue;
 		}
 		if (html && html.length + 2 + piece.length > limit) flush();
@@ -203,36 +228,29 @@ const MAX_CAPTION = 1024;
 
 export default async function telegram(source: SourceApi): Promise<void> {
 	const o = source.options;
+	const fixed = telegramUsers(o.allow);
 	const token = String(o.token ?? "");
 	if (!token) throw new Error("the bot token is missing");
 	source.secret(token);
 	const base = ownServer(o.apiBase, "https://api.telegram.org");
 	const guard = guardFor(source, new URL(base).hostname, false, 180_000);
-	const stop = new AbortController();
-	source.onStop(() => stop.abort());
+	const { signal } = source;
 
 	const api = async (method: string, body: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<any> => {
-		const res = await undiciFetch(`${base}/bot${token}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.any([stop.signal, AbortSignal.timeout(timeoutMs)]), ...(guard ? { dispatcher: guard } : {}) });
-		const json: any = await res.json().catch(() => ({}));
-		if (!json.ok) throw Object.assign(new Error(`Telegram refused ${method}: ${json.description ?? res.status}`), { code: Number(json.error_code ?? res.status) });
+		const res = await undiciFetch(`${base}/bot${token}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]), ...(guard ? { dispatcher: guard } : {}) });
+		const json: any = await apiJson(res).catch(() => undefined);
+		signal.throwIfAborted();
+		if (!json?.ok) throw Object.assign(new Error(`Telegram refused ${method}: ${json?.description ?? res.status}`), { code: Number(json?.error_code ?? res.status) });
 		return json.result;
 	};
 	// A wrong token is found out here, and shows as the reason the source is not running.
 	const me = await api("getMe");
-	const mediaDir = path.join(source.dataDir, "media");
-	fs.mkdirSync(mediaDir, { recursive: true });
-	source.media(mediaDir);
-	// What the owner sent as a picture is kept for as long as the owner's cleanup settings say, like what the other
-	// types receive. How long is no option of the source: it is nothing the agent that sets one up has to think of.
-	pruneFiles(mediaDir, source.keepMs());
-	const pruner = setInterval(() => pruneFiles(mediaDir, source.keepMs()), 6 * 3_600_000);
-	pruner.unref?.();
-	source.onStop(() => clearInterval(pruner));
+	signal.throwIfAborted();
+	const mediaDir = receivedDir(source, "media");
 
 	// ---- who is heard ------------------------------------------------------------------------------
-	const fixed: number[] = (Array.isArray(o.allow) ? o.allow : []).map(Number).filter(Number.isFinite);
-	const paired = () => source.kv.get<{ id: number; name: string }>("owner");
-	const heard = (userId: number) => fixed.includes(userId) || paired()?.id === userId;
+	const paired = () => (fixed.length ? undefined : source.kv.get<{ id: number; name: string }>("owner"));
+	const heard = (id: number) => isUserId(id) && (fixed.includes(id) || paired()?.id === id);
 	/** The chat everything unasked goes to. A private chat has the id of its user. */
 	const ownerChat = () => fixed[0] ?? paired()?.id;
 	/** Who may talk to the bot, said where the sources are listed. */
@@ -250,7 +268,11 @@ export default async function telegram(source: SourceApi): Promise<void> {
 		if (!heard(chatId)) throw new Error("that chat is not your owner's");
 		const body = text.trim() || "(empty message)";
 		let last: any;
-		for (let i = 0; i < body.length; i += 4000) last = await api("sendMessage", { chat_id: chatId, text: body.slice(i, i + 4000), ...(i + 4000 >= body.length ? extra : {}) });
+		let sent = 0;
+		for (const piece of plainChunks(body, 4000)) {
+			sent += piece.length;
+			last = await api("sendMessage", { chat_id: chatId, text: piece, ...(sent === body.length ? extra : {}) });
+		}
 		return last;
 	};
 	/** What an agent wrote, in Markdown, shown with Telegram's formatting. pine's own messages (approvals, pairing) stay plain: they show exactly what is asked. */
@@ -266,7 +288,7 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			} catch (e) {
 				if (!unreadable(e)) throw e;
 				source.log.debug("Telegram could not read the formatting, sent as plain text", errText(e));
-				await api("sendMessage", { chat_id: chatId, text: chunk.text });
+				await send(chatId, chunk.text);
 			}
 		}
 	};
@@ -285,17 +307,19 @@ export default async function telegram(source: SourceApi): Promise<void> {
 		const upload = async (html: boolean) => {
 			const form = new UndiciFormData();
 			form.set("chat_id", String(chatId));
-			if (fits) form.set("caption", html ? chunks[0].html! : caption);
+			if (fits && (html || caption.length <= MAX_CAPTION)) form.set("caption", html ? chunks[0].html! : caption);
 			if (fits && html) form.set("parse_mode", "HTML");
 			form.set(field, new Blob([new Uint8Array(file.bytes)], { type: file.mime }), file.name);
-			const res = await undiciFetch(`${base}/bot${token}/${method}`, { method: "POST", body: form, redirect: "error", signal: AbortSignal.any([stop.signal, AbortSignal.timeout(180_000)]), ...(guard ? { dispatcher: guard } : {}) });
-			const json: any = await res.json().catch(() => ({}));
+			const res = await undiciFetch(`${base}/bot${token}/${method}`, { method: "POST", body: form, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]), ...(guard ? { dispatcher: guard } : {}) });
+			const json: any = await apiJson(res).catch(() => ({}));
+			signal.throwIfAborted();
 			if (!json.ok) throw new Error(`Telegram refused ${method}: ${json.description ?? res.status}`);
 		};
 		try {
 			await upload(true);
 		} catch (e) {
 			if (!fits || !unreadable(e)) throw e;
+			if (caption.length > MAX_CAPTION) await send(chatId, caption);
 			await upload(false);
 		}
 	};
@@ -319,7 +343,7 @@ export default async function telegram(source: SourceApi): Promise<void> {
 	source.on("agent/+/started", (e) => {
 		const p = e.payload as any;
 		const chatId = Number(p?.reply?.payload?.chatId);
-		if (p?.reply?.topic !== `out/source/${source.key}` || !heard(chatId)) return;
+		if (p?.reply?.topic !== `out/source/${source.key}` || !heard(chatId) || typing.has(p.task)) return;
 		const tick = () => void api("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
 		tick();
 		const h = setInterval(tick, 4500);
@@ -352,7 +376,7 @@ export default async function telegram(source: SourceApi): Promise<void> {
 		void api("editMessageReplyMarkup", { chat_id: ownerChat(), message_id: q.message, reply_markup: { inline_keyboard: shown ? [[{ text: shown, callback_data: "noop" }]] : [] } }).catch(() => {});
 	};
 	if (o.approvals !== false) {
-		const asked = new Map<string, number>();
+		const asked = new Map<string, Promise<number | undefined>>();
 		// A question of a run started from outside (a schedule, an event): the owner may be away from pine's
 		// UIs. A question of the owner's own conversation in a UI stays there.
 		source.on("question/asked", async (e) => {
@@ -371,7 +395,7 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			// A button says which option by its number, never which question: that is the message it hangs on (`questionOf`).
 			const keyboard = { reply_markup: { inline_keyboard: options.map((x, i) => [{ text: truncate(String(x.label), 60), callback_data: `q:${i + 1}` }]) } };
 			const msg = await send(chat, `${head}\n\n${list ? `${list}\n\n` : ""}${how}`, buttons ? keyboard : {});
-			if (msg?.message_id) source.kv.set("questions", [...relayed(), { message: msg.message_id, task: Number(q.task), at: Number(q.at), ...(buttons ? { buttons: true as const } : {}) }].slice(-50));
+			if (!signal.aborted && msg?.message_id) source.kv.set("questions", [...relayed(), { message: msg.message_id, task: Number(q.task), at: Number(q.at), ...(buttons ? { buttons: true as const } : {}) }].slice(-50));
 		});
 		source.on("approval/requested", async (e) => {
 			const r = e.payload as any;
@@ -392,8 +416,10 @@ export default async function telegram(source: SourceApi): Promise<void> {
 				if (d.more?.text) lines.push(`${d.more.label}: ${truncate(String(d.more.text), 240)}`);
 				return truncate(lines.join("\n"), 1200);
 			})();
-			const msg = await send(chat, `Approval needed\nAgent: ${r.agent}${r.task ? ` (task #${r.task})` : ""}\nAction: ${action}\nWhy you are asked: ${r.why}`, { reply_markup: { inline_keyboard: [[{ text: "Allow", callback_data: `ap:${r.id}:1` }, ...always, { text: "Deny", callback_data: `ap:${r.id}:0` }]] } });
-			if (msg?.message_id) asked.set(r.id, msg.message_id);
+			// A decision in another UI can arrive while the Telegram request is still in flight.
+			const sent = send(chat, `Approval needed\nAgent: ${r.agent}${r.task ? ` (task #${r.task})` : ""}\nAction: ${action}\nWhy you are asked: ${r.why}`, { reply_markup: { inline_keyboard: [[{ text: "Allow", callback_data: `ap:${r.id}:1` }, ...always, { text: "Deny", callback_data: `ap:${r.id}:0` }]] } });
+			asked.set(r.id, sent.then((m) => m?.message_id, () => undefined));
+			await sent;
 		});
 		// Answered or cancelled elsewhere (in a UI, through the control API): its buttons go here too.
 		for (const topic of ["question/answered", "question/cancelled"]) {
@@ -405,9 +431,10 @@ export default async function telegram(source: SourceApi): Promise<void> {
 		}
 		source.on("approval/decided", async (e) => {
 			const d = e.payload as any;
-			const messageId = asked.get(d.id);
+			const sent = asked.get(d.id);
 			asked.delete(d.id);
-			if (messageId) await api("editMessageReplyMarkup", { chat_id: ownerChat(), message_id: messageId, reply_markup: { inline_keyboard: [[{ text: d.allow ? `Allowed (${d.by})` : `Denied (${d.by})`, callback_data: "noop" }]] } }).catch(() => {});
+			const messageId = await sent;
+			if (!signal.aborted && messageId) await api("editMessageReplyMarkup", { chat_id: ownerChat(), message_id: messageId, reply_markup: { inline_keyboard: [[{ text: d.allow ? `Allowed (${d.by})` : `Denied (${d.by})`, callback_data: "noop" }]] } }).catch(() => {});
 		});
 	}
 
@@ -418,7 +445,7 @@ export default async function telegram(source: SourceApi): Promise<void> {
 		const file = await api("getFile", { file_id: best.file_id });
 		const relPath = typeof file?.file_path === "string" ? file.file_path : "";
 		if (!relPath || relPath.length > 512 || relPath.startsWith("/") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(relPath) || /[?#\\\x00-\x1f\x7f]/.test(relPath) || relPath.split("/").some((s: string) => !s || s === "." || s === "..")) return undefined;
-		const res = await undiciFetch(`${base}/file/bot${token}/${relPath}`, { redirect: "error", signal: AbortSignal.any([stop.signal, AbortSignal.timeout(30_000)]), ...(guard ? { dispatcher: guard } : {}) });
+		const res = await undiciFetch(`${base}/file/bot${token}/${relPath}`, { redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]), ...(guard ? { dispatcher: guard } : {}) });
 		if (!res.ok || !res.body) {
 			await res.body?.cancel().catch(() => {});
 			return undefined;
@@ -441,6 +468,7 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			await reader.cancel().catch(() => {});
 			return undefined;
 		}
+		if (signal.aborted) return undefined;
 		const buf = Buffer.concat(chunks);
 		const safeId = String(best.file_unique_id ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "photo";
 		const target = path.join(mediaDir, `${Date.now().toString(36)}-${crypto.randomBytes(4).toString("hex")}-${safeId}.jpg`);
@@ -463,15 +491,17 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
 			const shown = `${code.slice(0, 3)} ${code.slice(3)}`;
 			await api("sendMessage", { chat_id: userId, text: `To connect this Telegram account to pine, type this code into the question pine is showing on your computer:\n\n${shown}\n\nIf you did not expect this message, ignore it.` });
+			if (signal.aborted) return false;
 			const who = `${name || "somebody"} (${m.from?.username ? `@${m.from.username}, ` : ""}Telegram id ${userId})`;
 			const answer = await source.approvals.request(
 				`let the Telegram account of ${who} talk to your agents as you through the bot @${me.username}\nIt just wrote: "${truncate(String(m.text ?? m.caption ?? "(a picture)"), 200)}"\nThe bot sent that account a code. If the account is yours, the code is on your phone now.`,
 				"what this account writes will count as your own words, with everything your agents may do for you. Only the code proves that the account is yours; deny it if you did not just write to the bot",
 				[{ name: "code", label: "code: the six digits the bot just sent to that account in Telegram", secret: false }],
 			);
+			if (signal.aborted) return false;
 			if (!answer.allow) {
 				// Turned down by the owner (not merely unanswered): that account is not put to them again.
-				if (answer.by !== "timeout" && answer.by !== "aborted") source.kv.set("denied", [...denied, userId].slice(-200));
+				if (!["timeout", "aborted", "shutdown", "nobody"].includes(answer.by)) source.kv.set("denied", [...denied, userId].slice(-200));
 				return false;
 			}
 			if (String(answer.values?.code ?? "").replace(/\D/g, "") !== code) {
@@ -490,23 +520,23 @@ export default async function telegram(source: SourceApi): Promise<void> {
 		const userId = Number(m.from?.id);
 		const chatId = Number(m.chat?.id);
 		const name = [m.from?.first_name, m.from?.last_name].filter(Boolean).join(" ");
-		if (m.chat?.type !== "private") return;
+		if (m.chat?.type !== "private" || chatId !== userId || !isUserId(userId)) return;
 		// Unknown senders get no answer at all: nothing to probe, nothing to flood the log with.
 		if (!heard(userId) && !(await pair(m, userId, name))) return source.log.debug(`ignored a message from user ${userId}`);
 		const text = String(m.text || m.caption || "").trim();
 		const images = m.photo ? [await photo(m.photo).catch(() => undefined)].filter(Boolean) : [];
-		if (!text && !images.length) return;
+		if (signal.aborted || (!text && !images.length)) return;
 
-		const verdict = text.match(/^\/(allow|deny)(?:\s+(\w+))?/);
+		const verdict = approvalCommand(text);
 		if (verdict && o.approvals !== false) {
 			const pending = source.approvals.pending();
-			const id = verdict[2] ?? (pending.length === 1 ? pending[0].id : undefined);
-			const ok = id ? source.approvals.decide(id, verdict[1] === "allow", `telegram:${userId}`) : false;
+			const id = verdict.id ?? (pending.length === 1 ? pending[0].id : undefined);
+			const ok = id ? source.approvals.decide(id, verdict.allow, `telegram:${userId}`) : false;
 			return void send(chatId, ok ? "Noted." : "No such open request.").catch(() => {});
 		}
 		// A reply to the very message that asked is the answer, in the conversation that asked. Nothing
 		// else is: an ordinary message, or a reply to anything else, goes where the owner's messages go.
-		const question = text ? questionOf(Number(m.reply_to_message?.message_id)) : undefined;
+		const question = text && chatId === ownerChat() && o.approvals !== false ? questionOf(Number(m.reply_to_message?.message_id)) : undefined;
 		if (question && source.answerQuestion(question, text, { chatId })) return settle(question);
 		source.emit("message", { text: text || "(a picture)", name, username: m.from?.username, chatId, messageId: m.message_id, images: images.length ? images : undefined }, { reply: { chatId } });
 	};
@@ -515,7 +545,7 @@ export default async function telegram(source: SourceApi): Promise<void> {
 		const userId = Number(c.from?.id);
 		// A tap on a question's option: the answer a reply with that number would be, to the question of the message the button hangs on.
 		const picked = String(c.data ?? "").match(/^q:([1-6])$/);
-		if (picked && heard(userId) && o.approvals !== false) {
+		if (picked && heard(userId) && userId === ownerChat() && Number(c.message?.chat?.id) === userId && o.approvals !== false) {
 			const question = questionOf(Number(c.message?.message_id));
 			const label = String(c.message?.reply_markup?.inline_keyboard?.[Number(picked[1]) - 1]?.[0]?.text ?? picked[1]);
 			const ok = question?.buttons ? source.answerQuestion(question, picked[1], { chatId: Number(c.message?.chat?.id ?? userId) }) : false;
@@ -535,9 +565,10 @@ export default async function telegram(source: SourceApi): Promise<void> {
 		// Telegram hands a bot's messages to one reader only: with a second one (another pine with this
 		// token, a script) this bot gets nothing, which is said where the sources are listed, in pine's words.
 		let conflict = false;
-		while (!stop.signal.aborted) {
+		while (!signal.aborted) {
 			try {
 				const updates: any[] = await api("getUpdates", { offset, timeout: pollSec, allowed_updates: ["message", "callback_query"] }, (pollSec + 10) * 1000);
+				if (signal.aborted) return;
 				backoff = 1000;
 				if (conflict) {
 					conflict = false;
@@ -551,13 +582,13 @@ export default async function telegram(source: SourceApi): Promise<void> {
 					else if (u.callback_query) void onCallback(u.callback_query).catch((e) => source.log.warn("a button press could not be handled", errText(e)));
 				}
 			} catch (e) {
-				if (stop.signal.aborted) break;
+				if (signal.aborted) break;
 				if ((e as any)?.code === 409 && !conflict) {
 					conflict = true;
 					source.status(`@${me.username} gets no messages: another program reads this bot's messages, and Telegram gives them to one only. Stop that one (another pine with this bot's token, a script), or make a new token for the bot with BotFather (/revoke) and set this source up again with it`);
 				}
 				source.log.warn(`asking Telegram for messages failed, trying again in ${backoff} ms`, errText(e));
-				await sleep(backoff);
+				await pause(backoff, signal);
 				backoff = Math.min(backoff * 2, 60_000);
 			}
 		}

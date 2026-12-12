@@ -102,8 +102,11 @@ armeabi-v7a alone, stripped by the NDK `mobile/android/variables.gradle` pins, a
 when one still carries `.debug_info`. Before the APK is built the job runs `npm run check` and `npm test` in `mobile/`. The
 smoke test is not run there (`npm run smoke`, on a computer of your own, with an emulator).
 
-Every release from `main` and every preview from `next` puts the Android app on Google Play (the
-job `play` in `release.yml`, docs/adr/0007-android-google-play.md): `npm run aab:release` in
+The `play` job in `release.yml` is disabled until Google Play registration is complete. Manual
+runs reject `play`. Use `-f apps=android` for the APK.
+
+Once enabled, the job will upload the Android app to Google Play for each release from `main`
+and each preview from `next` (docs/adr/0007-android-google-play.md): `npm run aab:release` in
 `mobile/`, an App Bundle signed with the release key, which is Play's upload key (Play signs what
 it hands out with its own app signing key, Play App Signing, so a Play install and an APK never
 update over each other), with the versionCode `playVersionCode` (the iOS build number: Play takes

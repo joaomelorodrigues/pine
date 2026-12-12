@@ -75,7 +75,7 @@ export class ChromeHost {
 	private readonly token = crypto.randomBytes(32).toString("hex");
 	private readonly rooms = new Map<string, Room>();
 	private readonly byTab = new Map<number, { room: Room; tab: Tab }>();
-	private readonly asked = new Map<number, { resolve(value: any): void; reject(e: Error): void; timer?: NodeJS.Timeout }>();
+	private readonly asked = new Map<number, { resolve(value: any): void; reject(e: Error): void; timer?: NodeJS.Timeout; tab?: Tab }>();
 	private server?: WebSocketServer;
 	private web?: http.Server;
 	private port = 0;
@@ -108,7 +108,10 @@ export class ChromeHost {
 		this.web = web;
 		const server = new WebSocketServer({ server: web, maxPayload: 64 * 1024 * 1024 });
 		this.server = server;
-		server.on("connection", (ws, req) => void this.connect(ws, req).catch(() => ws.close(1011, "error")));
+		server.on("connection", (ws, req) => {
+			ws.on("error", () => ws.terminate());
+			void this.connect(ws, req).catch(() => ws.close(1011, "error"));
+		});
 		await new Promise<void>((resolve, reject) => (web.once("listening", resolve), web.once("error", reject), web.listen(0, "127.0.0.1")));
 		this.port = (web.address() as { port: number }).port;
 	}
@@ -146,9 +149,12 @@ export class ChromeHost {
 	close(): void {
 		for (const waiting of this.asked.values()) clearTimeout(waiting.timer), waiting.reject(new Error("the browser is gone"));
 		this.asked.clear();
-		for (const room of this.rooms.values()) room.ws?.close(1001, "the browser is gone");
+		for (const room of this.rooms.values()) {
+			room.ws?.close(1001, "the browser is gone");
+			this.release(room);
+		}
 		this.rooms.clear();
-		this.byTab.clear();
+		this.port = 0;
 		this.server?.close();
 		this.web?.closeAllConnections();
 		this.web?.close();
@@ -161,8 +167,15 @@ export class ChromeHost {
 		return new Promise((resolve, reject) => {
 			const id = ++this.ids;
 			const timer = ms ? setTimeout(() => (this.asked.delete(id), reject(new Error("the browser did not answer"))), ms) : undefined;
-			this.asked.set(id, { resolve, reject, timer });
-			this.toExtension({ id, ...message });
+			const tab = message.do === "cdp" && typeof message.tabId === "number" ? this.byTab.get(message.tabId)?.tab : undefined;
+			this.asked.set(id, { resolve, reject, timer, tab });
+			try {
+				this.toExtension({ id, ...message });
+			} catch (e) {
+				clearTimeout(timer);
+				this.asked.delete(id);
+				reject(e);
+			}
 		});
 	}
 
@@ -211,12 +224,23 @@ export class ChromeHost {
 		return tab;
 	}
 
+	/** Page commands have no timeout. Once detached, the debugger may never answer them. */
+	private detach(tab: Tab): void {
+		this.byTab.delete(tab.tabId);
+		for (const [id, waiting] of this.asked) {
+			if (waiting.tab !== tab) continue;
+			clearTimeout(waiting.timer);
+			this.asked.delete(id);
+			waiting.reject(new Error("No session with given id"));
+		}
+	}
+
 	/** A tab is no longer this conversation's: closed, dragged out of the group, or the owner said so on the browser's bar. */
 	private forget(tabId: number): void {
 		const at = this.byTab.get(tabId);
 		if (!at) return;
 		const { room, tab } = at;
-		this.byTab.delete(tabId);
+		this.detach(tab);
 		const i = room.tabs.indexOf(tab);
 		if (i >= 0) room.tabs.splice(i, 1);
 		for (const [s, t] of room.inner) if (t === tab) room.inner.delete(s);
@@ -263,7 +287,8 @@ export class ChromeHost {
 
 	/** Forgets a room's tabs here, without a word to Playwright (it is gone, or is told otherwise). */
 	private release(room: Room): void {
-		for (const tab of room.tabs) this.byTab.delete(tab.tabId);
+		room.ws = undefined;
+		for (const tab of room.tabs) this.detach(tab);
 		room.tabs = [];
 		room.inner.clear();
 	}
@@ -363,14 +388,29 @@ export class ChromeHost {
 
 /** Messages out of a stream of the browser's frames. */
 export function frames(onMessage: (message: unknown) => void): (chunk: Buffer) => void {
-	let have: Buffer = Buffer.alloc(0);
+	// Keep the four-byte header separate. A large screenshot should be copied once, not once per chunk.
+	const header = Buffer.alloc(4);
+	const parts: Buffer[] = [];
+	let have = 0;
+	let left = 0;
 	return (chunk) => {
-		have = have.length ? Buffer.concat([have, chunk]) : chunk;
-		while (have.length >= 4) {
-			const length = have.readUInt32LE(0);
-			if (have.length < 4 + length) return;
-			const body = have.subarray(4, 4 + length);
-			have = have.subarray(4 + length);
+		let offset = 0;
+		while (offset < chunk.length) {
+			if (!left) {
+				const n = chunk.copy(header, have, offset);
+				have += n;
+				offset += n;
+				if (have < 4) return;
+				have = 0;
+				left = header.readUInt32LE(0);
+			}
+			const n = Math.min(left, chunk.length - offset);
+			parts.push(chunk.subarray(offset, offset + n));
+			offset += n;
+			left -= n;
+			if (left) return;
+			const body = parts.length === 1 ? parts[0] : Buffer.concat(parts);
+			parts.length = 0;
 			try {
 				onMessage(JSON.parse(body.toString("utf8")));
 			} catch {}
@@ -380,19 +420,21 @@ export function frames(onMessage: (message: unknown) => void): (chunk: Buffer) =
 
 /** One message as the browser's frames: one, or pieces of it where it is longer than the browser takes. */
 export function framed(message: unknown, piece = PIECE): Buffer[] {
-	const one = (value: unknown) => {
-		const body = Buffer.from(JSON.stringify(value), "utf8");
+	const one = (body: Buffer) => {
 		const head = Buffer.alloc(4);
 		head.writeUInt32LE(body.length, 0);
 		return Buffer.concat([head, body]);
 	};
 	const whole = Buffer.from(JSON.stringify(message), "utf8");
-	if (whole.length <= piece) return [one(message)];
+	if (whole.length <= piece) return [one(whole)];
 	const id = crypto.randomBytes(8).toString("hex");
 	// Cut where base64 cuts cleanly, so that the pieces join as text.
 	const size = piece - (piece % 3);
 	const n = Math.ceil(whole.length / size);
-	return Array.from({ length: n }, (_, i) => one({ part: { id, i, n, data: whole.subarray(i * size, (i + 1) * size).toString("base64") } }));
+	return Array.from({ length: n }, (_, i) => {
+		const data = whole.subarray(i * size, (i + 1) * size).toString("base64");
+		return one(Buffer.from(JSON.stringify({ part: { id, i, n, data } })));
+	});
 }
 
 /** The version of the extension that lies with this pine. */
@@ -450,6 +492,7 @@ if (import.meta.main) {
 	// The browser closed the pipe: the extension is gone, or the browser is.
 	process.stdin.on("end", stop);
 	process.stdin.on("error", stop);
+	process.stdout.on("error", stop);
 	process.on("SIGTERM", stop);
 	process.on("SIGINT", stop);
 }

@@ -7,6 +7,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { Limiter, type Slot } from "../limiter.ts";
 
 const RULES = `You are standing in for a language model behind an OpenAI-style chat completions API. An agent harness sends you its system prompt, the tools it offers and the conversation so far. Your only job is to write the next assistant message.
 
@@ -111,17 +112,9 @@ export interface ClaudeModelOptions {
 
 export async function startClaudeModel(opts: ClaudeModelOptions = {}) {
 	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pine-claude-model-"));
-	const max = opts.concurrency ?? 3;
+	const limiter = new Limiter(opts.concurrency ?? 3);
 	const log = opts.log ?? (() => {});
-	let active = 0;
-	const queue: Array<() => void> = [];
 	const stats = { requests: 0, failures: 0 };
-	const take = () => (active < max ? (active++, Promise.resolve()) : new Promise<void>((r) => queue.push(r)));
-	const give = () => {
-		const next = queue.shift();
-		if (next) next();
-		else active--;
-	};
 
 	const ask = (prompt: string, model: string, signal: AbortSignal, pictures: Picture[] = []) =>
 		new Promise<ReturnType<typeof parseReply>>((resolve, reject) => {
@@ -134,8 +127,10 @@ export async function startClaudeModel(opts: ClaudeModelOptions = {}) {
 			);
 			let out = "";
 			let err = "";
-			child.stdout.on("data", (d) => (out += d));
-			child.stderr.on("data", (d) => (err += d));
+			child.stdout.setEncoding("utf8").on("data", (d) => (out += d));
+			child.stderr.setEncoding("utf8").on("data", (d) => {
+				if (err.length < 300) err += d.slice(0, 300 - err.length);
+			});
 			const onAbort = () => child.kill("SIGKILL");
 			signal.addEventListener("abort", onAbort, { once: true });
 			// (No such command: said in words the owner can act on, since this is what a home made by "pine init" starts with.)
@@ -149,7 +144,7 @@ export async function startClaudeModel(opts: ClaudeModelOptions = {}) {
 					if (json.is_error) throw new Error(String(json.result ?? "claude reported an error"));
 					resolve(parseReply(String(json.result ?? "")));
 				} catch (e) {
-					reject(new Error(`claude -p failed (exit ${code}): ${(e as Error).message} ${err.slice(0, 300)}`));
+					reject(new Error(`claude -p failed (exit ${code}): ${(e as Error).message} ${err}`));
 				}
 			});
 			child.stdin.on("error", () => {});
@@ -161,41 +156,46 @@ export async function startClaudeModel(opts: ClaudeModelOptions = {}) {
 			res.writeHead(200, { "content-type": "application/json" });
 			return res.end(JSON.stringify({ object: "list", data: ["haiku", "sonnet", "opus"].map((id) => ({ id: `claude-${id}`, object: "model" })) }));
 		}
-		let raw = "";
-		for await (const c of req) raw += c;
 		let body: any;
+		let prompt: string;
+		const pictures: Picture[] = [];
 		try {
+			let raw = "";
+			for await (const c of req.setEncoding("utf8")) raw += c;
 			body = JSON.parse(raw);
+			prompt = buildPrompt(body, pictures);
 		} catch {
+			if (res.destroyed) return;
 			res.writeHead(400, { "content-type": "application/json" });
 			return res.end(JSON.stringify({ error: { message: "invalid JSON" } }));
 		}
+		if (res.destroyed) return;
 		const abort = new AbortController();
-		res.on("close", () => !res.writableEnded && abort.abort());
+		res.once("close", () => !res.writableEnded && abort.abort());
 		const model = /^(claude-)?(haiku|sonnet|opus|fable)$/.test(String(body.model)) ? String(body.model).replace(/^claude-/, "") : (opts.model ?? "haiku");
-		const pictures: Picture[] = [];
-		const prompt = buildPrompt(body, pictures);
-		stats.requests++;
+		const request = ++stats.requests;
 		const t0 = Date.now();
-		await take();
 		let answer: Awaited<ReturnType<typeof ask>>;
+		let slot: Slot | undefined;
 		try {
+			slot = await limiter.acquire(0, abort.signal);
+			abort.signal.throwIfAborted();
 			answer = await ask(prompt, model, abort.signal, pictures);
 		} catch (e) {
-			stats.failures++;
-			give();
 			if (abort.signal.aborted) return;
+			stats.failures++;
 			log(`request failed: ${(e as Error).message}`);
 			res.writeHead(500, { "content-type": "application/json" });
 			return res.end(JSON.stringify({ error: { message: (e as Error).message, type: "server_error" } }));
+		} finally {
+			slot?.release();
 		}
-		give();
 		const calls = answer.tool_calls
-			.map((c, i) => ({ index: i, id: `call_${stats.requests}_${i}`, type: "function", function: { name: c.name, arguments: typeof c.arguments === "string" ? c.arguments : JSON.stringify(c.arguments ?? {}) } }));
+			.map((c, i) => ({ index: i, id: `call_${request}_${i}`, type: "function", function: { name: c.name, arguments: typeof c.arguments === "string" ? c.arguments : JSON.stringify(c.arguments ?? {}) } }));
 		log(`${model} ${Date.now() - t0} ms: ${calls.length ? calls.map((c) => c.function.name).join(", ") : `text (${answer.text.length} chars)`}`);
 		const usage = { prompt_tokens: Math.ceil(prompt.length / 4), completion_tokens: Math.ceil((answer.text.length + JSON.stringify(calls).length) / 4), total_tokens: 0 };
 		usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
-		const id = `chatcmpl-claude-${stats.requests}`;
+		const id = `chatcmpl-claude-${request}`;
 		const base = { id, created: Math.floor(Date.now() / 1000), model: body.model };
 		const finish = calls.length ? "tool_calls" : "stop";
 		if (!body.stream) {
@@ -214,6 +214,9 @@ export async function startClaudeModel(opts: ClaudeModelOptions = {}) {
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", (e: NodeJS.ErrnoException) => reject(e.code === "EADDRINUSE" ? new Error(`port ${opts.port} is already in use; pick another with --port and set the same port in models.json`) : e));
 		server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", resolve);
+	}).catch((e) => {
+		fs.rmSync(cwd, { recursive: true, force: true });
+		throw e;
 	});
 	const port = (server.address() as any).port;
 	return {

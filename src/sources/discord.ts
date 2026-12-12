@@ -2,7 +2,7 @@ import { Type } from "typebox";
 import { fetch } from "undici";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
-import { capped, clip } from "../watching.ts";
+import { apiJson, capped, clip } from "../watching.ts";
 import { guardFor, hold, keywordIn, listOf, ownServer, Plain, wire, word } from "./stream.ts";
 
 /**
@@ -34,6 +34,23 @@ const CLOSED: Record<number, string> = {
 	4013: "Discord refused what the bot asked to be told (the bot's intents)",
 	4014: 'the bot is not allowed to read messages yet: switch on "Message Content Intent" in the Developer Portal (Bot, Privileged Gateway Intents)',
 };
+
+/** Both the first gateway and a resume URL receive the bot token. */
+export function gatewayAddress(api: URL, raw: string): URL {
+	let url: URL;
+	try {
+		url = new URL(raw);
+	} catch {
+		throw new Plain("Discord gave no gateway address to connect to");
+	}
+	const sameHost = url.host === api.host;
+	const discord = api.host === "discord.com" && url.hostname.endsWith(".discord.gg") && !url.port;
+	if (url.username || url.password || (!sameHost && !discord)) throw new Plain("Discord named a gateway outside the configured service");
+	if (url.protocol !== "wss:" && !(url.protocol === "ws:" && api.protocol === "http:" && sameHost)) throw new Plain("Discord gave a gateway address that is not wss://");
+	url.searchParams.set("v", "10");
+	url.searchParams.set("encoding", "json");
+	return url;
+}
 
 export const type: SourceType = {
 	summary: "a Discord bot: reports messages in the servers it is in and direct messages to it, all of them or only mentions and keywords. Can write to listed channels",
@@ -88,7 +105,8 @@ export default function discord(source: SourceApi): void {
 	if (!token) throw new Error("the bot's token is missing");
 	source.secret(token);
 	const base = ownServer(o.apiBase, DISCORD);
-	const host = new URL(base).hostname;
+	const server = new URL(base);
+	const host = server.hostname;
 	// A server of the owner's own on this machine is reached as it is. Discord, and the gateway address it hands out, has to be on the public internet.
 	const guard = guardFor(source, host, false, 60_000);
 	const channels = listOf(o.channels);
@@ -107,9 +125,10 @@ export default function discord(source: SourceApi): void {
 			signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
 			...(guard ? { dispatcher: guard } : {}),
 		});
-		const answer: any = await res.json().catch(() => ({}));
+		const answer: any = await apiJson(res).catch(() => undefined);
 		if (res.status === 401) throw new Plain(CLOSED[4004]);
-		if (!res.ok) throw new Plain(`Discord refused: ${word(answer.code ?? res.status)}`);
+		if (!res.ok) throw new Plain(`Discord refused: ${word(answer?.code ?? res.status)}`);
+		if (!answer || typeof answer !== "object") throw new Plain("Discord did not return a valid response");
 		return answer;
 	};
 
@@ -175,45 +194,27 @@ export default function discord(source: SourceApi): void {
 		run: async (signal, up) => {
 			gateway ??= String((await api("GET", "/gateway/bot", signal)).url ?? "");
 			const resuming = Boolean(session?.resume);
-			let address: URL;
-			try {
-				address = new URL(session?.resume || gateway);
-			} catch {
-				if (resuming) {
-					session = undefined;
-					seq = null;
-				} else {
-					gateway = undefined;
-				}
-				throw new Plain("Discord gave no gateway address to connect to");
-			}
-			if (address.protocol !== "wss:" && guard) {
-				if (resuming) {
-					session = undefined;
-					seq = null;
-				} else {
-					gateway = undefined;
-				}
-				throw new Plain("Discord gave a gateway address that is not wss://");
-			}
-			address.searchParams.set("v", "10");
-			address.searchParams.set("encoding", "json");
+			let greeting: NodeJS.Timeout | undefined;
 			let first: NodeJS.Timeout | undefined;
 			let beat: NodeJS.Timeout | undefined;
 			let acked = true;
-			let opened = false;
+			let accepted = false;
 			try {
+				const address = gatewayAddress(server, session?.resume || gateway);
 				const code = await wire(address, {
 					guard,
 					signal,
+					onOpen: (w) => {
+						greeting = setTimeout(() => w.close(4000), 60_000);
+					},
 					onMessage: (raw, w) => {
-						opened = true;
 						let m: any;
 						try {
 							m = JSON.parse(raw);
 						} catch {
 							return;
 						}
+						if (!m || typeof m !== "object") return;
 						if (typeof m.s === "number") seq = m.s;
 						const heartbeat = () => {
 							// The last one was never answered: the connection is dead. Closed in a way that keeps the session.
@@ -222,7 +223,10 @@ export default function discord(source: SourceApi): void {
 							w.send({ op: 1, d: seq });
 						};
 						if (m.op === 10) {
-							const every = Math.max(1, Number(m.d?.heartbeat_interval) || 41_250);
+							// Only one HELLO owns the heartbeat timers for this connection.
+							if (first) return;
+							const interval = Number(m.d?.heartbeat_interval);
+							const every = interval > 0 && interval <= 2_147_483_647 ? interval : 41_250;
 							// The first one a random part of the interval in, as Discord asks, so that bots do not all beat together.
 							first = setTimeout(() => {
 								heartbeat();
@@ -232,21 +236,24 @@ export default function discord(source: SourceApi): void {
 							else w.send({ op: 2, d: { token, intents: INTENTS, properties: { os: process.platform, browser: "pine", device: "pine" } } });
 						} else if (m.op === 11) acked = true;
 						else if (m.op === 1) w.send({ op: 1, d: seq });
-						else if (m.op === 7) w.close(4000);
-						else if (m.op === 9) {
-							// The session is gone unless Discord says it can be taken up again: then the next connection starts a new one.
-							if (m.d !== true) {
+						else if (m.op === 7 || m.op === 9) {
+							// A reconnect request can arrive before RESUMED. Keep the session unless Discord revoked it.
+							accepted = true;
+							if (m.op === 9 && m.d !== true) {
 								session = undefined;
 								seq = null;
 							}
 							w.close(4000);
 						} else if (m.op === 0) {
-							if (m.t === "READY") {
-								me = String(m.d?.user?.id ?? "");
-								session = { id: String(m.d?.session_id ?? ""), resume: typeof m.d?.resume_gateway_url === "string" ? m.d.resume_gateway_url : undefined };
+							if (m.t === "READY" || m.t === "RESUMED") {
+								if (m.t === "READY") {
+									me = String(m.d?.user?.id ?? "");
+									session = { id: String(m.d?.session_id ?? ""), resume: typeof m.d?.resume_gateway_url === "string" ? m.d.resume_gateway_url : undefined };
+								}
+								clearTimeout(greeting);
+								accepted = true;
 								up();
-							} else if (m.t === "RESUMED") up();
-							else if (m.t === "GUILD_CREATE") {
+							} else if (m.t === "GUILD_CREATE") {
 								named(m.d?.id, m.d?.name);
 								for (const c of [...(Array.isArray(m.d?.channels) ? m.d.channels : []), ...(Array.isArray(m.d?.threads) ? m.d.threads : [])]) named(c?.id, c?.name);
 							} else if (m.t === "CHANNEL_CREATE" || m.t === "CHANNEL_UPDATE" || m.t === "THREAD_CREATE") named(m.d?.id, m.d?.name);
@@ -255,17 +262,13 @@ export default function discord(source: SourceApi): void {
 					},
 				});
 				// Closed in a way that says the session cannot be taken up again.
-				if ([4007, 4009].includes(code)) {
+				if ([4007, 4009].includes(code) || CLOSED[code]) {
 					session = undefined;
 					seq = null;
 				}
-				if (CLOSED[code]) {
-					session = undefined;
-					seq = null;
-					throw new Plain(CLOSED[code]);
-				}
-			} catch (e) {
-				if (!opened) {
+				if (CLOSED[code]) throw new Plain(CLOSED[code]);
+			} finally {
+				if (!accepted) {
 					if (resuming) {
 						session = undefined;
 						seq = null;
@@ -273,8 +276,7 @@ export default function discord(source: SourceApi): void {
 						gateway = undefined;
 					}
 				}
-				throw e;
-			} finally {
+				clearTimeout(greeting);
 				clearTimeout(first);
 				clearInterval(beat);
 			}
@@ -290,7 +292,13 @@ export default function discord(source: SourceApi): void {
 		const text = String(m.text ?? "").trim();
 		if (!text) throw new Error('there is nothing to send: give "text"');
 		// Discord takes 2000 characters in one message.
-		for (let i = 0; i < text.length; i += 2000) await api("POST", `/channels/${channel}/messages`, held.signal, { content: text.slice(i, i + 2000), allowed_mentions: { parse: [] } });
+		for (let i = 0; i < text.length; ) {
+			let end = Math.min(i + 2000, text.length);
+			if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+			const posted = await api("POST", `/channels/${channel}/messages`, held.signal, { content: text.slice(i, end), allowed_mentions: { parse: [] } });
+			if (!posted.id) throw new Plain("Discord did not confirm the message");
+			i = end;
+		}
 		return `sent to the Discord channel ${channel}`;
 	});
 }

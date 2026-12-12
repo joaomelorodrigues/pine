@@ -85,23 +85,18 @@ const nativeInnerTextGet = Object.getOwnPropertyDescriptor(HTMLElement.prototype
 const nativeTextContentGet = Object.getOwnPropertyDescriptor(Node.prototype, "textContent")?.get;
 const nativeElementFromPoint = Document.prototype.elementFromPoint;
 
-// O(1) element lookup caches (validated via isConnected on access).
+// Hover needs an id, not a reference back to every element a script has ever drawn.
 let dynSeq = 0;
 const dynByEl = new WeakMap<Element, string>();
-const dynById = new Map<string, Element>();
-const staticById = new Map<string, HTMLElement | SVGElement>();
+const inspected = new Map<string, WeakRef<HTMLElement | SVGElement>>();
 
 function idOf(el: Element): { id: string; dynamic: boolean } {
 	const staticId = el.getAttribute("data-pine-id");
-	if (staticId) {
-		if (el instanceof HTMLElement || el instanceof SVGElement) staticById.set(staticId, el);
-		return { id: staticId, dynamic: false };
-	}
+	if (staticId) return { id: staticId, dynamic: false };
 	let dyn = dynByEl.get(el);
 	if (!dyn) {
 		dyn = `dyn${++dynSeq}`;
 		dynByEl.set(el, dyn);
-		dynById.set(dyn, el);
 	}
 	return { id: dyn, dynamic: true };
 }
@@ -110,26 +105,21 @@ function idOf(el: Element): { id: string; dynamic: boolean } {
 // keep the exact same blob URLs (zero image flicker, zero redundant base64 decoding).
 const blobCache = new Map<string, { mime: string; data: string; url: string; rawData?: string; depsSig?: string }>();
 let currentAssetMap: Record<string, string> = {};
-const scriptBlobUrls: string[] = [];
 const INLINE_HANDLER_RE = /\bon[a-z]+\s*=/i;
 
 // ---- Element inspection helpers ----------------------------------------------------------------
 
 function findEl(nodeId: string | undefined): HTMLElement | SVGElement | undefined {
 	if (!nodeId) return undefined;
-	if (nodeId.startsWith("dyn")) {
-		const dyn = dynById.get(nodeId);
-		return dyn && dyn.isConnected && (dyn instanceof HTMLElement || dyn instanceof SVGElement) ? dyn : undefined;
-	}
-	const cached = staticById.get(nodeId);
-	if (cached && cached.isConnected && cached.getAttribute("data-pine-id") === nodeId) return cached;
+	const cached = inspected.get(nodeId)?.deref();
+	const dynamic = nodeId.startsWith("dyn");
+	if (cached?.isConnected && (dynamic || cached.getAttribute("data-pine-id") === nodeId)) return cached;
+	inspected.delete(nodeId);
+	if (dynamic) return undefined;
 	const found = document.querySelector(`[data-pine-id="${CSS.escape(nodeId)}"]`);
-	if (found instanceof HTMLElement || found instanceof SVGElement) {
-		staticById.set(nodeId, found);
-		return found;
-	}
-	staticById.delete(nodeId);
-	return undefined;
+	if (!(found instanceof HTMLElement || found instanceof SVGElement)) return undefined;
+	inspected.set(nodeId, new WeakRef(found));
+	return found;
 }
 
 function designTarget(raw: EventTarget | null): HTMLElement | SVGElement | undefined {
@@ -211,6 +201,7 @@ const INSPECTED_ATTRS = ["id", "class", "style", "href", "target", "src", "alt",
 
 function describeElement(el: HTMLElement | SVGElement): ElementInfo {
 	const { id: nodeId, dynamic } = idOf(el);
+	inspected.set(nodeId, new WeakRef(el));
 	const tag = el.tagName.toLowerCase();
 	const id = el.id ? el.id.slice(0, 120) : undefined;
 	const classes = typeof el.className === "string" ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 30) : [];
@@ -572,27 +563,28 @@ function isExecutableScriptType(typeAttr: string | null): "classic" | "module" |
 	return "data";
 }
 
-function waitForLink(link: HTMLLinkElement): Promise<void> {
+function waitForLoad(el: HTMLLinkElement | HTMLScriptElement, timeout: number): Promise<void> {
 	return new Promise((resolve) => {
-		const done = () => resolve();
-		const timer = window.setTimeout(done, 450);
-		link.addEventListener("load", () => (clearTimeout(timer), done()), { once: true });
-		link.addEventListener("error", () => (clearTimeout(timer), done()), { once: true });
+		const done = () => {
+			clearTimeout(timer);
+			el.removeEventListener("load", done);
+			el.removeEventListener("error", done);
+			resolve();
+		};
+		const timer = window.setTimeout(done, timeout);
+		el.addEventListener("load", done);
+		el.addEventListener("error", done);
 	});
 }
 
 function runBlobScript(src: string, isModule: boolean): Promise<void> {
-	return new Promise((resolve) => {
-		const el = document.createElement("script");
-		el.setAttribute("data-pine-design-script", "1");
-		if (isModule) el.type = "module";
-		el.src = src;
-		const done = () => resolve();
-		const timer = window.setTimeout(done, 4000);
-		el.addEventListener("load", () => (clearTimeout(timer), done()), { once: true });
-		el.addEventListener("error", () => (clearTimeout(timer), done()), { once: true });
-		document.body.appendChild(el);
-	});
+	const el = document.createElement("script");
+	el.setAttribute("data-pine-design-script", "1");
+	if (isModule) el.type = "module";
+	el.src = src;
+	const loaded = waitForLoad(el, 4000);
+	document.body.appendChild(el);
+	return loaded;
 }
 
 function bindInlineEventHandlers(root: ParentNode): boolean {
@@ -652,31 +644,27 @@ async function reconcileHead(nextHeadNodes: Element[], seq: number): Promise<boo
 			const href = src.getAttribute("href");
 			const rel = src.getAttribute("rel");
 			match = existing.find((e) => !reused.has(e) && e.tagName === "LINK" && e.getAttribute("href") === href && e.getAttribute("rel") === rel);
-			if (match) syncAttrs(match, src, undefined, "data-pine-design-head");
 		} else if (tag === "STYLE") {
 			const text = src.textContent ?? "";
 			match = existing.find((e) => !reused.has(e) && e.tagName === "STYLE" && (e.textContent ?? "") === text);
 			if (!match) {
 				// Update an unused existing <style> in place instead of tearing it down and flashing FOUC.
 				match = existing.find((e) => !reused.has(e) && e.tagName === "STYLE");
-				if (match) {
-					syncAttrs(match, src, undefined, "data-pine-design-head");
-					match.textContent = text;
-				}
+				if (match) match.textContent = text;
 			}
 		} else {
-			const raw = src.outerHTML;
-			match = existing.find((e) => !reused.has(e) && e.tagName === tag && e.textContent === src.textContent && e.getAttribute("type") === src.getAttribute("type") && raw.length > 0);
+			match = existing.find((e) => !reused.has(e) && e.tagName === tag && e.textContent === src.textContent && e.getAttribute("type") === src.getAttribute("type"));
 		}
 
 		if (match) {
+			syncAttrs(match, src, undefined, "data-pine-design-head");
 			reused.add(match);
 			desiredOrder.push(match);
 		} else {
 			const adopted = document.importNode(src, true) as Element;
 			adopted.setAttribute("data-pine-design-head", "1");
 			if (adopted instanceof HTMLLinkElement && adopted.rel.toLowerCase().includes("stylesheet") && adopted.href.startsWith("blob:")) {
-				linkWaits.push(waitForLink(adopted));
+				linkWaits.push(waitForLoad(adopted, 450));
 			}
 			document.head.appendChild(adopted);
 			desiredOrder.push(adopted);
@@ -768,12 +756,10 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 	selectedId = msg.selectedId;
 	pinNodeIds = msg.pinNodeIds ?? [];
 	lastHoverId = undefined;
-	dynById.clear();
-	staticById.clear();
+	inspected.clear();
 	const scrollX = window.scrollX;
 	const scrollY = window.scrollY;
 
-	for (const u of scriptBlobUrls.splice(0)) URL.revokeObjectURL(u);
 	for (const old of document.querySelectorAll("[data-pine-design-script]")) old.remove();
 
 	let html = msg.html;
@@ -834,8 +820,11 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 				await runBlobScript(ps.src, ps.kind === "module");
 			} else if (ps.code) {
 				const url = URL.createObjectURL(new Blob([ps.code], { type: "text/javascript; charset=utf-8" }));
-				scriptBlobUrls.push(url);
-				await runBlobScript(url, ps.kind === "module");
+				try {
+					await runBlobScript(url, ps.kind === "module");
+				} finally {
+					URL.revokeObjectURL(url);
+				}
 			}
 		}
 		if (seq !== renderSeq) return;

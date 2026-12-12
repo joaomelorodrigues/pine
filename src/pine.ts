@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Agent, Pool, setGlobalDispatcher } from "undici";
+import { Agent, type Dispatcher, getGlobalDispatcher, Pool, setGlobalDispatcher } from "undici";
 import { AgentManager, NO_MODEL } from "./agents.ts";
 import { Boards } from "./boards.ts";
 import { loadConfig, PINE_ROOT, type PineConfig, sharedFiles } from "./config.ts";
@@ -41,17 +41,41 @@ export interface Pine {
 	stop(): Promise<void>;
 }
 
-/**
- * pi does not time out a model stream that goes quiet after its headers. Give the model servers
- * their own connection pools with header and idle timeouts; everything else keeps the defaults.
- */
-function installModelTimeouts(cfg: PineConfig): void {
-	setGlobalDispatcher(
-		new Agent({
-			factory: (origin, opts) =>
-				new Pool(origin, modelOrigins.has(String(origin)) ? { ...opts, headersTimeout: cfg.limits.modelHeadersTimeoutMs, bodyTimeout: cfg.limits.modelStreamIdleMs } : opts),
-		}),
-	);
+// Embedded daemons can overlap and stop in either order. Never restore a closed dispatcher.
+const previousDispatcher = new Map<Dispatcher, Dispatcher>();
+const draining = new Set<Agent>();
+
+/** Give model streams their own header and idle timeouts; everything else keeps the defaults. */
+function installModelTimeouts({ modelHeadersTimeoutMs: headersTimeout, modelStreamIdleMs: bodyTimeout }: PineConfig["limits"]) {
+	const agent = new Agent({
+		factory: (origin, opts) => new Pool(origin, modelOrigins.has(String(origin)) ? { ...opts, headersTimeout, bodyTimeout } : opts),
+	});
+	previousDispatcher.set(agent, getGlobalDispatcher());
+	setGlobalDispatcher(agent);
+	return async () => {
+		const previous = previousDispatcher.get(agent)!;
+		previousDispatcher.delete(agent);
+		for (const [next, old] of previousDispatcher) if (old === agent) previousDispatcher.set(next, previous);
+		if (getGlobalDispatcher() === agent) setGlobalDispatcher(previous);
+		// A request through the global dispatcher can belong to another daemon. Leave it
+		// alone until it finishes or the last daemon stops.
+		const busy = () => Object.values(agent.stats).some((s) => s.size);
+		if (previousDispatcher.size && busy()) {
+			draining.add(agent);
+			const release = () => {
+				if (draining.has(agent) && !busy()) {
+					draining.delete(agent);
+					void agent.destroy();
+				}
+			};
+			agent.on("disconnect", release).on("connectionError", release);
+			return;
+		}
+		// close() waits for every response body to end. A live event stream may never end.
+		const dispose = previousDispatcher.size ? [agent] : [agent, ...draining];
+		if (!previousDispatcher.size) draining.clear();
+		await Promise.all(dispose.map((a) => a.destroy()));
+	};
 }
 
 function controlToken(cfg: PineConfig): string {
@@ -111,10 +135,13 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	} catch (e) {
 		log.warn(`could not bring pine's connection to your browser up to date: ${errText(e)}`);
 	}
-	installModelTimeouts(cfg);
-
+	// Until startup succeeds, unwind the same resources on an error as on a normal stop.
+	await using startup = new AsyncDisposableStack();
+	startup.defer(installModelTimeouts(cfg.limits));
 	const db = openDb(cfg.dataDir);
+	startup.defer(() => db.close());
 	const bus = new Bus(db, log.child("bus"));
+	startup.defer(() => bus.drain());
 	const token = controlToken(cfg);
 	redactor.add([token]);
 	bus.redact = (p) => redactor.deep(p);
@@ -142,17 +169,21 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	};
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents") });
+	startup.defer(() => agents.stop());
 	approvals.setContext((req) => agents.approvalContext(req));
-
+	const stopping = new AbortController();
 	const complete = async (o: CompleteOptions): Promise<string> => {
+		const signal = o.signal ? AbortSignal.any([stopping.signal, o.signal]) : stopping.signal;
+		signal.throwIfAborted();
 		const ref = o.model ?? cfg.defaults.model ?? Object.values(cfg.agents)[0].model;
 		if (!ref) throw new Error(NO_MODEL);
 		await agents.ensureModelsFresh();
 		const model = agents.resolveModel(ref);
 		const content: any[] = [{ type: "text", text: o.prompt }, ...(o.images ?? []).map((i) => ({ type: "image", data: i.data, mimeType: i.mimeType }))];
-		const slot = await agents.limiterOf(ref).acquire(5);
+		const slot = await agents.limiterOf(ref).acquire(5, signal);
 		try {
-			const msg: any = await agents.models.completeSimple(model, { systemPrompt: o.system, messages: [{ role: "user", content, timestamp: Date.now() }] } as any, { signal: o.signal, sessionId: "pine-call" } as any);
+			signal.throwIfAborted();
+			const msg: any = await agents.models.completeSimple(model, { systemPrompt: o.system, messages: [{ role: "user", content, timestamp: Date.now() }] } as any, { signal, sessionId: "pine-call" } as any);
 			if (msg.stopReason === "error" || msg.stopReason === "aborted") throw new Error(msg.errorMessage ?? `model call ${msg.stopReason}`);
 			return (msg.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("");
 		} finally {
@@ -168,10 +199,15 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	agents.sources = sources;
 	agents.notices = notices;
 	agents.router = router;
+	let http: HttpServer | undefined;
+	startup.defer(async () => http?.stop());
+	startup.defer(() => router.stop());
 	router.start();
+	startup.defer(() => sources.stop());
 	await sources.start();
 	const timers = new Scheduler(cfg, bus, kv, log.child("timers"), router);
 	agents.schedules = timers;
+	startup.defer(() => timers.stop());
 	timers.start();
 	// The tidying, at the start and every few hours (src/cleanup.ts): the event log and the log file keep to
 	// their window, and then what conversations and agents left behind goes by the owner's settings.
@@ -209,8 +245,9 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	tidy();
 	const pruner = setInterval(tidy, 6 * 3_600_000);
 	pruner.unref();
+	startup.defer(() => clearInterval(pruner));
+	startup.defer(() => stopping.abort());
 
-	let http: HttpServer | undefined;
 	if (cfg.http && opts.http !== false) {
 		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, log: log.child("http"), token, notices, tidy: runTidy });
 		await http.start();
@@ -230,20 +267,10 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const src = sources.list();
 	log.info(`pine is up: ${Object.keys(cfg.agents).length} agents, ${cfg.routes.length} routes, ${src.length} event sources (${src.filter((s) => s.running).length} running)`);
 
-	let stopped = false;
+	const running = startup.move();
+	let stopped: Promise<void> | undefined;
 	return {
 		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, notices, http, token, warnings, complete,
-		async stop() {
-			if (stopped) return;
-			stopped = true;
-			clearInterval(pruner);
-			timers.stop();
-			await sources.stop();
-			router.stop();
-			await http?.stop();
-			await agents.stop();
-			await bus.drain();
-			db.close();
-		},
+		stop: () => (stopped ??= running.disposeAsync()),
 	};
 }

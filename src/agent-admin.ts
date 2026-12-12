@@ -1,11 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { checkAgentId, checkColor } from "./admin.ts";
-import { type AgentConfig, loadConfig, PINE_ROOT, type PineConfig, purposeFrom, WORKSPACE_FILES } from "./config.ts";
+import { AGENT_TOOLS, checkAgentId, checkAgentTools, checkColor, reloadAgent } from "./admin.ts";
+import { type AgentConfig, PINE_ROOT, type PineConfig, purposeFrom, WORKSPACE_FILES } from "./config.ts";
 import { errText } from "./util.ts";
 
-/** The built-in tools an agent can be given. */
-export const AGENT_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+export { AGENT_TOOLS };
 
 export interface NewAgent {
 	id: string;
@@ -22,12 +21,6 @@ export interface NewAgent {
 	notify?: boolean;
 }
 
-/**
- * Create an agent while the daemon runs: its folder with agent.json, and a workspace with its
- * instructions (AGENTS.md) and the other files it keeps itself, as they come with a new home. The files are written first and then read back through the normal loader, so a new
- * agent is checked exactly like one that was there at start; if it does not pass, the folder is
- * taken away again. Nothing but these few lines goes into its agent.json.
- */
 /** What is wrong with a proposed agent, as an error; nothing is written. Returns the cleaned-up values. */
 export function checkNewAgent(cfg: PineConfig, spec: NewAgent): { purpose: string; tools: string[]; color?: string } {
 	checkAgentId(cfg, spec.id);
@@ -35,8 +28,7 @@ export function checkNewAgent(cfg: PineConfig, spec: NewAgent): { purpose: strin
 	const purpose = purposeFrom(spec.instructions);
 	if (!purpose) throw new Error("the instructions need a first paragraph that says what the agent is for, for example \"You are books. You keep the household's accounts.\": other agents read it when they decide whom to hand work to");
 	const tools = spec.tools ?? AGENT_TOOLS;
-	const unknown = tools.filter((t) => !AGENT_TOOLS.includes(t));
-	if (unknown.length) throw new Error(`unknown tool${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}. An agent can have: ${AGENT_TOOLS.join(", ")}`);
+	checkAgentTools(tools);
 	const color = spec.color === undefined ? undefined : checkColor(spec.color);
 	if (spec.notify !== undefined && typeof spec.notify !== "boolean") throw new Error("notify must be true or false");
 	return { purpose, tools, color };
@@ -54,6 +46,7 @@ export function instructionsWith(id: string, description: unknown, instructions:
 	return how ? `${what}\n\n${how}` : `You are ${id}. ${what.replace(/\.?$/, ".")}`;
 }
 
+/** Read the new agent back through the same loader used at startup. If it fails, remove its folder. */
 export function createAgent(cfg: PineConfig, spec: NewAgent): AgentConfig {
 	const { tools, color } = checkNewAgent(cfg, spec);
 	const dir = path.join(cfg.home, "agents", spec.id);
@@ -66,8 +59,7 @@ export function createAgent(cfg: PineConfig, spec: NewAgent): AgentConfig {
 			const stub = path.join(PINE_ROOT, "examples", "home", "agents", "main", "workspace", name);
 			if (fs.existsSync(stub)) fs.copyFileSync(stub, path.join(dir, "workspace", name)), fs.chmodSync(path.join(dir, "workspace", name), 0o600);
 		}
-		const made = loadConfig(cfg.home).agents[spec.id];
-		if (!made) throw new Error("the new agent was not found after writing it");
+		const made = reloadAgent(cfg, spec.id);
 		cfg.agents[spec.id] = made;
 		return made;
 	} catch (e) {

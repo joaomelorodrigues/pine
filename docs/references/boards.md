@@ -43,7 +43,7 @@ Board actions live in the `pine_board` tool family (`boards` is in `pine_list`; 
 
 | Pool option | Behaviour |
 |---|---|
-| `pool` | `true` posts `tasks` onto the conversation's board (up to `limits.maxPoolTasks`, default `100`) and works through them `maxParallel` at a time. Call with `pool: true` and no tasks to resume existing board work. Multiple calls in one turn join the same pool. |
+| `pool` | `true` posts `tasks` onto the conversation's board and works through them `maxParallel` at a time. Distinct `ids` and new tasks across all stages count toward `limits.maxPoolTasks` (default `100` per call). Call with `pool: true` and no tasks to resume existing board work. Multiple calls in one turn join the same pool. |
 | `note` | Shared context/rules posted once on the board (up to 8000 chars) and shown in full to every task in that call. |
 | `stages` | Array of task arrays (mutually exclusive with `tasks`). Each stage runs in parallel after all tasks (and `check` tasks) in the prior stage finish, receiving their results. |
 | `ids` | Existing task IDs on one visible board; sub-agents work and settle those tasks in place (adding any `tasks`, `note`, `check`, or `verify` to that board). |

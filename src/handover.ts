@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { AgentConfig, PineConfig } from "./config.ts";
+import { type AgentConfig, type PineConfig, SHARED_FILES, WORKSPACE_FILES } from "./config.ts";
 import { sandboxExec } from "./sandbox-fs.ts";
-import { isInside, realish, rootsFor, sandboxArgv, sandboxAvailable, shellEnv } from "./security.ts";
+import { helperPath, INSTRUCTION_FILES, isInside, realish, type Roots, rootsFor, sandboxArgv, sandboxAvailable } from "./security.ts";
 import { safeName } from "./util.ts";
 
 /**
@@ -31,7 +31,7 @@ export interface HandedFile {
 }
 
 /** Names that are read as instructions where they lie. A copy never has one of them. */
-const TOLD = ["agents.md", "agents.override.md", "claude.md", "system.md", "skill.md", "soul.md", "tools.md", "memory.md", "user.md"];
+const TOLD = new Set([...INSTRUCTION_FILES, ...WORKSPACE_FILES, ...SHARED_FILES, "SKILL.md"].map((name) => name.toLowerCase()));
 
 /**
  * The names the copies get: each file's own, made plain, and none twice. A file whose name would
@@ -40,8 +40,8 @@ const TOLD = ["agents.md", "agents.override.md", "claude.md", "system.md", "skil
 export function copyNames(paths: string[]): string[] {
 	const taken = new Set<string>();
 	return paths.map((p) => {
-		let name = path.basename(String(p).replace(/[\\/]+$/, "")).replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(-120) || "file";
-		if (TOLD.includes(name.toLowerCase())) name = `copy-of-${name}`;
+		let name = path.basename(String(p).replace(/[\\/]+$/, "")).replace(/[^A-Za-z0-9._-]+/g, "_").slice(-120).replace(/^\.+/, "") || "file";
+		if (TOLD.has(name.toLowerCase())) name = `copy-of-${name}`;
 		const ext = path.extname(name);
 		const stem = name.slice(0, name.length - ext.length);
 		for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${stem}-${n}${ext}`;
@@ -59,17 +59,23 @@ export function handList(given: unknown): string[] {
 	return paths;
 }
 
+/** An inbox link must not turn a copy into a write to shared temp or another receiver grant. */
+export function deliveryRoots(roots: Roots): Roots {
+	return { ...roots, write: [roots.workspace], ownedWrite: [roots.workspace] };
+}
+
 /**
  * Put copies into an agent's workspace, in a folder of their own: inbox/from-<who>-<stamp>/.
  * Returns where each lies, as a full path, in the order given.
  */
 export async function placeFiles(cfg: PineConfig, agent: AgentConfig, from: string, files: HandedFile[], signal?: AbortSignal): Promise<{ dir: string; files: string[] }> {
-	const workspace = realish(agent.workspace);
+	signal?.throwIfAborted();
+	const roots = sandboxAvailable() ? deliveryRoots(rootsFor(cfg, agent)) : undefined;
+	const workspace = roots?.workspace ?? realish(agent.workspace);
 	const rel = path.join("inbox", `from-${safeName(from)}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`);
 	const names = copyNames(files.map((f) => f.from));
-	if (sandboxAvailable()) {
-		const roots = rootsFor(cfg, agent);
-		const box = { cwd: roots.workspace, prefix: () => sandboxArgv(cfg, agent, roots, "restricted"), env: () => shellEnv(agent, roots, {}) };
+	if (roots) {
+		const box = { cwd: workspace, prefix: () => sandboxArgv(cfg, agent, roots, "restricted"), env: () => ({ PATH: helperPath() }) };
 		for (const [i, f] of files.entries()) {
 			// (set -C: nothing that is there is written over.)
 			const r = await sandboxExec(box, ["/bin/sh", "-c", 'set -C; mkdir -p "$1" && cat > "$1/$2"', "sh", rel, names[i]], { stdin: f.data, signal });

@@ -159,15 +159,14 @@ function runExportHelper(
 		child.stdin.on("error", () => {});
 		child.on("error", (e) => {
 			failure ??= new Error(`pine's browser could not be started (${errText(e)})`);
-			if (!child.pid) settle();
 		});
-		child.on("close", settle);
+		// Node also emits close after a failed spawn.
+		child.once("close", settle);
 		child.stdin.end(`${JSON.stringify({ ...job, timeout: limit })}\n`);
 	});
 }
 
-/** Renders standalone HTML into PDF or PNG bytes using an isolated offline headless browser. */
-export async function renderDesignExport(opts: {
+interface ExportOptions {
 	html: string;
 	fileName: string;
 	format: DesignExportFormat;
@@ -175,20 +174,31 @@ export async function renderDesignExport(opts: {
 	height: number;
 	scale?: number;
 	tmpDir?: string;
-	signal?: AbortSignal;
-}): Promise<DesignExportResult> {
-	const release = await exportTurn(opts.signal);
-	const parent = opts.tmpDir ?? os.tmpdir();
-	fs.mkdirSync(parent, { recursive: true });
-	const scratch = fs.realpathSync(fs.mkdtempSync(path.join(parent, "pine-design-export-")));
-	const input = path.join(scratch, "input.html");
-	const output = path.join(scratch, `output.${opts.format}`);
-	const width = clamp(Math.round(opts.width || 1280), 64, 10_000);
-	const height = clamp(Math.round(opts.height || 900), 64, 10_000);
-	const scale = clamp(Number(opts.scale) || 2, 1, 4);
+}
+
+/** Queue workspace exports before inlining their assets, not after allocating a whole document per waiter. */
+type ExportRequest = (ExportOptions | { prepare: () => ExportOptions | undefined }) & { signal?: AbortSignal };
+
+/** Renders standalone HTML into PDF or PNG bytes using an isolated offline headless browser. */
+export function renderDesignExport(request: ExportOptions & { signal?: AbortSignal }): Promise<DesignExportResult>;
+export function renderDesignExport(request: ExportRequest): Promise<DesignExportResult | undefined>;
+export async function renderDesignExport(request: ExportRequest): Promise<DesignExportResult | undefined> {
+	const release = await exportTurn(request.signal);
+	let scratch: string | undefined;
 	try {
+		if (request.signal?.aborted) throw new Error("stopped");
+		const opts = "prepare" in request ? request.prepare() : request;
+		if (!opts) return undefined;
+		const parent = opts.tmpDir ?? os.tmpdir();
+		fs.mkdirSync(parent, { recursive: true });
+		scratch = fs.mkdtempSync(path.join(fs.realpathSync(parent), "pine-design-export-"));
+		const input = path.join(scratch, "input.html");
+		const output = path.join(scratch, `output.${opts.format}`);
+		const width = clamp(Math.round(opts.width || 1280), 64, 10_000);
+		const height = clamp(Math.round(opts.height || 900), 64, 10_000);
+		const scale = clamp(Number(opts.scale) || 2, 1, 4);
 		fs.writeFileSync(input, opts.html, "utf8");
-		await runExportHelper({ input, output, format: opts.format, width, height, scale }, scratch, opts.signal);
+		await runExportHelper({ input, output, format: opts.format, width, height, scale }, scratch, request.signal);
 		let st: fs.Stats;
 		try {
 			st = fs.lstatSync(output);
@@ -204,7 +214,7 @@ export async function renderDesignExport(opts: {
 			bytes,
 		};
 	} finally {
-		fs.rmSync(scratch, { recursive: true, force: true });
 		release();
+		if (scratch) await fs.promises.rm(scratch, { recursive: true, force: true, maxRetries: 3 });
 	}
 }

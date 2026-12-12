@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { test } from "node:test";
+import { gatewayAddress } from "../src/sources/discord.ts";
 import { pace, type as slackType } from "../src/sources/slack.ts";
 import { assertPrivate, type Harness, harness, mockMsg, sleep, until } from "./support/harness.ts";
 import { ANNA, ANNAS, APP, APP_ID, BOSS, BOT, BOT_ID, deafSocket, DEV, DM, ME, OPS, PINE, RANDOM, slackSite, USER } from "./support/slack.ts";
@@ -1044,6 +1045,15 @@ test("matrix: only certain rooms, mentions and keywords", async (t) => {
 const TOKEN = ["stand-in-for-a-bot-id-0", "made-up", "not-a-real-discord-bot-token-0"].join(".");
 const DENIED = ["stand-in-for-a-bot-id-9", "made-up", "a-bot-without-the-message-content-intent"].join(".");
 const [SELF, GUILD, GENERAL, OTHER, PRIVATE] = ["100000000000000001", "200000000000000001", "300000000000000001", "300000000000000002", "400000000000000001"];
+
+test("discord: the bot token goes only to Discord's gateway or the configured server", () => {
+	const api = new URL("https://discord.com/api/v10");
+	const local = new URL("http://127.0.0.1:1234/api");
+	assert.equal(gatewayAddress(api, "wss://gateway.discord.gg").hostname, "gateway.discord.gg");
+	assert.equal(gatewayAddress(local, "ws://127.0.0.1:1234/resume").pathname, "/resume");
+	for (const url of ["ws://gateway.discord.gg", "wss://gateway.discord.gg.example.org", "wss://gateway.discord.gg@elsewhere.example.org"]) assert.throws(() => gatewayAddress(api, url));
+	assert.throws(() => gatewayAddress(local, "ws://127.0.0.1:1235/resume"));
+});
 
 /** Discord's gateway as far as a bot that reads needs it: hello, heartbeats, identify and resume, and the web API. */
 async function gateway() {

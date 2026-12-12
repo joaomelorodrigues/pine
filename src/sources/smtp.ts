@@ -1,8 +1,6 @@
-import fs from "node:fs";
 import net from "node:net";
-import path from "node:path";
 import { Type } from "typebox";
-import { keepFiles, parseMail, pruneFiles } from "../mime.ts";
+import { keepFiles, parseMail, receivedBytes, receivedDir } from "../mime.ts";
 import { timingSafeEqual } from "../security.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
@@ -58,8 +56,8 @@ export const type: SourceType = {
 		for (const a of allow) if (!/^[0-9a-fA-F.:]+$/.test(a)) throw new Error(`"${a}" in "allow" is not an address or the beginning of one. It looks like "192.168.1.40" or "192.168.2."`);
 		const to: string[] = (Array.isArray(o.to) ? o.to : []).map((a: unknown) => String(a).trim().toLowerCase()).filter(Boolean);
 		for (const a of to) if (!ADDRESS.test(a)) throw new Error(`"${a}" in "to" is not an e-mail address`);
-		for (const key of ["maxMb", "keepDays"]) if (o[key] !== undefined && !(Number(o[key]) > 0)) throw new Error(`"${key}" must be a number above 0`);
-		if (o.maxMb !== undefined && o.maxMb > 50) throw new Error('"maxMb" is at most 50');
+		receivedBytes(o.maxMb);
+		if (o.keepDays !== undefined && !(Number(o.keepDays) > 0)) throw new Error('"keepDays" must be a number above 0');
 		// Either the device proves itself, or it is known by where it stands: without one of the two anyone
 		// on the network could hand text to an agent.
 		const login = o.password !== undefined || !allow.length;
@@ -93,15 +91,8 @@ export default async function smtp(source: SourceApi): Promise<void> {
 	source.secret(password || undefined);
 	const host = String(o.host ?? "0.0.0.0");
 	const accept: string[] = (Array.isArray(o.to) ? o.to : []).map((a: unknown) => String(a).toLowerCase());
-	const maxBytes = Math.min(Number(o.maxMb ?? 10), 50) * 1024 * 1024;
-	// How long attachments are kept is the owner's cleanup setting, unless this source says its own (`keepDays`).
-	const keepMs = () => source.keepMs();
-	const dir = path.join(source.dataDir, "files");
-	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-	source.media(dir);
-	pruneFiles(dir, keepMs());
-	const pruner = setInterval(() => pruneFiles(dir, keepMs()), 6 * 3_600_000);
-	pruner.unref?.();
+	const maxBytes = receivedBytes(o.maxMb);
+	const dir = receivedDir(source);
 
 	const plain = (addr: string | undefined) => (addr ?? "").replace(/^::ffff:/, "");
 	const open = new Set<net.Socket>();
@@ -125,7 +116,14 @@ export default async function smtp(source: SourceApi): Promise<void> {
 		sock.setTimeout(60_000, () => sock.destroy());
 		sock.on("close", () => open.delete(sock));
 		sock.on("error", () => {});
-		const reply = (line: string) => sock.writable && sock.write(`${line}\r\n`);
+		const reply = (line: string) => {
+			if (!sock.writable || sock.write(`${line}\r\n`) || sock.isPaused()) return;
+			// Stop taking more commands while this client isn't reading the replies.
+			sock.pause();
+			sock.once("drain", () => {
+				if (!closed) sock.resume();
+			});
+		};
 
 		let authed = !login;
 		let failures = 0;
@@ -249,7 +247,6 @@ export default async function smtp(source: SourceApi): Promise<void> {
 				if (!authed) return reply("530 Log in first");
 				if (from === undefined || !to.length) return reply("503 MAIL and RCPT first");
 				inData = true;
-				chunks = [];
 				size = 0;
 				return reply("354 Send it, end with a line that holds only a dot");
 			}
@@ -259,10 +256,26 @@ export default async function smtp(source: SourceApi): Promise<void> {
 
 		let buffer: Buffer = Buffer.alloc(0);
 		let inData = false;
-		let chunks: Buffer[] = [];
+		let message: Buffer = Buffer.alloc(0);
 		let size = 0;
 		let tail: Buffer = Buffer.alloc(0);
 		const END = Buffer.from("\r\n.\r\n");
+		// Bound storage by bytes, not by the number of tiny packets a sender chooses to write.
+		const append = (body: Buffer) => {
+			const start = size;
+			size += body.length;
+			const limit = maxBytes + END.length;
+			if (size > limit) {
+				if (message.length) message = Buffer.alloc(0);
+				return;
+			}
+			if (size > message.length) {
+				const next = Buffer.allocUnsafe(Math.min(limit, Math.max(size, 4096, message.length * 2)));
+				message.copy(next, 0, 0, start);
+				message = next;
+			}
+			body.copy(message, start);
+		};
 
 		const feed = (chunk: Buffer): void => {
 			while (chunk.length && !closed) {
@@ -280,10 +293,8 @@ export default async function smtp(source: SourceApi): Promise<void> {
 							break;
 						}
 						const i = buffer.indexOf("\n");
-						if (i < 0) {
-							if (buffer.length > LINE_MAX) return void sock.destroy();
-							break;
-						}
+						if ((i < 0 ? buffer.length : i) > LINE_MAX) return void sock.destroy();
+						if (i < 0) break;
 						const line = buffer.subarray(0, i).toString("utf8").replace(/\r$/, "");
 						buffer = buffer.subarray(i + 1);
 						handle(line);
@@ -295,29 +306,24 @@ export default async function smtp(source: SourceApi): Promise<void> {
 				const at = joined.indexOf(END);
 				if (at < 0) {
 					const keep = Math.max(0, joined.length - (END.length - 1));
-					const body = joined.subarray(0, keep);
-					size += body.length;
-					// A message that is too large is read to its end and not kept: the device gets its answer, and no memory is spent on it.
-					if (size <= maxBytes + END.length) chunks.push(body);
-					else chunks = [];
+					append(joined.subarray(0, keep));
 					if (size > maxBytes * 2 + 1024 * 1024) return void sock.destroy();
 					tail = joined.subarray(keep);
 					return;
 				}
-				const body = joined.subarray(0, at);
-				size += body.length;
-				const whole = size <= maxBytes + END.length ? Buffer.concat([...chunks, body]) : undefined;
+				append(joined.subarray(0, at));
+				const whole = size <= message.length ? message.subarray(2, size) : undefined;
 				chunk = joined.subarray(at + END.length);
 				inData = false;
-				chunks = [];
+				message = Buffer.alloc(0);
 				tail = Buffer.alloc(0);
 				if (!whole) {
 					refused++;
 					say();
 					reply("552 Message too large");
 				} else {
-					// The first two bytes are the line break that was put in front; a line that began with two dots began with one.
-					take(Buffer.from(whole.subarray(2).toString("latin1").replace(/(^|\r\n)\.\./g, "$1."), "latin1"));
+					// A line that began with two dots began with one.
+					take(whole.includes("..") ? Buffer.from(whole.toString("latin1").replace(/(^|\r\n)\.\./g, "$1."), "latin1") : whole);
 				}
 				reset();
 			}
@@ -344,7 +350,6 @@ export default async function smtp(source: SourceApi): Promise<void> {
 	source.onStop(
 		() =>
 			new Promise<void>((resolve) => {
-				clearInterval(pruner);
 				for (const s of open) s.destroy();
 				server.close(() => resolve());
 			}),

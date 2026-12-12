@@ -1250,50 +1250,60 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 	);
 }
 
-const highlights = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
-const newHighlight = (...ranges: Range[]): unknown => new (window as unknown as { Highlight: new (...r: Range[]) => unknown }).Highlight(...ranges);
+/** The registry belongs to the window. Closing one split must leave the other splits' marks alone. */
+function highlight(name: string, ranges: Range[]) {
+	if (!ranges.length || !CSS.highlights || typeof Highlight === "undefined") return;
+	const mark = CSS.highlights.get(name) ?? new Highlight();
+	for (const range of ranges) mark.add(range);
+	CSS.highlights.set(name, mark);
+	return () => {
+		for (const range of ranges) mark.delete(range);
+		if (!mark.size) CSS.highlights.delete(name);
+	};
+}
+
+function findRanges(root: HTMLElement | null, query: string): Range[] {
+	const ranges: Range[] = [];
+	if (!root || !query) return ranges;
+	// Match on the original text: lowercasing can change the offsets a DOM Range needs.
+	const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		for (const match of (node.textContent ?? "").matchAll(pattern)) {
+			const range = new Range();
+			range.setStart(node, match.index);
+			range.setEnd(node, match.index + match[0].length);
+			ranges.push(range);
+			if (ranges.length >= 2000) return ranges;
+		}
+	}
+	return ranges;
+}
 
 /**
  * Find in the conversation. The matches are marked with the browser's own highlights, which
  * change nothing in the page: no element is added to what an answer drew.
  */
-function FindBar({ root, close, initial }: { root: () => HTMLElement | null; close: () => void; initial?: string }) {
+function FindBar({ root, close, initial }: { root: RefObject<HTMLElement | null>; close: () => void; initial?: string }) {
 	const [query, setQuery] = useState(initial ?? "");
 	const [at, setAt] = useState(0);
-	const ranges = useRef<Range[]>([]);
-	const [count, setCount] = useState(0);
-	const marks = highlights;
+	const [ranges, setRanges] = useState<Range[]>([]);
+	const count = ranges.length;
 	useEffect(() => {
-		const el = root();
-		ranges.current = [];
-		const q = query.toLowerCase();
-		if (el && q) {
-			const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-			for (let node = walker.nextNode(); node && ranges.current.length < 2000; node = walker.nextNode()) {
-				const text = (node.textContent ?? "").toLowerCase();
-				for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + q.length)) {
-					const r = new Range();
-					r.setStart(node, i);
-					r.setEnd(node, i + q.length);
-					ranges.current.push(r);
-				}
-			}
-		}
-		setCount(ranges.current.length);
+		const found = findRanges(root.current, query);
+		setRanges(found);
 		// The newest match first: what is looked for is usually near the end.
-		setAt(Math.max(0, ranges.current.length - 1));
-		marks?.set("pine-find", newHighlight(...ranges.current));
-		return () => void (marks?.delete("pine-find"), marks?.delete("pine-find-at"));
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [query]);
+		setAt(Math.max(0, found.length - 1));
+		return highlight("pine-find", found);
+	}, [root, query]);
 	useEffect(() => {
-		const r = ranges.current[at];
-		if (!r) return void marks?.delete("pine-find-at");
-		marks?.set("pine-find-at", newHighlight(r));
-		(r.startContainer.parentElement as HTMLElement | null)?.closest("details:not([open])")?.setAttribute("open", "");
-		r.startContainer.parentElement?.scrollIntoView({ block: "center" });
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [at, count]);
+		const r = ranges[at];
+		if (!r) return;
+		const parent = r.startContainer.parentElement;
+		parent?.closest("details:not([open])")?.setAttribute("open", "");
+		parent?.scrollIntoView({ block: "center" });
+		return highlight("pine-find-at", [r]);
+	}, [at, ranges]);
 	const step = (by: number) => count && setAt((at + by + count) % count);
 	return (
 		// Placed over the top right corner of the conversation, under its head, on a solid popover surface
@@ -1686,7 +1696,9 @@ function QuoteJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | null
 	};
 	useSignal("show-quote", go);
 	useEffect(() => {
-		if (store.pendingQuote?.key === tab.key) requestAnimationFrame(go);
+		if (store.pendingQuote?.key !== tab.key) return;
+		const frame = requestAnimationFrame(go);
+		return () => cancelAnimationFrame(frame);
 	}, []);
 	return null;
 }
@@ -1732,7 +1744,7 @@ function bookmarkRange(el: HTMLElement, b: Bookmark): Range | undefined {
 
 function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | null> }) {
 	const { scrollToMessage, scrollToStart } = useChatScroll();
-	const unmark = useRef<ReturnType<typeof setTimeout>>(undefined);
+	const unmark = useRef<(() => void) | undefined>(undefined);
 	const go = () => {
 		const want = store.pendingBookmark;
 		if (!want || want.key !== tab.key || store.active !== tab) return;
@@ -1741,14 +1753,18 @@ function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | n
 		const el = quoteTarget(root.current, bookmark.source);
 		if (!el) return store.flash("The bookmarked message is no longer in this conversation.", "muted");
 		const range = bookmarkRange(el, bookmark);
-		const marks = highlights;
-		if (range && marks) {
+		const remove = range && highlight("pine-bookmark", [range]);
+		if (range && remove) {
 			const holder = range.startContainer.parentElement;
 			holder?.closest("details:not([open])")?.setAttribute("open", "");
 			holder?.scrollIntoView({ block: "center", behavior: "smooth" });
-			clearTimeout(unmark.current);
-			marks.set("pine-bookmark", newHighlight(range));
-			unmark.current = setTimeout(() => marks.delete("pine-bookmark"), 2250);
+			unmark.current?.();
+			const timer = setTimeout(() => unmark.current?.(), 2250);
+			unmark.current = () => {
+				clearTimeout(timer);
+				remove();
+				unmark.current = undefined;
+			};
 			return;
 		}
 		const row = typeof bookmark.source === "string" ? undefined : el.closest<HTMLElement>("[data-message-id]");
@@ -1758,10 +1774,10 @@ function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | n
 	};
 	useSignal("show-bookmark", go);
 	useEffect(() => {
-		if (store.pendingBookmark?.key === tab.key) requestAnimationFrame(go);
+		const frame = store.pendingBookmark?.key === tab.key ? requestAnimationFrame(go) : undefined;
 		return () => {
-			clearTimeout(unmark.current);
-			highlights?.delete("pine-bookmark");
+			if (frame !== undefined) cancelAnimationFrame(frame);
+			unmark.current?.();
 		};
 	}, []);
 	return null;
@@ -1905,8 +1921,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 	const wantAll = hasPendingJump || savedScroll > 0;
 	const [shownCount, setShownCount] = useState(() => (wantAll || tab.items.length <= 200 ? Infinity : 120));
 	if (wantAll && shownCount !== Infinity) setShownCount(Infinity);
-	useSignal("show-quote", () => setShownCount(Infinity));
-	useSignal("show-bookmark", () => setShownCount(Infinity));
+	useSignal("show-quote", () => { if (store.active === tab) setShownCount(Infinity); });
+	useSignal("show-bookmark", () => { if (store.active === tab) setShownCount(Infinity); });
 	useEffect(() => {
 		if (!loaded || shownCount >= tab.items.length) return;
 		const id = window.requestAnimationFrame(() => {
@@ -1939,7 +1955,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					{bookmarkable ? <SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" data-action="bookmark" hint={streaming ? "Bookmark it once the answer is done" : undefined} disabled={streaming} onClick={bookmark} /> : null}
 				</SelectionToolbar>
 			) : null}
-			{finding && loaded ? <FindBar key={looked ?? ""} initial={looked} root={() => scroller.current} close={() => (setFinding(false), setLooked(undefined))} /> : null}
+			{finding && loaded ? <FindBar key={looked ?? ""} initial={looked} root={scroller} close={() => (setFinding(false), setLooked(undefined))} /> : null}
 			{!loaded ? (
 				<ConversationSkeleton />
 			) : (

@@ -3,7 +3,7 @@ import { fetch } from "undici";
 import { isLocalHost } from "../net.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
-import { capped, clip } from "../watching.ts";
+import { apiJson, capped, clip } from "../watching.ts";
 import { guardFor, hold, keywordIn, listOf, Plain, word } from "./stream.ts";
 
 /**
@@ -119,9 +119,9 @@ export default function zulip(source: SourceApi): void {
 			signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
 			...(guard ? { dispatcher: guard } : {}),
 		});
-		const answer: any = await res.json().catch(() => ({}));
-		if (!res.ok || answer.result !== "success") {
-			throw Object.assign(new Plain(`Zulip refused: ${word(answer.code ?? answer.msg ?? res.status)}`), { status: res.status, code: answer.code });
+		const answer: any = await apiJson(res).catch(() => undefined);
+		if (!res.ok || answer?.result !== "success") {
+			throw Object.assign(new Plain(`Zulip refused: ${word(answer?.code ?? answer?.msg ?? res.status)}`), { status: res.status, code: answer?.code });
 		}
 		return answer;
 	};
@@ -133,8 +133,10 @@ export default function zulip(source: SourceApi): void {
 			all_public_streams: "true",
 		});
 		const answer = await api("POST", "/register", signal, body);
-		if (!answer.queue_id) throw new Plain("Zulip did not give an event queue");
-		const q = { id: String(answer.queue_id), last: Number(answer.last_event_id ?? -1) };
+		signal.throwIfAborted();
+		const last = Number(answer.last_event_id ?? -1);
+		if (!answer.queue_id || !Number.isSafeInteger(last)) throw new Plain("Zulip did not give an event queue");
+		const q = { id: String(answer.queue_id), last };
 		source.kv.set(QUEUE, q);
 		return q;
 	};
@@ -163,10 +165,9 @@ export default function zulip(source: SourceApi): void {
 				if (signal.aborted) return;
 				up();
 				for (const event of answer.events ?? []) {
-					if (typeof event?.id === "number" && event.id > q.last) {
-						q = { ...q, last: event.id };
-						source.kv.set(QUEUE, q);
-					}
+					if (!Number.isSafeInteger(event?.id) || event.id <= q.last) continue;
+					q = { ...q, last: event.id };
+					source.kv.set(QUEUE, q);
 					if (event?.type !== "message") continue;
 					const m: any = event.message ?? {};
 					const user = String(m.sender_email ?? "");
@@ -175,7 +176,7 @@ export default function zulip(source: SourceApi): void {
 					const stream = kind === "stream" ? String(m.display_recipient ?? "") : "";
 					if (kind === "stream" && streams.length && !streams.includes(stream)) continue;
 					const topic = String(m.topic ?? m.subject ?? "");
-					const text = clip(String(m.content ?? ""));
+					const text = String(m.content ?? "");
 					// Zulip puts flags on the event itself, alongside message, not inside message.
 					const flags = Array.isArray(event.flags) ? event.flags : Array.isArray(m.flags) ? m.flags : [];
 					// "mentioned" is the bot by name or a group it is in; @all and its kind do not name the bot.
@@ -188,7 +189,7 @@ export default function zulip(source: SourceApi): void {
 					if (!cap.ok()) continue;
 					const dropped = cap.dropped();
 					source.emit("message", {
-						text,
+						text: clip(text),
 						user,
 						name: clip(String(m.sender_full_name ?? user), 80),
 						stream: clip(stream, 80),

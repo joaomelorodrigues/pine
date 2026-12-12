@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
 	createAgentSession,
 	DefaultResourceLoader,
@@ -15,8 +14,9 @@ process.env.PI_OFFLINE = "1";
 process.env.PI_SKIP_VERSION_CHECK = "1";
 process.env.PI_TELEMETRY = "0";
 
-export const HERE = path.dirname(fileURLToPath(import.meta.url));
+export const HERE = import.meta.dirname;
 export const WORK = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-baseline-")));
+process.once("exit", () => fs.rmSync(WORK, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 // Decoy global agent dir: anything that ignores an explicit agentDir lands here instead of ~/.pi.
 export const DECOY = path.join(WORK, "decoy-agent");
 fs.mkdirSync(DECOY, { recursive: true });
@@ -118,6 +118,10 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- result recording -------------------------------------------------------------------------
 export const results = [];
+// Suites explicitly exit after recording all findings, even when a check threw.
+process.once("exit", (code) => {
+	if (!code && results.some((r) => r.verdict === "ERROR" || r.verdict === "FAILED")) process.exitCode = 1;
+});
 export async function check(id, question, fn) {
 	const started = Date.now();
 	const rec = { id, question, verdict: "?", findings: [], ms: 0 };

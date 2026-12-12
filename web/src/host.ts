@@ -67,7 +67,7 @@ export type WebBridgeDeps = {
 	/** Hands a text to the browser as a file to save (a download), under that name. */
 	save?(name: string, text: string): void;
 	/** Hands raw bytes to the browser as a file to save (a download), under that name and MIME type. */
-	saveBytes?(name: string, bytes: Uint8Array, type: string): void;
+	saveBytes?(name: string, bytes: Uint8Array<ArrayBuffer>, type: string): void;
 	/** Opens `pine://pair`, the Pine app on this computer (ADR 0005); none where the browser is not on a computer. */
 	openApp?(): void;
 	/** Whether the document is currently hidden (a sleeping device or backgrounded tab); none: always visible. */
@@ -362,6 +362,8 @@ export function webBridge(deps: WebBridgeDeps) {
 	 * trouble that may pass only when `say`. A trouble only the owner can fix is always told.
 	 */
 	const connectTo = async (host: string, again?: { say: boolean }): Promise<Outcome> => {
+		// An old backoff can end while the owner's new choice is being saved.
+		if (kept.use !== host) return "superseded";
 		const mine = nextRound();
 		const entry = { host, round: mine };
 		dialing = entry;
@@ -395,7 +397,9 @@ export function webBridge(deps: WebBridgeDeps) {
 		let connection: Connection;
 		try {
 			// With no key trusted yet, a fingerprint no key has: the core stops at the host key and says which it saw, before the browser's key is offered.
-			connection = await deps.connect({ ...opener(host), key: await key(), hostFingerprint: known ?? "none" });
+			const identity = await key();
+			if (mine !== round) return "superseded";
+			connection = await deps.connect({ ...opener(host), key: identity, hostFingerprint: known ?? "none" });
 		} catch (e) {
 			if (mine !== round) return "superseded";
 			if (paired) {
@@ -413,8 +417,11 @@ export function webBridge(deps: WebBridgeDeps) {
 					return final({ status: "error", kind: "ssh", host, fingerprint: seen, changed: true, message: `The host key of ${host} changed: it was ${known}, it is now ${seen}. Someone may stand between this browser and the machine, or the machine was set up anew. If you know why, forget the machine and add it again.` });
 				return final({ status: "error", kind: "ssh", host, fingerprint: seen, changed: false, message: `This browser does not know ${host} yet. Its host key's fingerprint is ${seen}. If that is what the machine shows (ssh-keygen -lf on its /etc/ssh/ssh_host_*_key.pub), trust it and connect.` });
 			}
-			if (e instanceof SshRefused && e.reason === "not-authorized")
-				return final({ status: "error", kind: "ssh", host, message: `${host} did not accept this browser's key. Add it as a line of ~/.ssh/authorized_keys of that user there: ${await keyLine()}` });
+			if (e instanceof SshRefused && e.reason === "not-authorized") {
+				const line = await keyLine();
+				if (mine !== round) return "superseded";
+				return final({ status: "error", kind: "ssh", host, message: `${host} did not accept this browser's key. Add it as a line of ~/.ssh/authorized_keys of that user there: ${line}` });
+			}
 			if (e instanceof RelayClosed) return passing(relayTrouble(host, e));
 			return passing(`Could not connect to ${host} over SSH. ${e instanceof Error ? e.message : String(e)}`);
 		}
@@ -466,18 +473,21 @@ export function webBridge(deps: WebBridgeDeps) {
 	const reconnect = async (host: string, failed = 0) => {
 		const me = ++loops;
 		wakeNudge();
-		const pause = async (waitFor?: Promise<void>): Promise<boolean> => {
+		const pause = async (ms?: number): Promise<boolean> => {
 			const before = round;
+			let timer: ReturnType<typeof setTimeout> | undefined;
 			let resolve!: () => void;
 			const nudged = new Promise<void>((r) => (resolve = r));
 			nudge = resolve;
-			await (waitFor ? Promise.race([waitFor, nudged]) : nudged);
+			if (ms !== undefined && !deps.wait) timer = setTimeout(resolve, ms);
+			await (ms !== undefined && deps.wait ? Promise.race([deps.wait(ms), nudged]) : nudged);
+			clearTimeout(timer);
 			if (nudge === resolve) nudge = undefined;
 			return me === loops && round === before;
 		};
 		for (let n = failed; ; n++) {
 			if (n > 0 && !deps.hidden?.()) {
-				if (!(await pause(wait(backoff(n - 1))))) return;
+				if (!(await pause(backoff(n - 1)))) return;
 			}
 			if (deps.hidden?.()) {
 				if (hiddenAt === undefined) hiddenAt = now();
@@ -499,9 +509,9 @@ export function webBridge(deps: WebBridgeDeps) {
 	const leave = async () => {
 		const { use: _gone, ...rest } = kept;
 		kept = rest;
-		nextRound();
+		const mine = nextRound();
 		await letGo();
-		setState(noMachine());
+		if (mine === round) setState(noMachine());
 	};
 
 	/**
@@ -514,6 +524,7 @@ export function webBridge(deps: WebBridgeDeps) {
 	const pairWith = async (link: PairLink) => {
 		const mine = nextRound();
 		await letGo();
+		if (mine !== round) return;
 		const host = `${PAIRED}${link.id}`;
 		const name = deviceName(deps.userAgent ?? "");
 		const stop = (message: string) => mine === round && setState({ status: "error", kind: "ssh", message });
@@ -532,9 +543,11 @@ export function webBridge(deps: WebBridgeDeps) {
 				opened = true;
 				return { ...transport, onData: (next) => transport.onData((bytes) => ((heard = true), next(bytes))) };
 			};
-			const attempt = async () => {
+			const identity = await key();
+			if (mine !== round) return;
+			const attempt = () => {
 				opened = heard = false;
-				return deps.connect({ open, user: pairUser(link.code), key: await key(), hostFingerprint: pairedFingerprint(link.id) });
+				return deps.connect({ open, user: pairUser(link.code), key: identity, hostFingerprint: pairedFingerprint(link.id) });
 			};
 			try {
 				connection = await attempt();
@@ -548,20 +561,27 @@ export function webBridge(deps: WebBridgeDeps) {
 			if (e instanceof PeerClosed) return stop(PAIR_TROUBLE[e.reason]);
 			return stop(`Could not reach your computer to pair with it. ${e instanceof Error ? e.message : String(e)}`);
 		}
+		if (mine !== round) return void connection.close().catch(() => {});
+		// An unanswered pairing is a live SSH session too. A disconnect or another dial must close it.
+		const held = (current = { host, connection });
 		let answer: Awaited<ReturnType<typeof askToPair>>;
 		try {
 			answer = await askToPair(connection, name, (code, computer) => mine === round && setState({ status: "starting", pairing: { code, name, ...(computer ? { computer } : {}) } }));
 		} catch (e) {
-			void connection.close().catch(() => {});
 			return stop(`The pairing with your computer did not go through. ${e instanceof Error ? e.message : String(e)}`);
+		} finally {
+			if (current === held) void letGo();
 		}
-		void connection.close().catch(() => {});
 		if (mine !== round) return;
 		if (!answer.ok) return stop(answer.reason === "refused" ? "Your computer refused this browser: nothing was kept. To pair it after all, open Pine on your computer and add this device again." : PAIR_EXPIRED);
 		if (!kept.hosts.includes(host) && kept.hosts.length >= MAX_HOSTS) return stop(`There are ${MAX_HOSTS} machines already: forget one first, then add this device again at your computer.`);
 		kept = { ...kept, hosts: kept.hosts.includes(host) ? kept.hosts : [...kept.hosts, host], names: { ...kept.names, [host]: answer.name }, use: host };
 		hostKeys[host] ??= pairedFingerprint(link.id);
-		await Promise.all([save(), saveKeys()]);
+		try {
+			await Promise.all([save(), saveKeys()]);
+		} catch (error) {
+			return stop(`This browser could not save the pairing. ${error instanceof Error ? error.message : String(error)}`);
+		}
 		if (mine === round) void connectTo(host);
 	};
 
@@ -585,8 +605,12 @@ export function webBridge(deps: WebBridgeDeps) {
 			if (started) return;
 			started = true;
 			const link = deps.pairLink;
-			if (link) void (deps.choose ? deps.choose(link) : Promise.resolve()).then(() => pairWith(link));
-			else if (kept.use) void (deps.hidden?.() ? reconnect(kept.use, 0) : connectTo(kept.use));
+			if (link) {
+				const mine = round;
+				void (deps.choose ? deps.choose(link) : Promise.resolve()).then(() => {
+					if (mine === round) return pairWith(link);
+				});
+			} else if (kept.use) void (deps.hidden?.() ? reconnect(kept.use, 0) : connectTo(kept.use));
 		},
 		async retry() {
 			await load();
@@ -615,8 +639,9 @@ export function webBridge(deps: WebBridgeDeps) {
 			if (!host) throw new Error("This browser has no pine of its own: choose one of your machines.");
 			if (!kept.hosts.includes(host)) throw new Error(`${host} is not one of your machines: add it first.`);
 			kept = { ...kept, use: host };
+			const mine = round;
 			await save();
-			void connectTo(host);
+			if (mine === round && kept.use === host) void connectTo(host);
 		},
 		/** A user@host machine; a paired computer is added by its pairing link only. */
 		async addHost(host: string) {
@@ -653,7 +678,7 @@ export function webBridge(deps: WebBridgeDeps) {
 		/** Back to the machines: the one in use is let go of, and kept with its host key for the next time. */
 		async disconnect() {
 			await load();
-			if (kept.use) {
+			if (kept.use || (state.status === "starting" && state.pairing)) {
 				await leave();
 				await save();
 			}
@@ -663,10 +688,11 @@ export function webBridge(deps: WebBridgeDeps) {
 		async trustHostKey(host: string, fingerprint: string) {
 			const s = state;
 			// A paired computer's key comes from its pairing link alone, never from a press here.
-			if (isPaired(host) || s.status !== "error" || s.host !== host || s.fingerprint !== fingerprint || s.changed !== false) throw new Error(`That is not the key ${host} showed: nothing was trusted.`);
+			if (isPaired(host) || kept.use !== host || s.status !== "error" || s.host !== host || s.fingerprint !== fingerprint || s.changed !== false) throw new Error(`That is not the key ${host} showed: nothing was trusted.`);
 			hostKeys[host] = fingerprint;
+			const mine = round;
 			await saveKeys();
-			void connectTo(host);
+			if (mine === round && kept.use === host) void connectTo(host);
 		},
 		/** One of the daemon's pictures, videos or sounds, as bytes the page makes its own object URL of. */
 		async media(target: string) {

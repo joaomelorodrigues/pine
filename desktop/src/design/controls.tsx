@@ -121,18 +121,6 @@ export const ColorInput = memo(function ColorInput({
 
 	useEffect(() => () => flush(), [flush]);
 
-	const scheduleCommit = (next: string) => {
-		if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
-		timerRef.current = window.setTimeout(() => {
-			timerRef.current = undefined;
-			const trimmed = next.trim();
-			if (trimmed !== committedRef.current) {
-				committedRef.current = trimmed;
-				onCommitRef.current(trimmed);
-			}
-		}, 180);
-	};
-
 	const trimmed = draft.trim();
 	const isTransparent = !trimmed || trimmed.toLowerCase() === "transparent";
 
@@ -215,7 +203,8 @@ export const ColorInput = memo(function ColorInput({
 					setDraft(next);
 					draftRef.current = next;
 					onLive?.(next);
-					scheduleCommit(next);
+					if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
+					timerRef.current = window.setTimeout(flush, 180);
 				}}
 				onBlur={flush}
 			/>

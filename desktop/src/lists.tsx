@@ -4,7 +4,7 @@
 // which keeps them one tab stop with the arrows, typing and Enter of the ARIA patterns. The lists of
 // the palette and of the pick dialog are cmdk's (shadcn's Command): `useNamedLine` names their chosen line.
 
-import { useEffect, useRef } from "react";
+import { type KeyboardEvent, useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 
 /** The props every keyboard list shares: Enter or a click opens a row, and no row stays selected (what is open is the app's state, shown by `rowClass`). */
@@ -34,6 +34,18 @@ export function rowClass(on?: boolean) {
 	// A selected row (several can be, in the tree and the lists of files) is drawn as the open one. The tree marks one with an
 	// empty data-selected, which the stock `data-selected:` ("true") does not match.
 	return cn("flex h-6 flex-none items-center gap-2 px-2.5 text-sm whitespace-nowrap ring-ring outline-none ring-inset focus-visible:ring-1 aria-selected:bg-accent [&[data-selected]]:bg-accent [[data-slot=tree-item]:focus-visible>&]:ring-1", on ? "bg-accent font-medium" : "hover:bg-accent");
+}
+
+/** Arrow keys in Manual and Settings results; Up from the first row returns to the search field. */
+export function resultKeys(back: () => void) {
+	return (e: KeyboardEvent<HTMLDivElement>) => {
+		if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+		const all = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-result]")];
+		const at = all.indexOf(document.activeElement as HTMLElement);
+		e.preventDefault();
+		if (e.key === "ArrowUp" && at <= 0) return back();
+		all[Math.min(all.length - 1, e.key === "ArrowDown" ? at + 1 : at - 1)]?.focus();
+	};
 }
 
 /** A value no line has: the list starts with no line chosen, until useNamedLine chooses one. */

@@ -623,10 +623,12 @@ const SCOPES: Record<string, string> = { conversation: "local", this: "local", h
 /** Tools that keep something under a name, with the argument that holds it and what joins its words. */
 const NAMED: Record<string, [arg: string, joint: string]> = { add_schedule: ["name", "-"], add_source: ["name", "-"], add_route: ["name", "-"], create_agent: ["id", "-"], add_skill: ["name", "-"], add_mcp_server: ["name", "_"] };
 
-/** Make arguments that have one reading into what the tool takes. Changes `args` in place and returns it. */
 /** The words a model uses for what a remove tool takes as "name". */
 const REMOVED: Record<string, string[]> = { remove_source: ["source", "source_name"], remove_schedule: ["schedule", "schedule_name"], remove_skill: ["skill", "skill_name"], remove_mcp_server: ["server", "mcp_server", "server_name"] };
 
+const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** Make arguments that have one reading into what the tool takes. Changes `args` in place and returns it. */
 export function ease(name: string, args: any): any {
 	if (!args || typeof args !== "object") return args;
 	const local = name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "");
@@ -672,7 +674,7 @@ export function ease(name: string, args: any): any {
 		}
 	}
 	// The thing to remove named by what it is ("source": "inbox") where the tool takes "name".
-	const kind = REMOVED[local];
+	const kind = Object.hasOwn(REMOVED, local) ? REMOVED[local] : undefined;
 	if (kind && (args.name === undefined || args.name === "")) {
 		const k = kind.find((x) => typeof args[x] === "string" && args[x] !== "");
 		if (k) {
@@ -687,18 +689,18 @@ export function ease(name: string, args: any): any {
 	}
 	if (local === "create_agent" && typeof args.model === "string" && /^(default|pine'?s default|)$/i.test(args.model.trim())) delete args.model;
 	// A setting by the end of its name, when only one ends so.
-	if (local === "set_setting" && typeof args.key === "string" && !(args.key in SETTINGS)) {
+	if (local === "set_setting" && typeof args.key === "string" && !Object.hasOwn(SETTINGS, args.key)) {
 		const fits = Object.keys(SETTINGS).filter((k) => k.toLowerCase().endsWith(`.${args.key.toLowerCase()}`) || k.toLowerCase() === args.key.toLowerCase());
 		if (fits.length === 1) args.key = fits[0];
 	}
 	// A name as the owner would say it ("Check mail") is made into the form the tool keeps ("check-mail").
-	const named = NAMED[local];
+	const named = Object.hasOwn(NAMED, local) ? NAMED[local] : undefined;
 	if (named && typeof args[named[0]] === "string" && /[^a-z0-9_-]/.test(args[named[0]])) {
 		const sep = named[1];
 		const slug = args[named[0]].trim().toLowerCase().replace(/[^a-z0-9]+/g, sep).replace(new RegExp(`^[^a-z]+|\\${sep}+$`, "g"), "");
 		if (slug) args[named[0]] = slug;
 	}
-	if (typeof args.scope === "string" && ["subscribe", "unsubscribe", "add_source", "add_schedule", "add_skill", "add_mcp_server"].includes(local) && SCOPES[args.scope.toLowerCase()]) args.scope = SCOPES[args.scope.toLowerCase()];
+	if (typeof args.scope === "string" && ["subscribe", "unsubscribe", "add_source", "add_schedule", "add_skill", "add_mcp_server"].includes(local) && Object.hasOwn(SCOPES, args.scope.toLowerCase())) args.scope = SCOPES[args.scope.toLowerCase()];
 	return args;
 }
 
@@ -706,7 +708,6 @@ export function ease(name: string, args: any): any {
 export function fit(schema: any, args: any): any {
 	if (!schema || typeof schema !== "object" || !args || typeof args !== "object" || Array.isArray(args)) return args;
 	const props = (schema.properties ?? {}) as Record<string, any>;
-	const plain = (k: string) => k.toLowerCase().replace(/[^a-z0-9]/g, "");
 	for (const key of Object.keys(args)) {
 		if (key in props) continue;
 		const same = Object.keys(props).filter((p) => plain(p) === plain(key) && !(p in args));
@@ -723,7 +724,7 @@ export function fit(schema: any, args: any): any {
 		let v = args[key];
 		if (typeof v === "string") {
 			const t = v.trim();
-			if ((s.type === "number" || s.type === "integer") && t !== "" && !Number.isNaN(Number(t))) v = Number(t);
+			if ((s.type === "number" || s.type === "integer") && t !== "" && Number.isFinite(Number(t))) v = Number(t);
 			else if (s.type === "boolean" && /^(true|false)$/i.test(t)) v = t.toLowerCase() === "true";
 			else if ((s.type === "object" || s.type === "array") && /^[[{]/.test(t)) {
 				try {
@@ -826,12 +827,14 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 		fams.set(`server:${sv.name}`, { id: `server:${sv.name}`, name, about: sv.about ?? `The MCP server ${sv.name}.`, prefix: `${sv.namespace}__`, kind: sv.kind, members: [], action: new Map(), key: "action", schema: undefined, description: "" });
 	}
 	const own = new Map(GROUPS.flatMap(([id, , , names]) => names.map((n) => [n, id] as const)));
+	const servers = [...fams.values()].filter((f) => f.prefix);
 	const familyOf = (t: Tool): Family | undefined => {
-		for (const f of fams.values()) if (f.prefix && t.name.startsWith(f.prefix)) return f;
+		for (const f of servers) if (t.name.startsWith(f.prefix!)) return f;
 		const id = own.get(t.name);
 		return id ? fams.get(id) : undefined;
 	};
-	const names = new Set([...fams.values()].map((f) => f.name));
+	const byName = new Map([...fams.values()].map((f) => [f.name, f]));
+	const names = new Set(byName.keys());
 	let known: Tool[] = [];
 
 	/** An argument as the family declares it: its type and choices, and a few words where they are needed. */
@@ -931,8 +934,14 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 
 	const prepare = (f: Family) => (loadout: any) => {
 		const declared = loadout.declared as Tool[];
-		f.members = declared.filter((t) => !names.has(t.name) && familyOf(t) === f);
-		known = declared.filter((t) => !names.has(t.name) && familyOf(t) !== undefined);
+		f.members = [];
+		known = [];
+		for (const t of declared) {
+			if (names.has(t.name)) continue;
+			const family = familyOf(t);
+			if (family) known.push(t);
+			if (family === f) f.members.push(t);
+		}
 		f.guide = f.prefix && !f.kind && f.members.length ? guideOf(loadout.getNamespace?.(f.members[0].name)?.instructions) : undefined;
 		build(f);
 		// A family that has nothing is not declared. (A sub-agent's request is given its conversation's declarations in agents.ts.)
@@ -948,10 +957,12 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 		if (whats.length === 1) return run(f)(id, { ...p, what: whats[0] }, signal, onUpdate, ctx);
 		const parts: Array<{ what: string; text: string; failed: boolean; content: any[] }> = [];
 		for (const what of whats) {
+			signal?.throwIfAborted();
 			try {
 				const r: any = await run(f)(id, { ...p, what }, signal, onUpdate, ctx);
 				parts.push({ what, failed: false, content: r?.content ?? [], text: "" });
 			} catch (e) {
+				signal?.throwIfAborted();
 				parts.push({ what, failed: true, content: [], text: e instanceof Error ? e.message : String(e) });
 			}
 		}
@@ -964,8 +975,8 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 		const wanted = String((Array.isArray(p?.[f.key]) ? p[f.key][0] : p?.[f.key]) ?? [p?.action, p?.tool].find((x) => typeof x === "string" && f.action.has(x)) ?? "")
 			.trim()
 			.replace(/^[\w-]+[.:/](?=[\w-]+$)/, "");
-		const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-		const find = (g: Family) => g.action.get(wanted) ?? [...g.action].find(([a, m]) => plain(a) === plain(wanted) || m.name === wanted || plain(m.name.replace(/^mcp__/, "")) === plain(wanted))?.[1];
+		const normalized = plain(wanted);
+		const find = (g: Family) => g.action.get(wanted) ?? [...g.action].find(([a, m]) => plain(a) === normalized || m.name === wanted || plain(m.name.replace(/^mcp__/, "")) === normalized)?.[1];
 		let t = find(f);
 		// An action of another family, asked of this one: a tool's answer names the action ("mcp_servers lists them")
 		// and not its family. There is one tool of that name, so it is carried out, and the call is not sent back.
@@ -1026,7 +1037,6 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 			const out: string[] = [];
 			const missing: string[] = [];
 			let used = 0;
-			const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 			for (const n of list(p.names)) {
 				const fam = [...fams.values()].find((f) => f.name === n || f.id === n || f.id === `server:${n}`);
 				// (a family by its name, by pine's word for the group, or by the server's name)
@@ -1049,7 +1059,7 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 	const extension = (pi: any) => {
 		pi.on("before_provider_request", (e: any) =>
 			withDeclarations(shortDeclarations(e.payload, names), (d) => {
-				const f = [...fams.values()].find((x) => x.name === d.name);
+				const f = byName.get(d.name);
 				return f?.schema ? { description: f.description, schema: f.schema } : undefined;
 			}),
 		);

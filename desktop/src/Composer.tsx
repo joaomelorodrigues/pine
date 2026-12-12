@@ -17,7 +17,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { StashChip } from "@/components/stash-chip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ComposerCardSlot } from "@/components/question-card";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "@/lib/utils";
@@ -59,12 +59,15 @@ const MAX_FILES = 10;
  * press says in a sentence what to install, and nothing is started.
  */
 const DICTATES = ["darwin", "win32", "linux"];
+// The bridge has one recogniser per window. Starting in another split replaces it without a done event.
+let dictating: { tab: Tab; release: () => void } | undefined;
 /** For a composer with no card host (a story). */
 const noSubscribe = () => () => {};
 const noLooks = () => "";
 
 const toBase64 = (buf: ArrayBuffer) => {
 	const bytes = new Uint8Array(buf);
+	if ("toBase64" in bytes && typeof bytes.toBase64 === "function") return bytes.toBase64() as string;
 	let out = "";
 	for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
 	return btoa(out);
@@ -72,19 +75,29 @@ const toBase64 = (buf: ArrayBuffer) => {
 
 /** Files for the next message. A folder is not attached: it is opened for the conversation. */
 export async function attach(tab: Tab, files: File[]): Promise<void> {
+	const full = () => {
+		if (tab.attachments.length < MAX_FILES) return false;
+		store.flash("At most 10 files per message.", "bad");
+		return true;
+	};
 	for (const file of files) {
-		if (tab.attachments.length >= MAX_FILES) return store.flash("At most 10 files per message.", "bad");
+		if (full()) break;
 		if (file.size > MAX_FILE) {
 			store.flash(`${file.name} is larger than 20 MB.`, "bad");
 			continue;
 		}
 		const name = file.name || `pasted-${Date.now()}.png`;
-		if (tab.attachments.some((a) => a.name === name && a.size === file.size)) continue;
-		const item: Attachment = { name, size: file.size, data: toBase64(await file.arrayBuffer()) };
+		const duplicate = () => tab.attachments.some((a) => a.name === name && a.size === file.size);
+		if (duplicate()) continue;
+		const bytes = await store.attempt(() => file.arrayBuffer());
+		// A second paste or drop can finish while this file is being read.
+		if (!bytes || duplicate()) continue;
+		if (full()) break;
+		const item: Attachment = { name, size: file.size, data: toBase64(bytes) };
 		if (/^image\/(png|jpeg|gif|webp)$/.test(file.type)) item.preview = URL.createObjectURL(file);
 		tab.attachments.push(item);
+		tab.touchDraft();
 	}
-	tab.touchDraft();
 }
 
 interface Suggestion {
@@ -130,7 +143,6 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const [voice, setVoice] = useState<"off" | "starting" | "listening">("off");
 	const [voiceNote, setVoiceNote] = useState("");
 	const typed = useRef("");
-	const hearing = useRef(false);
 	const text = tab.draft;
 	const info = store.agent(tab.agent);
 	const questionChips = store.questionAnswerChips(tab);
@@ -141,10 +153,15 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	};
 
 	const findTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	useEffect(() => () => clearTimeout(findTimer.current), []);
+	const findId = useRef(0);
+	const cancelFind = () => {
+		clearTimeout(findTimer.current);
+		findId.current++;
+	};
+	useEffect(() => cancelFind, []);
 
 	const close = () => {
-		clearTimeout(findTimer.current);
+		cancelFind();
 		highlighted.current = undefined;
 		setActiveItem((prev) => (prev !== undefined ? undefined : prev));
 		setItems((prev) => (prev.length ? [] : prev));
@@ -161,60 +178,56 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const touch = useMediaQuery("(pointer: coarse)");
 	const newlineByDefault = enterInsertsNewline(touch, store.platform);
 	useEffect(() => {
-		if (!touch) area.current?.focus();
+		if (!touch && store.active === tab) area.current?.focus();
 	}, [tab.id, touch]);
 
 	const heard = (said: string) => `${typed.current}${typed.current && !/\s$/.test(typed.current) && said ? " " : ""}${said}`;
 	/** `cancel`: nothing more is put into the input. Otherwise "that was all": the last words still arrive. */
 	const endVoice = (cancel: boolean) => {
-		if (cancel) {
-			hearing.current = false;
-			setVoice("off");
-			setVoiceNote("");
-		}
+		if (dictating?.tab !== tab) return;
+		if (cancel) dictating.release();
 		void bridge.voiceStop(cancel);
 	};
 	const dictate = async () => {
-		if (voice !== "off") return endVoice(false);
+		if (dictating?.tab === tab) return endVoice(false);
 		if (!DICTATES.includes(store.platform)) return store.flash("Voice input needs macOS, Windows or Linux, which recognise speech on the computer itself.");
+		dictating?.release();
 		typed.current = tab.draft;
-		hearing.current = true;
 		setVoice("starting");
+		const release = () => {
+			unsubscribe();
+			dictating = undefined;
+			setVoice("off");
+			setVoiceNote("");
+		};
+		const unsubscribe = bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string }) => {
+			if (dictating?.release !== release) return;
+			if (m.type === "ready") setVoice("listening");
+			else if (m.type === "model") setVoiceNote(m.state === "downloading" ? "macOS is downloading the speech model for this language (only once)" : "");
+			else if (m.type === "partial") set(heard(m.text ?? ""));
+			else if (m.type === "done") {
+				release();
+				if (m.text) set(heard(m.text));
+				if (m.error) store.flash(m.error, "bad", 8000);
+				if (store.active === tab) area.current?.focus();
+			}
+		});
+		dictating = { tab, release };
 		try {
 			await bridge.voiceStart(store.voiceLanguage);
 		} catch (e) {
-			hearing.current = false;
-			setVoice("off");
+			if (dictating?.release !== release) return;
+			release();
 			store.flash(String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""), "bad", 9000);
 		}
 	};
-	useEffect(
-		() =>
-			bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string }) => {
-				if (!hearing.current) return;
-				if (m.type === "ready") setVoice("listening");
-				else if (m.type === "model") setVoiceNote(m.state === "downloading" ? "macOS is downloading the speech model for this language (only once)" : "");
-				else if (m.type === "partial") set(heard(m.text ?? ""));
-				else if (m.type === "done") {
-					hearing.current = false;
-					setVoice("off");
-					setVoiceNote("");
-					if (m.text) set(heard(m.text));
-					if (m.error) store.flash(m.error, "bad", 8000);
-					area.current?.focus();
-				}
-			}),
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[tab],
-	);
-	// Leaving the conversation ends the listening.
-	useEffect(() => () => void (hearing.current && bridge.voiceStop(true)), []);
+	useEffect(() => () => endVoice(true), [tab]);
 
-	// A menu asked for something only this part can do.
-	useSignal("voice", () => void dictate());
-	useSignal("attach", () => picker.current?.click());
-	useSignal("focus-input", () => area.current?.focus());
-	useSignal("focus-reply", () => replyArea.current?.focus());
+	// Signals reach every visible split. Only the active conversation takes the command.
+	useSignal("voice", () => { if (store.active === tab) void dictate(); });
+	useSignal("attach", () => { if (store.active === tab) picker.current?.click(); });
+	useSignal("focus-input", () => { if (store.active === tab) area.current?.focus(); });
+	useSignal("focus-reply", () => { if (store.active === tab) replyArea.current?.focus(); });
 
 	const stash = () => {
 		if (!tab.stash()) return;
@@ -241,7 +254,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		area.current?.focus();
 	};
 
-	const slashItemsFor = (before: string, skills = activeSkillsFor(store.skills, tab.agent, tab.session)): { items: Suggestion[]; kind: "slash" | "skill" } | undefined => {
+	const activeSkills = useMemo(() => activeSkillsFor(store.skills, tab.agent, tab.session), [store.skills, tab.agent, tab.session]);
+	const slashItemsFor = (before: string, skills = activeSkills): { items: Suggestion[]; kind: "slash" | "skill" } | undefined => {
 		const tok = slashTokenAt(before);
 		if (!tok) return undefined;
 		if (/^\/skill:/i.test(tok.token)) {
@@ -269,7 +283,11 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 
 	/** What is being typed right before the cursor: a `/` command at start, an inline `/skill:` or `/<skill>` anywhere, or a file/conversation after `@`. */
 	const suggest = async (value: string, cursor: number) => {
+		cancelFind();
 		const before = value.slice(0, cursor);
+		const key = tab.key;
+		// Escape can dismiss a popup without changing the text under the caret.
+		const wanted = (id: number) => id === findId.current && key === tab.key && area.current?.value.slice(0, area.current.selectionStart) === before;
 		const tok = slashTokenAt(before);
 		if (tok) {
 			const slash = slashItemsFor(before);
@@ -280,8 +298,9 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 				close();
 			}
 			if (!store.skillsLoaded && (!tok.atStart || /^\/skill:/i.test(tok.token) || tok.token.length > 1)) {
+				const id = findId.current;
 				const loaded = await store.refreshSkills();
-				if (area.current && area.current.value.slice(0, area.current.selectionStart) !== before) return;
+				if (!wanted(id)) return;
 				const next = slashItemsFor(before, activeSkillsFor(loaded, tab.agent, tab.session));
 				if (next !== undefined) {
 					setKind(next.kind);
@@ -310,10 +329,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			const known = tab.design.workspace ? [{ slug: tab.design.workspace, name: tab.design.workspace, frames: tab.design.files }] : [];
 			setKind("slash");
 			setItems(buildDesignItems(known));
-			clearTimeout(findTimer.current);
+			const id = findId.current;
 			findTimer.current = setTimeout(async () => {
 				const res = await api.designWorkspaces(tab.agent).catch(() => ({ workspaces: [] }));
-				if (area.current && area.current.value.slice(0, area.current.selectionStart) !== before) return;
+				if (!wanted(id)) return;
 				setKind("slash");
 				setItems(buildDesignItems(res.workspaces));
 			}, 60);
@@ -340,16 +359,12 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 				seen.add(value);
 				attached.push({ value, label: a.name, about: "attached", group: "file" });
 			}
-			clearTimeout(findTimer.current);
-			const immediate = [...attached, ...convs].slice(0, 14);
-			if (immediate.length) {
-				setKind("file");
-				setItems(immediate);
-			}
+			setKind("file");
+			setItems([...attached, ...convs].slice(0, 14));
+			const id = findId.current;
 			findTimer.current = setTimeout(async () => {
 				const found = await api.find(tab.agent, tab.session, query).catch(() => ({ files: [] as string[] }));
-				// What was typed meanwhile decides whether the answer is still wanted.
-				if (area.current && area.current.value.slice(0, area.current.selectionStart) !== before) return;
+				if (!wanted(id)) return;
 				for (const f of found.files) tab.files.add(f);
 				const files: Suggestion[] = found.files.filter((f) => !seen.has(f)).map((f) => ({ value: f, label: f, group: "file" }));
 				const fileList = [...attached, ...files];
@@ -450,7 +465,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			focusAt(el, whole, whole.length);
 			return;
 		}
-		const next = `${before.replace(/@([^\s@]*)$/, `@${s.value} `)}`;
+		const next = before.replace(/@[^\s@]*$/, () => `@${s.value} `);
 		const whole = next + after;
 		set(whole);
 		close();
@@ -460,11 +475,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	// The card above, as it says itself (`HostedCard`): drawn again only when what the composer shows of it changes.
 	useSyncExternalStore(host?.subscribe ?? noSubscribe, host?.looks ?? noLooks);
 	const card = host?.card;
-	const activeSkills = activeSkillsFor(store.skills, tab.agent, tab.session);
-	const promptHistory = [
-		...tab.items.flatMap((i) => (i.t === "user" && !i.from ? [i.text] : [])),
-		...tab.inputs,
-	];
+	const hasMessage = tab.drafted || questionChips.length > 0 || tab.design.pins.length > 0;
+	// The combobox can still report the previous list's highlight just after a query changed.
+	const currentItem = (item?: Suggestion) => item && items.includes(item) ? item : undefined;
+	const activeSuggestion = kind === "slash" || kind === "skill" ? currentItem(activeItem) ?? items[0] : undefined;
 	const replyCandidate = store.replySuggestions && !tab.busy && !tab.draftSetup?.loop && !questionChips.length && !(card?.type || card?.secret) ? tab.suggestedReply : undefined;
 	const ghost =
 		atEnd && voice === "off" && !card?.secret && dismissedFor !== text && kind !== "file"
@@ -472,8 +486,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					text,
 					skills: activeSkills,
 					commands: COMMANDS,
-					activeSuggestion: (kind === "slash" || kind === "skill") && items.length ? (activeItem ?? items[0]) : undefined,
-					history: promptHistory,
+					activeSuggestion,
+					history: text && !activeSuggestion && !text.includes("\n") ? [...tab.items.flatMap((i) => (i.t === "user" && !i.from ? [i.text] : [])), ...tab.inputs] : undefined,
 					suggestedReply: replyCandidate,
 				})
 			: undefined;
@@ -487,7 +501,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		if (!el || !ghost?.accept) return false;
 		if (el.selectionStart !== text.length || el.selectionEnd !== text.length) return false;
 		if ((kind === "slash" || kind === "skill") && items.length && ghost.source === "command") {
-			const s = highlighted.current ?? items[0];
+			const s = currentItem(highlighted.current) ?? items[0];
 			if (!s) return false;
 			take(s);
 			return true;
@@ -501,11 +515,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		return true;
 	};
 	const send = async (whenBusy: "steer" | "queue") => {
-		if (tab.starting) return;
+		if (tab.starting || !hasMessage) return;
 		const value = text.trim();
 		const skillRun = isSkillInvocation(value);
 		const command = value.startsWith("/") && !value.startsWith("//") && !skillRun;
-		if (!value && !questionChips.length && !tab.quotes.length && !tab.references.length && !tab.attachments.length && !tab.design.pins.length) return;
 		recall.current = -1;
 		close();
 		const above = host?.card;
@@ -547,7 +560,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		// While suggestions show, the arrows, Enter and Escape are the combobox's: they move the
 		// highlight, pick it (`take`) and close the list. Everything else is the composer's.
 		// The list highlights its first line by itself, a moment after it shows: a Tab in that moment takes that line too.
-		const s = highlighted.current ?? (e.key === "Tab" ? items.find((x) => !x.disabled) : undefined);
+		const s = currentItem(highlighted.current) ?? (e.key === "Tab" ? items.find((x) => !x.disabled) : undefined);
 		if (items.length && s && !e.altKey) {
 			if (e.key === "Tab" && !e.shiftKey) {
 				e.preventBaseUIHandler();
@@ -914,7 +927,11 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 										</AttachmentContent>
 										<AttachmentActions>
 											<HoverTooltip>
-												<TooltipTrigger render={<AttachmentAction onClick={() => (tab.attachments.splice(i, 1), tab.touchDraft())} aria-label={`Remove ${f.name}`} />}><XIcon /></TooltipTrigger>
+												<TooltipTrigger render={<AttachmentAction onClick={() => {
+													const [removed] = tab.attachments.splice(i, 1);
+													if (removed?.preview) URL.revokeObjectURL(removed.preview);
+													tab.touchDraft();
+												}} aria-label={`Remove ${f.name}`} />}><XIcon /></TooltipTrigger>
 												<TooltipContent>Remove {f.name}</TooltipContent>
 											</HoverTooltip>
 										</AttachmentActions>
@@ -1144,7 +1161,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									</TooltipContent>
 								</HoverTooltip>
 							) : null}
-							{(tab.busy || tab.isQueued) && !text.trim() && !questionChips.length && !tab.quotes.length && !tab.attachments.length && !tab.design.pins.length ? (
+							{(tab.busy || tab.isQueued) && !hasMessage ? (
 								<HoverTooltip>
 									<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="default" className="rounded-full @max-sm/bar:size-7" onClick={() => void store.stop(tab)} data-action="stop" aria-label={tab.busy ? "Stop" : "Cancel queued"} />}><SquareIcon /></TooltipTrigger>
 									<TooltipContent>
@@ -1164,7 +1181,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 												className="rounded-full @max-sm/bar:size-7 aria-disabled:opacity-50"
 												onClick={() => void send("steer")}
 												data-action="send"
-												aria-disabled={tab.starting || (!text.trim() && !questionChips.length && !tab.quotes.length && !tab.references.length && !tab.attachments.length && !tab.design.pins.length) || undefined}
+												aria-disabled={tab.starting || !hasMessage || undefined}
 												aria-label={tab.starting ? "Starting conversation…" : tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
 											/>
 										}

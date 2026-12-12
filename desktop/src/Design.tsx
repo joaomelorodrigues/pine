@@ -39,7 +39,7 @@ import {
 	zoomCameraAt,
 } from "@/lib/pan-zoom";
 import { cn } from "@/lib/utils";
-import { api, media } from "./api.ts";
+import { api, bytesOf, media } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { DISK, store, type Tab } from "./model.ts";
 import { errText } from "./text.ts";
@@ -80,6 +80,26 @@ import {
 	writeStoredPx,
 	ZOOM_BOUNDS,
 } from "./design/types.ts";
+
+interface FrameConnection {
+	port: MessagePort;
+	ready: boolean;
+	rendered?: { html: string; assets: FrameBundle["assets"] };
+	scripted?: boolean;
+	pinRects?: Record<string, BoxRect>;
+}
+
+function downloadBlob(blob: Blob, name: string) {
+	const url = URL.createObjectURL(blob);
+	try {
+		const a = document.createElement("a");
+		a.href = url;
+		a.download = name;
+		a.click();
+	} finally {
+		URL.revokeObjectURL(url);
+	}
+}
 
 // Dirty flags for split imperative canvas painting (avoids touching frames/headers/pins on hover).
 const DIRTY_CAMERA = 1;
@@ -240,7 +260,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const selection = design.selection;
 
 	// Synchronously seed from workspace LRU cache on first mount for instant, zero-flash reopen.
-	const initialCache = activeSlug ? getCachedWorkspaceView(agent, activeSlug) : undefined;
+	const cacheOwner = `${store.service.host ?? ""}\0${store.home ?? ""}\0${agent}`;
+	const initialCache = activeSlug ? getCachedWorkspaceView(cacheOwner, activeSlug) : undefined;
 
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const fileInputTargetRef = useRef<"current" | "new">("current");
@@ -289,13 +310,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const stageDimsRef = useRef<Map<string, { w: number; h: number }>>(new Map());
 	const headerElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
 	const iframeElsRef = useRef<Map<string, HTMLIFrameElement>>(new Map());
-	const portsRef = useRef<Map<string, MessagePort>>(new Map());
-	const portBoundKeysRef = useRef<Map<string, number>>(new Map());
-	const lastRenderedRef = useRef<
-		Map<string, { bootSeq: number; html: string; assets: Record<string, { mime: string; data: string }> }>
-	>(new Map());
-	const hasScriptsRef = useRef<Map<string, boolean>>(new Map());
-	const pinRectsRef = useRef<Map<string, Record<string, BoxRect>>>(new Map());
+	const portsRef = useRef(new Map<string, FrameConnection>());
 
 	// Workspaces list & active workspace state.
 	const [workspaces, setWorkspaces] = useState<DesignWorkspaceInfo[]>([]);
@@ -333,13 +348,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const [extScriptsByFile, setExtScriptsByFile] = useState<Record<string, string[]>>({});
 	const [dismissedExtBanner, setDismissedExtBanner] = useState(false);
 
-	// Per-frame iframe remount keys and boot counters.
 	const [frameKeys, setFrameKeys] = useState<Record<string, number>>({});
-	const frameKeysRef = useRef<Record<string, number>>({});
-	frameKeysRef.current = frameKeys;
-	const [bootSeqs, setBootSeqs] = useState<Record<string, number>>({});
-	const bootSeqsRef = useRef<Record<string, number>>({});
-	bootSeqsRef.current = bootSeqs;
+	const [bootTick, setBootTick] = useState(0);
 
 	// Per-frame undo/redo history.
 	const [historyByFile, setHistoryByFile] = useState<Record<string, { past: string[]; future: string[] }>>({});
@@ -425,7 +435,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	const sendToFrame = useCallback((file: string, msg: Record<string, unknown>) => {
 		try {
-			portsRef.current.get(file)?.postMessage(msg);
+			portsRef.current.get(file)?.port.postMessage(msg);
 		} catch {}
 	}, []);
 
@@ -459,8 +469,22 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	}, []);
 
 	const setIframeEl = useCallback((file: string, el: HTMLIFrameElement | null) => {
-		if (el) iframeElsRef.current.set(file, el);
-		else iframeElsRef.current.delete(file);
+		if (el) {
+			iframeElsRef.current.set(file, el);
+			return;
+		}
+		// A file can reopen under the same name. Its next iframe needs a fresh handshake.
+		iframeElsRef.current.delete(file);
+		const connection = portsRef.current.get(file);
+		if (connection) {
+			connection.port.onmessage = null;
+			connection.port.close();
+			portsRef.current.delete(file);
+		}
+		if (editingTargetRef.current?.file === file) {
+			editingTargetRef.current = undefined;
+			setInlineEditing(false);
+		}
 	}, []);
 
 	// Split imperative DOM painters (each updates only its own elements).
@@ -525,7 +549,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				el.style.display = "none";
 				continue;
 			}
-			const liveRect = pin.nodeId ? pinRectsRef.current.get(pin.file)?.[pin.nodeId] : undefined;
+			const liveRect = pin.nodeId ? portsRef.current.get(pin.file)?.pinRects?.[pin.nodeId] : undefined;
 			const fx = liveRect ? liveRect.x + liveRect.width / 2 : pin.x;
 			const fy = liveRect ? liveRect.y + Math.min(20, liveRect.height / 2) : pin.y;
 			const sx = c.x + (frame.x + fx) * c.zoom;
@@ -599,6 +623,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		return () => {
 			if (paintRafRef.current !== undefined) cancelAnimationFrame(paintRafRef.current);
 			if (hoverRafRef.current !== undefined) cancelAnimationFrame(hoverRafRef.current);
+			paintRafRef.current = hoverRafRef.current = undefined;
 		};
 	}, []);
 
@@ -650,8 +675,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	// Load active workspace metadata + ETag-validated HTML bundles.
 	const loadSeqRef = useRef(0);
+	const openSlugRef = useRef<string | undefined | null>(activeSlug);
+	const stillOpen = useCallback((slug: string) => openSlugRef.current === slug && tab.design.workspace === slug && tab.agent === agent, [tab, agent]);
 	const loadWorkspace = useCallback(
 		async (slug: string, resetState: boolean) => {
+			if (!stillOpen(slug)) return;
 			const seq = ++loadSeqRef.current;
 			setLoadError(undefined);
 			try {
@@ -681,7 +709,6 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					}),
 				);
 				if (seq !== loadSeqRef.current) return;
-				let nextBundlesSnapshot = bundlesRef.current;
 				setBundles((prev) => {
 					const next: Record<string, FrameBundle> = {};
 					let changed = false;
@@ -689,28 +716,13 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 						if (!item) continue;
 						const [file, b] = item;
 						const old = prev[file];
-						if (old === b || (old && old.html === b.html && sameAssets(old.assets, b.assets))) {
-							next[file] = old && old.etag === b.etag ? old : b;
-							if (next[file] !== old) changed = true;
-						} else {
-							next[file] = b;
-							changed = true;
-						}
+						// Don't replace an edit made while the bundle was in flight.
+						const edited = !resetState && old && old !== currentBundles[file];
+						const same = old === b || (old && old.etag === b.etag && old.html === b.html && sameAssets(old.assets, b.assets));
+						next[file] = edited || same ? old : b;
+						if (next[file] !== old) changed = true;
 					}
-					if (!changed && Object.keys(prev).length === Object.keys(next).length) {
-						nextBundlesSnapshot = prev;
-						return prev;
-					}
-					nextBundlesSnapshot = next;
-					return next;
-				});
-				if (resetState) {
-					setHistoryByFile({});
-				}
-				setCachedWorkspaceView(agent, slug, {
-					workspace: ws,
-					bundles: nextBundlesSnapshot,
-					camera: { ...cameraRef.current },
+					return !changed && Object.keys(prev).length === Object.keys(next).length ? prev : next;
 				});
 			} catch (e) {
 				if (seq !== loadSeqRef.current) return;
@@ -722,84 +734,79 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				}
 			}
 		},
-		[agent],
+		[agent, stillOpen],
 	);
 
+	// Cache the committed pair, not a snapshot taken before React runs the state updater.
+	useEffect(() => {
+		if (workspace && workspace.slug === activeSlug) {
+			setCachedWorkspaceView(cacheOwner, workspace.slug, { workspace, bundles, camera: { ...cameraRef.current } });
+		}
+	}, [cacheOwner, activeSlug, workspace, bundles]);
+
 	// Switch workspace cleanly when `tab.design.workspace` changes (with instant cache restore).
-	const prevLoadedKeyRef = useRef<string | undefined>(activeSlug ? `${agent}::${activeSlug}` : undefined);
 	const lastFitKeyRef = useRef<string | undefined>(
 		initialCache?.workspace && initialCache?.camera && activeSlug ? `${agent}::${activeSlug}` : undefined,
 	);
-	const didInitialLoadRef = useRef(false);
 
-	useEffect(() => {
-		if (!activeSlug) {
-			loadSeqRef.current++;
-			prevLoadedKeyRef.current = undefined;
-			lastFitKeyRef.current = undefined;
-			selectOverlayRef.current = null;
-			hoverOverlayRef.current = null;
-			setWorkspace(undefined);
-			setBundles({});
-			setLoadError(undefined);
-			return;
-		}
-		const key = `${agent}::${activeSlug}`;
-		const switched = prevLoadedKeyRef.current !== key;
-		const isFirst = !didInitialLoadRef.current;
-		didInitialLoadRef.current = true;
-		prevLoadedKeyRef.current = key;
-
+	useLayoutEffect(() => {
+		const key = activeSlug ? `${agent}::${activeSlug}` : undefined;
+		const switched = openSlugRef.current !== activeSlug;
+		openSlugRef.current = activeSlug;
+		const cached = activeSlug ? getCachedWorkspaceView(cacheOwner, activeSlug) : undefined;
 		if (switched) {
 			selectOverlayRef.current = null;
 			hoverOverlayRef.current = null;
+			pendingHoverRef.current = null;
+			hoveredFrameRef.current = undefined;
+			pointerSessionRef.current = frameDragRef.current = resizeDragRef.current = undefined;
+			frameDragActiveRef.current = draggingPanRef.current = false;
 			setPendingPin(undefined);
-			const cached = getCachedWorkspaceView(agent, activeSlug);
-			if (cached?.workspace) {
-				if (cached.camera) {
-					lastFitKeyRef.current = key;
-					cameraRef.current = { ...cached.camera };
-				} else {
-					lastFitKeyRef.current = undefined;
-				}
-				liveFramesRef.current = cached.workspace.frames.map((f) => ({ ...f }));
-				setWorkspace(cached.workspace);
-				setBundles(cached.bundles ?? {});
-				schedulePaint(DIRTY_ALL);
-				void loadWorkspace(activeSlug, false);
-				return;
-			}
-			lastFitKeyRef.current = undefined;
-			setWorkspace(undefined);
-			setBundles({});
+			setDeletingWorkspace(false);
+			setDeletingFrame(undefined);
+			setHistoryByFile({});
+			setExtScriptsByFile({});
+			setDismissedExtBanner(false);
+			setFrameKeys({});
+			setLoadError(undefined);
+			lastFitKeyRef.current = cached?.camera ? key : undefined;
+			if (cached?.camera) cameraRef.current = { ...cached.camera };
+			setWorkspace(cached?.workspace);
+			setBundles(cached?.bundles ?? {});
 			schedulePaint(DIRTY_ALL);
-			void loadWorkspace(activeSlug, true);
-			return;
 		}
-		if (isFirst) {
-			void loadWorkspace(activeSlug, false);
-		}
-	}, [activeSlug, agent, loadWorkspace, schedulePaint]);
+		if (activeSlug) void loadWorkspace(activeSlug, !cached?.workspace);
+		return () => {
+			openSlugRef.current = null;
+			loadSeqRef.current++;
+		};
+	}, [activeSlug, agent, cacheOwner, loadWorkspace, schedulePaint]);
+
+	useEffect(() => {
+		if (!workspace) return;
+		const retain = <T,>(record: Record<string, T>) => {
+			const gone = Object.keys(record).filter((file) => !frameMap.has(file));
+			if (!gone.length) return record;
+			const next = { ...record };
+			for (const file of gone) delete next[file];
+			return next;
+		};
+		setHistoryByFile(retain);
+		setExtScriptsByFile(retain);
+		setFrameKeys(retain);
+	}, [workspace, frameMap]);
 
 	// Hot-reload active workspace ONLY on external disk/code/agent changes (never on clicks or self-saves).
 	const selfCodeTickRef = useRef(-1);
-	const hotReloadKeyRef = useRef("");
-	const prevAgentTickRef = useRef(agentTick);
+	const ticksRef = useRef({ activeSlug, codeTick, diskTick, agentTick });
 	useEffect(() => {
-		if (agentTick !== prevAgentTickRef.current) {
-			prevAgentTickRef.current = agentTick;
-			void refreshWorkspaces();
+		const prev = ticksRef.current;
+		ticksRef.current = { activeSlug, codeTick, diskTick, agentTick };
+		if (agentTick !== prev.agentTick) void refreshWorkspaces();
+		if (!activeSlug || activeSlug !== prev.activeSlug) return;
+		if (diskTick !== prev.diskTick || agentTick !== prev.agentTick || (codeTick !== prev.codeTick && codeTick !== selfCodeTickRef.current)) {
+			void loadWorkspace(activeSlug, false);
 		}
-		if (!activeSlug) return;
-		const effectiveCodeTick = codeTick === selfCodeTickRef.current ? -1 : codeTick;
-		const key = `${effectiveCodeTick}:${diskTick}:${agentTick}`;
-		if (!hotReloadKeyRef.current) {
-			hotReloadKeyRef.current = key;
-			return;
-		}
-		if (hotReloadKeyRef.current === key) return;
-		hotReloadKeyRef.current = key;
-		void loadWorkspace(activeSlug, false);
 	}, [codeTick, diskTick, agentTick, activeSlug, loadWorkspace, refreshWorkspaces]);
 
 	// Push instrumented HTML to each booted HTML iframe when its bundle changes.
@@ -807,30 +814,22 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		if (!workspace) return;
 		for (const f of workspace.frames) {
 			if (f.kind !== "html") continue;
-			const bootSeq = bootSeqs[f.file] ?? 0;
+			const connection = portsRef.current.get(f.file);
 			const b = bundles[f.file];
-			if (!bootSeq || !b) continue;
+			if (!connection?.ready || !b) continue;
 
 			const analysis = analysisByFile.get(f.file) ?? analyzeBundle(b);
-			const prev = lastRenderedRef.current.get(f.file);
-			if (prev && prev.bootSeq === bootSeq && prev.html === analysis.instrumentedHtml && sameAssets(prev.assets, b.assets)) {
-				continue;
-			}
-			// Remount only this iframe if it already ran scripts and its document changed outside surgical patch-dom.
-			if (prev && prev.bootSeq === bootSeq && hasScriptsRef.current.get(f.file)) {
-				lastRenderedRef.current.delete(f.file);
-				hasScriptsRef.current.set(f.file, false);
-				const port = portsRef.current.get(f.file);
-				if (port) {
-					port.onmessage = null;
-					port.close();
-					portsRef.current.delete(f.file);
-				}
+			const prev = connection.rendered;
+			const assetsUnchanged = prev && sameAssets(prev.assets, b.assets);
+			if (assetsUnchanged && prev.html === analysis.instrumentedHtml) continue;
+			// Scripts can leave listeners behind, even before the frame reports that rendering finished.
+			if (prev && connection.scripted !== false) {
+				connection.ready = false;
 				setFrameKeys((cur) => ({ ...cur, [f.file]: (cur[f.file] ?? 0) + 1 }));
 				continue;
 			}
-			const assetsUnchanged = Boolean(prev && prev.bootSeq === bootSeq && sameAssets(prev.assets, b.assets));
-			lastRenderedRef.current.set(f.file, { bootSeq, html: analysis.instrumentedHtml, assets: b.assets });
+			connection.scripted = undefined;
+			connection.rendered = { html: analysis.instrumentedHtml, assets: b.assets };
 			const framePins = workspacePinsRef.current.filter((p) => p.file === f.file);
 			sendToFrame(f.file, {
 				type: "render",
@@ -842,7 +841,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				pinNodeIds: framePins.map((p) => p.nodeId).filter((id): id is string => Boolean(id)),
 			});
 		}
-	}, [workspace, bundles, analysisByFile, bootSeqs, sendToFrame]);
+	}, [workspace, bundles, analysisByFile, bootTick, sendToFrame]);
 
 	// Sync tool mode to all booted HTML iframes.
 	useEffect(() => {
@@ -881,17 +880,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				y: nextPan.y,
 			};
 			const ws = workspaceRef.current;
-			if (ws) {
-				setCachedWorkspaceView(agent, ws.slug, {
-					workspace: ws,
-					bundles: bundlesRef.current,
-					camera: { ...cameraRef.current },
-				});
-			}
+			if (ws) setCachedWorkspaceView(cacheOwner, ws.slug, { camera: { ...cameraRef.current } });
 			if (syncPaint) paintCamera();
 			else schedulePaint(DIRTY_ALL);
 		},
-		[agent, paintCamera, schedulePaint],
+		[cacheOwner, paintCamera, schedulePaint],
 	);
 
 	const panBy = useCallback(
@@ -1034,8 +1027,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				tab.touch();
 			} catch (e) {
 				store.flash(`Could not save design edit: ${errText(e)}`, "bad");
-				lastRenderedRef.current.delete(file);
-				setBundles((prev) => ({ ...prev, [file]: cur }));
+				setBundles((prev) => prev[file] === nextBundle ? { ...prev, [file]: cur } : prev);
 			} finally {
 				setSaving(false);
 			}
@@ -1055,21 +1047,14 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			if (op.op === "delete") clearSelection();
 
 			const nextBundle: FrameBundle = { ...cur, html: res.html, etag: undefined };
-			const bootSeq = bootSeqsRef.current[file] ?? 0;
-			const prevRender = lastRenderedRef.current.get(file);
+			const connection = portsRef.current.get(file);
 
 			if (
-				bootSeq > 0 &&
-				prevRender &&
-				prevRender.bootSeq === bootSeq &&
+				connection?.ready && connection.rendered &&
 				(op.op === "setStyle" || op.op === "setText" || op.op === "setAttr" || op.op === "setToken")
 			) {
 				const nextAnalysis = analyzeBundle(nextBundle);
-				lastRenderedRef.current.set(file, {
-					bootSeq,
-					html: nextAnalysis.instrumentedHtml,
-					assets: cur.assets,
-				});
+				connection.rendered = { html: nextAnalysis.instrumentedHtml, assets: cur.assets };
 				if (op.op === "setStyle") {
 					sendToFrame(file, { type: "patch-dom", op: "setStyle", nodeId: op.nodeId, styles: op.styles });
 				} else if (op.op === "setText") {
@@ -1126,9 +1111,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			schedulePaint(DIRTY_ALL);
 			try {
 				const res = await api.updateDesignLayout(agent, ws.slug, nextFrames);
-				if (!sameWorkspace(workspaceRef.current, res.workspace)) {
-					setWorkspace(res.workspace);
-				}
+				setWorkspace((cur) => cur?.slug === ws.slug && cur.frames === nextFrames && !sameWorkspace(cur, res.workspace) ? res.workspace : cur);
 			} catch (e) {
 				store.flash(`Could not save layout: ${errText(e)}`, "bad");
 			}
@@ -1170,33 +1153,23 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	// Handle validated messages arriving exclusively over a frame's private MessageChannel port.
 	const onFrameMessageRef = useRef<(file: string, m: Record<string, unknown>) => void>(() => {});
 	onFrameMessageRef.current = (file: string, m: Record<string, unknown>) => {
-		if (m.type === "rendered") {
-			// Reveal iframe cleanly once first document render is painted inside it (zero FOUC/flash).
-			const iframe = iframeElsRef.current.get(file);
-			if (iframe && iframe.style.opacity !== "1") iframe.style.opacity = "1";
-
-			hasScriptsRef.current.set(file, Boolean(m.hasScripts));
-			const ext = Array.isArray(m.externalScripts) ? m.externalScripts.map(String) : [];
-			setExtScriptsByFile((prev) => (sameStrings(prev[file] ?? [], ext) ? prev : { ...prev, [file]: ext }));
+		if (m.type === "rendered" || m.type === "rects") {
+			const connection = portsRef.current.get(file);
+			if (!connection) return;
+			if (m.type === "rendered") {
+				const iframe = iframeElsRef.current.get(file);
+				if (iframe && iframe.style.opacity !== "1") iframe.style.opacity = "1";
+				connection.scripted = Boolean(m.hasScripts);
+				const ext = Array.isArray(m.externalScripts) ? m.externalScripts.map(String) : [];
+				setExtScriptsByFile((prev) => (sameStrings(prev[file] ?? [], ext) ? prev : { ...prev, [file]: ext }));
+			}
 			const wanted = selectionRef.current;
 			if (wanted && wanted.file === file) {
 				const selBox = m.selected && typeof m.selected === "object" ? (m.selected as Omit<OverlayBox, "file">) : null;
 				selectOverlayRef.current = selBox && selBox.nodeId === wanted.nodeId ? { ...selBox, file } : null;
 			}
 			if (m.pinRects && typeof m.pinRects === "object") {
-				pinRectsRef.current.set(file, m.pinRects as Record<string, BoxRect>);
-			}
-			schedulePaint(DIRTY_SELECTION | DIRTY_PINS);
-			return;
-		}
-		if (m.type === "rects") {
-			const wanted = selectionRef.current;
-			if (wanted && wanted.file === file) {
-				const selBox = m.selected && typeof m.selected === "object" ? (m.selected as Omit<OverlayBox, "file">) : null;
-				selectOverlayRef.current = selBox && selBox.nodeId === wanted.nodeId ? { ...selBox, file } : null;
-			}
-			if (m.pinRects && typeof m.pinRects === "object") {
-				pinRectsRef.current.set(file, m.pinRects as Record<string, BoxRect>);
+				connection.pinRects = m.pinRects as Record<string, BoxRect>;
 			}
 			schedulePaint(DIRTY_SELECTION | DIRTY_PINS);
 			return;
@@ -1369,8 +1342,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		}
 	};
 
-	// One-time bootstrap handshake per HTML iframe mount: binds a private MessageChannel port per frame.
-	useEffect(() => {
+	// Listen before a cached iframe can boot. Its ref owns the port until that iframe detaches.
+	useLayoutEffect(() => {
 		const onBootstrap = (e: MessageEvent) => {
 			const m = e.data;
 			if (!m || typeof m !== "object" || m.type !== "booted") return;
@@ -1383,39 +1356,23 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					break;
 				}
 			}
-			if (!matchedFile || !matchedWin) return;
-			const curKey = frameKeysRef.current[matchedFile] ?? 0;
-			if (portBoundKeysRef.current.get(matchedFile) === curKey) return;
-			portBoundKeysRef.current.set(matchedFile, curKey);
-			const oldPort = portsRef.current.get(matchedFile);
-			if (oldPort) {
-				oldPort.onmessage = null;
-				oldPort.close();
-			}
-			const channel = new MessageChannel();
-			portsRef.current.set(matchedFile, channel.port1);
-			const fileForPort = matchedFile;
-			channel.port1.onmessage = (pe: MessageEvent) => {
+			if (!matchedFile || !matchedWin || portsRef.current.has(matchedFile)) return;
+			const file = matchedFile;
+			const { port1, port2 } = new MessageChannel();
+			const connection: FrameConnection = { port: port1, ready: false };
+			port1.onmessage = (pe: MessageEvent) => {
 				const pm = pe.data;
-				if (!pm || typeof pm !== "object") return;
+				if (!pm || typeof pm !== "object" || portsRef.current.get(file) !== connection) return;
 				if (pm.type === "port-ready") {
-					setBootSeqs((cur) => ({ ...cur, [fileForPort]: (cur[fileForPort] ?? 0) + 1 }));
-					return;
-				}
-				onFrameMessageRef.current(fileForPort, pm as Record<string, unknown>);
+					connection.ready = true;
+					setBootTick((tick) => tick + 1);
+				} else if (connection.ready) onFrameMessageRef.current(file, pm);
 			};
-			channel.port1.start();
-			matchedWin.postMessage({ type: "init-port" }, "*", [channel.port2]);
+			matchedWin.postMessage({ type: "init-port" }, "*", [port2]);
+			portsRef.current.set(file, connection);
 		};
 		window.addEventListener("message", onBootstrap);
-		return () => {
-			window.removeEventListener("message", onBootstrap);
-			for (const port of portsRef.current.values()) {
-				port.onmessage = null;
-				port.close();
-			}
-			portsRef.current.clear();
-		};
+		return () => window.removeEventListener("message", onBootstrap);
 	}, []);
 
 	// Attach non-passive wheel, WebKit gesture pinch, and mobile two-finger touch listeners directly to the canvas.
@@ -1938,16 +1895,17 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			if (!ws) return createNewWorkspace(chosenPreset);
 			try {
 				const res = await api.createDesignFrame(agent, { workspace: ws.slug, preset: chosenPreset });
+				if (!stillOpen(ws.slug)) return;
 				setWorkspace(res.workspace);
-				await loadWorkspace(ws.slug, false);
 				await store.updateDesign(tab, { open: true, activeFile: res.frame.file, files: res.workspace.frames.map((f) => f.file) });
+				await loadWorkspace(ws.slug, false);
 				await refreshWorkspaces();
 				store.flash(`Added ${res.frame.file}`, "good", 1800);
 			} catch (e) {
 				store.flash(`Could not add frame: ${errText(e)}`, "bad");
 			}
 		},
-		[agent, createNewWorkspace, loadWorkspace, refreshWorkspaces, tab],
+		[agent, createNewWorkspace, loadWorkspace, refreshWorkspaces, stillOpen, tab],
 	);
 
 	const importLocalFiles = useCallback(
@@ -1978,9 +1936,9 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				}
 				if (lastWorkspace) {
 					await refreshWorkspaces();
-					setWorkspace(lastWorkspace);
+					const alreadyOpen = tab.design.workspace === lastWorkspace.slug;
 					await store.openDesign(tab, lastWorkspace.slug, firstFrame?.file ?? lastWorkspace.frames[0]?.file);
-					await loadWorkspace(lastWorkspace.slug, false);
+					if (alreadyOpen) await loadWorkspace(lastWorkspace.slug, false);
 					store.flash(
 						accepted.length === 1 ? `Loaded ${firstFrame?.file ?? accepted[0].name}` : `Loaded ${accepted.length} files`,
 						"good",
@@ -2021,13 +1979,14 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		if (!typed?.trim() || typed.trim() === ws.name) return;
 		try {
 			const res = await api.renameDesignWorkspace(agent, ws.slug, typed.trim());
+			if (!stillOpen(ws.slug)) return;
 			setWorkspace(res.workspace);
 			await refreshWorkspaces();
 			store.flash(`Renamed workspace to "${res.workspace.name}"`, "good", 2000);
 		} catch (e) {
 			store.flash(`Could not rename workspace: ${errText(e)}`, "bad");
 		}
-	}, [agent, refreshWorkspaces]);
+	}, [agent, refreshWorkspaces, stillOpen]);
 
 	const confirmDeleteWorkspace = useCallback(async () => {
 		const ws = workspaceRef.current;
@@ -2036,7 +1995,9 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		const name = ws.name;
 		try {
 			await api.deleteDesignWorkspace(agent, slug);
-			clearCachedWorkspaceView(agent, slug);
+			clearCachedWorkspaceView(cacheOwner, slug);
+			if (!stillOpen(slug)) return;
+			loadSeqRef.current++;
 			selectOverlayRef.current = null;
 			hoverOverlayRef.current = null;
 			setWorkspace(undefined);
@@ -2047,7 +2008,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		} catch (e) {
 			store.flash(`Could not delete workspace: ${errText(e)}`, "bad");
 		}
-	}, [agent, refreshWorkspaces, tab]);
+	}, [agent, cacheOwner, refreshWorkspaces, stillOpen, tab]);
 
 	const renameFrame = useCallback(
 		async (file: string) => {
@@ -2065,6 +2026,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			if (!typed?.trim() || typed.trim() === file) return;
 			try {
 				const res = await api.renameDesignFrame(agent, ws.slug, file, typed.trim());
+				if (!stillOpen(ws.slug)) return;
 				const nextPins = tab.design.pins.map((p) => (p.file === file ? { ...p, file: res.file } : p));
 				setWorkspace(res.workspace);
 				await store.updateDesign(tab, {
@@ -2080,7 +2042,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				store.flash(`Could not rename frame: ${errText(e)}`, "bad");
 			}
 		},
-		[agent, loadWorkspace, tab],
+		[agent, loadWorkspace, stillOpen, tab],
 	);
 
 	const duplicateFrame = useCallback(
@@ -2089,6 +2051,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			if (!ws) return;
 			try {
 				const res = await api.duplicateDesignFrame(agent, ws.slug, file);
+				if (!stillOpen(ws.slug)) return;
 				setWorkspace(res.workspace);
 				await store.updateDesign(tab, { open: true, activeFile: res.frame.file, files: res.workspace.frames.map((f) => f.file) });
 				await loadWorkspace(ws.slug, false);
@@ -2098,7 +2061,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				store.flash(`Could not duplicate frame: ${errText(e)}`, "bad");
 			}
 		},
-		[agent, loadWorkspace, refreshWorkspaces, tab],
+		[agent, loadWorkspace, refreshWorkspaces, stillOpen, tab],
 	);
 
 	const confirmDeleteFrame = useCallback(
@@ -2107,10 +2070,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			if (!ws) return;
 			try {
 				const res = await api.deleteDesignFrame(agent, ws.slug, file);
-				if (selectionRef.current?.file === file) {
-					selectOverlayRef.current = null;
-					selectionRef.current = undefined;
-				}
+				if (!stillOpen(ws.slug)) return;
+				if (selectionRef.current?.file === file) selectOverlayRef.current = null;
 				const nextPins = tab.design.pins.filter((p) => p.file !== file);
 				setWorkspace(res.workspace);
 				await store.updateDesign(tab, {
@@ -2127,7 +2088,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				store.flash(`Could not delete frame: ${errText(e)}`, "bad");
 			}
 		},
-		[agent, loadWorkspace, refreshWorkspaces, tab],
+		[agent, loadWorkspace, refreshWorkspaces, stillOpen, tab],
 	);
 
 	const exportFrameHtml = useCallback(
@@ -2136,13 +2097,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			if (!ws) return;
 			try {
 				const res = await api.designExport(agent, ws.slug, file);
-				const blob = new Blob([res.html], { type: "text/html; charset=utf-8" });
-				const url = URL.createObjectURL(blob);
-				const a = document.createElement("a");
-				a.href = url;
-				a.download = res.name;
-				a.click();
-				URL.revokeObjectURL(url);
+				downloadBlob(new Blob([res.html], { type: "text/html; charset=utf-8" }), res.name);
 				store.flash(`Exported ${res.name}`, "good", 2000);
 			} catch (e) {
 				store.flash(`Export failed: ${errText(e)}`, "bad");
@@ -2175,16 +2130,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					return;
 				}
 				const res = await api.designExportFile(agent, body);
-				const raw = atob(res.base64);
-				const bytes = new Uint8Array(raw.length);
-				for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-				const blob = new Blob([bytes], { type: res.mime || (format === "pdf" ? "application/pdf" : "image/png") });
-				const url = URL.createObjectURL(blob);
-				const a = document.createElement("a");
-				a.href = url;
-				a.download = suggestedName;
-				a.click();
-				URL.revokeObjectURL(url);
+				const type = res.mime || (format === "pdf" ? "application/pdf" : "image/png");
+				downloadBlob(new Blob([bytesOf(res.base64)], { type }), suggestedName);
 				store.flash(`Exported ${suggestedName}`, "good", 2400);
 			} catch (e) {
 				store.flash(`Export failed: ${errText(e)}`, "bad", 6000);
@@ -2567,7 +2514,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 							{frames.map((f) =>
 								f.kind === "html" ? (
 									<HtmlFrameStage
-										key={f.file}
+										key={`${workspace.slug}:${f.file}`}
 										file={f.file}
 										frameKey={frameKeys[f.file] ?? 0}
 										width={f.width}

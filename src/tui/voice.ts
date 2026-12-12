@@ -168,6 +168,7 @@ export interface Heard {
 export class Listening {
 	private child?: ChildProcess;
 	private over = false;
+	private deadline?: NodeJS.Timeout;
 	private last = "";
 	private heard: Heard;
 
@@ -183,8 +184,8 @@ export class Listening {
 		this.child = child;
 		let buf = "";
 		child.stdin?.on("error", () => {});
-		child.stdout?.on("data", (d: Buffer) => {
-			buf += d.toString("utf8");
+		child.stdout?.setEncoding("utf8").on("data", (d: string) => {
+			buf += d;
 			for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
 				this.line(buf.slice(0, i));
 				buf = buf.slice(i + 1);
@@ -200,9 +201,10 @@ export class Listening {
 	}
 
 	stop(): void {
+		if (this.over || this.deadline) return;
 		this.child?.stdin?.end();
 		// A helper that does not come to an end is ended, and what it had heard is kept.
-		setTimeout(() => this.cancel(true), 8000).unref?.();
+		this.deadline = setTimeout(() => this.cancel(true), 8000).unref();
 	}
 
 	cancel(keep = false): void {
@@ -215,6 +217,7 @@ export class Listening {
 	private end(text: string | undefined, error?: string): void {
 		if (this.over) return;
 		this.over = true;
+		clearTimeout(this.deadline);
 		this.heard.done(text, error);
 	}
 

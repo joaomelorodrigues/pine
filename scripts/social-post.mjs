@@ -15,6 +15,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { fetchPrsMedia, repoSlugOf } from "./changelog.mjs";
 import { DEFAULT_LINKEDIN_VERSION, linkedinFetch, loadSocialEnv, resolveLinkedinAuthorUrn, xFetch } from "./social-auth.mjs";
@@ -58,10 +60,6 @@ function globalPostedPrs(state, platform) {
 		}
 	}
 	return seen;
-}
-
-function sleep(ms) {
-	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function ghJsonWithRetry(args, { attempts = 4 } = {}) {
@@ -170,11 +168,14 @@ async function downloadFile(url, destPath, { attempts = 4 } = {}) {
 	let lastErr;
 	for (let i = 0; i < attempts; i++) {
 		try {
-			const res = await fetch(url, { redirect: "follow" });
-			if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
-			const buf = Buffer.from(await res.arrayBuffer());
-			if (buf.length < 1024) throw new Error(`Downloaded file too small (${buf.length} bytes): ${url}`);
-			fs.writeFileSync(destPath, buf);
+			const res = await fetch(url, { signal: AbortSignal.timeout(180_000) });
+			if (!res.ok || !res.body) {
+				await res.body?.cancel();
+				throw new Error(`HTTP ${res.status} downloading ${url}`);
+			}
+			const file = fs.createWriteStream(destPath);
+			await pipeline(res.body, file);
+			if (file.bytesWritten < 1024) throw new Error(`Downloaded file too small (${file.bytesWritten} bytes): ${url}`);
 			return destPath;
 		} catch (err) {
 			lastErr = err;
@@ -279,6 +280,38 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache }) {
 	return compiled;
 }
 
+async function appendXVideo(data, mediaId, env, legacyUrl) {
+	const url = legacyUrl ?? `https://api.x.com/2/media/upload/${encodeURIComponent(mediaId)}/append`;
+	for (let offset = 0, index = 0; offset < data.size; offset += X_CHUNK_BYTES, index++) {
+		const form = new FormData();
+		if (legacyUrl) {
+			form.append("command", "APPEND");
+			form.append("media_id", mediaId);
+		}
+		form.append("segment_index", String(index));
+		form.append("media", data.slice(offset, offset + X_CHUNK_BYTES, "video/mp4"), `chunk-${index}.mp4`);
+		const res = await xFetch(url, { env, method: "POST", body: form });
+		if (!res.ok) throw new Error(`X ${legacyUrl ? "v1.1" : "v2"} media append segment ${index} failed (${res.status}): ${await res.text()}`);
+		await res.body?.cancel();
+	}
+}
+
+async function waitForXVideo(mediaId, info, env, legacyUrl) {
+	const url = legacyUrl ?? "https://api.x.com/2/media/upload";
+	const version = legacyUrl ? "v1.1" : "v2";
+	for (let i = 0; info?.state === "pending" || info?.state === "in_progress"; i++) {
+		if (i >= 60) throw new Error("Timed out waiting for X to process the video.");
+		const waitSec = Math.max(2, Math.min(20, Number(info.check_after_secs) || 3));
+		await sleep(waitSec * 1000);
+		const res = await xFetch(`${url}?command=STATUS&media_id=${encodeURIComponent(mediaId)}`, { env });
+		const json = await res.json().catch(() => ({}));
+		if (!res.ok) throw new Error(`X ${version} media status failed (${res.status}): ${JSON.stringify(json)}`);
+		info = json?.data?.processing_info ?? json?.processing_info;
+	}
+	if (info?.state === "failed") throw new Error(`X ${version} media processing failed: ${JSON.stringify(info)}`);
+	return mediaId;
+}
+
 /**
  * Uploads an MP4 video to X using v2 chunked media upload, falling back to v1.1 if needed.
  * @param {string} videoPath
@@ -286,8 +319,8 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache }) {
  * @returns {Promise<string>} media_id_string
  */
 async function uploadVideoToX(videoPath, env) {
-	const data = fs.readFileSync(videoPath);
-	const totalBytes = data.length;
+	const data = await fs.openAsBlob(videoPath);
+	const totalBytes = data.size;
 
 	// Attempt 1: X API v2 chunked media upload
 	const initRes = await xFetch("https://api.x.com/2/media/upload/initialize", {
@@ -306,23 +339,7 @@ async function uploadVideoToX(videoPath, env) {
 		const mediaId = String(initJson?.data?.id || initJson?.media_id_string || "");
 		if (!mediaId) throw new Error(`X v2 media initialize returned no id: ${JSON.stringify(initJson)}`);
 
-		let segmentIndex = 0;
-		for (let offset = 0; offset < totalBytes; offset += X_CHUNK_BYTES) {
-			const chunk = data.subarray(offset, Math.min(offset + X_CHUNK_BYTES, totalBytes));
-			const form = new FormData();
-			form.append("segment_index", String(segmentIndex));
-			form.append("media", new Blob([chunk], { type: "video/mp4" }), `chunk-${segmentIndex}.mp4`);
-			const appendRes = await xFetch(`https://api.x.com/2/media/upload/${encodeURIComponent(mediaId)}/append`, {
-				env,
-				method: "POST",
-				body: form,
-			});
-			if (!appendRes.ok) {
-				const errText = await appendRes.text();
-				throw new Error(`X v2 media append segment ${segmentIndex} failed (${appendRes.status}): ${errText}`);
-			}
-			segmentIndex++;
-		}
+		await appendXVideo(data, mediaId, env);
 
 		const finRes = await xFetch(`https://api.x.com/2/media/upload/${encodeURIComponent(mediaId)}/finalize`, {
 			env,
@@ -333,24 +350,7 @@ async function uploadVideoToX(videoPath, env) {
 			throw new Error(`X v2 media finalize failed (${finRes.status}): ${JSON.stringify(finJson)}`);
 		}
 
-		let info = finJson?.data?.processing_info || finJson?.processing_info;
-		while (info && (info.state === "pending" || info.state === "in_progress")) {
-			const waitSec = Math.max(2, Math.min(20, Number(info.check_after_secs || 3)));
-			await sleep(waitSec * 1000);
-			const stRes = await xFetch(
-				`https://api.x.com/2/media/upload?command=STATUS&media_id=${encodeURIComponent(mediaId)}`,
-				{ env, method: "GET" },
-			);
-			const stJson = await stRes.json().catch(() => ({}));
-			if (!stRes.ok) {
-				throw new Error(`X v2 media status failed (${stRes.status}): ${JSON.stringify(stJson)}`);
-			}
-			info = stJson?.data?.processing_info || stJson?.processing_info;
-		}
-		if (info && info.state === "failed") {
-			throw new Error(`X v2 media processing failed: ${JSON.stringify(info)}`);
-		}
-		return mediaId;
+		return waitForXVideo(mediaId, finJson?.data?.processing_info ?? finJson?.processing_info, env);
 	}
 
 	// Only fall back to v1.1 on 404/405/410; surface auth/billing errors immediately.
@@ -359,6 +359,7 @@ async function uploadVideoToX(videoPath, env) {
 		throw new Error(`X media initialize failed (${initRes.status}): ${errText}`);
 	}
 
+	await initRes.body?.cancel();
 	// Attempt 2: legacy v1.1 chunked upload
 	const v1Url = "https://upload.twitter.com/1.1/media/upload.json";
 	const initParams = {
@@ -380,21 +381,7 @@ async function uploadVideoToX(videoPath, env) {
 	}
 	const mediaId = String(v1InitJson.media_id_string);
 
-	let segmentIndex = 0;
-	for (let offset = 0; offset < totalBytes; offset += X_CHUNK_BYTES) {
-		const chunk = data.subarray(offset, Math.min(offset + X_CHUNK_BYTES, totalBytes));
-		const form = new FormData();
-		form.append("command", "APPEND");
-		form.append("media_id", mediaId);
-		form.append("segment_index", String(segmentIndex));
-		form.append("media", new Blob([chunk], { type: "video/mp4" }), `chunk-${segmentIndex}.mp4`);
-		const appendRes = await xFetch(v1Url, { env, method: "POST", body: form });
-		if (!appendRes.ok) {
-			const errText = await appendRes.text();
-			throw new Error(`X v1.1 APPEND segment ${segmentIndex} failed (${appendRes.status}): ${errText}`);
-		}
-		segmentIndex++;
-	}
+	await appendXVideo(data, mediaId, env, v1Url);
 
 	const finParams = { command: "FINALIZE", media_id: mediaId };
 	const v1FinRes = await xFetch(v1Url, {
@@ -409,22 +396,7 @@ async function uploadVideoToX(videoPath, env) {
 		throw new Error(`X v1.1 FINALIZE failed (${v1FinRes.status}): ${JSON.stringify(v1FinJson)}`);
 	}
 
-	let info = v1FinJson.processing_info;
-	while (info && (info.state === "pending" || info.state === "in_progress")) {
-		const waitSec = Math.max(2, Math.min(20, Number(info.check_after_secs || 3)));
-		await sleep(waitSec * 1000);
-		const stRes = await xFetch(`${v1Url}?command=STATUS&media_id=${encodeURIComponent(mediaId)}`, {
-			env,
-			method: "GET",
-		});
-		const stJson = await stRes.json().catch(() => ({}));
-		if (!stRes.ok) throw new Error(`X v1.1 STATUS failed (${stRes.status}): ${JSON.stringify(stJson)}`);
-		info = stJson.processing_info;
-	}
-	if (info && info.state === "failed") {
-		throw new Error(`X v1.1 media processing failed: ${JSON.stringify(info)}`);
-	}
-	return mediaId;
+	return waitForXVideo(mediaId, v1FinJson.processing_info, env, v1Url);
 }
 
 /**
@@ -588,7 +560,7 @@ async function linkedinRest(url, init, ctx) {
  * @param {{ env: Record<string, string>; versionBox: { version?: string } }} ctx
  */
 async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
-	const data = fs.readFileSync(videoPath);
+	const data = await fs.openAsBlob(videoPath);
 	const initRes = await linkedinRest(
 		"https://api.linkedin.com/rest/videos?action=initializeUpload",
 		{
@@ -597,7 +569,7 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
 			body: JSON.stringify({
 				initializeUploadRequest: {
 					owner: personUrn,
-					fileSizeBytes: data.length,
+					fileSizeBytes: data.size,
 					uploadCaptions: false,
 					uploadThumbnail: false,
 				},
@@ -617,7 +589,7 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
 	/** @type {string[]} */
 	const uploadedPartIds = [];
 	for (const part of uploadInstructions) {
-		const slice = data.subarray(Number(part.firstByte), Number(part.lastByte) + 1);
+		const slice = data.slice(Number(part.firstByte), Number(part.lastByte) + 1);
 		const putRes = await fetch(part.uploadUrl, {
 			method: "PUT",
 			headers: { "Content-Type": "application/octet-stream" },
@@ -627,7 +599,8 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
 			const errText = await putRes.text();
 			throw new Error(`LinkedIn video part PUT failed (${putRes.status}): ${errText}`);
 		}
-		const etag = putRes.headers.get("etag") || putRes.headers.get("ETag");
+		await putRes.body?.cancel();
+		const etag = putRes.headers.get("etag");
 		if (!etag) throw new Error("LinkedIn video part PUT returned no ETag header");
 		uploadedPartIds.push(etag);
 	}
@@ -652,6 +625,7 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
 		throw new Error(`LinkedIn finalizeUpload failed (${finRes.status}): ${errText}`);
 	}
 
+	await finRes.body?.cancel();
 	// Poll video status until AVAILABLE
 	for (let i = 0; i < 60; i++) {
 		await sleep(3000);
@@ -1146,26 +1120,23 @@ async function main() {
 			dryRun,
 			...(linkedinTokenWarning ? { linkedinTokenWarning } : {}),
 		};
+		// Save the X thread before attempting LinkedIn, which can fail independently.
 		if (platform === "x" || platform === "all") {
 			out.x = await postToX(plan.x, { env, tmpDir, dryRun, urlCache, compiledCache });
-		}
-		if (platform === "linkedin" || platform === "all") {
-			out.linkedin = await postToLinkedin(plan.linkedin, { env, tmpDir, dryRun, keepCompiled, urlCache, compiledCache });
-		}
-
-		// Guardrail 3: persist state atomically on any live publish (including partial X threads).
-		if (!dryRun && statePath && relState) {
-			const nowIso = new Date().toISOString();
-			if (out.x && !out.x.skipped) {
+			if (!dryRun && statePath && relState && !out.x.skipped) {
 				if (out.x.rootTweetId && !relState.xRootTweetId) relState.xRootTweetId = out.x.rootTweetId;
 				if (out.x.lastTweetId) relState.xLastTweetId = out.x.lastTweetId;
 				relState.xUrls = [...new Set([...(relState.xUrls || []), ...(out.x.urls || [])])];
 				relState.xPostedPrs = [...new Set([...(relState.xPostedPrs || []), ...(out.x.postedPrs || [])])];
-				relState.xUpdatedAt = nowIso;
+				relState.xUpdatedAt = new Date().toISOString();
 				if (out.x.error) relState.xLastError = out.x.error;
 				else delete relState.xLastError;
+				saveState(statePath, state);
 			}
-			if (out.linkedin && !out.linkedin.skipped) {
+		}
+		if (platform === "linkedin" || platform === "all") {
+			out.linkedin = await postToLinkedin(plan.linkedin, { env, tmpDir, dryRun, keepCompiled, urlCache, compiledCache });
+			if (!dryRun && statePath && relState && !out.linkedin.skipped) {
 				if (out.linkedin.ok) {
 					if (!relState.linkedinPostUrn) relState.linkedinPostUrn = out.linkedin.postUrn;
 					relState.linkedinPostUrns = [
@@ -1177,13 +1148,13 @@ async function main() {
 					relState.linkedinPostedPrs = [
 						...new Set([...(relState.linkedinPostedPrs || []), ...(out.linkedin.postedPrs || [])]),
 					];
-					relState.linkedinUpdatedAt = nowIso;
+					relState.linkedinUpdatedAt = new Date().toISOString();
 					delete relState.linkedinLastError;
 				} else if (out.linkedin.error) {
 					relState.linkedinLastError = out.linkedin.error;
 				}
+				saveState(statePath, state);
 			}
-			saveState(statePath, state);
 		}
 
 		console.log(JSON.stringify(out, null, 2));

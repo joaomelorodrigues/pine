@@ -27,8 +27,10 @@ import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, use
 import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
 import { bridge, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
-import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar } from "./AgentFiles.tsx";
+import { useInterval } from "usehooks-ts";
+import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar, usePendingEdits } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
+import { resultKeys } from "./lists.tsx";
 import { DISK, Model, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
 import { SignInRun } from "./sign-in.ts";
 import { AcpPrograms, limitText, progressText, progressValue } from "./acp-programs.ts";
@@ -1004,31 +1006,27 @@ function AgentPageSkeleton() {
 
 function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const s = useModel(store);
-	const [change, setChange] = useState<Record<string, unknown>>({});
-	const [texts, setTexts] = useState<Record<string, string>>({});
-	// Read again when the agent may have written its files (`store.diskTick`), so that the page shows the file as it
-	// is. Only while nothing here is changed and not saved: a fresh read starts the page's fields over.
-	const [read, setRead] = useState(0);
+	useModel(DISK);
+	useModel(LISTS);
+	const [read, setRead] = useState(s.diskTick);
+	const detail = useLoad(() => api.agentDetail(id), [id, read]);
+	const models = useLoad(() => api.models(), [LISTS.v]);
+	const d = detail.data;
+	const [change, setChange, savedChanges, refreshing] = usePendingEdits<unknown>(d);
+	const [texts, setTexts, savedFiles] = usePendingEdits<string>(d);
+	// Keep the fields as typed, including a trailing comma or a half-written number.
+	const [raw, setRaw, savedFields] = usePendingEdits<string>(d);
+	const { listening, allowingTainted } = raw;
+	// Read again when the agent may have written its files, unless the owner is editing them.
 	const untouched = !Object.keys(change).length && !Object.keys(texts).length;
 	useEffect(() => {
 		if (untouched) setRead(s.diskTick);
 	}, [s.diskTick, untouched]);
-	useModel(DISK);
-	useModel(LISTS);
-	const detail = useLoad(() => api.agentDetail(id), [id, read]);
-	const models = useLoad(() => api.models(), [LISTS.v]);
-	// What is typed into the list of topics, as it is typed: a comma that was just typed is not a topic yet.
-	const [listening, setListening] = useState<string>();
-	// What is typed into the autonomous tainted-run allowlist, as it is typed.
-	const [allowingTainted, setAllowingTainted] = useState<string>();
-	// What is typed into the cleanup fields, as it is typed: a number half written is no change yet.
-	const [cleaning, setCleaning] = useState<Record<string, string>>({});
-	const [busy, setBusy] = useState(false);
+	const [writing, setWriting] = useState(false);
+	const busy = writing || refreshing;
 	const [clearingDesigns, setClearingDesigns] = useState(false);
 	const field = useId();
 	const [tab, setTab] = useSettingsTab(`agent:${id}`, "overview", ["overview", "instructions", "permissions", "capabilities", "cleanup"], s.settingsFind?.tab);
-	const d = detail.data;
-	useEffect(() => (setChange({}), setTexts({}), setListening(undefined), setAllowingTainted(undefined), setCleaning({})), [id, d]);
 	if (!d)
 		return (
 			<Page title={id} back={{ label: "Agents", onClick: back }}>
@@ -1040,23 +1038,26 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const dirtyFiles = changedFiles(d.files, texts);
 	const dirty = Object.keys(change).length > 0 || dirtyFiles.length > 0;
 	const save = async () => {
-		setBusy(true);
+		if (busy || !dirty || anyCleanBad) return;
+		setWriting(true);
 		const body = { ...change, ...Object.fromEntries(dirtyFiles.map((f) => [f.key, texts[f.key]])) };
 		const done = await store.attempt(() => api.updateAgent(id, body));
-		setBusy(false);
+		setWriting(false);
 		if (!done) return;
 		store.flash(`Updated ${id}. The change applies from the next message on.${done.warnings.length ? ` Note: ${done.warnings.join("; ")}` : ""}`, done.warnings.length ? "warn" : "good", done.warnings.length ? 9000 : 3500);
 		if ("standardSkills" in change) changed();
+		savedChanges();
+		savedFiles();
+		savedFields();
 		detail.reload();
-		store.agents = await store.askAgents().catch(() => store.agents);
-		store.touch();
+		await store.refreshAgents();
 	};
 	const remove = async () => {
 		if (await store.removeAgent(id)) back();
 	};
 	const addFolder = async (kind: "read" | "write") => {
 		const dir = await store.chooseFolder(kind === "write" ? `Choose a folder ${id} may read and change` : `Choose a folder ${id} may read`);
-		if (dir) put(kind, [...((change[kind] as string[]) ?? []), dir]);
+		if (dir) setChange((now) => ({ ...now, [kind]: [...((now[kind] as string[]) ?? []), dir] }));
 	};
 	const others = store.agents.filter((a) => a.id !== id).map((a) => a.id);
 	const mode = now("mode");
@@ -1097,13 +1098,13 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const toggle = (list: string[], value: string, on: boolean) => (on ? [...list.filter((x) => x !== value), value] : list.filter((x) => x !== value));
 	// The list as it was is no change: typed back to what it was, there is nothing to save.
 	const listen = (text: string) => {
-		setListening(text);
+		setRaw({ ...raw, listening: text });
 		const topics = commaList(text);
 		const { listen: omit, ...rest } = change;
 		setChange(sameList(topics, d.listen) ? rest : { ...rest, listen: topics });
 	};
 	const allowTainted = (text: string) => {
-		setAllowingTainted(text);
+		setRaw({ ...raw, allowingTainted: text });
 		const patterns = commaList(text);
 		const { allowWhenTainted: omit, ...rest } = change;
 		setChange(sameList(patterns, d.allowWhenTainted ?? []) ? rest : { ...rest, allowWhenTainted: patterns });
@@ -1122,14 +1123,14 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	// A cleanup field as it is typed: what it means goes into the change, and what means nothing new comes out of it.
 	const ownCleanup = d.cleanup ?? { folders: {} };
 	const clean = (key: CleanupKey | "folders" | "protect", text: string) => {
-		setCleaning({ ...cleaning, [key]: text });
+		setRaw({ ...raw, [key]: text });
 		const { [key]: omit, ...kept } = (change.cleanup as Record<string, unknown>) ?? {};
 		const read = key === "folders" ? foldersChange(text, ownCleanup.folders) : key === "protect" ? protectChange(text, ownCleanup.protect ?? []) : numberChange(key, text, ownCleanup[key]);
 		const next = read.value === undefined ? kept : { ...kept, [key]: read.value };
 		const { cleanup: gone, ...rest } = change;
 		setChange(Object.keys(next).length ? { ...rest, cleanup: next } : rest);
 	};
-	const cleanText = (key: CleanupKey | "folders" | "protect") => cleaning[key] ?? (key === "folders" ? foldersText(ownCleanup.folders) : key === "protect" ? (ownCleanup.protect ?? []).join(", ") : ownCleanup[key] === undefined ? "" : String(ownCleanup[key]));
+	const cleanText = (key: CleanupKey | "folders" | "protect") => raw[key] ?? (key === "folders" ? foldersText(ownCleanup.folders) : key === "protect" ? (ownCleanup.protect ?? []).join(", ") : ownCleanup[key] === undefined ? "" : String(ownCleanup[key]));
 	const cleanBad = (key: CleanupKey | "folders" | "protect") => (key === "folders" ? foldersChange(cleanText(key), ownCleanup.folders) : key === "protect" ? protectChange(cleanText(key), ownCleanup.protect ?? []) : numberChange(key, cleanText(key), ownCleanup[key])).invalid === true;
 	const anyCleanBad = CLEANUP_FIELDS.some((f) => cleanBad(f.key)) || cleanBad("folders") || cleanBad("protect");
 	// How its workspace is tidied: its own way, or the one for all agents.
@@ -1499,7 +1500,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 
 			{/* While something is changed, the way to keep it stays in sight at the foot of the page, wherever the change was made. */}
 			{dirty || anyCleanBad ? (
-				<UnsavedBar busy={busy} invalid={anyCleanBad} discard={() => (setChange({}), setTexts({}), setListening(undefined), setCleaning({}))} save={() => void save()}>
+				<UnsavedBar busy={busy} invalid={anyCleanBad} discard={() => (setChange({}), setTexts({}), setRaw({}))} save={() => void save()}>
 					{anyCleanBad ? "Fix invalid cleanup fields" : "Unsaved changes"}
 				</UnsavedBar>
 			) : null}
@@ -1574,7 +1575,7 @@ function Agents() {
 		["list", "shared"],
 		s.settingsFind?.tab ?? (s.settingsSection === "instructions" ? "shared" : undefined),
 	);
-	if (open && s.agents.some((a) => a.id === open)) return <AgentPage id={open} back={() => setOpen(undefined)} />;
+	if (open && s.agents.some((a) => a.id === open)) return <AgentPage key={open} id={open} back={() => setOpen(undefined)} />;
 	return (
 		<Page
 			title="Agents"
@@ -4476,19 +4477,20 @@ function EventsPage() {
 function SharedInstructions() {
 	const files = useLoad(() => api.shared());
 	const [name, setName] = useState("AGENTS.md");
-	const [texts, setTexts] = useState<Record<string, string>>({});
-	const [busy, setBusy] = useState(false);
+	const [texts, setTexts, saved, refreshing] = usePendingEdits<string>(files.data);
+	const [writing, setWriting] = useState(false);
+	const busy = writing || refreshing;
 	const changed = (files.data ?? []).filter((f) => texts[f.name] !== undefined && texts[f.name] !== f.text);
 	const save = async () => {
-		if (!changed.length) return;
-		setBusy(true);
+		if (busy || !changed.length) return;
+		setWriting(true);
 		for (const f of changed) {
 			const done = await store.attempt(() => api.setShared(f.name, texts[f.name]));
-			if (!done) return setBusy(false);
+			if (!done) return setWriting(false);
 		}
-		setBusy(false);
+		setWriting(false);
 		store.flash(`Saved ${changed.map((f) => f.name).join(", ")}. All agents read the change from their next message on.`, "good");
-		setTexts({});
+		saved();
 		files.reload();
 	};
 	return (
@@ -5060,10 +5062,6 @@ const UPDATE_TEXT: Record<UpdatePhase["phase"], (u: UpdatePhase) => string> = {
 };
 
 /**
- * The top of Settings > General: this app (theme, updates, notifications) and the pine it uses (its state,
- * the log, Keep running, the command, the browser build, the home folder).
- */
-/**
  * The owner's own browser (Chrome, Brave, Edge) as the agents' browser: connect pine to the browsers of its
  * computer, then add the extension there. pine does both parts' checking; the page only says where it stands.
  */
@@ -5074,11 +5072,7 @@ function OwnBrowser() {
 	const b = state.data;
 	const waiting = Boolean(b?.set && !b.connected);
 	// The extension answers some seconds after the browser loaded it: look again until it does.
-	useEffect(() => {
-		if (!waiting) return;
-		const timer = setInterval(state.reload, 3000);
-		return () => clearInterval(timer);
-	}, [waiting, state.reload]);
+	useInterval(state.reload, waiting && !state.loading && !busy ? 3000 : null);
 	// An older pine has no such thing: the row is left out, like any other it does not know.
 	if (state.error) return null;
 	if (!b) return <FieldSkeleton data-setting="own-browser" />;
@@ -5147,20 +5141,11 @@ export function useSettingsIndex(on: boolean): Entry[] {
 
 /** What fits the words, as a page of its own in place of the page that was open. */
 function Found({ query, list, pick, back }: { query: string; list: Entry[]; pick: (e: Entry) => void; back: () => void }) {
-	// Up and down go from one to the next; up from the first goes back to the field.
-	const move = (e: React.KeyboardEvent<HTMLDivElement>) => {
-		if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-		const all = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-result]")];
-		const at = all.indexOf(document.activeElement as HTMLElement);
-		e.preventDefault();
-		if (e.key === "ArrowUp" && at <= 0) return back();
-		all[Math.min(all.length - 1, e.key === "ArrowDown" ? at + 1 : at - 1)]?.focus();
-	};
 	return (
 		<Page title={`“${query.trim()}”`} lead={list.length ? `${plural(list.length, "match")} in Settings. Click one to jump straight there.` : undefined}>
 			{list.length ? (
 				<Section flush>
-					<ItemGroup data-slot="settings-results" className={FLUSH_LIST} onKeyDown={move}>
+					<ItemGroup data-slot="settings-results" className={FLUSH_LIST} onKeyDown={resultKeys(back)}>
 						{list.slice(0, 60).map((e, idx) => (
 							<Fragment key={e.id}>
 								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
@@ -5270,7 +5255,7 @@ export function Settings() {
 	}, [section]);
 	const searching = query.trim() !== "";
 	const index = useSettingsIndex(searching);
-	const found = searching ? search(index, query) : [];
+	const found = useMemo(() => search(index, query), [index, query]);
 	const hits = new Set(found.map((e) => e.place.section));
 	// Two search fields like Manual.tsx: left sidebar on wide screens, top bar on narrow/mobile screens.
 	const wideField = useRef<HTMLInputElement>(null);
@@ -5282,7 +5267,12 @@ export function Settings() {
 	const [activeToc, setActiveToc] = useState<string>();
 
 	// ⌘F (the menu's Find) looks in Settings while they are in front.
-	useSignal("find", () => (activeField()?.focus(), activeField()?.select()));
+	useSignal("find", () => {
+		if (s.active?.kind !== "settings") return;
+		const input = activeField();
+		input?.focus();
+		input?.select();
+	});
 	const pick = (e: Entry) => (setQuery(""), goTo(e.place));
 	// What was picked is shown once its page has drawn it: scrolled to the middle and marked for a moment. A page
 	// draws what it asked the daemon for a moment later, so it is looked for a few times; then the page stays at its top.
@@ -5292,7 +5282,7 @@ export function Settings() {
 		let tries = 0;
 		const look = setInterval(() => {
 			const el = want.find ? root.current?.querySelector<HTMLElement>(`[data-active-page="true"] [data-slot=settings-page] ${want.find}`) : undefined;
-			if (!el && ++tries < 30) return;
+			if (want.find && !el && ++tries < 30) return;
 			clearInterval(look);
 			if (store.settingsFind === want) store.settingsFind = undefined;
 			if (!el) return;

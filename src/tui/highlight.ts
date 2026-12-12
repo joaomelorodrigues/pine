@@ -51,7 +51,7 @@ function toLines(html: string, colors: Record<string, string> = COLOR): string[]
 			// A color that runs over the end of a line (a long comment, a string) ends with the line and starts again on the next.
 			lines.push(color() ? `${line}\x1b[39m` : line);
 			line = color() ? `\x1b[${color()}m` : "";
-		} else line += ENTITY[piece] ?? piece;
+		} else line += Object.hasOwn(ENTITY, piece) ? ENTITY[piece] : piece;
 	}
 	lines.push(color() ? `${line}\x1b[39m` : line);
 	return lines;
@@ -61,7 +61,7 @@ function toLines(html: string, colors: Record<string, string> = COLOR): string[]
 export function languageOf(lang: string | undefined): string | undefined {
 	const word = (lang ?? "").trim().split(/[\s,{:]/)[0].toLowerCase().replace(/^\./, "");
 	if (!word) return undefined;
-	const name = ALIAS[word] ?? word;
+	const name = Object.hasOwn(ALIAS, word) ? ALIAS[word] : word;
 	return hljs()?.getLanguage(name) ? name : undefined;
 }
 

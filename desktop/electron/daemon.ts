@@ -132,10 +132,8 @@ async function fallbackDownload(daemon: Daemon, url: string, body: unknown): Pro
 			if (/^(image|video|audio)\//.test(type) && !type.startsWith("image/svg")) {
 				return { response: mediaRes, filename, contentType: type };
 			}
-			void mediaRes.body?.cancel().catch(() => {});
-		} else {
-			void mediaRes.body?.cancel().catch(() => {});
 		}
+		void mediaRes.body?.cancel().catch(() => {});
 		const textRes = await fetch(daemon.base + fileUrl, { headers: auth });
 		if (textRes.ok && (textRes.headers.get("content-type") ?? "").startsWith("application/json")) {
 			const data = (await textRes.json().catch(() => ({}))) as { text?: unknown; binary?: boolean; truncated?: boolean; secret?: boolean };
@@ -166,11 +164,14 @@ export async function downloadFromDaemon(daemon: Daemon | undefined, url: string
 		if (contentType.startsWith("application/json")) {
 			const data = (await res.json().catch(() => ({}))) as { error?: unknown };
 			if (typeof data.error === "string" && data.error) msg = data.error;
+		} else {
+			void res.body?.cancel().catch(() => {});
 		}
 		if (res.status === 404 && msg === "not found") return fallbackDownload(daemon, url, body);
 		throw new Error(msg);
 	}
 	if (!["application/octet-stream", "application/zip", "application/pdf", "image/png"].some((m) => contentType.startsWith(m))) {
+		void res.body?.cancel().catch(() => {});
 		throw new Error("the daemon did not return a downloadable file");
 	}
 	return { response: res, filename: dispositionName(res.headers.get("content-disposition")), contentType };
@@ -267,14 +268,19 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
 		while (!signal.aborted) {
 			try {
 				const res = await fetch(`${daemon.base}/events/stream?topic=%23`, { headers: { authorization: `Bearer ${daemon.token}` }, signal });
-				if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+				if (!res.ok || !res.body) {
+					void res.body?.cancel().catch(() => {});
+					throw new Error(`HTTP ${res.status}`);
+				}
 				down = 0;
 				on.connection(true);
 				let buf = "";
 				const decoder = new TextDecoder();
 				for await (const chunk of res.body as any) {
+					// Only the last newline could start a delimiter across two chunks.
+					const start = Math.max(0, buf.length - 1);
 					buf += decoder.decode(chunk, { stream: true });
-					for (let i = buf.indexOf("\n\n"); i >= 0; i = buf.indexOf("\n\n")) {
+					for (let i = buf.indexOf("\n\n", start); i >= 0; i = buf.indexOf("\n\n")) {
 						const block = buf.slice(0, i);
 						buf = buf.slice(i + 2);
 						if (!block.startsWith("data: ")) continue;

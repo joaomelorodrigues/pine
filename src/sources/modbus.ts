@@ -1,10 +1,11 @@
+import { once } from "node:events";
 import net from "node:net";
 import { Type } from "typebox";
 import { isLocalHost, reachOptions } from "../net.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { errText, parseDuration } from "../util.ts";
-import { harmless } from "../watching.ts";
+import { deviceHost, harmless } from "../watching.ts";
 
 /**
  * A Modbus TCP device, read again and again: reports the values that changed. For what speaks
@@ -66,7 +67,7 @@ export function readings(raw: unknown): Reading[] {
 		if (names.has(name)) throw new Error(`two values are called "${name}": give each a different name`);
 		names.add(name);
 		const kind = String(r.kind ?? "holding");
-		if (!(kind in KINDS)) throw new Error(`${name}: "kind" is holding, input, coil or discrete`);
+		if (!Object.hasOwn(KINDS, kind)) throw new Error(`${name}: "kind" is holding, input, coil or discrete`);
 		const bit = kind === "coil" || kind === "discrete";
 		const type = bit ? "bit" : String(r.type ?? "u16");
 		if (!bit && !TYPES.includes(type)) throw new Error(`${name}: "type" is u16, i16, u32, i32 or f32`);
@@ -82,8 +83,6 @@ export function readings(raw: unknown): Reading[] {
 		return { name, address, kind, type, scale, ...(step !== undefined && !bit ? { step } : {}), words };
 	});
 }
-
-const hostOk = (host: string) => net.isIP(host) !== 0 || /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(host);
 
 export const type: SourceType = {
 	summary: "a Modbus TCP device read again and again: reports the values that changed. For solar inverters, batteries, heat pumps, wall boxes, energy meters. It only reads",
@@ -114,7 +113,7 @@ export const type: SourceType = {
 	),
 	plan(o) {
 		const host = String(o.host ?? "").trim();
-		if (!hostOk(host)) throw new Error(`"${host}" is not an address. A Modbus device's looks like 192.168.1.60`);
+		if (!deviceHost(host)) throw new Error(`"${host}" is not an address. A Modbus device's looks like 192.168.1.60`);
 		const port = o.port ?? 502;
 		if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('"port" must be a port number. Modbus TCP uses 502');
 		const unit = o.unit ?? 1;
@@ -155,6 +154,7 @@ function exchange(sock: net.Socket, frame: Buffer, signal: AbortSignal): Promise
 		const stopped = () => done(new Error("stopped"));
 		const timer = setTimeout(() => done(new Error(`it did not answer within ${TIMEOUT / 1000} s`)), TIMEOUT);
 		// Gone between two questions: said at once, not after the time an answer may take.
+		if (signal.aborted) return stopped();
 		if (sock.destroyed || !sock.writable) return done(new Error("it closed the connection"));
 		sock.on("data", data).on("error", fail).on("close", closed);
 		signal.addEventListener("abort", stopped, { once: true });
@@ -181,7 +181,7 @@ const tidy = (n: number) => Number(n.toPrecision(12));
 export default function modbus(source: SourceApi): void {
 	const o = source.options;
 	const host = String(o.host ?? "").trim();
-	if (!hostOk(host)) throw new Error(`needs "host": the device's address, e.g. 192.168.1.60`);
+	if (!deviceHost(host)) throw new Error(`needs "host": the device's address, e.g. 192.168.1.60`);
 	const port = Number(o.port ?? 502);
 	const unit = Number(o.unit ?? 1);
 	const read = readings(o.read);
@@ -190,16 +190,17 @@ export default function modbus(source: SourceApi): void {
 	source.poll(o.every ?? "30s", async (signal) => {
 		const sock = net.connect({ host, port, ...reachOptions(host, o.local === true) });
 		sock.setNoDelay(true);
+		// An error between two questions is found by the next question, not thrown into the daemon.
+		sock.on("error", () => {});
 		const values: Array<number | boolean | null> = [];
 		try {
-			await new Promise<void>((resolve, reject) => {
-				const timer = setTimeout(() => reject(new Error(`${host}:${port} did not take the connection within ${TIMEOUT / 1000} s`)), TIMEOUT);
-				sock.once("connect", () => (clearTimeout(timer), resolve()));
-				sock.once("error", (e) => (clearTimeout(timer), reject(new Error(errText(e)))));
-				signal.addEventListener("abort", () => (clearTimeout(timer), reject(new Error("stopped"))), { once: true });
-			});
-			// An error between two questions is found by the next question, not thrown into the daemon.
-			sock.on("error", () => {});
+			const timeout = AbortSignal.timeout(TIMEOUT);
+			try {
+				await once(sock, "connect", { signal: AbortSignal.any([signal, timeout]) });
+			} catch (e) {
+				if (timeout.aborted) throw new Error(`${host}:${port} did not take the connection within ${TIMEOUT / 1000} s`);
+				throw e;
+			}
 			for (const r of read) {
 				const fc = KINDS[r.kind];
 				const count = /32/.test(r.type) ? 2 : 1;

@@ -41,7 +41,7 @@ export function readReferences(raw: unknown): SentReference[] | string {
 		if (cleanSession.length > MAX_SESSION_CHARS) return `a reference's session has at most ${MAX_SESSION_CHARS} characters`;
 		if (title !== undefined && typeof title !== "string") return "a reference's title is a string";
 		if (group !== undefined && typeof group !== "string") return "a reference's group is a string";
-		if (last !== undefined && (typeof last !== "number" || !Number.isFinite(last) || last < 0)) return "a reference's last timestamp is a non-negative number";
+		if (last !== undefined && (typeof last !== "number" || !Number.isFinite(new Date(last).getTime()) || last < 0)) return "a reference's last timestamp is a non-negative number";
 		const key = `${cleanAgent}\0${cleanSession}`;
 		if (seen.has(key)) continue;
 		seen.add(key);

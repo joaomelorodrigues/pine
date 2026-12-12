@@ -3,6 +3,7 @@
 // top-level document (never in the page's iframe), and hands SSH the data channel labelled `ssh`
 // as its byte stream. The meeting service only passes the few messages that set the connection up;
 // what crosses the channel is SSH, end to end, checked against the machine id's host key.
+import { CLOSE, isIceServer } from "../relay/src/meet.ts";
 import { PeerClosed, type OpenStream, type Transport } from "./ssh.ts";
 
 /** The channel the browser makes and the paired computer takes. */
@@ -12,11 +13,6 @@ export const PIECE = 16 * 1024;
 /** A writer waits while more than this waits in the channel, and goes on once it fell to `LOW`. */
 export const HIGH = 1024 * 1024;
 const LOW = 256 * 1024;
-
-/** The meeting's close codes (relay/src/meet.ts `CLOSE`) that say why a meeting ended. */
-const ABSENT = 4404;
-const TIMEOUT = 4408;
-const LIMITS = 4429;
 
 export type PeerOptions = {
 	/** An address of the deployment: the meeting service answers at `meet/join` beside it. */
@@ -31,15 +27,14 @@ export type PeerOptions = {
 export function iceOf(config: unknown): RTCIceServer[] {
 	const ice = config && typeof config === "object" ? (config as { ice?: unknown }).ice : undefined;
 	if (!Array.isArray(ice)) return [];
-	const url = (u: unknown) => typeof u === "string" && /^(stun|stuns|turn|turns):[^\s]+$/.test(u);
-	return ice.filter((s) => s && typeof s === "object" && (url(s.urls) || (Array.isArray(s.urls) && s.urls.length > 0 && s.urls.every(url)))).map((s) => ({ urls: s.urls }));
+	return ice.filter(isIceServer).map(({ urls }) => ({ urls }));
 }
 
 /** A meeting that ended before the channel opened, in the bridge's terms. */
 function whyClosed(code: number): PeerClosed {
-	if (code === ABSENT) return new PeerClosed("absent");
-	if (code === LIMITS) return new PeerClosed("limits");
-	if (code === TIMEOUT) return new PeerClosed("no-path");
+	if (code === CLOSE.absent) return new PeerClosed("absent");
+	if (code === CLOSE.limits) return new PeerClosed("limits");
+	if (code === CLOSE.timeout) return new PeerClosed("no-path");
 	// The computer ended the meeting (it has as many browsers as it takes), or the service went: no way this time.
 	return new PeerClosed("no-path", `The meeting ended before a connection to the computer was made (${code}).`);
 }
@@ -145,29 +140,32 @@ export function peerStream(id: string, options: PeerOptions): OpenStream {
 				fail(whyClosed(e.code));
 			};
 			socket.onmessage = async (e) => {
+				if (settled) return;
 				let message: { t?: unknown; d?: any };
 				try {
 					message = JSON.parse(String(e.data));
 				} catch {
 					return;
 				}
+				if (!message || typeof message !== "object") return;
 				if (message.t === "ready" && !pc) {
-					const peer = (pc = new RTCPeerConnection({ iceServers: ice }));
-					peer.onicecandidate = (c) => c.candidate && c.candidate.candidate && signal({ ice: { candidate: c.candidate.candidate, sdpMid: c.candidate.sdpMid, sdpMLineIndex: c.candidate.sdpMLineIndex } });
-					peer.onconnectionstatechange = () => peer.connectionState === "failed" && fail(new PeerClosed("no-path"));
-					const dc = peer.createDataChannel(LABEL, { ordered: true });
-					dc.binaryType = "arraybuffer";
-					// Bytes the computer sends as soon as the channel opens (SSH's banner) are kept for SSH.
-					const early: Uint8Array[] = [];
-					dc.onmessage = (m) => early.push(new Uint8Array(m.data as ArrayBuffer));
-					dc.onopen = () => {
-						if (settled) return;
-						settled = true;
-						clearTimeout(timer);
-						socket.close(1000, "The channel is open.");
-						resolve(channelTransport(peer, dc, early));
-					};
 					try {
+						const peer = (pc = new RTCPeerConnection({ iceServers: ice }));
+						peer.onicecandidate = (c) => c.candidate && c.candidate.candidate && signal({ ice: { candidate: c.candidate.candidate, sdpMid: c.candidate.sdpMid, sdpMLineIndex: c.candidate.sdpMLineIndex } });
+						peer.onconnectionstatechange = () => peer.connectionState === "failed" && fail(new PeerClosed("no-path"));
+						const dc = peer.createDataChannel(LABEL, { ordered: true });
+						dc.binaryType = "arraybuffer";
+						// Bytes the computer sends as soon as the channel opens (SSH's banner) are kept for SSH.
+						const early: Uint8Array[] = [];
+						dc.onmessage = (m) => early.push(new Uint8Array(m.data as ArrayBuffer));
+						dc.onopen = () => {
+							if (settled) return;
+							settled = true;
+							clearTimeout(timer);
+							peer.onicecandidate = peer.onconnectionstatechange = dc.onopen = null;
+							socket.close(1000, "The channel is open.");
+							resolve(channelTransport(peer, dc, early));
+						};
 						await peer.setLocalDescription(await peer.createOffer());
 						signal({ sdp: { type: peer.localDescription!.type, sdp: peer.localDescription!.sdp } });
 					} catch (error) {

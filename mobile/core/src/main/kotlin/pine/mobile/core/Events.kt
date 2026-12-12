@@ -8,6 +8,7 @@ import org.json.JSONTokener
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -36,8 +37,8 @@ interface Following : AutoCloseable {
  * `batchMs`. A lost stream is opened again `retryMs` later.
  */
 fun followEvents(daemon: Daemon, on: EventHandlers, retryMs: Long = 1_000, batchMs: Long = 24): Following {
-	val lock = Object()
-	var stopped = false
+	val lock = Any()
+	val stopped = CountDownLatch(1)
 	var conn: Duplex? = null
 	var batch = mutableListOf<Any>()
 	var timer: ScheduledFuture<*>? = null
@@ -50,14 +51,14 @@ fun followEvents(daemon: Daemon, on: EventHandlers, retryMs: Long = 1_000, batch
 			timer = null
 			val events = batch
 			batch = mutableListOf()
-			if (stopped) return
+			if (stopped.count == 0L) return
 			events
 		}
 		if (events.isNotEmpty()) on.batch(events)
 	}
 
-	fun add(event: Any) = synchronized(lock) {
-		if (stopped) return
+	fun add(event: Any): Unit = synchronized(lock) {
+		if (stopped.count == 0L) return
 		batch.add(event)
 		if (timer == null) timer = clock.schedule(::flush, batchMs, TimeUnit.MILLISECONDS)
 	}
@@ -65,11 +66,12 @@ fun followEvents(daemon: Daemon, on: EventHandlers, retryMs: Long = 1_000, batch
 	fun read(input: InputStream) {
 		val head = readHead(input)
 		if (head.status !in 200..299) throw java.io.IOException("HTTP ${head.status}")
-		val body = bodyStream(head, input)
-		synchronized(lock) { if (stopped) return }
+		// Buffer after decoding chunks: frame() reads bytes, but a chunked read would allocate per byte.
+		val body = bodyStream(head, input).buffered()
+		if (stopped.count == 0L) return
 		down = 0
 		on.connection(true)
-		while (true) {
+		while (stopped.count > 0L) {
 			val block = frame(body) ?: return
 			if (!block.startsWith("data: ")) continue
 			try {
@@ -84,39 +86,38 @@ fun followEvents(daemon: Daemon, on: EventHandlers, retryMs: Long = 1_000, batch
 	}
 
 	thread(isDaemon = true, name = "pine-events") {
-		while (true) {
-			try {
-				val c = daemon.open()
-				val go = synchronized(lock) {
-					if (!stopped) conn = c
-					!stopped
+		try {
+			while (stopped.count > 0L) {
+				try {
+					daemon.open().use { c ->
+						synchronized(lock) {
+							if (stopped.count == 0L) return@thread
+							conn = c
+						}
+						send(daemon, c, "GET", "/events/stream?topic=%23")
+						read(c.input)
+					}
+				} catch (e: Exception) {
+					// fall through to the retry
 				}
-				if (!go) {
-					c.close()
-					return@thread
-				}
-				c.use {
-					send(daemon, c, "GET", "/events/stream?topic=%23")
-					read(c.input)
-				}
-			} catch (e: Exception) {
-				// fall through to the retry
+				synchronized(lock) { conn = null }
+				if (stopped.count == 0L) break
+				on.connection(false)
+				down++
+				if (on.lost(down) || stopped.await(retryMs, TimeUnit.MILLISECONDS)) break
 			}
-			synchronized(lock) { if (stopped) return@thread }
-			on.connection(false)
-			down++
-			if (on.lost(down)) break
-			Thread.sleep(retryMs)
+		} finally {
+			clock.shutdown()
 		}
-		clock.shutdown()
 	}
 
 	return object : Following {
 		override fun stop() {
 			val c = synchronized(lock) {
-				stopped = true
+				stopped.countDown()
 				timer?.cancel(false)
-				conn
+				batch.clear()
+				conn.also { conn = null }
 			}
 			runCatching { c?.close() }
 			clock.shutdown()

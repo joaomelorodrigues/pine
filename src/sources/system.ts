@@ -10,7 +10,7 @@ import { helperBase } from "../security.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { errText } from "../util.ts";
-import { clip } from "../watching.ts";
+import { clip, pause } from "../watching.ts";
 
 /**
  * This computer: reports when it goes to sleep and wakes, when its screen is locked and unlocked,
@@ -252,14 +252,17 @@ export default async function system(source: SourceApi): Promise<void> {
 		new Promise<void>((resolve) => {
 			// Without the daemon's environment: the helper needs none of it (on Windows what a program needs to start at all).
 			const child = spawn(program[0], [...program.slice(1), ...kinds], { stdio: ["pipe", "pipe", "ignore"], env: helperBase(), windowsHide: true });
+			let hard: NodeJS.Timeout | undefined;
 			const end = () => {
 				child.stdin.end();
 				child.kill();
+				hard = setTimeout(() => child.kill("SIGKILL"), 1000);
 			};
 			stop.signal.addEventListener("abort", end, { once: true });
 			let rest = "";
-			child.stdout.on("data", (d: Buffer) => {
-				rest += d.toString("utf8");
+			child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+				if (stop.signal.aborted) return;
+				rest += chunk;
 				for (let at = rest.indexOf("\n"); at >= 0; at = rest.indexOf("\n")) {
 					const text = rest.slice(0, at);
 					rest = rest.slice(at + 1);
@@ -274,14 +277,13 @@ export default async function system(source: SourceApi): Promise<void> {
 			child.stdin.on("error", () => {});
 			child.on("error", (e) => source.log.warn("the helper could not be started", errText(e)));
 			child.on("close", () => {
+				clearTimeout(hard);
 				stop.signal.removeEventListener("abort", end);
 				resolve();
 			});
 		});
 
-	source.onStop(() => stop.abort());
-	said();
-	void (async () => {
+	const running = (async () => {
 		let fails = 0;
 		while (!stop.signal.aborted) {
 			const from = Date.now();
@@ -291,11 +293,11 @@ export default async function system(source: SourceApi): Promise<void> {
 			if (stop.signal.aborted) return;
 			fails = Date.now() - from < 10_000 ? fails + 1 : 0;
 			source.status(`the helper ended at ${clock()}, starting it again`);
-			await new Promise<void>((r) => {
-				const done = () => (clearTimeout(t), stop.signal.removeEventListener("abort", done), r());
-				const t = setTimeout(done, AGAIN[Math.min(fails, AGAIN.length - 1)]);
-				stop.signal.addEventListener("abort", done, { once: true });
-			});
+			await pause(AGAIN[Math.min(fails, AGAIN.length - 1)], stop.signal);
 		}
 	})();
+	source.onStop(() => {
+		stop.abort();
+		return running;
+	});
 }

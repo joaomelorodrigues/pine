@@ -10,7 +10,8 @@ import { parseEnv } from "node:util";
 const fileOf = (home: string) => path.join(home, ".env");
 
 /** Extract the variable name assigned by an .env line (including `export KEY=val` and whitespace around `=`), matching `util.parseEnv`. */
-const envLineName = (line: string): string | undefined => /^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=/.exec(line)?.[1];
+const assignment = /^(\s*(?:export\s+)?)([A-Z][A-Z0-9_]*)(?=\s*=)/;
+const envLineName = (line: string): string | undefined => assignment.exec(line)?.[2];
 
 /** How a value is written so that it reads back exactly as it is. */
 function quoted(value: string): string {
@@ -74,13 +75,10 @@ export function renameEnv(home: string, pairs: Array<[from: string, to: string]>
 	if (!pairs.length || !fs.existsSync(fileOf(home))) return;
 	for (const [, to] of pairs) if (!/^[A-Z][A-Z0-9_]*$/.test(to)) throw new Error(`"${to}" is not a usable name for an .env entry`);
 	const map = new Map(pairs);
-	const lines = fs.readFileSync(fileOf(home), "utf8").split("\n");
-	const renamed = lines.map((line) => {
-		const m = /^(\s*(?:export\s+)?)([A-Z][A-Z0-9_]*)(\s*=.*)$/.exec(line);
-		if (!m) return line;
-		const next = map.get(m[2]);
-		return next ? `${m[1]}${next}${m[3]}` : line;
-	});
-	fs.writeFileSync(fileOf(home), renamed.join("\n"), { mode: 0o600 });
+	const text = fs.readFileSync(fileOf(home), "utf8");
+	// Only replace the name. Leave values, whitespace and CRLF endings untouched.
+	const renamed = text.split("\n").map((line) => line.replace(assignment, (_, prefix, name) => prefix + (map.get(name) ?? name))).join("\n");
+	if (renamed === text) return;
+	fs.writeFileSync(fileOf(home), renamed, { mode: 0o600 });
 	fs.chmodSync(fileOf(home), 0o600);
 }

@@ -81,10 +81,10 @@ export const harnessHome = (home: string, id: string) => path.join(acpDir(home),
 /** What is installed. A file that does not load counts as nothing installed, and says why. */
 export function readAcp(home: string, warn: (problem: string) => void = () => {}): AcpFile {
 	const file = acpFile(home);
-	if (!fs.existsSync(file)) return { harnesses: {} };
+	if (!fs.existsSync(file)) return { harnesses: Object.create(null) };
 	try {
 		const json = JSON.parse(fs.readFileSync(file, "utf8"));
-		const harnesses: Record<string, AcpEntry> = {};
+		const harnesses: Record<string, AcpEntry> = Object.create(null);
 		for (const [id, e] of Object.entries<any>(json?.harnesses ?? {})) {
 			const problem = entryProblem(id, e);
 			if (problem) warn(`${file}: ${problem}`);
@@ -93,7 +93,7 @@ export function readAcp(home: string, warn: (problem: string) => void = () => {}
 		return { harnesses, idleMinutes: typeof json.idleMinutes === "number" ? json.idleMinutes : undefined };
 	} catch (e) {
 		warn(`${file} does not load: ${errText(e)}`);
-		return { harnesses: {} };
+		return { harnesses: Object.create(null) };
 	}
 }
 
@@ -136,6 +136,7 @@ export class Rpc {
 	private buf = "";
 	closed?: Error;
 	private out: NodeJS.WritableStream;
+	private detach: () => void;
 	private handle: (method: string, params: any) => Promise<unknown> | unknown;
 	private log?: Logger;
 	constructor(out: NodeJS.WritableStream, input: NodeJS.ReadableStream, handle: (method: string, params: any) => Promise<unknown> | unknown, log?: Logger) {
@@ -143,7 +144,7 @@ export class Rpc {
 		this.handle = handle;
 		this.log = log;
 		input.setEncoding?.("utf8");
-		input.on("data", (chunk: string) => {
+		const onData = (chunk: string) => {
 			this.buf += chunk;
 			for (let i = this.buf.indexOf("\n"); i >= 0; i = this.buf.indexOf("\n")) {
 				const line = this.buf.slice(0, i).trim();
@@ -152,7 +153,9 @@ export class Rpc {
 			}
 			// A line without an end that grows without bound is no message of ACP's.
 			if (this.buf.length > 64 * 1024 * 1024) this.buf = "";
-		});
+		};
+		this.detach = () => input.off("data", onData);
+		input.on("data", onData);
 	}
 
 	private take(line: string): void {
@@ -188,13 +191,21 @@ export class Rpc {
 		this.out.write(`${JSON.stringify(msg)}\n`);
 	}
 
-	request<T = any>(method: string, params: unknown): Promise<T> {
-		if (this.closed) return Promise.reject(this.closed);
+	async request<T = any>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
+		if (this.closed) throw this.closed;
+		signal?.throwIfAborted();
 		const id = this.next++;
-		return new Promise<T>((resolve, reject) => {
-			this.waiting.set(id, { resolve, reject });
+		const { promise, resolve, reject } = Promise.withResolvers<T>();
+		const abort = () => reject(signal?.reason);
+		this.waiting.set(id, { resolve, reject });
+		signal?.addEventListener("abort", abort, { once: true });
+		try {
 			this.write({ jsonrpc: "2.0", id, method, params });
-		});
+			return await promise;
+		} finally {
+			this.waiting.delete(id);
+			signal?.removeEventListener("abort", abort);
+		}
 	}
 
 	notify(method: string, params: unknown): void {
@@ -202,7 +213,10 @@ export class Rpc {
 	}
 
 	close(why: Error): void {
-		this.closed ??= why;
+		if (this.closed) return;
+		this.closed = why;
+		this.detach();
+		this.buf = "";
 		for (const w of this.waiting.values()) w.reject(why);
 		this.waiting.clear();
 	}
@@ -244,6 +258,12 @@ export function harnessRoots(cfg: PineConfig, id: string, entry: AcpEntry, opts?
 		others: Object.values(cfg.agents).map((a) => realish(a.workspace)),
 		sources: [],
 	};
+}
+
+/** A link inside the program's home could point to a different session or to its sign-in files. */
+export function acpSessionDir(own: string, parts: string[], resolve = realish): string | undefined {
+	const dir = path.join(own, ...parts);
+	return dir !== own && isInside(own, dir) && resolve(dir) === dir ? dir : undefined;
 }
 
 /** What a program's refusal says, and where it wants a sign-in (ACP's auth_required, -32000), the command that does it. */
@@ -449,6 +469,10 @@ interface Sess {
 	/** The number of the last prompt sent, and whether it still runs. */
 	seq: number;
 	prompting: boolean;
+	/** Keep watching pi's run between steps while it executes our tools. */
+	unwatch?: () => void;
+	/** Stop waiting for replies if the program ignores session/cancel or the session closes. */
+	prompts?: AbortController;
 	/** Completion promise of the active `session/prompt` RPC, used to await steering handoffs. */
 	promptDone?: Promise<void>;
 	/** Earlier prompt sequences superseded by a concurrent steering prompt (so their usage is still counted). */
@@ -490,7 +514,6 @@ interface Proc {
 	id: string;
 	child: ChildProcess;
 	rpc: Rpc;
-	ready: Promise<any>;
 	caps: any;
 	sessions: Map<string, Sess>;
 	idle?: NodeJS.Timeout;
@@ -598,8 +621,7 @@ export class AcpHost {
 	private closing = new Map<string, Promise<void>>();
 	private door?: http.Server;
 	private doorPort = 0;
-	private file: AcpFile = { harnesses: {} };
-	private watched = new WeakSet<AbortSignal>();
+	private file: AcpFile = { harnesses: Object.create(null) };
 	/** How long to wait for a cancelled `session/prompt` RPC to settle before releasing the session for the next prompt. */
 	private cancelSettleMs = 2_000;
 
@@ -654,6 +676,7 @@ export class AcpHost {
 		for (const p of this.procs.values()) p.then((proc) => this.kill(proc, "pine stopped")).catch(() => {});
 		this.procs.clear();
 		this.door?.close();
+		this.door?.closeAllConnections();
 		this.door = undefined;
 		this.doorReady = undefined;
 		this.doorPort = 0;
@@ -662,13 +685,13 @@ export class AcpHost {
 
 	/**
 	 * Forget a conversation's session: a program that can close it closes it now, keeping its resume note unless a one-off.
-	 * One that cannot close it, or cannot resume a conversation that goes on, keeps it open: a new session would lose its context.
+	 * Keep a continuing session open if the program cannot close and resume it. One-offs never need the bridge again.
 	 */
 	forget(piSession: string, keepNote = true): void {
 		this.noticeOnly.delete(piSession);
 		const s = this.bySess.get(piSession);
 		const can = s?.proc.caps?.agentCapabilities?.sessionCapabilities;
-		if (!s || !can?.close || (keepNote && !can.resume)) return;
+		if (!s || (keepNote && (!can?.close || !can.resume))) return;
 		if (keepNote) this.note(s);
 		else this.unnote(s);
 		const closed = this.close(s);
@@ -690,9 +713,11 @@ export class AcpHost {
 			const created: any = await proc.rpc.request("session/new", { cwd: realish(harnessHome(this.cfg.home, id)), mcpServers: [], ...PLAIN });
 			const option = (Array.isArray(created?.configOptions) ? created.configOptions : []).find((o: any) => o?.category === "model");
 			models = (Array.isArray(option?.options) ? option.options : []).flatMap((v: any) => (Array.isArray(v?.options) ? v.options : [v])).filter((v: any) => typeof v?.value === "string").map((v: any) => ({ id: String(v.value), ...(typeof v.name === "string" ? { name: v.name.slice(0, 80) } : {}) }));
-			if (typeof created?.sessionId === "string" && proc.caps?.agentCapabilities?.sessionCapabilities?.close) await proc.rpc.request("session/close", { sessionId: created.sessionId }).catch(() => {});
+			if (typeof created?.sessionId === "string") await this.closeRemote(proc, created.sessionId);
 		} catch (e) {
 			signIn = errText(e);
+		} finally {
+			this.idleLater(proc);
 		}
 		const file = readAcp(this.cfg.home);
 		const entry = file.harnesses[id];
@@ -747,12 +772,10 @@ export class AcpHost {
 		if (!/^[A-Za-z0-9._-]+$/.test(sess.id) || sess.id === "." || sess.id === "..") return [];
 		if (sess.harness.startsWith("antigravity")) {
 			const own = realish(harnessHome(this.cfg.home, sess.harness));
-			const gemini = path.join(own, ".gemini");
 			// Native Antigravity CLI defaults its app-data dir to `.gemini/antigravity-cli/` when `--app-data-dir` is omitted.
-			// Keep every resolved path strictly inside the harness home so a symlink cannot escape the sandbox.
 			return [...new Set([sess.harness, "antigravity-cli"])]
-				.map((dir) => realish(path.join(gemini, dir, "brain", sess.id, ".system_generated")))
-				.filter((dir) => dir !== own && isInside(own, dir));
+				.map((dir) => acpSessionDir(own, [".gemini", dir, "brain", sess.id, ".system_generated"]))
+				.filter((dir) => dir !== undefined);
 		}
 		return [];
 	}
@@ -779,12 +802,18 @@ export class AcpHost {
 			out.end({ ...msg });
 		};
 		(async () => {
+			options?.signal?.throwIfAborted();
 			const why = cannotRun();
 			if (why) return fail("error", `${this.nameOf(id)} cannot run: ${why}.`);
 			const conv = options?.sessionId ? this.find(options.sessionId) : undefined;
 			if (!conv || !options?.sessionId) return await this.once(id, model, context, options, msg, out);
-			const sess = await this.sessionFor(id, conv, options.sessionId, model, context, options);
-			await this.step(sess, context, options, msg, out);
+			const msgs = nonSystem(context.messages);
+			const sess = await this.sessionFor(id, conv, options.sessionId, model, context, msgs, options);
+			try {
+				await this.step(sess, context, msgs, options, msg, out);
+			} finally {
+				if (msg.stopReason !== "toolUse") sess.unwatch?.();
+			}
 		})().catch((e) => fail(options?.signal?.aborted ? "aborted" : "error", `${this.nameOf(id)}: ${signInHint(id, e)}`));
 		return out;
 	}
@@ -796,12 +825,13 @@ export class AcpHost {
 	/** A request without a conversation (a summary, the judge of a goal): a session of its own, no tools, one prompt, closed after. */
 	private async once(id: string, model: Model<any>, context: TranscriptContext, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
 		const proc = await this.proc(id);
-		const created: any = await proc.rpc.request("session/new", { cwd: realish(harnessHome(this.cfg.home, id)), mcpServers: [], ...this.openParams(proc, context, false) });
+		const created = await proc.rpc.request("session/new", { cwd: realish(harnessHome(this.cfg.home, id)), mcpServers: [], ...this.openParams(proc, context, false) }, options?.signal);
 		const sess = this.newSess(id, proc, created, "", { agent: "", key: "", cwd: "", taint: () => {} });
-		await this.choose(sess, model, options);
-		const blocks = this.blocks(proc, [...this.systemFallback(proc, context, true, false), { type: "text", text: transcript(nonSystem(context.messages)) }]);
-		this.prompt(sess, blocks);
 		try {
+			await this.choose(sess, model, options);
+			options?.signal?.throwIfAborted();
+			const blocks = this.blocks(proc, [...this.systemFallback(proc, context, true, false), { type: "text", text: transcript(nonSystem(context.messages)) }]);
+			this.prompt(sess, blocks);
 			await this.consume(sess, options, msg, out);
 		} finally {
 			this.close(sess);
@@ -809,8 +839,7 @@ export class AcpHost {
 	}
 
 	/** The conversation's session: the one it has, or a new one that is handed the conversation so far. */
-	private async sessionFor(id: string, conv: Conversation, pi: string, model: Model<any>, context: TranscriptContext, options?: SimpleStreamOptions): Promise<Sess> {
-		const msgs = nonSystem(context.messages);
+	private async sessionFor(id: string, conv: Conversation, pi: string, model: Model<any>, context: TranscriptContext, msgs: Message[], options?: SimpleStreamOptions): Promise<Sess> {
 		const tools = await resolveToolDeclarations(getCurrentTools(context.messages), options?.onPayload, model, (err) =>
 			this.log.warn(`ACP ${id}: onPayload failed while resolving tool schemas for ${conv.key}: ${err instanceof Error ? err.message : String(err)}`),
 		);
@@ -852,7 +881,9 @@ export class AcpHost {
 		if (!sess) {
 			// A program may answer a resume before an earlier close of the same session (it handles requests side by side).
 			await this.closing.get(pi);
+			options?.signal?.throwIfAborted();
 			const proc = await this.proc(id);
+			options?.signal?.throwIfAborted();
 			const word = crypto.randomBytes(18).toString("base64url");
 			// A program may connect to the bridge while it opens the session (Claude Code does, and lists the tools then):
 			// the door knows the word and the tools before session/new returns.
@@ -867,13 +898,14 @@ export class AcpHost {
 				const note = resumeNote ?? readNotes(this.cfg.home, id)[pi];
 				if (note && proc.caps?.agentCapabilities?.sessionCapabilities?.resume && note.seen <= msgs.length && printOf(msgs.slice(0, note.seen)) === note.print) {
 					try {
-						created = { ...(await proc.rpc.request("session/resume", { sessionId: note.session, ...open })), sessionId: note.session };
+						created = { ...(await proc.rpc.request("session/resume", { sessionId: note.session, ...open }, options?.signal)), sessionId: note.session };
 						resumed = note;
 					} catch (e) {
+						options?.signal?.throwIfAborted();
 						this.log.info(`ACP ${id}: could not take up the session of ${conv.key} again (${errText(e)}); it is told the conversation anew`);
 					}
 				}
-				created ??= await proc.rpc.request("session/new", open);
+				created ??= await proc.rpc.request("session/new", open, options?.signal);
 			} finally {
 				this.early.delete(word);
 			}
@@ -908,13 +940,6 @@ export class AcpHost {
 		}
 		sess.conv = conv;
 		sess.tools = tools;
-		// pi's stop holds for the whole run, also while it runs a tool between two steps: the program's turn is cancelled then too.
-		const signal = options?.signal;
-		if (signal && !this.watched.has(signal)) {
-			this.watched.add(signal);
-			const s = sess;
-			signal.addEventListener("abort", () => this.cancel(s), { once: true });
-		}
 		await this.choose(sess, model, options);
 		// Only restore a resumed session's context window when it belongs to the active target model.
 		if (resumed?.context && (model.id === DEFAULT_MODEL || resumed.model === model.id)) sess.context = resumed.context;
@@ -948,12 +973,14 @@ export class AcpHost {
 		const set = async (category: string, value: string) => {
 			const o = sess.options[category];
 			if (!o || !o.values.includes(value)) return false;
-			const r: any = await sess.proc.rpc.request("session/set_config_option", { sessionId: sess.id, configId: o.id, value }).catch((e) => {
-				this.log.warn(`ACP ${sess.harness}: could not set ${category} to ${value}`, errText(e));
-				return undefined;
-			});
-			this.takeOptions(sess, r?.configOptions);
-			return true;
+			try {
+				const r = await sess.proc.rpc.request("session/set_config_option", { sessionId: sess.id, configId: o.id, value }, options?.signal);
+				this.takeOptions(sess, r?.configOptions);
+				return true;
+			} catch (e) {
+				if (!options?.signal?.aborted) this.log.warn(`ACP ${sess.harness}: could not set ${category} to ${value}`, errText(e));
+				return false;
+			}
 		};
 		const prev = this.modelOf(sess);
 		if (model.id !== DEFAULT_MODEL && sess.model !== model.id && (await set("model", model.id))) {
@@ -1002,9 +1029,10 @@ export class AcpHost {
 	}
 
 	/** One step: hand the program what is new since the last one, and pass on what it says until it calls a tool or ends its turn. */
-	private async step(sess: Sess, context: TranscriptContext, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
+	private async step(sess: Sess, context: TranscriptContext, msgs: Message[], options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
 		if (sess.pi) this.noticeOnly.delete(sess.pi);
-		if (options?.signal?.aborted) {
+		const signal = options?.signal;
+		if (signal?.aborted) {
 			this.cancel(sess);
 			msg.stopReason = "aborted";
 			msg.errorMessage = "Request was aborted";
@@ -1012,7 +1040,16 @@ export class AcpHost {
 			out.end({ ...msg });
 			return;
 		}
-		const msgs = nonSystem(context.messages);
+		// pi's stop also holds between steps while it runs a tool. Never let an old run cancel a later one.
+		sess.unwatch?.();
+		if (signal) {
+			const stop = () => this.cancel(sess);
+			signal.addEventListener("abort", stop, { once: true });
+			sess.unwatch = () => {
+				signal.removeEventListener("abort", stop);
+				sess.unwatch = undefined;
+			};
+		}
 		const first = sess.seen === 0;
 		const fresh = freshSlice(msgs, sess.seen);
 		const results = new Map<string, McpResult>();
@@ -1144,8 +1181,9 @@ export class AcpHost {
 	private prompt(sess: Sess, prompt: any[]): void {
 		const seq = ++sess.seq;
 		sess.prompting = true;
+		if (!sess.prompts || sess.prompts.signal.aborted) sess.prompts = new AbortController();
 		sess.promptDone = sess.proc.rpc
-			.request("session/prompt", { sessionId: sess.id, prompt })
+			.request("session/prompt", { sessionId: sess.id, prompt }, sess.prompts.signal)
 			.then(
 				(r: any) => this.push(sess, { t: "end", seq, reason: String(r?.stopReason ?? "end_turn"), usage: promptUsageOf(r?.usage) }),
 				(e) => {
@@ -1173,20 +1211,19 @@ export class AcpHost {
 		sess.wake?.();
 	}
 
-	private async next(sess: Sess, signal?: AbortSignal): Promise<Ev | undefined> {
-		while (!sess.queue.length) {
-			if (signal?.aborted) return undefined;
-			await new Promise<void>((resolve) => {
-				const done = () => {
-					sess.wake = undefined;
-					signal?.removeEventListener("abort", done);
-					resolve();
-				};
-				sess.wake = done;
-				signal?.addEventListener("abort", done, { once: true });
-			});
-		}
-		return sess.queue.shift();
+	/** After a tool call, give other calls from the same turn a moment to join the step. */
+	private waitForEvent(sess: Sess, signal: AbortSignal | undefined, settling: boolean): Promise<void> {
+		return new Promise((resolve) => {
+			const done = () => {
+				clearTimeout(timer);
+				sess.wake = undefined;
+				signal?.removeEventListener("abort", done);
+				resolve();
+			};
+			const timer = settling ? setTimeout(done, 40) : undefined;
+			sess.wake = done;
+			signal?.addEventListener("abort", done, { once: true });
+		});
 	}
 
 	/** Pass on what the program says until the step ends: at a call of pine's tools (`toolUse`), or with its turn. */
@@ -1269,8 +1306,9 @@ export class AcpHost {
 			}
 		};
 		for (;;) {
-			const ev = calls.length ? (sess.queue.length ? sess.queue.shift() : await this.settle(sess, signal)) : await this.next(sess, signal);
+			if (!sess.queue.length && !signal?.aborted) await this.waitForEvent(sess, signal, calls.length > 0);
 			if (signal?.aborted) return abort();
+			const ev = sess.queue.shift();
 			if (!ev) {
 				if (calls.length) break;
 				continue;
@@ -1376,22 +1414,6 @@ export class AcpHost {
 		finish("toolUse");
 	}
 
-	/** Wait a moment for more calls that belong to the same turn of the program's: several at once end one step. */
-	private async settle(sess: Sess, signal?: AbortSignal): Promise<Ev | undefined> {
-		if (sess.queue.length) return sess.queue.shift();
-		await new Promise<void>((resolve) => {
-			const t = setTimeout(resolve, 40);
-			sess.wake = () => {
-				clearTimeout(t);
-				sess.wake = undefined;
-				resolve();
-			};
-			signal?.addEventListener("abort", () => sess.wake?.(), { once: true });
-		});
-		sess.wake = undefined;
-		return sess.queue.shift();
-	}
-
 	private answer(sess: Sess, h: Held, r: McpResult): void {
 		sess.held.delete(h.id);
 		this.release(sess, h, r);
@@ -1406,6 +1428,7 @@ export class AcpHost {
 	}
 
 	private cancel(sess: Sess): void {
+		sess.unwatch?.();
 		const stopped = { content: [{ type: "text" as const, text: "Stopped by the owner." }], isError: true };
 		for (const h of [...sess.held.values()]) this.answer(sess, h, stopped);
 		for (const e of sess.queue) if (e.t === "call") this.release(sess, e.held, stopped);
@@ -1422,10 +1445,8 @@ export class AcpHost {
 			clearTimeout(sess.cancelTimer);
 			sess.cancelTimer = setTimeout(() => {
 				sess.cancelTimer = undefined;
-				if (sess.seq !== cancelledSeq || !sess.prompting) return;
-				sess.prompting = false;
-				this.idleLater(sess.proc);
-				if (sess.pending.length || sess.late.length || sess.wake) this.push(sess, { t: "end", seq: cancelledSeq, reason: "cancelled" });
+				// End the actual RPC wait, not just the step: the program may never reply.
+				if (sess.seq === cancelledSeq && sess.prompting) sess.prompts?.abort();
 			}, this.cancelSettleMs);
 			sess.cancelTimer.unref();
 		} else if (!sess.prompting) {
@@ -1489,20 +1510,21 @@ export class AcpHost {
 	 * each other's bridge. Deterministic from `pi` so `session/resume` passes the same folder.
 	 */
 	private sessionCwd(id: string, pi: string): string {
-		const own = harnessHome(this.cfg.home, id);
-		if (!PER_SESSION_CWD.has(id)) return realish(own);
-		const dir = path.join(own, "cwds", cwdKey(pi));
+		const own = realish(harnessHome(this.cfg.home, id));
+		if (!PER_SESSION_CWD.has(id)) return own;
+		const dir = acpSessionDir(own, ["cwds", cwdKey(pi)]);
+		if (!dir) throw new Error(`Remove the link from the program's session folder under ${own} and try again.`);
 		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-		return realish(dir);
+		return dir;
 	}
 
 	/** Remove empty per-session folders that no kept note and no live session names any more. */
 	private pruneCwds(id: string, keptPi: string[], proc: Proc): void {
-		const root = path.join(harnessHome(this.cfg.home, id), "cwds");
-		if (!fs.existsSync(root)) return;
+		const root = acpSessionDir(realish(harnessHome(this.cfg.home, id)), ["cwds"]);
+		if (!root || !fs.existsSync(root)) return;
 		const keep = new Set([...keptPi.map(cwdKey), ...[...proc.sessions.values()].map((s) => cwdKey(s.pi))]);
 		for (const d of fs.readdirSync(root, { withFileTypes: true })) {
-			if (keep.has(d.name) || d.isSymbolicLink() || !d.isDirectory()) continue;
+			if (keep.has(d.name) || !/^[a-f0-9]{24}$/.test(d.name) || !d.isDirectory()) continue;
 			try {
 				fs.rmdirSync(path.join(root, d.name));
 			} catch {
@@ -1515,25 +1537,18 @@ export class AcpHost {
 		this.cancel(sess);
 		clearTimeout(sess.cancelTimer);
 		sess.cancelTimer = undefined;
+		sess.prompts?.abort();
 		sess.proc.sessions.delete(sess.id);
 		if (this.bySess.get(sess.pi) === sess) this.bySess.delete(sess.pi);
 		if (sess.word) this.byWord.delete(sess.word);
-		let closing: Promise<void> = Promise.resolve();
-		if (sess.proc.caps?.agentCapabilities?.sessionCapabilities?.close) {
-			let timer: NodeJS.Timeout | undefined;
-			closing = Promise.race([
-				sess.proc.rpc.request("session/close", { sessionId: sess.id }).then(
-					() => {},
-					() => {},
-				),
-				new Promise<void>((r) => {
-					timer = setTimeout(r, 5_000);
-					timer.unref();
-				}),
-			]).finally(() => clearTimeout(timer));
-		}
 		this.idleLater(sess.proc);
-		return closing;
+		return this.closeRemote(sess.proc, sess.id);
+	}
+
+	private async closeRemote(proc: Proc, sessionId: string): Promise<void> {
+		if (proc.caps?.agentCapabilities?.sessionCapabilities?.close) {
+			await proc.rpc.request("session/close", { sessionId }, AbortSignal.timeout(5_000)).catch(() => {});
+		}
 	}
 
 	// --- Processes ---
@@ -1543,7 +1558,9 @@ export class AcpHost {
 		if (!p) {
 			p = this.start(id);
 			this.procs.set(id, p);
-			p.catch(() => this.procs.delete(id));
+			p.catch(() => {
+				if (this.procs.get(id) === p) this.procs.delete(id);
+			});
 		}
 		return p.then((proc) => {
 			if (!proc.gone) return proc;
@@ -1575,10 +1592,14 @@ export class AcpHost {
 			proc.gone = why;
 			clearTimeout(proc.idle);
 			proc.rpc.close(new Error(`${entry.name} ended: ${why}`));
-			for (const s of [...proc.sessions.values()]) {
+			const ended: McpResult = { content: [{ type: "text", text: "The program ended." }], isError: true };
+			for (const s of proc.sessions.values()) {
+				s.unwatch?.();
 				clearTimeout(s.cancelTimer);
 				s.cancelTimer = undefined;
-				for (const h of [...s.held.values()]) this.answer(s, h, { content: [{ type: "text", text: "The program ended." }], isError: true });
+				for (const h of s.held.values()) this.answer(s, h, ended);
+				for (const ev of s.queue) if (ev.t === "call") this.release(s, ev.held, ended);
+				s.queue = s.queue.filter((ev) => ev.t !== "call");
 				if (s.prompting) this.push(s, { t: "end", seq: s.seq, reason: "error", error: `the program ended (${why})${err ? `: ${err.trim().split("\n").at(-1)?.slice(0, 300)}` : ""}` });
 				if (this.bySess.get(s.pi) === s) this.bySess.delete(s.pi);
 				if (s.word) this.byWord.delete(s.word);
@@ -1588,7 +1609,10 @@ export class AcpHost {
 		};
 		child.on("exit", (code, sig) => gone(sig ? `signal ${sig}` : `exit code ${code}`));
 		child.on("error", (e) => gone(errText(e)));
-		child.stdin?.on("error", () => {});
+		child.stdin?.on("error", (e) => {
+			if (!proc.gone) this.killChild(child);
+			gone(errText(e));
+		});
 		let initTimer: NodeJS.Timeout | undefined;
 		try {
 			proc.caps = await Promise.race([
@@ -1613,6 +1637,8 @@ export class AcpHost {
 			if (this.spawning.get(id) === child) this.spawning.delete(id);
 		}
 		log.info(`started ${entry.name}${entry.version ? ` ${entry.version}` : ""}`);
+		// A cancelled or failed session/new may never reach the first prompt.
+		this.idleLater(proc);
 		return proc;
 	}
 
@@ -1649,10 +1675,15 @@ export class AcpHost {
 			proc.child.kill("SIGTERM");
 		}
 		proc.rpc.close(new Error(why));
+		// A program that ignores SIGTERM must not outlive its entry in the process table.
+		const force = setTimeout(() => this.killChild(proc.child), 2_000);
+		force.unref();
+		proc.child.once("exit", () => clearTimeout(force));
 	}
 
 	private busy(proc: Proc): boolean {
-		return [...proc.sessions.values()].some((s) => s.prompting || s.held.size || s.released.size);
+		for (const s of proc.sessions.values()) if (s.prompting || s.held.size || s.released.size) return true;
+		return false;
 	}
 
 	private idleLater(proc: Proc): void {
@@ -1705,12 +1736,12 @@ export class AcpHost {
 		switch (u.sessionUpdate) {
 			case "agent_message_chunk":
 			case "agent_message":
-				if (text(u.content)) this.push(sess, { t: "text", seq: sess.seq, s: text(u.content) });
-				break;
 			case "agent_thought_chunk":
-			case "agent_thought":
-				if (text(u.content)) this.push(sess, { t: "thought", seq: sess.seq, s: text(u.content) });
+			case "agent_thought": {
+				const s = text(u.content);
+				if (s) this.push(sess, { t: u.sessionUpdate.startsWith("agent_thought") ? "thought" : "text", seq: sess.seq, s });
 				break;
+			}
 			case "usage_update": {
 				const used = nonNeg(u.used);
 				const size = typeof u.size === "number" && Number.isFinite(u.size) && u.size > 0 ? u.size : undefined;

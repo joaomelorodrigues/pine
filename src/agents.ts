@@ -164,7 +164,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
 		: "You are an agent in pine, working in your workspace for one owner. The instruction files below define your role.";
 
 	const ownerFiles = isMain
-		? `Shared files for all agents (you keep these): ${rules} (behaviour), ${tools} (tool defaults/setup), ${user} (owner facts). When your owner states a tool default or preference ("default to...", "always use...", "from now on..."), write it into ${tools} right away (do not test the tool unless asked). Write to your workspace TOOLS.md only when it is for you alone; for another agent alone, use update_agent (tooling). Put shared behaviour rules in ${rules}, personal ones in your workspace AGENTS.md.`
+		? `Shared files for all agents (you keep these): ${rules} (behaviour), ${tools} (tool defaults/setup), ${user} (owner facts). When your owner states a tool default or preference ("default to...", "always use...", "from now on..."), write it into ${tools} right away (don't test the tool unless asked). Write to your workspace TOOLS.md only when it is for you alone; for another agent alone, use update_agent (tooling). Put rules for everyone in shared AGENTS.md and your own in workspace AGENTS.md.`
 		: `Shared files (read-only; kept by ${mainId}): ${rules}, ${tools}, ${user}. Your workspace AGENTS.md and TOOLS.md add to or override them; tell your owner to ask ${mainId} for all-agent changes.`;
 
 	const reach = ownerTurn
@@ -182,16 +182,16 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
 	return `${intro}
 
 <working>
-- Answer directly when you can. Call tools now instead of promising ("I will"), then give the result. Stop once the request is done — no unrequested follow-ups or checks.
-- Be warm, plain, and concise (unless SOUL.md or AGENTS.md says otherwise). Keep chat replies short by default — 1–2 sentences for simple questions, and under ~10–15 lines even for plans, designs, or explanations unless your owner asks for full detail in chat. No filler or recaps. Show file paths clearly.
-- Use read/edit/write for files (edit: exact unique non-overlapping matches, all changes to one file in one call; write: new files or full rewrites) and web tools (not curl) for web lookups.
-- Workspace instruction files you maintain (create when needed; changes apply ${ownerTurn ? "via <pine-note> on later turns" : "on the next turn"}):
+- Answer directly when you can. Call tools now instead of saying "I will". Give the result and stop. No unrequested follow-ups or checks.
+- Be warm, plain, and concise unless SOUL.md or AGENTS.md says otherwise. Unless your owner asks for full detail in chat, use 1–2 sentences for simple questions and stay under ~10–15 lines even for plans, designs, or explanations. No filler or recaps. Show file paths clearly.
+- Use read/edit/write for files (edit: one call per file with exact, unique, non-overlapping matches; write: new files or full rewrites). For web lookups use web tools, not curl.
+- Maintain these workspace files (create as needed; changes apply ${ownerTurn ? "via <pine-note> on later turns" : "on the next turn"}):
   - AGENTS.md: purpose and standing workflow rules.
   - SOUL.md: character and tone.
   - TOOLS.md: your own tool defaults and setup notes (overrides shared TOOLS.md).
   - MEMORY.md: brief cross-conversation facts, decisions, preferences; write right away and prune or move details to other files as it grows.
 - ${ownerFiles}
-- For long plans, designs, specs, or detailed breakdowns, write the full Markdown document to a .md file in the current folder${ownerTurn ? ", open it with open_file," : ""} and send only a brief summary and its path in chat. Show workspace images, video, or audio with ![caption](path) once (no plain link beside it; never play audio via shell). Download web/remote media first; do not re-embed images already returned by a tool. Fold short optional snippets in <details><summary>label</summary>...</details>.
+- Save long plans, designs, specs, or detailed breakdowns in full as a .md file in the current folder${ownerTurn ? ", open it with open_file," : ""} and send only a brief summary and path in chat. Show workspace images, video, or audio once with ![caption](path) (no extra link; never play audio via shell). Download remote media first; do not re-embed images already returned by a tool. Fold short optional snippets in <details><summary>label</summary>...</details>.
 </working>
 
 <limits>
@@ -663,6 +663,7 @@ export interface Live {
 	/** Family router tool names declared for this session (src/catalogue.ts). */
 	routers?: Set<string>;
 	idleTimer?: NodeJS.Timeout;
+	closing?: Promise<void>;
 	/**
 	 * Messages given to the running work that the model has not answered to yet (see `whenBusy:
 	 * "steer"`). `read`: it is in the conversation; it counts as dealt with once a reply of the
@@ -743,6 +744,7 @@ export class AgentManager {
 	private warmTimers = new Map<string, NodeJS.Timeout>();
 	/** Whether a model server writes slots to files and reads them back: not known until it was tried. By server. */
 	private paging = new Map<string, boolean>();
+	private busyPages = new Map<string, Set<number>>();
 	/** When a model server was last asked what its slots hold, and whether it answers that at all. By server. */
 	private slotsSeenAt = new Map<string, number>();
 	private slotsTold = new Map<string, boolean>();
@@ -775,15 +777,21 @@ export class AgentManager {
 	/** The ACP programs the owner installed, as providers of pi's (src/acp.ts). */
 	readonly acp: AcpHost;
 	private creating = new Map<string, Promise<Live>>();
+	private closing = new Map<string, Promise<void>>();
+	private clearing = new Map<string, Promise<void>>();
 	private lanes = new Map<string, Promise<void>>();
 	private quieting = new Map<string, Promise<void>>();
 	private renaming = new Map<string, Promise<unknown>>();
 	private running = new Map<number, RunContext & { live?: Live }>();
 	/** Buffered live events of currently running conversation turns, keyed by root/thread task id. Cleared on finish. */
 	private liveTurns = new Map<number, PineEvent[]>();
-	private waiters = new Map<number, Array<(r: TaskResult) => void>>();
+	private waiters = new Map<number, PromiseWithResolvers<TaskResult> & { agent: string }>();
 	private taints = new Map<number, string>();
-	private stopping = false;
+	private readonly shutdown = new AbortController();
+	readonly shutdownSignal = this.shutdown.signal;
+	private get stopping(): boolean {
+		return this.shutdownSignal.aborted;
+	}
 	private hushed = new Set<number>();
 	private warnedNoSandbox = new Set<string>();
 	/** Conversations ("agent:session") where the owner chose bypass although they have read outside content. */
@@ -961,9 +969,9 @@ export class AgentManager {
 		this.bgGlobalLimiter = new Limiter(Math.max(1, Math.floor(deps.cfg.limits.maxConcurrentRuns / 2)));
 		this.slots = new SlotBook(
 			this.kv.get<Record<string, Array<Occupant | undefined>>>("slots") ?? undefined,
-			(all) => this.kv.set("slots", all),
+			(all) => { if (!this.stopping) this.kv.set("slots", all); },
 			this.kv.get<Record<string, Array<Page | undefined>>>("slot-pages") ?? undefined,
-			(all) => this.kv.set("slot-pages", all),
+			(all) => { if (!this.stopping) this.kv.set("slot-pages", all); },
 		);
 		this.programs = new Programs(path.join(deps.cfg.dataDir, "programs"));
 		this.views = new BrowserViews(path.join(deps.cfg.dataDir, "browser-view"));
@@ -1432,6 +1440,7 @@ export class AgentManager {
 
 	/** Publish `agent/<id>/queued` whenever a task enters a limiter queue or its place in line changes. */
 	private syncQueue(limiter: Limiter): void {
+		if (this.stopping) return;
 		const list = limiter.waitingList();
 		const stats = limiter.stats;
 		const present = new Set<number>();
@@ -1440,8 +1449,7 @@ export class AgentManager {
 			present.add(entry.key);
 			const w = this.waiting.get(entry.key);
 			if (!w) continue;
-			const session = this.tasks.get(w.task.id)?.session ?? w.task.session;
-			w.task.session = session;
+			const session = w.task.session;
 			if (w.position === entry.position && w.waiting === stats.waiting && w.active === stats.active && w.max === stats.max) continue;
 			w.position = entry.position;
 			w.waiting = stats.waiting;
@@ -1961,11 +1969,32 @@ export class AgentManager {
 		const t = this.tasks.get(id);
 		if (!t) return Promise.reject(new Error(`unknown task #${id}`));
 		if (t.status !== "pending" && t.status !== "running") return Promise.resolve(this.resultOf(t));
-		return new Promise((resolve) => {
-			const list = this.waiters.get(id) ?? [];
-			list.push(resolve);
-			this.waiters.set(id, list);
-		});
+		if (this.stopping && t.status === "pending") return Promise.resolve({ id, agent: t.agent, status: "cancelled", text: "", error: INTERRUPTED });
+		let waiter = this.waiters.get(id);
+		if (!waiter) {
+			waiter = { agent: t.agent, ...Promise.withResolvers<TaskResult>() };
+			this.waiters.set(id, waiter);
+		}
+		return waiter.promise;
+	}
+
+	private settleWaiters(result: TaskResult): void {
+		this.waiters.get(result.id)?.resolve(result);
+		this.waiters.delete(result.id);
+	}
+
+	/** A deleted task no longer has a row to wake its callers or leave its queue. */
+	private dropForgotten(): void {
+		for (const id of new Set([...this.waiters.keys(), ...this.waiting.keys(), ...this.bgWaiting.keys(), ...this.running.keys()])) {
+			if (this.tasks.get(id)) continue;
+			if (this.running.has(id)) {
+				this.cancel(id);
+				continue;
+			}
+			this.dropQueued(id);
+			const waiter = this.waiters.get(id);
+			if (waiter) this.settleWaiters({ id, agent: waiter.agent, status: "cancelled", text: "", error: "removed" });
+		}
 	}
 
 	/** Submit and wait. */
@@ -2106,9 +2135,7 @@ export class AgentManager {
 		this.tasks.take([t.id]);
 		this.taints.delete(t.id);
 		this.dropQueued(t.id);
-		const res: TaskResult = { id: t.id, agent: t.agent, status: "cancelled", text: "", error: "withdrawn" };
-		for (const w of this.waiters.get(t.id) ?? []) w(res);
-		this.waiters.delete(t.id);
+		this.settleWaiters({ id: t.id, agent: t.agent, status: "cancelled", text: "", error: "withdrawn" });
 		this.log.info(`conversation ${t.agent}:${t.session}: the owner withdrew queued message #${t.id}`);
 		this.bus.publish(`agent/${t.agent}/withdrawn`, { task: t.id, agent: t.agent, session: t.session }, { persist: false, source: `agent:${t.agent}` });
 		return words();
@@ -2137,6 +2164,7 @@ export class AgentManager {
 		const active = this.running.get(id);
 		if (active) {
 			active.cancelled = true;
+			active.slot.cancel();
 			void active.live?.session.abort().catch(() => {});
 			return true;
 		}
@@ -2443,7 +2471,7 @@ export class AgentManager {
 				.filter((w) => w.position !== undefined)
 				.sort((a, b) => a.position! - b.position! || a.since - b.since)
 				.map((w) => {
-					const session = this.tasks.get(w.task.id)?.session ?? w.task.session;
+					const session = w.task.session;
 					const origin = session.startsWith("_t") ? this.parentConversation(w.task) : undefined;
 					return {
 						task: w.task.id,
@@ -2538,6 +2566,25 @@ export class AgentManager {
 		if (buf.length > 500) buf.shift();
 	}
 
+	/** Reserve both trust variants before the first await. A queued turn may survive a reset,
+	 * but must not open the old files while they are being moved or removed. */
+	private holdSessions(agent: string, keys: string[], busy: (key: string) => string) {
+		const ids = keys.map((key) => `${agent}:${key}`);
+		for (const [i, id] of ids.entries()) {
+			if (this.creating.has(id) || this.clearing.has(id) || this.quieting.has(id)) throw new Error(busy(keys[i]));
+		}
+		// A run owns its session during startup too, before live.current can be set.
+		for (const { task } of this.running.values()) if (task.agent === agent && keys.includes(task.session)) throw new Error(busy(task.session));
+		const { promise, resolve } = Promise.withResolvers<void>();
+		for (const id of ids) this.clearing.set(id, promise);
+		return {
+			[Symbol.dispose]: () => {
+				for (const id of ids) this.clearing.delete(id);
+				resolve();
+			},
+		};
+	}
+
 	/** Clear per-conversation KV marks and in-memory runtime state; returns whether any KV mark existed. */
 	private clearSessionState(agentId: string, key: string, marks: readonly string[]): boolean {
 		let had = false;
@@ -2552,6 +2599,8 @@ export class AgentManager {
 		this.bypassAnyway.delete(`${agentId}:${key}`);
 		this.allowed.delete(`${agentId}:${key}`);
 		this.dropGrants(`${agentId}:${key}`);
+		this.stopPool(agentId, key);
+		this.poolAt.delete(`${agentId}:${key}`);
 		this.boards.dropConversation(agentId, key);
 		// What the conversation left running goes with it.
 		this.programs.stopAll(`${agentId}:${key}`);
@@ -2563,10 +2612,12 @@ export class AgentManager {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		let found = false;
-		for (const key of [sessionKey(session), `${sessionKey(session)}~u`]) {
-			const live = this.lives.get(`${agentId}:${key}`);
-			if (live?.current) throw new Error(`session ${key} of ${agentId} is busy`);
-			if (live) await this.dispose(live, "end");
+		const keys = [sessionKey(session), `${sessionKey(session)}~u`];
+		using held = this.holdSessions(agentId, keys, (key) => `session ${key} of ${agentId} is busy`);
+		for (const key of keys) {
+			const id = `${agentId}:${key}`;
+			const live = this.lives.get(id);
+			await (live ? this.dispose(live, "end") : this.closing.get(id));
 			const dir = path.join(agent.dir, "sessions", key);
 			if (fs.existsSync(dir)) {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
@@ -2574,9 +2625,9 @@ export class AgentManager {
 			}
 			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "refgrant"]);
 		}
-		const detached = this.detachedOf(agentId, [sessionKey(session), `${sessionKey(session)}~u`]);
+		const detached = this.detachedOf(agentId, keys);
 		// What was said in it is not its history any more: a UI reads a conversation from its tasks.
-		if (this.tasks.clear(agentId, [sessionKey(session), `${sessionKey(session)}~u`])) found = true;
+		if (this.tasks.clear(agentId, keys)) found = true;
 		for (const id of detached) this.cancel(id);
 		// What its sub-agents did, step by step, goes with their tasks.
 		this.tidyRuns(agent);
@@ -2643,8 +2694,8 @@ export class AgentManager {
 		const lane = `${agentId}:${key}`;
 		const run = (this.lanes.get(lane) ?? Promise.resolve()).then(async () => {
 			const live = this.lives.get(lane);
-			if (live?.current) throw new Error(`the conversation ${key} of ${agentId} is working; try again when it is done`);
-			if (live) await this.dispose(live);
+			if (live?.current || this.clearing.has(lane)) throw new Error(`the conversation ${key} of ${agentId} is working; try again when it is done`);
+			await (live ? this.dispose(live) : this.closing.get(lane));
 			return fn();
 		});
 		const next = run.then(() => {}, () => {});
@@ -2652,8 +2703,7 @@ export class AgentManager {
 		this.quieting.set(lane, next);
 		void next.finally(() => {
 			if (this.quieting.get(lane) === next) this.quieting.delete(lane);
-			const now = [...this.lanes].find(([, p]) => p === next)?.[0];
-			if (now) this.lanes.delete(now);
+			if (this.lanes.get(lane) === next) this.lanes.delete(lane);
 		});
 		return run;
 	}
@@ -2814,17 +2864,12 @@ export class AgentManager {
 		return this.kv.entries<worktrees.Worktree>("task-worktree:").flatMap(([key, tree]) => (tree ? [{ key, tree }] : []));
 	}
 
-	/** Open sub-task worktrees owned by a conversation, pruning stale records whose folder was deleted. */
+	/** Only existing checkouts can be re-entered. Leave missing ones for tidyWorktrees to verify. */
 	taskWorktreesOf(agentId: string, session: string): worktrees.Worktree[] {
 		const key = sessionKey(session.replace(/~u$/, ""));
 		const out: worktrees.Worktree[] = [];
-		for (const r of this.taskWorktreeRecords()) {
-			if (r.tree.owner?.agent !== agentId || r.tree.owner?.session !== key) continue;
-			if (!fs.existsSync(r.tree.path)) {
-				this.kv.set(r.key, null);
-				continue;
-			}
-			out.push(r.tree);
+		for (const { tree } of this.taskWorktreeRecords()) {
+			if (tree.owner?.agent === agentId && tree.owner.session === key && fs.existsSync(tree.path)) out.push(tree);
 		}
 		return out;
 	}
@@ -2940,16 +2985,16 @@ export class AgentManager {
 		this.gathering.add(realish(tree.path));
 		try {
 			const st = await worktrees.taskState(tree);
-			if (st.gone) {
-				this.kv.set(treeKey("task-worktree", tree.path), null);
-				this.kv.set(treeKey("orphan", tree.path), null);
-				return { removed: true, text: `The worktree ${tree.path} is no longer on disk.` };
-			}
-			if (o.created && !st.moved && st.dirtyFiles.length === 0) {
-				await worktrees.remove(tree);
-				this.kv.set(treeKey("task-worktree", tree.path), null);
-				this.kv.set(treeKey("orphan", tree.path), null);
-				return { removed: true, text: "It changed no file in the worktree (worktree removed)." };
+			if (st.gone || (o.created && !st.moved && st.dirtyFiles.length === 0)) {
+				const s = await worktrees.status(tree);
+				if ((s.gone || (!st.gone && s.head === tree.from)) && (await worktrees.removeClean(tree, s))) {
+					this.kv.set(treeKey("task-worktree", tree.path), null);
+					this.kv.set(treeKey("orphan", tree.path), null);
+					const text = s.gone
+						? `The worktree ${tree.path} is no longer on disk.${!s.merged && s.head ? ` Its commits are on ${tree.branch}.` : ""}`
+						: "It changed no file in the worktree (worktree removed).";
+					return { removed: true, text };
+				}
 			}
 			const handle = path.basename(tree.path);
 			const rel = path.relative(tree.repo, tree.path);
@@ -3234,12 +3279,7 @@ export class AgentManager {
 			if (!busy) {
 				try {
 					const s = await worktrees.status(tree);
-					const st = await worktrees.taskState(tree);
-					const cleanMerged = st.gone || (st.dirtyFiles.length === 0 && s.merged && (!st.moved || st.headBranch === tree.branch));
-					if (cleanMerged) {
-						await worktrees.remove(tree);
-						return undefined;
-					}
+					if (await worktrees.removeClean(tree, s)) return undefined;
 				} catch (e) {
 					this.log.warn(`the worktree ${tree.path} could not be looked at: ${errText(e)}`);
 				}
@@ -3640,7 +3680,7 @@ export class AgentManager {
 		const repo = Boolean(folder && worktrees.inRepo(folder));
 		const [modelInfo, worktree] = await Promise.all([
 			this.sessionModelInfo(agentId, session),
-			this.worktreeStatus(agentId, session),
+			this.worktreeStatus(agentId, session).catch(() => undefined),
 		]);
 		return {
 			folder: { folder, ...(repo ? { repo: true } : {}), workspace: agent.workspace },
@@ -4262,7 +4302,7 @@ export class AgentManager {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const keys = this.keysOf(agentId, session);
-		for (const key of keys) if (this.lives.get(`${agentId}:${key}`)?.current) throw new Error(`the conversation ${session} of ${agentId} is working; stop it first`);
+		using held = this.holdSessions(agentId, keys, () => `the conversation ${session} of ${agentId} is working; stop it first`);
 		const own = !session.endsWith("~u");
 		const unsubscribed = own ? ((await this.sources?.closeSession(agentId, keys[0])) ?? []) : [];
 		// What was set up for this conversation alone goes with it: its event sources and its MCP servers.
@@ -4278,8 +4318,9 @@ export class AgentManager {
 		let removed = false;
 		const root = path.join(agent.dir, "sessions");
 		for (const key of keys) {
-			const live = this.lives.get(`${agentId}:${key}`);
-			if (live) await this.dispose(live, "end");
+			const id = `${agentId}:${key}`;
+			const live = this.lives.get(id);
+			await (live ? this.dispose(live, "end") : this.closing.get(id));
 			// The conversation itself and the copies kept of it when it was reset.
 			for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
 				if (name !== key && !(name.startsWith(`${key}.reset-`) && /^\d+$/.test(name.slice(key.length + 7)))) continue;
@@ -4313,9 +4354,10 @@ export class AgentManager {
 			}
 			if (dirty) this.kv.set(`verdict:${agentId}`, Object.keys(verdict.released).length || Object.keys(verdict.kept ?? {}).length ? verdict : null);
 		}
-		const detached = this.detachedOf(agentId, keys);
-		if (this.tasks.forget(agentId, keys)) removed = true;
-		for (const id of detached) this.cancel(id);
+		if (this.tasks.forget(agentId, keys)) {
+			removed = true;
+			this.dropForgotten();
+		}
 		// What its sub-agents did, step by step, goes with their tasks.
 		this.tidyRuns(agent);
 		// (Its pin goes with it, without a word of its own: that it is gone is said below.)
@@ -4401,7 +4443,7 @@ export class AgentManager {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`there is no agent "${agentId}"`);
 		if (agentId === mainAgentId(this.cfg)) throw new Error("the main agent administers pine and cannot be removed");
-		for (const t of this.tasks.list({ agent: agentId, limit: 1000 })) if (t.status === "pending" || t.status === "running") this.cancel(t.id);
+		for (const t of [...this.tasks.byStatus("pending"), ...this.tasks.byStatus("running")]) if (t.agent === agentId) this.cancel(t.id);
 		const working = () => [...this.running.values()].some((r) => r.task.agent === agentId);
 		for (let i = 0; i < 50 && working(); i++) await sleep(100);
 		if (working()) throw new Error(`${agentId} is still working and did not stop. Try again in a moment`);
@@ -4424,8 +4466,9 @@ export class AgentManager {
 		}
 		for (const key of [...this.sessionEphemeralMode.keys()]) if (key.startsWith(`${agentId}:`)) this.sessionEphemeralMode.delete(key);
 		// Then what is left of it in pine's files and store, routes and private home included (src/admin.ts).
-		this.slots.forgetAgent(agentId);
+		this.forgetAgentCaches(agentId);
 		const gone = eraseAgent(this.cfg, { kv: this.kv, tasks: this.tasks, boards: this.boards }, agentId, keepFiles);
+		this.dropForgotten();
 		for (const name of gone.routes) this.router?.remove(name);
 		if (gone.problem) this.log.error(`after removing the agent ${agentId} the configuration does not load: ${gone.problem}. The agent's folder is kept at ${gone.kept}`);
 		this.sources?.agentsChanged();
@@ -4433,6 +4476,19 @@ export class AgentManager {
 		await this.refreshSessions();
 		this.log.info(`removed the agent ${agentId}${gone.routes.length ? `, with the route${gone.routes.length === 1 ? "" : "s"} ${gone.routes.join(", ")}` : ""}${gone.kept ? `; the agent's folder is kept at ${gone.kept}` : ", with the agent's folder"}`);
 		return { unsubscribed: [...new Set(unsubscribed)], ...gone };
+	}
+
+	private forgetAgentCaches(agentId: string): void {
+		this.bgFailures.delete(agentId);
+		this.bgAgentLimiters.delete(agentId);
+		this.warnedNoSandbox.delete(agentId);
+		for (const [server, warm] of this.warmWith) {
+			if (!warm.what.startsWith(`${agentId}:`)) continue;
+			clearTimeout(this.warmTimers.get(server));
+			this.warmTimers.delete(server);
+			this.warmWith.delete(server);
+		}
+		this.slots.forgetAgent(agentId);
 	}
 
 	/**
@@ -4450,19 +4506,19 @@ export class AgentManager {
 		if (to === from) return { id: to, routes: [], addresses: [] };
 		checkAgentId(this.cfg, to);
 		const ours = (key: string) => key.startsWith(`${from}:`);
-		const open = this.tasks.list({ limit: 1000 }).filter((t) => t.status === "pending" || t.status === "running");
-		if ([...this.running.values()].some((r) => r.task.agent === from) || open.some((t) => t.agent === from) || [...this.creating.keys(), ...this.lanes.keys()].some(ours) || this.goals.judgingFor(from)) throw new Error(`${from} is working; rename it when it is done`);
+		const open = [...this.tasks.byStatus("pending"), ...this.tasks.byStatus("running")];
+		if ([...this.running.values()].some((r) => r.task.agent === from) || open.some((t) => t.agent === from) || [...this.creating.keys(), ...this.closing.keys(), ...this.clearing.keys(), ...this.lanes.keys()].some(ours) || this.goals.judgingFor(from)) throw new Error(`${from} is working; rename it when it is done`);
 		const waiting = open.filter((t) => t.meta.notify?.agent === from).map((t) => t.agent);
 		if (waiting.length) throw new Error(`${[...new Set(waiting)].join(", ")} ${waiting.length === 1 ? "is" : "are"} working on something for ${from}; rename it when that is done`);
 		const keys = [...new Set(["main", ...this.conversations(from).map((c) => this.keysOf(from, c.session)[0])])].flatMap((k) => [`${from}:${k}`, `${from}:${k}~u`]);
 		if (keys.some((k) => this.programs.list(k).length || this.programs.running(k).length)) throw new Error(`${from} left programs running in a conversation; stop them first (they are listed beside it), then rename it`);
 		for (const live of [...this.lives.values()]) if (live.agent.id === from) await this.dispose(live);
 		await this.sources?.detach(from);
-		this.slots.forgetAgent(from);
+		this.forgetAgentCaches(from);
 		const done = renameAgent(this.cfg, { kv: this.kv, tasks: this.tasks, boards: this.boards }, from, to);
 		// What the owner allowed its conversations is theirs under the new name too.
 		const moved = (key: string) => `${to}${key.slice(from.length)}`;
-		for (const map of [this.allowed, this.grants, this.sessionEphemeralMode] as Array<Map<string, unknown>>) {
+		for (const map of [this.allowed, this.grants, this.sessionEphemeralMode, this.poolAt] as Array<Map<string, unknown>>) {
 			for (const key of [...map.keys()].filter(ours)) {
 				map.set(moved(key), map.get(key));
 				map.delete(key);
@@ -4531,7 +4587,7 @@ export class AgentManager {
 		for (;;) {
 			const waits: Promise<unknown>[] = [];
 			for (const key of [`${agentId}:${a}`, `${agentId}:${a}~u`]) {
-				for (const p of [this.creating.get(key), this.quieting.get(key)]) if (p) waits.push(p);
+				for (const p of [this.creating.get(key), this.closing.get(key), this.clearing.get(key), this.quieting.get(key)]) if (p) waits.push(p);
 				const live = this.lives.get(key);
 				if (live && !live.current && !busy(key)) waits.push(this.dispose(live));
 			}
@@ -4562,6 +4618,7 @@ export class AgentManager {
 			}
 			const lane = this.lanes.get(was);
 			if (lane) this.lanes.delete(was), this.lanes.set(now, lane);
+			for (const { task } of this.waiting.values()) if (task.agent === agentId && task.session === `${a}${end}`) task.session = `${b}${end}`;
 			for (const r of this.running.values()) {
 				if (r.task.agent === agentId && r.task.session === `${a}${end}`) r.task.session = `${b}${end}`;
 				if (r.task.meta.notify?.agent === agentId && r.task.meta.notify.session === `${a}${end}`) r.task.meta.notify.session = `${b}${end}`;
@@ -5059,17 +5116,9 @@ export class AgentManager {
 			}
 			try {
 				const s = await worktrees.status(tree);
-				if (s.gone) {
-					await worktrees.remove(tree, { keepBranch: !s.merged });
+				if ((s.gone || s.head !== tree.from) && (await worktrees.removeClean(tree, s))) {
 					this.kv.set(key, null);
-					out.removed++;
-					continue;
-				}
-				const st = await worktrees.taskState(tree);
-				if (st.dirtyFiles.length === 0 && s.merged && st.head && st.head !== tree.from && st.headBranch === tree.branch) {
-					await worktrees.remove(tree);
-					this.kv.set(key, null);
-					this.log.info(`the sub-task worktree ${tree.branch} (${tree.path}) was removed: everything of it is merged`);
+					this.log.info(`the sub-task worktree ${tree.branch} (${tree.path}) was removed: ${s.gone ? "its folder was gone" : "everything of it is merged"}`);
 					out.removed++;
 				}
 			} catch (e) {
@@ -5089,9 +5138,7 @@ export class AgentManager {
 			if (waiting.has(realish(o.tree.path)) || this.usedAsFolder(o.tree.path) || [...this.lives.values()].some((l) => l.folder && isInside(o.tree.path, l.folder))) continue;
 			try {
 				const s = await worktrees.status(o.tree);
-				if (s.gone || (s.merged && !s.dirty)) {
-					// A branch whose folder somebody removed by hand keeps what it holds.
-					await worktrees.remove(o.tree, { keepBranch: !s.merged });
+				if (await worktrees.removeClean(o.tree, s)) {
 					this.kv.set(o.key, null);
 					this.log.info(`the worktree ${o.tree.branch} (${o.tree.path}) that no conversation worked in was removed: ${s.gone ? "its folder was gone" : "everything of it is merged"}`);
 					out.removed++;
@@ -5907,7 +5954,8 @@ export class AgentManager {
 	}
 
 	async stop(): Promise<void> {
-		this.stopping = true;
+		this.shutdown.abort();
+		for (const cancel of this.retryCancel.values()) cancel();
 		this.prEpoch++;
 		this.prPending.clear();
 		clearTimeout(this.modelsWatchTimer);
@@ -5920,14 +5968,14 @@ export class AgentManager {
 		this.denials.stop();
 		this.approvals.denyAll("shutdown");
 		for (const id of new Set([...this.waiting.keys(), ...this.bgWaiting.keys()])) this.dropQueued(id);
-		for (const r of this.running.values()) {
-			r.cancelled = true;
-			void r.live?.session.abort().catch(() => {});
-		}
+		for (const id of this.running.keys()) this.cancel(id);
+		// Leave pending rows for the next start, not promises waiting on this daemon.
+		for (const [id, w] of this.waiters) if (!this.running.has(id)) this.settleWaiters({ id, agent: w.agent, status: "cancelled", text: "", error: INTERRUPTED });
 		let grace: NodeJS.Timeout | undefined;
-		await Promise.race([Promise.allSettled([...this.lanes.values(), this.tidying, ...this.settling]), new Promise((r) => (grace = setTimeout(r, 5000)))]);
+		await Promise.race([Promise.allSettled([...this.lanes.values(), ...this.creating.values(), ...this.closing.values(), ...this.clearing.values(), this.tidying, ...this.settling]), new Promise((r) => (grace = setTimeout(r, 5000)))]);
 		clearTimeout(grace);
 		await Promise.allSettled([...this.lives.values()].map((l) => this.dispose(l)));
+		for (const [id, w] of this.waiters) this.settleWaiters({ id, agent: w.agent, status: "cancelled", text: "", error: INTERRUPTED });
 		this.openWords.clear();
 		await this.acp.stop();
 	}
@@ -5935,10 +5983,17 @@ export class AgentManager {
 	private enqueue(task: Task): void {
 		const next = (this.lanes.get(`${task.agent}:${task.session}`) ?? Promise.resolve())
 			.then(() => this.execute(task))
-			.catch((e) => this.log.error(`task #${task.id} crashed`, e));
+			.catch((e) => {
+				this.running.delete(task.id);
+				this.liveTurns.delete(task.id);
+				this.settleWaiters({ id: task.id, agent: task.agent, status: "failed", text: "", error: errText(e) });
+				this.log.error(`task #${task.id} crashed`, e);
+			});
 		this.lanes.set(`${task.agent}:${task.session}`, next);
 		void next.finally(() => {
-			const lane = [...this.lanes].find(([, p]) => p === next)?.[0];
+			const key = `${task.agent}:${task.session}`;
+			// A queued task can be renamed and withdrawn before execute reads its new key.
+			const lane = this.lanes.get(key) === next ? key : [...this.lanes].find(([, p]) => p === next)?.[0];
 			if (!lane) return;
 			this.lanes.delete(lane);
 			// The conversation has nothing left to do: now it hears which of its background commands have ended meanwhile.
@@ -5947,7 +6002,10 @@ export class AgentManager {
 	}
 
 	private async execute(task: Task): Promise<void> {
-		if (this.stopping || this.tasks.get(task.id)?.status !== "pending") return;
+		if (this.stopping) return;
+		const pending = this.tasks.get(task.id);
+		if (pending?.status !== "pending") return;
+		task.session = pending.session;
 		const agent = this.cfg.agents[task.agent];
 		if (!agent) return this.finish(task, "failed", "", `agent ${task.agent} no longer exists`, undefined);
 		const isBg = isBgEvent(task.kind, task.reply, task.meta.answers);
@@ -5978,7 +6036,9 @@ export class AgentManager {
 				this.bgWaiting.delete(task.id);
 			}
 			if (!bgGlobalSlot) return releaseBg();
-			if (this.stopping || this.tasks.get(task.id)?.status !== "pending") return releaseBg();
+			const current = this.tasks.get(task.id);
+			if (this.stopping || current?.status !== "pending") return releaseBg();
+			task.session = current.session;
 		}
 		// (In its model server's own queue, where that server has a limit of its own.)
 		const ref = this.modelRefOf(task, agent);
@@ -5992,6 +6052,8 @@ export class AgentManager {
 			this.waiting.delete(task.id);
 		}
 		if (!slot) return releaseBg();
+		const lane = `${task.agent}:${task.session}`;
+		while (this.clearing.has(lane)) await this.clearing.get(lane);
 		const stored = this.tasks.get(task.id);
 		if (this.stopping || stored?.status !== "pending") {
 			slot.release();
@@ -6034,12 +6096,15 @@ export class AgentManager {
 		const timeoutSec = isBg ? Math.min(agent.taskTimeoutSec, this.cfg.limits.backgroundTimeoutSec) : agent.taskTimeoutSec;
 		try {
 			await this.ensureModelsFresh();
+			if (ctx.cancelled) throw new Error("cancelled");
 			live = await this.live(agent, task);
 			ctx.live = live;
 			live.current = ctx;
 			if (task.meta.tainted) live.taint(task.meta.tainted);
 			else if (this.cfg.security.taint === "run" && live.trust === "owner") live.tainted = undefined;
 			await this.refresh(live);
+			// The SDK cannot abort a prompt that hasn't started yet.
+			if (ctx.cancelled) throw new Error("cancelled");
 			// A list of steps left open by an earlier turn, as it stood when the owner wrote again: dropped at the end if the agent left it so.
 			stepsBefore = task.kind === "prompt" && live.trust === "owner" && !live.leaf && this.todos(live.perm).some((t) => t.status !== "done") ? JSON.stringify(this.todos(live.perm)) : undefined;
 			introducing = this.cfg.defaults.introduce && task.kind === "prompt" && live.trust === "owner" && !live.leaf && !task.meta.compact && !this.kv.get(introducedKey(agent.id));
@@ -6114,6 +6179,7 @@ export class AgentManager {
 					streamStalled = phase === "headers"
 						? `model stream timed out waiting for first token after ${sec} s`
 						: `model stream stalled (no progress for ${sec} s)`;
+					ctx.slot.cancel();
 					void live!.session.abort().catch(() => {});
 				}, ms);
 				streamTimer.unref();
@@ -6121,6 +6187,7 @@ export class AgentManager {
 			let replyBeforeSteer: string | undefined;
 			const assistantTextOf = (m: any): string => (Array.isArray(m?.content) ? m.content : typeof m?.content === "string" ? [{ type: "text", text: m.content }] : []).filter((c: any) => c?.type === "text" && typeof c.text === "string").map((c: any) => c.text).join("");
 			const unsubscribe = live.session.subscribe((e: any) => {
+				if (e.type === "agent_start" && (ctx.cancelled || ctx.timedOut)) void live!.session.abort().catch(() => {});
 				if (e.type === "turn_start") {
 					callAt = Date.now();
 					firstAt = 0;
@@ -6229,8 +6296,9 @@ export class AgentManager {
 					if (e.toolName !== "question") this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "start", tool: e.toolName, subject: truncate(toolSubject(e.toolName, e.args), 300) }, live_);
 				} else if (e.type === "tool_execution_end") {
 					if (e.toolName === "question") {
-						const asked = this.askedBy.get(String(e.toolCallId));
-						this.askedBy.delete(String(e.toolCallId));
+						const calls = this.askedBy.get(task);
+						const asked = calls?.get(String(e.toolCallId));
+						calls?.delete(String(e.toolCallId));
 						this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "start", tool: e.toolName, subject: truncate(toolSubject(e.toolName, e.args), 300), ...(asked ? { asked } : {}) }, live_);
 					}
 					const out = (e.result?.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
@@ -6248,6 +6316,7 @@ export class AgentManager {
 			});
 			const timer = setTimeout(() => {
 				ctx.timedOut = true;
+				ctx.slot.cancel();
 				void live!.session.abort().catch(() => {});
 			}, timeoutSec * 1000);
 			try {
@@ -6275,6 +6344,7 @@ export class AgentManager {
 					// Direct owner `/skill:<name>` or `/skill:<pack>:<name>` prompts expand daemon-side (never on untrusted, event or leaf runs).
 					const conversation = this.permSession(task).replace(/~u$/, "");
 					const expanded = task.kind === "prompt" && live.trust === "owner" && !live.leaf ? ((await expandSkillPrompt(this.cfg, agent, conversation, task.prompt, live.folder)) ?? task.prompt) : task.prompt;
+					if (ctx.cancelled || ctx.timedOut) throw new Error("cancelled");
 					// Nobody but the daemon writes a note; an incoming text (or skill file) that carries the tag loses it.
 					let prompt = expanded.replace(/<(\/?)pine-note>/gi, "<$1pine_note>");
 					this.lookAtSkills();
@@ -6325,10 +6395,10 @@ export class AgentManager {
 			} finally {
 				clearStreamWatch();
 				clearTimeout(timer);
-				flush(true);
 				unsubscribe();
+				flush(true);
 			}
-			const last = [...live.session.messages].reverse().find((m: any) => m.role === "assistant") as any;
+			const last = live.session.messages.findLast((m: any) => m.role === "assistant");
 			if (ctx.cancelled) (status = "cancelled"), (error = "cancelled");
 			else if (ctx.timedOut) (status = "failed"), (error = `timed out after ${timeoutSec} s`);
 			else if (streamStalled) (status = "failed"), (error = streamStalled);
@@ -6363,6 +6433,10 @@ export class AgentManager {
 			releaseBg();
 			stats.ms = Date.now() - started;
 			if (live) {
+				// A failed request can leave without message_end or agent_end.
+				this.finishPrefixWarm(live, false);
+				this.giveSlot(live);
+				if (live.ephemeral && live.uid) this.slots.forget(`${agent.id}:~${live.uid}`);
 				if (ctx.timedOut && !live.ephemeral && !task.meta.compact) this.kv.set(`timedOut:${agent.id}:${live.key}`, timeoutSec);
 				// A message that was steered in just as the work ended, or before it was stopped, was not
 				// read: it is answered next, as work of its own. (Here, because a stop leaves by the catch.)
@@ -6491,7 +6565,7 @@ export class AgentManager {
 	}
 
 	/** What a `question` call recorded, by its call, until its tool event goes out at the call's end. */
-	private askedBy = new Map<string, AskedQuestion & { at: number }>();
+	private askedBy = new WeakMap<Task, Map<string, AskedQuestion & { at: number }>>();
 
 	/**
 	 * A `question` call runs (from the tool's `execute`, after the gate and pi's check of its arguments,
@@ -6512,8 +6586,11 @@ export class AgentManager {
 		// Started from outside: the turn's work began with an event (a schedule, a source, a message on Telegram), not the owner in a UI.
 		const top = task.meta.root !== undefined && task.meta.root !== task.id ? this.tasks.get(task.meta.root) : task;
 		this.bus.publish("question/asked", { id, agent: task.agent, session: task.session, task: task.id, at, ...q, outside: (top ?? task).kind === "event" }, { source: `agent:${task.agent}` });
-		this.askedBy.set(call, { ...q, at });
-		return { ...q, at };
+		let calls = this.askedBy.get(task);
+		if (!calls) this.askedBy.set(task, (calls = new Map()));
+		const noted = { ...q, at };
+		calls.set(call, noted);
+		return noted;
 	}
 
 	/**
@@ -6739,6 +6816,8 @@ export class AgentManager {
 		const meta = { ...task.meta, stats, notify, ...(tainted ? { tainted } : {}) };
 		this.tasks.update(task.id, { status, finished: Date.now(), result: text, error, meta });
 		const done: Task = { ...task, status, result: text, error, meta };
+		// Once committed, a failed notification must not strand callers or change the result.
+		this.settleWaiters(this.resultOf(done));
 		const source = `agent:${task.agent}`;
 		const cause = this.causeOf(task);
 		// What the run still held on a board: the task it was started for has its result now, anything else is open again.
@@ -6777,8 +6856,6 @@ export class AgentManager {
 		} catch (e) {
 			this.log.warn(`the swarm of ${task.agent}/${task.session} could not be looked at after task #${task.id}`, errText(e));
 		}
-		for (const resolve of this.waiters.get(task.id) ?? []) resolve(this.resultOf(done));
-		this.waiters.delete(task.id);
 		if (this.taints.size > 2000) for (const k of [...this.taints.keys()].slice(0, 1000)) this.taints.delete(k);
 	}
 
@@ -6809,17 +6886,23 @@ export class AgentManager {
 				if (!ok && task.kind === "subagent" && tries < MAX_RETRIES && TRANSIENT.test(task.error ?? "") && !this.stopping) {
 					this.boards.setData(item.id, { ...(item.data ?? {}), retried: tries + 1 });
 					const again = new Promise<void>((resolve) => {
-						const timer = setTimeout(() => {
+						const cancel = () => {
+							clearTimeout(timer);
+							this.retryCancel.delete(item.id);
 							this.retrying.delete(item.id);
+							resolve();
+						};
+						const timer = setTimeout(() => {
+							cancel();
 							try {
 								const now = this.boards.item(item.id);
 								if (now?.state === "taken" && now.run === task.id) this.boards.reopen(item.id, { cause });
 							} catch (e) {
 								this.log.warn(`task #${item.id} of a board could not be given out again`, errText(e));
 							}
-							resolve();
 						}, this.retryPauseMs * (tries + 1));
-						timer.unref?.();
+						this.retryCancel.set(item.id, cancel);
+						timer.unref();
 					});
 					this.retrying.set(item.id, again);
 					continue;
@@ -6846,6 +6929,23 @@ export class AgentManager {
 	 * coming from outside.
 	 */
 	private boardChanged(board: Board, what: "posted" | "taken" | "released" | "settled" | "removed", item?: BoardItem, cause?: PineEvent | null): void {
+		if (item && (what === "released" || what === "settled" || what === "removed")) this.retryCancel.get(item.id)?.();
+		if (what === "removed") {
+			if (item) {
+				this.poolTold.get(board.id)?.delete(item.id);
+				this.poolReasked.delete(item.id);
+			} else {
+				this.poolTold.delete(board.id);
+				for (const id of this.poolReasked) if (!this.boards.item(id)) this.poolReasked.delete(id);
+				for (const [id, cancel] of this.retryCancel) if (!this.boards.item(id)) cancel();
+				for (const live of this.lives.values()) live.boardSeen.delete(board.id);
+			}
+			for (const [key, pool] of this.poolAt) {
+				if (pool.board !== board.id) continue;
+				if (item) pool.only?.delete(item.id);
+				if (!item || pool.only?.size === 0) this.poolAt.delete(key);
+			}
+		}
 		// (Which post changed and how it stands now, for a UI that moves it: a number and a state, nothing of what it says.)
 		this.bus.publish("pine/board", { board: board.id, scope: board.scope, agent: board.agent, session: board.session, name: board.name, change: what, ...(item ? { item: item.id, kind: item.kind, ...(item.kind === "task" && what !== "removed" ? { state: item.state } : {}) } : {}) }, { persist: false, source: "pine" });
 		if (board.scope === "local" || !board.name || !item || what === "removed" || what === "taken") return;
@@ -6872,15 +6972,19 @@ export class AgentManager {
 	// What the owner sees and does on a board, through the control API (the Board tab of a UI). The
 	// token is the owner: every board is theirs to read, and what they post is theirs.
 
-	private boardBrief(b: Board) {
+	private boardBrief(b: Board, byId = new Map(this.boards.items(b.id).map((item) => [item.id, item]))) {
 		// (`runs`: the runs that hold one of its tasks now, for a UI that draws who works on a board. `tasks`: where
 		// each task stands, what it comes after and who has it, without a word of what it says: for a UI that draws
 		// the board itself. The newest 200.)
-		const all = this.boards.items(b.id, { kind: "task" });
+		const all: BoardItem[] = [];
 		// (And of each task who posted it, when, since when it stands as it does, how many notes are about it, whether
 		// it asked something and was answered, and whether it carries outside content: numbers and names, no text.)
 		const about = new Map<number, { notes: number; answered: boolean }>();
-		for (const n of this.boards.items(b.id, { kind: "note" })) {
+		for (const n of byId.values()) {
+			if (n.kind === "task") {
+				all.push(n);
+				continue;
+			}
 			if (n.about === undefined) continue;
 			const a = about.get(n.about) ?? { notes: 0, answered: false };
 			a.notes++;
@@ -6891,7 +6995,7 @@ export class AgentManager {
 			...b,
 			counts: this.boards.counts(b.id),
 			runs: all.flatMap((t) => (t.state === "taken" && t.run !== undefined ? [t.run] : [])),
-			tasks: all.slice(-200).map((t) => ({ id: t.id, state: t.state, after: t.after, waits: t.state === "open" && this.boards.waitsFor(t).length > 0, ...(t.state === "taken" && t.run !== undefined ? { run: t.run } : {}), ...(t.state === "taken" && t.holder ? { holder: t.holder } : {}), by: t.by, created: t.created, updated: t.updated, notes: about.get(t.id)?.notes ?? 0, ...(t.state === "blocked" ? { asked: "open" } : about.get(t.id)?.answered ? { asked: "answered" } : {}), outside: Boolean(t.tainted) || t.trust === "untrusted" })),
+			tasks: all.slice(-200).map((t) => ({ id: t.id, state: t.state, after: t.after, waits: t.state === "open" && this.boards.waitsFor(t, byId).length > 0, ...(t.state === "taken" && t.run !== undefined ? { run: t.run } : {}), ...(t.state === "taken" && t.holder ? { holder: t.holder } : {}), by: t.by, created: t.created, updated: t.updated, notes: about.get(t.id)?.notes ?? 0, ...(t.state === "blocked" ? { asked: "open" } : about.get(t.id)?.answered ? { asked: "answered" } : {}), outside: Boolean(t.tainted) || t.trust === "untrusted" })),
 		};
 	}
 
@@ -6912,14 +7016,16 @@ export class AgentManager {
 	boardView(id: number) {
 		const board = this.boards.get(id);
 		if (!board) return undefined;
-		const all = this.boards.items(id).map((x) => ({
+		const items = this.boards.items(id);
+		const byId = new Map(items.map((x) => [x.id, x]));
+		const all = items.map((x) => ({
 			id: x.id, kind: x.kind, text: x.text, data: x.data, state: x.state, by: x.by, holder: x.holder, run: x.run,
 			// (Whether a sub-agent has it: the run is one of the pool's.)
 			sub: x.run !== undefined && this.tasks.get(x.run)?.kind === "subagent",
-			result: x.result, after: x.after, waits: x.kind === "task" && x.state === "open" ? this.boards.waitsFor(x) : [], about: x.about,
+			result: x.result, after: x.after, waits: x.kind === "task" && x.state === "open" ? this.boards.waitsFor(x, byId) : [], about: x.about,
 			outside: Boolean(x.tainted) || x.trust === "untrusted", created: x.created, updated: x.updated,
 		}));
-		return { board: this.boardBrief(board), tasks: all.filter((x) => x.kind === "task"), notes: all.filter((x) => x.kind === "note") };
+		return { board: this.boardBrief(board, byId), tasks: all.filter((x) => x.kind === "task"), notes: all.filter((x) => x.kind === "note") };
 	}
 
 	/** The owner posts a task or a note: on a board by its number, or on a conversation's own (made if there is none). */
@@ -6957,6 +7063,7 @@ export class AgentManager {
 	poolAt = new Map<string, { board: number; only?: Set<number> }>();
 	/** Tasks of a board that wait to be given out again after their sub-agent failed for a reason that passes (see `boardsAfter`): done when they are open again. */
 	retrying = new Map<number, Promise<void>>();
+	private retryCancel = new Map<number, () => void>();
 	/** The pause before the first of those times, in milliseconds. A test shortens it. */
 	retryPauseMs = 4000;
 	/** The tasks a pool gave out again by itself because their question was answered for all already: once each. */
@@ -7038,7 +7145,6 @@ export class AgentManager {
 	 */
 	boardRemove(id: number): { removed: boolean } {
 		const workers = this.boards.items(id, { kind: "task" }).map((item) => this.poolWorker(item)).filter((w): w is Task => !!w);
-		this.poolTold.delete(id);
 		const removed = this.boards.remove(id);
 		for (const worker of workers) this.cancel(worker.id);
 		return { removed };
@@ -7094,7 +7200,11 @@ export class AgentManager {
 	}
 
 	private live(agent: AgentConfig, task: Task): Promise<Live> {
+		if (this.stopping) return Promise.reject(new Error("pine is shutting down"));
 		const id = `${agent.id}:${task.session}`;
+		if (this.clearing.has(id)) return Promise.reject(new Error(`session ${task.session} of ${agent.id} is busy`));
+		const closing = this.closing.get(id);
+		if (closing) return closing.then(() => this.live(agent, task));
 		const existing = this.lives.get(id);
 		if (existing) {
 			clearTimeout(existing.idleTimer);
@@ -7310,19 +7420,24 @@ export class AgentManager {
 		if (task.meta.copyOf && !copied) throw new Error(`the conversation ${task.meta.copyOf} of ${agent.id} has no history pine could copy`);
 		const sessionManager = copied ? SessionManager.open(copied, sessionDir, cwd) : ephemeral ? SessionManager.create(cwd, sessionDir) : continueSession(cwd, sessionDir);
 		const runtime = await createAgentSessionRuntime(createRuntime as any, { cwd, agentDir: agent.dir, sessionManager });
-		await runtime.session.bindExtensions({ onError: (e: any) => this.log.warn(`extension error in ${agent.id} (${e.event ?? "?"})`, String(e.error ?? e)) });
-		// The built-in tools are the ones this profile lists, and no other. Said here every time:
-		// grep, find and ls are off unless switched on, and a conversation that goes on from its
-		// file comes back with the tools it had when it was made, not with what the agent has now.
-		const builtin = profile.tools.filter((t) => BUILTIN_TOOLS.includes(t));
-		const active: string[] = runtime.session.getActiveToolNames();
-		runtime.session.setActiveToolsByName([...new Set([...active.filter((n) => !BUILTIN_TOOLS.includes(n)), ...builtin])]);
 		live.runtime = runtime;
 		live.session = runtime.session;
-		live.contextStamp = this.stamp(agent, folder);
-		if (this.modelRuntime !== runtimeUsed) live.stale = true;
-		this.lives.set(`${agent.id}:${task.session}`, live);
-		return live;
+		try {
+			this.shutdownSignal.throwIfAborted();
+			await runtime.session.bindExtensions({ onError: (e: any) => this.log.warn(`extension error in ${agent.id} (${e.event ?? "?"})`, String(e.error ?? e)) });
+			this.shutdownSignal.throwIfAborted();
+			// A resumed session can bring back tools that are no longer in the profile.
+			const builtin = profile.tools.filter((t) => BUILTIN_TOOLS.includes(t));
+			const active: string[] = runtime.session.getActiveToolNames();
+			runtime.session.setActiveToolsByName([...new Set([...active.filter((n) => !BUILTIN_TOOLS.includes(n)), ...builtin])]);
+			live.contextStamp = this.stamp(agent, folder);
+			if (this.modelRuntime !== runtimeUsed) live.stale = true;
+			this.lives.set(`${agent.id}:${task.session}`, live);
+			return live;
+		} catch (e) {
+			await this.dispose(live);
+			throw e;
+		}
 	}
 
 	/** The conversation (agent + session) an ephemeral child run (sub-agent or one-off delegate) was started from. */
@@ -8359,8 +8474,6 @@ export class AgentManager {
 					this.finishPrefixWarm(live, false);
 					const server = live.slot?.server ?? live.server;
 					this.giveSlot(live);
-					// A sub-agent is done and its slot is anybody's again; what it leaves there begins like every conversation.
-					if (live.ephemeral && live.uid) this.slots.forget(`${agent.id}:~${live.uid}`);
 					if (server) this.warmLater(server);
 				});
 			}
@@ -9041,7 +9154,7 @@ export class AgentManager {
 			if (at?.slot !== undefined) out.id_slot = at.slot;
 			// What a conversation of this agent begins with today, for the server's idle slots (warm()): the same tools
 			// and instructions, the files as they are now, and one character for a message.
-			if (at && at0 >= 0 && live.trust === "owner" && !live.leaf && !live.ephemeral && at.api === "openai-completions") {
+			if (at && this.cfg.limits.warmSlots && at0 >= 0 && live.trust === "owner" && !live.leaf && !live.ephemeral && at.api === "openai-completions") {
 				const opening = headNow ? [{ role: "user", content: headNow }, { role: "assistant", content: HEAD_READ }] : [];
 				const { stream_options: _s, max_completion_tokens: _m, id_slot: _i, ...rest } = out;
 				this.warmWith.set(at.server, {
@@ -9146,18 +9259,24 @@ export class AgentManager {
 			return undefined;
 		}
 		const server = `${origin}|${model}`;
-		const key = async () => (await ctx?.modelRegistry?.getApiKeyForProvider?.(provider)) as string | undefined;
+		// Keep only the registry, not the extension context and its session.
+		const registry = ctx?.modelRegistry;
+		const signal = ctx?.signal as AbortSignal | undefined;
+		if (signal?.aborted || this.stopping) return undefined;
+		const key = async () => (await registry?.getApiKeyForProvider?.(provider)) as string | undefined;
 		// Asked before the first request goes out, so that the conversation is in the slot pine has it in from its
 		// first word. A server answers this at once; one that does not is not waited for.
 		if (!this.slots.known(server)) await this.askSlots(server, origin, model, key);
 		// And now and then again, beside the request: a server that was started with another number of slots.
 		else if ((this.askedSlots.get(server) ?? 0) < Date.now() - 600_000) void this.askSlots(server, origin, model, key);
+		if (this.stopping || !this.slots.hasSlots(server)) return undefined;
 		const who = live.ephemeral ? `${agent.id}:~${(live.uid ??= Math.random().toString(36).slice(2))}` : `${agent.id}:${live.key}`;
 		live.server = server;
 		this.serverKeys.set(server, key);
 		// Other clients may use the same server: what its slots really hold is asked before one is chosen. (A request
 		// of this conversation that went out before the slots were known is found again by how much was read of it.)
-		await this.lookAtSlots(server, origin, model, key, live.loose ? { who, tokens: live.loose } : undefined).catch(() => {});
+		await this.lookAtSlots(server, origin, model, key, live.loose ? { who, tokens: live.loose } : undefined, signal).catch(() => {});
+		if (signal?.aborted || this.stopping) return undefined;
 		live.loose = undefined;
 		const got = this.slots.takeFrom(server, who);
 		if (got) {
@@ -9166,7 +9285,9 @@ export class AgentManager {
 			// back if it was written out before. An extra like the slot itself: it never keeps a request from going out.
 			// (What was read back does not count as held for noticing a server that was started anew: a file that did
 			// not fit after all must not be taken for that.)
-			await this.page(server, origin, model, key, got, who).catch((e) => void this.log.warn(`slot ${got.slot} of ${model} was not kept or brought back`, errText(e)));
+			await this.page(server, origin, model, key, got, who, signal).catch((e) => {
+				if (!signal?.aborted && !this.stopping) this.log.warn(`slot ${got.slot} of ${model} was not kept or brought back`, errText(e));
+			});
 		}
 		return { server, origin, url, api, key, slot: got?.slot };
 	}
@@ -9177,7 +9298,7 @@ export class AgentManager {
 	 * about and push it out. It takes what a new conversation would take, and gives it back for
 	 * good when it is over. Nothing is named for a server pine knows no slots of.
 	 */
-	async callSlot(model: any, who: string): Promise<{ slot?: number; done: () => void }> {
+	async callSlot(model: any, who: string, signal?: AbortSignal): Promise<{ slot?: number; done: () => void }> {
 		const none = { done: () => {} };
 		try {
 			const origin = new URL(String(model.baseUrl)).origin;
@@ -9186,7 +9307,7 @@ export class AgentManager {
 			const got = this.slots.takeFrom(server, who);
 			if (!got) return none;
 			const key = this.serverKeys.get(server);
-			if (key) await this.page(server, origin, String(model.id), key, got, who).catch(() => {});
+			if (key) await this.page(server, origin, String(model.id), key, got, who, signal).catch(() => {});
 			return {
 				slot: got.slot,
 				done: () => {
@@ -9200,6 +9321,12 @@ export class AgentManager {
 		}
 	}
 
+	private slotSignal(ms: number, request?: AbortSignal): AbortSignal {
+		const signals = [this.shutdownSignal, AbortSignal.timeout(ms)];
+		if (request) signals.push(request);
+		return AbortSignal.any(signals);
+	}
+
 	/**
 	 * More conversations than the model server has slots (src/slots.ts): the conversation whose place
 	 * is taken is written into a file of the server first, and the one that takes it is read back
@@ -9210,39 +9337,59 @@ export class AgentManager {
 	 * is remembered and it is not tried again. A sub-agent's conversation is not kept: it ends with
 	 * its task. And nothing is asked of a server whose loaded model is another one.
 	 */
-	private async page(server: string, origin: string, model: string, key: () => Promise<string | undefined>, got: { slot: number; held: number; evicted?: Occupant }, who: string): Promise<number | undefined> {
+	private async page(server: string, origin: string, model: string, key: () => Promise<string | undefined>, got: { slot: number; held: number; evicted?: Occupant }, who: string, signal?: AbortSignal): Promise<number | undefined> {
 		const max = this.cfg.limits.slotPages;
 		if (max <= 0 || this.paging.get(server) === false) return undefined;
 		// (Not a slot pine filled itself, not somebody else's conversation, which only they could read back, and not a sub-agent's.)
 		const out = got.evicted && !got.evicted.who.startsWith("~") && !got.evicted.who.includes(":~") && got.evicted.tokens >= 2048 ? got.evicted : undefined;
-		const back = got.held === 0 ? this.slots.pageOf(server, who) : undefined;
-		if (!out && !back) return undefined;
+		if (!out && (got.held !== 0 || !this.slots.pageOf(server, who))) return undefined;
 		const k = await key().catch(() => undefined);
 		const headers: Record<string, string> = { "content-type": "application/json", ...(k && k !== "none" ? { authorization: `Bearer ${k}` } : {}) };
 		// Is it this model that answers? Behind a scheduler it is the one that was used last.
-		const props = await fetch(`${origin}/props`, { headers, redirect: "error", signal: AbortSignal.timeout(2500) });
+		const props = await fetch(`${origin}/props`, { headers, redirect: "error", signal: this.slotSignal(2500, signal) });
 		const about: any = props.ok ? await props.json().catch(() => undefined) : (void props.body?.cancel().catch(() => {}), undefined);
 		if (!about || !this.sameModel(about, model)) return undefined;
 		const file = (page: number) => `pine-${createHash("sha256").update(server).digest("hex").slice(0, 10)}-${page}.bin`;
 		const act = async (action: "save" | "restore", page: number): Promise<boolean> => {
-			const res = await fetch(`${origin}/slots/${got.slot}?action=${action}`, { method: "POST", headers, body: JSON.stringify({ filename: file(page) }), redirect: "error", signal: AbortSignal.timeout(120_000) });
+			const res = await fetch(`${origin}/slots/${got.slot}?action=${action}`, { method: "POST", headers, body: JSON.stringify({ filename: file(page) }), redirect: "error", signal: this.slotSignal(120_000, signal) });
 			const said = await res.text().catch(() => "");
 			// A server without a folder for its slots says so: that is that, for as long as pine runs.
 			if (res.status === 501 || /not_supported|slot-save-path/i.test(said)) this.paging.set(server, false);
 			else if (res.ok) this.paging.set(server, true);
 			return res.ok;
 		};
-		if (out) {
-			const page = this.slots.pageFor(server, out.who, out.tokens, max);
-			if (page !== undefined && !(await act("save", page))) this.slots.dropPage(server, out.who);
+		// Reserve the file we need to restore before choosing one to overwrite. Other
+		// slots on this server can be paging at the same time.
+		const busy = this.busyPages.get(server) ?? new Set<number>();
+		const back = got.held === 0 ? this.slots.pageOf(server, who) : undefined;
+		if (back && busy.has(back.page)) return undefined;
+		this.busyPages.set(server, busy);
+		if (back) busy.add(back.page);
+		try {
+			if (out) {
+				const page = this.slots.pageFor(server, out.who, out.tokens, max, busy);
+				if (page !== undefined) {
+					busy.add(page);
+					let saved = false;
+					try {
+						saved = await act("save", page);
+					} finally {
+						busy.delete(page);
+						if (!saved) this.slots.dropPage(server, out.who);
+					}
+				}
+			}
+			if (!back || this.paging.get(server) === false) return undefined;
+			if (!(await act("restore", back.page))) return undefined;
+			this.slots.restored(server, got.slot, who, back.tokens);
+			return back.tokens;
+		} finally {
+			if (back) {
+				busy.delete(back.page);
+				this.slots.dropPage(server, who);
+			}
+			if (!busy.size) this.busyPages.delete(server);
 		}
-		if (!back || this.paging.get(server) === false) return undefined;
-		const ok = await act("restore", back.page);
-		// In the slot again, or not to be had: either way the file is free for the next one.
-		this.slots.dropPage(server, who);
-		if (!ok) return undefined;
-		this.slots.restored(server, got.slot, who, back.tokens);
-		return back.tokens;
 	}
 
 	/**
@@ -9252,15 +9399,15 @@ export class AgentManager {
 	 * that), only for a server pine knows the slots of, and only when it is this model that answers.
 	 * A server that does not tell is not asked again.
 	 */
-	private async lookAtSlots(server: string, origin: string, model: string, key: () => Promise<string | undefined>, loose?: { who: string; tokens: number }): Promise<void> {
-		if (!this.slots.known(server) || this.slotsTold.get(server) === false || (!loose && (this.slotsSeenAt.get(server) ?? 0) > Date.now() - Math.min(2000, this.cfg.limits.warmAfterMs / 2))) return;
+	private async lookAtSlots(server: string, origin: string, model: string, key: () => Promise<string | undefined>, loose?: { who: string; tokens: number }, signal?: AbortSignal): Promise<void> {
+		if (!this.slots.hasSlots(server) || this.slotsTold.get(server) === false || (!loose && (this.slotsSeenAt.get(server) ?? 0) > Date.now() - Math.min(2000, this.cfg.limits.warmAfterMs / 2))) return;
 		this.slotsSeenAt.set(server, Date.now());
 		const k = await key().catch(() => undefined);
 		const headers: Record<string, string> = k && k !== "none" ? { authorization: `Bearer ${k}` } : {};
-		const props = await fetch(`${origin}/props`, { headers, redirect: "error", signal: AbortSignal.timeout(1500) });
+		const props = await fetch(`${origin}/props`, { headers, redirect: "error", signal: this.slotSignal(1500, signal) });
 		const about: any = props.ok ? await props.json().catch(() => undefined) : (void props.body?.cancel().catch(() => {}), undefined);
 		if (!about || !this.sameModel(about, model)) return;
-		const res = await fetch(`${origin}/slots`, { headers, redirect: "error", signal: AbortSignal.timeout(1500) });
+		const res = await fetch(`${origin}/slots`, { headers, redirect: "error", signal: this.slotSignal(1500, signal) });
 		const list: any = res.ok ? await res.json().catch(() => undefined) : (void res.body?.cancel().catch(() => {}), undefined);
 		if (!Array.isArray(list) || !list.every((s) => Number.isInteger(s?.id))) return void this.slotsTold.set(server, false);
 		this.slotsTold.set(server, true);
@@ -9301,6 +9448,7 @@ export class AgentManager {
 		if (!w || this.stopping || !this.cfg.limits.warmSlots) return;
 		// A slot that somebody else's conversation is in is not an idle one.
 		await this.lookAtSlots(server, w.origin, String(w.body.model ?? ""), w.key).catch(() => {});
+		if (this.stopping || this.warmWith.get(server) !== w) return;
 		const slot = this.slots.toFill(server, w.what)[0];
 		if (slot === undefined) return;
 		// Somebody is at work with this model, between two of its requests perhaps: looked at again in a moment.
@@ -9312,10 +9460,10 @@ export class AgentManager {
 			const k = await w.key().catch(() => undefined);
 			const headers: Record<string, string> = { "content-type": "application/json", ...(k && k !== "none" ? { authorization: `Bearer ${k}` } : {}) };
 			// Is the model loaded, and is it this one? A scheduler in front of several models answers for the one used last.
-			const props = await fetch(`${w.origin}/props`, { headers, redirect: "error", signal: AbortSignal.timeout(2500) });
+			const props = await fetch(`${w.origin}/props`, { headers, redirect: "error", signal: this.slotSignal(2500) });
 			const about: any = props.ok ? await props.json().catch(() => undefined) : (void props.body?.cancel().catch(() => {}), undefined);
-			if (!about || !this.sameModel(about, String(w.body.model ?? ""))) return;
-			const res = await fetch(w.url, { method: "POST", headers, body: JSON.stringify({ ...w.body, id_slot: slot }), redirect: "error", signal: AbortSignal.timeout(Math.max(120_000, this.cfg.limits.modelHeadersTimeoutMs)) });
+			if (!about || !this.sameModel(about, String(w.body.model ?? "")) || this.warmWith.get(server) !== w) return;
+			const res = await fetch(w.url, { method: "POST", headers, body: JSON.stringify({ ...w.body, id_slot: slot }), redirect: "error", signal: this.slotSignal(Math.max(120_000, this.cfg.limits.modelHeadersTimeoutMs)) });
 			const answer: any = res.ok ? await res.json().catch(() => undefined) : (void res.body?.cancel().catch(() => {}), undefined);
 			ok = res.ok;
 			tokens = Number(answer?.usage?.prompt_tokens) || 0;
@@ -9341,7 +9489,8 @@ export class AgentManager {
 		this.askedSlots.set(server, Date.now());
 		try {
 			const k = await key().catch(() => undefined);
-			const res = await fetch(`${origin}/props`, { headers: k && k !== "none" ? { authorization: `Bearer ${k}` } : {}, redirect: "error", signal: AbortSignal.timeout(2500) });
+			const res = await fetch(`${origin}/props`, { headers: k && k !== "none" ? { authorization: `Bearer ${k}` } : {}, redirect: "error", signal: this.slotSignal(2500) });
+			if (!res.ok) void res.body?.cancel().catch(() => {});
 			// The key was not taken: asked again later.
 			if (res.status === 401 || res.status === 403) return;
 			// No model is loaded right now (a scheduler in front of it says 503): the request that is about to go out
@@ -9591,22 +9740,36 @@ export class AgentManager {
 	}
 
 	/** `acp`: what becomes of its program session: kept open (a refresh), closed to be resumed (the conversation goes on), or ended (a one-off run, or a conversation reset or removed). */
-	private async dispose(live: Live, acp: "keep" | "close" | "end" = "close"): Promise<void> {
+	private dispose(live: Live, acp: "keep" | "close" | "end" = "close"): Promise<void> {
+		if (live.closing) return live.closing;
 		clearTimeout(live.idleTimer);
-		// A one-off run takes its permissions with it; a sub-agent's belong to its conversation and stay.
-		if (live.ephemeral && live.perm === `${live.agent.id}:${live.key}`) {
-			this.allowed.delete(live.perm);
-			this.dropGrants(live.perm);
-		}
 		const id = `${live.agent.id}:${live.key}`;
-		if (this.lives.get(id) === live) this.lives.delete(id);
+		if (this.lives.get(id) === live) {
+			this.lives.delete(id);
+			this.declared.delete(id);
+		}
 		for (const [word, o] of this.openWords) if (o.live === live) this.openWords.delete(word);
 		// Its program session goes now, not after the await below: a new turn of the same conversation must not pick up a session that is about to close.
 		const acpSession = piSessionId(live.session);
 		if (acpSession && acp !== "keep" && !this.stopping) this.acp.forget(acpSession, acp === "close" && !live.ephemeral);
+		// The runtime shuts down MCP servers. Don't start replacements on the same
+		// conversation's files until shutdown finishes.
+		live.closing = this.closeRuntime(live, id).finally(() => this.closing.delete(id));
+		this.closing.set(id, live.closing);
+		return live.closing;
+	}
+
+	private async closeRuntime(live: Live, id: string): Promise<void> {
 		try {
-			// The runtime, not the session, shuts extensions down; that is what stops MCP server processes.
-			await live.runtime?.dispose();
+			try {
+				// A one-off run takes its permissions with it; a sub-agent's belong to its conversation and stay.
+				if (live.ephemeral && live.perm === id) {
+					this.allowed.delete(id);
+					this.dropGrants(id);
+				}
+			} finally {
+				await live.runtime?.dispose();
+			}
 		} catch (e) {
 			this.log.warn(`closing session ${id} failed`, errText(e));
 		}

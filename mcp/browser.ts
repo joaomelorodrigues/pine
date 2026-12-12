@@ -211,6 +211,18 @@ export const NO_WAY_AROUND = [
 	"--no-pings",
 ];
 
+/** Both browser servers are private to this machine. Reject startup if the port cannot be bound. */
+async function listen(server: http.Server): Promise<number> {
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", () => {
+			server.off("error", reject);
+			resolve();
+		});
+	});
+	return (server.address() as net.AddressInfo).port;
+}
+
 /** A forward proxy that only lets vetted destinations through. */
 export async function startGuardProxy(o: GuardOptions, log: (line: string) => void = () => {}) {
 	const refused: string[] = [];
@@ -226,23 +238,25 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 	};
 	const server = http.createServer(async (req, res) => {
 		// Plain http through the proxy arrives as an absolute URL.
+		req.on("error", () => res.destroy());
 		let url: URL;
 		try {
 			url = new URL(req.url ?? "");
 			if (url.protocol !== "http:") throw new Error("only http and https are proxied");
 			const address = await vet(url.hostname, o, Number(url.port || 80));
+			if (res.destroyed) return;
 			const headers = { ...req.headers };
 			delete headers["proxy-connection"];
 			delete headers["proxy-authorization"];
 			const upstream = http.request({ host: address, port: Number(url.port || 80), method: req.method, path: url.pathname + url.search, headers: { ...headers, host: url.host } }, (up) => {
 				if (!res.headersSent) res.writeHead(up.statusCode ?? 502, up.headers);
+				up.on("error", () => res.destroy());
 				up.pipe(res);
 			});
 			upstream.on("error", () => {
 				if (!res.headersSent) res.writeHead(502).end();
 				else res.destroy();
 			});
-			req.on("error", () => upstream.destroy());
 			res.on("close", () => {
 				if (!res.writableEnded) upstream.destroy();
 			});
@@ -252,7 +266,12 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 			else res.destroy();
 		}
 	});
+	// CONNECT sockets leave the HTTP server's pool, so closeAllConnections alone misses them.
+	const tunnels = new Set<net.Socket>();
 	server.on("connect", async (req, client: net.Socket, head) => {
+		tunnels.add(client);
+		client.once("close", () => tunnels.delete(client));
+		client.on("error", () => client.destroy());
 		const m = (req.url ?? "").match(/^(.+):(\d+)$/);
 		try {
 			if (!m) throw new Error("bad CONNECT target");
@@ -268,21 +287,21 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 				upstream.pipe(client);
 				client.pipe(upstream);
 			});
-			const close = () => {
-				upstream.destroy();
-				client.destroy();
-			};
-			upstream.on("error", close);
+			upstream.on("error", () => upstream.destroy());
 			upstream.on("close", () => client.destroy());
-			client.on("error", close);
 			client.on("close", () => upstream.destroy());
 		} catch (e) {
 			deny(req.url ?? "?", e);
 			if (!client.destroyed) client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
 		}
 	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	return { port: (server.address() as net.AddressInfo).port, refused, close: () => new Promise<void>((r) => (server.closeAllConnections(), server.close(() => r()))) };
+	const port = await listen(server);
+	const close = () => new Promise<void>((resolve) => {
+		server.close(() => resolve());
+		server.closeAllConnections();
+		for (const socket of tunnels) socket.destroy();
+	});
+	return { port, refused, close };
 }
 
 /**
@@ -296,13 +315,24 @@ export function inlineFiles(text: string, scratch: string, limit = 24_000): stri
 		try {
 			const real = fs.realpathSync(file);
 			if (!real.startsWith(root + path.sep)) return whole;
-			const bytes = fs.readFileSync(real);
-			// A screenshot or a PDF: the picture itself comes with the result, its bytes are not text.
-			if (bytes.subarray(0, 4096).includes(0)) return `${label}: saved as ${real}`;
-			const content = bytes.toString("utf8");
 			const max = /snapshot/i.test(label) ? limit : 2000;
-			const body = content.length > max ? `${content.slice(0, max)}\n[cut: ${content.length - max} more characters; use browser_find to locate things on a long page]` : content;
-			return `${label}:\n${body.trimEnd()}`;
+			const stat = fs.statSync(real);
+			if (!stat.isFile()) return whole;
+			// Three bytes per UTF-16 code unit cover any UTF-8 text. Don't read a whole screenshot or log.
+			const bytes = Buffer.allocUnsafe(Math.min(stat.size, Math.max(8192, max * 3 + 3)));
+			const fd = fs.openSync(real, "r");
+			let read: number;
+			try {
+				read = fs.readSync(fd, bytes);
+			} finally {
+				fs.closeSync(fd);
+			}
+			if (bytes.subarray(0, Math.min(read, 4096)).includes(0)) return `${label}: saved as ${real}`;
+			const content = bytes.toString("utf8", 0, read);
+			if (content.length <= max && read === stat.size) return `${label}:\n${content.trimEnd()}`;
+			const preview = content.slice(0, max);
+			const more = read === stat.size ? `${content.length - max} more characters` : `${stat.size - Buffer.byteLength(preview)} more bytes`;
+			return `${label}:\n${preview}\n[cut: ${more}; use browser_find to locate things on a long page]`;
 		} catch {
 			return whole;
 		}
@@ -615,11 +645,15 @@ export async function startViewDoor(view: BrowserView, file: string): Promise<{ 
 	const body = (req: http.IncomingMessage) =>
 		new Promise<any>((resolve, reject) => {
 			let text = "";
+			const limit = 200_000;
+			req.setEncoding("utf8");
 			req.on("data", (chunk) => {
+				if (text.length > limit) return;
 				text += chunk;
-				if (text.length > 200_000) reject(new Error("too long"));
+				if (text.length > limit) reject(new Error("too long"));
 			});
 			req.on("end", () => {
+				if (text.length > limit) return;
 				try {
 					resolve(JSON.parse(text || "{}"));
 				} catch (e) {
@@ -651,19 +685,29 @@ export async function startViewDoor(view: BrowserView, file: string): Promise<{ 
 			json({ error: e instanceof Error ? e.message : String(e) }, 400);
 		}
 	});
-	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-	const port = (server.address() as net.AddressInfo).port;
-	fs.mkdirSync(path.dirname(file), { recursive: true });
-	// Whole or not at all: the daemon may be reading at this moment.
-	fs.writeFileSync(`${file}.tmp`, JSON.stringify({ port, token, pid: process.pid }), { mode: 0o600 });
-	fs.renameSync(`${file}.tmp`, file);
+	const port = await listen(server);
+	const tmp = `${file}.${process.pid}.tmp`;
+	try {
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		// Whole or not at all: the daemon may be reading at this moment.
+		fs.writeFileSync(tmp, JSON.stringify({ port, token, pid: process.pid }), { mode: 0o600 });
+		fs.renameSync(tmp, file);
+	} catch (e) {
+		server.close();
+		server.closeAllConnections();
+		fs.rmSync(tmp, { force: true });
+		throw e;
+	}
 	return {
 		port,
 		token,
 		close: () => {
-			fs.rmSync(file, { force: true });
-			server.closeAllConnections();
 			server.close();
+			server.closeAllConnections();
+			try {
+				// A replacement browser may already have published its own door.
+				if (JSON.parse(fs.readFileSync(file, "utf8")).token === token) fs.rmSync(file, { force: true });
+			} catch {}
 		},
 	};
 }
@@ -789,14 +833,15 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let maskedGlow = false;
 	/** The address of the page that is open, to open it again after a restart. */
 	let page: string | undefined;
+	let restoring = false;
 	/** The client's first message, said again to a browser that is started later. */
 	let hello: any;
-	const retired = new Set<ChildProcess>();
+	const retired = new WeakSet<ChildProcess>();
 	const own = new Map<string, { child: ChildProcess; resolve: (msg: any) => void }>();
 	let ownIds = 0;
 	/** The tabs as the agent last saw them, while the browser has a window. */
 	let seen: Tabs | undefined;
-	const listIds = new Set<unknown>();
+	const listIds = new Map<unknown, ChildProcess>();
 	// A browser is one page at a time: calls that a model issues in parallel are run one after another,
 	// otherwise the second navigation would abort the first.
 	const waiting: any[] = [];
@@ -806,9 +851,14 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	let child: ChildProcess | undefined;
 	let starting: { promise: Promise<ChildProcess>; token: { cancelled: boolean } } | undefined;
 
-	const failOwn = (forChild?: ChildProcess, message = "the browser ended") => {
-		for (const entry of [...own.values()]) {
-			if (!forChild || entry.child === forChild) entry.resolve({ error: { message } });
+	const failOwn = (forChild: ChildProcess, message = "the browser ended") => {
+		for (const entry of own.values()) {
+			if (entry.child === forChild) entry.resolve({ error: { message } });
+		}
+		for (const [id, target] of listIds) {
+			if (target !== forChild) continue;
+			listIds.delete(id);
+			io.send({ jsonrpc: "2.0", id, error: { code: -32603, message } });
 		}
 	};
 	const resetState = () => {
@@ -835,7 +885,10 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 
 	const start = (): ChildProcess => {
 		const c = io.launch(headed, hosted);
-		c.on("exit", () => {
+		// A failed spawn emits error and close, but no exit. A pipe can also break during shutdown.
+		c.stdin?.on("error", () => {});
+		c.on("error", (e) => failOwn(c, e.message));
+		c.once("close", () => {
 			failOwn(c);
 			if (retired.delete(c)) return;
 			if (child === c) child = undefined;
@@ -880,7 +933,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			}
 			return c;
 		} catch (e) {
-			if (child === c) retireChild(c);
+			if (!closing && child === c) retireChild(c);
 			throw e;
 		}
 	};
@@ -1142,7 +1195,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const current = inFlight !== undefined && msg.id !== undefined && msg.id === inFlight.id ? inFlight : undefined;
 		// Only accept Playwright's structured ### Page header, never raw page output from console/find tools.
 		const toolName = current?.params?.name;
-		if (toolName !== "browser_console_messages" && toolName !== "browser_find") {
+		if (!restoring && toolName !== "browser_console_messages" && toolName !== "browser_find") {
 			for (const part of msg.result?.content ?? []) {
 				if (part.type !== "text" || typeof part.text !== "string") continue;
 				const url = part.text.match(/^### Page\r?\n- Page URL: (\S+)/m)?.[1];
@@ -1270,7 +1323,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				try {
 					// Only a picture this server asked for, where it asked for it.
 					const real = fs.realpathSync(file);
-					return real.startsWith(fs.realpathSync(io.scratch) + path.sep) && path.basename(real) === shot ? fs.readFileSync(real) : undefined;
+					return real.startsWith(fs.realpathSync(io.scratch) + path.sep) && path.basename(real) === shot && fs.statSync(real).size < 20_000_000 ? fs.readFileSync(real) : undefined;
 				} catch {
 					return undefined;
 				}
@@ -1406,11 +1459,12 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const state = path.join(io.scratch, `state-${process.pid}-${Date.now()}.json`);
 		try {
 			const kept = carry && at !== undefined && !failure(await ask("tools/call", { name: "browser_storage_state", arguments: { filename: state } }, 5000));
+			// The replacement starts with no page. Its navigation reply arrives before its tab list.
+			restoring = true;
+			resetState();
 			await restart(false, host);
 			if (left) await io.bye?.(left).catch(() => {});
 			inChrome = toChrome && host !== undefined;
-			page = undefined;
-			lastTabs = undefined;
 			if (kept) await ask("tools/call", { name: "browser_set_storage_state", arguments: { filename: state } }, 10_000);
 			// Never auto-navigate the owner's unproxied Chrome to a non-http(s) or local/private address.
 			const safeAt =
@@ -1422,12 +1476,10 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			if (safeAt !== undefined && !failure(await ask("tools/call", { name: "browser_navigate", arguments: { url: safeAt } }, 60_000))) {
 				// A host's browser is the owner's too: populate lastTabs/seen before flipping `open` to true.
 				seen = host ? await tabsNow() : undefined;
-				page = safeAt;
-			} else {
-				seen = undefined;
+				if (child) page = safeAt;
 			}
-			shared = false;
 		} finally {
+			restoring = false;
 			fs.rmSync(state, { force: true });
 		}
 	};
@@ -1474,13 +1526,14 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		}
 	};
 
+	let hostPoll: NodeJS.Timeout | undefined;
 	if (io.host || io.chrome) {
 		let moving = false;
 		const look = async () => {
 			if (moving || closing) return;
 			const chrome = wantChrome ? await io.chrome?.().catch(() => undefined) : undefined;
 			const want = chrome ?? (await io.host?.().catch(() => undefined));
-			if (want === hosted) return;
+			if (closing || want === hosted) return;
 			if (!child && !starting) {
 				hosted = want;
 				inChrome = chrome !== undefined && want !== undefined;
@@ -1491,14 +1544,16 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			moving = false;
 		};
 		if (io.initialHost === undefined) void look();
-		setInterval(() => void look(), 2000).unref();
+		hostPoll = setInterval(() => void look(), 2000).unref();
 	}
 
 	return {
 		view,
 		child: () => child,
 		close: () => {
+			if (closing) return;
 			closing = true;
+			clearInterval(hostPoll);
 			if (starting) {
 				starting.token.cancelled = true;
 				starting = undefined;
@@ -1514,6 +1569,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			} catch {
 				return void (child?.stdin && !child.stdin.destroyed && child.stdin.writable && child.stdin.write(`${line}\n`));
 			}
+			if (!msg || closing) return;
 			if (msg.method === "initialize") {
 				hello = msg;
 				if (!child && !starting) {
@@ -1553,13 +1609,21 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					});
 					return;
 				}
-				listIds.add(msg.id);
+				listIds.set(msg.id, child);
 			}
 			if (msg.method === "notifications/cancelled" && msg.params?.requestId !== undefined) {
 				const reqId = msg.params.requestId;
 				const queued = waiting.findIndex((w) => !w.job && w.id === reqId);
 				if (queued >= 0) return void waiting.splice(queued, 1);
 				if (inFlight && !inFlight.job && inFlight.id === reqId) {
+					// During startup Playwright hasn't seen the call, so forwarding a cancellation would do nothing.
+					if (starting) {
+						starting.token.cancelled = true;
+						starting = undefined;
+						inFlight = undefined;
+						retireChild();
+						return next();
+					}
 					const cancelled = inFlight;
 					const stuckChild = child;
 					if (stuckChild) write(msg);
@@ -1567,10 +1631,6 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					setTimeout(() => {
 						if (inFlight !== cancelled || closing) return;
 						inFlight = undefined;
-						if (starting) {
-							starting.token.cancelled = true;
-							starting = undefined;
-						}
 						resetState();
 						retireChild(stuckChild ?? child);
 						next();
@@ -1724,11 +1784,13 @@ if (import.meta.main) {
 						redirect: "error",
 						signal: AbortSignal.timeout(5_000),
 					});
+					await res.body?.cancel().catch(() => {});
 					return res.ok;
 				}
 			: undefined,
 		bye: async (host) => void (await fetch(`${host.replace(/^ws:/, "http:")}/${encodeURIComponent(o.room!)}/bye`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000) })),
 	});
+	process.stdout.on("error", stop);
 	process.on("SIGTERM", stop);
 	process.on("SIGINT", stop);
 	if (o.viewFile && o.window) door = await startViewDoor(server.view, o.viewFile).catch(() => undefined);

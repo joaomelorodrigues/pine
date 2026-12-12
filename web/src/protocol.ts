@@ -2,6 +2,9 @@
 // list: a method that is not here is refused, and each one's arguments are checked here before
 // the bridge sees them, as desktop/electron/main.ts checks what comes through its IPC.
 
+/** The most media the bridge hands over at once, and the page keeps in its object URL cache. */
+export const MEDIA_MAX = 256 * 1024 * 1024;
+
 /** A machine as the page names it: user@host, user@host:port or paired:<machine id> (`host.ts` reads it). */
 const host = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 300;
 const none = (args: unknown[]) => args.length === 0;
@@ -68,7 +71,7 @@ export const EVENTS = ["service", "events", "connection", "focus"] as const;
 export type BridgeEvent = (typeof EVENTS)[number];
 
 /** A window a message is posted to: the page's iframe, or its parent. */
-export type Target = { postMessage(data: unknown, targetOrigin: string): void };
+export type Target = { postMessage(data: unknown, targetOrigin: string, transfer?: Transferable[]): void };
 /** A window whose messages are heard, with the window each came from. */
 export type MessageSource = { addEventListener(type: "message", fn: (event: { data: unknown; source: unknown }) => void): void };
 

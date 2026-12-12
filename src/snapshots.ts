@@ -100,9 +100,11 @@ export class Snapshots {
 	/** One thing at a time per folder: its states share one index. */
 	private alone<T>(root: string, fn: () => Promise<T>): Promise<T> {
 		const run = (this.lanes.get(root) ?? Promise.resolve()).then(fn, fn);
-		const done = run.then(() => {}, () => {});
-		this.lanes.set(root, done);
-		void done.then(() => this.lanes.get(root) === done && this.lanes.delete(root));
+		this.lanes.set(root, run);
+		const release = () => {
+			if (this.lanes.get(root) === run) this.lanes.delete(root);
+		};
+		void run.then(release, release);
 		return run;
 	}
 
@@ -126,8 +128,10 @@ export class Snapshots {
 	private async place(root: string): Promise<Place> {
 		const store = realish(this.dir);
 		if (isInside(root, store) || isInside(store, root)) throw new Error(`${root} overlaps pine's snapshot store`);
+		const now = Date.now();
+		for (const [key, place] of this.places) if (now - place.at >= 10_000) this.places.delete(key);
 		const known = this.places.get(root);
-		if (known && Date.now() - known.at < 10_000 && fs.existsSync(path.join(known.dir, "HEAD"))) return known;
+		if (known && fs.existsSync(path.join(known.dir, "HEAD"))) return known;
 		const dir = placeOf(this.dir, root);
 		if (!fs.existsSync(path.join(dir, "HEAD"))) {
 			fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
@@ -166,6 +170,7 @@ export class Snapshots {
 		const nested: string[] = [];
 		let files = 0;
 		let size = 0;
+		const base = Buffer.from(`${at.base}/`, "utf8");
 		for (const p of new Set(split(listed.raw))) {
 			if (p.endsWith("/")) {
 				nested.push(p);
@@ -174,13 +179,17 @@ export class Snapshots {
 			let stat: fs.Stats;
 			try {
 				// Only its size and kind are asked for, and a link is not followed.
-				stat = fs.lstatSync(Buffer.concat([Buffer.from(`${at.base}/`, "utf8"), bytes(p)]));
+				stat = fs.lstatSync(Buffer.concat([base, bytes(p)]));
 			} catch {
 				continue; // deleted
 			}
 			if (!stat.isFile()) continue;
 			if (stat.size > MAX_FILE) large.push(p);
-			else (files++, (size += stat.size));
+			else {
+				files++;
+				size += stat.size;
+			}
+			if (files > MAX_FILES || size > MAX_BYTES || large.length > MAX_SKIPPED) break;
 		}
 		if (files > MAX_FILES || size > MAX_BYTES) throw new Error(`there is too much in ${root} to record (${files} files, ${Math.round(size / 1024 / 1024)} MB new or changed)`);
 		if (large.length > MAX_SKIPPED) throw new Error(`there are too many large files in ${root} to record (${large.length})`);
@@ -224,14 +233,15 @@ export class Snapshots {
 		return this.alone(root, async () => {
 			if (a.tree === b.tree) return [];
 			const at = await this.place(root);
-			const files = (await this.entries(at, a.tree, b.tree)).map((e) => ({ e, f: this.outward(at, e) }));
+			const files = new Map<string, FileChange>();
+			for (const e of await this.entries(at, a.tree, b.tree)) files.set(e.p, this.outward(at, e));
 			const counts = await this.g(at, ["diff-tree", "-r", "-z", "--no-renames", "--numstat", a.tree, b.tree]);
 			for (const line of split(counts.raw)) {
 				const m = /^(\d+)\t(\d+)\t([\s\S]+)$/.exec(line);
-				const hit = m && files.find((x) => x.e.p === m[3]);
-				if (m && hit) Object.assign(hit.f, { added: Number(m[1]), removed: Number(m[2]) });
+				const hit = m && files.get(m[3]);
+				if (m && hit) Object.assign(hit, { added: Number(m[1]), removed: Number(m[2]) });
 			}
-			return files.map((x) => x.f);
+			return [...files.values()];
 		});
 	}
 
@@ -259,14 +269,14 @@ export class Snapshots {
 	 * folder on the way that has become a link is removed and made again as a folder. Whatever it
 	 * did, the sandbox it runs in can write the folder and pine's own git directory and nothing else.
 	 */
-	restore(root: string, target: Snap, o: { within?: [Snap, Snap]; only?: string[]; avoid?: Snap[] }): Promise<{ cur: Snap; files: FileChange[]; paths: string[]; left: string[] }> {
+	restore(root: string, target: Snap, o: { within?: [Snap, Snap?]; only?: string[]; avoid?: Snap[] }): Promise<{ cur: Snap; files: FileChange[]; paths: string[]; left: string[] }> {
 		return this.alone(root, async () => {
 			const at = await this.place(root);
 			const cur = await this.record(at, root);
-			const allow = o.within ? new Set((await this.entries(at, o.within[0].tree, o.within[1].tree)).map((e) => e.p)) : new Set(o.only ?? []);
+			const allow = o.within ? new Set((await this.entries(at, o.within[0].tree, (o.within[1] ?? cur).tree)).map((e) => e.p)) : new Set(o.only ?? []);
 			// A file that was too large in any of the states involved has no content on record on that
 			// side: setting it would put an old version over it, or delete it.
-			const skip = new Set([cur, target, ...(o.avoid ?? []), ...(o.within ?? [])].flatMap((s) => s.skipped ?? []));
+			const skip = new Set([cur, target, ...(o.avoid ?? []), ...(o.within ?? [])].flatMap((s) => s?.skipped ?? []));
 			const all = (await this.entries(at, cur.tree, target.tree)).filter((e) => allow.has(e.p));
 			const todo = all.filter((e) => !skip.has(e.p));
 			if (todo.length) {
@@ -274,12 +284,16 @@ export class Snapshots {
 				const index = path.join(at.dir, "restore-index");
 				fs.rmSync(index, { force: true });
 				const env = { GIT_INDEX_FILE: index };
-				await this.must("the files could not be restored", this.g(at, ["read-tree", cur.tree], { env }));
-				// What goes comes first: a file may give way to a folder of its name, or the other way round.
-				const lines = [...todo.filter((e) => e.to.mode === NONE), ...todo.filter((e) => e.to.mode !== NONE)].map((e) => `${e.to.mode === NONE ? `0 ${"0".repeat(e.to.sha.length)}` : `${e.to.mode} ${e.to.sha}`}\t${e.p}\0`);
-				await this.must("the files could not be restored", this.g(at, ["update-index", "-z", "--index-info"], { env, stdin: bytes(lines.join("")) }));
-				const want = (await this.must("the files could not be restored", this.g(at, ["write-tree"], { env }))).out.trim();
-				fs.rmSync(index, { force: true });
+				let want: string;
+				try {
+					await this.must("the files could not be restored", this.g(at, ["read-tree", cur.tree], { env }));
+					// What goes comes first: a file may give way to a folder of its name, or the other way round.
+					const lines = [...todo.filter((e) => e.to.mode === NONE), ...todo.filter((e) => e.to.mode !== NONE)].map((e) => `${e.to.mode === NONE ? `0 ${"0".repeat(e.to.sha.length)}` : `${e.to.mode} ${e.to.sha}`}\t${e.p}\0`);
+					await this.must("the files could not be restored", this.g(at, ["update-index", "-z", "--index-info"], { env, stdin: bytes(lines.join("")) }));
+					want = (await this.must("the files could not be restored", this.g(at, ["write-tree"], { env }))).out.trim();
+				} finally {
+					fs.rmSync(index, { force: true });
+				}
 				// The index is the present state, so only these files differ, and only they are written or removed.
 				await this.must("the files could not be restored", this.g(at, ["read-tree", "--reset", "-u", want], { write: [root] }));
 			}
@@ -319,20 +333,26 @@ export class Snapshots {
 			// too: one that is being made this moment has neither file yet and must not be taken for an old one.
 			const idle = Math.min(age("."), age("index"), age(TIDIED)) > DAY;
 			if (!root || !fs.existsSync(root) || !trees?.size) {
-				if (idle) fs.rmSync(dir, { recursive: true, force: true });
+				if (idle && !this.lanes.has(root)) await this.alone(root, () => fs.promises.rm(dir, { recursive: true, force: true }));
 				continue;
 			}
 			// Once a day is enough, and a folder in use is not held up by it more often.
 			if (age(TIDIED) < DAY) continue;
-			fs.writeFileSync(path.join(dir, TIDIED), "");
 			await this.alone(root, async () => {
 				const at: Place = { dir, base: root, prefix: "", at: 0 };
-				// A tree that is referred to gets a name, which is what keeps git from dropping it.
-				const have = split((await this.g(at, ["for-each-ref", "--format=%(refname)%00", "refs/pine/"])).raw).map((r) => r.trim()).filter(Boolean);
-				const want = [...(trees ?? [])].filter((t) => /^[0-9a-f]{40,64}$/.test(t));
-				const edits = [...have.filter((r) => !want.includes(r.slice("refs/pine/".length))).map((r) => `delete ${r}\n`), ...want.filter((t) => !have.includes(`refs/pine/${t}`)).map((t) => `update refs/pine/${t} ${t}\n`)];
-				if (edits.length) await this.g(at, ["update-ref", "--stdin"], { stdin: edits.join("") });
-				await this.g(at, ["gc", "--quiet", "--prune=3.days.ago"], { timeoutMs: 300_000 });
+				// Never run gc if Git couldn't pin every tree still needed for undo or redo.
+				const refs = await this.g(at, ["for-each-ref", "--format=%(refname)", "refs/pine/"]);
+				if (refs.code !== 0) return;
+				const have = new Set(refs.out.split(/\r?\n/).filter(Boolean));
+				const edits: string[] = [];
+				for (const ref of have) if (!trees.has(ref.slice("refs/pine/".length))) edits.push(`delete ${ref}\n`);
+				for (const tree of trees) {
+					if (!/^[0-9a-f]{40,64}$/.test(tree)) return;
+					if (!have.has(`refs/pine/${tree}`)) edits.push(`update refs/pine/${tree} ${tree}\n`);
+				}
+				if (edits.length && (await this.g(at, ["update-ref", "--stdin"], { stdin: edits.join("") })).code !== 0) return;
+				const gc = await this.g(at, ["gc", "--quiet", "--prune=3.days.ago"], { timeoutMs: 300_000 });
+				if (gc.code === 0) fs.writeFileSync(path.join(dir, TIDIED), "");
 			}).catch(() => {});
 		}
 	}

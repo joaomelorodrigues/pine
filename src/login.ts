@@ -37,9 +37,12 @@ export function readSecret(message: string, input: NodeJS.ReadableStream & { set
 		let value = "";
 		const raw = Boolean(input.isTTY && input.setRawMode);
 		if (raw) input.setRawMode!(true);
-		input.resume();
+		const cancel = () => finish(new Error("cancelled"));
 		const finish = (err?: Error) => {
 			input.off("data", onData);
+			input.off("end", cancel);
+			input.off("close", cancel);
+			input.off("error", finish);
 			if (raw) input.setRawMode!(false);
 			input.pause();
 			output.write("\n");
@@ -49,12 +52,16 @@ export function readSecret(message: string, input: NodeJS.ReadableStream & { set
 		const onData = (chunk: Buffer | string) => {
 			for (const ch of chunk.toString("utf8")) {
 				if (ch === "\r" || ch === "\n") return finish();
-				if (ch === "\x03") return finish(new Error("cancelled"));
+				if (ch === "\x03" || ch === "\x04") return cancel();
 				if (ch === "\x7f" || ch === "\b") value = value.slice(0, -1);
 				else if (ch >= " ") value += ch;
 			}
 		};
+		input.once("end", cancel);
+		input.once("close", cancel);
+		input.once("error", finish);
 		input.on("data", onData);
+		input.resume();
 	});
 }
 
@@ -62,9 +69,12 @@ const terminalPrompter = (): Prompter & { close(): void } => {
 	// A readline interface per question: one that stays open would redraw the line and wipe a prompt
 	// printed outside it, and would fight the raw-mode reader over the keyboard.
 	const ask = (q: string) =>
-		new Promise<string>((resolve) => {
+		new Promise<string>((resolve, reject) => {
 			const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+			const cancel = () => reject(new Error("cancelled"));
+			rl.once("close", cancel);
 			rl.question(q, (answer) => {
+				rl.off("close", cancel);
 				rl.close();
 				resolve(answer);
 			});
@@ -96,7 +106,9 @@ export async function knownProviders(cfg: PineConfig): Promise<string[]> {
  * <home>/auth.json (mode 600). Agents cannot read that file.
  */
 export async function login(cfg: PineConfig, provider: string, type?: "api_key" | "oauth", prompter?: Prompter, signal?: AbortSignal): Promise<string[]> {
+	signal?.throwIfAborted();
 	const rt = await runtime(cfg);
+	signal?.throwIfAborted();
 	const meta = rt.getProvider(provider);
 	if (!meta) throw new Error(`unknown provider "${provider}". Known: ${rt.getProviders().map((p: any) => p.id).sort().join(", ")}`);
 	const own = prompter ? undefined : terminalPrompter();
@@ -106,6 +118,7 @@ export async function login(cfg: PineConfig, provider: string, type?: "api_key" 
 		await rt.login(provider, kind, {
 			signal,
 			prompt: async (q: any) => {
+				signal?.throwIfAborted();
 				if (q.type === "secret") return p.secret(q.message);
 				if (q.type === "select" && p.select) return p.select(q.message, q.options.map((o: any) => ({ id: o.id, label: o.label, description: o.description })));
 				if (q.type === "select") {
@@ -135,7 +148,7 @@ export async function login(cfg: PineConfig, provider: string, type?: "api_key" 
 	}
 	const authFile = path.join(cfg.home, "auth.json");
 	if (fs.existsSync(authFile)) fs.chmodSync(authFile, 0o600);
-	const models = [...(await rt.getAvailable())].filter((m: any) => m.provider === provider).map((m: any) => `${provider}/${m.id}`);
+	const models = (await rt.getAvailable(provider, { signal })).map((m) => `${provider}/${m.id}`);
 	// A pasted key is stored as it is; only the first request shows whether the provider accepts it.
 	const head = kind === "oauth" ? `Signed in to ${provider}.` : `Stored the key for ${provider} (it is checked when the first message is sent).`;
 	p.say(`${head} ${models.length} models are available, for example:\n${models.slice(0, 8).map((m) => `  ${m}`).join("\n")}\n\nTo choose one: "defaults": { "model": "<provider/id>" } in pine.json, or /model in the terminal UI.`);

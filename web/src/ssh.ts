@@ -185,7 +185,7 @@ export type Channel = {
  * Bytes that arrived before a listener was there are kept for it: a command can write before
  * the caller has had a turn to listen.
  */
-function stream() {
+function stream(channel: SshChannel) {
 	let listener: ((bytes: Uint8Array) => void) | null = null;
 	const waiting: Uint8Array[] = [];
 	return {
@@ -194,23 +194,22 @@ function stream() {
 			else waiting.push(bytes);
 		},
 		listen(next: (bytes: Uint8Array) => void) {
-			listener = next;
-			for (const bytes of waiting.splice(0)) next(bytes);
+			// Only return window credit for bytes actually consumed. Otherwise a pending exec
+			// request can accumulate unlimited output before it gets a listener.
+			listener = (bytes) => {
+				next(bytes);
+				channel.adjustWindow(bytes.length);
+			};
+			for (const bytes of waiting.splice(0)) listener(bytes);
 		},
 	};
 }
 
 function wrap(channel: SshChannel): Channel {
-	const out = stream();
-	const err = stream();
-	channel.onDataReceived((data) => {
-		out.push(new Uint8Array(data));
-		channel.adjustWindow(data.length);
-	});
-	channel.onExtendedDataReceived((event) => {
-		err.push(new Uint8Array(event.data));
-		channel.adjustWindow(event.data.length);
-	});
+	const out = stream(channel);
+	const err = stream(channel);
+	channel.onDataReceived((data) => out.push(new Uint8Array(data)));
+	channel.onExtendedDataReceived((event) => err.push(new Uint8Array(event.data)));
 	const closed = new Promise<{ exitStatus?: number; exitSignal?: string }>((resolve) => {
 		channel.onClosed((event) => resolve({ exitStatus: event.exitStatus, exitSignal: event.exitSignal }));
 	});
@@ -447,11 +446,13 @@ export async function connect(options: ConnectOptions): Promise<Connection> {
 			request.command = command;
 			request.wantReply = true;
 			const wrapped = wrap(channel);
-			if (!(await channel.request(request))) {
-				await channel.close();
+			try {
+				if (await channel.request(request)) return wrapped;
 				throw new Error(`The server refused to run ${command}. Check that the account there may run commands (no forced command or "restrict" on this key in ~/.ssh/authorized_keys) and that pine is installed there.`);
+			} catch (error) {
+				channel.dispose();
+				throw error;
 			}
-			return wrapped;
 		},
 		async forward(host, port) {
 			const message = new PortForwardChannelOpenMessage();
@@ -463,8 +464,11 @@ export async function connect(options: ConnectOptions): Promise<Connection> {
 			return wrap(await session.openChannel(message));
 		},
 		async close() {
-			await session.close(SshDisconnectReason.byApplication);
-			transport.close();
+			try {
+				await session.close(SshDisconnectReason.byApplication);
+			} finally {
+				transport.close();
+			}
 		},
 		closed,
 	};

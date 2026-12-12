@@ -61,11 +61,12 @@ const SHARED_ABOUT: Record<string, string> = {
 function textOf(file: string): string | undefined {
 	let fd: number | undefined;
 	try {
-		fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-		if (!fs.fstatSync(fd).isFile()) return undefined;
-		const buf = Buffer.alloc(Math.min(fs.fstatSync(fd).size, MAX_TEXT * 4));
-		fs.readSync(fd, buf, 0, buf.length, 0);
-		return buf.toString("utf8").slice(0, MAX_TEXT);
+		fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+		const stat = fs.fstatSync(fd);
+		if (!stat.isFile()) return undefined;
+		const buf = Buffer.alloc(Math.min(stat.size, MAX_TEXT * 4));
+		const read = fs.readSync(fd, buf, 0, buf.length, 0);
+		return buf.toString("utf8", 0, read).slice(0, MAX_TEXT);
 	} catch {
 		return undefined;
 	} finally {
@@ -164,14 +165,20 @@ export class Logins {
 		const ask = (question: NonNullable<LoginView["question"]>) =>
 			new Promise<string>((resolve, reject) => {
 				if (s.done) return reject(new Error("cancelled"));
+				const cancel = () => reject(new Error("cancelled"));
+				s.abort.signal.addEventListener("abort", cancel, { once: true });
 				s.question = question;
 				s.answer = (value) => {
+					s.abort.signal.removeEventListener("abort", cancel);
 					s.question = undefined;
 					s.answer = undefined;
-					if (question.secret) this.secret(value);
-					resolve(value);
+					try {
+						if (question.secret) this.secret(value);
+						resolve(value);
+					} catch (e) {
+						reject(e);
+					}
 				};
-				s.abort.signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
 			});
 		const prompter: Prompter = {
 			text: (message) => ask({ message, secret: false }),
@@ -357,8 +364,9 @@ export class OwnerApi {
 		// The views of the app's panel and the one in force (none: the app shows no panel), and a view's code,
 		// its types taken away. The daemon runs none of it: the app runs it in a sandboxed frame.
 		if (at === "views") {
-			const views = listViews(cfg.home).map((v) => ("problem" in v ? { id: v.id, problem: v.problem } : { id: v.id }));
-			return { view: viewInForce(cfg.ui.view, listViews(cfg.home)) ?? null, chosen: cfg.ui.view ?? null, views };
+			const entries = listViews(cfg.home);
+			const views = entries.map((v) => ("problem" in v ? { id: v.id, problem: v.problem } : { id: v.id }));
+			return { view: viewInForce(cfg.ui.view, entries) ?? null, chosen: cfg.ui.view ?? null, views };
 		}
 		if (parts[0] === "views" && parts.length === 2) return viewCode(cfg.home, parts[1]);
 		if (at === "shared") return SHARED_FILES.map((name) => ({ name, about: SHARED_ABOUT[name] ?? "", text: ownText(textOf(path.join(cfg.home, name)) ?? "") }));
@@ -366,9 +374,14 @@ export class OwnerApi {
 		// The skill folders agents keep themselves: folders in their workspaces, whose skills are files they edit.
 		// `listed` says whether it is the agent's own entry, which can be taken out here (one in pine.json is not).
 		if (at === "skills/folders") {
-			return Object.values(cfg.agents).flatMap((a) =>
-				skillFolders(cfg, a).map((dir) => ({ agent: a.id, dir, folder: path.relative(realish(a.workspace), dir).split(path.sep).join("/"), skills: allSkills(cfg).filter((s) => s.agent === a.id && s.folder !== undefined && realish(s.folder) === dir).map((s) => s.name), listed: a.skills.some((x) => realish(x) === dir) })),
-			);
+			const folders = Object.values(cfg.agents).flatMap((agent) => skillFolders(cfg, agent).map((dir) => ({ agent, dir })));
+			if (!folders.length) return [];
+			const skills = allSkills(cfg).flatMap((s) => s.folder === undefined ? [] : [{ agent: s.agent, dir: realish(s.folder), name: s.name }]);
+			return folders.map(({ agent, dir }) => ({
+				agent: agent.id, dir, folder: path.relative(realish(agent.workspace), dir).split(path.sep).join("/"),
+				skills: skills.filter((s) => s.agent === agent.id && s.dir === dir).map((s) => s.name),
+				listed: agent.skills.some((x) => realish(x) === dir),
+			}));
 		}
 		if (at === "skills/unread") return allUnreadSkills(cfg).map((s) => ({ ...s, file: s.file.split(path.sep).join("/") }));
 		// Extensions installed into pine's home, and what pi itself has for the owner to bring over (never loaded from there).
@@ -397,11 +410,15 @@ export class OwnerApi {
 			// how it is signed in now: in the browser ("oauth") or with a key ("api_key"), so that a key for
 			// a provider that also has a subscription (Anthropic, OpenAI) is not taken for the subscription.
 			const rt = this.manager.models;
-			const via = (id: string) => (rt.hasConfiguredAuth(id) ? (rt.isUsingOAuth(id) ? "oauth" : "api_key") : undefined);
-			// An ACP program is a provider of pi's too, but it has its own list and its own sign-in (GET /acp).
-			const acp = (p: any) => safe(() => p.getModels().some((m: any) => m.api === ACP_API), false);
 			const hidden = new Set(cfg.providers.hidden);
-			return rt.getProviders().filter((p: any) => !acp(p)).map((p: any) => ({ id: p.id, name: p.name, signedIn: rt.hasConfiguredAuth(p.id), via: via(p.id), models: safe(() => p.getModels().length, 0), oauth: Boolean(p.auth?.oauth), apiKey: Boolean(p.auth?.apiKey), hidden: hidden.has(p.id) })).sort((a: any, b: any) => Number(b.signedIn) - Number(a.signedIn) || a.id.localeCompare(b.id));
+			return rt.getProviders().flatMap((p: any) => {
+				const models = safe(() => p.getModels(), []);
+				// ACP programs have their own list and sign-in (GET /acp).
+				if (models.some((m: any) => m.api === ACP_API)) return [];
+				const signedIn = rt.hasConfiguredAuth(p.id);
+				const via = signedIn ? (rt.isUsingOAuth(p.id) ? "oauth" : "api_key") : undefined;
+				return [{ id: p.id, name: p.name, signedIn, via, models: models.length, oauth: Boolean(p.auth?.oauth), apiKey: Boolean(p.auth?.apiKey), hidden: hidden.has(p.id) }];
+			}).sort((a, b) => Number(b.signedIn) - Number(a.signedIn) || a.id.localeCompare(b.id));
 		}
 		if (at === "mcp/states") return serverStates(cfg);
 		if (at === "search") return searchState(cfg);

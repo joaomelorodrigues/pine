@@ -108,7 +108,7 @@ export const checkPrompt = (item: BoardItem) => `${item.text}\n\n[pine: this is 
 /** What a UI calls the sub-agent that does it. */
 const CHECK_LABEL = "checks the answer against what you asked";
 
-type Manager = Pick<AgentManager, "cfg" | "kv" | "tasks" | "bus" | "boards" | "goals" | "submit" | "cancel" | "taintOf" | "startBoardTask" | "retrying" | "resolveModel" | "openQuestions">;
+type Manager = Pick<AgentManager, "cfg" | "kv" | "tasks" | "bus" | "boards" | "goals" | "submit" | "cancel" | "taintOf" | "startBoardTask" | "retrying" | "resolveModel" | "openQuestions" | "shutdownSignal">;
 
 export class Swarms extends LoopStore<Swarm, Manager> {
 	protected readonly kind = "swarm" as const;
@@ -169,7 +169,7 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 		const blocked = tasks.filter((t) => t.state === "blocked");
 		// A check of the answer that ended while the swarm was stopped has said what there is to say.
 		const last = open.length || blocked.length ? undefined : this.lastCheck(tasks);
-		if (last?.passed) return this.save({ ...swarm, status: "done", task: undefined, checking: undefined, note: `done after ${plural(swarm.round)}: ${this.how(swarm)}, and the answer was checked` }, "done");
+		if (last?.passed) return this.save({ ...swarm, status: "done", task: undefined, checking: undefined, note: `done after ${plural(swarm.round)}: ${this.how(swarm, tasks)}, and the answer was checked` }, "done");
 		const round = swarm.round + 1;
 		const until = round > swarm.until ? swarm.round + this.rounds() : swarm.until;
 		const checks = swarm.checks >= MAX_CHECKS ? MAX_CHECKS - 1 : swarm.checks;
@@ -253,8 +253,8 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 	}
 
 	/** How the work of a swarm was done, for the line that says it is over. */
-	private how(swarm: Swarm): string {
-		const pieces = this.tasksOf(swarm).filter((t) => t.data?.check === undefined && t.state === "done").length;
+	private how(swarm: Swarm, tasks = this.tasksOf(swarm)): string {
+		const pieces = tasks.filter((t) => t.data?.check === undefined && t.state === "done").length;
 		return pieces ? `${pieces} task${pieces === 1 ? "" : "s"}` : `${swarm.agent} did it without handing anything out`;
 	}
 
@@ -287,8 +287,8 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 		// does not stand in for it. Has the last such check passed, with no work done since? (The lead had it done
 		// itself, after a swarm that was stopped in the middle of its check.)
 		const last = this.lastCheck(tasks);
-		if (last?.passed) return void this.save({ ...swarm, status: "done", task: undefined, note: `done after ${plural(swarm.round)}: ${this.how(swarm)}, and the answer was checked` }, "done");
-		if (swarm.checks >= MAX_CHECKS) return void this.save({ ...swarm, status: "done", task: undefined, note: `ended after ${plural(swarm.round)}: ${this.how(swarm)}. The last check of the answer still found something: task #${last?.item.id ?? "?"} on the board says what` }, "done");
+		if (last?.passed) return void this.save({ ...swarm, status: "done", task: undefined, note: `done after ${plural(swarm.round)}: ${this.how(swarm, tasks)}, and the answer was checked` }, "done");
+		if (swarm.checks >= MAX_CHECKS) return void this.save({ ...swarm, status: "done", task: undefined, note: `ended after ${plural(swarm.round)}: ${this.how(swarm, tasks)}. The last check of the answer still found something: task #${last?.item.id ?? "?"} on the board says what` }, "done");
 		// The task holds the lead's answer, in full, and carries the mark of the run that wrote it. pine has it done
 		// itself, under the lead's turn that just ended: the lead has no turn for it.
 		const board = boards.find("local", swarm.agent, swarm.session, "") ?? boards.ensure("local", swarm.agent, swarm.session, "");
@@ -309,12 +309,15 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 			const wait = item && this.m.retrying.get(item.id);
 			if (!wait) return void this.halt(uncounted, "paused", `paused: the check of the answer could not be done (${String(run.error ?? run.status).slice(0, 200)}). /swarm resume goes on`);
 			return void wait.then(() => {
-				const now = this.m.kv.get<Swarm>(this.id(swarm.agent, swarm.session));
-				if (!now || now.status !== "active" || now.checking !== run.id) return;
+				if (this.m.shutdownSignal.aborted) return;
+				// A conversation can be renamed during backoff.
+				const current = this.m.tasks.get(lead.id);
+				const now = current && this.m.kv.get<Swarm>(this.id(current.agent, current.session));
+				if (!current || !now || now.status !== "active" || now.checking !== run.id) return;
 				try {
 					const fresh = this.m.boards.item(item.id);
-					if (!fresh) throw new Error("the check is no longer on the board");
-					this.save({ ...now, checking: this.m.startBoardTask(lead, fresh, checkPrompt(fresh), CHECK_LABEL, this.m.cfg.defaults.checker).id }, "checking");
+					if (!fresh || fresh.state !== "open") throw new Error("the check is no longer open");
+					this.save({ ...now, checking: this.m.startBoardTask(current, fresh, checkPrompt(fresh), CHECK_LABEL, this.m.cfg.defaults.checker).id }, "checking");
 				} catch (e) {
 					this.halt({ ...now, checks: Math.max(0, now.checks - 1) }, "paused", `paused: the check of the answer could not be started again (${errText(e)}). /swarm resume goes on`);
 				}

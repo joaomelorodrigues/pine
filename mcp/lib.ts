@@ -19,18 +19,24 @@ export interface McpTool {
  */
 export function onLines(input: NodeJS.ReadableStream, each: (line: string) => void, ended?: () => void): void {
 	const decoder = new StringDecoder("utf8");
-	let rest = "";
+	// A screenshot may span hundreds of chunks. Scan each chunk once and join only at a line break.
+	const parts: string[] = [];
 	input.on("data", (chunk: Buffer | string) => {
-		rest += typeof chunk === "string" ? chunk : decoder.write(chunk);
-		for (let i = rest.indexOf("\n"); i >= 0; i = rest.indexOf("\n")) {
-			const line = rest.slice(0, i);
-			rest = rest.slice(i + 1);
+		const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
+		let start = 0;
+		for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", start)) {
+			parts.push(text.slice(start, i));
+			const line = parts.join("");
+			parts.length = 0;
+			start = i + 1;
 			each(line.endsWith("\r") ? line.slice(0, -1) : line);
 		}
+		if (start < text.length) parts.push(text.slice(start));
 	});
 	input.on("end", () => {
-		if (rest) each(rest);
-		rest = "";
+		const last = parts.join("") + decoder.end();
+		if (last) each(last);
+		parts.length = 0;
 		ended?.();
 	});
 }
@@ -54,7 +60,7 @@ export function serve(info: { name: string; version: string; instructions?: stri
 		} catch {
 			return send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
 		}
-		if (msg.id === undefined) return; // notification
+		if (msg?.id === undefined) return; // notification
 		const reply = (result: unknown) => send({ jsonrpc: "2.0", id: msg.id, result });
 		switch (msg.method) {
 			case "initialize":

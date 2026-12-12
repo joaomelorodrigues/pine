@@ -33,9 +33,12 @@ const ATTACH_TIMEOUT_MS = 5_000;
 /** Maximum pause before one retry when a listening socket resets mid-probe. */
 const RESET_RETRY_MS = 100;
 
-const reachable = async (url: string, headers?: Record<string, string>) => {
+/** A quick availability probe. The caller needs only the status, not the response body. */
+export const reachable = async (url: string, timeoutMs = 800) => {
 	try {
-		return (await fetch(url, { signal: AbortSignal.timeout(800), headers })).ok;
+		const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+		await res.body?.cancel().catch(() => {});
+		return res.ok;
 	} catch {
 		return false;
 	}
@@ -65,7 +68,7 @@ export const portHeld = (host: string, port: number, timeoutMs = CONNECT_TIMEOUT
 	});
 };
 
-type ProbeReply = { kind: "response"; res: Response } | { kind: "timeout" } | { kind: "error" };
+type ProbeReply = { kind: "response"; body?: Record<string, unknown> } | { kind: "timeout" } | { kind: "error" };
 
 const isTimeout = (err: unknown): boolean =>
 	Boolean(err && typeof err === "object" && ((err as { name?: unknown }).name === "TimeoutError" || isTimeout((err as { cause?: unknown }).cause)));
@@ -74,7 +77,14 @@ const fetchBefore = async (url: string, deadline: number, headers?: Record<strin
 	const left = deadline - Date.now();
 	if (left <= 0) return { kind: "timeout" };
 	try {
-		return { kind: "response", res: await fetch(url, { signal: AbortSignal.timeout(left), headers }) };
+		const res = await fetch(url, { signal: AbortSignal.timeout(left), headers });
+		if (!res.ok) {
+			await res.body?.cancel().catch(() => {});
+			return { kind: "response" };
+		}
+		// Headers alone are not a reply: the body must arrive within the same deadline.
+		const body = await res.json();
+		return { kind: "response", body: body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : undefined };
 	} catch (err) {
 		return isTimeout(err) ? { kind: "timeout" } : { kind: "error" };
 	}
@@ -123,9 +133,7 @@ export async function ensureDaemon(cfg: PineConfig, attachTimeoutMs = ATTACH_TIM
 		const deadline = Date.now() + attachTimeoutMs;
 		const health = await askListening(`${base}/health`, deadline);
 		if (health.kind === "timeout") throw busyDaemonError(base);
-		if (health.kind === "error") throw wrongDaemonError(base, cfg);
-		const healthBody = health.res.ok ? await health.res.json().catch(() => null) : null;
-		if (!health.res.ok || (healthBody as { ok?: unknown } | null)?.ok !== true) throw wrongDaemonError(base, cfg);
+		if (health.kind === "error" || health.body?.ok !== true) throw wrongDaemonError(base, cfg);
 
 		const tokenFile = path.join(cfg.dataDir, "http-token");
 		const token = httpCfg.token ?? (fs.existsSync(tokenFile) ? fs.readFileSync(tokenFile, "utf8").trim() : "");
@@ -133,17 +141,22 @@ export async function ensureDaemon(cfg: PineConfig, attachTimeoutMs = ATTACH_TIM
 		const statusReply = await askListening(`${base}/status`, deadline, { authorization: `Bearer ${token}` });
 		if (statusReply.kind === "timeout") throw busyDaemonError(base);
 		if (statusReply.kind === "error") throw new Error(`${base} stopped answering before confirming its token. Try again in a moment.`);
-		if (!statusReply.res.ok) {
-			await statusReply.res.body?.cancel().catch(() => {});
-			throw wrongDaemonError(base, cfg);
-		}
-		const body = await statusReply.res.json().catch(() => ({}));
-		const status = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+		const status = statusReply.body;
+		if (!status) throw wrongDaemonError(base, cfg);
 		// The daemon's own word, never this process's version: it may be another pine's.
 		const version = typeof status.version === "string" ? status.version : undefined;
 		return { base, token, mode: "attached", started: false, version, stop: async () => {} };
 	}
 	const cleanup: Array<() => Promise<void> | void> = [];
+	const stop = async () => {
+		for (const fn of cleanup.splice(0).reverse()) {
+			try {
+				await fn();
+			} catch {
+				// Still close the other server.
+			}
+		}
+	};
 	let mode: Service["mode"] = "embedded daemon";
 	// A provider called "dev" is the claude -p stand-in; bring it up too if nothing serves it.
 	try {
@@ -170,12 +183,10 @@ export async function ensureDaemon(cfg: PineConfig, attachTimeoutMs = ATTACH_TIM
 			mode,
 			started: true,
 			version: pineVersion(),
-			stop: async () => {
-				for (const fn of cleanup.splice(0).reverse()) await Promise.resolve(fn()).catch(() => {});
-			},
+			stop,
 		};
 	} catch (e) {
-		for (const fn of cleanup.reverse()) await Promise.resolve(fn()).catch(() => {});
+		await stop();
 		throw e;
 	}
 }

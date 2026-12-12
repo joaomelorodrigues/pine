@@ -28,14 +28,19 @@ export function readBookmark(value: unknown): NewBookmark | string {
 export function bookmarkList(value: unknown): Bookmark[] {
 	if (!Array.isArray(value)) return [];
 	const out: Bookmark[] = [];
-	for (const b of value) {
+	for (let i = value.length - 1; i >= 0 && out.length < MAX_BOOKMARKS; i--) {
+		const b = value[i];
 		const read = readBookmark(b);
 		if (typeof read === "string" || typeof b.id !== "string" || !b.id) continue;
 		out.push({ id: b.id, ...read, created: Number.isFinite(b.created) ? b.created : 0 });
 	}
-	return out.slice(-MAX_BOOKMARKS);
+	return out.reverse();
 }
 
 export function remapBookmarks(list: Bookmark[], ids: Map<number, number>): Bookmark[] {
-	return list.flatMap((b) => (typeof b.source === "string" ? [b] : ids.has(b.source.task) ? [{ ...b, source: { ...b.source, task: ids.get(b.source.task) as number } }] : []));
+	return list.flatMap((b) => {
+		if (typeof b.source === "string") return [b];
+		const task = ids.get(b.source.task);
+		return task === undefined ? [] : [{ ...b, source: { ...b.source, task } }];
+	});
 }

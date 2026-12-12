@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { sandboxAvailable } from "../src/security.ts";
-import { branches, Conflict, finish, gitRights, inRepo, inspect, listed, make, merge, remove, status, update, validateBaseRef, wasMerged, worktreeName } from "../src/worktrees.ts";
+import { branches, Conflict, finish, gitRights, inRepo, inspect, listed, make, merge, remove, status, summarizeWorktree, update, validateBaseRef, wasMerged, worktreeName } from "../src/worktrees.ts";
 import { branchBase, changes, diffOf, gitBrief, parsePorcelainV2, parseShortStat, worktreeDiffStat } from "../src/workspace-view.ts";
 import { harness, mockMsg, refused } from "./support/harness.ts";
 
@@ -28,6 +28,17 @@ export function repository(t: { after(fn: () => void): void }): { dir: string; g
 }
 
 const commitIn = (dir: string, message: string) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", message], { stdio: "pipe" });
+
+test("worktrees: cleanup needs a verified merge of the checked-out tip", () => {
+	const w = { branch: "pine/topic" };
+	const tip = "a".repeat(40);
+	const checkout = `# branch.oid ${tip}\0# branch.head ${w.branch}\0`;
+	const state = { tip, checkout, mergeable: true, ahead: 0 };
+	assert.equal(summarizeWorktree(w, state).merged, true);
+	assert.equal(summarizeWorktree(w, { ...state, ahead: undefined }).merged, false);
+	assert.equal(summarizeWorktree(w, { ...state, checkout: checkout.replace(w.branch, "(detached)") }).merged, false);
+	assert.equal(summarizeWorktree(w, { ...state, tip: "b".repeat(40) }).merged, false);
+});
 
 test("worktrees: names are what git takes for a branch and a folder", () => {
 	assert.equal(worktreeName("Fix the login!"), "Fix-the-login");

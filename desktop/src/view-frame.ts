@@ -47,16 +47,26 @@ async function start(code: string): Promise<void> {
 	(globalThis as { __viewKit?: unknown }).__viewKit = kit;
 	const names = Object.keys(kit).filter((k) => /^[A-Za-z_$][\w$]*$/.test(k));
 	const kitUrl = URL.createObjectURL(new Blob([`const k = globalThis.__viewKit;\nexport const { ${names.join(", ")} } = k;\n`], { type: "text/javascript" }));
-	const source = code.replace(/(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])pine\/view\2/g, (_m, before: string, q: string) => `${before}${q}${kitUrl}${q}`);
-	const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+	let url: string | undefined;
+	let dynamic = false;
 	try {
+		const source = code.replace(/(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])pine\/view\2/g, (_m, before: string, q: string) => {
+			dynamic ||= before.includes("(");
+			return `${before}${q}${kitUrl}${q}`;
+		});
+		url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
 		const mod = (await import(/* @vite-ignore */ url)) as { default?: { pineView?: number; start?: (host: ViewHost) => unknown } };
 		const view = mod.default;
 		if (!view || view.pineView !== 1 || typeof view.start !== "function") throw new Error('a view\'s file has `export default defineView((host) => { ... })`, with defineView from "pine/view"');
 		view.start(host);
 		tell({ type: "ready" });
 	} catch (e) {
+		dynamic = false;
 		tell({ type: "error", message: said(e) });
+	} finally {
+		if (url) URL.revokeObjectURL(url);
+		// A later import("pine/view") still needs the kit URL for the lifetime of this frame.
+		if (!dynamic) URL.revokeObjectURL(kitUrl);
 	}
 }
 

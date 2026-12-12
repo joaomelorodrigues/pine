@@ -102,6 +102,14 @@ test("isPrivateAddress: recognizes non-canonical, translated, zone-scoped and sp
 	}
 });
 
+test("localTarget recognizes link-local addresses in browser URL spellings and IPv6 translations", () => {
+	for (const url of ["https:/169.254.1.1/", "http://[::ffff:a9fe:101]/", "http://[::ffff:0:a9fe:101]/", "https://[64:ff9b::169.254.1.1]/", "http://[2002:a9fe:101::1]/"]) {
+		assert.equal(localTarget(url)?.metadata, true, url);
+	}
+	assert.equal(localTarget("https://[64:ff9b::192.168.1.1]/")?.metadata, false);
+	assert.equal(localTarget("http:localhost:8080")?.key, "localhost:8080");
+});
+
 test("isLocalHost, localTarget and browser vet treat IPv4-mapped and expanded IPv6 private hosts as local", async () => {
 	assert.equal(isLocalHost("[::ffff:7f00:1]"), true);
 	assert.equal(isLocalHost("0:0:0:0:0:0:0:1"), true);

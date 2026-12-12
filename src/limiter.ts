@@ -5,8 +5,7 @@
 export class Limiter {
 	max: number;
 	private active = 0;
-	private seq = 0;
-	private queue: Array<{ priority: number; seq: number; key?: number; resolve: (acquired: boolean) => void }> = [];
+	private queue: Array<{ priority: number; key?: number; resolve: (acquired: boolean) => void }> = [];
 	private onChange?: () => void;
 
 	constructor(max: number, onChange?: () => void) {
@@ -23,8 +22,8 @@ export class Limiter {
 		return this.queue.map((e, i) => ({ key: e.key, priority: e.priority, position: i + 1 }));
 	}
 
-	async acquire(priority = 0): Promise<Slot> {
-		await this.take(priority);
+	async acquire(priority = 0, signal?: AbortSignal): Promise<Slot> {
+		await this.take(priority, signal);
 		return new Slot(this, priority);
 	}
 
@@ -34,25 +33,38 @@ export class Limiter {
 		return ok ? new Slot(this, priority) : undefined;
 	}
 
-	take(priority: number): Promise<void> {
-		return this.takeKeyed(priority).then(() => {});
+	async take(priority: number, signal?: AbortSignal): Promise<void> {
+		if (!(await this.takeKeyed(priority, undefined, signal))) signal?.throwIfAborted();
 	}
 
-	private takeKeyed(priority: number, key?: number): Promise<boolean> {
+	private takeKeyed(priority: number, key?: number, signal?: AbortSignal): Promise<boolean> {
+		if (signal?.aborted) return Promise.resolve(false);
 		if (this.active < this.max) {
 			this.active++;
 			return Promise.resolve(true);
 		}
 		return new Promise((resolve) => {
-			this.queue.push({ priority, seq: this.seq++, key, resolve });
-			this.queue.sort((a, b) => b.priority - a.priority || a.seq - b.seq);
+			const abort = () => this.remove(this.queue.indexOf(entry));
+			const entry = {
+				priority, key,
+				resolve(ok: boolean) {
+					signal?.removeEventListener("abort", abort);
+					resolve(ok);
+				},
+			};
+			signal?.addEventListener("abort", abort, { once: true });
+			// Most runs join at the back, after all others of the same priority.
+			this.queue.splice(this.queue.findLastIndex((e) => e.priority >= priority) + 1, 0, entry);
 			this.onChange?.();
 		});
 	}
 
 	/** Remove a queued waiter before it acquires a slot, shifting everyone behind it forward. */
 	drop(key: number): boolean {
-		const i = this.queue.findIndex((e) => e.key === key);
+		return this.remove(this.queue.findIndex((e) => e.key === key));
+	}
+
+	private remove(i: number): boolean {
 		if (i < 0) return false;
 		const [removed] = this.queue.splice(i, 1);
 		removed.resolve(false);
@@ -97,6 +109,7 @@ export class Slot {
 	private done = false;
 	private waiters = 0;
 	private reacquiring?: Promise<void>;
+	private resume?: AbortController;
 
 	constructor(limiter: Limiter, priority: number) {
 		this.limiter = limiter;
@@ -117,18 +130,34 @@ export class Slot {
 			this.waiters--;
 			if (this.waiters === 0 && !this.held && !this.done && !this.reacquiring) {
 				// A run that already started goes ahead of runs that have not.
-				this.reacquiring = this.limiter.take(this.priority + 1000).then(() => {
-					this.held = true;
-					this.reacquiring = undefined;
-					if (this.done) this.release();
-				});
+				this.reacquiring = this.reacquire();
 			}
 			while (this.reacquiring) await this.reacquiring;
 		}
 	}
 
-	release(): void {
+	private async reacquire(): Promise<void> {
+		this.resume = new AbortController();
+		try {
+			await this.limiter.take(this.priority + 1000, this.resume.signal);
+			this.held = true;
+			if (this.done) this.release();
+		} catch (e) {
+			if (!this.resume.signal.aborted) throw e;
+		} finally {
+			this.resume = undefined;
+			this.reacquiring = undefined;
+		}
+	}
+
+	/** An aborted run need not queue again, but keeps any active slot until it actually ends. */
+	cancel(): void {
 		this.done = true;
+		this.resume?.abort();
+	}
+
+	release(): void {
+		this.cancel();
 		if (!this.held) return;
 		this.held = false;
 		this.limiter.free();

@@ -101,6 +101,8 @@ public final class HeldRemote: @unchecked Sendable {
 	private func ensureInTurn() async throws -> RemoteService {
 		if let s = service, s.isOpen, await answers(s) { return s }
 		await letGo()
+		// A reconnect may have queued behind stop() or lost the session while awaiting letGo().
+		if lock.withLock({ stopped }) { throw RemoteError("failed", "The connection to \(host) was closed.") }
 		let s = try await remote.connect(host, paired: paired())
 		let kept = lock.withLock {
 			if stopped { return false }
@@ -133,7 +135,7 @@ public final class HeldRemote: @unchecked Sendable {
 		do {
 			try await ensure()
 		} catch {
-			failed(error)
+			if !lock.withLock({ stopped }) { failed(error) }
 		}
 	}
 

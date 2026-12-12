@@ -246,7 +246,11 @@ const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/;
 async function fromRegistry(name: string): Promise<string | undefined> {
 	try {
 		const res = await fetch(`https://registry.npmjs.org/${name.replace("/", "%2f")}/latest`, { signal: AbortSignal.timeout(15_000) });
-		const version = res.ok ? ((await res.json()) as { version?: unknown }).version : undefined;
+		if (!res.ok) {
+			await res.body?.cancel().catch(() => {});
+			return undefined;
+		}
+		const { version } = (await res.json()) as { version?: unknown };
 		return typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version) ? version : undefined;
 	} catch {
 		return undefined;

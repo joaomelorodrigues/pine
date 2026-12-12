@@ -248,8 +248,8 @@ function run(file: string, args: string[]): Promise<{ code: number; out: string;
 			return;
 		}
 		running.add(child);
-		child.stdout?.on("data", (d: Buffer) => (out += d.toString("utf8")));
-		child.stderr?.on("data", (d: Buffer) => (err = (err + d.toString("utf8")).slice(-2000)));
+		child.stdout?.setEncoding("utf8").on("data", (d: string) => (out += d));
+		child.stderr?.setEncoding("utf8").on("data", (d: string) => (err = (err + d).slice(-2000)));
 		child.on("error", (e) => (running.delete(child), resolve({ code: -1, out, err: e.message })));
 		child.on("close", (code) => (running.delete(child), resolve({ code: code ?? -1, out, err })));
 	});
@@ -327,7 +327,7 @@ export async function listen(args: string[]): Promise<void> {
 	} catch (e) {
 		return fail("microphone", `the sound could not be recorded (${said(e instanceof Error ? e.message : String(e))}).`);
 	}
-	recorder.stderr?.on("data", (d: Buffer) => (complaint = (complaint + d.toString("utf8")).slice(-600)));
+	recorder.stderr?.setEncoding("utf8").on("data", (d: string) => (complaint = (complaint + d).slice(-600)));
 	recorder.stdout?.on("data", (d: Buffer) => {
 		if (!ready) {
 			ready = true;

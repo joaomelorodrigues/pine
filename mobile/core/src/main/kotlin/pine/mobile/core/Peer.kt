@@ -262,16 +262,13 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 	}.getOrNull()
 	val ice = iceOf(config)
 	val result = CompletableFuture<ChannelStream>()
-	val lock = Object()
+	val lock = Any()
 	var stream: ChannelStream? = null
 	var answered = false
 	val pending = mutableListOf<Pair<String, String>>()
 
 	val join = base.replaceFirst(Regex("^http"), "ws") + "/meet/join?id=$id"
-	lateinit var socket: WebSocket
-	val fail = { e: Exception -> if (result.completeExceptionally(e)) socket.cancel() }
-
-	socket = http.newWebSocket(Request.Builder().url(join).build(), object : WebSocketListener() {
+	val socket = http.newWebSocket(Request.Builder().url(join).build(), object : WebSocketListener() {
 		override fun onMessage(webSocket: WebSocket, text: String) {
 			val message = runCatching { JSONObject(text) }.getOrNull() ?: return
 			val signal = { d: JSONObject -> webSocket.send(JSONObject().put("t", "signal").put("d", d).toString()) }
@@ -295,7 +292,7 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 
 							// Before the channel opened there is no way this time; after, it is the stream's own end.
 							override fun ended() {
-								fail(PeerClosed("no-path"))
+								result.completeExceptionally(PeerClosed("no-path"))
 							}
 						})
 						stream = made
@@ -327,19 +324,20 @@ internal fun openPeer(base: String, id: String, http: OkHttpClient, webrtc: WebR
 
 		override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
 			webSocket.close(1000, null)
-			fail(whyClosed(code))
+			result.completeExceptionally(whyClosed(code))
 		}
 
 		override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
 			// A socket that never reached the meeting: the service could not be reached, or refused it outright.
-			fail(if (synchronized(lock) { stream == null }) PeerClosed("unreachable") else PeerClosed("no-path"))
+			result.completeExceptionally(if (synchronized(lock) { stream == null }) PeerClosed("unreachable") else PeerClosed("no-path"))
 		}
 	})
 
 	try {
 		return result.get(openMs, TimeUnit.MILLISECONDS)
 	} catch (e: Exception) {
-		fail(PeerClosed("no-path"))
+		result.completeExceptionally(PeerClosed("no-path"))
+		socket.cancel()
 		synchronized(lock) { stream?.close() }
 		throw when (e) {
 			is ExecutionException -> e.cause as? Exception ?: PeerClosed("no-path")

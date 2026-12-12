@@ -24,17 +24,20 @@ public final class Following: @unchecked Sendable {
 	private var stopped = false
 	private var conn: Duplex?
 	private var batch: [Any] = []
-	private var timed = false
+	private var timer: Task<Void, Never>?
 	private var task: Task<Void, Never>?
 
 	/** Ends the reading: nothing more is handed on. */
 	public func stop() {
-		let (c, t) = lock.withLock {
+		let (c, reader, flush) = lock.withLock {
 			stopped = true
-			return (conn, task)
+			batch = []
+			defer { conn = nil; task = nil; timer = nil }
+			return (conn, task, timer)
 		}
+		flush?.cancel()
 		c?.close()
-		t?.cancel()
+		reader?.cancel()
 	}
 
 	var isStopped: Bool { lock.withLock { stopped } }
@@ -43,7 +46,7 @@ public final class Following: @unchecked Sendable {
 		let t = Task.detached { [self] in
 			// Losses in a row: an opened stream starts the count again.
 			var down = 0
-			while true {
+			while !isStopped {
 				do {
 					let c = try await daemon.open()
 					let go = lock.withLock {
@@ -54,7 +57,10 @@ public final class Following: @unchecked Sendable {
 						c.close()
 						return
 					}
-					defer { c.close() }
+					defer {
+						lock.withLock { conn = nil }
+						c.close()
+					}
 					try await send(daemon, c, method: "GET", url: "/events/stream?topic=%23")
 					try await read(Reader(c), on, every) { down = 0 }
 				} catch {
@@ -64,7 +70,7 @@ public final class Following: @unchecked Sendable {
 				on.connection(false)
 				down += 1
 				if on.lost(down) { return }
-				try? await Task.sleep(for: retry)
+				do { try await Task.sleep(for: retry) } catch { return }
 			}
 		}
 		lock.withLock { task = t }
@@ -81,47 +87,35 @@ public final class Following: @unchecked Sendable {
 		let maxFrameBytes = 16 * 1024 * 1024
 		while let bytes = try await body.next() {
 			if pending.count + bytes.count > maxFrameBytes { throw HTTPTrouble("event frame too large") }
-			pending.append(contentsOf: bytes)
-			// Each block up to an empty line is a frame.
-			while let end = frameEnd(pending) {
-				let block = String(decoding: pending[..<end], as: UTF8.self)
-				pending.removeFirst(end + 2)
-				guard block.hasPrefix("data: "), let value = try? JSONSerialization.jsonObject(with: Data(block.dropFirst(6).utf8), options: [.fragmentsAllowed]) else {
-					// A comment, or a malformed frame: skipped, the stream goes on.
-					continue
-				}
+			// Scan only new bytes. An empty line can straddle reads, and one read can hold many frames.
+			let scanned = pending.count
+			if pending.isEmpty { pending = bytes } else { pending.append(contentsOf: bytes) }
+			var start = 0
+			for i in scanned..<pending.count where i > start && pending[i] == 10 && pending[i - 1] == 10 {
+				let frame = pending[start..<(i - 1)]
+				start = i + 1
+				guard frame.starts(with: "data: ".utf8), let value = try? JSONSerialization.jsonObject(with: Data(frame.dropFirst(6)), options: [.fragmentsAllowed]) else { continue }
 				add(value, on, every)
 			}
+			if start > 0 { pending = Array(pending[start...]) }
 		}
 	}
 
 	private func add(_ event: Any, _ on: EventHandlers, _ every: Duration) {
-		let schedule = lock.withLock {
-			if stopped { return false }
+		lock.withLock {
+			if stopped { return }
 			batch.append(event)
-			defer { timed = true }
-			return !timed
-		}
-		guard schedule else { return }
-		Task.detached { [self] in
-			try? await Task.sleep(for: every)
-			let events = lock.withLock {
-				defer {
-					batch = []
-					timed = false
+			guard timer == nil else { return }
+			timer = Task.detached { [self] in
+				do { try await Task.sleep(for: every) } catch { return }
+				let events = lock.withLock {
+					defer { batch = []; timer = nil }
+					return batch
 				}
-				return stopped ? [] : batch
+				if !events.isEmpty { on.batch(events) }
 			}
-			if !events.isEmpty { on.batch(events) }
 		}
 	}
-}
-
-/** Where the first frame of `bytes` ends: the index of the "\n\n" after it. */
-private func frameEnd(_ bytes: [UInt8]) -> Int? {
-	guard bytes.count >= 2 else { return nil }
-	for i in 0..<(bytes.count - 1) where bytes[i] == 10 && bytes[i + 1] == 10 { return i }
-	return nil
 }
 
 /**

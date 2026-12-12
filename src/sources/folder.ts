@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { isInside, realish } from "../security.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
-import { errText, parseDuration, resolvePath } from "../util.ts";
+import { errText, parseDuration, resolvePath, runAt } from "../util.ts";
 import { capped } from "../watching.ts";
 
 /**
@@ -108,7 +108,7 @@ export default function folder(source: SourceApi): void {
 	// What changes all the time in a project folder without anyone having done anything worth a turn.
 	const ignore = new RegExp(typeof o.ignore === "string" ? o.ignore : "(^|/)(\\.git|\\.hg|\\.svn|node_modules|\\.build|DerivedData|__pycache__|\\.venv|\\.DS_Store)(/|$)|(~|\\.swp|\\.tmp|\\.part|\\.crdownload)$", "i");
 	const settleMs = parseDuration(o.settle ?? "1.5s");
-	const pending = new Map<string, NodeJS.Timeout>();
+	const pending = new Map<string, () => void>();
 	const seen = new Map<string, number>();
 	const cap = capped(timing.perMinute);
 	// How many more looks a file that is there but empty gets before it is reported as it is: written
@@ -129,7 +129,7 @@ export default function folder(source: SourceApi): void {
 		} catch {
 			return;
 		}
-		if (stat.size !== lastSize || (stat.size === 0 && round < EMPTY_ROUNDS)) return void pending.set(file, setTimeout(() => check(file, stat.size, round + 1), settleMs));
+		if (stat.size !== lastSize || (stat.size === 0 && round < EMPTY_ROUNDS)) return void pending.set(file, runAt(Date.now() + settleMs, () => check(file, stat.size, round + 1)));
 		if (seen.get(file) === stat.mtimeMs) return;
 		seen.set(file, stat.mtimeMs);
 		if (seen.size > 5000) for (const k of [...seen.keys()].slice(0, 2500)) seen.delete(k);
@@ -164,19 +164,23 @@ export default function folder(source: SourceApi): void {
 		retry = undefined;
 		try {
 			if (resolveDir() !== dir) throw new Error(`${o.dir} changed target unexpectedly`);
-			watcher = fs.watch(dir, { recursive: o.recursive !== false }, (_type, name) => {
+			const current = fs.watch(dir, { recursive: o.recursive !== false }, (_type, name) => {
+				if (stopped || watcher !== current) return;
 				// One that reports something is a working one: the wait for a new one starts over.
 				waitMs = timing.retryMs;
 				if (!name) return;
 				const rel = String(name).replace(/\\/g, "/");
 				const file = path.join(dir, String(name));
 				if ((pattern && !pattern.test(file)) || (mask && !mask.test(path.basename(file))) || ignore.test(rel) || pending.has(file) || pending.size >= timing.maxPending) return;
-				pending.set(file, setTimeout(() => check(file, -1), 200));
+				pending.set(file, runAt(Date.now() + 200, () => check(file, -1)));
+			});
+			watcher = current;
+			current.on("error", (e) => {
+				if (watcher === current) failed(e);
 			});
 		} catch (e) {
 			return failed(e);
 		}
-		watcher.on("error", failed);
 		// A watcher that works has nothing to say about itself: this clears the line a failure wrote.
 		source.status("");
 		source.log.info(`watching ${dir}`);
@@ -186,6 +190,7 @@ export default function folder(source: SourceApi): void {
 		stopped = true;
 		if (retry) clearTimeout(retry);
 		watcher?.close();
-		pending.forEach((t) => clearTimeout(t));
+		pending.forEach((cancel) => cancel());
+		pending.clear();
 	});
 }

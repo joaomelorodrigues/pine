@@ -7,7 +7,7 @@
 // in the same dialog Settings opens (`openThing`) or at its place in Settings. A row says whom the thing is
 // for only when that is not this agent: "all agents" or "this conversation".
 import { BlocksIcon, BookIcon, CheckIcon, ChevronRightIcon, ClockIcon, FolderIcon, GitBranchIcon, PlugIcon, SettingsIcon, TriangleAlertIcon, ZapIcon } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
 import { Pulse } from "@/components/pulse";
@@ -19,7 +19,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/components/ui/skeleton";
-import { type AgentFileKey, AgentFiles, changedFiles, FilesSkeleton, UnsavedBar } from "./AgentFiles.tsx";
+import { AgentFiles, changedFiles, FilesSkeleton, UnsavedBar, usePendingEdits } from "./AgentFiles.tsx";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { DISK, store, type Tab, useModel } from "./model.ts";
@@ -97,6 +97,11 @@ function state(load: { data?: unknown; error?: string }) {
 
 export function AgentView({ tab }: { tab: Tab }) {
 	useModel(tab);
+	// An unsent draft can change agent without changing tabs. The old files and edits belong to that agent.
+	return <AgentDetails key={tab.agent} tab={tab} />;
+}
+
+function AgentDetails({ tab }: { tab: Tab }) {
 	useModel(DISK);
 	useModel(LISTS);
 	const s = useModel(store);
@@ -113,9 +118,9 @@ export function AgentView({ tab }: { tab: Tab }) {
 	const skills = useLoad(() => api.skills(), [id, ...again]);
 	const extensions = useLoad(() => api.extensions(), [id, ...again]);
 	const servers = useLoad(() => api.mcp(), [id, ...again]);
-	const [texts, setTexts] = useState<Partial<Record<AgentFileKey, string>>>({});
-	const [busy, setBusy] = useState(false);
-	useEffect(() => setTexts({}), [id]);
+	const [texts, setTexts, saved, refreshing] = usePendingEdits<string>(detail.data);
+	const [writing, setWriting] = useState(false);
+	const busy = writing || refreshing;
 	if (!info) return null;
 	// What this conversation has: the agent's own, what is for all agents, and what is for this conversation alone.
 	const listens = (sources.data ?? []).filter((x) => x.local || x.agent || x.global);
@@ -135,13 +140,13 @@ export function AgentView({ tab }: { tab: Tab }) {
 	// (after each turn), and dropped with the agent.
 	const unsaved = detail.data ? changedFiles(detail.data.files, texts) : [];
 	const save = async () => {
-		if (!unsaved.length) return;
-		setBusy(true);
+		if (busy || !unsaved.length) return;
+		setWriting(true);
 		const done = await store.attempt(() => api.updateAgent(id, Object.fromEntries(unsaved.map((f) => [f.key, texts[f.key]]))));
-		setBusy(false);
+		setWriting(false);
 		if (!done) return;
 		store.flash(`Saved ${unsaved.map((f) => f.name).join(", ")}. ${id} reads the change from the next message on.${done.warnings.length ? ` Note: ${done.warnings.join("; ")}` : ""}`, done.warnings.length ? "warn" : "good", done.warnings.length ? 9000 : 3500);
-		setTexts({});
+		saved();
 		detail.reload();
 	};
 	// Where a part's things are kept: its part of the agent's page in Settings.

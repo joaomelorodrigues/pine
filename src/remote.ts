@@ -89,17 +89,21 @@ function answer(child: ChildProcess, ms = 60_000): Promise<Answer> {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
+			out = err = "";
 			resolve(a);
 		};
 		const timer = setTimeout(() => (child.kill("SIGTERM"), done({ failed: "timeout", detail: "", err })), ms);
-		child.stderr?.on("data", (d: Buffer) => (err = (err + d.toString("utf8")).slice(-4000)));
-		child.stdout!.on("data", (d: Buffer) => {
+		child.stderr?.setEncoding("utf8").on("data", (d: string) => {
+			if (!settled) err = (err + d).slice(-4000);
+		});
+		child.stdout!.setEncoding("utf8").on("data", (d: string) => {
 			if (settled) return;
-			out += d.toString("utf8");
-			const end = out.indexOf("\n");
+			const end = d.indexOf("\n");
+			out += end < 0 ? d : d.slice(0, end);
+			if (out.length > 64 * 1024) return done({ failed: "garbage", detail: out.slice(0, 200), err });
 			if (end < 0) return;
 			try {
-				done({ said: JSON.parse(out.slice(0, end)) });
+				done({ said: JSON.parse(out) });
 			} catch {
 				done({ failed: "garbage", detail: out.slice(0, 200), err });
 			}
@@ -109,27 +113,38 @@ function answer(child: ChildProcess, ms = 60_000): Promise<Answer> {
 	});
 }
 
+/** Probe the loopback forward before sending the token. Only the status of /overview matters. */
+async function answers(base: string, token: string, ms = 3000): Promise<boolean> {
+	try {
+		const health = await fetch(`${base}/health`, { redirect: "error", signal: AbortSignal.timeout(ms) });
+		if (!health.ok) {
+			await health.body?.cancel();
+			return false;
+		}
+		if ((await health.json())?.ok !== true) return false;
+		const overview = await fetch(`${base}/overview`, { headers: { authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(ms) });
+		await overview.body?.cancel();
+		return overview.ok;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * The forward as a connection of its own, where ssh has no control socket (Windows): ssh binds
  * the port and holds it, and ends at once when it cannot (ExitOnForwardFailure). It counts once
  * the daemon answers through it.
  */
-async function forwardApart(program: string, host: string, env: NodeJS.ProcessEnv, port: number, far: string, token: string): Promise<{ child?: ChildProcess; err: string }> {
-	const f = spawn(program, sshArgs(host, ["-N", "-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${port}:${far}`]), { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+async function forwardApart(program: string, host: string, env: NodeJS.ProcessEnv, port: number, far: string, token: string, signal: AbortSignal): Promise<{ child?: ChildProcess; err: string }> {
+	const f = spawn(program, sshArgs(host, ["-N", "-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${port}:${far}`]), { env, signal, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
 	let err = "";
 	let over = false;
 	f.stderr!.on("data", (d: Buffer) => (err = (err + d.toString("utf8")).slice(-2000)));
 	f.once("error", (x) => ((over = true), (err = x.message)));
 	f.once("close", () => (over = true));
-	for (let i = 0; i < 60 && !over; i++) {
-		const healthy = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) })
-			.then(async (r) => r.ok && (await r.json().catch(() => null))?.ok === true)
-			.catch(() => false);
-		const ok =
-			healthy &&
-			(await fetch(`http://127.0.0.1:${port}/overview`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1000) })
-				.then((r) => r.ok)
-				.catch(() => false));
+	for (let i = 0; i < 60 && !over && !signal.aborted; i++) {
+		const ok = await answers(`http://127.0.0.1:${port}`, token, 1000);
+		if (over || signal.aborted) break;
 		if (ok) return { child: f, err };
 		await new Promise((r) => setTimeout(r, 250));
 	}
@@ -201,12 +216,16 @@ export async function connectRemote(value: string, opts: { env?: NodeJS.ProcessE
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-ssh-"));
 	const control = apart ? [] : ["-o", `ControlPath=${path.join(dir, "c")}`];
 	const child: ChildProcess = spawn(program, sshArgs(host, apart ? [] : ["-o", "ControlMaster=yes", "-o", "ControlPersist=no", ...control], remoteCommand()), { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-	let gone = false;
-	let forward: ChildProcess | undefined;
-	const ended = new Promise<void>((done) => child.once("close", () => ((gone = true), forward?.kill(), fs.rmSync(dir, { recursive: true, force: true }), done())));
+	// Tie the second connection to the first from spawn, including the time spent probing it.
+	const forward = new AbortController();
+	const ended = new Promise<void>((done) => child.once("close", () => {
+		forward.abort();
+		fs.rmSync(dir, { recursive: true, force: true });
+		done();
+	}));
 	const stop = async () => {
-		forward?.kill();
-		if (gone) return;
+		if (forward.signal.aborted) return ended;
+		forward.abort();
 		child.kill("SIGTERM");
 		const hard = setTimeout(() => child.kill("SIGKILL"), 12_000);
 		await ended;
@@ -224,25 +243,28 @@ export async function connectRemote(value: string, opts: { env?: NodeJS.ProcessE
 		let err = "";
 		for (let tries = 0; tries < 5 && !port; tries++) {
 			const p = await freePort();
+			if (forward.signal.aborted) break;
 			if (apart) {
-				const f = await forwardApart(program, host, env, p, far, String(said.token));
-				if (gone) break;
-				if (f.child) (port = p), (forward = f.child);
-				else err = f.err;
+				const f = await forwardApart(program, host, env, p, far, String(said.token), forward.signal);
+				if (forward.signal.aborted) break;
+				if (f.child) {
+					port = p;
+					f.child.once("close", () => void stop());
+				} else err = f.err;
 				continue;
 			}
 			const r = await new Promise<{ code: number | null; err: string }>((resolve) => {
-				const f = spawn(program, sshArgs(host, [...control, "-O", "forward", "-L", `127.0.0.1:${p}:${far}`]), { env, stdio: ["ignore", "ignore", "pipe"] });
+				const f = spawn(program, sshArgs(host, [...control, "-O", "forward", "-L", `127.0.0.1:${p}:${far}`]), { env, signal: forward.signal, stdio: ["ignore", "ignore", "pipe"] });
 				let e = "";
 				f.stderr!.on("data", (d: Buffer) => (e = (e + d.toString("utf8")).slice(-2000)));
 				f.once("error", (x) => resolve({ code: -1, err: x.message }));
 				f.once("close", (code) => resolve({ code, err: e }));
 			});
-			if (gone) break;
+			if (forward.signal.aborted) break;
 			if (r.code === 0) port = p;
 			else err = r.err.trim();
 		}
-		if (!port) throw new RemoteError("ssh", gone ? `The SSH connection to ${host} ended before a port of this computer could be forwarded to the pine there.` : `No port of this computer could be forwarded to the pine on ${host}.${err ? ` ssh said: ${err.slice(-400)}` : ""}`);
+		if (!port) throw new RemoteError("ssh", forward.signal.aborted ? `The SSH connection to ${host} ended before a port of this computer could be forwarded to the pine there.` : `No port of this computer could be forwarded to the pine on ${host}.${err ? ` ssh said: ${err.slice(-400)}` : ""}`);
 		return {
 			base: `http://127.0.0.1:${port}`,
 			token: String(said.token),
@@ -308,17 +330,6 @@ export const wslArgs = (distro: string, script: string) => ["--distribution", di
 /** What the relay runs in the distribution for one connection: the daemon's port, joined to wsl.exe's stdin and stdout. */
 const RELAY = `const s = require("net").connect(Number(process.argv[1]), process.argv[2]); process.stdin.pipe(s); s.pipe(process.stdout); s.on("error", () => process.exit(1)); s.on("close", () => process.exit(0));`;
 
-/** Whether a pine daemon answers at this address of Windows' loopback. Verify /health first before sending the token. */
-const answers = async (base: string, token: string): Promise<boolean> => {
-	const healthy = await fetch(`${base}/health`, { signal: AbortSignal.timeout(3000) })
-		.then(async (r) => r.ok && (await r.json().catch(() => null))?.ok === true)
-		.catch(() => false);
-	if (!healthy) return false;
-	return fetch(`${base}/overview`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000) })
-		.then((r) => r.ok)
-		.catch(() => false);
-};
-
 /**
  * The pine of a WSL distribution on this computer. `wsl` names the program (a stand-in in
  * tests). The connection is wsl.exe running `pine service` there; it holds a daemon that it
@@ -362,7 +373,8 @@ export async function connectWsl(value: string, opts: { env?: NodeJS.ProcessEnv;
 		const token = String(said.token);
 		let base = `http://${far}`;
 		// WSL hands the port to Windows' loopback, unless that is switched off (.wslconfig): then a relay.
-		if (opts.direct === false || !(await answers(base, token))) {
+		const direct = opts.direct !== false && await answers(base, token);
+		if (!direct && !gone) {
 			const [host, port] = [far.slice(0, far.lastIndexOf(":")).replace(/^\[|\]$/g, ""), far.slice(far.lastIndexOf(":") + 1)];
 			const script = `${WSL_SCRIPT.slice(0, WSL_SCRIPT.indexOf("command -v pine"))}exec node -e '${RELAY.replace(/'/g, "")}' ${port} ${host}`;
 			relay = net.createServer((sock) => {
@@ -381,6 +393,7 @@ export async function connectWsl(value: string, opts: { env?: NodeJS.ProcessEnv;
 			base = `http://127.0.0.1:${(relay.address() as net.AddressInfo).port}`;
 			if (!(await answers(base, token))) throw new RemoteError("ssh", `The pine in ${distro} started, but this computer reaches it neither on its own loopback nor through wsl.exe.`);
 		}
+		if (gone) throw new RemoteError("ssh", `The connection to ${distro} ended before pine could answer.`);
 		return { base, token, started: said.started === true, home: String(said.home ?? "~/.pine"), version: typeof said.version === "string" ? said.version : undefined, host: `wsl:${distro}`, label, stop, ended };
 	} catch (e) {
 		await stop();

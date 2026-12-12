@@ -6,7 +6,7 @@
 // in full: what asks them, on top, and below the view what happened and what is chosen, in words.
 // Without a view (none in the folder, or `ui.view` "off") the app shows no button for the panel.
 import { CircleCheckIcon, CircleXIcon, ClipboardListIcon, ClockIcon, CopyIcon, ExternalLinkIcon, HourglassIcon, PenLineIcon, RadarIcon, RadioIcon, ShieldIcon, ShieldOffIcon, SparklesIcon, TriangleAlertIcon, UserIcon, WebhookIcon, WrenchIcon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -67,7 +67,7 @@ async function fetchHoldings(agents: string[], gone: () => boolean): Promise<voi
 		...agents.map(async (id) => {
 			const d = await api.agentDetail(id).catch(() => undefined);
 			const h = d?.holdings;
-			if (!gone() && h) holdings.set(id, { servers: [...h.servers], skills: [...h.skills], sources: [...h.sources], schedules: [...h.schedules] });
+			if (!gone() && h && world.places.has(id)) holdings.set(id, { servers: [...h.servers], skills: [...h.skills], sources: [...h.sources], schedules: [...h.schedules] });
 		}),
 	]);
 	if (gone()) return;
@@ -100,6 +100,10 @@ let at = 0;
 let later: number | undefined;
 const calm = new Set<() => void>();
 world.subscribe(() => {
+	if (!calm.size) {
+		seen = world.v;
+		return;
+	}
 	if (later !== undefined) return;
 	later = window.setTimeout(() => {
 		later = undefined;
@@ -136,26 +140,30 @@ function useSeed(): void {
 	const s = useModel(store);
 	useEffect(() => {
 		world.setPlaces(s.agents.map((a) => ({ id: a.id, main: a.main, color: a.color, mode: a.mode, description: a.description })));
-		// What each agent has, by name: its MCP servers, skills, sources and schedules. Asked again below when it may have changed.
-		let gone = false;
-		for (const id of holdings.keys()) if (!s.agents.some((a) => a.id === id)) holdings.delete(id);
-		void fetchHoldings(
-			s.agents.map((a) => a.id),
-			() => gone,
-		);
-		return () => void (gone = true);
+		for (const id of holdings.keys()) if (!world.places.has(id)) holdings.delete(id);
+		stale.holdings = stale.conversations = true;
 	}, [s.agents]);
 	useEffect(() => {
 		let gone = false;
 		// Another pine (Settings > Environments): what the world knew was about the one before.
-		const which = `${s.remote ?? ""}|${s.home}`;
-		if (seededFor !== undefined && seededFor !== which) world.reset();
+		const which = `${s.service.host ?? ""}\0${s.home ?? ""}`;
+		if (seededFor !== undefined && seededFor !== which) {
+			seededDone = undefined;
+			holdings.clear();
+			world.reset();
+		}
 		seededFor = which;
+		// A slow reply shouldn't let the next poll start a second copy of the same request.
+		const pending = new Set<() => Promise<void>>();
+		const poll = (load: () => Promise<void>) => {
+			if (pending.has(load)) return;
+			pending.add(load);
+			void load().finally(() => pending.delete(load));
+		};
 		void (async () => {
-			const [tasks, sources, asks] = await Promise.all([api.tasks(undefined, 300).catch(() => []), api.sources().catch(() => []), api.approvals().catch(() => [])]);
+			const [tasks, asks] = await Promise.all([api.tasks(undefined, 300).catch(() => []), api.approvals().catch(() => [])]);
 			if (gone) return;
 			world.seed(tasks as any);
-			world.setSources(sources);
 			world.setAsks(asks);
 			seededDone = which;
 			world.touch();
@@ -178,20 +186,20 @@ function useSeed(): void {
 				);
 			announce(read.map((r) => ({ k: "outside" as const, agent: r.agent, ...(world.talks.has(`${r.agent}:${r.session}`) ? { conversation: world.talkId(r.agent, r.session) } : {}) })));
 		};
-		void rooms();
+		poll(rooms);
 		// Each agent's conversations (which is a branch of which, which works in a worktree) and the schedules with
 		// their next time: asked when an event says they may have changed, and now and then.
 		let talked = 0;
 		let timed = 0;
 		let boarded = 0;
 		// What each agent has and which sources there are: asked when an agent's setup tool ended, and now and then for what the owner changed in Settings.
-		let held = Date.now();
+		let held = 0;
 		const holds = () => {
 			held = Date.now();
 			stale.holdings = false;
-			void fetchHoldings([...world.places.keys()], () => gone);
+			return fetchHoldings([...world.places.keys()], () => gone);
 		};
-		stale.holdings = false;
+		poll(holds);
 		// The boards (how many tasks stand how, and which work has one): asked when pine says one changed, and now and then.
 		const boards = async () => {
 			boarded = Date.now();
@@ -220,17 +228,17 @@ function useSeed(): void {
 			const now = working.map((j) => j.id).join(",");
 			const fresh = now !== known;
 			known = now;
-			if (fresh || (working.length && Date.now() - asked > 1500) || Date.now() - asked > 8000) void rooms();
 			const t = Date.now();
-			if (world.places.size && ((stale.conversations && t - talked > 700) || t - talked > 20_000)) void conversations();
+			if (fresh || (working.length && t - asked > 1500) || t - asked > 8000) poll(rooms);
+			if (world.places.size && ((stale.conversations && t - talked > 700) || t - talked > 20_000)) poll(conversations);
 			// A schedule whose time has passed is asked about again: its next time is another.
 			const due = world.schedules.some((s) => s.next !== undefined && s.next - world.skew < t - 1500);
-			if ((stale.schedules && t - timed > 700) || (due && t - timed > 3000) || t - timed > 30_000) void schedules();
-			if ((stale.boards && t - boarded > 500) || t - boarded > 30_000) void boards();
-			if ((stale.holdings && t - held > 500) || t - held > 30_000) holds();
+			if ((stale.schedules && t - timed > 700) || (due && t - timed > 3000) || t - timed > 30_000) poll(schedules);
+			if ((stale.boards && t - boarded > 500) || t - boarded > 30_000) poll(boards);
+			if ((stale.holdings && t - held > 500) || t - held > 30_000) poll(holds);
 		}, 300);
 		return () => ((gone = true), window.clearInterval(id));
-	}, [s.home, s.remote]);
+	}, [s.home, s.service.host]);
 }
 
 // ---- small parts all lenses use --------------------------------------------------------------------------------------
@@ -362,7 +370,7 @@ export function ViewAside() {
 				</>
 			}
 		>
-			<ViewPanel id={id} />
+			<ViewPanel key={`${s.service.host ?? ""}\0${s.home ?? ""}`} id={id} />
 		</SideSheet>
 	);
 }
@@ -474,7 +482,7 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 		return () => void (gone = true);
 	}, [id]);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const f = frame.current;
 		if (!f || !code || !("code" in code)) return;
 		const target = (): ViewTarget | undefined => {
@@ -522,7 +530,7 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 		window.addEventListener("message", onMessage);
 		return () => {
 			unsubscribe();
-			if (pending) window.clearTimeout(pending);
+			if (pending !== undefined) window.clearTimeout(pending);
 			happenings.delete(hear);
 			window.removeEventListener("message", onMessage);
 		};

@@ -109,11 +109,15 @@ export function typesafeSignedIn(cfg: PineConfig): boolean {
 	return fs.existsSync(file) && Boolean((parseEnv(fs.readFileSync(file, "utf8")) as Record<string, string>)[TYPESAFE.keyName]);
 }
 
-/** A decision model as the owner or the main agent proposes it, checked. Returns the entry for pine.json and the lines the owner is shown. */
-export function checkDecision(cfg: PineConfig, input: { name: string; server?: string; url?: string; model?: string; local?: boolean }): { entry: Record<string, unknown>; lines: string[]; needsKey: boolean } {
-	const name = String(input.name ?? "").trim();
+function checkNewName(cfg: PineConfig, name: string): void {
 	if (!NAME.test(name)) throw new Error(`"${name}" is not a usable name: lowercase letters, digits, - and _, starting with a letter (a route names it in ask.model)`);
 	if (Object.hasOwn(cfg.decisions, name)) throw new Error(`there is a decision model "${name}" already. Remove it first to change it`);
+}
+
+/** A decision model as the owner or the main agent proposes it, checked. Returns the entry for pine.json and the lines the owner is shown. */
+export function checkDecision(cfg: PineConfig, input: { name: string; server?: string; url?: string; model?: string; local?: boolean }): { entry: Record<string, unknown>; lines: string[]; needsKey: boolean } {
+	const name = String(input.name ?? "");
+	checkNewName(cfg, name);
 	if (!input.server === !input.url) throw new Error('give "server" (a model server pine has, such as studio, or "typesafe" for TypeSafe) or "url" (another server that speaks TypeSafe\'s API), one of them');
 	if (input.model !== undefined && !MODEL.test(String(input.model))) throw new Error(`"${input.model}" is not a model name, such as decider or jev-latest`);
 	if (input.server === "typesafe") {
@@ -122,8 +126,9 @@ export function checkDecision(cfg: PineConfig, input: { name: string; server?: s
 	}
 	if (!input.model) throw new Error('"model" is needed: the server\'s name for the decision model, e.g. "decider"');
 	if (input.server) {
-		const found = listModelServers(cfg.home).find((s) => s.name === input.server);
-		if (!found) throw new Error(`there is no model server "${input.server}". ${listModelServers(cfg.home).map((s) => s.name).join(", ") || "There is none"}, or "typesafe" for TypeSafe`);
+		const servers = listModelServers(cfg.home);
+		const found = servers.find((s) => s.name === input.server);
+		if (!found) throw new Error(`there is no model server "${input.server}". ${servers.map((s) => s.name).join(", ") || "There is none"}, or "typesafe" for TypeSafe`);
 		return { entry: { server: input.server, model: input.model }, lines: [`the decision model "${name}": the model ${input.model} of the model server ${input.server}`, `what a route asks it about (the event's data) goes to ${new URL(found.baseUrl).host}, with that server's key`], needsKey: false };
 	}
 	let url: URL;
@@ -144,11 +149,13 @@ export function checkDecision(cfg: PineConfig, input: { name: string; server?: s
 	};
 }
 
-/** The name in .env of a key for a decision model at an address of its own. */
-export const decisionKeyName = (name: string) => `PINE_DECISION_${name.replace(/[^A-Za-z0-9]+/g, "_").toUpperCase()}_KEY`;
+// Older versions collapsed runs of punctuation to one underscore. Double underscores keep new names distinct from those too.
+const legacyKeyName = (name: string) => `PINE_DECISION_${name.replace(/[^A-Za-z0-9]+/g, "_").toUpperCase()}_KEY`;
+export const decisionKeyName = (name: string) => `PINE_DECISION_${name.toUpperCase().replaceAll("_", "__U").replaceAll("-", "__D")}_KEY`;
 
 /** Write a checked decision model into pine.json (its key, if any, into .env) and take it over. If the configuration does not load with it, the file is as it was. */
 export function addDecision(cfg: PineConfig, name: string, entry: Record<string, unknown>, key?: string): DecisionModel {
+	checkNewName(cfg, name);
 	const file = path.join(cfg.home, "pine.json");
 	const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
 	const keyVar = key ? decisionKeyName(name) : undefined;
@@ -183,18 +190,28 @@ export function removeDecision(cfg: PineConfig, name: string): boolean {
 	const users = usersOf(cfg, name);
 	if (users.length) throw new Error(`the route${users.length === 1 ? "" : "s"} ${users.join(", ")} ask${users.length === 1 ? "s" : ""} "${name}". Remove ${users.length === 1 ? "it" : "them"} first`);
 	let found = false;
+	const removedKeys: string[] = [];
 	editJson(path.join(cfg.home, "pine.json"), (raw) => {
-		if (raw.decisions?.[name]) {
+		const references = new Set<string>();
+		if (raw.decisions && Object.hasOwn(raw.decisions, name)) {
+			references.add(raw.decisions[name]?.key);
 			delete raw.decisions[name];
 			found = true;
 			if (!Object.keys(raw.decisions).length) delete raw.decisions;
 		}
 		if (raw.sources?.[name]?.type === "typesafe") {
+			references.add(raw.sources[name].key);
 			delete raw.sources[name];
 			found = true;
 		}
+		// A second decision model may still refer to the same legacy key.
+		const remaining = JSON.stringify(raw);
+		for (const key of new Set([decisionKeyName(name), legacyKeyName(name)])) {
+			const ref = `\${${key}}`;
+			if (references.has(ref) && !remaining.includes(ref)) removedKeys.push(key);
+		}
 	});
-	unsetEnv(cfg.home, [decisionKeyName(name)]);
+	unsetEnv(cfg.home, removedKeys);
 	delete cfg.decisions[name];
 	return found;
 }
@@ -203,5 +220,8 @@ export function removeDecision(cfg: PineConfig, name: string): boolean {
 export function decisionsText(cfg: PineConfig): string {
 	const all = Object.entries(cfg.decisions);
 	if (!all.length) return "No decision models. A route with typed questions needs one. The main agent adds one with add_decision_model: a model a model server of pine's serves (such as Pinecone), or TypeSafe's Jev (sign_in typesafe first).";
-	return all.map(([name, d]) => `- ${name}: ${d.model}, ${whereIs(d)}${usersOf(cfg, name).length ? ` · asked by the routes ${usersOf(cfg, name).join(", ")}` : ""}`).join("\n");
+	return all.map(([name, d]) => {
+		const users = usersOf(cfg, name);
+		return `- ${name}: ${d.model}, ${whereIs(d)}${users.length ? ` · asked by the routes ${users.join(", ")}` : ""}`;
+	}).join("\n");
 }

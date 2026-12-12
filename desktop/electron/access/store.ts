@@ -97,6 +97,7 @@ export class AccessStore {
 	private kept: Kept;
 	private vault: Vault;
 	private publicBlob: Buffer;
+	private writing = Promise.resolve();
 
 	private constructor(vault: Vault, kept: Kept) {
 		this.vault = vault;
@@ -114,7 +115,7 @@ export class AccessStore {
 			return new AccessStore(vault, { hostKey: kept.hostKey, devices: Array.isArray(kept.devices) ? kept.devices : [], ...(typeof kept.relayPassword === "string" && kept.relayPassword ? { relayPassword: kept.relayPassword } : {}) });
 		}
 		const store = new AccessStore(vault, { hostKey: newEd25519Key().private, devices: [] });
-		await store.write();
+		await vault.save(JSON.stringify(store.kept));
 		return store;
 	}
 
@@ -144,26 +145,24 @@ export class AccessStore {
 		if (algorithmOf(key) !== ED25519) throw new Error("Only an Ed25519 key can be paired.");
 		const id = keyId(key);
 		const device: Device = { id, key: key.toString("base64"), name: cleanName(name), paired: now.toISOString() };
-		this.kept.devices = [...this.kept.devices.filter((d) => d.id !== id), device];
-		await this.write();
+		await this.update((kept) => ({ ...kept, devices: [...kept.devices.filter((d) => d.id !== id), device] }));
 		return { ...device };
 	}
 
 	/** Forgets a device. Its live sessions are the server's to cut (`AccessServer.cut`). */
 	async remove(id: string): Promise<boolean> {
-		const before = this.kept.devices.length;
-		this.kept.devices = this.kept.devices.filter((d) => d.id !== id);
-		if (this.kept.devices.length === before) return false;
-		await this.write();
-		return true;
+		return this.update((kept) => {
+			const devices = kept.devices.filter((d) => d.id !== id);
+			return devices.length === kept.devices.length ? kept : { ...kept, devices };
+		});
 	}
 
 	/** Notes when a device was last connected. */
 	async seen(id: string, when = new Date()): Promise<void> {
-		const device = this.kept.devices.find((d) => d.id === id);
-		if (!device) return;
-		device.seen = when.toISOString();
-		await this.write();
+		await this.update((kept) => {
+			if (!kept.devices.some((d) => d.id === id)) return kept;
+			return { ...kept, devices: kept.devices.map((d) => (d.id === id ? { ...d, seen: when.toISOString() } : d)) };
+		});
 	}
 
 	/** The relay server's password, when one is kept. */
@@ -173,13 +172,21 @@ export class AccessStore {
 
 	/** Keeps the relay server's password, or forgets it (`undefined` or empty). */
 	async setRelayPassword(password: string | undefined): Promise<void> {
-		if ((password || undefined) === this.kept.relayPassword) return;
-		if (password) this.kept.relayPassword = password;
-		else delete this.kept.relayPassword;
-		await this.write();
+		const relayPassword = password || undefined;
+		await this.update((kept) => (relayPassword === kept.relayPassword ? kept : { ...kept, relayPassword }));
 	}
 
-	private write(): Promise<void> {
-		return this.vault.save(JSON.stringify(this.kept));
+	// Both hosts share this store. Publish a change only after the vault accepted it, and base
+	// the next write on the last successful one, even when a previous save failed.
+	private update(change: (kept: Kept) => Kept): Promise<boolean> {
+		const saved = this.writing.then(async () => {
+			const next = change(this.kept);
+			if (next === this.kept) return false;
+			await this.vault.save(JSON.stringify(next));
+			this.kept = next;
+			return true;
+		});
+		this.writing = saved.then(() => {}, () => {});
+		return saved;
 	}
 }

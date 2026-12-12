@@ -141,8 +141,8 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 	}
 	let done = false;
 	let stream: ChannelStream | undefined;
-	// Every channel is closed with the connection: one left open keeps Node's event loop alive.
-	const channels: DataChannel[] = [];
+	// Reserve the one channel before it opens. Rejected channels need not stay alive with the peer.
+	let taken: DataChannel | undefined;
 	let resolveClosed!: () => void;
 	const closed = new Promise<void>((r) => (resolveClosed = r));
 	let resolveChannel!: (s: Duplex) => void;
@@ -157,12 +157,7 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 		clearTimeout(timer);
 		rejectChannel(new Error(why ?? "the connection closed before the channel opened"));
 		stream?.gone();
-		try {
-			for (const dc of channels) dc.close();
-			pc.close();
-		} catch {
-			// already closed
-		}
+		closePeer(pc, taken);
 		live--;
 		release(ndc);
 		resolveClosed();
@@ -170,13 +165,13 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 	const timer = setTimeout(() => close("no ssh channel opened in time"), options.timeoutMs ?? 30_000);
 
 	const take = (dc: DataChannel) => {
-		channels.push(dc);
-		if (dc.getLabel() !== LABEL || stream) {
+		if (done || taken || dc.getLabel() !== LABEL) {
 			dc.close();
 			return;
 		}
+		taken = dc;
 		const open = () => {
-			if (done) return;
+			if (done || stream) return;
 			clearTimeout(timer);
 			stream = new ChannelStream(dc, () => close());
 			resolveChannel(stream);
@@ -192,10 +187,15 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 	});
 	if (label === undefined) pc.onDataChannel(take);
 	else {
-		const dc = pc.createDataChannel(label);
-		// A channel of another name (a test's) is opened and nothing else: the other side refuses it.
-		if (label === LABEL) take(dc);
-		else channels.push(dc);
+		try {
+			const dc = pc.createDataChannel(label);
+			// A channel of another name (a test's) is opened and nothing else: the other side refuses it.
+			if (label === LABEL) take(dc);
+			else taken = dc;
+		} catch (e) {
+			close();
+			throw e;
+		}
 	}
 
 	return {
@@ -219,6 +219,16 @@ function start(options: PeerOptions, label: string | undefined): Peer {
 		close: () => close(),
 		closed,
 	};
+}
+
+// The channel must close first, but an already closed channel must not strand the connection.
+function closePeer(pc: PeerConnection, dc?: DataChannel): void {
+	try {
+		dc?.close();
+	} catch {}
+	try {
+		pc.close();
+	} catch {}
 }
 
 /**
@@ -290,11 +300,10 @@ export async function tryRelay(relay: RelayServer, ms = 5000): Promise<RelayTry>
 				try {
 					pc.onLocalCandidate(() => {});
 					pc.onGatheringStateChange(() => {});
-					dc?.close();
-					pc.close();
 				} catch {
 					// already closed
 				}
+				closePeer(pc, dc);
 				live--;
 				release(ndc);
 				resolve(result);
@@ -406,8 +415,10 @@ class ChannelStream extends Duplex {
 	/** The writer is done: what waits in the channel is sent first, then the connection closes. */
 	override _final(callback: () => void) {
 		const finish = () => (this.#onGone(), callback());
-		if (this.#over || this.#dc.bufferedAmount() === 0) return finish();
+		if (this.#over) return finish();
+		// Arm the notification before checking the amount: the native sender drains concurrently.
 		this.#dc.setBufferedAmountLowThreshold(0);
+		if (this.#dc.bufferedAmount() === 0) return finish();
 		this.#waiting = finish;
 	}
 

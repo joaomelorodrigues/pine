@@ -294,13 +294,16 @@ export class Boards {
 	}
 
 	/** The tasks an open task still waits for: those named in `after` that are not done. */
-	waitsFor(item: BoardItem): number[] {
-		return item.after.filter((id) => this.item(id)?.state !== "done" && this.item(id) !== undefined);
+	waitsFor(item: BoardItem, byId?: ReadonlyMap<number, BoardItem>): number[] {
+		return item.after.filter((id) => {
+			const dependency = byId ? byId.get(id) : this.item(id);
+			return dependency && dependency.state !== "done";
+		});
 	}
 
 	/** Whether a task can be taken now. */
-	ready(item: BoardItem): boolean {
-		return item.kind === "task" && item.state === "open" && !this.waitsFor(item).length;
+	ready(item: BoardItem, byId?: ReadonlyMap<number, BoardItem>): boolean {
+		return item.kind === "task" && item.state === "open" && !this.waitsFor(item, byId).length;
 	}
 
 	/**
@@ -319,7 +322,9 @@ export class Boards {
 			if (waits.length) return `task #${item.id} waits for ${waits.map((w) => `#${w}`).join(", ")}, which ${waits.length === 1 ? "is" : "are"} not done yet`;
 			if (o.from && !o.from(item)) return `task #${item.id} cannot be taken by this run`;
 		} else {
-			item = this.items(board.id, { kind: "task" }).find((t) => this.ready(t) && (o.from?.(t) ?? true));
+			const tasks = this.items(board.id, { kind: "task" });
+			const byId = new Map(tasks.map((t) => [t.id, t]));
+			item = tasks.find((t) => this.ready(t, byId) && (o.from?.(t) ?? true));
 			if (!item) return "no task on this board is ready to be taken";
 		}
 		const now = Date.now();

@@ -1,15 +1,13 @@
-import fs from "node:fs";
-import path from "node:path";
 import { SocketModeClient } from "@slack/socket-mode";
 import { LogLevel, WebAPIHTTPError, WebAPIPlatformError, WebAPIRateLimitedError, WebClient } from "@slack/web-api";
 import type { FetchFunction, Logger, WebClientOptions } from "@slack/web-api";
 import { Type } from "typebox";
 import { Agent, fetch, FormData as Multipart } from "undici";
-import { fileName, keepFiles, type Mail, type MailFile, pruneFiles } from "../mime.ts";
+import { fileName, keepFiles, type MailFile, receivedBytes, receivedDir } from "../mime.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { errText } from "../util.ts";
-import { capped, clip, shown } from "../watching.ts";
+import { capped, clip, pause, shown } from "../watching.ts";
 import { guardFor, type Held, hold, keywordIn, listOf, ownServer, Plain, word } from "./stream.ts";
 
 /**
@@ -118,12 +116,20 @@ const KIND_OF: Record<string, string> = {
 const CHANGED: Record<string, string> = { created: "created", rename: "renamed", archive: "archived", unarchive: "unarchived", deleted: "deleted" };
 
 // An id is capitals and digits with a digit in it. A channel's name is written small, so the two are told apart.
-const id = (first: string) => (x: string) => new RegExp(`^[${first}][A-Z0-9]{2,20}$`).test(x) && /\d/.test(x);
+const id = (first: string) => {
+	const pattern = new RegExp(`^[${first}][A-Z0-9]{2,20}$`);
+	return (x: string) => pattern.test(x) && /\d/.test(x);
+};
 const isChannel = id("CGD");
 const isUser = id("UW");
 const isActor = id("UWB");
 const isGroup = id("S");
 const EVERYBODY = ["here", "channel", "everyone"];
+const stampOf = (v: unknown, key: string) => {
+	const stamp = String(v);
+	if (!/^\d{1,12}\.\d{1,9}$/.test(stamp)) throw new Error(`"${key}" is the ts of a message, as the event had it: "1712345678.000100"`);
+	return stamp;
+};
 const channelName = (x: string) => x.replace(/^#/, "").toLowerCase();
 const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
 const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
@@ -185,12 +191,12 @@ export const type: SourceType = {
 		const nowhere = l.sendTo.filter((x) => !isChannel(x) && !isUser(x));
 		// The one list that says where an agent may write: a name can be given to another channel tomorrow, an id cannot.
 		if (nowhere.length) throw new Error(`"sendTo" takes ids, not names: ${nowhere.join(", ")} is not one. It says where the agent may write, and a name can come to mean another place. A channel's id starts with C (or G, D) and is at the end of the channel's link. ${person}`);
-		const unknown = l.events.filter((k) => !KINDS[k]);
+		const unknown = l.events.filter((k) => !Object.hasOwn(KINDS, k));
 		if (unknown.length) throw new Error(`"events" takes ${Object.keys(KINDS).join(", ")}: ${unknown.join(", ")} is not one of them`);
 		if (!l.events.length) throw new Error(`"events" is empty, so nothing would be reported. It takes ${Object.keys(KINDS).join(", ")}; leave it out for messages`);
 		if (o.perMinute !== undefined && !(o.perMinute >= 1 && o.perMinute <= 600)) throw new Error('"perMinute" is a number from 1 to 600');
-		for (const key of ["maxMb", "keepDays"]) if (o[key] !== undefined && !(Number(o[key]) > 0)) throw new Error(`"${key}" must be a number above 0`);
-		if (o.maxMb !== undefined && o.maxMb > 50) throw new Error('"maxMb" is at most 50');
+		receivedBytes(o.maxMb);
+		if (o.keepDays !== undefined && !(Number(o.keepDays) > 0)) throw new Error('"keepDays" must be a number above 0');
 		if (o.context !== undefined && !(Number.isInteger(o.context) && o.context >= 0 && o.context <= 10)) throw new Error('"context" is a whole number from 0 to 10');
 
 		const who = (x: string) => (x === "me" ? "the account the token belongs to" : x);
@@ -350,24 +356,12 @@ export default async function slack(source: SourceApi): Promise<void> {
 	const bots = o.bots === true;
 	const perMinute = Math.min(Math.max(1, Number(o.perMinute ?? 60)), 600);
 	const cap = capped(perMinute);
-	const maxBytes = Math.min(Number(o.maxMb ?? 10), 50) * 1024 * 1024;
-	// How long fetched files are kept is the owner's cleanup setting, unless this source says its own (`keepDays`).
-	const keepMs = () => source.keepMs();
+	const maxBytes = receivedBytes(o.maxMb);
 	if (!token && [...mentions, ...from, ...ignore].includes("me")) throw new Error('"me" is the account the token belongs to, and this source has no token. Set it up again and name "token" in "ask", or write the user id instead of "me"');
 	if (!token && byName.length) throw new Error(`a channel given by name (${byName.join(", ")}) has to be looked up, and this source has no token for that. Set it up again and name "token" in "ask", or give the channel's id`);
 
 	const stop = new AbortController();
-	const rest = (ms: number) =>
-		new Promise<void>((resolve) => {
-			if (stop.signal.aborted) return resolve();
-			const done = () => {
-				clearTimeout(t);
-				stop.signal.removeEventListener("abort", done);
-				resolve();
-			};
-			const t = setTimeout(done, ms);
-			stop.signal.addEventListener("abort", done, { once: true });
-		});
+	const rest = (ms: number) => pause(ms, stop.signal);
 
 	// ---- the connections ---------------------------------------------------------------------------
 	// A server of the owner's own on this machine is reached as it is. Slack itself, and whatever address it hands out, has to be on the public internet.
@@ -439,6 +433,11 @@ export default async function slack(source: SourceApi): Promise<void> {
 	// ---- names -----------------------------------------------------------------------------------
 	// Looked up once each. One that Slack will not give (a scope the app lacks) is not asked for again.
 	const names = new Map<string, string | null>();
+	const cacheName = (key: string, name: unknown) => {
+		// Events can supply names even without a Web API token.
+		if (names.size >= 2000 && !names.has(key)) names.clear();
+		names.set(key, name ? clip(String(name), 80) : null);
+	};
 	/**
 	 * The direct conversation with each person, as far as it is known: seen when they wrote, or asked of
 	 * Slack once. Kept, because asking needs a permission (im:write) that an app which only listens need not have.
@@ -466,17 +465,16 @@ export default async function slack(source: SourceApi): Promise<void> {
 		const key = `${kind}:${which}`;
 		// (A name an event brought along is known without asking, also to a source without a token.)
 		if (which && web && !names.has(key)) {
-			if (names.size > 2000) names.clear();
 			try {
 				let name: unknown;
 				if (kind === "user") {
 					const u = (await call(() => web.users.info({ user: which }))).user;
 					name = u?.real_name || u?.profile?.display_name || u?.name;
 				} else name = (await call(() => web.conversations.info({ channel: which }))).channel?.name;
-				names.set(key, name ? clip(String(name), 80) : null);
+				cacheName(key, name);
 			} catch (e) {
 				// What failed for the moment (no network, "slow down") is asked again with the next message.
-				if (e instanceof WebAPIPlatformError && !PASSING.includes(e.data.error)) names.set(key, null);
+				if (e instanceof WebAPIPlatformError && !PASSING.includes(e.data.error)) cacheName(key, null);
 				source.log.debug(`no name for ${word(which)}`, reason(e, `${kind === "user" ? "users" : "conversations"}.info`));
 			}
 		}
@@ -513,7 +511,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 							const name = String(c.name ?? "").toLowerCase();
 							if (!c.id || !missing.delete(name)) continue;
 							channels.add(c.id);
-							names.set(`channel:${c.id}`, clip(name, 80));
+							cacheName(`channel:${c.id}`, name);
 						}
 						cursor = String(got.response_metadata?.next_cursor ?? "");
 						if (!cursor) break;
@@ -588,7 +586,8 @@ export default async function slack(source: SourceApi): Promise<void> {
 			const res: any = await call(() => web.conversations.replies({ channel, ts: thread, limit: 100 }));
 			const before = list(res.messages).filter((m) => Number(m?.ts) < Number(ts)).sort((a, b) => Number(a.ts) - Number(b.ts));
 			const first = before.find((m) => String(m.ts) === thread);
-			const picked = [...(first ? [first] : []), ...before.filter((m) => m !== first).slice(-(around - (first ? 1 : 0)) || before.length)].slice(0, around);
+			const picked = before.slice(-around);
+			if (first && !picked.includes(first)) picked[0] = first;
 			const out: Array<Awaited<ReturnType<typeof said>>> = [];
 			for (const m of picked) out.push(await said(m, 600));
 			return out.length ? out : undefined;
@@ -600,15 +599,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 	};
 
 	// ---- the files of a message ----------------------------------------------------------------------
-	const dir = path.join(source.dataDir, "files");
-	let pruner: NodeJS.Timeout | undefined;
-	if (token) {
-		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-		source.media(dir);
-		pruneFiles(dir, keepMs());
-		pruner = setInterval(() => pruneFiles(dir, keepMs()), 6 * 3_600_000);
-		pruner.unref?.();
-	}
+	const dir = token ? receivedDir(source) : undefined;
 	const fromSlack = (at: URL) => (real ? at.protocol === "https:" && at.hostname === FILES : at.protocol === api.protocol && at.host === api.host);
 	/** One file of a message: what it is, and its bytes when they could be had. Nothing a message says decides where it is fetched from. */
 	const fetched = async (f: any): Promise<MailFile> => {
@@ -758,9 +749,13 @@ export default async function slack(source: SourceApi): Promise<void> {
 			if (edit) return out("edited", { text, ...(before !== undefined ? { previous: clip(await worded(before)) } : {}), user, ...who, ...place, ts: String(now.ts ?? ""), ...reasons, ...why }, dropped);
 			const inThread = m.thread_ts && m.thread_ts !== m.ts;
 			const context = inThread ? await earlier(channel, String(m.thread_ts), String(m.ts ?? "")) : undefined;
-			const got: MailFile[] = [];
-			for (const f of list(m.files).slice(0, 10)) got.push(await fetched(f));
-			const kept = got.length ? keepFiles(dir, { attachments: got } as unknown as Mail) : undefined;
+			// Keep one file at a time rather than holding up to ten full downloads in memory.
+			let kept: ReturnType<typeof keepFiles> | undefined;
+			for (const f of list(m.files).slice(0, 10)) {
+				const file = await fetched(f);
+				if (stop.signal.aborted) return;
+				kept = keepFiles(dir, { attachments: [file] }, kept);
+			}
 			out(
 				"message",
 				{
@@ -788,14 +783,17 @@ export default async function slack(source: SourceApi): Promise<void> {
 		const t = String(e.type);
 		const kind = KIND_OF[t] ?? "other";
 		// A new name is the channel's name from here on, whether or not such changes are reported: in its turn, not before what was written earlier.
-		if (/_rename$/.test(t) && typeof e.channel?.id === "string" && typeof e.channel.name === "string" && e.channel.name) queue = queue.then(() => void names.set(`channel:${e.channel.id}`, clip(e.channel.name, 80)));
+		if (/_rename$/.test(t) && typeof e.channel?.id === "string" && typeof e.channel.name === "string" && e.channel.name) {
+			const { id, name } = e.channel;
+			queue = queue.then(() => cacheName(`channel:${id}`, name));
+		}
 		if (!events.has(kind)) return;
 		const text = (v: unknown) => (typeof v === "string" ? v : "");
 		if (kind === "reaction") {
 			if (e.item?.type !== "message") return;
 			const [user, channel, ts, reaction] = [text(e.user), text(e.item.channel), text(e.item.ts), clip(text(e.reaction), 100)];
 			// The emoji the agent put there itself comes back as an event like anybody's.
-			if ((self.bot && user === me) || sent.delete(`${channel}:${ts}:${reaction}`)) return;
+			if (user === me && (self.bot || sent.delete(`${channel}:${ts}:${reaction}`))) return;
 			if (!counts({ user, channel, dm: placeOf(channel).dm })) return;
 			const author = text(e.item_user);
 			later(async (dropped) => out("reaction", { reaction, added: t === "reaction_added", user, ...(await nameAs("user", user)), channel, ...(await nameAs("channel", channel)), ts, ...(author ? { author, ...(await nameAs("author", author)) } : {}) }, dropped));
@@ -806,7 +804,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 			later(async (dropped) => {
 				// Somebody new to the workspace comes with their name.
 				const called = text(e.user?.real_name) || text(e.user?.name);
-				if (called && !names.get(`user:${user}`)) names.set(`user:${user}`, clip(called, 80));
+				if (called && !names.get(`user:${user}`)) cacheName(`user:${user}`, called);
 				out(t === "member_left_channel" ? "left" : "joined", { user, ...(await nameAs("user", user)), ...(channel ? { channel, ...(await nameAs("channel", channel)) } : {}) }, dropped);
 			});
 		} else if (kind === "channel") {
@@ -815,7 +813,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 			if (!channel || !what || !counts({ user: text(e.user) || text(e.channel?.creator), channel, dm: false })) return;
 			later(async (dropped) => {
 				// A channel that was just made comes with its name.
-				if (typeof e.channel?.name === "string" && e.channel.name) names.set(`channel:${channel}`, clip(e.channel.name, 80));
+				if (typeof e.channel?.name === "string" && e.channel.name) cacheName(`channel:${channel}`, e.channel.name);
 				out("channel", { what, channel, ...(what === "deleted" && !names.get(`channel:${channel}`) ? {} : await nameAs("channel", channel)) }, dropped);
 			});
 		} else if (kind === "pin") {
@@ -928,6 +926,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 	 * quietly, in the conversations the source knows without asking.
 	 */
 	const catchUp = async (since: number, until: number) => {
+		if (stop.signal.aborted) return;
 		const long = until - since >= pace.quiet;
 		const missing: string[] = [];
 		const gathered: any[] = [];
@@ -956,6 +955,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 							cursor = String(got.response_metadata?.next_cursor ?? "");
 							if (!cursor) break;
 						}
+						if (cursor) missing.push(`Slack had more ${p.what} than the source could list`);
 					} catch (e) {
 						if (stop.signal.aborted) return;
 						const lacks = e instanceof WebAPIPlatformError && e.data.error === "missing_scope";
@@ -967,6 +967,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 			const all = [...places].slice(0, long ? MOST : NEAR);
 			if (long && places.size > all.length) missing.push(`${places.size - all.length} more ${plural(places.size - all.length, "conversation")} were not looked at: ${MOST} is the most at once`);
 			let flooded = 0;
+			let partialThreads = false;
 			/** What was written in one conversation since: its messages, and the answers in the threads among its last messages. */
 			const read = async (channel: string, type: string) => {
 				const got: any[] = [];
@@ -977,7 +978,10 @@ export default async function slack(source: SourceApi): Promise<void> {
 					const batch = list(res.messages);
 					for (const m of batch) {
 						if (Number(m?.ts) > oldest) got.push(m);
-						if (Number(m?.latest_reply) > oldest && threads.size < 10) threads.add(String(m.ts));
+						if (Number(m?.latest_reply) > oldest) {
+							if (threads.size < 10) threads.add(String(m.ts));
+							else partialThreads = true;
+						}
 					}
 					if (!res.has_more || !batch.length || batch.some((m) => !(Number(m?.ts) > oldest))) break;
 					if (page >= 3) {
@@ -988,6 +992,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 				}
 				for (const ts of threads) {
 					const res: any = await call(() => web.conversations.replies({ channel, ts, oldest: oldest.toFixed(6), limit: 100 }));
+					if (res.has_more || res.response_metadata?.next_cursor) partialThreads = true;
 					got.push(...list(res.messages).filter((m) => String(m?.ts) !== ts && Number(m?.ts) > oldest));
 				}
 				return got.map((m) => ({ ...m, type: "message", channel, ...(type ? { channel_type: type } : {}) }));
@@ -1030,6 +1035,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 			}
 			for (const [kind, n] of closed) missing.push(`${n} ${n === 1 ? kind.what.replace(/s$/, "") : kind.what} could not be read (the app lacks the scope ${kind.reads})`);
 			for (const [why, n] of failed) missing.push(`${n} ${plural(n, "conversation")} could not be read (${why})`);
+			if (partialThreads) missing.push("some thread replies were left out: the source checks up to 10 threads per conversation and one page of replies per thread");
 			if (flooded) missing.push(`in ${flooded} ${plural(flooded, "conversation")} more was written than the last ${PAGE * 4} messages, and the older ones were not looked at`);
 		}
 		if (stop.signal.aborted) return;
@@ -1088,7 +1094,6 @@ export default async function slack(source: SourceApi): Promise<void> {
 		if (beat) lives();
 		away();
 		stop.abort();
-		clearInterval(pruner);
 		await leave();
 		await local?.close().catch(() => {});
 	});
@@ -1119,6 +1124,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 				throw e;
 			}
 			if (calm > Date.now()) await rest(calm - Date.now());
+			if (signal.aborted || stop.signal.aborted) return;
 			closing = "";
 			stale = "";
 			let trouble: unknown;
@@ -1141,6 +1147,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 				} finally {
 					clearTimeout(greeted);
 				}
+				if (signal.aborted || stop.signal.aborted) return;
 				up();
 				back();
 				await gone;
@@ -1196,10 +1203,6 @@ export default async function slack(source: SourceApi): Promise<void> {
 	source.onRead(async (q) => {
 		if (!web) throw new Error('this source has no bot or user token, so it cannot read what was written earlier. Your owner sets it up again and names "token" in "ask"');
 		if (!history) throw new Error('this source was set up not to read what was written earlier ("history": false). Tell your owner if you need it');
-		const stampOf = (v: unknown, key: string) => {
-			if (!/^\d{1,12}\.\d{1,9}$/.test(String(v))) throw new Error(`"${key}" is the ts of a message, as an event had it: "1712345678.000100"`);
-			return String(v);
-		};
 		let channel = String(q.channel ?? "").trim().replace(/^[#@]/, "");
 		if (!channel) throw new Error('say where: {"channel": "..."} with the "channel" of an event (it starts with C, G or D), and "thread" for a thread');
 		// The conversation with one person, named by the person.
@@ -1281,14 +1284,10 @@ export default async function slack(source: SourceApi): Promise<void> {
 			if (!theirs) throw new Error(`"${target}" is not a ${isUser(target) ? "person" : "channel"} this source may send to (${sendTo.join(", ")})`);
 		}
 		const there = isUser(target) ? `${target} on Slack, directly` : `the Slack channel ${channel}`;
-		const stamp = (v: unknown, key: string) => {
-			if (!/^\d{1,12}\.\d{1,9}$/.test(String(v))) throw new Error(`"${key}" is the ts of a message, as the event had it: "1712345678.000100"`);
-			return String(v);
-		};
 		if (message.react !== undefined) {
 			const name = String(message.react).trim().replace(/^:|:$/g, "").toLowerCase();
 			if (!/^[\p{L}\p{N}_+'-]{1,80}(::skin-tone-[2-6])?$/u.test(name)) throw new Error('"react" is the name of an emoji as Slack writes it between colons: "eyes", "white_check_mark", "+1"');
-			const ts = stamp(message.ts, "ts");
+			const ts = stampOf(message.ts, "ts");
 			remember(`${channel}:${ts}:${name}`);
 			try {
 				await call(() => web.reactions.add({ channel, timestamp: ts, name }));
@@ -1300,7 +1299,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 		}
 		// "@channel" and its kind would call on everybody there. What an agent writes says it and calls on nobody.
 		const text = String(message.text ?? "").trim().replace(/<!(channel|here|everyone)(?:\|[^>]*)?>/g, "@$1");
-		const thread = message.thread === undefined || message.thread === "" ? undefined : stamp(message.thread, "thread");
+		const thread = message.thread === undefined || message.thread === "" ? undefined : stampOf(message.thread, "thread");
 		const file = message.file as { name: string; mime: string; bytes: Buffer } | undefined;
 		if (file && Buffer.isBuffer(file.bytes)) {
 			const filename = fileName(String(file.name ?? ""), "file");

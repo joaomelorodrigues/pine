@@ -68,18 +68,21 @@ const NO_SCRIPTS = "--ignore-scripts";
 export const storeDir = (cfg: PineConfig, agent?: AgentConfig) => path.join(agent ? agent.dir : cfg.home, "packages");
 const settingsFile = (store: string) => path.join(store, "settings.json");
 
-function readSettings(store: string): { packages: any[]; [k: string]: any } {
+function readSettings(store: string, forUpdate = false): { packages: any[]; [k: string]: any } {
 	try {
 		const json = JSON.parse(fs.readFileSync(settingsFile(store), "utf8"));
-		return { ...json, packages: Array.isArray(json.packages) ? json.packages : [] };
-	} catch {
+		if (!json || typeof json !== "object" || Array.isArray(json) || (json.packages !== undefined && !Array.isArray(json.packages))) throw new Error("Expected a JSON object with a list of packages.");
+		return { ...json, packages: json.packages ?? [] };
+	} catch (e) {
+		// Discovery is best-effort. An install must never overwrite unreadable settings.
+		if (forUpdate && (e as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`Fix ${settingsFile(store)} before changing extensions: ${errText(e)}`);
 		return { packages: [] };
 	}
 }
 
 function writeSettings(store: string, change: (json: { packages: any[]; [k: string]: any }) => void): void {
 	fs.mkdirSync(store, { recursive: true, mode: 0o700 });
-	const json = readSettings(store);
+	const json = readSettings(store, true);
 	change(json);
 	const tmp = `${settingsFile(store)}.${process.pid}.tmp`;
 	fs.writeFileSync(tmp, `${JSON.stringify(json, null, 2)}\n`, { mode: 0o600 });
@@ -285,19 +288,26 @@ const oneAtATime = <T>(work: () => Promise<T>): Promise<T> => {
 	return next;
 };
 
-const cache = new Map<string, Promise<ExtensionInfo[]>>();
+// A removed agent or a discarded configuration must not keep a package index alive.
+const cache = new WeakMap<PineConfig | AgentConfig, { stamp: string; found: Promise<ExtensionInfo[]> }>();
 
 /** What one of pine's folders holds, each with what it brings. Installs nothing. */
-function inStore(store: string, scope: "global" | "agent", agent?: string): Promise<ExtensionInfo[]> {
-	if (!fs.existsSync(settingsFile(store))) return Promise.resolve([]);
-	const key = `${store}\n${fs.statSync(settingsFile(store)).mtimeMs}`;
-	let found = cache.get(key);
-	if (!found) {
-		found = lookInto(store, scope, agent);
-		for (const k of cache.keys()) if (k.startsWith(`${store}\n`)) cache.delete(k);
-		cache.set(key, found);
-		found.catch(() => cache.delete(key));
+function inStore(cfg: PineConfig, agent?: AgentConfig): Promise<ExtensionInfo[]> {
+	const owner = agent ?? cfg;
+	const store = storeDir(cfg, agent);
+	const st = fs.statSync(settingsFile(store), { throwIfNoEntry: false });
+	if (!st) {
+		cache.delete(owner);
+		return Promise.resolve([]);
 	}
+	const stamp = `${store}:${st.ino}:${st.mtimeMs}:${st.size}`;
+	const cached = cache.get(owner);
+	if (cached?.stamp === stamp) return cached.found;
+	const found = lookInto(store, agent ? "agent" : "global", agent?.id);
+	cache.set(owner, { stamp, found });
+	found.catch(() => {
+		if (cache.get(owner)?.found === found) cache.delete(owner);
+	});
 	return found;
 }
 
@@ -370,10 +380,10 @@ function byHand(file: string, scope: "global" | "agent", agent?: string): Extens
 }
 
 /** Every extension pine loads, for whom, and what each brings. */
-export async function listExtensions(cfg: PineConfig): Promise<ExtensionInfo[]> {
-	const out: ExtensionInfo[] = [...(await inStore(storeDir(cfg), "global")), ...cfg.extensions.map((f) => byHand(f, "global"))];
-	for (const agent of Object.values(cfg.agents)) {
-		out.push(...(await inStore(storeDir(cfg, agent), "agent", agent.id)));
+export async function listExtensions(cfg: PineConfig, only?: AgentConfig): Promise<ExtensionInfo[]> {
+	const out: ExtensionInfo[] = [...(await inStore(cfg)), ...cfg.extensions.map((f) => byHand(f, "global"))];
+	for (const agent of only ? [only] : Object.values(cfg.agents)) {
+		out.push(...(await inStore(cfg, agent)));
 		const own = path.join(agent.dir, "extensions");
 		const loose = fs.existsSync(own) ? fs.readdirSync(own).filter((n) => !n.startsWith(".")).map((n) => path.join(own, n)) : [];
 		for (const f of [...new Set([...loose, ...agent.extensions])]) out.push(byHand(f, "agent", agent.id));
@@ -391,12 +401,13 @@ export async function loadedFor(cfg: PineConfig, agent: AgentConfig): Promise<{ 
 	const stores = [storeDir(cfg), storeDir(cfg, agent)];
 	const extensions: string[] = [];
 	const skills: string[] = [];
-	for (const [i, store] of stores.entries()) {
-		let found: ExtensionInfo[] = [];
+	for (const owner of [undefined, agent]) {
+		let found: ExtensionInfo[];
 		try {
-			found = await inStore(store, i ? "agent" : "global", i ? agent.id : undefined);
+			found = await inStore(cfg, owner);
 		} catch {
 			// A folder that cannot be read costs its extensions, never the session.
+			continue;
 		}
 		for (const x of found) {
 			if (x.problem) continue;
@@ -415,9 +426,9 @@ export async function loadedFor(cfg: PineConfig, agent: AgentConfig): Promise<{ 
 export function install(cfg: PineConfig, proposal: Proposal, agent?: AgentConfig, scripts = false): Promise<ExtensionInfo> {
 	return oneAtATime(async () => {
 		const store = storeDir(cfg, agent);
-		const scope = agent ? "agent" : "global";
-		const same = (source: string) => identity(source) === identity(proposal.source);
-		const before = readSettings(store).packages.map(sourceOf);
+		const proposed = identity(proposal.source);
+		const same = (source: string) => identity(source) === proposed;
+		const before = readSettings(store, true).packages.map(sourceOf);
 		if (before.includes(proposal.source)) throw new Error(`"${proposal.name}" is installed already ${agent ? `for ${agent.id}` : "for all agents"}`);
 		if (proposal.kind === "local") {
 			if (before.some(same)) throw new Error(`an extension named "${path.basename(proposal.source)}" is there already ${agent ? `for ${agent.id}` : "for all agents"}; remove it first`);
@@ -436,7 +447,8 @@ export function install(cfg: PineConfig, proposal: Proposal, agent?: AgentConfig
 		writeSettings(store, (json) => {
 			json.packages = [...json.packages.filter((p) => !same(sourceOf(p))), proposal.source];
 		});
-		const made = (await inStore(store, scope, agent?.id)).find((x) => x.source === proposal.source);
+		cache.delete(agent ?? cfg);
+		const made = (await inStore(cfg, agent)).find((x) => x.source === proposal.source);
 		if (!made) throw new Error(`${proposal.source} was installed and is not found`);
 		return made;
 	});
@@ -456,7 +468,7 @@ function identity(source: string): string {
 export function uninstall(cfg: PineConfig, source: string, agent?: AgentConfig): Promise<void> {
 	return oneAtATime(async () => {
 		const store = storeDir(cfg, agent);
-		if (!readSettings(store).packages.map(sourceOf).includes(source)) throw new Error(`there is no extension "${source}" ${agent ? `of ${agent.id}` : "for all agents"}`);
+		if (!readSettings(store, true).packages.map(sourceOf).includes(source)) throw new Error(`there is no extension "${source}" ${agent ? `of ${agent.id}` : "for all agents"}`);
 		const kind = kindOf(source);
 		if (kind === "local") {
 			const at = path.resolve(store, source);
@@ -471,6 +483,7 @@ export function uninstall(cfg: PineConfig, source: string, agent?: AgentConfig):
 		writeSettings(store, (json) => {
 			json.packages = json.packages.filter((p) => sourceOf(p) !== source);
 		});
+		cache.delete(agent ?? cfg);
 	});
 }
 
@@ -501,7 +514,10 @@ export function inPi(): Array<{ source: string; name: string; version?: string; 
 				out.push({ source, name: about.name ?? git.base.split("/").at(-1)!, version: about.version ?? git.ref, description: about.description, kind });
 			} else {
 				const at = path.resolve(dir, source);
-				if (fs.existsSync(at)) out.push({ source: at, name: describe(at).name ?? path.basename(at), ...describe(at), kind });
+				if (fs.existsSync(at)) {
+					const about = describe(at);
+					out.push({ source: at, ...about, name: about.name ?? path.basename(at), kind });
+				}
 			}
 		} catch {
 			// One pine would not install is not offered.

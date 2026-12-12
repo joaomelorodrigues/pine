@@ -73,19 +73,21 @@ function connect() {
 		return;
 	}
 	port = p;
-	p.onMessage.addListener((m) => void fromHost(m));
+	p.onMessage.addListener((m) => void fromHost(p, m));
 	p.onDisconnect.addListener(() => {
 		const said = chrome.runtime.lastError?.message ?? "";
 		if (port !== p) return;
 		port = undefined;
 		connected = false;
 		why = said;
+		parts.clear();
 		void releaseAll();
 	});
 	send({ ev: "hello", protocol: PROTOCOL, version: chrome.runtime.getManifest().version, agent: navigator.userAgent, browser: brand() });
 }
 
-async function fromHost(m) {
+async function fromHost(source, m) {
+	if (source !== port) return;
 	if (m?.part) {
 		// A message larger than Chrome takes from a host in one piece.
 		const { id, i, n, data } = m.part;
@@ -99,13 +101,17 @@ async function fromHost(m) {
 	}
 	if (m?.ev === "hello") return void hello(m);
 	if (!connected || typeof m?.id !== "number") return;
-	// In the order they came: a command is handed to the tab before anything is waited for.
-	if (m.do === "cdp") return command(m);
-	await ready;
+	// A new host numbers its requests from the start. Never send it a previous host's reply.
+	const reply = (answer) => {
+		if (source === port) send({ id: m.id, ...answer });
+	};
 	try {
-		send({ id: m.id, ...((await request(m)) ?? {}) });
+		// Hand commands to the tab in order, without waiting for storage.
+		if (m.do === "cdp") return reply(await command(source, m));
+		await ready;
+		if (source === port) reply(await request(m));
 	} catch (e) {
-		send({ id: m.id, error: text(e) });
+		reply({ error: text(e) });
 	}
 }
 
@@ -131,28 +137,22 @@ async function hello(m) {
 }
 
 /** One command of the DevTools protocol, to a tab of pine's (or a frame or worker inside one). */
-function command(m) {
-	if (!tabs.has(m.tabId)) return send({ id: m.id, error: "No tab with given id" });
+async function command(source, m) {
+	const room = tabs.get(m.tabId);
+	if (room === undefined) throw new Error("No tab with given id");
 	if (!m.sessionId && STEER.test(m.method)) steer(m.tabId, m.method === "Input.dispatchMouseEvent" ? (m.params ?? {}) : undefined);
 	const target = m.sessionId ? { tabId: m.tabId, sessionId: m.sessionId } : { tabId: m.tabId };
-	if (!m.sessionId && m.method === "Page.captureScreenshot" && worlds.has(m.tabId)) {
-		void (async () => {
-			await maskOverlay(m.tabId, true);
-			try {
-				const result = await chrome.debugger.sendCommand(target, m.method, m.params ?? {});
-				send({ id: m.id, result: result ?? {} });
-			} catch (e) {
-				send({ id: m.id, error: text(e) });
-			} finally {
-				await maskOverlay(m.tabId, false);
-			}
-		})();
-		return;
+	const mask = !m.sessionId && m.method === "Page.captureScreenshot" && worlds.has(m.tabId);
+	if (mask) {
+		await maskOverlay(m.tabId, true);
+		if (port !== source || tabs.get(m.tabId) !== room) throw new Error("No tab with given id");
 	}
-	chrome.debugger.sendCommand(target, m.method, m.params ?? {}).then(
-		(result) => send({ id: m.id, result: result ?? {} }),
-		(e) => send({ id: m.id, error: text(e) }),
-	);
+	try {
+		const result = await chrome.debugger.sendCommand(target, m.method, m.params ?? {});
+		return { result: result ?? {} };
+	} finally {
+		if (mask && port === source && tabs.get(m.tabId) === room) void maskOverlay(m.tabId, false);
+	}
 }
 
 async function request(m) {
@@ -307,6 +307,7 @@ async function releaseAll() {
 function gone(tabId) {
 	glowing.delete(tabId);
 	worlds.delete(tabId);
+	drawing.delete(tabId);
 	if (mine[tabId] !== undefined) {
 		delete mine[tabId];
 		save();
@@ -334,11 +335,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 	if (reason === "canceled_by_user") void chrome.tabs.ungroup(source.tabId).catch(() => {});
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
-	gone(tabId);
-	worlds.delete(tabId);
-	drawing.delete(tabId);
-});
+chrome.tabs.onRemoved.addListener(gone);
 
 // The owner drags a tab into a conversation's group, or out of it.
 chrome.tabs.onUpdated.addListener(async (tabId, change) => {

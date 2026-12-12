@@ -102,11 +102,12 @@ public final class Pines: @unchecked Sendable {
 
 	/** The page has started: it is told the state, and on the first time the machine in use is connected to. */
 	public func ready() {
-		let first = lock.withLock {
-			defer { begun = true }
-			return !begun
+		lock.withLock {
+			guard !closed else { return }
+			let first = !begun
+			begun = true
+			if first && pairingNow == nil { start(inUse) } else { page.service(state()) }
 		}
-		if first && lock.withLock({ pairingNow == nil }) { start(inUse) } else { page.service(state()) }
 	}
 
 	/** Add a machine: host, user@host or user@host:port, with a user, since a phone has no user name of its own. */
@@ -151,7 +152,11 @@ public final class Pines: @unchecked Sendable {
 
 	/** What is kept beside a paired computer of the list; nil for any other machine. */
 	public func paired(_ host: String) -> PairedComputer? {
-		guard case let .paired(id)? = try? listed(host), hosts.contains(host), let entry = pairedEntries()[host] as? [String: Any],
+		hosts.contains(host) ? paired(host, entries: pairedEntries()) : nil
+	}
+
+	private func paired(_ host: String, entries: [String: Any]) -> PairedComputer? {
+		guard let entry = entries[host] as? [String: Any], case let .paired(id)? = try? listed(host),
 			let service = entry["service"] as? String, httpsOrigin(service)?.origin == service else { return nil }
 		let name = (entry["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 		return PairedComputer(id: id, service: service, name: name)
@@ -159,8 +164,9 @@ public final class Pines: @unchecked Sendable {
 
 	/** The names the owner sees for machines, by machine: those paired computers gave (`Prefs.names` of the page). */
 	public var names: [String: String] {
+		let entries = pairedEntries()
 		var out: [String: String] = [:]
-		for host in hosts { if let name = paired(host)?.name { out[host] = name } }
+		for host in hosts { if let name = paired(host, entries: entries)?.name { out[host] = name } }
 		return out
 	}
 
@@ -256,6 +262,7 @@ public final class Pines: @unchecked Sendable {
 	 */
 	public func check() async {
 		let found = lock.withLock { () -> (String, Int, RemoteService?, Bool)? in
+			guard !closed, !Task.isCancelled else { return nil }
 			paused = false
 			guard let host = shown else { return nil }
 			let status = current["status"] as? String
@@ -267,21 +274,23 @@ public final class Pines: @unchecked Sendable {
 		}
 		guard let (host, mine, service, wasReady) = found else { return }
 		if let service, service.isOpen, await answers(service) { return }
-		let next = lock.withLock { () -> (Int, Bool)? in
-			if mine != round { return nil }
+		let next = lock.withLock { () -> Int? in
+			if mine != round || closed || paused || Task.isCancelled { return nil }
 			round += 1
+			let again = round
 			if wasReady {
 				streams[host] = false
 				let wasUp = up
 				up = false
-				return (round, wasUp)
+				if wasUp { page.connection(false) }
+			} else {
+				show(again, Self.starting(host), host)
 			}
-			return (round, false)
+			return again
 		}
-		guard let (again, notifyDown) = next else { return }
-		if notifyDown { page.connection(false) }
-		if !wasReady { show(again, Self.starting(host), host) }
-		await connect(host, again, quiet: wasReady)
+		guard let next else { return }
+		// Once announced, the reconnect belongs to the session. Cancelling a focus check must not strand it in "starting".
+		await Task.detached { await self.connect(host, next, quiet: wasReady) }.value
 	}
 
 	private func start(_ host: String?) {
@@ -300,7 +309,7 @@ public final class Pines: @unchecked Sendable {
 	/** `tries`: attempts in a row that failed for a trouble that may pass, before this one. `quiet`: stay in conversations across passing troubles while reconnecting. */
 	private func connect(_ host: String, _ mine: Int, tries: Int = 0, quiet: Bool = false) async {
 		let h = lock.withLock { () -> HeldRemote? in
-			if closed { return nil }
+			if closed || mine != round { return nil }
 			if let h = held[host] { return h }
 			let h = HeldRemote(remote: remote, host: host, on: Follow(self, host), failed: { [weak self] e in self?.lost(host, e) }, retry: retryEvery, batch: batch, paired: { [weak self] in self?.paired(host) })
 			held[host] = h
@@ -309,8 +318,11 @@ public final class Pines: @unchecked Sendable {
 		guard let h else { return }
 		do {
 			let s = try await h.ensure()
-			lock.withLock { _ = finals.remove(host) }
-			show(mine, Self.ready(s), host)
+			lock.withLock {
+				guard !closed, round == mine else { return }
+				finals.remove(host)
+				show(mine, Self.ready(s), host)
+			}
 		} catch {
 			fault(host, mine, error, tries: tries, quiet: quiet)
 		}
@@ -330,16 +342,17 @@ public final class Pines: @unchecked Sendable {
 		let paired = host.hasPrefix(PAIRED)
 		let passing = (e as? RemoteError)?.passing == true
 		let finalSecurity = (e as? RemoteError)?.hostKey != nil || (paired && !passing)
-		let stayQuietInBackground = lock.withLock {
+		let retry = lock.withLock {
+			guard !closed, round == mine else { return false }
 			if paired {
 				if passing { finals.remove(host) } else { finals.insert(host) }
 			}
-			return paused && current["status"] as? String == "ready" && !finalSecurity
+			if paused && current["status"] as? String == "ready" && !finalSecurity { return false }
+			let keepQuiet = quiet && paired && passing && tries + 1 < Self.QUIET_TRIES
+			if !keepQuiet { show(mine, failure(host, e), host) }
+			return paired && passing
 		}
-		if stayQuietInBackground { return }
-		let keepQuiet = quiet && paired && passing && tries + 1 < Self.QUIET_TRIES
-		if !keepQuiet { show(mine, failure(host, e), host) }
-		guard paired && passing else { return }
+		guard retry else { return }
 		let wait = min(retryEvery * (1 << min(tries, 5)), retryEvery * 30)
 		Task.detached { [weak self] in
 			try? await Task.sleep(for: wait)
@@ -387,7 +400,6 @@ public final class Pines: @unchecked Sendable {
 			if pairingNow != nil { throw RemoteError("ssh", "A pairing is open already: cancel it first.") }
 			round += 1
 			let mine = round
-			show(mine, ["status": "starting", "pairing": ["name": phone]], nil)
 			let pairing = start(phone) { [weak self] state in
 				guard case let .pairing(code, computer) = state else { return }
 				var shown = ["code": code, "name": phone]
@@ -395,25 +407,25 @@ public final class Pines: @unchecked Sendable {
 				self?.show(mine, ["status": "starting", "pairing": shown], nil)
 			}
 			pairingNow = pairing
+			show(mine, ["status": "starting", "pairing": ["name": phone]], nil)
 			return (mine, pairing)
 		}
 		Task.detached { [weak self] in
 			let end = await pairing.result()
 			guard let self else { return }
-			let still = self.lock.withLock { () -> Bool in
-				guard self.pairingNow === pairing else { return false }
+			self.lock.withLock {
+				guard self.pairingNow === pairing else { return }
 				self.pairingNow = nil
-				return mine == self.round
-			}
-			guard still, let end else { return }
-			let fail = { (message: String) in self.show(mine, ["status": "error", "kind": "ssh", "message": message], nil) }
-			guard case let .allowed(computer) = end else { return fail(PairWords.of(end, nearby: nearby) ?? PairWords.expired) }
-			do {
-				try self.addPaired(id: id, service: service, name: computer == YOUR_COMPUTER ? nil : computer)
-				self.lock.withLock { _ = self.finals.remove(host) }
-				try self.use(host)
-			} catch {
-				fail("There are \(MAX_HOSTS) machines already: forget one first, then add this device again at your computer.")
+				guard mine == self.round, let end else { return }
+				let fail = { (message: String) in self.show(mine, ["status": "error", "kind": "ssh", "message": message], nil) }
+				guard case let .allowed(computer) = end else { return fail(PairWords.of(end, nearby: nearby) ?? PairWords.expired) }
+				do {
+					try self.addPaired(id: id, service: service, name: computer == YOUR_COMPUTER ? nil : computer)
+					self.finals.remove(host)
+					try self.use(host)
+				} catch {
+					fail("There are \(MAX_HOSTS) machines already: forget one first, then add this device again at your computer.")
+				}
 			}
 		}
 	}
@@ -432,34 +444,32 @@ public final class Pines: @unchecked Sendable {
 	 * shown machine's events flow when that changed: a held machine's stream may have been up all along.
 	 */
 	private func show(_ mine: Int, _ next: [String: Any], _ host: String?) {
-		let told = lock.withLock { () -> (Bool, Bool)? in
-			if mine != round || closed { return nil }
+		lock.withLock {
+			if mine != round || closed { return }
 			let switched = shown != host
 			let was = up
-			up = next["status"] as? String == "ready" && host != nil && streams[host!] == true
+			up = next["status"] as? String == "ready" && host.flatMap { streams[$0] } == true
 			shown = host
 			current = next
 			// Told under the lock, so that the page hears the states in the order they were decided.
 			page.service(next)
-			return (switched || up != was, up)
+			if switched || up != was { page.connection(up) }
 		}
-		if let (changed, now) = told, changed { page.connection(now) }
 	}
 
 	/** A held machine's events reach the page only while it is the one shown. */
 	fileprivate func batch(_ host: String, _ events: [Any]) {
-		if lock.withLock({ shown == host }) { page.events(events) }
+		lock.withLock { if !closed && shown == host { page.events(events) } }
 	}
 
 	fileprivate func stream(_ host: String, _ isUp: Bool) {
-		let tell = lock.withLock { () -> Bool in
-			if closed || held[host] == nil { return false }
+		lock.withLock {
+			if closed || held[host] == nil { return }
 			streams[host] = isUp
-			if shown != host { return false }
+			if shown != host { return }
 			up = isUp
-			return true
+			page.connection(isUp)
 		}
-		if tell { page.connection(isUp) }
 	}
 
 	/** A held machine whose session could not be made again after its stream was lost. */
@@ -479,7 +489,7 @@ public final class Pines: @unchecked Sendable {
 				out["changed"] = true
 				out["message"] = e.message
 			} else if let key = e.hostKey {
-				if !key.changed { lock.withLock { unknown[host] = key } }
+				if !key.changed { unknown[host] = key }
 				out["kind"] = "ssh"
 				out["fingerprint"] = key.fingerprint
 				out["changed"] = key.changed
@@ -511,6 +521,8 @@ public final class Pines: @unchecked Sendable {
 	public func close() async {
 		let (all, pairing) = lock.withLock {
 			closed = true
+			up = false
+			shown = nil
 			defer {
 				held.removeAll()
 				pairingNow = nil

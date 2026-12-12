@@ -94,10 +94,13 @@ private fun parsed(bytes: ByteArray): Any = try {
 internal class Response(val status: Int, val headers: Map<String, String>, val body: ByteArray)
 
 private const val MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+private val LENGTH = Regex("^[0-9]+$")
+private val CHUNK_SIZE = Regex("^[0-9a-fA-F]{1,15}$")
+private val STATUS = Regex("^HTTP/1\\.[01] ([0-9]{3})")
 
 private fun parseLength(raw: String): Long {
 	val s = raw.trim()
-	if (!Regex("^[0-9]+$").matches(s)) throw IOException("invalid Content-Length")
+	if (!LENGTH.matches(s)) throw IOException("invalid Content-Length")
 	val n = s.toLongOrNull() ?: throw IOException("invalid Content-Length")
 	if (n < 0L) throw IOException("invalid Content-Length")
 	return n
@@ -135,7 +138,7 @@ internal class Head(val status: Int, val headers: Map<String, String>) {
 
 internal fun readHead(input: InputStream): Head {
 	val statusLine = readLine(input) ?: throw IOException("the connection closed before an answer")
-	val status = Regex("^HTTP/1\\.[01] ([0-9]{3})").find(statusLine)?.groupValues?.get(1)?.toInt() ?: throw IOException("not an HTTP answer: ${statusLine.take(80)}")
+	val status = STATUS.find(statusLine)?.groupValues?.get(1)?.toInt() ?: throw IOException("not an HTTP answer: ${statusLine.take(80)}")
 	val headers = mutableMapOf<String, String>()
 	while (true) {
 		val line = readLine(input) ?: throw IOException("the connection closed in the headers")
@@ -177,7 +180,7 @@ private class Chunked(private val input: InputStream) : InputStream() {
 		if (done) return false
 		if (left > 0) return true
 		val raw = readLine(input)?.substringBefore(';')?.trim() ?: throw IOException("a chunk without its size")
-		if (!Regex("^[0-9a-fA-F]{1,15}$").matches(raw)) throw IOException("a chunk without its size")
+		if (!CHUNK_SIZE.matches(raw)) throw IOException("a chunk without its size")
 		val size = raw.toLongOrNull(16) ?: throw IOException("a chunk without its size")
 		if (size < 0L) throw IOException("a chunk without its size")
 		if (size == 0L) {

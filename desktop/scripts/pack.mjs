@@ -47,6 +47,11 @@ const valueOf = (flag) => {
 	return at > 0 ? process.argv[at + 1] : undefined;
 };
 const out = path.resolve(root, valueOf("--out") ?? "release");
+// Packing removes the previous output tree. Never treat the checkout itself as old output.
+const project = path.relative(fs.existsSync(out) ? fs.realpathSync(out) : out, fs.realpathSync(root));
+if (!project || (project !== ".." && !project.startsWith(`..${path.sep}`) && !path.isAbsolute(project))) {
+	throw new Error("Choose a folder for the build output, not the project or one of its parent folders.");
+}
 const arch = valueOf("--arch") ?? process.arch;
 if (arch !== "arm64" && arch !== "x64") {
 	console.error(`--arch is arm64 or x64, not "${arch}"`);
@@ -98,28 +103,36 @@ const NODE = {
 	win32: { os: "win", ext: "zip", program: "node.exe" },
 }[system];
 
-/**
- * The Node the app carries, as nodejs.org hands it out for this system and processor: fetched
- * once, kept in .stage, and only used when it is the file their list of checksums names. What is
- * kept is the program and its licence, as they lie in the archive (bin/node; node.exe on Windows).
- */
+async function nodeFile(file) {
+	const url = `https://nodejs.org/dist/${process.version}/${file}`;
+	const res = await fetch(url);
+	if (!res.ok) {
+		await res.body?.cancel().catch(() => {});
+		throw new Error(`${url} answered ${res.status}`);
+	}
+	return Buffer.from(await res.arrayBuffer());
+}
+
+// Windows carries two archives from the same release, one for Windows and one for WSL.
+let checksums;
+async function nodeArchive(file) {
+	checksums ??= (await nodeFile("SHASUMS256.txt")).toString("utf8");
+	const wanted = new RegExp(`^([0-9a-f]{64})\\s+${file.replaceAll(".", "\\.")}$`, "m").exec(checksums)?.[1];
+	if (!wanted) throw new Error(`nodejs.org lists no ${file}: is ${process.version} a released version?`);
+	const archive = await nodeFile(file);
+	const got = createHash("sha256").update(archive).digest("hex");
+	if (got !== wanted) throw new Error(`${file} is not the file nodejs.org lists (sha256 ${got}, listed ${wanted})`);
+	return archive;
+}
+
+/** Keep the program and its licence from the verified Node archive in .stage. */
 async function carriedNode() {
 	const name = `node-${process.version}-${NODE.os}-${arch}`;
 	const dir = path.join(root, ".stage", "node", name);
 	if (fs.existsSync(path.join(dir, NODE.program))) return dir;
-	const from = `https://nodejs.org/dist/${process.version}`;
-	const get = async (file) => {
-		const res = await fetch(`${from}/${file}`);
-		if (!res.ok) throw new Error(`${from}/${file} answered ${res.status}`);
-		return Buffer.from(await res.arrayBuffer());
-	};
 	const file = `${name}.${NODE.ext}`;
 	console.log(`fetching ${name} for the app ...`);
-	const wanted = new RegExp(`^([0-9a-f]{64})\\s+${file.replaceAll(".", "\\.")}$`, "m").exec((await get("SHASUMS256.txt")).toString("utf8"))?.[1];
-	if (!wanted) throw new Error(`nodejs.org lists no ${file}: is ${process.version} a released version?`);
-	const archive = await get(file);
-	const got = createHash("sha256").update(archive).digest("hex");
-	if (got !== wanted) throw new Error(`${file} is not the file nodejs.org lists (sha256 ${got}, listed ${wanted})`);
+	const archive = await nodeArchive(file);
 	const tmp = `${dir}.tmp`;
 	fs.rmSync(tmp, { recursive: true, force: true });
 	fs.mkdirSync(tmp, { recursive: true });
@@ -193,18 +206,11 @@ async function nodeForWsl() {
 	const file = `node-${process.version}-linux-${arch}.tar.xz`;
 	const kept = path.join(root, ".stage", "node", file);
 	if (fs.existsSync(kept)) return kept;
-	const from = `https://nodejs.org/dist/${process.version}`;
-	const get = async (name) => {
-		const res = await fetch(`${from}/${name}`);
-		if (!res.ok) throw new Error(`${from}/${name} answered ${res.status}`);
-		return Buffer.from(await res.arrayBuffer());
-	};
 	console.log(`fetching ${file} for WSL ...`);
-	const wanted = new RegExp(`^([0-9a-f]{64})\\s+${file.replaceAll(".", "\\.")}$`, "m").exec((await get("SHASUMS256.txt")).toString("utf8"))?.[1];
-	const archive = await get(file);
-	if (!wanted || createHash("sha256").update(archive).digest("hex") !== wanted) throw new Error(`${file} is not the file nodejs.org lists`);
+	const archive = await nodeArchive(file);
 	fs.mkdirSync(path.dirname(kept), { recursive: true });
-	fs.writeFileSync(kept, archive);
+	fs.writeFileSync(`${kept}.tmp`, archive);
+	fs.renameSync(`${kept}.tmp`, kept);
 	return kept;
 }
 
@@ -338,6 +344,7 @@ const otherBindings = Object.keys(JSON.parse(fs.readFileSync(path.join(root, "no
 
 /** Where the packer put the app's folder (afterPack says it); with --prepackaged, that folder. */
 let appOutDir = prepackaged;
+const minimumSystemVersion = oldestMacOsForApp(node);
 
 const made = await packApp({
 	projectDir: root,
@@ -398,7 +405,7 @@ const made = await packApp({
 			target: forArch(targets),
 			artifactName: "Pine-${version}-${arch}.${ext}",
 			darkModeSupport: true,
-			...(oldestMacOsForApp(node) ? { minimumSystemVersion: oldestMacOsForApp(node) } : {}),
+			...(minimumSystemVersion ? { minimumSystemVersion } : {}),
 			// Signed for this Mac only ("ad hoc") unless a Developer ID is set up: enough to run what was built here.
 			identity,
 			hardenedRuntime: true,

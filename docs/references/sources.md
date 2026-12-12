@@ -32,7 +32,7 @@ Entries live under `sources` in `pine.json` (global) or `agents/<id>/agent.json`
 | `type` | | Built-in type ([source-types.md](source-types.md)) or a `sourceTypes` name. Mutually exclusive with `use`. |
 | `use` | | Path to a custom source module (relative to the config file). |
 | `description` | | One-line summary agents use to pick sources. |
-| `agents` | all (`"*"`) | Global only: agent ids allowed to subscribe, e.g. `["house"]`. |
+| `agents` | all (`["*"]`) | Global only: list of agent IDs allowed to subscribe, e.g. `["house"]`. |
 | `trust` | `"untrusted"` | `"owner"` treats events as your own messages (no taint). Change live with `pine source trust <name> <owner\|untrusted>`, `POST /sources/trust`, or Settings. |
 | `start` | `"subscribed"` | `"always"` runs at boot without subscribers (for `out/source/<key>` sends or wildcard routes like `source/#`). |
 | `enabled` | `true` | `false` keeps config without running or allowing subscriptions. |
@@ -270,22 +270,23 @@ Register manually via `"sourceTypes": { "doorbell": "./sources/doorbell.ts" }` i
 | `SourceApi` member | Meaning |
 |---|---|
 | `name`, `key`, `agent`, `options`, `base`, `controlPort`, `dataDir` | Name, key (`name` or `name@agent`), owning agent (or undefined), options, config base dir, control port, private data dir (`data/sources/<key>/`). |
-| `emit(event, payload?, opts?)` | Publishes `source/<key>/<event>` (`^[a-z][a-z0-9_-]{0,39}$`). `opts`: `{ persist?, reply? }`. |
+| `emit(event, payload?, opts?)` | Publishes `source/<key>/<event>` (`^[a-z][a-z0-9_-]{0,39}$`). `opts`: `{ persist?, reply? }`. After a stop request, `emit` returns `undefined` without publishing. |
 | `status(line)` | Sets status line (max 300 chars). |
 | `onSend(handler)` | Handles `send` and `reply` answers; return status line or throw. |
 | `onRead(handler)` | Handles `read_source` within listening scope; return text or throw. |
 | `on(pattern, handler)` | Read-only bus listener (`agent/+/started`, `approval/requested`, `question/asked`); auto-removed on stop. |
-| `approvals` | `ask(summary, why)`, `request(summary, why, inputs)` → `{ allow, by, values }`, `pending()`, `decide(id, allow, by, always?)`. Agent sources see only their agent's requests. |
+| `approvals` | `ask(summary, why)`, `request(summary, why, inputs)` → `{ allow, by, values }`, `pending()`, `decide(id, allow, by, always?)`. Agent sources see only their agent's requests. Stopping a source cancels its open requests: `ask` returns `false` and `request` returns `{ allow: false, by: "aborted" }`. |
 | `answerQuestion({ task, at }, text, reply)` | Posts owner reply to a relayed `question/asked` (bare number picks option); returns `false` if none. |
 | `poll(every, look)` | Single-flight immediate + interval (`±10%` jitter); throws back off exponentially up to `max(every, 15m)`. One per source. |
 | `changed(value, slot?)` | Persists in `kv`; returns `{ previous }` on change, else `undefined`. |
 | `exec(command, opts?)` | Runs in restricted sandbox of owning (or main) agent → `{ code, output, truncated }`. `opts`: `{ timeoutMs? (30s), maxBytes? (256 KB), signal? }`. |
 | `follow(command, onLine, opts?)` | Streams sandboxed command by line (4000-char cap). Unavailable on Linux. |
-| `kv` | Persistent private store (`get(key)`, `set(key, value)`), wiped on `remove_source`. |
+| `kv` | Persistent private store (`get(key)`, `set(key, value)`), wiped on `remove_source`. After a stop request, only stop hooks can read or write it, and only until they finish. |
 | `media(dir)` | Grants agent read access and allows event `images: [{ path, mimeType }]` from `dir`. |
 | `keepMs()` | Retention in ms (`options.keepDays` if > 0, else `cleanup.receivedDays`; `Infinity` if `0`). |
 | `secret(value)` | Registers value with pine's redactor. |
 | `http(handler)` | Handles `POST /hook/<key>` on control port (needs `http` enabled). Throw `refuse(status, message)` (from `src/sources.ts`) to reject. |
+| `signal` | The source's `AbortSignal` fires when a stop is requested, even during setup. Pass it to `fetch` and other work that should stop with the source. |
 | `onStop(fn)` | Cleanup callback on source stop or daemon shutdown. |
 | `log` | Scoped logger: `debug`, `info`, `warn`, `error`. |
 

@@ -126,7 +126,7 @@ internal fun pairCommand(name: String): String {
 
 /** One pairing under way: `cancel()` ends it, `result()` waits for its end (null when it was cancelled). */
 class Pairing internal constructor() {
-	private val lock = Object()
+	private val lock = Any()
 	private var cancelled = false
 	private val held = mutableListOf<AutoCloseable>()
 	private val done = CompletableFuture<PairingState?>()
@@ -181,8 +181,11 @@ internal fun startPairing(link: PairAs, name: String, on: (PairingState) -> Unit
 		} catch (e: Exception) {
 			if (pairing.isCancelled) PairingState.Expired else PairingState.Failed(PairWords.CUT)
 		}
-		tell(end)
-		pairing.finish(end)
+		try {
+			tell(end)
+		} finally {
+			pairing.finish(end)
+		}
 	}
 	return pairing
 }

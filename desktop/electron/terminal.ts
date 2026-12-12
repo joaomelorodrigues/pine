@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import type { IPty } from "node-pty";
 import { withoutFds } from "./fds.ts";
+import { named, onPath } from "./service.ts";
 import { type Mark, MarkReader, type ShellKind, withHooks } from "./shell-hooks.ts";
 import { runnable } from "../src/runnable.ts";
 
@@ -99,7 +100,7 @@ interface Shell {
 	/** Unanswered DSR cursor-position queries (`\x1b[6n`) sent by the shell while at its prompt (e.g. PSReadLine). */
 	pendingCpr: number;
 	run?: Run;
-	waiting: Array<() => void>;
+	waiting: Set<() => void>;
 }
 
 type Pty = typeof import("node-pty");
@@ -152,17 +153,6 @@ export function shellEnv(base: NodeJS.ProcessEnv): Record<string, string> {
 	return env;
 }
 
-/** A variable of an environment by its name, which Windows does not tell apart by case (Path, PATH). */
-const named = (env: NodeJS.ProcessEnv, name: string) => env[name] ?? Object.entries(env).find(([k]) => k.toUpperCase() === name)?.[1];
-
-/** A program on the PATH of `env`, by its file name (Windows: with its extension). */
-function onPath(file: string, env: NodeJS.ProcessEnv): string | undefined {
-	for (const dir of String(named(env, "PATH") ?? "").split(path.delimiter)) {
-		if (dir && fs.existsSync(path.join(dir, file))) return path.join(dir, file);
-	}
-	return undefined;
-}
-
 /**
  * The owner's own shell and its arguments, as a terminal app of theirs would start it: $SHELL as a
  * login shell; where there is none, the account's shell (Linux), zsh (a Mac), and on Windows
@@ -171,7 +161,7 @@ function onPath(file: string, env: NodeJS.ProcessEnv): string | undefined {
 export function ownShell(env: NodeJS.ProcessEnv, platform: string = process.platform): string[] {
 	const exists = (f: string | undefined): f is string => Boolean(f && path.isAbsolute(f) && fs.existsSync(f));
 	const shell = named(env, "SHELL");
-	if (platform === "win32") return [exists(shell) ? shell : (onPath("pwsh.exe", env) ?? "powershell.exe")];
+	if (platform === "win32") return [exists(shell) ? shell : (onPath("pwsh.exe", env, platform) ?? "powershell.exe")];
 	let account: string | undefined;
 	try {
 		account = os.userInfo().shell ?? undefined;
@@ -211,6 +201,7 @@ export interface TerminalOptions {
 
 export class Terminals {
 	private shells = new Map<string, Map<string, Shell>>();
+	private opening = new Set<{ windowId: string; id: string }>();
 	private events: TerminalEvents;
 	private opts: TerminalOptions;
 	constructor(events: TerminalEvents, opts: TerminalOptions) {
@@ -246,20 +237,29 @@ export class Terminals {
 			this.resize(id, cols, rows, windowId);
 			return { kept: have.kept, cwd: have.cwd, fresh: false };
 		}
+		// A window or tab can close while its login shell is still returning the environment.
+		const pending = { windowId, id };
+		this.opening.add(pending);
+		let env: Record<string, string>;
+		try {
+			env = shellEnv(await this.opts.env());
+			if (!this.opening.has(pending)) throw new Error("The terminal closed before it could start.");
+		} finally {
+			this.opening.delete(pending);
+		}
+		const raced = this.getShell(windowId, id);
+		if (raced) return { kept: raced.kept, cwd: raced.cwd, fresh: false };
 		const pty = ptyModule();
-		const env = shellEnv(await this.opts.env());
 		const [file, ...args] = this.opts.shell ?? ownShell(env);
 		const launch = withHooks(file, args, env, this.opts.hooks, Boolean(this.opts.shell));
 		const dir = startIn(cwd);
-		// Another call may have opened it while the environment was being asked for.
-		const raced = this.getShell(windowId, id);
-		if (raced) return { kept: raced.kept, cwd: raced.cwd, fresh: false };
 		// Without the app's open files (fds.ts): node-pty's fork on Linux keeps them, and so would whatever the owner starts in it.
 		const [program, ...argv] = withoutFds([launch.file, ...launch.args]);
 		const proc = pty.spawn(program, argv, { name: "xterm-256color", cols: size(cols, 2, 1000), rows: size(rows, 1, 500), cwd: dir, env: launch.env });
-		const shell: Shell = { windowId, pty: proc, kept: "", cwd: dir, marks: launch.marks, shellKind: launch.shell, reader: new MarkReader(), atPrompt: false, ready: false, sawB: false, busy: false, bracketed: false, modeTail: "", pendingCpr: 0, waiting: [] };
+		const shell: Shell = { windowId, pty: proc, kept: "", cwd: dir, marks: launch.marks, shellKind: launch.shell, reader: new MarkReader(), atPrompt: false, ready: false, sawB: false, busy: false, bracketed: false, modeTail: "", pendingCpr: 0, waiting: new Set() };
 		this.setShell(windowId, id, shell);
 		proc.onData((data) => {
+			if (this.getShell(shell.windowId, id) !== shell) return;
 			shell.kept = (shell.kept + data).slice(-KEEP);
 			if (shell.marks) this.follow(id, shell, data);
 			this.events.data(id, data, shell.windowId);
@@ -289,7 +289,17 @@ export class Terminals {
 		const checked = runnable(code);
 		if (!checked.ok) throw new Error(checked.why);
 		if (shell.marks && (shell.busy || shell.run)) throw new Error("The terminal is busy with another command. Wait for it, or stop it with Ctrl-C, and run the block again.");
-		if (shell.marks && !shell.ready) await new Promise<void>((resolve) => (shell.waiting.push(resolve), setTimeout(resolve, FIRST_PROMPT_MS)));
+		if (shell.marks && !shell.ready) {
+			await new Promise<void>((resolve) => {
+				const wake = () => {
+					clearTimeout(timer);
+					shell.waiting.delete(wake);
+					resolve();
+				};
+				const timer = setTimeout(wake, FIRST_PROMPT_MS);
+				shell.waiting.add(wake);
+			});
+		}
 		if (this.getShell(shell.windowId, id) !== shell) throw new Error("The terminal ended before the block could run.");
 		if (shell.marks && (shell.busy || shell.run)) throw new Error("The terminal is busy with another command. Wait for it, or stop it with Ctrl-C, and run the block again.");
 		const text = checked.text;
@@ -313,13 +323,13 @@ export class Terminals {
 	private markReady(shell: Shell): void {
 		this.clearPromptTimer(shell);
 		shell.ready = true;
-		for (const wake of shell.waiting.splice(0)) wake();
+		for (const wake of shell.waiting) wake();
 	}
 
 	private forget(shell: Shell): void {
 		for (const t of Object.values(shell.run?.timers ?? {})) clearTimeout(t);
 		shell.run = undefined;
-		for (const wake of shell.waiting.splice(0)) wake();
+		for (const wake of shell.waiting) wake();
 	}
 
 	/** What the shell printed, read for its marks: prompts, commands that start and end, and the output of a block that runs. */
@@ -459,6 +469,7 @@ export class Terminals {
 
 	/** The shell ends, and with it what it started in the foreground. */
 	close(id: string, windowId = ""): void {
+		for (const pending of this.opening) if (pending.windowId === windowId && pending.id === id) this.opening.delete(pending);
 		const shell = this.getShell(windowId, id);
 		if (!shell) return;
 		this.deleteShell(windowId, id);
@@ -473,12 +484,14 @@ export class Terminals {
 
 	/** Ends every shell owned by `windowId` without affecting any other window. */
 	closeWindow(windowId: string): void {
+		for (const pending of this.opening) if (pending.windowId === windowId) this.opening.delete(pending);
 		const bucket = this.shells.get(windowId);
 		if (!bucket) return;
 		for (const id of [...bucket.keys()]) this.close(id, windowId);
 	}
 
 	closeAll(): void {
+		this.opening.clear();
 		for (const windowId of [...this.shells.keys()]) this.closeWindow(windowId);
 	}
 }

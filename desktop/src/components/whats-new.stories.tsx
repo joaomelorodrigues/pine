@@ -78,12 +78,14 @@ const HISTORY: ReleaseSummary[] = [
 	},
 ];
 
+const resolveAsync = async (url: string) => ({ src: resolveMock(url), isVideo: false });
+
 export const BentoFull: Story = {};
 export const VersionSwitcher: Story = {
 	render: (args) => {
 		const [tag, setTag] = useState(HISTORY[0].tag);
 		const active = HISTORY.find((r) => r.tag === tag) ?? HISTORY[0];
-		return <WhatsNewView {...args} release={active} releases={HISTORY} onSelectTag={setTag} />;
+		return <WhatsNewView {...args} resolveImage={resolveAsync} release={active} releases={HISTORY} onSelectTag={setTag} />;
 	},
 };
 export const SingleHighlight: Story = { args: { release: { ...SAMPLE, highlights: SAMPLE.highlights.slice(0, 1), totalChanges: 4 } } };

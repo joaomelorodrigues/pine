@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { type AgentConfig, agentDesignsDir, agentSkillsDir, conversationsDir, globalSkillsDir, type Level, mainAgentId, PINE_ROOT, type PineConfig, sharedFiles, unsandboxed, WORKSPACE_FILES } from "./config.ts";
 import type { DenialTools } from "./access.ts";
-import type { PersistOffer } from "./permissions.ts";
+import { globMatch, type PersistOffer } from "./permissions.ts";
 import { bwrapArgs, Guard, helperArgs, jailed, type Protected, protectedNow, SESSIONS } from "./sandbox-linux.ts";
 import type { Bus } from "./store.ts";
 import { type Logger, truncate } from "./util.ts";
@@ -41,7 +41,7 @@ export const isInside = (root: string, p: string) => {
 };
 
 /** Files that steer an agent or the daemon. A run that has seen outside content must not change them. */
-const INSTRUCTION_FILES = ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "SYSTEM.md"];
+export const INSTRUCTION_FILES = ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "SYSTEM.md"];
 const INSTRUCTION_DIRS = [".pi", ".agents", ".claude/skills", ".git/hooks"];
 
 export interface Roots {
@@ -730,7 +730,7 @@ export function findTools(): Promise<void> {
 	toolsFound ??= new Promise((resolve) => {
 		const find = (tool: string, then: () => void) => {
 			try {
-				execFile("/usr/bin/xcrun", ["--find", tool], { timeout: 20_000 }, () => then()).on("error", () => then());
+				execFile("/usr/bin/xcrun", ["--find", tool], { timeout: 20_000 }, then);
 			} catch {
 				then();
 			}
@@ -742,7 +742,7 @@ export function findTools(): Promise<void> {
 					resolve();
 					find("python3", () => find("make", () => find("cc", () => {})));
 				});
-			}).on("error", () => resolve());
+			});
 		} catch {
 			resolve();
 		}
@@ -817,10 +817,7 @@ export function shellEnv(agent: AgentConfig, roots: Roots, sessionEnv: NodeJS.Pr
 
 export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
-/** Glob with `*` only, anchored. */
-export function globMatch(pattern: string, value: string): boolean {
-	return new RegExp(`^${pattern.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[\\s\\S]*")}$`).test(value);
-}
+export { globMatch };
 
 /** "tool" or "tool:argument-glob". The argument is the command, topic, agent or path the call is about. */
 export function matchesToolPattern(patterns: readonly string[], tool: string, subject: string): boolean {
@@ -1068,8 +1065,10 @@ export class Approvals {
 	 * action nobody looked at.
 	 */
 	request(r: Omit<ApprovalRequest, "id" | "expires">, signal?: AbortSignal): Promise<ApprovalDecision> {
-		const details = clipDetails(r.details);
-		const req: ApprovalRequest = { ...r, summary: truncate(r.summary, 1500), ...(details ? { details } : {}), id: crypto.randomBytes(4).toString("hex"), expires: Date.now() + this.timeoutMs };
+		if (signal?.aborted) return Promise.resolve({ allow: false, by: "aborted", always: false });
+		let id: string;
+		do id = crypto.randomBytes(4).toString("hex"); while (this.open.has(id));
+		const req: ApprovalRequest = { ...r, summary: truncate(r.summary, 1500), details: clipDetails(r.details), id, expires: Date.now() + this.timeoutMs };
 		const ctx = this.contextFor?.(req);
 		if (ctx) {
 			if (ctx.session && !req.session) req.session = ctx.session;
@@ -1078,17 +1077,25 @@ export class Approvals {
 			if (ctx.branch && !req.branch) req.branch = ctx.branch;
 			if (ctx.title && !req.title) req.title = ctx.title;
 		}
-		return new Promise((resolve) => {
-			const finish = (allow: boolean, by: string, always = false, values?: Record<string, string>, persist = false) => {
-				const entry = this.open.get(req.id);
-				if (!entry) return;
+		return new Promise((resolve, reject) => {
+			const onAbort = () => finish(false, "aborted");
+			const close = () => {
 				clearTimeout(entry.timer);
-				this.open.delete(req.id);
+				signal?.removeEventListener("abort", onAbort);
+				this.open.delete(id);
+			};
+			const finish = (allow: boolean, by: string, always = false, values?: Record<string, string>, persist = false) => {
+				if (this.open.get(id) !== entry) return;
+				close();
 				const persisted = allow && persist && req.persist !== undefined;
 				const remembered = allow && (always || persisted) && req.remember !== undefined;
 				// What the owner typed goes to whoever asked, and nowhere else: not into this event.
-				this.bus.publish("approval/decided", { id: req.id, allow, by, agent: req.agent, tool: req.tool, always: remembered || undefined, remember: remembered ? req.remember : undefined, persist: persisted ? req.persist : undefined }, { source: "approvals" });
-				resolve({ allow, by, always: remembered, ...(persisted ? { persist: true } : {}), values: allow ? values : undefined });
+				try {
+					this.bus.publish("approval/decided", { id, allow, by, agent: req.agent, tool: req.tool, always: remembered || undefined, remember: remembered ? req.remember : undefined, persist: persisted ? req.persist : undefined }, { source: "approvals" });
+					resolve({ allow, by, always: remembered, ...(persisted ? { persist: true } : {}), values: allow ? values : undefined });
+				} catch (error) {
+					reject(error);
+				}
 			};
 			const arm = () => {
 				const timer = setTimeout(() => finish(false, "timeout"), this.timeoutMs);
@@ -1105,10 +1112,15 @@ export class Approvals {
 					entry.timer = arm();
 				},
 			};
-			this.open.set(req.id, entry);
-			signal?.addEventListener("abort", () => finish(false, "aborted"), { once: true });
-			this.log.info(`approval ${req.id} requested: ${req.agent} wants ${req.tool} (${req.why})`);
-			this.bus.publish("approval/requested", req, { source: "approvals" });
+			this.open.set(id, entry);
+			signal?.addEventListener("abort", onAbort, { once: true });
+			try {
+				this.log.info(`approval ${id} requested: ${req.agent} wants ${req.tool} (${req.why})`);
+				this.bus.publish("approval/requested", req, { source: "approvals" });
+			} catch (error) {
+				close();
+				reject(error);
+			}
 		});
 	}
 

@@ -9,7 +9,9 @@
 // Step index = number of assistant messages after the directive message.
 // Without a directive the server echoes the last user text, unless opts.pick chooses steps for it.
 // Requests without tools get a summary reply.
+import { once } from "node:events";
 import http from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 
 const textOf = (content) =>
 	typeof content === "string"
@@ -47,12 +49,18 @@ export async function startMock(opts = {}) {
 			res.end(JSON.stringify({ object: "list", data: [{ id: "mock-model", object: "model" }] }));
 			return;
 		}
+		let raw = "";
+		try {
+			for await (const c of req.setEncoding("utf8")) raw += c;
+		} catch (e) {
+			if (req.aborted) return;
+			throw e;
+		}
+		if (res.destroyed) return;
 		// opts.slotFiles: a llama.cpp server that was started with a folder for its slots writes a slot into a file
 		// and reads it back (POST /slots/<n>?action=save|restore). Without it the server says that it cannot.
 		const slotAction = req.url.match(/\/slots\/(\d+)\?action=(save|restore)$/);
 		if (req.method === "POST" && slotAction) {
-			let raw = "";
-			for await (const c of req) raw += c;
 			const filename = JSON.parse(raw || "{}").filename;
 			const files = (state.slotFiles ??= new Map());
 			const done = { slot: Number(slotAction[1]), action: slotAction[2], filename, at: state.requests.length };
@@ -70,8 +78,6 @@ export async function startMock(opts = {}) {
 			}
 			return;
 		}
-		let raw = "";
-		for await (const c of req) raw += c;
 		let body;
 		try {
 			body = JSON.parse(raw);
@@ -84,19 +90,14 @@ export async function startMock(opts = {}) {
 		state.requests.push(entry);
 		state.inflight++;
 		state.maxInflight = Math.max(state.maxInflight, state.inflight);
-		let done = false;
-		const finish = () => {
-			if (!done) {
-				done = true;
-				state.inflight--;
-			}
-		};
-		res.on("close", () => {
+		const controller = new AbortController();
+		res.once("close", () => {
+			state.inflight--;
 			if (!res.writableEnded) {
 				entry.aborted = true;
 				state.closed++;
+				controller.abort();
 			}
-			finish();
 		});
 
 		const fail = state.failNext.shift();
@@ -165,22 +166,16 @@ export async function startMock(opts = {}) {
 				choices: [{ index: 0, delta, finish_reason }],
 				...extra,
 			})}\n\n`;
-		const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-		let aborted = false;
-		const sock = req.socket;
-		const markAborted = () => {
-			if (!res.writableEnded) aborted = true;
-		};
-		res.once("close", () => {
-			markAborted();
-			sock?.off("close", markAborted);
+		const gone = () => controller.signal.aborted || res.destroyed || req.socket.destroyed;
+		const sleep = (ms) => delay(ms, undefined, { signal: controller.signal }).catch((e) => {
+			if (!controller.signal.aborted) throw e;
 		});
-		res.once("finish", () => sock?.off("close", markAborted));
-		sock?.once("close", markAborted);
-		const gone = () => aborted || res.destroyed || Boolean(sock?.destroyed);
+		const waitUntil = async (ready) => {
+			for (const end = Date.now() + 10_000; !gone() && Date.now() < end && !ready(); ) await sleep(10);
+		};
 
 		if (step.delayMs) await sleep(step.delayMs);
-		if (typeof step.until === "function") for (const end = Date.now() + 10_000; !step.until() && Date.now() < end && !gone(); ) await sleep(10);
+		if (typeof step.until === "function") await waitUntil(step.until);
 		if (gone()) return;
 		// A request that is not to be streamed (a host that has a slot read a beginning ahead of time) is answered in one piece.
 		if (body.stream === false) {
@@ -199,7 +194,7 @@ export async function startMock(opts = {}) {
 			for (let i = 0; i < step.reasoning.length; i += 24) res.write(chunk({ reasoning_content: step.reasoning.slice(i, i + 24) }));
 			// A model that is still thinking: nothing more comes for this long.
 			if (step.reasoningHoldMs) await sleep(step.reasoningHoldMs);
-			if (typeof step.reasoningUntil === "function") for (const end = Date.now() + 10_000; !step.reasoningUntil() && Date.now() < end && !gone(); ) await sleep(10);
+			if (typeof step.reasoningUntil === "function") await waitUntil(step.reasoningUntil);
 			if (gone()) return;
 		}
 		const text = step.text ?? "";
@@ -207,8 +202,9 @@ export async function startMock(opts = {}) {
 			if (gone()) return;
 			res.write(chunk({ content: text.slice(i, i + 24) }));
 			if (step.chunkDelayMs) await sleep(step.chunkDelayMs);
-			if (i === 0 && typeof step.textUntil === "function") for (const end = Date.now() + 10_000; !step.textUntil() && Date.now() < end && !gone(); ) await sleep(10);
+			if (i === 0 && typeof step.textUntil === "function") await waitUntil(step.textUntil);
 		}
+		if (gone()) return;
 		const tools = step.tools ?? [];
 		tools.forEach((t, index) => {
 			res.write(
@@ -249,7 +245,8 @@ export async function startMock(opts = {}) {
 		res.end();
 	});
 
-	await new Promise((r) => server.listen(opts.port ?? 0, "127.0.0.1", r));
+	server.listen(opts.port ?? 0, "127.0.0.1");
+	await once(server, "listening");
 	const port = server.address().port;
 	return {
 		port,
@@ -263,8 +260,8 @@ export async function startMock(opts = {}) {
 		},
 		close: () =>
 			new Promise((r) => {
-				server.closeAllConnections?.();
 				server.close(r);
+				server.closeAllConnections();
 			}),
 	};
 }

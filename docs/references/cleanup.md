@@ -139,9 +139,10 @@ Renaming an agent moves its trash folder and metadata; removing an agent deletes
 ## Abandoned worktrees
 
 - Removing a conversation deletes any merged, clean worktree (and clean merged sub-task worktrees) immediately. Unmerged/dirty worktrees stay and notify you once.
-- Merged and clean abandoned worktrees are removed on the next tidy pass.
-- Unmerged abandoned worktrees are folded after `cleanup.worktreeDays` (default `7`): uncommitted changes are committed to `pine/<name>` (never auto-staging untracked symlinks), the folder is removed, and the branch stays.
-- Open sub-task worktrees (`worktree` on `subagent`/`delegate`) stay without auto-committing while their parent conversation lives (manageable via `remove_worktree`); if the parent is removed first, unmerged ones follow abandoned-worktree rules.
+- Tidy removes a clean checkout as merged only if it's on `pine/<name>` and pine can [verify the merge](coding.md#a-worktree-for-a-conversation). Cleanup skips checkouts with `assume-unchanged` or `skip-worktree` flags because Git can hide edits to those files. If the folder is missing, pine keeps unmerged branches and preserves Git's worktree registration if it may hold staged changes or a detached commit.
+- After `cleanup.worktreeDays` (default `7`), pine tries to fold remaining worktrees: commit changes, skip untracked symlinks, remove the folder and keep the branch. If you checked out another branch, switch back to `pine/<name>` before folding. Pine saves a detached `HEAD` only if it can fast-forward `pine/<name>` to it. Otherwise, merge the detached commits first.
+- Folding stops before staging anything if there's an unresolved conflict, if you edited a file after staging it, or if you recreated a file after staging its deletion. Resolve conflicts and commit the versions you want to keep, then try again.
+- Open sub-task worktrees (`subagent`/`delegate`) don't auto-commit while their parent conversation exists. The agent can remove them with `remove_worktree`. Tidy can remove a clean one once its new commits have merged. If you delete the parent conversation, abandoned-worktree rules apply.
 - Foreign worktrees under `.pine/worktrees/` (from another pine instance or older version) are listed in `storage` but never auto-removed. Legacy unowned sub-agent worktrees fold on startup; merged `pine/<name>-sub` branches are deleted.
 
 ## Never removed automatically

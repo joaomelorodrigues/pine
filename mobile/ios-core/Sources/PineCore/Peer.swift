@@ -12,6 +12,7 @@ import Foundation
 import NIOCore
 import NIOPosix
 import libdatachannel
+import os
 
 /** The channel the phone makes and the paired computer takes. */
 let PEER_LABEL = "ssh"
@@ -124,7 +125,8 @@ final class PeerLink: @unchecked Sendable {
 	private var handler: ((PeerEvent) -> Void)?
 	private var over = false
 	private var inFlight = 0
-	private var pendingDelete: (pc: Int32, dc: Int32, token: Int)?
+	private typealias Handles = (pc: Int32, dc: Int32, token: Int)
+	private var pendingDelete: Handles?
 	private let signal: @Sendable ([String: Any]) -> Void
 
 	/** A connection that offers itself through `signal` (the offer, then its candidates) and tells `events` what happens. */
@@ -197,7 +199,7 @@ final class PeerLink: @unchecked Sendable {
 		}
 		guard let (pc, dc) = handles else { return fallback }
 		defer {
-			let toDelete: (pc: Int32, dc: Int32, token: Int)? = lock.withLock {
+			let toDelete: Handles? = lock.withLock {
 				inFlight -= 1
 				if inFlight == 0, let pending = pendingDelete {
 					pendingDelete = nil
@@ -205,13 +207,7 @@ final class PeerLink: @unchecked Sendable {
 				}
 				return nil
 			}
-			if let del = toDelete {
-				DispatchQueue.global().async {
-					if del.dc >= 0 { rtcDelete(del.dc) }
-					if del.pc >= 0 { rtcDeletePeerConnection(del.pc) }
-					Links.shared.remove(del.token)
-				}
-			}
+			if let toDelete { Self.dispose(toDelete) }
 		}
 		return body(pc, dc)
 	}
@@ -255,7 +251,7 @@ final class PeerLink: @unchecked Sendable {
 
 	/** Ends the channel and the connection; `ended` is said once. Safe from any thread, a callback's included. */
 	func close() {
-		let (to, del) = lock.withLock { () -> (((PeerEvent) -> Void)?, (pc: Int32, dc: Int32, token: Int)?) in
+		let (to, del) = lock.withLock { () -> (((PeerEvent) -> Void)?, Handles?) in
 			if over { return (nil, nil) }
 			over = true
 			listener = nil
@@ -274,13 +270,15 @@ final class PeerLink: @unchecked Sendable {
 			return (cb, info)
 		}
 		to?(.ended)
-		// libdatachannel's objects are never deleted from one of its own callbacks.
-		if let del {
-			DispatchQueue.global().async {
-				if del.dc >= 0 { rtcDelete(del.dc) }
-				if del.pc >= 0 { rtcDeletePeerConnection(del.pc) }
-				Links.shared.remove(del.token)
-			}
+		if let del { Self.dispose(del) }
+	}
+
+	// libdatachannel's objects are never deleted from one of its own callbacks.
+	private static func dispose(_ handles: Handles) {
+		DispatchQueue.global().async {
+			if handles.dc >= 0 { rtcDelete(handles.dc) }
+			if handles.pc >= 0 { rtcDeletePeerConnection(handles.pc) }
+			Links.shared.remove(handles.token)
 		}
 	}
 }
@@ -306,11 +304,11 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 	private var session: URLSession!
 	private var task: URLSessionWebSocketTask!
 	private var continuation: CheckedContinuation<PeerLink, Error>?
+	private var timeout: Task<Void, Never>?
 	private var link: PeerLink?
 	private var opened = false
 	private var answered = false
 	private var pending: [(String, String?)] = []
-	private var settled = false
 
 	init(url: URL, ice: [String]) {
 		self.url = url
@@ -318,23 +316,33 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 	}
 
 	func run(within limit: Duration) async throws -> PeerLink {
-		try await withCheckedThrowingContinuation { (c: CheckedContinuation<PeerLink, Error>) in
-			lock.withLock { continuation = c }
-			session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
-			task = session.webSocketTask(with: url)
-			task.resume()
-			receive()
-			Task.detached { [weak self] in
-				try? await Task.sleep(for: limit)
-				self?.finish(.failure(PeerClosed(.noPath)))
+		try Task.checkCancellation()
+		session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+		task = session.webSocketTask(with: url)
+		return try await withTaskCancellationHandler {
+			try await withCheckedThrowingContinuation { c in
+				lock.withLock {
+					continuation = c
+					timeout = Task.detached { [weak self] in
+						do { try await Task.sleep(for: limit) } catch { return }
+						self?.finish(.failure(PeerClosed(.noPath)))
+					}
+				}
+				// Cancellation can predate the continuation, while the plugin is still joining.
+				if Task.isCancelled { return finish(.failure(CancellationError())) }
+				task.resume()
+				receive()
 			}
+		} onCancel: {
+			self.finish(.failure(CancellationError()))
 		}
 	}
 
 	private func finish(_ result: Result<PeerLink, Error>) {
 		let (c, link) = lock.withLock { () -> (CheckedContinuation<PeerLink, Error>?, PeerLink?) in
-			if settled { return (nil, nil) }
-			settled = true
+			guard continuation != nil else { return (nil, nil) }
+			timeout?.cancel()
+			timeout = nil
 			defer { continuation = nil }
 			return (continuation, self.link)
 		}
@@ -384,7 +392,7 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 	private func heard(_ text: String) {
 		guard let message = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
 		if message["t"] as? String == "ready" {
-			if lock.withLock({ link != nil || settled }) { return }
+			if lock.withLock({ link != nil || continuation == nil }) { return }
 			do {
 				let made = try PeerLink(ice: ice, signal: { [weak self] d in self?.send(d) }) { [weak self] event in
 					switch event {
@@ -399,7 +407,7 @@ private final class Meeting: NSObject, URLSessionWebSocketDelegate, @unchecked S
 				// The time limit or the socket's end may have settled the attempt while the link was made:
 				// finish() closed no link then, so this one is closed here, or it stays registered for good.
 				let kept = lock.withLock { () -> Bool in
-					if settled { return false }
+					if continuation == nil { return false }
 					link = made
 					return true
 				}
@@ -605,32 +613,32 @@ extension PeerLink {
 			setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, socklen_t(MemoryLayout<Int32>.size))
 			setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, socklen_t(MemoryLayout<Int32>.size))
 		}
-		let link = self
+		// The initializer runs on NIO's event loop. Once it starts, NIO closes the descriptor on failure.
+		func adopt(_ fd: Int32, _ initialize: @escaping @Sendable (Channel) -> EventLoopFuture<Void>) async throws -> Channel {
+			let adopted = OSAllocatedUnfairLock(initialState: false)
+			do {
+				return try await ClientBootstrap(group: group).channelInitializer { channel in
+					adopted.withLock { $0 = true }
+					return initialize(channel)
+				}.withConnectedSocket(fd).get()
+			} catch {
+				if !adopted.withLock({ $0 }) { Darwin.close(fd) }
+				throw error
+			}
+		}
 		let pumpChannel: Channel
-		var fd1Adopted = false
 		do {
-			pumpChannel = try await ClientBootstrap(group: group)
-				.channelInitializer { channel in
-					fd1Adopted = true
-					return channel.eventLoop.makeCompletedFuture { try channel.pipeline.syncOperations.addHandler(Pump(link)) }
-				}
-				.withConnectedSocket(fds[1]).get()
+			pumpChannel = try await adopt(fds[1]) { channel in
+				channel.eventLoop.makeCompletedFuture { try channel.pipeline.syncOperations.addHandler(Pump(self)) }
+			}
 		} catch {
 			Darwin.close(fds[0])
-			if !fd1Adopted { Darwin.close(fds[1]) }
 			close()
 			throw error
 		}
-		var fd0Adopted = false
 		do {
-			return try await ClientBootstrap(group: group)
-				.channelInitializer { channel in
-					fd0Adopted = true
-					return initializer(channel)
-				}
-				.withConnectedSocket(fds[0]).get()
+			return try await adopt(fds[0], initializer)
 		} catch {
-			if !fd0Adopted { Darwin.close(fds[0]) }
 			pumpChannel.close(promise: nil)
 			close()
 			throw error

@@ -36,10 +36,11 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 	const ask = <T = any>(method: Method, ...args: unknown[]): Promise<T> =>
 		new Promise((resolve, reject) => {
 			const id = next++;
-			waiting.set(id, { resolve, reject });
 			// Trailing arguments left out are not sent as `undefined`: the bridge counts them.
 			while (args.length && args[args.length - 1] === undefined) args.pop();
+			// Delivery is asynchronous, but a failed structured clone throws synchronously.
 			parent.postMessage({ pine: "call", id, method, args } satisfies Ask, "*");
+			waiting.set(id, { resolve, reject });
 		});
 	const on = (event: BridgeEvent) => (fn: (value: any) => void) => {
 		let set = heard.get(event);

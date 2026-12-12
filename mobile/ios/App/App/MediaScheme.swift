@@ -10,41 +10,44 @@ import WebKit
 final class MediaScheme: NSObject, WKURLSchemeHandler {
 	/** The pines of the plugin, once it has loaded; before, every request is 404. */
 	var pines: () -> Pines? = { nil }
-	/** The tasks the web view has stopped: nothing more is told to them. */
-	private var stopped = Set<ObjectIdentifier>()
+	/** WebKit can stop a request while the SSH channel is still waiting for its first byte. */
+	private var requests: [ObjectIdentifier: Task<Void, Never>] = [:]
+
+	deinit { requests.values.forEach { $0.cancel() } }
 
 	func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
 		let request = task.request
 		let id = ObjectIdentifier(task)
 		let asked = request.url.flatMap { mediaRequest($0.absoluteString) }
 		let pines = self.pines()
-		Task { @MainActor in
-			defer { self.stopped.remove(id) }
+		requests[id] = Task { @MainActor [weak self] in
+			defer { self?.requests[id] = nil }
+			guard !Task.isCancelled, let url = request.url else { return }
 			let answer: MediaAnswer
 			if let asked, let pines {
 				answer = await pines.media(method: request.httpMethod ?? "GET", path: asked.path, search: asked.search, range: request.value(forHTTPHeaderField: "Range"))
 			} else {
 				answer = await mediaFromDaemon(nil, method: "GET", path: "", search: "")
 			}
-			guard self.live(id), let url = request.url else { return answer.body.close() }
-			let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!
+			defer { answer.body.close() }
+			guard !Task.isCancelled else { return }
+			guard let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers) else {
+				return task.didFailWithError(URLError(.badServerResponse))
+			}
 			task.didReceive(response)
 			do {
 				while let data = try await answer.body.next() {
-					guard self.live(id) else { return answer.body.close() }
+					guard !Task.isCancelled else { return }
 					task.didReceive(data)
 				}
-				guard self.live(id) else { return }
-				task.didFinish()
+				if !Task.isCancelled { task.didFinish() }
 			} catch {
-				if self.live(id) { task.didFailWithError(error) }
+				if !Task.isCancelled { task.didFailWithError(error) }
 			}
 		}
 	}
 
 	func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
-		stopped.insert(ObjectIdentifier(task))
+		requests.removeValue(forKey: ObjectIdentifier(task))?.cancel()
 	}
-
-	@MainActor private func live(_ id: ObjectIdentifier) -> Bool { !stopped.contains(id) }
 }

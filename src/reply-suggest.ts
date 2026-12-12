@@ -105,7 +105,7 @@ function splitAtFence(
 	initialAtLineStart: boolean,
 	initialPartialLine = "",
 ): { text: string; suggestion?: string } {
-	if (!text) return { text };
+	if (!text.includes(REPLY_TAG_OPEN)) return { text };
 	const fence: FenceState = { ...initialFence };
 	const spans = splitLines(text, initialAtLineStart);
 	for (const span of spans) {
@@ -132,10 +132,8 @@ function splitAtFence(
 					return { text: cleaned };
 				}
 			}
-			advanceFence(fence, span.text);
-		} else {
-			advanceFence(fence, span.text);
 		}
+		advanceFence(fence, span.text);
 	}
 	return { text };
 }
@@ -306,6 +304,13 @@ export function createReplyStreamFilter(): ReplyStreamFilter {
 				atLineStart = true;
 				partialLine = "";
 				return { emit: res.text, suggestion: res.suggestion };
+			}
+			// Mid-line deltas cannot start a tag or change the fence until a newline arrives.
+			if (!atLineStart && !buf.includes("\n") && !buf.endsWith("\r")) {
+				const emit = buf;
+				appendPartial(emit);
+				buf = "";
+				return { emit };
 			}
 			const holdAt = findHoldStart();
 			if (holdAt <= 0) return { emit: "" };

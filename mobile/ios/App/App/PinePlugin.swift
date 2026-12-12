@@ -24,6 +24,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 
 	private(set) var pines: Pines?
 	private var observers: [NSObjectProtocol] = []
+	private var focusCheck: Task<Void, Never>?
 	/**
 	 * How an address of the web leaves the app: Safari. The smoke run puts a recorder in its place,
 	 * so that a link it follows is noted and not opened.
@@ -50,6 +51,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		let centre = NotificationCenter.default
 		observers.append(centre.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
 			// Looking for computers stops in the back, and starts again on the return if the page still asks.
+			self?.focusCheck?.cancel()
 			self?.browser?.pause()
 			self?.pines?.pause()
 			self?.notifyListeners("focus", data: ["focused": false])
@@ -57,15 +59,19 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		observers.append(centre.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
 			guard let self, let pines = self.pines else { return }
 			self.browser?.resume()
-			Task {
+			self.focusCheck?.cancel()
+			self.focusCheck = Task { @MainActor [weak self] in
 				await pines.check()
-				self.notifyListeners("focus", data: ["focused": true])
+				if !Task.isCancelled { self?.notifyListeners("focus", data: ["focused": true]) }
 			}
 		})
 	}
 
 	deinit {
 		observers.forEach(NotificationCenter.default.removeObserver)
+		focusCheck?.cancel()
+		browser?.stop()
+		if let pines { Task { await pines.close() } }
 	}
 
 	// The page stays the page; an address of the web opens in Safari, anything else nowhere. Runs
@@ -302,6 +308,7 @@ private final class NearbyBrowser: @unchecked Sendable {
 	private var browser: NWBrowser?
 	/** Whether the page asks to look (kept while the app is in the back, where nothing is looked for). */
 	private var wanted = false
+	private var paused = false
 	private var told: [NearbyComputer]?
 	/**
 	 * The TXT record last read for each service still found. While a computer changes its nonce the
@@ -329,12 +336,12 @@ private final class NearbyBrowser: @unchecked Sendable {
 		}
 	}
 	func stop() { queue.async { self.wanted = false; self.end() } }
-	func pause() { queue.async { self.end() } }
-	func resume() { queue.async { if self.wanted { self.begin() } } }
+	func pause() { queue.async { self.paused = true; self.end() } }
+	func resume() { queue.async { self.paused = false; if self.wanted { self.begin() } } }
 
 	/** `retry`: a browser that failed is started again, and the page keeps what it was told meanwhile. */
 	private func begin(retry: Bool = false) {
-		guard browser == nil else { return }
+		guard !paused, browser == nil else { return }
 		if !retry {
 			told = nil
 			lastRead = [:]

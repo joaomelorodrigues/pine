@@ -421,9 +421,8 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 	async function keepPassword(password: string | undefined): Promise<void> {
 		const cipher = options.cipher();
 		if (!cipher) throw new Error(NO_KEYCHAIN);
-		if (!password && !(await kept())) return;
-		const store = await AccessStore.open(fileVault(file, cipher));
-		await store.setRelayPassword(password);
+		const store = password ? await AccessStore.open(fileVault(file, cipher)) : await kept();
+		await store?.setRelayPassword(password);
 	}
 
 	/** Tries the relay of the preferences, and says the result in the state. A newer save makes an older try's result moot. */
@@ -438,7 +437,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 		emit();
 		let found: RelayTry;
 		try {
-			const password = (await kept())?.relayPassword() ?? "";
+			const password = (host?.store ?? (await kept()))?.relayPassword() ?? "";
 			found = await (options.tryRelay ?? tryRelay)({ ...server, password });
 		} catch {
 			found = "unavailable";
@@ -451,7 +450,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 	/** The owner is asked about a device: the question stands until answered or withdrawn. */
 	const makeAsk = (atTest: boolean) => (request: PairingRequest, signal: AbortSignal) =>
 		new Promise<boolean>((resolve) => {
-			if (asking) return resolve(false);
+			if (asking || signal.aborted) return resolve(false);
 			// Asked from a test service: Allow needs the digits typed.
 			const mine = { request: { id: request.id, name: request.name, code: request.code, ...(request.kind ? { kind: request.kind } : {}) }, resolve, atTest };
 			asking = mine;
@@ -733,12 +732,13 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 				}
 			});
 		},
-		async cancelPairing() {
-			clearTimeout(expiry);
-			pairing?.cancel();
-			testPairingObj?.cancel();
-			emit();
-		},
+		cancelPairing: () =>
+			serial(async () => {
+				clearTimeout(expiry);
+				pairing?.cancel();
+				testPairingObj?.cancel();
+				emit();
+			}),
 		async answer(yes, id, digits) {
 			const now = asking;
 			if (!now) throw new Error("No device is waiting for an answer now.");

@@ -48,8 +48,6 @@ import { cn } from "@/lib/utils";
 import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
 
-/** What a file's place is shown in, by the name the system gives its file manager. */
-
 // The panel's parts: a bar of controls with a line under it, and what scrolls below: a stock
 // ScrollArea that fades where it is cut (scroll-fade sits on its viewport, the element that
 // scrolls), a flex column so that its viewport shrinks to it, and a sideways bar where a diff can
@@ -68,12 +66,10 @@ function gitTones(data?: { root: string; top?: string; files: Change[] }): (path
 	// git names a path from the top of the repository, which the folder may lie below.
 	const below = data.root.startsWith(`${data.top}/`) ? `${data.root.slice(data.top.length + 1)}/` : "";
 	const status = new Map<string, string>();
-	const newDirs: Change[] = [];
 	// Precompute every ancestor directory's aggregated tone once in O(files * depth) instead of scanning files per directory row.
 	const dirTone = new Map<string, string>();
 	for (const f of data.files) {
 		status.set(f.path, f.status);
-		if (f.path.endsWith("/")) newDirs.push(f);
 		const isNew = f.status === "?" || f.status === "A";
 		const cleaned = f.path.endsWith("/") ? f.path.slice(0, -1) : f.path;
 		for (let slash = cleaned.lastIndexOf("/"); slash > 0; slash = cleaned.lastIndexOf("/", slash - 1)) {
@@ -85,7 +81,10 @@ function gitTones(data?: { root: string; top?: string; files: Change[] }): (path
 	}
 	return (p, dir) => {
 		const full = below + p;
-		const own = status.get(full) ?? status.get(`${full}/`) ?? newDirs.find((f) => full.startsWith(f.path))?.status;
+		let own = status.get(full) ?? status.get(`${full}/`);
+		for (let slash = full.lastIndexOf("/"); !own && slash > 0; slash = full.lastIndexOf("/", slash - 1)) {
+			own = status.get(full.slice(0, slash + 1));
+		}
 		if (own) return STATUS[own];
 		if (!dir) return undefined;
 		return dirTone.get(full);
@@ -431,7 +430,6 @@ interface TreeState {
 	dirs: Map<string, Array<{ name: string; dir: boolean; size: number }>>;
 	/** Why a folder could not be read, by folder, so a failed read is not taken for an empty folder. */
 	failed: Map<string, string>;
-	file?: string;
 	/** The rows selected in the tree and the search results, for the menu and the keys (`useFileActions`). */
 	selected: string[];
 	/** Whether the search looks inside files too, besides their names. */
@@ -441,7 +439,19 @@ interface TreeState {
 	edits: Map<string, { draft?: string; base?: string }>;
 }
 const trees = new Map<string, TreeState>();
-const treeOf = (key: string): TreeState => trees.get(key) ?? (trees.set(key, { open: new Set(), dirs: new Map(), failed: new Map(), selected: [], contents: false, edits: new Map() }), trees.get(key)!);
+const panelKey = (tab: Tab) => `${store.service.host ?? ""}\0${store.home ?? ""}\0${tab.key}`;
+const treeKey = (tab: Tab) => `${panelKey(tab)}\0${tab.folder ?? tab.workspace ?? ""}`;
+function treeOf(tab: Tab): TreeState {
+	const key = treeKey(tab);
+	const cached = trees.get(key);
+	if (cached) return cached;
+	// Keep unsaved edits across panel remounts, but don't hold every closed conversation's directory listings.
+	const open = new Set(store.tabs.map(treeKey));
+	for (const [k, tree] of trees) if (!open.has(k) && !tree.edits.size) trees.delete(k);
+	const tree: TreeState = { open: new Set(), dirs: new Map(), failed: new Map(), selected: [], contents: false, edits: new Map() };
+	trees.set(key, tree);
+	return tree;
+}
 
 /** What a row of the tree or the search results does on a press, besides being selected: shared by both. */
 interface Rows {
@@ -461,7 +471,7 @@ const held = (e: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean; altKey
  * double click or Enter opens a file, a click or Enter opens and closes a folder: as in an editor's tree.
  */
 function FileTree({ tab, tick, rows, select, isDir, redraw }: { tab: Tab; tick: number; rows: Rows; select: (paths: string[]) => void; isDir: (path: string) => boolean; redraw: () => void }) {
-	const state = treeOf(tab.key);
+	const state = treeOf(tab);
 	const entries = state.dirs.get("");
 	const failed = state.failed.get("");
 	const toggle = (full: string) => (state.open.has(full) ? state.open.delete(full) : state.open.add(full), redraw());
@@ -494,7 +504,7 @@ function FileTree({ tab, tick, rows, select, isDir, redraw }: { tab: Tab; tick: 
 
 /** A folder's rows in the tree, read when it opens; `onLoad` redraws the tree around once they are read. */
 function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; depth: number; tick: number; onLoad: () => void; rows: Rows }) {
-	const state = treeOf(tab.key);
+	const state = treeOf(tab);
 	const read = useLoad(() => api.tree(tab.agent, tab.session, dir), [tab.key, dir, tick]);
 	useEffect(() => {
 		if (read.loading) return;
@@ -562,7 +572,7 @@ const LOCKED = {
 
 /** A conversation's folder as the place of a file view. */
 const conversationFiles = (tab: Tab): FileSource => ({
-	edits: treeOf(tab.key).edits,
+	edits: treeOf(tab).edits,
 	read: (file) => api.file(tab.agent, tab.session, file),
 	write: (file, text) => api.writeFile(tab.agent, tab.session, file, text),
 	media: (file) => media.workspace(tab.agent, file, tab.session),
@@ -598,6 +608,11 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 	const text = disk.data?.text;
 	const locked = disk.data?.locked;
 	const dirty = draft !== undefined && draft !== base;
+	const shown = !kind && !disk.error && disk.data && !disk.data.binary && !disk.data.secret;
+	useEffect(() => () => {
+		const current = edits.get(file);
+		if (current?.draft === undefined || current.draft === current.base) edits.delete(file);
+	}, [edits, file]);
 	// What is on disk becomes what the editor shows, as long as nothing was typed.
 	useEffect(() => {
 		if (text !== undefined && !dirty) edit({ base: text, draft: undefined });
@@ -606,11 +621,11 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 	// Leaving the file gives up what was typed in it.
 	const leave = () => (edits.delete(file), close?.());
 	const save = async () => {
-		if (!dirty || saving) return;
+		if (!dirty || saving || !shown || locked || disk.data?.truncated) return;
 		setSaving(true);
 		try {
 			await source.write(file, draft!);
-			setBase(draft);
+			if (edits.has(file)) setBase(draft);
 			source.saved();
 			store.flash(`Saved ${file}.`, "good", 1800);
 		} catch (e) {
@@ -634,7 +649,6 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 			setDownloading(false);
 		}
 	};
-	const shown = !kind && !disk.error && disk.data && !disk.data.binary && !disk.data.secret;
 	const currentText = dirty ? draft! : (base ?? text ?? "");
 	const previewMarkdown = Boolean(shown && markdownFile && mode === "preview");
 	return (
@@ -654,7 +668,7 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 				) : null}
 				{root && local ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
 				{canDownload ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="download" disabled={downloading} onClick={() => void doDownload()} aria-label="Download"><DownloadIcon /></Button>} /><TooltipContent>Download</TooltipContent></HoverTooltip> : null}
-				{!shown || locked ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
+				{!shown || locked ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving || disk.data?.truncated} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
 			</div>
 			{changedOnDisk ? (
 				<Alert className="m-2 w-auto">
@@ -709,9 +723,9 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 }
 
 function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file?: string) => void }) {
-	const state = treeOf(tab.key);
+	const state = treeOf(tab);
 	const [manualTick, setManualTick] = useState(0);
-	const tick = tab.codeTick + manualTick;
+	const tick = file ? 0 : tab.codeTick + manualTick;
 	const [, redrawn] = useState(0);
 	const redraw = () => redrawn((n) => n + 1);
 	const [query, setQuery] = useState("");
@@ -722,21 +736,17 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 		const id = setTimeout(() => setDebouncedQuery(trimmed), 150);
 		return () => clearTimeout(id);
 	}, [query]);
-	const q = debouncedQuery;
+	const q = file ? "" : debouncedQuery;
 	// Names first, then (with the toggle) files whose text holds it; a file found both ways shows its line.
 	const found = useLoad(async () => {
 		if (!q) return undefined;
 		const [names, texts] = await Promise.all([api.find(tab.agent, tab.session, q), state.contents ? api.grep(tab.agent, tab.session, q) : undefined]);
-		const rows = names.files.map((path) => ({ path, line: 0, text: "" }));
-		for (const t of texts?.files ?? []) {
-			const named = rows.find((r) => r.path === t.path);
-			if (named) Object.assign(named, t);
-			else rows.push(t);
-		}
-		return rows;
+		const rows = new Map(names.files.map((path) => [path, { path, line: 0, text: "" }]));
+		for (const t of texts?.files ?? []) rows.set(t.path, t);
+		return [...rows.values()];
 	}, [tab.key, q, state.contents, tick]);
 	// What git says of the folder's files, for the color of their icons; nothing where it is no repository.
-	const git = useLoad(() => api.changes(tab.agent, tab.session).catch(() => undefined), [tab.key, tick]);
+	const git = useLoad(async () => file ? undefined : api.changes(tab.agent, tab.session).catch(() => undefined), [tab.key, tick, Boolean(file)]);
 	const tone = useMemo(() => gitTones(git.data), [git.data]);
 	const coarse = useMediaQuery("(pointer: coarse)");
 	const root = tab.folder ?? tab.workspace;
@@ -772,7 +782,7 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 		},
 	});
 	const rows: Rows = { pick: setFile, isCut: actions.isCut, coarse, tone, own: actions.own };
-	if (file) return <FileView source={conversationFiles(tab)} at={tab.key} file={file} close={() => setFile(undefined)} />;
+	if (file) return <FileView key={file} source={conversationFiles(tab)} at={tab.key} file={file} close={() => setFile(undefined)} />;
 	const inside = state.contents ? "Search inside files too: on" : "Search inside files too";
 	return (
 		<>
@@ -1018,15 +1028,15 @@ export function CodePanel({ tab }: { tab: Tab }) {
 					<Changes key={range} tab={tab} range={range} openFile={(f) => (setFile(f), setView("files"))} onSinceBase={() => setView("base")} />
 				</>
 			) : view === "files" ? (
-				<Files tab={tab} file={openFile} setFile={setFile} />
+				<Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />
 			) : view === "output" ? (
 				<Output tab={tab} />
 			) : view === "board" ? (
 				<BoardTab tab={tab} />
 			) : view === "browser" ? (
-				<BrowserView tab={tab} />
+				<BrowserView key={panelKey(tab)} tab={tab} />
 			) : view === "design" ? (
-				<DesignPanel key={tab.key} tab={tab} />
+				<DesignPanel key={panelKey(tab)} tab={tab} />
 			) : view === "terminal" ? (
 				store.remote ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No terminal here</EmptyTitle><EmptyDescription>The terminal is a shell on this computer, but this conversation works on {store.remote}. Open a terminal there with ssh.</EmptyDescription></EmptyHeader></Empty> : <TerminalView tab={tab} />
 			) : (

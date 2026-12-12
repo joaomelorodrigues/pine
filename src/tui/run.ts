@@ -5,6 +5,7 @@ import { ensureDaemon } from "../service.ts";
 import { errText } from "../util.ts";
 import { PineTui, type TuiOptions } from "./app.ts";
 import { Client } from "./client.ts";
+import { plainText } from "./text.ts";
 
 type Opening = { folder?: string; worktree?: string | true };
 
@@ -115,7 +116,6 @@ export function endOnFailure(
 }
 
 async function open(client: Client, mode: string, stop: () => Promise<void>, opts: Opening, more: Pick<TuiOptions, "mcp" | "remote">): Promise<void> {
-	const cleanup: Array<() => Promise<void> | void> = [stop];
 	const done = Promise.withResolvers<void>();
 	const app = new PineTui({
 		client,
@@ -123,15 +123,19 @@ async function open(client: Client, mode: string, stop: () => Promise<void>, opt
 		mode,
 		...more,
 		onQuit: async () => {
-			for (const fn of cleanup.reverse()) await Promise.resolve(fn()).catch(() => {});
-			done.resolve();
+			try {
+				await stop();
+				done.resolve();
+			} catch (e) {
+				done.reject(e);
+			}
 		},
 	});
 	// What a crash said goes onto the terminal once the app has given it back.
 	let complaint = "";
 	const off = endOnFailure(app, {
 		report: (why) => {
-			complaint = why;
+			complaint = plainText(why);
 			process.exitCode = 1;
 		},
 		// Ended before the stop was through: the terminal is the owner's again, and what went wrong is still said.
@@ -141,16 +145,17 @@ async function open(client: Client, mode: string, stop: () => Promise<void>, opt
 		},
 	});
 	try {
-		await app.start();
-		// Started as "pine <folder>": the same tabs as always, and one on that folder.
-		if (opts.folder) await app.openFolder(opts.folder, opts.worktree);
+		// A quit during startup must not wait on a stalled history or folder request.
+		void app.start().then(() => {
+			if (opts.folder) return app.openFolder(opts.folder, opts.worktree);
+		}).catch(done.reject);
+		await done.promise;
 	} catch (e) {
-		off();
 		await app.stop();
 		throw e;
+	} finally {
+		off();
 	}
-	await done.promise;
-	off();
 	if (complaint) process.stderr.write(complaint);
 	process.exit(process.exitCode ?? 0);
 }

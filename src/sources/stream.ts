@@ -6,7 +6,7 @@ import { isLocalHost, publicOnlyAgent, reachOptions } from "../net.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { errText, getPath } from "../util.ts";
-import { capped, clip, found, pattern, shown } from "../watching.ts";
+import { capped, checkHeaders, clip, found, pattern, pause, shown } from "../watching.ts";
 
 /**
  * A service that pushes: it is connected to once and then says by itself when something happens,
@@ -73,18 +73,6 @@ function why(e: unknown): string {
 	return "the connection failed";
 }
 
-const pauseFor = (ms: number, signal: AbortSignal) =>
-	new Promise<void>((resolve) => {
-		if (signal.aborted) return resolve();
-		const done = () => {
-			clearTimeout(t);
-			signal.removeEventListener("abort", done);
-			resolve();
-		};
-		const t = setTimeout(done, ms);
-		signal.addEventListener("abort", done, { once: true });
-	});
-
 export interface Held {
 	/** Aborted when the source stops. */
 	signal: AbortSignal;
@@ -114,7 +102,7 @@ export function hold(
 	};
 	say();
 	void (async () => {
-		let pause = base;
+		let backoff = base;
 		let fails = 0;
 		let since = 0;
 		while (!stop.signal.aborted) {
@@ -126,7 +114,7 @@ export function hold(
 					stop.signal,
 					() => {
 						// Said once for a connection, however often its loop reports that it works.
-						if (was) return;
+						if (was || stop.signal.aborted) return;
 						was = Date.now();
 						if (fails) source.log.info(`connected again after ${fails} failed ${fails === 1 ? "attempt" : "attempts"}`);
 						fails = 0;
@@ -155,11 +143,12 @@ export function hold(
 					source.emit("down", { url: o.report, error: reason });
 				}
 			}
-			if (was && Date.now() - was >= SETTLED) pause = base;
-			// What the service itself asked for (SSE's "retry") counts for a connection that worked, never below a failed one's pause.
-			const now = was && asked !== undefined ? Math.max(Math.min(asked, MAX_PAUSE), 10) : pause;
-			await pauseFor(now * (0.9 + Math.random() * 0.2), stop.signal);
-			if (!was || Date.now() - was < SETTLED) pause = Math.min(pause * 2, MAX_PAUSE);
+			// Only time connected counts towards settling, not the wait before reconnecting.
+			const settled = was && Date.now() - was >= SETTLED;
+			if (settled) backoff = base;
+			const wait = was && asked !== undefined ? Math.max(Math.min(asked, MAX_PAUSE), 10) : backoff;
+			await pause(wait * (0.9 + Math.random() * 0.2), stop.signal);
+			if (!settled) backoff = Math.min(backoff * 2, MAX_PAUSE);
 		}
 	})();
 	return { signal: stop.signal, refresh: () => say() };
@@ -174,11 +163,11 @@ export function guardFor(source: SourceApi, host: string, local: unknown, timeou
 }
 
 /** Whether a host answers at all, to say more than "it failed" about a WebSocket that did not open. */
-function probe(url: URL, local: boolean): Promise<string> {
+function probe(url: URL, local: boolean, signal: AbortSignal): Promise<string> {
 	return new Promise((resolve) => {
 		const host = url.hostname.replace(/^\[|\]$/g, "");
 		const port = Number(url.port || (url.protocol === "wss:" || url.protocol === "https:" ? 443 : 80));
-		const s = net.connect({ host, port, ...reachOptions(host, local) });
+		const s = net.connect({ host, port, signal, ...reachOptions(host, local) });
 		const done = (text: string) => {
 			s.destroy();
 			resolve(text);
@@ -224,7 +213,12 @@ export async function wire(address: string | URL, o: { guard?: Agent; headers?: 
 				}
 			},
 		};
-		const stop = () => w.close();
+		const stop = () => {
+			// A peer need not acknowledge close. Release the heartbeat and the caller anyway.
+			clearInterval(alive);
+			reject(new Plain("stopped"));
+			w.close();
+		};
 		o.signal.addEventListener("abort", stop, { once: true });
 		const alive = setInterval(() => {
 			try {
@@ -235,6 +229,7 @@ export async function wire(address: string | URL, o: { guard?: Agent; headers?: 
 		}, PING);
 		alive.unref?.();
 		ws.addEventListener("open", () => {
+			if (o.signal.aborted) return w.close();
 			open = true;
 			try {
 				o.onOpen?.(w);
@@ -244,6 +239,7 @@ export async function wire(address: string | URL, o: { guard?: Agent; headers?: 
 			}
 		});
 		ws.addEventListener("message", (e: any) => {
+			if (o.signal.aborted) return;
 			const text = typeof e.data === "string" ? e.data : Buffer.from(e.data as ArrayBuffer).toString("utf8");
 			if (text.length > MAX_MESSAGE) return;
 			try {
@@ -258,16 +254,13 @@ export async function wire(address: string | URL, o: { guard?: Agent; headers?: 
 			clearInterval(alive);
 			if (open) return resolve(Number(e.code) || 1006);
 			if (o.signal.aborted) return reject(new Plain("stopped"));
-			void probe(url, !o.guard).then((text) => reject(new Plain(text)));
+			void probe(url, !o.guard, o.signal).then((text) => reject(new Plain(text)), reject);
 		});
 	});
 }
 
 /** A regular expression that has a group: what it finds is a value. One without only says which messages count. */
 const hasGroup = (re: RegExp) => new RegExp(`${re.source}|`).exec("")!.length > 1;
-
-/** Headers that carry a secret. Those go into `token`, which is kept out of the configuration. */
-const SECRET_HEADERS = ["authorization", "proxy-authorization", "cookie"];
 
 const helloList = (hello: unknown): unknown[] => (hello === undefined || hello === null ? [] : Array.isArray(hello) ? hello : [hello]);
 
@@ -310,9 +303,7 @@ export const type: SourceType = {
 		if (JSON.stringify(o.hello ?? "").length > 8000) throw new Error('"hello" is too long');
 		if (o.match) pattern(o.match);
 		if (o.perMinute !== undefined && !(o.perMinute >= 1 && o.perMinute <= 600)) throw new Error('"perMinute" is a number from 1 to 600');
-		const secret = Object.keys(o.headers ?? {}).filter((h) => SECRET_HEADERS.includes(h.toLowerCase()));
-		if (secret.length) throw new Error(`the header ${secret.join(", ")} carries a secret: leave it out, name "token" in "ask" and give "tokenHeader": "${secret[0].toLowerCase()}"`);
-		if (o.tokenHeader && !/^[A-Za-z0-9-]+$/.test(o.tokenHeader)) throw new Error('"tokenHeader" is the name of a header, e.g. "x-api-key"');
+		checkHeaders(o);
 		const what = [o.event ? `events named ${o.event}` : "", o.path ? `the field ${o.path}` : "", o.match ? `what /${o.match}/ finds` : ""].filter(Boolean).join(", ");
 		const hellos = helloList(o.hello).length;
 		return {
@@ -359,20 +350,31 @@ export function sseParser(on: (e: { event: string; data: string; id?: string }) 
 			if (!value.includes("\0") && /^[\x20-\x7e]*$/.test(value)) id = value.slice(0, 500);
 		} else if (field === "retry" && /^\d+$/.test(value)) retry(Number(value));
 	};
+	let afterCR = false;
+	let skipping = false;
 	return (chunk) => {
-		buffer += chunk;
-		if (first && buffer.length) {
-			if (buffer.charCodeAt(0) === 0xfeff) buffer = buffer.slice(1);
-			first = false;
-		}
+		if (!chunk) return;
+		let from = (first && chunk[0] === "\uFEFF") || (afterCR && chunk[0] === "\n") ? 1 : 0;
+		first = false;
+		afterCR = chunk.endsWith("\r");
+		// Scan only new bytes. A CR ends the line even if its optional LF hasn't arrived yet.
+		const breaks = /\r\n?|\n/g;
+		breaks.lastIndex = from;
 		for (;;) {
-			const m = /\r\n|\n|\r/.exec(buffer);
-			// A lone \r at the very end may be the first half of \r\n.
-			if (!m || (m[0] === "\r" && m.index === buffer.length - 1)) break;
-			line(buffer.slice(0, m.index));
-			buffer = buffer.slice(m.index + m[0].length);
+			const end = breaks.exec(chunk);
+			const part = chunk.slice(from, end?.index);
+			if (buffer.length + part.length > MAX_MESSAGE * 2) {
+				// Discard this event, including the tail of the line in later chunks.
+				size = MAX_MESSAGE + 1;
+				skipping = true;
+			}
+			if (!skipping) buffer += part;
+			if (!end) return;
+			if (!skipping) line(buffer);
+			skipping = false;
+			buffer = "";
+			from = breaks.lastIndex;
 		}
-		if (buffer.length > MAX_MESSAGE * 2) buffer = "";
 	};
 }
 
@@ -447,7 +449,6 @@ export default function stream(source: SourceApi): void {
 				await res.body.cancel().catch(() => {});
 				throw new Plain('it does not answer with an event stream. If it is a page or a value to look at again and again, that is an "http" source');
 			}
-			up();
 			const feed = sseParser(
 				(e) => {
 					if (e.id !== undefined) lastId = e.id;
@@ -458,10 +459,15 @@ export default function stream(source: SourceApi): void {
 			);
 			const decoder = new TextDecoder();
 			const reader = res.body.getReader();
-			for (;;) {
-				const { done, value } = await reader.read();
-				if (done) return;
-				feed(decoder.decode(value, { stream: true }));
+			try {
+				up();
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done || signal.aborted) return;
+					feed(decoder.decode(value, { stream: true }));
+				}
+			} finally {
+				await reader.cancel().catch(() => {});
 			}
 		}
 	};
@@ -475,7 +481,7 @@ export default function stream(source: SourceApi): void {
 			headers,
 			signal,
 			onOpen: (w) => {
-				for (const m of hellos) w.send(m.text.replaceAll("{{token}}", m.json ? JSON.stringify(token ?? "").slice(1, -1) : (token ?? "")));
+				for (const m of hellos) w.send(m.text.replaceAll("{{token}}", () => m.json ? JSON.stringify(token ?? "").slice(1, -1) : (token ?? "")));
 				up();
 			},
 			onMessage: (text) => take(text),

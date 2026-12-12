@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { SourceApi } from "./sources.ts";
 import { pageText } from "./watching.ts";
 
 // An e-mail message read into what an agent can use: who it says it is from, its subject, its text
@@ -59,7 +60,8 @@ export function decodeText(bytes: Buffer, charset?: string): string {
 
 /** Quoted-printable, on text that holds one byte per character. */
 function unquote(text: string, header = false): Buffer {
-	const s = header ? text.replace(/_/g, " ") : text.replace(/[ \t]+(\r?\n)/g, "$1").replace(/=\r?\n/g, "");
+	// Only try the beginning of each run: a long stretch of spaces inside a line must cost one scan.
+	const s = header ? text.replace(/_/g, " ") : text.replace(/(?<![ \t])[ \t]+(?=\r?\n)/g, "").replace(/=\r?\n/g, "");
 	const out = Buffer.allocUnsafe(s.length);
 	let n = 0;
 	for (let i = 0; i < s.length; i++) {
@@ -115,8 +117,8 @@ export function addresses(value: string | undefined): Array<{ address: string; n
 	items.push(v.slice(start));
 	for (const item of items.slice(0, 100)) {
 		const angle = /<([^<>\s]*)>/.exec(item);
-		const bare = /[^\s<>()",:;]+@[^\s<>()",:;]+/.exec(item.replace(/"(?:[^"\\]|\\.)*"/g, " "));
-		const address = (angle?.[1] || bare?.[0] || "").trim().toLowerCase();
+		const bare = angle?.[1] ? null : /(?:^|[\s<>()",:;])([^\s<>()",:;]+@[^\s<>()",:;]+)/.exec(item.replace(/"(?:[^"\\]|\\.)*"/g, " "));
+		const address = (angle?.[1] || bare?.[1] || "").trim().toLowerCase();
 		if (!address) continue;
 		const comment = /\(([^()]*)\)/.exec(item);
 		const name = tidy(decodeWords(angle ? item.slice(0, angle.index).replace(/^\s*"|"\s*$/g, "").replace(/\\(.)/g, "$1") : (comment?.[1] ?? "")), 200);
@@ -186,7 +188,7 @@ export function headerParams(value: string | undefined): { value: string; params
 						text = m[2];
 					}
 				}
-				bytes.push(unquote(text.replace(/%([0-9A-Fa-f]{2})/g, "=$1"), false));
+				bytes.push(Buffer.from(text.replace(/%([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16))), "latin1"));
 			} else bytes.push(Buffer.from(text, "latin1"));
 		}
 		params[key] = decodeText(Buffer.concat(bytes), charset);
@@ -233,13 +235,17 @@ export function parseMail(raw: Buffer, limits: MailLimits = {}): Mail {
 
 	const bodyBytes = (body: string, encoding: string, limit: number): { bytes: Buffer; size: number; skipped: boolean } => {
 		if (encoding === "base64") {
-			// What it would hold is known before it is decoded: three bytes for every four characters that are not line breaks.
-			let breaks = 0;
-			for (let i = body.indexOf("\n"); i >= 0; i = body.indexOf("\n", i + 1)) breaks += body.charCodeAt(i - 1) === 13 ? 2 : 1;
-			const size = Math.floor(((body.length - breaks) * 3) / 4) - (body.trimEnd().endsWith("==") ? 2 : body.trimEnd().endsWith("=") ? 1 : 0);
+			// Count only alphabet characters before the padding. Whitespace doesn't count towards the file limit.
+			let chars = 0;
+			for (let i = 0; i < body.length; i++) {
+				const c = body.charCodeAt(i);
+				if (c === 61) break;
+				if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 43 || c === 47) chars++;
+			}
+			const size = Math.floor((chars * 3) / 4);
 			if (size > limit) return { bytes: Buffer.alloc(0), size, skipped: true };
-			const bytes = Buffer.from(body.replace(/[^A-Za-z0-9+/=]/g, ""), "base64");
-			return bytes.length > limit ? { bytes: Buffer.alloc(0), size: bytes.length, skipped: true } : { bytes, size: bytes.length, skipped: false };
+			const bytes = Buffer.from(body.replace(/[^A-Za-z0-9+/=]+/g, ""), "base64");
+			return { bytes, size: bytes.length, skipped: false };
 		}
 		if (body.length > limit * 3.1) return { bytes: Buffer.alloc(0), size: body.length, skipped: true };
 		const bytes = encoding === "quoted-printable" ? unquote(body) : Buffer.from(body, "latin1");
@@ -268,9 +274,8 @@ export function parseMail(raw: Buffer, limits: MailLimits = {}): Mail {
 				return -1;
 			};
 			let at = isDelimAt(0) ? 0 : findDelim(0);
-			if (at < 0) return;
 			if (at > 0) at += 1;
-			while (at >= 0 && parts <= max.parts) {
+			while (at >= 0 && parts < max.parts) {
 				const after = at + delim.length;
 				if (body.startsWith("--", after)) break;
 				const lineEnd = body.indexOf("\n", after);
@@ -343,18 +348,43 @@ export interface KeptFile {
 	size: number;
 }
 
+/** The message or attachment limit, also checked when a config file bypasses plan(). */
+export function receivedBytes(maxMb: unknown = 10): number {
+	const mb = Number(maxMb);
+	if (!(mb > 0)) throw new Error('"maxMb" must be a number above 0');
+	if (mb > 50) throw new Error('"maxMb" is at most 50');
+	return Math.floor(mb * 1024 * 1024);
+}
+
+/** Register a source's received files and tie their cleanup to the source, even if startup fails. */
+export function receivedDir(source: SourceApi, folder: "files" | "media" = "files"): string {
+	const dir = path.join(source.dataDir, folder);
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	source.media(dir);
+	const prune = () => pruneFiles(dir, source.keepMs());
+	prune();
+	const timer = setInterval(prune, 6 * 3_600_000);
+	timer.unref();
+	source.onStop(() => clearInterval(timer));
+	return dir;
+}
+
 let counter = 0;
+
+interface KeptFiles {
+	attachments: KeptFile[];
+	images?: Array<{ path: string; mimeType: string }>;
+}
 
 /**
  * Put the files of a message into a source's own folder, each under a name pine makes (a new
  * one every time, with the cleaned name the message gave at its end). Nothing a message says
  * decides where a file lands, and nothing that exists is written over.
  */
-export function keepFiles(dir: string, mail: Mail): { attachments: KeptFile[]; images?: Array<{ path: string; mimeType: string }> } {
-	const attachments: KeptFile[] = [];
-	const images: Array<{ path: string; mimeType: string }> = [];
+export function keepFiles(dir: string | undefined, mail: Pick<Mail, "attachments">, kept: KeptFiles = { attachments: [] }): KeptFiles {
+	const { attachments } = kept;
 	for (const a of mail.attachments) {
-		if (a.skipped || !a.bytes.length) {
+		if (!dir || a.skipped || !a.bytes.length) {
 			attachments.push({ file: a.name, type: a.type, size: a.size });
 			continue;
 		}
@@ -368,10 +398,10 @@ export function keepFiles(dir: string, mail: Mail): { attachments: KeptFile[]; i
 			continue;
 		}
 		attachments.push({ file: a.name, path: target, type: a.type, size: a.size });
-		const mimeType = PICTURES[a.type] ?? PICTURES[`image/${path.extname(clean).slice(1).toLowerCase()}`];
-		if (mimeType && a.size < 10 * 1024 * 1024 && images.length < 4) images.push({ path: target, mimeType });
+		const mimeType = Object.hasOwn(PICTURES, a.type) ? PICTURES[a.type] : PICTURES[`image/${path.extname(clean).slice(1).toLowerCase()}`];
+		if (mimeType && a.size < 10 * 1024 * 1024 && (kept.images?.length ?? 0) < 4) (kept.images ??= []).push({ path: target, mimeType });
 	}
-	return { attachments, ...(images.length ? { images } : {}) };
+	return kept;
 }
 
 /** Delete what a source kept for longer than `keepMs`. Returns how many files were removed. */

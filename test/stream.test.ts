@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import dns from "node:dns";
 import fs from "node:fs";
 import http from "node:http";
-import net from "node:net";
-import os from "node:os";
+import type net from "node:net";
 import path from "node:path";
 import { test } from "node:test";
-import { isLocalHost, isPrivateAddress, publicOnlyAgent } from "../src/net.ts";
+import { publicOnlyAgent } from "../src/net.ts";
 import { sseParser, wire } from "../src/sources/stream.ts";
 import { Client } from "../src/tui/client.ts";
 import { harness, mockMsg, sleep, until } from "./support/harness.ts";
@@ -15,16 +14,6 @@ import { wsServer } from "./support/ws.ts";
 const owner = { trust: "owner" as const };
 const call = (name: string, args: any) => ({ name, args });
 const always = { type: "stream", start: "always" };
-
-/** A name that is not local by what it says, and leads to an address that is not public, on this machine. */
-async function privateName(): Promise<string | undefined> {
-	for (const name of [os.hostname(), "broadcasthost", "ip6-localhost", "ip6-loopback"]) {
-		if (!name || isLocalHost(name)) continue;
-		const found = await dns.promises.lookup(name, { all: true }).catch(() => []);
-		if (found.length && found.every((a) => isPrivateAddress(a.address))) return name;
-	}
-	return undefined;
-}
 
 /** A service that speaks Server-Sent Events: the test says what it sends, and when it hangs up. */
 async function sseSite() {
@@ -228,8 +217,19 @@ test("stream (WebSocket): says hello with the token, reports what is sent, and c
 });
 
 test("stream: an address that is not said to be local stays on the public internet", async (t) => {
-	const name = await privateName();
-	if (!name) return t.skip("no name on this machine that leads to a private address without saying so");
+	const name = "stream.test";
+	const loopback = { address: "127.0.0.1", family: 4 };
+	// WebSocket checks the name up front. The SSE guard looks it up when it connects.
+	t.mock.method(dns.promises, "lookup", async (host: string) => {
+		assert.equal(host, name);
+		return [loopback];
+	});
+	const lookup: net.LookupFunction = (host, opts, cb) => {
+		// Node also looks up 127.0.0.1 when the mock server starts.
+		assert.ok(host === name || host === loopback.address);
+		queueMicrotask(() => opts.all ? cb(null, [loopback]) : cb(null, loopback.address, loopback.family));
+	};
+	t.mock.method(dns, "lookup", lookup);
 	const guard = publicOnlyAgent(2000);
 	t.after(() => guard.close());
 	// The socket itself: refused before anything is sent, with a sentence that says what to do.
@@ -238,11 +238,11 @@ test("stream: an address that is not said to be local stays on the public intern
 		pine: { sources: { sock: { ...always, url: `wss://${name}:8443/x`, token: "never-sent-token-1" }, sse: { ...always, url: `https://${name}:8443/events`, token: "never-sent-token-2" } } },
 		agents: { main: {} },
 	});
+	t.after(() => h.close());
 	const info = (n: string) => h.pine.sources.list().find((s) => s.name === n)!;
 	await until(() => /^cannot connect/.test(info("sock").status ?? "") && /^cannot connect/.test(info("sse").status ?? ""), 5000, "the refusals");
 	assert.match(info("sock").status!, /leads to an address on your own network\. If that is meant, set the source up again with "local": true$/);
 	assert.match(info("sse").status!, /the address leads into your own network\. If that is meant, set the source up again with "local": true$/);
-	await h.close();
 });
 
 test("stream by asking: the type says what it will do, refuses what cannot work, and the token is typed into pine", async (t) => {

@@ -3,7 +3,7 @@ import { fetch } from "undici";
 import { isLocalHost } from "../net.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
-import { capped, clip } from "../watching.ts";
+import { apiJson, capped, clip } from "../watching.ts";
 import { guardFor, hold, keywordIn, listOf, Plain, word } from "./stream.ts";
 
 /**
@@ -27,6 +27,8 @@ import { guardFor, hold, keywordIn, listOf, Plain, word } from "./stream.ts";
  * the sources are listed.
  */
 const POLL = 30_000;
+// The first sync can include state for every room the account has joined.
+const MAX_SYNC = 32 * 1024 * 1024;
 const FILTER = (limit: number) => JSON.stringify({ room: { timeline: { limit }, state: { lazy_load_members: true }, ephemeral: { types: [] } }, presence: { types: [] }, account_data: { types: ["m.direct"] } });
 
 export const type: SourceType = {
@@ -115,8 +117,9 @@ export default function matrix(source: SourceApi): void {
 			signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
 			...(guard ? { dispatcher: guard } : {}),
 		});
-		const answer: any = await res.json().catch(() => ({}));
-		if (!res.ok) throw Object.assign(new Plain(`the homeserver refused: ${word(answer.errcode ?? res.status)}`), { status: res.status, errcode: answer.errcode });
+		const answer: any = await apiJson(res, path.startsWith("/sync?") ? MAX_SYNC : undefined).catch(() => undefined);
+		if (!res.ok) throw Object.assign(new Plain(`the homeserver refused: ${word(answer?.errcode ?? res.status)}`), { status: res.status, errcode: answer?.errcode });
+		if (!answer || typeof answer !== "object") throw new Plain("the homeserver did not return a valid response");
 		return answer;
 	};
 
@@ -160,7 +163,10 @@ export default function matrix(source: SourceApi): void {
 					throw e;
 				}
 				if (signal.aborted) return;
+				// Do not emit a batch we cannot advance past on the next request.
+				if (typeof answer.next_batch !== "string" || !answer.next_batch) throw new Plain("the homeserver's answer was not a sync answer");
 				up();
+				const before = encrypted;
 				for (const e of answer.account_data?.events ?? []) if (e?.type === "m.direct") directs(e.content);
 				if (since) {
 					for (const [room, joined] of Object.entries<any>(answer.rooms?.join ?? {})) {
@@ -168,7 +174,6 @@ export default function matrix(source: SourceApi): void {
 						for (const e of joined?.timeline?.events ?? []) {
 							if (e?.type === "m.room.encrypted") {
 								encrypted++;
-								held.refresh();
 								continue;
 							}
 							const c = e?.content;
@@ -189,8 +194,8 @@ export default function matrix(source: SourceApi): void {
 						}
 					}
 				}
-				if (typeof answer.next_batch === "string" && answer.next_batch !== since) source.kv.set("since", answer.next_batch);
-				else if (!answer.next_batch) throw new Plain("the homeserver's answer was not a sync answer");
+				if (encrypted !== before) held.refresh();
+				if (answer.next_batch !== since) source.kv.set("since", answer.next_batch);
 			}
 		},
 	});
@@ -203,7 +208,8 @@ export default function matrix(source: SourceApi): void {
 		if (!sendTo.includes(room)) throw new Error(`"${room}" is not a room this source may send to (${sendTo.join(", ")})`);
 		const text = String(message.text ?? "").trim();
 		if (!text) throw new Error('there is nothing to send: give "text"');
-		await api("PUT", `/rooms/${encodeURIComponent(room)}/send/m.room.message/pine-${Date.now()}-${++sent}`, held.signal, { msgtype: "m.text", body: text.slice(0, 30_000) });
+		const posted = await api("PUT", `/rooms/${encodeURIComponent(room)}/send/m.room.message/pine-${Date.now()}-${++sent}`, held.signal, { msgtype: "m.text", body: text.slice(0, 30_000) });
+		if (!posted.event_id) throw new Plain("the homeserver did not confirm the message");
 		return `sent to the Matrix room ${room}`;
 	});
 }

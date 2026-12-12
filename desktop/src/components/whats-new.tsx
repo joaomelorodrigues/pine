@@ -21,8 +21,23 @@ let cachedReleases: ReleaseSummary[] | undefined;
 let releasesRequest: Promise<ReleaseSummary[]> | undefined;
 const enrichedTags = new Map<string, string>();
 const highlightSig = (r: ReleaseSummary) => r.highlights.map((h) => h.imageUrl).join("\n");
-const mediaCache = new Map<string, ResolvedMedia>();
+// A release can show five 20 MB videos. Keep a small cache across visits, but never revoke a
+// URL still in use by another tile (including a poster shown while its video loads).
+const MEDIA_BUDGET = 32 * 1024 * 1024;
+const mediaCache = new Map<string, ResolvedMedia & { size: number }>();
 const mediaRequests = new Map<string, Promise<ResolvedMedia | null>>();
+const mediaUsers = new Map<string, number>();
+let mediaBytes = 0;
+
+function trimMedia() {
+	for (const [url, media] of mediaCache) {
+		if (mediaBytes <= MEDIA_BUDGET) break;
+		if (mediaUsers.has(url)) continue;
+		mediaCache.delete(url);
+		mediaBytes -= media.size;
+		URL.revokeObjectURL(media.src);
+	}
+}
 
 const readDismissed = () => { try { return localStorage.getItem(DISMISSED_KEY); } catch { return null; } };
 const writeDismissed = (tag: string | null) => { try { tag ? localStorage.setItem(DISMISSED_KEY, tag) : localStorage.removeItem(DISMISSED_KEY); } catch { /* ignore */ } };
@@ -35,11 +50,11 @@ async function defaultResolveMedia(url: string): Promise<ResolvedMedia | null> {
 	const task = api.releaseMedia(url)
 		.then((pic) => {
 			if (!pic?.base64 || !pic?.mime) return null;
-			const entry: ResolvedMedia = {
-				src: URL.createObjectURL(new Blob([bytesOf(pic.base64)], { type: pic.mime })),
-				isVideo: pic.mime.startsWith("video/"),
-			};
+			const blob = new Blob([bytesOf(pic.base64)], { type: pic.mime });
+			const entry = { src: URL.createObjectURL(blob), size: blob.size, isVideo: pic.mime.startsWith("video/") };
 			mediaCache.set(url, entry);
+			mediaBytes += blob.size;
+			trimMedia();
 			return entry;
 		})
 		.catch(() => null)
@@ -75,10 +90,21 @@ function HighlightMedia({ url, fallbackUrl, alt, playing, resolveImage, classNam
 		let cancelled = false;
 		const res = resolveImage(url);
 		if (typeof res === "string") return setState({ url, media: { src: res, isVideo: false }, loading: false });
+		const sources = fallbackUrl ? [url, fallbackUrl] : [url];
+		for (const key of sources) mediaUsers.set(key, (mediaUsers.get(key) ?? 0) + 1);
 		setState((prev) => (prev.url === url && prev.media ? prev : { url, media: null, loading: true }));
-		void res.then((media) => !cancelled && setState({ url, media, loading: false }));
-		return () => { cancelled = true; };
-	}, [url, resolveImage]);
+		void res.catch(() => null).then((media) => !cancelled && setState({ url, media, loading: false }));
+		return () => {
+			cancelled = true;
+			for (const key of sources) {
+				const remaining = mediaUsers.get(key)! - 1;
+				if (remaining) mediaUsers.set(key, remaining);
+				else mediaUsers.delete(key);
+			}
+			// During a version switch a replacement tile can reuse this tile's poster in the same commit.
+			queueMicrotask(trimMedia);
+		};
+	}, [url, fallbackUrl, resolveImage]);
 
 	const resolved = state.url === url ? state.media : null;
 	const fallback = !resolved && fallbackUrl ? (mediaCache.get(fallbackUrl) ?? null) : null;
@@ -397,7 +423,8 @@ export function WhatsNew() {
 		if (enrichedTags.get(tag) === sig) return;
 		enrichedTags.set(tag, sig);
 		void api.releaseByTag(tag).then((enriched) => {
-			if (!enriched) return;
+			if (enrichedTags.get(tag) !== sig) return;
+			if (!enriched) return void enrichedTags.delete(tag);
 			const merge = (list: ReleaseSummary[] | undefined) => list?.map((r) => (r.tag === tag ? enriched : r));
 			cachedReleases = merge(cachedReleases);
 			setReleases((prev) => merge(prev));

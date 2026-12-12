@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { type Agent, fetch } from "undici";
 import type { AskQuestions } from "./ask.ts";
 
@@ -43,7 +44,7 @@ export async function systemOne(o: { url: string; key?: string; model: string; q
 		});
 		if ((res.status === 429 || res.status === 529) && attempt < o.retries.length) {
 			await res.body?.cancel().catch(() => {});
-			await new Promise((r) => setTimeout(r, o.retries[attempt]));
+			await delay(o.retries[attempt], undefined, { signal: o.signal });
 			continue;
 		}
 		if (!res.ok) {

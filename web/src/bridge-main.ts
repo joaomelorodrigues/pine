@@ -27,10 +27,18 @@ function relay(host: string, port: number) {
  * failure (a 429 of the rate limiter, a 5xx, the network) throws, so that it is read again.
  */
 async function config(): Promise<unknown> {
-	const answer = await fetch(new URL("meet/config", location.href));
+	const answer = await fetch(new URL("meet/config", location.href), { signal: AbortSignal.timeout(5000) });
 	if (answer.status === 404) return null;
 	if (!answer.ok) throw new Error(`The service's configuration could not be read (${answer.status}).`);
 	return answer.json();
+}
+
+function save(name: string, blob: Blob) {
+	const a = document.createElement("a");
+	a.href = URL.createObjectURL(blob);
+	a.download = name;
+	setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+	a.click();
 }
 
 async function main() {
@@ -65,22 +73,8 @@ async function main() {
 		// From this document, the top one: the browser asks the owner before it hands the address to the app.
 		openApp: isDesktopBrowser(navigator.userAgent, navigator.maxTouchPoints) ? () => location.assign(computerAddress(location.origin)) : undefined,
 		hidden: () => document.visibilityState === "hidden",
-		save: (name, text) => {
-			const a = document.createElement("a");
-			a.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
-			a.download = name;
-			a.click();
-			setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
-		},
-		saveBytes: (name, data, type) => {
-			const a = document.createElement("a");
-			const copy = new Uint8Array(data.byteLength);
-			copy.set(data);
-			a.href = URL.createObjectURL(new Blob([copy], { type }));
-			a.download = name;
-			a.click();
-			setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
-		},
+		save: (name, text) => save(name, new Blob([text], { type: "text/plain;charset=utf-8" })),
+		saveBytes: (name, data, type) => save(name, new Blob([data], { type })),
 	});
 	const frame = document.createElement("iframe");
 	// Scripts and nothing else: no same origin (so no storage of the bridge's), no popups, no top navigation, no forms.

@@ -6,6 +6,8 @@ package pine.mobile.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /** Where the plugin keeps what is not secret (the app's SharedPreferences): text by name, none to remove. */
@@ -42,7 +44,8 @@ class Pines(
 	/** How long to wait before the attempt after the `n`th failed one to reach a paired computer again. */
 	private val backoffMs: (Int) -> Long = ::backoff,
 ) : AutoCloseable {
-	private val lock = Object()
+	private val lock = Any()
+	private val shutdown = CountDownLatch(1)
 	/** The pairing under way, if there is one. */
 	private var pairing: Pairing? = null
 	/** Paired computers whose last trouble only the owner can fix (the phone is no longer known there): not tried again by `check()`. */
@@ -86,9 +89,11 @@ class Pines(
 	}
 
 	/** The page has started: it is told the state, and on the first time the machine in use is connected to. */
-	fun ready() {
-		val first = synchronized(lock) { !begun.also { begun = true } }
-		if (first) start(use) else page.service(state())
+	fun ready(): Unit = synchronized(lock) {
+		if (closed) return
+		val first = !begun
+		begun = true
+		if (first && pairing == null) start(use) else page.service(state())
 	}
 
 	/** Add a machine: host, user@host or user@host:port, with a user, since a phone has no user name of its own. */
@@ -123,9 +128,11 @@ class Pines(
 	}
 
 	/** What is kept beside a paired computer of the list; null for any other machine. */
-	fun paired(host: String): PairedComputer? {
+	fun paired(host: String): PairedComputer? = if (host in hosts) paired(host, pairedEntries()) else null
+
+	private fun paired(host: String, entries: JSONObject): PairedComputer? {
+		val entry = entries.optJSONObject(host) ?: return null
 		val id = (runCatching { listed(host) }.getOrNull() as? Listed.Paired)?.id ?: return null
-		val entry = pairedEntries().optJSONObject(host)?.takeIf { host in hosts } ?: return null
 		val service = entry.optString("service").takeIf { httpsOrigin(it)?.first == it } ?: return null
 		return PairedComputer(id, service, entry.optString("name").ifEmpty { null })
 	}
@@ -160,43 +167,30 @@ class Pines(
 
 	/** Starts a pairing with the computer `id` reached through `service`; `start` begins it at the remote. */
 	private fun begin(id: String, service: String, name: String, nearby: Boolean, start: ((PairingState) -> Unit) -> Pairing) {
-		val mine = synchronized(lock) {
+		synchronized(lock) {
 			if (pairing != null) throw RemoteError("ssh", PairWords.BUSY)
 			if (closed) return
-			++round
+			val mine = ++round
+			// startPairing runs on another thread. Publish the handle before any callback or cancellation.
+			pairing = start { state -> paired(mine, id, service, nearby, name, state) }
+			show(mine, asking(name, null, null), null)
 		}
-		show(mine, asking(name, null, null), null)
-		val started = start { state -> paired(mine, id, service, nearby, name, state) }
-		val gone = synchronized(lock) {
-			if (round == mine && !closed && ended != mine) {
-				pairing = started
-				false
-			} else true
-		}
-		// Ended already, or something else was started meanwhile: nothing is kept open.
-		if (gone) started.cancel()
 	}
 
-	/** The round of the last pairing that came to its end. */
-	private var ended = 0
-
 	/** What the pairing `mine` reported. */
-	private fun paired(mine: Int, id: String, service: String, nearby: Boolean, name: String, state: PairingState) {
+	private fun paired(mine: Int, id: String, service: String, nearby: Boolean, name: String, state: PairingState): Unit = synchronized(lock) {
+		if (round != mine || closed) return
 		if (state is PairingState.Pairing) return show(mine, asking(name, state.code, state.computer), null)
-		synchronized(lock) {
-			ended = mine
-			if (round != mine || closed) return
-			pairing = null
-		}
+		pairing = null
 		val words = PairWords.of(state, nearby) ?: run {
 			try {
-				addPaired(id, service, (state as PairingState.Allowed).name)
+				addPaired(id, service, (state as PairingState.Allowed).name.takeUnless { it == YOUR_COMPUTER })
 			} catch (e: RemoteError) {
 				// The link was read already: what can refuse it now is a list that is full.
 				return show(mine, JSONObject().put("status", "error").put("kind", "ssh").put("message", PairWords.FULL), null)
 			}
-			shelf.set(USE, PAIRED + id)
-			return start(PAIRED + id)
+			stuck.remove(PAIRED + id)
+			return use(PAIRED + id)
 		}
 		show(mine, JSONObject().put("status", "error").put("kind", "ssh").put("message", words), null)
 	}
@@ -209,7 +203,10 @@ class Pines(
 
 	/** The names the owner sees for machines, by machine: those paired computers gave (`Prefs.names` of the page). */
 	val names: Map<String, String>
-		get() = hosts.mapNotNull { host -> paired(host)?.name?.let { host to it } }.toMap()
+		get() {
+			val entries = pairedEntries()
+			return hosts.mapNotNull { host -> paired(host, entries)?.name?.let { host to it } }.toMap()
+		}
 
 	private fun pairedEntries(): JSONObject = shelf.get(PAIRED_ENTRIES)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
 
@@ -230,6 +227,7 @@ class Pines(
 			pairedEntries().let { if (it.remove(host) != null) shelf.set(PAIRED_ENTRIES, it.toString()) }
 			unknown.remove(host)
 			streams.remove(host)
+			stuck.remove(host)
 			stop = held.remove(host)
 		}
 		stop?.stop()
@@ -291,6 +289,7 @@ class Pines(
 	fun check() {
 		var wasReady = false
 		val (host, mine, service) = synchronized(lock) {
+			if (closed) return
 			paused = false
 			val host = shown ?: return
 			val status = state.optString("status")
@@ -300,19 +299,19 @@ class Pines(
 			Triple(host, round, if (wasReady) held[host]?.service else null)
 		}
 		if (service != null && service.isOpen && answers(service)) return
-		val (again, notifyDown) = synchronized(lock) {
-			if (mine != round) return
+		val again = synchronized(lock) {
+			if (mine != round || closed || paused) return
 			val next = ++round
-			val down = if (wasReady) {
+			if (wasReady) {
 				streams[host] = false
 				val was = connected
 				connected = false
-				was
-			} else false
-			next to down
+				if (was) page.connection(false)
+			} else {
+				show(next, starting(host), host)
+			}
+			next
 		}
-		if (notifyDown) page.connection(false)
-		if (!wasReady) show(again, starting(host), host)
 		connect(host, again, quiet = wasReady)
 	}
 
@@ -329,12 +328,15 @@ class Pines(
 	private fun connect(host: String, mine: Int, tries: Int = 0, quiet: Boolean = false) {
 		try {
 			val h = synchronized(lock) {
-				if (closed) return
+				if (closed || round != mine) return
 				held.getOrPut(host) { HeldRemote(remote, host, follow(host), failed = { e -> lost(host, e) }, retryMs, batchMs, computer = { paired(host) }) }
 			}
 			val s = h.ensure()
-			synchronized(lock) { stuck.remove(host) }
-			show(mine, ready(s), host)
+			synchronized(lock) {
+				if (closed || round != mine) return
+				stuck.remove(host)
+				show(mine, ready(s), host)
+			}
 		} catch (e: Exception) {
 			fault(host, mine, e, tries, quiet)
 		}
@@ -344,17 +346,15 @@ class Pines(
 		val paired = host.startsWith(PAIRED)
 		val passing = e is RemoteError && e.passing
 		val finalSecurity = e is HostKeyError || (paired && !passing)
-		val stayQuietInBackground = synchronized(lock) {
+		synchronized(lock) {
+			if (closed || round != mine) return
 			if (paired) {
 				if (passing) stuck.remove(host) else stuck.add(host)
 			}
-			paused && state.optString("status") == "ready" && !finalSecurity
+			if (paused && state.optString("status") == "ready" && !finalSecurity) return
+			val keepQuiet = quiet && paired && passing && tries + 1 < QUIET_TRIES
+			if (!keepQuiet) show(mine, failure(host, e), host)
 		}
-		if (stayQuietInBackground) return
-		// A paired computer retries passing troubles by itself: keep the page in its conversations for the first
-		// quiet tries (as web/src/host.ts's QUIET_TRIES) before showing the gate.
-		val keepQuiet = quiet && paired && passing && tries + 1 < QUIET_TRIES
-		if (!keepQuiet) show(mine, failure(host, e), host)
 		later(host, mine, tries, quiet, e)
 	}
 
@@ -367,7 +367,7 @@ class Pines(
 	private fun later(host: String, mine: Int, tries: Int, quiet: Boolean, e: Exception) {
 		if (!host.startsWith(PAIRED) || !(e is RemoteError && e.passing)) return
 		thread(isDaemon = true, name = "pine-reconnect") {
-			Thread.sleep(backoffMs(tries))
+			if (shutdown.await(backoffMs(tries), TimeUnit.MILLISECONDS)) return@thread
 			if (synchronized(lock) { round == mine && !closed && !paused && shown == host }) connect(host, mine, tries + 1, quiet)
 		}
 	}
@@ -376,7 +376,7 @@ class Pines(
 	 * The page is told `next`, when it is still what the latest connection is about, and whether the
 	 * shown machine's events flow when that changed: a held machine's stream may have been up all along.
 	 */
-	private fun show(mine: Int, next: JSONObject, host: String?) = synchronized(lock) {
+	private fun show(mine: Int, next: JSONObject, host: String?): Unit = synchronized(lock) {
 		if (mine != round || closed) return
 		val switched = shown != host
 		val was = connected
@@ -390,7 +390,7 @@ class Pines(
 	/** A held machine's events reach the page only while it is the one shown. */
 	private fun follow(host: String) = object : EventHandlers {
 		override fun batch(events: List<Any>) {
-			if (synchronized(lock) { shown == host }) page.events(events)
+			synchronized(lock) { if (!closed && shown == host) page.events(events) }
 		}
 		override fun connection(up: Boolean) {
 			synchronized(lock) {
@@ -398,8 +398,8 @@ class Pines(
 				streams[host] = up
 				if (shown != host) return
 				connected = up
+				page.connection(up)
 			}
-			page.connection(up)
 		}
 	}
 
@@ -410,13 +410,12 @@ class Pines(
 	}
 
 	private fun failure(host: String, e: Exception): JSONObject {
-		if (host.startsWith(PAIRED)) synchronized(lock) { if (e is RemoteError && e.passing) stuck.remove(host) else stuck.add(host) }
 		val out = JSONObject().put("status", "error").put("host", host)
 		when (e) {
 			// A paired computer's key is its machine id: another one is refused for good, in the words of Remote.
 			is HostKeyError if host.startsWith(PAIRED) -> out.put("kind", "ssh").put("fingerprint", e.fingerprint).put("changed", true).put("message", e.message ?: "")
 			is HostKeyError -> {
-				if (!e.changed) synchronized(lock) { unknown[host] = e }
+				if (!e.changed) unknown[host] = e
 				out.put("kind", "ssh").put("fingerprint", e.fingerprint).put("changed", e.changed).put(
 					"message",
 					if (e.changed) "The host key of $host changed: it is now ${e.fingerprint}, not the one this phone confirmed. Not connecting, since another machine may stand in for it. If that machine was reinstalled, forget it in the list of machines, add it again and confirm its new key."
@@ -438,6 +437,9 @@ class Pines(
 	override fun close() {
 		val (all, open) = synchronized(lock) {
 			closed = true
+			shutdown.countDown()
+			connected = false
+			shown = null
 			held.values.toList().also { held.clear() } to pairing.also { pairing = null }
 		}
 		open?.cancel()

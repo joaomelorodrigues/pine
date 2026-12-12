@@ -400,10 +400,13 @@ export function stages(b: ViewBoard): ViewTask[][] {
 export const running = (work: ViewWork[]) => work.filter((w) => w.doing !== "done" && w.doing !== "failed" && w.doing !== "cancelled");
 
 export function union(boxes: Box[]): Box {
-	const x0 = Math.min(...boxes.map((b) => b.x));
-	const y0 = Math.min(...boxes.map((b) => b.y));
-	const x1 = Math.max(...boxes.map((b) => b.x + b.w));
-	const y1 = Math.max(...boxes.map((b) => b.y + b.h));
+	let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+	for (const b of boxes) {
+		x0 = Math.min(x0, b.x);
+		y0 = Math.min(y0, b.y);
+		x1 = Math.max(x1, b.x + b.w);
+		y1 = Math.max(y1, b.y + b.h);
+	}
 	return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
@@ -437,8 +440,8 @@ export function ease(cam: Cam, target: Cam, dt: number): Cam {
 
 /** A point along a path of straight pieces, `t` from 0 to 1. */
 export function along(path: Pt[], t: number): Pt {
-	const lens = path.slice(1).map((p, i) => Math.hypot(p.x - path[i].x, p.y - path[i].y));
-	let left = lens.reduce((a, b) => a + b, 0) * Math.max(0, Math.min(1, t));
+	const lens: number[] = [];
+	let left = measurePath(path, lens) * Math.max(0, Math.min(1, t));
 	for (let i = 0; i < lens.length; i++) {
 		if (left <= lens[i]) {
 			const k = lens[i] ? left / lens[i] : 0;
@@ -449,7 +452,17 @@ export function along(path: Pt[], t: number): Pt {
 	return path[path.length - 1] ?? { x: 0, y: 0 };
 }
 
-export const lengthOf = (path: Pt[]) => path.slice(1).reduce((n, p, i) => n + Math.hypot(p.x - path[i].x, p.y - path[i].y), 0);
+export const lengthOf = (path: Pt[]) => measurePath(path);
+
+function measurePath(path: Pt[], segments?: number[]): number {
+	let length = 0;
+	for (let i = 1; i < path.length; i++) {
+		const n = Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y);
+		segments?.push(n);
+		length += n;
+	}
+	return length;
+}
 
 /** Random numbers that are the same for the same seed. */
 export function seeded(seed: number): () => number {

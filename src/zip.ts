@@ -54,21 +54,24 @@ function deflateRaw(raw: Buffer): Promise<Buffer> {
 
 const MAX_ZIP_BYTES = 100 * 1024 * 1024;
 
-async function readZipFile(filePath: string, remaining: number): Promise<Buffer> {
-	const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+async function readZipFile(filePath: string, remaining: number, signal?: AbortSignal): Promise<Buffer> {
+	// The selection may have changed since it was listed. Don't block a worker opening a pipe.
+	const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
 	const fh = await fs.open(filePath, flags);
 	try {
 		const st = await fh.stat();
 		if (!st.isFile()) throw new Error(`not a regular file: ${filePath}`);
 		if (st.size > remaining) throw new Error("archive exceeds maximum download size");
+		if (signal?.aborted) throw new Error("download aborted");
 		const buf = Buffer.allocUnsafe(st.size);
 		let read = 0;
 		while (read < st.size) {
-			const r = await fh.read(buf, read, st.size - read, read);
-			if (r.bytesRead === 0) break;
+			const r = await fh.read(buf, read, Math.min(st.size - read, 1024 * 1024), read);
+			if (signal?.aborted) throw new Error("download aborted");
+			if (r.bytesRead === 0) throw new Error(`unexpected EOF during ZIP download: read ${read} of ${st.size} bytes`);
 			read += r.bytesRead;
 		}
-		return read === st.size ? buf : buf.subarray(0, read);
+		return buf;
 	} finally {
 		await fh.close();
 	}
@@ -102,7 +105,7 @@ export async function writeZip(entries: ZipEntry[], emit: (chunk: Buffer) => Pro
 		else if (entry.data !== undefined) {
 			if (entry.data.length > maxBytes - totalRaw) throw new Error("archive exceeds maximum download size");
 			raw = entry.data;
-		} else if (entry.filePath !== undefined) raw = await readZipFile(entry.filePath, maxBytes - totalRaw);
+		} else if (entry.filePath !== undefined) raw = await readZipFile(entry.filePath, maxBytes - totalRaw, signal);
 		else raw = Buffer.alloc(0);
 		totalRaw += raw.length;
 

@@ -56,7 +56,7 @@ export class AcpPrograms extends Model {
 	progress?: AcpProgress;
 	/** The sign-in under way here: whose, and where it is (the page to open, a code it waits for). */
 	signing?: { id: string } & AcpSignIn;
-	private watching?: ReturnType<typeof setInterval>;
+	private login?: { id: string; timer?: ReturnType<typeof setTimeout> };
 	/** What a program said that the owner still has to act on (a sign-in it needs), by its id. */
 	answers = new Map<string, AcpAnswer>();
 
@@ -118,9 +118,19 @@ export class AcpPrograms extends Model {
 		this.answers.delete(id);
 		this.touch();
 		// A program can be hundreds of megabytes: what the daemon is at is asked while it works.
-		const watch = setInterval(() => void this.follow(id), PROGRESS_EVERY_MS);
+		const busy = this.busy;
+		const follow = async () => {
+			const list = await api.acp().catch(() => undefined);
+			if (this.busy !== busy) return;
+			if (list?.progress?.[id]) {
+				this.progress = list.progress[id];
+				this.touch();
+			}
+			watch = setTimeout(follow, PROGRESS_EVERY_MS);
+		};
+		let watch = setTimeout(follow, PROGRESS_EVERY_MS);
 		const answer = await store.attempt(call);
-		clearInterval(watch);
+		clearTimeout(watch);
 		this.busy = undefined;
 		this.progress = undefined;
 		if (answer) {
@@ -133,70 +143,76 @@ export class AcpPrograms extends Model {
 		return answer;
 	}
 
-	private async follow(id: string): Promise<void> {
-		const list = await api.acp().catch(() => undefined);
-		if (this.busy?.id !== id || !list?.progress?.[id]) return;
-		this.progress = list.progress[id];
-		this.touch();
-	}
-
 	/**
 	 * Sign in to a program: pine runs its own sign-in, and says the page to open and whether it waits for
 	 * a code (`signing`). Ends with a notice when it worked, and with what it said when it did not.
 	 */
 	async signIn(id: string): Promise<void> {
-		this.stopWatching();
-		const state = await store.attempt(() => api.acpLogin(id));
-		if (!state) return;
-		this.signing = { id, ...state };
+		// Closing the dialog can race the start request, even before we have a state to show.
+		clearTimeout(this.login?.timer);
+		const run = { id };
+		this.login = run;
+		this.signing = { id, step: "starting" };
 		this.touch();
-		if (state.step === "starting" || state.step === "waiting") this.watching = setInterval(() => void this.followSignIn(id), PROGRESS_EVERY_MS);
+		const state = await store.attempt(() => api.acpLogin(id));
+		if (this.login !== run) return;
+		if (!state) {
+			this.login = undefined;
+			this.signing = undefined;
+			return this.touch();
+		}
+		this.signing = { id, ...state };
+		if (state.step === "starting" || state.step === "waiting") this.watchSignIn();
+		this.touch();
 	}
 
 	/** The code the sign-in page showed, handed to the program. */
 	async sendCode(code: string): Promise<boolean> {
-		const id = this.signing?.id;
-		if (!id || !code.trim()) return false;
-		const ok = await store.attempt(() => api.acpLoginCode(id, code.trim()));
-		if (ok && this.signing?.id === id) {
-			this.signing = { ...this.signing, asks: false };
-			this.touch();
-		}
-		return Boolean(ok);
+		const run = this.login;
+		if (!run || !this.signing?.asks || !code.trim()) return false;
+		const ok = await store.attempt(() => api.acpLoginCode(run.id, code.trim()));
+		if (!ok || this.login !== run) return false;
+		this.signing = { ...this.signing, asks: false };
+		this.touch();
+		return true;
 	}
 
 	/** Stop the sign-in under way (the owner closed it). */
 	async cancelSignIn(): Promise<void> {
-		const id = this.signing?.id;
-		this.stopWatching();
+		const run = this.login;
+		clearTimeout(run?.timer);
+		this.login = undefined;
 		this.signing = undefined;
 		this.touch();
-		if (id) await api.acpLoginCancel(id).catch(() => undefined);
+		if (run) await api.acpLoginCancel(run.id).catch(() => undefined);
 	}
 
-	private stopWatching(): void {
-		if (this.watching) clearInterval(this.watching);
-		this.watching = undefined;
-	}
-
-	private async followSignIn(id: string): Promise<void> {
-		const list = await api.acp().catch(() => undefined);
-		if (this.signing?.id !== id || !list) return;
-		const state = list.signIn?.[id];
-		if (!state) return;
-		this.signing = { id, ...state };
-		if (state.step === "done" || state.step === "failed" || state.step === "terminal") {
-			this.stopWatching();
-			this.list = list;
-			if (state.step === "done") {
-				const name = list.installed.find((p) => p.id === id)?.name ?? id;
+	private watchSignIn(): void {
+		const run = this.login;
+		if (!run) return;
+		const { id } = run;
+		run.timer = setTimeout(async () => {
+			const list = await api.acp().catch(() => undefined);
+			if (this.login !== run) return;
+			if (!list) return this.watchSignIn();
+			const state = list.signIn?.[id];
+			// A different window may have cancelled it, or the daemon restarted.
+			if (!state || state.step === "done") {
+				this.login = undefined;
 				this.signing = undefined;
+			} else {
+				this.signing = { id, ...state };
+				if (state.step === "starting" || state.step === "waiting") this.watchSignIn();
+			}
+			this.list = list;
+			this.touch();
+			if (state?.step === "done") {
+				const name = list.installed.find((p) => p.id === id)?.name ?? id;
 				this.answers.delete(id);
 				store.flash(`Signed in to ${name}.`);
 				await this.after();
 			}
-		}
-		this.touch();
+		}, PROGRESS_EVERY_MS);
 	}
 
 	/** The list again, and the agents, whose model may answer now (or no more). */

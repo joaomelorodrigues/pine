@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import fs from "node:fs";
@@ -14,10 +15,10 @@ import { pruneFiles } from "./mime.ts";
 import type { SourcePlan, SourceType } from "./source-types.ts";
 import type { AgentManager } from "./agents.ts";
 import { automationsChanged, type Router } from "./router.ts";
-import { type Approvals, isInside, realish, type Redactor, bin, rootsFor, sandboxArgv, sandboxAvailable, sandboxGuard, sandboxKind, shellEnv } from "./security.ts";
+import { type ApprovalRequest, type Approvals, isInside, realish, type Redactor, bin, rootsFor, sandboxArgv, sandboxAvailable, sandboxGuard, sandboxKind, shellEnv } from "./security.ts";
 import type { Bus, Kv } from "./store.ts";
 import type { PineEvent, Trust } from "./types.ts";
-import { errText, type Logger, parseDuration, resolvePath } from "./util.ts";
+import { errText, type Logger, parseDuration, resolvePath, runAt } from "./util.ts";
 
 /**
  * Event sources and the subscriptions to them.
@@ -52,13 +53,15 @@ export interface SourceApi {
 	controlPort?: number;
 	/** A folder of its own for whatever it has to keep (received files, for example). */
 	dataDir: string;
+	/** Aborted as soon as a stop is requested, even during setup. */
+	signal: AbortSignal;
 	log: Logger;
 	/**
 	 * Report that something happened. `event` is a short word such as "added" or "message".
 	 * With `reply`, the answer of an agent that is woken by this event comes back to `onSend`, with
 	 * the fields given here (a chat to answer in, for example) next to its `text`.
 	 */
-	emit(event: string, payload?: Record<string, unknown>, opts?: { persist?: boolean; reply?: Record<string, unknown> }): PineEvent;
+	emit(event: string, payload?: Record<string, unknown>, opts?: { persist?: boolean; reply?: Record<string, unknown> }): PineEvent | undefined;
 	/**
 	 * For a source that can also send: called with an agent's answer to one of its events, and with
 	 * what an agent sends through it on its own. Return a short line on what was done; throw to
@@ -136,7 +139,7 @@ export interface SourceApi {
 	 * instructions) is taken away after a command, and a command that runs on has no "after".
 	 */
 	follow(command: string, onLine: (line: string) => void, opts?: { signal?: AbortSignal }): Promise<{ code: number; error: string }>;
-	/** Private storage that survives restarts. */
+	/** Private storage that survives restarts. Set a key to undefined to delete it. */
 	kv: { get<T = unknown>(key: string): T | undefined; set(key: string, value: unknown): void };
 	/** Keep this value out of events and messages. */
 	secret(value: string | undefined): void;
@@ -189,6 +192,8 @@ export interface SourceInfo {
 }
 
 interface Running {
+	ended: AbortController;
+	stopHook?: symbol;
 	stops: Array<() => void | Promise<void>>;
 	hook?: (req: { headers: Record<string, string | string[] | undefined>; body: Buffer }) => void | Promise<void>;
 	send?: (message: Record<string, any>) => void | string | Promise<void | string>;
@@ -231,7 +236,9 @@ export class SourceHost {
 	private log: Logger;
 	private httpEnabled: boolean;
 	private running = new Map<string, Running>();
-	private starting = new Map<string, Promise<void>>();
+	private stopHook = new AsyncLocalStorage<symbol>();
+	private transitions = new Map<string, { start: boolean; run: Running; job: Promise<void> }>();
+	private stopped = false;
 	private errors = new Map<string, string>();
 	private statuses = new Map<string, string>();
 	private polls = new Map<string, Polling>();
@@ -241,7 +248,7 @@ export class SourceHost {
 	private approvals?: Approvals;
 	/** Where the owner's reply to a relayed question goes: the conversation that asked. */
 	private questions?: Pick<AgentManager, "answerQuestion">;
-	private globalRoutes: string[] = [];
+	private globalRoutes = new Map<string, { sub: SubscriptionConfig; source: SourceConfig; trust: Trust }>();
 	/** Where each running source keeps the files it received (`media`), by the source's key. */
 	private media = new Map<string, string[]>();
 	/** Every source type there is: pine's own and the ones pine.json registers. `type` is what the module says about itself. */
@@ -265,6 +272,13 @@ export class SourceHost {
 			...Object.entries(this.cfg.sources).map(([name, source]) => ({ key: name, name, scope: "global", source })),
 			...Object.values(this.cfg.agents).flatMap((a) => Object.entries(a.sources).map(([name, source]) => ({ key: `${name}@${a.id}`, name, scope: a.id, source }))),
 		];
+	}
+
+	private entry(key: string): { name: string; source: SourceConfig } | undefined {
+		const at = key.indexOf("@");
+		const name = at < 0 ? key : key.slice(0, at);
+		const sources = at < 0 ? this.cfg.sources : this.cfg.agents[key.slice(at + 1)]?.sources;
+		return sources && Object.hasOwn(sources, name) ? { name, source: sources[name] } : undefined;
 	}
 
 	/** Every folder a running source keeps received files in: where an event's picture may lie. */
@@ -308,7 +322,7 @@ export class SourceHost {
 	async routesChanged(): Promise<void> {
 		for (const { key, source } of this.all()) {
 			if (source.enabled && this.routed(key)) await this.ensure(key);
-			else if (this.running.has(key)) await this.settle(key);
+			else if (this.running.has(key) || this.transitions.has(key)) await this.settle(key);
 		}
 	}
 
@@ -380,7 +394,7 @@ export class SourceHost {
 			if (paused) {
 				await this.settle(key);
 			} else {
-				const entry = this.all().find((x) => x.key === key);
+				const entry = this.entry(key);
 				if (entry && this.shouldRun(key, entry.source)) await this.ensure(key);
 			}
 		}
@@ -391,16 +405,24 @@ export class SourceHost {
 
 	/** (Re)build the routes of the subscriptions for everyone. Called whenever any subscription changes, since an agent's own entry takes the place of the general one. */
 	private wireGlobal(): void {
-		for (const name of this.globalRoutes) this.router.remove(name);
-		this.globalRoutes = [];
+		// Replacing an unrelated route would discard its pending debounce or throttle batch.
+		const keep = new Set<string>();
 		for (const sub of this.cfg.subscribe) {
 			const source = this.cfg.sources[sub.source];
-			if (!source) continue;
+			if (!source?.enabled) continue;
 			for (const agentId of this.reached(sub)) {
-				const route = { ...this.route(agentId, sub.source, source, sub), name: `sub:*:${agentId}:${sub.source}` };
-				this.router.add(route);
-				this.globalRoutes.push(route.name);
+				const name = `sub:*:${agentId}:${sub.source}${sub.session === "main" ? "" : `:${sub.session}`}`;
+				keep.add(name);
+				const was = this.globalRoutes.get(name);
+				if (was?.sub === sub && was.source === source && was.trust === source.trust) continue;
+				this.router.add({ ...this.route(agentId, sub.source, source, sub), name });
+				this.globalRoutes.set(name, { sub, source, trust: source.trust });
 			}
+		}
+		for (const name of this.globalRoutes.keys()) {
+			if (keep.has(name)) continue;
+			this.router.remove(name);
+			this.globalRoutes.delete(name);
 		}
 	}
 
@@ -574,9 +596,12 @@ export class SourceHost {
 	}
 
 	async start(): Promise<void> {
+		this.stopped = false;
 		await this.loadTypes();
+		if (this.stopped) return;
 		this.off = this.bus.subscribe("source/#", (e) => {
 			const key = e.topic.split("/")[1];
+			if (!key || (!this.running.has(key) && !this.entry(key))) return;
 			const s = this.seen.get(key);
 			this.seen.set(key, { ts: e.ts, topic: e.topic, count: (s?.count ?? 0) + 1 });
 		}, "sources");
@@ -595,7 +620,7 @@ export class SourceHost {
 			if (agent.subscriptionsPaused) continue;
 			for (const sub of agent.subscribe) {
 				const found = sourceFor(this.cfg, agent.id, sub.source);
-				if (found) this.router.add(this.route(agent.id, found.key, found.source, sub));
+				if (found?.source.enabled) this.router.add(this.route(agent.id, found.key, found.source, sub));
 			}
 		}
 		this.wireGlobal();
@@ -605,9 +630,12 @@ export class SourceHost {
 	}
 
 	async stop(): Promise<void> {
+		this.stopped = true;
 		this.off?.();
 		this.offOut?.();
-		for (const key of [...new Set([...this.starting.keys(), ...this.running.keys()])]) await this.halt(key);
+		this.globalRoutes.clear();
+		const active = new Set([...this.transitions.keys(), ...this.running.keys()]);
+		await Promise.all([...active].map((key) => this.halt(key)));
 	}
 
 	private routeName = (agentId: string, sub: Pick<SubscriptionConfig, "source" | "session">) => `sub:${agentId}:${sub.source}:${sub.session}`;
@@ -655,45 +683,68 @@ export class SourceHost {
 		};
 	}
 
-	private async ensure(key: string): Promise<void> {
-		if (this.running.has(key)) return;
-		const pending = this.starting.get(key);
-		if (pending) return pending;
-		const entry = this.all().find((s) => s.key === key);
-		if (!entry || !entry.source.enabled) return;
-		const job = this.launch(entry.key, entry.name, entry.source)
-			.then(() => {
+	/** Join an identical request; a restart must wait for the old instance to release its port and poll. */
+	private transition(key: string, start: boolean, change: (run: Running) => Promise<void>): Promise<void> {
+		const pending = this.transitions.get(key);
+		if (pending?.start === start) return pending.job;
+		if (!pending && this.running.has(key) === start) return Promise.resolve();
+		const run = start ? { stops: [], ended: new AbortController() } : (pending?.run ?? this.running.get(key)!);
+		const job = (pending?.job ?? Promise.resolve()).then(() => change(run)).finally(() => {
+			if (this.transitions.get(key)?.job === job) this.transitions.delete(key);
+		});
+		this.transitions.set(key, { start, run, job });
+		// Cleanup waits for setup to finish, but setup may be waiting for an approval. Cancel that wait now.
+		if (!start) run.ended.abort();
+		return job;
+	}
+
+	private ensure(key: string): Promise<void> {
+		return this.transition(key, true, async (run) => {
+			if (this.stopped || run.ended.signal.aborted) return;
+			const entry = this.entry(key);
+			if (!entry?.source.enabled) return;
+			try {
+				await this.launch(key, entry.name, entry.source, run);
+				if (run.ended.signal.aborted) return;
+				this.running.set(key, run);
+				this.log.info(`source ${key} started`);
 				if (this.errors.delete(key)) automationsChanged(this.bus);
-			})
-			.catch((e) => {
+			} catch (e) {
+				if (run.ended.signal.aborted) return;
 				// A source that cannot start must not take the daemon down: the rest keeps working, and the reason is shown.
 				this.errors.set(key, errText(e));
 				this.log.warn(`source ${key} could not start`, errText(e));
 				automationsChanged(this.bus);
-			})
-			.finally(() => this.starting.delete(key));
-		this.starting.set(key, job);
-		return job;
+			} finally {
+				if (!this.running.has(key)) await this.cleanup(key, run);
+			}
+		});
 	}
 
-	private async launch(key: string, name: string, source: SourceConfig): Promise<void> {
+	private async launch(key: string, name: string, source: SourceConfig, run: Running): Promise<void> {
 		const known = source.type ? (this.types.get(source.type)?.file ?? (SOURCE_TYPES.includes(source.type) ? path.join(import.meta.dirname, "sources", `${source.type}${EXT}`) : this.cfg.sourceTypes[source.type])) : undefined;
 		if (source.type && !known) throw new Error(`there is no source type "${source.type}"`);
 		const file = known ?? resolvePath(String(source.use), source.base);
 		const mod: any = await import(pathToFileURL(file).href);
+		const { signal } = run.ended;
+		signal.throwIfAborted();
 		const setup: PineSource | undefined = typeof mod.default === "function" ? mod.default : undefined;
 		if (!setup) throw new Error(`${file} has no default export function`);
 		const dataDir = this.dataDirFor(key);
 		fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-		const run: Running = { stops: [] };
-		// Aborted when the source stops: what it left running (a followed command) ends with it.
-		const ended = new AbortController();
-		run.stops.push(() => ended.abort());
+		const lifetime = (other?: AbortSignal) => other && other !== signal ? AbortSignal.any([other, signal]) : signal;
 		const prefix = `source:${key}:`;
+		// A stop hook may save a final checkpoint after an await. An approval settling at the same time must not write.
+		const canStore = () => !signal.aborted || (run.stopHook !== undefined && this.stopHook.getStore() === run.stopHook);
 		// An agent's own source is that agent's: another agent's questions are not shown there, nor answered from there.
 		const owner = key.includes("@") ? key.slice(key.lastIndexOf("@") + 1) : undefined;
 		const ownerWorkspace = owner && Object.hasOwn(this.cfg.agents, owner) ? this.cfg.agents[owner].workspace : undefined;
-		const open = () => (this.approvals?.pending() ?? []).filter((r) => owner === undefined || r.agent === owner || r.of === owner);
+		const open = () => signal.aborted ? [] : (this.approvals?.pending() ?? []).filter((r) => owner === undefined || r.agent === owner || r.of === owner);
+		const request = async (summary: string, why: string, inputs?: ApprovalRequest["inputs"]) => {
+			if (!this.approvals) return { allow: false, by: "nobody" };
+			const answer = await this.approvals.request({ agent: `${name} (event source)`, of: owner, task: 0, tool: source.type ?? name, summary, why, inputs }, signal);
+			return signal.aborted ? { allow: false, by: "aborted" } : answer;
+		};
 		const api: SourceApi = {
 			name,
 			key,
@@ -703,28 +754,38 @@ export class SourceHost {
 			base: source.base,
 			controlPort: this.cfg.http?.port,
 			dataDir,
+			signal,
 			log: this.log.child(key),
 			emit: (event, payload, opts) => {
+				if (signal.aborted) return;
 				if (!/^[a-z][a-z0-9_-]{0,39}$/.test(event)) throw new Error(`source ${key}: "${event}" is not a usable event name`);
 				return this.bus.publish(`source/${key}/${event}`, payload ?? {}, { source: `source:${key}`, trust: source.trust, persist: opts?.persist, reply: opts?.reply ? { topic: outTopic(key), payload: opts.reply } : undefined });
 			},
 			onSend: (handler) => void (run.send = handler),
 			onRead: (handler) => void (run.read = handler),
-			status: (line) => void this.statuses.set(key, String(line).slice(0, 300)),
-			on: (pattern, handler) => void run.stops.push(this.bus.subscribe(pattern, async (e) => {
-				try {
-					await handler(e);
-				} catch (err) {
-					this.log.warn(`source ${key} failed on ${e.topic}`, errText(err));
-				}
-			}, `source:${key}`)),
+			status: (line) => {
+				if (!signal.aborted) this.statuses.set(key, String(line).slice(0, 300));
+			},
+			on: (pattern, handler) => {
+				if (signal.aborted) return;
+				const off = this.bus.subscribe(pattern, async (e) => {
+					if (signal.aborted) return;
+					try {
+						await handler(e);
+					} catch (err) {
+						this.log.warn(`source ${key} failed on ${e.topic}`, errText(err));
+					}
+				}, `source:${key}`);
+				run.stops.push(off);
+			},
 			approvals: {
-				ask: async (summary, why) => (this.approvals ? (await this.approvals.request({ agent: `${name} (event source)`, of: owner, task: 0, tool: source.type ?? name, summary, why })).allow : false),
-				request: async (summary, why, inputs) => (this.approvals ? this.approvals.request({ agent: `${name} (event source)`, of: owner, task: 0, tool: source.type ?? name, summary, why, inputs }) : { allow: false, by: "nobody" }),
+				ask: async (summary, why) => (await request(summary, why)).allow,
+				request,
 				pending: open,
 				decide: (id, allow, by, always) => open().some((r) => r.id === id) && (this.approvals?.decide(id, allow, by, always) ?? false),
 			},
 			answerQuestion: (question, text, reply) => {
+				if (signal.aborted) return false;
 				const what = `${source.type ?? "custom"}${source.description ? `: ${source.description}` : ""}`;
 				// As a message through a subscription: in the owner's conversation, and what a source that is not the owner's says marks it.
 				return (
@@ -738,23 +799,22 @@ export class SourceHost {
 				);
 			},
 			poll: (every, look) => {
+				if (signal.aborted) return;
 				const ms = parseDuration(every);
-				if (!(ms > 0)) throw new Error(`source ${key}: "${every}" is not an interval to look at`);
+				if (!Number.isFinite(ms) || ms <= 0) throw new Error(`source ${key}: "${every}" is not an interval to look at`);
 				if (this.polls.has(key)) throw new Error(`source ${key}: a source polls one thing`);
 				const state: Polling = { fails: 0 };
 				this.polls.set(key, state);
-				const abort = new AbortController();
-				let timer: NodeJS.Timeout | undefined;
 				const round = async () => {
 					try {
-						await look(abort.signal);
-						if (abort.signal.aborted) return;
+						await look(signal);
+						if (signal.aborted) return;
 						const wasFailing = state.fails > 0;
 						if (wasFailing) api.log.info(`works again after ${state.fails} failed ${state.fails === 1 ? "look" : "looks"}`);
 						Object.assign(state, { ok: Date.now(), fails: 0, since: undefined, error: undefined });
 						if (wasFailing) automationsChanged(this.bus);
 					} catch (e) {
-						if (abort.signal.aborted) return;
+						if (signal.aborted) return;
 						// Said once, not at every round: the status line carries it from here.
 						const firstFail = !state.fails;
 						if (firstFail) api.log.warn("could not look", errText(e));
@@ -762,29 +822,36 @@ export class SourceHost {
 						if (firstFail) automationsChanged(this.bus);
 					}
 					const wait = state.fails ? Math.min(ms * 2 ** Math.min(state.fails, 12), Math.max(ms, POLL_BACKOFF_MAX)) : ms;
-					timer = setTimeout(round, wait * (0.9 + Math.random() * 0.2));
-					timer.unref?.();
+					cancel = runAt(Date.now() + wait * (0.9 + Math.random() * 0.2), round, true);
 				};
-				run.stops.push(() => {
-					abort.abort();
-					clearTimeout(timer);
-					this.polls.delete(key);
-				});
 				// Not awaited: a slow first look must not hold up the start of everything else.
-				timer = setTimeout(round, 0);
+				let cancel = runAt(Date.now(), round);
+				signal.addEventListener("abort", () => {
+					cancel();
+					this.polls.delete(key);
+				}, { once: true });
 			},
 			changed: (value, slot = "") => {
+				if (!canStore()) return;
 				const k = `${prefix}seen:${slot}`;
 				const before = this.kv.get<{ value: any }>(k);
 				if (before && JSON.stringify(before.value) === JSON.stringify(value)) return undefined;
 				this.kv.set(k, { value });
 				return before ? { previous: before.value } : undefined;
 			},
-			exec: (command, opts) => this.exec(key, command, opts),
-			follow: (command, onLine, opts) => this.follow(key, command, onLine, opts?.signal ? AbortSignal.any([opts.signal, ended.signal]) : ended.signal),
-			kv: { get: (k) => this.kv.get(prefix + k), set: (k, v) => this.kv.set(prefix + k, v) },
+			exec: (command, opts) => this.exec(key, command, { ...opts, signal: lifetime(opts?.signal) }),
+			follow: (command, onLine, opts) => this.follow(key, command, onLine, lifetime(opts?.signal)),
+			kv: {
+				get: (k) => canStore() ? this.kv.get(prefix + k) : undefined,
+				set: (k, v) => {
+					if (!canStore()) return;
+					if (v === undefined) this.kv.delete(prefix + k);
+					else this.kv.set(prefix + k, v);
+				},
+			},
 			secret: (value) => this.redactor.add([value]),
 			media: (dir) => {
+				if (signal.aborted) return;
 				const real = realish(dir);
 				const realData = realish(dataDir);
 				const realHome = realish(this.cfg.home);
@@ -809,15 +876,7 @@ export class SourceHost {
 			},
 			onStop: (fn) => void run.stops.push(fn),
 		};
-		try {
-			await setup(api);
-		} catch (e) {
-			for (const fn of run.stops.reverse()) await Promise.resolve(fn()).catch(() => {});
-			this.media.delete(key);
-			throw e;
-		}
-		this.running.set(key, run);
-		this.log.info(`source ${key} started`);
+		await setup(api);
 	}
 
 	/** A source's shell command, started the way the shell of the agent it belongs to would start it. Throws when it cannot be. */
@@ -877,11 +936,11 @@ export class SourceHost {
 			child.stdout!.on("data", take);
 			// With `stdout`, what the command prints is kept apart from what it complains about.
 			child.stderr!.on("data", opts.stdout ? (d: Buffer) => void (errors.length < 64 && errors.push(d)) : take);
-			const timer = setTimeout(() => kill(`it took longer than ${timeoutMs / 1000} s`), timeoutMs);
+			const cancel = runAt(Date.now() + timeoutMs, () => kill(`it took longer than ${timeoutMs / 1000} s`));
 			const stop = () => kill("stopped");
 			opts.signal?.addEventListener("abort", stop, { once: true });
 			const done = () => {
-				clearTimeout(timer);
+				cancel();
 				opts.signal?.removeEventListener("abort", stop);
 			};
 			child.on("error", (e) => (done(), reject(new Error(`could not be started: ${errText(e)}`))));
@@ -889,7 +948,7 @@ export class SourceHost {
 				done();
 				guard?.restore();
 				if (why) return reject(new Error(why));
-				if (opts.stdout && code) return reject(new Error(`it ended with ${code}${errors.length ? `: ${Buffer.concat(errors).toString("utf8").trim().slice(-300)}` : ""}`));
+				if (opts.stdout && code !== 0) return reject(new Error(`it ended with ${code ?? 1}${errors.length ? `: ${Buffer.concat(errors).toString("utf8").trim().slice(-300)}` : ""}`));
 				resolve({ code: code ?? 1, output: Buffer.concat(chunks).toString("utf8"), truncated: size > max });
 			});
 		});
@@ -900,9 +959,9 @@ export class SourceHost {
 	 * (its workspace, nothing of pine's, nowhere without a sandbox). What the route knows is handed in on
 	 * stdin; what it prints on stdout comes back. Throws when it fails, with the end of what it wrote on stderr.
 	 */
-	runCommand(agentId: string, command: string, input: string, timeoutMs: number): Promise<string> {
+	runCommand(agentId: string, command: string, input: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
 		if (!this.cfg.agents[agentId]) return Promise.reject(new Error(`there is no agent "${agentId}" to run the command for`));
-		return this.exec(`route@${agentId}`, command, { agent: agentId, input, timeoutMs, maxBytes: 64 * 1024, stdout: true }).then((r) => r.output);
+		return this.exec(`route@${agentId}`, command, { agent: agentId, input, timeoutMs, signal, maxBytes: 64 * 1024, stdout: true }).then((r) => r.output);
 	}
 
 	/** A source's command that keeps running: what it prints is handed on line by line until it ends or is stopped. */
@@ -923,7 +982,7 @@ export class SourceHost {
 			const hand = (line: string) => {
 				// One line's trouble (a handler that throws) must not end the command.
 				try {
-					if (line.trim()) onLine(line.slice(0, FOLLOW_LINE));
+					if (!signal.aborted && line.trim()) onLine(line.slice(0, FOLLOW_LINE));
 				} catch (e) {
 					this.log.warn(`source ${key} failed on a line`, errText(e));
 				}
@@ -953,22 +1012,29 @@ export class SourceHost {
 		});
 	}
 
-	private async halt(key: string): Promise<void> {
-		const pending = this.starting.get(key);
-		if (pending) await pending.catch(() => {});
-		const run = this.running.get(key);
-		if (!run) return;
-		this.running.delete(key);
-		this.statuses.delete(key);
+	private halt(key: string): Promise<void> {
+		return this.transition(key, false, async (run) => {
+			if (!this.running.delete(key)) return;
+			await this.cleanup(key, run);
+			this.log.info(`source ${key} stopped`);
+		});
+	}
+
+	private async cleanup(key: string, run: Running): Promise<void> {
+		// A stop hook may itself be waiting for a poll or command to end.
+		run.ended.abort();
 		this.media.delete(key);
 		for (const fn of run.stops.reverse()) {
+			run.stopHook = Symbol();
 			try {
-				await fn();
+				await this.stopHook.run(run.stopHook, fn);
 			} catch (e) {
 				this.log.warn(`source ${key} failed to stop`, errText(e));
+			} finally {
+				run.stopHook = undefined;
 			}
 		}
-		this.log.info(`source ${key} stopped`);
+		this.statuses.delete(key);
 	}
 
 	/**
@@ -1166,17 +1232,11 @@ export class SourceHost {
 		}
 		source.trust = trust;
 		const key = agent ? `${name}@${agent.id}` : name;
-		if (agent) {
-			for (const sub of agent.subscribe) {
-				if (sub.source === name) this.router.add(this.route(agent.id, key, source, sub));
-			}
-		} else {
-			this.wireGlobal();
-			for (const a of Object.values(this.cfg.agents)) {
-				if (a.sources[name]) continue;
-				for (const sub of a.subscribe) {
-					if (sub.source === name) this.router.add(this.route(a.id, name, source, sub));
-				}
+		if (!agent) this.wireGlobal();
+		for (const a of agent ? [agent] : Object.values(this.cfg.agents)) {
+			if (!source.enabled || a.subscriptionsPaused || sourceFor(this.cfg, a.id, name)?.key !== key) continue;
+			for (const sub of a.subscribe) {
+				if (sub.source === name) this.router.add(this.route(a.id, key, source, sub));
 			}
 		}
 		automationsChanged(this.bus);
@@ -1321,8 +1381,7 @@ export class SourceHost {
 		if (!agent) return;
 		for (const sub of agent.subscribe) this.router.remove(this.routeName(agentId, sub));
 		const own = (key: string) => key.endsWith(`@${agentId}`);
-		for (const key of [...this.starting.keys()].filter(own)) await this.starting.get(key);
-		for (const key of [...this.running.keys()].filter(own)) await this.halt(key);
+		for (const key of new Set([...this.transitions.keys(), ...this.running.keys()])) if (own(key)) await this.halt(key);
 		for (const map of [this.errors, this.statuses, this.seen] as Array<Map<string, unknown>>) for (const key of [...map.keys()].filter(own)) map.delete(key);
 	}
 
@@ -1333,7 +1392,7 @@ export class SourceHost {
 		if (!agent.subscriptionsPaused) {
 			for (const sub of agent.subscribe) {
 				const found = sourceFor(this.cfg, agentId, sub.source);
-				if (found) this.router.add(this.route(agentId, found.key, found.source, sub));
+				if (found?.source.enabled) this.router.add(this.route(agentId, found.key, found.source, sub));
 			}
 		}
 		this.wireGlobal();
@@ -1343,6 +1402,12 @@ export class SourceHost {
 	/** Agents were added or removed: who a subscription for everyone reaches has changed. */
 	agentsChanged(): void {
 		this.wireGlobal();
+		for (const key of new Set(this.cfg.subscribe.map((sub) => sub.source))) {
+			const source = this.cfg.sources[key];
+			if (!source) continue;
+			if (this.shouldRun(key, source)) void this.ensure(key);
+			else void this.halt(key);
+		}
 	}
 
 	/** The keys of a subscription that are written to a file. */
@@ -1476,32 +1541,36 @@ export class SourceHost {
 	async renameSession(agentId: string, from: string, to: string): Promise<void> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) return;
-		const file = path.join(agent.dir, "agent.json");
-		// Sources that were set up for it are now set up for the new name.
 		const bound = this.boundTo(agentId, from);
-		if (bound.length) {
-			editJson(file, (json) => {
-				for (const name of bound) if (json.sources?.[name]) json.sources[name].session = to;
+		const moved = agent.subscribe.filter((sub) => sub.session === from);
+		if (from === to || (!bound.length && !moved.length)) return;
+		// Renaming the last subscription must neither unpause it nor restart its source.
+		const names = new Set(moved.map((sub) => sub.source));
+		const replaced = (sub: SubscriptionConfig) => sub.session === to && names.has(sub.source);
+		editJson(path.join(agent.dir, "agent.json"), (json) => {
+			for (const name of bound) if (json.sources?.[name]) json.sources[name].session = to;
+			if (!moved.length) return;
+			json.subscribe = rawSubscriptions(json.subscribe).flatMap((raw) => {
+				const sub = subscriptionFrom(raw);
+				if (replaced(sub)) return [];
+				return [sub.session === from ? { ...raw, session: to } : raw];
 			});
-			for (const name of bound) agent.sources[name].session = to;
-		}
-		if (!agent.subscribe.some((x) => x.session === from)) return;
-		const written = rawSubscriptions(JSON.parse(fs.readFileSync(file, "utf8")).subscribe).filter((x) => {
-			try {
-				return subscriptionFrom(x).session === from;
-			} catch {
-				return false;
-			}
 		});
-		for (const raw of written) {
-			await this.unsubscribe(agentId, raw.source, from);
-			await this.subscribe(agentId, raw.source, { ...raw, session: to });
+		for (const name of bound) agent.sources[name].session = to;
+		agent.subscribe = agent.subscribe.filter((sub) => !replaced(sub));
+		for (const sub of moved) {
+			this.router.remove(this.routeName(agentId, sub));
+			sub.session = to;
+			const found = sourceFor(this.cfg, agentId, sub.source);
+			if (!agent.subscriptionsPaused && found?.source.enabled) this.router.add(this.route(agentId, found.key, found.source, sub));
 		}
+		this.wireGlobal();
+		automationsChanged(this.bus);
 	}
 
 	/** Stop a source that nobody listens to any more. */
 	private async settle(key: string): Promise<void> {
-		const source = this.all().find((x) => x.key === key)?.source;
+		const source = this.entry(key)?.source;
 		if (source && !this.shouldRun(key, source)) await this.halt(key);
 	}
 }

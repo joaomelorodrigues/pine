@@ -15,7 +15,7 @@ import { Limiter } from "./limiter.ts";
 import type { Bus, State } from "./store.ts";
 import type { ImageRef, PineEvent, Trust } from "./types.ts";
 import { isInside, realish } from "./security.ts";
-import { errText, type Logger, matchesAny, matchWhen, render, renderDeep, topicMatches, truncate } from "./util.ts";
+import { errText, type Logger, matchesAny, matchWhen, render, renderDeep, runAt, topicMatches, truncate } from "./util.ts";
 
 /**
  * Turns events into work. Each route picks the cheapest handler that is enough:
@@ -38,12 +38,13 @@ export class Router {
 	private complete: (o: CompleteOptions) => Promise<string>;
 	private log: Logger;
 	private mediaRoots: () => string[];
-	private offs: Array<() => void> = [];
+	private lifetime = new AbortController();
 	/** A burst that waits for quiet (debounce), by route and bucket. */
 	private quiet = new Map<string, Held>();
 	/** What came while a throttle's pause ran, handed on together when it ends. */
 	private paused = new Map<string, Held>();
-	private lastFired = new Map<string, number>();
+	private lastFired = new Map<string, { at: number; expires: number }>();
+	private nextSweep = 0;
 	/** Bound concurrent sandboxed route scripts per agent and concurrent decision calls daemon-wide. */
 	private runLimiters = new Map<string, Limiter>();
 	private askLimiter = new Limiter(4);
@@ -59,6 +60,7 @@ export class Router {
 	}
 
 	start(): void {
+		if (this.lifetime.signal.aborted) this.lifetime = new AbortController();
 		for (const route of this.cfg.routes) this.add(route);
 	}
 
@@ -73,7 +75,7 @@ export class Router {
 
 	remove(name: string): void {
 		const removed = this.drop(name);
-		for (const key of [...this.lastFired.keys()]) {
+		for (const key of this.lastFired.keys()) {
 			if (key.startsWith(`${name}|`)) this.lastFired.delete(key);
 		}
 		if (removed) automationsChanged(this.bus);
@@ -84,24 +86,24 @@ export class Router {
 		off?.();
 		this.added.delete(name);
 		for (const held of [this.quiet, this.paused])
-			for (const key of [...held.keys()]) {
+			for (const [key, batch] of held) {
 				if (!key.startsWith(`${name}|`)) continue;
-				clearTimeout(held.get(key)!.timer);
+				batch.cancel();
 				held.delete(key);
 			}
 		return off !== undefined;
 	}
 
 	stop(): void {
-		for (const off of this.offs) off();
+		this.lifetime.abort();
 		for (const off of this.added.values()) off();
 		this.added.clear();
 		for (const held of [this.quiet, this.paused]) {
-			for (const h of held.values()) clearTimeout(h.timer);
+			for (const h of held.values()) h.cancel();
 			held.clear();
 		}
 		this.lastFired.clear();
-		this.offs = [];
+		this.nextSweep = 0;
 	}
 
 	private stateOwner(route: RouteConfig): string | undefined {
@@ -123,8 +125,14 @@ export class Router {
 		return { event: e, id: e.id, topic: e.topic, source: e.source, ts: e.ts, time: new Date(e.ts).toLocaleString("sv-SE"), payload: e.payload, count: batch?.count ?? 1, events: batch?.events ?? [e], state, ...extra };
 	}
 
+	private failed(route: RouteConfig, e: PineEvent, err: unknown): void {
+		// A route that fails while handling a failure report must not publish another one.
+		if (e.topic === "pine/route-failed") return;
+		this.bus.publish("pine/route-failed", { route: route.name, topic: e.topic, event: e.id, error: errText(err) }, { source: "router", cause: e, hop: true });
+	}
+
 	private onEvent(route: RouteConfig, e: PineEvent): void {
-		if (e.source === `route:${route.name}`) return;
+		if (this.lifetime.signal.aborted || e.source === `route:${route.name}`) return;
 		if (e.hops > this.cfg.limits.maxEventHops) {
 			this.log.warn(`route ${route.name}: dropped ${e.topic} #${e.id} after ${e.hops} hops (loop?)`);
 			return;
@@ -133,36 +141,39 @@ export class Router {
 		// (a source for all agents, a key it may read, its owner's list) can be taken away after it was added,
 		// and a board of another agent's can have the name of one of its own.
 		if (route.of && (!ownListens(this.cfg, route.of, e.topic) || (e.topic.startsWith("board/") && !ownBoardEvent(route.of, e.payload)))) return;
-		const ctx = this.context(e, {}, undefined, this.stateOwner(route));
-		let matched = false;
-		try {
-			matched = matchWhen(route.when, ctx);
-		} catch (err) {
-			this.log.warn(`route ${route.name} when-filter failed on ${e.topic} #${e.id}`, errText(err));
-			this.bus.publish("pine/route-failed", { route: route.name, topic: e.topic, event: e.id, error: errText(err) }, { source: "router", cause: e });
-			return;
+		let bucket = e.topic;
+		if (route.when || (route.key !== undefined && (route.debounceMs || route.throttleMs))) {
+			const ctx = this.context(e, {}, undefined, this.stateOwner(route));
+			try {
+				if (!matchWhen(route.when, ctx)) return;
+				if (route.key !== undefined) bucket = render(route.key, ctx);
+			} catch (err) {
+				this.log.warn(`route ${route.name} when-filter failed on ${e.topic} #${e.id}`, errText(err));
+				this.failed(route, e, err);
+				return;
+			}
 		}
-		if (!matched) return;
-		const key = `${route.name}|${render(route.key ?? "{{topic}}", ctx)}`;
 		const batch = one(e);
+		if (!route.debounceMs && !route.throttleMs) return void this.fire(route, batch);
+		const key = `${route.name}|${bucket}`;
 		if (route.debounceMs) {
 			const held = this.quiet.get(key);
-			clearTimeout(held?.timer);
-			const firstAt = held?.firstAt ?? Date.now();
+			held?.cancel();
+			const now = Date.now();
+			const firstAt = held?.firstAt ?? now;
 			const combined: Batch = held ? join(held, batch) : batch;
 			const maxWait = Math.max(route.debounceMs * 5, 30_000);
-			const remaining = maxWait - (Date.now() - firstAt);
-			if (remaining <= 0) {
+			const at = Math.min(now + route.debounceMs, firstAt + maxWait);
+			if (at <= now) {
 				this.quiet.delete(key);
 				this.pace(route, key, combined);
 				return;
 			}
-			const now: Held = { ...combined, firstAt, timer: undefined };
-			now.timer = setTimeout(() => {
+			const cancel = runAt(at, () => {
 				this.quiet.delete(key);
-				this.pace(route, key, now);
-			}, Math.min(route.debounceMs, remaining));
-			this.quiet.set(key, now);
+				this.pace(route, key, combined);
+			});
+			this.quiet.set(key, { ...combined, firstAt, cancel });
 			return;
 		}
 		this.pace(route, key, batch);
@@ -176,28 +187,32 @@ export class Router {
 	private pace(route: RouteConfig, key: string, batch: Batch): void {
 		if (!route.throttleMs) return void this.fire(route, batch);
 		const held = this.paused.get(key);
-		if (held) return void this.paused.set(key, { ...join(held, batch), timer: held.timer });
+		if (held) return void this.paused.set(key, { ...join(held, batch), cancel: held.cancel });
 		const now = Date.now();
-		if (this.lastFired.size > 1000) {
-			const cutoff = now - Math.max(route.throttleMs, 3_600_000);
-			for (const [k, t] of this.lastFired) if (t < cutoff && !this.paused.has(k)) this.lastFired.delete(k);
+		// Sweeping on every event makes a burst of distinct keys quadratic. Each key has its own deadline.
+		if (this.lastFired.size > 1000 && now >= this.nextSweep) {
+			for (const [k, last] of this.lastFired) if (last.expires <= now) this.lastFired.delete(k);
+			this.nextSweep = now + 60_000;
 		}
-		const since = now - (this.lastFired.get(key) ?? -Infinity);
-		if (since >= route.throttleMs) {
-			this.lastFired.set(key, now);
+		const pause = route.throttleMs;
+		const until = (this.lastFired.get(key)?.at ?? -Infinity) + pause;
+		if (now >= until) {
+			this.lastFired.set(key, { at: now, expires: now + pause });
 			return void this.fire(route, batch);
 		}
-		const timer = setTimeout(() => {
+		const cancel = runAt(until, () => {
 			const all = this.paused.get(key);
 			this.paused.delete(key);
 			if (!all) return;
-			this.lastFired.set(key, Date.now());
+			const at = Date.now();
+			this.lastFired.set(key, { at, expires: at + pause });
 			void this.fire(route, all);
-		}, route.throttleMs - since);
-		this.paused.set(key, { ...batch, timer });
+		});
+		this.paused.set(key, { ...batch, cancel });
 	}
 
 	private async fire(route: RouteConfig, batch: Batch): Promise<void> {
+		const { signal } = this.lifetime;
 		const e = batch.events.at(-1)!;
 		const source = `route:${route.name}`;
 		// Several events are as trusted as the least trusted of them.
@@ -220,11 +235,20 @@ export class Router {
 						return [];
 					}
 				});
-				const result = await this.complete({ model: route.call.model, system: route.call.system ? render(route.call.system, ctx) : undefined, prompt: this.guard(render(route.call.prompt, ctx), batch, trust), images });
+				const result = await this.complete({ model: route.call.model, system: route.call.system ? render(route.call.system, ctx) : undefined, prompt: this.guard(render(route.call.prompt, ctx), batch, trust), images, signal });
+				if (signal.aborted) return;
 				ctx = context({ result });
 			}
-			if (route.ask) ctx = context({ answers: await this.ask(route, e, ctx) });
-			if (route.run) ctx = context({ ...pick(ctx, ["result", "answers"]), output: await this.run(route, batch, ctx, trust) });
+			if (route.ask) {
+				const answers = await this.ask(route, e, ctx, signal);
+				if (signal.aborted) return;
+				ctx = context({ answers });
+			}
+			if (route.run) {
+				const output = await this.run(route, batch, ctx, trust, signal);
+				if (signal.aborted) return;
+				ctx = context({ ...pick(ctx, ["result", "answers"]), output });
+			}
 			if (route.ask || route.run) setState();
 			if (route.publish) {
 				const topic = render(route.publish.topic, ctx).trim();
@@ -281,8 +305,9 @@ export class Router {
 				});
 			}
 		} catch (err) {
+			if (signal.aborted) return;
 			this.log.warn(`route ${route.name} failed on ${e.topic} #${e.id}${batch.count > 1 ? ` (and ${batch.count - 1} before it)` : ""}`, errText(err));
-			this.bus.publish("pine/route-failed", { route: route.name, topic: e.topic, event: e.id, error: errText(err) }, { source: "router", cause: e });
+			this.failed(route, e, err);
 		}
 	}
 
@@ -292,10 +317,11 @@ export class Router {
 	 * through them, which is why what is published with them keeps the event's trust. Anything else, and
 	 * the route fails and publishes nothing.
 	 */
-	private async ask(route: RouteConfig, e: PineEvent, ctx: Record<string, unknown>): Promise<AskAnswers> {
+	private async ask(route: RouteConfig, e: PineEvent, ctx: Record<string, unknown>, signal: AbortSignal): Promise<AskAnswers> {
 		const a = route.ask!;
-		const slot = await this.askLimiter.acquire(0);
+		const slot = await this.askLimiter.acquire(0, signal);
 		try {
+			signal.throwIfAborted();
 			return await this.decide(a, a.data !== undefined ? renderDeep(a.data, ctx) : e.payload);
 		} finally {
 			slot.release();
@@ -308,14 +334,15 @@ export class Router {
 		const text = truncate(dataText(data), this.cfg.limits.maxEventChars);
 		// The data as it is, unless it is long: then cut, as text.
 		const given = text.length < this.cfg.limits.maxEventChars ? data : text;
-		return checkAnswers(await askDecision(this.cfg, a.model, a.questions, given, AbortSignal.timeout(ASK_TIMEOUT_MS)), a.questions);
+		const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(ASK_TIMEOUT_MS)]);
+		return checkAnswers(await askDecision(this.cfg, a.model, a.questions, given, signal), a.questions);
 	}
 
 	/**
 	 * A route's command, in the sandbox of the agent it names, with no model: it is handed what the route
 	 * knows as JSON on stdin (never in the command line), and what it prints is {{output}}.
 	 */
-	private async run(route: RouteConfig, batch: Batch, ctx: Record<string, unknown>, trust: Trust): Promise<unknown> {
+	private async run(route: RouteConfig, batch: Batch, ctx: Record<string, unknown>, trust: Trust, signal: AbortSignal): Promise<unknown> {
 		const sources = this.manager.sources;
 		if (!sources) throw new Error("sources are not running");
 		const r = route.run!;
@@ -325,12 +352,13 @@ export class Router {
 			limiter = new Limiter(3);
 			this.runLimiters.set(runAgent, limiter);
 		}
-		const slot = await limiter.acquire(0);
+		const slot = await limiter.acquire(0, signal);
 		try {
+			signal.throwIfAborted();
 			const e = batch.events.at(-1)!;
 			const events = batch.count > 1 ? { count: batch.count, events: batch.events.map((x) => ({ topic: x.topic, payload: x.payload, ts: x.ts })) } : {};
 			const input = JSON.stringify({ topic: e.topic, payload: e.payload, trust, ts: e.ts, elapsedMs: Date.now() - e.ts, ...events, ...pick(ctx, ["result", "answers"]) });
-			const printed = (await sources.runCommand(runAgent, r.command, input, r.timeoutMs ?? RUN_TIMEOUT_MS)).trim();
+			const printed = (await sources.runCommand(runAgent, r.command, input, r.timeoutMs ?? RUN_TIMEOUT_MS, signal)).trim();
 			try {
 				return JSON.parse(printed);
 			} catch {
@@ -338,6 +366,7 @@ export class Router {
 			}
 		} finally {
 			slot.release();
+			if (!limiter.stats.active) this.runLimiters.delete(runAgent);
 		}
 	}
 
@@ -394,7 +423,7 @@ interface Batch {
 	since: number;
 	trust: Trust;
 }
-type Held = Batch & { timer?: NodeJS.Timeout; firstAt?: number };
+type Held = Batch & { cancel: () => void; firstAt?: number };
 
 const one = (e: PineEvent): Batch => ({ events: [e], count: 1, since: e.ts, trust: e.trust });
 const join = (a: Batch, b: Batch): Batch => ({ events: [...a.events, ...b.events].slice(-HELD), count: a.count + b.count, since: a.since, trust: a.trust === "owner" && b.trust === "owner" ? "owner" : "untrusted" });

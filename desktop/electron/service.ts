@@ -218,8 +218,8 @@ export function onPath(name: string, env: NodeJS.ProcessEnv, platform: string = 
 		for (const ext of exts) {
 			const file = path.join(dir, name + ext.toLowerCase());
 			try {
-				fs.accessSync(file, fs.constants.X_OK);
-				if (platform !== "win32" || fs.statSync(file).isFile()) return file;
+				if (platform !== "win32") fs.accessSync(file, fs.constants.X_OK);
+				if (fs.statSync(file).isFile()) return file;
 			} catch {
 				// not here
 			}
@@ -301,19 +301,21 @@ export function runPine(launch: Launch, args: string[], onLine: (line: string) =
 		const [file, ...rest] = withoutFds([...launch.argv, ...args]);
 		const how = started(file, rest);
 		const child = spawn(how.file, how.args, { env: { ...launch.env, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"], shell: how.shell, windowsHide: true });
-		let buf = "";
-		const take = (d: Buffer) => {
-			buf += d.toString("utf8").replace(/\r/g, "\n");
-			for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
-				const line = buf.slice(0, i);
-				buf = buf.slice(i + 1);
-				if (line.trim()) onLine(line);
-			}
-		};
-		child.stdout!.on("data", take);
-		child.stderr!.on("data", take);
+		// A partial line (or UTF-8 character) on stdout must not consume a line from stderr.
+		for (const stream of [child.stdout!, child.stderr!]) {
+			let buf = "";
+			stream.setEncoding("utf8").on("data", (d: string) => {
+				buf += d.replace(/\r/g, "\n");
+				for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+					const line = buf.slice(0, i);
+					buf = buf.slice(i + 1);
+					if (line.trim()) onLine(line);
+				}
+			});
+			stream.once("end", () => { if (buf.trim()) onLine(buf); });
+		}
 		child.on("error", (e) => (onLine(e.message), resolve(1)));
-		child.on("close", (code) => (buf.trim() && onLine(buf), resolve(code ?? 1)));
+		child.on("close", (code) => resolve(code ?? 1));
 	});
 }
 
@@ -331,31 +333,47 @@ export function connect(launch: Launch, opts: { home?: string; keep?: boolean; h
 		let out = "";
 		let err = "";
 		let settled = false;
+		child.stdin?.on("error", () => {});
 		const fail = (e: ServiceError) => {
 			if (settled) return;
 			settled = true;
+			clearTimeout(timer);
+			// A broken service line leaves no Service whose stop() the app could call.
+			if (child.pid && child.exitCode === null && child.signalCode === null) {
+				child.stdin?.end();
+				child.kill("SIGTERM");
+				const hard = setTimeout(() => child.kill("SIGKILL"), 11_000).unref();
+				child.once("close", () => clearTimeout(hard));
+			}
 			reject(e);
 		};
 		const timer = setTimeout(() => {
-			child.kill("SIGTERM");
 			fail(new ServiceError("failed", `pine did not start within a minute.${err.trim() ? ` It said: ${err.trim().slice(-400)}` : ""}`));
 		}, 60_000);
-		child.stderr?.on("data", (d: Buffer) => (err = (err + d.toString("utf8")).slice(-4000)));
-		child.stdout!.on("data", (d: Buffer) => {
+		const invalid = () => fail(new ServiceError("failed", "Pine didn't return a valid service address and token."));
+		child.stderr?.setEncoding("utf8").on("data", (d: string) => {
+			if (!settled) err = (err + d).slice(-4000);
+		});
+		child.stdout!.setEncoding("utf8").on("data", (d: string) => {
 			if (settled) return;
-			out += d.toString("utf8");
-			const end = out.indexOf("\n");
+			const end = d.indexOf("\n");
+			out += end < 0 ? d : d.slice(0, end);
+			if (out.length > MAX_RUN_BYTES) return invalid();
 			if (end < 0) return;
-			clearTimeout(timer);
-			let said: any;
+			let said: Record<string, unknown>;
 			try {
-				said = JSON.parse(out.slice(0, end));
+				said = JSON.parse(out);
 			} catch {
-				return fail(new ServiceError("failed", `pine answered with something other than the expected service line: ${out.slice(0, 200)}`));
+				return invalid();
 			}
-			if (said.error) return fail(new ServiceError(/pine init|no pine home/i.test(said.error) ? "no-home" : "failed", String(said.error)));
+			if (typeof said?.error === "string") return fail(new ServiceError(/pine init|no pine home/i.test(said.error) ? "no-home" : "failed", said.error));
+			if (typeof said?.base !== "string" || typeof said.token !== "string" || !said.token.trim()) return invalid();
+			const base = URL.parse(said.base);
+			if (!base || base.protocol !== "http:" || base.username || base.password || base.pathname !== "/" || base.search || base.hash) return invalid();
 			settled = true;
-			let gone = !said.started;
+			clearTimeout(timer);
+			out = err = "";
+			let gone = said.started !== true;
 			const ended = new Promise<void>((done) => child.once("close", () => ((gone = true), done())));
 			if (opts.keep) {
 				// It goes on by itself from here: nothing of it is held any more.
@@ -363,8 +381,8 @@ export function connect(launch: Launch, opts: { home?: string; keep?: boolean; h
 				child.unref();
 			}
 			resolve({
-				base: String(said.base),
-				token: String(said.token),
+				base: said.base,
+				token: said.token,
 				mode: String(said.mode ?? "attached"),
 				started: said.started === true,
 				home: String(said.home ?? opts.home ?? ""),
@@ -391,9 +409,8 @@ export function connect(launch: Launch, opts: { home?: string; keep?: boolean; h
 				},
 			});
 		});
-		child.on("error", (e) => (clearTimeout(timer), fail(new ServiceError("failed", `pine could not be started: ${e.message}`))));
+		child.on("error", (e) => fail(new ServiceError("failed", `pine could not be started: ${e.message}`)));
 		child.on("close", (code) => {
-			clearTimeout(timer);
 			if (!settled) fail(new ServiceError(/pine init|no pine home/i.test(err) ? "no-home" : "failed", err.trim().slice(-600) || `pine exited right away (exit ${code}) without giving a reason. An older pine has no "service" command, so update it with "pine update".`));
 		});
 	});

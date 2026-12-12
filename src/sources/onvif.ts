@@ -6,7 +6,7 @@ import { isLocalHost, publicOnlyAgent } from "../net.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { errText } from "../util.ts";
-import { capped, clip } from "../watching.ts";
+import { capped, clip, deviceHost, pause } from "../watching.ts";
 
 /**
  * A network camera's own detections, as it reports them through ONVIF: motion, a person, a
@@ -247,7 +247,6 @@ export function security(user: string, password: string, now: Date, nonce: Buffe
 	return `<Security s:mustUnderstand="1" xmlns="${NS.wsse}"><UsernameToken><Username>${esc(user)}</Username><Password Type="${NS.digest}">${digest}</Password><Nonce EncodingType="${NS.base64}">${nonce.toString("base64")}</Nonce><Created xmlns="${NS.wsu}">${created}</Created></UsernameToken></Security>`;
 }
 
-const hostOk = (host: string) => net.isIP(host) !== 0 || /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(host);
 const pathOk = (p: string) => /^\/[A-Za-z0-9_./~%-]{0,199}$/.test(p);
 const words = (raw: unknown): string[] => (Array.isArray(raw) ? raw : raw === undefined || raw === "" ? [] : String(raw).split(",")).map((w) => String(w).trim()).filter(Boolean);
 
@@ -268,7 +267,7 @@ export const type: SourceType = {
 	),
 	plan(o) {
 		const host = String(o.host ?? "").trim();
-		if (!hostOk(host)) throw new Error(`"${host}" is not an address. A camera's looks like 192.168.1.40 (without http:// and without a port: that is "port")`);
+		if (!deviceHost(host)) throw new Error(`"${host}" is not an address. A camera's looks like 192.168.1.40 (without http:// and without a port: that is "port")`);
 		const port = o.port ?? 80;
 		if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('"port" must be a port number. ONVIF is on 80 for most cameras, on 8000, 8899 or 2020 for some');
 		if (o.path !== undefined && !pathOk(String(o.path))) throw new Error('"path" is a path on the camera, e.g. "/onvif/device_service"');
@@ -292,7 +291,7 @@ export const type: SourceType = {
 export default function onvif(source: SourceApi): void {
 	const o = source.options;
 	const host = String(o.host ?? "").trim();
-	if (!hostOk(host)) throw new Error(`needs "host": the camera's address, e.g. 192.168.1.40`);
+	if (!deviceHost(host)) throw new Error(`needs "host": the camera's address, e.g. 192.168.1.40`);
 	const port = Number(o.port ?? 80);
 	const user = String(o.user ?? "");
 	const password = String(o.password ?? "");
@@ -304,17 +303,6 @@ export default function onvif(source: SourceApi): void {
 	const stop = new AbortController();
 	const guard: Agent | undefined = o.local === true || isLocalHost(host) ? undefined : publicOnlyAgent((timing.waitSec + 20) * 1000);
 	const base = `http://${net.isIPv6(host) ? `[${host}]` : host}:${port}`;
-	/** A pause that ends with the source. */
-	const pause = (ms: number) =>
-		new Promise<void>((resolve) => {
-			const done = () => {
-				clearTimeout(timer);
-				stop.signal.removeEventListener("abort", done);
-				resolve();
-			};
-			const timer = setTimeout(done, ms);
-			stop.signal.addEventListener("abort", done, { once: true });
-		});
 	/** How far the camera's clock is from this one: a camera refuses a digest made with a time that is not its own. */
 	let skew = 0;
 	let reported = 0;
@@ -388,12 +376,12 @@ export default function onvif(source: SourceApi): void {
 		const at = here(element(ref, "Address")?.inner, events);
 		// Some cameras tell subscriptions apart by a parameter they want back in every header.
 		const reference = sanitizeReferenceParams(element(ref, "ReferenceParameters")?.inner ?? "");
-		alive();
 		let renewAt = Date.now() + (timing.leaseSec * 1000) / 2;
 		try {
 			while (!stop.signal.aborted) {
 				const asked = Date.now();
 				const answer = await call(at, ACTION.pull, `<PullMessages xmlns="${NS.tev}"><Timeout>PT${timing.waitSec}S</Timeout><MessageLimit>10</MessageLimit></PullMessages>`, { reference, timeoutMs: (timing.waitSec + 15) * 1000 });
+				if (stop.signal.aborted) return;
 				alive();
 				const got = notifications(answer);
 				const before = reported;
@@ -404,11 +392,11 @@ export default function onvif(source: SourceApi): void {
 					renewAt = Date.now() + (timing.leaseSec * 1000) / 2;
 				}
 				// A camera that answers at once with nothing (or only suppressed/rate-limited events) is not asked in a tight loop.
-				if ((!got.length || reported === before) && Date.now() - asked < timing.idleMs) await pause(timing.idleMs);
+				if (reported === before && Date.now() - asked < timing.idleMs) await pause(timing.idleMs, stop.signal);
 			}
 		} finally {
 			// Told that nobody listens any more, where there is still time to say so; it runs out by itself otherwise.
-			if (stop.signal.aborted) void fetchQuietly(at, reference);
+			if (stop.signal.aborted) await fetchQuietly(at, reference);
 		}
 	};
 
@@ -433,13 +421,11 @@ export default function onvif(source: SourceApi): void {
 		const idx = stateKeys.indexOf(slot);
 		if (idx >= 0) stateKeys.splice(idx, 1);
 		if (value === null) {
-			source.kv.set(slot, null);
+			if (idx < 0) return;
+			source.kv.set(slot, undefined);
 		} else {
 			stateKeys.push(slot);
-			while (stateKeys.length > 500) {
-				const evicted = stateKeys.shift()!;
-				source.kv.set(evicted, null);
-			}
+			while (stateKeys.length > 500) source.kv.set(stateKeys.shift()!, undefined);
 			source.kv.set(slot, value);
 		}
 		source.kv.set("state:keys", stateKeys);
@@ -482,13 +468,18 @@ export default function onvif(source: SourceApi): void {
 				source.log.warn("lost the camera", errText(e));
 				source.status(`${(e as any)?.auth ? "the camera refused the user name or the password" : "no connection to the camera"}; trying again every ${Math.round(wait / 1000)} s`);
 			}
-			await pause(wait);
+			await pause(wait, stop.signal);
 			wait = Math.min(wait * 2, timing.retryMaxMs);
 		}
 	};
-	void run();
-	source.onStop(() => {
+	const running = run();
+	source.onStop(async () => {
 		stop.abort();
-		void guard?.close().catch(() => {});
+		// The final unsubscribe still needs the guarded connection.
+		try {
+			await running;
+		} finally {
+			await guard?.close();
+		}
 	});
 }

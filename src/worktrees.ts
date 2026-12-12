@@ -1,8 +1,7 @@
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { bin, helperArgv, helperBase, helperPath, isInside, realish } from "./security.ts";
-import { git, type GitOptions } from "./workspace-view.ts";
+import { isInside, realish } from "./security.ts";
+import { checkoutStatus, git, inFolder, type GitOptions } from "./workspace-view.ts";
 
 // A worktree is a second checkout of a repository, on a branch of its own, sharing the history.
 // pine makes one for a conversation (or a sub-agent's task) so that several of them can work on
@@ -60,7 +59,7 @@ function porcelainEntries(out: string): Array<{ xy: string; file: string }> {
 		if (!/^.. /.test(e)) continue;
 		const xy = e.slice(0, 2);
 		entries.push({ xy, file: e.slice(3) });
-		if (xy[0] === "R" || xy[0] === "C") i++;
+		if (xy.includes("R") || xy.includes("C")) i++;
 	}
 	return entries;
 }
@@ -89,6 +88,8 @@ const said = (err: string) =>
  */
 async function neutral(cwd: string): Promise<string[]> {
 	const r = await git(cwd, ["config", "--name-only", "--get-regexp", "^(filter|merge)\\."]);
+	// Exit 1 means no matching keys. Never work from an incomplete list of drivers.
+	if (r.code !== 0 && r.code !== 1) throw new Error(said(r.err) || `git config ended with ${r.code}`);
 	const filters = new Set<string>();
 	const merges = new Set<string>();
 	for (const line of r.out.split("\n")) {
@@ -109,17 +110,8 @@ async function author(cwd: string): Promise<Record<string, string>> {
 }
 
 /** A fixed shell script behind the helper sandbox, with its paths as arguments of their own. */
-function shell(script: string, args: string[], write: string[]): Promise<{ code: number; err: string }> {
-	const jail = helperArgv(write);
-	if (!jail) return Promise.resolve({ code: 127, err: "there is no sandbox on this system to run it in" });
-	return new Promise((resolve) => {
-		const child = spawn(jail[0], [...jail.slice(1), bin("sh"), "-c", script, "sh", ...args], { stdio: ["ignore", "ignore", "pipe"], env: { ...helperBase(), PATH: helperPath(), LC_ALL: "C" } });
-		let err = "";
-		child.stderr!.on("data", (d: Buffer) => (err.length < 2000 ? (err += d.toString("utf8")) : undefined));
-		const timer = setTimeout(() => child.kill("SIGKILL"), LONG);
-		child.on("error", (e) => (clearTimeout(timer), resolve({ code: 127, err: e.message })));
-		child.on("close", (code) => (clearTimeout(timer), resolve({ code: code ?? 1, err })));
-	});
+function shell(folder: string, script: string, args: string[]) {
+	return inFolder(folder, script, args, undefined, LONG);
 }
 
 export interface Place {
@@ -179,7 +171,7 @@ async function parent(repo: string): Promise<string> {
 	const dir = path.join(repo, WORKTREES);
 	// Made by a fixed script that may write only in the repository: should .pine be a link that
 	// leads out of it, nothing is made there, and the look below refuses it.
-	const r = await shell('set -e; mkdir -p "$1/.pine/worktrees"; [ -e "$1/.pine/.gitignore" ] || printf "*\\n" > "$1/.pine/.gitignore"', [repo], [repo]);
+	const r = await shell(repo, 'set -e; mkdir -p "$1/.pine/worktrees"; [ -e "$1/.pine/.gitignore" ] || printf "*\\n" > "$1/.pine/.gitignore"', [repo]);
 	const real = (p: string) => {
 		try {
 			return !fs.lstatSync(p).isSymbolicLink() && fs.statSync(p).isDirectory();
@@ -297,7 +289,7 @@ export async function make(o: { folder: string; name: string; kind: Worktree["ki
 	const admin = realish((await must(where, ["rev-parse", "--path-format=absolute", "--git-dir"])).trim());
 	// Pre-create an empty `config.worktree` inside the worktree admin dir so Linux bwrap always mounts it
 	// read-only (`fixed`), preventing an agent from creating it later to inject git hooks/aliases.
-	await shell('set -e; [ -e "$1" ] || [ -L "$1" ] || : > "$1"', [path.join(admin, "config.worktree")], [at.common]);
+	await shell(at.common, 'set -e; [ -e "$1" ] || [ -L "$1" ] || : > "$1"', [path.join(admin, "config.worktree")]);
 	const { copied, linked } = await include(at.top, where, at.common, at.repo);
 	return {
 		repo: at.repo,
@@ -332,14 +324,19 @@ async function include(from: string, to: string, common: string, repo: string): 
 	} catch {
 		return { copied: [], linked: [] };
 	}
-	const wanted = (await git(from, ["ls-files", "-z", "--others", "--ignored", "--directory", `--exclude-from=${list}`], { maxBytes: 500_000 })).out.split("\0").filter(Boolean);
-	if (!wanted.length) return { copied: [], linked: [] };
+	const listed = await git(from, ["ls-files", "-z", "--others", "--ignored", "--directory", `--exclude-from=${list}`], { maxBytes: 500_000 });
+	if (listed.code !== 0 || !listed.out) return { copied: [], linked: [] };
+	const wanted = listed.out.split("\0").filter(Boolean);
 	const rawFiles: string[] = [];
 	const rawDirs: string[] = [];
+	const parents = new Set<string>();
+	for (const entry of wanted) {
+		for (let i = entry.indexOf("/"); i >= 0 && i < entry.length - 1; i = entry.indexOf("/", i + 1)) parents.add(entry.slice(0, i + 1));
+	}
 	for (const entry of wanted) {
 		if (!entry.endsWith("/")) rawFiles.push(entry);
 		// Only a directory matched as a whole by `.worktreeinclude` (not an ancestor git descended through).
-		else if (!wanted.some((other) => other !== entry && other.startsWith(entry))) rawDirs.push(entry);
+		else if (!parents.has(entry)) rawDirs.push(entry);
 	}
 	const candidates = [...rawFiles, ...rawDirs];
 	if (!candidates.length) return { copied: [], linked: [] };
@@ -361,7 +358,7 @@ async function include(from: string, to: string, common: string, repo: string): 
 		.slice(0, MAX_INCLUDED);
 	let copied: string[] = [];
 	if (files.length) {
-		const r = await shell('set -e; s=$1; d=$2; shift 2; for f; do mkdir -p "$d/$(dirname "$f")"; cp -P "$s/$f" "$d/$f"; done', [from, to, ...files], [to]);
+		const r = await shell(to, 'set -e; s=$1; d=$2; shift 2; for f; do mkdir -p "$d/$(dirname "$f")"; cp -P "$s/$f" "$d/$f"; done', [from, to, ...files]);
 		if (r.code === 0) copied = files;
 	}
 	const realRepo = realish(repo);
@@ -388,7 +385,7 @@ async function include(from: string, to: string, common: string, repo: string): 
 	const linked: string[] = [];
 	if (links.length) {
 		const args = links.flatMap((l) => [l.src, l.rel]);
-		const r = await shell('set -e; t=$1; shift; while [ $# -ge 2 ]; do src=$1; rel=$2; shift 2; if [ ! -e "$t/$rel" ] && [ ! -L "$t/$rel" ]; then mkdir -p "$t/$(dirname "$rel")"; ln -s "$src" "$t/$rel"; fi; done', [to, ...args], [to]);
+		const r = await shell(to, 'set -e; t=$1; shift; while [ $# -ge 2 ]; do src=$1; rel=$2; shift 2; if [ ! -e "$t/$rel" ] && [ ! -L "$t/$rel" ]; then mkdir -p "$t/$(dirname "$rel")"; ln -s "$src" "$t/$rel"; fi; done', [to, ...args]);
 		if (r.code === 0) {
 			const rels = links.map((l) => l.rel);
 			// A `.gitignore` pattern with a trailing slash (`node_modules/`) matches directories, not symlinks.
@@ -397,9 +394,9 @@ async function include(from: string, to: string, common: string, repo: string): 
 			const needExclude = rels.filter((rel) => !alreadyIgnored.has(rel));
 			if (needExclude.length) {
 				await shell(
+					common,
 					'set -e; ex="$1/info/exclude"; shift; mkdir -p "$(dirname "$ex")"; touch "$ex"; for p; do grep -qxF "/$p" "$ex" || { [ ! -s "$ex" ] || [ "$(tail -c 1 "$ex" | wc -l)" -gt 0 ] || printf "\\n" >> "$ex"; printf "/%s\\n" "$p" >> "$ex"; }; done',
 					[common, ...needExclude],
-					[common],
 				);
 			}
 			for (const l of links) if (!linked.includes(l.repoRel)) linked.push(l.repoRel);
@@ -446,21 +443,30 @@ type Upstream = false | "ancestor" | "content";
 // an answer never goes stale; the sidebar asks for a worktree's status again every few seconds.
 const upstreamedAnswers = new Map<string, Upstream>();
 const UPSTREAMED_KEPT = 500;
-/** Commits of the branch that are compared by content; a longer branch is left as it reads. */
+/** Compare bounded histories only. Longer branches keep their actual ahead count. */
 const UPSTREAMED_MAX = 200;
-/** Commits the base got since the branch left it that are searched for the squashed one. */
-const UPSTREAMED_BASE_MAX = 60;
-const UPSTREAMED_BYTES = 8_000_000;
+const MAX_GIT_BYTES = 8_000_000;
 
-/** What `git patch-id` makes of a patch: its content without the sha, the line numbers or the message. */
-async function patchIds(repo: string, patch: string): Promise<string[]> {
-	if (!patch) return [];
-	const r = await git(repo, ["patch-id", "--stable"], { stdin: patch, maxBytes: UPSTREAMED_BYTES, timeoutMs: LONG });
-	if (r.code !== 0) return [];
-	return r.out
-		.split("\n")
-		.map((l) => l.split(" ")[0])
-		.filter((id) => /^[0-9a-f]{40,}$/i.test(id));
+// Neither git cherry nor patch-id is proof for deletion: both can discard significant whitespace.
+// Raw tree diffs give both modes and full object IDs (including binary blobs) and NUL-delimited
+// paths. Latin-1 keeps every byte distinct, even for names that aren't valid UTF-8.
+const RAW_CHANGES = ["-r", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "--no-ext-diff", "--no-textconv"];
+const HISTORY = { maxBytes: MAX_GIT_BYTES, timeoutMs: LONG };
+
+/** Exact changes, newest first. Don't compare a partial series or skip a merge's resolution. */
+async function changesSince(repo: string, from: string, to: string): Promise<string[]> {
+	const r = await git(repo, [
+		"--no-replace-objects", "log", "--first-parent", "--diff-merges=first-parent", "--no-show-signature", "--no-notes",
+		"--format=tformat:%x00%P", `--max-count=${UPSTREAMED_MAX + 1}`, ...RAW_CHANGES, `${from}..${to}`, "--",
+	], HISTORY);
+	if (r.code !== 0 || r.raw[0] !== 0 || r.raw.at(-1) !== 0) return [];
+	// Each commit starts with an extra NUL and its parents. Raw diff fields are never empty.
+	const commits = r.raw.toString("latin1", 1, r.raw.length - 1).split("\0\0");
+	if (commits.length > UPSTREAMED_MAX || !commits.at(-1)?.startsWith(from)) return [];
+	return commits.map((c) => {
+		const end = c.indexOf("\0");
+		return end >= 0 && c.startsWith("\n:", end + 1) ? c.slice(end + 2) : "";
+	});
 }
 
 /**
@@ -473,8 +479,7 @@ async function patchIds(repo: string, patch: string): Promise<string[]> {
  * as unmerged.
  *
  * Returns `"ancestor"` when `tip` is reachable from a base ref by sha, `"content"` when its
- * commits landed under other shas (detected via `git patch-id` — commit by commit with `git
- * cherry`, or the whole branch as one patch for a multi-commit squash), and `false` otherwise.
+ * changes landed under other shas (as one squash or a series of exact copies), and `false` otherwise.
  * Distinguishing the two lets `wasMerged` apply the first-parent spine check to remote ancestors
  * instead of treating a reset to `origin/<base>` as merged.
  *
@@ -494,7 +499,7 @@ async function alreadyUpstream(w: Worktree, tip: string, ahead: number): Promise
 			if (known) return known;
 			continue;
 		}
-		const anc = sha === tip || (await git(w.repo, ["merge-base", "--is-ancestor", tip, sha])).code === 0;
+		const anc = sha === tip || (await git(w.repo, ["--no-replace-objects", "merge-base", "--is-ancestor", tip, sha])).code === 0;
 		if (anc) {
 			if (upstreamedAnswers.size >= UPSTREAMED_KEPT) upstreamedAnswers.clear();
 			upstreamedAnswers.set(key, "ancestor");
@@ -511,28 +516,21 @@ async function alreadyUpstream(w: Worktree, tip: string, ahead: number): Promise
 
 /** Whether everything `tip` carries over its merge-base with `base` is in `base` by content under other shas. */
 async function landedByContent(repo: string, base: string, tip: string): Promise<boolean> {
-	// Commit by commit: "-" means the patch is already in base under another sha, "+" a commit it lacks.
-	const cherry = await git(repo, ["cherry", base, tip], { maxBytes: UPSTREAMED_BYTES, timeoutMs: LONG });
-	if (cherry.code !== 0) return false;
-	const own = cherry.out.trimEnd().split("\n").filter(Boolean);
-	if (own.length === 0) return false;
-	if (own.every((l) => l.startsWith("-"))) return true;
-	if (own.length < 2) return false;
+	const fork = await git(repo, ["--no-replace-objects", "merge-base", "--all", base, tip]);
+	const from = fork.out.trim();
+	if (fork.code !== 0 || !/^[0-9a-f]{40,64}$/.test(from) || from === base) return false;
+	const theirs = await changesSince(repo, from, base);
+	if (!theirs.length) return false;
 
-	// Squashed: the branch as one patch, against the patches of what the base got since it left.
-	const fork = await git(repo, ["merge-base", base, tip]);
-	const from = fork.code === 0 ? fork.out.trim() : "";
-	if (!/^[0-9a-f]{40,}$/i.test(from)) return false;
-	const since = await git(repo, ["rev-list", "--count", `${from}..${base}`]);
-	const count = Number(since.out.trim());
-	if (!Number.isFinite(count) || count < 1 || count > UPSTREAMED_BASE_MAX) return false;
-	const whole = await git(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", from, tip], { maxBytes: UPSTREAMED_BYTES, timeoutMs: LONG });
-	if (whole.code !== 0) return false;
-	const [ours] = await patchIds(repo, whole.out);
-	if (!ours) return false;
-	const theirs = await git(repo, ["log", "-p", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", `${from}..${base}`], { maxBytes: UPSTREAMED_BYTES, timeoutMs: LONG });
-	if (theirs.code !== 0) return false;
-	return (await patchIds(repo, theirs.out)).includes(ours);
+	// A squash is one commit with exactly the net changes of the branch.
+	const whole = await git(repo, ["--no-replace-objects", "diff-tree", ...RAW_CHANGES, from, tip, "--"], HISTORY);
+	if (whole.code !== 0 || whole.raw.at(-1) !== 0) return false;
+	if (theirs.includes(whole.raw.toString("latin1", 0, whole.raw.length - 1))) return true;
+
+	// A rebase copies the commits in order. Never match a partial, reordered or repeated set.
+	if (theirs.length < 2) return false;
+	const ours = await changesSince(repo, from, tip);
+	return ours.length > 1 && !ours.includes("") && theirs.some((_, i) => ours.every((change, j) => change === theirs[i + j]));
 }
 
 /** The commit a worktree's base stands at now. */
@@ -543,31 +541,35 @@ async function baseCommit(w: Worktree): Promise<{ commit?: string; branch: boole
 	return { commit: c.code === 0 ? c.out.trim() : undefined, branch: false };
 }
 
+/** Cleanup relies on `merged`: a missing comparison isn't evidence, nor is a different checkout's history. */
+export function summarizeWorktree(w: Pick<Worktree, "branch" | "squashed">, state: { tip?: string; checkout?: string; ahead?: number; behind?: number; upstream?: Upstream; mergeable: boolean }): Status {
+	const { tip, checkout, ahead, behind, upstream, mergeable } = state;
+	const current = checkout === undefined ? undefined : checkoutStatus(checkout);
+	const sameHead = !current || (current.head === w.branch && current.oid === tip);
+	const landed = Boolean(tip && (tip === w.squashed || upstream));
+	const merged = Boolean(tip && sameHead && (ahead === 0 || landed));
+	return { gone: !current || undefined, dirty: current?.brief.dirty ?? 0, ahead: landed ? 0 : ahead ?? 0, behind: behind ?? 0, merged, ...(upstream === "content" ? { upstreamed: true } : {}), mergeable, head: tip };
+}
+
+async function checkout(w: Worktree): Promise<string> {
+	return must(w.path, ["--no-replace-objects", ...(await neutral(w.path)), "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all", "--ignore-submodules=none"]);
+}
+
 export async function status(w: Worktree): Promise<Status> {
 	const head = await git(w.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${w.branch}^{commit}`]);
 	const tip = head.code === 0 ? head.out.trim() : undefined;
 	const base = await baseCommit(w);
-	let dirty = 0;
-	const gone = !fs.existsSync(w.path);
-	if (!gone) {
-		const s = await git(w.path, [...(await neutral(w.path)), "status", "--porcelain=v1", "-z", "--untracked-files=all"]);
-		dirty = porcelainEntries(s.out).length;
-	}
-	let ahead = 0;
-	let behind = 0;
+	let ahead: number | undefined;
+	let behind: number | undefined;
 	if (tip && base.commit) {
-		const c = await git(w.repo, ["rev-list", "--left-right", "--count", `${base.commit}...${tip}`]);
-		const m = /^(\d+)\s+(\d+)/.exec(c.out.trim());
+		const counts = await must(w.repo, ["--no-replace-objects", "rev-list", "--left-right", "--count", `${base.commit}...${tip}`]);
+		const m = /^(\d+)\s+(\d+)$/.exec(counts.trim());
 		if (m) [behind, ahead] = [Number(m[1]), Number(m[2])];
 	}
-	// pine's own squash is remembered as w.squashed; one made elsewhere is recognized by content,
-	// and a branch already reachable from a remote base ref (e.g. reset to origin/base while local
-	// base lags behind) has nothing unmerged either.
-	const upstream = Boolean(tip) && tip !== w.squashed && ahead > 0 ? await alreadyUpstream(w, tip!, ahead) : false;
-	const upstreamed = upstream === "content";
-	const landed = tip === w.squashed || Boolean(upstream);
-	const merged = Boolean(tip) && (ahead === 0 || landed);
-	return { gone: gone || undefined, dirty, ahead: landed ? 0 : ahead, behind, merged, ...(upstreamed ? { upstreamed: true } : {}), mergeable: base.branch, head: tip };
+	const upstream = tip && tip !== w.squashed && ahead ? await alreadyUpstream(w, tip, ahead) : false;
+	// Check the checkout last. Looking for a squash upstream can take a while.
+	const current = fs.existsSync(w.path) ? await checkout(w) : undefined;
+	return summarizeWorktree(w, { tip, checkout: current, ahead, behind, upstream, mergeable: base.branch });
 }
 
 /**
@@ -615,9 +617,9 @@ export async function wasMerged(w: Worktree, s: Status): Promise<boolean> {
 
 /** Where a branch is checked out, if anywhere: the main checkout or one of the worktrees. */
 async function checkedOut(repo: string, branch: string): Promise<string | undefined> {
-	const list = await git(repo, ["worktree", "list", "--porcelain", "-z"]);
+	const list = await must(repo, ["worktree", "list", "--porcelain", "-z"]);
 	let at: string | undefined;
-	for (const field of list.out.split("\0")) {
+	for (const field of list.split("\0")) {
 		if (field.startsWith("worktree ")) at = field.slice(9);
 		else if (field === `branch refs/heads/${branch}` && at && fs.existsSync(at)) return realish(at);
 	}
@@ -698,14 +700,55 @@ export async function update(w: Worktree): Promise<{ merged: number } | { confli
 	return { conflicts: files };
 }
 
-/** Take a worktree away: its folder, whatever is in it, and its branch unless that is to stay. */
+/** A missing checkout can still have an unmerged branch. Only a verified merge lets cleanup drop it. */
+export async function removeClean(w: Worktree, s: Status): Promise<boolean> {
+	if (s.dirty || (!s.gone && !s.merged)) return false;
+	// Removing a locked checkout takes --force twice. Recheck both refs and the checkout
+	// before doing that: the base can move back even if the worktree itself hasn't changed.
+	if (!s.gone) await checkIndex(w);
+	const now = await status(w);
+	if (now.dirty || now.head !== s.head || now.gone !== s.gone || now.merged !== s.merged) return false;
+	await removeCheckout(w, !now.merged, now);
+	return true;
+}
+
+/** An explicit discard takes the folder, whatever is in it, and its branch unless that is to stay. */
 export async function remove(w: Worktree, o: { keepBranch?: boolean } = {}): Promise<void> {
-	if (fs.existsSync(w.path)) {
-		const r = await git(w.repo, [...(await neutral(w.repo)), "worktree", "remove", "--force", "--force", w.path], { write: [w.common, path.dirname(w.path)], timeoutMs: LONG });
-		if (r.code !== 0 && fs.existsSync(w.path)) throw new Error(`the worktree ${w.path} could not be removed: ${said(r.err)}`);
+	await removeCheckout(w, Boolean(o.keepBranch));
+}
+
+// A clean status can hide edits to assume-unchanged or skip-worktree paths. A normal cached
+// entry is H; -v also flags unmerged entries and lowercases assume-unchanged entries.
+async function checkIndex(w: Worktree): Promise<void> {
+	const files = await must(w.path, ["ls-files", "-v", "-z"], { maxBytes: MAX_GIT_BYTES });
+	if (files.split("\0").some((f) => f && !f.startsWith("H "))) throw new Error(`resolve conflicts and clear any assume-unchanged or skip-worktree flags in ${w.path} before cleanup`);
+}
+
+async function removeCheckout(w: Worktree, keepBranch: boolean, checked?: Pick<Status, "head" | "gone">): Promise<void> {
+	// Git can remove the registration even when the checkout is gone. A global prune skips
+	// locked worktrees like ours and can remove unrelated registrations instead.
+	const present = fs.existsSync(w.path);
+	if (checked && present === Boolean(checked.gone)) throw new Error(`the worktree ${w.path} changed during cleanup. Check it before trying again`);
+	if (present || fs.existsSync(w.admin)) {
+		// A locked registration can be the only record of a detached HEAD or a staged file.
+		if (checked && !present) {
+			const dir = `--git-dir=${w.admin}`;
+			const sym = await git(w.repo, [dir, "symbolic-ref", "--quiet", "HEAD"]);
+			const onBranch = sym.code === 0 && sym.out.trim() === `refs/heads/${w.branch}`;
+			if (!onBranch || (await git(w.repo, [dir, "--no-replace-objects", "diff-index", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "HEAD", "--"])).code !== 0) {
+				throw new Error(`the missing worktree ${w.path} may still have a detached commit or staged changes. Restore it before trying again`);
+			}
+		}
+		const write = present ? [w.common, path.dirname(w.path)] : [w.common];
+		const r = await git(w.repo, [...(await neutral(w.repo)), "worktree", "remove", "--force", "--force", w.path], { write, timeoutMs: LONG });
+		if (r.code !== 0 && (fs.existsSync(w.path) || fs.existsSync(w.admin))) throw new Error(`the worktree ${w.path} could not be removed: ${said(r.err)}`);
 	}
-	await git(w.repo, ["worktree", "prune"], { write: [w.common] });
-	if (!o.keepBranch && (await branchExists(w.repo, w.branch))) await must(w.repo, ["branch", "-D", w.branch], { write: [w.common] });
+	if (keepBranch) return;
+	if (checked) {
+		const tip = (await must(w.repo, ["rev-parse", "--verify", `refs/heads/${w.branch}^{commit}`])).trim();
+		if (tip !== checked.head) throw new Error(`${w.branch} moved during cleanup. The branch was kept`);
+	} else if (!(await branchExists(w.repo, w.branch))) return;
+	await must(w.repo, ["branch", "-D", w.branch], { write: [w.common] });
 }
 
 export interface TaskState {
@@ -734,11 +777,11 @@ export async function taskState(w: Worktree): Promise<TaskState> {
 	const head = headRes.code === 0 ? headRes.out.trim() : "";
 	const sym = await git(w.path, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
 	const headBranch = sym.code === 0 && sym.out.trim() ? sym.out.trim() : undefined;
-	const s = await git(w.path, [...knobs, "status", "--porcelain=v1", "-z", "--untracked-files=all"]);
-	const dirtyFiles = porcelainEntries(s.out).map((e) => e.file);
-	const moved = Boolean(head && head !== w.from) || headBranch !== w.branch;
+	const s = await must(w.path, [...knobs, "status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+	const dirtyFiles = porcelainEntries(s).map((e) => e.file);
+	const moved = head !== w.from || headBranch !== w.branch;
 	const commits = head && head !== w.from ? Number((await git(w.repo, ["rev-list", "--count", `${w.from}..${head}`])).out.trim()) || 0 : 0;
-	const committedFiles = commits ? (await git(w.repo, ["diff", "--name-only", w.from, head])).out.split("\n").filter(Boolean) : [];
+	const committedFiles = commits ? (await git(w.repo, ["diff", "--name-only", "-z", w.from, head])).out.split("\0").filter(Boolean) : [];
 	return { head: head || undefined, headBranch, moved, commits, committedFiles, dirtyFiles };
 }
 
@@ -748,40 +791,67 @@ export async function taskState(w: Worktree): Promise<TaskState> {
  * folding an abandoned worktree or cleaning up a legacy task worktree left behind by a stopped pine.
  */
 export async function finish(w: Worktree, label: string): Promise<{ branch?: string; commits: number; files: string[] }> {
-	if (fs.existsSync(w.path)) {
-		const knobs = await neutral(w.path);
-		const s = await git(w.path, [...knobs, "status", "--porcelain=v1", "-z", "--untracked-files=all"]);
-		const entries = porcelainEntries(s.out);
-		const hasTracked = entries.some((e) => e.xy !== "??");
-		// Never auto-stage untracked symlinks (such as a manual `ln -s .../node_modules` symlink).
-		const untracked = entries
-			.filter((e) => e.xy === "??")
-			.map((e) => e.file)
-			.filter((file) => {
-				try {
-					return !fs.lstatSync(path.join(w.path, file)).isSymbolicLink();
-				} catch {
-					return false;
-				}
-			});
-		if (hasTracked) await must(w.path, [...knobs, "add", "-u"], { write: [w.path, w.common], timeoutMs: LONG });
-		if (untracked.length) await must(w.path, [...knobs, "add", "--pathspec-from-file=-", "--pathspec-file-nul"], { write: [w.path, w.common], stdin: untracked.join("\0"), timeoutMs: LONG });
-		if ((await git(w.path, [...knobs, "diff", "--cached", "--quiet"])).code !== 0) {
+	const gone = !fs.existsSync(w.path);
+	if (!gone) {
+		const sym = await git(w.path, ["symbolic-ref", "--quiet", "HEAD"]);
+		// Exit 1 is a detached HEAD. Never auto-commit changes on a different branch.
+		if (sym.code !== 1 && (sym.code !== 0 || sym.out.trim() !== `refs/heads/${w.branch}`)) throw new Error(`switch back to ${w.branch} before folding this worktree`);
+		await checkIndex(w);
+		const knobs = ["--no-replace-objects", ...(await neutral(w.path))];
+		// Show renames as delete + add so we also see a re-created source, even if ignored.
+		const s = await must(w.path, [...knobs, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"]);
+		if (s.includes("\ufffd")) throw new Error(`check the filenames in ${w.path} before folding. A name may not be valid UTF-8`);
+		const tracked: string[] = [];
+		const untracked: string[] = [];
+		for (const { xy, file } of porcelainEntries(s)) {
+			const at = path.join(w.path, file);
+			if (xy === "??") {
+				const entry = fs.lstatSync(at);
+				if (entry.isSymbolicLink()) continue;
+				if (!entry.isFile()) throw new Error(`check ${at} before folding. It isn't a regular file`);
+				untracked.push(file);
+			} else if (xy[0] === " ") tracked.push(file);
+			else if (xy[1] !== " " || (xy[0] === "D" && fs.lstatSync(at, { throwIfNoEntry: false }))) {
+				throw new Error(`the staged and working copies of ${file} differ. Commit the version you want to keep before folding`);
+			}
+		}
+		// Never refresh the whole index: git add -u could overwrite a staged version.
+		const add = async (files: string[], ...args: string[]) => {
+			if (!files.length) return;
+			await must(w.path, [...knobs, "--literal-pathspecs", "add", ...args, "--pathspec-from-file=-", "--pathspec-file-nul"], { write: [w.path, w.common], stdin: files.join("\0"), timeoutMs: LONG });
+		};
+		await add(tracked, "-u");
+		await add(untracked);
+		const staged = await git(w.path, [...knobs, "diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"]);
+		if (staged.code !== 0 && staged.code !== 1) throw new Error(said(staged.err) || `git diff ended with ${staged.code}`);
+		if (staged.code === 1) {
 			await must(w.path, [...knobs, "commit", "--quiet", "--no-verify", "--no-gpg-sign", "-m", `pine: what a sub-task did\n\n${label}`], { write: [w.path, w.common], env: await author(w.path), timeoutMs: LONG });
 		}
 		// If HEAD was detached (e.g. a PR checkout), record it on the worktree's branch so folding loses nothing.
-		const headRes = await git(w.path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-		const head = headRes.code === 0 ? headRes.out.trim() : "";
-		const sym = await git(w.path, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
-		if (head && (sym.code !== 0 || sym.out.trim() !== w.branch)) {
-			await must(w.repo, ["update-ref", "-m", "pine: fold detached worktree", `refs/heads/${w.branch}`, head], { write: [w.common] });
+		const head = (await must(w.path, ["rev-parse", "--verify", "HEAD^{commit}"])).trim();
+		const ref = `refs/heads/${w.branch}`;
+		const branch = (await must(w.repo, ["rev-parse", "--verify", `${ref}^{commit}`])).trim();
+		if (head !== branch) {
+			if ((await git(w.repo, ["--no-replace-objects", "merge-base", "--is-ancestor", branch, head])).code !== 0) throw new Error(`merge the detached commits into ${w.branch} before folding this worktree`);
+			await must(w.repo, ["update-ref", "-m", "pine: fold detached worktree", ref, head, branch], { write: [w.common] });
 		}
 	}
-	const tip = (await git(w.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${w.branch}^{commit}`])).out.trim();
-	const commits = tip ? Number((await git(w.repo, ["rev-list", "--count", `${w.from}..${tip}`])).out.trim()) || 0 : 0;
-	const files = commits ? (await git(w.repo, ["diff", "--name-only", w.from, tip])).out.split("\n").filter(Boolean) : [];
-	await remove(w, { keepBranch: commits > 0 });
-	return { branch: commits ? w.branch : undefined, commits, files };
+	const tip = (await must(w.repo, ["rev-parse", "--verify", `refs/heads/${w.branch}^{commit}`])).trim();
+	const count = (await must(w.repo, ["--no-replace-objects", "rev-list", "--count", `${w.from}..${tip}`])).trim();
+	if (!/^\d+$/.test(count)) throw new Error("git didn't report a commit count");
+	const commits = Number(count);
+	const files = commits ? (await git(w.repo, ["diff", "--name-only", "-z", w.from, tip])).out.split("\0").filter(Boolean) : [];
+	// Zero commits since the fork doesn't prove a merge if the base moved or disappeared.
+	const keepBranch = commits > 0 || !(await status(w)).merged;
+	if (!gone) {
+		// Only untracked symlinks may still be open. Check even after a successful commit.
+		const out = await checkout(w);
+		const { head, oid } = checkoutStatus(out);
+		const clean = out.split("\0").every((e) => !e || e.startsWith("# ") || (e.startsWith("? ") && fs.lstatSync(path.join(w.path, e.slice(2))).isSymbolicLink()));
+		if (oid !== tip || (head !== w.branch && head !== "(detached)") || !clean) throw new Error(`the worktree ${w.path} changed during cleanup. Check it before trying again`);
+	}
+	await removeCheckout(w, keepBranch, { gone, head: tip });
+	return { branch: keepBranch ? w.branch : undefined, commits, files };
 }
 
 /** pine's worktrees that git knows of in a repository: where they are and on which branch. */
@@ -867,13 +937,14 @@ export async function adoptPath(dir: string): Promise<Worktree | undefined> {
  */
 export async function sweepBranches(repo: string): Promise<string[]> {
 	const at = await inspect(repo);
-	const merged = (await git(repo, ["for-each-ref", "--format=%(refname:short)", "--merged", at.head, "refs/heads/pine/"])).out.split("\n").map((b) => b.trim()).filter((b) => /^pine\/.+-sub(-\d+)?$/.test(b));
+	if (!at.branch) return []; // A detached HEAD may be the only other reference to the work.
+	const merged = (await must(repo, ["--no-replace-objects", "for-each-ref", "--format=%(refname:short)", "--merged", at.head, "refs/heads/pine/"])).split("\n").map((b) => b.trim()).filter((b) => /^pine\/.+-sub(-\d+)?$/.test(b));
 	if (!merged.length) return [];
 	const out: string[] = [];
-	const list = (await git(repo, ["worktree", "list", "--porcelain", "-z"])).out.split("\0");
+	const list = new Set((await must(repo, ["worktree", "list", "--porcelain", "-z"])).split("\0"));
 	for (const branch of merged) {
-		if (list.includes(`branch refs/heads/${branch}`)) continue;
-		if ((await git(repo, ["branch", "-D", branch], { write: [at.common] })).code === 0) out.push(branch);
+		if (list.has(`branch refs/heads/${branch}`)) continue;
+		if ((await git(repo, ["--no-replace-objects", "branch", "-d", branch], { write: [at.common] })).code === 0) out.push(branch);
 	}
 	return out;
 }

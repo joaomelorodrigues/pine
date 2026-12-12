@@ -1,16 +1,15 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
+import { once } from "node:events";
 import net from "node:net";
-import path from "node:path";
 import tls from "node:tls";
 import { Type } from "typebox";
 import { fetch } from "undici";
-import { keepFiles, parseMail, pruneFiles } from "../mime.ts";
+import { keepFiles, parseMail, receivedBytes, receivedDir } from "../mime.ts";
 import { isLocalHost, publicOnlyAgent, reachOptions } from "../net.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { errText } from "../util.ts";
-import { clip } from "../watching.ts";
+import { apiJson, clip, pause as delay } from "../watching.ts";
 
 /**
  * A mailbox: reports every new mail, the moment the server says there is one (IMAP IDLE).
@@ -81,7 +80,7 @@ function reason(e: unknown): string {
 	return /^[A-Z_0-9]{3,40}$/.test(code) ? `the connection failed (${code})` : "the connection failed";
 }
 
-const ADDRESS = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
+const ADDRESS = /^[^\s\x00-\x1f\x7f@<>,;"]+@[^\s\x00-\x1f\x7f@<>,;"]+\.[^\s\x00-\x1f\x7f@<>,;"]+$/;
 const unbracket = (host: string): string => (host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host);
 const hostName = (v: unknown, what: string): string => {
 	const raw = String(v ?? "").trim();
@@ -99,6 +98,24 @@ const portOf = (v: unknown, fallback: number, what: string): number => {
 	if (!Number.isInteger(v) || (v as number) < 1 || (v as number) > 65535) throw new Error(`"${what}" must be a port number, for example ${fallback}`);
 	return v as number;
 };
+
+/** Handwritten configurations don't pass through plan(). Never treat an unknown mode as plaintext. */
+export function mailTransport(host: string, o: Record<string, unknown>) {
+	const security = String(o.security ?? "tls");
+	if (!["tls", "starttls", "none"].includes(security)) throw new Error('"security" is "tls", "starttls" or "none"');
+	const local = o.local === true || isLocalHost(host);
+	if (security === "none" && !local) throw new Error(`"security": "none" sends the password unencrypted, which is only taken for a server on this computer or your own network. Use "tls" (port 993) or "starttls" (port 143)`);
+	return { security, local, port: portOf(o.port, security === "tls" ? 993 : 143, "port") };
+}
+
+/** Both addresses become SMTP commands, not just display headers. */
+export function mailAddresses(o: Record<string, any>, user: string) {
+	const sendTo: string[] = (Array.isArray(o.sendTo) ? o.sendTo : []).map((x: unknown) => String(x).trim().toLowerCase()).filter(Boolean);
+	for (const a of sendTo) if (!ADDRESS.test(a)) throw new Error(`"${a}" in "sendTo" is not an e-mail address`);
+	const sender = String(o.sender ?? user).trim();
+	if (sendTo.length && !ADDRESS.test(sender)) throw new Error(`mail is sent as "${sender}", which is not an e-mail address. Give "sender": the address to send as`);
+	return { sender, sendTo };
+}
 
 export const type: SourceType = {
 	summary: "a mailbox (IMAP): reports each new mail with the text and attachments, without marking anything as read. With \"sendTo\" it can also write to the addresses listed",
@@ -143,11 +160,7 @@ export const type: SourceType = {
 		const host = hostName(o.host ?? MICROSOFT.imap, "host");
 		const user = String(o.user ?? "").trim();
 		if (!user) throw new Error(`needs "user": the user name of the mailbox, usually the e-mail address`);
-		const security = String(o.security ?? "tls");
-		if (!["tls", "starttls", "none"].includes(security)) throw new Error('"security" is "tls", "starttls" or "none"');
-		const local = o.local === true || isLocalHost(host);
-		if (security === "none" && !local) throw new Error(`"security": "none" sends the password unencrypted, which is only taken for a server on this computer or your own network. Use "tls" (port 993) or "starttls" (port 143)`);
-		const port = portOf(o.port, security === "starttls" ? 143 : security === "none" ? 143 : 993, "port");
+		const { security, local, port } = mailTransport(host, o);
 		const from: string[] = (Array.isArray(o.from) ? o.from : []).map((x: unknown) => String(x).trim().toLowerCase()).filter(Boolean);
 		for (const f of from) if (!(f.startsWith("@") ? /^@[^\s@]+\.[^\s@]+$/.test(f) : ADDRESS.test(f))) throw new Error(`"${f}" in "from" is neither an address (name@example.com) nor a domain (@example.com)`);
 		if (o.subject !== undefined) {
@@ -157,10 +170,9 @@ export const type: SourceType = {
 				throw new Error(`"subject" is not a regular expression: ${errText(e)}`);
 			}
 		}
-		for (const key of ["maxMb", "keepDays"]) if (o[key] !== undefined && !(Number(o[key]) > 0)) throw new Error(`"${key}" must be a number above 0`);
-		if (o.maxMb !== undefined && o.maxMb > 50) throw new Error('"maxMb" is at most 50');
-		const sendTo: string[] = (Array.isArray(o.sendTo) ? o.sendTo : []).map((x: unknown) => String(x).trim().toLowerCase()).filter(Boolean);
-		for (const a of sendTo) if (!ADDRESS.test(a)) throw new Error(`"${a}" in "sendTo" is not an e-mail address`);
+		receivedBytes(o.maxMb);
+		if (o.keepDays !== undefined && !(Number(o.keepDays) > 0)) throw new Error('"keepDays" must be a number above 0');
+		const { sendTo, sender } = mailAddresses(o, user);
 		if (sendTo.length && !o.smtpHost && !signIn) throw new Error(`to send, it needs "smtpHost": the provider's SMTP server, e.g. smtp.gmail.com`);
 		if (!sendTo.length && (o.smtpHost || o.smtpPort || o.sender)) throw new Error(`"smtpHost" is for sending, and sending needs "sendTo": the addresses that may be written to. Leave both out to only read mail`);
 		const options: Record<string, unknown> = { ...o, host, user, ...(from.length ? { from } : {}) };
@@ -180,10 +192,8 @@ export const type: SourceType = {
 			const smtpHost = hostName(o.smtpHost ?? MICROSOFT.smtp, "smtpHost");
 			// Microsoft takes mail on 587, encrypted after connecting.
 			const smtpPort = portOf(o.smtpPort, signIn ? 587 : 465, "smtpPort");
-			const sender = String(o.sender ?? user).trim().toLowerCase();
-			if (!ADDRESS.test(sender)) throw new Error(`mail is sent as "${sender}", which is not an e-mail address. Give "sender": the address to send as`);
-			Object.assign(options, { smtpHost, sendTo, sender, ...(signIn && o.smtpPort === undefined ? { smtpPort } : {}) });
-			does.push(`let the agent send e-mail as ${sender} through ${smtpHost}:${smtpPort}, to ${sendTo.join(", ")} and to nobody else`);
+			Object.assign(options, { smtpHost, sendTo, sender: sender.toLowerCase(), ...(signIn && o.smtpPort === undefined ? { smtpPort } : {}) });
+			does.push(`let the agent send e-mail as ${sender.toLowerCase()} through ${smtpHost}:${smtpPort}, to ${sendTo.join(", ")} and to nobody else`);
 		}
 		if (o.insecureTls) does.push("without checking the server's certificate");
 		return {
@@ -203,6 +213,18 @@ interface Response {
 	literals: Buffer[];
 }
 
+const responseBytes = (r: Response) => r.literals.reduce((sum, b) => sum + b.length, r.text.length);
+
+function* searchUids(responses: Response[]) {
+	for (const { text } of responses) {
+		if (!/^\* SEARCH\b/i.test(text)) continue;
+		for (const part of text.split(/\s+/).slice(2)) {
+			const uid = Number(part);
+			if (Number.isSafeInteger(uid) && uid > 0 && uid <= 0xffffffff) yield uid;
+		}
+	}
+}
+
 /** A connection to an IMAP server: responses read whole (a literal belongs to its line), commands answered in turn. */
 class Imap {
 	sock!: net.Socket;
@@ -210,9 +232,9 @@ class Imap {
 	/** How often the server has said that the mailbox holds more than before. */
 	news = 0;
 	private buf: Buffer = Buffer.alloc(0);
-	private lit: Buffer[] = [];
-	private litSize = 0;
-	private need = 0;
+	private literal?: Buffer;
+	private filled = 0;
+	private queuedBytes = 0;
 	private cur: Response = { text: "", literals: [] };
 	private queue: Response[] = [];
 	private waiter?: () => void;
@@ -237,7 +259,7 @@ class Imap {
 		this.sock.removeAllListeners("data");
 		this.sock.removeAllListeners("error");
 		this.sock.removeAllListeners("close");
-		if (this.queue.length || this.buf.length || this.need || this.cur.text || this.cur.literals.length) {
+		if (this.queue.length || this.buf.length || this.literal || this.cur.text || this.cur.literals.length) {
 			this.sock.destroy();
 			throw said("the server sent unexpected plaintext data after STARTTLS");
 		}
@@ -245,9 +267,6 @@ class Imap {
 		this.buf = Buffer.alloc(0);
 		this.queue = [];
 		this.cur = { text: "", literals: [] };
-		this.lit = [];
-		this.litSize = 0;
-		this.need = 0;
 		return this.sock;
 	}
 
@@ -262,17 +281,14 @@ class Imap {
 	}
 
 	private feed(chunk: Buffer): void {
-		if (this.need > 0) {
-			// Inside a literal nothing is searched: the pieces are put together once, when all are there.
-			this.lit.push(chunk);
-			this.litSize += chunk.length;
-			if (this.litSize < this.need) return;
-			const all = Buffer.concat(this.lit);
-			this.cur.literals.push(all.subarray(0, this.need));
-			this.buf = all.subarray(this.need);
-			this.need = 0;
-			this.lit = [];
-			this.litSize = 0;
+		if (this.literal) {
+			// A literal has a checked length. Copy into it directly, without retaining every packet.
+			const copied = chunk.copy(this.literal, this.filled);
+			this.filled += copied;
+			if (this.filled < this.literal.length) return;
+			this.cur.literals.push(this.literal);
+			this.literal = undefined;
+			this.buf = chunk.subarray(copied);
 		} else this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
 		this.parse();
 	}
@@ -291,7 +307,8 @@ class Imap {
 			if (!m) {
 				this.cur.text += line;
 				if (/^\* \d+ (EXISTS|RECENT)\b/i.test(this.cur.text)) this.news++;
-				if (this.queue.length >= 2000) return this.fail("the server sent too many queued responses");
+				this.queuedBytes += responseBytes(this.cur);
+				if (this.queue.length >= 2000 || this.queuedBytes > this.maxLiteral + 4 * LINE_MAX) return this.fail("the server sent too many queued responses");
 				this.queue.push(this.cur);
 				this.cur = { text: "", literals: [] };
 				this.waiter?.();
@@ -306,9 +323,8 @@ class Imap {
 				this.buf = this.buf.subarray(n);
 				continue;
 			}
-			this.need = n;
-			this.lit = [this.buf];
-			this.litSize = this.buf.length;
+			this.literal = Buffer.allocUnsafe(n);
+			this.filled = this.buf.copy(this.literal);
 			this.buf = Buffer.alloc(0);
 			return;
 		}
@@ -336,7 +352,9 @@ class Imap {
 				};
 			});
 		}
-		return this.queue.shift()!;
+		const response = this.queue.shift()!;
+		this.queuedBytes -= responseBytes(response);
+		return response;
 	}
 
 	write(text: string | Buffer): void {
@@ -355,10 +373,12 @@ class Imap {
 	async cmd(parts: Array<string | Buffer>, what: string, fatal = false): Promise<{ untagged: Response[]; text: string }> {
 		const tag = this.nextTag();
 		const untagged: Response[] = [];
+		let bytes = 0;
 		let pending = `${tag} `;
 		const answered = (r: Response): { untagged: Response[]; text: string } | undefined => {
 			if (!r.text.startsWith(`${tag} `)) {
-				if (untagged.length >= 2000) {
+				bytes += responseBytes(r);
+				if (untagged.length >= 2000 || bytes > this.maxLiteral + 4 * LINE_MAX) {
 					this.fail("the server sent too many untagged responses");
 					throw said("the server sent too many untagged responses");
 				}
@@ -427,39 +447,22 @@ class Imap {
 /** A string as an IMAP command takes it: quoted where that can say it, else as a literal. */
 const arg = (s: string): string | Buffer => (/^[\x20-\x7e]*$/.test(s) ? `"${s.replace(/[\\"]/g, "\\$&")}"` : Buffer.from(s, "utf8"));
 
-function connect(host: string, port: number, secure: boolean, o: { local: boolean; insecure: boolean }): Promise<net.Socket> {
+/** Connect, or upgrade an existing socket after STARTTLS. Stopping also cancels a pending handshake. */
+async function connect(host: string, port: number, secure: boolean, o: { local: boolean; insecure: boolean; signal: AbortSignal }, plain?: net.Socket): Promise<net.Socket> {
+	o.signal.throwIfAborted();
 	const bare = unbracket(host);
-	return new Promise((resolve, reject) => {
-		const opts = { host: bare, port, ...reachOptions(bare, o.local) };
-		const sock: net.Socket = secure ? tls.connect({ ...opts, servername: net.isIP(bare) ? undefined : bare, rejectUnauthorized: !o.insecure }) : net.connect(opts);
-		const timer = setTimeout(() => sock.destroy(said("it did not answer in time")), pace.timeout);
-		sock.once(secure ? "secureConnect" : "connect", () => {
-			clearTimeout(timer);
-			sock.setKeepAlive(true, 60_000);
-			resolve(sock);
-		});
-		sock.once("error", (e) => {
-			clearTimeout(timer);
-			reject(e);
-		});
-	});
-}
-
-/** Wrap a connection that started in the clear into TLS. */
-function upgrade(plain: net.Socket, host: string, insecure: boolean): Promise<net.Socket> {
-	const bare = unbracket(host);
-	return new Promise((resolve, reject) => {
-		const sock = tls.connect({ socket: plain, servername: net.isIP(bare) ? undefined : bare, rejectUnauthorized: !insecure });
-		const timer = setTimeout(() => sock.destroy(said("it did not answer in time")), pace.timeout);
-		sock.once("secureConnect", () => {
-			clearTimeout(timer);
-			resolve(sock);
-		});
-		sock.once("error", (e) => {
-			clearTimeout(timer);
-			reject(e);
-		});
-	});
+	const opts = { host: bare, port, ...reachOptions(bare, o.local) };
+	const sock = secure ? tls.connect({ ...opts, socket: plain, servername: net.isIP(bare) ? undefined : bare, rejectUnauthorized: !o.insecure }) : net.connect(opts);
+	const signal = AbortSignal.any([o.signal, AbortSignal.timeout(pace.timeout)]);
+	try {
+		await once(sock, secure ? "secureConnect" : "connect", { signal });
+		sock.setKeepAlive(true, 60_000);
+		return sock;
+	} catch (e) {
+		sock.destroy();
+		if (signal.aborted) throw said(o.signal.aborted ? "stopped" : "it did not answer in time");
+		throw e;
+	}
 }
 
 // ---- SMTP, as much of it as sending one message takes ----------------------------------------------
@@ -533,7 +536,9 @@ function microsoft(source: SourceApi, o: { user: string; clientId: string; tenan
 			signal: AbortSignal.any([signal, AbortSignal.timeout(pace.timeout)]),
 			...(guard ? { dispatcher: guard } : {}),
 		});
-		return (await res.json().catch(() => ({}))) ?? {};
+		const answer = await apiJson(res).catch(() => undefined);
+		signal.throwIfAborted();
+		return answer ?? {};
 	};
 	let now: { token: string; until: number } | undefined;
 	// Asked once while the source runs: a retry that follows a "no" does not put the question again.
@@ -579,11 +584,7 @@ function microsoft(source: SourceApi, o: { user: string; clientId: string; tenan
 		const until = Date.now() + Math.min(Number(d.expires_in) > 0 ? Number(d.expires_in) : 900, 1800) * pace.second;
 		try {
 			while (Date.now() < until) {
-				await new Promise<void>((resolve) => {
-					const done = () => (clearTimeout(timer), signal.removeEventListener("abort", done), resolve());
-					const timer = setTimeout(done, every * pace.second);
-					signal.addEventListener("abort", done, { once: true });
-				});
+				await delay(Math.min(every * pace.second, until - Date.now()), signal);
 				if (signal.aborted) throw said("stopped");
 				if (given === false) throw said("the sign-in was not made: you answered no. To be asked again: unsubscribe and subscribe again, or restart pine", true);
 				const t = await post("token", { grant_type: "urn:ietf:params:oauth:grant-type:device_code", client_id: o.clientId, device_code: d.device_code }, signal);
@@ -626,11 +627,14 @@ function microsoft(source: SourceApi, o: { user: string; clientId: string; tenan
 	};
 }
 
-async function smtpSend(o: { host: string; port: number; user: string; password: string; token?: string; local: boolean; insecure: boolean; from: string; to: string; message: string }): Promise<void> {
+async function smtpSend(o: { host: string; port: number; user: string; password: string; token?: string; local: boolean; insecure: boolean; from: string; to: string; message: string; signal: AbortSignal }): Promise<void> {
 	const secure = o.port === 465;
 	let sock = await connect(o.host, o.port, secure, o);
+	const stop = () => sock.destroy();
+	o.signal.addEventListener("abort", stop, { once: true });
 	let encrypted = secure;
 	try {
+		o.signal.throwIfAborted();
 		let buffer = "";
 		let waiter: (() => void) | undefined;
 		let closed: Error | undefined;
@@ -683,7 +687,7 @@ async function smtpSend(o: { host: string; port: number; user: string; password:
 			sock.removeAllListeners("error");
 			sock.removeAllListeners("close");
 			buffer = "";
-			sock = await upgrade(sock, o.host, o.insecure);
+			sock = await connect(o.host, o.port, true, o, sock);
 			listen(sock);
 			encrypted = true;
 			caps = await hello();
@@ -714,6 +718,7 @@ async function smtpSend(o: { host: string; port: number; user: string; password:
 		await ask(`${o.message.replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..")}\r\n.`, [250], "the message");
 		sock.write("QUIT\r\n");
 	} finally {
+		o.signal.removeEventListener("abort", stop);
 		sock.destroy();
 	}
 }
@@ -731,35 +736,24 @@ export default async function mail(source: SourceApi): Promise<void> {
 	if (!host || !user || (!signIn && !password)) throw new Error(`needs "host", "user" and "password": the IMAP server and the login of the mailbox`);
 	if (signIn && !GUID.test(String(o.clientId ?? ""))) throw new Error('"signIn": "microsoft" needs "clientId": the Application (client) ID of the app registered at Microsoft');
 	source.secret(password || undefined);
-	const security = String(o.security ?? "tls");
-	const local = o.local === true || isLocalHost(host);
-	if (security === "none" && !local) throw new Error(`"security": "none" is only for a server on this computer or your own network`);
-	const port = Number(o.port ?? (security === "tls" ? 993 : 143));
+	const { security, local, port } = mailTransport(host, o);
+	const { sendTo, sender } = mailAddresses(o, user);
 	const insecure = o.insecureTls === true;
 	const mailbox = String(o.mailbox ?? "INBOX");
 	const from: string[] = (Array.isArray(o.from) ? o.from : []).map((x: unknown) => String(x).toLowerCase());
 	const subject = o.subject ? new RegExp(String(o.subject), "i") : undefined;
-	const maxBytes = Math.min(Number(o.maxMb ?? 10), 50) * 1024 * 1024;
+	const maxBytes = receivedBytes(o.maxMb);
 	// What is fetched of one message: enough for one attachment of the largest size that is kept, as base64.
 	const fetchBytes = Math.ceil(maxBytes * 1.4) + 2 * 1024 * 1024;
-	// How long attachments are kept is the owner's cleanup setting, unless this source says its own (`keepDays`).
-	const keepMs = () => source.keepMs();
-	const dir = path.join(source.dataDir, "files");
-	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-	source.media(dir);
-	pruneFiles(dir, keepMs());
-	const pruner = setInterval(() => pruneFiles(dir, keepMs()), 6 * 3_600_000);
-	pruner.unref?.();
+	const dir = receivedDir(source);
 
 	let stopped = false;
 	let current: net.Socket | undefined;
-	let wake: (() => void) | undefined;
 	let reported = 0;
 	let left = 0;
 	const say = (line: string) => source.status(`${line}${reported || left ? `. ${reported} reported${left ? `, ${left} left out by the filters` : ""}` : ""}`);
 	// Aborted when the source stops: a question to Microsoft that is under way ends with it.
 	const halt = new AbortController();
-	const sendTo: string[] = (Array.isArray(o.sendTo) ? o.sendTo : []).map((x: unknown) => String(x).trim().toLowerCase());
 	// Called when the owner has been asked to sign in: the source counts as started and waits, so
 	// that neither the agent that set it up nor pine's own start hangs on somebody opening a browser.
 	let begun: (() => void) | undefined;
@@ -781,7 +775,8 @@ export default async function mail(source: SourceApi): Promise<void> {
 
 	/** One connection, from the greeting until it breaks. `ready` is called when it is logged in and watching. */
 	const session = async (ready: () => void): Promise<void> => {
-		const sock = await connect(host, port, security === "tls", { local, insecure });
+		const connection = { local, insecure, signal: halt.signal };
+		const sock = await connect(host, port, security === "tls", connection);
 		current = sock;
 		const imap = new Imap(sock, fetchBytes + 4096);
 		try {
@@ -796,7 +791,7 @@ export default async function mail(source: SourceApi): Promise<void> {
 			if (security === "starttls") {
 				if (!imap.caps.has("STARTTLS")) throw said('the server offers no STARTTLS on this port. Use "security": "tls" with port 993', true);
 				await imap.cmd(["STARTTLS"], "encrypt the connection");
-				const secure = await upgrade(imap.detach(), host, insecure);
+				const secure = await connect(host, port, true, connection, imap.detach());
 				current = secure;
 				imap.attach(secure);
 				await capabilities();
@@ -828,7 +823,7 @@ export default async function mail(source: SourceApi): Promise<void> {
 				let last = uidNext ? Number(uidNext) - 1 : 0;
 				if (!uidNext) {
 					const all = await imap.cmd(["UID SEARCH ALL"], "list the mailbox");
-					last = Math.max(0, ...all.untagged.flatMap((u) => (/^\* SEARCH\b/i.test(u.text) ? u.text.split(/\s+/).slice(2).map(Number).filter(Number.isFinite) : [])));
+					for (const uid of searchUids(all.untagged)) last = Math.max(last, uid);
 				}
 				at = { validity, last };
 				source.kv.set("at", at);
@@ -839,7 +834,7 @@ export default async function mail(source: SourceApi): Promise<void> {
 			const catchUp = async () => {
 				const found = await imap.cmd([`UID SEARCH UID ${at!.last + 1}:*`], "look for new mail");
 				// "n:*" always names the newest mail, also when it is older than n.
-				let uids = [...new Set(found.untagged.flatMap((u) => (/^\* SEARCH\b/i.test(u.text) ? u.text.split(/\s+/).slice(2).map(Number) : [])))].filter((n) => Number.isInteger(n) && n > at!.last).sort((a, b) => a - b);
+				let uids = [...new Set(searchUids(found.untagged))].filter((n) => n > at!.last).sort((a, b) => a - b);
 				if (uids.length > MAX_CATCH_UP) {
 					source.log.warn(`${uids.length} new mails at once: the oldest ${uids.length - MAX_CATCH_UP} are left out`);
 					uids = uids.slice(-MAX_CATCH_UP);
@@ -912,9 +907,7 @@ export default async function mail(source: SourceApi): Promise<void> {
 	source.onStop(() => {
 		stopped = true;
 		halt.abort();
-		clearInterval(pruner);
 		current?.destroy();
-		wake?.();
 	});
 
 	// The first connection says whether the login works; a wrong password is the reason the source is
@@ -951,11 +944,7 @@ export default async function mail(source: SourceApi): Promise<void> {
 				}
 				settle();
 				if (stopped) break;
-				await new Promise<void>((r) => {
-					const timer = setTimeout(r, pause);
-					wake = () => (clearTimeout(timer), r());
-				});
-				wake = undefined;
+				await delay(pause, halt.signal);
 				pause = Math.min(pause * 2, pace.retryMax);
 			}
 			settle();
@@ -964,7 +953,6 @@ export default async function mail(source: SourceApi): Promise<void> {
 
 	// Sending: to the addresses the owner put on the list, and to nobody else.
 	const smtpHost = typeof o.smtpHost === "string" ? o.smtpHost : signIn ? MICROSOFT.smtp : "";
-	const sender = String(o.sender ?? user);
 	source.onSend(async (m) => {
 		if (!smtpHost || !sendTo.length) throw new Error("this mailbox was set up to read only: nothing can be sent through it");
 		const to = String(m.to ?? (sendTo.length === 1 ? sendTo[0] : "")).trim().toLowerCase();
@@ -974,7 +962,7 @@ export default async function mail(source: SourceApi): Promise<void> {
 		if (!text.trim()) throw new Error('there is nothing to send: give "text"');
 		const title = oneLine(m.subject) || "A message from your agent";
 		try {
-			await smtpSend({ host: smtpHost, port: Number(o.smtpPort ?? (signIn ? 587 : 465)), user, password, token: signedIn ? await signedIn.token(halt.signal) : undefined, local: o.local === true || isLocalHost(smtpHost), insecure, from: sender, to, message: composeMail({ from: sender, to, subject: title, text }) });
+			await smtpSend({ signal: halt.signal, host: smtpHost, port: Number(o.smtpPort ?? (signIn ? 587 : 465)), user, password, token: signedIn ? await signedIn.token(halt.signal) : undefined, local: o.local === true || isLocalHost(smtpHost), insecure, from: sender, to, message: composeMail({ from: sender, to, subject: title, text }) });
 		} catch (e) {
 			if (signedIn && /\b(535|530|534)\b|auth|xoauth|token|sign|cred/i.test(errText(e))) signedIn.spent();
 			throw new Error(`the mail was not sent: ${reason(e)}`);

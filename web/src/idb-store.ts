@@ -21,9 +21,11 @@ export function idbStore(): Store {
 		db.then(
 			(d) =>
 				new Promise<T>((resolve, reject) => {
-					const req = act(d.transaction(STORE, mode).objectStore(STORE));
-					req.onsuccess = () => resolve(req.result);
-					req.onerror = () => reject(req.error);
+					const tx = d.transaction(STORE, mode);
+					const req = act(tx.objectStore(STORE));
+					// A successful put can still roll back if the transaction fails to commit.
+					tx.oncomplete = () => resolve(req.result);
+					tx.onabort = () => reject(tx.error ?? req.error);
 				}),
 		);
 	return {

@@ -189,6 +189,7 @@ export default function http(source: SourceApi): void {
 			}
 			throw new Error(why);
 		}
+		if (signal.aborted) return;
 		failed = 0;
 		if (source.kv.get("down")) {
 			source.kv.set("down", false);

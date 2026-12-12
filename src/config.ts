@@ -324,6 +324,7 @@ export type Level = "manual" | "safe" | "auto" | "bypass";
  * It lies on top of a level (`AgentConfig.level`), which says how far the looking reaches.
  */
 export type Mode = Level | "plan";
+export const DEFAULT_MODE = "auto";
 export const LEVELS: Level[] = ["auto", "safe", "manual", "bypass"];
 export const MODES: Mode[] = [...LEVELS, "plan"];
 export type ToolCalls = "compact" | "standard" | "extended";
@@ -477,6 +478,8 @@ export interface AgentConfig {
 	state: { read: string[]; write: string[]; inject: string[] };
 	trustWorkspace: boolean;
 	mode: Mode;
+	/** The mode in agent.json, before defaults and temporary overrides. */
+	ownMode?: Mode;
 	/** The mode beneath "plan": what the agent had before, and what decides its sandbox while it plans. The same as `mode` otherwise. */
 	level: Level;
 	/** Whether somebody chose the mode (agent.json, or defaults.mode). One that nobody chose follows what the machine can do: see `levelOf` in security.ts. */
@@ -656,7 +659,9 @@ export const defaultHome = () => path.resolve(expandHome(process.env.PINE_HOME ?
 
 const readJson = (file: string, problems: string[]): any => {
 	try {
-		return JSON.parse(fs.readFileSync(file, "utf8"));
+		const value = JSON.parse(fs.readFileSync(file, "utf8"));
+		if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Use a JSON object for the configuration.");
+		return value;
 	} catch (e) {
 		problems.push(`${file}: ${(e as Error).message}`);
 		return {};
@@ -711,6 +716,27 @@ export function isInitials(v: unknown): v is string {
 const strings = (v: unknown, fallback: string[]): string[] => (Array.isArray(v) ? v.map(String) : fallback);
 const paths = (v: unknown, base: string): string[] => strings(v, []).map((p) => resolvePath(p, base));
 
+const stringList = (v: unknown): v is string[] => Array.isArray(v) && v.every((item) => typeof item === "string");
+
+function loadMcp(raw: unknown, where: string, problems: string[]): Record<string, McpServerConfig> {
+	if (raw == null) return {};
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		problems.push(`${where}: mcp must be an object of named servers`);
+		return {};
+	}
+	for (const [name, s] of Object.entries(raw)) {
+		if (!/^[A-Za-z0-9_-]+$/.test(name)) problems.push(`${where}: invalid MCP server name "${name}"`);
+		if (!s || typeof s !== "object" || Array.isArray(s)) {
+			problems.push(`${where}: mcp.${name} must be an object`);
+			continue;
+		}
+		if (s.pine && !Object.hasOwn(BUNDLED, s.pine)) problems.push(`${where}: mcp.${name}.pine "${s.pine}" is not a bundled server (have: ${Object.keys(BUNDLED).join(", ")})`);
+		if (!s.pine && !s.command && !s.url) problems.push(`${where}: mcp.${name} needs "command", "url" or "pine"`);
+		if (s.agents !== undefined && !stringList(s.agents)) problems.push(`${where}: mcp.${name}.agents must be a list of agent IDs`);
+	}
+	return raw as Record<string, McpServerConfig>;
+}
+
 function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems: string[]): AgentConfig {
 	const where = `agents/${id}/agent.json`;
 	noPlugins(raw.plugins, `${where}: plugins`, problems);
@@ -722,7 +748,14 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 	if (raw.sandbox === false || raw.sandbox?.enabled === false) problems.push(`${where}: "sandbox": false is gone. The mode says whether an agent works in a sandbox: set "mode" to "auto" to work without one, and take the "sandbox" entry out`);
 	if (raw.sandbox?.scope !== undefined) problems.push(`${where}: sandbox.scope is gone. The mode says how far an agent reaches: set "mode" to "auto" (your whole account, no sandbox) or "safe" (the agent's own folders, in the sandbox), and take the "scope" entry out`);
 	const chosen: Mode | undefined = raw.mode ?? cfg.defaults.mode;
-	const sub = raw.subagents === false ? { enabled: false } : raw.subagents === true || raw.subagents === undefined ? {} : raw.subagents;
+	let sub = raw.subagents === false ? { enabled: false } : raw.subagents === true || raw.subagents === undefined ? {} : raw.subagents;
+	if (!sub || typeof sub !== "object" || Array.isArray(sub)) {
+		problems.push(`${where}: subagents must be true, false or an object`);
+		sub = {};
+	}
+	const maxParallel = runLimit(sub.maxParallel, cfg.limits.maxSubagents, `${where}: subagents.maxParallel`, problems);
+	for (const key of ["enabled", "mcp"]) if (sub[key] !== undefined && typeof sub[key] !== "boolean") problems.push(`${where}: use true or false for subagents.${key}`);
+	if (sub.tools !== undefined && !stringList(sub.tools)) problems.push(`${where}: use a list of tool names for subagents.tools`);
 	const state = raw.state ?? {};
 	if (raw.color !== undefined && !isColor(raw.color)) problems.push(`${where}: color must be written #rrggbb, for example #e0805a (got ${JSON.stringify(raw.color)})`);
 	if (raw.initials !== undefined && !isInitials(raw.initials)) problems.push(`${where}: initials are one or two characters, for example "AB" or "7" (got ${JSON.stringify(raw.initials)})`);
@@ -744,7 +777,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		model: raw.model,
 		thinking: raw.thinking ?? cfg.defaults.thinking,
 		tools: Array.isArray(raw.tools) ? raw.tools.map(String) : undefined,
-		mcp: raw.mcp ?? {},
+		mcp: loadMcp(raw.mcp, where, problems),
 		globalMcp: raw.globalMcp ?? true,
 		sources: loadSources(raw.sources, dir, `${where}: sources`, problems, Object.keys(cfg.sourceTypes)),
 		subscribe: loadSubscriptions(raw.subscribe, `${where}: subscribe`, problems),
@@ -756,7 +789,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		ownStandardSkills: typeof raw.standardSkills === "boolean" ? raw.standardSkills : undefined,
 		context: paths(raw.context, dir),
 		delegates: strings(raw.delegates, ["*"]),
-		subagents: { enabled: sub.enabled ?? true, maxParallel: sub.maxParallel ?? cfg.limits.maxSubagents, tools: sub.tools, mcp: sub.mcp ?? true, wait: SUBAGENT_WAITS.includes(sub.wait) ? sub.wait : cfg.defaults.subagentWait, ...(SUBAGENT_WAITS.includes(sub.wait) ? { ownWait: sub.wait } : {}) },
+		subagents: { enabled: sub.enabled ?? true, maxParallel, tools: sub.tools, mcp: sub.mcp ?? true, wait: sub.wait ?? cfg.defaults.subagentWait, ...(sub.wait !== undefined ? { ownWait: sub.wait } : {}) },
 		publish: strings(raw.publish, []).filter((t) => {
 			const wrong = publishProblem(t);
 			if (wrong) problems.push(`${where}: publish: ${wrong}`);
@@ -769,9 +802,9 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		}),
 		state: { read: strings(state.read, ["#"]), write: strings(state.write, [`agent/${id}/#`]), inject: strings(state.inject, []) },
 		trustWorkspace: raw.trustWorkspace === true,
-		// Default interactive mode is "auto" unless explicitly set in agent.json or defaults.mode.
-		mode: chosen ?? "auto",
-		level: "auto",
+		mode: chosen ?? DEFAULT_MODE,
+		ownMode: raw.mode,
+		level: DEFAULT_MODE,
 		modeSet: chosen !== undefined,
 		sandbox: {
 			network: raw.sandbox?.network === true,
@@ -819,8 +852,9 @@ function loadRoutes(raw: unknown, problems: string[]): RouteConfig[] {
 	}
 	return raw.flatMap((r, i) => {
 		const where = `pine.json: routes[${i}]`;
-		if (!r || (typeof r.on !== "string" && !Array.isArray(r.on))) {
-			problems.push(`${where}: needs "on" (topic pattern)`);
+		const topics = Array.isArray(r?.on) ? r.on : [r?.on];
+		if (!topics.length || topics.some((t: unknown) => typeof t !== "string" || !t.trim())) {
+			problems.push(`${where}: use a topic or a nonempty list of topics for "on"`);
 			return [];
 		}
 		if (!r.agent && !r.call && !r.ask && !r.publish && !r.set && !r.run) problems.push(`${where}: needs one of agent, call, ask, publish, set, run`);
@@ -847,7 +881,7 @@ function loadRoutes(raw: unknown, problems: string[]): RouteConfig[] {
 			{
 				...r,
 				name: r.name ?? `route${i}`,
-				on: Array.isArray(r.on) ? r.on : [r.on],
+				on: topics,
 				debounceMs: r.debounceMs !== undefined ? parseDuration(r.debounceMs) : undefined,
 				throttleMs: r.throttleMs !== undefined ? parseDuration(r.throttleMs) : undefined,
 				...(r.run && typeof r.run === "object" ? { run: { ...r.run, timeoutMs: r.run.timeout !== undefined ? parseDuration(r.run.timeout) : r.run.timeoutMs } } : {}),
@@ -891,7 +925,16 @@ function loadSchedules(raw: unknown, problems: string[], file = "pine.json", age
 	});
 }
 
-/** Read `<home>/pine.json`, `<home>/.env` and every `<home>/agents/<id>/agent.json`. Throws ConfigError. */
+/** Upper bounds for set_setting. A file can also specify larger counts or use ${NAME}. */
+export const RUN_LIMITS = { maxConcurrentRuns: 64, maxSubagents: 32, maxPoolTasks: 1000 } as const;
+
+function runLimit(raw: unknown, fallback: number, where: string, problems: string[]): number {
+	if (raw == null) return fallback;
+	const n = positiveAmount(typeof raw === "string" ? Number(raw) : raw);
+	if (n === undefined) problems.push(`${where} must be a positive whole number`);
+	return n ?? fallback;
+}
+
 /** The most runs at a time a model can be given. */
 export const MAX_MODEL_RUNS = 64;
 /** The name of a model server or provider, as it stands before the "/" of a model. */
@@ -969,6 +1012,7 @@ const positiveAmount = (v: unknown): number | undefined => {
 	return n !== undefined && n > 0 ? n : undefined;
 };
 
+/** Read `<home>/pine.json`, `<home>/.env` and every `<home>/agents/<id>/agent.json`. Throws ConfigError. */
 export function loadConfig(home = defaultHome()): PineConfig {
 	const problems: string[] = [];
 	home = path.resolve(expandHome(home));
@@ -1027,10 +1071,10 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			settings: d.settings ?? {},
 		},
 		limits: {
-			maxConcurrentRuns: l.maxConcurrentRuns ?? 8,
+			maxConcurrentRuns: runLimit(l.maxConcurrentRuns, 8, "pine.json: limits.maxConcurrentRuns", problems),
 			models: modelLimits(l.models),
-			maxSubagents: l.maxSubagents ?? 4,
-			maxPoolTasks: l.maxPoolTasks ?? 100,
+			maxSubagents: runLimit(l.maxSubagents, 4, "pine.json: limits.maxSubagents", problems),
+			maxPoolTasks: runLimit(l.maxPoolTasks, 100, "pine.json: limits.maxPoolTasks", problems),
 			maxDelegationDepth: l.maxDelegationDepth ?? 3,
 			maxDownloadMb: l.maxDownloadMb ?? 200,
 			warmSlots: l.warmSlots ?? true,
@@ -1072,7 +1116,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		search: { ...(fileEnv.BRAVE_API_KEY ? { brave: fileEnv.BRAVE_API_KEY } : {}), ...(fileEnv.KEENABLE_API_KEY ? { keenable: fileEnv.KEENABLE_API_KEY } : {}) },
 		...(fileEnv.GITHUB_TOKEN ? { githubToken: fileEnv.GITHUB_TOKEN } : {}),
 		decisions: loadDecisions(raw.decisions, raw.sources, env, problems),
-		mcp: raw.mcp ?? {},
+		mcp: loadMcp(raw.mcp, "pine.json", problems),
 		sources: loadSources(raw.sources, home, "pine.json: sources", problems, Object.keys(sourceTypes)),
 		sourceTypes,
 		subscribe: loadSubscriptions(raw.subscribe, "pine.json: subscribe", problems),
@@ -1081,7 +1125,8 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		routes: loadRoutes(raw.routes, problems),
 		schedules: loadSchedules(raw.schedules, problems),
 		http: raw.http === false ? undefined : { host: raw.http?.host ?? "127.0.0.1", port: raw.http?.port ?? 7463, token: raw.http?.token, hooks: {} },
-		agents: {},
+		// Many callers look up an agent by an ID from a request. Only loaded agents may match.
+		agents: Object.create(null),
 	};
 	// The reviewer is gone: no model judges an action any more. What configured it says so.
 	for (const key of ["review", "reviewer", "reviewTimeout", "rules"]) {
@@ -1091,6 +1136,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 	if (raw.ui?.view !== undefined && !(typeof raw.ui.view === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw.ui.view))) problems.push('pine.json: ui.view names a view by the file name in the views folder, without .ts, for example "house", or is "off"');
 	if (raw.ui?.toolCalls !== undefined && !TOOL_CALLS.includes(raw.ui.toolCalls)) problems.push(`pine.json: ui.toolCalls is one of ${TOOL_CALLS.join(", ")}`);
 	if (raw.security?.unattendedApproval !== undefined && !UNATTENDED_APPROVALS.includes(raw.security.unattendedApproval)) problems.push(`pine.json: security.unattendedApproval is one of ${UNATTENDED_APPROVALS.join(", ")}`);
+	if (d.mode !== undefined && !MODES.includes(d.mode)) problems.push(`pine.json: defaults.mode must be one of ${MODES.join(", ")}`);
 	if (d.subagentWait !== undefined && !SUBAGENT_WAITS.includes(d.subagentWait)) problems.push(`pine.json: defaults.subagentWait is one of ${SUBAGENT_WAITS.join(", ")}`);
 	if (d.standardSkills !== undefined && typeof d.standardSkills !== "boolean") problems.push("pine.json: defaults.standardSkills is true or false");
 	if (d.replySuggestions !== undefined && typeof d.replySuggestions !== "boolean") problems.push("pine.json: defaults.replySuggestions is true or false");
@@ -1121,40 +1167,30 @@ export function loadConfig(home = defaultHome()): PineConfig {
 
 	const ids = Object.keys(cfg.agents);
 	if (ids.length === 0) problems.push(`no agents found in ${agentsDir} (each agent is a folder with an agent.json)`);
-	if (cfg.main && !cfg.agents[cfg.main]) problems.push(`pine.json: main agent "${cfg.main}" does not exist`);
+	if (cfg.main !== undefined && (typeof cfg.main !== "string" || !cfg.agents[cfg.main])) problems.push(`pine.json: main agent "${cfg.main}" does not exist`);
 	for (const a of Object.values(cfg.agents)) {
 		// The mode of an agent that names none, and the level beneath "plan".
-		const plain: Level = cfg.defaults.mode && cfg.defaults.mode !== "plan" && MODES.includes(cfg.defaults.mode) ? cfg.defaults.mode : "auto";
+		const plain: Level = cfg.defaults.mode && cfg.defaults.mode !== "plan" && MODES.includes(cfg.defaults.mode) ? cfg.defaults.mode : DEFAULT_MODE;
 		if (!a.modeSet) a.mode = plain;
 		a.level = a.mode === "plan" || !MODES.includes(a.mode) ? plain : a.mode;
 		if (!MODES.includes(a.mode)) problems.push(`agents/${a.id}/agent.json: mode must be one of ${MODES.join(", ")} (got "${a.mode}")`);
 		for (const t of a.delegates) if (t !== "*" && !cfg.agents[t]) problems.push(`agents/${a.id}/agent.json: delegates names unknown agent "${t}"`);
-		if (Array.isArray(a.globalMcp)) for (const n of a.globalMcp) if (!cfg.mcp[n]) problems.push(`agents/${a.id}/agent.json: globalMcp names unknown server "${n}"`);
-		for (const n of Object.keys(a.mcp)) if (!/^[A-Za-z0-9_-]+$/.test(n)) problems.push(`agents/${a.id}/agent.json: invalid MCP server name "${n}"`);
+		if (Array.isArray(a.globalMcp)) for (const n of a.globalMcp) if (!Object.hasOwn(cfg.mcp, n)) problems.push(`agents/${a.id}/agent.json: globalMcp names unknown server "${n}"`);
 		for (const p of [...a.extensions, ...a.skills, ...a.context]) if (!fs.existsSync(p)) problems.push(`agents/${a.id}/agent.json: ${p} does not exist`);
 		for (const sub of a.subscribe) if (!sourceFor(cfg, a.id, sub.source)) problems.push(`agents/${a.id}/agent.json: subscribe names "${sub.source}", which is not a source this agent can use`);
 	}
-	for (const sub of cfg.subscribe) if (!cfg.sources[sub.source]) problems.push(`pine.json: subscribe names "${sub.source}", which is not a source in pine.json (a subscription for all agents needs a source all agents can use)`);
+	for (const sub of cfg.subscribe) if (!Object.hasOwn(cfg.sources, sub.source)) problems.push(`pine.json: subscribe names "${sub.source}", which is not a source in pine.json (a subscription for all agents needs a source all agents can use)`);
 	for (const [name, src] of Object.entries(cfg.sources)) for (const a of src.agents ?? []) if (a !== "*" && !cfg.agents[a]) problems.push(`pine.json: sources.${name}.agents names unknown agent "${a}"`);
 	for (const [name, s] of Object.entries(cfg.mcp)) {
-		if (!/^[A-Za-z0-9_-]+$/.test(name)) problems.push(`pine.json: invalid MCP server name "${name}"`);
-		for (const a of s.agents ?? []) if (a !== "*" && !cfg.agents[a]) problems.push(`pine.json: mcp.${name}.agents names unknown agent "${a}"`);
+		if (stringList(s?.agents)) for (const a of s.agents) if (a !== "*" && !cfg.agents[a]) problems.push(`pine.json: mcp.${name}.agents names unknown agent "${a}"`);
 	}
 	for (const p of [...cfg.extensions, ...cfg.skills]) if (!fs.existsSync(p)) problems.push(`pine.json: ${p} does not exist`);
 	for (const r of cfg.routes) if (r.agent && !cfg.agents[r.agent]) problems.push(`pine.json: route "${r.name}" names unknown agent "${r.agent}"`);
-	for (const [where, servers] of [["pine.json", cfg.mcp] as const, ...Object.values(cfg.agents).map((a) => [`agents/${a.id}/agent.json`, a.mcp] as const)]) {
-		for (const [name, s] of Object.entries(servers)) {
-			if (s.pine && !Object.hasOwn(BUNDLED, s.pine)) problems.push(`${where}: mcp.${name}.pine "${s.pine}" is not a bundled server (have: ${Object.keys(BUNDLED).join(", ")})`);
-			if (!s.pine && !s.command && !s.url) problems.push(`${where}: mcp.${name} needs "command", "url" or "pine"`);
-		}
-	}
 
 	if (problems.length) throw new ConfigError(problems);
 	return cfg;
 }
 
-/** MCP servers an agent ends up with: its own, plus the global ones that include it. Own entries win. */
-/** The main agent: the one pine.json names; without that entry the one called "main", else the first one. */
 /**
  * The files in an agent's workspace that are part of its prompt, in the order they enter it. They
  * are the agent's own: it reads them as its instructions and keeps them up to date itself.
@@ -1239,7 +1275,8 @@ export function purposeFrom(text: string): string {
 		.map((p) => p.trim())
 		.find((p) => p && !/^#/.test(p) && !/^<!--/.test(p));
 	const line = (paragraph ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/^[>*-]\s+/, "").replace(/\s+/g, " ").trim();
-	const sentences = line.match(/[^.!?]+[.!?]+(?=\s|$)|[^.!?]+$/g) ?? [];
+	// A dot inside a name or version (Node.js, 8.0) does not end a sentence.
+	const sentences = line.split(/(?<=[.!?])(?=\s)/);
 	let purpose = "";
 	for (const s of sentences) {
 		if (purpose && purpose.length + s.length > PURPOSE_MAX) break;
@@ -1254,6 +1291,7 @@ export const agentSkillsDir = (agent: Pick<AgentConfig, "dir">) => path.join(age
 export const agentDesignsDir = (agent: Pick<AgentConfig, "dir">) => path.join(agent.dir, "designs");
 export const conversationsDir = (agent: Pick<AgentConfig, "dir">) => path.join(agent.dir, "conversations");
 
+/** The main agent: the one pine.json names; without that entry the one called "main", else the first one. */
 export function mainAgentId(cfg: PineConfig): string {
 	return cfg.main ?? (cfg.agents.main ? "main" : Object.keys(cfg.agents)[0]);
 }
@@ -1263,15 +1301,15 @@ export function mainAgentId(cfg: PineConfig): string {
  * that were added for it alone; without it, every server the agent has in any conversation.
  */
 export function effectiveMcp(cfg: PineConfig, agent: AgentConfig, session?: string): Record<string, McpServerConfig> {
-	const out: Record<string, McpServerConfig> = {};
+	const entries: [string, McpServerConfig][] = [];
 	for (const [name, server] of Object.entries(cfg.mcp)) {
 		const scope = server.agents ?? ["*"];
 		const listed = scope.includes("*") || scope.includes(agent.id);
 		const wanted = agent.globalMcp === true ? listed : Array.isArray(agent.globalMcp) ? agent.globalMcp.includes(name) : false;
-		if (wanted && server.enabled !== false) out[name] = server;
+		if (wanted && server.enabled !== false) entries.push([name, server]);
 	}
-	for (const [name, server] of Object.entries(agent.mcp)) if (server.enabled !== false && (!server.session || session === undefined || server.session === session)) out[name] = server;
-	return out;
+	for (const [name, server] of Object.entries(agent.mcp)) if (server.enabled !== false && (!server.session || session === undefined || server.session === session)) entries.push([name, server]);
+	return Object.fromEntries(entries);
 }
 
 const BUNDLED: Record<string, { file: string; taints: boolean }> = {
@@ -1341,6 +1379,7 @@ function loadSources(raw: unknown, base: string, where: string, problems: string
 		// Times are not a source any more: a schedule does what a timer source and a subscription did together.
 		if (v.type === "timer") problems.push(`${where}.${name}: there is no "timer" source any more. Something that happens at a time is a schedule: ask the agent ("every morning at seven, ..."), or write { "name": "${name}", ${v.cron ? `"cron": "${v.cron}"` : `"every": "${v.every ?? "1h"}"`}, "task": "what to do" } under "schedules" and remove this source and its subscriptions`);
 		else if (v.type && !types.includes(v.type)) problems.push(`${where}.${name}: unknown type "${v.type}" (have: ${types.join(", ")})`);
+		if (v.agents !== undefined && !stringList(v.agents)) problems.push(`${where}.${name}.agents must be a list of agent IDs`);
 		if (v.trust !== undefined && v.trust !== "owner" && v.trust !== "untrusted") problems.push(`${where}.${name}: trust is "owner" or "untrusted"`);
 		if (v.start !== undefined && v.start !== "subscribed" && v.start !== "always") problems.push(`${where}.${name}: start is "subscribed" or "always"`);
 		out[name] = {

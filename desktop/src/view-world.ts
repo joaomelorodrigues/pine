@@ -273,6 +273,7 @@ export class World {
 		this.stations = new Map([["you", { id: "you", kind: "you", name: "you", count: 0 }]]);
 		this.rooms.clear();
 		this.talks.clear();
+		this.talkIds.clear();
 		this.talked.clear();
 		this.roomed = false;
 		this.schedules = [];
@@ -299,6 +300,8 @@ export class World {
 		const ids = new Set(list.map((a) => a.id));
 		this.places = new Map(list.map((a) => [a.id, { id: a.id, main: a.main, color: a.color, mode: a.mode, description: a.description }]));
 		for (const [id, j] of this.jobs) if (!ids.has(j.agent)) this.jobs.delete(id);
+		for (const [key, talk] of this.talks) if (!ids.has(talk.agent)) this.talks.delete(key);
+		for (const agent of this.talked) if (!ids.has(agent)) this.talked.delete(agent);
 		this.touch();
 	}
 
@@ -380,7 +383,6 @@ export class World {
 		return undefined;
 	}
 
-	/** Every schedule, as the daemon lists them. What the page saw fire is kept. */
 	/** The boards as the daemon lists them. Only what a number or one of three words can say is kept. */
 	setBoards(list: unknown): void {
 		const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
@@ -414,6 +416,7 @@ export class World {
 		this.touch();
 	}
 
+	/** Every schedule, as the daemon lists them. What the page saw fire is kept. */
 	setSchedules(list: Array<{ name: string; scope: string; when?: string; next?: number }>): void {
 		const last = new Map(this.schedules.map((s) => [`${s.name}@${s.scope}`, s.last]));
 		this.schedules = list.filter((s) => typeof s.name === "string").map((s) => ({ name: s.name, scope: String(s.scope ?? "global"), when: typeof s.when === "string" ? s.when : undefined, next: typeof s.next === "number" ? s.next : undefined, last: last.get(`${s.name}@${s.scope}`) }));
@@ -761,10 +764,12 @@ export class World {
 	prune(now = this.now): void {
 		this.pulses = this.pulses.filter((x) => now - x.at < KEEP_PULSE_MS);
 		this.trail = this.trail.filter((x) => now - x.at < KEEP_MS).slice(-1000);
-		const ended = [...this.jobs.values()].filter((j) => j.finished !== undefined).sort((a, b) => a.finished! - b.finished!);
-		for (const j of ended) if (now - j.finished! > KEEP_MS) this.jobs.delete(j.id);
+		for (const j of this.jobs.values()) if (j.finished !== undefined && now - j.finished > KEEP_MS) this.jobs.delete(j.id);
 		const over = this.jobs.size - KEEP_JOBS;
-		if (over > 0) for (const j of ended.slice(0, over)) this.jobs.delete(j.id);
+		if (over > 0) {
+			const ended = [...this.jobs.values()].filter((j) => j.finished !== undefined).sort((a, b) => a.finished! - b.finished!);
+			for (const j of ended.slice(0, over)) this.jobs.delete(j.id);
+		}
 	}
 
 	// ---- what the lenses ask -------------------------------------------------------------------------

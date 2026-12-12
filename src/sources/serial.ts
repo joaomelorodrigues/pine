@@ -92,8 +92,9 @@ export function lines(onLine: (line: string) => void): (chunk: Buffer) => void {
 		for (;;) {
 			const at = rest.search(/[\r\n]/);
 			if (at < 0 && rest.length < LONGEST) return;
-			const raw = at < 0 ? rest.slice(0, LONGEST) : rest.slice(0, at);
-			rest = at < 0 ? rest.slice(LONGEST) : rest.slice(at + 1);
+			const split = at < 0 || at > LONGEST;
+			const raw = rest.slice(0, split ? LONGEST : at);
+			rest = rest.slice(split ? LONGEST : at + 1);
 			const line = raw.replace(/\t/g, " ").replace(/[\u0000-\u001f\u007f-\u009f�]/g, "").trim();
 			if (line) onLine(line);
 		}
@@ -113,6 +114,7 @@ export function listen(file: string, baud: number, onLine: (line: string) => voi
 	if (!cat || !stty) throw new Error("this system has no cat or stty to read a serial port with");
 	let stopped = false;
 	let child: ChildProcess | undefined;
+	let setting: ChildProcess | undefined;
 	let timer: NodeJS.Timeout | undefined;
 	let wait = timing.retryMs;
 	const again = (now: "waiting" | "unset") => {
@@ -137,14 +139,16 @@ export function listen(file: string, baud: number, onLine: (line: string) => voi
 		let failed = false;
 		const feed = lines(onLine);
 		// What arrived before the speed was set was read at the wrong one.
-		reader.stdout!.on("data", (d: Buffer) => ready && feed(d));
+		reader.stdout!.on("data", (d: Buffer) => !stopped && ready && feed(d));
 		reader.on("error", () => {});
 		reader.on("close", () => {
-			if (child === reader) child = undefined;
+			setting?.kill("SIGKILL");
+			child = undefined;
 			again(failed ? "unset" : "waiting");
 		});
-		execFile(stty, [process.platform === "linux" ? "-F" : "-f", file, String(baud), "raw", "-echo", "cs8", "-parenb", "-cstopb", "clocal", "cread"], { timeout: 5000 }, (err) => {
+		setting = execFile(stty, [process.platform === "linux" ? "-F" : "-f", file, String(baud), "raw", "-echo", "cs8", "-parenb", "-cstopb", "clocal", "cread"], { timeout: 5000 }, (err) => {
 			if (stopped || child !== reader) return;
+			setting = undefined;
 			if (err) {
 				failed = true;
 				return void reader.kill("SIGKILL");
@@ -158,6 +162,7 @@ export function listen(file: string, baud: number, onLine: (line: string) => voi
 	return () => {
 		stopped = true;
 		clearTimeout(timer);
+		setting?.kill("SIGKILL");
 		child?.kill("SIGKILL");
 	};
 }

@@ -6,8 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { antigravityHooksEntry, cannotRun, canSteerMcpImages, cleanOwnToolTitle, DEFAULT_REPLAY_CHARS, ensureAntigravityHooks, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, planHeldAnswers, prefixBlocks, promptUsageOf, re2NotPrefixOrExact, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
-import { install as acpInstall, platformKey } from "../src/acp-install.ts";
+import { acpSessionDir, antigravityHooksEntry, cannotRun, canSteerMcpImages, cleanOwnToolTitle, DEFAULT_REPLAY_CHARS, ensureAntigravityHooks, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, planHeldAnswers, prefixBlocks, promptUsageOf, re2NotPrefixOrExact, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { install as acpInstall, offeredProgram, platformKey, registryPackage, versionDir } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { checkPath, grantable, realish, rootsFor } from "../src/security.ts";
@@ -473,6 +473,18 @@ test("acp: a request without a conversation (the judge, a summary) is a session 
 	await h.close();
 });
 
+test("acp: registry entries cannot select inherited programs, npm options or reserved folders", () => {
+	assert.equal(offeredProgram("constructor"), undefined);
+	assert.equal(registryPackage("@vendor/agent@1.2.3"), "@vendor/agent");
+	for (const pkg of ["--version", "@vendor/..", "../agent"]) assert.throws(() => registryPackage(pkg));
+	const root = path.resolve("program");
+	for (const version of ["Home", "HOME.", "..", "Sessions.json"]) {
+		const dir = versionDir(root, version);
+		assert.equal(path.dirname(dir), root);
+		assert.ok(!["home", "sessions.json"].includes(path.basename(dir).toLowerCase()));
+	}
+});
+
 test("acp: the owner installs a program from the registry, checked against its sha256 while it downloads, which the owner sees; a wrong one installs nothing; removal waits for its agents", { skip }, async (t) => {
 	const { standInRegistry } = await import("./support/acp-registry.ts");
 	const reg = await standInRegistry();
@@ -842,6 +854,14 @@ test("acp: cachedWriteTokens count as uncached input in stats and cache share", 
 	assert.equal(liveMsgs.at(-1)?.input, 50_010);
 	assert.equal(liveMsgs.at(-1)?.cached, 100);
 	await h.close();
+});
+
+test("acp: session folders cannot point to another session or leave the program's home", () => {
+	const own = path.resolve("program", "home");
+	const parts = [".gemini", "cli", "brain", "session", ".system_generated"];
+	assert.equal(acpSessionDir(own, parts, (dir) => dir), path.join(own, ...parts));
+	assert.equal(acpSessionDir(own, parts, () => path.join(own, ".gemini", "cli", "brain", "other")), undefined);
+	assert.equal(acpSessionDir(own, ["cwds"], () => path.dirname(own)), undefined);
 });
 
 test("acp: Antigravity spilled .system_generated output is read-only in safe and auto, while sibling sessions and harness secrets stay closed", { skip }, async () => {

@@ -347,9 +347,8 @@ export class Turns {
 		try {
 			// The last step first, each back to its own beginning: a file two steps changed ends at the earlier one's.
 			for (const step of [...turn.steps].reverse()) {
-				// A step that was stopped just now has no "after": the present is it.
-				const after = step.after ?? (await this.snapshots.take(turn.root));
-				const done = await this.snapshots.restore(turn.root, step.before, { within: [step.before, after] });
+				// With no "after", restore uses the state it records just before writing.
+				const done = await this.snapshots.restore(turn.root, step.before, { within: [step.before, step.after] });
 				cur ??= done.cur;
 				for (const f of done.files) files.set(f.path, f);
 				for (const p of done.paths) paths.add(p);
@@ -458,7 +457,8 @@ const NOTHING_TO_REDO = "there is nothing to bring back: /redo takes back the la
  */
 export async function undoMessage(h: UndoHost, agentId: string, key: string): Promise<UndoResult> {
 	const mine = () => h.tasks.list({ agent: agentId, session: key, limit: 1000 });
-	const msg = mine().find(ownerMessage);
+	const initial = mine();
+	const msg = initial.find(ownerMessage);
 	if (!msg) throw new Error("there is no message of yours in this conversation to take back");
 	// One that still waits its turn has done nothing and is nowhere but in the list: it is withdrawn,
 	// without waiting for what runs before it, and there is nothing a redo could bring back.
@@ -469,12 +469,13 @@ export async function undoMessage(h: UndoHost, agentId: string, key: string): Pr
 		return { task: msg.id, prompt: wrote(msg), ...quotesOf(msg), stopped: 0, waiting: true, redo: h.turns.undone(agentId, key).length, more: mine().some(ownerMessage) };
 	}
 	// Its own run, what came after it in the conversation, and the work those started anywhere.
-	const later = new Set(mine().filter((t) => t.id >= msg.id).map((t) => t.id));
+	const later = new Set(initial.filter((t) => t.id >= msg.id).map((t) => t.id));
 	const active = [...h.tasks.byStatus("running"), ...h.tasks.byStatus("pending")].filter((t) => later.has(t.id) || later.has(t.meta.root ?? t.id));
 	const unhush = h.hush([...later]);
 	for (const t of active) h.cancel(t.id);
+	const cancelled = Promise.allSettled(active.map((t) => h.wait(t.id)));
 	return h.quiet(agentId, key, async () => {
-		await Promise.all(active.map((t) => h.wait(t.id).catch(() => undefined)));
+		await cancelled;
 		// Exactly what was there when the owner asked: a message sent since then waits behind this and is not part of it.
 		const rows = mine().filter((t) => later.has(t.id));
 		const now = rows.find((t) => t.id === msg.id);
@@ -505,7 +506,8 @@ export async function undoMessage(h: UndoHost, agentId: string, key: string): Pr
 		h.bus.publish(`agent/${agentId}/undone`, { agent: agentId, session: key, message: msg.id, tasks: taken.length, files: files.restored ? files.restored.changed + files.restored.removed + files.restored.back : undefined }, { source: "pine" });
 		return { task: msg.id, prompt: wrote(now), ...quotesOf(now), stopped, restored: files.restored, note: files.note, redo, more: mine().some(ownerMessage) };
 	}).finally(async () => {
-		await Promise.all(active.map((t) => h.wait(t.id).catch(() => undefined)));
+		// Even if quiet failed before entering the callback, don't resume until cancellation settled.
+		await cancelled;
 		unhush();
 	});
 }

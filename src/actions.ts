@@ -38,26 +38,15 @@ const PROTECTED_HOME = [
 	"Documents/PowerShell", "Documents/WindowsPowerShell", "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup",
 ];
 /** Parts of a path that mean the same anywhere: a repository's hooks and configuration run programs for whoever uses git there. */
-const PROTECTED_ANYWHERE = /(^|\/)\.git\/(modules\/.+\/)?(hooks(\/|$)|config$)|(^|\/)\.husky(\/|$)/;
-const PROTECTED_ANYWHERE_ICASE = /(^|\/)\.git\/(modules\/.+\/)?(hooks(\/|$)|config$)|(^|\/)\.husky(\/|$)/i;
-
-/** Whether `p` is inside `root`, matching case-insensitively on macOS and Windows. */
-function isInsidePath(root: string, p: string): boolean {
-	if (process.platform === "darwin" || process.platform === "win32") {
-		const r = path.resolve(root).toLowerCase();
-		const q = path.resolve(p).toLowerCase();
-		return q === r || q.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
-	}
-	return isInside(root, p);
-}
+const PROTECTED_ANYWHERE = new RegExp(String.raw`(^|/)\.git/(modules/.+/)?(hooks(/|$)|config$)|(^|/)\.husky(/|$)`, process.platform === "darwin" || process.platform === "win32" ? "i" : "");
 
 /** Whether a file is one of the protected ones. */
 export function isProtectedPath(p: string): boolean {
-	const home = realish(os.homedir());
-	// (A path of Windows says the same with its own separator; macOS and Windows ignore case by default.)
-	const normalized = p.replace(/\\/g, "/");
-	if ((process.platform === "darwin" || process.platform === "win32" ? PROTECTED_ANYWHERE_ICASE : PROTECTED_ANYWHERE).test(normalized)) return true;
-	return PROTECTED_HOME.some((rel) => isInsidePath(path.join(home, rel), p));
+	return protectedAt(p, realish(os.homedir()));
+}
+
+function protectedAt(p: string, home: string): boolean {
+	return PROTECTED_ANYWHERE.test(p.replace(/\\/g, "/")) || (isInside(home, p) && PROTECTED_HOME.some((rel) => isInside(path.join(home, rel), p)));
 }
 
 /** Split one shell pipeline/list segment into unquoted words, or return undefined on tricky quoting. */
@@ -261,15 +250,14 @@ function writesProtectedPath(command: string, cwd: string): boolean {
 	const home = realish(os.homedir());
 	const where = { cwd, shellHome: home, ownerHome: home };
 	const hits = reaches(command, where, { relative: true, unlimited: true });
-	const protectedHits = hits.filter((r) => isProtectedPath(realish(r.path)));
+	const protectedHits = hits.filter((r) => protectedAt(realish(r.path), home));
 	if (protectedHits.some((r) => r.write)) return true;
-	// In-place editors / mutators that don't use ">" or WRITES_ALL (sed -i, perl -i, dd of=, ssh-keygen -f).
+	// In-place editors / mutators that don't use ">" or WRITES_ALL (sed -i, perl -i, ssh-keygen -f).
 	if (protectedHits.length) {
 		const vs = verbs(command, { unlimited: true });
 		if (
 			(vs.includes("sed") && /(^|\s)-i\b|--in-place\b/.test(command)) ||
 			(vs.includes("perl") && /(^|\s)-[a-zA-Z]*i/.test(command)) ||
-			(vs.includes("dd") && /\bof=/.test(command)) ||
 			vs.includes("ssh-keygen")
 		) {
 			return true;
@@ -284,13 +272,16 @@ function writesProtectedPath(command: string, cwd: string): boolean {
 
 /** Why a command line is critical (Hard Red Lines only), or undefined. Patterns are a net, not a wall: what they catch is put to the owner. */
 export function criticalCommand(command: string, cwd = process.cwd()): string | undefined {
-	const c = command;
+	return criticalShell(command, cwd, readOnlyCommand(command));
+}
+
+function criticalShell(c: string, cwd: string, readOnly: boolean): string | undefined {
 	if (/\b(curl|wget|fetch)\b[^|;&\n]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b|\b(curl|wget)\b[^|;&\n]*\|\s*(sudo\s+)?(python\d?|node|perl|ruby)\b/.test(c)) return "downloads a program and runs it in one step";
 	if (/\brm\s+((-[a-zA-Z]*|--[a-z-]+)\s+)*(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+((-[a-zA-Z]*|--[a-z-]*)\s+)*["']?(\/|~|\$HOME|\$\{HOME\}|\/Users\/[^/\s"']+|\/home\/[^/\s"']+|[A-Za-z]:[\\/]?|[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+|\/[a-z]\/Users\/[^/\s"']+|\/[a-z])[\\/]?(\*)?["']?(\s|$|[;&|)])/i.test(c)) return "deletes a home folder or the whole disk";
 	const gitPrefix = String.raw`\bgit(?:\s+(?:-[Cc]\s+\S+|-[cC]\S+|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)|--no-pager|--bare))*`;
 	if (new RegExp(`${gitPrefix}\\s+push\\b[^\\n;&|]*(\\s--force\\b(?!-with-lease)|\\s-f\\b|\\s\\+\\S)`).test(c)) return "rewrites what was pushed (force push)";
 	if (verbs(c, { unlimited: true, wrappers: true }).some((v) => v.toLowerCase() === "sudo")) return "runs with administrator rights";
-	if (!readOnlyCommand(c) && writesProtectedPath(c, cwd)) return "touches a file that makes other programs run or holds the keys to the account";
+	if (!readOnly && writesProtectedPath(c, cwd)) return "touches a file that makes other programs run or holds the keys to the account";
 	if (/\b(chmod|chown)\s+-[a-zA-Z]*R[a-zA-Z]*\s+\S+\s+(\/|~|\$HOME|\$\{HOME\})\/?(\*)?(\s|$|[;&|)])/.test(c)) return "changes the permissions of a whole home folder or disk";
 	if (/\blaunchctl\s+(load|bootstrap|submit)\b|\bsystemctl\s+(--user\s+)?enable\b|\bcrontab\b(?!\s+-l\b)/.test(c)) return "installs something that keeps running or starts by itself";
 	return undefined;
@@ -317,23 +308,22 @@ export function pineOwn(command: string, o: { home: string; own?: string[]; ownR
 	// After a "cd" that is no longer where the command is, so only what stands up to the first one is read that way.
 	const moved = /(^|[;&|(\n])\s*(cd|pushd)\s+("[^"]*"|'[^']*'|[^\s;&|)]+)/.exec(command);
 	const start = moved ? command.slice(0, moved.index + moved[0].length) : command;
-	const hasDots = (t: string) => /(^|\/)\.\.(\/|$)/.test(t);
-	const named = [
-		...reaches(command, where, { unlimited: true }).filter((r) => !hasDots(r.text)),
-		...reaches(start, where, { relative: true, unlimited: true }),
-	];
-	const changed = named.find((r) => r.write && closedWrite(realish(r.path)) && fromSource(realish(r.path)));
+	const paths = reaches(start, where, { relative: true, unlimited: true });
+	if (moved) {
+		for (const r of reaches(command, where, { unlimited: true })) {
+			if (path.isAbsolute(r.text) || !/(^|\/)\.\.(\/|$)/.test(r.text)) paths.push(r);
+		}
+	}
+	// Resolve each path just once so every check sees the same destination.
+	const named = paths.map((r) => ({ ...r, path: realish(r.path) }));
+	const changed = named.find((r) => r.write && closedWrite(r.path) && fromSource(r.path));
 	if (changed) return `${changed.text} is a file an event source received, which you can read and not change: copy it into your workspace and work on the copy`;
-	const changedAcp = named.find((r) => r.write && closedWrite(realish(r.path)) && fromAcp(realish(r.path)));
+	const changedAcp = named.find((r) => r.write && closedWrite(r.path) && fromAcp(r.path));
 	if (changedAcp) return `${changedAcp.text} is an ACP session output folder, which you can read and not change: copy it into your workspace and work on the copy`;
-	const hit = named.find((r) => {
-		const rp = realish(r.path);
-		if (r.write && closedWrite(rp) && !fromSource(rp) && !fromAcp(rp)) return true;
-		return closedRead(rp) && !fromSource(rp) && !fromAcp(rp);
-	});
+	const hit = named.find((r) => (r.write ? closedWrite(r.path) : closedRead(r.path)) && !fromSource(r.path) && !fromAcp(r.path));
 	if (hit) return `${hit.text} is part of pine itself, which is closed to every agent in every mode`;
 	// pine's program files can be read. What a command plainly writes there (a redirect, touch, rm, cp to it) is not run.
-	const written = named.find((r) => r.write && isInside(o.code, realish(r.path)));
+	const written = named.find((r) => r.write && isInside(o.code, r.path));
 	if (written) return `${written.text} is part of pine's own code, which agents cannot change`;
 	if (verbs(command, { unlimited: true }).some((v) => v.toLowerCase() === "pine" || v.toLowerCase() === "pine.js") || /(^|[\s"'/\\])bin[/\\]pine\.js(\s|$)/i.test(command)) return "the pine program is your owner's way to run and change pine, and not for agents";
 	if (o.port && new RegExp(`(localhost\\.?|127\\.\\d+(?:\\.\\d+){0,3}|0(?:\\.0\\.0\\.0)?|2130706433|\\[?::\\]?|\\[?(?:0*:)+0*(?:1|ffff:(?:127\\.\\d+\\.\\d+\\.\\d+|7f[0-9a-f]{2}:[0-9a-f]{1,4}))\\]?)(:|\\s+)${o.port}\\b`, "i").test(command)) return `port ${o.port} on this computer is pine's own control port, which is closed to every agent`;
@@ -416,10 +406,11 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 	if (ctx.mcp) return ctx.mcp.readOnly ? { cls: "look" } : ctx.mcp.watched ? { cls: "send", note: "a tool of a server that acts on your behalf" } : { cls: "local" };
 	if (tool === "bash") {
 		const command = String(input?.command ?? "");
-		const critical = criticalCommand(command, ctx.cwd) ?? (readOnlyCommand(command) ? undefined : ctx.names?.(command));
+		const readOnly = readOnlyCommand(command);
+		const critical = criticalShell(command, ctx.cwd, readOnly) ?? (readOnly ? undefined : ctx.names?.(command));
 		if (critical) return { cls: "critical", note: critical };
 		if (ctx.ownWrites?.(command)) return { cls: "own", note: "the agent's own memory, instructions or skills" };
-		if (readOnlyCommand(command)) return { cls: "look" };
+		if (readOnly) return { cls: "look" };
 		return { cls: ctx.shellReaches ? "reach" : "local" };
 	}
 	if (tool === "write" || tool === "edit" || tool === "download") {

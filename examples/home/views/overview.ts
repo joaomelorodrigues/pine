@@ -191,6 +191,11 @@ export class Recent {
 	 */
 	dots = new Map<string, { p: number; at: number }>();
 
+	prune(now: number): void {
+		for (const [id, at] of this.hot) if (now - at >= 1500) this.hot.delete(id);
+		for (const [id, note] of this.notes) if (now - note.at >= 4000) this.notes.delete(id);
+	}
+
 	hear(h: ViewHappening, at: number): void {
 		const note = (agent: string | undefined, text: string) => agent && this.notes.set(agent, { text, at });
 		switch (h.k) {
@@ -2124,6 +2129,7 @@ export default defineView((host: ViewHost) => {
 		try {
 			const s = host.state();
 			const now = Date.now();
+			recent.prune(now);
 			const view = size();
 			// A frame can be measured before it is laid out, and a size of a pixel or two then aims the camera at
 			// nothing, where it would stay: a panel that is not laid out yet is looked at again in a moment instead.
@@ -2222,7 +2228,7 @@ export default defineView((host: ViewHost) => {
 						].filter(Boolean)),
 			);
 			// Every frame while the camera or a box moves or a hand is on it, often while dots run, once a second at rest, seldom while the window is behind.
-			const moving = running.length > 0 || [...recent.hot.values()].some((t) => now - t < 1500) || live.length > 0;
+			const moving = running.length > 0 || recent.hot.size > 0 || live.length > 0;
 			wait = !s.focused ? 2000 : panning || gliding || drag || now - handled < 250 ? 0 : moving || now - touched < 1200 ? 40 : 1000;
 		} catch (e) {
 			window.clearTimeout(timer);

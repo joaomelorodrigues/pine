@@ -45,6 +45,18 @@ function parseIPv6(raw: string): number[] | undefined {
 	return groups;
 }
 
+/** The IPv4 prefix used for both private-range and link-local checks. */
+function embeddedIPv4(g: number[]): [number, number, number] | undefined {
+	const [a, b, c, d, e, f, hi, lo] = g;
+	if (a === 0x2002) return [b >> 8, b & 0xff, c >> 8]; // 6to4
+	if (c !== 0 || d !== 0) return undefined;
+	const zeros4 = a === 0 && b === 0;
+	const mapped = zeros4 && e === 0 && f === 0xffff;
+	const compatibleOrTranslated = zeros4 && (e === 0 || e === 0xffff) && f === 0;
+	const nat64 = a === 0x64 && b === 0xff9b && e === 0 && f === 0;
+	if (mapped || compatibleOrTranslated || nat64) return [hi >> 8, hi & 0xff, lo >> 8];
+}
+
 /** Addresses that are not on the public internet: loopback, private ranges, link-local, multicast. */
 export function isPrivateAddress(ip: string): boolean {
 	if (net.isIPv4(ip)) {
@@ -53,19 +65,12 @@ export function isPrivateAddress(ip: string): boolean {
 	}
 	const g = parseIPv6(ip);
 	if (!g) return false;
-	const [g0, g1, g2, g3, g4, g5, g6, g7] = g;
-	const zeros4 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0;
-	// IPv4-mapped (::ffff:0:0/96): judge by the embedded IPv4 address, whether written dotted or as WHATWG hex groups.
-	if (zeros4 && g4 === 0 && g5 === 0xffff) return isPrivateIPv4(g6 >> 8, g6 & 0xff, g7 >> 8);
+	const [g0, g1, g2, g3, g4, g5] = g;
 	// Unspecified (::), loopback (::1), deprecated IPv4-compatible (::/96), and IPv4-translated (::ffff:0:0:0/96).
-	if (zeros4 && ((g4 === 0 && g5 === 0) || (g4 === 0xffff && g5 === 0))) return true;
-	// 6to4 (2002::/16) carries an IPv4 address in its second and third groups.
-	if (g0 === 0x2002) return isPrivateIPv4(g1 >> 8, g1 & 0xff, g2 >> 8);
-	// NAT64 well-known prefix (RFC 6052, 64:ff9b::/96): DNS64 synthesizes this for IPv4-only hosts, so judge by the
-	// embedded IPv4 address; local-use NAT64 (RFC 8215, 64:ff9b:1::/48) and other 64:ff9b::/32 addresses stay private.
-	if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
-		return isPrivateIPv4(g6 >> 8, g6 & 0xff, g7 >> 8);
-	}
+	if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && (g4 === 0 || g4 === 0xffff) && g5 === 0) return true;
+	// IPv4-mapped, 6to4 and well-known NAT64 (64:ff9b::/96) can carry public or private addresses.
+	const v4 = embeddedIPv4(g);
+	if (v4) return isPrivateIPv4(...v4);
 	// Unique local (fc00::/7), link-local (fe80::/10), deprecated site-local (fec0::/10), multicast (ff00::/8),
 	// local-use NAT64 (64:ff9b:1::/48 and other 64:ff9b::/32), discard-only (100::/64), and Teredo (2001::/32).
 	return (
@@ -78,24 +83,28 @@ export function isPrivateAddress(ip: string): boolean {
 	);
 }
 
+/** Inspect every answer, even if the caller wants only the first one. */
+function checkedLookup(privateReason?: (host: string) => string): net.LookupFunction {
+	return (hostname, opts, cb) =>
+		dns.lookup(hostname, { ...opts, all: true }, (err, list) => {
+			if (err) return cb(err, []);
+			if (!list.length) return cb(new Error(`${hostname} did not resolve to any address`), []);
+			if (privateReason && list.some((a) => isPrivateAddress(a.address))) return cb(new Error(privateReason(hostname)), []);
+			return opts.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
+		});
+}
+
 /**
  * Connections that refuse private addresses. The check runs when the connection is made, on the
  * address actually used, so a DNS answer that changes between check and use does not help an attacker.
  */
 export function publicOnlyAgent(timeoutMs: number, allowPrivate = false): Agent {
-	const lookup = (hostname: string, opts: any, cb: any) =>
-		dns.lookup(hostname, { ...opts, all: true }, (err, addrs: any) => {
-			if (err) return cb(err);
-			const list = Array.isArray(addrs) ? addrs : [{ address: addrs, family: net.isIPv6(addrs) ? 6 : 4 }];
-			if (!list.length) return cb(new Error(`${hostname} did not resolve to any address`));
-			if (!allowPrivate && list.some((a: any) => isPrivateAddress(a.address))) return cb(new Error(`${hostname} resolves to a private address`));
-			return opts?.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
-		});
+	const lookup = checkedLookup(allowPrivate ? undefined : (host) => `${host} resolves to a private address`);
 	// Node's net.connect skips `lookup` when given an IP literal, so wrap the connector and check literals here too.
-	const baseConnect = buildConnector({ lookup } as any);
+	const baseConnect = buildConnector({ lookup });
 	return new Agent({
-		connect: (opts: any, cb: any) => {
-			const host = String(opts?.hostname ?? "").replace(/^\[|\]$/g, "");
+		connect: (opts, cb) => {
+			const host = opts.hostname.replace(/^\[|\]$/g, "");
 			if (!allowPrivate && net.isIP(host) !== 0 && isPrivateAddress(host)) return cb(new Error(`${opts.hostname} is a private address`), null);
 			return baseConnect(opts, cb);
 		},
@@ -134,18 +143,9 @@ export const isLocalHost = (host: string) => {
  * the public internet: the check runs on the address that is used, when the connection is made,
  * so a name that one day points into the local network is not followed there.
  */
-export function reachOptions(host: string, local = false): { lookup?: (hostname: string, opts: any, cb: any) => void } {
+export function reachOptions(host: string, local = false): { lookup?: net.LookupFunction } {
 	if (local || isLocalHost(host)) return {};
-	return {
-		lookup: (hostname, opts, cb) =>
-			dns.lookup(hostname, { ...opts, all: true }, (err, addrs: any) => {
-				if (err) return cb(err);
-				const list = Array.isArray(addrs) ? addrs : [{ address: addrs, family: net.isIPv6(addrs) ? 6 : 4 }];
-				if (!list.length) return cb(new Error(`${hostname} did not resolve to any address`));
-				if (list.some((a: any) => isPrivateAddress(a.address))) return cb(new Error(`${hostname} leads to an address on your own network. If that is meant, set the source up again with "local": true`));
-				return opts?.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
-			}),
-	};
+	return { lookup: checkedLookup((name) => `${name} leads to an address on your own network. If that is meant, set the source up again with "local": true`) };
 }
 
 /** "host:port" the way a web address writes it. */
@@ -173,9 +173,8 @@ export function isMetadataHost(host: string): boolean {
 	if (!g) return false;
 	if ((g[0] & 0xffc0) === 0xfe80) return true;
 	if (g[0] === 0xfd00 && g[1] === 0x0ec2 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 0x0254) return true;
-	const zeros4 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0;
-	if (zeros4 && g[4] === 0 && g[5] === 0xffff && (g[6] >> 8) === 169 && (g[6] & 0xff) === 254) return true;
-	return false;
+	const v4 = embeddedIPv4(g);
+	return v4?.[0] === 169 && v4[1] === 254;
 }
 
 /**
@@ -185,14 +184,11 @@ export function isMetadataHost(host: string): boolean {
  */
 export function localTarget(raw: unknown): { host: string; port: number; key: string; loopback: boolean; metadata: boolean } | undefined {
 	const text = String(raw ?? "").trim();
-	let url: URL;
-	try {
-		// A browser takes "localhost:5173" as well.
-		url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`);
-	} catch {
-		return undefined;
-	}
-	if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+	// Let the browser's URL parser handle absolute URLs first, even without both slashes.
+	// A bare "localhost:5173" parses as a scheme without a host, so give it the default scheme.
+	let url = URL.parse(text);
+	if (!url?.hostname) url = URL.parse(`http://${text}`);
+	if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined;
 	const host = normalizeHost(url.hostname);
 	const metadata = isMetadataHost(host);
 	if (!metadata && !isLocalName(host) && !(net.isIP(host) && isPrivateAddress(host))) return undefined;
@@ -244,6 +240,7 @@ export async function fetchToFile(o: { url: string; trusted: Set<string>; open: 
 	const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(o.signal ? [o.signal] : [])]);
 	const file = path.join(os.tmpdir(), `pine-dl-${randomBytes(16).toString("hex")}`);
 	let allTrusted = true;
+	let created = false;
 	try {
 		let { url, trusted } = check(o.url);
 		for (let hop = 0; hop < 6; hop++) {
@@ -261,26 +258,31 @@ export async function fetchToFile(o: { url: string; trusted: Set<string>; open: 
 				throw new Error(`the server answered HTTP ${res.status}`);
 			}
 			// "wx": the name is new and random; an existing file or link at that name is an error, not a target.
-			const out = fs.openSync(file, "wx", 0o600);
+			const out = await fs.promises.open(file, "wx", 0o600).catch(async (e) => {
+				await res.body?.cancel().catch(() => {});
+				throw e;
+			});
+			created = true;
 			const hash = createHash("sha256");
 			let bytes = 0;
 			try {
 				if (res.body) {
-					for await (const chunk of res.body as any) {
+					for await (const chunk of res.body) {
 						bytes += chunk.length;
 						if (bytes > o.maxBytes) throw new Error(`larger than the limit of ${Math.round(o.maxBytes / 1024 / 1024)} MB`);
 						hash.update(chunk);
-						fs.writeSync(out, chunk);
+						// writeFile handles short writes and keeps disk I/O off the daemon's event loop.
+						await out.writeFile(chunk);
 					}
 				}
 			} finally {
-				fs.closeSync(out);
+				await out.close();
 			}
 			return { file, url: url.href, bytes, sha256: hash.digest("hex"), type: res.headers.get("content-type") ?? "", trusted: allTrusted };
 		}
 		throw new Error("too many redirects");
 	} catch (e) {
-		fs.rmSync(file, { force: true });
+		if (created) await fs.promises.rm(file, { force: true });
 		throw e;
 	} finally {
 		void guarded.close().catch(() => {});

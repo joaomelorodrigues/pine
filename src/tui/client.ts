@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { SkillEntry } from "../skill-suggest.ts";
 import type { PineEvent, Task, TaskResult, TranscriptEntry } from "../types.ts";
 import type { TurnView, UndoResult } from "../undo.ts";
@@ -119,6 +120,34 @@ export interface AgentInfo {
 	modelProblem?: string;
 }
 
+/** The daemon sends one JSON data line per event. A read can split even a single UTF-8 character. */
+export async function* readEvents(res: Response): AsyncGenerator<PineEvent> {
+	if (!res.ok || !res.body) {
+		await res.body?.cancel().catch(() => {});
+		throw new Error(`HTTP ${res.status}`);
+	}
+	const decoder = new TextDecoder();
+	let pending = "";
+	for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+		const text = decoder.decode(chunk, { stream: true });
+		let start = 0;
+		for (let end = text.indexOf("\n"); end >= 0; end = text.indexOf("\n", start)) {
+			const line = pending + text.slice(start, end);
+			pending = "";
+			start = end + 1;
+			if (!line.startsWith("data: ")) continue;
+			let event: PineEvent;
+			try {
+				event = JSON.parse(line.slice(6));
+			} catch {
+				continue;
+			}
+			yield event;
+		}
+		pending += text.slice(start);
+	}
+}
+
 /** Talks to a pine daemon over its control API. */
 export class Client {
 	base: string;
@@ -129,12 +158,16 @@ export class Client {
 		this.token = token;
 	}
 
-	private async call<T>(method: string, url: string, body?: unknown): Promise<T> {
-		const res = await fetch(this.base + url, {
+	private request(method: string, url: string, body?: unknown): Promise<Response> {
+		return fetch(this.base + url, {
 			method,
 			headers: { authorization: `Bearer ${this.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
 			body: body !== undefined ? JSON.stringify(body) : undefined,
 		});
+	}
+
+	private async call<T>(method: string, url: string, body?: unknown): Promise<T> {
+		const res = await this.request(method, url, body);
 		const json: any = await res.json().catch(() => ({}));
 		if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
 		return json as T;
@@ -142,12 +175,11 @@ export class Client {
 
 	/** A picture from the daemon, or undefined when there is none (or it is not an image). */
 	private async picture(method: string, url: string, body?: unknown): Promise<{ mime: string; bytes: Buffer } | undefined> {
-		const res = await fetch(this.base + url, {
-			method,
-			headers: { authorization: `Bearer ${this.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
-			body: body !== undefined ? JSON.stringify(body) : undefined,
-		});
-		if (res.status === 404) return undefined;
+		const res = await this.request(method, url, body);
+		if (res.status === 404) {
+			await res.body?.cancel().catch(() => {});
+			return undefined;
+		}
 		if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as any).error ?? `HTTP ${res.status}`);
 		return { mime: res.headers.get("content-type") ?? "", bytes: Buffer.from(await res.arrayBuffer()) };
 	}
@@ -248,21 +280,13 @@ export class Client {
 			while (!abort.signal.aborted) {
 				try {
 					const res = await fetch(`${this.base}/events/stream?topic=%23`, { headers: { authorization: `Bearer ${this.token}` }, signal: abort.signal });
-					if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-					onState(true);
-					let buf = "";
-					const decoder = new TextDecoder();
-					for await (const chunk of res.body as any) {
-						buf += decoder.decode(chunk, { stream: true });
-						for (let i = buf.indexOf("\n\n"); i >= 0; i = buf.indexOf("\n\n")) {
-							const block = buf.slice(0, i);
-							buf = buf.slice(i + 2);
-							if (!block.startsWith("data: ")) continue;
-							try {
-								onEvent(JSON.parse(block.slice(6)));
-							} catch {
-								// A malformed frame is skipped; the stream goes on.
-							}
+					if (res.ok && res.body && !abort.signal.aborted) onState(true);
+					for await (const event of readEvents(res)) {
+						if (abort.signal.aborted) return;
+						try {
+							onEvent(event);
+						} catch {
+							// An event the UI can't display must not drop the rest of the stream.
 						}
 					}
 				} catch {
@@ -270,7 +294,7 @@ export class Client {
 				}
 				if (abort.signal.aborted) return;
 				onState(false);
-				await new Promise((r) => setTimeout(r, 1000));
+				await delay(1000, undefined, { signal: abort.signal }).catch(() => {});
 			}
 		};
 		void loop();

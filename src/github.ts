@@ -308,50 +308,36 @@ export function computeStacks(entries: Array<{ key: string; repo: string; branch
 		const parentOf = new Map<string, string>();
 		for (const e of list) if (!parentOf.has(e.branch)) parentOf.set(e.branch, e.parent);
 
-		const depth = new Map<string, number>();
-		const rootOf = new Map<string, string>();
-		const cyclic = new Set<string>();
-
-		for (const branch of parentOf.keys()) {
-			const visited = new Set<string>();
-			let cur = branch;
-			let steps = 0;
-			let isCycle = false;
-			while (parentOf.has(cur)) {
-				if (visited.has(cur) || cyclic.has(cur)) {
-					isCycle = true;
-					break;
-				}
-				visited.add(cur);
-				steps++;
-				cur = parentOf.get(cur)!;
-			}
-			if (isCycle) {
-				for (const v of visited) cyclic.add(v);
-				continue;
-			}
-			depth.set(branch, steps);
-			rootOf.set(branch, cur);
-		}
-
-		// Propagate the deepest reachable leaf depth up each non-cyclic branch's ancestors.
-		const maxDepth = new Map<string, number>(depth);
-		for (const [branch, d] of depth) {
-			let p = parentOf.get(branch);
-			while (p !== undefined && depth.has(p)) {
-				if ((maxDepth.get(p) ?? 0) < d) maxDepth.set(p, d);
-				p = parentOf.get(p);
+		// Walk outwards from real roots. A cycle (and any branch based on it) has no root,
+		// so it never enters the queue. Each branch has only one parent.
+		const children = new Map<string, string[]>();
+		const order: string[] = [];
+		for (const [branch, parent] of parentOf) {
+			if (!parentOf.has(parent)) order.push(branch);
+			else {
+				const siblings = children.get(parent);
+				if (siblings) siblings.push(branch);
+				else children.set(parent, [branch]);
 			}
 		}
-
+		const stacks = new Map<string, GitStackBrief>();
+		for (let i = 0; i < order.length; i++) {
+			const branch = order[i];
+			const parent = parentOf.get(branch)!;
+			const base = stacks.get(parent);
+			const index = (base?.index ?? 0) + 1;
+			stacks.set(branch, { index, size: index, root: base?.root ?? parent, parent });
+			for (const child of children.get(branch) ?? []) order.push(child);
+		}
+		// Children precede parents on the way back, so one pass propagates the deepest leaf.
+		for (const branch of order.reverse()) {
+			const stack = stacks.get(branch)!;
+			const base = stacks.get(stack.parent);
+			if (base) base.size = Math.max(base.size, stack.size);
+		}
 		for (const e of list) {
-			const idx = depth.get(e.branch);
-			const size = maxDepth.get(e.branch);
-			const root = rootOf.get(e.branch);
-			const parent = parentOf.get(e.branch);
-			if (idx !== undefined && size !== undefined && size > 1 && root !== undefined && parent !== undefined) {
-				out.set(e.key, { index: idx, size, root, parent });
-			}
+			const stack = stacks.get(e.branch);
+			if (stack && stack.size > 1) out.set(e.key, { ...stack });
 		}
 	}
 	return out;

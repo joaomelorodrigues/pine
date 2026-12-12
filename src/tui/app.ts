@@ -45,6 +45,7 @@ import type { AgentInfo, Client, Conversation, GoalInfo, GroupList, SwarmInfo } 
 import { CodePane, PANE_VIEWS, type PaneView } from "./code-pane.ts";
 import { redoText, undoText } from "./undo.ts";
 import { isAudioFile, isImageFile, isVideoFile, mimeOf, Picture, picturesAsText, picturesIn, prepare, prepareSound, prepareVideo, Slot, Sound, type SoundPlayer, soundPlayer, stopSounds, stopVideos, Video } from "./picture.ts";
+import { asText } from "./text.ts";
 import { Answer, c, editorTheme, selectTheme, SPINNER, tilde } from "./theme.ts";
 import { welcome } from "./welcome.ts";
 
@@ -71,8 +72,9 @@ interface Tab {
 	/** For a task tab: the task it shows, and how deep that task sits under its conversation. */
 	task?: number;
 	baseDepth: number;
-	/** Sub-agents and delegated tasks started from this tab, by task id. */
-	children: Map<number, { agent: string; kind: string; label: string; running: boolean; row: ChildRow; calls: Set<string> }>;
+	/** Only live children need call IDs. The agent picker also shows the last eight rows. */
+	children: Map<number, { row: ChildRow; calls: Set<string> }>;
+	recentChildren: ChildRow[];
 	doc: Doc;
 	scroll: ScrollView;
 	layout: VStack;
@@ -129,6 +131,7 @@ interface Tab {
 	left?: { at: number; list: Array<{ command: string; seconds: number; background?: boolean }> };
 	/** Keep polling for a few seconds after a turn ends, in case a leftover process finishes starting or its shell finishes exiting. */
 	programsWatchUntil?: number;
+	pollingPrograms?: boolean;
 	/** Files of the conversation's folder that the "@" list offered here: what a mention in a message is checked against. */
 	files: Set<string>;
 	/** When esc last stopped something here, how many typed messages were waiting then, and the tasks they became. */
@@ -186,6 +189,10 @@ class Doc extends Container {
 	asText: () => boolean = () => false;
 	/** The width it was last drawn at, for working out where something lies in it. */
 	width = 80;
+	override clear(): void {
+		for (const child of this.children) if (child instanceof Slot) child.close();
+		super.clear();
+	}
 	override render(width: number): readonly string[] {
 		this.width = width;
 		const lines = super.render(width);
@@ -248,7 +255,6 @@ export interface LinkSpan {
  * and every piece of the address points to the whole of it.
  */
 export function findLinks(lines: string[], width: number): LinkSpan[] {
-	const full = (l: string) => visibleWidth(l.replace(/\s+$/, "")) >= width - 2;
 	const out: LinkSpan[] = [];
 	for (let first = 0; first < lines.length; ) {
 		// One logical run: `first` and the lines it wraps into.
@@ -256,27 +262,34 @@ export function findLinks(lines: string[], width: number): LinkSpan[] {
 		let text = "";
 		let i = first;
 		for (; i < lines.length; i++) {
-			const line = lines[i].replace(/\s+$/, "");
+			const line = lines[i].trimEnd();
 			const pad = i === first ? 0 : line.length - line.replace(/^ +/, "").length;
 			parts.push({ line: i, start: text.length, pad, text: line.slice(pad) });
 			text += line.slice(pad);
-			if (!full(lines[i])) break;
+			if (visibleWidth(line) < width - 2) break;
 		}
+		let firstPart = 0;
 		for (const m of text.matchAll(/https?:\/\/[^\s<>"`]+/g)) {
 			let url = m[0];
+			let extraClosing: number | undefined;
 			while (url.length && (!URL_CHARS.test(url.at(-1)!) || /[.,;:!?'")\]]/.test(url.at(-1)!))) {
 				// Closing punctuation belongs to the sentence, unless the address itself opened the bracket.
-				if (url.at(-1) === ")" && url.split("(").length > url.split(")").length - 1) break;
+				if (url.at(-1) === ")") {
+					extraClosing ??= url.split(")").length - url.split("(").length;
+					if (extraClosing-- <= 0) break;
+				}
 				url = url.slice(0, -1);
 			}
 			if (url.length < 10) continue;
 			const end = m.index + url.length;
-			for (const part of parts) {
+			while (firstPart + 1 < parts.length && parts[firstPart + 1].start <= m.index) firstPart++;
+			for (let j = firstPart; j < parts.length && parts[j].start < end; j++) {
+				const part = parts[j];
 				const a = Math.max(m.index, part.start);
 				const z = Math.min(end, part.start + part.text.length);
 				if (a >= z) continue;
-				const before = " ".repeat(part.pad) + part.text.slice(0, a - part.start);
-				out.push({ line: part.line, from: visibleWidth(before), to: visibleWidth(before) + visibleWidth(part.text.slice(a - part.start, z - part.start)), url });
+				const from = part.pad + visibleWidth(part.text.slice(0, a - part.start));
+				out.push({ line: part.line, from, to: from + visibleWidth(part.text.slice(a - part.start, z - part.start)), url });
 			}
 		}
 		first = Math.min(i, lines.length - 1) + 1;
@@ -295,17 +308,27 @@ export function urlAt(lines: string[], y: number, x: number, width: number): str
  */
 class Linked implements Component {
 	inner: Component;
+	private cache?: { width: number; source: readonly string[]; lines: readonly string[] };
 	constructor(inner: Component) {
 		this.inner = inner;
 	}
 	invalidate(): void {
+		this.cache = undefined;
 		this.inner.invalidate();
 	}
 	handleMouse(e: any) {
 		return this.inner.handleMouse?.(e);
 	}
 	render(width: number): readonly string[] {
-		const lines = this.inner.render(width);
+		const source = this.inner.render(width);
+		// Text and Markdown reuse their line arrays until they change. Don't scan the entire
+		// conversation for links again on every spinner frame or streamed token.
+		if (this.cache?.source === source && this.cache.width === width) return this.cache.lines;
+		const lines = this.link(source, width);
+		this.cache = { width, source, lines };
+		return lines;
+	}
+	private link(lines: readonly string[], width: number): readonly string[] {
 		const spans = findLinks(lines.map((l) => stripTerminalSequences(l)), width);
 		if (!spans.length) return lines;
 		const out = [...lines];
@@ -372,11 +395,17 @@ export function searchItems(items: SelectItem[], query: string): SelectItem[] {
 	const words = query.toLowerCase().split(/\s+/).filter(Boolean);
 	if (!words.length) return items;
 	const text = (x: SelectItem) => `${x.label} ${x.description ?? ""}`.toLowerCase();
-	const hits = items.filter((x) => words.every((w) => text(x).includes(w)));
-	if (!hits.length) return fuzzyFilter(items, query, (x) => x.label);
-	// Names that start with the query, or have it right after a separator, come first.
-	const rank = (x: SelectItem) => (x.label.toLowerCase().startsWith(words[0]) ? 0 : new RegExp(`[/._ -]${words[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(x.label.toLowerCase()) ? 1 : 2);
-	return hits.map((x, i) => ({ x, i })).sort((p, q) => rank(p.x) - rank(q.x) || p.i - q.i).map((p) => p.x);
+	// Three buckets preserve the original order within a rank without sorting or rebuilding the pattern.
+	const afterSeparator = new RegExp(`[/._ -]${words[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
+	const ranked: SelectItem[][] = [[], [], []];
+	for (const item of items) {
+		const haystack = text(item);
+		if (!words.every((w) => haystack.includes(w))) continue;
+		const label = item.label.toLowerCase();
+		ranked[label.startsWith(words[0]) ? 0 : afterSeparator.test(label) ? 1 : 2].push(item);
+	}
+	const hits = ranked.flat();
+	return hits.length ? hits : fuzzyFilter(items, query, (x) => x.label);
 }
 
 /** A line of the conversation that does something when it is clicked. */
@@ -643,30 +672,6 @@ class WithMicrophone implements Component {
 const PEEK = 4;
 
 /**
- * What a text is not drawn with: a control sequence, a command of the terminal's own (its title,
- * its clipboard), the two characters an escape can be, a tab (spaces are drawn in its place), and
- * the control characters but a line break - among them a C1 control, such as a raw CSI.
- * A command of the terminal's own goes only with its end: one that never ends loses its first two
- * characters and nothing more, so that what follows it (the rest of a command the owner is asked
- * about) is still shown.
- */
-const NOT_TEXT = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][\s\S]*?(?:\x07|\x1b\\)|\x1b[P^_X][\s\S]*?\x1b\\|\x1b[@-Z\\-_]|\t|[\x00-\x09\x0b-\x1f\x7f\x80-\x9f]/g;
-/** A color: the one kind of sequence that cannot reach past the line it is on. */
-const COLOR = /^\x1b\[[0-9;]*m$/;
-
-/**
- * Somebody else's text drawn as text. A summary, an error, a tool's output, an event of another
- * machine: an escape sequence in it moves the cursor, clears the screen, or paints over the line
- * the owner is about to allow, and none of them is ours. Tabs become spaces, so that a table of a
- * tool's output keeps its shape.
- *
- * `styled`: the text is one this UI has colored itself already, as say() is given it, so a color
- * stays - it cannot leave its line - and everything else goes.
- */
-const asText = (text: unknown, styled = false): string =>
-	String(text ?? "").replace(NOT_TEXT, (what) => (what === "\t" ? "  " : styled && COLOR.test(what) ? what : ""));
-
-/**
  * What a model thought before it answered. While it thinks, its last few lines are shown. A click
  * opens all of it, and a click anywhere on it closes it again, so there is nothing small to find
  * after scrolling. A thought that was not opened becomes one line when the thinking ends.
@@ -749,7 +754,7 @@ interface WorkPart {
 	/** For a thought: the thought, which can be open by itself. */
 	thought?: Thought;
 	/** Words the agent wrote before it went on working: one line of them stands for all while the work is not open. */
-	brief?: () => string;
+	brief?: string;
 }
 
 /** What a line of a turn's work is: a line of one part of it, a line that opens and closes all of it, or nothing. */
@@ -810,7 +815,7 @@ class Work implements Component {
 	}
 
 	/** The first line: how many tool calls, of which tools, how many thoughts, what failed, how long it took. */
-	private head(): string {
+	private head(shown: boolean): string {
 		const calls = this.parts.filter((p) => p.tool);
 		const tools = new Map<string, number>();
 		for (const p of calls) tools.set(p.tool!, (tools.get(p.tool!) ?? 0) + 1);
@@ -828,8 +833,8 @@ class Work implements Component {
 		const failed = calls.filter((p) => p.failed).length;
 		const secs = Math.max(1, Math.round(this.ms / 1000));
 		const took = this.done ? ` · ${secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`}` : "";
-		const click = this.shown() ? "click here to close" : this.done ? "click to open" : "click to see all";
-		return ` ${c.gray(`${this.shown() ? "▾" : "▸"} ${what.join(" · ")}`)}${failed ? `${c.gray(" · ")}${c.red(`${failed} failed`)}` : ""}${c.gray(`${took} · ${click}`)}`;
+		const click = shown ? "click here to close" : this.done ? "click to open" : "click to see all";
+		return ` ${c.gray(`${shown ? "▾" : "▸"} ${what.join(" · ")}`)}${failed ? `${c.gray(" · ")}${c.red(`${failed} failed`)}` : ""}${c.gray(`${took} · ${click}`)}`;
 	}
 
 	render(width: number): readonly string[] {
@@ -842,17 +847,23 @@ class Work implements Component {
 			for (const l of this.parts.flatMap(all)) put(l.line, l.row);
 			return out;
 		}
-		put(truncateToWidth(this.head(), width), "toggle");
-		if (this.shown()) {
+		const shown = this.shown();
+		put(truncateToWidth(this.head(shown), width), "toggle");
+		if (shown) {
 			this.parts.forEach((part, i) => {
 				// Words are set apart from the lines around them, as they are in the conversation.
-				if (i && (part.brief || this.parts[i - 1].brief)) put("", undefined);
+				if (i && (part.brief !== undefined || this.parts[i - 1].brief !== undefined)) put("", undefined);
 				for (const l of all(part)) put(l.line, l.row);
 			});
 			if (out.length > TAIL + 1) put(` ${c.gray("▴ close")}`, "toggle");
-		} else if (!this.done) {
-			const lines = this.parts.flatMap((part) => (part.brief ? [{ line: truncateToWidth(` ${c.gray(part.brief())}`, width), row: "toggle" as WorkRow }] : all(part)));
-			const tail = this.mode() === "standard" ? lines.slice(-TAIL) : [];
+		} else if (!this.done && this.mode() === "standard") {
+			// Walk backwards only as far as the visible tail, not through every earlier tool and thought.
+			const tail: ReturnType<typeof all> = [];
+			for (let i = this.parts.length - 1; i >= 0 && tail.length < TAIL; i--) {
+				const part = this.parts[i];
+				if (part.brief !== undefined) tail.unshift({ line: truncateToWidth(` ${c.gray(part.brief)}`, width), row: "toggle" });
+				else tail.unshift(...all(part).slice(tail.length - TAIL));
+			}
 			// Not from the middle of something: a failed call's error without the call says little.
 			const whole = tail.findIndex((l) => l.row === "toggle" || !l.row || l.row.y === 0);
 			for (const l of tail.slice(Math.max(0, whole))) put(l.line, l.row);
@@ -1645,6 +1656,7 @@ export class PineTui {
 	private bypassWhenTainted = false;
 	private opts: TuiOptions;
 	private stopped = false;
+	private terminalStarted = false;
 	/** While the tabs of last time are being opened again. */
 	private restoring = false;
 	/** The pane beside a conversation: changes, files, tool output. */
@@ -1693,7 +1705,7 @@ export class PineTui {
 			client: this.client,
 			redraw: () => this.tui.requestRender(),
 			close: () => this.showCode(false),
-			target: () => (this.active?.kind === "chat" ? { agent: this.active.agent, session: this.active.session } : undefined),
+			target: () => (this.codeOpen && !this.stopped && this.active?.kind === "chat" ? { agent: this.active.agent, session: this.active.session } : undefined),
 			steps: () => (this.active?.kind === "chat" ? this.active.todo?.items : undefined),
 		});
 		this.defineCommands();
@@ -1741,9 +1753,13 @@ export class PineTui {
 
 	async start(): Promise<void> {
 		this.agents = await this.client.agents();
+		if (this.stopped) return;
 		void this.refreshSkills();
 		if (!this.agents.length) throw new Error("the daemon has no agents");
 		const first = this.agents.find((a) => a.main) ?? this.agents[0];
+		// Don't start accepting keys or events until a tab can take them.
+		const saved = await this.client.tabs().catch(() => ({ tabs: [] as Array<{ agent: string; session: string }>, active: 0, code: false, notify: true }));
+		if (this.stopped) return;
 		this.unsubscribe = this.client.subscribe(
 			(e) => this.onEvent(e),
 			(up) => {
@@ -1755,10 +1771,11 @@ export class PineTui {
 				this.tui.requestRender();
 			},
 		);
+		this.terminalStarted = true;
 		this.tui.start();
 		let lastQueuedSec = 0;
 		this.spinner = setInterval(() => {
-			if (this.tabs.some((t) => t.running.size || [...t.children.values()].some((x) => x.running))) {
+			if (this.tabs.some((t) => t.running.size || t.children.size)) {
 				this.frame++;
 				this.tui.requestRender();
 				return;
@@ -1777,13 +1794,16 @@ export class PineTui {
 		this.watching = setInterval(() => this.tickPrograms(), 3000);
 		this.watching.unref?.();
 		// The same tabs as last time, in the same order.
-		const saved = await this.client.tabs().catch(() => ({ tabs: [] as Array<{ agent: string; session: string }>, active: 0, code: false, notify: true }));
 		this.notify = saved.notify !== false;
 		const again = saved.tabs.filter((t) => this.agents.some((a) => a.id === t.agent));
 		this.restoring = true;
 		try {
 			if (!again.length) await this.openTab(first.id, "main");
-			for (const t of again) await this.openTab(t.agent, t.session);
+			for (const t of again) {
+				if (this.stopped) return;
+				await this.openTab(t.agent, t.session);
+			}
+			if (this.stopped) return;
 			const chats = this.tabs.filter((t) => t.kind === "chat");
 			if (again.length && chats[saved.active]) this.activate(chats[saved.active]);
 		} finally {
@@ -1835,14 +1855,21 @@ export class PineTui {
 		clearInterval(this.watching);
 		clearTimeout(this.noticeTimer);
 		// Leaving keeps every conversation as it is: the same tabs open again next time.
-		this.unsubscribe?.();
-		this.code.stop();
-		stopVideos();
-		stopSounds();
-		this.voice?.listening?.cancel();
-		if (this.mediaDir) fs.rmSync(this.mediaDir, { recursive: true, force: true });
-		this.tui.stop();
-		await this.opts.onQuit?.();
+		try {
+			this.unsubscribe?.();
+			this.code.stop();
+			stopVideos();
+			stopSounds();
+			this.endDictating();
+		} finally {
+			// A locked temporary file must never strand the terminal in raw mode or keep the daemon alive.
+			try {
+				if (this.terminalStarted) this.tui.stop();
+			} finally {
+				if (this.mediaDir) await fs.promises.rm(this.mediaDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+				await this.opts.onQuit?.();
+			}
+		}
 	}
 
 	/**
@@ -1878,7 +1905,7 @@ export class PineTui {
 				{ component: body, basis: 0, grow: 1, shrink: 1, minSize: 1 },
 				{ component: this.dock, basis: "auto", grow: 0, shrink: 1, minSize: 1 },
 			]),
-			roots: new Set(), running: new Set(), queued: new Map(), awaiting: [], blocks: new Map(), thoughts: new Map(), tools: new Map(), streamed: new Map(), approvals: new Map(), baseDepth: 0, children: new Map(),
+			roots: new Set(), running: new Set(), queued: new Map(), awaiting: [], blocks: new Map(), thoughts: new Map(), tools: new Map(), streamed: new Map(), approvals: new Map(), baseDepth: 0, children: new Map(), recentChildren: [],
 			unread: false, startedAt: 0, toolCalls: 0, tokens: { input: 0, output: 0, cached: 0 }, thinking: false, lines: [], attachments: [], pauseNoted: false, files: new Set(),
 		};
 		this.tabs.push(tab);
@@ -1887,15 +1914,18 @@ export class PineTui {
 
 	/** `front: false` opens it behind the tab the owner is in, marked as having something new. */
 	async openTab(agent: string, session: string, front = true): Promise<void> {
+		if (!this.agents.some((a) => a.id === agent)) this.agents = await this.client.agents().catch(() => this.agents);
+		if (this.stopped) return;
 		const existing = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
 		if (existing) return front ? this.activate(existing) : undefined;
-		if (!this.agents.some((a) => a.id === agent)) this.agents = await this.client.agents().catch(() => this.agents);
 		if (!this.agents.some((a) => a.id === agent)) return this.flash(`there is no agent called ${agent}`);
 		const tab = this.newTab("chat", agent, session);
 		if (front) this.activate(tab);
-		else tab.unread = true;
-		this.saveTabs();
-		void this.refreshPins();
+		else {
+			tab.unread = true;
+			this.saveTabs();
+		}
+		if (!this.restoring) void this.refreshPins();
 		const info = this.agents.find((a) => a.id === agent);
 		const [folder, model, reasoning, mode, worktree, goal, swarm] = await Promise.all([
 			this.client.folder(agent, session).catch(() => undefined),
@@ -1906,6 +1936,7 @@ export class PineTui {
 			this.client.goal(agent, session).catch(() => undefined),
 			this.client.swarm(agent, session).catch(() => undefined),
 		]);
+		if (this.stopped || !this.tabs.includes(tab)) return;
 		if (tab.folder === undefined) tab.folder = folder?.folder;
 		if (tab.model === undefined) tab.model = model?.override;
 		if (tab.reasoning === undefined) tab.reasoning = reasoning?.override;
@@ -1916,6 +1947,7 @@ export class PineTui {
 		this.say(tab, c.gray(`${c.bold(agent)}${info?.description ? ` · ${info.description}` : ""}\nsession ${session} · model ${this.modelOf(tab) ?? "?"}${tab.folder ? ` · works in ${tilde(tab.folder)}` : ""}${tab.worktree ? ` (worktree ${tab.worktree.branch} of ${tab.worktree.base})` : ""} · type a message, / for commands, or click the bar below`));
 		try {
 			const history = (await this.client.history(agent, session)).filter((t) => isConversationTurn(t)).reverse();
+			if (this.stopped || !this.tabs.includes(tab)) return;
 			// The main agent's main conversation begins with pine's welcome while nothing was said in it: in a terminal it
 			// would stand between the line above and what was said, every time. pine's home is where the main agent's
 			// folder lies (agents/main/workspace).
@@ -1948,6 +1980,9 @@ export class PineTui {
 		} catch (e) {
 			return this.flash(`task #${id}: ${errText(e)}`);
 		}
+		if (this.stopped) return;
+		const opened = this.tabs.find((t) => t.kind === "task" && t.task === id);
+		if (opened) return this.activate(opened);
 		const { task, entries } = data;
 		const tab = this.newTab("task", task.agent, task.session);
 		tab.task = id;
@@ -2033,23 +2068,36 @@ export class PineTui {
 		if (ended.length && say) this.flash(`closed ${tab.agent}·${tab.session}: the subscription${ended.length === 1 ? "" : "s"} to ${ended.join(", ")} ended with it`, 6000);
 	}
 
+	private dropTab(tab: Tab): void {
+		const i = this.tabs.indexOf(tab);
+		if (i < 0) return;
+		this.tabs.splice(i, 1);
+		tab.doc.clear();
+		if (tab.kind === "chat") this.code.forget(tab, true);
+	}
+
 	private closeTab(tab: Tab): void {
 		if (this.tabs.length === 1) return this.flash("the last tab stays open; /quit leaves");
 		const i = this.tabs.indexOf(tab);
-		this.tabs.splice(i, 1);
+		if (i < 0) return;
+		this.dropTab(tab);
 		void this.endLocal(tab);
 		if (this.active === tab) this.activate(this.tabs[Math.max(0, i - 1)]);
-		else this.tui.requestRender();
-		this.saveTabs();
+		else {
+			this.tui.requestRender();
+			this.saveTabs();
+		}
 	}
 
 	// ---- the code pane and the folder of a conversation -------------------------------------------
 
 	/** Open or close the pane beside the conversation, optionally on one of its views. */
-	private showCode(open: boolean, view?: PaneView): void {
+	private showCode(open: boolean, view?: PaneView | "turn" | { file: string }): void {
 		this.codeOpen = open;
-		if (open) this.code.show(view);
-		if (open && this.code.view === "running") void this.pollPrograms();
+		if (!open) this.code.stop();
+		else if (view === "turn") this.code.showTurn();
+		else if (typeof view === "object") this.code.showFile(view.file);
+		else this.code.show(view);
 		// Pictures change between real ones and text with the pane; what was drawn is drawn anew.
 		for (const t of this.tabs) t.doc.invalidate();
 		this.tui.requestRender(true);
@@ -2153,6 +2201,7 @@ export class PineTui {
 	 * does is opened again; otherwise the main agent gets a new conversation named after the folder.
 	 */
 	async openFolder(dir: string, worktree?: string | true): Promise<void> {
+		if (this.stopped) return;
 		const agent = (this.agents.find((a) => a.main) ?? this.agents[0]).id;
 		// A folder of another machine is that machine's to find: it is passed on as it was written.
 		let full = this.opts.remote ? dir.replace(/(.)\/+$/, "$1") : path.resolve(expandHome(dir));
@@ -2164,17 +2213,19 @@ export class PineTui {
 			}
 		}
 		const used = await this.client.folders(agent).catch(() => [] as Array<{ session: string; folder: string }>);
+		if (this.stopped) return;
 		const have = used.find((u) => u.folder === full);
 		// In a worktree it is always a new conversation: one of its own, beside the others in that folder.
 		if (have && !worktree) return this.openTab(agent, have.session);
 		const taken = new Set(["main", ...used.map((u) => u.session), ...(await this.client.sessions(agent).catch(() => [] as Conversation[])).map((x) => x.session)]);
+		if (this.stopped) return;
 		let tick = Date.now();
 		let name = `s${tick.toString(36)}`;
 		while (taken.has(name)) name = `s${(++tick).toString(36)}`;
 		let made: Awaited<ReturnType<Client["makeWorktree"]>> | undefined;
 		try {
 			await this.client.setFolder(agent, name, full);
-			if (worktree) made = await this.client.makeWorktree(agent, name, typeof worktree === "string" ? worktree : undefined);
+			if (worktree && !this.stopped) made = await this.client.makeWorktree(agent, name, typeof worktree === "string" ? worktree : undefined);
 		} catch (e) {
 			return void this.say(this.active, c.red(`${tilde(full)} was not opened${worktree ? " in a worktree" : ""}: ${errText(e)}`));
 		}
@@ -2273,7 +2324,7 @@ export class PineTui {
 		shown.pop();
 		if (shown.at(-1) instanceof Spacer) shown.pop();
 		// A model's text on one line: nothing in it may move the cursor or color the screen.
-		this.work(tab).add({ component: last, brief: () => short(oneLine(stripTerminalSequences(unfolded(said.block.text)).replace(/[\x00-\x1f\x7f\x80-\x9f]/g, " ")), 160) });
+		this.work(tab).add({ component: last, brief: short(oneLine(stripTerminalSequences(unfolded(said.block.text)).replace(/[\x00-\x1f\x7f\x80-\x9f]/g, " ")), 160) });
 	}
 
 	/** The turn is over: its work becomes one line, unless somebody opened it. */
@@ -2308,11 +2359,14 @@ export class PineTui {
 	/** Ask what the commands of the conversation in front left running. Quietly: a daemon that does not answer changes nothing. */
 	private async pollPrograms(): Promise<void> {
 		const t = this.active;
-		if (this.stopped || !t || t.kind !== "chat") return;
+		if (this.stopped || !t || t.kind !== "chat" || t.pollingPrograms) return;
+		t.pollingPrograms = true;
 		const list = await this.client.programs(t.agent, t.session).catch(() => undefined);
-		if (!list) return;
+		t.pollingPrograms = false;
+		if (!list || this.stopped) return;
 		const had = t.left?.list.length ?? 0;
 		t.left = { at: Date.now(), list };
+		if (t === this.active && this.codeOpen) this.code.programs(list);
 		if (list.length || had) this.tui.requestRender();
 	}
 
@@ -2354,13 +2408,16 @@ export class PineTui {
 	private async fill(slot: Slot, name: string, load: () => Promise<{ mime: string; bytes: Buffer } | undefined>, missing?: string, autoplay: () => boolean = () => true): Promise<void> {
 		try {
 			const got = await load();
+			if (this.stopped || slot.closed) return;
 			if (got?.mime.startsWith("video/")) {
 				const video = await this.video(this.keepVideo(got.bytes, got.mime, name), name);
+				if (this.stopped || slot.closed) return;
 				slot.inner = video;
 				if (autoplay()) video.play();
 			} else if (got?.mime.startsWith("audio/")) {
 				// A sound that arrives while you are looking is played, like a video; one from earlier waits for a click.
 				const sound = new Sound(await prepareSound(this.keepVideo(got.bytes, got.mime, name), name), this.opts.soundPlayer ?? soundPlayer(), () => this.tui.requestRender(), (f) => (this.opts.openFile ?? openInSystem)(f));
+				if (this.stopped || slot.closed) return;
 				slot.inner = sound;
 				if (autoplay()) sound.play();
 			}
@@ -2445,6 +2502,21 @@ export class PineTui {
 		if (speed.read || speed.write) tab.speed = speed;
 	}
 
+	/** Nothing from the discarded history should answer a key, show as running, or be copied. */
+	private clearHistory(tab: Tab): void {
+		tab.doc.clear();
+		for (const live of [tab.roots, tab.running, tab.queued, tab.blocks, tab.thoughts, tab.tools, tab.streamed, tab.children]) live.clear();
+		tab.recentChildren = [];
+		tab.awaiting = [];
+		tab.thinking = false;
+		tab.thought = undefined;
+		tab.asks = undefined;
+		tab.todo = undefined;
+		tab.lastAnswer = undefined;
+		tab.speed = undefined;
+		this.endWork(tab);
+	}
+
 	/**
 	 * /undo and /redo. The daemon does it; here the conversation is shown anew, since the lines on
 	 * screen are not its history any more, with what happened said below it. After an undo the
@@ -2454,15 +2526,11 @@ export class PineTui {
 		const tab = this.active;
 		if (tab.kind !== "chat") return this.flash("switch to a conversation tab first");
 		const r = redo ? await this.client.redo(tab.agent, tab.session) : await this.client.undo(tab.agent, tab.session);
-		tab.doc.clear();
-		for (const live of [tab.roots, tab.running, tab.queued, tab.blocks, tab.thoughts, tab.tools, tab.streamed, tab.children]) live.clear();
-		tab.awaiting = [];
-		tab.thinking = false;
-		this.endWork(tab);
+		this.clearHistory(tab);
 		const history = (await this.client.history(tab.agent, tab.session).catch(() => [] as Task[])).filter((t) => isConversationTurn(t)).reverse();
 		if (history.length) this.say(tab, c.gray(`── earlier in this session (${history.length}) ──`));
-		tab.asks = undefined;
 		this.renderHistory(tab, history);
+		this.takeStats(tab, history.at(-1)?.meta?.stats);
 		this.say(tab, redo ? redoText(r) : undoText(r));
 		if (!redo && tab === this.active) this.editor.setText(r.prompt);
 		tab.scroll.scrollToEnd();
@@ -2633,7 +2701,8 @@ export class PineTui {
 		try {
 			command = await tools.program();
 		} catch (e) {
-			if (this.voice === mine) this.voice = undefined;
+			if (this.voice !== mine) return;
+			this.voice = undefined;
 			return this.flash(errText(e), 15_000);
 		}
 		// Given up (esc) while the helper was being built.
@@ -2649,6 +2718,7 @@ export class PineTui {
 		patience.unref?.();
 		mine.listening = new Listening(command, this.voiceLanguage, {
 			ready: () => {
+				clearTimeout(patience);
 				if (mine.state === "starting") mine.state = "listening";
 				mine.fetching = false;
 				this.tui.requestRender();
@@ -2663,6 +2733,7 @@ export class PineTui {
 				this.tui.requestRender();
 			},
 			done: (text, error) => {
+				clearTimeout(patience);
 				if (this.voice !== mine) return;
 				this.voice = undefined;
 				this.editor.setText(text ? lead + text : before);
@@ -2807,7 +2878,12 @@ export class PineTui {
 			// Played from where it lies; nothing is copied.
 			const slot = new Slot();
 			tab.doc.addChild(slot);
-			void this.video(f.path, f.name).then((v) => ((slot.inner = v), this.active === tab && v.play(), this.tui.requestRender())).catch(() => {});
+			void this.video(f.path, f.name).then((v) => {
+				if (this.stopped || slot.closed) return;
+				slot.inner = v;
+				if (this.active === tab) v.play();
+				this.tui.requestRender();
+			}).catch(() => {});
 		}
 		tab.awaiting.push(text);
 		const titleKey = `${tab.agent}:${tab.session}`;
@@ -2871,7 +2947,7 @@ export class PineTui {
 
 	private async pickAgent(): Promise<void> {
 		// Below the agents: what this conversation has started, so a sub-agent can be found and looked at.
-		const helpers = [...this.active.children].reverse().slice(0, 8).map(([id, x]) => ({ value: `task:${id}`, label: `↳ #${id} ${childKind(x.kind)}`, description: `${x.running ? "running" : "finished"} · ${x.agent} · ${x.label}` }));
+		const helpers = this.active.recentChildren.map((x) => ({ value: `task:${x.task}`, label: `↳ #${x.task} ${childKind(x.kind)}`, description: `${x.running ? "running" : "finished"} · ${x.agent} · ${short(x.label, 60)}` }));
 		// Asked anew each time: the main agent can create agents while pine runs.
 		this.agents = await this.client.agents().catch(() => this.agents);
 		const id = await this.pick("Agent", [...this.agents.map((a) => ({ value: a.id, label: a.id, description: a.description || a.model })), ...helpers], this.active.agent);
@@ -2881,8 +2957,9 @@ export class PineTui {
 
 	/** What a tab shows after its conversation was reset: nothing of what was said. */
 	private freshen(t: Tab): void {
-		t.doc.clear();
-		t.roots.clear();
+		this.clearHistory(t);
+		t.files.clear();
+		this.code.forget(t);
 		t.context = undefined;
 		t.cost = undefined;
 		t.cacheShare = undefined;
@@ -2936,7 +3013,7 @@ export class PineTui {
 				// A tab that showed it has nothing left to show. (pine says so to every UI, this one too: the tabs
 				// may have followed that already.)
 				const showing = this.tabs.filter((x) => x.kind === "chat" && x.agent === agent && x.session === conv.session);
-				for (const tab of showing) this.tabs.splice(this.tabs.indexOf(tab), 1);
+				for (const tab of showing) this.dropTab(tab);
 				if (inFront) {
 					close();
 					const moved = this.tabs.includes(this.active);
@@ -3105,6 +3182,7 @@ export class PineTui {
 			const [copy, ...args] = process.platform === "darwin" ? ["pbcopy"] : process.env.WAYLAND_DISPLAY ? ["wl-copy"] : ["xclip", "-selection", "clipboard"];
 			const child = spawn(copy, args, { stdio: ["pipe", "ignore", "ignore"] });
 			child.on("error", (e) => resolve(e.message));
+			child.stdin.on("error", (e) => resolve(e.message));
 			child.on("close", (code) => resolve(code === 0 ? true : `copy failed (${code})`));
 			child.stdin.end(text);
 		});
@@ -3370,7 +3448,7 @@ export class PineTui {
 					if (word && word !== "off" && word !== "turn" && !PANE_VIEWS.includes(word as PaneView)) return this.flash("usage: /code [changes|turn|files|output|running|board|off]");
 					if (this.active.kind !== "chat") return this.flash("switch to a conversation tab first");
 					// What the last message changed: the changes view, counted from before that message.
-					if (word === "turn") return this.showCode(true), this.code.showTurn();
+					if (word === "turn") return this.showCode(true, "turn");
 					// Without a word it opens and closes, like the button and ctrl+g.
 					this.showCode(word ? word !== "off" : !this.codeOpen, word && word !== "off" ? (word as PaneView) : undefined);
 				},
@@ -3840,8 +3918,7 @@ export class PineTui {
 		// Agent opened a file in the side pane (`open_file` tool).
 		if (e.topic === "pine/file") {
 			if (typeof p.file === "string" && p.file && this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session) {
-				this.showCode(true);
-				this.code.showFile(p.file);
+				this.showCode(true, { file: p.file });
 			}
 			return;
 		}
@@ -4003,7 +4080,7 @@ export class PineTui {
 			void this.refreshPins();
 		} else if (p.change === "remove") {
 			// A tab that showed it has nothing left to show.
-			for (const t of showing) this.tabs.splice(this.tabs.indexOf(t), 1);
+			for (const t of showing) this.dropTab(t);
 			if (!this.tabs.length) await this.openTab(agent, "main");
 			else if (showing.includes(this.active)) this.activate(this.tabs[0]);
 			if (showing.length) this.saveTabs();
@@ -4101,8 +4178,11 @@ export class PineTui {
 					break;
 				}
 				const label = short(oneLine(asText(p.label ?? p.prompt ?? "")), 80);
-				const row = new ChildRow(p.task, asText(p.agent), p.kind, label, depth, () => void this.openTask(p.task));
-				tab.children.set(p.task, { agent: p.agent, kind: p.kind, label: short(label, 60), running: true, row, calls: new Set() });
+				const id = p.task;
+				const row = new ChildRow(id, asText(p.agent), p.kind, label, depth, () => void this.openTask(id));
+				tab.children.set(id, { row, calls: new Set() });
+				tab.recentChildren.unshift(row);
+				if (tab.recentChildren.length > 8) tab.recentChildren.pop();
 				this.did(tab, row, { child: true });
 				break;
 			}
@@ -4221,14 +4301,14 @@ export class PineTui {
 						: asText(`${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`);
 					const status = p.status === "done" ? "done" : p.status === "cancelled" ? "cancelled" : "failed";
 					if (child) {
-						child.running = false;
+						tab.children.delete(p.task);
 						child.row.finish(status, how, n);
 					} else {
 						const row = new ChildRow(p.task, asText(p.agent), p.kind ?? "task", "", depth, () => void this.openTask(p.task));
 						row.finish(status, how, n);
 						this.did(tab, row, { child: true });
 					}
-					if (!tab.running.size && ![...tab.children.values()].some((x) => x.running)) this.endWork(tab);
+					if (!tab.running.size && !tab.children.size) this.endWork(tab);
 					break;
 				}
 				const block = tab.blocks.get(p.task);
@@ -4431,7 +4511,7 @@ export class PineTui {
 		}
 		else if (t.running.size) {
 			const secs = Math.max(0, Math.round((Date.now() - t.startedAt) / 1000));
-			const helpers = [...t.children.values()].filter((x) => x.running).length;
+			const helpers = t.children.size;
 			const steps = t.todo?.items.length ? [`step ${Math.min(t.todo.items.length, t.todo.items.filter((x) => x.status === "done").length + 1)} of ${t.todo.items.length}`] : [];
 			const parts = [t.thinking ? "thinking" : "working", `${secs}s`, ...steps, ...(t.toolCalls ? [`${t.toolCalls} tool call${t.toolCalls === 1 ? "" : "s"}`] : []), ...(helpers ? [`${helpers} sub-task${helpers === 1 ? "" : "s"} running`] : []), ...(t.tokens.output ? [`${t.tokens.input + t.tokens.cached}↑${t.tokens.cached ? ` (${Math.round((100 * t.tokens.cached) / (t.tokens.input + t.tokens.cached))}% cached)` : ""} ${t.tokens.output}↓`] : []), ...(speedText(t.speed) ? [speedText(t.speed)] : []), "esc to stop"];
 			// A goal: which round this is, so that work that goes on by itself is seen to.
@@ -4450,8 +4530,8 @@ export class PineTui {
 		} else if (t.goal?.status === "active") line = c.gray(`◎ goal · round ${t.goal.round} of ${t.goal.until} · checking whether it is met · esc to pause`);
 		// A swarm between two turns of its lead: pine looks at the board, or has the answer checked.
 		else if (t.swarm?.status === "active") line = c.gray(`◎ swarm · round ${t.swarm.round} of ${t.swarm.until} · ${t.swarm.checking ? "checking the answer" : "looking at the board"} · esc to pause`);
-		else if ([...t.children.values()].some((x) => x.running)) {
-			const helpers = [...t.children.values()].filter((x) => x.running).length;
+		else if (t.children.size) {
+			const helpers = t.children.size;
 			line = `${c.yellow(SPINNER[this.frame % SPINNER.length])} ${c.gray(`${helpers} sub-task${helpers === 1 ? "" : "s"} running`)}`;
 		}
 		// The agent's turn is over, and a command of its goes on: without a word that looks like a hang.
@@ -4524,7 +4604,7 @@ function chooseFolder(): Promise<string | undefined> {
 	return new Promise((resolve) => {
 		const child = spawn("/usr/bin/osascript", ["-e", 'POSIX path of (choose folder with prompt "A folder for this conversation")'], { stdio: ["ignore", "pipe", "ignore"] });
 		let out = "";
-		child.stdout.on("data", (d) => (out += d));
+		child.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
 		child.on("error", () => resolve(undefined));
 		child.on("close", (code) => resolve(code === 0 && out.trim() ? out.trim() : undefined));
 	});

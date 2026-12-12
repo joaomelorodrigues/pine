@@ -369,7 +369,7 @@ function previewServer(service: Service, nonce: string): Plugin {
 					res.write(": open\n\n");
 					const stream = new AbortController();
 					streams.add(stream);
-					req.once("close", () => (stream.abort(), streams.delete(stream)));
+					res.once("close", () => (stream.abort(), streams.delete(stream)));
 					followEvents(service, stream.signal, {
 						batch: (events) => res.write(`data: ${JSON.stringify(events)}\n\n`),
 						connection: (up) => res.write(`event: connection\ndata: ${up}\n\n`),
@@ -383,7 +383,10 @@ function previewServer(service: Service, nonce: string): Plugin {
 					return json(res, 200, { folder });
 				}
 				if (route.startsWith("/media/")) {
-					const media = await mediaFromDaemon(service, req.method ?? "GET", route.slice("/media".length), url.search, req.headers.range);
+					const abort = new AbortController();
+					res.once("close", () => abort.abort());
+					const media = await mediaFromDaemon(service, req.method ?? "GET", route.slice("/media".length), url.search, req.headers.range, abort.signal);
+					if (res.destroyed) return;
 					res.writeHead(media.status, Object.fromEntries(media.headers));
 					// The daemon can drop the answer halfway: that ends this one response, not the preview.
 					if (media.body) await pipeline(Readable.fromWeb(media.body as any), res).catch(() => res.destroy());

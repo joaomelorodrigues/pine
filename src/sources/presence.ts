@@ -9,7 +9,7 @@ import { isPrivateAddress } from "../net.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { parseDuration } from "../util.ts";
-import { capped, clip } from "../watching.ts";
+import { capped, clip, pause } from "../watching.ts";
 
 /**
  * Who is on the owner's own network: reports when a device joins it and when it has left.
@@ -196,9 +196,9 @@ const first = (...files: string[]) => files.find((f) => fs.existsSync(f));
 const onNetwork = () => Object.values(os.networkInterfaces()).some((list) => (list ?? []).some((a) => !a.internal && own(a.address)));
 
 /** Whether anything is at this address right now: it answers a ping, or it answers a connection, be it with a no. */
-export function answers(ip: string): Promise<boolean> {
+export function answers(ip: string, signal?: AbortSignal): Promise<boolean> {
 	// Never anything but an address goes to a program or a socket.
-	if (!net.isIP(ip)) return Promise.resolve(false);
+	if (!net.isIP(ip) || signal?.aborted) return Promise.resolve(false);
 	return new Promise((resolve) => {
 		let open = PORTS.length + 1;
 		let done = false;
@@ -207,14 +207,17 @@ export function answers(ip: string): Promise<boolean> {
 			if (done || (!yes && --open > 0)) return;
 			done = true;
 			clearTimeout(timer);
+			signal?.removeEventListener("abort", stop);
 			for (const s of socks) s.destroy();
 			child?.kill("SIGKILL");
 			resolve(yes);
 		};
-		const timer = setTimeout(() => {
+		const stop = () => {
 			open = 1;
 			say(false);
-		}, timing.probeMs);
+		};
+		const timer = setTimeout(stop, timing.probeMs);
+		signal?.addEventListener("abort", stop, { once: true });
 		const v6 = net.isIPv6(ip);
 		const ping = v6 && process.platform === "darwin" ? first("/sbin/ping6") : first("/sbin/ping", "/bin/ping", "/usr/bin/ping", "/usr/sbin/ping");
 		const child = ping ? execFile(ping, ["-c", "1", "-n", ip], { timeout: timing.probeMs + 200 }, (err) => say(!err)) : undefined;
@@ -347,8 +350,9 @@ export default async function presence(source: SourceApi): Promise<void> {
 			const child = spawn(DNSSD, ["-B", service, "local."], { stdio: ["ignore", "pipe", "ignore"] });
 			children.add(child);
 			let rest = "";
-			child.stdout!.on("data", (d: Buffer) => {
-				rest += d.toString("utf8");
+			child.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
+				if (stopped) return;
+				rest += chunk;
 				const all = rest.split("\n");
 				rest = (all.pop() ?? "").slice(-2000);
 				for (const line of all) {
@@ -444,44 +448,42 @@ export default async function presence(source: SourceApi): Promise<void> {
 					}
 					if (!own(ip)) throw new Error(`${h.name}: that name leads to an address that is not on your own network`);
 				}
-				return { h, ip, there: await (standIn.answers ?? answers)(ip) };
+				return { h, ip, there: await (standIn.answers ?? answers)(ip, signal) };
 			}),
 		);
+		if (signal.aborted) return;
 		if (sock) {
 			blocked = false;
 			const ask = dnsQuery(services.map((s) => `${s}.local`), !shared);
 			await new Promise<void>((resolve) => sock!.send(ask, MDNS, GROUP, (e) => (e && (blocked = true), resolve())));
 		}
 		// The system's browser says what there is as soon as it runs; the first look gives it a moment to.
-		if (sock || (browsing && quiet)) {
-			await new Promise<void>((resolve) => {
-				const t = setTimeout(resolve, timing.listenMs);
-				signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
-			});
-		}
+		if (sock || (browsing && quiet)) await pause(timing.listenMs, signal);
 		if (signal.aborted) return;
 		// Nobody answers and this computer has no network: that says nothing about who is at home.
 		if (hosts.length && !found.some((f) => f.there) && !onNetwork()) throw new Error("this computer is not on a local network right now");
 		const now = Date.now();
 		for (const f of found) report(track.sight(`host:${f.h.name}`, f.there, now, quiet || !track.state[`host:${f.h.name}`], { name: f.h.name, address: f.ip ?? (net.isIP(f.h.address) ? f.h.address : undefined) }));
 		// Asked, and the question never left this computer: who is there is not known, which is not the same as nobody.
-		const deaf = Boolean(sock) && blocked && ![...heard.values()].some((h) => h.at >= began);
+		const deaf = blocked && ![...heard.values()].some((h) => h.at >= began);
 		if (services.length && !deaf) {
-			for (const key of new Set([...held.keys(), ...heard.keys(), ...Object.keys(track.state).filter((k) => k.startsWith("service:"))])) {
+			const known = Object.keys(track.state).filter((k) => k.startsWith("service:"));
+			let count = known.length;
+			for (const key of new Set([...known, ...held.keys(), ...heard.keys()])) {
 				const h = heard.get(key);
 				const b = held.get(key);
 				const k = track.state[key];
+				// Don't report new arrivals we have no room to remember: they'd arrive again every poll.
+				if (!k && count >= 250) continue;
 				// Held by the system's browser, or heard since the look before this one began: an announcement between two looks counts.
 				report(track.sight(key, Boolean(b || (h && h.at >= before)), now, quiet, b ? { name: b.name, service: b.service } : h ? { name: h.name, service: h.service, address: h.address } : { name: k.name, service: k.service, address: k.address }));
+				if (!k && track.state[key]) count++;
 			}
 			for (const [key, h] of heard) if (h.at < began) heard.delete(key);
-			// Devices of a kind come and go; prune gone entries first, then hard-cap total service entries so kv stays bounded.
-			const gone = Object.entries(track.state).filter(([k, v]) => k.startsWith("service:") && !v.there).sort((a, b) => (a[1].last ?? 0) - (b[1].last ?? 0));
-			for (const [k] of gone.slice(0, Math.max(0, Object.keys(track.state).length - 200))) delete track.state[k];
-			const svcEntries = Object.entries(track.state).filter(([k]) => k.startsWith("service:"));
-			if (svcEntries.length > 250) {
-				svcEntries.sort((a, b) => (a[1].last ?? 0) - (b[1].last ?? 0));
-				for (const [k] of svcEntries.slice(0, svcEntries.length - 250)) delete track.state[k];
+			// Make room for new services by forgetting the oldest departures first.
+			if (count > 200) {
+				const gone = known.filter((k) => !track.state[k].there).sort((a, b) => (track.state[a].last ?? 0) - (track.state[b].last ?? 0));
+				for (const k of gone.slice(0, count - 200)) delete track.state[k];
 			}
 		}
 		before = began;

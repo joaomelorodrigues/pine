@@ -3,7 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { silent } from "./silent.ts";
 import type { AskedQuestion, PineEvent, PublishOptions, Task, TaskStatus, Trust } from "./types.ts";
-import { errText, promptTopic, topicMatches, type Logger } from "./util.ts";
+import { errText, matchesAny, promptTopic, topicMatches, type Logger } from "./util.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS events (
@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status, id);
 CREATE INDEX IF NOT EXISTS tasks_agent_session ON tasks(agent, session, id);
+CREATE INDEX IF NOT EXISTS tasks_messages ON tasks(agent, session, id)
+  WHERE parent IS NULL AND (kind = 'prompt' OR (kind = 'event' AND reply IS NOT NULL));
 CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent);
 CREATE TABLE IF NOT EXISTS questions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, task INTEGER NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open',
@@ -93,7 +95,7 @@ export class Bus {
 	private log: Logger;
 	private insertStmt: ReturnType<DatabaseSync["prepare"]>;
 	private getStmt: ReturnType<DatabaseSync["prepare"]>;
-	private subs = new Set<{ pattern: string; handler: Handler; name: string }>();
+	private subs = new Set<{ patterns: string[]; handler: Handler; name: string }>();
 	private pending = new Set<Promise<void>>();
 	private nextSeq = 0;
 	/** Applied to every payload before it is stored or delivered. */
@@ -169,7 +171,7 @@ export class Bus {
 			event.id = Number(r.lastInsertRowid);
 		}
 		for (const sub of this.subs) {
-			if (!topicMatches(sub.pattern, topic)) continue;
+			if (!matchesAny(sub.patterns, topic)) continue;
 			const p = Promise.resolve()
 				.then(() => sub.handler(event))
 				.catch((e) => this.log.error(`subscriber ${sub.name} failed on ${topic}`, errText(e)))
@@ -181,11 +183,10 @@ export class Bus {
 
 	/** Handlers run asynchronously after publish() returns; a throwing handler is logged, never rethrown. */
 	subscribe(pattern: string | string[], handler: Handler, name = "anonymous"): () => void {
-		const entries = (Array.isArray(pattern) ? pattern : [pattern]).map((p) => ({ pattern: p, handler, name }));
-		for (const e of entries) this.subs.add(e);
-		return () => {
-			for (const e of entries) this.subs.delete(e);
-		};
+		// Each subscription runs once, even if several of its patterns match.
+		const sub = { patterns: Array.isArray(pattern) ? [...pattern] : [pattern], handler, name };
+		this.subs.add(sub);
+		return () => void this.subs.delete(sub);
 	}
 
 	/** Resolve with the next event matching `pattern` (and `filter`), or reject after `timeoutMs`. */
@@ -195,11 +196,18 @@ export class Bus {
 				off();
 				reject(new Error(`no event on ${pattern} within ${timeoutMs} ms`));
 			}, timeoutMs);
+			let settled = false;
 			const off = this.subscribe(pattern, (e) => {
-				if (!filter(e)) return;
+				if (settled) return;
+				try {
+					if (!filter(e)) return;
+					resolve(e);
+				} catch (err) {
+					reject(err);
+				}
+				settled = true;
 				clearTimeout(timer);
 				off();
-				resolve(e);
 			});
 		});
 	}
@@ -240,9 +248,9 @@ export class Bus {
 		}
 		const asc = q.after !== undefined || q.trace !== undefined;
 		const tail = `${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id ${asc ? "ASC" : "DESC"}`;
-		const pattern = q.topic && /[+#]/.test(q.topic) ? q.topic : undefined;
+		const pattern = q.topic && q.topic !== "#" && /[+#]/.test(q.topic) ? q.topic : undefined;
 		let events: PineEvent[];
-		if (!pattern && !q.allowTopic && !q.allow) events = this.db.prepare(`${cte}SELECT * FROM events${tail} LIMIT ?`).all(...args, limit).map((r) => this.fromRow(r));
+		if (!pattern && !q.allowTopic && !q.allow) events = Array.from(this.db.prepare(`${cte}SELECT * FROM events${tail} LIMIT ?`).iterate(...args, limit), (r) => this.fromRow(r));
 		else {
 			// No fixed scan window: rows that do not match are skipped, however many there are, and
 			// only their id and topic are read; payloads are loaded only for matching rows.
@@ -265,7 +273,8 @@ export class Bus {
 
 	/** The first and last id stored, or `undefined` when nothing is. */
 	bounds(): { min: number; max: number } | undefined {
-		const r = this.db.prepare("SELECT min(id) AS min, max(id) AS max FROM events").get() as { min: number | null; max: number | null } | undefined;
+		// SQLite scans the whole log for min and max in one aggregate. Read the two ends separately.
+		const r = this.db.prepare("SELECT (SELECT min(id) FROM events) AS min, (SELECT max(id) FROM events) AS max").get() as { min: number | null; max: number | null } | undefined;
 		return r?.max == null || r.min == null ? undefined : { min: Number(r.min), max: Number(r.max) };
 	}
 
@@ -273,16 +282,28 @@ export class Bus {
 	 * One page of the stored events after `after` whose topic matches, oldest first. `cursor` is the last id looked at,
 	 * matched or not, so a pattern that matches little still moves on; `done` once nothing is left to look at.
 	 */
-	replayPage(after: number, topic: string, size = 500): { events: PineEvent[]; cursor: number; done: boolean } {
-		const filter = topicFilter(topic);
-		const rows = this.db.prepare(`SELECT id, topic FROM events WHERE id > ?${filter ? ` AND ${filter.sql}` : ""} ORDER BY id ASC LIMIT ?`).all(after, ...(filter ? [filter.arg] : []), size) as Array<{ id: number; topic: string }>;
+	replayPage(after: number, topic: string, size = 500, through = Number.MAX_SAFE_INTEGER): { events: PineEvent[]; cursor: number; done: boolean } {
+		// Exact topics use the topic index. For wildcards, limit the scan before matching:
+		// a sparse LIKE filter can scan the entire log before LIMIT takes effect.
+		const exact = !/[+#]/.test(topic);
+		const match = !exact && topic !== "#";
+		const rows = this.db.prepare(`SELECT ${match ? "id, topic" : "*"} FROM events WHERE id > ? AND id <= ?${exact ? " AND topic = ?" : ""} ORDER BY id LIMIT ?`);
 		const events: PineEvent[] = [];
-		for (const r of rows) {
-			if (!topicMatches(topic, r.topic)) continue;
-			const e = this.get(Number(r.id));
-			if (e) events.push(e);
+		let cursor = after;
+		let scanned = 0;
+		let bytes = 0;
+		for (const r of rows.iterate(after, through, ...(exact ? [topic] : []), size)) {
+			cursor = Number(r.id);
+			scanned++;
+			if (match && !topicMatches(topic, r.topic as string)) continue;
+			const row = match ? this.getStmt.get(cursor) : r;
+			if (!row) continue;
+			events.push(this.fromRow(row));
+			// Don't hold hundreds of images while the socket drains. Always advance by at least one event.
+			bytes += Buffer.byteLength(String(row.payload ?? "")) + Buffer.byteLength(String(row.reply ?? ""));
+			if (bytes >= 4 * 1024 * 1024) return { events, cursor, done: cursor === through };
 		}
-		return { events, cursor: rows.length ? Number(rows[rows.length - 1].id) : after, done: rows.length < size };
+		return { events, cursor, done: scanned < size || cursor === through };
 	}
 
 	private fromRow(r: any): PineEvent {
@@ -294,31 +315,38 @@ export class Bus {
 export class State {
 	private db: DatabaseSync;
 	private bus: Bus;
+	private getStmt: ReturnType<DatabaseSync["prepare"]>;
+	private setStmt: ReturnType<DatabaseSync["prepare"]>;
 
 	constructor(db: DatabaseSync, bus: Bus) {
 		this.db = db;
 		this.bus = bus;
+		this.getStmt = db.prepare("SELECT value FROM state WHERE key = ?");
+		this.setStmt = db.prepare("INSERT INTO state (key, value, ts, source) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, ts = excluded.ts, source = excluded.source");
 	}
 
 	get<T = unknown>(key: string): T | undefined {
-		const row = this.db.prepare("SELECT value FROM state WHERE key = ?").get(key) as any;
-		return row ? (parse(row.value) as T) : undefined;
+		return parse(this.getStmt.get(key)?.value) as T | undefined;
 	}
 
 	/** The `state/<key>` event carries the writer's trust: "untrusted" unless the caller vouches for it. */
 	set(key: string, value: unknown, opts: { source?: string; cause?: PineEvent | null; trust?: Trust } = {}): void {
 		if (!key || /[+#]/.test(key)) throw new Error(`invalid state key: ${JSON.stringify(key)}`);
-		const previous = this.get(key);
+		const previous = this.getStmt.get(key)?.value;
+		const next = JSON.stringify(value ?? undefined);
+		const source = opts.source ?? "pine";
 		if (value === undefined || value === null) this.db.prepare("DELETE FROM state WHERE key = ?").run(key);
-		else this.db.prepare("INSERT INTO state (key, value, ts, source) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, ts = excluded.ts, source = excluded.source").run(key, JSON.stringify(value), Date.now(), opts.source ?? "pine");
-		if (JSON.stringify(previous) !== JSON.stringify(value ?? undefined)) this.bus.publish(`state/${key}`, { value: value ?? null, previous: previous ?? null }, { source: opts.source ?? "pine", cause: opts.cause, hop: Boolean(opts.cause), trust: opts.trust });
+		else this.setStmt.run(key, next, Date.now(), source);
+		if (previous !== next) this.bus.publish(`state/${key}`, { value: value ?? null, previous: parse(previous) ?? null }, { source, cause: opts.cause, hop: Boolean(opts.cause), trust: opts.trust });
 	}
 
 	list(patterns: string | string[] = "#"): Array<{ key: string; value: unknown; ts: number; source: string }> {
 		const list = Array.isArray(patterns) ? patterns : [patterns];
-		return (this.db.prepare("SELECT * FROM state ORDER BY key").all() as any[])
-			.filter((r) => list.some((p) => topicMatches(p, r.key)))
-			.map((r) => ({ key: r.key, value: parse(r.value), ts: r.ts, source: r.source }));
+		const out: Array<{ key: string; value: unknown; ts: number; source: string }> = [];
+		for (const r of this.db.prepare("SELECT * FROM state ORDER BY key").iterate()) {
+			if (matchesAny(list, r.key as string)) out.push({ key: r.key as string, value: parse(r.value), ts: r.ts as number, source: r.source as string });
+		}
+		return out;
 	}
 }
 
@@ -347,11 +375,11 @@ export class Kv {
 		this.getStmt = db.prepare("SELECT value FROM kv WHERE key = ?");
 		this.setStmt = db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
 		this.forgetRangeStmt = db.prepare("DELETE FROM kv WHERE key >= ? AND key < ?");
-		this.forgetSubstrStmt = db.prepare("DELETE FROM kv WHERE substr(key, 1, ?) = ?");
+		this.forgetSubstrStmt = db.prepare("DELETE FROM kv WHERE substr(key, 1, length(?)) = ?");
 		this.keysRangeStmt = db.prepare("SELECT key FROM kv WHERE key >= ? AND key < ? ORDER BY key");
-		this.keysSubstrStmt = db.prepare("SELECT key FROM kv WHERE substr(key, 1, ?) = ? ORDER BY key");
+		this.keysSubstrStmt = db.prepare("SELECT key FROM kv WHERE substr(key, 1, length(?)) = ? ORDER BY key");
 		this.entriesRangeStmt = db.prepare("SELECT key, value FROM kv WHERE key >= ? AND key < ? ORDER BY key");
-		this.entriesSubstrStmt = db.prepare("SELECT key, value FROM kv WHERE substr(key, 1, ?) = ? ORDER BY key");
+		this.entriesSubstrStmt = db.prepare("SELECT key, value FROM kv WHERE substr(key, 1, length(?)) = ? ORDER BY key");
 	}
 	get<T = unknown>(key: string): T | undefined {
 		const row = this.getStmt.get(key) as any;
@@ -360,22 +388,25 @@ export class Kv {
 	set(key: string, value: unknown): void {
 		this.setStmt.run(key, JSON.stringify(value));
 	}
+	delete(key: string): void {
+		this.db.prepare("DELETE FROM kv WHERE key = ?").run(key);
+	}
 	/** Remove every entry whose key starts with a prefix. */
 	forget(prefix: string): void {
 		const bound = prefixBound(prefix);
 		if (bound !== undefined) this.forgetRangeStmt.run(prefix, bound);
-		else this.forgetSubstrStmt.run(prefix.length, prefix);
+		else this.forgetSubstrStmt.run(prefix, prefix);
 	}
 	/** The keys that start with a prefix. */
 	keys(prefix: string): string[] {
 		const bound = prefixBound(prefix);
-		const rows = (bound !== undefined ? this.keysRangeStmt.all(prefix, bound) : this.keysSubstrStmt.all(prefix.length, prefix)) as any[];
+		const rows = (bound !== undefined ? this.keysRangeStmt.all(prefix, bound) : this.keysSubstrStmt.all(prefix, prefix)) as any[];
 		return rows.map((r) => r.key);
 	}
 	/** Every [key, value] entry whose key starts with a prefix, in key order. */
 	entries<T = unknown>(prefix: string): Array<[string, T]> {
 		const bound = prefixBound(prefix);
-		const rows = (bound !== undefined ? this.entriesRangeStmt.all(prefix, bound) : this.entriesSubstrStmt.all(prefix.length, prefix)) as any[];
+		const rows = (bound !== undefined ? this.entriesRangeStmt.all(prefix, bound) : this.entriesSubstrStmt.all(prefix, prefix)) as any[];
 		return rows.map((r) => [r.key as string, parse(r.value) as T]);
 	}
 }
@@ -406,6 +437,11 @@ export interface KeptQuestion extends Omit<AskedQuestion, "when"> {
 	by?: string;
 	created: number;
 	decided?: number;
+}
+
+function sessionTopic(prompt: string, meta: Task["meta"] | undefined): string | undefined {
+	const body = meta?.body;
+	return promptTopic(typeof body === "string" && (!meta?.quotes?.length || body.trim()) ? body : prompt);
 }
 
 export class TaskStore {
@@ -446,7 +482,7 @@ export class TaskStore {
 		const sql = `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`;
 		const raw = q.limit ?? 50;
 		const limit = Number.isFinite(raw) ? Math.min(Math.max(Math.floor(raw), 0), 1000) : 50;
-		return this.db.prepare(sql).all(...args, limit).map((r) => this.fromRow(r));
+		return Array.from(this.db.prepare(sql).iterate(...args, limit), (r) => this.fromRow(r));
 	}
 
 	/** Whether any owner prompt has ever succeeded (proving this pine has already been used past onboarding). */
@@ -473,18 +509,26 @@ export class TaskStore {
 		const args: (string | number)[] = [];
 		if (q.id !== undefined) where.push("id = ?"), args.push(q.id);
 		if (q.task !== undefined) where.push("task = ?", "at = ?"), args.push(q.task, q.at ?? 0);
-		if (q.state) where.push("now = ?"), args.push(q.state);
+		if (q.state === "answered") where.push("now IN ('answered', 'message')");
+		else if (q.state) where.push("now = ?"), args.push(q.state);
 		if (q.agent) where.push("agent = ?"), args.push(q.agent);
 		if (q.session) where.push("session = ?"), args.push(q.session);
-		const told = `(q.state = 'open' OR (${ANSWER_GONE})) AND ${ANSWERED_BY_MESSAGE}`;
-		const gone = `${ANSWER_GONE} AND NOT ${ANSWERED_BY_MESSAGE}`;
-		const sql = `SELECT * FROM (SELECT q.*, t.agent, t.session, t.meta, CASE WHEN ${told} THEN 'answered' WHEN ${gone} THEN 'open' ELSE q.state END AS now, CASE WHEN ${told} THEN 'message' WHEN ${gone} THEN NULL ELSE q.by END AS who, CASE WHEN ${told} OR ${gone} THEN NULL ELSE q.answer END AS ans, CASE WHEN ${told} OR ${gone} THEN NULL ELSE q.decided END AS dec FROM questions q JOIN tasks t ON t.id = q.task WHERE ${OWNER_WRITES})${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`;
+		const sql = `SELECT * FROM (
+			SELECT q.*, t.agent, t.session, json_extract(t.meta, '$.asked[' || q.at || ']') AS asked,
+				CASE WHEN q.state = 'open' OR (${ANSWER_GONE})
+					THEN CASE WHEN ${ANSWERED_BY_MESSAGE} THEN 'message' ELSE 'open' END
+					ELSE q.state END AS now
+			FROM questions q JOIN tasks t ON t.id = q.task WHERE ${OWNER_WRITES}
+		)${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`;
 		const limit = Number.isFinite(q.limit) ? Math.min(Math.max(Math.floor(q.limit!), 1), 1000) : 100;
 		return (this.db.prepare(sql).all(...args, limit) as any[]).flatMap((r) => {
-			const asked = (parse(r.meta)?.asked as AskedQuestion[] | undefined)?.[r.at];
+			const asked = parse(r.asked) as AskedQuestion | undefined;
 			if (!asked) return [];
 			const { when: _, ...shown } = asked;
-			return [{ id: r.id, agent: r.agent, session: r.session, task: r.task, at: r.at, ...shown, state: r.now, ...(r.ans != null ? { answer: r.ans } : {}), ...(r.who != null ? { by: r.who } : {}), created: r.created, ...(r.dec != null ? { decided: r.dec } : {}) }];
+			const question = { id: r.id, agent: r.agent, session: r.session, task: r.task, at: r.at, ...shown, created: r.created };
+			if (r.now === "message") return [{ ...question, state: "answered", by: "message" }];
+			if (r.now === "open") return [{ ...question, state: "open" }];
+			return [{ ...question, state: r.now, ...(r.answer != null ? { answer: r.answer } : {}), ...(r.by != null ? { by: r.by } : {}), ...(r.decided != null ? { decided: r.decided } : {}) }];
 		});
 	}
 
@@ -520,29 +564,15 @@ export class TaskStore {
 
 	/** Named sessions of an agent that have had tasks, most recently used first, with each session's first owner prompt as `topic`. */
 	sessions(agent: string): Array<{ session: string; tasks: number; last: number; topic?: string }> {
-		const topics = new Map<string, string>();
-		const firsts = this.db
-			.prepare(
-				"SELECT t.session, t.prompt, t.meta FROM tasks t JOIN (SELECT session, MIN(id) AS first_id FROM tasks WHERE agent = ? AND session NOT LIKE '\\_t%' ESCAPE '\\' AND kind = 'prompt' AND depth = 0 AND COALESCE(json_extract(meta, '$.compact'), 0) != 1 GROUP BY session) f ON t.id = f.first_id",
-			)
-			.all(agent) as Array<{ session: string; prompt: string; meta: string | null }>;
-		for (const r of firsts) {
-			let meta: { body?: unknown; quotes?: unknown[] } | undefined;
-			try {
-				meta = r.meta ? JSON.parse(r.meta) : undefined;
-			} catch {}
-			const raw = Array.isArray(meta?.quotes) && meta.quotes.length
-				? typeof meta.body === "string" && meta.body.trim()
-					? meta.body
-					: r.prompt
-				: typeof meta?.body === "string"
-					? meta.body
-					: r.prompt;
-			const topic = promptTopic(raw);
-			if (topic) topics.set(r.session, topic);
-		}
-		return (this.db.prepare("SELECT session, COUNT(*) AS tasks, MAX(created) AS last FROM tasks WHERE agent = ? AND session NOT LIKE '\\_t%' ESCAPE '\\' GROUP BY session ORDER BY last DESC").all(agent) as any[]).map((r) => {
-			const topic = topics.get(r.session);
+		const rows = this.db.prepare(`
+			SELECT s.session, s.tasks, s.last, t.prompt, t.meta FROM (
+				SELECT session, COUNT(*) AS tasks, MAX(created) AS last,
+					MIN(id) FILTER (WHERE kind = 'prompt' AND depth = 0 AND COALESCE(json_extract(meta, '$.compact'), 0) != 1) AS first_id
+				FROM tasks WHERE agent = ? AND session NOT LIKE '\\_t%' ESCAPE '\\' GROUP BY session
+			) s LEFT JOIN tasks t ON t.id = s.first_id ORDER BY s.last DESC
+		`).iterate(agent) as Iterable<{ session: string; tasks: number; last: number; prompt: string | null; meta: string | null }>;
+		return Array.from(rows, (r) => {
+			const topic = r.prompt == null ? undefined : sessionTopic(r.prompt, parse(r.meta));
 			return { session: r.session, tasks: r.tasks, last: r.last, ...(topic ? { topic } : {}) };
 		});
 	}
@@ -557,7 +587,7 @@ export class TaskStore {
 			.prepare(
 				"SELECT session, kind, status, result, created, finished, prompt, meta FROM tasks WHERE agent = ? AND session LIKE '\\_t%' ESCAPE '\\' AND depth = 0 AND parent IS NULL ORDER BY id ASC",
 			)
-			.all(agent) as Array<{ session: string; kind: string; status: string; result: string | null; created: number; finished: number | null; prompt: string; meta: string | null }>;
+			.iterate(agent) as Iterable<{ session: string; kind: string; status: string; result: string | null; created: number; finished: number | null; prompt: string; meta: string | null }>;
 		const bySession = new Map<string, { tasks: number; last: number; finished: number; notable: boolean; topic?: string }>();
 		for (const r of rows) {
 			let entry = bySession.get(r.session);
@@ -567,7 +597,7 @@ export class TaskStore {
 			}
 			entry.tasks++;
 			if (r.created > entry.last) entry.last = r.created;
-			let meta: { body?: unknown; quotes?: unknown[]; compact?: unknown; restoredAt?: unknown } | undefined;
+			let meta: Task["meta"] | undefined;
 			if (r.meta) {
 				try {
 					meta = JSON.parse(r.meta);
@@ -585,17 +615,7 @@ export class TaskStore {
 			) {
 				entry.notable = true;
 			}
-			if (!entry.topic && r.kind === "prompt" && meta?.compact !== true && meta?.compact !== 1) {
-				const raw = Array.isArray(meta?.quotes) && meta.quotes.length
-					? typeof meta.body === "string" && meta.body.trim()
-						? meta.body
-						: r.prompt
-					: typeof meta?.body === "string"
-						? meta.body
-						: r.prompt;
-				const topic = promptTopic(raw);
-				if (topic) entry.topic = topic;
-			}
+			if (!entry.topic && r.kind === "prompt" && !meta?.compact) entry.topic = sessionTopic(r.prompt, meta);
 		}
 		const out: Array<{ session: string; tasks: number; last: number; finished: number; topic?: string }> = [];
 		for (const [session, e] of bySession) {
@@ -648,9 +668,9 @@ export class TaskStore {
 		const cutoff = Date.now() - olderThanMs;
 		const sessions = this.db
 			.prepare(
-				"SELECT DISTINCT session FROM tasks WHERE agent = ? AND session LIKE '\\_t%' ESCAPE '\\' AND (parent IS NULL OR parent NOT IN (SELECT id FROM tasks)) ORDER BY id ASC",
+				"SELECT DISTINCT session FROM tasks WHERE agent = ? AND session LIKE '\\_t%' ESCAPE '\\' AND COALESCE(finished, created) < ? AND (parent IS NULL OR parent NOT IN (SELECT id FROM tasks)) ORDER BY id ASC",
 			)
-			.all(agent) as Array<{ session: string }>;
+			.all(agent, cutoff) as Array<{ session: string }>;
 		const treeStmt = this.db.prepare(`
 			WITH RECURSIVE tree(id) AS (
 				SELECT id FROM tasks WHERE agent = ? AND session = ?
@@ -665,8 +685,7 @@ export class TaskStore {
 			const rows = (treeStmt.all(agent, session) as any[]).map((r) => this.fromRow(r));
 			if (!rows.length) continue;
 			if (rows.some((r) => r.status === "pending" || r.status === "running" || keep.has(r.id))) continue;
-			const last = Math.max(...rows.map((r) => Math.max(r.finished ?? r.created, r.meta?.restoredAt ?? 0)));
-			if (last >= cutoff) continue;
+			if (rows.some((r) => Math.max(r.finished ?? r.created, r.meta?.restoredAt ?? 0) >= cutoff)) continue;
 			out.push({ session, rows });
 		}
 		return out;
@@ -688,16 +707,17 @@ export class TaskStore {
 					WHERE agent = ?
 						AND session LIKE '\\_t%' ESCAPE '\\'
 						AND status NOT IN ('pending', 'running')
-						AND COALESCE(finished, created) < ?
+						AND COALESCE(finished, created) < ? AND COALESCE(json_extract(meta, '$.restoredAt'), 0) < ?
 						AND (parent IS NULL OR parent NOT IN (SELECT id FROM tasks))
 					UNION
 					SELECT t.id FROM tasks t JOIN roots r ON t.parent = r.id
 					WHERE t.session LIKE '\\_t%' ESCAPE '\\'
 						AND t.status NOT IN ('pending', 'running')
+						AND COALESCE(t.finished, t.created) < ? AND COALESCE(json_extract(t.meta, '$.restoredAt'), 0) < ?
 				)
 				SELECT id, parent FROM tasks WHERE id IN (SELECT id FROM roots)
 			`;
-			const rows = this.db.prepare(sql).all(agent, cutoff) as Array<{ id: number; parent: number | null }>;
+			const rows = this.db.prepare(sql).all(agent, cutoff, cutoff, cutoff, cutoff) as Array<{ id: number; parent: number | null }>;
 			if (!rows.length) return 0;
 			const drop = new Set(rows.map((r) => r.id));
 			for (const id of keep) drop.delete(id);

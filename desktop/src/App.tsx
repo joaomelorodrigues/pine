@@ -1124,6 +1124,20 @@ function Edge({ h, next }: { h: dock.Handle; next?: string }) {
 	const row = h.dir === "row";
 	// From the shares as drawn, which keep each group at its least whatever the tree says: the edge moves from where it is seen.
 	const by = (px: number) => store.resizeSplit(h.split, dock.dragEdge(h.sizes, h.index, px, h.length, h.least), true);
+	const drag = useRef<{ pointer: number; start: number; edge: dock.Handle; sizes: number[] }>(undefined);
+	const resize = (e: React.PointerEvent<HTMLDivElement>) => {
+		const held = drag.current;
+		if (!held || held.pointer !== e.pointerId) return;
+		// Cancellation and lost capture can report (0, 0). Keep the last real position.
+		const { edge } = held;
+		if (e.type === "pointermove" || e.type === "pointerup") {
+			const pos = edge.dir === "row" ? e.clientX : e.clientY;
+			held.sizes = dock.dragEdge(edge.sizes, edge.index, pos - held.start, edge.length, edge.least);
+		}
+		const done = e.type !== "pointermove";
+		if (done) drag.current = undefined;
+		store.resizeSplit(edge.split, held.sizes, done);
+	};
 	return (
 		<div
 			data-slot="dock-edge"
@@ -1143,23 +1157,15 @@ function Edge({ h, next }: { h: dock.Handle; next?: string }) {
 			className={cn("absolute z-10 touch-none rounded-full after:absolute after:rounded-full after:bg-ring/0 after:transition-colors hover:after:bg-ring/50 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden", row ? "cursor-col-resize after:inset-y-2 after:left-1/2 after:w-0.5 after:-translate-x-1/2" : "cursor-row-resize after:inset-x-2 after:top-1/2 after:h-0.5 after:-translate-y-1/2")}
 			style={{ left: h.rect.x, top: h.rect.y, width: h.rect.width, height: h.rect.height }}
 			onPointerDown={(e) => {
+				if (e.button !== 0 || drag.current) return;
 				e.preventDefault();
 				e.currentTarget.setPointerCapture(e.pointerId);
-				const from = row ? e.clientX : e.clientY;
-				const { sizes, length, least } = h;
-				const move = (ev: PointerEvent, done: boolean) => store.resizeSplit(h.split, dock.dragEdge(sizes, h.index, (row ? ev.clientX : ev.clientY) - from, length, least), done);
-				const el = e.currentTarget;
-				const onMove = (ev: PointerEvent) => move(ev, false);
-				const onUp = (ev: PointerEvent) => {
-					move(ev, true);
-					el.removeEventListener("pointermove", onMove);
-					el.removeEventListener("pointerup", onUp);
-					el.removeEventListener("pointercancel", onUp);
-				};
-				el.addEventListener("pointermove", onMove);
-				el.addEventListener("pointerup", onUp);
-				el.addEventListener("pointercancel", onUp);
+				drag.current = { pointer: e.pointerId, start: row ? e.clientX : e.clientY, edge: h, sizes: h.sizes };
 			}}
+			onPointerMove={resize}
+			onPointerUp={resize}
+			onPointerCancel={resize}
+			onLostPointerCapture={resize}
 			onDoubleClick={() => {
 				const split = dock.findNode(store.dock, h.split);
 				if (split?.kind === "split") store.resizeSplit(h.split, split.sizes.map(() => 1), true);

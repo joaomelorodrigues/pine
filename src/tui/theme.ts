@@ -5,6 +5,7 @@ import { type Component, type EditorTheme, Markdown, type MarkdownTheme, type Se
 export const tilde = (p: string): string => (p === os.homedir() ? "~" : p.startsWith(`${os.homedir()}/`) ? `~${p.slice(os.homedir().length)}` : p);
 import { foldsIn, summaryOf } from "../util.ts";
 import { highlightCode } from "./highlight.ts";
+import { plainText as cleanProse } from "./text.ts";
 
 const on = !process.env.NO_COLOR;
 const sgr = (open: string, close: string) => (s: string) => (on ? `\x1b[${open}m${s}\x1b[${close}m` : s);
@@ -70,10 +71,6 @@ export const markdownTheme: MarkdownTheme = {
 };
 
 export const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
-/** Escape sequences and control characters that agent or tool text must not emit to the terminal (Rule 9). */
-const PROSE_CONTROLS = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][\s\S]*?(?:\x07|\x1b\\)|\x1b[P^_X][\s\S]*?\x1b\\|\x1b[@-Z\\-_]|[\x00-\x08\x0b-\x1f\x7f\x80-\x9f]/g;
-const cleanProse = (text: string): string => text.replace(PROSE_CONTROLS, "");
 
 /** Markdown drawn: headings, lists, tables, quotes, and code in color. */
 class Prose extends Markdown {

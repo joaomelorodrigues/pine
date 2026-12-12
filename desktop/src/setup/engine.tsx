@@ -110,13 +110,17 @@ class Setup extends Model {
 		return true;
 	}
 
+	private refreshId = 0;
+
 	async refresh(): Promise<void> {
+		const id = ++this.refreshId;
 		const [providers, servers, models, acp] = await Promise.all([
 			api.providers().catch(() => undefined),
 			api.modelServers().catch(() => undefined),
 			api.models().catch(() => undefined),
 			api.acp().catch(() => undefined),
 		]);
+		if (id !== this.refreshId) return;
 		if (providers) this.providers = providers;
 		if (servers) this.servers = servers;
 		if (models) this.models = models;

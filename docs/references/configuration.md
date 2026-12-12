@@ -90,12 +90,12 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 
 | Key | Default | Meaning |
 |---|---|---|
-| `limits.maxConcurrentRuns` | `8` | Max active model runs across all agents (range 1–64). Waiting runs release their slot. Match `-np` on local servers or use `limits.models`. |
+| `limits.maxConcurrentRuns` | `8` | Shared limit on active runs for models without a `limits.models` entry (`pine.json`: any positive integer; `set_setting`: 1–64). Waiting runs release their slot. Match `-np` on local servers. |
 | `limits.maxBackgroundPerAgent` | `2` | Max concurrent unattended background event runs per agent (daemon-wide cap is `max(1, floor(maxConcurrentRuns / 2))`). |
 | `limits.backgroundTimeoutSec` | `600` | Max seconds for unattended background event runs (further capped by `taskTimeoutSec`). |
 | `limits.models` | `{}` | Per-model concurrency `{ "provider/model-id": <1..64> }`, each with its own queue. Also edited via `configure_model` (`runs`) or Settings > Models; dropped when the model or server is removed. |
-| `limits.maxSubagents` | `4` | Default `subagents.maxParallel` per conversation (range 1–32). |
-| `limits.maxPoolTasks` | `100` | Max tasks in one pool `subagent` call (range 1–1000; [boards.md](boards.md)). |
+| `limits.maxSubagents` | `4` | Default `subagents.maxParallel` per conversation (`pine.json`: any positive integer; `set_setting`: 1–32). |
+| `limits.maxPoolTasks` | `100` | Maximum tasks per `subagent` [pool call](boards.md#sub-agent-pools) (`pine.json`: any positive integer; `set_setting`: 1–1000). |
 | `limits.maxDelegationDepth` | `3` | Max depth of chained `delegate` calls. |
 | `limits.maxDownloadMb` | `200` | Max download size in MB for `download` (range 1–100000). |
 | `limits.maxEventHops` | `8` | Events beyond this hop count from an outside trigger are not routed. |
@@ -209,7 +209,7 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 | Key | Default | Meaning |
 |---|---|---|
 | `delegates` | `["*"]` | Agents it may delegate to (`*` = all except main; name main explicitly to include it; `[]` hides `delegate`). Runs at the stricter of caller and callee mode. |
-| `subagents` | enabled (`maxParallel`: `limits.maxSubagents`, `mcp`: `true`, `wait`: `defaults.subagentWait`) | `false`, or `{ "enabled"?, "maxParallel"?, "tools"?, "mcp"?, "wait"? }`: `tools` narrows theirs; `mcp: false` strips MCP servers; `wait` (`agent`, `always`, `never`) overrides `defaults.subagentWait`. |
+| `subagents` | enabled (`maxParallel`: `limits.maxSubagents`, `mcp`: `true`, `wait`: `defaults.subagentWait`) | `true` for defaults, `false` to disable, or `{ "enabled"?, "maxParallel"?, "tools"?, "mcp"?, "wait"? }`. `maxParallel` accepts any positive integer, including a value from `"${NAME}"`. `tools` restricts which tools sub-agents can use; `mcp: false` excludes MCP servers; `wait` (`agent`, `always`, `never`) overrides `defaults.subagentWait`. |
 | `publish` | `[]` | Topic patterns allowed for `publish_event` (`+` single level, trailing `#` only; empty hides tool). |
 | `listen` | `[]` | Non-pine topic patterns (owner topics, `hook/<name>`) this agent's own routes may hear. Rejects `#`, `+`, or prefixes `approval`, `agent`, `pine`, `state`, `timer`, `board`, `question`, `source`, `out` ([events.md](events.md)). |
 | `state.read` | `["#"]` | Shared state key patterns this agent may read. |

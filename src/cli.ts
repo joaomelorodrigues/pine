@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,7 +7,10 @@ import { ConfigError, defaultHome, delegatesText, effectiveMcp, loadConfig, main
 import { audit, levelOf } from "./security.ts";
 import { pineManual, showRead, showSearch } from "./manual.ts";
 import { modelKeys } from "./models.ts";
+import { controlBase, ensureDaemon, reachable } from "./service.ts";
 import { allSkillsWithExtensions, allUnreadSkills, listAllSkills } from "./skills.ts";
+import { readEvents } from "./tui/client.ts";
+import { cliOutput } from "./tui/text.ts";
 import { whenText } from "./timers.ts";
 import { expandHome, since } from "./util.ts";
 
@@ -177,11 +181,11 @@ function client(cfg: PineConfig) {
 	if (!cfg.http) throw new Error("http is disabled in pine.json, so there is no control API to talk to");
 	const tokenFile = path.join(cfg.dataDir, "http-token");
 	const token = cfg.http.token ?? (fs.existsSync(tokenFile) ? fs.readFileSync(tokenFile, "utf8").trim() : "");
-	const base = `http://${cfg.http.host === "0.0.0.0" ? "127.0.0.1" : cfg.http.host}:${cfg.http.port}`;
-	const call = async (method: string, url: string, body?: unknown) => {
+	const base = controlBase(cfg);
+	const call = async (method: string, url: string, body?: unknown, signal?: AbortSignal) => {
 		let res: Response;
 		try {
-			res = await fetch(base + url, { method, headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
+			res = await fetch(base + url, { method, signal, headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
 		} catch {
 			throw new Error(`no daemon answers on ${base}. Start it with "pine start".`);
 		}
@@ -189,7 +193,7 @@ function client(cfg: PineConfig) {
 		if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
 		return json;
 	};
-	return { base, token, get: (u: string) => call("GET", u), post: (u: string, b: unknown = {}) => call("POST", u, b) };
+	return { base, token, get: (u: string, signal?: AbortSignal) => call("GET", u, undefined, signal), post: (u: string, b: unknown = {}) => call("POST", u, b) };
 }
 
 const when = (ts: number) => new Date(ts).toLocaleString("sv-SE");
@@ -208,7 +212,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 	const daemon = async () => {
 		try {
 			const api = client(cfg);
-			if (!(await fetch(`${api.base}/health`, { signal: AbortSignal.timeout(5000) })).ok) return undefined;
+			if (!(await reachable(`${api.base}/health`, 5000))) return undefined;
 			await api.get("/status");
 			return api;
 		} catch {
@@ -366,7 +370,7 @@ async function mcpCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => 
 	const live = async (body: unknown): Promise<boolean> => {
 		try {
 			const api = client(cfg);
-			if (!(await fetch(`${api.base}/health`, { signal: AbortSignal.timeout(5000) })).ok) return false;
+			if (!(await reachable(`${api.base}/health`, 5000))) return false;
 			await api.post("/mcp", body);
 			return true;
 		} catch (e) {
@@ -465,6 +469,32 @@ function folderArgument(word: string | undefined, cwd = process.cwd()): string |
 	return undefined;
 }
 
+const report = (text: string) => console.error(cliOutput(text, !!process.stderr.isTTY));
+
+/** One misbehaving extension or MCP client must not take every agent down with it. */
+function reportDaemonErrors(): void {
+	process.on("unhandledRejection", (e) => report(`${new Date().toISOString()} ERROR [pine] unhandled rejection: ${e instanceof Error ? (e.stack ?? e.message) : e}`));
+	process.on("uncaughtException", (e) => report(`${new Date().toISOString()} ERROR [pine] uncaught exception: ${e.stack ?? e.message}`));
+}
+
+/** Signals and the service's input closing can arrive together. Stop only once. */
+function stopOnSignal(close: () => Promise<void>, announce = false): () => void {
+	let stopping = false;
+	const stop = (sig?: string) => {
+		if (stopping) return;
+		stopping = true;
+		if (announce && sig) report(`\n${sig} received, stopping`);
+		setTimeout(() => process.exit(1), 10_000).unref();
+		void close().then(() => process.exit(0), (e) => {
+			report(String(e));
+			process.exit(1);
+		});
+	};
+	process.on("SIGINT", () => stop("SIGINT"));
+	process.on("SIGTERM", () => stop("SIGTERM"));
+	return () => stop();
+}
+
 async function main(): Promise<void> {
 	const { flags, rest } = parseArgs(process.argv.slice(2));
 	let cmd = rest.shift();
@@ -484,7 +514,7 @@ async function main(): Promise<void> {
 	if (folder) cmd = "tui";
 	else if (cmd === "tui") folder = folderArgument(rest[0]);
 	const home = path.resolve(expandHome(typeof flags.home === "string" ? flags.home : defaultHome()));
-	const out = (v: unknown) => console.log(typeof v === "string" ? v : JSON.stringify(v, null, 2));
+	const out = (v: unknown) => console.log(cliOutput(v, !!process.stdout.isTTY));
 
 	if (cmd === "help" || flags.help || (!cmd && !process.stdout.isTTY)) return out(HELP);
 
@@ -636,11 +666,10 @@ async function main(): Promise<void> {
 	if (cmd === "service") {
 		// The answer is for a program: one line of JSON on stdout, whatever happens, and nothing else there.
 		const say = (o: unknown) => process.stdout.write(`${JSON.stringify(o)}\n`);
-		let service: Awaited<ReturnType<typeof import("./service.ts").ensureDaemon>>;
+		let service: Awaited<ReturnType<typeof ensureDaemon>>;
 		try {
 			if (!fs.existsSync(path.join(home, "pine.json"))) throw new Error(`there is no pine home at ${home} yet. Create one with: pine init${home === defaultHome() ? "" : ` ${home}`}`);
 			const cfg = loadConfig(home);
-			const { ensureDaemon } = await import("./service.ts");
 			service = await ensureDaemon(cfg);
 			// The version of the daemon handed on, which is this pine's only when it started it here.
 			say({ base: service.base, token: service.token, mode: service.mode, started: service.started, home: cfg.home, version: service.version });
@@ -650,17 +679,8 @@ async function main(): Promise<void> {
 		}
 		// A daemon that runs already goes on without this command.
 		if (!service.started) process.exit(0);
-		process.on("unhandledRejection", (e) => console.error(`${new Date().toISOString()} ERROR [pine] unhandled rejection: ${e instanceof Error ? (e.stack ?? e.message) : e}`));
-		process.on("uncaughtException", (e) => console.error(`${new Date().toISOString()} ERROR [pine] uncaught exception: ${e.stack ?? e.message}`));
-		let stopping = false;
-		const stop = () => {
-			if (stopping) return;
-			stopping = true;
-			void service.stop().then(() => process.exit(0));
-			setTimeout(() => process.exit(1), 10_000).unref();
-		};
-		process.on("SIGINT", stop);
-		process.on("SIGTERM", stop);
+		reportDaemonErrors();
+		const stop = stopOnSignal(() => service.stop());
 		// The program that started this holds its input open for as long as it lives. When that
 		// closes, the program is gone, however it went, and its daemon is not left behind. A
 		// terminal's input is a person's: there Ctrl-C ends it.
@@ -687,7 +707,7 @@ async function main(): Promise<void> {
 		const daemon = async (pathname: string, body: unknown) => {
 			try {
 				const api = client(cfg);
-				if (!(await fetch(`${api.base}/health`, { signal: AbortSignal.timeout(800) })).ok) return false;
+				if (!(await reachable(`${api.base}/health`))) return false;
 				await api.post(pathname, body);
 				return true;
 			} catch (e) {
@@ -730,7 +750,7 @@ async function main(): Promise<void> {
 			const told = await (async () => {
 				try {
 					const api = client(cfg);
-					if (!(await fetch(`${api.base}/health`, { signal: AbortSignal.timeout(800) })).ok) return undefined;
+					if (!(await reachable(`${api.base}/health`))) return undefined;
 					return (await api.post("/models/refresh", { provider: rest[0] })) as { chosen?: string };
 				} catch {
 					return undefined;
@@ -742,7 +762,7 @@ async function main(): Promise<void> {
 			await logout(cfg, rest[0]);
 			try {
 				const api = client(cfg);
-				if ((await fetch(`${api.base}/health`, { signal: AbortSignal.timeout(800) })).ok) await api.post("/models/refresh");
+				if (await reachable(`${api.base}/health`)) await api.post("/models/refresh");
 			} catch {}
 		}
 		return;
@@ -760,7 +780,7 @@ async function main(): Promise<void> {
 		const refreshed = async (): Promise<boolean> => {
 			try {
 				const api = client(cfg);
-				if (!(await fetch(`${api.base}/health`, { signal: AbortSignal.timeout(5000) })).ok) return false;
+				if (!(await reachable(`${api.base}/health`, 5000))) return false;
 				await api.post("/models/refresh");
 				return true;
 			} catch {
@@ -926,17 +946,9 @@ async function main(): Promise<void> {
 
 	if (cmd === "start") {
 		const { startPine } = await import("./pine.ts");
-		// One misbehaving extension or MCP client must not take every agent down with it.
-		process.on("unhandledRejection", (e) => console.error(`${new Date().toISOString()} ERROR [pine] unhandled rejection: ${e instanceof Error ? (e.stack ?? e.message) : e}`));
-		process.on("uncaughtException", (e) => console.error(`${new Date().toISOString()} ERROR [pine] uncaught exception: ${e.stack ?? e.message}`));
+		reportDaemonErrors();
 		const pine = await startPine({ config: cfg });
-		const stop = (sig: string) => {
-			console.error(`\n${sig} received, stopping`);
-			void pine.stop().then(() => process.exit(0));
-			setTimeout(() => process.exit(1), 10_000).unref();
-		};
-		process.on("SIGINT", () => stop("SIGINT"));
-		process.on("SIGTERM", () => stop("SIGTERM"));
+		stopOnSignal(() => pine.stop(), true);
 		return;
 	}
 
@@ -968,14 +980,9 @@ async function main(): Promise<void> {
 			for (const e of events) out(line(e));
 			if (!flags.follow) return;
 			const res = await fetch(`${api.base}/events/stream${qs({ topic: flags.topic })}`, { headers: { authorization: `Bearer ${api.token}` } });
-			let buf = "";
-			for await (const chunk of res.body as any) {
-				buf += Buffer.from(chunk).toString("utf8");
-				for (let i = buf.indexOf("\n\n"); i >= 0; i = buf.indexOf("\n\n")) {
-					const block = buf.slice(0, i);
-					buf = buf.slice(i + 2);
-					if (block.startsWith("data: ")) out(line(JSON.parse(block.slice(6))));
-				}
+			for await (const event of readEvents(res)) {
+				out(line(event));
+				if (process.stdout.writableNeedDrain) await once(process.stdout, "drain");
 			}
 			return;
 		}
@@ -1134,7 +1141,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((e) => {
-	console.error(e instanceof ConfigError ? e.message : `pine: ${e instanceof Error ? e.message : e}`);
+	report(e instanceof ConfigError ? e.message : `pine: ${e instanceof Error ? e.message : e}`);
 	process.exit(1);
 });
 
@@ -1182,11 +1189,11 @@ async function acpCommand(cfg: PineConfig, rest: string[], flags: Record<string,
 	const daemon = async (route: string, body: unknown): Promise<any> => {
 		try {
 			const api = client(cfg);
-			if (!(await fetch(`${api.base}/health`, { signal: AbortSignal.timeout(800) })).ok) return undefined;
+			if (!(await reachable(`${api.base}/health`))) return undefined;
+			return api.post(route, body);
 		} catch {
 			return undefined;
 		}
-		return client(cfg).post(route, body);
 	};
 	/** Ask the program what it is: through the daemon where one runs, else here. */
 	const probe = async (which: string) => {
@@ -1227,17 +1234,26 @@ async function acpCommand(cfg: PineConfig, rest: string[], flags: Record<string,
 		const local = typeof flags.local === "string" ? path.resolve(expandHome(flags.local)) : undefined;
 		const shown = progressLine();
 		// While a daemon installs it, what it is at is asked of the daemon.
-		const watch = setInterval(() => {
-			Promise.resolve()
-				.then(() => client(cfg).get("/acp"))
-				.then((l: any) => l.progress?.[which] && shown(l.progress[which]))
-				.catch(() => {});
+		const progress = new AbortController();
+		let polling = false;
+		const watch = setInterval(async () => {
+			if (polling) return;
+			polling = true;
+			try {
+				const info = await client(cfg).get("/acp", progress.signal);
+				if (!progress.signal.aborted && info.progress?.[which]) shown(info.progress[which]);
+			} catch {
+				// Progress is optional; the install reports its own errors.
+			} finally {
+				polling = false;
+			}
 		}, 500);
 		let told: any;
 		try {
 			told = await daemon("/acp/add", { id: which, any: flags.any === true, scripts: flags.scripts === true, ...(local !== undefined ? { local } : {}), ...(extraArgs !== undefined ? { args: extraArgs } : {}) });
 		} finally {
 			clearInterval(watch);
+			progress.abort();
 			shown();
 		}
 		if (told) {
@@ -1266,7 +1282,7 @@ async function acpCommand(cfg: PineConfig, rest: string[], flags: Record<string,
 		const told: any = await (async () => {
 			try {
 				const api = client(cfg);
-				if (!(await fetch(`${api.base}/health`, { signal: AbortSignal.timeout(800) })).ok) return undefined;
+				if (!(await reachable(`${api.base}/health`))) return undefined;
 				return await api.get("/acp");
 			} catch {
 				return undefined;

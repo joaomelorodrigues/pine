@@ -349,11 +349,9 @@ export const conversationKey = (agent: string, session: string) => `${agent}:${s
 /** Whether a conversation is in the Pinned section: pinned by the owner. */
 export const isPinned = (c: Conversation) => c.pinned;
 
-const DAY_MS = 86_400_000;
-
 const newestFirst = (x: Entry, y: Entry) => y.c.last - x.c.last;
 
-const newest = (entries: Entry[]) => Math.max(0, ...entries.map((e) => e.c.last));
+const newest = (entries: Entry[]) => entries.reduce((last, e) => Math.max(last, e.c.last), 0);
 
 export type Day = "today" | "yesterday" | "week" | "earlier" | "never";
 
@@ -367,20 +365,16 @@ export const DAY_LABEL: Record<Day, string> = {
 	never: "Not used yet",
 };
 
-function dayOfStart(ts: number, start: number): Day {
-	// A conversation nothing was said in yet (an agent's own one, before its first message) has no day.
-	if (ts <= 0) return "never";
-	if (ts >= start) return "today";
-	if (ts >= start - DAY_MS) return "yesterday";
-	if (ts >= start - 6 * DAY_MS) return "week";
-	return "earlier";
+/** Compute the boundaries once per list. Local days can be 23 or 25 hours long. */
+function daysAt(now: number): (ts: number) => Day {
+	const date = new Date(now);
+	const start = (daysAgo: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() - daysAgo).getTime();
+	const today = start(0), yesterday = start(1), week = start(6);
+	return (ts) => ts <= 0 ? "never" : ts >= today ? "today" : ts >= yesterday ? "yesterday" : ts >= week ? "week" : "earlier";
 }
 
 export function dayOf(ts: number, now: number): Day {
-	if (ts <= 0) return "never";
-	const midnight = new Date(now);
-	midnight.setHours(0, 0, 0, 0);
-	return dayOfStart(ts, midnight.getTime());
+	return daysAt(now)(ts);
 }
 
 /**
@@ -404,14 +398,11 @@ export interface EntrySection {
 
 /** By time: each day, from today back, in the order given in each (the newest first without one). Empty days are left out. (What is pinned is above every grouping: `Store.pinnedEntries`.) */
 export function timeSections(entries: Entry[], now: number, order: EntryOrder = newestFirst): EntrySection[] {
-	const sorted = [...entries].sort(order);
-	const midnight = new Date(now);
-	midnight.setHours(0, 0, 0, 0);
-	const start = midnight.getTime();
+	const dayOfEntry = daysAt(now);
 	const buckets: Record<Day, Entry[]> = { today: [], yesterday: [], week: [], earlier: [], never: [] };
-	for (const e of sorted) buckets[dayOfStart(e.c.last, start)].push(e);
+	for (const e of entries) buckets[dayOfEntry(e.c.last)].push(e);
 	const out: EntrySection[] = [];
-	for (const day of DAYS) if (buckets[day].length) out.push({ key: day, label: DAY_LABEL[day], entries: buckets[day] });
+	for (const day of DAYS) if (buckets[day].length) out.push({ key: day, label: DAY_LABEL[day], entries: buckets[day].sort(order) });
 	return out;
 }
 
@@ -572,8 +563,14 @@ export function conversationTree(
 			}
 			const keepEmpty = !input.filtered && !rest.length && !prefix;
 			const out: ConversationNode[] = [];
+			const byAgent = new Map<string, Entry[]>();
+			for (const e of items) {
+				let bucket = byAgent.get(e.agent);
+				if (!bucket) byAgent.set(e.agent, (bucket = []));
+				bucket.push(e);
+			}
 			for (const agent of input.order) {
-				const bucket = items.filter((e) => e.agent === agent).sort(entryOrder);
+				const bucket = (byAgent.get(agent) ?? []).sort(entryOrder);
 				if (!bucket.length && !(keepEmpty && (input.groupsOf?.(agent).groups.length ?? 0) > 0)) continue;
 				const key = nestKey(prefix, `agent:${agent}`);
 				out.push({ kind: "agent", key, agent, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });

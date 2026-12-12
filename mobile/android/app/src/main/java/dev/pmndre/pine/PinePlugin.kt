@@ -51,6 +51,7 @@ import pine.mobile.core.stays
 import java.security.KeyStore
 import java.security.Security
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
@@ -71,8 +72,11 @@ class PinePlugin : Plugin() {
 	/** Computers that announce themselves on this network, looked for only while the page asks (`nearby`). */
 	private lateinit var browser: NearbyBrowser
 	/** Whether the page asks to look: looking stops while the app is in the back, and starts again on its return. */
-	@Volatile
 	private var looking = false
+	private var resumed = false
+	// A check from an earlier resume must not report focus after a pause.
+	@Volatile
+	private var focusRound = 0
 
 	override fun load() {
 		// Android carries a cut-down BouncyCastle under the name sshj asks for; the full one takes its place.
@@ -176,12 +180,19 @@ class PinePlugin : Plugin() {
 	}
 
 	/** Runs `job` off Capacitor's thread; what it throws is the call's rejection, in words the page shows. */
-	private fun later(call: PluginCall, job: () -> JSObject?) = work.execute {
+	private fun later(call: PluginCall, job: () -> JSObject?) {
 		try {
-			val out = job()
-			if (out == null) call.resolve() else call.resolve(out)
-		} catch (e: Exception) {
-			call.reject(e.message ?: e.javaClass.simpleName)
+			work.execute {
+				try {
+					val out = job()
+					if (out == null) call.resolve() else call.resolve(out)
+				} catch (e: Exception) {
+					call.reject(e.message ?: e.javaClass.simpleName)
+				}
+			}
+		} catch (e: RejectedExecutionException) {
+			// Capacitor drains calls already queued when the activity was destroyed.
+			call.reject("The app is closing.")
 		}
 	}
 
@@ -211,9 +222,11 @@ class PinePlugin : Plugin() {
 	@PluginMethod
 	fun nearby(call: PluginCall) {
 		val on = call.data.opt("on") as? Boolean ?: return call.reject("Say whether to look: on, true or false.")
-		looking = on
-		if (on) browser.start() else browser.stop()
-		call.resolve()
+		activity.runOnUiThread {
+			looking = on
+			if (on && resumed) browser.start() else browser.stop()
+			call.resolve()
+		}
 	}
 
 	/**
@@ -397,23 +410,33 @@ class PinePlugin : Plugin() {
 	// (and connected again when it no longer answers) before the page is told it has the focus.
 	override fun handleOnResume() {
 		if (!::pines.isInitialized) return
+		resumed = true
+		val mine = ++focusRound
 		if (looking) browser.start()
 		work.execute {
+			if (mine != focusRound) return@execute
 			runCatching { pines.check() }
-			notifyListeners("focus", JSObject().put("focused", true))
+			activity.runOnUiThread {
+				if (mine == focusRound) notifyListeners("focus", JSObject().put("focused", true))
+			}
 		}
 	}
 
 	override fun handleOnPause() {
 		// Looking for computers costs the network's multicast and the battery: never while in the back.
+		resumed = false
+		focusRound++
 		if (::browser.isInitialized) browser.stop()
 		if (::pines.isInitialized) pines.pause()
 		notifyListeners("focus", JSObject().put("focused", false))
 	}
 
 	override fun handleOnDestroy() {
+		resumed = false
+		focusRound++
 		if (::browser.isInitialized) browser.close()
 		if (::pines.isInitialized) work.execute { pines.close() }
+		work.shutdown()
 	}
 
 	private class PrefsShelf(private val prefs: android.content.SharedPreferences) : Shelf {

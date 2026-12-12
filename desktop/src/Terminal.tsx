@@ -21,8 +21,7 @@ import { errText, macKeys, tilde } from "./text.ts";
 import { cn } from "@/lib/utils";
 
 /** A color of the page's tokens, as xterm.js takes it: the browser says what any CSS color is in sRGB. */
-function resolved(css: string, fallback: string): string {
-	const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+function resolved(ctx: CanvasRenderingContext2D | null, css: string, fallback: string): string {
 	if (!ctx || !css.trim()) return fallback;
 	ctx.fillStyle = fallback;
 	ctx.fillStyle = css.trim();
@@ -36,7 +35,11 @@ const ANSI = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "whi
 /** The terminal's colors: the theme's (`--term-*`, set with the rest of the theme in theme.ts). */
 function theme(): ITheme {
 	const style = getComputedStyle(document.documentElement);
-	const token = (name: string, fallback: string) => resolved(style.getPropertyValue(name), fallback);
+	const swatch = document.createElement("canvas");
+	swatch.width = swatch.height = 1;
+	const ctx = swatch.getContext("2d", { willReadFrequently: true });
+	if (ctx) ctx.globalCompositeOperation = "copy";
+	const token = (name: string, fallback: string) => resolved(ctx, style.getPropertyValue(name), fallback);
 	const colors: Record<string, string> = {};
 	ANSI.forEach((name, i) => {
 		colors[name] = token(`--term-${i}`, "#808080");
@@ -125,7 +128,7 @@ export function TerminalView({ tab }: { tab: Tab }) {
 		const recolor = () => (xterm.options.theme = theme());
 		// A new theme (Settings > General) sets the root element's variables (its style attribute).
 		const restyled = new MutationObserver(recolor);
-		restyled.observe(document.documentElement, { attributes: true });
+		restyled.observe(document.documentElement, { attributeFilter: ["class", "style"] });
 		bridge
 			.termOpen(id, tab.folder ?? tab.workspace, xterm.cols, xterm.rows)
 			.then((r) => {
@@ -134,7 +137,7 @@ export function TerminalView({ tab }: { tab: Tab }) {
 					replaying = false;
 					if (gone) return;
 					open = true;
-					setState({ cwd: r.cwd });
+					setState((s) => ({ ...s, cwd: r.cwd }));
 					drain();
 					xterm.focus();
 				};
@@ -170,9 +173,12 @@ export function TerminalView({ tab }: { tab: Tab }) {
 	}, [id, round]);
 
 	const restart = async () => {
-		setState({});
-		await bridge.termClose(id);
-		setRound((n) => n + 1);
+		try {
+			await bridge.termClose(id);
+			setRound((n) => n + 1);
+		} catch (e) {
+			store.flash(errText(e), "bad");
+		}
 	};
 
 	return (

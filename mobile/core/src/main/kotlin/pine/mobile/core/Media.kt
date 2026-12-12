@@ -18,7 +18,6 @@ class MediaAnswer(val status: Int, val headers: Map<String, String>, val body: I
 /** What is drawn or played. */
 private val SHOWN = Regex("^(image|video|audio)/")
 
-private val PLAIN_RANGE = Regex("^bytes=[0-9]{0,15}-[0-9]{0,15}$")
 private val RANGE_PARTS = Regex("^bytes=([0-9]{0,15})-([0-9]{0,15})$")
 private val CONTENT_RANGE_PART = Regex("^bytes [0-9]{1,15}-[0-9]{1,15}/[0-9]{1,15}$")
 private val CONTENT_RANGE_NONE = Regex("^bytes \\*/[0-9]{1,15}$")
@@ -56,7 +55,7 @@ internal fun byteRange(header: String, total: Long): Asked {
 /** A `Range` header that is one plain range of bytes, as it is passed on to the daemon; null for anything else, which is never written into a request. */
 private fun plainRange(header: String?): String? {
 	val trimmed = header?.trim() ?: return null
-	return trimmed.takeIf { PLAIN_RANGE.matches(it) && it != "bytes=-" }
+	return trimmed.takeIf { RANGE_PARTS.matches(it) && it != "bytes=-" }
 }
 
 private fun closing(stream: InputStream, conn: Duplex): InputStream = object : FilterInputStream(stream) {
@@ -113,7 +112,8 @@ fun mediaFromDaemon(daemon: Daemon?, method: String, path: String, search: Strin
 		return plain(404, "not found")
 	}
 	try {
-		send(daemon, conn, "GET", target, range = plainRange(range))
+		val requested = plainRange(range)
+		send(daemon, conn, "GET", target, range = requested)
 		val head = readHead(conn.input)
 		if (head.status == 416) {
 			conn.close()
@@ -147,14 +147,14 @@ fun mediaFromDaemon(daemon: Daemon?, method: String, path: String, search: Strin
 		// A player asks for parts: it is told that it may, and how long the whole is.
 		var total = rawLength?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
 		var whole: ByteArray? = null
-		if (range != null && total == null) {
+		if (requested != null && total == null) {
 			val all = readBounded(bodyStream(head, conn.input))
 			whole = all
 			total = all.size.toLong()
 		}
 		headers["accept-ranges"] = "bytes"
 		total?.let { headers["content-length"] = it.toString() }
-		return when (val asked = if (range != null && total != null) byteRange(range, total) else Asked.Whole) {
+		return when (val asked = if (requested != null && total != null) byteRange(requested, total) else Asked.Whole) {
 			Asked.Whole -> {
 				if (whole != null) {
 					conn.close()

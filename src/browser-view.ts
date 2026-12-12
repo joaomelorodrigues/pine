@@ -115,13 +115,15 @@ export class BrowserViews {
 		const door = this.door(perm);
 		if (!door) return undefined;
 		try {
-			return await fetch(door.base + at, {
+			const res = await fetch(door.base + at, {
 				method,
 				headers: { authorization: `Bearer ${door.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
 				body: body !== undefined ? JSON.stringify(body) : undefined,
 				redirect: "error",
 				signal: AbortSignal.timeout(ms),
 			});
+			if (res.ok) return res;
+			await res.body?.cancel();
 		} catch {
 			// A browser that ended a moment ago, or one that is busy for longer than anybody waits.
 			return undefined;
@@ -129,7 +131,7 @@ export class BrowserViews {
 	}
 
 	private async said(res: Response | undefined, perm?: string): Promise<BrowserState> {
-		if (!res?.ok) return CLOSED;
+		if (!res) return CLOSED;
 		return stateOf(await res.json().catch(() => undefined), perm);
 	}
 
@@ -145,10 +147,25 @@ export class BrowserViews {
 	/** The page as a picture, or nothing: no browser, no page, or no picture this time. */
 	async frame(perm: string): Promise<Buffer | undefined> {
 		const res = await this.ask(perm, "GET", "/frame", undefined, 20_000);
-		if (!res || res.status !== 200 || res.headers.get("content-type") !== "image/jpeg") return undefined;
-		const bytes = Buffer.from(await res.arrayBuffer());
-		// A JPEG, and of a size a picture of a page has.
-		return bytes.length > 3 && bytes.length < 20_000_000 && bytes[0] === 0xff && bytes[1] === 0xd8 ? bytes : undefined;
+		if (!res?.body) return undefined;
+		if (res.status !== 200 || res.headers.get("content-type") !== "image/jpeg") {
+			await res.body.cancel().catch(() => {});
+			return undefined;
+		}
+		// The browser may close mid-frame. Enforce the size limit before buffering the whole picture.
+		const chunks: Uint8Array[] = [];
+		let size = 0;
+		try {
+			for await (const chunk of res.body) {
+				size += chunk.length;
+				if (size >= 20_000_000) return undefined;
+				chunks.push(chunk);
+			}
+		} catch {
+			return undefined;
+		}
+		const bytes = Buffer.concat(chunks, size);
+		return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 ? bytes : undefined;
 	}
 
 	async input(perm: string, ops: unknown): Promise<BrowserState> {
@@ -162,13 +179,14 @@ export class BrowserViews {
 	/** Owner-only element inspection at (x, y) in the conversation's live browser tab. */
 	async inspect(perm: string, x: number, y: number): Promise<unknown> {
 		const res = await this.ask(perm, "POST", "/inspect", { x, y }, 20_000);
-		if (!res?.ok) return undefined;
+		if (!res) return undefined;
 		const data = (await res.json().catch(() => undefined)) as { element?: unknown } | undefined;
 		return data?.element ?? undefined;
 	}
 
 	/** Tell a conversation's browser that the owner's own window shows it (or no longer does). */
 	async embed(perm: string, on: boolean): Promise<void> {
-		await this.ask(perm, "POST", "/embed", { on }, 5000);
+		const res = await this.ask(perm, "POST", "/embed", { on }, 5000);
+		await res?.body?.cancel().catch(() => {});
 	}
 }

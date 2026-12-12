@@ -6,15 +6,16 @@ if (process.argv.includes("--mode")) {
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Type } from "typebox";
 import { defineTool, RpcClient } from "@earendil-works/pi-coding-agent";
-import { check, HERE, makeEnv, mkdir, newSession, saveResults, sleep, write } from "./lib.mjs";
+import { check, makeEnv, mkdir, newSession, saveResults, sleep, write } from "./lib.mjs";
 import { mockMsg, textOf } from "./mock.mjs";
 
 const run = promisify(execFile);
-const PKG = path.join(HERE, "..", "node_modules", "@earendil-works", "pi-coding-agent");
-const CLI = path.join(PKG, "dist", "bundle", "cli.js");
+const dist = path.dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
+const CLI = path.join(dist, "bundle", "cli.js");
 const env = await makeEnv("sub");
 const childEnv = { ...process.env, PI_CODING_AGENT_DIR: env.agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" };
 const lastToolMsgs = (mock) => mock.state.requests.at(-1).body.messages.filter((m) => m.role === "tool").map((m) => textOf(m.content));
@@ -26,7 +27,6 @@ const repo = (name) => {
 const rssMB = async (pid) => +(Number((await run("ps", ["-o", "rss=", "-p", String(pid)])).stdout.trim()) / 1024).toFixed(0);
 
 // An in-process "ask another agent" tool: each call runs a fresh child session in that agent's repo.
-const children = [];
 const delegate = defineTool({
 	name: "delegate",
 	label: "Delegate",
@@ -34,7 +34,6 @@ const delegate = defineTool({
 	parameters: Type.Object({ agent: Type.String(), task: Type.String() }),
 	execute: async (_id, params, signal) => {
 		const child = await newSession(env, { cwd: repo(params.agent) });
-		children.push({ agent: params.agent, child });
 		const onAbort = () => child.session.abort();
 		signal?.addEventListener("abort", onAbort);
 		try {
@@ -79,7 +78,6 @@ await check("SA2", "Do several in-process sub-agents run in parallel, and does a
 	note("peak concurrent model requests", env.mock.state.maxInflight);
 
 	env.mock.reset();
-	children.length = 0;
 	env.mock.state.scripts.stall = [{ stall: true }];
 	const p = parent.session.prompt(mockMsg([{ tools: [{ name: "delegate", args: { agent: "kevin", task: "@@REF:stall@@" } }] }]));
 	await sleep(400);
@@ -100,7 +98,7 @@ await check("SA3", "Does the shipped sub-agent example extension work when loade
 	process.env.PI_CODING_AGENT_DIR = env.agentDir; // the example resolves agents via the global getAgentDir()
 	let s;
 	try {
-		s = await newSession(env, { cwd: repo("main"), loader: { additionalExtensionPaths: [path.join(PKG, "examples", "extensions", "subagent", "index.ts")] } });
+		s = await newSession(env, { cwd: repo("main"), loader: { additionalExtensionPaths: [path.join(dist, "..", "examples", "extensions", "subagent", "index.ts")] } });
 		note("extension load errors", s.extensionsResult?.errors?.map((e) => e.error?.slice?.(0, 160) ?? String(e).slice(0, 160)) ?? []);
 		await s.session.prompt("probe");
 		note("subagent tool declared", env.mock.state.requests[0].body.tools.map((t) => t.function.name));
@@ -117,20 +115,32 @@ await check("SA3", "Does the shipped sub-agent example extension work when loade
 });
 
 const oneShot = (cwd, prompt, stdin, limitMs) =>
-	new Promise((resolve) => {
+	new Promise((resolve, reject) => {
 		const t0 = Date.now();
-		const p = spawn("/usr/bin/time", ["-l", process.execPath, CLI, "--mode", "json", "-p", "--no-session", "--provider", "mock", "--model", "mock-model", prompt], { cwd, env: childEnv, stdio: [stdin, "pipe", "pipe"] });
+		const timed = process.platform === "darwin";
+		const args = [CLI, "--mode", "json", "-p", "--no-session", "--provider", "mock", "--model", "mock-model", prompt];
+		const p = spawn(timed ? "/usr/bin/time" : process.execPath, timed ? ["-l", process.execPath, ...args] : args, { cwd, env: childEnv, stdio: [stdin, "pipe", "pipe"], detached: timed });
 		let out = "";
 		let err = "";
-		p.stdout.on("data", (d) => (out += d));
-		p.stderr.on("data", (d) => (err += d));
+		p.stdout.setEncoding("utf8").on("data", (d) => (out += d));
+		p.stderr.setEncoding("utf8").on("data", (d) => (err += d));
+		let hung = false;
 		const timer = setTimeout(() => {
-			spawn("pkill", ["-P", String(p.pid)]);
-			resolve({ hung: true, ms: Date.now() - t0, out, err });
+			if (!p.pid || p.exitCode !== null || p.signalCode !== null) return;
+			hung = true;
+			// On macOS stop both time and its child, which owns the open stdin pipe.
+			try {
+				if (timed) process.kill(-p.pid, "SIGKILL");
+				else p.kill("SIGKILL");
+			} catch (e) {
+				if (e.code !== "ESRCH") reject(e);
+			}
 		}, limitMs);
-		p.on("exit", (code) => {
+		p.once("error", reject);
+		p.once("close", (code, signal) => {
 			clearTimeout(timer);
-			resolve({ hung: false, code, ms: Date.now() - t0, out, err });
+			if (!hung && code !== 0) return reject(new Error(`pi exited with ${code ?? signal}: ${err}`));
+			resolve({ hung, ms: Date.now() - t0, out, err });
 		});
 	});
 
@@ -140,7 +150,8 @@ await check("SA4", "CLI one-shot (`pi --mode json -p`): does it work against the
 	const r = await oneShot(cwd, mockMsg([{ tools: [{ name: "bash", args: { command: "pwd" } }] }]), "ignore", 30000);
 	const events = r.out.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
 	note("stdin ignored: wall ms for a 2-request run", r.ms);
-	note("peak RSS MB", +(Number(r.err.match(/(\d+)\s+maximum resident set size/)?.[1] ?? 0) / 1048576).toFixed(0));
+	const rss = r.err.match(/(\d+)\s+maximum resident set size/);
+	if (rss) note("peak RSS MB", Math.round(Number(rss[1]) / 1048576));
 	note("event types", [...new Set(events.map((e) => e.type))]);
 	note("final assistant text", events.filter((e) => e.type === "message_end" && e.message?.role === "assistant").at(-1)?.message.content?.map((c) => c.text).join("").slice(0, 120));
 	note("AGENTS.md of cwd loaded", JSON.stringify(env.mock.state.requests[0]?.body.messages[0] ?? "").includes("MARKER-ONESHOT"));
@@ -154,20 +165,19 @@ await check("SA5", "RPC mode (one pi process per agent): prompt, steer, follow-u
 	env.mock.reset();
 	const cwd = repo("rpc");
 	const client = new RpcClient({ cliPath: CLI, cwd, env: childEnv, provider: "mock", model: "mock-model", args: ["--no-session"] });
+	await using cleanup = new AsyncDisposableStack();
+	cleanup.defer(() => client.stop());
 	const t0 = Date.now();
 	await client.start();
 	const state0 = await client.getState();
 	note("start + first get_state ms", Date.now() - t0);
 	note("state keys", Object.keys(state0));
-	const events = [];
-	client.onEvent((e) => events.push(e));
 	const ev1 = await client.promptAndWait("hello rpc");
 	note("promptAndWait event types", [...new Set(ev1.map((e) => e.type))]);
 	note("last assistant text", await client.getLastAssistantText());
-	const pid = client.process?.pid ?? client["process"]?.pid;
-	if (pid) note("RSS MB of the pi process (idle after one prompt)", await rssMB(pid));
+	const pid = client.process?.pid;
+	if (pid && process.platform !== "win32") note("RSS MB of the pi process (idle after one prompt)", await rssMB(pid));
 
-	events.length = 0;
 	const disp = await client.prompt(mockMsg([{ tools: [{ name: "bash", args: { command: "sleep 1; echo t1" } }] }, { text: "plan done" }]));
 	await sleep(300);
 	note("prompt disposition", disp);
@@ -187,7 +197,6 @@ await check("SA5", "RPC mode (one pi process per agent): prompt, steer, follow-u
 	await p.catch(() => {});
 	const state1 = await client.getState();
 	note("isStreaming after abort", state1.isStreaming);
-	await client.stop();
 	return "works";
 });
 
@@ -195,14 +204,19 @@ await check("SA6", "Crash isolation: what does the host see when an agent proces
 	env.mock.reset();
 	const cwd = repo("crash");
 	const sessionDir = mkdir("sub", "crash-sessions");
-	const mk = (extra) => new RpcClient({ cliPath: CLI, cwd, env: childEnv, provider: "mock", model: "mock-model", args: ["--session-dir", sessionDir, ...extra] });
+	await using cleanup = new AsyncDisposableStack();
+	const mk = (extra) => {
+		const client = new RpcClient({ cliPath: CLI, cwd, env: childEnv, provider: "mock", model: "mock-model", args: ["--session-dir", sessionDir, ...extra] });
+		cleanup.defer(() => client.stop());
+		return client;
+	};
 	const a = mk([]);
 	await a.start();
 	await a.promptAndWait("remember: the code word is OKAPI");
-	const pid = a.process?.pid ?? a["process"]?.pid;
-	const stalled = a.prompt(mockMsg([{ tools: [{ name: "bash", args: { command: "sleep 30" } }] }])).then(() => "accepted", (e) => `rejected: ${e.message}`);
+	// Stall the model request so killing the agent won't leave a shell running.
+	const stalled = a.prompt(mockMsg([{ stall: true }])).then(() => "accepted", (e) => `rejected: ${e.message}`);
 	await sleep(500);
-	process.kill(pid, "SIGKILL");
+	a.process.kill("SIGKILL");
 	note("prompt() after SIGKILL", await Promise.race([stalled, sleep(3000).then(() => "pending")]));
 	note("next command on dead process", await Promise.race([a.getState().then(() => "answered", (e) => `rejected: ${e.message.slice(0, 120)}`), sleep(3000).then(() => "HANGS (no rejection after 3 s)")]));
 	await a.stop().catch(() => {});
@@ -215,7 +229,6 @@ await check("SA6", "Crash isolation: what does the host see when an agent proces
 	const msgs = env.mock.state.requests[0].body.messages;
 	note("roles replayed after restart", msgs.map((m) => m.role));
 	note("history survived the crash", JSON.stringify(msgs).includes("OKAPI"));
-	await b.stop();
 	return JSON.stringify(msgs).includes("OKAPI") ? "host survives, session resumes from disk" : "FAILED";
 });
 

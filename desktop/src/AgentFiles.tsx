@@ -2,8 +2,7 @@
 // over an editor: the same part on the agent's page in Settings and in the side panel's Agent tab. With it, the
 // tabs themselves (also for the files for all agents), their shape while they load, and the bar that keeps
 // unsaved changes in sight.
-import type { ReactNode } from "react";
-import { useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Pulse } from "@/components/pulse";
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemTitle } from "@/components/ui/item";
@@ -13,6 +12,21 @@ import type { AgentDetail } from "./api.ts";
 import { Editor } from "./Editor.tsx";
 
 export type AgentFileKey = keyof AgentDetail["files"];
+
+/** Keep edits over the old data until the saved version arrives. Neither a background reload nor
+ * the completion of an earlier save should discard what the owner typed in the meantime. */
+export function usePendingEdits<T>(data: unknown) {
+	const [edits, setEdits] = useState<Record<string, T>>({});
+	const [sent, setSent] = useState<typeof edits>();
+	useEffect(() => {
+		if (!data || !sent) return;
+		setSent(undefined);
+		setEdits((now) => Object.fromEntries(Object.entries(now).filter(([key, value]) => !Object.hasOwn(sent, key) || value !== sent[key])));
+		// Wait for the next read, not just the write. Until then a second save would repeat the same changes.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [data]);
+	return [edits, setEdits, () => setSent(edits), !!sent] as const;
+}
 
 /** The files of an agent, in the order of their tabs: which the owner changes here, and which only the agent or the owner's own hand does. */
 export const AGENT_FILES: Array<{ key: "instructions" | "soul" | "tooling" | "memory" | "rules"; label: string; name: string; about: string; edit: boolean }> = [

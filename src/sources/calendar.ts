@@ -114,14 +114,14 @@ function content(line: string): { name: string; params: Record<string, string>; 
 const typed = (s: string) => s.replace(/\\([nN,;\\])/g, (_all, c: string) => (c === "n" || c === "N" ? "\n" : c)).trim();
 
 /** How far a zone's clock is ahead of UTC at an instant, in milliseconds. Throws for a zone the system does not know. */
-function ahead(ts: number, zone: string): number {
-	const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(ts);
+function ahead(ts: number, format: Intl.DateTimeFormat): number {
+	const parts = format.formatToParts(ts);
 	const n = (t: string) => Number(parts.find((p) => p.type === t)?.value);
 	return Date.UTC(n("year"), n("month") - 1, n("day"), n("hour"), n("minute"), n("second")) - Math.floor(ts / 1000) * 1000;
 }
 
 /** A date or a date with a time as a calendar writes it: how an event says it, and the instant it means. */
-function time(value: string, params: Record<string, string>): { text: string; at: number; allDay?: boolean; zone?: string } | undefined {
+function time(value: string, params: Record<string, string>, zones: Map<string, Intl.DateTimeFormat>): { text: string; at: number; allDay?: boolean; zone?: string } | undefined {
 	const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z?))?$/.exec(value.trim());
 	if (!m) return undefined;
 	const [y, mo, d, h, mi, s] = m.slice(1, 7).map((x) => Number(x ?? 0));
@@ -133,9 +133,15 @@ function time(value: string, params: Record<string, string>): { text: string; at
 	const zone = (params.TZID ?? "").replace(/^\//, "").trim() || undefined;
 	if (zone) {
 		try {
+			// Most calendars use the same zone for thousands of dates. Cache formatters, not offsets (DST).
+			let format = zones.get(zone);
+			if (!format) {
+				format = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+				if (zones.size < 32) zones.set(zone, format);
+			}
 			const wall = Date.UTC(y, mo - 1, d, h, mi, s);
-			const first = wall - ahead(wall, zone);
-			return { text: clock, zone: clip(zone, 80), at: wall - ahead(first, zone) };
+			const first = wall - ahead(wall, format);
+			return { text: clock, zone: clip(zone, 80), at: wall - ahead(first, format) };
 		} catch {
 			// A zone under a name of the program that wrote the calendar: read as this computer's own.
 		}
@@ -165,6 +171,7 @@ export function parseCalendar(body: string): { name: string; items: Item[] } {
 	const lines = text.replace(/\r\n?/g, "\n").replace(/\n[ \t]/g, "").split("\n");
 	const open: string[] = [];
 	const items: Item[] = [];
+	const zones = new Map<string, Intl.DateTimeFormat>();
 	let name = "";
 	let props: Record<string, { params: Record<string, string>; value: string }> = {};
 	for (const raw of lines) {
@@ -178,9 +185,9 @@ export function parseCalendar(body: string): { name: string; items: Item[] } {
 		if (c.name === "END") {
 			const kind = open.pop();
 			if (kind !== "VEVENT") continue;
-			const begins = props.DTSTART ? time(props.DTSTART.value, props.DTSTART.params) : undefined;
+			const begins = props.DTSTART ? time(props.DTSTART.value, props.DTSTART.params, zones) : undefined;
 			if (!begins || /^CANCELLED$/i.test(props.STATUS?.value.trim() ?? "")) continue;
-			const ends = props.DTEND ? time(props.DTEND.value, props.DTEND.params) : undefined;
+			const ends = props.DTEND ? time(props.DTEND.value, props.DTEND.params, zones) : undefined;
 			const summary = clip(typed(props.SUMMARY?.value ?? "").replace(/\s+/g, " "), 300);
 			const uid = clip((props.UID?.value ?? "").trim() || `#${crypto.createHash("sha256").update(`${summary}\n${begins.text}`).digest("hex").slice(0, 16)}`, 300);
 			const rule = props.RRULE?.value.trim();
@@ -203,7 +210,7 @@ export function parseCalendar(body: string): { name: string; items: Item[] } {
 				...(description ? { description } : {}),
 				...(rule ? { repeats: clip(rule, 200) } : {}),
 				at: begins.at,
-				until: rule ? (stops ? (time(stops, {})?.at ?? NEVER) + 86_400_000 : NEVER) : over,
+				until: rule ? (stops ? (time(stops, {}, zones)?.at ?? NEVER) + 86_400_000 : NEVER) : over,
 			});
 			continue;
 		}
@@ -243,7 +250,7 @@ export default function calendar(source: SourceApi): void {
 			if (signal.aborted) return;
 			throw new Error(whyFailed(e, url));
 		}
-		if (answer.unchanged) return;
+		if (signal.aborted || answer.unchanged) return;
 		// Half a calendar would make every entry of the other half look removed.
 		if (answer.truncated) throw new Error("the calendar is larger than 8 MB, which is more than is read of one");
 		const { name, items } = parseCalendar(answer.body);
@@ -267,7 +274,7 @@ export default function calendar(source: SourceApi): void {
 		};
 		const events: Array<{ event: string; at: number; payload: Record<string, unknown> }> = [];
 		for (const [key, item] of current) {
-			const was = before[key];
+			const was = Object.hasOwn(before, key) ? before[key] : undefined;
 			const is = next[key];
 			if (!was) {
 				if (near(is)) events.push({ event: "added", at: item.at, payload: full(item) });

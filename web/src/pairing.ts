@@ -77,8 +77,11 @@ export async function askToPair(connection: Connection, name: string, onCode: (c
 	return new Promise<PairAnswer>((resolve) => {
 		let text = "";
 		const decoder = new TextDecoder();
+		channel.onStderr(() => {});
 		channel.onData((bytes) => {
 			text += decoder.decode(bytes, { stream: true });
+			// The computer sends two short lines: the code and the decision.
+			if (text.length > 64 * 1024) return resolve({ ok: false, reason: "expired" });
 			for (let end = text.indexOf("\n"); end >= 0; end = text.indexOf("\n")) {
 				const line = text.slice(0, end);
 				text = text.slice(end + 1);
@@ -88,9 +91,10 @@ export async function askToPair(connection: Connection, name: string, onCode: (c
 				} catch {
 					continue;
 				}
+				if (!said || typeof said !== "object") continue;
 				if (typeof said.code === "string" && /^\d{4}$/.test(said.code)) onCode(said.code, (typeof said.computer === "string" && cleanName(said.computer)) || undefined);
-				else if (said.ok === true) resolve({ ok: true, name: cleanName(typeof said.name === "string" ? said.name : "") || YOUR_COMPUTER });
-				else if (said.ok === false) resolve({ ok: false, reason: said.reason === "refused" ? "refused" : "expired" });
+				else if (said.ok === true) return resolve({ ok: true, name: cleanName(typeof said.name === "string" ? said.name : "") || YOUR_COMPUTER });
+				else if (said.ok === false) return resolve({ ok: false, reason: said.reason === "refused" ? "refused" : "expired" });
 			}
 		});
 		void channel.closed.then(() => resolve({ ok: false, reason: "expired" }));

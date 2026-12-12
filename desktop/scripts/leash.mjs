@@ -39,6 +39,7 @@ const alive = (pid) => {
 /** Call `gone` once: when a process above this one ends, or on SIGHUP, SIGTERM or SIGINT. */
 export function whenParentGone(gone) {
 	let called = false;
+	let timer;
 	const once = () => {
 		if (called) return;
 		called = true;
@@ -52,7 +53,7 @@ export function whenParentGone(gone) {
 		return;
 	}
 	const above = process.platform === "win32" ? [parent] : ancestors();
-	const timer = setInterval(() => {
+	timer = setInterval(() => {
 		if (process.ppid !== parent || above.some((pid) => !alive(pid))) once();
 	}, 1000);
 	timer.unref();

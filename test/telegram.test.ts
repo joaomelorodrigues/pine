@@ -6,13 +6,21 @@ import path from "node:path";
 import { test } from "node:test";
 import { Aedes } from "aedes";
 import mqtt from "mqtt";
-import { telegramChunks } from "../src/sources/telegram.ts";
+import { approvalCommand, telegramChunks, telegramUsers } from "../src/sources/telegram.ts";
 import { harness, MCP_STUB, mockMsg, notesOf, sleep, until } from "./support/harness.ts";
 
 const TOKEN = "123456:FAKE-TOKEN-abcdefghijklmnop";
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const owner = { trust: "owner" as const };
 const call = (name: string, args: any) => ({ name, args });
+
+test("telegram: only private user IDs and explicit approval commands count", () => {
+	assert.deepEqual(telegramUsers([123, 456]), [123, 456]);
+	for (const id of [-100123, 0, 1.5, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => telegramUsers([123, id]));
+	assert.equal(approvalCommand("/allow")?.allow, true);
+	assert.deepEqual(approvalCommand("/deny deadbeef"), { allow: false, id: "deadbeef" });
+	for (const text of ["/allowance", "/allow@another_bot", "/allow deadbeef later", "/allow\nplease explain"]) assert.equal(approvalCommand(text), undefined);
+});
 
 /** Enough of the Telegram Bot API for the source: who the bot is, long polling, sending, buttons, a photo. */
 async function fakeTelegram() {

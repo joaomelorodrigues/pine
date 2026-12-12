@@ -141,8 +141,8 @@ internal class NearbyBrowser(context: Context, private val changed: (JSONObject)
 			override fun onServiceInfoCallbackUnregistered() {}
 		}
 		watched[name] = callback
-		// Its callbacks come on `loop`, as everything else here.
-		runCatching { nsd.registerServiceInfoCallback(service, loop, callback) }.onFailure { watched.remove(name) }
+		// Even the unregistration callback can arrive after shutdown. Use the same guard as discovery.
+		runCatching { nsd.registerServiceInfoCallback(service, { task -> onLoop { task.run() } }, callback) }.onFailure { watched.remove(name) }
 	}
 
 	@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)

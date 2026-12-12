@@ -7,6 +7,19 @@ import { stripReferencesNote } from "./references.ts";
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** Run once at a deadline and return a function that cancels the wait. */
+export function runAt(at: number, fn: () => void, unref = false): () => void {
+	let timer: NodeJS.Timeout;
+	const arm = () => {
+		// Node treats a delay over about 24 days as 1 ms. Wait in pieces instead.
+		const wait = Math.min(2 ** 31 - 1, Math.max(0, at - Date.now()));
+		timer = setTimeout(() => Date.now() < at ? arm() : fn(), wait);
+		if (unref) timer.unref();
+	};
+	arm();
+	return () => clearTimeout(timer);
+}
+
 export function expandHome(p: string): string {
 	return p === "~" || p.startsWith("~/") || (process.platform === "win32" && p.startsWith("~\\")) ? path.join(os.homedir(), p.slice(1)) : p;
 }
@@ -39,6 +52,7 @@ export function resolvePath(p: string, base: string): string {
 /** MQTT-style topic match: `+` is one level, a trailing `#` is the rest (including nothing). */
 export function topicMatches(pattern: string, topic: string): boolean {
 	if (pattern === "#" || pattern === topic) return true;
+	if (!/[+#]/.test(pattern)) return false;
 	const p = pattern.split("/");
 	const t = topic.split("/");
 	for (let i = 0; i < p.length; i++) {
@@ -173,8 +187,12 @@ export const safeName = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, "_").slice(
  */
 export function cleanName(s: string): string {
 	const text = s.replace(/[\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, "").replace(/[\p{Cc}\s]+/gu, " ").trim();
-	const chars = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map((x) => x.segment);
-	return chars.length > 80 ? chars.slice(0, 80).join("").trimEnd() : text;
+	if (text.length <= 80) return text;
+	let count = 0;
+	for (const { index } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
+		if (count++ === 80) return text.slice(0, index).trimEnd();
+	}
+	return text;
 }
 
 /** A key for a name whose plain key another name has: the name made safe, and a short hash of it. */
@@ -392,8 +410,10 @@ export function foldsIn(markdown: string, live = false): Fold[] {
 	};
 	let depth = 0;
 	let first: RegExpExecArray | undefined;
+	let span = 0;
 	for (const tag of markdown.matchAll(/<(\/?)details((?:\s[^<>]*)?)>/gi)) {
-		if (code.some(([a, z]) => tag.index >= a && tag.index < z)) continue;
+		while (span < code.length && code[span][1] <= tag.index) span++;
+		if (span < code.length && code[span][0] <= tag.index) continue;
 		if (!tag[1]) {
 			if (depth++ === 0) first = tag;
 		} else if (depth > 0 && --depth === 0) fold(first!, tag.index, tag.index + tag[0].length);

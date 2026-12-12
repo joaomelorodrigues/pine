@@ -128,50 +128,75 @@ const SCOPES: Partial<Record<(typeof CODE_ROLES)[number], string>> = {
 	meta: "meta.decorator",
 };
 
-/**
- * The rule a theme has for a scope, as an editor picks it: a selector matches the scope itself and
- * every scope below it ("keyword" matches "keyword.control"), the longest match wins, and of two
- * equally long ones the later. Selectors of a scope inside another ("meta.tag string") are left out:
- * pine has no scope stack to match them against.
- */
-function ruleFor(rules: TokenRule[], scope: string, field: "foreground" | "fontStyle"): string | undefined {
-	// Each field on its own, as an editor merges them: a rule that sets only a font style leaves the color of a wider one.
-	let best: { depth: number; value: string } | undefined;
+const parentScope = (scope: string) => scope.slice(0, Math.max(0, scope.lastIndexOf(".")));
+const selectors = new Set<string>();
+for (const scope of Object.values(SCOPES)) {
+	for (let sel = scope; sel; sel = parentScope(sel)) selectors.add(sel);
+}
+
+/** Index just the selectors pine can match, once per theme. Later rules win independently for each field. */
+function tokenLookup(rules: TokenRule[]) {
+	const index = new Map<string, NonNullable<TokenRule["settings"]>>();
 	for (const rule of rules) {
-		const value = rule?.settings?.[field];
-		if (typeof value !== "string" || !rule.scope) continue;
-		const selectors = (Array.isArray(rule.scope) ? rule.scope : String(rule.scope).split(",")).map((s) => String(s).trim()).filter(Boolean);
-		for (const sel of selectors) {
-			if (sel.includes(" ")) continue;
-			if (scope !== sel && !scope.startsWith(`${sel}.`)) continue;
-			const depth = sel.split(".").length;
-			if (!best || depth >= best.depth) best = { depth, value };
+		if (!rule?.scope || !rule.settings) continue;
+		const { foreground, fontStyle } = rule.settings;
+		for (const raw of Array.isArray(rule.scope) ? rule.scope : String(rule.scope).split(",")) {
+			const sel = String(raw).trim();
+			if (!selectors.has(sel)) continue;
+			const settings = index.get(sel) ?? {};
+			if (typeof foreground === "string") settings.foreground = foreground;
+			if (typeof fontStyle === "string") settings.fontStyle = fontStyle;
+			index.set(sel, settings);
 		}
 	}
-	return best?.value;
+	// Try the most specific selector first: keyword.control, then keyword.
+	return (scope: string, field: "foreground" | "fontStyle") => {
+		for (; scope; scope = parentScope(scope)) {
+			const value = index.get(scope)?.[field];
+			if (value !== undefined) return value;
+		}
+	};
 }
 
 // ---- the theme -------------------------------------------------------------------------------------------
 
 /** Takes a JSON text with comments and trailing commas (as VS Code writes its theme files) as JSON. */
 export function parseJsonc(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		// All bundled themes are ordinary JSON. Only scan for comments and trailing commas if needed.
+	}
 	let out = "";
+	let comma = false;
 	for (let i = 0; i < text.length; i++) {
 		const c = text[i];
+		if (c === "/" && text[i + 1] === "/") {
+			while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++;
+			out += "\n";
+			continue;
+		}
+		if (c === "/" && text[i + 1] === "*") {
+			const end = text.indexOf("*/", i + 2);
+			i = end < 0 ? text.length : end + 1;
+			out += " ";
+			continue;
+		}
+		// Decide at the next token, never by replacing commas inside quoted text.
+		if (comma) {
+			if (/\s/.test(c)) continue;
+			if (c !== "}" && c !== "]") out += ",";
+			comma = false;
+		}
 		if (c === '"') {
 			let j = i + 1;
 			while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
 			out += text.slice(i, j + 1);
 			i = j;
-		} else if (c === "/" && text[i + 1] === "/") {
-			while (i < text.length && text[i] !== "\n") i++;
-			out += "\n";
-		} else if (c === "/" && text[i + 1] === "*") {
-			const end = text.indexOf("*/", i + 2);
-			i = end < 0 ? text.length : end + 1;
-		} else out += c;
+		} else if (c === ",") comma = true;
+		else out += c;
 	}
-	return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
+	return JSON.parse(comma ? `${out},` : out);
 }
 
 /**
@@ -206,7 +231,8 @@ export function resolveTheme(raw: unknown, fallbackName: string): ResolvedTheme 
 	const text = over(textRaw, bg);
 	const solid = (c: Rgba | undefined) => (c ? over(c, bg) : undefined);
 	const ansi = (name: string) => solid(read(`terminal.ansi${name}`));
-	const tokenColor = (scope: string) => solid(parseHex(ruleFor(rules, scope, "foreground")));
+	const ruleFor = tokenLookup(rules);
+	const tokenColor = (scope: string) => solid(parseHex(ruleFor(scope, "foreground")));
 
 	// The accent: the first of the workbench's accents that is a color (not a grey) and stands out
 	// from the page. Themes put theirs in different places; a grey button is common.
@@ -333,7 +359,7 @@ export function resolveTheme(raw: unknown, fallbackName: string): ResolvedTheme 
 	code.cursor = solid(read("editorCursor.foreground")) ?? brand;
 	code.match = read("editor.findMatchHighlightBackground") ?? alpha(warn, dark ? 0.2 : 0.12);
 	code["match-line"] = read("editor.findMatchBackground") ?? alpha(warn, 0.5);
-	const italic = (scope: string) => (/italic/.test(ruleFor(rules, scope, "fontStyle") ?? "") ? "italic" : "normal");
+	const italic = (scope: string) => (/italic/.test(ruleFor(scope, "fontStyle") ?? "") ? "italic" : "normal");
 
 	// The terminal: the theme's own sixteen, or the colors above where it has none.
 	const names = ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"];

@@ -13,26 +13,33 @@ export const isState = (s: unknown): s is AccessState => typeof s === "object" &
 export function useAccessState(options: { on?: boolean; told?: (s: AccessState) => void; failed?: (e: unknown) => void } = {}) {
 	const { on = true } = options;
 	const [state, setState] = useState<AccessState>();
-	const pushes = useRef(0);
+	const revision = useRef(0);
 	const latest = useRef(options);
 	latest.current = options;
 
 	/** Takes the state a call answered with, unless the app pushed a newer one while it was out. */
 	const answered = async (call: Promise<AccessState> | AccessState | undefined) => {
-		const before = pushes.current;
+		const request = ++revision.current;
 		const s = await call;
-		if (pushes.current === before && isState(s)) setState(s);
+		if (revision.current === request && isState(s)) setState(s);
 	};
 
 	useEffect(() => {
 		if (!on) return;
 		const stop = bridge.onAccess?.((s: AccessState) => {
-			pushes.current++;
+			revision.current++;
 			setState(s);
 			latest.current.told?.(s);
 		});
-		answered(bridge.access?.()).catch((e: unknown) => latest.current.failed?.(e));
-		return () => void (typeof stop === "function" && stop());
+		const initial = answered(bridge.access?.());
+		const request = revision.current;
+		initial.catch((e: unknown) => {
+			if (revision.current === request) latest.current.failed?.(e);
+		});
+		return () => {
+			revision.current++;
+			if (typeof stop === "function") stop();
+		};
 	}, [on]);
 
 	return [state, answered] as const;

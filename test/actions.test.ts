@@ -26,6 +26,16 @@ async function shipped(agent: Record<string, unknown> = {}) {
 	return { h, asked, answer, run };
 }
 
+test("actions: explicit output files count as writes, but inputs and path filters do not", () => {
+	const cwd = path.join(os.tmpdir(), "pine-action-fixture");
+	for (const command of ["dd if=notes of=.git/config", "git diff --output=.git/config", "git log --output .git/config"]) {
+		assert.ok(criticalCommand(command, cwd), command);
+	}
+	for (const command of ["dd if=.git/config of=notes", "git diff -- --output .git/config"]) {
+		assert.equal(criticalCommand(command, cwd), undefined, command);
+	}
+});
+
 test("actions: every tool call has a class, and the class is what decides", async () => {
 	const h = await harness({ agents: { main: {} }, start: false });
 	const cfg = loadConfig(h.home);

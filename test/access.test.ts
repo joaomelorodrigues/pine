@@ -58,6 +58,7 @@ test("access: the paths a command names are read from its text, with what it wri
 	assert.deepEqual(of("ls ~/documents/scans"), ["read /pine/sandbox/a/documents/scans (owner: /Users/o/documents/scans)"], "~ is the shell's home, and the owner's is kept beside it");
 	assert.deepEqual(of('cat "$HOME/x" ${HOME}/y'), ["read /pine/sandbox/a/x (owner: /Users/o/x)", "read /pine/sandbox/a/y (owner: /Users/o/y)"]);
 	assert.deepEqual(of("cat ../../etc/x"), ["read /etc/x"]);
+	assert.deepEqual(of("cat /Users/o/notes/../report"), ["read /Users/o/report"]);
 	// What names nothing outside: the program itself, relative paths, devices, a fd.
 	assert.deepEqual(of("/usr/bin/python3 tool.py data/in.csv > out.txt 2>&1"), []);
 	assert.deepEqual(of("echo x > /dev/null; FOO=/Users/o/x true"), []);

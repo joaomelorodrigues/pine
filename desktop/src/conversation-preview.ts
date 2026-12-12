@@ -1,4 +1,5 @@
 import { stripReferencesNote } from "../../src/references.ts";
+import { silent } from "../../src/silent.ts";
 import type { AskedQuestion, Conversation, GitBrief, GitPrBrief, PineEvent, Task, Todo } from "./api.ts";
 import type { ActiveSubtask, Tab } from "./model.ts";
 import { ago, baseName, childKind, isConversationTurn, oneLine, short } from "./text.ts";
@@ -78,8 +79,6 @@ const ATTENTION_PRIORITY: Record<PreviewAttentionItem["kind"], number> = {
 	subtask: 4,
 };
 
-const isSilent = (text?: string) => (text ?? "").trim() === "NO_REPLY";
-
 /** Slices a transcript to 1st message + hidden count + last `maxVisible - 1` messages. */
 export function slicePreviewMessages(messages: readonly PreviewMessage[], maxVisible = PREVIEW_MAX_MESSAGES, totalOverride?: number): PreviewSlice {
 	const total = Math.max(messages.length, totalOverride ?? messages.length);
@@ -148,7 +147,7 @@ function extractAttachedFiles(prompt: string): string[] {
 
 function cleanPreviewText(raw: string): string {
 	return stripReferencesNote(raw)
-		.replace(/\s*\[(?:your owner points at|files attached by your owner,)[\s\S]*$/, "")
+		.replace(/\[(?:your owner points at|files attached by your owner,)[\s\S]*$/, "")
 		.trim();
 }
 
@@ -168,7 +167,7 @@ function liveStepFromEvents(events: readonly PineEvent[] | undefined): string | 
 			if (tool) return subject ? `${tool}: ${short(subject, 48)}` : p.phase === "start" ? `Running ${tool}…` : tool;
 		}
 		if (kind === "thinking") return "Thinking…";
-		if (kind === "text") return "Writing response…";
+		if (kind === "delta" || kind === "text") return "Writing response…";
 	}
 	return undefined;
 }
@@ -214,14 +213,14 @@ export function buildPreviewFromHistory(
 		}
 
 		if (t.meta?.steered !== undefined) continue;
-		if (t.status === "done" && typeof t.result === "string" && t.result.trim() && !isSilent(t.result) && !t.result.startsWith("steered into task #")) {
+		if (t.status === "done" && typeof t.result === "string" && t.result.trim() && !silent(t.result) && !t.result.startsWith("steered into task #")) {
 			const finishedAt = t.finished ?? t.created;
 			messages.push({ id: `a:${t.id}`, role: "assistant", text: t.result.trim(), ...(finishedAt !== undefined ? { at: finishedAt } : {}) });
 			last = finishedAt ?? last;
 		}
 	}
 
-	const latest = turns.filter((t) => t.meta?.steered === undefined).at(-1);
+	const latest = turns.findLast((t) => t.meta?.steered === undefined);
 	const failed = latest?.status === "failed" ? { taskId: latest.id, error: latest.error?.trim() || "Turn failed" } : undefined;
 	let openQuestions: AskedQuestion[] | undefined;
 	if (latest?.meta?.asked?.length) {
@@ -260,7 +259,7 @@ export function buildPreviewFromTab(tab: Tab, openQuestions?: readonly AskedQues
 				messages.push({ id: `u:${it.id}`, role: "owner", text, ...(attachments.length ? { attachments } : {}), ...(it.at !== undefined ? { at: it.at } : {}) });
 			}
 			failed = undefined;
-		} else if (it.t === "answer" && it.text.trim() && !isSilent(it.text)) {
+		} else if (it.t === "answer" && it.text.trim() && !silent(it.text)) {
 			messages.push({ id: `a:${it.id}`, role: "assistant", text: it.text.trim(), ...(it.at !== undefined ? { at: it.at } : {}) });
 			failed = undefined;
 		} else if (it.t === "note" && it.tone === "bad" && it.text.startsWith("Failed")) {

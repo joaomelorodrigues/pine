@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isInside, realish } from "./security.ts";
 import { expandHome } from "./util.ts";
+import { readText } from "./workspace-view.ts";
 
 /** One detected git worktree or repository candidate for an unattached conversation. */
 export interface WorktreeNudgeCandidate {
@@ -49,22 +50,25 @@ export function findGitTop(startDir: string): { top: string; linked: boolean } |
 	}
 }
 
+/** Only small, regular Git metadata files are useful for a nudge on the tool completion path. */
+function gitText(dir: string, name: string): string {
+	const file = readText(dir, name, 16 * 1024);
+	return file?.truncated ? "" : file?.text?.trim() ?? "";
+}
+
 /** Read a linked git worktree's main repo root and branch directly from `.git` without spawning git. */
 export function readLinkedWorktreeFast(top: string): { path: string; repo: string; branch?: string } | undefined {
 	try {
-		const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(path.join(top, ".git"), "utf8").trim());
+		const m = /^gitdir:\s*(.+)$/m.exec(gitText(top, ".git"));
 		if (!m) return undefined;
 		const gitDir = realish(path.resolve(top, m[1].trim()));
-		const commonRaw = fs.readFileSync(path.join(gitDir, "commondir"), "utf8").trim();
+		const commonRaw = gitText(gitDir, "commondir");
 		const common = commonRaw ? realish(path.resolve(gitDir, commonRaw)) : "";
 		if (path.basename(common) !== ".git") return undefined;
 		const repo = realish(path.dirname(common));
 		const worktreePath = realish(top);
 		if (repo === worktreePath) return undefined;
-		let branch: string | undefined;
-		try {
-			branch = /^ref:\s*refs\/heads\/(.+)$/.exec(fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim())?.[1]?.trim();
-		} catch {}
+		const branch = /^ref:\s*refs\/heads\/(.+)$/.exec(gitText(gitDir, "HEAD"))?.[1]?.trim();
 		return { path: worktreePath, repo, ...(branch ? { branch } : {}) };
 	} catch {
 		return undefined;

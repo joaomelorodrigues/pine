@@ -11,6 +11,7 @@ import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { type Agent, fetch, type Response } from "undici";
 import { type AcpEntry, acpDir, cannotRun, harnessArgv, harnessEnv, harnessHome, ID, readAcp, Rpc, safeHarnessEnv, writeAcp } from "./acp.ts";
@@ -41,6 +42,10 @@ export const OFFERED: Record<string, { name: string; vendor: string; toolPatienc
 	opencode: { name: "OpenCode", vendor: "Anomaly", toolPatienceSec: 300, terminalLogin: true, localArgs: () => ["acp"] },
 };
 
+export function offeredProgram(id: string) {
+	return Object.hasOwn(OFFERED, id) ? OFFERED[id] : undefined;
+}
+
 export interface RegistryEntry {
 	id: string;
 	name: string;
@@ -61,7 +66,10 @@ export async function registry(): Promise<RegistryEntry[]> {
 	let text: string;
 	if (/^https?:/.test(where)) {
 		const res = await fetch(where, { signal: AbortSignal.timeout(20_000) });
-		if (!res.ok) throw new Error(`the ACP Registry returned HTTP ${res.status}`);
+		if (!res.ok) {
+			await res.body?.cancel().catch(() => {});
+			throw new Error(`the ACP Registry returned HTTP ${res.status}`);
+		}
 		text = await res.text();
 	} else text = fs.readFileSync(where, "utf8");
 	const json = JSON.parse(text);
@@ -93,13 +101,13 @@ export async function available(home: string, any = false): Promise<Available[]>
 	const installed = readAcp(home).harnesses;
 	const why = cannotRun();
 	return (await registry())
-		.filter((e) => any || OFFERED[e.id])
+		.filter((e) => any || offeredProgram(e.id))
 		.map((e) => ({
 			id: e.id,
 			name: e.name,
 			version: e.version,
 			description: e.description,
-			vendor: OFFERED[e.id]?.vendor,
+			vendor: offeredProgram(e.id)?.vendor,
 			terms: e.license_url,
 			installed: installed[e.id]?.version,
 			cannot: why ?? howTo(e).cannot,
@@ -136,7 +144,7 @@ export async function install(cfg: PineConfig, id: string, opts: { any?: boolean
 	const why = cannotRun();
 	if (why) throw new Error(`ACP programs cannot run here: ${why}.`);
 	if (!ID.test(id)) throw new Error(`"${id}" is not a name for an ACP program (lowercase letters, digits and dashes).`);
-	if (!opts.any && !OFFERED[id]) throw new Error(`pine does not offer "${id}". Those it offers: ${Object.keys(OFFERED).join(", ")} (pine acp available).`);
+	if (!opts.any && !offeredProgram(id)) throw new Error(`pine does not offer "${id}". Those it offers: ${Object.keys(OFFERED).join(", ")} (pine acp available).`);
 	if (opts.local !== undefined) {
 		if (opts.scripts) throw new Error("scripts cannot be used with a local binary.");
 		return installLocal(cfg, id, opts.local, opts.args, tell);
@@ -171,12 +179,9 @@ export async function install(cfg: PineConfig, id: string, opts: { any?: boolean
 		} else {
 			const n = how.npx!;
 			const pkg = n.package;
-			const basePkg = pkg.replace(/@[^@/]+$/, "");
-			const pkgParts = basePkg.startsWith("@") ? basePkg.slice(1).split("/") : [basePkg];
-			if (!/^(@[\w.-]+\/)?[\w.-]+(@[\w.+-]+)?$/.test(pkg) || pkgParts.some((p) => !p || p === "." || p === ".." || p.includes(".."))) throw new Error(`"${pkg}" is not an npm package name`);
+			const name = registryPackage(pkg);
 			tell({ step: "npm" });
 			await run(process.platform === "win32" ? "npm.cmd" : "npm", ["install", "--prefix", staged, "--no-audit", "--no-fund", "--omit=dev", ...(opts.scripts ? [] : ["--ignore-scripts"]), pkg], { timeout: 600_000, maxBuffer: 16 << 20, shell: process.platform === "win32" });
-			const name = pkg.replace(/@[^@/]+$/, "");
 			const meta = JSON.parse(fs.readFileSync(path.join(staged, "node_modules", name, "package.json"), "utf8"));
 			const bins = typeof meta.bin === "string" ? { [name.split("/").pop()!]: meta.bin } : (meta.bin ?? {});
 			const bin = bins[name.split("/").pop()!] ?? Object.values(bins)[0];
@@ -194,7 +199,7 @@ export async function install(cfg: PineConfig, id: string, opts: { any?: boolean
 			command,
 			args,
 			...(env ? { env } : {}),
-			toolPatienceSec: OFFERED[id]?.toolPatienceSec ?? 180,
+			toolPatienceSec: offeredProgram(id)?.toolPatienceSec ?? 180,
 			...(before?.models ? { models: before.models } : {}),
 			...(before?.auth ? { auth: before.auth } : {}),
 		}));
@@ -238,22 +243,23 @@ async function installLocal(cfg: PineConfig, id: string, source: string, explici
 		const binName = path.basename(real);
 		const stagedFile = path.join(staged, binName);
 		tell({ step: "copy" });
-		fs.copyFileSync(real, stagedFile);
+		await fs.promises.copyFile(real, stagedFile);
 		if (process.platform !== "win32") fs.chmodSync(stagedFile, 0o755);
 		const sha256 = await hashFile(stagedFile);
 		const signature = process.platform === "darwin" ? await inspectSignature(stagedFile, binName) : undefined;
 		const version = (await probeLocalVersion(cfg, id, temp, staged, stagedFile)) ?? `local-${sha256.slice(0, 12)}`;
-		const args = explicitArgs !== undefined ? [...explicitArgs] : (OFFERED[id]?.localArgs?.(binName) ?? []);
+		const offered = offeredProgram(id);
+		const args = explicitArgs !== undefined ? [...explicitArgs] : (offered?.localArgs?.(binName) ?? []);
 		const dir = versionDir(path.join(acpDir(cfg.home), id), version);
 		return commitInstall(cfg, id, staged, dir, (before) => ({
-			name: before?.name ?? OFFERED[id]?.name ?? id,
+			name: before?.name ?? offered?.name ?? id,
 			version,
 			dir,
 			command: path.join(dir, binName),
 			args,
 			sha256,
 			local: { from: real, ...(signature ? { signature } : {}) },
-			toolPatienceSec: OFFERED[id]?.toolPatienceSec ?? 180,
+			toolPatienceSec: offered?.toolPatienceSec ?? 180,
 			...(before?.models ? { models: before.models } : {}),
 			...(before?.auth ? { auth: before.auth } : {}),
 		}));
@@ -269,9 +275,18 @@ function makeStaging(home: string): string {
 	return fs.mkdtempSync(path.join(dir, ".staging-"));
 }
 
-function versionDir(root: string, version: string): string {
-	const safe = version.replace(/[^\w.+-]/g, "_");
-	const folder = !safe || safe === "." || safe === ".." || safe === "home" ? `v-${safe || "local"}` : safe;
+/** A package spec must be a name, not an option to npm or a path outside node_modules. */
+export function registryPackage(pkg: string): string {
+	const name = pkg.replace(/@[^@/]+$/, "");
+	const parts = name.replace(/^@/, "").split("/");
+	if (pkg.startsWith("-") || !/^(@[\w.-]+\/)?[\w.-]+(@[\w.+-]+)?$/.test(pkg) || parts.some((p) => p === "." || p.includes(".."))) throw new Error(`"${pkg}" is not an npm package name`);
+	return name;
+}
+
+/** The install replaces this directory, so it must never alias the program's home or session notes. */
+export function versionDir(root: string, version: string): string {
+	const safe = version.replace(/[^\w.+-]/g, "_").replace(/\.+$/, "");
+	const folder = !safe || /^(home|sessions\.json)$/i.test(safe) ? `v-${safe || "local"}` : safe;
 	return path.join(root, folder);
 }
 
@@ -426,19 +441,20 @@ async function download(url: string, file: string, tell: (p: AcpProgress) => voi
 	const length = Number(res.headers.get("content-length"));
 	const total = Number.isFinite(length) && length > 0 ? length : undefined;
 	const hash = crypto.createHash("sha256");
-	const out = fs.createWriteStream(file);
 	let done = 0;
-	tell({ step: "download", done, total });
 	try {
-		for await (const chunk of res.body ?? []) {
-			hash.update(chunk);
-			done += chunk.length;
-			if (!out.write(chunk)) await new Promise((r) => out.once("drain", r));
-			tell({ step: "download", done, total });
-		}
+		tell({ step: "download", done, total });
+		// A failed file write must cancel the download, not leave it waiting for drain.
+		await pipeline(res.body ?? [], async function* (chunks) {
+			for await (const chunk of chunks) {
+				hash.update(chunk);
+				done += chunk.length;
+				tell({ step: "download", done, total });
+				yield chunk;
+			}
+		}, fs.createWriteStream(file));
 	} finally {
-		await new Promise((r) => out.end(r));
-		guard.close().catch(() => {});
+		guard.destroy().catch(() => {});
 	}
 	return hash.digest("hex");
 }
@@ -509,9 +525,12 @@ export async function login(cfg: PineConfig, id: string, say: (line: string) => 
 	const rpc = new Rpc(child.stdin!, child.stdout!, async (m) => {
 		throw Object.assign(new Error(`pine offers no ${m} while signing in`), { code: -32601 });
 	});
+	child.on("error", (e) => rpc.close(e));
+	child.stdin?.on("error", (e) => rpc.close(e));
 	child.on("exit", () => rpc.close(new Error(`${entry.name} ended`)));
 	try {
-		const caps: any = await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, auth: { terminal: true } }, clientInfo: { name: "pine", version: "0" } });
+		const caps = await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, auth: { terminal: true } }, clientInfo: { name: "pine", version: "0" } }, io?.signal);
+		io?.signal?.throwIfAborted();
 		const methods: any[] = Array.isArray(caps?.authMethods) ? caps.authMethods : [];
 		if (!methods.length) return say(`${entry.name} asks for no sign-in of pine's: it signs in by itself, or uses one it has.`);
 		const m = (method ? methods.find((x) => x.id === method) : undefined) ?? methods.find((x) => x.type === "terminal") ?? methods[0];
@@ -530,12 +549,12 @@ export async function login(cfg: PineConfig, id: string, say: (line: string) => 
 					run.stdin!.on("error", () => {});
 					io.started({ write: (text) => run.stdin!.write(text), stop: () => run.kill() });
 				}
-				run.on("exit", (code, sig) => (code === 0 ? resolve() : reject(new Error(sig ? "it was stopped" : `it ended with code ${code}`))));
+				run.on("close", (code, sig) => (code === 0 ? resolve() : reject(new Error(sig ? "it was stopped" : `it ended with code ${code}`))));
 				run.on("error", reject);
 			});
 		} else {
 			io?.started({ write: () => false, stop: () => child.kill() });
-			await rpc.request("authenticate", { methodId: m.id });
+			await rpc.request("authenticate", { methodId: m.id }, io?.signal);
 		}
 		say("Signed in.");
 	} catch (e) {
@@ -548,6 +567,7 @@ export async function login(cfg: PineConfig, id: string, say: (line: string) => 
 
 /** A sign-in that pine runs for a UI instead of a terminal: what the program prints, and a way to type into it. */
 export interface SignInIo {
+	signal?: AbortSignal;
 	out(text: string): void;
 	started(proc: { write(text: string): unknown; stop(): void }): void;
 }
@@ -575,18 +595,26 @@ export class AcpSignIns {
 	/** Start one; an old one of that program is stopped. `after` runs when it succeeded (ask the program again). */
 	start(cfg: PineConfig, id: string, after: () => Promise<void>, method?: string): AcpSignInState {
 		this.stop(id);
-		// Some programs (OpenCode) run an interactive picker that refuses to work without a real terminal.
-		if (OFFERED[id]?.terminalLogin && readAcp(cfg.home).harnesses[id]) {
-			const run: SignInRun = { state: { step: "terminal" }, text: "", mark: 0 };
-			this.now.set(id, run);
-			run.ended = setTimeout(() => this.now.get(id) === run && this.now.delete(id), 10 * 60_000);
+		const run: SignInRun = { state: { step: "starting" }, text: "", mark: 0, abort: new AbortController() };
+		this.now.set(id, run);
+		const ended = () => {
+			run.proc = undefined;
+			run.text = "";
+			if (this.now.get(id) !== run) return;
+			// Keep only the result for the UI, not the program's output.
+			run.ended = setTimeout(() => this.now.delete(id), 10 * 60_000);
 			run.ended.unref();
+		};
+		// Some programs (OpenCode) run an interactive picker that refuses to work without a real terminal.
+		if (offeredProgram(id)?.terminalLogin && readAcp(cfg.home).harnesses[id]) {
+			run.state.step = "terminal";
+			ended();
 			return run.state;
 		}
-		const run: SignInRun = { state: { step: "starting" }, text: "", mark: 0 };
-		this.now.set(id, run);
 		const io: SignInIo = {
+			signal: run.abort.signal,
 			out: (text) => {
+				if (run.ended || run.abort.signal.aborted) return;
 				const more = text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 				const keep = Math.max(0, run.text.length + more.length - 8000);
 				run.text = (run.text + more).slice(keep);
@@ -605,7 +633,9 @@ export class AcpSignIns {
 			if (m) run.state = { ...run.state, method: m[1] };
 		};
 		login(cfg, id, say, method, io)
-			.then(after)
+			.then(() => {
+				if (!run.abort.signal.aborted) return after();
+			})
 			.then(
 				() => (run.state = { step: "done", method: run.state.method }),
 				(e) => {
@@ -616,12 +646,7 @@ export class AcpSignIns {
 					run.state = { step: "failed", method: run.state.method, error: errText(e).replace(/^signing in to [^:]*failed: /, "") };
 				},
 			)
-			.finally(() => {
-				run.proc = undefined;
-				// How it ended is kept a while for the UI that asks, then forgotten.
-				run.ended = setTimeout(() => this.now.get(id) === run && this.now.delete(id), 10 * 60_000);
-				run.ended.unref();
-			});
+			.finally(ended);
 		return run.state;
 	}
 
@@ -637,6 +662,7 @@ export class AcpSignIns {
 
 	stop(id: string): void {
 		const run = this.now.get(id);
+		run?.abort.abort();
 		run?.proc?.stop();
 		if (run?.ended) clearTimeout(run.ended);
 		this.now.delete(id);
@@ -653,6 +679,7 @@ export class AcpSignIns {
 
 interface SignInRun {
 	state: AcpSignInState;
+	abort: AbortController;
 	/** What it printed (the end of it), never logged. */
 	text: string;
 	/** Where the text stood when the last code was typed in. */

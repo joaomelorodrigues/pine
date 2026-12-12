@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import { type AcpLimit, modelsOf, readAcp, cannotRun as acpCannot } from "./acp.ts";
 import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acpInstall, OFFERED as ACP_OFFERED, remove as acpRemove, usersOf as acpUsers } from "./acp-install.ts";
 import { checkAgentId } from "./admin.ts";
@@ -46,7 +47,7 @@ import { readQuotes } from "./quotes.ts";
 import { readReferences } from "./references.ts";
 import type { Scheduler } from "./timers.ts";
 import type { PineEvent } from "./types.ts";
-import { errText, type Logger, matchesAny, topicMatches } from "./util.ts";
+import { errText, type Logger, matchesAny } from "./util.ts";
 import { inRepo } from "./worktrees.ts";
 
 const MAX_BODY = 1024 * 1024;
@@ -54,6 +55,25 @@ const MAX_BODY = 1024 * 1024;
 const MAX_HELD = 2000;
 /** Buffered bytes allowed on a live SSE socket before disconnecting a stalled client. */
 const MAX_SSE_BUFFER = 4 * 1024 * 1024;
+
+function drainOrClose(res: http.ServerResponse): Promise<void> {
+	return new Promise((resolve) => {
+		if (res.destroyed || res.writableEnded || !res.writableNeedDrain) return resolve();
+		const done = () => {
+			res.off("drain", done);
+			res.off("close", done);
+			resolve();
+		};
+		res.once("drain", done);
+		res.once("close", done);
+	});
+}
+
+function disposition(name: string, fallback: string): string {
+	const clean = path.basename(name).replace(/[\r\n\0]/g, "") || fallback;
+	const ascii = clean.replace(/[^A-Za-z0-9._ -]/g, "_").replace(/^_+|_+$/g, "") || fallback;
+	return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`;
+}
 
 class HttpError extends Error {
 	status: number;
@@ -152,15 +172,20 @@ export class HttpServer {
 		this.acpSignIns.stopAll();
 		this.owner.stop();
 		this.hits.clear();
-		this.server?.closeAllConnections?.();
-		await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
+		const server = this.server;
+		if (!server) return;
+		await new Promise<void>((resolve) => {
+			server.close(() => resolve());
+			server.closeAllConnections();
+		});
 	}
 
 	private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
 		const send = (status: number, body: unknown) => {
-			if (res.headersSent) return;
+			if (res.headersSent || res.destroyed) return;
+			const json = JSON.stringify(body);
 			res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-			res.end(JSON.stringify(body));
+			res.end(json);
 		};
 		const sendPicture = (p: { mime: string; bytes: Buffer } | undefined) => {
 			if (!p) return send(404, { error: "no such picture" });
@@ -182,12 +207,11 @@ export class HttpServer {
 			res.end(p.bytes);
 		};
 		const sendDownload = async (plan: DownloadPlan) => {
-			const clean = path.basename(plan.name).replace(/[\r\n\0]/g, "") || "download";
-			const ascii = clean.replace(/[^A-Za-z0-9._ -]/g, "_").replace(/^_+|_+$/g, "") || "download";
-			res.setTimeout(0);
+			if (res.destroyed) return;
+			res.setTimeout(60_000, () => res.destroy());
 			res.writeHead(200, {
 				"content-type": plan.kind === "zip" ? "application/zip" : "application/octet-stream",
-				"content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`,
+				"content-disposition": disposition(plan.name, "download"),
 				"cache-control": "no-store",
 				"x-content-type-options": "nosniff",
 				...(plan.kind === "file" ? { "content-length": plan.size } : {}),
@@ -199,40 +223,19 @@ export class HttpServer {
 			res.once("close", onClose);
 			try {
 				if (plan.kind === "file") {
-					await new Promise<void>((resolve, reject) => {
-						const stream = fs.createReadStream(plan.path);
-						const stop = () => {
-							stream.destroy();
-							resolve();
-						};
-						gone.signal.addEventListener("abort", stop, { once: true });
-						stream.on("error", (err) => {
-							gone.signal.removeEventListener("abort", stop);
-							reject(err);
-						});
-						res.once("finish", () => {
-							gone.signal.removeEventListener("abort", stop);
-							resolve();
-						});
-						stream.pipe(res);
-					});
+					if (plan.size) {
+						const stream = fs.createReadStream(plan.path, { end: plan.size - 1 });
+						await pipeline(stream, res, { end: false, signal: gone.signal });
+						if (stream.bytesRead !== plan.size) res.destroy();
+					}
+					if (!res.destroyed) res.end();
 					return;
 				}
 				await writeZip(
 					plan.entries,
 					async (chunk) => {
 						if (gone.signal.aborted || res.destroyed) throw new Error("download aborted");
-						if (!res.write(chunk)) {
-							await new Promise<void>((resolve) => {
-								const done = () => {
-									res.off("drain", done);
-									res.off("close", done);
-									resolve();
-								};
-								res.once("drain", done);
-								res.once("close", done);
-							});
-						}
+						if (!res.write(chunk)) await drainOrClose(res);
 					},
 					gone.signal,
 				);
@@ -505,7 +508,8 @@ export class HttpServer {
 				const e = this.bus.publish(body.topic, body.payload ?? null, { source: "api", trust: body.trust === "untrusted" ? "untrusted" : "owner" });
 				return send(202, { id: e.id });
 			}
-			if (parts[0] === "agents" && parts[2] === "prompt" && parts.length === 3) {
+			if (isPrompt) {
+				if (body.wait !== false && body.cancelOnDisconnect && res.destroyed) return;
 				const quotes = body.quotes === undefined ? undefined : readQuotes(body.quotes);
 				if (typeof quotes === "string") throw new HttpError(400, quotes);
 				const references = body.references === undefined ? undefined : readReferences(body.references);
@@ -516,7 +520,7 @@ export class HttpServer {
 				const task = this.manager.submit({ agent: parts[1], prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, via: body.via === "app" ? "app" : undefined });
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });
 				res.setTimeout(0);
-				res.once("close", () => !res.writableEnded && body.cancelOnDisconnect && this.manager.cancel(task.id));
+				if (body.cancelOnDisconnect) res.once("close", () => !res.writableEnded && this.manager.cancel(task.id));
 				return send(200, await this.manager.wait(task.id));
 			}
 			// The Pine app: a command of an answer that the owner ran in their terminal is still running, or has ended.
@@ -920,12 +924,10 @@ export class HttpServer {
 								signal: gone.signal,
 							});
 							if (!rendered) throw new HttpError(404, "no such design file");
-							if (res.writableEnded) return;
-							const clean = path.basename(rendered.name).replace(/[\r\n\0]/g, "") || `design.${body.format}`;
-							const ascii = clean.replace(/[^A-Za-z0-9._ -]/g, "_").replace(/^_+|_+$/g, "") || `design.${body.format}`;
+							if (res.writableEnded || res.destroyed) return;
 							res.writeHead(200, {
 								"content-type": rendered.mime,
-								"content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`,
+								"content-disposition": disposition(rendered.name, `design.${body.format}`),
 								"content-length": rendered.bytes.length,
 								"cache-control": "no-store",
 								"x-content-type-options": "nosniff",
@@ -1248,87 +1250,60 @@ export class HttpServer {
 		const after = q.has("after") ? cursor(q.get("after")) : cursor(Array.isArray(header) ? header[0] : header);
 		if (q.has("after") && after === undefined) throw new HttpError(400, `after must be an event id, a whole number 0 or more: got ${JSON.stringify(q.get("after"))}`);
 		const withIds = after !== undefined || flag("ids");
+		const frame = (e: PineEvent) => `${withIds && e.id ? `id: ${e.id}\n` : ""}data: ${JSON.stringify(e)}\n\n`;
+		// Replay only what was stored at subscription time. New events, stored or not, share one queue so they stay in order.
+		const bounds = after === undefined ? undefined : this.bus.bounds();
+		let replaying = after !== undefined && bounds !== undefined && after < bounds.max;
+		const held: Buffer[] = [];
+		let heldBytes = 0;
 		res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
 		res.write(": connected\n\n");
-
-		let closed = false;
-		let wake: (() => void) | undefined;
-		const gone = () => closed || res.destroyed || res.writableEnded;
-		const cleanup = () => {
-			if (closed) return;
-			closed = true;
-			off();
-			clearInterval(ping);
-			wake?.();
-		};
-		const end = () => {
-			cleanup();
-			if (!res.writableEnded) res.end();
-		};
-		let lastId = 0;
-		/** Writes one event unless it was sent already (or is not stored and only stored ones are asked for); false when the socket is full. */
-		const send = (e: PineEvent) => {
-			if (e.id ? after !== undefined && e.id <= lastId : persistedOnly) return true;
-			if (e.id) lastId = e.id;
-			return res.write(`${withIds && e.id ? `id: ${e.id}\n` : ""}data: ${JSON.stringify(e)}\n\n`);
-		};
-		const drained = () =>
-			new Promise<void>((resolve) => {
-				if (gone()) return resolve();
-				const done = () => {
-					res.off("drain", done);
-					wake = undefined;
-					resolve();
-				};
-				wake = done;
-				res.on("drain", done);
-			});
-		const put = async (e: PineEvent) => {
-			if (!send(e)) await drained();
-		};
-
-		// Subscribed before the replay: what comes live meanwhile waits in `held`, and goes out after it, past what was replayed.
-		let replaying = after !== undefined;
-		const held: PineEvent[] = [];
-		const off = this.bus.subscribe("#", (e) => {
-			if (closed || !topicMatches(pattern, e.topic)) return;
+		const gone = () => res.destroyed || res.writableEnded;
+		const off = this.bus.subscribe(pattern, (e) => {
+			if (gone() || (persistedOnly && !e.id)) return;
 			if (!replaying) {
-				if (!send(e) && res.writableLength > MAX_SSE_BUFFER) end();
+				// Let Node finish writing accepted frames. The socket timeout still cuts off a stalled reader.
+				if (!res.write(frame(e)) && res.writableLength > MAX_SSE_BUFFER) res.end();
 				return;
 			}
-			// A client that cannot keep up with the replay is let go, and comes back from the last id it has.
-			if (held.length >= MAX_HELD) return end();
-			held.push(e);
+			const chunk = Buffer.from(frame(e));
+			heldBytes += chunk.length;
+			// As with replay pages, one event can exceed the byte limit on its own.
+			if (held.length >= MAX_HELD || (held.length && heldBytes > MAX_SSE_BUFFER)) return void res.end();
+			held.push(chunk);
 		}, "http-stream");
-		const ping = setInterval(() => res.write(": ping\n\n"), 20_000);
-		req.on("close", cleanup);
-		res.on("close", cleanup);
-		if (after === undefined) return;
+		const ping = setInterval(() => {
+			if (!gone() && !res.writableNeedDrain) res.write(": ping\n\n");
+		}, 20_000);
+		res.setTimeout(60_000, () => res.destroy());
+		res.once("close", () => {
+			off();
+			clearInterval(ping);
+			held.length = 0;
+		});
+		if (!bounds || after === undefined || !replaying) return;
 
 		void (async () => {
-			const bounds = this.bus.bounds();
-			// An id from before the log was cleared, or from another pine, would hide every event to come.
-			lastId = Math.min(after, bounds?.max ?? 0);
-			if (bounds && after < bounds.min - 1) res.write(": gap\n\n");
-			for (let at = lastId; ; ) {
-				if (gone()) return;
-				const page = this.bus.replayPage(at, pattern);
+			if (after < bounds.min - 1) res.write(": gap\n\n");
+			for (let at = after; !gone(); ) {
+				const page = this.bus.replayPage(at, pattern, 500, bounds.max);
 				for (const e of page.events) {
 					if (gone()) return;
-					await put(e);
+					if (!res.write(frame(e))) await drainOrClose(res);
 				}
 				if (page.done) break;
 				at = page.cursor;
 				await new Promise((r) => setImmediate(r));
 			}
-			while (held.length) {
-				if (gone()) return;
-				await put(held.shift()!);
+			while (held.length && !gone()) {
+				const chunk = held.shift()!;
+				heldBytes -= chunk.length;
+				if (!res.write(chunk)) await drainOrClose(res);
 			}
 			replaying = false;
 		})().catch((e) => {
 			this.log.warn("event stream replay failed", errText(e));
-			end();
+			res.destroy();
 		});
 	}
 }

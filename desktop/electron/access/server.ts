@@ -143,16 +143,12 @@ export function createAccessServer(options: AccessServerOptions): AccessServer {
 	let daemonKnown: Known | undefined;
 	const getDaemon = () => {
 		if (asking) return asking;
-		const call = options.daemon().then(known);
-		asking = call;
 		// Settled either way, the next command asks anew: a failure is not kept either.
-		call
-			.then(
-				(k) => void (daemonKnown = k),
-				() => {},
-			)
+		asking = Promise.resolve()
+			.then(() => options.daemon())
+			.then((line) => (daemonKnown = known(line)))
 			.finally(() => void (asking = undefined));
-		return call;
+		return asking;
 	};
 
 	const end = (entry: Live) => {
@@ -199,39 +195,29 @@ export function createAccessServer(options: AccessServerOptions): AccessServer {
 			const admission = entry.admission!;
 			options.report?.({ kind: "connected", id: admission.id, at: new Date(), tag: entry.tag });
 			client.on("session", (accept) => session(admission, accept()));
+			// A request can still be connecting when SSH closes. Track sockets with one listener
+			// per client, not one per concurrent HTTP request.
+			const sockets = new Set<net.Socket>();
+			client.once("close", () => {
+				for (const socket of sockets) socket.destroy();
+			});
 			client.on("tcpip", (accept, reject, info) => {
 				const to = daemonKnown;
 				const host = info.destIP.replace(/^\[(.*)\]$/, "$1");
 				if (!admission.pine || !to || host !== to.host || info.destPort !== to.port) return reject();
 				const socket = net.connect(to.port, to.host);
-				const dropSocket = () => socket.destroy();
-				client.once("close", dropSocket);
-				socket.once("error", () => {
-					client.off("close", dropSocket);
-					reject();
+				sockets.add(socket);
+				socket.once("close", () => sockets.delete(socket));
+				let channel: ServerChannel | undefined;
+				socket.on("error", () => {
+					if (channel) channel.destroy();
+					else if (live.has(entry)) reject();
 				});
 				socket.once("connect", () => {
-					if (!live.has(entry)) {
-						client.off("close", dropSocket);
-						socket.destroy();
-						return;
-					}
-					const channel = accept();
-					socket.removeAllListeners("error");
-					const dropListener = () => client.off("close", dropSocket);
-					socket.on("error", () => {
-						dropListener();
-						channel.destroy();
-					});
-					channel.on("error", () => {
-						dropListener();
-						socket.destroy();
-					});
-					socket.once("close", dropListener);
-					channel.once("close", () => {
-						dropListener();
-						if (!socket.destroyed) socket.destroy();
-					});
+					if (!live.has(entry) || entry.stream.destroyed) return socket.destroy();
+					channel = accept();
+					channel.on("error", () => socket.destroy());
+					channel.once("close", () => socket.destroy());
 					channel.pipe(socket).pipe(channel);
 				});
 			});
@@ -256,6 +242,7 @@ export function createAccessServer(options: AccessServerOptions): AccessServer {
 		channel.on("error", () => {});
 		getDaemon().then(
 			(k) => {
+				if (!channel.writable) return;
 				channel.write(`${k.line}\n`);
 				// `cat` reads stdin to its end and then exits: the channel ends with the client's input.
 				channel.on("data", () => {});
@@ -265,6 +252,7 @@ export function createAccessServer(options: AccessServerOptions): AccessServer {
 				});
 			},
 			(e) => {
+				if (!channel.writable) return;
 				channel.write(`${JSON.stringify({ error: e instanceof Error ? e.message : String(e) })}\n`);
 				channel.exit(1);
 				channel.end();

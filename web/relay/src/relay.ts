@@ -143,11 +143,10 @@ function carry(ws: RelayWebSocket, targets: string[], port: number, tls: boolean
 	let tcp: TcpSocket | null = null;
 	let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
 	let done = false;
-	/** Once the client's hello is complete: from then on what it sends waits in `waiting` until the writer is there. */
 	const MAX_BUFFERED = 256 * 1024;
 	const MAX_IN_FLIGHT = 4 * 1024 * 1024;
 	let connecting = false;
-	let waiting: Uint8Array[] = [];
+	let waiting = new Uint8Array(0);
 	let waitingBytes = 0;
 	let inFlightBytes = 0;
 
@@ -155,27 +154,49 @@ function carry(ws: RelayWebSocket, targets: string[], port: number, tls: boolean
 		if (done) return;
 		done = true;
 		clearTimeout(timer);
-		waiting = [];
+		waiting = new Uint8Array(0);
 		waitingBytes = 0;
-		hello = [];
-		helloBytes = 0;
+		hello = new Uint8Array(0);
 		try {
 			ws.close(code, reason);
 		} catch {}
 		tcp?.close().catch(() => {});
 	};
 
-	const enqueueWrite = (w: WritableStreamDefaultWriter<Uint8Array>, bytes: Uint8Array) => {
-		inFlightBytes += bytes.byteLength;
-		if (inFlightBytes > MAX_IN_FLIGHT) {
-			end(1009, "Too much data queued for the server.");
-			return;
+	// A byte limit alone doesn't bound the number of pending write promises. While opening or
+	// writing, coalesce small frames into a single buffer and keep only one write in flight.
+	const enqueue = (bytes: Uint8Array) => {
+		const limit = writer ? MAX_IN_FLIGHT : MAX_BUFFERED;
+		const size = waitingBytes + bytes.length;
+		if (size + inFlightBytes > limit) return end(1009, writer ? "Too much data queued for the server." : "Too much data buffered before the server connected.");
+		if (writer && !inFlightBytes) return void write(writer, bytes);
+		if (size > waiting.length) {
+			const next = new Uint8Array(Math.min(limit, Math.max(size, waiting.length * 2)));
+			next.set(waiting);
+			waiting = next;
 		}
-		w.write(bytes)
-			.catch(() => end(1011, "The connection to the server failed."))
-			.finally(() => {
-				inFlightBytes = Math.max(0, inFlightBytes - bytes.byteLength);
-			});
+		waiting.set(bytes, waitingBytes);
+		waitingBytes = size;
+	};
+	const take = () => {
+		const bytes = waiting.subarray(0, waitingBytes);
+		waiting = new Uint8Array(0);
+		waitingBytes = 0;
+		return bytes;
+	};
+	const write = async (w: WritableStreamDefaultWriter<Uint8Array>, bytes: Uint8Array) => {
+		try {
+			while (!done) {
+				inFlightBytes = bytes.length;
+				await w.write(bytes);
+				inFlightBytes = 0;
+				if (!waitingBytes) return;
+				bytes = take();
+			}
+		} catch {
+			if (!identified) failed();
+			else end(1011, "The connection to the server failed.");
+		}
 	};
 	/** Whether the server sent anything: one that spoke and named no SSH in time is another service (SMTP, FTP), not a slow one. */
 	let heard = false;
@@ -194,6 +215,8 @@ function carry(ws: RelayWebSocket, targets: string[], port: number, tls: boolean
 			try {
 				socket = tls ? deps.connect({ hostname, port }, { secureTransport: "on" }) : deps.connect({ hostname, port });
 				tcp = socket;
+				// The same failure also rejects closed, including on an address we skip.
+				void socket.closed.catch(() => {});
 				await socket.opened;
 				return socket;
 			} catch {
@@ -203,31 +226,17 @@ function carry(ws: RelayWebSocket, targets: string[], port: number, tls: boolean
 		return null;
 	};
 
-	const open = async (first: Uint8Array[]) => {
+	const open = async (first: Uint8Array) => {
 		const socket = await reach();
 		if (done) return;
 		if (!socket) return failed();
 		try {
-			const w = socket.writable.getWriter();
-			// Every chunk is handed to the writer before it is published, with no await between:
-			// a message that arrives meanwhile is queued behind them, so the bytes keep their order.
-			const initial = [...first, ...waiting];
-			waiting = [];
-			waitingBytes = 0;
-			const writes = initial.map((chunk) => {
-				inFlightBytes += chunk.byteLength;
-				return w.write(chunk).finally(() => {
-					inFlightBytes = Math.max(0, inFlightBytes - chunk.byteLength);
-				});
-			});
-			writer = w;
-			await Promise.all(writes);
+			writer = socket.writable.getWriter();
+			void write(writer, waitingBytes ? concat([first, take()]) : first);
+			void pump(socket);
 		} catch {
 			failed();
-			return;
 		}
-		if (done) return;
-		pump(socket);
 	};
 
 	const pump = async (socket: TcpSocket) => {
@@ -235,11 +244,11 @@ function carry(ws: RelayWebSocket, targets: string[], port: number, tls: boolean
 		// what follows it reach the browser: nothing that does not begin like "SSH-" does.
 		let held = new Uint8Array(0);
 		let preface = 0;
-		const reader = socket.readable.getReader();
 		try {
+			const reader = socket.readable.getReader();
 			while (!done) {
 				const { value, done: finished } = await reader.read();
-				if (finished) break;
+				if (finished || done) break;
 				if (identified) {
 					ws.send(value);
 					continue;
@@ -257,8 +266,10 @@ function carry(ws: RelayWebSocket, targets: string[], port: number, tls: boolean
 					if (++preface > MAX_PREFACE_LINES) return notSsh();
 					held = held.subarray(newline + 1);
 				}
-				if (identified) ws.send(held);
-				else if (held.length > MAX_LINE) return notSsh();
+				if (identified) {
+					ws.send(held);
+					held = new Uint8Array(0);
+				} else if (held.length > MAX_LINE) return notSsh();
 			}
 			if (identified) end(1000, "The server closed the connection.");
 			else notSsh();
@@ -268,34 +279,21 @@ function carry(ws: RelayWebSocket, targets: string[], port: number, tls: boolean
 		}
 	};
 
-	let hello: Uint8Array[] = [];
-	let helloBytes = 0;
+	let hello = new Uint8Array(0);
 	ws.addEventListener("message", (event) => {
 		if (done) return;
 		const bytes = bytesOf(event.data);
 		if (!bytes) return end(CLOSE.notSsh, "Only binary messages are carried.");
-		if (connecting) {
-			if (writer) enqueueWrite(writer, bytes);
-			else {
-				waitingBytes += bytes.byteLength;
-				if (waitingBytes > MAX_BUFFERED) return end(1009, "Too much data buffered before the server connected.");
-				waiting.push(bytes);
-			}
-			return;
-		}
-		if (!bytes.byteLength) return;
-		helloBytes += bytes.byteLength;
-		if (helloBytes > MAX_BUFFERED) return end(CLOSE.notSsh, "Only SSH is carried.");
-		hello.push(bytes);
-		const joined = concat(hello);
-		const head = new TextDecoder("latin1").decode(joined.subarray(0, CLIENT_HELLO.length));
+		if (!bytes.length) return;
+		if (connecting) return enqueue(bytes);
+		if (hello.length + bytes.length > MAX_BUFFERED) return end(CLOSE.notSsh, "Only SSH is carried.");
+		hello = concat([hello, bytes]);
+		const head = new TextDecoder("latin1").decode(hello.subarray(0, CLIENT_HELLO.length));
 		if (!CLIENT_HELLO.startsWith(head)) return end(CLOSE.notSsh, "Only SSH is carried.");
-		if (joined.length >= CLIENT_HELLO.length) {
-			const first = hello;
-			hello = [];
-			helloBytes = 0;
+		if (hello.length >= CLIENT_HELLO.length) {
 			connecting = true;
-			open(first);
+			void open(hello);
+			hello = new Uint8Array(0);
 		}
 	});
 	ws.addEventListener("close", () => end(1000, "The client closed the connection."));

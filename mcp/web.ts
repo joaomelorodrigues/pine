@@ -6,7 +6,7 @@
 //
 // options: { engine?, braveApiKey?, keenable?, keenableApiKey?, allowHosts?, denyHosts?, allowPrivate?, maxBytes?, timeoutMs?, maxUrlLength?, userAgent? }
 import net from "node:net";
-import { fetch } from "undici";
+import { fetch, type Response } from "undici";
 import { ENGINE_NAMES, ENGINES, type Engine, enginesOf, type SearchOptions } from "../src/engines.ts";
 import { hostMatches, isLocalName, isPrivateAddress, normalizeHost, publicOnlyAgent } from "../src/net.ts";
 import { options, serve } from "./lib.ts";
@@ -38,10 +38,10 @@ function checkUrl(raw: string): URL {
 	return url;
 }
 
-async function get(raw: string, headers: Record<string, string> = {}): Promise<{ url: string; status: number; type: string; body: string }> {
+async function get(raw: string): Promise<{ url: string; status: number; type: string; body: string }> {
 	let url = checkUrl(raw);
 	for (let hop = 0; hop < 6; hop++) {
-		const res = await fetch(url, { dispatcher, redirect: "manual", headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5", ...headers }, signal: AbortSignal.timeout(TIMEOUT) });
+		const res = await fetch(url, { dispatcher, redirect: "manual", headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5" }, signal: AbortSignal.timeout(TIMEOUT) });
 		if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
 			await res.body?.cancel();
 			url = checkUrl(new URL(res.headers.get("location")!, url).href);
@@ -50,13 +50,13 @@ async function get(raw: string, headers: Record<string, string> = {}): Promise<{
 		const chunks: Uint8Array[] = [];
 		let size = 0;
 		if (res.body) {
-			for await (const chunk of res.body as any) {
+			for await (const chunk of res.body) {
 				size += chunk.length;
 				chunks.push(chunk);
-				if (size > MAX_BYTES) break;
+				if (size >= MAX_BYTES) break;
 			}
 		}
-		return { url: url.href, status: res.status, type: res.headers.get("content-type") ?? "", body: Buffer.concat(chunks).subarray(0, MAX_BYTES).toString("utf8") };
+		return { url: url.href, status: res.status, type: res.headers.get("content-type") ?? "", body: Buffer.concat(chunks, Math.min(size, MAX_BYTES)).toString("utf8") };
 	}
 	throw new Error("too many redirects");
 }
@@ -117,12 +117,16 @@ function refused(engine: Engine, status: number, others: Engine[]): Error {
 // The search APIs get their key in a header of their own, which fetch would carry along a redirect to another
 // host (it drops only Authorization and cookies there): a key goes to its API and nowhere else.
 async function search(engine: Engine, query: string, count: number, freshness: Freshness | undefined, others: Engine[]): Promise<Result[]> {
+	const results = async (res: Response): Promise<any> => {
+		if (res.ok) return res.json();
+		await res.body?.cancel().catch(() => {});
+		throw refused(engine, res.status, others);
+	};
 	if (engine === "brave") {
 		const params = new URLSearchParams({ q: query, count: String(count), extra_snippets: "true" });
 		if (freshness) params.set("freshness", { day: "pd", week: "pw", month: "pm", year: "py" }[freshness]);
 		const res = await fetch(`${API.brave}/res/v1/web/search?${params}`, { dispatcher, redirect: "error", headers: { accept: "application/json", "x-subscription-token": o.braveApiKey ?? "" }, signal: AbortSignal.timeout(TIMEOUT) });
-		if (!res.ok) throw refused(engine, res.status, others);
-		const json: any = await res.json();
+		const json = await results(res);
 		return (json.web?.results ?? []).slice(0, count).map((r: any) => {
 			// Brave's own snippet is a sentence or two; the extra ones are more of the page, which often answer by themselves.
 			const more = (Array.isArray(r.extra_snippets) ? r.extra_snippets : []).slice(0, 2).map((x: unknown) => htmlToText(String(x)).text);
@@ -137,8 +141,7 @@ async function search(engine: Engine, query: string, count: number, freshness: F
 		const body: Record<string, unknown> = { query, max_results: count, snippet_max_length: 500 };
 		if (freshness) body.published_after = { day: "1d", week: "7d", month: "30d", year: "1y" }[freshness];
 		const res = await fetch(`${API.keenable}/v1/search${o.keenableApiKey ? "" : "/public"}`, { dispatcher, redirect: "error", method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT) });
-		if (!res.ok) throw refused(engine, res.status, others);
-		const json: any = await res.json();
+		const json = await results(res);
 		return (json.results ?? []).slice(0, count).map((r: any) => ({ title: flat(r.title), url: r.url, snippet: cut(flat(r.snippet), 500), ...(typeof r.published_at === "string" && r.published_at ? { date: r.published_at.slice(0, 10) } : {}) }));
 	}
 	const params = new URLSearchParams({ q: query });

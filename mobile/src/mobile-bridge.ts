@@ -4,12 +4,17 @@
 // other machines. What only the desktop app can do refuses or does nothing, as the preview's
 // stand-in does (desktop/src/preview-bridge.ts).
 import type { AppState, IncomingShare, PageBridge, Prefs, SharedFile, ShareTarget } from "../../desktop/src/bridge.ts";
-import { isPaired, MACHINE_ID, type NearbyFound, readPairLink } from "../../desktop/src/machines.ts";
+import { isPaired, MACHINE_ID, type NearbyComputer, type NearbyFound, readPairLink } from "../../desktop/src/machines.ts";
 import { cleanLook, type Look } from "../../desktop/src/theme.ts";
 import { ORIGINS, type PagePrefs, type PinePlugin, type Platform } from "./plugin.ts";
 
 /** The nonce of a computer's announcement: 16 random bytes, base64url. */
 const NONCE = /^[A-Za-z0-9_-]{22}$/;
+
+function validNearby(c: Partial<NearbyComputer> | null): c is NearbyComputer {
+	return typeof c?.id === "string" && MACHINE_ID.test(c.id) && typeof c.service === "string" && /^https:\/\/[^/]+$/.test(c.service) && typeof c.nonce === "string" && NONCE.test(c.nonce);
+}
+
 /** Opaque identifier for a staged incoming share or one of its files. */
 const SHARE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -80,15 +85,18 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 	let seeded: AppState | undefined;
 	let stateCalls = 0;
 
+	// The plugin saves whole records. Merge each patch only after the preceding load or write settles.
+	let pending = Promise.resolve();
+	const inOrder = <A extends unknown[], T>(operation: (...args: A) => Promise<T>) => (...args: A) => {
+		const result = pending.then(() => operation(...args));
+		pending = result.then(() => {}, () => {});
+		return result;
+	};
+
 	// The system bars take the color and the kind of the theme the page draws, as Electron's window
 	// does (main.ts): no white bands around a dark page. A plugin that cannot paint them changes nothing else.
 	const bars = (look: Look | undefined) =>
 		void plugin.systemBars({ color: (look?.colors.bg ?? PMNDRE_BG).slice(0, 7).toLowerCase(), dark: (look?.kind ?? "dark") === "dark" }).catch(() => {});
-
-	const load = async () => {
-		const stored = await plugin.loadPrefs();
-		prefs = { ...DEFAULTS, ...stored.prefs, hosts: stored.hosts, ...(stored.use ? { use: stored.use } : {}), ...(stored.names ? { names: { ...stored.names } } : {}) };
-	};
 
 	// The page's listeners of each kind. The plugin is listened to once per kind, on the first page
 	// listener, and each of its messages is unwrapped into what Electron's channel carries.
@@ -97,26 +105,34 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 	// What reaches the page's listeners of a kind: from the plugin, or from the bridge itself.
 	const emit = (event: string, value: unknown) => heard.get(event)?.forEach((fn) => fn(value));
 	// `own` takes a message for the bridge itself, which the page then never hears (the back button).
-	const on =
-		(event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share", unwrap: (data: any) => unknown, own: (value: unknown) => boolean = () => false) =>
-		(fn: Listener) => {
-			let set = heard.get(event);
-			if (!set) {
-				heard.set(event, (set = new Set()));
+	const on = (event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share", unwrap: (data: any) => unknown, own?: (value: unknown) => boolean) => {
+		const set = new Set<Listener>();
+		heard.set(event, set);
+		let listening = false;
+		return (fn: Listener) => {
+			// A retained launch link or share can arrive as soon as the listener is registered.
+			const listener: Listener = (value) => fn(value);
+			set.add(listener);
+			if (!listening) {
+				listening = true;
 				void plugin.addListener(event as any, (data: unknown) => {
 					const value = unwrap(data);
-					if (!own(value)) emit(event, value);
-				});
+					if (!own?.(value)) emit(event, value);
+				}).catch(() => { listening = false; });
 			}
-			set.add(fn);
-			return () => void set.delete(fn);
+			if (event === "nearby" && set.size === 1) void plugin.nearby({ on: true }).catch(() => {});
+			return (): undefined => {
+				if (set.delete(listener) && event === "nearby" && !set.size) void plugin.nearby({ on: false }).catch(() => {});
+			};
 		};
+	};
 	const never = () => () => undefined;
 	// Whether this build's native side looks on the network (`state().canPairNearby`), known once the page asked the state.
 	let canNearby = false;
-	/** The page's listeners of what is found on the network: the native side looks while there is one. */
-	const finders = new Set<(found: NearbyFound) => void>();
-	const nearbyEvents = on("nearby", (d) => ({ computers: Array.isArray(d?.computers) ? d.computers.filter((c: any) => typeof c?.id === "string" && MACHINE_ID.test(c.id) && typeof c?.service === "string" && /^https:\/\/[^/]+$/.test(c.service) && typeof c?.nonce === "string" && NONCE.test(c.nonce)).map((c: any) => ({ id: c.id, service: c.service, nonce: c.nonce })) : [], ...(d?.denied === true ? { denied: true } : {}) }));
+	const nearbyEvents = on("nearby", (d: NearbyFound) => ({
+		computers: Array.isArray(d?.computers) ? d.computers.filter(validNearby).map(({ id, service, nonce }) => ({ id, service, nonce })) : [],
+		...(d?.denied === true ? { denied: true } : {}),
+	}));
 
 	return {
 		mediaBase: ORIGINS[platform].media,
@@ -141,26 +157,27 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		seedState(first: AppState) {
 			if (stateCalls <= 1 && !seeded) seeded = first;
 		},
-		state: async (): Promise<AppState> => {
+		state: inOrder(async (): Promise<AppState> => {
 			stateCalls++;
 			if (seeded) {
 				const first = seeded;
 				seeded = undefined;
 				return first;
 			}
-			const [s] = await Promise.all([plugin.state(), load()]);
+			const [s, stored] = await Promise.all([plugin.state(), plugin.loadPrefs()]);
+			prefs = { ...DEFAULTS, ...stored.prefs, hosts: stored.hosts, ...(stored.use ? { use: stored.use } : {}), ...(stored.names ? { names: { ...stored.names } } : {}) };
 			canNearby = s.canPairNearby === true;
 			bars(prefs.look);
 			const state = s.state.status === "starting" && !s.state.host && !s.state.pairing && prefs.use ? { status: "starting" as const, host: prefs.use } : s.state;
 			return { state, connected: s.connected, home: state.status === "ready" ? state.home : undefined, prefs: { ...prefs }, platform, focused: true, updates: false, versions: { app: s.version, electron: "none" }, local: false, canPair: s.canPair === true };
-		},
+		}),
 		// As Electron's `send`, nothing to wait for: a plugin that cannot start says so as a connection that failed.
 		ready: () =>
 			void plugin.ready().catch((e: unknown) => {
 				emit("service", { status: "error", kind: "failed", message: e instanceof Error ? e.message : String(e) });
 			}),
 		// Checked as main.ts checks the owner's change; the machines are changed by their own methods only.
-		prefs: async (change: Record<string, unknown>) => {
+		prefs: inOrder(async (change: Record<string, unknown>) => {
 			const flag = (key: "notify" | "updates" | "keepRunning" | "questionCards" | "worktreeByDefault") => (typeof change[key] === "boolean" ? change[key] : (prefs[key] ?? DEFAULTS[key]));
 			const sidebarLayout = change.sidebarLayout === "curved" || change.sidebarLayout === "tree" || change.sidebarLayout === "flush" ? change.sidebarLayout : (prefs.sidebarLayout ?? DEFAULTS.sidebarLayout);
 			const next: PagePrefs = {
@@ -171,6 +188,10 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 				worktreeByDefault: flag("worktreeByDefault"),
 				sidebarLayout,
 			};
+			for (const key of ["worktreeNudges", "hoverPreviews"] as const) {
+				const value = typeof change[key] === "boolean" ? change[key] : prefs[key];
+				if (typeof value === "boolean") next[key] = value;
+			}
 			// The theme the page draws now, made safe as main.ts makes it; none: pmndre, nothing stored.
 			const look = "look" in change ? cleanLook(change.look) : prefs.look;
 			if (look) next.look = look;
@@ -178,26 +199,26 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 			prefs = { ...next, hosts: prefs.hosts, ...(prefs.use ? { use: prefs.use } : {}), ...(prefs.names ? { names: prefs.names } : {}) };
 			if ("look" in change) bars(look);
 			return { ...prefs };
-		},
+		}),
 		call: (method: "GET" | "POST", url: string, body?: unknown) => plugin.call({ method, url, body }),
 		retry: () => plugin.retry(),
 		// The owner's yes to the fingerprint the page drew, and to that one only: the plugin refuses
 		// any other, and a changed key is never offered (the page shows the button only when `changed` is false).
 		trustHostKey: (host: string, fingerprint: string) => plugin.trustHostKey({ host, fingerprint }),
-		use: async (host?: string) => {
+		use: inOrder(async (host?: string) => {
 			// The page never asks for it when `local` is false; a stray call is refused here, not sent.
 			if (!host) throw new Error("This phone has no pine of its own: choose one of your machines.");
 			await plugin.use({ host });
 			prefs = { ...prefs, use: host };
-		},
-		addHost: async (host: string) => {
+		}),
+		addHost: inOrder(async (host: string) => {
 			prefs = { ...prefs, hosts: (await plugin.addHost({ host })).hosts };
 			return { ...prefs };
-		},
+		}),
 		// A machine forgotten takes its host key along: added again, it is asked about as a new one. A
 		// paired computer has none to forget (its machine id is its key), and its name goes with it.
 		// Forgetting is the phone's alone: only Remove in the Pine app closes a paired computer's access.
-		forgetHost: async (host: string) => {
+		forgetHost: inOrder(async (host: string) => {
 			prefs = { ...prefs, hosts: (await plugin.forgetHost({ host })).hosts };
 			if (prefs.use === host) delete prefs.use;
 			if (prefs.names?.[host] !== undefined) {
@@ -206,7 +227,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 			}
 			if (!isPaired(host)) await plugin.forgetHostKey({ host });
 			return { ...prefs };
-		},
+		}),
 		// Only a pairing link of an https service reaches the plugin, which reads it again with the core's parser.
 		pair: async (link: string) => {
 			if (!readPairLink(link)) throw new Error("That is not a pairing link: open Pine on your computer, go to Settings > Browser access, and add this device again.");
@@ -215,18 +236,9 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		stopPairing: () => plugin.cancelPairing(),
 		// The native side looks on the network from the first listener to the last one gone: the page
 		// listens only while it shows how to pair, so that iOS asks for the local network then.
-		nearby: (fn: (found: NearbyFound) => void) => {
-			if (!canNearby) return () => undefined;
-			const stop = nearbyEvents(fn);
-			finders.add(fn);
-			if (finders.size === 1) void plugin.nearby({ on: true }).catch(() => {});
-			return () => {
-				stop();
-				if (finders.delete(fn) && finders.size === 0) void plugin.nearby({ on: false }).catch(() => {});
-			};
-		},
+		nearby: (fn: (found: NearbyFound) => void) => canNearby ? nearbyEvents(fn) : never(),
 		pairNearby: async (id: string, service: string, nonce: string) => {
-			if (!canNearby || !MACHINE_ID.test(id) || !/^https:\/\/[^/]+$/.test(service) || !NONCE.test(nonce)) throw new Error("That is not a computer this phone can pair with. Look again, or pair with the code from Pine > Add a device.");
+			if (!canNearby || !validNearby({ id, service, nonce })) throw new Error("That is not a computer this phone can pair with. Look again, or pair with the code from Pine > Add a device.");
 			await plugin.pairNearby({ id, service, nonce });
 		},
 		onPairLink: on("link", (d) => (typeof d?.link === "string" ? d.link : ""), (link) => !link),

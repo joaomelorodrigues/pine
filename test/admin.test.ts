@@ -3,10 +3,25 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { checkSetting, SETTINGS } from "../src/admin.ts";
-import { loadConfig } from "../src/config.ts";
+import { checkAgentChange, checkSetting, mainAfterRename, SETTINGS } from "../src/admin.ts";
+import { type AgentConfig, loadConfig, type PineConfig } from "../src/config.ts";
 import { harness, type Harness, MCP_STUB, mockMsg, until } from "./support/harness.ts";
 import { httpMcp } from "./support/http-mcp.ts";
+
+test("admin: renaming the implicit main agent keeps its authority with that agent", () => {
+	const agents: PineConfig["agents"] = { helper: {} as AgentConfig, main: {} as AgentConfig };
+	const cfg = { agents } as PineConfig;
+	assert.equal(mainAfterRename(cfg, "main", "boss"), "boss");
+});
+
+test("admin: mode resets flag inherited bypass and removal of a sandbox", () => {
+	const agent = { mode: "safe", level: "safe" } as AgentConfig;
+	const cfg = { defaults: { mode: "bypass" } } as PineConfig;
+	assert.equal(checkAgentChange(cfg, agent, { mode: "default" }, []).mode, "bypass");
+	cfg.defaults.mode = "safe";
+	assert.ok(checkSetting(cfg, "defaults.mode", "default", []).wider);
+	assert.throws(() => checkSetting(cfg, "constructor", "default", []));
+});
 
 function dropUntilReported(h: Harness, file: string, content: string, what: string): Promise<void> {
 	let last = 0;

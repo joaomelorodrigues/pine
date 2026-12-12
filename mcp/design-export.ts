@@ -150,17 +150,12 @@ async function renderDesign(job: Job): Promise<Answer> {
 		await page
 			.evaluate(async () => {
 				if (document.fonts?.ready) await document.fonts.ready.catch(() => {});
-				const imgs = [...document.images];
-				await Promise.all(
-					imgs.map((img) =>
-						img.complete
-							? Promise.resolve()
-							: new Promise<void>((r) => {
-									img.onload = () => r();
-									img.onerror = () => r();
-								}),
-					),
-				);
+				// Offscreen lazy images may never start loading. Wait without replacing the page's own handlers.
+				await Promise.all([...document.images].map(async (img) => {
+					if (img.complete) return;
+					if (img.loading === "lazy") img.loading = "eager";
+					await img.decode().catch(() => {});
+				}));
 				await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
 			})
 			.catch(() => {});

@@ -213,6 +213,17 @@ const cleanRect = (raw: unknown): DesignRect | undefined => {
 	return { x, y, width, height };
 };
 
+function cleanList<T>(items: unknown[], clean: (item: unknown) => T | undefined, max: number, unique = false): T[] {
+	const out: T[] = [];
+	for (const item of items) {
+		const value = clean(item);
+		if (value === undefined || (unique && out.includes(value))) continue;
+		out.push(value);
+		if (out.length === max) break;
+	}
+	return out;
+}
+
 const cleanRecord = (raw: unknown, maxEntries: number, maxVal: number): Record<string, string> | undefined => {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
 	const out: Record<string, string> = {};
@@ -264,7 +275,7 @@ export function sanitizeSelection(raw: unknown): DesignSelection | undefined {
 	if (!file || !tag || !selector) return undefined;
 	const nodeId = typeof r.nodeId === "string" && /^(?:n|dyn)\d{1,6}$/.test(r.nodeId) ? r.nodeId : undefined;
 	const id = cleanLine(r.id, 120) || undefined;
-	const classes = Array.isArray(r.classes) ? r.classes.map((c) => cleanLine(c, 80)).filter(Boolean).slice(0, 30) : [];
+	const classes = Array.isArray(r.classes) ? cleanList(r.classes, (c) => cleanLine(c, 80) || undefined, 30) : [];
 	const lines = cleanLines(r.lines);
 	const text = cleanBlock(r.text, 600) || undefined;
 	const html = cleanBlock(r.html, 1600) || undefined;
@@ -373,17 +384,16 @@ export function sanitizeDesignState(raw: unknown, base: DesignState = EMPTY_DESI
 	if (!raw || typeof raw !== "object") return { ...base };
 	const r = raw as Record<string, unknown>;
 	const workspace = r.workspace === null ? undefined : r.workspace !== undefined ? cleanWorkspaceSlug(r.workspace) : base.workspace;
-	const files = Array.isArray(r.files)
-		? [...new Set(r.files.map(cleanDesignFile).filter((f): f is string => Boolean(f)))].slice(0, MAX_FILES)
-		: [...base.files];
+	const files = Array.isArray(r.files) ? cleanList(r.files, cleanDesignFile, MAX_FILES, true) : base.files.slice(0, MAX_FILES);
 	let activeFile = r.activeFile === null ? undefined : r.activeFile !== undefined ? cleanDesignFile(r.activeFile) : base.activeFile;
-	if (activeFile && !files.includes(activeFile)) files.unshift(activeFile);
+	if (activeFile && !files.includes(activeFile)) {
+		if (files.length === MAX_FILES) files.pop();
+		files.unshift(activeFile);
+	}
 	if (r.activeFile !== null && !activeFile && files.length) activeFile = files[0];
 	const preset = r.preset === null ? undefined : isDesignPreset(r.preset) ? r.preset : base.preset;
 	const selection = r.selection === null ? undefined : r.selection !== undefined ? sanitizeSelection(r.selection) : base.selection;
-	const pins = Array.isArray(r.pins)
-		? r.pins.map(sanitizePin).filter((p): p is DesignPin => Boolean(p)).slice(0, MAX_PINS)
-		: [...base.pins];
+	const pins = Array.isArray(r.pins) ? cleanList(r.pins, sanitizePin, MAX_PINS) : base.pins.slice(0, MAX_PINS);
 	const open = typeof r.open === "boolean" ? r.open : base.open;
 	return { open, ...(workspace ? { workspace } : {}), files, ...(activeFile ? { activeFile } : {}), ...(preset ? { preset } : {}), ...(selection ? { selection } : {}), pins, updatedAt: Date.now() };
 }
@@ -492,6 +502,8 @@ export function parseHtmlSource(html: string): ParsedHtml {
 	const nodes: HtmlNode[] = [];
 	const byId = new Map<string, HtmlNode>();
 	const stack: HtmlNode[] = [];
+	// An unmatched end tag must not search the whole stack on every occurrence.
+	const open = new Map<string, number>();
 	let i = 0;
 	const n = html.length;
 
@@ -569,18 +581,17 @@ export function parseHtmlSource(html: string): ParsedHtml {
 			const gt = html.indexOf(">", i);
 			const closeEnd = gt < 0 ? n : gt + 1;
 			i = closeEnd;
-			if (!tag) continue;
-			// Match nearest open tag on stack.
-			let match = -1;
-			for (let s = stack.length - 1; s >= 0; s--) {
-				if (stack[s].tag === tag) {
-					match = s;
+			if (!open.has(tag)) continue;
+			while (stack.length) {
+				const node = stack.pop()!;
+				const count = open.get(node.tag)!;
+				if (count === 1) open.delete(node.tag);
+				else open.set(node.tag, count - 1);
+				if (node.tag === tag) {
+					closeNode(node, closeStart, closeEnd);
 					break;
 				}
-			}
-			if (match >= 0) {
-				while (stack.length - 1 > match) closeNode(stack.pop()!);
-				closeNode(stack.pop()!, closeStart, closeEnd);
+				closeNode(node);
 			}
 			continue;
 		}
@@ -651,7 +662,8 @@ export function parseHtmlSource(html: string): ParsedHtml {
 					aValue = html.slice(valStart, valEnd);
 				}
 			}
-			attrs.push({ name: aName.toLowerCase(), value: decodeHtmlEntities(aValue), start: aStart, end: i, nameStart: aStart, nameEnd: aNameEnd, valStart, valEnd, quote });
+			// A valueless attribute ends before the whitespace separating it from the next attribute.
+			attrs.push({ name: aName.toLowerCase(), value: decodeHtmlEntities(aValue), start: aStart, end: valStart === undefined ? aNameEnd : i, nameStart: aStart, nameEnd: aNameEnd, valStart, valEnd, quote });
 		}
 
 		const openEnd = i;
@@ -701,6 +713,7 @@ export function parseHtmlSource(html: string): ParsedHtml {
 		}
 
 		stack.push(node);
+		open.set(tag, (open.get(tag) ?? 0) + 1);
 	}
 
 	while (stack.length) closeNode(stack.pop()!);
@@ -974,8 +987,8 @@ export function instrumentHtml(html: string, opts: { baseFile?: string; assetMap
 
 /** Parses an inline CSS `style="..."` string into ordered `[prop, value]` pairs, preserving `url(...)` / `rgb(...)`. */
 export function parseInlineStyle(raw: string): Array<[string, string]> {
-	const out: Array<[string, string]> = [];
-	let cur = "";
+	const out = new Map<string, string>();
+	let start = 0;
 	let quote: string | undefined;
 	let parens = 0;
 	const push = (decl: string) => {
@@ -983,34 +996,22 @@ export function parseInlineStyle(raw: string): Array<[string, string]> {
 		if (colon < 1) return;
 		const k = decl.slice(0, colon).trim().toLowerCase();
 		const v = decl.slice(colon + 1).trim();
-		if (!k || !v) return;
-		const at = out.findIndex(([name]) => name === k);
-		if (at >= 0) out[at] = [k, v];
-		else out.push([k, v]);
+		if (k && v) out.set(k, v);
 	};
 	for (let i = 0; i < raw.length; i++) {
 		const ch = raw[i];
 		if (quote) {
-			cur += ch;
 			if (ch === quote && raw[i - 1] !== "\\") quote = undefined;
-		} else if (ch === '"' || ch === "'") {
-			quote = ch;
-			cur += ch;
-		} else if (ch === "(") {
-			parens++;
-			cur += ch;
-		} else if (ch === ")" && parens > 0) {
-			parens--;
-			cur += ch;
-		} else if (ch === ";" && parens === 0) {
-			push(cur);
-			cur = "";
-		} else {
-			cur += ch;
+		} else if (ch === '"' || ch === "'") quote = ch;
+		else if (ch === "(") parens++;
+		else if (ch === ")" && parens > 0) parens--;
+		else if (ch === ";" && parens === 0) {
+			push(raw.slice(start, i));
+			start = i + 1;
 		}
 	}
-	if (cur.trim()) push(cur);
-	return out;
+	if (start < raw.length) push(raw.slice(start));
+	return [...out];
 }
 
 function serializeInlineStyle(entries: Array<[string, string]>): string {

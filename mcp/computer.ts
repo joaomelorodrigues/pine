@@ -433,7 +433,8 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 	const prompted = new Set<string>();
 	const now = io.now ?? Date.now;
 	let glowUntil = -Infinity;
-	let queue: Promise<unknown> = Promise.resolve();
+	let queue = Promise.resolve();
+	let closed = false;
 
 	const wire = (c: ChildProcess) => {
 		let last = "";
@@ -448,39 +449,38 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 		});
 		c.stdin?.on("error", () => {});
 		c.on("exit", () => {
-			if (child === c) {
-				child = undefined;
-				glowUntil = -Infinity;
-			}
+			if (child === c) reset();
 			const why = last.trim().split("\n").at(-1);
 			// Only what was asked of this helper: a new one may be at work already.
 			for (const w of [...waiting.values()]) if (w.to === c) w.answer({ ok: false, code: "ended", error: `pine's helper for app control stopped${why ? `: ${why.slice(0, 300)}` : ""}. Try once more.` });
 		});
 	};
 	const start = (): Promise<ChildProcess> => {
+		if (closed) return Promise.reject(new Error("App control has stopped."));
 		if (child) return Promise.resolve(child);
-		starting ??= io.launch().then(
-			(c) => {
-				wire(c);
-				child = c;
-				starting = undefined;
-				return c;
-			},
-			(e) => {
-				starting = undefined;
-				throw e;
-			},
-		);
+		starting ??= io.launch().then((c) => {
+			if (closed) {
+				c.kill();
+				throw new Error("App control has stopped.");
+			}
+			wire(c);
+			child = c;
+			return c;
+		}).finally(() => (starting = undefined));
 		// A call must not wait longer than a tool call may take. The build goes on, and the next call finds it done.
 		let timer: NodeJS.Timeout;
 		const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(BUILDING)), io.patience ?? 20_000)));
-		starting.catch(() => {});
 		return Promise.race([starting, late]).finally(() => clearTimeout(timer));
+	};
+	const reset = () => {
+		child = undefined;
+		facts = undefined;
+		picture = undefined;
+		glowUntil = -Infinity;
 	};
 	const stop = () => {
 		const c = child;
-		child = undefined;
-		glowUntil = -Infinity;
+		reset();
 		c?.kill();
 	};
 	const ask = async (cmd: string, params: Record<string, unknown> = {}, ms = 20_000): Promise<any> => {
@@ -833,11 +833,15 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 					throw await explain(e);
 				}
 			};
-			const next = queue.then(run, run);
-			queue = next.catch(() => {});
+			const next = queue.then(run);
+			// The queue needs completion, not a copy of the last screenshot for the life of the session.
+			queue = next.then(() => {}, () => {});
 			return next;
 		},
-		close: stop,
+		close() {
+			closed = true;
+			stop();
+		},
 	};
 }
 

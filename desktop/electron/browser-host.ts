@@ -126,6 +126,7 @@ export class BrowserHost {
 	private readonly rooms = new Map<string, Room>();
 	private httpServer?: http.Server;
 	private server?: WebSocketServer;
+	private started?: Promise<void>;
 	private port = 0;
 	private readonly shownByWindow = new Map<BrowserWindow, { view: WebContentsView; key: string }>();
 	private readonly watchedWindows = new WeakSet<BrowserWindow>();
@@ -146,19 +147,32 @@ export class BrowserHost {
 		return this.port ? `ws://127.0.0.1:${this.port}/${this.token}` : undefined;
 	}
 
-	async start(): Promise<void> {
-		if (this.server) return;
-		const httpServer = http.createServer((req, res) => void this.request(req, res));
+	start(): Promise<void> {
+		// A second window may ask while the first is still waiting for a port.
+		if (this.started) return this.started;
+		const httpServer = http.createServer((req, res) => void this.request(req, res).catch(() => res.destroy()));
 		const server = new WebSocketServer({ server: httpServer, maxPayload: 64 * 1024 * 1024 });
 		this.httpServer = httpServer;
 		this.server = server;
-		server.on("connection", (ws, req) => void this.connect(ws, req).catch(() => ws.close(1011)));
-		await new Promise<void>((resolve, reject) => {
-			httpServer.once("listening", resolve);
-			httpServer.once("error", reject);
-			httpServer.listen(0, "127.0.0.1");
+		server.on("connection", (ws, req) => {
+			ws.on("error", () => ws.terminate());
+			void this.connect(ws, req).catch(() => ws.close(1011));
 		});
-		this.port = (httpServer.address() as { port: number }).port;
+		this.started = new Promise<void>((resolve, reject) => {
+			// ws forwards the underlying HTTP server's errors, including listen failures.
+			server.on("error", (error) => {
+				if (this.server === server) this.close();
+				reject(error);
+			});
+			// Closing during address lookup can cancel listen without emitting either listening or error.
+			httpServer.once("close", () => reject(new Error("browser session closed")));
+			httpServer.listen(0, "127.0.0.1", () => {
+				if (this.server !== server) return;
+				this.port = (httpServer.address() as { port: number }).port;
+				resolve();
+			});
+		});
+		return this.started;
 	}
 
 	/** Whether a conversation's browser is here, with a page: the panel shows it instead of pictures. */
@@ -274,9 +288,15 @@ export class BrowserHost {
 	close(): void {
 		for (const room of this.rooms.values()) this.drop(room);
 		this.shownByWindow.clear();
+		// Neither HTTP closeAllConnections nor WebSocketServer.close ends upgraded sockets.
+		for (const ws of this.server?.clients ?? []) ws.terminate();
 		this.server?.close();
 		this.httpServer?.closeAllConnections();
 		this.httpServer?.close();
+		this.server = undefined;
+		this.httpServer = undefined;
+		this.started = undefined;
+		this.port = 0;
 	}
 
 	/**
@@ -316,7 +336,7 @@ export class BrowserHost {
 		} catch {
 			return void json(400, { error: "bad json" });
 		}
-		const target = typeof parsed.url === "string" ? parsed.url.trim() : "";
+		const target = typeof parsed?.url === "string" ? parsed.url.trim() : "";
 		if (!target || target.length > 2000 || !/^https?:\/\//i.test(target)) return void json(400, { error: "bad url" });
 		const index = Number.isInteger(parsed.index) && (parsed.index as number) >= 0 ? (parsed.index as number) : 0;
 		const tab = this.rooms.get(key)?.tabs[index];
@@ -370,12 +390,13 @@ export class BrowserHost {
 	/** A room's tabs end, and with them what the panel shows of it. */
 	private drop(room: Room): void {
 		for (const tab of [...room.tabs]) this.closeTab(room, tab);
+		if (room.ws?.readyState === 1) room.ws.close();
 		room.ws = undefined;
 		this.rooms.delete(room.key);
 	}
 
-	private send(room: Room, message: unknown): void {
-		if (room.ws?.readyState === 1) room.ws.send(JSON.stringify(message));
+	private send(room: Room, message: unknown, ws = room.ws): void {
+		if (ws === room.ws && ws?.readyState === 1) ws.send(JSON.stringify(message));
 	}
 
 	private info(tab: Tab) {
@@ -391,6 +412,17 @@ export class BrowserHost {
 		const view = new WebContentsView({
 			webPreferences: { session: room.ses, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, navigateOnDragDrop: false, spellcheck: false, backgroundThrottling: false, safeDialogs: true },
 		});
+		// A view belongs to the room only once its debugger is ready. Until then, even a failed
+		// navigation or a room that closed during setup must release the native WebContents.
+		try {
+			return await this.attachTab(room, view, url);
+		} catch (e) {
+			this.closeView(view);
+			throw e;
+		}
+	}
+
+	private async attachTab(room: Room, view: WebContentsView, url?: string): Promise<Tab> {
 		view.setBackgroundColor("#ffffff");
 		view.setBounds(this.room);
 		const wc = view.webContents;
@@ -407,24 +439,13 @@ export class BrowserHost {
 		wc.on("devtools-opened", () => wc.closeDevTools());
 		// A tab without a page has no renderer, and its debugger answers nothing until it has one.
 		await wc.loadURL("about:blank");
-		if (this.rooms.get(room.key) !== room) {
-			if (!wc.isDestroyed()) wc.close();
-			throw new Error("browser session closed");
-		}
+		if (this.rooms.get(room.key) !== room) throw new Error("browser session closed");
 		wc.debugger.attach("1.3");
 		const id = (await wc.debugger.sendCommand("Target.getTargetInfo")).targetInfo.targetId as string;
-		if (this.rooms.get(room.key) !== room) {
-			if (!wc.isDestroyed()) {
-				try {
-					wc.debugger.detach();
-				} catch {}
-				wc.close();
-			}
-			throw new Error("browser session closed");
-		}
-		const tab: Tab = { id, view, session: `pine-${++this.n}`, drawing: Promise.resolve(), glowUntil: 0, emulatedFocus: true };
 		// New tabs start detached: keep BeginMainFrame/rAF ticking until shown in a focused window.
 		await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+		if (this.rooms.get(room.key) !== room || wc.isDestroyed() || !wc.debugger.isAttached()) throw new Error("browser session closed");
+		const tab: Tab = { id, view, session: `pine-${++this.n}`, drawing: Promise.resolve(), glowUntil: 0, emulatedFocus: true };
 		room.tabs.push(tab);
 		wc.debugger.on("message", (_e, method: string, params: any, sessionId?: string) => {
 			if (method === "Target.attachedToTarget" && params?.sessionId) room.inner.set(params.sessionId, tab);
@@ -442,7 +463,9 @@ export class BrowserHost {
 			this.send(room, { method, params, sessionId: sessionId || tab.session });
 		});
 		// If Chromium detaches the debugger unexpectedly, drop the tab cleanly so Playwright does not hang on a dead session.
-		wc.debugger.once("detach", () => this.forget(room, tab));
+		wc.debugger.once("detach", () => {
+			if (room.tabs.includes(tab)) this.closeTab(room, tab);
+		});
 		// The page closed itself (window.close()), or its renderer is gone for good.
 		wc.once("destroyed", () => this.forget(room, tab));
 		if (room.auto) this.announce(room, tab);
@@ -467,13 +490,16 @@ export class BrowserHost {
 
 	private closeTab(room: Room, tab: Tab): void {
 		this.forget(room, tab);
-		const wc = tab.view.webContents;
-		if (!wc.isDestroyed()) {
-			try {
-				wc.debugger.detach();
-			} catch {}
-			wc.close();
-		}
+		this.closeView(tab.view);
+	}
+
+	private closeView(view: WebContentsView): void {
+		const wc = view.webContents;
+		if (wc.isDestroyed()) return;
+		try {
+			if (wc.debugger.isAttached()) wc.debugger.detach();
+		} catch {}
+		if (!wc.isDestroyed()) wc.close();
 	}
 
 	private paintGlow(tab: Tab, glowMs: number | null, mask: boolean | null): Promise<void> {
@@ -521,10 +547,11 @@ export class BrowserHost {
 		} catch {
 			return;
 		}
-		if (typeof m.id !== "number" || typeof m.method !== "string") return;
+		if (typeof m?.id !== "number" || typeof m.method !== "string") return;
 		const at = m.sessionId ? { sessionId: m.sessionId } : {};
-		const reply = (result: unknown) => this.send(room, { id: m.id, result, ...at });
-		const fail = (message: string) => this.send(room, { id: m.id, error: { code: -32000, message }, ...at });
+		// A replacement connection can reuse command IDs while an old command is still in flight.
+		const reply = (result: unknown) => this.send(room, { id: m.id, result, ...at }, ws);
+		const fail = (message: string) => this.send(room, { id: m.id, error: { code: -32000, message }, ...at }, ws);
 		try {
 			if (m.sessionId) {
 				const own = room.tabs.find((t) => t.session === m.sessionId);
@@ -605,6 +632,11 @@ function harden(ses: Session): void {
 	ses.setPermissionCheckHandler(() => false);
 	ses.setDevicePermissionHandler(() => false);
 	ses.setDisplayMediaRequestHandler((_req, answer) => answer({}));
-	// A download a page starts would ask where to save it with a dialog of the system's: it is not kept.
-	ses.on("will-download", (_e, item) => item.cancel());
+	// Electron reuses the partition when the conversation's browser reconnects.
+	ses.off("will-download", cancelDownload);
+	ses.on("will-download", cancelDownload);
+}
+
+function cancelDownload(_event: Electron.Event, item: Electron.DownloadItem): void {
+	item.cancel();
 }

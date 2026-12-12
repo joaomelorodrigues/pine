@@ -12,6 +12,7 @@ import { createAgent } from "../src/agent-admin.ts";
 import { loadConfig } from "../src/config.ts";
 import { login, readSecret } from "../src/login.ts";
 import { Kv, openDb, TaskStore } from "../src/store.ts";
+import { cliOutput } from "../src/tui/text.ts";
 import { appNews, channelOf, describedVersion, installed, installKind, newer, newestOf, noteChannel, notedChannel, outcome, upToDate, update, versionOf, whatCame, whatChanged } from "../src/update.ts";
 import { assertPrivate, harness, until } from "./support/harness.ts";
 
@@ -20,6 +21,12 @@ const run = promisify(execFile);
 process.env.PINE_SKIP_DOWNLOADS = "1";
 const CLI = path.resolve(import.meta.dirname, "../src/cli.ts");
 const rmOpts = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 } as const;
+
+test("CLI answers cannot issue terminal commands, but pipes get the original text", () => {
+	const reply = "a\x1b[2J\x1b]52;c;Yg==\x07b\x1b]8;;https://example.org\x1b\\c\x1b]8;;\x1b\\\n\t\x9b\x07d";
+	assert.equal(cliOutput(reply, true), "abc\n\td");
+	assert.equal(cliOutput(reply, false), reply);
+});
 
 const freePort = () =>
 	new Promise<number>((resolve) => {

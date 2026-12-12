@@ -101,9 +101,8 @@ export function insideCode(before: string): boolean {
  * Ignores paths containing a second `/` (e.g. `/Users/foo`), escaped `//`, and text inside code.
  */
 export function slashTokenAt(before: string): SlashToken | undefined {
-	if (!before || insideCode(before)) return undefined;
 	const m = /(?:^|\s)(\/(?:skill:[^\s/]*|[a-z0-9._-]*))$/i.exec(before);
-	if (!m) return undefined;
+	if (!m || insideCode(before)) return undefined;
 	const token = m[1];
 	const start = before.length - token.length;
 	return { start, token, atStart: start === 0 };
@@ -480,15 +479,16 @@ export function ghostSuggestion({ text, skills, commands, activeSuggestion, hist
 	// Resolve the active `/skill:` invocation on the current line (outside code), or leading built-in `/` command.
 	let hint: string | undefined;
 	let rest: string | undefined;
-	if (!insideCode(text)) {
+	if (currentLine.includes("/") && !insideCode(text)) {
 		let lastSkill: { token: string; restStart: number } | undefined;
+		let scanned = 0;
+		let ticks = 0;
 		for (const m of currentLine.matchAll(/(?:^|\s)(\/skill:[^\s/]+)(?=\s)/gi)) {
 			const token = m[1];
 			if (token.endsWith(":")) continue;
 			const tokenEnd = m.index! + m[0].length;
-			const linePrefix = currentLine.slice(0, tokenEnd - token.length);
-			let ticks = 0;
-			for (let i = 0; i < linePrefix.length; i++) if (linePrefix[i] === "`") ticks++;
+			const tokenStart = tokenEnd - token.length;
+			for (; scanned < tokenStart; scanned++) if (currentLine[scanned] === "`") ticks++;
 			if (ticks % 2 === 1) continue;
 			lastSkill = { token, restStart: tokenEnd };
 		}

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { copyNames, handList } from "../src/handover.ts";
-import { sandboxAvailable } from "../src/security.ts";
+import { copyNames, deliveryRoots, handList } from "../src/handover.ts";
+import { ownFiles, sandboxAvailable, shellRefuses } from "../src/security.ts";
 import { harness, MCP_STUB, mockMsg, notesOf, refused, until } from "./support/harness.ts";
 
 const owner = { trust: "owner" as const };
@@ -11,9 +11,23 @@ const call = (name: string, args: any) => ({ name, args });
 
 test("files between agents: the names copies get are plain, never twice, and never one that is read as instructions", () => {
 	assert.deepEqual(copyNames(["a/b/roof.png", "c/roof.png", "/x/Straße 2011.PNG", "notes/AGENTS.md", "kb/x/SKILL.md", ".env", "dir/"]), ["roof.png", "roof-2.png", "Stra_e_2011.PNG", "copy-of-AGENTS.md", "copy-of-SKILL.md", "env", "dir"]);
+	assert.deepEqual(copyNames([`x${".".repeat(111)}AGENTS.md`]), ["copy-of-AGENTS.md"]);
 	assert.throws(() => handList([]), /"files" is empty/);
 	assert.throws(() => handList(Array.from({ length: 21 }, (_, i) => `f${i}`)), /21 files are too many for one call \(at most 20\)/);
 	assert.deepEqual(handList("one.png"), ["one.png"]);
+});
+
+test("files between agents: a delivery cannot write through an inbox link to the receiver's other writable folders", () => {
+	const home = path.resolve("pine");
+	const workspace = path.join(home, "workspace");
+	const sandboxHome = path.join(home, "sandbox");
+	const shared = path.join(home, "USER.md");
+	const owned = [workspace, sandboxHome, shared];
+	const roots = deliveryRoots({ home, workspace, sandboxHome, cwd: workspace, write: [...owned, path.resolve("scratch")], read: owned, ownedWrite: owned, ownedRead: owned, shared: [shared], ownDirs: [], secrets: [], others: [], sources: [] });
+	assert.equal(shellRefuses(roots, "write", path.join(workspace, "inbox", "report")), false);
+	assert.equal(shellRefuses(roots, "write", path.resolve("scratch", "report")), true);
+	assert.equal(shellRefuses(roots, "write", path.join(sandboxHome, "report")), true);
+	assert.ok(!ownFiles(roots).includes(shared));
 });
 
 test("files between agents: a task takes files along as copies, and the answer brings files back, while the workspaces stay closed to each other", { skip: !sandboxAvailable() }, async () => {

@@ -9,8 +9,7 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { CallResult } from "../../desktop/electron/daemon.ts";
 import type { PineEvent } from "../../desktop/src/api.ts";
-import type { IncomingShare, ServiceState, ShareTarget } from "../../desktop/src/bridge.ts";
-import type { Look } from "../../desktop/src/theme.ts";
+import type { IncomingShare, Prefs, ServiceState, ShareTarget } from "../../desktop/src/bridge.ts";
 
 /** The name the plugin is registered under, on both sides. */
 export const PLUGIN_NAME = "Pine";
@@ -39,19 +38,8 @@ export const MEDIA_SOURCE = { android: ORIGINS.android.app, ios: "pine-media:" }
  * has checked every value before (as main.ts does), so the plugin keeps the object whole: it reads
  * nothing in it.
  */
-export interface PagePrefs {
-	notify: boolean;
-	updates: boolean;
-	keepRunning: boolean;
-	/** Whether an agent's open questions get their card above the composer (the bridge reads what an older app stored, without it, as on). */
-	questionCards: boolean;
-	/** Whether a new conversation in a git repository starts in a worktree by default (absent: on). */
-	worktreeByDefault: boolean;
-	/** How the sidebar indents rows under folders and agents (absent: "flush"). */
-	sidebarLayout: "curved" | "tree" | "flush";
-	/** The theme the page was last drawn in, as cleanLook made it safe; none: pmndre. */
-	look?: Look;
-}
+export type PagePrefs = Required<Pick<Prefs, "notify" | "updates" | "keepRunning" | "questionCards" | "worktreeByDefault" | "sidebarLayout">>
+	& Pick<Prefs, "worktreeNudges" | "hoverPreviews" | "look">;
 
 /** What the plugin has stored: the page's preferences, the machines and the one in use. */
 export interface StoredPrefs {

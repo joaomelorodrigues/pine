@@ -71,10 +71,11 @@ public func callDaemon(_ daemon: Daemon?, method: String, url: String, body: Any
  * never an `Origin` or `Sec-Fetch-Site` (the daemon refuses what a web page sends). `url` was
  * checked to hold no space or control character by the caller.
  */
-func send(_ daemon: Daemon, _ conn: Duplex, method: String, url: String, payload: [UInt8]? = nil, authorized: Bool = true) async throws {
+func send(_ daemon: Daemon, _ conn: Duplex, method: String, url: String, payload: [UInt8]? = nil, authorized: Bool = true, range: String? = nil) async throws {
 	var head = "\(method) \(url) HTTP/1.1\r\nHost: \(daemon.end.hostHeader)\r\n"
 	if authorized { head += "Authorization: Bearer \(daemon.token)\r\n" }
 	head += "Connection: close\r\n"
+	if let range { head += "Range: \(range)\r\n" }
 	if let payload { head += "Content-Type: application/json\r\nContent-Length: \(payload.count)\r\n" }
 	head += "\r\n"
 	try await conn.write(Array(head.utf8) + (payload ?? []))
@@ -105,15 +106,22 @@ final class Reader {
 	/** Reads more into the buffer; false at the end. */
 	private func fill() async throws -> Bool {
 		if done { return false }
-		guard let more = try await conn.read() else {
+		// A cancelled WebKit request must wake a pending SSH read, even before the headers arrive.
+		try Task.checkCancellation()
+		let more = try await withTaskCancellationHandler {
+			try await conn.read()
+		} onCancel: { [conn] in conn.close() }
+		guard let more else {
 			done = true
 			return false
 		}
-		if at > 0 {
+		if at == buffer.count {
+			buffer = more
+		} else {
 			buffer.removeFirst(at)
-			at = 0
+			buffer.append(contentsOf: more)
 		}
-		buffer.append(contentsOf: more)
+		at = 0
 		return true
 	}
 

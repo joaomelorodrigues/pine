@@ -93,7 +93,7 @@ Inside, run `npm install -g @pmndre/pine && pine init`. The volume persists pine
 
 | Feature | Without sandbox rights | With sandbox rights |
 |---|---|---|
-| Agent with unset mode | `auto` (container files + network) | Main `auto`, others `safe` |
+| Owner chat with no agent or global mode set | `auto` (container files + network) | `auto` (container files + network) |
 | Agent set to `safe` | File tools, no shell | Sandboxed |
 | Outside-event run | No shell | Sandboxed |
 | `command` source, ACP, worktrees, folder undo | Disabled | Enabled |

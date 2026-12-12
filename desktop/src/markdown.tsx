@@ -302,19 +302,30 @@ function Player({ kind, src, alt, sound }: { kind: "image" | "video" | "audio"; 
 /** A line to click instead of a picture: the address is shown, and nothing is fetched before the click. */
 function Remote({ url, alt }: { url: string; alt: string }) {
 	const [state, setState] = useState<{ loading?: boolean; error?: string; got?: { kind: "image" | "video" | "audio"; src: string; sound: { name: string; bytes: () => Promise<ArrayBuffer>; auto: Heard } } }>({});
-	useEffect(() => () => void (state.got && URL.revokeObjectURL(state.got.src)), [state.got]);
+	// Own the URL even if the line disappears between the response and React's next commit.
+	const request = useRef<{ src?: string }>(undefined);
+	useEffect(() => () => {
+		if (request.current?.src) URL.revokeObjectURL(request.current.src);
+		request.current = undefined;
+	}, []);
 	if (state.got) return <Player kind={state.got.kind} src={state.got.src} alt={alt} sound={state.got.sound} />;
 	const kind = mediaKind(url.split(/[?#]/)[0]) ?? "image";
 	const load = async () => {
-		if (state.loading) return;
+		if (request.current) return;
+		const pending: { src?: string } = {};
+		request.current = pending;
 		setState({ loading: true });
 		try {
 			const got = await api.fetchImage(url);
+			if (request.current !== pending) return;
 			const kind = got.mime.startsWith("video/") ? "video" : got.mime.startsWith("audio/") ? "audio" : "image";
 			const blob = new Blob([bytesOf(got.base64)], { type: got.mime });
 			// The click asked for it: a sound that was loaded plays, as it does in the terminal UI.
-			setState({ got: { kind, src: URL.createObjectURL(blob), sound: { name: baseName(url.split(/[?#]/)[0]), bytes: () => blob.arrayBuffer(), auto: { heard: false } } } });
+			pending.src = URL.createObjectURL(blob);
+			setState({ got: { kind, src: pending.src, sound: { name: baseName(url.split(/[?#]/)[0]), bytes: () => blob.arrayBuffer(), auto: { heard: false } } } });
 		} catch (err) {
+			if (request.current !== pending) return;
+			request.current = undefined;
 			setState({ error: errText(err) });
 		}
 	};
@@ -332,7 +343,7 @@ function Picture({ src, alt, node }: React.ComponentProps<"img"> & ExtraProps) {
 	const where = useContext(WhereContext);
 	const url = typeof src === "string" ? src : "";
 	const words = alt ?? "";
-	if (isWeb(url)) return <Remote url={url} alt={words} />;
+	if (isWeb(url)) return <Remote key={url} url={url} alt={words} />;
 	if (DATA_IMAGE.test(url)) return <Player kind="image" src={url} alt={words} />;
 	if (where && url && !/^[a-z][a-z0-9+.-]*:/i.test(url)) {
 		const kind = mediaKind(url.split(/[?#]/)[0]);
@@ -462,7 +473,6 @@ function useCodeLines(code: string, language: string, incomplete: boolean): Reac
 
 	// Fallback path (@streamdown/code for rare languages)
 	const [fallback, setFallback] = useState<{ key: string; lines: ReactNode[] } | undefined>();
-	const lastFallbackRef = useRef<{ language: string; lines: ReactNode[] } | undefined>(undefined);
 	const throttleRef = useRef<{ timer: number | undefined; lastAt: number }>({ timer: undefined, lastAt: 0 });
 
 	useEffect(() => {
@@ -472,10 +482,10 @@ function useCodeLines(code: string, language: string, incomplete: boolean): Reac
 			throttleRef.current.timer = undefined;
 			throttleRef.current.lastAt = performance.now();
 			const finish = (tokens: HighlightResult) => {
+				if (!alive) return;
 				const built = tokensToLines(tokens);
 				if (!incomplete) cacheCodeLines(key, built);
-				lastFallbackRef.current = { language, lines: built };
-				if (alive) setFallback({ key, lines: built });
+				setFallback({ key, lines: built });
 			};
 			const now = PLUGINS.code.highlight({ code, language: language as never, themes: CODE_THEMES, isIncomplete: incomplete }, finish);
 			if (now) finish(now);
@@ -527,11 +537,10 @@ function useCodeLines(code: string, language: string, incomplete: boolean): Reac
 		if (fallbackSupported) {
 			if (fallback?.key === key) return fallback.lines;
 			const rawLines = code.split("\n");
-			const prev = lastFallbackRef.current;
-			// Keep already-highlighted prefix lines visible while streaming so the block never flashes plain.
-			if (prev && prev.language === language && prev.lines.length > 0) {
-				const keep = Math.min(prev.lines.length, Math.max(0, rawLines.length - 1));
-				if (keep > 0) return [...prev.lines.slice(0, keep), ...rawLines.slice(keep)];
+			// A streamed chunk can extend the last line or replace the whole block. Only reuse complete, unchanged lines.
+			if (fallback && key.startsWith(fallback.key)) {
+				const keep = fallback.lines.length - (key[fallback.key.length] === "\n" ? 0 : 1);
+				if (keep > 0) return [...fallback.lines.slice(0, keep), ...rawLines.slice(keep)];
 			}
 			return rawLines;
 		}

@@ -14,6 +14,7 @@ import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { named } from "./service.ts";
 
 export interface Command {
 	/** "here": the shell's `pine` is this app's. "other": it is another pine. "none": the shell has none. "unavailable": this app cannot offer one. */
@@ -55,8 +56,6 @@ const writable = (dir: string) => {
 		return false;
 	}
 };
-/** A variable of an environment by its name, which Windows does not tell apart by case (Path, PATH). */
-const named = (env: NodeJS.ProcessEnv, name: string) => env[name] ?? Object.entries(env).find(([k]) => k.toUpperCase() === name)?.[1];
 const dirsOf = (env: NodeJS.ProcessEnv, platform: string) => [...new Set(String(named(env, "PATH") ?? "").split(platform === "win32" ? ";" : ":").filter((d) => (platform === "win32" ? path.win32.isAbsolute(d) : path.posix.isAbsolute(d))))];
 
 /**

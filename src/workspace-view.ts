@@ -46,7 +46,9 @@ export function git(cwd: string, args: string[], opts: GitOptions = {}): Promise
 			if (size <= max) chunks.push(d);
 			else child.kill("SIGKILL");
 		});
-		child.stderr!.on("data", (d: Buffer) => (err.length < 2000 ? (err += d.toString("utf8")) : undefined));
+		child.stderr!.on("data", (d: Buffer) => {
+			if (err.length < 2000) err += d.toString("utf8", 0, 2000 - err.length);
+		});
 		if (opts.stdin !== undefined) {
 			child.stdin!.on("error", () => {});
 			child.stdin!.end(opts.stdin);
@@ -56,7 +58,10 @@ export function git(cwd: string, args: string[], opts: GitOptions = {}): Promise
 		child.on("close", (code) => {
 			clearTimeout(timer);
 			const raw = Buffer.concat(chunks);
-			resolve({ code: code ?? 1, out: raw.toString("utf8"), raw, err });
+			// A short-lived git may have exited successfully before the kill reached it.
+			// Never let a partial status or list of paths count as a successful read.
+			if (size > max) resolve({ code: 128, out: raw.toString("utf8"), raw, err: `git output exceeded ${max} bytes` });
+			else resolve({ code: code ?? 128, out: raw.toString("utf8"), raw, err });
 		});
 	}));
 }
@@ -262,8 +267,8 @@ export async function branchBase(dir: string, base: string, from: string): Promi
 	return ref;
 }
 
-/** Parse `git status --porcelain=v2 --branch -z` output into a single-line git summary. */
-export function parsePorcelainV2(out: string): GitBrief {
+/** Keep the exact HEAD fields separate from the display name used for detached checkouts. */
+export function checkoutStatus(out: string): { head?: string; oid?: string; brief: GitBrief } {
 	let head: string | undefined;
 	let oid: string | undefined;
 	let base: string | undefined;
@@ -293,7 +298,12 @@ export function parsePorcelainV2(out: string): GitBrief {
 		}
 	}
 	const branch = head && head !== "(detached)" ? head : oid && oid !== "(initial)" ? oid.slice(0, 7) : undefined;
-	return { ...(branch ? { branch } : {}), ...(base ? { base } : {}), ahead, behind, dirty };
+	return { head, oid, brief: { ...(branch ? { branch } : {}), ...(base ? { base } : {}), ahead, behind, dirty } };
+}
+
+/** Parse `git status --porcelain=v2 --branch -z` output into a single-line git summary. */
+export function parsePorcelainV2(out: string): GitBrief {
+	return checkoutStatus(out).brief;
 }
 
 /** One-call git summary of a folder (branch, upstream ahead/behind, dirty count, uncommitted line diff), or undefined outside a repo. */
@@ -332,7 +342,7 @@ export async function changes(root: string, from: { since?: string } = {}): Prom
 	if (from.since && !since) return { repo: true, branch: repo.branch, top: repo.top, files: [], more: false };
 	// Since a base, a new folder is listed file by file, as the side bar's count reads it (`diffStatAgainst`).
 	const status = await git(repo.top, ["status", "--porcelain=v1", "-z", ...(since ? ["--untracked-files=all"] : []), "--", root]);
-	const files: Change[] = [];
+	let files: Change[] = [];
 	const parts = status.out.split("\0");
 	for (let i = 0; i < parts.length; i++) {
 		const entry = parts[i];
@@ -360,7 +370,7 @@ export async function changes(root: string, from: { since?: string } = {}): Prom
 		// A file of the base the branch stopped tracking but kept on disk is both deleted and new: one row,
 		// the deletion, which is what the branch will commit.
 		const known = new Set(tracked.map((f) => f.path));
-		files.splice(0, files.length, ...tracked, ...files.filter((f) => !known.has(f.path)));
+		files = tracked.concat(files.filter((f) => !known.has(f.path)));
 	}
 	const more = files.length > 300;
 	const shown = files.slice(0, 300);
@@ -432,12 +442,17 @@ function inside(root: string, rel: string): string | undefined {
 export async function findFiles(root: string, query: string, limit = 20): Promise<string[]> {
 	const base = realish(root);
 	let files: string[] = [];
-	const listed = (await repository(base)) ? await git(base, ["ls-files", "-co", "--exclude-standard", "-z"]) : undefined;
-	if (listed?.code === 0) files = listed.out.split("\0").filter(Boolean);
+	const listed = await git(base, ["ls-files", "-co", "--exclude-standard", "-z"]);
+	if (listed.code === 0) files = listed.out.split("\0").filter(Boolean);
 	else {
+		const visited = new Set<string>();
 		const walk = (rel: string, depth: number) => {
-			if (files.length >= 5000 || depth > 6) return;
+			if (files.length >= 5000 || visited.size >= 5000 || depth > 6) return;
+			const dir = inside(base, rel);
+			if (!dir || visited.has(dir)) return;
+			visited.add(dir);
 			for (const e of listDir(base, rel)?.entries ?? []) {
+				if (files.length >= 5000) break;
 				const next = rel ? `${rel}/${e.name}` : e.name;
 				if (!e.dir) files.push(next);
 				else if (!e.name.startsWith(".") && e.name !== "node_modules") walk(next, depth + 1);
@@ -482,7 +497,7 @@ export interface Found {
 export async function grepFiles(root: string, query: string, limit = 100): Promise<Found[]> {
 	if (!query || query.includes("\0")) return [];
 	const base = realish(root);
-	const where = (await repository(base)) ? ["--untracked"] : ["--no-index", "--exclude-standard"];
+	const where = (await git(base, ["rev-parse", "--show-toplevel"])).code === 0 ? ["--untracked"] : ["--no-index", "--exclude-standard"];
 	const r = await git(base, ["grep", ...where, "-I", "-i", "-F", "-n", "-z", "--max-count=1", "-e", query, "--", ".", ":(exclude,glob)**/node_modules/**"], { maxBytes: 1_000_000, timeoutMs: 10_000 });
 	const found: Found[] = [];
 	for (const row of r.out.split("\n")) {
@@ -532,20 +547,35 @@ export function listDir(root: string, rel: string): { entries: Entry[]; more: bo
 	return { entries: entries.slice(0, 500), more: entries.length > 500 };
 }
 
-/** A file's text, for reading. Binary files and very large ones are only described. */
 /** The most text one read or one write of a file carries: what an editor or Design import works on. */
 export const MAX_EDIT = 32 * 1024 * 1024;
+
+/** Read from the same descriptor we measured, even if a file changes during a preview. */
+function readPrefix(file: string, max: number): { buf: Buffer; stat: fs.Stats } | undefined {
+	const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
+	try {
+		const stat = fs.fstatSync(fd);
+		if (!stat.isFile()) return undefined;
+		const buf = Buffer.allocUnsafe(Math.min(stat.size, max));
+		let used = 0;
+		while (used < buf.length) {
+			const n = fs.readSync(fd, buf, used, buf.length - used, used);
+			if (!n) break;
+			used += n;
+		}
+		return { buf: buf.subarray(0, used), stat };
+	} finally {
+		fs.closeSync(fd);
+	}
+}
 
 export function readText(root: string, rel: string, max = 256 * 1024): { text?: string; size: number; binary: boolean; truncated: boolean } | undefined {
 	const file = inside(root, rel);
 	if (!file) return undefined;
 	try {
-		const stat = fs.statSync(file);
-		if (!stat.isFile()) return undefined;
-		const fd = fs.openSync(file, "r");
-		const buf = Buffer.alloc(Math.min(stat.size, max));
-		fs.readSync(fd, buf, 0, buf.length, 0);
-		fs.closeSync(fd);
+		const read = readPrefix(file, max);
+		if (!read) return undefined;
+		const { buf, stat } = read;
 		if (buf.subarray(0, 8192).includes(0)) return { size: stat.size, binary: true, truncated: false };
 		return { text: buf.toString("utf8"), size: stat.size, binary: false, truncated: stat.size > max };
 	} catch {
@@ -737,18 +767,20 @@ export function putInto(base: string, target: string, bytes: Buffer, mode = 0o64
  * everything that changes a folder for the owner's hand is done (`putInto`, `changeFiles`). The
  * paths are arguments of their own, never part of the command's text.
  */
-function inFolder(base: string, script: string, args: string[], stdin?: Buffer): Promise<{ code: number; err: string }> {
+export function inFolder(base: string, script: string, args: string[], stdin?: Buffer, timeoutMs = 60_000): Promise<{ code: number; err: string }> {
 	const jail = helperArgv([base]);
 	if (!jail) return Promise.resolve({ code: 127, err: "there is no sandbox on this system to change the folder in, and without one pine changes nothing in a folder an agent works in. Do it with a program of your own" });
 	return new Promise((resolve) => {
 		const child = spawn(jail[0], [...jail.slice(1), bin("sh"), "-c", script, "sh", ...args], { stdio: [stdin ? "pipe" : "ignore", "ignore", "pipe"], env: { ...helperBase(), PATH: helperPath(), LC_ALL: "C" } });
 		let err = "";
-		child.stderr!.on("data", (d: Buffer) => (err.length < 2000 ? (err += d.toString("utf8")) : undefined));
+		child.stderr!.on("data", (d: Buffer) => {
+			if (err.length < 2000) err += d.toString("utf8", 0, 2000 - err.length);
+		});
 		if (stdin) {
 			child.stdin!.on("error", () => {});
 			child.stdin!.end(stdin);
 		}
-		const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+		const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
 		child.on("error", (e) => (clearTimeout(timer), resolve({ code: 127, err: e.message })));
 		child.on("close", (code) => (clearTimeout(timer), resolve({ code: code ?? 1, err })));
 	});
@@ -785,14 +817,7 @@ const same = (p: string) => {
 	}
 };
 
-const exists = (p: string) => {
-	try {
-		fs.lstatSync(p);
-		return true;
-	} catch {
-		return false;
-	}
-};
+const exists = (p: string) => same(p) !== undefined;
 
 /** "name copy.ext", then "name copy 2.ext" and on: a name for a copy that nothing in `dir` has. */
 function freeName(dir: string, name: string): string {
@@ -1100,7 +1125,7 @@ export function listDesignFiles(root: string, opts: { limit?: number; maxDepth?:
 	const limit = opts.limit ?? 100;
 	const maxDepth = opts.maxDepth ?? 5;
 	const found: string[] = [];
-	const seen = new Set<string>();
+	const seen = new Set([base]);
 
 	const walk = (dir: string, relDir: string, depth: number) => {
 		if (depth > maxDepth || found.length >= limit) return;
@@ -1156,23 +1181,25 @@ export interface DesignBundle {
 }
 
 interface CachedBundle {
-	files: Array<{ full: string; mtimeMs: number; size: number }>;
+	files: Array<{ full: string; stamp?: string }>;
 	bundle: DesignBundle;
+	bytes: number;
 }
 
 const BUNDLE_CACHE_MAX = 32;
+const BUNDLE_CACHE_BYTES = 128 * 1024 * 1024;
 const bundleCache = new Map<string, CachedBundle>();
 
+function stamp(st?: fs.Stats): string | undefined {
+	return st?.isFile() ? `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}` : undefined;
+}
+
 function isCachedBundleFresh(entry: CachedBundle): boolean {
-	for (const f of entry.files) {
-		try {
-			const st = fs.statSync(f.full);
-			if (!st.isFile() || st.mtimeMs !== f.mtimeMs || st.size !== f.size) return false;
-		} catch {
-			return false;
-		}
+	try {
+		return entry.files.every((f) => stamp(fs.statSync(f.full, { throwIfNoEntry: false })) === f.stamp);
+	} catch {
+		return false;
 	}
-	return true;
 }
 
 /**
@@ -1188,10 +1215,12 @@ export function bundleDesignFile(root: string, rel: string, opts: { maxAssets?: 
 	const maxTotalBytes = opts.maxTotalBytes ?? 64 * 1024 * 1024;
 	const cacheKey = `${root}\0${cleaned}\0${maxAssets}\0${maxTotalBytes}`;
 	const hit = bundleCache.get(cacheKey);
-	if (hit && isCachedBundleFresh(hit)) {
+	if (hit) {
 		bundleCache.delete(cacheKey);
-		bundleCache.set(cacheKey, hit);
-		return hit.bundle;
+		if (isCachedBundleFresh(hit)) {
+			bundleCache.set(cacheKey, hit);
+			return hit.bundle;
+		}
 	}
 
 	const htmlFull = inside(root, cleaned);
@@ -1205,59 +1234,72 @@ export function bundleDesignFile(root: string, rel: string, opts: { maxAssets?: 
 	const doc = readText(root, cleaned, MAX_EDIT);
 	if (!doc || doc.binary || doc.text === undefined) return undefined;
 	const assets: Record<string, { mime: string; data: string }> = {};
-	const tracked: Array<{ full: string; mtimeMs: number; size: number }> = [];
-	if (htmlFull && htmlStat) tracked.push({ full: htmlFull, mtimeMs: htmlStat.mtimeMs, size: htmlStat.size });
-	const queue = collectRelativeAssets(doc.text, cleaned);
-	const visited = new Set<string>();
+	// Track requested paths, not just resolved targets: a link can change, or a missing asset can appear.
+	const tracked: CachedBundle["files"] = [{ full: path.join(root, cleaned), stamp: stamp(htmlStat) }];
+	const queue = new Set(collectRelativeAssets(doc.text, cleaned));
 	let totalBytes = Buffer.byteLength(doc.text, "utf8");
+	let bytes = doc.text.length * 2;
+	let count = 0;
 	let truncated = doc.truncated;
 
-	while (queue.length && Object.keys(assets).length < maxAssets) {
-		const assetRel = queue.shift()!;
-		if (visited.has(assetRel)) continue;
-		visited.add(assetRel);
+	// Set iteration also visits new CSS dependencies, once each, in insertion order.
+	for (const assetRel of queue) {
+		if (count >= maxAssets) break;
+		const ext = path.extname(assetRel).toLowerCase();
+		const mime = DESIGN_MIME[ext];
+		if (!mime) continue;
 		const full = inside(root, assetRel);
 		if (!full) continue;
-		let stat: fs.Stats;
+		let stat: fs.Stats | undefined;
 		try {
-			stat = fs.statSync(full);
+			stat = fs.statSync(full, { throwIfNoEntry: false });
 		} catch {
 			continue;
 		}
-		if (!stat.isFile()) continue;
+		const asset = { full: path.join(root, assetRel), stamp: stamp(stat) };
+		tracked.push(asset);
+		if (!stat?.isFile()) continue;
 		if (totalBytes + stat.size > maxTotalBytes) {
 			truncated = true;
 			continue;
 		}
-		const ext = path.extname(assetRel).toLowerCase();
-		const mime = DESIGN_MIME[ext];
-		if (!mime) continue;
 		try {
-			const bytes = fs.readFileSync(full);
-			totalBytes += bytes.length;
-			tracked.push({ full, mtimeMs: stat.mtimeMs, size: stat.size });
-			assets[assetRel] = { mime, data: bytes.toString("base64") };
-			// Also resolve url(...) references inside linked CSS files.
+			const read = readPrefix(full, stat.size);
+			if (!read || read.buf.length !== read.stat.size) {
+				asset.stamp = undefined;
+				continue;
+			}
+			asset.stamp = stamp(read.stat);
+			const raw = read.buf;
+			totalBytes += raw.length;
+			const data = raw.toString("base64");
+			assets[assetRel] = { mime, data };
+			count++;
+			bytes += data.length;
 			if (ext === ".css") {
-				const cssText = bytes.toString("utf8");
-				for (const u of extractCssUrls(cssText)) {
+				for (const u of extractCssUrls(raw.toString("utf8"))) {
 					const nested = resolveRelativeAsset(assetRel, u);
-					if (nested && !visited.has(nested)) queue.push(nested);
+					if (nested) queue.add(nested);
 				}
 			}
 		} catch {
-			// skip unreadable asset
+			// Retry an unreadable file on the next poll.
+			asset.stamp = undefined;
 		}
 	}
 
-	const etag = tracked.map((f) => `${Math.round(f.mtimeMs)}:${f.size}`).join("|");
-	const bundle: DesignBundle = { file: cleaned, html: doc.text, assets, ...(truncated ? { truncated: true } : {}), ...(etag ? { etag } : {}) };
-	if (tracked.length) {
-		bundleCache.set(cacheKey, { files: tracked, bundle });
-		if (bundleCache.size > BUNDLE_CACHE_MAX) {
-			const oldest = bundleCache.keys().next().value;
-			if (oldest !== undefined) bundleCache.delete(oldest);
+	const etag = crypto.createHash("sha256").update(tracked.map((f) => f.stamp).join("|")).digest("hex");
+	const bundle: DesignBundle = { file: cleaned, html: doc.text, assets, ...(truncated ? { truncated: true } : {}), etag };
+	// A count limit alone could retain over 2 GB of base64. Don't cache unbounded lists of missing files either.
+	if (htmlStat && tracked.length <= maxAssets + 1 && bytes <= BUNDLE_CACHE_BYTES) {
+		let total = bytes;
+		for (const entry of bundleCache.values()) total += entry.bytes;
+		for (const [key, entry] of bundleCache) {
+			if (bundleCache.size < BUNDLE_CACHE_MAX && total <= BUNDLE_CACHE_BYTES) break;
+			bundleCache.delete(key);
+			total -= entry.bytes;
 		}
+		bundleCache.set(cacheKey, { files: tracked, bundle, bytes });
 	}
 	return bundle;
 }

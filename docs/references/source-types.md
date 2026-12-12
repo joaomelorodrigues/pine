@@ -127,12 +127,12 @@ Upload-only plain FTP server for cameras, doorbells, and scanners. Listing, read
 | `password` | string, secret | random (`add_source`) | Min 8 chars. Required in manual JSON. |
 | `host` | string | `"0.0.0.0"` | Bind address. |
 | `allow` | string[] | any | Client IPs or trailing-dot prefixes (`["192.168.1.40", "192.168.2."]`). |
-| `pasvPorts` | number[] | ephemeral | `[from, to]` passive data port range for firewalls. |
-| `maxFileMb` | number | `50` | Max upload size in MB. |
+| `pasvPorts` | number[] | ephemeral | Passive data ports `[from, to]`, both in `1–65535`, lowest first. |
+| `maxFileMb` | number | `50` | Max upload size in MB (above `0`, up to `500`). |
 | `keepDays` | number | `cleanup.receivedDays` (7) | Retention days under `data/sources/<name>/files/`. |
 
 **Event:** `upload` — `{ file, path, size, from, images? }` (`file` = device path, `path` = pine's stored path; images < 10 MB populate `images`).
-Plain unencrypted FTP; use passive mode (`PASV`/`EPSV`). Limits: 20 connections, 120 s control timeout, 20 s data timeout, disconnect after 3 bad logins.
+Pine discards empty or interrupted uploads without emitting `upload`. Use passive mode (`PASV`/`EPSV`) over plain FTP. Limits: 20 connections, 120 s control timeout, 20 s data timeout, disconnect after 3 bad logins.
 
 ## Telegram
 
@@ -148,13 +148,14 @@ Only the paired account is heard; strangers get no answer, and denied accounts a
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `token` | string, secret, req | — | Bot token from `@BotFather` (`/newbot`), `<digits>:<token>`. |
-| `allow` | number[] | pairing | Fixed Telegram user IDs instead of pairing. Proactive messages and approvals go to the first ID. |
-| `approvals` | boolean | `true` | Relay approval requests (Allow / Deny / Always buttons, or `/allow [id]` / `/deny [id]`) and outside-run agent questions. Skips approvals requiring typed `inputs`. |
+| `allow` | number[] | pairing | Positive integer user IDs only, not group or channel IDs. A nonempty list overrides pairing. The first ID receives proactive messages, approvals and questions. |
+| `approvals` | boolean | `true` | Relay approval requests (Allow / Deny / Always buttons) and outside-run agent questions. Skips approvals requiring typed `inputs`. |
 | `apiBase` | string | `https://api.telegram.org` | Custom Bot API server (`https://`, or `http://` on localhost). |
 
 **Event:** `message` — `{ text, name, username, chatId, messageId, images? }`. Private chats only (groups ignored). Incoming photos ≤ 10 MB are saved in `media/` (cleaned by `cleanup.receivedDays`, default 7 days) and attached in `images`.
 - **Send:** `{"text": "...", "chatId": ...}` + optional workspace `file` (≤ 50 MB: photos ≤ 10 MB via `sendPhoto`, video via `sendVideo`, audio via `sendAudio`, else `sendDocument`; captions ≤ 1024 chars, longer text sent first). Because `toOwner` is true, `send` is not blocked after outside content and refuses non-owner chats.
 - **Formatting:** Markdown converts to Telegram HTML (split at 4000 chars) with visible link URLs (`text (url)`). Approval/pairing prompts stay plain text. Default 10 s subscription `throttle` does not apply unless explicitly set.
+- **Approval commands:** With `approvals` enabled, any paired or allowed user can send `/allow` or `/deny` by itself for a single open request. For multiple requests, include the eight-character lowercase hex ID (e.g. `/deny deadbeef`). Extra text makes the message a chat reply, not a decision.
 - **Relayed questions:** When `approvals` is `true`, `question` calls from outside runs (schedules, events, Telegram) show numbered options and tap buttons (no buttons for `multiSelect` — reply with a number or text). Replies to that message route to the asking conversation; other messages route normally. Agent-scoped bots carry only that agent's approvals/questions; global bots carry all.
 - **Conflict (`409`):** Only one consumer may poll a bot token. Stop the other daemon/script or `/revoke` the token in `@BotFather`.
 
@@ -300,17 +301,17 @@ Watches an IMAP mailbox via IDLE (NOOP fallback) and optionally sends via SMTP (
 | `signIn` | string | — | `"microsoft"` for Outlook.com, Hotmail, Live, Microsoft 365 (`XOAUTH2`). |
 | `clientId` | string | — | With `signIn`: Microsoft Entra Application (client) GUID. Not secret. |
 | `tenant` | string | `"common"` | With `signIn`: `"common"`, `"consumers"`, `"organizations"`, or org domain/ID. |
-| `security` | string | `"tls"` | `"tls"` (993), `"starttls"` (143), or `"none"` (143, local only). |
+| `security` | string | `"tls"` | `"tls"` (993), `"starttls"` (143), or `"none"` (143, local only). Pine rejects other values even in hand-edited config. |
 | `port` | number | `993` (`143` for `starttls`/`none`) | IMAP port. |
 | `mailbox` | string | `"INBOX"` | Server folder name (`"[Gmail]/All Mail"`). |
 | `from` | string[] | any | Claimed sender address or `@domain`. Filter only (senders can be forged). |
 | `subject` | string | — | Case-insensitive subject regex (AND-ed with `from`). |
 | `maxMb` | number | `10` | Max attachment size in MB (max `50`). |
 | `keepDays` | number | `cleanup.receivedDays` (7) | Attachment retention days under `data/sources/<name>/files/`. |
-| `sendTo` | string[] | none | Allowed recipient addresses for `send`. Listen-only if omitted. |
+| `sendTo` | string[] | none | Allowed recipients, one bare email address per entry. Listen-only if omitted. |
 | `smtpHost` | string | `smtp.office365.com` with `signIn` | SMTP hostname. Required with `sendTo` (unless `signIn`). |
 | `smtpPort` | number | `465` (`587` with `signIn`) | SMTP port (`465` TLS, `587` STARTTLS). |
-| `sender` | string | `user` | `From:` address for outgoing mail. |
+| `sender` | string | `user` | One bare `From:` address. Set this if `user` isn't an email address and you want to send mail. |
 | `insecureTls` | boolean | `false` | Accept self-signed certificates (e.g. Proton Bridge). |
 | `local` | boolean | `false` | Allow non-obvious LAN hostname. |
 
@@ -389,7 +390,7 @@ At `api.slack.com/apps`: create app from scratch -> enable **Socket Mode** -> cr
 
 ### Gaps and catch-up
 
-On reconnect (with `token` and `history: true`), pine backfills missed messages oldest-first with `late: true`. Outages ≥ 60 s emit `gap` first (`< 60 s` catches up quietly across ≤ 40 conversations). `complete: false` lists reasons in `missing`: missing scopes, no `token` or `history: false`, >200 conversations, >200 messages/conversation, rate limit, or reactions/edits (not backfillable).
+On reconnect (with `token` and `history: true`), pine backfills missed messages oldest-first with `late: true`. Outages ≥ 60 s emit `gap` first (`< 60 s` catches up quietly across ≤ 40 conversations). Pine checks up to 10 threads per conversation and one page of replies per thread. When `complete: false`, `missing` reports skipped threads or replies, missing scopes, no `token` or `history: false`, >200 conversations, >200 messages/conversation, rate limits, or reactions/edits (not backfillable).
 
 ## Matrix
 
@@ -425,6 +426,8 @@ Connects to the Discord Gateway WebSocket as a bot (`sends`). IDs are numeric sn
 | `bots` | boolean | `false` | Report other bots and webhooks (own messages ignored). |
 | `sendTo` | string[] | none | Channel IDs allowed for `send`. Listen-only if omitted. |
 | `apiBase` | string | `https://discord.com/api/v10` | Custom Discord API (`https://`, or `http://` on localhost). |
+
+Gateway and resume URLs must use `wss://`, match the API host and port, and contain no credentials. With `discord.com`, pine also accepts `*.discord.gg` on the default port. A local `http://` API can use `ws://` on the same host and port.
 
 **Event:** `message` — `{ text, user, userName, channel, channelName?, guild?, guildName?, kind, id, mention?, keyword?, files?, dropped? }` (`kind`: `"channel"`/`"dm"`; `files` = up to 10 `{ name, type, size }` descriptors, not downloaded).
 **Send:** `{"channel": "123456789012345678", "text": "..."}` (`channel` optional if 1 in `sendTo`; auto-splits at 2000 chars; disables mass mentions).

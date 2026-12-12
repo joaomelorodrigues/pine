@@ -4,9 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { loadConfig, purposeOf } from "../src/config.ts";
+import { loadConfig, type PineConfig, purposeOf } from "../src/config.ts";
 import os from "node:os";
-import { addServer, listServers, piMcp, removeServer, seedBundledMcp, serverStates, splitCommand } from "../src/mcp-config.ts";
+import { addServer, findServer, listServers, piMcp, removeServer, seedBundledMcp, serverStates, splitCommand, validateServer } from "../src/mcp-config.ts";
 import { Kv, openDb } from "../src/store.ts";
 import { sandboxAvailable } from "../src/security.ts";
 import { harness, mockMsg, until } from "./support/harness.ts";
@@ -17,6 +17,15 @@ const CLI = path.resolve(import.meta.dirname, "../src/cli.ts");
 const owner = { trust: "owner" as const };
 const call = (name: string, args: any) => ({ name, args });
 const mcpTools = (h: any, req: any) => h.toolsOffered(req).filter((t: string) => t.startsWith("mcp__"));
+
+test("MCP setup never treats inherited properties as servers", () => {
+	const cfg = { mcp: {}, agents: { main: { mcp: {} } } } as unknown as PineConfig;
+	for (const name of ["__proto__", "constructor", "toString"]) {
+		assert.equal(findServer(cfg, name), undefined);
+		assert.equal(findServer(cfg, name, "main"), undefined);
+		assert.throws(() => validateServer(cfg, name, { command: "example" }));
+	}
+});
 
 test("mcp servers can be added and removed in the files without losing what else is there", async () => {
 	const h = await harness({

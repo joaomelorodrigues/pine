@@ -27,15 +27,20 @@ export function serve(bridge: Served, top: MessageSource, frame: () => Target | 
 		const data = e.data as { pine?: unknown; id?: unknown; method?: unknown; args?: unknown };
 		if (!data || typeof data !== "object" || data.pine !== "call" || typeof data.id !== "number") return;
 		const id = data.id;
-		if (!isMethod(data.method)) return post({ pine: "reply", id, error: `"${String(data.method).slice(0, 40)}" is not something the web bridge does.` });
+		if (!isMethod(data.method)) return post({ pine: "reply", id, error: `"${typeof data.method === "string" ? data.method.slice(0, 40) : ""}" is not something the web bridge does.` });
 		const method = data.method;
 		const args = data.args;
 		if (!Array.isArray(args) || !METHODS[method](args)) return post({ pine: "reply", id, error: `The arguments of ${method} are not what it takes.` });
 		void (async () => {
 			try {
-				post({ pine: "reply", id, value: await (bridge[method] as (...a: unknown[]) => unknown)(...args) });
+				const value = await bridge[method](...args);
+				if (frame() !== page) return;
+				// mediaOf returns a fresh buffer for the frame. Hand it over instead of copying a whole video.
+				const bytes = method === "media" ? (value as { bytes?: Uint8Array })?.bytes : undefined;
+				const transfer = bytes?.buffer instanceof ArrayBuffer && bytes.byteLength === bytes.buffer.byteLength ? [bytes.buffer] : [];
+				page.postMessage({ pine: "reply", id, value } satisfies Reply, "*", transfer);
 			} catch (e) {
-				post({ pine: "reply", id, error: said(e) });
+				if (frame() === page) post({ pine: "reply", id, error: said(e) });
 			}
 		})();
 	});

@@ -15,7 +15,7 @@ import { api, type BrowserState, media } from "./api.ts";
 import type { DesignSelection } from "../../src/design.ts";
 import { bridge } from "./bridge.ts";
 import { store, type Tab, useModel } from "./model.ts";
-import { errText, macKeys, shortcut } from "./text.ts";
+import { errText, macKeys } from "./text.ts";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -57,7 +57,11 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	const [pinNote, setPinNote] = useState("");
 	const [inspectBusy, setInspectBusy] = useState(false);
 	/** What was done and is not sent yet: typing and the wheel come in bursts, and go as one. */
-	const pending = useRef<{ ops: Op[]; timer?: number; sending: boolean }>({ ops: [], sending: false });
+	const pending = useRef<{ ops: Op[]; timer?: number; recheck?: number; sending: boolean }>({ ops: [], sending: false });
+	const { agent, session } = tab;
+	const host = store.service.host;
+	const home = store.home;
+	const inspectSeq = useRef(0);
 	/** When the owner last did something in the page: pictures come one right after another for a while after it. */
 	const lastAct = useRef(0);
 	/** Asks where the browser is now (the look below). */
@@ -71,12 +75,17 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	const inApp = state?.open && state.room && bridge?.browserShow && !noPage && !inspecting ? state.room : undefined;
 	const hosted = Boolean(state?.room);
 
-	// Reset inspect state when the browser closes or changes tab/conversation.
+	const front = state?.tabs[state.current];
+	// A late inspection belongs to the page where the owner clicked, not the next page.
 	useEffect(() => {
-		setInspecting(false);
+		setInspectBusy(false);
 		setInspected(undefined);
 		setPinNote("");
-	}, [tab.agent, tab.session, state?.current]);
+		return () => { inspectSeq.current++; };
+	}, [inspecting, state?.current, front?.url]);
+	useEffect(() => {
+		setInspecting(false);
+	}, [state?.open, state?.current]);
 
 	// Reset canvas fallback when switching conversation, browser room, or browser tab.
 	useEffect(() => {
@@ -96,10 +105,13 @@ export function BrowserView({ tab }: { tab: Tab }) {
 			unsub?.();
 		};
 	}, [noPage, state?.room, state?.loading]);
-	const front = state?.tabs[state.current];
 	/** What the empty view offers: the ports of the conversation's running programs, and what the agent opened that is not one of those. */
-	const running = tab.programs.flatMap((p) => p.ports.map((port) => ({ port, command: p.command })));
-	const visited = (state?.visited ?? []).filter((url) => !running.some((r) => new RegExp(`^https?://(localhost|127\\.0\\.0\\.1):${r.port}/?$`).test(url)));
+	const running = state?.open ? [] : tab.programs.flatMap((p) => p.ports.map((port) => ({ port, command: p.command })));
+	const ports = new Set(running.map((r) => String(r.port)));
+	const visited = state?.open ? [] : (state?.visited ?? []).filter((url) => {
+		const local = /^https?:\/\/(?:localhost|127\.0\.0\.1):(\d+)\/?$/.exec(url);
+		return !local || !ports.has(local[1]);
+	});
 
 	const took = (next: BrowserState | undefined) => {
 		if (!next) return;
@@ -156,6 +168,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		look();
 		return () => {
 			over = true;
+			lookNow.current = undefined;
 			window.clearTimeout(timer);
 		};
 	}, [tab.agent, tab.session]);
@@ -183,36 +196,32 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	const open = state?.open === true && !own;
 	useEffect(() => {
 		if (!open || inApp) return void setDrawn(false);
-		let over = false;
 		let n = 0;
 		let timer: number | undefined;
+		const picture = new Image();
 		const next = (after: number) => (timer = window.setTimeout(load, after));
 		const load = () => {
-			if (over) return;
-			// A window that is not looked at asks for nothing.
 			if (document.hidden) return next(1000);
-			const picture = new Image();
-			picture.onload = () => {
-				if (over) return;
-				const c = canvas.current;
-				if (c) {
-					if (c.width !== picture.naturalWidth || c.height !== picture.naturalHeight) [c.width, c.height] = [picture.naturalWidth, picture.naturalHeight];
-					c.getContext("2d")?.drawImage(picture, 0, 0);
-					setDrawn(true);
-				}
-				// Right after the owner's hand, one picture after another, so that the page is seen answering it.
-				next(performance.now() - lastAct.current < 2000 ? 0 : 120);
-			};
-			// No picture this time (the page is busy, or it was closed): retry quickly until the first frame draws.
-			picture.onerror = () => next(drawnRef.current ? 700 : 250);
-			picture.src = media.browser(tab.agent, tab.session, ++n);
+			picture.src = media.browser(agent, session, ++n);
 		};
+		picture.onload = () => {
+			const c = canvas.current;
+			if (c) {
+				if (c.width !== picture.naturalWidth || c.height !== picture.naturalHeight) [c.width, c.height] = [picture.naturalWidth, picture.naturalHeight];
+				c.getContext("2d")?.drawImage(picture, 0, 0);
+				setDrawn(true);
+			}
+			// Right after the owner's hand, one picture after another, so that the page is seen answering it.
+			next(performance.now() - lastAct.current < 2000 ? 0 : 120);
+		};
+		picture.onerror = () => next(drawnRef.current ? 700 : 250);
 		load();
 		return () => {
-			over = true;
 			window.clearTimeout(timer);
+			picture.onload = picture.onerror = null;
+			picture.removeAttribute("src");
 		};
-	}, [open, tab.agent, tab.session, inApp]);
+	}, [open, agent, session, inApp]);
 
 	// The page is laid out for the room it has here, so that it is shown point for point: said when the
 	// view opens and when the panel is made wider or narrower.
@@ -238,18 +247,32 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		window.clearTimeout(p.timer);
 		p.timer = undefined;
 		if (p.sending || !p.ops.length) return;
+		if (store.service.host !== host || store.home !== home || tab.agent !== agent || tab.session !== session) return;
 		p.sending = true;
 		const ops = p.ops.splice(0);
 		try {
-			took(await api.browserInput(tab.agent, tab.session, ops));
-			// A click or a key may take the page somewhere else after the answer came: the address is asked again then.
-			if (ops.some((op) => !["move", "wheel", "text", "size"].includes(op.do))) window.setTimeout(() => lookNow.current?.(), 700);
+			const next = await api.browserInput(agent, session, ops);
+			if (!lookNow.current) return;
+			took(next);
+			// A click or a key may take the page somewhere else after the answer came.
+			if (ops.some((op) => !["move", "wheel", "text", "size"].includes(op.do))) {
+				window.clearTimeout(p.recheck);
+				p.recheck = window.setTimeout(() => lookNow.current?.(), 700);
+			}
 		} catch (e) {
 			store.flash(errText(e), "bad");
+		} finally {
+			p.sending = false;
+			if (p.ops.length) void flush();
 		}
-		p.sending = false;
-		if (p.ops.length) void flush();
 	};
+	useEffect(() => () => {
+		const p = pending.current;
+		window.clearTimeout(p.recheck);
+		// Finish the owner's input in order, but don't resize or hover after the panel closes.
+		p.ops = p.ops.filter((op) => op.do !== "move" && op.do !== "size");
+		void flush();
+	}, [agent, session, host, home]);
 	/** Queue something that was done. `wait`: how long more of the same may still join it. */
 	const act = (op: Op, wait = 0) => {
 		const p = pending.current;
@@ -282,7 +305,8 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		if (!url.trim()) return;
 		setBusy(true);
 		try {
-			const next = await api.browserOpen(tab.agent, tab.session, url.trim());
+			const next = await api.browserOpen(agent, session, url.trim());
+			if (!lookNow.current) return;
 			took(next);
 			setAddress(undefined);
 			if (next?.open) {
@@ -298,9 +322,11 @@ export function BrowserView({ tab }: { tab: Tab }) {
 
 	const inspectAt = async (pt: { x: number; y: number }) => {
 		if (inspectBusy) return;
+		const seq = ++inspectSeq.current;
 		setInspectBusy(true);
 		try {
-			const res = await api.browserInspect(tab.agent, tab.session, pt.x, pt.y);
+			const res = await api.browserInspect(agent, session, pt.x, pt.y);
+			if (seq !== inspectSeq.current) return;
 			if (!res.element) {
 				setInspected(undefined);
 				store.flash("No element found at that point.", "warn", 2000);
@@ -324,9 +350,9 @@ export function BrowserView({ tab }: { tab: Tab }) {
 				},
 			});
 		} catch (e) {
-			store.flash(errText(e), "bad");
+			if (seq === inspectSeq.current) store.flash(errText(e), "bad");
 		} finally {
-			setInspectBusy(false);
+			if (seq === inspectSeq.current) setInspectBusy(false);
 		}
 	};
 
@@ -423,7 +449,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 								aria-label="Inspect element for agent"
 								aria-pressed={inspecting}
 								disabled={!open}
-								onClick={() => (setInspecting((v) => !v), setInspected(undefined), setPinNote(""))}
+								onClick={() => setInspecting((v) => !v)}
 							/>
 						}
 					>
@@ -456,7 +482,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					) : (
 						<span className="text-muted-foreground">{inspectBusy ? "Inspecting…" : "Click any element on the page to inspect it and point it out to the agent."}</span>
 					)}
-					<Button variant="ghost" size="xs" className="ml-auto" onClick={() => (setInspecting(false), setInspected(undefined), setPinNote(""))}>
+					<Button variant="ghost" size="xs" className="ml-auto" onClick={() => setInspecting(false)}>
 						Done
 					</Button>
 				</div>
@@ -627,6 +653,7 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 		let frame = 0;
 		let timer: number | undefined;
 		setAttached(false);
+		setStill(undefined);
 		const hide = () => void show(undefined, 0, undefined).catch(() => {});
 		const unsubPreempted = bridge?.onBrowserPreempted?.(() => {
 			if (over) return;
@@ -665,7 +692,8 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 						hide();
 					} else {
 						const shown = await show(room, index, box).catch(() => false);
-						if (over) return preempted ? undefined : hide();
+						// Cleanup already hid this page. A second hide could detach its replacement.
+						if (over) return;
 						if (shown) (setStill(undefined), setAttached(true), (misses = 0));
 						else {
 							// The tab is not there yet (the browser is being moved into the app), or another focused window holds it.

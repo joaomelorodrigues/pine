@@ -25,6 +25,25 @@ function read<T>(make: () => T, otherwise: T): T {
 	}
 }
 
+const modelsFile = (home: string) => path.join(home, "models.json");
+
+// A missing or broken models.json is reported where pi loads it.
+function readProviders(home: string): Record<string, any> {
+	return read(() => JSON.parse(fs.readFileSync(modelsFile(home), "utf8")).providers, undefined) ?? {};
+}
+
+/** Read .env once per lookup batch, and only if a key or header actually references it. */
+function modelEnv(home: string) {
+	const file = path.join(home, ".env");
+	let env: Record<string, string> | undefined;
+	const local = (name: string) => {
+		env ??= read(() => parseEnv(fs.readFileSync(file, "utf8")) as Record<string, string>, {});
+		return env[name];
+	};
+	const known = (name: string) => local(name) || process.env[name] || undefined;
+	return { file, local, known };
+}
+
 /**
  * The API keys that models.json takes from pine's .env file, by provider, and what is wrong:
  * a name that is nowhere, or a header that names an .env entry (pi reads headers itself, so
@@ -33,15 +52,12 @@ function read<T>(make: () => T, otherwise: T): T {
 export function modelKeys(home: string): { keys: Record<string, string>; problems: string[] } {
 	const keys: Record<string, string> = {};
 	const problems: string[] = [];
-	// A missing or broken models.json is reported where pi loads it.
-	const providers = read(() => JSON.parse(fs.readFileSync(path.join(home, "models.json"), "utf8")).providers, undefined) ?? {};
-	const envFile = path.join(home, ".env");
-	const fileEnv = read(() => parseEnv(fs.readFileSync(envFile, "utf8")) as Record<string, string>, {});
-	const known = (name: string) => fileEnv[name] || process.env[name] || undefined;
+	const providers = readProviders(home);
+	const { file: envFile, local, known } = modelEnv(home);
 
 	for (const [id, provider] of Object.entries<any>(providers)) {
 		for (const [header, value] of Object.entries<unknown>(provider?.headers ?? {})) {
-			const named = typeof value === "string" && !value.startsWith("!") ? namesIn(value).filter((name) => fileEnv[name] && !process.env[name]) : [];
+			const named = typeof value === "string" && !value.startsWith("!") ? namesIn(value).filter((name) => local(name) && !process.env[name]) : [];
 			if (named.length) problems.push(`models.json: provider "${id}", header "${header}" names ${named.join(", ")} from .env. Only "apiKey" is filled in from .env`);
 		}
 		const raw = provider?.apiKey;
@@ -55,7 +71,7 @@ export function modelKeys(home: string): { keys: Record<string, string>; problem
 			continue;
 		}
 		// pi fills in what the environment alone answers.
-		if (!names.some((name) => fileEnv[name])) continue;
+		if (!names.some(local)) continue;
 		keys[id] = raw.replace(REF, (_all, escaped, braced, bare) => escaped ?? known(braced ?? bare)!);
 	}
 	return { keys, problems };
@@ -63,8 +79,7 @@ export function modelKeys(home: string): { keys: Record<string, string>; problem
 
 /** Each provider's own settings in models.json, without its `models` list, so a provider-level change (baseUrl, headers, apiKey) is told apart from adding another model. */
 export function providerConfigs(home: string): Record<string, unknown> {
-	const providers = read(() => JSON.parse(fs.readFileSync(path.join(home, "models.json"), "utf8")).providers, undefined);
-	if (!providers || typeof providers !== "object") return {};
+	const providers = readProviders(home);
 	const out: Record<string, unknown> = {};
 	for (const [id, p] of Object.entries<any>(providers)) {
 		if (!p || typeof p !== "object") continue;
@@ -103,8 +118,7 @@ export function authEntries(home: string): Record<string, unknown> {
 export const modelOrigins = new Set<string>();
 
 function noteOrigins(home: string): void {
-	const providers = read(() => JSON.parse(fs.readFileSync(path.join(home, "models.json"), "utf8")).providers, undefined) ?? {};
-	for (const p of Object.values<any>(providers)) {
+	for (const p of Object.values(readProviders(home))) {
 		const origin = typeof p?.baseUrl === "string" ? read(() => new URL(p.baseUrl).origin, undefined) : undefined;
 		if (origin) modelOrigins.add(origin);
 	}
@@ -115,7 +129,7 @@ export async function modelRuntime(home: string, warn: (problem: string) => void
 	noteOrigins(home);
 	// Loaded here so that commands which only look at the keys (pine check) do not load pi.
 	const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
-	const modelsPath = path.join(home, "models.json");
+	const modelsPath = modelsFile(home);
 	const runtime = await ModelRuntime.create({ authPath: path.join(home, "auth.json"), modelsPath });
 	const { keys, problems } = modelKeys(home);
 	for (const [provider, key] of Object.entries(keys)) await runtime.setRuntimeApiKey(provider, key);
@@ -223,7 +237,9 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 	modelOrigins.add(new URL(baseUrl).origin);
 	const get = async (url: string) => {
 		try {
-			return await fetch(url, { headers: key ? { authorization: `Bearer ${key}` } : {}, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+			const res = await fetch(url, { headers: key ? { authorization: `Bearer ${key}` } : {}, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+			if (!res.ok) await res.body?.cancel().catch(() => {});
+			return res;
 		} catch (e) {
 			throw new Error(`no model server answers at ${url} (${errText((e as any)?.cause ?? e)})`);
 		}
@@ -242,13 +258,15 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 		props = r?.ok ? await r.json().catch(() => undefined) : undefined;
 	}
 	const models: ServerModel[] = [];
+	const caps = props?.chat_template_caps;
+	const reasoning = caps?.supports_reasoning_effort === true;
+	const propCtx = positive(props?.default_generation_settings?.n_ctx);
 	for (const m of list.slice(0, 100)) {
 		// A name is shown to agents and written into the file, so it is a name and nothing else.
 		if (typeof m?.id !== "string" || !MODEL_ID.test(m.id)) continue;
-		const caps = props?.chat_template_caps;
-		const reasoning = caps?.supports_reasoning_effort === true;
 		const modelCtx = positive(m.max_model_len) ?? positive(m.context_length) ?? positive(m.context_window);
-		const propCtx = positive(props?.default_generation_settings?.n_ctx);
+		const title = plainTitle(m.meta?.title ?? m.name);
+		const state = plainState(m.meta?.state ?? m.status?.value ?? m.status);
 		models.push({
 			id: m.id,
 			// Single-model llama.cpp overrides trained ctx with slot n_ctx; multi-model servers report each model's own ctx.
@@ -257,8 +275,8 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 			reasoning,
 			// Only the names pine knows are kept: what a server says goes into a file.
 			...(reasoning ? { efforts: EFFORTS.filter((level) => Array.isArray(caps.reasoning_effort_levels) && caps.reasoning_effort_levels.includes(level)) } : {}),
-			...(plainTitle(m.meta?.title ?? m.name) && plainTitle(m.meta?.title ?? m.name) !== m.id ? { title: plainTitle(m.meta?.title ?? m.name) } : {}),
-			...(plainState(m.meta?.state ?? m.status?.value ?? m.status) ? { state: plainState(m.meta?.state ?? m.status?.value ?? m.status) } : {}),
+			...(title && title !== m.id ? { title } : {}),
+			...(state ? { state } : {}),
 		});
 	}
 	if (!models.length) throw new Error(`${baseUrl} lists no model with a usable name${list.length ? ` (it has ${list.length}, named with spaces or other characters; llama-server takes a plain name with --alias)` : ""}`);
@@ -421,10 +439,10 @@ export function pingDiskModels(baseUrl: string): { home: string; models: ServerM
 	const movedPorts = Boolean(process.env.PINE_LOCAL_PORTS);
 	const checkDisk = !movedPorts || Boolean(process.env.PINE_PING_HOME?.trim());
 	if (!checkDisk) return undefined;
-	const disk = detectPingOnDisk(pingHomeDir());
-	if (!disk) return undefined;
 	const parsed = read(() => new URL(baseUrl), undefined);
 	if (!parsed || parsed.protocol !== "http:" || !["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsed.hostname)) return undefined;
+	const disk = detectPingOnDisk(pingHomeDir());
+	if (!disk) return undefined;
 	const port = Number(parsed.port || "80");
 	const defaultPort = localPort(PING_DEFAULT_PORT) ?? PING_DEFAULT_PORT;
 	const matchesPing = port === defaultPort || port === PING_DEFAULT_PORT || (disk.state !== undefined && port === disk.state.port);
@@ -463,10 +481,9 @@ async function answersMcp(url: string, timeoutMs: number): Promise<boolean> {
 			redirect: "error",
 			signal: AbortSignal.timeout(timeoutMs),
 		});
-		if (!res.ok) return false;
-		if ((res.headers.get("content-type") ?? "").includes("text/event-stream")) {
+		if (!res.ok || (res.headers.get("content-type") ?? "").includes("text/event-stream")) {
 			await res.body?.cancel();
-			return true;
+			return res.ok;
 		}
 		const body: any = await res.json().catch(() => undefined);
 		return body?.jsonrpc === "2.0";
@@ -542,8 +559,6 @@ export interface NewServer {
 	reasoning?: boolean;
 }
 
-const modelsFile = (home: string) => path.join(home, "models.json");
-
 function editModels(home: string, change: (providers: Record<string, any>) => void): void {
 	const file = modelsFile(home);
 	const json = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
@@ -591,7 +606,7 @@ export function addModelServer(home: string, server: NewServer): string[] {
 		models: server.models.map((m) => modelEntry(m, server.context ?? m.contextWindow!, server.reasoning, server.images)),
 	};
 	// Checked before anything is written: the key of a server that is there must not be touched.
-	const there = read(() => JSON.parse(fs.readFileSync(modelsFile(home), "utf8")).providers, undefined) ?? {};
+	const there = readProviders(home);
 	if (there[server.name]) throw new Error(`a model provider called "${server.name}" exists already; pick another name`);
 	if (server.key) setEnv(home, { [modelKeyName(server.name)]: server.key });
 	try {
@@ -624,8 +639,7 @@ export const modelServerUsers = (cfg: PineConfig, name: string): string[] => mod
 export const modelRefUsers = (cfg: PineConfig, ref: string): string[] => modelUsers(cfg, (r) => r === ref);
 
 /** The entry of a model server of the owner's own in models.json, or an error that says what there is. */
-function serverEntry(home: string, name: string): any {
-	const providers = read(() => JSON.parse(fs.readFileSync(modelsFile(home), "utf8")).providers, undefined) ?? {};
+function serverEntry(providers: Record<string, any>, name: string): any {
 	const entry = providers[name];
 	if (!entry || typeof entry.baseUrl !== "string") {
 		const own = Object.entries<any>(providers).filter(([, p]) => typeof p?.baseUrl === "string").map(([n]) => n);
@@ -642,17 +656,16 @@ const PROVIDER_MODELS = `The models of a provider pine signs in to (anthropic, o
  * no address of its own (that would make it a model server), and the ids listed there.
  */
 export function addedModels(home: string, provider: string): string[] {
-	const entry = read(() => JSON.parse(fs.readFileSync(modelsFile(home), "utf8")).providers?.[provider], undefined);
+	const entry = readProviders(home)[provider];
 	if (!entry || typeof entry.baseUrl === "string" || !Array.isArray(entry.models)) return [];
 	return entry.models.filter((m: any) => typeof m?.id === "string").map((m: any) => m.id);
 }
 
 /** The entry whose models pine may change: a server of the owner's own, or a provider's with models added to it. */
-function changeable(home: string, name: string): { entry: any; server: boolean } {
-	const providers = read(() => JSON.parse(fs.readFileSync(modelsFile(home), "utf8")).providers, undefined) ?? {};
+function changeable(providers: Record<string, any>, name: string): { entry: any; server: boolean } {
 	const entry = providers[name];
 	if (entry && typeof entry.baseUrl !== "string" && Array.isArray(entry.models)) return { entry, server: false };
-	return { entry: serverEntry(home, name), server: true };
+	return { entry: serverEntry(providers, name), server: true };
 }
 
 export const isModelId = (id: string): boolean => MODEL_ID.test(id);
@@ -686,27 +699,28 @@ export function addProviderModel(home: string, provider: string, model: Provider
 }
 
 /** Whether `name` is a model server of the owner's own, in models.json. */
-export const isModelServer = (home: string, name: string): boolean => read(() => (serverEntry(home, name), true), false);
+export const isModelServer = (home: string, name: string): boolean => typeof readProviders(home)[name]?.baseUrl === "string";
 
 /**
  * The key to ask a server of the owner's own with, as pi would send it: from .env, or written in
  * models.json. A key that a command prints is not run here: pine asks nothing of that server.
  */
 export function serverKey(home: string, name: string): string | undefined {
-	const raw = serverEntry(home, name).apiKey;
+	return resolveServerKey(name, serverEntry(readProviders(home), name).apiKey, modelEnv(home).known);
+}
+
+function resolveServerKey(name: string, raw: unknown, known: (name: string) => string | undefined): string | undefined {
 	if (typeof raw !== "string" || raw === "" || raw === "none") return undefined;
 	if (raw.startsWith("!")) throw new Error(`the key of "${name}" comes from a command, which pine does not run to ask the server. Your owner adds the model to models.json by hand, or removes the server and adds it again`);
 	const names = namesIn(raw);
 	if (!names.length) return raw;
-	const fileEnv = read(() => parseEnv(fs.readFileSync(path.join(home, ".env"), "utf8")) as Record<string, string>, {});
-	const known = (v: string) => fileEnv[v] || process.env[v] || undefined;
 	if (names.some((v) => !known(v))) throw new Error(`the key of "${name}" is not in pine's .env file: pine check says which line is missing`);
 	return raw.replace(REF, (_all, escaped, braced, bare) => escaped ?? known(braced ?? bare)!);
 }
 
 /** Add one model that a server of the owner's own serves to its entry. Returns it as "server/id". */
 export function addServerModel(home: string, name: string, model: ServerModel, context?: number): string {
-	const entry = serverEntry(home, name);
+	const entry = serverEntry(readProviders(home), name);
 	if ((entry.models ?? []).some((m: any) => m?.id === model.id)) throw new Error(`"${name}/${model.id}" is there already. To change how it is set up: configure_model`);
 	checkContext(context);
 	const size = context ?? model.contextWindow;
@@ -731,11 +745,25 @@ export interface ModelChange {
 
 /** How a model of a server of the owner's own is set up now, as configure_model names it. */
 export function serverModel(home: string, name: string, id: string): { context?: number; maxTokens?: number; images: boolean; reasoning: boolean } {
-	const { entry, server } = changeable(home, name);
+	return modelSettings(findModel(readProviders(home), name, id));
+}
+
+function findModel(providers: Record<string, any>, name: string, id: string) {
+	const { entry, server } = changeable(providers, name);
 	const m = (entry.models ?? []).find((x: any) => x?.id === id);
 	if (!m && !server) throw new Error(`"${name}/${id}" is not a model added to "${name}" (those are: ${(entry.models ?? []).map((x: any) => x?.id).join(", ") || "none"}). ${PROVIDER_MODELS}`);
 	if (!m) throw new Error(`"${name}" has no model "${id}" in pine. Its models: ${(entry.models ?? []).map((x: any) => x?.id).join(", ") || "none"}. One that the server serves and pine does not have yet: add_model`);
+	return m;
+}
+
+function modelSettings(m: any) {
 	return { context: positive(m.contextWindow), maxTokens: positive(m.maxTokens), images: Array.isArray(m.input) && m.input.includes("image"), reasoning: m.reasoning === true };
+}
+
+function validateChange(now: ReturnType<typeof serverModel>, change: ModelChange): void {
+	checkContext(change.context);
+	const context = change.context ?? now.context ?? 0;
+	if (change.maxTokens !== undefined && (!positive(change.maxTokens) || change.maxTokens >= context)) throw new Error(`the longest answer is a whole number of tokens below the context (${context})`);
 }
 
 /**
@@ -744,9 +772,7 @@ export function serverModel(home: string, name: string, id: string): { context?:
  */
 export function checkModelChange(home: string, name: string, id: string, change: ModelChange): string[] {
 	const now = serverModel(home, name, id);
-	checkContext(change.context);
-	const context = change.context ?? now.context ?? 0;
-	if (change.maxTokens !== undefined && (!positive(change.maxTokens) || change.maxTokens >= context)) throw new Error(`the longest answer is a whole number of tokens below the context (${context})`);
+	validateChange(now, change);
 	const lines: string[] = [];
 	if (change.context !== undefined && change.context !== now.context) lines.push(`context: ${now.context ?? "not set"} -> ${change.context} tokens`);
 	const max = outputFor(now, change);
@@ -765,10 +791,10 @@ function outputFor(now: { context?: number; maxTokens?: number }, change: ModelC
 
 /** Write a change that checkModelChange let through. */
 export function changeServerModel(home: string, name: string, id: string, change: ModelChange): void {
-	checkModelChange(home, name, id, change);
-	const now = serverModel(home, name, id);
 	editModels(home, (providers) => {
-		const m = providers[name].models.find((x: any) => x?.id === id);
+		const m = findModel(providers, name, id);
+		const now = modelSettings(m);
+		validateChange(now, change);
 		if (change.context !== undefined) m.contextWindow = change.context;
 		const max = outputFor(now, change);
 		if (max !== undefined) m.maxTokens = max;
@@ -791,7 +817,7 @@ export function changeServerModel(home: string, name: string, id: string, change
 
 /** Whether one model can be taken out of a server's entry, or out of what was added to a provider: it is there, nothing uses it, and it is not a server's last. */
 export function checkServerModelRemoval(cfg: PineConfig, name: string, id: string): void {
-	const { entry, server } = changeable(cfg.home, name);
+	const { entry, server } = changeable(readProviders(cfg.home), name);
 	const models: any[] = Array.isArray(entry.models) ? entry.models : [];
 	if (!models.some((m) => m?.id === id)) throw new Error(server ? `"${name}" has no model "${id}" in pine. Its models: ${models.map((m) => m?.id).join(", ") || "none"}` : `"${name}/${id}" is not a model added to "${name}" (those are: ${models.map((m) => m?.id).join(", ") || "none"}). ${PROVIDER_MODELS}`);
 	const ref = `${name}/${id}`;
@@ -847,7 +873,7 @@ export function setDefaultLimits(cfg: PineConfig, refs: string[], limit: number)
 
 /** Update a connected model server's models in models.json to match what it now serves, keeping limits for models that stay and dropping limits for models that left. */
 export function refreshModelServer(cfg: PineConfig, name: string, models: ServerModel[], opts?: { defaultLimit?: number }): { models: string[]; added: string[]; removed: string[] } {
-	const entry = serverEntry(cfg.home, name);
+	const entry = serverEntry(readProviders(cfg.home), name);
 	const prevList: any[] = Array.isArray(entry.models) ? entry.models : [];
 	const prevById = new Map<string, any>(prevList.filter((m) => typeof m?.id === "string").map((m) => [m.id, m]));
 	const fallbackCtx = prevList.map((m) => positive(m?.contextWindow)).find((n) => n !== undefined);
@@ -871,7 +897,7 @@ export function refreshModelServer(cfg: PineConfig, name: string, models: Server
 
 /** Take a server out of models.json again, with the key pine keeps for it. False when there is none of that name. */
 export function removeModelServer(cfg: PineConfig, name: string): boolean {
-	const providers = read(() => JSON.parse(fs.readFileSync(modelsFile(cfg.home), "utf8")).providers, undefined) ?? {};
+	const providers = readProviders(cfg.home);
 	if (!providers[name]) return false;
 	const users = modelServerUsers(cfg, name);
 	if (users.length) throw new Error(`"${name}" is in use by ${users.join(", ")}. Give ${users.length === 1 ? "it" : "them"} another model first (/model in the terminal UI)`);
@@ -898,7 +924,10 @@ export interface ServerInfo {
 
 /** The model servers in models.json. */
 export function listModelServers(home: string): ServerInfo[] {
-	const providers = read(() => JSON.parse(fs.readFileSync(modelsFile(home), "utf8")).providers, undefined) ?? {};
+	return describeServers(readProviders(home));
+}
+
+function describeServers(providers: Record<string, any>): ServerInfo[] {
 	return Object.entries<any>(providers).filter(([, p]) => typeof p?.baseUrl === "string").map(([name, p]) => {
 		const raw = typeof p.apiKey === "string" ? p.apiKey : "";
 		const names = raw.startsWith("!") ? [] : namesIn(raw);
@@ -920,10 +949,13 @@ export type Served = { name: string; missing: ServerModel[]; gone: string[] } | 
  * served and not in pine; `gone`: in pine and no longer served.
  */
 export async function servedBy(home: string, timeoutMs = 3000): Promise<Served[]> {
+	// Resolve each address and its key from the same snapshot.
+	const providers = readProviders(home);
+	const { known } = modelEnv(home);
 	return Promise.all(
-		listModelServers(home).map(async (s): Promise<Served> => {
+		describeServers(providers).map(async (s): Promise<Served> => {
 			try {
-				const look = await lookAt(s.baseUrl, serverKey(home, s.name), timeoutMs);
+				const look = await lookAt(s.baseUrl, resolveServerKey(s.name, providers[s.name].apiKey, known), timeoutMs);
 				if (look.locked) return { name: s.name, error: "it did not accept the key pine has for it" };
 				const have = new Set(s.models.map((m) => m.id));
 				const served = new Set(look.models.map((m) => m.id));

@@ -5,10 +5,11 @@
 // - native modules (`node-pty`, `node-datachannel`) load from `app.asar.unpacked` via ELECTRON_RUN_AS_NODE=1
 // - macOS codesign signatures and prebuilt helpers
 //   node scripts/smoke.mjs [release/mac-arm64/Pine.app | release/linux-unpacked | release/win-unpacked]
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { connect } from "../electron/service.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const system = process.platform;
@@ -27,24 +28,23 @@ const appDir = path.resolve(process.argv[2] ?? path.join(root, "release", LAYOUT
 // Copied outside the checkout so a missing dependency cannot silently resolve from checkout node_modules.
 const away = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-smoke-app-")));
 const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-smoke-")));
-fs.cpSync(appDir, path.join(away, LAYOUT.copy), { recursive: true, verbatimSymlinks: true });
 
 const binary = path.join(away, LAYOUT.binary);
 const resources = path.join(away, LAYOUT.resources);
 const ownNode = path.join(resources, LAYOUT.node);
-const whole = fs.existsSync(ownNode);
 const cleanEnv = { ...process.env, PINE_HOME: home, PINE_DESKTOP_DATA: path.join(home, "desktop-data") };
 delete cleanEnv.PINE_CLI;
 delete cleanEnv.PINE_NODE;
 
 const write = (file, content) => (fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, content));
-write(path.join(home, "pine.json"), JSON.stringify({ http: { host: "127.0.0.1", port: 0 }, defaults: { mode: "safe", introduce: false } }));
-write(path.join(home, "agents", "main", "agent.json"), JSON.stringify({ description: "The main agent" }));
-write(path.join(home, "agents", "main", "workspace", "AGENTS.md"), "You are the main agent.\n");
 
 let failed;
 let daemon;
 try {
+	fs.cpSync(appDir, path.join(away, LAYOUT.copy), { recursive: true, verbatimSymlinks: true });
+	write(path.join(home, "pine.json"), JSON.stringify({ http: { host: "127.0.0.1", port: 0 }, defaults: { mode: "safe", introduce: false } }));
+	write(path.join(home, "agents", "main", "agent.json"), JSON.stringify({ description: "The main agent" }));
+	write(path.join(home, "agents", "main", "workspace", "AGENTS.md"), "You are the main agent.\n");
 	if (!fs.existsSync(binary)) throw new Error(`packed app binary not found: ${binary}`);
 	if (!fs.existsSync(path.join(resources, "app.asar"))) throw new Error(`app.asar not found in ${resources}`);
 
@@ -82,7 +82,7 @@ try {
 	console.log(`ok: node-datachannel loads in the app, outside the archive${mac ? " and signed" : ""}, and two peers pass a message`);
 
 	// 3. Verify bundled Node, pine CLI launcher, bundled daemon HTTP startup, and macOS prebuilt helpers.
-	if (whole) {
+	if (fs.existsSync(ownNode)) {
 		let said;
 		if (windows) {
 			const system32 = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
@@ -94,27 +94,14 @@ try {
 		}
 		if (!/\d+\.\d+\.\d+/.test(said)) throw new Error(`"pine version" through the launcher said: ${said.slice(0, 200)}`);
 
-		// Start bundled daemon directly on bundled Node and verify /status answers.
-		daemon = spawn(ownNode, [path.join(resources, "pine", "bin", "pine.js"), "service", "--home", home, "--keep"], {
-			stdio: ["ignore", "pipe", "pipe"],
+		// Use the app's service handshake and shutdown, with both programs from the copied bundle.
+		daemon = await connect({
+			argv: [ownNode, path.join(resources, "pine", "bin", "pine.js")],
 			env: { ...cleanEnv, PINE_SKIP_DOWNLOADS: "1" },
-			windowsHide: true,
-		});
-		let out = "";
-		let err = "";
-		daemon.stderr.on("data", (d) => (err += d.toString("utf8")));
-		const line = await new Promise((resolve, reject) => {
-			const timer = setTimeout(() => reject(new Error(`bundled daemon did not start in time: ${err || out}`)), 30_000);
-			daemon.stdout.on("data", (d) => {
-				out += d.toString("utf8");
-				const nl = out.indexOf("\n");
-				if (nl >= 0) (clearTimeout(timer), resolve(out.slice(0, nl)));
-			});
-			daemon.once("error", (e) => (clearTimeout(timer), reject(e)));
-			daemon.once("close", (code) => (clearTimeout(timer), reject(new Error(`bundled daemon exited ${code}: ${err || out}`))));
-		});
-		const svc = JSON.parse(line);
-		const res = await fetch(`${svc.base}/status`, { headers: { authorization: `Bearer ${svc.token}` } });
+			from: "the app",
+		}, { home });
+		const res = await fetch(`${daemon.base}/status`, { headers: { authorization: `Bearer ${daemon.token}` }, signal: AbortSignal.timeout(15_000) });
+		await res.body?.cancel();
 		if (res.status !== 200) throw new Error(`bundled daemon /status returned ${res.status}`);
 
 		// Verify macOS prebuilt helpers are found inside resources/pine and properly codesigned.
@@ -133,10 +120,7 @@ try {
 } catch (e) {
 	failed = e;
 } finally {
-	if (daemon && daemon.exitCode === null) {
-		daemon.kill("SIGTERM");
-		await new Promise((r) => daemon.once("close", r));
-	}
+	await daemon?.stop();
 	for (const dir of [home, away]) {
 		try {
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });

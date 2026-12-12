@@ -17,6 +17,8 @@ import { Sidebar as SidebarRoot, SidebarContent, SidebarGroup, SidebarGroupConte
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { api, type ManualChapter, type ManualHit, type ManualText } from "./api.ts";
+import { useManualSearch } from "./hooks/use-manual-search.ts";
+import { resultKeys } from "./lists.tsx";
 import { Markdown } from "./markdown.tsx";
 import { store, useModel, useSignal } from "./model.ts";
 import { useLoad } from "./use-load.ts";
@@ -53,7 +55,7 @@ export function Manual() {
 	const shown = text.data?.id === chapterId ? text.data : undefined;
 	const [query, setQuery] = useState("");
 	const searching = query.trim() !== "";
-	const [hits, setHits] = useState<{ q: string; list: ManualHit[] }>();
+	const hits = useManualSearch(query, 150);
 	const [current, setCurrent] = useState<string>();
 	const [open, setOpen] = useState<Set<string>>(() => new Set([at.chapter]));
 	// The search is in the left column where there is room and above the text where there is not: two fields, one shown.
@@ -65,16 +67,12 @@ export function Manual() {
 	const page = useRef<HTMLDivElement>(null);
 
 	// ⌘F (the menu's Find) searches the manual while it is in front.
-	useSignal("find", () => (field()?.focus(), field()?.select()));
-
-	// The search asks the daemon once the typing pauses; what it found stays until the next answer.
-	useEffect(() => {
-		const q = query.trim();
-		if (!q) return setHits(undefined);
-		let live = true;
-		const t = setTimeout(() => void api.manualSearch(q).then((list) => live && setHits({ q, list }), () => live && setHits({ q, list: [] })), 150);
-		return () => ((live = false), clearTimeout(t));
-	}, [query]);
+	useSignal("find", () => {
+		if (s.active?.kind !== "manual") return;
+		const input = field();
+		input?.focus();
+		input?.select();
+	});
 
 	// The chapter in front is open in the list on the left, and in sight there.
 	// Block bodies: a newer Chromium's scrollIntoView returns a promise, which React would take for the effect's clean-up.
@@ -106,7 +104,10 @@ export function Manual() {
 		row.scrollIntoView({ block: "center" });
 		row.setAttribute("data-found", "");
 		const t = setTimeout(() => row.removeAttribute("data-found"), 1600);
-		return () => clearTimeout(t);
+		return () => {
+			clearTimeout(t);
+			row.removeAttribute("data-found");
+		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [at.n, shown, searching]);
 
@@ -138,7 +139,7 @@ export function Manual() {
 	} }), [chapterId, chapters, shown]);
 	const pick = (h: ManualHit) => go({ chapter: h.chapter, section: h.section, row: h.row ? h.title : undefined });
 	const keys = (e: React.KeyboardEvent<HTMLInputElement>) => {
-		if (e.key === "Enter" && hits?.list[0]) (e.preventDefault(), pick(hits.list[0]));
+		if (e.key === "Enter" && hits?.q === query.trim() && hits.list[0]) (e.preventDefault(), pick(hits.list[0]));
 		else if (e.key === "ArrowDown") (e.preventDefault(), root.current?.querySelector<HTMLElement>("[data-result]")?.focus());
 		else if (e.key === "Escape" && query) (e.preventDefault(), e.stopPropagation(), setQuery(""));
 	};
@@ -313,15 +314,6 @@ function Search({ field, query, setQuery, keys, className }: { field: React.RefO
 
 /** What a search found, the best first: where each part stands and the line of it that matched. */
 function Found({ query, hits, titleOf, pick, back }: { query: string; hits?: { q: string; list: ManualHit[] }; titleOf: (id: string) => string; pick: (h: ManualHit) => void; back: () => void }) {
-	// Up and down go from one to the next; up from the first goes back to the field.
-	const move = (e: React.KeyboardEvent<HTMLDivElement>) => {
-		if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-		const all = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-result]")];
-		const at = all.indexOf(document.activeElement as HTMLElement);
-		e.preventDefault();
-		if (e.key === "ArrowUp" && at <= 0) return back();
-		all[Math.min(all.length - 1, e.key === "ArrowDown" ? at + 1 : at - 1)]?.focus();
-	};
 	return (
 		<div data-slot="manual-results" className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 pt-8 pb-10 @lg/manual:px-10">
 			<header className="flex flex-col gap-1">
@@ -340,7 +332,7 @@ function Found({ query, hits, titleOf, pick, back }: { query: string; hits?: { q
 					))}
 				</ItemGroup>
 			) : hits.list.length ? (
-				<ItemGroup onKeyDown={move}>
+				<ItemGroup onKeyDown={resultKeys(back)}>
 					{hits.list.map((h) => (
 						<Item key={h.id} data-result={h.id} variant="outline" size="sm" render={<button type="button" />} onClick={() => pick(h)}>
 							<ItemContent className="min-w-0">

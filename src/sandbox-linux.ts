@@ -171,7 +171,7 @@ export function sockets(dirs: string[], skip: string[] = []): string[] {
 			else if (e.isDirectory() && !e.isSymbolicLink() && depth < 3 && !skip.includes(full)) walk(full, depth + 1);
 		}
 	};
-	for (const dir of new Set(dirs)) if (isDir(dir) && !fs.lstatSync(dir).isSymbolicLink()) walk(dir, 0);
+	for (const dir of new Set(dirs)) if (isRealDir(dir)) walk(dir, 0);
 	return found.sort();
 }
 
@@ -220,13 +220,15 @@ export function bwrapArgs(jail: Jail): string[] {
 	owned();
 	const isClosed = (p: string) => jail.closed.some((c) => isInside(c, p));
 	const isFixed = (p: string) => (jail.fixed ?? []).some((f) => isInside(f, p));
+	// In pine's home only the agent's own folders count. Never re-open a closed path with a later mount.
+	const writes = [...jail.write, ...jail.ownedWrite];
+	const writable = (p: string) => !isClosed(p) && (isInside(jail.pineHome, p) ? jail.ownedWrite : writes).some((r) => isInside(r, p));
 	// The folders above a closed skill folder become mounts of their own, so that none can be moved
 	// aside and another put in its place. Here, right after what the agent writes was opened and
 	// before anything in it is closed: a mount made later would open that again. Only inside what
 	// the agent writes, and never a folder that pine's home lies in.
 	if (jail.variant === "restricted") {
-		const mine = (p: string) => !isClosed(p) && (isInside(jail.pineHome, p) ? jail.ownedWrite : [...jail.write, ...jail.ownedWrite]).some((r) => isInside(r, p));
-		for (const p of shallowFirst(jail.frozen?.pins ?? [])) if (mine(p) && !isInside(p, jail.pineHome)) rw(p);
+		for (const p of shallowFirst(jail.frozen?.pins ?? [])) if (writable(p) && !isInside(p, jail.pineHome)) rw(p);
 	}
 	// What must stay closed although it lies inside something that was just opened. Whatever lies
 	// in a closed folder (pine's home, the owner's home) and was not put back is closed already.
@@ -235,16 +237,12 @@ export function bwrapArgs(jail: Jail): string[] {
 	const opened = [...jail.read, ...jail.write, ...own];
 	const hidden = (p: string) => (isInside(jail.pineHome, p) ? !own.some((r) => isInside(r, p)) : isInside(jail.userHome, p) && !opened.some((r) => isInside(r, p)));
 	for (const p of shallowFirst(jail.closed)) if (!hidden(p)) close(p);
-	// Whether the agent writes there. In pine's home only its own folders count: the home is closed
-	// even where it lies inside a folder the agent writes (a home in the shared temp folder).
-	// Paths inside jail.closed are never writable and must never be re-mounted open below.
-	const writable = (p: string) => !isClosed(p) && (isInside(jail.pineHome, p) ? jail.ownedWrite : [...jail.write, ...jail.ownedWrite]).some((r) => isInside(r, p));
 	// What its event sources received and read-only ACP session output folders are put back for reading,
 	// after everything was closed. A folder the agent writes anyway (a watched one in its workspace) is left as it is.
 	for (const p of shallowFirst([...(jail.sources ?? []), ...(jail.acpRead ?? [])])) if (!writable(p)) ro(p);
 	// The services of the machine and of the desktop: what the macOS profile denies by name
 	// (keychain, clipboard, other programs) is reached through sockets here.
-	for (const p of sockets(jail.shared ?? SHARED, jail.closed)) if (!jail.closed.some((c) => isInside(c, p))) args.push("--ro-bind", "/dev/null", p);
+	for (const p of sockets(jail.shared ?? SHARED, jail.closed)) if (!isClosed(p)) args.push("--ro-bind", "/dev/null", p);
 	// Read-only where the agent writes otherwise; elsewhere a mount would open what is closed to it.
 	for (const p of shallowFirst(jail.fixed ?? [])) if (exists(p) && writable(p)) ro(p);
 	if (jail.variant === "restricted" && jail.frozen) {
@@ -267,9 +265,10 @@ export function bwrapArgs(jail: Jail): string[] {
 export function helperArgs(write: string[], shared = SHARED, sessions = SESSIONS): string[] {
 	const args = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
 	for (const p of shallowFirst(write)) args.push("--bind", p, p);
-	for (const p of sessions) if (isDir(p)) args.push("--tmpfs", p);
+	const covered = sessions.filter(isDir);
+	for (const p of covered) args.push("--tmpfs", p);
 	for (const p of sockets(shared, sessions)) args.push("--ro-bind", "/dev/null", p);
-	for (const p of sessions) if (isDir(p)) args.push("--remount-ro", p);
+	for (const p of covered) args.push("--remount-ro", p);
 	args.push("--unshare-net", ...POWERLESS, "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session", "--");
 	return args;
 }
@@ -314,6 +313,10 @@ const SKIP = new Set(["node_modules", ".venv", "venv", "__pycache__", ".cache", 
  * found is then a part of what is protected, and whoever took it must not act as if it were all.
  */
 export function protectedNow(p: Protected, maxDirs = MAX_DIRS): { paths: string[]; repositories: string[]; pins: string[]; cutShort: boolean } {
+	return scanProtected(p, maxDirs);
+}
+
+function scanProtected(p: Protected, maxDirs: number, unseen?: Set<string>) {
 	const paths = new Set<string>(p.files.filter(exists));
 	const repositories = new Set<string>();
 	let seen = 0;
@@ -333,9 +336,12 @@ export function protectedNow(p: Protected, maxDirs = MAX_DIRS): { paths: string[
 		walk(path.join(git, "modules"), 0);
 	};
 	const visit = (dir: string, depth: number, top: boolean) => {
-		if (cutShort) return;
-		if (++seen > maxDirs) {
+		// The second scan may reach farther if a command removed an earlier directory.
+		// Never treat files in a previously unvisited subtree as newly created.
+		if (unseen?.has(dir)) return;
+		if (cutShort || ++seen > maxDirs) {
 			cutShort = true;
+			unseen?.add(dir);
 			return;
 		}
 		for (const e of readDir(dir)) {
@@ -372,6 +378,7 @@ export class Guard {
 	private p: Protected;
 	private cap: number;
 	private before: Set<string>;
+	private unseen = new Set<string>();
 	/** Whether a look stopped at its cap: what the guard then cannot say, it must not pass over in silence. */
 	private cut = false;
 	/** Protected paths that were created during the command but could not be removed. */
@@ -395,9 +402,8 @@ export class Guard {
 		return `The tree has more folders than the sandbox looks through (${this.cap}), so a protected file cannot be told from one that was already there.`;
 	}
 
-	/** Protected paths and repositories as they are now, plus the names at the top of each root that would be protected if they existed. */
 	private all(): Set<string> {
-		const now = protectedNow(this.p, this.cap);
+		const now = scanProtected(this.p, this.cap, this.unseen);
 		if (now.cutShort) this.cut = true;
 		return new Set([...now.paths, ...now.repositories]);
 	}

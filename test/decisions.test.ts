@@ -4,11 +4,17 @@ import path from "node:path";
 import { test } from "node:test";
 import type { AskQuestions } from "../src/ask.ts";
 import { loadConfig } from "../src/config.ts";
-import { checkDecision, decisionPace, TYPESAFE } from "../src/decisions.ts";
+import { checkDecision, decisionKeyName, decisionPace, TYPESAFE } from "../src/decisions.ts";
 import { audit } from "../src/security.ts";
 import { decisionServer as systemOne, KEY } from "./support/decision-server.ts";
 import { type Harness, harness, mockMsg } from "./support/harness.ts";
 
+test("decision models with distinct names never share a generated key", () => {
+	const names = ["mail-box", "mail_box", "mail--box", "mail_-box", "mail__box"];
+	const keys = names.map(decisionKeyName);
+	assert.equal(new Set(keys).size, names.length);
+	assert.ok(!keys.includes("PINE_DECISION_MAIL_BOX_KEY"), "a legacy key may still belong to any of them");
+});
 
 const QUESTIONS: AskQuestions = {
 	urgent: { type: "yesno", question: "Does this need an answer today?" },

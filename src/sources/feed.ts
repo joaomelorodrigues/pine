@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { Type } from "typebox";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
-import { ask, askable, clip, guardFor, keepSince, pageText, pattern, sinceOf, unescaped, whyFailed } from "../watching.ts";
+import { ask, askable, clip, findTagEnd, guardFor, keepSince, pageText, pattern, readerLines, sinceOf, unescaped, whyFailed } from "../watching.ts";
 
 /**
  * A feed, read again and again: reports each entry that was not there before. For what publishes
@@ -82,24 +82,6 @@ interface Node {
 	to: number;
 }
 
-/** Find the closing `>` of an XML tag starting at `from`, respecting closed quotes in linear time. */
-function findXmlTagEnd(src: string, from: number): number {
-	let j = from;
-	while (j < src.length) {
-		const ch = src[j];
-		if (ch === ">") return j;
-		if (ch === '"' || ch === "'") {
-			const close = src.indexOf(ch, j + 1);
-			if (close >= 0) {
-				j = close + 1;
-				continue;
-			}
-		}
-		j++;
-	}
-	return -1;
-}
-
 /** A document's elements as a tree. Forgiving: what was never closed ends where the text ends (an answer is read up to 1 MB). */
 function tree(src: string): Node {
 	const root: Node = { name: "", attrs: {}, children: [], text: "", from: 0, to: src.length };
@@ -145,7 +127,7 @@ function tree(src: string): Node {
 			continue;
 		}
 		const afterName = lt + nameMatch[0].length;
-		const gt = findXmlTagEnd(src, afterName);
+		const gt = findTagEnd(src, afterName);
 		if (gt < 0) break;
 		const top = open.at(-1)!;
 		top.text += unescaped(src.slice(last, lt));
@@ -190,7 +172,7 @@ const all = (n: Node | undefined, name: string) => n?.children.filter((c) => c.n
 /** A title or a name: one line, as a reader sees it. */
 const line = (s: unknown, n = 300) => clip((/[<&]/.test(String(s ?? "")) ? pageText(String(s)) : String(s ?? "")).replace(/\s+/g, " ").trim(), n);
 /** A text that may be a piece of a web page: what a reader of it sees. */
-const readable = (s: string) => clip((/<[a-z!\/]|&[#a-z0-9]+;/i.test(s) ? pageText(s) : s.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n")).trim(), 1500);
+const readable = (s: string) => clip(/<[a-z!\/]|&[#a-z0-9]+;/i.test(s) ? pageText(s) : readerLines(s), 1500);
 /** What an element says: its text, or for one that holds markup (Atom's xhtml) what a reader of that sees. */
 const said = (n: Node | undefined, src: string) => (!n ? "" : n.children.length ? readable(src.slice(n.from, n.to)) : readable(n.text));
 
@@ -308,11 +290,14 @@ export default function feed(source: SourceApi): void {
 			if (signal.aborted) return;
 			throw new Error(whyFailed(e, url));
 		}
-		if (answer.unchanged) return;
+		if (signal.aborted || answer.unchanged) return;
 		const { title, entries } = parseFeed(answer.body, url.href);
 		// An entry listed twice counts once.
 		const ids = new Map<string, Entry>();
-		for (const e of entries) if (!ids.has(hash(e.id))) ids.set(hash(e.id), e);
+		for (const e of entries) {
+			const id = hash(e.id);
+			if (!ids.has(id)) ids.set(id, e);
+		}
 		source.status(`now: ${ids.size} ${ids.size === 1 ? "entry" : "entries"}`);
 		const seen = source.kv.get<string[]>("seen");
 		const known = new Set(seen ?? []);

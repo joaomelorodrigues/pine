@@ -61,9 +61,18 @@ export function windowsArgv(line: string): string[] {
 	let any = false;
 	for (let i = 0; i < line.length; i++) {
 		const c = line[i];
-		if (c === "\\" && line[i + 1] === '"') {
-			cur += '"';
-			i++;
+		if (c === "\\") {
+			const start = i;
+			while (line[i + 1] === "\\") i++;
+			const count = i - start + 1;
+			if (line[i + 1] === '"') {
+				// Each pair makes one backslash. An odd one left over escapes the quote itself.
+				cur += "\\".repeat(Math.floor(count / 2));
+				if (count % 2) {
+					cur += '"';
+					i++;
+				}
+			} else cur += "\\".repeat(count);
 			any = true;
 		} else if (c === '"') {
 			quoted = !quoted;
@@ -195,9 +204,20 @@ async function controlPort(ports: number[]): Promise<string | undefined> {
 		ports.map(async (port) => {
 			const base = `http://127.0.0.1:${port}`;
 			try {
-				const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(1500) });
-				const body = (await res.json().catch(() => ({}))) as { ok?: unknown };
-				return res.ok && body.ok === true ? base : undefined;
+				// Another service on this process might redirect us or send a large response.
+				const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(1500), redirect: "error" });
+				if (!res.ok || !res.body) {
+					await res.body?.cancel();
+					return undefined;
+				}
+				const chunks: Uint8Array[] = [];
+				let bytes = 0;
+				for await (const chunk of res.body) {
+					bytes += chunk.byteLength;
+					if (bytes > 4096) return undefined;
+					chunks.push(chunk);
+				}
+				return JSON.parse(Buffer.concat(chunks).toString("utf8"))?.ok === true ? base : undefined;
 			} catch {
 				return undefined;
 			}

@@ -91,9 +91,19 @@ export function Editor({ file, text, readOnly, scrollTop, onScroll, onChange, on
 	// is being replaced by the one it was handed, which is no edit of the owner's and is not told as one.
 	const lineBreak = useRef<string>("\n");
 	const loading = useRef(false);
-	const pendingScroll = useRef<number>(0);
-	const restoringScroll = useRef(false);
+	const shown = useRef(text);
+	const pendingScroll = useRef(0);
+	const restoreFrame = useRef<number>(undefined);
+	const restoreScroll = (v: EditorView) => {
+		if (!pendingScroll.current || restoreFrame.current !== undefined) return;
+		restoreFrame.current = requestAnimationFrame(() => {
+			restoreFrame.current = undefined;
+			v.scrollDOM.scrollTop = pendingScroll.current;
+			if (v.scrollDOM.scrollHeight > v.scrollDOM.clientHeight) pendingScroll.current = 0;
+		});
+	};
 	useEffect(() => {
+		shown.current = text;
 		lineBreak.current = lineBreakOf(text) ?? "\n";
 		pendingScroll.current = scrollTop && scrollTop > 0 ? scrollTop : 0;
 		const v = new EditorView({
@@ -116,58 +126,50 @@ export function Editor({ file, text, readOnly, scrollTop, onScroll, onChange, on
 					EditorView.lineWrapping,
 					keymap.of([{ key: "Mod-s", run: () => (live.current.onSave?.(), true) }, ...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
 					lock.current.of([EditorState.readOnly.of(Boolean(readOnly)), EditorView.editable.of(!readOnly)]),
-					EditorView.updateListener.of((u) => u.docChanged && !loading.current && live.current.onChange?.(textWith(u.state.doc, lineBreak.current))),
+					EditorView.updateListener.of((u) => {
+						if (!u.docChanged || loading.current || !live.current.onChange) return;
+						shown.current = textWith(u.state.doc, lineBreak.current);
+						live.current.onChange(shown.current);
+					}),
 				],
 			}),
 		});
 		view.current = v;
 		const onDomScroll = () => {
-			if (restoringScroll.current) return;
+			if (restoreFrame.current !== undefined) return;
 			pendingScroll.current = 0;
 			live.current.onScroll?.(Math.round(v.scrollDOM.scrollTop));
 		};
 		v.scrollDOM.addEventListener("scroll", onDomScroll, { passive: true });
-		let frame = 0;
 		if (pendingScroll.current > 0) {
-			const want = pendingScroll.current;
-			restoringScroll.current = true;
-			v.scrollDOM.scrollTop = want;
-			frame = requestAnimationFrame(() => {
-				if (pendingScroll.current > 0) v.scrollDOM.scrollTop = pendingScroll.current;
-				restoringScroll.current = false;
-				if (v.scrollDOM.scrollHeight > v.scrollDOM.clientHeight) pendingScroll.current = 0;
-			});
+			v.scrollDOM.scrollTop = pendingScroll.current;
+			restoreScroll(v);
 		}
 		return () => {
-			cancelAnimationFrame(frame);
+			if (restoreFrame.current !== undefined) cancelAnimationFrame(restoreFrame.current);
+			restoreFrame.current = undefined;
 			v.scrollDOM.removeEventListener("scroll", onDomScroll);
 			v.destroy();
+			view.current = undefined;
 		};
 		// A new file is a new editor; what it shows of the old one is replaced below.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [file]);
 	useEffect(() => {
 		const v = view.current;
+		// Don't rebuild a CodeMirror document on every keystroke just to compare it with itself.
+		if (!v || text === shown.current) return;
+		shown.current = text;
 		lineBreak.current = lineBreakOf(text) ?? lineBreak.current;
 		// The same lines with other line breaks are the same text: \r\n in a file is no change to put in.
-		if (!v || v.state.doc.eq(v.state.toText(text))) return;
+		if (v.state.doc.eq(v.state.toText(text))) return;
 		loading.current = true;
 		try {
 			v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text } });
 		} finally {
 			loading.current = false;
 		}
-		if (pendingScroll.current > 0) {
-			const want = pendingScroll.current;
-			restoringScroll.current = true;
-			requestAnimationFrame(() => {
-				if (view.current === v && pendingScroll.current > 0) {
-					v.scrollDOM.scrollTop = want;
-					pendingScroll.current = 0;
-				}
-				restoringScroll.current = false;
-			});
-		}
+		restoreScroll(v);
 	}, [text]);
 	useEffect(() => {
 		view.current?.dispatch({ effects: lock.current.reconfigure([EditorState.readOnly.of(Boolean(readOnly)), EditorView.editable.of(!readOnly)]) });

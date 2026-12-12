@@ -5,8 +5,10 @@
 import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
-import { type Agent, fetch } from "undici";
+import { setTimeout as delay } from "node:timers/promises";
+import { type Agent, fetch, type Response } from "undici";
 import { EXT, PINE_ROOT } from "./config.ts";
 import { isLocalHost, publicOnlyAgent } from "./net.ts";
 import type { SourceApi } from "./sources.ts";
@@ -17,6 +19,15 @@ const LINE = 300;
 const VALUE = 4000;
 
 export const clip = (s: string, n = VALUE) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+/** A stopped source wakes early. The timer removes its abort listener on either exit. */
+export async function pause(ms: number, signal: AbortSignal): Promise<void> {
+	try {
+		await delay(ms, undefined, { signal });
+	} catch (e) {
+		if (!signal.aborted) throw e;
+	}
+}
 
 /** A value as an event carries it: text and large structures cut to a sensible length. */
 export function shown(value: unknown): unknown {
@@ -84,56 +95,42 @@ function stripComments(s: string): string {
 	return out;
 }
 
+/** Search the original text: lowercasing a whole page can change its length and shift the offsets. */
+function rawClose(html: string, tag: string, from: number): RegExpExecArray | null {
+	const close = new RegExp(`</${tag}[ \\t\\r\\n]*>`, "gi");
+	close.lastIndex = from;
+	return close.exec(html);
+}
+
 /** Strip raw non-visible blocks (`script`, `style`, etc.) in linear time even when unclosed. */
 function stripRawBlocks(s: string): string {
-	const low = s.toLowerCase();
-	const re = /<(script|style|noscript|template|svg|head)\b/g;
+	const re = /<(script|style|noscript|template|svg|head)\b/gi;
 	const missing = new Set<string>();
 	let out = "";
 	let last = 0;
 	let m: RegExpExecArray | null;
-	while ((m = re.exec(low))) {
-		const tag = m[1];
+	while ((m = re.exec(s))) {
+		const tag = m[1].toLowerCase();
 		if (missing.has(tag)) continue;
-		const closeNeedle = `</${tag}`;
-		let searchFrom = m.index + m[0].length;
-		let closeEnd = -1;
-		while (true) {
-			const c = low.indexOf(closeNeedle, searchFrom);
-			if (c < 0) break;
-			let j = c + closeNeedle.length;
-			while (j < low.length && (low[j] === " " || low[j] === "\t" || low[j] === "\r" || low[j] === "\n")) j++;
-			if (low[j] === ">") {
-				closeEnd = j + 1;
-				break;
-			}
-			searchFrom = c + closeNeedle.length;
-		}
-		if (closeEnd < 0) {
+		const close = rawClose(s, tag, re.lastIndex);
+		if (!close) {
 			missing.add(tag);
 			continue;
 		}
 		out += s.slice(last, m.index);
-		last = closeEnd;
-		re.lastIndex = closeEnd;
+		re.lastIndex = last = close.index + close[0].length;
 	}
 	return last === 0 ? s : out + s.slice(last);
 }
 
 /** What a reader of a web page sees, line by line: no scripts, no styles, no markup. */
 export function pageText(html: string): string {
-	return stripRawBlocks(stripComments(html))
-		.replace(/<(br|hr)\b[^>]*>|<\/(p|div|li|tr|h[1-6]|section|article|table|ul|ol|dd|dt|header|footer|main|nav|blockquote|pre|title)\s*>/gi, "\n")
-		.replace(/<[^>]+>/g, " ")
-		.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (all, name: string) => {
-			if (name[0] !== "#") return ENTITIES[name] ?? ENTITIES[name.toLowerCase()] ?? all;
-			const code = name[1].toLowerCase() === "x" ? Number.parseInt(name.slice(2), 16) : Number.parseInt(name.slice(1), 10);
-			return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : all;
-		})
-		.split("\n")
-		.map((l) => l.replace(/\s+/g, " ").trim())
-		.filter(Boolean)
-		.join("\n");
+	const text = stripRawBlocks(stripComments(html));
+	// Don't scan the tail once per '<' if the page ends in an unfinished tag.
+	const end = text.lastIndexOf(">") + 1;
+	const line = /^<(br|hr)\b|^<\/(p|div|li|tr|h[1-6]|section|article|table|ul|ol|dd|dt|header|footer|main|nav|blockquote|pre|title)\s*>$/i;
+	const plain = text.slice(0, end).replace(/<[^>]+>/g, (tag) => line.test(tag) ? "\n" : " ");
+	return readerLines(unescaped(plain + text.slice(end)));
 }
 
 /**
@@ -242,7 +239,7 @@ const WALLS = new Set(["ul", "ol", "dl", "table", "select"]);
 const BLOCKS = new Set(["div", "ul", "ol", "table", "section", "article", "header", "footer", "main", "nav", "aside", "form", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "hr", "dl", "figure"]);
 
 /** Find the closing `>` of an HTML/XML tag starting at `from`, respecting closed quotes in linear time. */
-function findTagEnd(src: string, from: number): number {
+export function findTagEnd(src: string, from: number): number {
 	let j = from;
 	while (j < src.length) {
 		const ch = src[j];
@@ -316,7 +313,7 @@ function elements(html: string): El[] {
 		}
 		// An opening tag ends what cannot contain it: a list item the one before, a block an open paragraph.
 		// Never through the list or table it stands in, so that one nested inside another stays whole.
-		const enders = ENDS[tag] ?? (BLOCKS.has(tag) ? ["p"] : undefined);
+		const enders = Object.hasOwn(ENDS, tag) ? ENDS[tag] : BLOCKS.has(tag) ? ["p"] : undefined;
 		if (enders) {
 			const wall = open.findLastIndex((e) => WALLS.has(e.tag));
 			const i = open.findIndex((e, at) => at > wall && enders.includes(e.tag));
@@ -326,14 +323,14 @@ function elements(html: string): El[] {
 		const attrs: Record<string, string> = Object.create(null);
 		const attrRe = /([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 		let a: RegExpExecArray | null;
-		while ((a = attrRe.exec(attrText))) attrs[a[1].toLowerCase()] ??= unescapeText(a[2] ?? a[3] ?? a[4] ?? "");
+		while ((a = attrRe.exec(attrText))) attrs[a[1].toLowerCase()] ??= unescaped(a[2] ?? a[3] ?? a[4] ?? "");
 		const el: El = { tag, attrs, parent: open.at(-1), from: end, to: end };
 		out.push(el);
 		if (VOID.has(tag) || /\/\s*$/.test(attrText)) continue;
 		if (RAW.has(tag)) {
-			const stop = html.toLowerCase().indexOf(`</${tag}`, end);
-			el.to = stop < 0 ? html.length : stop;
-			pos = el.to;
+			const close = rawClose(html, tag, end);
+			el.to = close?.index ?? html.length;
+			pos = close ? close.index + close[0].length : html.length;
 			continue;
 		}
 		if (open.length < MAX_DEPTH) {
@@ -346,11 +343,12 @@ function elements(html: string): El[] {
 }
 
 /** A text with its character references (&amp;, &#8364;, &#x41;) written out. */
-export const unescaped = (s: string) => unescapeText(s);
-
-const unescapeText = (s: string) =>
+export const unescaped = (s: string) =>
 	s.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (all, name: string) => {
-		if (name[0] !== "#") return ENTITIES[name] ?? ENTITIES[name.toLowerCase()] ?? all;
+		if (name[0] !== "#") {
+			const key = Object.hasOwn(ENTITIES, name) ? name : name.toLowerCase();
+			return Object.hasOwn(ENTITIES, key) ? ENTITIES[key] : all;
+		}
 		const code = name[1].toLowerCase() === "x" ? Number.parseInt(name.slice(2), 16) : Number.parseInt(name.slice(1), 10);
 		return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : all;
 	});
@@ -424,13 +422,21 @@ const fits = (el: El, s: Simple): boolean => {
 	});
 };
 
-const hangs = (el: El, chain: Chain, at: number): boolean => {
-	if (!fits(el, chain[at].part)) return false;
-	if (at === 0) return true;
-	if (chain[at].how === ">") return el.parent !== undefined && hangs(el.parent, chain, at - 1);
-	for (let up = el.parent; up; up = up.parent) if (hangs(up, chain, at - 1)) return true;
+// Match each run of direct children as a unit. At a space the nearest matching run
+// has every ancestor a higher match would have, so there's no need to backtrack.
+function hangs(el: El | undefined, chain: Chain, at: number): boolean {
+	while (el) {
+		let up: El | undefined = el;
+		for (let i = at; up && fits(up, chain[i].part); i--) {
+			if (i === 0) return true;
+			if (chain[i].how === " ") return hangs(up.parent, chain, i - 1);
+			up = up.parent;
+		}
+		if (at === chain.length - 1) return false;
+		el = el.parent;
+	}
 	return false;
-};
+}
 
 /**
  * What the first element of a page that a selector matches says to a reader: its text, or with
@@ -449,8 +455,40 @@ export function selected(html: string, chains: Chain[], attr?: string): string |
 export const LOOK_TIMEOUT = 20_000;
 const MAX_BODY = 1024 * 1024;
 
+async function bodyChunks(res: Response, maxBytes: number) {
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	for await (const chunk of res.body ?? []) {
+		if (size + chunk.length > maxBytes) {
+			chunks.push(chunk.subarray(0, maxBytes - size));
+			// Leaving the loop cancels the rest of the response.
+			return { chunks, truncated: true };
+		}
+		if (chunk.length) chunks.push(chunk);
+		size += chunk.length;
+	}
+	return { chunks, truncated: false };
+}
+
+/** Unlike a page, an API reply needs the whole JSON document, even if the prefix would parse on its own. */
+export async function apiJson(res: Response, maxBytes = 8 * 1024 * 1024): Promise<unknown> {
+	if (Number(res.headers.get("content-length")) > maxBytes) {
+		await res.body?.cancel().catch(() => {});
+	} else {
+		const { chunks, truncated } = await bodyChunks(res, maxBytes);
+		if (!truncated) return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+	}
+	throw new RangeError("JSON response too large");
+}
+
 /** Headers that carry a secret. Those go into `token`, which is kept out of the configuration. */
 export const SECRET_HEADERS = ["authorization", "proxy-authorization", "cookie"];
+
+export function checkHeaders(o: Record<string, any>): void {
+	const secret = Object.keys(o.headers ?? {}).filter((h) => SECRET_HEADERS.includes(h.toLowerCase()));
+	if (secret.length) throw new Error(`the header ${secret.join(", ")} carries a secret: leave it out, name "token" in "ask" and give "tokenHeader": "${secret[0].toLowerCase()}"`);
+	if (o.tokenHeader && !/^[A-Za-z0-9-]+$/.test(o.tokenHeader)) throw new Error('"tokenHeader" is the name of a header, e.g. "x-api-key"');
+}
 
 /**
  * Whether an address says by itself that it is on this computer or the local network. Such an
@@ -458,6 +496,9 @@ export const SECRET_HEADERS = ["authorization", "proxy-authorization", "cookie"]
  * name that one day points into the local network is not followed there.
  */
 export const isLocalAddress = (url: URL) => isLocalHost(url.hostname);
+
+/** A device address without a scheme, port or path. */
+export const deviceHost = (host: string) => net.isIP(host) !== 0 || /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(host);
 
 /** Why a look failed, in words: what lies behind "fetch failed". */
 export const whyFailed = (e: unknown, url: URL) => {
@@ -483,9 +524,7 @@ export function askable(o: Record<string, any>, least: string, usual: string): {
 	if (url.username || url.password) throw new Error('an address with a user name or password in it is not taken: leave it out of the address and name "token" in "ask"');
 	const every = o.every ?? usual;
 	if (parseDuration(every) < parseDuration(least)) throw new Error(`"every" must be at least "${least}"`);
-	const secret = Object.keys(o.headers ?? {}).filter((h) => SECRET_HEADERS.includes(h.toLowerCase()));
-	if (secret.length) throw new Error(`the header ${secret.join(", ")} carries a secret: leave it out, name "token" in "ask" and give "tokenHeader": "${secret[0].toLowerCase()}"`);
-	if (o.tokenHeader && !/^[A-Za-z0-9-]+$/.test(o.tokenHeader)) throw new Error('"tokenHeader" is the name of a header, e.g. "x-api-key"');
+	checkHeaders(o);
 	return { url, every, local: o.local === true || isLocalAddress(url) };
 }
 
@@ -533,16 +572,16 @@ export async function ask(start: URL, o: Asking, guard: Agent | undefined, signa
 	const conditional = method === "GET" && Boolean(since?.etag || since?.modified);
 	if (conditional && since?.etag) headers["if-none-match"] = since.etag;
 	if (conditional && since?.modified) headers["if-modified-since"] = since.modified;
+	const deadline = AbortSignal.any([signal, AbortSignal.timeout(LOOK_TIMEOUT)]);
 	let at = start;
 	for (let hop = 0; hop < 6; hop++) {
-		const res = await fetch(at, { method, headers, ...(method === "POST" ? { body } : {}), redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(LOOK_TIMEOUT)]), ...(guard ? { dispatcher: guard } : {}) });
+		const res = await fetch(at, { method, headers, ...(method === "POST" ? { body } : {}), redirect: "manual", signal: deadline, ...(guard ? { dispatcher: guard } : {}) });
 		const to = res.status >= 300 && res.status < 400 && res.status !== 304 ? res.headers.get("location") : null;
 		if (to) {
 			await res.body?.cancel().catch(() => {});
 			const next = new URL(to, at);
 			// The owner confirmed one host. Another one is another decision, and must not get the token.
-			const upgrade = at.protocol === "http:" && next.protocol === "https:";
-			if (next.hostname !== start.hostname || (next.protocol !== at.protocol && !upgrade) || next.port !== at.port) throw new Error(`it sends on to ${next.host}, which is not the address that was confirmed. If that is the right one, set the source up with it`);
+			if (!sameSite(at, next)) throw new Error(`it sends on to ${next.host}, which is not the address that was confirmed. If that is the right one, set the source up with it`);
 			// Sent on after a POST: asked again the same way only where the answer says so (307, 308), as a browser does.
 			if (method === "POST" && res.status !== 307 && res.status !== 308) {
 				method = "GET";
@@ -559,21 +598,7 @@ export async function ask(start: URL, o: Asking, guard: Agent | undefined, signa
 			await res.body?.cancel().catch(() => {});
 			throw new Error(`it answered ${res.status}`);
 		}
-		const chunks: Buffer[] = [];
-		let size = 0;
-		let truncated = false;
-		const reader = res.body?.getReader();
-		while (reader) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			if (size < maxBody) chunks.push(Buffer.from(value.subarray(0, maxBody - size)));
-			size += value.length;
-			if (size > maxBody) {
-				truncated = true;
-				await reader.cancel().catch(() => {});
-				break;
-			}
-		}
+		const { chunks, truncated } = await bodyChunks(res, maxBody);
 		return { type: res.headers.get("content-type") ?? "", body: Buffer.concat(chunks).toString("utf8"), ...(truncated ? { truncated: true } : {}), etag: res.headers.get("etag") ?? undefined, modified: res.headers.get("last-modified") ?? undefined };
 	}
 	throw new Error("it sends on and on (more than five redirects)");
@@ -592,8 +617,12 @@ export function sinceOf(source: SourceApi, about: unknown): Since | undefined {
 /** Remember what an answer said about itself, once the source has worked it through: a look that failed half way is made in full again. */
 export function keepSince(source: SourceApi, about: unknown, answer: Since): void {
 	const had = source.kv.get<Since & { about: string }>("since");
-	if (!answer.etag && !answer.modified && !had) return;
-	source.kv.set("since", { about: mark(about), etag: answer.etag, modified: answer.modified });
+	if (!answer.etag && !answer.modified) {
+		if (had) source.kv.set("since", undefined);
+		return;
+	}
+	const key = mark(about);
+	if (had?.about !== key || had.etag !== answer.etag || had.modified !== answer.modified) source.kv.set("since", { about: key, etag: answer.etag, modified: answer.modified });
 }
 
 const mark = (about: unknown) => crypto.createHash("sha256").update(JSON.stringify(about)).digest("hex").slice(0, 16);
@@ -641,7 +670,7 @@ export function sameSite(start: URL, end: URL): boolean {
 }
 
 /** A page's text as `pageText` gives it: line by line, spaces drawn together, no empty lines. */
-const readerLines = (text: string) =>
+export const readerLines = (text: string) =>
 	text
 		.split("\n")
 		.map((l) => l.replace(/\s+/g, " ").trim())
@@ -763,7 +792,8 @@ function renderOnce(job: RenderJob, scratch: string, signal: AbortSignal): Promi
 		for (const k of keep) if (process.env[k]) env[k] = process.env[k]!;
 		if (process.platform === "win32") env.TEMP = env.TMP = scratch;
 		const child = spawn(program[0], program.slice(1), { cwd: scratch, env, stdio: ["pipe", "pipe", "ignore"], detached: true, windowsHide: true });
-		let out = Buffer.alloc(0);
+		const chunks: Buffer[] = [];
+		let size = 0;
 		let failure: Error | undefined;
 		let hard: NodeJS.Timeout | undefined;
 		// The whole group: a helper that started others must not leave them behind.
@@ -799,19 +829,20 @@ function renderOnce(job: RenderJob, scratch: string, signal: AbortSignal): Promi
 			if (failure) return reject(failure);
 			let answer: any;
 			try {
-				answer = JSON.parse(out.toString("utf8").split("\n")[0]);
+				answer = JSON.parse(Buffer.concat(chunks).toString("utf8").split("\n", 1)[0]);
 			} catch {
 				// not an answer
 			}
-			if (!answer || typeof answer !== "object" || Array.isArray(answer)) return reject(new Error(out.length ? "the browser gave an answer that cannot be read" : "the browser ended without an answer"));
+			if (!answer || typeof answer !== "object" || Array.isArray(answer)) return reject(new Error(size ? "the browser gave an answer that cannot be read" : "the browser ended without an answer"));
 			// The helper's own sentence, never a page's: one line of it.
 			if (answer.ok !== true) return reject(new Error(typeof answer.error === "string" && answer.error.trim() ? clip(answer.error.replace(/\s+/g, " ").trim(), 300) : "the browser gave an answer that cannot be read"));
 			resolve(answer);
 		};
 		child.stdout.on("data", (d: Buffer) => {
 			if (failure) return;
-			out = Buffer.concat([out, d]);
-			if (out.length > RENDER_ANSWER) end(new Error("the browser answered with more than a page's text can be"));
+			size += d.length;
+			if (size > RENDER_ANSWER) return end(new Error("the browser answered with more than a page's text can be"));
+			chunks.push(d);
 		});
 		child.stdin.on("error", () => {});
 		child.on("error", (e) => {

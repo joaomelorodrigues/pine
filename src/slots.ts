@@ -67,6 +67,10 @@ export class SlotBook {
 		return this.count.has(server);
 	}
 
+	hasSlots(server: string): boolean {
+		return (this.count.get(server) ?? 0) > 0;
+	}
+
 	setCount(server: string, n: number): void {
 		this.count.set(server, Math.max(0, Math.floor(n)));
 	}
@@ -97,7 +101,11 @@ export class SlotBook {
 		const agent = who.slice(0, who.indexOf(":") + 1);
 		const warm = free.find((i) => held[i]?.who === WARM && held[i]!.what?.startsWith(agent));
 		const empty = free.find((i) => !held[i]);
-		const cheapest = () => [...free].sort((a, b) => held[a]!.tokens - held[b]!.tokens || held[a]!.at - held[b]!.at)[0];
+		const cheapest = () => free.reduce((a, b) => {
+			const left = held[a]!;
+			const right = held[b]!;
+			return (left.tokens - right.tokens || left.at - right.at) <= 0 ? a : b;
+		});
 		const slot = mine ?? warm ?? empty ?? cheapest();
 		const before = held[slot]?.who === who ? held[slot]!.tokens : 0;
 		const evicted = held[slot] && held[slot]!.who !== who ? held[slot] : undefined;
@@ -212,14 +220,24 @@ export class SlotBook {
 	}
 
 	/** A file for a conversation that is about to leave its slot: its own, else a free one of `max`, else the one unused longest. */
-	pageFor(server: string, who: string, tokens: number, max: number): number | undefined {
+	pageFor(server: string, who: string, tokens: number, max: number, reserved?: ReadonlySet<number>): number | undefined {
 		if (max <= 0) return undefined;
 		const pages = this.pages.get(server) ?? [];
 		this.pages.set(server, pages);
-		const all = Array.from({ length: max }, (_, i) => i);
-		const mine = all.find((i) => pages[i]?.who === who);
-		const free = all.find((i) => !pages[i]);
-		const page = mine ?? free ?? [...all].sort((a, b) => pages[a]!.at - pages[b]!.at)[0];
+		const mine = pages.findIndex((p) => p?.who === who);
+		if (reserved?.has(mine)) return undefined;
+		let page = mine >= 0 && mine < max ? mine : undefined;
+		if (page === undefined) {
+			for (let i = 0; i < max; i++) {
+				if (reserved?.has(i)) continue;
+				if (!pages[i]) {
+					page = i;
+					break;
+				}
+				if (page === undefined || pages[i]!.at < pages[page]!.at) page = i;
+			}
+		}
+		if (page === undefined) return undefined;
 		pages[page] = { who, tokens, at: Date.now() };
 		this.savePages(Object.fromEntries(this.pages));
 		return page;
@@ -228,9 +246,7 @@ export class SlotBook {
 	/** The conversation is in a slot again, or its file could not be written or read: the file is anybody's. */
 	dropPage(server: string, who: string): void {
 		const pages = this.pages.get(server);
-		if (!pages) return;
-		for (let i = 0; i < pages.length; i++) if (pages[i]?.who === who) pages[i] = undefined;
-		this.savePages(Object.fromEntries(this.pages));
+		if (pages && clearMatching(pages, (p) => p.who === who)) this.savePages(Object.fromEntries(this.pages));
 	}
 
 	/** A conversation was read back into the slot it was just given: the slot holds that much of it again. */
@@ -241,21 +257,35 @@ export class SlotBook {
 
 	/** A conversation is gone (reset, removed, a sub-agent that is done): its slot is anybody's, and so is its file. */
 	forget(who: string): void {
-		for (const held of this.held.values()) for (let i = 0; i < held.length; i++) if (held[i]?.who === who) held[i] = undefined;
-		for (const pages of this.pages.values()) for (let i = 0; i < pages.length; i++) if (pages[i]?.who === who) pages[i] = undefined;
-		this.save(Object.fromEntries(this.held));
-		this.savePages(Object.fromEntries(this.pages));
+		this.forgetMatching((entry) => entry.who === who);
 	}
 
 	/** An agent is gone: nothing of it is kept here either. */
 	forgetAgent(agent: string): void {
-		for (const held of this.held.values()) for (let i = 0; i < held.length; i++) if (held[i]?.who.startsWith(`${agent}:`) || held[i]?.what?.startsWith(`${agent}:`)) held[i] = undefined;
-		for (const pages of this.pages.values()) for (let i = 0; i < pages.length; i++) if (pages[i]?.who.startsWith(`${agent}:`)) pages[i] = undefined;
-		this.save(Object.fromEntries(this.held));
-		this.savePages(Object.fromEntries(this.pages));
+		const prefix = `${agent}:`;
+		this.forgetMatching((entry) => entry.who.startsWith(prefix) || !!entry.what?.startsWith(prefix));
+	}
+
+	private forgetMatching(matches: (entry: Occupant) => boolean): void {
+		let slotsChanged = false;
+		let pagesChanged = false;
+		for (const held of this.held.values()) if (clearMatching(held, matches)) slotsChanged = true;
+		for (const pages of this.pages.values()) if (clearMatching(pages, matches)) pagesChanged = true;
+		if (slotsChanged) this.save(Object.fromEntries(this.held));
+		if (pagesChanged) this.savePages(Object.fromEntries(this.pages));
 	}
 
 	state(server: string): Array<Occupant | undefined> {
 		return [...(this.held.get(server) ?? [])];
 	}
+}
+
+function clearMatching(entries: Array<Occupant | undefined>, matches: (entry: Occupant) => boolean): boolean {
+	let changed = false;
+	for (const [i, entry] of entries.entries()) {
+		if (!entry || !matches(entry)) continue;
+		entries[i] = undefined;
+		changed = true;
+	}
+	return changed;
 }

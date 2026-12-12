@@ -116,7 +116,13 @@ async function call<T>(method: "GET" | "POST", url: string, body?: unknown): Pro
 
 const get = <T>(url: string) => call<T>("GET", url);
 /** A file's bytes, which the main process hands on as base64. */
-export const bytesOf = (base64: string) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+export function bytesOf(base64: string): Uint8Array<ArrayBuffer> {
+	// Uint8Array.from on a string first collects every character into an intermediate array.
+	const raw = atob(base64);
+	const bytes = new Uint8Array(raw.length);
+	for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+	return bytes;
+}
 const post = <T>(url: string, body: unknown = {}) => call<T>("POST", url, body);
 const e = encodeURIComponent;
 const qs = (o: Record<string, string | number | undefined>) => {

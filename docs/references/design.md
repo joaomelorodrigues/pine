@@ -141,5 +141,7 @@ All endpoints require owner auth and operate under `agents/<id>/designs/`:
   remote scripts are blocked and flagged in a banner.
 - Each iframe receives a private `MessageChannel` port once at boot before design scripts run, so
   page scripts cannot spoof host messages or trigger writes.
-- All asset resolution rejects path traversal and symlinks escaping the workspace; all file writes
-  and deletes run through Pine's OS-sandboxed file helpers.
+- Design reads frames and assets only from regular files inside the workspace. Frame edits,
+  renames, deletions and exports can't follow a parent directory symlink into another workspace.
+  Where available, the OS sandbox limits these writes to that workspace.
+- Deleting a frame removes only the file or symlink, never a symlink's target or a folder.

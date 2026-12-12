@@ -2,7 +2,7 @@ import { Type } from "typebox";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { errText, parseDuration } from "../util.ts";
-import { capped, clip, found, harmless, lineDiff, pattern, shown } from "../watching.ts";
+import { capped, clip, found, harmless, lineDiff, pattern, pause, shown } from "../watching.ts";
 
 /**
  * A command, run again and again: reports when what it prints or how it ends changes. For what
@@ -102,6 +102,7 @@ export default function command(source: SourceApi): void {
 
 	source.poll(o.every ?? "1m", async (signal) => {
 		const { code, output } = await source.exec(run, { timeoutMs, signal });
+		if (signal.aborted) return;
 		const text = output.replace(/\r\n/g, "\n").trimEnd().slice(0, 200_000);
 		if (re) {
 			const value = found(re, text);
@@ -120,24 +121,10 @@ export default function command(source: SourceApi): void {
 
 const clock = () => new Date().toTimeString().slice(0, 8);
 
-/** Wait, but not longer than the source lives. */
-const pause = (ms: number, signal: AbortSignal) =>
-	new Promise<void>((resolve) => {
-		if (signal.aborted) return resolve();
-		const done = () => {
-			clearTimeout(timer);
-			signal.removeEventListener("abort", done);
-			resolve();
-		};
-		const timer = setTimeout(done, ms);
-		signal.addEventListener("abort", done, { once: true });
-	});
-
 /** Keep a command running and report what it prints. It is started again when it ends, a little later each time it ends at once. */
 function following(source: SourceApi, run: string, re: RegExp | undefined): void {
 	const cap = capped(Number(source.options.perMinute ?? 30));
 	const stop = new AbortController();
-	source.onStop(() => stop.abort());
 	let lines = 0;
 	const line = (text: string) => {
 		// What a terminal would act on is not text.
@@ -158,7 +145,7 @@ function following(source: SourceApi, run: string, re: RegExp | undefined): void
 		const dropped = cap.dropped();
 		source.emit("line", { command: clip(run, 300), line: clip(clean, 2000), ...(value !== undefined ? { value: shown(value) } : {}), ...(dropped ? { dropped } : {}) });
 	};
-	void (async () => {
+	const running = (async () => {
 		let fails = 0;
 		let wasBrief = false;
 		while (!stop.signal.aborted) {
@@ -169,9 +156,9 @@ function following(source: SourceApi, run: string, re: RegExp | undefined): void
 			try {
 				({ code, error } = await source.follow(run, line, { signal: stop.signal }));
 			} catch (e) {
-				if (stop.signal.aborted) return;
 				error = errText(e);
 			}
+			if (stop.signal.aborted) return;
 			const ran = Date.now() - from;
 			const brief = ran < BRIEF;
 			// Said when it ends, but not again and again for a command that ends the moment it is started.
@@ -182,4 +169,8 @@ function following(source: SourceApi, run: string, re: RegExp | undefined): void
 			await pause(AGAIN[Math.min(fails, AGAIN.length - 1)], stop.signal);
 		}
 	})();
+	source.onStop(() => {
+		stop.abort();
+		return running;
+	});
 }

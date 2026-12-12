@@ -43,8 +43,9 @@ class HeldRemote(
 	/** What the list keeps beside a paired computer (its meeting service, its name), read at each connection; none for user@host. */
 	private val computer: () -> PairedComputer? = { null },
 ) : AutoCloseable {
-	private val lock = Object()
+	private val lock = Any()
 	private var following: Following? = null
+	@Volatile
 	private var stopped = false
 
 	/** The session in use, if there is one. */
@@ -56,6 +57,7 @@ class HeldRemote(
 	fun ensure(): RemoteService = synchronized(lock) {
 		service?.let { s -> if (s.isOpen && answers(s)) return s }
 		letGo()
+		if (stopped) throw RemoteError("failed", "The connection to $host was closed.")
 		val s = remote.connect(host, computer())
 		if (stopped) {
 			s.stop()
@@ -65,7 +67,8 @@ class HeldRemote(
 		following = followEvents(s, object : EventHandlers by on {
 			// An SSH connection that broke does not come back by waiting: it is made again.
 			override fun lost(times: Int): Boolean {
-				if (times != 5) return on.lost(times)
+				// A closed data channel cannot recover by reopening the event stream.
+				if (times != 5 && !(s.paired && !s.isOpen)) return on.lost(times)
 				thread(isDaemon = true, name = "pine-reconnect") { again(s) }
 				return true
 			}
@@ -81,7 +84,7 @@ class HeldRemote(
 		try {
 			ensure()
 		} catch (e: Exception) {
-			failed(e)
+			if (!stopped) failed(e)
 		}
 	}
 
@@ -93,9 +96,9 @@ class HeldRemote(
 	}
 
 	/** Lets go of the session: a daemon it started there stops. */
-	fun stop() = synchronized(lock) {
+	fun stop() {
 		stopped = true
-		letGo()
+		synchronized(lock) { letGo() }
 	}
 
 	override fun close() = stop()

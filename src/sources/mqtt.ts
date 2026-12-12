@@ -99,10 +99,15 @@ export default async function mqttSource(source: SourceApi): Promise<void> {
 	const last = new Map<string, number>();
 	const cap = capped(60);
 	client.on("message", (topic, buf) => {
-		const now = Date.now();
-		if (minMs && now - (last.get(topic) ?? 0) < minMs) return;
-		last.set(topic, now);
-		if (last.size > 5000) last.clear();
+		if (minMs) {
+			const now = Date.now();
+			const previous = last.get(topic);
+			if (previous !== undefined && now - previous < minMs) return;
+			// Evict the oldest topic rather than resetting every other topic's interval.
+			last.delete(topic);
+			if (last.size >= 5000) last.delete(last.keys().next().value!);
+			last.set(topic, now);
+		}
 		if (!cap.ok()) return;
 		const text = buf.length > 256 * 1024 ? "" : buf.toString("utf8");
 		let value: unknown = text;

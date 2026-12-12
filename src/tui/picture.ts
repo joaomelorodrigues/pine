@@ -300,6 +300,15 @@ export class Picture implements Component {
 /** A place in the conversation that is filled in later, so a picture lands where it belongs however long it takes to load. */
 export class Slot implements Component {
 	inner?: Component;
+	closed = false;
+
+	/** A cleared or closed tab can no longer control a player, even a paused one. */
+	close(): void {
+		this.closed = true;
+		if (this.inner instanceof Video || this.inner instanceof Sound) this.inner.stop();
+		this.inner = undefined;
+	}
+
 	invalidate(): void {
 		this.inner?.invalidate();
 	}
@@ -496,6 +505,7 @@ export class Video implements Component {
 
 	/** Decode from `from` seconds on, at the current size. `hold`: show one frame and stay paused there. */
 	private start(from: number, hold: boolean): void {
+		this.child?.stdout?.destroy();
 		this.child?.kill("SIGKILL");
 		clearInterval(this.ticker);
 		const real = getCapabilities().images === "kitty";
@@ -509,13 +519,21 @@ export class Video implements Component {
 		this.paused = hold;
 		let wanted = hold ? 1 : 0;
 		const ready: Uint8Array[] = [];
-		let pending: Buffer = Buffer.alloc(0);
+		let pending = new Uint8Array(size);
+		let used = 0;
 		let ended = false;
 		child.stdout?.on("data", (d: Buffer) => {
-			pending = pending.length ? Buffer.concat([pending, d]) : d;
-			while (pending.length >= size) {
-				ready.push(new Uint8Array(pending.subarray(0, size)));
-				pending = pending.subarray(size);
+			// A frame can span many reads. Copy each byte once, straight into its frame.
+			for (let at = 0; at < d.length;) {
+				const n = Math.min(size - used, d.length - at);
+				pending.set(d.subarray(at, at + n), used);
+				used += n;
+				at += n;
+				if (used === size) {
+					ready.push(pending);
+					pending = new Uint8Array(size);
+					used = 0;
+				}
 			}
 			if (ready.length > 8) child.stdout?.pause();
 		});
@@ -550,6 +568,7 @@ export class Video implements Component {
 		this.paused = false;
 		this.position = 0;
 		if (playing === this) playing = undefined;
+		child?.stdout?.destroy();
 		child?.kill("SIGKILL");
 		this.redraw();
 	}

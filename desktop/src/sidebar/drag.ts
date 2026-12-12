@@ -161,7 +161,7 @@ export function useDragScroll(list: RefObject<HTMLElement | null>): void {
 			const up = at.top + EDGE - y;
 			const down = y - (at.bottom - EDGE);
 			const by = up > 0 ? -Math.ceil(Math.min(up, EDGE) / 4) : down > 0 ? Math.ceil(Math.min(down, EDGE) / 4) : 0;
-			if (!by) return;
+			if (!by || (by < 0 ? view.scrollTop <= 0 : view.scrollTop + view.clientHeight >= view.scrollHeight)) return;
 			view.scrollTop += by;
 			frame = requestAnimationFrame(step);
 		};
@@ -177,12 +177,13 @@ export function useDragScroll(list: RefObject<HTMLElement | null>): void {
 			y = e.clientY;
 			if (!frame) frame = requestAnimationFrame(step);
 		};
-		document.addEventListener("dragover", over);
+		// A valid drop target stops propagation, so observe the pointer before it reaches a row.
+		document.addEventListener("dragover", over, true);
 		document.addEventListener("dragend", stop);
 		document.addEventListener("drop", stop);
 		return () => {
 			stop();
-			document.removeEventListener("dragover", over);
+			document.removeEventListener("dragover", over, true);
 			document.removeEventListener("dragend", stop);
 			document.removeEventListener("drop", stop);
 		};

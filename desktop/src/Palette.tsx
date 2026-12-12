@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
-import { api, type ManualHit } from "./api.ts";
+import { useManualSearch } from "./hooks/use-manual-search.ts";
 import { COMMANDS } from "./commands.ts";
 import { projects } from "./lenses.ts";
 import { bridge } from "./bridge.ts";
@@ -25,21 +25,15 @@ export function Palette() {
 	useEffect(() => {
 		if (s.local) void s.refreshLocalDaemons();
 	}, [s, s.local]);
-	// What the manual says about the words, asked of the daemon once the typing pauses.
-	const [manual, setManual] = useState<ManualHit[]>([]);
-	useEffect(() => {
-		const q = query.trim();
-		if (q.length < 3) return setManual([]);
-		let live = true;
-		const t = setTimeout(() => void api.manualSearch(q).then((list) => live && setManual(list.slice(0, 4)), () => live && setManual([])), 200);
-		return () => ((live = false), clearTimeout(t));
-	}, [query]);
+	const term = query.trim();
+	const manual = useManualSearch(term.length >= 3 ? term : "", 200);
 	type Row = { id: string; group: string; label: string; about?: string; keys?: string; run: () => void; conv?: { agent: string; session: string } };
 	const all = useMemo(() => {
 		const chat = s.active?.kind === "chat";
 		const rows: Row[] = [];
 		for (const t of s.tabs) rows.push({ id: `t:${t.id}`, group: "Open tabs", label: t.kind === "chat" ? `${t.agent} · ${s.titleOf(t.agent, t.session)}` : t.kind === "task" ? `${t.agent} task #${t.task}` : t.kind === "settings" ? "Settings" : t.kind === "manual" ? "Manual" : t.kind === "files" ? "Files" : "Events", run: () => s.activate(t), conv: t.kind === "chat" ? { agent: t.agent, session: t.session } : undefined });
-		for (const [agent, convs] of s.conversations) for (const c of convs) if (!s.tabs.some((t) => t.kind === "chat" && t.agent === agent && t.session === c.session)) rows.push({ id: `s:${agent}:${c.session}`, group: "Conversations", label: `${agent} · ${s.titleOf(agent, c.session)}`, about: `${ago(c.last)}${c.folder ? ` · ${c.folder}` : ""}`, run: () => void s.openTab(agent, c.session), conv: { agent, session: c.session } });
+		const open = new Set(s.tabs.filter((t) => t.kind === "chat").map((t) => t.key));
+		for (const [agent, convs] of s.conversations) for (const c of convs) if (!open.has(`${agent}:${c.session}`)) rows.push({ id: `s:${agent}:${c.session}`, group: "Conversations", label: `${agent} · ${s.titleOf(agent, c.session)}`, about: `${ago(c.last)}${c.folder ? ` · ${c.folder}` : ""}`, run: () => void s.openTab(agent, c.session), conv: { agent, session: c.session } });
 		for (const p of projects(s.allEntries())) {
 			const name = s.projectName(p.folder);
 			rows.push({ id: `j:${p.folder}`, group: "Projects", label: name, about: tilde(p.folder), run: () => s.showProject(p.folder) });
@@ -69,14 +63,15 @@ export function Palette() {
 				});
 		return rows;
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [s.titles, s.titled, s.localDaemons, s.prefs.hosts, s.service.host, [...s.conversations.values()].reduce((n, c) => n + c.length, s.conversations.size)]);
+	}, [s.active, s.tabs.length, s.agents, s.titles, s.titled, s.localDaemons, s.prefs.hosts, s.service.host, [...s.conversations.values()].reduce((n, c) => n + c.length, s.conversations.size)]);
 	// Until every agent's conversations and what was said are in, a query that fits nothing may yet fit one of them.
 	const loading = !s.titled || s.agents.some((a) => !s.conversations.has(a.id));
 	// What fits by its name comes first; then the conversations in which the words were said; then
 	// what only fits by its description, and last what fits by letters in order.
+	const matches = useMemo(() => new Map(s.searchSaid(term).map((m) => [`${m.agent}:${m.session}`, m])), [term, s.said, s.agents]);
 	const shown = useMemo(() => {
-		if (!query.trim()) return all;
-		const q = query.trim().toLowerCase();
+		if (!term) return all;
+		const q = term.toLowerCase();
 		const named: Row[] = [];
 		const described: Row[] = [];
 		const loose: Row[] = [];
@@ -86,22 +81,21 @@ export function Palette() {
 			else if (fuzzy(q, r.label) >= 0) loose.push(r);
 		}
 		// A conversation is listed once. One that fits by its name and also holds the words opens at the words.
-		const found = s.searchSaid(q);
-		const holds = (r: Row) => (r.conv ? found.find((m) => m.agent === r.conv!.agent && m.session === r.conv!.session) : undefined);
-		const listed = new Set<string>();
-		const here = (r: Row): Row => {
-			const m = holds(r);
+		const remaining = new Map(matches);
+		const byName = named.map((r) => {
+			if (!r.conv) return r;
+			const key = `${r.conv.agent}:${r.conv.session}`;
+			const m = remaining.get(key);
 			if (!m) return r;
-			listed.add(`${m.agent}:${m.session}`);
-			return { ...r, about: `${m.who}: ${m.snippet}`, keys: ago(m.ts), run: () => void s.openFound(m.agent, m.session, query.trim()) };
-		};
-		const byName = named.map(here);
+			remaining.delete(key);
+			return { ...r, about: `${m.who}: ${m.snippet}`, keys: ago(m.ts), run: () => void s.openFound(m.agent, m.session, term) };
+		});
 		const settings: Row[] = search(index, q).slice(0, 8).map((e) => ({ id: `f:${e.id}`, group: "In Settings", label: e.title, about: e.path.join(" › "), run: () => goTo(e.place) }));
-		const read: Row[] = manual.map((h) => ({ id: `r:${h.id}`, group: "In the manual", label: h.title, about: h.where.split(" › ").slice(1).join(" › ") || undefined, run: () => s.openManual({ chapter: h.chapter, section: h.section, row: h.row ? h.title : undefined }) }));
-		const said: Row[] = found.filter((m) => !listed.has(`${m.agent}:${m.session}`)).map((m) => ({ id: `m:${m.agent}:${m.session}`, group: "In conversations", label: `${m.agent} · ${s.titleOf(m.agent, m.session)}`, about: `${m.who}: ${m.snippet}`, keys: ago(m.ts), run: () => void s.openFound(m.agent, m.session, query.trim()) }));
-		return [...byName, ...settings, ...read, ...said, ...described.filter((r) => !holds(r) || !listed.has(`${r.conv!.agent}:${r.conv!.session}`)), ...loose.filter((r) => !r.conv || !listed.has(`${r.conv.agent}:${r.conv.session}`))].slice(0, 80);
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [query, all, s.said, index, manual]);
+		const read: Row[] = (manual?.q === term ? manual.list.slice(0, 4) : []).map((h) => ({ id: `r:${h.id}`, group: "In the manual", label: h.title, about: h.where.split(" › ").slice(1).join(" › ") || undefined, run: () => s.openManual({ chapter: h.chapter, section: h.section, row: h.row ? h.title : undefined }) }));
+		const said: Row[] = [...remaining.values()].map((m) => ({ id: `m:${m.agent}:${m.session}`, group: "In conversations", label: `${m.agent} · ${s.titleOf(m.agent, m.session)}`, about: `${m.who}: ${m.snippet}`, keys: ago(m.ts), run: () => void s.openFound(m.agent, m.session, term) }));
+		const notListed = (r: Row) => !r.conv || !matches.has(`${r.conv.agent}:${r.conv.session}`);
+		return [...byName, ...settings, ...read, ...said, ...described.filter(notListed), ...loose.filter(notListed)].slice(0, 80);
+	}, [term, all, matches, index, manual]);
 	// Rows that follow each other under the same heading are one group.
 	const groups: Array<{ name: string; rows: Row[] }> = [];
 	for (const r of shown) groups.at(-1)?.name === r.group ? groups.at(-1)!.rows.push(r) : groups.push({ name: r.group, rows: [r] });

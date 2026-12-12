@@ -71,7 +71,8 @@ name: Release
 # summary says so; with only some of them it fails. No other job waits for it. A repository variable TESTFLIGHT_LINK (the public link, not a
 # secret), when set, is written into the notes of each release from main.
 #
-# Every release from main and every preview from next also puts the Android app on Google Play
+# Google Play uploads are disabled until registration is complete. Once enabled, the play job
+# will upload the Android app for each release from main and each preview from next
 # (mobile/scripts/play.ts): an App Bundle signed with pine's release key, which is Play's upload key
 # (Play signs what it hands out with an app signing key of its own: Play App Signing), with the
 # versionCode of the iOS build number (playVersionCode in mobile/scripts/version-code.ts), uploaded
@@ -90,9 +91,10 @@ name: Release
 # release.yml -f version=0.38.0). They are built from that release's tag and attached to that
 # release, but only what the release does not have yet: a file that is there already is kept as it
 # is, and the log says so. Its bytes are what Homebrew, winget, Scoop and the AUR pin by their hash,
-# so a repair that replaced it would break them. "apps" builds only the apps it names, a comma list
-# without spaces of mac, linux, windows, android, ios and play (-f apps=android for the APK alone, ios for
-# the TestFlight build alone, play for the Google Play upload alone; empty is all). "replace" (-f replace=true) replaces the files that are there, for when that is meant.
+# so a repair that replaced it would break them. Leave "apps" blank to build all five apps, or
+# choose from mac, linux, windows, android and ios. Separate names with commas and no spaces
+# (-f apps=android for the APK alone, -f apps=ios for TestFlight alone). Use -f replace=true
+# to replace existing files.
 #
 # The Windows app's signing can be tried from any branch without a release: Run workflow with
 # "signing_trial" checked (gh workflow run release.yml --ref <branch> -f version=0.0.1 -f
@@ -117,7 +119,7 @@ on:
         type: boolean
         default: false
       apps:
-        description: Build only these apps, a comma list without spaces of mac, linux, windows, android, ios, play (empty is all of them)
+        description: Choose from mac, linux, windows, android and ios. Separate names with commas and no spaces. Leave blank for all five.
         default: ''
       replace:
         description: Replace the files the release has already (without it, only what is missing is attached)
@@ -150,12 +152,15 @@ jobs:
         run: |
           # The jobs look for ",<app>," in ",$APPS,": a space would hide the name from them.
           case "$APPS" in
-            *[[:space:]]*) echo "::error::\"$APPS\": separate the apps by commas without spaces (mac,android)."; exit 1 ;;
+            *[[:space:]]*) echo "::error::Separate app names with commas and no spaces (mac,android)."; exit 1 ;;
+            ,*|*,|*,,*) echo "::error::Empty app name. Remove leading, trailing or repeated commas."; exit 1 ;;
           esac
-          for app in $(printf '%s' "$APPS" | tr ',' ' '); do
+          IFS=, read -r -a apps <<< "$APPS"
+          for app in "${apps[@]}"; do
             case "$app" in
-              mac|linux|windows|android|ios|play) ;;
-              *) echo "::error::\"$app\" is not an app of a release: name mac, linux, windows, android, ios or play, separated by commas without spaces."; exit 1 ;;
+              mac|linux|windows|android|ios) ;;
+              play) echo "::error::The play job is disabled until Google Play registration is complete. Use android for the APK."; exit 1 ;;
+              *) echo "::error::Unknown app \"$app\". Choose mac, linux, windows, android or ios."; exit 1 ;;
             esac
           done
           echo "Building: $APPS"

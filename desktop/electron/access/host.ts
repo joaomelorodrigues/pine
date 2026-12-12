@@ -6,7 +6,7 @@
 // here, so that it runs under plain Node in tests and in the web client's smoke: the app's main
 // process hands it its own daemon, a vault that encrypts, and the admission that adds pairing.
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import ssh2 from "ssh2";
 import { answer, type IceServer, type Peer, type PeerPath, type RelayServer, type Signal } from "./peer.ts";
@@ -49,8 +49,13 @@ export function fileVault(file: string, cipher?: Cipher): Vault {
 		async save(text) {
 			mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
 			const temp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
-			writeFileSync(temp, cipher ? cipher.seal(text) : text, { mode: 0o600 });
-			renameSync(temp, file);
+			try {
+				writeFileSync(temp, cipher ? cipher.seal(text) : text, { mode: 0o600 });
+				renameSync(temp, file);
+			} catch (e) {
+				rmSync(temp, { force: true });
+				throw e;
+			}
 		},
 	};
 }
@@ -173,7 +178,7 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 		options.onStatus?.(next);
 	};
 
-	let stopped = false;
+	const lifetime = new AbortController();
 	let socket: WebSocket | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let failures = 0;
@@ -185,7 +190,7 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 	const offered = new WeakSet<Peer>();
 
 	const again = () => {
-		if (stopped) return;
+		if (lifetime.signal.aborted) return;
 		const wait = Math.min(maxMs, firstMs * 2 ** failures);
 		failures++;
 		timer = setTimeout(connect, wait);
@@ -193,33 +198,40 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 
 	async function connect() {
 		timer = undefined;
-		if (stopped) return;
+		if (lifetime.signal.aborted) return;
 		let ice: IceServer[];
+		let ws: WebSocket;
 		try {
-			const answer = await fetch(new URL("/meet/config", origin), { signal: AbortSignal.timeout(10_000) });
-			if (!answer.ok) throw new Error(`the meeting service answered ${answer.status}`);
+			const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)]);
+			const answer = await fetch(new URL("/meet/config", origin), { signal });
+			if (!answer.ok) {
+				void answer.body?.cancel().catch(() => {});
+				throw new Error(`the meeting service answered ${answer.status}`);
+			}
 			ice = ICE(((await answer.json()) as { ice?: unknown })?.ice);
+			if (lifetime.signal.aborted) return;
+			const url = new URL(`/meet/host?id=${machineId}`, origin);
+			url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+			ws = new WebSocket(url);
 		} catch {
+			if (lifetime.signal.aborted) return;
 			say("unreachable");
 			return again();
 		}
-		if (stopped) return;
-		const url = new URL(`/meet/host?id=${machineId}`, origin);
-		url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-		const ws = new WebSocket(url);
 		socket = ws;
 		ws.addEventListener("message", (e) => {
-			if (typeof e.data === "string") onMessage(ws, ice, e.data);
+			if (socket === ws && typeof e.data === "string") onMessage(ws, ice, e.data);
 		});
 		ws.addEventListener("error", () => {});
 		ws.addEventListener("close", (e) => {
-			if (socket === ws) socket = undefined;
+			if (socket !== ws) return;
+			socket = undefined;
 			// The sessions of the meeting are gone with it; connected peers live on without it.
 			for (const [s, peer] of meeting) {
 				meeting.delete(s);
 				peer.close();
 			}
-			if (stopped) return;
+			if (lifetime.signal.aborted) return;
 			if (e.code === REPLACED) return say("replaced");
 			say("unreachable");
 			again();
@@ -267,6 +279,7 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 					// meeting once its own end of the channel is open: ended from here, it could close
 					// before the browser saw the channel open.
 					if (meeting.get(s) === peer) meeting.delete(s);
+					if (lifetime.signal.aborted || stream.destroyed) return peer.close();
 					const tag: Tag = { path: peer.path(), peer };
 					if (!server.accept(stream, tag)) peer.close();
 				},
@@ -306,8 +319,8 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 			return removed;
 		},
 		async stop() {
-			if (stopped) return;
-			stopped = true;
+			if (lifetime.signal.aborted) return;
+			lifetime.abort();
 			clearTimeout(timer);
 			socket?.close();
 			socket = undefined;
