@@ -129,7 +129,7 @@ export const DesignInspector = memo(function DesignInspector({
 	onClearPins,
 	onSendAllPins,
 }: DesignInspectorProps) {
-	const strip = useFileTabStrip(inspectorTab);
+	const strip = useFileTabStrip(inspectorTab, true);
 	const isImageSelection = selection?.nodeId === IMAGE_NODE_ID;
 	const selectedDynamic = Boolean(!isImageSelection && selection?.nodeId && (selection.nodeId.startsWith("dyn") || !selectedNode));
 	const selectedIdAttr = selectedNode?.attrs.find((a) => a.name === "id")?.value ?? selection?.id ?? "";
@@ -145,27 +145,31 @@ export const DesignInspector = memo(function DesignInspector({
 
 	return (
 		<div data-slot="design-inspector" className="@container/inspector flex min-h-0 flex-1 flex-col bg-background text-sm">
-			<div ref={strip} className="flex-none overflow-x-auto overflow-y-hidden border-b border-line-soft pt-1 pb-1.5 @[256px]/inspector:px-2">
-				<Tabs value={inspectorTab} onValueChange={(v) => onTabChange(v as InspectorTab)} className="min-w-fit">
-					<TabsList variant="line" className="w-full justify-start @sm/inspector:w-fit @max-[256px]/inspector:*:px-1">
-						<TabsTrigger value="style" className="text-xs">
-							<SlidersHorizontalIcon className="hidden size-3.5 @xs/inspector:block" />
-							Style
-						</TabsTrigger>
-						<TabsTrigger value="layers" className="text-xs">
-							<LayersIcon className="hidden size-3.5 @xs/inspector:block" />
-							Layers
-						</TabsTrigger>
-						<TabsTrigger value="tokens" className="text-xs">
-							<PaletteIcon className="hidden size-3.5 @xs/inspector:block" />
-							Tokens
-						</TabsTrigger>
-						<TabsTrigger value="notes" className="gap-0.5 text-xs">
-							Notes
-							{workspacePins.length ? <Badge variant="secondary" className="h-4 px-1 text-[10px]">{workspacePins.length}</Badge> : null}
-						</TabsTrigger>
-					</TabsList>
-				</Tabs>
+			<div className="flex-none border-b border-line-soft pt-1 @[256px]/inspector:px-2">
+				<ScrollArea className="flex min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
+					<ScrollContent className="min-w-fit pb-1.5">
+						<Tabs value={inspectorTab} onValueChange={(v) => onTabChange(v as InspectorTab)} className="min-w-fit">
+							<TabsList ref={strip} variant="line" className="w-full justify-start @sm/inspector:w-fit @max-[256px]/inspector:*:px-1">
+								<TabsTrigger value="style" className="text-xs">
+									<SlidersHorizontalIcon className="hidden size-3.5 @xs/inspector:block" />
+									Style
+								</TabsTrigger>
+								<TabsTrigger value="layers" className="text-xs">
+									<LayersIcon className="hidden size-3.5 @xs/inspector:block" />
+									Layers
+								</TabsTrigger>
+								<TabsTrigger value="tokens" className="text-xs">
+									<PaletteIcon className="hidden size-3.5 @xs/inspector:block" />
+									Tokens
+								</TabsTrigger>
+								<TabsTrigger value="notes" className="gap-0.5 text-xs">
+									Notes
+									{workspacePins.length ? <Badge variant="secondary" className="h-4 px-1 text-[10px]">{workspacePins.length}</Badge> : null}
+								</TabsTrigger>
+							</TabsList>
+						</Tabs>
+					</ScrollContent>
+				</ScrollArea>
 			</div>
 
 			<ScrollArea key={inspectorTab} className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:relative">

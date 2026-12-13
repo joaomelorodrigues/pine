@@ -256,7 +256,7 @@ function AgentDetails({ tab }: { tab: Tab }) {
 
 				{/* The agent's own files, as on its page in Settings: read, changed and saved here too. */}
 				<AgentSection title="Instructions" part="instructions" manage={manage("instructions")} error={state(detail).error}>
-					<div className={INSET}>
+					<div className={cn("min-w-0", INSET)}>
 						{detail.data ? <AgentFiles id={id} files={detail.data.files} texts={texts} onText={(key, v) => setTexts((was) => ({ ...was, [key]: v }))} onSave={() => void save()} /> : <FilesSkeleton />}
 					</div>
 				</AgentSection>

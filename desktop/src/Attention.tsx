@@ -683,7 +683,7 @@ function DrawerRow({
  */
 export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = {}) {
 	const s = useModel(store);
-	const strip = useTabStrip(s.attentionFilter);
+	const strip = useTabStrip(s.attentionFilter, true);
 	const allItems = s.attentionItems();
 	const allSummary = useMemo(() => summarizeAttention(allItems), [allItems]);
 	const visible = useMemo(() => allItems.filter((it) => matchesAttentionFilter(it, s.attentionFilter)), [allItems, s.attentionFilter]);
@@ -790,33 +790,37 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 			onClose={() => s.closeAttention()}
 		>
 			{showFilterBar ? (
-				<div ref={strip} className="flex flex-none items-center overflow-x-auto border-b border-line-soft px-3 py-1.5">
-					<Tabs value={s.attentionFilter} onValueChange={(v) => v && s.setAttentionFilter(v as AttentionFilter)}>
-						<TabsList variant="line" aria-label="Filter request type" className="h-8 justify-start gap-1 px-0">
-							<TabsTrigger value="all" className="flex-none px-2 text-xs">
-								All
-								{allSummary.total > 0 ? <Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.total}</Badge> : null}
-							</TabsTrigger>
-							{allSummary.permCount > 0 || s.attentionFilter === "perm" ? (
-								<TabsTrigger value="perm" className="flex-none px-2 text-xs">
-									Permissions
-									<Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.permCount}</Badge>
-								</TabsTrigger>
-							) : null}
-							{allSummary.tokenCount > 0 || s.attentionFilter === "token" ? (
-								<TabsTrigger value="token" className="flex-none px-2 text-xs">
-									Tokens
-									<Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.tokenCount}</Badge>
-								</TabsTrigger>
-							) : null}
-							{allSummary.questionCount > 0 || s.attentionFilter === "question" ? (
-								<TabsTrigger value="question" className="flex-none px-2 text-xs">
-									Questions
-									<Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.questionCount}</Badge>
-								</TabsTrigger>
-							) : null}
-						</TabsList>
-					</Tabs>
+				<div className="flex flex-none items-center border-b border-line-soft px-3 pt-1.5">
+					<ScrollArea className="flex min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
+						<ScrollContent className="min-w-fit pb-1.5">
+							<Tabs value={s.attentionFilter} onValueChange={(v) => v && s.setAttentionFilter(v as AttentionFilter)}>
+								<TabsList ref={strip} variant="line" aria-label="Filter request type" className="h-8 justify-start gap-1 px-0">
+									<TabsTrigger value="all" className="flex-none px-2 text-xs">
+										All
+										{allSummary.total > 0 ? <Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.total}</Badge> : null}
+									</TabsTrigger>
+									{allSummary.permCount > 0 || s.attentionFilter === "perm" ? (
+										<TabsTrigger value="perm" className="flex-none px-2 text-xs">
+											Permissions
+											<Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.permCount}</Badge>
+										</TabsTrigger>
+									) : null}
+									{allSummary.tokenCount > 0 || s.attentionFilter === "token" ? (
+										<TabsTrigger value="token" className="flex-none px-2 text-xs">
+											Tokens
+											<Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.tokenCount}</Badge>
+										</TabsTrigger>
+									) : null}
+									{allSummary.questionCount > 0 || s.attentionFilter === "question" ? (
+										<TabsTrigger value="question" className="flex-none px-2 text-xs">
+											Questions
+											<Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.questionCount}</Badge>
+										</TabsTrigger>
+									) : null}
+								</TabsList>
+							</Tabs>
+						</ScrollContent>
+					</ScrollArea>
 				</div>
 			) : null}
 

@@ -4,8 +4,10 @@
 // unsaved changes in sight.
 import { type ReactNode, useEffect, useState } from "react";
 import { Pulse } from "@/components/pulse";
+import { ScrollContent } from "@/components/scroll-content";
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemTitle } from "@/components/ui/item";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useTabStrip } from "@/hooks/use-tab-strip";
@@ -52,7 +54,7 @@ export function AgentFiles({ id, files, texts, onText, onSave }: { id: string; f
 		// The agent's four files always have their tab, MEMORY.md also before the agent wrote one; your rules only when there are some.
 		<FileTabs files={AGENT_FILES.filter((f) => f.key !== "rules" || files.rules !== undefined)} value={file} onChange={setFile}>
 			{(key) => (
-				<div className="flex h-72 overflow-hidden rounded-lg border">
+				<div className="flex h-72 min-w-0 overflow-hidden rounded-lg border">
 					<Editor key={`${id}:${key}`} file={`${key}.md`} text={texts[key] ?? files[key] ?? ""} readOnly={!AGENT_FILES.find((f) => f.key === key)!.edit} onChange={(v) => onText(key, v)} onSave={onSave} />
 				</div>
 			)}
@@ -64,18 +66,22 @@ export { useTabStrip as useFileTabStrip };
 
 /** Files to read and change, one tab each: what the file is for, and the file in an editor. */
 export function FileTabs<K extends string>({ files, value, onChange, children }: { files: Array<{ key: K; label: string; about?: string }>; value: K; onChange: (v: K) => void; children: (key: K) => ReactNode }) {
-	const strip = useTabStrip(value);
+	const strip = useTabStrip(value, true);
 	return (
-		<Tabs value={value} onValueChange={onChange}>
-			<TabsList ref={strip} activateOnFocus className="max-w-full justify-start gap-1 overflow-x-auto overflow-y-hidden">
-				{files.map((f) => (
-					<TabsTrigger key={f.key} value={f.key}>
-						{f.label}
-					</TabsTrigger>
-				))}
-			</TabsList>
+		<Tabs value={value} onValueChange={onChange} className="min-w-0">
+			<ScrollArea className="flex w-fit max-w-full min-w-0 flex-col rounded-lg bg-muted *:data-[slot=scroll-area-viewport]:scroll-fade-x">
+				<ScrollContent className="min-w-fit">
+					<TabsList ref={strip} activateOnFocus className="justify-start gap-1 rounded-none bg-transparent">
+						{files.map((f) => (
+							<TabsTrigger key={f.key} value={f.key}>
+								{f.label}
+							</TabsTrigger>
+						))}
+					</TabsList>
+				</ScrollContent>
+			</ScrollArea>
 			{files.map((f) => (
-				<TabsContent key={f.key} value={f.key} className="flex flex-col gap-2">
+				<TabsContent key={f.key} value={f.key} className="flex min-w-0 flex-col gap-2">
 					{f.about ? <p className="text-muted-foreground">{f.about}</p> : null}
 					{children(f.key)}
 				</TabsContent>

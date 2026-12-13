@@ -488,6 +488,37 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	background-color: transparent;
 }
 
+/* Any element that still uses Chromium's native scrollbar (CodeMirror, CodeBlock, textareas,
+   xterm, dialogs, popovers) hits macOS Blink's overlay scrollbar coordinate-space bug in offset
+   panes and leaves a permanent fat gray track (and shows a heavy classic track on Windows/Linux).
+   Style every remaining native scroller as a quiet, transparent-track pill matching ScrollArea's
+   ScrollBar while leaving ScrollArea/MessageScroller/no-scrollbar viewports untouched. */
+[data-slot="code-block-content"] {
+	scrollbar-width: auto;
+	scrollbar-color: auto;
+}
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar {
+	width: 0.625rem;
+	height: 0.625rem;
+}
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-track,
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-corner {
+	background: transparent;
+}
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-thumb {
+	border: 2px solid transparent;
+	border-radius: 9999px;
+	background-clip: content-box;
+	background-color: transparent;
+}
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"]):is(:hover, :focus-within)::-webkit-scrollbar-thumb {
+	background-color: var(--border);
+}
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-thumb:hover,
+:not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-thumb:active {
+	background-color: var(--faint);
+}
+
 /* Diff lines: stock CodeBlockLine marks added/highlighted with neutral bg-muted and places the
    +/- sign inside px-3 where it crowds the code. Give every diff variant pine's semantic roles
    (--add, --del, --info) with a left accent stripe, tinted row, and a clean sign gutter so diffs
@@ -695,17 +726,36 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	background-color: var(--control-edge);
 }
 /* Quiet monochrome switches across the app: recessed track with a subtle inset rim,
-   faint thumb when off and foreground thumb when on. */
+   faint thumb when off and foreground thumb when on, sized to sit cleanly inside the rim. */
 .group\/switch {
+	padding-inline: 1px;
 	background-color: color-mix(in srgb, var(--foreground) 10%, var(--sunk));
 	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+.group\/switch[data-size="default"] {
+	height: 1.125rem;
 }
 .group\/switch[data-checked] {
 	background-color: color-mix(in srgb, var(--foreground) 22%, var(--sunk));
 	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 14%, transparent);
 }
 .group\/switch > [data-slot="switch-thumb"] {
+	translate: 0 0;
 	background-color: var(--faint);
+}
+.group\/switch[data-size="default"] > [data-slot="switch-thumb"] {
+	width: 0.875rem;
+	height: 0.875rem;
+}
+.group\/switch[data-size="default"][data-checked] > [data-slot="switch-thumb"] {
+	translate: 0.875rem 0;
+}
+.group\/switch[data-size="sm"] > [data-slot="switch-thumb"] {
+	width: 0.625rem;
+	height: 0.625rem;
+}
+.group\/switch[data-size="sm"][data-checked] > [data-slot="switch-thumb"] {
+	translate: 0.625rem 0;
 }
 .group\/switch[data-checked] > [data-slot="switch-thumb"] {
 	background-color: var(--foreground);
