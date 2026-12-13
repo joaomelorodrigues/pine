@@ -32,6 +32,7 @@ const meta = {
 		imageClassName: "block max-h-80 max-w-full cursor-zoom-in rounded-md border",
 		draggable: false,
 		onShare: async () => {},
+		onShareMany: async () => {},
 		onAttach: async () => {},
 	},
 	parameters: { layout: "padded" },
@@ -86,6 +87,7 @@ export const Slideshow: Story = {
 					slides={SLIDESHOW_ITEMS}
 					initialIndex={1}
 					onShare={args.onShare}
+					onShareMany={args.onShareMany}
 					onAttach={args.onAttach}
 				/>
 			</>
@@ -108,7 +110,7 @@ export const LongFilmstrip: Story = {
 		return (
 			<>
 				<Button variant="outline" size="sm" onClick={() => setOpen(true)}>Open slideshow</Button>
-				<LightboxDialog open={open} onOpenChange={setOpen} slides={shifts} initialIndex={5} onAttach={args.onAttach} />
+				<LightboxDialog open={open} onOpenChange={setOpen} slides={shifts} initialIndex={5} onShare={args.onShare} onShareMany={args.onShareMany} onAttach={args.onAttach} />
 			</>
 		);
 	},
@@ -127,11 +129,15 @@ export const ConversationGallery: Story = {
 								<ImageLightboxAttachment
 									src={svgDataUrl(1200, 800, "Landing cover", 2, "#38bdf8", "#0f172a")}
 									alt="cover-v1.png"
+									onShare={args.onShare}
+									onShareMany={args.onShareMany}
 									onAttach={args.onAttach}
 								/>
 								<ImageLightboxAttachment
 									src={svgDataUrl(1600, 960, "Hero dark variant", 3, "#5de4c7", "#111827")}
 									alt="hero-dark.png"
+									onShare={args.onShare}
+									onShareMany={args.onShareMany}
 									onAttach={args.onAttach}
 								/>
 							</AttachmentGroup>
@@ -157,12 +163,16 @@ export const ConversationGallery: Story = {
 										src={svgDataUrl(900, 1400, "Mobile flow v2", 1, "#f59e0b", "#1c1917")}
 										alt="mobile-flow-v2.png"
 										imageClassName="block max-h-60 w-full rounded-md border object-cover"
+										onShare={args.onShare}
+										onShareMany={args.onShareMany}
 										onAttach={args.onAttach}
 									/>
 									<ImageLightboxTrigger
 										src={svgDataUrl(1600, 1000, "Desktop grid refined", 3, "#a78bfa", "#1e1b4b")}
 										alt="desktop-grid.png"
 										imageClassName="block max-h-60 w-full rounded-md border object-cover"
+										onShare={args.onShare}
+										onShareMany={args.onShareMany}
 										onAttach={args.onAttach}
 									/>
 								</div>
@@ -178,11 +188,15 @@ export const ConversationGallery: Story = {
 								<ImageLightboxAttachment
 									src={svgDataUrl(1400, 900, "Header spacing notes", 2, "#f472b6", "#1f1224")}
 									alt="spacing-ref.png"
+									onShare={args.onShare}
+									onShareMany={args.onShareMany}
 									onAttach={args.onAttach}
 								/>
 								<ImageLightboxAttachment
 									src="data:image/png;base64,not-a-valid-image"
 									alt="broken-export.png"
+									onShare={args.onShare}
+									onShareMany={args.onShareMany}
 									onAttach={args.onAttach}
 								/>
 							</AttachmentGroup>
@@ -205,6 +219,8 @@ export const ConversationGallery: Story = {
 									src={svgDataUrl(1800, 1000, "Final approved layout", 3, "#34d399", "#06201a")}
 									alt="final-layout.png"
 									imageClassName="block max-h-72 max-w-full rounded-md border object-cover"
+									onShare={args.onShare}
+									onShareMany={args.onShareMany}
 									onAttach={args.onAttach}
 								/>
 							</div>

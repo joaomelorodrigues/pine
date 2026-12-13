@@ -9,7 +9,7 @@ import { attach } from "./Composer.tsx";
 import { SHOW_IN } from "./FileActions.tsx";
 import { copyImagePng, imageToPng, mediaPathOf } from "./image-copy.ts";
 import { store, type Tab } from "./model.ts";
-import { canShareFiles, shareBlob, shareMedia } from "./share.ts";
+import { canShareFiles, shareBlob, shareBlobs, shareMedia } from "./share.ts";
 
 export type MediaMenuKind = "image" | "video" | "audio";
 
@@ -95,6 +95,11 @@ export function lightboxActions(src: string, where?: { agent: string; session?: 
 		onShare: canShareFiles()
 			? async (blob: Blob, name: string, anchor?: { x: number; y: number; width: number; height: number }) => {
 					await shareBlob(blob, name, { anchor });
+				}
+			: undefined,
+		onShareMany: canShareFiles()
+			? async (files: Array<{ blob: Blob; name: string }>, anchor?: { x: number; y: number; width: number; height: number }) => {
+					await shareBlobs(files, { anchor });
 				}
 			: undefined,
 		onAttach: target

@@ -118,6 +118,27 @@ export function uniqueAnnotatedFilename(alt: string | undefined, used: Set<strin
 	return unique;
 }
 
+/** Deduplicate plain PNG filenames when batch-sharing unannotated slides from a slideshow. */
+export function uniqueSlideFilename(alt: string | undefined, used: Set<string>): string {
+	const stem = (alt ?? "")
+		.replace(/\.[a-z0-9]{1,5}$/i, "")
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, 40);
+	const base = `${stem || "image"}.png`;
+	if (!used.has(base)) {
+		used.add(base);
+		return base;
+	}
+	const prefix = base.replace(/\.png$/i, "");
+	let n = 2;
+	while (used.has(`${prefix}-${n}.png`)) n++;
+	const unique = `${prefix}-${n}.png`;
+	used.add(unique);
+	return unique;
+}
+
 /** Render vector annotations onto a 2D canvas context in native image pixel coordinates. */
 export function drawAnnotationsToContext(ctx: CanvasRenderingContext2D, annotations: readonly Annotation[]): void {
 	ctx.save();

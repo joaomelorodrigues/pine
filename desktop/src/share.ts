@@ -2,7 +2,15 @@
 // Controls are shown only where the device exposes a native share sheet (`store.shareSupport`).
 import { Share2Icon, ShareIcon, type LucideIcon } from "lucide-react";
 import { suggestedDownloadName } from "../electron/daemon.ts";
-import { cleanShareFileName, extensionForMime, mimeFromFileName } from "../electron/share.ts";
+import {
+	cleanShareFileName,
+	extensionForMime,
+	MAX_SHARE_FILES,
+	mimeFromFileName,
+	type OutgoingShareFile,
+} from "../electron/share.ts";
+
+export { MAX_SHARE_FILES };
 import { api } from "./api.ts";
 import { bridge, MEDIA_BASE, type OutgoingShare, type ShareAnchor, type ShareOutcome } from "./bridge.ts";
 import { mediaPathOf } from "./image-copy.ts";
@@ -72,18 +80,39 @@ export async function shareUrl(url: string, opts: { title?: string; text?: strin
 	});
 }
 
-export async function shareBlob(blob: Blob, name: string, opts: { title?: string; anchor?: ShareAnchor } = {}): Promise<ShareOutcome | undefined> {
-	if (!canShareFiles()) return undefined;
-	const mime = blob.type || mimeFromFileName(name);
-	const ext = extensionForMime(mime);
-	const clean = cleanShareFileName(name, `image${ext || ".png"}`);
-	const finalName = clean.includes(".") || !ext ? clean : `${clean}${ext}`;
-	const data = new Uint8Array(await blob.arrayBuffer());
+export async function shareBlobs(
+	items: ReadonlyArray<{ blob: Blob; name: string }>,
+	opts: { title?: string; anchor?: ShareAnchor } = {},
+): Promise<ShareOutcome | undefined> {
+	if (!canShareFiles() || !items.length) return undefined;
+	const limited = items.slice(0, MAX_SHARE_FILES);
+	const used = new Set<string>();
+	const files: OutgoingShareFile[] = [];
+	for (const item of limited) {
+		const mime = item.blob.type || mimeFromFileName(item.name);
+		const ext = extensionForMime(mime);
+		const clean = cleanShareFileName(item.name, `image${ext || ".png"}`);
+		let finalName = clean.includes(".") || !ext ? clean : `${clean}${ext}`;
+		if (used.has(finalName)) {
+			const dot = finalName.lastIndexOf(".");
+			const stem = dot > 0 ? finalName.slice(0, dot) : finalName;
+			const suffix = dot > 0 ? finalName.slice(dot) : "";
+			let n = 2;
+			while (used.has(`${stem}-${n}${suffix}`)) n++;
+			finalName = `${stem}-${n}${suffix}`;
+		}
+		used.add(finalName);
+		files.push({ name: finalName, mime, data: new Uint8Array(await item.blob.arrayBuffer()) });
+	}
 	return runShare({
-		title: opts.title ?? finalName,
-		files: [{ name: finalName, mime, data }],
+		title: opts.title ?? (files.length === 1 ? files[0].name : `${files.length} images`),
+		files,
 		...(opts.anchor ? { anchor: opts.anchor } : {}),
 	});
+}
+
+export async function shareBlob(blob: Blob, name: string, opts: { title?: string; anchor?: ShareAnchor } = {}): Promise<ShareOutcome | undefined> {
+	return shareBlobs([{ blob, name }], opts);
 }
 
 function base64ToBytes(b64: string): Uint8Array {
