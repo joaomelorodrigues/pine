@@ -374,7 +374,7 @@ export const InspectorSection = memo(function InspectorSection({
 			<CollapsibleTrigger data-action-row="" className="flex min-h-6 w-full items-center gap-1.5 rounded-md text-left text-xs font-medium transition-colors">
 				<ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", isOpen && "rotate-90")} />
 				<span className="shrink-0">{title}</span>
-				{active ? <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden /> : null}
+				{active ? <span className="size-1.5 shrink-0 rounded-full bg-foreground" aria-hidden /> : null}
 				{badge !== undefined ? (
 					<Badge variant="secondary" className="h-4 px-1 font-mono text-[10px]">{badge}</Badge>
 				) : null}
@@ -665,6 +665,7 @@ export const QuickNoteBar = memo(function QuickNoteBar({
 							<InputGroupButton
 								size="xs"
 								variant="default"
+								data-action="send"
 								aria-label="Send note to agent"
 								disabled={empty}
 								onClick={() => submit(true)}
@@ -929,10 +930,10 @@ export const LayerRows = memo(function LayerRows({
 							style={{ paddingLeft: `min(${8 + depth * 12}px, 28%)` }}
 							className={cn(
 								"group/layer flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-xs transition-colors hover:bg-accent",
-								active && "bg-primary/12 text-foreground font-medium",
+								active && "font-medium",
 							)}
 						>
-							<span className="max-w-1/2 shrink-0 truncate font-mono text-primary">&lt;{node.tag}&gt;</span>
+							<span className="max-w-1/2 shrink-0 truncate font-mono text-foreground">&lt;{node.tag}&gt;</span>
 							{identifier ? (
 								<span className={cn("min-w-0 font-mono wrap-anywhere text-muted-foreground", !active && "truncate group-focus-visible/layer:whitespace-normal")}>
 									{identifier}

@@ -447,7 +447,7 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 							<QuestionnaireNext size="sm" />
 						</>
 					) : null}
-					<QuestionnaireSubmit size="sm" disabled={!answered.some(Boolean)}>Send</QuestionnaireSubmit>
+					<QuestionnaireSubmit size="sm" data-action="send" disabled={!answered.some(Boolean)}>Send</QuestionnaireSubmit>
 				</QuestionnaireActions>
 			)}
 		</Questionnaire>
@@ -590,7 +590,7 @@ function AnsweredChoiceChip({
 			data-recommended={recommended ? "" : undefined}
 			className={cn(
 				"inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs leading-snug wrap-anywhere select-text",
-				chosen ? "border-active-edge bg-muted font-medium text-foreground" : "border-input bg-transparent text-muted-foreground",
+				chosen ? "border-active-edge bg-active-fill font-medium text-foreground" : "border-input bg-transparent text-muted-foreground",
 			)}
 		>
 			<span
@@ -598,10 +598,10 @@ function AnsweredChoiceChip({
 				className={cn(
 					"flex size-3.5 shrink-0 items-center justify-center border",
 					multiple ? "rounded-[4px]" : "rounded-full",
-					chosen ? "border-primary bg-primary text-primary-foreground" : "border-input",
+					chosen ? "border-foreground bg-foreground text-background" : "border-input",
 				)}
 			>
-				{chosen ? (multiple ? <CheckIcon className="size-2.5 stroke-[2.75]" /> : <span className="size-1.5 rounded-full bg-primary-foreground" />) : null}
+				{chosen ? (multiple ? <CheckIcon className="size-2.5 stroke-[2.75]" /> : <span className="size-1.5 rounded-full bg-background" />) : null}
 			</span>
 			<span>{option.label}</span>
 		</span>
@@ -627,9 +627,9 @@ function AnsweredChoiceList({ question, num, chosen, custom }: { question: Asked
 				<span
 					role="listitem"
 					data-slot="answered-custom"
-					className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-active-edge bg-muted px-2 py-0.5 text-xs font-medium leading-snug text-foreground select-text"
+					className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-active-edge bg-active-fill px-2 py-0.5 text-xs font-medium leading-snug text-foreground select-text"
 				>
-					<CornerDownRightIcon aria-hidden="true" className="size-3 shrink-0 text-primary" />
+					<CornerDownRightIcon aria-hidden="true" className="size-3 shrink-0" />
 					<span className="min-w-0 whitespace-pre-wrap wrap-anywhere">{custom}</span>
 				</span>
 			) : null}

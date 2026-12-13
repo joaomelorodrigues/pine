@@ -82,6 +82,7 @@ const HISTORY: ReleaseSummary[] = [
 const resolveAsync = async (url: string) => ({ src: resolveMock(url), isVideo: false });
 
 export const BentoFull: Story = {};
+/** The release picker and changelog links use the same neutral ink as other controls. */
 export const VersionSwitcher: Story = {
 	render: (args) => {
 		const [tag, setTag] = useState(HISTORY[0].tag);

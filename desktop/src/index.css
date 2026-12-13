@@ -181,6 +181,8 @@
 	--color-select: var(--select);
 	--color-line-soft: var(--line-soft);
 	--color-active-edge: var(--active-edge);
+	--color-active-fill: var(--active-fill);
+	--color-selection-mark: var(--selection-mark);
 	--color-add: var(--add);
 	--color-del: var(--del);
 	--color-merged: var(--merged);
@@ -218,10 +220,12 @@
 	--control-press: color-mix(in srgb, var(--press) 88%, var(--foreground));
 	--control-edge: color-mix(in srgb, var(--ring) 93%, var(--foreground));
 	--active-edge: color-mix(in srgb, var(--border) 92%, var(--foreground));
+	--active-fill: color-mix(in srgb, var(--raised) 84%, var(--foreground));
+	--selection-mark: color-mix(in srgb, var(--foreground) 72%, var(--background));
 	--destructive: var(--bad);
 	--border: var(--line);
 	--input: var(--line);
-	/* What has the keyboard is said in gray, never in the green: the green is for what is on or at work. */
+	/* Keyboard focus stays distinct from selection. */
 	--ring: var(--faint);
 	--chart-1: var(--brand);
 	--chart-2: var(--info);
@@ -635,7 +639,7 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 .group\/input-group:has(> :is(input, textarea)[aria-invalid="true"]) {
 	border-color: var(--destructive);
 }
-:is([data-slot="checkbox"], .group\/switch):focus-visible,
+:is([data-slot="checkbox"], .group\/switch, [data-slot="lightbox-thumb"]):focus-visible,
 :is([data-slot="input"], [data-slot="textarea"], [data-slot="questionnaire-input"], [role="combobox"][data-size])[aria-invalid="true"]:focus-visible,
 [data-slot="slider-thumb"]:has(> input:focus-visible),
 .group\/input-group:has(> :is(input, textarea)[aria-invalid="true"]:focus-visible) {
@@ -646,6 +650,12 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 .group\/questionnaire-choice[data-checked]:not([data-invalid], :has(> input:focus-visible)),
 .group\/field-label:has([data-checked]):not([data-invalid], :has(:focus-visible)) {
 	border-color: var(--active-edge);
+}
+/* The stock check, switch thumb and radio dot use the theme's foreground and background. */
+:is([data-slot="checkbox"], .group\/switch, [data-slot="slider-range"],
+	[data-slot="questionnaire-choice-indicator"], [data-slot="order-box"]) {
+	--primary: var(--foreground);
+	--primary-foreground: var(--background);
 }
 [data-slot="checkbox"]:not([data-checked], [aria-invalid="true"]),
 .group\/questionnaire-choice:not([data-checked]) [data-slot="questionnaire-choice-indicator"] {
@@ -671,18 +681,35 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	opacity: 0.5;
 }
 
-/* The stock Button has no variant attribute. Match its semantic utility only inside that
-   group. Primary and destructive washes keep their own ink, links keep the underline. */
+/* Match the group as well as the utility: a composed trigger can replace data-slot. */
 .group\/button:active {
 	--tw-translate-y: 0px;
 }
-.group\/button.bg-primary {
+.group\/button.bg-primary,
+:is(.group\/toggle, .group\/button)[aria-pressed="true"],
+[data-slot="steps-capsule"][data-pinned],
+[data-slot="quote-chip"][data-replying],
+.group\/questionnaire-choice[data-checked],
+.group\/field-label:has([data-checked]),
+[data-layer-id][aria-current="true"],
+[data-active-split] {
+	background-color: var(--active-fill);
+	color: var(--foreground);
+	--action-hover: color-mix(in srgb, var(--raised) 79%, var(--foreground));
+	--action-press: color-mix(in srgb, var(--raised) 75%, var(--foreground));
+}
+/* A filled button uses the brand colour only for sending or accepting. */
+.group\/button.bg-primary:is(
+	[data-action="send"], [data-action="send-answer"], [data-action="allow"], [data-action="bulk-allow"],
+	[data-action="confirm"], [data-slot="pairing-allow"], [data-slot="pair-confirm-yes"], [data-slot="trust-host-key"]
+) {
 	background-color: var(--primary);
+	color: var(--primary-foreground);
 	--action-hover: color-mix(in srgb, var(--primary) 90%, var(--button-shift));
 	--action-press: color-mix(in srgb, var(--primary) 82%, var(--button-shift));
 }
 .group\/button.text-primary {
-	color: var(--primary-ink);
+	color: var(--foreground);
 	--action-hover: transparent;
 }
 .group\/button.text-destructive, .group\/badge[data-variant="destructive"] {
@@ -710,17 +737,12 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 }
 /* Menus open on pointer down and can take :active away from the trigger. Keep the
    stronger wash while the pointer is there, then show the open state on its own. */
-:is(.group\/button:not(.bg-primary, .text-destructive), [data-sidebar="menu-button"], [role="combobox"][data-size])[aria-haspopup]:is([aria-expanded="true"], [data-popup-open]) {
+:is(.group\/button:not(.bg-primary, .text-destructive, [data-pinned], [aria-pressed="true"]), [data-sidebar="menu-button"], [role="combobox"][data-size])[aria-haspopup]:is([aria-expanded="true"], [data-popup-open]) {
 	background-color: var(--control-open);
 	--action-hover: var(--control-press);
 	color: var(--foreground);
 }
-:is(.group\/toggle, .group\/button)[aria-pressed="true"] {
-	background-color: color-mix(in srgb, var(--primary) 9%, var(--raised));
-	color: var(--primary-ink);
-	--action-hover: color-mix(in srgb, var(--primary) 13%, var(--raised));
-	--action-press: color-mix(in srgb, var(--primary) 18%, var(--raised));
-}
+[data-active-split]:not(:focus-visible),
 :is(.group\/toggle, .group\/button)[aria-pressed="true"]:not(:focus-visible) {
 	outline: 1px solid var(--active-edge);
 	outline-offset: -1px;

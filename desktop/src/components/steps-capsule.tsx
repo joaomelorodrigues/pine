@@ -78,13 +78,7 @@ export function StepsPill({ items, live, className }: StepsPillProps) {
 			) : (
 				<ListChecksIcon className="size-3.5 shrink-0 text-muted-foreground" />
 			)}
-			<Badge
-				variant="secondary"
-				className={cn(
-					"h-[18px] shrink-0 px-1.5 text-[10px] tabular-nums",
-					allDone || active ? "bg-primary/15 text-primary" : "text-muted-foreground",
-				)}
-			>
+			<Badge variant="secondary" className="h-[18px] shrink-0 px-1.5 text-[10px] tabular-nums">
 				{done}/{total}
 			</Badge>
 			<span className={cn("min-w-0 flex-1 truncate", allDone ? "text-muted-foreground" : "text-foreground")}>
@@ -179,13 +173,7 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 					) : (
 						<ListChecksIcon className="hidden text-muted-foreground @sm:block" />
 					)}
-					<Badge
-						variant="secondary"
-						className={cn(
-							"h-[18px] min-w-0 shrink px-1.5 text-[11px] tabular-nums @max-sm:px-1",
-							active ? "bg-primary/15 text-primary" : "text-muted-foreground",
-						)}
-					>
+					<Badge variant="secondary" className="h-[18px] min-w-0 shrink px-1.5 text-[11px] tabular-nums @max-sm:px-1">
 						{done}/{total}
 					</Badge>
 					{summaryItem ? <span className="hidden min-w-0 flex-1 truncate text-foreground @lg:inline">{summaryItem.text}</span> : null}

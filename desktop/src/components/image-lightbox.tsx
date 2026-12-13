@@ -1144,8 +1144,8 @@ export function LightboxDialog({
 						>
 							<ChevronLeftIcon />
 						</Button>
-						<ScrollArea className="min-w-0 flex-1">
-							<div role="tablist" aria-label="Images" className="mx-auto flex w-max items-center gap-2 px-1 py-0.5">
+						<ScrollArea className="group/filmstrip min-w-0 flex-1">
+							<div role="tablist" aria-label="Images" className="mx-auto flex w-max items-center gap-2 px-1 py-0.5 group-data-[has-overflow-x]/filmstrip:pb-3">
 								{items.map((slide, idx) => {
 									const key = slideKeyOf(slide, idx);
 									const isActive = idx === safeIndex;
@@ -1185,11 +1185,10 @@ export function LightboxDialog({
 															data-active={isActive ? "" : undefined}
 															onClick={() => goToSlide(idx)}
 															className={cn(
-																"relative flex size-11 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border bg-muted outline-none transition-[opacity,border-color,box-shadow] duration-150 focus-visible:ring-1 focus-visible:ring-ring sm:size-12",
-																isFailed
-																	? "border-dashed border-destructive/30 bg-destructive/10 text-destructive"
-																	: isActive ? "border-active-edge" : "border-border",
-																isActive ? "opacity-100" : "opacity-60 hover:opacity-100",
+																"relative flex size-11 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg bg-muted outline-none transition-[opacity,border-color] duration-150 sm:size-12",
+																isFailed && "bg-destructive/10 text-destructive",
+																isActive ? "border-2 border-selection-mark p-0.5" : "border border-border opacity-60 hover:opacity-100",
+																isFailed && !isActive && "border-dashed border-destructive/30",
 															)}
 														/>
 													}
@@ -1202,7 +1201,7 @@ export function LightboxDialog({
 															alt=""
 															draggable={false}
 															onError={() => markFailed(key)}
-															className="size-full object-cover select-none"
+															className={cn("size-full object-cover select-none", isActive && "rounded-sm")}
 														/>
 													)}
 													{hasNotes ? (
