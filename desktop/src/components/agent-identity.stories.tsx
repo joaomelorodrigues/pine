@@ -36,6 +36,11 @@ export const InitialsPicker: Story = {
 	),
 };
 
+export const LongAgentName: Story = {
+	args: { ...InitialsPicker.args, agent: { id: "northboundplatformmeasurements", color: "#e0805a", initials: "🧑‍💻🚀" }, trigger: avatarButton("northboundplatformmeasurements") },
+	render: InitialsPicker.render,
+};
+
 /** An agent without a color of its own: None is chosen, and Other shows a neutral grey. */
 export const ColorPickerNone: Story = {
 	args: { agent: { id: "main" }, onChange: fn(), onInitials: fn(), trigger: avatarButton("main"), open: true },

@@ -1,7 +1,7 @@
 // Unified model + reasoning effort picker for the composer: one stock Popover holding a searchable
 // Command list of models above a segmented ToggleGroup of reasoning levels, so switching model and
 // effort takes one gesture without leaving the composer.
-import { type MouseEvent, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, type MouseEvent, type ReactNode, type RefObject, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "cn";
 import { ChevronDownIcon, CpuIcon, RotateCcwIcon, TriangleAlertIcon } from "lucide-react";
@@ -20,6 +20,27 @@ import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { useNamedLine } from "../lists.tsx";
 import { REASONING_ABOUT } from "../model.ts";
 import { EFFORT_SHORT, groupPickerModels, type ProviderVisibility, resolveModelPick, resolveThinkingPick } from "../model-effort.ts";
+
+export const FooterTipOffset = createContext<ComponentProps<typeof TooltipContent>["sideOffset"]>(4);
+
+export function FooterTooltip({ menuOpen, tip, children }: { menuOpen: boolean; tip: ReactNode; children: ReactNode }) {
+	const offset = useContext(FooterTipOffset);
+	const returning = useRef(false);
+	useEffect(() => {
+		if (menuOpen) returning.current = true;
+	}, [menuOpen]);
+	return (
+		<HoverTooltip disabled={menuOpen} onOpenChange={(open, details) => {
+			if (!open) return;
+			// Escape returns focus from a menu that has unmounted. Don't open a tip over the next action.
+			if (returning.current && details.reason === "trigger-focus" && !details.event.relatedTarget) details.cancel();
+			returning.current = false;
+		}}>
+			{children}
+			<TooltipContent side="bottom" sideOffset={offset}>{tip}</TooltipContent>
+		</HoverTooltip>
+	);
+}
 
 export interface ModelEffortPickerProps {
 	agent: string;
@@ -120,7 +141,7 @@ export function ModelEffortPicker({
 	return (
 		// Modal so Base UI's portal backdrop covers window drag regions and iframes, letting any click outside close it.
 		<Popover modal open={shown} onOpenChange={setShown}>
-			<HoverTooltip disabled={shown}>
+			<FooterTooltip menuOpen={shown} tip={tip}>
 				<TooltipTrigger
 					render={
 						<PopoverTrigger
@@ -143,14 +164,13 @@ export function ModelEffortPicker({
 					<span className="shrink-0 text-muted-foreground @max-md/footer:hidden">{thinking}</span>
 					<ChevronDownIcon data-icon="inline-end" className="@max-[240px]/footer:hidden" />
 				</TooltipTrigger>
-				<TooltipContent>{tip}</TooltipContent>
-			</HoverTooltip>
+			</FooterTooltip>
 			<PopoverContent
 				ref={popup}
 				side="top"
 				align={align}
 				initialFocus={touch ? popup : find}
-				className="w-96 max-w-[calc(100vw-2rem)] gap-0 p-0"
+				className="max-h-(--available-height) w-96 max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto p-0"
 				onClick={onClickContent}
 			>
 				<ModelEffortBody
@@ -262,10 +282,11 @@ function ModelEffortBody({
 
 	return (
 		<>
-			<Command {...line} shouldFilter={false} loop>
+			<Command {...line} shouldFilter={false} loop className="h-auto min-h-28">
 				<CommandInput ref={findRef} placeholder="Search models…" aria-label="Search models" value={query} onValueChange={setQuery} />
-				<CommandList className="max-h-none" aria-busy={waiting || undefined}>
-					<ScrollArea className={cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-56")}>
+				{/* Let cmdk's list sizer shrink with the viewport, not the reasoning controls. */}
+				<CommandList className="flex max-h-56 min-h-0 flex-col overflow-hidden *:flex *:min-h-0 *:flex-col" aria-busy={waiting || undefined}>
+					<ScrollArea className={cn(SCROLL_LIST_CLASS, "flex min-h-0 flex-col")}>
 						<ScrollContent>
 							{waiting ? (
 								<CommandGroup heading="Models">
@@ -279,7 +300,7 @@ function ModelEffortBody({
 								groups.map((g) => {
 									const heading = g.status === "hidden" ? `${g.provider} · hidden` : g.status === "signed-out" ? `${g.provider} · not signed in` : g.provider;
 									return (
-										<CommandGroup key={g.provider} heading={heading}>
+										<CommandGroup key={g.provider} heading={heading} className="wrap-anywhere">
 											{g.items.map((item) => {
 												const unavailable = item.status !== "usable";
 												return (
@@ -290,13 +311,13 @@ function ModelEffortBody({
 														data-status={item.status}
 														onSelect={() => (unavailable ? onManageProvider?.(item.provider) : pickModel(item.value))}
 													>
-														<span className={cn("min-w-0 truncate", unavailable && "text-muted-foreground")}>{item.label}</span>
+														<span className={cn("min-w-0 flex-1", unavailable && "text-muted-foreground")}>{item.label}</span>
 														{item.status === "hidden" ? (
 															<Badge variant="secondary" className="shrink-0">hidden</Badge>
 														) : item.status === "signed-out" ? (
 															<Badge variant="secondary" className="shrink-0">not signed in</Badge>
 														) : item.value === defaultModel ? (
-															<span className="shrink-0 text-xs text-muted-foreground">default</span>
+															<Badge variant="secondary">default</Badge>
 														) : null}
 													</CommandItem>
 												);
@@ -323,7 +344,7 @@ function ModelEffortBody({
 			{canBrowseAll ? (
 				<>
 					<Separator />
-					<label className="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-xs text-muted-foreground hover:text-foreground" data-control="show-all-providers">
+					<label className="flex shrink-0 cursor-pointer items-center justify-between gap-2 px-3 py-2 text-xs text-muted-foreground hover:text-foreground" data-control="show-all-providers">
 						<span>Show all providers</span>
 						<Switch size="sm" checked={showAll} onCheckedChange={toggleShowAll} aria-label="Show all providers" />
 					</label>
@@ -331,7 +352,7 @@ function ModelEffortBody({
 			) : null}
 			<Separator />
 			{/* Same inset as Command above: p-2 aligns the ToggleGroup box with CommandInput (8px), and px-2 aligns the heading text with CommandGroup headings (16px). */}
-			<div className="flex flex-col gap-1.5 p-2">
+			<div className="flex shrink-0 flex-col gap-1.5 p-2">
 				<div className="flex items-baseline justify-between gap-2 px-2 py-0.5">
 					<span className="text-xs font-medium text-muted-foreground">Reasoning</span>
 					<span className="truncate text-xs text-muted-foreground">
@@ -371,7 +392,7 @@ function ModelEffortBody({
 					<div className="p-1.5">
 						<Button type="button" variant="ghost" size="sm" className="w-full justify-start" data-action="reset-model-effort" onClick={reset}>
 							<RotateCcwIcon data-icon="inline-start" />
-							Reset to {agent}&apos;s default
+							<span className="min-w-0 truncate">Reset to {agent}&apos;s default</span>
 						</Button>
 					</div>
 				</>

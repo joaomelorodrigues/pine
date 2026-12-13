@@ -16,8 +16,8 @@ export function PickDialog({ p }: { p: Picker }) {
 		if (el && p.initial && p.selected !== undefined) requestAnimationFrame(() => el.setSelectionRange(0, p.selected!));
 	};
 	const shown = useMemo(() => (p.free ? p.items : narrow(query, p.items)), [query, p]);
-	// The list starts on the one in use. A label with a line beside it gets three fifths of the row and is cut there; one
-	// alone (a model's name, which can be longer than the dialog) has the row and wraps, so that it is read whole.
+	// In a removal picker both the action and its consequences have to be readable in full.
+	const removal = p.items.some((i) => i.tone === "bad");
 	const line = useNamedLine(query, p.current, !p.loading);
 	const description = p.free ? "Type a name and press Enter." : "Type to narrow the list, or choose with the arrows and Enter.";
 	const list = (
@@ -33,7 +33,7 @@ export function PickDialog({ p }: { p: Picker }) {
 			<CommandInput ref={select} placeholder={p.placeholder ?? "Type to narrow the list"} value={query} onValueChange={setQuery} />
 			<CommandList className="scroll-fade" aria-busy={p.loading || undefined}>
 				{/* The title shows as the group's heading: the dialog's own title is for screen readers. */}
-				<CommandGroup heading={p.title}>
+				<CommandGroup heading={p.title} className="wrap-anywhere">
 					{p.loading
 						? ["w-1/2", "w-2/3", "w-2/5"].map((w) => (
 								<div key={w} className="flex h-8 items-center px-2.5">
@@ -42,8 +42,17 @@ export function PickDialog({ p }: { p: Picker }) {
 							))
 						: shown.map((i) => (
 								<CommandItem key={i.value} value={i.value} data-checked={i.value === p.current} data-variant={i.tone === "bad" ? "destructive" : undefined} onSelect={() => p.done(i.value)}>
-									<span className={cn(i.about ? "max-w-3/5 flex-none truncate" : "min-w-0 wrap-break-word")}>{i.label}</span>
-									{i.about ? <span className="min-w-0 truncate text-xs text-muted-foreground">{i.about}</span> : null}
+									{removal ? (
+										<span className="flex min-w-0 flex-col gap-0.5">
+											{i.label}
+											{i.about ? <span className="text-xs text-muted-foreground group-data-[selected=true]/command-item:text-inherit">{i.about}</span> : null}
+										</span>
+									) : (
+										<>
+											<span className={cn(i.about ? "max-w-3/5 flex-none truncate" : "min-w-0")}>{i.label}</span>
+											{i.about ? <span className="min-w-0 truncate text-xs text-muted-foreground">{i.about}</span> : null}
+										</>
+									)}
 								</CommandItem>
 							))}
 				</CommandGroup>
@@ -60,10 +69,10 @@ export function PickDialog({ p }: { p: Picker }) {
 	const initialFocus = touch ? popup : true;
 	// A choice that cannot be taken back stays an alert dialog: announced as one, and not closed by a click beside it.
 	// Its padding is the Command's alone, as in CommandDialog, so that both look alike.
-	if (p.items.some((i) => i.tone === "bad"))
+	if (removal)
 		return (
 			<AlertDialog open onOpenChange={close}>
-				<AlertDialogContent ref={popup} initialFocus={initialFocus} className="top-1/3 translate-y-0 gap-0 overflow-hidden p-0 data-[size=default]:sm:max-w-xl">
+				<AlertDialogContent ref={popup} initialFocus={initialFocus} className="command-dialog-fit translate-y-0 grid-cols-1 gap-0 overflow-hidden p-0 data-[size=default]:sm:max-w-xl">
 					<AlertDialogHeader className="sr-only">
 						<AlertDialogTitle>{p.title}</AlertDialogTitle>
 						<AlertDialogDescription>{description}</AlertDialogDescription>
@@ -79,7 +88,7 @@ export function PickDialog({ p }: { p: Picker }) {
 				<DialogTitle>{p.title}</DialogTitle>
 				<DialogDescription>{description}</DialogDescription>
 			</DialogHeader>
-			<DialogContent ref={popup} initialFocus={initialFocus} showCloseButton={false} className="top-1/3 translate-y-0 overflow-hidden rounded-xl! p-0 sm:max-w-xl">
+			<DialogContent ref={popup} initialFocus={initialFocus} showCloseButton={false} className="command-dialog-fit translate-y-0 grid-cols-1 overflow-hidden p-0 sm:max-w-xl">
 				{list}
 			</DialogContent>
 		</Dialog>

@@ -80,6 +80,40 @@ export function onColor(hex: string): string {
 	return contrast("#ffffff", hex) >= contrast("#141414", hex) ? "#ffffff" : "#141414";
 }
 
+// The renderer draws small labels on washes the editor theme doesn't have. Keep the theme's
+// ink if it reads there. Otherwise move it just far enough toward black or white.
+function mix(a: string, b: string, amount: number): string {
+	const end = channels(b);
+	return "#" + channels(a).map((v, i) => Math.round((v + (end[i] - v) * amount) * 255).toString(16).padStart(2, "0")).join("");
+}
+
+function readable(ink: string, fill: string, minimum = 4.5): string {
+	const end = contrast("#ffffff", fill) > contrast("#000000", fill) ? "#ffffff" : "#000000";
+	for (let i = 0; i < 20; i++) {
+		const color = mix(ink, end, i / 20);
+		if (contrast(color, fill) >= minimum) return color;
+	}
+	return end;
+}
+
+function controlColors(c: Look["colors"]): Record<string, string> {
+	const roles: Record<string, string> = {};
+	const raised = c.raised ?? c.bg;
+	if (c.brand && c["on-accent"]) {
+		const ink = readable(c["on-accent"], c.brand);
+		roles["primary-foreground"] = ink;
+		roles["primary-ink"] = readable(c.brand, mix(raised, c.brand, 0.18));
+		// The stronger press must still leave enough contrast for the same label.
+		roles["button-shift"] = contrast(ink, mix(c.brand, "#000000", 0.18)) >= 4.5 ? "#000000" : "#ffffff";
+	}
+	if (c.bad) roles["danger-ink"] = readable(c.bad, mix(raised, c.bad, 0.22));
+	if (c.warn) roles["on-warn"] = readable(c.bg, c.warn);
+	if (c.info) roles["hunk-ink"] = readable(c.info, mix(raised, c.info, 0.11));
+	if (c["text-muted"]) roles["muted-foreground"] = readable(c["text-muted"], raised);
+	if (c.faint) roles.ring = readable(c.faint, raised, 3.5);
+	return roles;
+}
+
 // ---- the root element -----------------------------------------------------------------------------------
 
 let look: Look | undefined;
@@ -89,7 +123,7 @@ let set: string[] = [];
 function draw(root: HTMLElement = document.documentElement): void {
 	for (const name of set) root.style.removeProperty(name);
 	set = [];
-	const colors = look?.colors ?? {};
+	const colors: Look["colors"] = look ? { ...look.colors, ...controlColors(look.colors) } : {};
 	for (const [k, v] of Object.entries(colors)) {
 		root.style.setProperty(`--${k}`, v);
 		set.push(`--${k}`);

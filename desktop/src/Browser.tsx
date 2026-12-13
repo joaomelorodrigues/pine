@@ -10,6 +10,7 @@ import { ButtonGroup } from "@/components/ui/button-group";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useTabStrip } from "@/hooks/use-tab-strip";
 import { useEffect, useRef, useState } from "react";
 import { api, type BrowserState, media } from "./api.ts";
 import type { DesignSelection } from "../../src/design.ts";
@@ -76,6 +77,8 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	const hosted = Boolean(state?.room);
 
 	const front = state?.tabs[state.current];
+	const tabList = useTabStrip(state?.current, true);
+
 	// A late inspection belongs to the page where the owner clicked, not the next page.
 	useEffect(() => {
 		setInspectBusy(false);
@@ -384,19 +387,28 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					    below the list: without it the row is taller than its room, and a vertical bar shows with nothing to scroll. */}
 					<ScrollArea className="flex min-h-0 min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
 						<ScrollContent className="min-w-fit pb-1.5">
-						<Tabs value={state.current} onValueChange={(i) => i !== state.current && act({ do: "tab", index: i as number })}>
-							<TabsList variant="line">
-					{state.tabs.map((t, i) => (
-						<div key={i} className="group/tab flex h-full min-w-15 flex-initial basis-44 items-center" title={t.url}>
-							<TabsTrigger value={i} className="min-w-0 justify-start">
-								<span className="min-w-0 flex-1 truncate text-left">{t.title || (t.url === "about:blank" ? "New tab" : t.url)}</span>
-							</TabsTrigger>
-							{/* (Closing the last tab leaves the browser up without a page: the view is empty again.) */}
-							<Button variant="ghost" size="icon-xs" data-action="closetab" aria-label={state.tabs.length > 1 ? "Close this tab" : "Close the page"} className={cn(i !== state.current && "invisible group-hover/tab:visible")} onClick={() => act({ do: "closetab", index: i })}><XIcon /></Button>
-						</div>
-					))}
-							</TabsList>
-						</Tabs>
+							<Tabs value={state.current} onValueChange={(i) => i !== state.current && act({ do: "tab", index: i as number })}>
+								<TabsList ref={tabList} variant="line">
+									{state.tabs.map((t, i) => {
+										const title = t.title || (t.url === "about:blank" ? "New tab" : t.url);
+										return (
+											<div key={i} className="group/tab flex h-full min-w-15 flex-initial basis-44 items-center" title={t.url}>
+												<TabsTrigger value={i} className="min-w-0 justify-start">
+													<span className="min-w-0 flex-1 truncate text-left">{title}</span>
+												</TabsTrigger>
+												<Button
+													variant="ghost"
+													size="icon-xs"
+													data-action="closetab"
+													aria-label={state.tabs.length > 1 ? `Close tab: ${title}` : "Close the page"}
+													className={cn(i !== state.current && "[@media(hover:hover)]:invisible group-hover/tab:visible group-focus-within/tab:visible")}
+													onClick={() => act({ do: "closetab", index: i })}
+												><XIcon /></Button>
+											</div>
+										);
+									})}
+								</TabsList>
+							</Tabs>
 						</ScrollContent>
 					</ScrollArea>
 					<HoverTooltip>
@@ -420,7 +432,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 						<TooltipContent>Reload the page</TooltipContent>
 					</HoverTooltip>
 				</ButtonGroup>
-				<InputGroup className="ml-1 min-w-0 flex-1">
+				<InputGroup className="min-w-0 flex-1">
 					<InputGroupInput
 						aria-label="Address"
 						data-field="address"
@@ -461,30 +473,35 @@ export function BrowserView({ tab }: { tab: Tab }) {
 			{inspecting && open ? (
 				<div className="flex flex-none flex-wrap items-center gap-1.5 border-b border-line-soft bg-muted/40 px-2.5 py-1.5 text-xs">
 					{inspected ? (
-						<>
-							<Badge variant="secondary" className="font-mono text-xs">&lt;{inspected.tag}&gt;</Badge>
+						<div className="flex min-w-0 max-w-full items-center gap-1.5">
+							<Badge variant="secondary" className="max-w-1/2"><span className="truncate font-mono">&lt;{inspected.tag}&gt;</span></Badge>
 							<span className="max-w-44 truncate font-mono text-muted-foreground" title={inspected.selector}>{inspected.selector}</span>
-							<Input
-								value={pinNote}
-								onChange={(e) => setPinNote(e.target.value)}
-								onKeyDown={(e) => {
-									if (e.key === "Enter") void saveBrowserPin();
-									if (e.key === "Escape") (setInspected(undefined), setPinNote(""));
-								}}
-								placeholder="Point out what to change…"
-								className="h-6 min-w-36 flex-1 text-xs"
-							/>
-							<Button size="xs" disabled={!pinNote.trim()} onClick={() => void saveBrowserPin()}>
-								<MapPinIcon data-icon="inline-start" />
-								Pin
-							</Button>
-						</>
-					) : (
-						<span className="text-muted-foreground">{inspectBusy ? "Inspecting…" : "Click any element on the page to inspect it and point it out to the agent."}</span>
-					)}
-					<Button variant="ghost" size="xs" className="ml-auto" onClick={() => setInspecting(false)}>
-						Done
-					</Button>
+						</div>
+					) : null}
+					<div className="flex min-w-0 flex-1 basis-64 items-center gap-1.5">
+						{inspected ? (
+							<>
+								<Input
+									aria-label="Browser pin note"
+									value={pinNote}
+									onChange={(e) => setPinNote(e.target.value)}
+									onKeyDown={(e) => {
+										if (e.key === "Enter") void saveBrowserPin();
+										if (e.key === "Escape") (setInspected(undefined), setPinNote(""));
+									}}
+									placeholder="Point out what to change…"
+									className="min-w-0 flex-1"
+								/>
+								<Button size="xs" disabled={!pinNote.trim()} onClick={() => void saveBrowserPin()}>
+									<MapPinIcon data-icon="inline-start" />
+									Pin
+								</Button>
+							</>
+						) : (
+							<span className="min-w-0 flex-1 text-muted-foreground">{inspectBusy ? "Inspecting…" : "Click any element on the page to inspect it and point it out to the agent."}</span>
+						)}
+						<Button variant="ghost" size="xs" onClick={() => setInspecting(false)}>Done</Button>
+					</div>
 				</div>
 			) : null}
 			{inApp ? (
@@ -558,9 +575,9 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					</ScrollContent>
 				</ScrollArea>
 			) : !state || opening ? (
-				lookError && !opening ? <Empty><EmptyHeader><EmptyMedia variant="icon"><EyeIcon /></EmptyMedia><EmptyTitle>Could not reach the browser</EmptyTitle><EmptyDescription>{lookError}</EmptyDescription></EmptyHeader></Empty> : <BrowserSkeleton className="min-h-0 flex-1" />
+				lookError && !opening ? <Empty className="min-h-0 justify-center-safe overflow-y-auto"><EmptyHeader><EmptyMedia variant="icon"><EyeIcon /></EmptyMedia><EmptyTitle>Could not reach the browser</EmptyTitle><EmptyDescription>{lookError}</EmptyDescription></EmptyHeader></Empty> : <BrowserSkeleton className="min-h-0 flex-1" />
 			) : own ? (
-				<Empty data-state="own-browser">
+				<Empty data-state="own-browser" className="min-h-0 justify-center-safe overflow-y-auto">
 					<EmptyHeader>
 						<EmptyMedia variant="icon">
 							<EyeIcon />
@@ -570,6 +587,8 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					</EmptyHeader>
 				</Empty>
 			) : (
+				<ScrollArea className="flex min-h-0 flex-1 flex-col">
+				<ScrollContent className="flex min-h-full flex-col">
 				<Empty data-state="no-page">
 					<EmptyHeader>
 						<EmptyMedia variant="icon">
@@ -603,8 +622,10 @@ export function BrowserView({ tab }: { tab: Tab }) {
 						</EmptyContent>
 					) : null}
 				</Empty>
+				</ScrollContent>
+				</ScrollArea>
 			)}
-			{open ? <div className="flex flex-none items-center gap-1.5 border-t border-line-soft px-2.5 py-1 text-xs text-faint"><ShieldIcon className="size-3 shrink-0" /><span className="truncate">The agent's browser, behind pine's guard. The agent sees what you do here the next time it looks.</span></div> : null}
+			{open ? <div className="flex flex-none items-center gap-1.5 border-t border-line-soft px-2.5 py-1 text-xs text-muted-foreground"><ShieldIcon className="size-3 shrink-0" /><span>The agent's browser, behind pine's guard. The agent sees what you do here the next time it looks.</span></div> : null}
 		</div>
 	);
 }

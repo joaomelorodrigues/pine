@@ -20,7 +20,7 @@ export interface WorktreeNudgeBarProps {
 const candidateLabel = (c: WorktreeNudgeCandidate) => `${c.branch || c.label}${c.pr ? ` (#${c.pr.number})` : ""}`;
 
 /**
- * Quiet, 1-line non-blocking strip above the composer when an unattached Agent workspace
+ * Non-blocking strip above the composer when an unattached Agent workspace
  * conversation edits a git repo or an orphan linked worktree.
  */
 export function WorktreeNudgeBar({ candidates, busy, onAttach, onDismiss, onOpenFolderMenu }: WorktreeNudgeBarProps) {
@@ -38,16 +38,17 @@ export function WorktreeNudgeBar({ candidates, busy, onAttach, onDismiss, onOpen
 	const mode = worktrees.length > 1 ? "multi" : worktrees.length === 1 ? "worktree" : "repo";
 	const wt = worktrees[0];
 	const repo = repos[0];
-	const activePath = worktrees.some((w) => w.path === selected) ? selected : firstPath;
+	const active = worktrees.find((w) => w.path === selected) ?? wt;
+	const activePath = active?.path ?? "";
 	const items = worktrees.map((w) => ({ value: w.path, label: candidateLabel(w) }));
 	const busyTitle = busy ? "Wait for the current turn to finish" : undefined;
 
 	return (
-		<Item variant="outline" size="xs" data-worktree-nudge={mode} className="flex-nowrap bg-card">
+		<Item variant="outline" size="xs" data-worktree-nudge={mode} className="@container/nudge bg-card">
 			<ItemMedia variant="icon">{mode === "repo" ? <FolderGit2Icon /> : <GitBranchIcon />}</ItemMedia>
 			<ItemContent className="min-w-0">
-				<ItemTitle className="w-full min-w-0 font-normal text-muted-foreground">
-					<span className="truncate">
+				<ItemTitle className="line-clamp-none w-full min-w-0 font-normal text-muted-foreground">
+					<span className="wrap-anywhere">
 						{mode === "worktree" ? (
 							<>
 								This chat edited <code className="font-mono text-foreground" title={wt.path}>{wt.branch || wt.label}</code>
@@ -69,17 +70,20 @@ export function WorktreeNudgeBar({ candidates, busy, onAttach, onDismiss, onOpen
 					</span>
 				</ItemTitle>
 			</ItemContent>
-			<ItemActions className="shrink-0">
+			<ItemActions className="min-w-0 max-w-full justify-end @max-lg/nudge:basis-full">
 				{mode === "multi" ? (
 					<Select items={items} value={activePath} disabled={busy} onValueChange={(v) => v && setSelected(v)}>
-						<SelectTrigger size="sm" aria-label="Choose worktree" title={busyTitle} className="max-w-52">
-							<SelectValue />
+						<SelectTrigger size="sm" aria-label="Choose worktree" title={busyTitle} className="max-w-52 min-w-0">
+							<SelectValue className="min-w-0">
+								<span className="truncate">{active.branch || active.label}</span>
+								{active.pr ? <span className="shrink-0 tabular-nums">#{active.pr.number}</span> : null}
+							</SelectValue>
 						</SelectTrigger>
-						<SelectContent alignItemWithTrigger={false} align="end" className="w-auto min-w-(--anchor-width) max-w-(--available-width)">
+						<SelectContent alignItemWithTrigger={false} align="end" className="w-auto min-w-(--anchor-width) max-w-[min(24rem,var(--available-width))]">
 							<SelectGroup>
 								{items.map((item) => (
 									<SelectItem key={item.value} value={item.value}>
-										<span className="font-mono">{item.label}</span>
+										<span className="font-mono whitespace-normal wrap-anywhere">{item.label}</span>
 									</SelectItem>
 								))}
 							</SelectGroup>

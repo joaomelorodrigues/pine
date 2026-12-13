@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { ChevronDownIcon } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -26,7 +26,8 @@ export const labelParts = (label: string): [string, string] => {
 const SECRET_HOSTED: HostedCard = { secret: true, placeholder: "Paste the key in the field above, not here" };
 
 /** Scroll cap for an expanded inline approval or secret form inside the composer rail. */
-export const RAIL_APPROVAL_SCROLL = "flex max-h-[min(20rem,34dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-y";
+export const RAIL_APPROVAL_SCROLL = "flex max-h-[min(20rem,34dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-y [@media(max-height:48rem)]:in-[[data-rail-item]]:max-h-none";
+const MIN_APPROVAL_CONTEXT = 144;
 
 /**
  * Whether the keyboard is free for inline approval shortcuts: nothing focused, or the composer
@@ -43,13 +44,13 @@ export function keyboardFree(): boolean {
 /** Why pine asks, and what each yes would cover. */
 export function Why({ req }: { req: Approval }) {
 	return (
-		<>
+		<div className="contents wrap-anywhere">
 			<div>Why pine is asking: {req.why}</div>
 			{req.holds ? <div>“Allow” covers {req.holds}, so pine will not ask about it again there.</div> : null}
 			{req.remember ? <div>“Always here” stops asking about {req.remember} in this conversation.</div> : null}
 			{req.persist ? <div>“Always allow” saves a persistent rule for {req.persist.label}.</div> : null}
 			{!req.remember && !req.holds && !req.persist && !req.inputs?.length ? <div>pine asks about this each time. It has no “always” option.</div> : null}
-		</>
+		</div>
 	);
 }
 
@@ -102,10 +103,10 @@ export function ApprovalSections({
 				<>
 					{leadSeparator()}
 					<CardContent className="py-2.5">
-						<dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1.5 text-xs">
+						<dl className="grid grid-cols-[fit-content(40%)_1fr] items-baseline gap-x-4 gap-y-1.5 text-xs wrap-anywhere">
 							{details.facts.map((f, i) => (
 								<Fragment key={`${f.label}-${i}`}>
-									<dt className="whitespace-nowrap text-muted-foreground">{f.label}</dt>
+									<dt className="text-muted-foreground">{f.label}</dt>
 									<dd className="min-w-0 wrap-anywhere text-foreground">
 										{f.mono ? <code className="font-mono">{f.value}</code> : f.value}
 									</dd>
@@ -138,9 +139,9 @@ export function ApprovalSections({
 								/>
 							}
 						>
-							<span className="flex min-w-0 items-baseline gap-2">
-								<span className="font-medium text-foreground">{details.more.label}</span>
-								<span className="text-faint tabular-nums">{moreCountLabel(details.more.text)}</span>
+							<span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+								<span className="font-medium whitespace-normal wrap-anywhere text-foreground">{details.more.label}</span>
+								<span className="text-muted-foreground tabular-nums">{moreCountLabel(details.more.text)}</span>
 							</span>
 							<ChevronDownIcon className="text-muted-foreground transition-transform duration-150 group-data-panel-open/more:rotate-180" />
 						</CollapsibleTrigger>
@@ -221,7 +222,10 @@ export function ApprovalInlineContent({
 	// Auto-focus first secret/text input only if the owner isn't typing in the composer.
 	useEffect(() => {
 		if (!fields.length || !shortcuts) return;
-		if (keyboardFree()) first.current?.focus({ preventScroll: true });
+		if (keyboardFree() && first.current) {
+			first.current.focus({ preventScroll: true });
+			first.current.scrollIntoView({ block: "nearest" });
+		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [req.id]);
 
@@ -243,17 +247,82 @@ export function ApprovalInlineContent({
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [req.id, shortcuts, fields.length, req.remember, req.persist]);
 
-	const showKeys = shortcuts && !fields.length;
+	// Reserve the full footer, including wrapped rows. If the dock or rail can't also show
+	// the heading and a command, let it scroll the request and its decisions together.
+	const approval = useRef<HTMLDivElement>(null);
+	const footer = useRef<HTMLDivElement>(null);
+	useLayoutEffect(() => {
+		const card = approval.current;
+		const row = card?.parentElement;
+		const actions = footer.current;
+		if (!card || !row || !actions) return;
+		const viewport = "[data-slot=scroll-area-viewport]";
+		const host = row.closest<HTMLElement>(viewport);
+		const dock = host?.parentElement?.closest(viewport);
+		const fit = () => {
+			if (host) {
+				const header = card.getBoundingClientRect().top - row.getBoundingClientRect().top;
+				const room = host.clientHeight - header;
+				card.style.maxHeight = room - actions.offsetHeight >= MIN_APPROVAL_CONTEXT ? `${room}px` : "";
+			}
+			const focused = document.activeElement;
+			if (focused instanceof HTMLElement && card.contains(focused)) {
+				if (card.style.maxHeight) row.scrollIntoView({ block: "nearest" });
+				focused.scrollIntoView({ block: "nearest" });
+			}
+		};
+		fit();
+		let frame = 0;
+		const observer = new ResizeObserver(() => {
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(fit);
+		});
+		observer.observe(host ?? card);
+		if (dock) observer.observe(dock);
+		if (row.firstElementChild) observer.observe(row.firstElementChild);
+		observer.observe(actions);
+		return () => {
+			observer.disconnect();
+			cancelAnimationFrame(frame);
+		};
+	}, []);
 
+	const showKeys = shortcuts && !fields.length;
+	const decisions = (
+		<CardFooter ref={footer} className="shrink-0 flex-wrap justify-end gap-2 py-2 [&_button]:scroll-my-2">
+			<Button className="me-auto" size="sm" variant="destructive" data-action="deny" onClick={() => send(req.id, false)}>
+				{fields.length ? "Cancel" : "Deny"}
+				{showKeys ? <Kbd>d</Kbd> : null}
+			</Button>
+			{req.remember && !fields.length ? (
+				<Button size="sm" variant="outline" data-action="always" onClick={() => allow(true)}>
+					Always here
+					{showKeys ? <Kbd>s</Kbd> : null}
+				</Button>
+			) : null}
+			<div className="flex flex-wrap justify-end gap-2">
+				{req.persist && !fields.length ? (
+					<Button size="sm" variant="outline" data-action="persist" onClick={() => allow(false, true)}>
+						Always allow
+						{showKeys ? <Kbd>p</Kbd> : null}
+					</Button>
+				) : null}
+				<Button size="sm" data-action="allow" onClick={() => allow()}>
+					{fields.length ? "Save and allow" : req.holds ? "Allow" : "Allow once"}
+					{showKeys ? <Kbd>a</Kbd> : null}
+				</Button>
+			</div>
+		</CardFooter>
+	);
 	return (
-		<div className="flex min-h-0 flex-col" data-approval={req.id} data-tool={req.tool} data-inputs={fields.length || undefined}>
+		<div ref={approval} className="flex min-h-0 flex-col" data-approval={req.id} data-tool={req.tool} data-inputs={fields.length || undefined}>
 			<ScrollArea className={RAIL_APPROVAL_SCROLL}>
 				<ScrollContent className="flex flex-col">
 					<ApprovalSections
 						req={req}
 						flushBottom={false}
 						hideHeadline={hideHeadline}
-						meta={req.task ? <div className="text-xs text-faint">{req.agent}, task #{req.task}</div> : undefined}
+						meta={req.task ? <div className="text-xs text-muted-foreground wrap-anywhere">{req.agent}, task #{req.task}</div> : undefined}
 					/>
 					<Separator />
 					<CardContent className="flex flex-col gap-1 py-2.5 text-xs text-muted-foreground">
@@ -263,20 +332,21 @@ export function ApprovalInlineContent({
 						<>
 							<Separator />
 							<CardContent className="py-2.5">
-								<FieldGroup className="gap-3">
+								<FieldGroup className="gap-3 wrap-anywhere">
 									{fields.map((f, i) => {
 										const [name, about] = labelParts(f.label ?? f.name);
 										const inputId = `ap-${req.id}-${f.name}`;
 										return (
 											<Field key={f.name} data-invalid={missing(f.name) || undefined}>
-												<FieldLabel htmlFor={inputId} className="text-xs">
-													<span className="font-mono">{name}</span>
-													{fields.length > 1 ? <span className="text-faint"> · {i + 1} of {fields.length}</span> : null}
+												<FieldLabel htmlFor={inputId} className="max-w-full flex-wrap gap-y-1 text-xs">
+													<span className="min-w-0 font-mono">{name}</span>
+													{fields.length > 1 ? <span className="whitespace-nowrap text-muted-foreground"> · {i + 1} of {fields.length}</span> : null}
 												</FieldLabel>
 												{about ? <FieldDescription className="text-xs">{about}</FieldDescription> : null}
 												<Input
 													id={inputId}
 													ref={i === 0 ? first : undefined}
+													className="scroll-mt-20 scroll-mb-4"
 													aria-invalid={missing(f.name) || undefined}
 													type={f.secret !== false ? "password" : "text"}
 													autoComplete="off"
@@ -302,30 +372,7 @@ export function ApprovalInlineContent({
 					) : null}
 				</ScrollContent>
 			</ScrollArea>
-			<Separator />
-			<CardFooter className="flex-wrap gap-2 py-2">
-				<Button size="sm" variant="destructive" data-action="deny" onClick={() => send(req.id, false)}>
-					{fields.length ? "Cancel" : "Deny"}
-					{showKeys ? <Kbd>d</Kbd> : null}
-				</Button>
-				<span className="min-w-0 flex-1" />
-				{req.remember && !fields.length ? (
-					<Button size="sm" variant="outline" data-action="always" onClick={() => allow(true)}>
-						Always here
-						{showKeys ? <Kbd>s</Kbd> : null}
-					</Button>
-				) : null}
-				{req.persist && !fields.length ? (
-					<Button size="sm" variant="outline" data-action="persist" onClick={() => allow(false, true)}>
-						Always allow
-						{showKeys ? <Kbd>p</Kbd> : null}
-					</Button>
-				) : null}
-				<Button size="sm" data-action="allow" onClick={() => allow()}>
-					{fields.length ? "Save and allow" : req.holds ? "Allow" : "Allow once"}
-					{showKeys ? <Kbd>a</Kbd> : null}
-				</Button>
-			</CardFooter>
+			{decisions}
 		</div>
 	);
 }

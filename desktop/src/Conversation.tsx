@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -23,7 +23,6 @@ import { Printed } from "@/components/printed";
 import { approvalHeadline } from "./approval-view.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { AnsweredQuestions, AskedInFull, AskedLines, ComposerCardSlot, QuestionCardHost, questionNumbers, QuestionTrace } from "@/components/question-card";
 import { parseQuestionAnswer } from "./questions.ts";
@@ -34,8 +33,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport, useChatScroll } from "@/components/chat-scroll";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Separator } from "@/components/ui/separator";
-import { HoverTooltip } from "@/components/hover-tooltip";
+import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
 import { ConversationChip } from "@/components/conversation-chip";
 import { QuoteChip } from "@/components/quote-chip";
@@ -80,6 +81,11 @@ type RunStatus = "run" | "ok" | "fail" | "done" | "failed" | "cancelled";
  */
 const STEPPED = "bg-none! [-webkit-text-fill-color:currentColor]! in-data-[status=running]:[animation:pulse_2s_steps(4,jump-none)_infinite]! motion-reduce:animate-none!";
 
+// Long explanations wrap below the subject. A short duration stays beside it.
+const TRACE_SUBJECT = "whitespace-normal wrap-anywhere";
+const TRACE_DETAIL = "col-start-2 row-start-2 min-w-0 wrap-anywhere text-muted-foreground";
+const TRACE_GRID = "grid grid-cols-[1rem_minmax(0,1fr)_auto] items-start gap-y-0.5 [&>[data-slot=trace-icon]]:h-lh";
+
 const traceStatus = (status: RunStatus) => (status === "run" ? "running" : status === "fail" || status === "failed" ? "error" : undefined);
 
 /** The icon of a line that runs: the breathing dot while it does (an agent at work), then how it ended. */
@@ -101,13 +107,13 @@ const Thought = memo(function Thought({ text, title, description, live = false }
 				<BrainIcon />
 			</TraceIcon>
 			<TraceTitle className={STEPPED}>{title}</TraceTitle>
-			{description ? <TraceDescription>{description}</TraceDescription> : null}
+			{description ? <TraceDescription className="max-w-1/2 wrap-anywhere text-muted-foreground">{description}</TraceDescription> : null}
 		</TraceLine>
 	);
 	if (!text) return <div data-part="thought">{line}</div>;
 	return (
 		<TraceCollapsible open={open ?? live} onOpenChange={setOpen} data-part="thought">
-			<TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+			<TraceCollapsibleTrigger className="min-h-6">{line}</TraceCollapsibleTrigger>
 			<TraceCollapsibleContent>
 				<ThoughtText text={text} live={live} />
 			</TraceCollapsibleContent>
@@ -127,11 +133,11 @@ function ThoughtText({ text, live }: { text: string; live: boolean }) {
 		<ChatScrollProvider autoScroll={live} defaultScrollPosition={from}>
 			<ChatScrollArea>
 				<ChatScrollViewport aria-label="Thinking" data-part="thought-text" className="max-h-80">
-					<ChatScrollContent className="gap-0">
-						<ChatScrollItem className="whitespace-pre-wrap select-text">{text}</ChatScrollItem>
+					<ChatScrollContent className="gap-0 pe-8">
+						<ChatScrollItem className="wrap-anywhere whitespace-pre-wrap select-text">{text}</ChatScrollItem>
 					</ChatScrollContent>
 				</ChatScrollViewport>
-				<ChatScrollButton size="icon-xs" />
+				<ChatScrollButton size="icon-xs" className="start-auto end-1 translate-x-0 rtl:translate-x-0" />
 			</ChatScrollArea>
 		</ChatScrollProvider>
 	);
@@ -148,18 +154,18 @@ const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, 
 				<StatusIcon status={status} />
 			</TraceIcon>
 			{/* Font family only: a tool's name and its subject are code. */}
-			<TraceTitle className={cn("font-mono", STEPPED)} title={subject}>
+			<TraceTitle className={cn("font-mono", TRACE_SUBJECT, STEPPED)} title={subject}>
 				<span data-tool>{tool}</span>
 				{subject ? ` ${subject}` : null}
 			</TraceTitle>
-			{ms !== undefined ? <TraceDescription>{took(ms)}</TraceDescription> : null}
+			{ms !== undefined ? <TraceDescription className="text-muted-foreground">{took(ms)}</TraceDescription> : null}
 		</TraceLine>
 	);
 	// A line until there is something to open (Trace's rule).
 	if (!more) return line;
 	return (
 		<TraceCollapsible {...root}>
-			<TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+			<TraceCollapsibleTrigger className="min-h-6">{line}</TraceCollapsibleTrigger>
 			<TraceCollapsibleContent className="flex flex-col gap-2">
 				{output || error ? <Printed sm text={(error ?? output)!} failed={Boolean(error)} /> : null}
 				{(images ?? []).map((id) => (
@@ -190,18 +196,18 @@ function Child({ part }: { part: Extract<Part, { p: "child" }> }) {
 				.join(" · ")
 		: (part.how ?? "");
 	return (
-		<button type="button" data-part="child" className="rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring" style={part.depth > 1 ? { paddingLeft: `calc(var(--spacing) * ${(part.depth - 1) * 3.5})` } : undefined} onClick={() => void store.openTask(part.task)}>
-			<TraceLine status={traceStatus(part.status)}>
+		<button type="button" data-part="child" data-action-row className="min-h-6 items-center rounded-md outline-none" style={part.depth > 1 ? { paddingLeft: `calc(var(--spacing) * ${(part.depth - 1) * 3.5})` } : undefined} onClick={() => void store.openTask(part.task)}>
+			<TraceLine status={traceStatus(part.status)} className={TRACE_GRID}>
 				<TraceIcon>
 					<StatusIcon status={part.status} />
 				</TraceIcon>
-				<TraceTitle className={STEPPED}>
+				<TraceTitle className={cn(TRACE_SUBJECT, STEPPED)}>
 					↳ {part.agent} · {childKind(part.kind)} #{part.task}
 					{part.label ? `: ${part.label}` : ""}
 					<span className="sr-only"> (opens in a new tab)</span>
 				</TraceTitle>
-				{meta ? <TraceDescription>{meta}</TraceDescription> : null}
-				<TraceIcon>
+				{meta ? <TraceDescription className={TRACE_DETAIL}>{meta}</TraceDescription> : null}
+				<TraceIcon className="col-start-3 row-start-1">
 					<ArrowUpRightIcon />
 				</TraceIcon>
 			</TraceLine>
@@ -260,11 +266,11 @@ function Work({ item }: { item: Extract<Item, { t: "work" }> }) {
 	// While the turn runs its last lines show under the head; a click shows all of them, another folds it.
 	return (
 		<TraceCollapsible open={shown.length > 0} onOpenChange={() => ((item.open = !open), setOpen(!open))} data-item="work" data-open={open || undefined} data-tools={parts.filter((p) => p.p === "tool").length}>
-			<TraceCollapsibleTrigger>
+			<TraceCollapsibleTrigger className="min-h-6">
 				<TraceLine status={item.done ? undefined : "running"}>
 					<TraceIcon>{item.done ? <ListChecksIcon /> : <Pulse />}</TraceIcon>
 					<TraceTitle className={STEPPED} title={head}>{head}</TraceTitle>
-					{description ? <TraceDescription>{description}</TraceDescription> : null}
+					{description ? <TraceDescription className="text-muted-foreground">{description}</TraceDescription> : null}
 				</TraceLine>
 			</TraceCollapsibleTrigger>
 			<TraceCollapsibleContent className="flex flex-col gap-2">
@@ -288,9 +294,9 @@ function Work({ item }: { item: Extract<Item, { t: "work" }> }) {
 /** A picture in the conversation, clickable to enlarge in a dialog. */
 function Picture({ url, name }: { url: string; name: string }) {
 	return (
-		<div className={cn(MEDIA.box.image, "min-w-0 max-w-full")}>
+		<div className={MEDIA.box.image}>
 			<ImageLightbox src={url} alt={name} draggable={false} />
-			{name ? <div className={cn(MEDIA.cap, "max-w-full truncate")}>{name}</div> : null}
+			{name ? <div className={MEDIA.cap}>{name}</div> : null}
 		</div>
 	);
 }
@@ -363,7 +369,12 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 					</AttachmentGroup>
 				) : null}
 				{references?.length ? (
-					<AttachmentGroup className="max-w-full justify-end" role="group" aria-label="Referenced conversations">
+					<AttachmentGroup
+						className="max-w-full snap-none justify-end-safe focus-within:mask-none"
+						role="group"
+						aria-label="Referenced conversations"
+						onFocus={(event) => event.target.closest("[data-slot=conversation-chip]")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
+					>
 						{references.map((ref) => (
 							<SentReferenceChip key={`${ref.agent}:${ref.session}`} reference={ref} onOpen={onOpenReference} />
 						))}
@@ -411,8 +422,18 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 	);
 }
 
+// If a hint flips up, clear the message, not just the action at its foot.
+function messageTipOffset(action: RefObject<HTMLElement | null>) {
+	return ({ side }: { side: string }) => {
+		const el = action.current;
+		const message = el?.closest('[data-slot="message"]');
+		return side === "top" && el && message ? el.getBoundingClientRect().top - message.getBoundingClientRect().top + 4 : 4;
+	};
+}
+
 /** Copy a message to the clipboard, holding "Copied" for two seconds as stock's copy button does. */
 function CopyMessageButton({ text }: { text: string }) {
+	const button = useRef<HTMLButtonElement>(null);
 	const [copied, setCopied] = useState(false);
 	useEffect(() => {
 		if (!copied) return;
@@ -421,10 +442,10 @@ function CopyMessageButton({ text }: { text: string }) {
 	}, [copied]);
 	return (
 		<HoverTooltip>
-			<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="copy" data-state={copied ? "copied" : undefined} aria-label={copied ? "Copied" : "Copy the message"} onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => store.flash("Could not copy the message.", "warn"))} />}>
+			<TooltipTrigger render={<Button ref={button} variant="ghost" size="icon-xs" data-action="copy" data-state={copied ? "copied" : undefined} aria-label={copied ? "Copied" : "Copy the message"} onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => store.flash("Could not copy the message.", "warn"))} />}>
 				{copied ? <CheckIcon /> : <CopyIcon />}
 			</TooltipTrigger>
-			<TooltipContent>{copied ? "Copied" : "Copy"}</TooltipContent>
+			<TooltipContent side="bottom" sideOffset={messageTipOffset(button)}>{copied ? "Copied" : "Copy"}</TooltipContent>
 		</HoverTooltip>
 	);
 }
@@ -484,19 +505,20 @@ export function OwnerActions({ at, text, last, onRewind, onBranch }: { at?: numb
  */
 export function AnswerActions({ at, text, onQuote, onReply }: { at?: number; text?: string; onQuote?: () => void; onReply?: () => void }) {
 	useTick(60_000, Boolean(at));
+	const actions = useRef<HTMLDivElement>(null);
 	const hasText = Boolean(text?.trim());
 	if (!hasText && !at) return null;
 	return (
 		<>
 			{hasText ? (
-				<div className="flex">
+				<div ref={actions} className="flex">
 					<CopyMessageButton text={text!} />
 					{onQuote ? (
 						<HoverTooltip>
 							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="quote" aria-label="Quote the message" onClick={onQuote} />}>
 								<QuoteIcon />
 							</TooltipTrigger>
-							<TooltipContent>Quote</TooltipContent>
+							<TooltipContent side="bottom" sideOffset={messageTipOffset(actions)}>Quote</TooltipContent>
 						</HoverTooltip>
 					) : null}
 					{onReply ? (
@@ -504,7 +526,7 @@ export function AnswerActions({ at, text, onQuote, onReply }: { at?: number; tex
 							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="reply" aria-label="Reply to the message" onClick={onReply} />}>
 								<ReplyIcon />
 							</TooltipTrigger>
-							<TooltipContent>Quote this message and reply to it</TooltipContent>
+							<TooltipContent side="bottom" sideOffset={messageTipOffset(actions)}>Quote this message and reply to it</TooltipContent>
 						</HoverTooltip>
 					) : null}
 				</div>
@@ -613,12 +635,12 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 		const what = [head, question ? "" : req.tool, oneLine(headline)].filter(Boolean).join(" · ");
 		return (
 			<Trace data-item="approval" data-state={state}>
-				<TraceLine>
-					<TraceIcon>{state === "allowed" ? <CheckIcon /> : <XIcon />}</TraceIcon>
-					<TraceTitle className="select-text" title={headline}>
+				<TraceLine className="grid grid-cols-[1rem_minmax(0,1fr)] items-start gap-y-0.5">
+					<TraceIcon className="h-lh">{state === "allowed" ? <CheckIcon /> : <XIcon />}</TraceIcon>
+					<TraceTitle className={cn(TRACE_SUBJECT, "select-text")} title={headline}>
 						{what}
 					</TraceTitle>
-					{about ? <TraceDescription className="select-text">{about}</TraceDescription> : null}
+					{about ? <TraceDescription className={cn(TRACE_DETAIL, "select-text")}>{about}</TraceDescription> : null}
 				</TraceLine>
 			</Trace>
 		);
@@ -628,11 +650,11 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 	const what = [typed ? "Waiting for secret" : "Waiting for approval", req.tool, oneLine(headline)].filter(Boolean).join(" · ");
 	return (
 		<Trace data-item="approval" data-state={state}>
-			<TraceLine>
+			<TraceLine className={TRACE_GRID}>
 				<TraceIcon className="text-warn">
 					<TriangleAlertIcon />
 				</TraceIcon>
-				<TraceTitle className="select-text" title={headline}>
+				<TraceTitle className={cn(TRACE_SUBJECT, "select-text")} title={headline}>
 					{what}
 				</TraceTitle>
 				<Button variant="ghost" size="xs" data-action="review" onClick={() => store.ask(req.id)}>
@@ -795,21 +817,21 @@ function Steps({ items, live }: { items: Array<{ text: string; status: string }>
 	return (
 		<Trace data-item="steps">
 			<TraceCollapsible defaultOpen>
-				<TraceCollapsibleTrigger>
+				<TraceCollapsibleTrigger className="min-h-6">
 					<TraceLine status={items.some(doing) ? "running" : undefined}>
 						<TraceIcon>
 							<ListChecksIcon />
 						</TraceIcon>
 						<TraceTitle className={STEPPED}>Steps</TraceTitle>
-						<TraceDescription>{done} of {items.length} done</TraceDescription>
+						<TraceDescription className="text-muted-foreground">{done} of {items.length} done</TraceDescription>
 					</TraceLine>
 				</TraceCollapsibleTrigger>
 				<TraceCollapsibleContent>
 					<Trace>
 						{items.map((t, i) => (
-							<TraceLine key={i} status={doing(t) ? "running" : t.status === "done" ? undefined : "pending"}>
-								<TraceIcon>{t.status === "done" ? <CircleCheckIcon /> : t.status === "in_progress" ? <CircleDotIcon /> : <CircleIcon />}</TraceIcon>
-								<TraceTitle className={cn("select-text", STEPPED)} title={t.text}>{t.text}</TraceTitle>
+							<TraceLine key={i} className={cn("items-start data-[status=pending]:opacity-100", t.status === "in_progress" && "font-medium text-foreground")} status={doing(t) ? "running" : t.status === "done" ? undefined : "pending"}>
+								<TraceIcon className="h-lh">{t.status === "done" ? <CircleCheckIcon /> : t.status === "in_progress" ? <CircleDotIcon /> : <CircleIcon />}</TraceIcon>
+								<TraceTitle className={cn("select-text", TRACE_SUBJECT, STEPPED)} title={t.text}>{t.text}</TraceTitle>
 							</TraceLine>
 						))}
 					</Trace>
@@ -888,8 +910,8 @@ function CompactionRow({ item, tab }: { item: Extract<Item, { t: "compact" }>; t
 					<TraceIcon>
 						<FoldVerticalIcon />
 					</TraceIcon>
-					<TraceTitle className={STEPPED}>{item.status === "running" ? "Shortening the conversation…" : item.text}</TraceTitle>
-					{tokens ? <TraceDescription>{tokens}</TraceDescription> : null}
+					<TraceTitle className={cn(TRACE_SUBJECT, STEPPED)}>{item.status === "running" ? "Shortening the conversation…" : item.text}</TraceTitle>
+					{tokens ? <TraceDescription className="max-w-1/2 wrap-anywhere text-muted-foreground">{tokens}</TraceDescription> : null}
 				</TraceLine>
 			</Trace>
 		);
@@ -897,13 +919,13 @@ function CompactionRow({ item, tab }: { item: Extract<Item, { t: "compact" }>; t
 	return (
 		<Trace data-item="compact" data-status="done">
 			<TraceCollapsible open={open} onOpenChange={onOpenChange}>
-				<TraceCollapsibleTrigger>
+				<TraceCollapsibleTrigger className="min-h-6">
 					<TraceLine>
 						<TraceIcon>
 							<FoldVerticalIcon />
 						</TraceIcon>
-						<TraceTitle className={STEPPED}>Conversation summarised</TraceTitle>
-						{tokens ? <TraceDescription>{tokens}</TraceDescription> : null}
+						<TraceTitle className={cn(TRACE_SUBJECT, STEPPED)}>Conversation summarised</TraceTitle>
+						{tokens ? <TraceDescription className="max-w-1/2 wrap-anywhere text-muted-foreground">{tokens}</TraceDescription> : null}
 					</TraceLine>
 				</TraceCollapsibleTrigger>
 				<TraceCollapsibleContent>
@@ -1070,6 +1092,7 @@ const ZERO_VERSION = () => 0;
  */
 const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, openQuestions, answer, answerV, absorbed }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean }) {
 	useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
+	if (item.t === "approval" && item.state === "open" && isPick(item.req)) return null;
 	return (
 		<ChatScrollItem messageId={String(item.id)}>
 			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} />
@@ -1200,7 +1223,7 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 				<EmptyMedia>
 					<AgentAvatar agent={{ id: tab.agent, color: info?.color, initials: info?.initials, main: info?.main }} size="lg" />
 				</EmptyMedia>
-				<EmptyTitle>
+				<EmptyTitle className="max-w-full wrap-anywhere">
 					{tab.isDraft ? (
 						<h1 data-slot="welcome-name">
 							<AgentPicker
@@ -1214,8 +1237,8 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 								align="center"
 								tooltip="Switch agent before sending the first message"
 								trigger={
-									<Button variant="ghost" size="sm" data-control="agent" aria-label={`Agent: ${tab.agent}. Click to switch agent`}>
-										<span>{tab.agent}</span>
+									<Button variant="ghost" size="sm" data-control="agent" className="max-w-full" aria-label={`Agent: ${tab.agent}. Click to switch agent`}>
+										<span className="truncate">{tab.agent}</span>
 										<ChevronDownIcon data-icon="inline-end" />
 									</Button>
 								}
@@ -1229,7 +1252,7 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 				<EmptyDescription className="wrap-anywhere">{info?.description || "One of your agents."}</EmptyDescription>
 			</EmptyHeader>
 			<EmptyContent className="max-w-2xl">
-				<div className="flex flex-wrap justify-center gap-1.5">
+				<div className="flex w-full min-w-0 flex-wrap justify-center gap-1.5">
 					{info ? <AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={{ model: () => void store.pickModel(tab), reasoning: () => void store.pickReasoning(tab), mode: () => void store.pickMode(tab) }} /> : null}
 					{asked === tab.agent ? counts.filter(([, n]) => n > 0).map(([what, n]) => <Badge variant="outline" key={what}><b>{n}</b>{n === 1 ? what : `${what}s`}</Badge>) : <WelcomeBadgesSkeleton count={2} />}
 				</div>
@@ -1285,6 +1308,7 @@ function findRanges(root: HTMLElement | null, query: string): Range[] {
  * change nothing in the page: no element is added to what an answer drew.
  */
 function FindBar({ root, close, initial }: { root: RefObject<HTMLElement | null>; close: () => void; initial?: string }) {
+	const { yieldToFree } = useChatScroll();
 	const [query, setQuery] = useState(initial ?? "");
 	const [at, setAt] = useState(0);
 	const [ranges, setRanges] = useState<Range[]>([]);
@@ -1299,41 +1323,47 @@ function FindBar({ root, close, initial }: { root: RefObject<HTMLElement | null>
 	useEffect(() => {
 		const r = ranges[at];
 		if (!r) return;
+		yieldToFree();
 		const parent = r.startContainer.parentElement;
 		parent?.closest("details:not([open])")?.setAttribute("open", "");
 		parent?.scrollIntoView({ block: "center" });
+		// A paragraph can be taller than the thread. Centre the matching line in that case.
+		const viewport = root.current;
+		if (viewport) {
+			const line = r.getBoundingClientRect();
+			const bounds = viewport.getBoundingClientRect();
+			if (line.top < bounds.top || line.bottom > bounds.bottom) viewport.scrollTop += (line.top + line.bottom - bounds.top - bounds.bottom) / 2;
+		}
 		return highlight("pine-find-at", [r]);
-	}, [at, ranges]);
+	}, [at, ranges, root, yieldToFree]);
 	const step = (by: number) => count && setAt((at + by + count) % count);
 	return (
-		// Placed over the top right corner of the conversation, under its head, on a solid popover surface
-		// (InputGroup's own `dark:bg-input/30` and `--card` under window translucency would let text bleed through).
-		<div className="absolute top-11.5 right-5.5 z-30 rounded-lg bg-popover shadow-md">
-			<InputGroup data-find="conversation" data-count={query ? count : undefined} className="w-auto has-[[data-slot=input-group-control]:focus-visible]:border-input has-[[data-slot=input-group-control]:focus-visible]:ring-0">
+		// Reserve the strip above the viewport so neither the first line nor a centred match can sit under Find.
+		<div className="flex shrink-0 justify-end px-4 pt-1.5" onKeyDown={(e) => { if (e.key === "Escape") close(); }}>
+			<InputGroup data-find="conversation" data-count={query ? count : undefined} className="max-w-104 bg-popover shadow-md">
 				<InputGroupAddon>
 					<SearchIcon />
 				</InputGroupAddon>
 				<InputGroupInput
 					autoFocus
-					className="w-55"
+					className="min-w-0"
 					data-field="find"
 					aria-label="Find in this conversation"
 					placeholder="Find in this conversation"
 					value={query}
 					onChange={(e) => setQuery(e.target.value)}
 					onKeyDown={(e) => {
-						if (e.key === "Escape") close();
 						if (e.key === "Enter") step(e.shiftKey ? 1 : -1);
 					}}
 				/>
-				<InputGroupAddon align="inline-end">
-					{query ? <InputGroupText>{count ? `${at + 1} of ${count}` : "nothing"}</InputGroupText> : null}
+				<InputGroupAddon align="inline-end" className="shrink-0">
+					{query ? <InputGroupText className="tabular-nums">{count ? `${at + 1} of ${count}` : "nothing"}</InputGroupText> : null}
 					<HoverTooltip>
-						<TooltipTrigger render={<InputGroupButton size="icon-xs" onClick={() => step(-1)} aria-label="Earlier" />}><ChevronUpIcon /></TooltipTrigger>
+						<TooltipTrigger render={<InputGroupButton size="icon-xs" disabled={!count} onClick={() => step(-1)} aria-label="Earlier" />}><ChevronUpIcon /></TooltipTrigger>
 						<TooltipContent>Earlier<Kbd>{shortcut("↩")}</Kbd></TooltipContent>
 					</HoverTooltip>
 					<HoverTooltip>
-						<TooltipTrigger render={<InputGroupButton size="icon-xs" onClick={() => step(1)} aria-label="Later" />}><ChevronDownIcon /></TooltipTrigger>
+						<TooltipTrigger render={<InputGroupButton size="icon-xs" disabled={!count} onClick={() => step(1)} aria-label="Later" />}><ChevronDownIcon /></TooltipTrigger>
 						<TooltipContent>Later<Kbd>{shortcut("⇧↩")}</Kbd></TooltipContent>
 					</HoverTooltip>
 					<HoverTooltip>
@@ -1431,6 +1461,12 @@ const toneOf = (percent: number) => (percent >= 85 ? "bad" : percent >= 65 ? "wa
  * nearly used up.
  */
 function ContextUsage({ tab }: { tab: Tab }) {
+	const canHover = useCanHover();
+	const [open, setOpen] = useState(false);
+	const show = (next: boolean) => {
+		setOpen(next);
+		if (next) void store.lookAtQuota(tab);
+	};
 	const percent = tab.context;
 	const total = tab.tokens.input + tab.tokens.cached;
 	const ctxTokens = tab.contextTokens ?? (total || undefined);
@@ -1448,17 +1484,30 @@ function ContextUsage({ tab }: { tab: Tab }) {
 		tab.cost ? formatCost(tab.cost.total, tab.cost.currency) : "",
 		binding && quotaTone ? `${binding.label} ${Math.round(binding.used)}%` : "",
 	].filter(Boolean).join(" · ");
+	// In a split, keep the binding warning. The full breakdown is still available from the same button.
+	const warning = binding && quotaTone && !(contextTone === "bad" && quotaTone !== "bad") ? binding : undefined;
 	const turnParts = [
 		total ? `${count(total)} in` : "",
 		tab.tokens.output ? `${count(tab.tokens.output)} out` : "",
 		tab.tokens.reasoning ? `${count(tab.tokens.reasoning)} thought` : "",
 	].filter(Boolean);
 	return (
-		<HoverCard onOpenChange={(open) => open && void store.lookAtQuota(tab)}>
-			<HoverCardTrigger delay={10} closeDelay={100} data-tone={tone} render={<Button variant="ghost" size="xs" className={cn("tabular-nums", color)} />}>
-				{trigger}
-			</HoverCardTrigger>
-			<HoverCardContent align="end" className="flex flex-col gap-3">
+		<Popover open={open} onOpenChange={show}>
+			<PopoverTrigger
+				openOnHover={canHover}
+				delay={10}
+				closeDelay={100}
+				data-tone={tone}
+				aria-label={trigger}
+				onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) show(true); }}
+				render={<Button variant="ghost" size="xs" className={cn("max-w-24 tabular-nums @max-sm:max-w-21 @max-sm:px-1 @3xl:max-w-60", color)} />}
+			>
+				{warning ? (
+					<span className="flex min-w-0 gap-1 @3xl:hidden"><span className="truncate">{warning.label}</span>{Math.round(warning.used)}%</span>
+				) : <span className="truncate @3xl:hidden">{percent !== undefined ? `${Math.round(percent)}%` : trigger}</span>}
+				<span className="hidden truncate @3xl:inline">{trigger}</span>
+			</PopoverTrigger>
+			<PopoverContent align="end" initialFocus={false} className="max-h-(--available-height) w-64 gap-3 overflow-y-auto wrap-anywhere">
 				{percent !== undefined ? (
 					<Progress value={Math.min(100, percent)}>
 						<ProgressLabel>Context</ProgressLabel>
@@ -1509,8 +1558,8 @@ function ContextUsage({ tab }: { tab: Tab }) {
 						{quota && now - quota.at >= 120_000 ? ` Usage as of ${ago(quota.at, now)}.` : ""}
 					</p>
 				) : null}
-			</HoverCardContent>
-		</HoverCard>
+			</PopoverContent>
+		</Popover>
 	);
 }
 
@@ -1563,24 +1612,40 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 	const leadButton = Boolean(!group && !ancestors.length && chat && titleKnown && firstPrompt);
 	const pinned = chat && store.pins.has(tab.key);
 	const stepItems = tab.steps?.items;
+	// Size the path by the room left after the actions, not the window or even the whole pane.
+	const depth = ancestors.length + Number(Boolean(group));
+	const trail = depth === 1 ? "@max-xs/trail:hidden" : depth === 2 ? "@max-lg/trail:hidden" : "hidden";
+	const collapsed = depth === 1 ? "@xs/trail:hidden" : depth === 2 ? "@lg/trail:hidden" : undefined;
 	return (
 		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className={cn("@container flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 text-xs", leadButton ? "pl-2" : "pl-4")}>
-			<Breadcrumb className="min-w-0 flex-1">
+			<Breadcrumb className="@container/trail min-w-0 flex-1">
 				<BreadcrumbList className="min-w-0 flex-nowrap text-xs">
+					{depth > 0 ? (
+						<BreadcrumbItem className={cn("shrink-0", collapsed)}>
+							<Popover>
+								<PopoverTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Conversation path" />}><MoreHorizontalIcon /></PopoverTrigger>
+								<PopoverContent align="start" className="max-h-(--available-height) max-w-(--available-width) overflow-y-auto wrap-anywhere">
+									{group ? <span className="text-muted-foreground">{group}</span> : null}
+									{ancestors.map((c) => <BreadcrumbLink key={c.key} render={<button type="button" data-action-row />} className="min-h-6 rounded-md text-left" title={c.title} onClick={c.open}>{c.label}</BreadcrumbLink>)}
+									<span aria-current="page">{title}</span>
+								</PopoverContent>
+							</Popover>
+						</BreadcrumbItem>
+					) : null}
 					{group ? (
 						<>
-							<BreadcrumbItem className="max-w-40 shrink-0">
-								<span data-slot="conversation-group" className="truncate">{group}</span>
+							<BreadcrumbItem className={cn("max-w-40 shrink-0", trail)}>
+								<span data-slot="conversation-group" className="truncate" title={group}>{group}</span>
 							</BreadcrumbItem>
-							<BreadcrumbSeparator className="shrink-0" />
+							<BreadcrumbSeparator className={cn("shrink-0", trail)} />
 						</>
 					) : null}
 					{ancestors.map((c) => (
 						<Fragment key={c.key}>
-							<BreadcrumbItem className="max-w-40 shrink-0">
-								<BreadcrumbLink render={<button type="button" />} className="truncate" title={c.title} onClick={c.open}>{c.known ? c.label : <Skeleton data-slot="title-skeleton" className="inline-block h-3 w-24 align-middle" />}</BreadcrumbLink>
+							<BreadcrumbItem className={cn("max-w-40 shrink-0", trail)}>
+								<BreadcrumbLink render={<button type="button" data-action-row />} className="min-h-6 truncate rounded-md" title={c.title} onClick={c.open}>{c.known ? c.label : <Skeleton data-slot="title-skeleton" className="inline-block h-3 w-24 align-middle" />}</BreadcrumbLink>
 							</BreadcrumbItem>
-							<BreadcrumbSeparator className="shrink-0" />
+							<BreadcrumbSeparator className={cn("shrink-0", trail)} />
 						</Fragment>
 					))}
 					<BreadcrumbItem className="min-w-0 shrink">
@@ -1593,6 +1658,7 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 								size="xs"
 								data-slot="breadcrumb-page"
 								aria-current="page"
+								title={title}
 								className="min-w-0 max-w-full shrink font-normal text-foreground"
 								onClick={onJumpToFirstPrompt}
 							>
@@ -1608,7 +1674,7 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 					</BreadcrumbItem>
 				</BreadcrumbList>
 			</Breadcrumb>
-			<div className="flex shrink-0 items-center gap-1">
+			<div className="flex max-w-2/3 shrink-0 items-center gap-1 @max-xs:[&_[data-slot=bookmarks-button]_[data-slot=badge]]:hidden">
 				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} /> : null}
 				{chat ? <BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} /> : null}
 				{tab.context !== undefined || tab.cost !== undefined ? <ContextUsage tab={tab} /> : null}
@@ -1743,7 +1809,7 @@ function bookmarkRange(el: HTMLElement, b: Bookmark): Range | undefined {
 }
 
 function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | null> }) {
-	const { scrollToMessage, scrollToStart } = useChatScroll();
+	const { scrollToMessage, scrollToStart, yieldToFree } = useChatScroll();
 	const unmark = useRef<(() => void) | undefined>(undefined);
 	const go = () => {
 		const want = store.pendingBookmark;
@@ -1755,6 +1821,7 @@ function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | n
 		const range = bookmarkRange(el, bookmark);
 		const remove = range && highlight("pine-bookmark", [range]);
 		if (range && remove) {
+			yieldToFree();
 			const holder = range.startContainer.parentElement;
 			holder?.closest("details:not([open])")?.setAttribute("open", "");
 			holder?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -1841,9 +1908,10 @@ function WorktreeNudgeSlot({ tab }: { tab: Tab }) {
  * The column of the transcript, and the size of what is said in it, set once here: messages and the owner's
  * bubbles read at the reading size (text-read, with its relaxed line height), larger than the stock parts' text-sm, which the lines of
  * work, the notes and the requests keep. The stock Message and Bubble Content set their own size, so it is
- * said to them by their slot.
+ * said to them by their slot. Reserve 76px for the top fade, one line of text, the gap and the
+ * action row. Use the rest for bottom padding, up to 48px.
  */
-const TRANSCRIPT = "mx-auto max-w-3xl px-7 pt-7 pb-12 [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read";
+const TRANSCRIPT = "mx-auto max-w-3xl px-7 pt-7 pb-[min(3rem,100cqh-4.75rem)] [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read";
 
 export function Conversation({ tab }: { tab: Tab }) {
 	useModel(tab);
@@ -1864,6 +1932,16 @@ export function Conversation({ tab }: { tab: Tab }) {
 	// The words are marked once what was said is on the page.
 	const loaded = tab.loaded;
 	const scroller = useRef<HTMLDivElement>(null);
+	const dock = useRef<HTMLDivElement>(null);
+	// A new request can push an already focused editor below the fold. Leave the request in view
+	// until the owner asks for the editor or resumes typing (neither fires another focus event).
+	const revealDraft = () => {
+		const editor = document.activeElement;
+		if (editor instanceof HTMLTextAreaElement && dock.current?.hasAttribute("data-overflow-y-end") && dock.current.contains(editor)) {
+			editor.scrollIntoView({ block: "nearest" });
+		}
+	};
+	useSignal("focus-input", revealDraft);
 	const [selected, unselect] = useTextSelection(scroller);
 	const source = selected ? selectionSource(scroller.current) : undefined;
 	const quote = (reply: boolean) => {
@@ -1955,7 +2033,6 @@ export function Conversation({ tab }: { tab: Tab }) {
 					{bookmarkable ? <SelectionToolbarButton icon={BookmarkIcon} label="Bookmark" data-action="bookmark" hint={streaming ? "Bookmark it once the answer is done" : undefined} disabled={streaming} onClick={bookmark} /> : null}
 				</SelectionToolbar>
 			) : null}
-			{finding && loaded ? <FindBar key={looked ?? ""} initial={looked} root={scroller} close={() => (setFinding(false), setLooked(undefined))} /> : null}
 			{!loaded ? (
 				<ConversationSkeleton />
 			) : (
@@ -1967,13 +2044,14 @@ export function Conversation({ tab }: { tab: Tab }) {
 					initialScrollTop={hasPendingJump ? 0 : savedScroll}
 					onScrollPosition={chat ? (offset) => store.setScroll(`chat:${tab.key}`, offset) : undefined}
 				>
+					{finding ? <FindBar key={looked ?? ""} initial={looked} root={scroller} close={() => (setFinding(false), setLooked(undefined))} /> : null}
 					<QuoteJump tab={tab} root={scroller} />
 					<BookmarkJump tab={tab} root={scroller} />
 					<ChatScrollSync sent={sent} mode={scroll} checkpoint={checkpoint} />
 					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
 					{/* However short the pane, the thread keeps comfortable room above a card (`COMPOSER_QUESTION_CARD_SCROLL`). */}
 					<LightboxGalleryProvider>
-					<ChatScrollArea className="min-h-24 flex-1">
+					<ChatScrollArea className="@container-size min-h-24 flex-1">
 						<ChatScrollViewport ref={scroller}>
 							{/* The column of the conversation, under the head and above the input. */}
 							<ChatScrollContent className={TRANSCRIPT} aria-busy={tab.busy}>
@@ -2046,8 +2124,9 @@ export function Conversation({ tab }: { tab: Tab }) {
 					</LightboxGalleryProvider>
 				</ChatScrollProvider>
 			)}
-			<div className="flex min-h-0 flex-col px-4 pb-2">
-				<div className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-col gap-2">
+			{/* Let the whole stack scroll once the thread reaches its minimum, rather than squeezing the request or hiding Send. */}
+			<ScrollArea ref={dock} onInput={revealDraft} className="flex min-h-0 flex-col">
+				<ScrollContent className="relative mx-auto flex w-full max-w-200 flex-col gap-2 px-4 pb-2 [&_[data-slot=composer]_textarea:not([data-quote-reply-input])]:scroll-mb-20">
 					{/* Approvals, secret inputs, sign-in choices, and open questions share one collapsible inline rail above the composer. */}
 					<QuestionCardHost.Provider value={slot}>
 						{above === "dock" ? <ComposerDock tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
@@ -2066,8 +2145,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 					) : (
 						<StatusLine tab={tab} />
 					)}
-				</div>
-			</div>
+				</ScrollContent>
+			</ScrollArea>
 		</div>
 	);
 }

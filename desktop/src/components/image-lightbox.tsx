@@ -395,12 +395,14 @@ export function LightboxDialog({
 		setSpaceHeld(false);
 	}, [open, initialIndex, slides, items.length]);
 
-	// Keep active filmstrip thumbnail scrolled into view when navigating.
-	useEffect(() => {
-		if (!open || !isSlideshow) return;
+	// The dialog portal can mount after the first render. Reveal the initial slide and keyboard
+	// focus immediately; only animate when following a change elsewhere in the gallery.
+	useLayoutEffect(() => {
+		if (!open || !isSlideshow || !viewportEl) return;
 		const el = thumbRefs.current.get(safeIndex);
-		el?.scrollIntoView?.({ behavior: "smooth", block: "nearest", inline: "center" });
-	}, [open, isSlideshow, safeIndex]);
+		const animate = slideDir && el !== document.activeElement && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+		el?.scrollIntoView({ behavior: animate ? "smooth" : "instant", block: "nearest", inline: "center" });
+	}, [open, isSlideshow, viewportEl, safeIndex, slideDir]);
 
 	const flushCamera = useCallback(() => {
 		rafRef.current = 0;
@@ -583,7 +585,10 @@ export function LightboxDialog({
 			if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
 				return;
 			}
+			// This listener runs in capture, before Base UI's roving focus and native button activation.
+			if (e.code === "Space" && target?.closest("button")) return;
 			if (isSlideshow && !e.metaKey && !e.ctrlKey) {
+				if (target?.closest('[data-slot="toggle-group"], [role="tablist"]') && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
 				if (e.key === "ArrowLeft") {
 					e.preventDefault();
 					e.stopPropagation();
@@ -666,6 +671,7 @@ export function LightboxDialog({
 
 	const onStagePointerDown: React.PointerEventHandler<HTMLDivElement> = (e) => {
 		if (e.pointerType === "mouse" && e.button !== 0) return;
+		e.currentTarget.focus({ preventScroll: true });
 		activePointersRef.current.add(e.pointerId);
 		// Second touch finger starting a pinch cancels any single-finger drag/draw/swipe cleanly.
 		if (activePointersRef.current.size > 1) {
@@ -987,6 +993,7 @@ export function LightboxDialog({
 				<div
 					ref={setViewportEl}
 					data-slot="lightbox-stage"
+					tabIndex={-1}
 					className={cn(
 						"relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-md select-none touch-none",
 						activeSurface ? "border bg-background" : "bg-muted/30",
@@ -1161,6 +1168,18 @@ export function LightboxDialog({
 															type="button"
 															role="tab"
 															aria-selected={isActive}
+															tabIndex={isActive ? 0 : -1}
+															onKeyDown={(e) => {
+																if (e.metaKey || e.ctrlKey || e.altKey) return;
+																const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+																	: e.key === "ArrowRight" ? idx + 1 : e.key === "ArrowLeft" ? idx - 1 : undefined;
+																if (next === undefined) return;
+																e.preventDefault();
+																e.stopPropagation();
+																const dest = clampSlideIndex(next, items.length);
+																goToSlide(dest);
+																thumbRefs.current.get(dest)?.focus({ preventScroll: true });
+															}}
 															aria-label={`${label} (${idx + 1} of ${items.length})`}
 															data-slot="lightbox-thumb"
 															data-active={isActive ? "" : undefined}
@@ -1218,14 +1237,8 @@ export function LightboxDialog({
 					</div>
 				) : null}
 
-				<DialogFooter
-					className={
-						showPalette
-							? "flex-col items-stretch gap-2.5 sm:flex-row sm:items-center sm:justify-between"
-							: "flex-row items-center justify-between sm:justify-between"
-					}
-				>
-					<div className="flex shrink-0 items-center justify-between gap-2 sm:justify-start">
+				<DialogFooter className="flex-row flex-wrap items-center justify-between gap-2.5 sm:justify-between">
+					<div className="flex max-w-full flex-wrap items-center justify-between gap-2 sm:justify-start">
 						<ToggleGroup
 							variant="outline"
 							size="sm"
@@ -1303,7 +1316,7 @@ export function LightboxDialog({
 
 					<div
 						className={cn(
-							"flex items-center gap-2 sm:flex-1 sm:justify-between",
+							"flex grow flex-wrap items-center gap-2 sm:justify-between",
 							annotations.length > 0 && !loadError ? "justify-between" : "justify-end",
 						)}
 					>

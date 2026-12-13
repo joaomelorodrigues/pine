@@ -43,7 +43,7 @@ import { api, bytesOf, media } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { DISK, store, type Tab } from "./model.ts";
 import { errText } from "./text.ts";
-import { FrameHeader } from "./design/frame-header.tsx";
+import { FrameHeader, FrameMenu } from "./design/frame-header.tsx";
 import { DesignInspector } from "./design/inspector.tsx";
 import { PendingPinPopover } from "./design/pending-pin.tsx";
 import { DesignToolbar } from "./design/toolbar.tsx";
@@ -265,7 +265,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const fileInputTargetRef = useRef<"current" | "new">("current");
-	const zoomReadoutRef = useRef<HTMLButtonElement>(null);
+	const zoomReadoutRef = useRef<HTMLSpanElement>(null);
+	const canvasSize = useRef({ width: 0, height: 0 });
 	const shieldRef = useRef<HTMLDivElement>(null);
 	const hoverBoxRef = useRef<HTMLDivElement>(null);
 	const hoverTagRef = useRef<HTMLDivElement>(null);
@@ -513,7 +514,21 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			box.style.transform = `translate3d(${sx}px, ${sy}px, 0)`;
 			box.style.width = `${sw}px`;
 			box.style.height = `${sh}px`;
-			if (tag) tag.textContent = data.label;
+			if (!tag) return;
+			const { width, height } = canvasSize.current;
+			tag.hidden = sx + sw <= 0 || sy + sh <= 0 || sx >= width || sy >= height;
+			if (tag.hidden) return;
+			const label = typeof data.label === "string" ? data.label : "";
+			const split = label.lastIndexOf(" · ");
+			const name = split < 0 ? label : label.slice(0, split);
+			const dimensions = split < 0 ? "" : label.slice(split);
+			if (tag.children[0].textContent !== name) tag.children[0].textContent = name;
+			if (tag.children[1].textContent !== dimensions) tag.children[1].textContent = dimensions;
+			const right = Math.min(width, c.x + (frame.x + frame.width) * c.zoom);
+			const left = Math.max(0, Math.min(sx, right - 108));
+			tag.style.left = `${left - sx - 2}px`;
+			tag.style.maxWidth = `${Math.min(width - left, Math.max(108, right - left))}px`;
+			tag.style.top = sy >= 24 ? "-26px" : `${Math.min(height - 20 - sy, sh + 4)}px`;
 		},
 		[],
 	);
@@ -529,9 +544,18 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		placeScreenBox(selectBoxRef.current, selectTagRef.current, sel, isPreview);
 		if (selectBoxRef.current) {
 			const canResize = Boolean(sel && !sel.dynamic && !sel.nodeId.startsWith("dyn") && modeRef.current === "select" && !inlineEditingRef.current);
-			const display = canResize ? "" : "none";
-			for (const h of handleElsRef.current) {
-				if (h && h.style.display !== display) h.style.display = display;
+			const w = (sel?.rect.width ?? 0) * cameraRef.current.zoom;
+			const h = (sel?.rect.height ?? 0) * cameraRef.current.zoom;
+			// The 2px border leaves four fewer pixels between opposite handle centres.
+			for (const handle of handleElsRef.current) {
+				if (!handle) continue;
+				const dir = handle.dataset.handle!;
+				const visible = w < 12 && h < 12 ? dir === "se"
+					: w < 12 ? dir === "n" || dir === "s"
+					: h < 12 ? dir === "e" || dir === "w"
+					: dir.length === 2 || (dir === "n" || dir === "s" ? w : h) >= 20;
+				const display = canResize && visible ? "" : "none";
+				if (handle.style.display !== display) handle.style.display = display;
 			}
 		}
 	}, [placeScreenBox]);
@@ -740,17 +764,14 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	// Cache the committed pair, not a snapshot taken before React runs the state updater.
 	useEffect(() => {
 		if (workspace && workspace.slug === activeSlug) {
-			setCachedWorkspaceView(cacheOwner, workspace.slug, { workspace, bundles, camera: { ...cameraRef.current } });
+			setCachedWorkspaceView(cacheOwner, workspace.slug, { workspace, bundles });
 		}
 	}, [cacheOwner, activeSlug, workspace, bundles]);
 
 	// Switch workspace cleanly when `tab.design.workspace` changes (with instant cache restore).
-	const lastFitKeyRef = useRef<string | undefined>(
-		initialCache?.workspace && initialCache?.camera && activeSlug ? `${agent}::${activeSlug}` : undefined,
-	);
+	const autoFit = useRef(!initialCache?.camera);
 
 	useLayoutEffect(() => {
-		const key = activeSlug ? `${agent}::${activeSlug}` : undefined;
 		const switched = openSlugRef.current !== activeSlug;
 		openSlugRef.current = activeSlug;
 		const cached = activeSlug ? getCachedWorkspaceView(cacheOwner, activeSlug) : undefined;
@@ -769,7 +790,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			setDismissedExtBanner(false);
 			setFrameKeys({});
 			setLoadError(undefined);
-			lastFitKeyRef.current = cached?.camera ? key : undefined;
+			autoFit.current = !cached?.camera;
 			if (cached?.camera) cameraRef.current = { ...cached.camera };
 			setWorkspace(cached?.workspace);
 			setBundles(cached?.bundles ?? {});
@@ -874,6 +895,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	// Camera helpers.
 	const setCamera = useCallback(
 		(nextZoom: number, nextPan: { x: number; y: number }, syncPaint = false) => {
+			if (!syncPaint) autoFit.current = false;
 			cameraRef.current = {
 				zoom: clampZoom(nextZoom, ZOOM_BOUNDS),
 				x: nextPan.x,
@@ -969,28 +991,19 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		[setCamera],
 	);
 
-	// Auto-fit synchronously BEFORE first paint when opening an uncached workspace (eliminates initial jump).
+	// Keep the canvas fitted while the split and script notice settle. A restored camera or a gesture takes precedence.
 	useLayoutEffect(() => {
-		if (!canvasEl || !workspace || !workspace.frames.length) return;
-		const key = `${agent}::${workspace.slug}`;
-		if (lastFitKeyRef.current === key) return;
-		if (canvasEl.clientWidth >= 40 && canvasEl.clientHeight >= 40) {
-			lastFitKeyRef.current = key;
-			liveFramesRef.current = workspace.frames.map((f) => ({ ...f }));
-			fitAllFrames(true);
-			return;
-		}
-		const ro = new ResizeObserver(() => {
-			if (canvasEl.clientWidth >= 40 && canvasEl.clientHeight >= 40 && lastFitKeyRef.current !== key) {
-				lastFitKeyRef.current = key;
-				liveFramesRef.current = workspace.frames.map((f) => ({ ...f }));
-				fitAllFrames(true);
-				ro.disconnect();
-			}
-		});
+		if (!canvasEl) return;
+		const resize = () => {
+			canvasSize.current = { width: canvasEl.clientWidth, height: canvasEl.clientHeight };
+			if (autoFit.current) fitAllFrames(true);
+			else schedulePaint(DIRTY_SELECTION | DIRTY_HOVER);
+		};
+		resize();
+		const ro = new ResizeObserver(resize);
 		ro.observe(canvasEl);
 		return () => ro.disconnect();
-	}, [agent, canvasEl, workspace, fitAllFrames]);
+	}, [canvasEl, workspace?.slug, fitAllFrames, schedulePaint]);
 
 	// Jump to & pulse an element when clicked in Composer chips or Notes tab.
 	useEffect(() => {
@@ -2303,6 +2316,15 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const onClearPins = useCallback(() => void store.clearDesignPins(tab), [tab]);
 	const onSendAllPins = useCallback(() => void store.submit(tab, "Apply these design annotations."), [tab]);
 
+	const frameActions = useMemo(() => ({
+		exporting,
+		onRename: renameFrame,
+		onDuplicate: duplicateFrame,
+		onExportFile: exportFrameFile,
+		onExportHtml: exportFrameHtml,
+		onDelete: setDeletingFrame,
+	}), [exporting, renameFrame, duplicateFrame, exportFrameFile, exportFrameHtml]);
+	const frameMenu = useMemo(() => activeFrame && <FrameMenu frame={activeFrame} {...frameActions} />, [activeFrame, frameActions]);
 	const acceptAttr = `.html,.htm,text/html,${DESIGN_IMAGE_RE.source ? "image/*" : "image/*"}`;
 
 	return (
@@ -2359,6 +2381,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				activeFrame={activeFrame}
 				mode={mode}
 				inspectorOpen={inspectorOpen}
+				inspectorWide={inspectorWide}
 				canUndo={Boolean(activeHistory?.past.length)}
 				canRedo={Boolean(activeHistory?.future.length)}
 				saving={saving}
@@ -2387,32 +2410,31 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			/>
 
 			{/* Main Area: Multi-Frame Canvas + Resizable Inspector (right when wide, below when narrow) */}
+			<div className="relative min-h-0 flex-1">
+			{pendingPin ? (
+				<PendingPinPopover
+					pendingPin={pendingPin}
+					onCancel={onCancelPendingPin}
+					onSave={savePendingPin}
+				/>
+			) : null}
 			<ResizablePanelGroup
 				orientation={inspectorWide ? "horizontal" : "vertical"}
-				className="min-h-0 flex-1 [&:has([data-separator=active])_iframe]:pointer-events-none"
+				className="min-h-0 [&:has([data-separator=active])_iframe]:pointer-events-none"
 				onLayoutChanged={(layout, meta) => meta.isUserInteraction && keepInspectorSize(layout)}
 			>
 				<ResizablePanel id="design-canvas-panel" minSize={160} className="relative flex min-h-0 min-w-0 flex-col overflow-hidden bg-muted/35">
 					{/* Floating External Scripts Notice */}
 					{workspace && allExternalScripts.length > 0 && !dismissedExtBanner ? (
-						<div className="flex flex-none items-center gap-2 border-b border-line-soft bg-amber-500/10 px-3 py-1.5 text-xs text-foreground">
-							<ShieldAlertIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-							<span className="min-w-0 flex-1 truncate">
+						<div className="flex flex-none items-center gap-2 border-b border-line-soft bg-warn-soft px-3 py-1.5 text-xs">
+							<ShieldAlertIcon className="size-3.5 shrink-0 text-warn" />
+							<span className="min-w-0 flex-1">
 								External scripts blocked by sandbox ({allExternalScripts.length}). Bundle scripts locally for offline preview.
 							</span>
 							<Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => setDismissedExtBanner(true)}>
 								<XIcon />
 							</Button>
 						</div>
-					) : null}
-
-					{/* Pending Pin Popover */}
-					{pendingPin ? (
-						<PendingPinPopover
-							pendingPin={pendingPin}
-							onCancel={onCancelPendingPin}
-							onSave={savePendingPin}
-						/>
 					) : null}
 
 					{!activeSlug ? (
@@ -2553,16 +2575,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 									key={`hdr:${f.file}`}
 									frame={f}
 									focused={f.file === resolvedActiveFile}
-									exporting={exporting}
+									{...frameActions}
 									setHeaderEl={setHeaderEl}
 									onPointerDown={onFrameHeaderPointerDown}
 									onPointerMove={onFrameHeaderPointerMove}
 									onPointerUp={onFrameHeaderPointerUp}
-									onRename={renameFrame}
-									onDuplicate={duplicateFrame}
-									onExportFile={exportFrameFile}
-									onExportHtml={exportFrameHtml}
-									onDelete={setDeletingFrame}
 								/>
 							))}
 
@@ -2575,8 +2592,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 								>
 									<div
 										ref={hoverTagRef}
-										className="pointer-events-none absolute -top-5 left-0 rounded bg-sky-600 px-1.5 py-0.5 font-mono text-[11px] leading-tight font-semibold whitespace-nowrap text-white shadow-xs"
-									/>
+										className="pointer-events-none absolute flex w-max overflow-hidden rounded bg-sky-600 px-1.5 py-0.5 font-mono text-[11px] leading-tight font-semibold whitespace-pre text-white shadow-xs"
+									><span className="truncate" /><span className="shrink-0" /></div>
 								</div>
 
 								<div
@@ -2586,8 +2603,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 								>
 									<div
 										ref={selectTagRef}
-										className="pointer-events-none absolute -top-6 -left-0.5 rounded bg-blue-600 px-1.5 py-0.5 font-mono text-[11px] leading-tight font-semibold whitespace-nowrap text-white shadow-xs"
-									/>
+										className="pointer-events-none absolute flex w-max overflow-hidden rounded bg-blue-600 px-1.5 py-0.5 font-mono text-[11px] leading-tight font-semibold whitespace-pre text-white shadow-xs"
+									><span className="truncate" /><span className="shrink-0" /></div>
 									{mode === "select" && !inlineEditing
 										? RESIZE_HANDLES.map((h, i) => (
 												<div
@@ -2610,7 +2627,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 										: null}
 								</div>
 
-								{workspacePins.map((pin, idx) => (
+								{mode !== "preview" && workspacePins.map((pin, idx) => (
 									<button
 										key={pin.id}
 										type="button"
@@ -2636,7 +2653,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				</ResizablePanel>
 
 				{/* Resizable Inspector Panel (right on wide viewports, bottom on narrow viewports) */}
-				{inspectorOpen && workspace ? (
+				{inspectorOpen && activeFrame ? (
 					<>
 						<ResizableHandle
 							key={inspectorWide ? "handle-right" : "handle-below"}
@@ -2669,6 +2686,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 								onTabChange={setInspectorTab}
 								activeFile={resolvedActiveFile}
 								activeFrame={activeFrame}
+								frameMenu={frameMenu}
 								activeParsed={activeParsed}
 								activeTokens={activeTokens}
 								selection={selection}
@@ -2692,6 +2710,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					</>
 				) : null}
 			</ResizablePanelGroup>
+			</div>
 
 			<ConfirmDialog
 				open={deletingWorkspace}

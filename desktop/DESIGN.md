@@ -1,12 +1,19 @@
 # Designing pine's page
 
-pine's page (the Pine app, the web client and the mobile app draw the same `src/`) is stock shadcn
-on Base UI with Tailwind v4, in the style `components.json` names. The shadcn skill says how shadcn
-works; this file says how pine holds to it. Read the skill (`.agents/skills/shadcn/SKILL.md` and
-its `rules/`), then this, before you change `src/` and when you review such a change, and hold
-the change to both.
+The Pine app, web client and mobile app draw the same `src/`. Use stock shadcn Base Nova on
+Base UI, Tailwind v4 and Lucide. Before changing or reviewing the page, read the shadcn skill
+(`.agents/skills/shadcn/SKILL.md` and its `rules/`), then this guide. The skill explains shadcn.
+This guide sets the rules for Pine.
 
-Where a rule is easy to get wrong, an example illustrates it; it is not the code of any page.
+**These rules apply to every change to the page.** Match the control that does the same job in
+the same amount of room. A 24px file row and a 32px conversation row are both right. Two different
+sizes of Close in the same strip aren't. Start with stock, then apply the shared rules and the
+specific rule for that surface. If a story, an audit or a nearby screen disagrees, flag the
+mismatch. Don't copy it. The examples illustrate the rules; they aren't page code.
+
+[Scale and states](#scale-and-states) · [Controls](#controls) · [Menus and overlays](#menus-and-overlays) · [Review](#before-approval)
+
+[Window](#window-and-side-bar) · [Files](#files-editor-and-terminal) · [Reading](#conversation-and-reading) · [Writing](#composer-and-footer) · [Requests](#questions-approvals-and-setup) · [Settings](#settings-and-manual) · [Work](#work-panes) · [Browser and Design](#browser-and-design)
 
 ## Stock is the design
 
@@ -108,8 +115,9 @@ tokens, and what no `className` can reach. A look belongs in the markup.
 
 **Every hand reaches it.** What the pointer can do, the keyboard can do: a control of your own is
 the stock part that brings the keyboard with it (a `Button`, `Tabs`, a `Collapsible`, a link), and
-shows focus with the stock ring, never one of its own. What appears on hover also appears on
-keyboard focus, and is always shown where there is no hover (a narrow, touch screen).
+shows keyboard focus with the [shared focus edge](#colour-and-interaction). Actions that appear
+on hover also appear on keyboard focus. Keep them visible without hover, even on a wide touch
+screen. A hint isn't a substitute for an accessible name or a way to open the details.
 
 ```tsx
 // Do: a stock part, which brings the keyboard and the focus ring with it.
@@ -164,26 +172,17 @@ header — `src/index.css` widens it to `scroll-fade` (top and bottom) without m
 badge does not raise the line it sits on, a button that loses its label stays a button, a field's
 text keeps the form's font, items in a row stay apart enough to read as several.
 
-**Quiet over busy.** Nothing draws attention it has not earned: no focus ring where focus is
-always, no glow rings or background-colored cutout halos (keyboard focus uses a crisp 1px border or
-ring in `--ring`, invalid fields use `border-destructive`, and avatars keep their crisp 1px border
-without `ring-background` / `ring-card` halos, all enforced in `src/index.css` so stock
-`components/ui/` stays untouched), no
-solid accent-filled badges shouting beside titles or log lines (badges sit on `--secondary` with
-`--primary` or `--muted-foreground` text like the sidebar's `merged` pill, keeping `StatusMark`'s
-unread dot solid), and what runs all the time costs nearly nothing to draw
-(a stepped fade rather than a shimmer that repaints every frame: measure it).
+**Quiet over busy.** Use the [shared states](#colour-and-interaction) and [quiet badges](#fields-cards-and-small-parts).
+No glow or background-coloured cutout rings. What runs all the time should cost nearly nothing
+to draw: prefer a stepped fade to a shimmer that repaints every frame. Measure it.
 
 **Content is not chrome.** The theme colours the app, not what the app shows: a QR code, a web
 page or a picture keeps its own colours.
 
-**One menu look everywhere.** Every menu — dropdowns, right-click context menus (drawn by the page
-in `src/components/page-menu.tsx`, never native OS popups), selects, comboboxes, and searchable
-command pickers — shares the same comfortable spacing (`p-1.5` outer frame, `px-2.5 py-1.5` items
-with `gap-2`, `my-1.5` separators) and the same theme colors (`--popover` surface, neutral gray
-`--accent` highlight, keeping semantic colors such as `--destructive` only where an action calls
-for them). This is enforced on menu `data-slot`s in `src/index.css` so stock `components/ui/` stays
-untouched.
+**One menu look everywhere.** The page draws its own right-click menus (`src/components/page-menu.tsx`),
+not native OS popups. Use the [same rows and highlights](#menus-and-overlays) in dropdowns,
+context menus, selects, comboboxes and searchable pickers. `src/index.css` matches the rendered
+slots, groups and roles, including custom triggers.
 
 ## A control means one thing
 
@@ -198,19 +197,19 @@ changes them everywhere at once.
 |---|---|
 | A click on a line with a chevron (an agent, a folder, a worktree, a group, a title) | It folds what is under it. It never opens or starts anything |
 | An agent with only its own conversation | One line, without a chevron: there is nothing to fold, so the line is that conversation and a click opens it |
-| A click on a row | It opens that conversation, or that automation |
-| A plus | A new conversation draft in that place: with that agent, in that group, or in that folder (in a git repository, defaults to a worktree per Settings > General and switches between Local and Worktree right in the draft's footer bar; never "add to") |
+| A click on a row | It opens that conversation, task, board or automation. While searching, show matching groups unfolded without a fold button. Don't change the saved folds. |
+| A conversation Plus | Opens an editable draft in that place. Preserve the agent, group and folder where specified. A folder can ask for an agent first. In a repository, take the default from Settings → General and offer Local/Worktree in the footer. Name the actual destination in the hint. |
 | More (`⋯`), shown with the pointer or the keyboard on a line or a row | That thing's menu, and the same menu as its right click. Nothing is reachable by right click alone |
 | A thing's menu | The same wherever the thing shows (an agent on its line, in the picker, as the picker), and never missing in one grouping or scope |
 | A star | Pinned by the owner. Nothing else carries one |
-| A click with ⌘ (Ctrl), with Shift | Selects: one more or one less; everything from the row the owner is on to this one. What is selected has one menu and one bar, for all of it |
+| ⌘-click (Ctrl-click), Shift-click | Toggle one eligible row or select a range. The menu's Select follows the same eligibility. One menu serves the selection. Its bar replaces the toolbar without shifting the rows. |
 | A drag (a conversation, the selection, a group by its line) | Moves what is held to where it is dropped: into a group, out of one, onto Pinned, to another agent (which asks first). A place that takes it shows the stock ring while it is over it, the list scrolls along at its edges, and what a drag does the menu does too |
 | The tab in front | The side bar shows it: its agent, its row unfolded, highlighted and in sight. The list never moves for what is already in sight, nor under a click in the list itself |
 | Pinned, the first section | The pinned conversations, in every grouping, in a recessed collapsible drop well (appearing on drag when empty). By default a way to them while the list below stays complete; its `Only here` switch hides pinned conversations from the list below |
 | With whom something is started, where the place does not say | Opens the unified draft screen (defaulting to the one agent shown, else the active agent or main, switchable on the empty screen before sending) or the automation form dialog directly with its agent selector inside |
 | An option of a menu | Offered only where it does something: no way to group by what there is one of |
 | How the list is shown (the agents shown, grouping, order, filters), a fold, a pin, a name the owner gave | Kept with the window: the side bar comes back as it was left. What is not at its default lights the menu's button, and Reset to defaults undoes it |
-| The order (Sort by) | One for the whole list, in every grouping. Nothing has an order of its own |
+| The order (Sort by) | One for the whole list, in every grouping. In `C/view-menu`, reorder checked levels by drag or Alt+↑/↓. Keep the held row opaque, mark the destination and preserve checks. Escape cancels a drag. |
 
 ## Explicit over clever
 
@@ -231,3 +230,294 @@ the owner put it, and follows three tests:
 Stock wins, unless one of the reasons above covers the request. Build the stock version and name
 the gap in your answer: what was asked, what stock does instead, what departing would cost. When
 the owner chooses to depart, the change says which reason it follows, or adds a reason here.
+
+## Scale and states
+
+**Use the named size, not a class that forces the measurement.** Values are CSS pixels at 100%
+zoom, borders included. Padding is **horizontal/vertical**, type **size/line height**, `r` radius.
+A wrapping row can grow. `@` means **container width**. Unprefixed breakpoints refer to the
+viewport. Paths start in `desktop/src/`; `C/` means `components/`.
+
+| Who owns it | What to change there |
+|---|---|
+| `components.json`, `C/ui/` | Base Nova on Base UI, Lucide. Registry variants, sizes and keyboard behaviour. No hand edits. |
+| `index.css`, `theme.ts`, repo `src/theme-colors.ts` | Daemon roles → `cleanLook` / `applyLook` → root tokens. Fix shared focus, menus and badges once in CSS, not per caller. |
+| Page or `C/` composition | Layout, names and state. Use Base UI `render` on the real trigger. Keep the stock `data-slot`. If replaced, check the **rendered** slot, group and state attributes. |
+| Editor, terminal, browser and frames | Pine owns the frame, not the content. CodeMirror, xterm and Shiki use theme roles. Leave OS window buttons, system menus and native file dialogs to the platform. |
+
+### Type, space and edges
+
+| Use | Size and spacing |
+|---|---|
+| Root and chrome | Root 16/24. `--font-sans` (system, SF Pro Text, Inter, Segoe UI), `text-sm` 14/20. Secondary `text-xs` 12/16. Regular 400, labels and actions 500, page headings 600. Use tabular figures for counts and times. |
+| Reading and writing | `text-read` 15/24.375 (1.625) for prose. Draft and reply 15/20.625 (1.375). Ordinary editable fields 14/20. Below `md` (768 **viewport**) editable text is 16/24, draft and reply 16/22. This includes searches inside pickers and inspectors. It doesn't enlarge code, terminal cells, buttons or Select labels. |
+| Code | `--font-mono` (ui-monospace, SF Mono, JetBrains Mono, Menlo, Consolas). Values, paths, shortcuts where specified, code and logs. Keep surrounding labels in sans. See the panel and transcript rows for different leading. |
+| Space | Tailwind step 1 = 4px. Rules 1, neighbours 2, toolbar 4, compact groups 6, controls 8, row insets 10–12, card 16, field groups 20, sections 24, reading gutters 28–40. Specific rows below take precedence. |
+| Corners | `--radius` 10. `sm/md/lg/xl/2xl/3xl/4xl` = 6/8/10/14/18/22/26. Typical: key 6, compact action or menu row 8, input or popup 10, pane or card 14, toast 18. Round avatars, dots, switch ends and the composer's Attach and Send/Stop. Joined edges are square. |
+| Lines and depth | `border`, `input` or `line-soft` 1. Stock card and portal shadows. No hover elevation, local `dark:` colours or per-popup stacking fixes. Portals must clear sheets and native drag regions. |
+
+### Colour and interaction
+
+Read each pair as **surface → ink**. Use `background → foreground`, `card → card-foreground`,
+`popover → popover-foreground`, `secondary → secondary-foreground`. `muted` is recessed;
+`muted-foreground` is readable secondary text. `sidebar → sidebar-foreground` is the frame.
+`primary → primary-foreground` is the filled action. `warn` on `warn-soft`, `destructive`, `info`,
+`add`, `del` and `merged` carry meaning. Keep the word, sign, icon or check that says which.
+
+Use the shared styles, not raw theme swatches. `theme.ts` derives `--primary-ink`, `--danger-ink`,
+`--hunk-ink` and `--on-warn` for their actual fills. `index.css` supplies `--control-hover`,
+`--control-open`, `--control-press` and `--control-edge`. Don't change the editor palette or
+hard-code light and dark colours to fix one button.
+
+| State | What must be visible |
+|---|---|
+| At rest | Don't use `faint` for instructions, paths, destinations, errors or times. Check contrast on the actual surface, including translucent windows. Aim for 4.5:1 for ordinary text, 3:1 for a necessary boundary or state mark, not every divider or wash. |
+| Hover / pointer down | Only actionable rows respond. Neutral hover (`accent → accent-foreground` in menus), stronger momentary `press`, no movement. Keep variant ink legible. |
+| Open / on / current | Mark the open trigger. A persistent choice needs a mark, edge or distinct fill and ink after the pointer leaves. Hovering its neighbour mustn't suggest a second selection. Distinguish current, selected and focused. |
+| Keyboard | One complete 1px `--ring` edge on `:focus-visible`. Use the field border, an inset on flush rows and joined controls, or the unmasked frame when its viewport has focus. An invalid field keeps its destructive border and adds a separate focus outline. Nested fields and actions get their own edge. |
+| Disabled / busy / invalid | Native, ARIA and Base UI disabled states agree. Dim once (normally 50%). No hover, press or activation. Keep busy width stable. Pair `data-disabled` or `data-invalid` on `Field` with `disabled` or `aria-invalid` on the control. Explain the error beside it. Preserve focus and the destructive edge. |
+| Touch and keys | Give icon actions a name and normally at least a 24×24 target. A 16px glyph isn't a target. Keep stock label and hit extensions for small controls. Adjacent hit areas never overlap. Reveal actions on focus and without hover, even on a wide touch screen. Invisible actions don't take taps. No nested buttons or two actions from one click. |
+| Waiting and motion | First load: `Skeleton` r8 at the final size (shared delay 300ms, visible by 450ms). Refresh in place only for the same subject, query and scope. Distinguish empty, no matches, failure and work in progress. `Pulse` 8 for ongoing work, `Spinner` 16 for a pending action. Under reduced motion, stop travel, pulse and spin. Keep the working badge hollow and the queued badge solid. |
+
+### What the shared styles match
+
+- Keep `group/button`, `group/toggle` and `group/tabs-list` with their real roles. A toggle uses
+  `aria-pressed`; a popup trigger uses `aria-haspopup` with `aria-expanded` or `data-popup-open`.
+  A tooltip alone doesn't count. `aria-disabled` changes the paint, not the event handler. Guard
+  activation if native `disabled` isn't available.
+- Use a button or link for an actionable `Item`. A plain interactive row can use `data-action-row`
+  for shared hover, press and focus. Keep static Items, facts and feed lines quiet. Preserve
+  `data-sidebar`, `data-active` and `data-picked` on side bar rows. The subscribed agent's
+  `agent-line` button sits directly inside `group/menu-button`.
+- Keep the input or textarea directly in `group/input-group` (the draft allows one wrapper).
+  A nested reply gets its own group. A disabled add-on doesn't dim the editor. Keep the native
+  input directly inside `group/questionnaire-choice`. Give `group/attachment` a direct button
+  or link for its face, separate from Remove. Match the rendered DOM after `render` or a `data-slot` change.
+
+## Controls
+
+### Buttons, groups and navigation
+
+`Button` has no vertical padding to add. Centre the contents. Use `data-icon="inline-start"` or
+`inline-end` beside a label; the component sets that side's inset and sizes the Lucide icon.
+`C/bots-icon` for All agents follows Lucide's 24-unit view box, stroke 2 and round caps and joins.
+
+| Size / square peer | Height | Type | Side / icon side | Gap | Inline / lone icon | r | Where |
+|---|---:|---|---|---:|---|---:|---|
+| `xs` / `icon-xs` | 24 | 12/16 | 8 / 6 | 4 | 12 / 12 | 8 | Inline, row tools, Copy, panel Close, message and footer actions |
+| `sm` / `icon-sm` | 28 | 12.8/18.29 | 10 / 6 | 4 | 14 / 16 | 8 | Compact decisions, row actions, title bar tools |
+| default / `icon` | 32 | 14/20 | 10 / 8 | 6 | 16 / 16 | 10 | Forms, dialog actions, main toolbar |
+| `lg` / `icon-lg` | 36 | 14/20 | 10 / 8 | 6 | 16 / 16 | 10 | Stock large option, not the page default |
+
+| Job | Use |
+|---|---|
+| Finish | Filled default for the one action that completes the task: Submit, Save changes, Restart to update, Allow. Don't add another competing primary. |
+| Open, add, change, show | `outline`, with the stock border and neutral hover. `secondary` is a quiet filled alternative on the raised surface. `link` uses primary ink and underlines on hover. |
+| Back, discard, tools | `ghost`, clear at rest. Remove on a row can ask first. `destructive` uses danger ink on its soft wash for the final removal or an explicit Deny. Keep Cancel separate. |
+| Related commands | `ButtonGroup`: join matching sizes with a single seam, no inside radii, r10 outer ends even on compact pairs. Leave 8 between groups. Don't join unrelated actions to save space. |
+| Choice within a view | `Toggle` default 32, `sm` 28, `lg` 36 (height and minimum width), gap 4. `ToggleGroup` usually `outline sm`: spaced 8 apart, sides 10, r8. Joined (`spacing={0}`): sides 8, r10 ends. Preview/Edit and change ranges are spaced; reasoning, Local/Worktree, Details/JSON and drawing tools are joined. Keep the pressed mark when focus moves. |
+| Switch panels | `Tabs` gap 8, `TabsList` 32 high, inset 3, default r10 on muted. Trigger 25 high, 6/2, gap 6, r8, 14/20 medium, icon 16. Filled current tab for a dock or mode; `line` list transparent, gap 4, current underline 2. Leave room below the **list** (6 in a scrolling strip); don't squeeze the trigger. |
+| Path or hierarchy | `Breadcrumb` 14/20, gap 6, item gap 4. The last crumb identifies the open item. `Collapsible` takes the host row's size. Chevron and expanded state agree. No disclosure if there's nothing to open. |
+
+### Fields, cards and small parts
+
+| Part | Box and use |
+|---|---|
+| `FieldGroup` / `FieldSet` / `Field` | Gaps 20 / 16 / 8. Group related checks with a legend. `FieldContent` gap 2. Standalone `Label` 14/14, `FieldLabel` 14/19.25 medium, description 14/21. Link label and control even with a prefix, unit or hidden label. Keep the stock separator's 1px rule in its 20px slot. |
+| `Input` / `Textarea` / `Select` | Input 32, 10/4; textarea min 64, 10/8. Both r10, 1px edge. Select 32 r10 (`sm` 28 r8), start 10, end 8, gap 6. Use `items` and `SelectGroup`; `Combobox` for searchable options. |
+| `InputGroup` | 32, r10, auto height for textarea or block add-ons. Use `InputGroupInput` or `InputGroupTextarea`. Inline add-on: outer inset 8, vertical 6, gap 8, adjoining field inset 6. Block sides 10. `InputGroupButton` is different: ghost `xs` 24, sides 6, 14/20, gap 4, r7; `icon-xs` 24 with 16 icon, `icon-sm` **32**, not 28. |
+| Search | Same 32 group and focus in Files, Find, Settings, Manual, Events, side bar and pickers. Reserve navigation and one Clear. Favour the query over hints. Keep caret, count and disabled directions visible. |
+| `Checkbox`, `Switch`, `Slider`, `Progress` | Checkbox 16, r4, check 14. Switch for a setting: 32×18.4, thumb 16; small 24×14, thumb 12. Off must still show the track or box. Checked shows a check or moved thumb on primary. Slider track 4, thumb 12. Progress track 4, label gap 12. |
+| `Card` | r14, padding and gap 16 (`sm` 12), header gap 4, title 16/22 medium (`sm` 14/19.25). Don't double the inset. |
+| `Item` | r10, plain, outline or muted. Default and `sm` 12/10, gap 10; `xs` 10/8, gap 8, flush inside a menu. `ItemGroup` gaps 16/10/8 respectively. Title 14/19.25 medium, description 14/21 or 12/18 compact; actions gap 8. Only interactive Items take focus and press. |
+| `Alert` / `Empty` | Alert r10, 10/8, gap 2, icon 16 with gap 8. Actions wider than the 72 reserve need their own column or line. Empty r14, padding 24, gap 16, icon box 32, title 14/20, description 14/22.75, header/content ≤384, gaps 8/10. Wrap actions and errors. |
+| `Badge` / `C/agent-facts` | 20 high, 8/2, gap 4, r26, 12/16 medium, icon 12. Default and secondary use `secondary` with `--primary-ink` and `muted-foreground` respectively. Outline uses a soft line and muted ink; values inside `b` use foreground at 500. Keep Git and subscription colours. Only `StatusMark`'s unread dot gets solid primary. Dense counts may use 16–18 and 10–11px type. |
+| `Kbd` | Min 20×20, sides 4, gap 4, r6, 12/16. Inherit button ink on a 16% wash. Use only for keys, not times. Keep key sequences together. |
+| `Avatar` / `StatusMark` | `AgentAvatar` 16/24/32/40, same-size fallback and skeleton. Fit whole initials or emoji. One 1px edge. Status slot 16: wait or failure 16, queued clock 14, working or unread dot 8. Don't move the title when status changes. |
+| `ScrollArea` / `Resizable` / `Separator` | Bar 10, padding 1. Reveal a draggable thumb on hover without a wheel step. The empty track passes clicks through. `C/scroll-content` lets the inner column shrink. Splitter line 1, stock hit strip 4, optional grip 4×24. Side bar and dock show a 2px line on hover, stronger on drag. Keep arrow keys and double-click reset where offered. Separator 1. |
+
+## Menus and overlays
+
+| Part | Geometry and constraints |
+|---|---|
+| All menu families | `DropdownMenu`, `ContextMenu`, `Select`, `Combobox`, `Command`: popup r10, frame 6, groups flush and 6 apart. Rows r8 **also inside dialogs**, 10/6, gap 8, icon 16, 14/20 (32 high). A 24 avatar makes 36. Label 12/16 (28 high). Separators 1 with 6 above/below and −6 at the sides (0 in Command). |
+| Choice and highlight | Inset rows start at 32. Reserve 36 at the checked edge, indicator 10 from the end. Use Groups. A moving neutral highlight is not a check. Keep danger ink and its own soft highlight. Put the distinguishing part of a long name or consequence on another line, not behind an indicator or shortcut. |
+| Anchors | Dropdown offset 4, min width 128; context min 144. `C/page-menu` (anchored dropdown) and `C/tab-menu` (context) min 192; page submenus min 176. Select offset 4, min 144; combo offset 6, list ≤252. Fit the available side even if the preferred width won't fit. |
+| `Palette` / `PickDialog` | `Command` search 32 with 6 below, list ≤288, empty vertical padding 24. From 640, cap width at 576. Use `command-dialog-fit` only for a direct Command with one search, no preview or footer, no extra inset or vertical translation. It starts a third of the way down when it fits. For irreversible choices use `AlertDialog` and show each consequence under its action. |
+| `ShareDialog` and anchored pickers | Subtract search, preview, footer and margins **before** capping the list. Scroll the actual viewport. Share caps at 512 from 640, inset 0 around Command, preview ≤`min(15rem, 32dvh)`. Wrap the caption and expose the destination. Keep the current check distinct from the moving highlight. On touch, don't open the keyboard just to show the choices. |
+| `Popover` / `HoverCard` / `Tooltip` | Default offset 4. Popover 288, padding and gap 10; hover card 256, padding 10; r10. Tooltip ≤320, 12/6, gap 6, r8, 12/16, opaque inverse ink. Break long tokens. Keep hints clear of text and nearby actions even when they flip. Check the first click with the hint open, then Escape. `C/hover-tooltip` is for pointers with hover. Provide important details on touch too. |
+| `Dialog` / `AlertDialog` | r14, padding and gap 16, header gaps 8 / 6, titles 16/16 and 16/24 medium, body 14/20. Dialog Close 28 inset 8. Footer padding 16, gap 8. Default actions stack below 640; small alert footers keep two columns. Allow 16 at window edges. Dialog usually ≤384 from 640; AlertDialog ≤320 then ≤384 (`sm` stays 320). Give each a Title. |
+| Confirmations and forms | Use `C/confirm-dialog` across files, Trash, settings, boards and Design. Wrap the **full** target, scope and consequences, including names without spaces. Focus Cancel first for destructive confirmation. Keep both actions reachable. Cap height at `100dvh - 2rem`. Let the body scroll first, then the whole dialog if the fixed parts won't fit. Preserve dismissal rules and return focus to the trigger. |
+| `Sheet` / `C/side-sheet` | Stock side sheet 75%, cap 384 from 640. Pine's right panel takes full width, cap 576 from 640, no extra padding or gap. Same content as its docked peer. No double Close. On macOS below 640 use `pl-window-buttons`. From 640 subtract the exposed window width from the native left inset, keeping at least 8px of padding (12 for View). At 640 with a 92px inset, that's 28px plus the border. On Windows and Linux use `pr-window-controls`. |
+| `Toast` | Bottom 16, right 16 from 640, centred with ≥16 either side below. Width ≤384, r18, padding 16, gap 12. Wrap before Close 28. The shared viewport sits above sheets (51 vs 50). Check F6, Tab, dismissal and focus return. Keep the page behind a modal inert. |
+
+## Window and side bar
+
+The window doesn't scroll. Give the flexible child `min-w-0` or `min-h-0` through the whole chain.
+Reserve fixed actions, let optional detail go first, then wrap a group or use the existing sheet.
+Never shrink every control to rescue one row. A wider window can give a pane **less** room.
+Measure the pane. Scroll a strip, code or table locally.
+
+### Revealing tabs
+
+Use `hooks/use-tab-strip` for Code, instruction files, Settings, Attention, Browser and the Design
+inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same rules apply:
+
+- On open, resize or a change of selection, show the selected tab even if a shortcut left focus
+  on the old one. In the dock, do the same after reordering. Follow a new keyboard focus without
+  changing when the tab activates. Don't steal focus. A growing badge shouldn't hide the focused
+  tab or undo a deliberate scroll.
+- Keep the target still from pointer down through release, even if the tab activates on press.
+  Ignore pointer focus. Wait for release or cancellation before scrolling to the new selection.
+- Move only the strip. Include the count, underline and any sibling Close. Allow 3px at each end
+  of a plain strip, 12% up to 40 in fading panel strips and 3–8 in the dock.
+
+### Window layout
+
+| Part and source | Rule |
+|---|---|
+| Window (`App`, `dock.ts`, `electron/main.ts` in `desktop/`) | Native default 1280×820, minimum 440×480. Outer gutter and split gap 6, panes r14 with 1px border. Below 1024 use one strip and sheets. From 1024 up, a split still has to fit. Preserve the saved tree and mounted conversations. |
+| `App:DockArea` | Aim for 420 wide per group, allow down to 22rem (352) in a split. Budget 18rem of content plus a 3rem bar per stacked group (336 total). Count gaps, gutters and the side bar. The top right group needs 18rem clear of native captions for chats, 15rem for panes alone. Fall back to one strip if needed. Dock Attention only if the groups still fit. At 1024 two groups can have 365.5 each behind a 576 sheet. |
+| Title and group bars | Top 48, top/bottom padding 10/6, centre y26. Internal bar 36, gap 4. Use `pl-window-buttons` / `pr-window-controls` (min 8). Local drag space: 48 between groups, 64 at end (40 below 640). Actions no-drag. Split band 48. Show/Hide side bar, bell and Menu 28; tab picker and New 24. |
+| Dock tabs | List 32, inset 3, gap 4. Tabs normally 112–220 wide, down to 96 in a tight scrolling strip. A lone tab can shrink further. Padding 4/2, gap 8 (2/2 and 4 below @320 title), avatar/status slot 20. Close 24, glyph 12. Shorten the title first. Mark the group receiving commands separately from each group's selected tab. Keep the 4px insertion mark visible at either end. Tab picker 288; window menu min 208. Check visible panels, not hidden tabs. |
+| Side bar (`App`, `sidebar/header`, `C/lens-bar`) | Width 280 (240–460), sheet below 768. Sides 8. Toolbar 32, gap 2, joined 48×32 lens and flexible scope, Search/New/View 32. Lens menu min 240, View min 224. In side bar search, Escape clears the query, then closes and returns focus. |
+| Hide hint | Focus Hide first when the side bar opens as a sheet. With no activity, put the hint on the left. Shorten it to Hide in a column with less than 180px of header content. With activity, show the short hint on the right in a macOS sheet and omit it elsewhere. Keep the accessible name. |
+| Activity hints (`C/activity-row` in the side bar) | For one agent, put the hint to the left if it's at most 44px high and the activity row has room for its width, a 4px gap and the 32px button. If it doesn't fit, or for multiple agents including `+N`, use the space past Hide on the right of a macOS sheet. Wrap at `min(20rem, 25vw - 6px)`. Elsewhere, place the fallback hint 48px below the trigger to clear the toolbar and let clicks pass through to the list. |
+| `C/agent-picker` | Match the trigger, min 224, or 208 wide for a custom trigger. Agent list normally ≤288 high. In short menus with extra commands, keep search fixed and scroll actions with agents. Below @44 in the avatar stack show a count. Below @180 scope show a pause mark instead of the pill; keep Resume in the menu. Shift+F10 opens the highlighted agent's menu without toggling its checkbox. |
+| Rows (`sidebar/rows`, `section`, `rails.ts`, `git`) | `SidebarMenuButton` 32, padding and gap 8, r8, leading slot 16, time 12/16. Subtask 28. Keep identity and title before optional Git, time and progress. More and New have separate 24 targets. In mixed lists without hover, move the avatar to the leading slot so More doesn't hide identity. Rename 28, sides 6, keep the text start. Use the same grid for Work and Automations. Keep progress counts intact. |
+| Nesting and pinning | `rails.ts`: 1px rails, folder/agent child offsets 20.5/24.5, flush leading slot 24. `section-colors.ts` tints the line, icon and wash without extra inset. `C/section-color-picker` uses 14px swatches in 36×28 targets. `C/agent-identity` uses 24px avatars in 46×28 targets. Wrap around the 40-wide custom field. Keep the check on the chosen colour. Pinned well r10, switch 22×12, thumb 8. Distinguish drop from selection. |
+| Activity and machines (`C/activity-row`, `App`, `Settings`) | 24 avatars in a 32 row, gap 4 or overlap 6. Grid popup 288, padding 8, three columns, gap 4, avatars 32, list ≤288 high. Service and machine footer rows 32, gap 0, dot 8 in 16. Expose full agent IDs on focus and hover. Wrap similar machine names through the distinguishing suffix or port in the menu, Gate and Environments. Keep the 24 new-window action clear of the check. |
+| `FirstStart` and Gate | Frame inset 6, r14, `Empty`, `C/logo` 36 (normally 18), column ≤384. Start log 12px mono, scroll cap 256. Retry 32. Show one explanation and recovery group per failure. Keep the selectable fingerprint with its decision. A changed host key doesn't offer Trust. |
+| No tabs, releases, Help and notices (`App`, `C/whats-new`) | No-tab sides 16, 32 from @512; vertical padding and section gap 24. Release grid ≤896, gaps 8/12, compact Items below @512, version Select 28, dismiss 24. Match the skeleton to the grid. Save Featured for three columns (@768). Keep title before metadata and dismiss/restore tied to the displayed version. Help ≤672, list ≤50vh, 12/16, key column 96, gaps 12 across and 6 down. Notice ≤576, update and home-screen tip ≤512. |
+
+## Files, editor and terminal
+
+| Peer set | Rule |
+|---|---|
+| Code, View, Attention (`C/side-sheet`) | Bar 40 including soft divider, sides 8, gap 6, Close 24, plus native clearance. Code uses scrolling line tabs. `CodePanel:SUB`, Board and Terminal: min 36, 10/6, gap 6. Controls 24/28/32 give bars 37/41/45 including divider. |
+| Files, Home, Changes and Output (`lists.tsx`, `HomeFiles`, `CodePanel`) | Tree and listbox rows 24, sides 10, gap 8. Chevron slot 14, `C/file-icon` or status 16. Indent 14 per level after the first 10, leaving 144 where possible. Apply to locks, errors and skeletons too. Drop size below @192 row content. Open file medium, selection `select`, hover `accent`, keyboard line 1 inset. Keep cut and disabled distinct. Home tree 288 (180–640), file min 240. Below @672 show one side with Back. |
+| `FileActions` | Use the same menu for the same selection in Files and Home. Keep the full name in rename, deletion and dirty-exit prompts. Don't shorten names before passing them to the shared picker, confirmation or toast. |
+| `FileView`, Home, Trash and diff | Collapse middle ancestors first. Keep short extensions and the dirty dot outside the ellipsis. Make the full path selectable by keyboard or touch. Back, Reveal, Reload, Save 24; Preview/Edit or Source and range options 28. Wrap by group. Keep Reload clear of its warning. Scroll Git details with the files below the range and branch controls. |
+| Markdown mode | Keep Preview or Edit (Source for locked or truncated files) with the open file across dock and sheet changes. In Code, scope the choice to the host, home, conversation, folder and file. Clear it on Back or a different file. Don't infer the mode from unsaved changes: a dirty file can be in Preview. |
+| Preview | Markdown centred ≤768, 20/16, reading type. Media inset 14. In a fixed-height pane, fit both axes. In a scrolling preview, cap pictures at 448×320, video at 512×360 and audio at 448 wide, never wider than the padded pane. Keep native controls. Give binary, read-only, locked and truncated states their own explanation. |
+| `Editor` / `AgentFiles` | CodeMirror 14/21 mono, content vertical inset 4, gutter divider 1. Keep active line and gutter, cursor, syntax roles and `select` wash. Agent and shared instruction editors 288 and 384 high, r10 border. Match `FilesSkeleton` to the host: four tabs for Agent, three for shared. Leave 24 before the shared `UnsavedBar` (sticky bottom 16, actions 32) so the last line clears it with Find open. |
+| Editor Find / Replace | CodeMirror's own controls, not transcript Find. Panel `secondary`, fields and actions `card`, foreground ink, r8, height 28. Close 24, checks 16, labels 12/16. Fields use the ordinary editing size. Match wash and 1px outline. Wrap related fields and actions together. Escape closes Find and returns focus to the document, not the sheet behind it. Read-only text keeps Find, not Replace. |
+| Diff, Output and Running (`C/diff-block`, `C/printed`, `CodePanel`) | Panel code 14/21 mono, block r10, body 12. Put the 8 inset on the parent in Diff and Output. Running uses compact Items with Stop 24. Add/remove signs, 14% wash and 2px stripe; hunk 11% info wash. Keep the subject beside long tool names. Wrap commands and ports before losing Stop or the exit code. |
+| `Terminal` | Sub-bar, path in mono, Restart 24. Live xterm 14 mono, line factor 1.2, host inset 6. Starting skeleton padding 12, gap 8. Starting, failed, running and ended are distinct. Shorten only the path, never the exit status. Offer the full path on tap or keyboard activation. Keep shell keys and Run behaviour. |
+
+## Conversation and reading
+
+| Part | Rule |
+|---|---|
+| `Conversation` head | Height 40, gap 8, left 16 (8 with leading action), right 8. Crumbs 12/16, ancestors ≤160. Collapse ancestors into the path menu before losing the title. Actions ≤⅔ width, gap 4; bookmarks and usage 24, Steps 28, count 18, track 24×4 when it fits. Usage popup 256, gap 12. Hover, focus and tap all reach it. |
+| Transcript Find | Own row, sides 16, top 6. Group 32 high, ≤416 wide, actions 24. Use `warn` at 32%, solid with `--on-warn` for the current match, `primary` at 30% for bookmarks. Keep the matching line in view after Escape, even in a long paragraph. |
+| Transcript (`C/chat-scroll`, `C/message-scroll-area`) | `MessageScroller` column ≤768, sides and top 28, item gap 24, min height 96. That's 712 for text at full width. Size bottom padding to the **transcript**, not the window: 20 at 96 high, one more per extra pixel up to 48 at 124. Keep the last line below the top fade without shrinking the 10px gap or 24px actions. Preserve the reader's place as replies arrive. Jump resumes live follow. Main jump 28, nested jump 24. No empty item for a hidden prompt. |
+| Turns | `Message` gap 8, content 10. Owner `Bubble` muted, end aligned, ≤80%, 12/8, r14. Answer unboxed. Footer 12/16, height 24, gap 8 to time, contiguous 24 ghost actions. `Marker` min 16, gap 8, icon 16; status min 24, gap 6, icon 14. Checkpoint 24, `C/swirl-marker` tile 24×12, one pass. |
+| `Trace` | Group consecutive activity, not pending decisions. 14/20, icon 16, gap 8, disclosure gap 4. Child offset 24 (7 + 1 rail + 16), top 8, bottom and right 4. Disclosure target min 24. Wrap a decision with its subject. Give the subtask name and result priority over timing. Thought cap 320, output 256. Keep expanded text selectable. |
+| `CodeBlock` / `C/markdown-block` / `C/mermaid-block` | r10, mono 14/22.75, padding 12; small 12/19.5, padding 10. Header gap 8, body top with header 8/6 respectively. Actions 24 with 12 icons. Put multiple actions in the header. A direct `code-block-actions` reserves 32 for a floating Copy in Printed, diffs, events and approvals. Keep Jump in that gutter. Markdown preview 16/12, cap 384; expand when a clipped link gains focus. Diagram ≤512 high, skeleton 144; retain source and error. |
+| `markdown` in chat, files and Manual | H1–3 24/30, 20/25, 18/24.75 semibold; H4–6 reading size, weights 600/500/500, H6 muted. Space above 40/40/32/24/24/24; H2 bottom 8 and a rule. List indent 24, item gap 8. Quote start 24, rule 2. `Table` 14/20, header 40, sides 8, cells 8, caption margin 16. Scroll wide content locally. Keep destinations readable (12 mono), tasks read-only. |
+| Disclosure and linked media | Give a missing summary a Details button. Honour authored open state, then the reader's choice as the answer streams. A summary link opens the address without folding. Never fetch remote media automatically. Load, Retry and Enlarge don't follow an enclosing link. Show the failure reason below Retry and return focus after viewing. |
+| Previews (`C/conversation-preview`, `C/steps-capsule`) | Conversation ≤356, r10, frame flush, sections 12/10, gap 10, bubble ≤86%. Delays side bar/tab/chip 850/500/350ms. Show the latest exchange and footer before older messages. Shorten branch and model independently. Keyboard and pointer open the same tab preview; Escape, blur or wheel dismiss it. Steps popup padding 12, window sides ≥8, list ≤288, gap 6, labels 12/16.5. Reveal the current step once on open. Reserve the frosted treatment for these previews. |
+| Selection and bookmarks | `C/selection-toolbar` offset 8, padding and gap 2, `sm` actions. `C/bookmark-list` 320, padding 6, list ≤320, rows 2 apart, jump 10/6, up to two lines; independent Remove 24. Don't steal the selection. |
+| Media (`C/sound`, `C/image-lightbox`) | Image/audio ≤448, video ≤512×360. Caption 12/16, 4 above. Play/Pause 28, gap 10, waveform 24 high, bars up to 4 wide with 1px gaps. Shrink bars before the name, never the time. Gallery inset 16 (narrow 8/12), padding 16, stage inset 12, thumbnails 48 (44 narrow). Zoom, Close, Copy, Attach 24; navigation and drawing groups 28, swatches 14. Keep selections visible. Focused controls get keys before gallery shortcuts. |
+
+## Composer and footer
+
+| Part | Rule |
+|---|---|
+| `Conversation` bottom column | Centre ≤800 including sides 16 (≤768 inside), bottom 8. Gap 8 from requests, 4 between status, input and footer. When the transcript reaches 96, scroll the lower column. Keep the request in view until focus or typing calls for the draft. Send and the footer must be reachable without folding a request. |
+| `Composer` draft and quote reply | `InputGroup` r10, border 1. Draft padding 12, height 64–192. Ghost text shares the draft's grid cell, font, leading and inset. Show whole lines and the Tab hint. Wrap file and skill suggestions. Reply 10/8, same editable ink and leading, muted excerpt, Done 24. While replying, cap draft at `clamp(4rem, 50dvh - 12rem, 12rem)` and reply at `clamp(2.5rem, 50dvh - 12.5rem, 10rem)`. Escape returns to the draft. |
+| Action bar | Bottom add-on 46 high: sides 10, top 6, bottom 8, gap 8, related actions 4 apart. `InputGroupButton` 32 with icon 16. Below @384 composer: 42 high, sides 8, controls 28, gaps 6/2. Attach and Send/Stop round; Stash and Dictate keep input action corners. Trust 24. Disabled Send stays still. |
+| Action hints | Put the Attach hint 4px to the right. With the outside-content mark, shorten the label to Attach and offset it by the group width plus 12. Place the Stash, Dictate and Send/Stop hints below the footer or above the visible requests when they flip. Folder and Checkout must work on the first click with a hint open. |
+| Outside content and Trust thread | Hint width: half the draft width minus 8, up to 320. Place it 8px to the right of the group if it fits there and is no taller than 44. Otherwise let the draft wrap beside it. While open, reserve the hint width plus 12 on the left and its height plus 12 as the draft minimum. Keep the trigger still and the last answer, decisions and footer clear. Escape restores the full draft width. |
+| `AttachmentGroup` and chips | `Attachment sm` r14, padding 6, gap 10, media 32 r10 with icon 16, text 12/16, detail 2 below title, actions 24 with icon 12. Usually 46–47 high. File min 160; quote, reference and stash ≤288, all bounded by their lane. Row gap 12, vertical padding 4. `C/stash-chip` rows 6 apart, 8 before input, list ≤`min(9.625rem, 22dvh)`, tip preview ≤240. Preserve drop, progress, error and reply cues. Use `C/quote-chip` and `C/conversation-chip` before and after sending. Reveal the full chip and its actions at either end by Tab, Shift+Tab and swipe. |
+| `C/composer-footer-bar` | Height 24, sides and gap 4. `xs` 12/16, r8, glyph 12. Folder ≤176; checkout and model ≤224. Below @576 hide branch detail, @512 collapse checkout, @448 collapse mode and hide effort detail, @384 collapse folder, @240 hide model name. Keep accessible names. Board task guidance can wrap. |
+| Pickers (`C/model-effort-picker`) | Folder/repository 288, mode/checkout 304, model 384, fit to the window. Branch list ≤208, model list ≤224. Reasoning and checkout section padding 8, gap 6, label 12/16, joined choices 28. Reserve these before sizing results. Check the current model, badge the default and keep unavailable options distinct from the moving highlight. |
+| Draft mode, worktree and notices | Goal/Swarm/Board task Alert 10/8, 14/20, joined 28 choices, Close 24. `C/worktree-nudge` uses `Item xs`, Select ≤208, controls 28. Both put actions below the text under @512 in their own containers. `C/model-notice` uses an Alert with a 24 action below the message under @448. Keep voice and trust warnings clear of actions too. |
+
+## Questions, approvals and setup
+
+| Part | Rule |
+|---|---|
+| `ComposerDock` | `Card sm`. Single approval header 12/8; mixed 12/6, gap 8, fold 24. Rows about 36, folded summary about 56. Offer three rows before Show all. Reserve the chevron first. Wrap critical and outside-content labels intact. Reveal the expanded row. |
+| Height budget | Cap the mixed rail at `clamp(17rem, 100dvh - 22rem, 36rem)`. Keep the header and Show all outside its scrolling list. Single question ≤`min(28rem, 45dvh)`, rail question ≤`min(22rem, 36dvh)`, inline approval body ≤`min(20rem, 34dvh)`. At viewport heights ≤48rem, lift the approval body cap only inside the mixed rail. |
+| Approval footer | Subtract the row header and the entire footer, including wrapped actions, from the dock or list viewport height. If at least 144px remain for details, keep the footer in view and scroll the body. Otherwise let the dock or list scroll the request and decisions together. Check the first view before pressing Tab, then resize with a field focused. |
+| `ApprovalDialog` | Inline bands vertical 10, footer vertical 8, action gap 8. Decisions 28, keycaps 20. Keep Deny separate, primary last, wrap in reading order. Show reason, scope, source, command and required fields. With fields, keep masking and field counts, use Cancel and Save and allow, no persistent choices or single-key shortcuts. Attention shares the request details, not the inline keyboard shortcuts. |
+| `Questionnaire`, `C/question-card`, `C/field-card` | Section gap 16, title 16/22 medium, choices gap 8, min height 44, 12/10, gap 10, r10. Indicator 16, shortcut 20. Below 640, questionnaire input and actions min 44; otherwise input and action row 32, small actions 28. Wrap options, explanations and answered values. Keep radio and checkbox semantics. Let keyboard and touch open Details for answered questions without changing the answer. |
+| `WelcomeLetter`, `setup/`, `C/sign-in-card` | Transcript type, welcome gap 12. One current card above the composer. Start each new step at the top, but keep the scroll position through typing and refresh. In setup and Settings, replace pending sign-in progress with the error on failure. Keep the code selectable. Confirm Copy only after success and clear the check when the code changes. |
+| `BrowserAccess`, `Pairing`, `DevicePairing` | Relay fields gap 12, height 32. Inline Pair and service Save 24, Add a device 28, relay Save, Copy link and confirmation actions 32. Wrap service names and warnings. Link credential instructions to the field and identify which saved relay was checked. `C/qr-code` square, ≤224, black on white, four quiet modules. Scroll to expiry without cutting the code. Incoming request below the 48 bar; four joined `InputOTP` cells 32 square, r10 ends. Refuse and Allow 28. Preserve the delay and invalid state. Don't steal focus. |
+
+## Settings and Manual
+
+| Part | Rule |
+|---|---|
+| Navigation | At @768 show the left rail, @1024 the right outline. Widths Settings 240/208, Manual 256/224. Below @768, search and grouped Select in a wrapping 12/10 bar, gap 8, selector 160–288. Keep search highlight, current page and keyboard focus separate. Mark only the visible current entry. Indent inside the outline width so focus never pans the rail. Up from the first result returns to search. |
+| `settings-parts:Page` | Centre ≤768, sides 16, top 24, both 32 at @512 settings, bottom 64. Title 20/28 semibold, lead gap 4, actions gap 8. Header to body 24. Sections and `PageTabs` content 20 apart. Line tabs, count and dirty dot must fit without losing the underline. |
+| `Section`, `SettingsRows`, `Disclosure` | Card inset 16. In flush lists move it to the rows. Field gaps 16 with `FieldSeparator` between populated rows. `CONTROL` full width, 208 from @448 **field group**. Disclosure 16/12, gap 12, title to description 2, content padding 16. Wrap actions below long labels. |
+| `Settings` | `C/subscription-pill` 18 high, sides 6, gap 4, 11/11 with 6px dot; hit area ≥24. Use `LIST` and `Wrapped` for long options. Paths and saved permission rules wrap clear of the removal column. Keep saved rules at 12/16. Rule action and Rule target use monospace at the [ordinary editing size](#type-space-and-edges): 16/24 below 768, 14/20 from 768. Link errors to their fields. A validation summary must reopen the right tab and focus the first invalid field above Save. |
+| `TrashSection` | Browser 460 high. Split at @672 **Trash**, list 256 wide; otherwise stack with list ≤192 high. Records 12/10, gap 10; locked folder entries 12/8, gap 8, type 12/16. These aren't tree rows. Use the shared file preview, `Failed` Alert and destructive confirmation. |
+| Add, edit, publish and sign-in | Use the same forms from the side bar and Settings. Common width caps 512/576, complex source and route forms 672/768. `PublishDialog` ≤512, payload 96–240. `SettingsDialog` and `DialogFields` reserve at least 96 for the field viewport. Even a list capped at 50, 55 or 65vh has to fit **with** header, validation, actions and margins. Keep Back, Cancel and Save reachable. |
+| `Manual` | Chapter ≤768 including sides 24, 40 at @512, top 32, bottom 40. Section gap 32, results 24. Use the shared reading, search and table rules. Show a two-line plain excerpt. Strip emphasis from prose but keep literal bars and double underscores in code. Keep anchors and previous/next chapter controls reachable. |
+| Manual search in `Manual` and `Palette` | Use `hooks/use-manual-search` and the same plain title for display and row lookup. Undo table escapes. A Palette choice replaces any open Manual search and highlights the requested row. While waiting, don't offer stale results or show No matches. If the lookup fails, offer Try again. In Palette, put it after any other matches as a normal command row. Keep those matches usable during retry and scroll back to the first row. |
+
+## Work panes
+
+| Part | Rule |
+|---|---|
+| `AgentView` | Padding 6, bottom 16, sections 16 apart. Heading row 28, sides 10, gap 8, then 4 to compact Items. Fixed icon slot 16. Use the same facts as Welcome. Wrap skill names before the scope and chevron. Only rows that open something get a chevron. |
+| `Board` | Sub-bar as in Code. List and add-task footer padding 8; tasks gap 12, notes sides and gap 8. Note rail 2, start inset 8. Input 32, action 24. Centre status in a 16 slot. Fold only clipped titles or hidden details. Show full board name and scope in the picker and confirmation. On a switch, withhold stale tasks, menus and Clear until the response matches the board, in both tab and inspector. |
+| `Attention` | Bell preview 320, gap 10. Dock 448, max 44vw, outer right and vertical inset 6; otherwise sheet. Header count 20. Put the Close hint to the left of its button, above the filters. Filter bar and selection strip 12/6. Filter tabs 12/16, sides 8, gap between tabs 4, counts 16. List padding 12, gap 8. Items 12/10, detail indent 24 from @320 request. Compact Deny/Allow 24, wrap below the preview. Expanded and bulk decisions 28, bulk footer 12/10, gap 8. Show partial selection, explain exclusions and preserve individual opt-in for guarded requests. |
+| `View` | Header left 12, small Select menu min 224. Request strip 8/6, gap 4. Stage min 120, inspector 208 high, min 96, padding 12. Job title 14/20; definitions 12/16, gaps 8 across, 4 down. Feed rows 24; only selectable lines get buttons. Start a different record at the top. Wrap results clear of Answer. Show disabled reasons without hover. The sandboxed view draws its own contents. |
+| `Events` / `C/event-row` | Log bar 16/10, gap 8, filter ≤360. Keep Pause, Publish and Clear together (24). Rows 24 high, 16/2, gap 12, mono 12/16, trust column 56. Drop preview text before topic, time and trust. Indent detail **inside** available width. Preserve the open event's identity as rows arrive. Clear affects the view, including paused rows. Conversation event details use joined 28 choices, labels and values 12/19.5, gaps 12 across and 4 down. |
+
+## Browser and Design
+
+| Part | Rule |
+|---|---|
+| `Browser` | Line strip 43 including top 4, bottom 6 and divider, sides 8. Tab and sibling Close together: basis 176, min 60. Keep Close visible on focus and without hover. Navigation 8/6, gap 2, height 45, address 32. Close, New and navigation actions 24. Inspect strip 10/6, gap 6, selector ≤176; group the 32 note field with Pin and Done. Status 10/4, gap 6, 12/16. Wrap the guard message. Scroll recent pages below the address. |
+| Browser host | Keep the native page or fallback canvas inside the measured host. Menus, dialogs, tips and toasts must appear above it. Loading, blank, error and live page keep their own states. A preview isn't proof of native stacking. |
+| `Design`, `design/toolbar` | Bar 10/6, gap 6, 45 high on one line. Group modes, zoom, history and export by job. Workspace trigger 28 high, ≤208. Popup 288, padding 6, list ≤240, with its own scrolling space above New and Close. Mode list 90×32, triggers 28×25, glyph 14. Zoom 10–400%. Keep status, export progress and pin counts from displacing commands on either line. Wrap the full export heading above the actions. |
+| `design/inspector`, `types.ts` | At @640 panel, inspector on the side: 288 wide, min 220, max 60%. Below, at the bottom: 260 high, min 140, max 70%. Canvas min 160 along the split. Keep drag and reset. Line strip 43, tabs 12/16. Below @256 inspector, drop the strip's side padding and use 4 at each trigger edge. Start a new tab at the top, not each refresh. Don't reserve an empty inspector for an empty workspace. |
+| `design/controls` | Style, Layers, Tokens, Notes: section padding 10–12, paired fields gap 8. Dense fields and selects 28, r8, mono values 12/16, affixed text sides 6. Labels 12, interactive targets ≥24. Name each field and slider thumb. Align values with and without units, checks or reset. Let selected and focused layer IDs wrap. Apply the small-screen editing rule. |
+| Canvas, `design/frame-header`, `pending-pin`, `design-frame.ts` | Fit the first view to the measured canvas, up to 100%, with 28 sides, 52 above and 36 below. Preserve manual pan and zoom. Frame bars 24 high, 28 above; offer the same menu in the inspector when the header can't fit it. Keep marks in screen pixels: dashed hover 1.5, solid selection 2, handles 8, pins 22. Contrast against the art. Keep labels inside and handles separate. Note ≤320, inset and padding 12, r14, textarea 56–160. Keep both exits reachable. Interactive Preview hides pins and passes input through without changing the author's styles. |
+
+## Before approval
+
+**Don't approve a visible change from the diff alone.** Use the real part in Storybook and its
+page in a disposable preview. Use fixture data, not the owner's conversations or credentials.
+Use the part's story or the host that exercises it. If a fixture can't show the interaction, record
+it in the disposable preview. A failed story action isn't evidence that the interaction works.
+These are manual checks, not browser tests or new CI. See [AGENTS.md](AGENTS.md) and
+[TESTS.md](../TESTS.md).
+
+- [ ] Name the peer and the rule above. Capture before and after at the same zoom, dimensions,
+  theme and state. Include the whole pane and a 1:1 crop of the controls. Inspect the pictures,
+  not just DOM bounds. Record the story or route and the measurements that decide the comparison.
+- [ ] Check `pmndre` and `github-light`, 1280×820 or wider, a 1024 split, below 1024 with a sheet,
+  440×480 and the shared renderer at 360×780. Resize through the affected container threshold.
+  For frame changes also check native insets, background windows, transparency and fullscreen.
+- [ ] Check the story's document width at 360 and 1280. Count Storybook's padding once. Let a
+  docked preview shrink with its host. If you're comparing widths, keep each example at its
+  labelled width and scroll only the oversized group. Start with the controls in view. Try Close
+  and reopen in the same story and check where focus lands.
+- [ ] Compare box, text baseline, ink, gap, inset, radius, glyph **and hit area**. Try hover,
+  pointer held, release, open, selected with another row hovered, disabled, invalid and busy.
+  Tab and arrow through both ends, activate, Escape and check focus return. Try touch without hover.
+- [ ] With one agent working, try Search, New and View immediately after ⌘B, then repeat after
+  Tab to the avatar. Reopen the sheet for each first click. Use short and long IDs. Neither hint
+  should cover the toolbar. Escape dismisses the hint before the sheet. Without hover, keep the
+  accessible names but don't show either hint.
+- [ ] Scroll away from the selected tab. Press near the edge of another, hold, then release. Did
+  the same target receive both events? Try a shortcut while the old tab has focus, then press
+  Tab. Is the new selection still visible? Check any sibling Close and any hint above the strip.
+- [ ] Check shared parts in their other hosts. Compare Copy in chat, Output, diffs, Events and
+  approvals; fields in setup, Settings and sheets; confirmations in Files, Trash, Board and Design.
+  For a request, check Attention and the composer with a long draft, stashes and attachments.
+- [ ] Use long unbroken names, multiple badges, a wrapped warning, first load, refresh, no results,
+  failure and success. Scroll to the last line and action. Check overlays inside sheets, keyboard
+  focus at faded edges, reduced motion, and changes of tab or subject while data arrives. Try a
+  failed search with and without matches from other sources. Cross 1024 in both directions with
+  a Markdown edit and an unsent reply.
+- [ ] Block on a missing label, collision, invisible target, lost focus, ambiguous choice or
+  unreachable action. Fix the owning part and recheck its peers. Record any native or fixture-only
+  gap explicitly. A new exception needs the reason here and a comparison showing why stock fails.

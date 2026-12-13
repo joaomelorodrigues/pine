@@ -28,4 +28,10 @@ export const BookmarkList: Story = { args: { bookmarks, onOpen: fn(), onRemove: 
 
 export const Open: Story = { args: { bookmarks, onOpen: fn(), onRemove: fn() }, render: () => <Head start={bookmarks} open /> };
 
+const many = Array.from({ length: 16 }, (_, i) => ({ id: String(i), text: `${i + 1}. ${bookmarks[i % bookmarks.length].text}` }));
+export const Scrolling: Story = {
+	args: { bookmarks: many, onOpen: fn(), onRemove: fn() },
+	render: () => <Head start={many} open />,
+};
+
 export const One: Story = { args: { bookmarks: bookmarks.slice(1, 2), onOpen: fn(), onRemove: fn() }, render: () => <Head start={bookmarks.slice(1, 2)} open /> };

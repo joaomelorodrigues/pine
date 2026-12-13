@@ -7,6 +7,7 @@ import type { AgentInfo, Conversation } from "./api.ts";
 import { freshLensViews, type Lens, type LensView, viewKey } from "./lenses.ts";
 import { AgentConversations, App, ConversationRow, Machines, SIDE_MIN, Sidebar, TitleBar } from "./App.tsx";
 import { store, Tab } from "./model.ts";
+import { group } from "./dock.ts";
 
 // The foot of the side bar, open on its list of machines, without a daemon: the store is set as
 // the bridge's state would set it. `local` stands for what the bridge's `state()` says: false
@@ -33,8 +34,8 @@ const meta = {
 	parameters: { layout: "padded" },
 	// What a story sets on the store is put back after it: the next story starts from the store as it was.
 	beforeEach: () => {
-		const { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq } = store;
-		return () => void Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq });
+		const { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, stateRead, stayInGate, loadError } = store;
+		return () => void Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, stateRead, stayInGate, loadError });
 	},
 	// Opened, so that the snapshot shows the list of machines.
 	play: async ({ canvas, userEvent }) => await userEvent.click(canvas.getByRole("button", { name: /The pine this app uses/ })),
@@ -126,13 +127,20 @@ const onSystem = (platform: string) => () => {
 	};
 };
 
+// Seed the dock too: activating an unplaced tab would move it ahead of all the others.
+function setTabs(tabs: Tab[]) {
+	store.tabs = tabs;
+	store.active = tabs[0];
+	store.dock = group(tabs.map((tab) => tab.item));
+	store.focus = store.dock.id;
+}
+
 /** The bar along the top, without tabs: its buttons, and the tooltip of the one that starts a conversation, with its key. */
 const bar = (key: string): Story => ({
 	args: { local: true },
 	parameters: { layout: "fullscreen" },
 	render: () => {
-		store.tabs = [];
-		store.active = undefined;
+		setTabs([]);
 		return (
 			<SidebarProvider className="min-h-0 w-full" open={false}>
 				<div className="flex w-full flex-col bg-muted">
@@ -154,7 +162,8 @@ const bar = (key: string): Story => ({
 		const menu = canvas.getByRole("button", { name: "Menu" });
 		await expect(menu).toBeVisible();
 		await userEvent.click(menu);
-		await expect(await within(document.body).findByRole("menuitem", { name: /Code panel/ })).toBeVisible();
+		const code = await within(document.body).findByRole("menuitemcheckbox", { name: /Code panel/ });
+		await waitFor(() => expect(code).toBeVisible());
 		await expect(within(document.body).getByRole("menuitem", { name: /Events/ })).toBeVisible();
 		await expect(within(document.body).getByRole("menuitem", { name: /Files/ })).toBeVisible();
 		await expect(within(document.body).getByRole("menuitem", { name: /Settings/ })).toBeVisible();
@@ -175,19 +184,23 @@ export const TitleBarOnMac: Story = { ...bar("⌘T"), beforeEach: onSystem("darw
  */
 export const TitleBarOffMac: Story = { ...bar("Ctrl+T"), beforeEach: onSystem("win32") };
 
-/** On a remote environment with the side bar open: the clickable environment pill identifies the machine and opens the machine menu. */
+/** While connecting with the sidebar closed, the title bar names the machine and opens its menu. */
 export const TitleBarWithRemoteEnvironment: Story = {
 	args: { local: true },
 	parameters: { layout: "fullscreen" },
 	beforeEach: onSystem("darwin"),
 	render: () => {
 		store.local = true;
-		store.sidebar = true;
+		setTabs([]);
+		store.sidebar = false;
+		store.stateRead = true;
+		store.stayInGate = false;
+		store.loadError = undefined;
 		store.prefs = { ...store.prefs, hosts: ["me@build-box", "studio"], use: "me@build-box" };
-		store.service = { status: "ready", mode: "on build-box", started: false, home: "build-box:~/.pine", version: "0.23.0", from: "ssh me@build-box", host: "me@build-box", label: "build-box" };
-		store.connected = true;
+		store.service = { status: "starting", host: "me@build-box" };
+		store.connected = false;
 		return (
-			<SidebarProvider className="min-h-0 w-full" open={true}>
+			<SidebarProvider className="min-h-0 w-full" open={false}>
 				<div className="flex w-full flex-col bg-muted">
 					<TitleBar />
 				</div>
@@ -195,10 +208,11 @@ export const TitleBarWithRemoteEnvironment: Story = {
 		);
 	},
 	play: async ({ canvas, userEvent }) => {
-		const pill = canvas.getByRole("button", { name: /Environment: build-box/ });
+		const pill = canvas.getByRole("button", { name: /connecting to me@build-box/ });
 		await expect(pill).toBeVisible();
 		await userEvent.click(pill);
-		await expect(await within(document.body).findByRole("menuitemradio", { name: "me@build-box" })).toBeVisible();
+		const host = await within(document.body).findByRole("menuitemradio", { name: "me@build-box" });
+		await waitFor(() => expect(host).toBeVisible());
 	},
 };
 
@@ -209,8 +223,7 @@ export const TitleBarWithTabs: Story = {
 	beforeEach: onSystem("darwin"),
 	render: () => {
 		store.local = true;
-		store.tabs = [new Tab("chat", "main", "main"), new Tab("events", "events", ""), new Tab("settings", "settings", "")];
-		store.active = store.tabs[0];
+		setTabs([new Tab("chat", "main", "main"), new Tab("events", "events", ""), new Tab("settings", "settings", "")]);
 		return (
 			<SidebarProvider className="min-h-0 w-full" open={false}>
 				<div className="flex w-full flex-col bg-muted">
@@ -236,8 +249,7 @@ export const TitleBarWithManyTabs: Story = {
 	beforeEach: onSystem("darwin"),
 	render: () => {
 		store.local = true;
-		store.tabs = Array.from({ length: 12 }, (_, i) => new Tab("chat", "main", `tab-${i + 1}`));
-		store.active = store.tabs[0];
+		setTabs(Array.from({ length: 12 }, (_, i) => new Tab("chat", "main", `tab-${i + 1}`)));
 		return (
 			<SidebarProvider className="min-h-0 w-full" open={false}>
 				<div className="flex w-full flex-col bg-muted">
@@ -270,7 +282,17 @@ function Opened() {
 }
 
 /** The side bar on a lens; `view` sets the side bar's scope (one agent, main, by default) and that lens's group-by and filters, `folded` its folded sections ("<lens>:<key>"). */
-function Side({ conversations, working = [], lens = "all", view = { scope: ["main"], filters: [] }, folded = [], editing, width }: { conversations: Record<string, Conversation[]>; working?: string[]; lens?: Lens; view?: LensView & { scope: string[] }; folded?: string[]; editing?: typeof store.editingAgent; width?: number }) {
+function Side({ conversations, groups, recent = [], working = [], lens = "all", view = { scope: ["main"], filters: [] }, folded = [], editing, width }: {
+	conversations: Record<string, Conversation[]>;
+	groups?: typeof store.groups;
+	recent?: typeof store.said;
+	working?: string[];
+	lens?: Lens;
+	view?: LensView & { scope: string[] };
+	folded?: string[];
+	editing?: typeof store.editingAgent;
+	width?: number;
+}) {
 	const { scope, ...lensView } = view;
 	store.local = true;
 	store.service = { status: "ready", mode: "started here", started: true, home: "~/.pine", version: "0.23.0" } as typeof store.service;
@@ -279,7 +301,7 @@ function Side({ conversations, working = [], lens = "all", view = { scope: ["mai
 	// Every agent's conversations are loaded, and what was said: no skeleton here.
 	store.conversations = new Map(AGENTS.map((a) => [a.id, conversations[a.id] ?? []]));
 	store.titled = true;
-	store.groups = new Map([["books", { order: "recent", groups: conversations.books?.some((c) => c.group) ? [{ name: "Taxes", conversations: 2 }] : [] }]]);
+	store.groups = groups ?? new Map([["books", { order: "recent", groups: conversations.books?.some((c) => c.group) ? [{ name: "Taxes", conversations: 2 }] : [] }]]);
 	store.busy = new Map(working.map((key) => [key, new Set([1])]));
 	store.folded = new Set(folded.map((key) => `section:${key}`));
 	store.scope = scope;
@@ -290,7 +312,7 @@ function Side({ conversations, working = [], lens = "all", view = { scope: ["mai
 	store.searchQuery = "";
 	store.searchOpen = false;
 	store.searchFocusSeq = 0;
-	store.said = [];
+	store.said = recent;
 	return (
 		<SidebarProvider className={cn("h-140 min-h-0 rounded-lg border bg-sidebar", !width && "w-72")} style={width ? { width } : undefined}>
 			<Opened />
@@ -359,16 +381,16 @@ const MANY = {
 	books: [said("main", 50), said("vat 2026", 3, { group: "Taxes" }), said("receipts", 26, { group: "Taxes" }), said("payroll", 8, { folder: "/home/me/Documents/finance" })],
 };
 
-/** Every agent, as a window starts: each agent's line with its own conversation, its groups and the rest under it, rows without an avatar. */
+/** Pinned shows each conversation’s agent. Rows under an agent don’t repeat its avatar. */
 export const LensAll: Story = {
 	...side,
 	render: () => <Side conversations={MANY} working={["books:vat 2026"]} view={{ scope: [], filters: [] }} />,
 	play: async () => {
 		await waitFor(() => expect([...document.querySelectorAll("[data-slot=agent-section]")].map((s) => s.getAttribute("data-agent"))).toEqual(["main", "books", "scout"]));
 		await expect(document.querySelectorAll("[data-slot=agent-section] [data-agent-action=new]")).toHaveLength(3);
-		await expect(document.querySelectorAll("[data-slot=lens-section][data-section=pinned] [data-session]")).toHaveLength(1);
+		await expect(document.querySelectorAll("[data-section=pinned] [data-slot=sidebar-menu-item][data-session]")).toHaveLength(1);
 		await expect(document.querySelectorAll("[data-slot=conversation-group]")).toHaveLength(1);
-		await expect(document.querySelectorAll("[data-slot=lens-list] [data-slot=sidebar-menu-badge] [data-agent]")).toHaveLength(0);
+		await expect(document.querySelectorAll("[data-slot=agent-section] [data-slot=sidebar-menu-badge] [data-agent]")).toHaveLength(0);
 		await expect(document.querySelector("[data-slot=agent-picker]")).toHaveAttribute("data-scope", "");
 	},
 };
@@ -405,7 +427,7 @@ export const LensAllByTime: Story = {
 	...side,
 	render: () => <Side conversations={MANY} working={["books:vat 2026"]} view={{ scope: [], group: ["time"], filters: [] }} />,
 	play: async () => {
-		await waitFor(() => expect(document.querySelector("[data-slot=lens-section][data-section=pinned]")).not.toBeNull());
+		await waitFor(() => expect(document.querySelector("[data-section=pinned]")).not.toBeNull());
 		await expect(document.querySelectorAll("[data-slot=lens-list] [data-slot=sidebar-menu-item][data-session]")).toHaveLength(12);
 	},
 };
@@ -416,7 +438,7 @@ export const LensAllOneList: Story = {
 	render: () => <Side conversations={MANY} view={{ scope: [], group: ["none"], filters: [] }} />,
 	play: async () => {
 		await waitFor(() => expect(document.querySelectorAll("[data-slot=lens-list] [data-slot=sidebar-menu-item][data-session]")).toHaveLength(12));
-		await expect([...document.querySelectorAll("[data-slot=lens-section][data-state]")].map((s) => s.getAttribute("data-section"))).toEqual(["pinned"]);
+		await expect([...document.querySelectorAll("[data-slot=lens-list] [data-section][data-state]")].map((s) => s.getAttribute("data-section"))).toEqual(["pinned"]);
 		await expect(document.querySelectorAll("[data-slot=lens-list] [data-slot=sidebar-menu-badge] [data-agent]")).toHaveLength(12);
 	},
 };
@@ -424,11 +446,11 @@ export const LensAllOneList: Story = {
 /** By time with Today folded: its rows are put away, the other days stay open. */
 export const LensAllFolded: Story = {
 	...side,
-	render: () => <Side conversations={MANY} view={{ scope: [], group: ["time"], filters: [] }} folded={["all:today"]} />,
+	render: () => <Side conversations={{ ...MANY, scout: [said("main", 0), ...MANY.scout.slice(1)] }} view={{ scope: [], group: ["time"], filters: [] }} folded={["all:today"]} />,
 	play: async () => {
 		await waitFor(() => expect(document.querySelector("[data-slot=lens-section][data-section=today]")).toHaveAttribute("data-state", "closed"));
 		await expect(document.querySelector("[data-slot=lens-section][data-section=today] [data-session]")).toBeNull();
-		await expect(document.querySelector("[data-slot=lens-section][data-section=pinned]")).toHaveAttribute("data-state", "open");
+		await expect(document.querySelector("[data-section=pinned]")).toHaveAttribute("data-state", "open");
 	},
 };
 
@@ -440,14 +462,14 @@ export const LensAllByFolder: Story = {
 		await waitFor(() => expect(document.querySelectorAll("[data-slot=project]")).toHaveLength(3));
 		await expect(document.querySelectorAll("[data-slot=project] [data-project-action=new]")).toHaveLength(3);
 		await expect(document.querySelectorAll("[data-slot=project] [data-project-action=worktree]")).toHaveLength(0);
-		await expect(document.querySelector("[data-slot=lens-section][data-section=pinned]")).not.toBeNull();
+		await expect(document.querySelector("[data-section=pinned]")).not.toBeNull();
 		await expect(document.querySelectorAll('[data-slot=project][data-folder="/home/me/dev/pine"] [data-worktree]')).toHaveLength(2);
 		await expect(document.querySelector("[data-slot=lens-section][data-section=no-folder]")).not.toBeNull();
 		// With several agents shown, opening + on a folder asks which agent to start with.
 		const repoNew = document.querySelector('[data-slot=project][data-folder="/home/me/dev/pine"] [data-project-action=new]')!;
 		await userEvent.click(repoNew);
-		await waitFor(() => expect(document.querySelectorAll("[role=menu] [data-agent]")).toHaveLength(3));
-		await userEvent.keyboard("{Escape}");
+		await waitFor(() => expect(document.querySelectorAll("[role=menuitem][data-agent]")).toHaveLength(3));
+		await userEvent.keyboard("{Escape}{Tab}");
 	},
 };
 
@@ -540,7 +562,14 @@ export const AddAutomations: Story = {
 /** When nothing was said yet: icon, foreground title, description, direct actions, and the view menu disabled. */
 export const LensAllEmpty: Story = {
 	...side,
-	render: () => <Side conversations={{}} view={{ scope: [], filters: [] }} />,
+	// The saved Taxes group is empty, so books has no placeholder in the folder view.
+	render: () => (
+		<Side
+			conversations={{}}
+			groups={new Map([["books", { order: "recent", groups: [{ name: "Taxes", conversations: 0 }] }]])}
+			view={{ scope: ["books"], filters: [] }}
+		/>
+	),
 	play: async () => {
 		await waitFor(() => expect(document.querySelector("[data-slot=lens-empty] [data-slot=empty-icon]")).not.toBeNull());
 		await expect(document.querySelector("[data-slot=lens-empty] [data-empty-action=new-conversation]")).not.toBeNull();
@@ -645,28 +674,29 @@ export const SidebarScrollbarHidesOnShrink: Story = {
 /** Sidebar search field under the agent picker: narrows only what is in the sidebar (after scope, filters and grouping) by titles and contents. */
 export const SidebarSearch: Story = {
 	...side,
-	render: () => {
-		const el = (
-			<Side
-				view={{ scope: ["books", "scout"], filters: [] }}
-				conversations={{
-					main: [said("main", 2), said("vat overview", 5)],
-					scout: [said("main", 1), said("pricing comparison", 6)],
-					books: [said("main", 50), said("vat 2026", 3)],
-				}}
-			/>
-		);
-		store.said = [
-			{ id: 1, agent: "scout", session: "pricing comparison", kind: "prompt", prompt: "Compare quarterly vat rates", result: "Done", status: "done", created: Date.now() - HOUR, depth: 0, meta: {} },
-		];
-		return el;
+	beforeEach: () => {
+		setTabs([]);
+		window.pine.setShareTargets = async () => {};
+		return () => void delete window.pine.setShareTargets;
 	},
+	render: () => (
+		<Side
+			view={{ scope: ["books", "scout"], filters: [] }}
+			conversations={{
+				main: [said("main", 2), said("vat overview", 5)],
+				scout: [said("main", 1), said("pricing comparison", 6)],
+				books: [said("main", 50), said("vat 2026", 3)],
+			}}
+			recent={[{ id: 1, agent: "scout", session: "pricing comparison", kind: "prompt", prompt: "Compare quarterly VAT rates", result: "Done", status: "done", created: Date.now() - HOUR, depth: 0, meta: {} }]}
+		/>
+	),
 	play: async ({ userEvent }) => {
 		await expect(document.querySelector("[data-slot=lens-toolbar] [data-slot=lens-bar]")).not.toBeNull();
 		await expect(document.querySelector("[data-slot=search-header]")).toBeNull();
-		const trigger = await waitFor(() => document.querySelector<HTMLButtonElement>("[data-slot=search-trigger]")!);
+		const body = within(document.body);
+		const trigger = body.getByRole("button", { name: "Search conversations" });
 		await userEvent.click(trigger);
-		const input = await waitFor(() => document.querySelector<HTMLInputElement>("[data-slot=sidebar-search]")!);
+		const input = await body.findByRole("textbox", { name: "Search conversations" });
 		await expect(document.querySelector("[data-slot=search-header]")).toBeVisible();
 		await userEvent.type(input, "vat");
 		// Matches books by title and scout by message content, while main (outside agent picker scope) stays hidden.
@@ -674,12 +704,15 @@ export const SidebarSearch: Story = {
 		await expect(document.querySelector("[data-slot=lens-list] [data-agent=scout][data-session='pricing comparison']")).toBeVisible();
 		await expect(document.querySelector("[data-slot=lens-list] [data-agent=main]")).toBeNull();
 		// Clicking a result keeps the inline search field visible with the term until explicitly closed.
-		await userEvent.click(document.querySelector<HTMLElement>("[data-slot=lens-list] [data-agent=books][data-session='vat 2026']")!);
+		await userEvent.click(document.querySelector<HTMLElement>("[role=option][data-agent=books][data-session='vat 2026']")!);
 		await expect(document.querySelector<HTMLInputElement>("[data-slot=sidebar-search]")!).toHaveValue("vat");
 		// Clicking the close button clears the query and removes the inline search field.
 		await userEvent.click(document.querySelector<HTMLButtonElement>("[data-slot=search-close]")!);
 		await waitFor(() => expect(document.querySelector("[data-slot=search-header]")).toBeNull());
 		await expect(store.searchQuery).toBe("");
+		// Show both matches in the snapshot.
+		await userEvent.click(trigger);
+		await userEvent.type(await body.findByRole("textbox", { name: "Search conversations" }), "vat");
 	},
 };
 

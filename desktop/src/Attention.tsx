@@ -1,11 +1,11 @@
 import {
 	ArrowUpRightIcon,
 	BellIcon,
-	CheckIcon,
 	ChevronRightIcon,
 	FolderIcon,
 	KeyRoundIcon,
 	MessageCircleQuestionIcon,
+	MinusIcon,
 	ShieldAlertIcon,
 	XIcon,
 } from "lucide-react";
@@ -22,6 +22,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { Input } from "@/components/ui/input";
 import { Item, ItemActions, ItemDescription, ItemFooter, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Kbd } from "@/components/ui/kbd";
+import { Questionnaire, QuestionnaireChoice, QuestionnaireChoiceDescription, QuestionnaireChoices, QuestionnaireItem } from "@/components/ui/questionnaire";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -31,6 +32,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { ScrollContent } from "@/components/scroll-content";
 import { SideSheet } from "@/components/side-sheet";
 import type { Approval, KeptQuestion } from "./api.ts";
+import { useTabStrip } from "@/hooks/use-tab-strip";
 import { ApprovalBody, labelParts, Why } from "./ApprovalDialog.tsx";
 import { approvalHeadline } from "./approval-view.ts";
 import {
@@ -84,27 +86,31 @@ function ProvenanceLine({
 	const agentInfo = s.agent(item.avatarAgent);
 	const parts: React.ReactNode[] = [];
 	const push = (node: React.ReactNode, key: string) => {
-		if (parts.length) parts.push(<span key={`sep-${key}`} className="text-faint" aria-hidden="true">›</span>);
-		parts.push(<span key={key} className="inline-flex min-w-0 items-center gap-1">{node}</span>);
+		parts.push(
+			<span key={key} className="inline-flex max-w-full min-w-0 items-center gap-1">
+				{parts.length ? <span className="shrink-0 text-faint" aria-hidden="true">›</span> : null}
+				{node}
+			</span>,
+		);
 	};
 
 	push(
 		<>
 			<AgentAvatar agent={{ id: item.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }} size="xs" />
-			<span className="truncate font-medium text-foreground">{item.agent}</span>
+			<span className="min-w-0 font-medium wrap-anywhere text-foreground">{item.agent}</span>
 		</>,
 		"agent",
 	);
 	if (item.group) {
-		push(<span className="truncate text-muted-foreground" title={`Group: ${item.group}`}>{item.group}</span>, "group");
+		push(<span className="min-w-0 wrap-anywhere text-muted-foreground" title={`Group: ${item.group}`}>{item.group}</span>, "group");
 	}
 	if (item.folderLabel) {
 		push(
 			<>
 				<FolderIcon className="size-3 shrink-0 text-muted-foreground" />
-				<span className="truncate font-mono text-xs text-foreground/90" title={item.folder}>
+				<span className="min-w-0 font-mono text-xs wrap-anywhere" title={item.folder}>
 					{item.folderLabel}
-					{item.branch ? <span className="text-faint"> ({item.branch})</span> : null}
+					{item.branch ? <span className="text-muted-foreground"> ({item.branch})</span> : null}
 				</span>
 			</>,
 			"folder",
@@ -116,14 +122,15 @@ function ProvenanceLine({
 				<button
 					type="button"
 					data-action="jump-session"
-					className="inline-flex min-w-0 items-center gap-0.5 truncate text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+					data-action-row
+					className="inline-flex min-w-0 items-center gap-0.5 text-left text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
 					title={`Open ${item.avatarAgent} · ${item.sessionTitle}`}
 					onClick={(e) => {
 						e.stopPropagation();
 						onJump();
 					}}
 				>
-					<span className="truncate">{item.sessionTitle}</span>
+					<span className="min-w-0 wrap-anywhere">{item.sessionTitle}</span>
 					<ArrowUpRightIcon className="size-3 shrink-0" />
 				</button>
 			) : (
@@ -173,9 +180,9 @@ function TokenBody({ req, onDone }: { req: Approval; onDone?: () => void }) {
 					const id = `${prefix}-${f.name}`;
 					return (
 						<Field key={f.name} data-invalid={missing(f.name) || undefined}>
-							<FieldLabel htmlFor={id}>
-								{name}
-								{fields.length > 1 ? <span className="text-faint"> · {i + 1} of {fields.length}</span> : null}
+							<FieldLabel htmlFor={id} className="flex-wrap">
+								<span className="min-w-0 wrap-anywhere">{name}</span>
+								{fields.length > 1 ? <span className="shrink-0 text-muted-foreground">{i + 1} of {fields.length}</span> : null}
 							</FieldLabel>
 							{about ? <FieldDescription>{about}</FieldDescription> : null}
 							<Input
@@ -200,7 +207,7 @@ function TokenBody({ req, onDone }: { req: Approval; onDone?: () => void }) {
 					);
 				})}
 			</FieldGroup>
-			<div className="flex items-center justify-end gap-2">
+			<div className="flex flex-wrap items-center justify-end gap-2">
 				<Button size="sm" variant="destructive" data-action="deny" disabled={sending} onClick={() => void store.decide(req.id, false)}>
 					Deny
 				</Button>
@@ -232,30 +239,18 @@ function ChoiceBody({ req }: { req: Approval }) {
 		<div className="flex flex-col gap-3">
 			<div className="text-sm font-medium text-foreground">{req.summary}</div>
 			{req.why ? <div className="text-xs text-muted-foreground">{req.why}</div> : null}
-			<div className="flex flex-col gap-1.5" role="radiogroup" aria-label={req.summary}>
-				{choices.map((label, i) => {
-					const num = i + 1;
-					const on = picked === num;
-					return (
-						<Button
-							key={label}
-							type="button"
-							variant={on ? "secondary" : "outline"}
-							size="sm"
-							role="radio"
-							aria-checked={on}
-							className="h-auto justify-start gap-2 py-2 text-left whitespace-normal"
-							onClick={() => setPicked(num)}
-						>
-							<span className={cn("grid size-4 shrink-0 place-items-center rounded-full border", on ? "border-primary bg-primary text-primary-foreground" : "border-input")}>
-								{on ? <CheckIcon className="size-2.5" /> : null}
-							</span>
-							<span className="min-w-0 flex-1">{label}</span>
-						</Button>
-					);
-				})}
-			</div>
-			<div className="flex items-center justify-end gap-2">
+			<Questionnaire onSubmit={(e) => e.preventDefault()}>
+				<QuestionnaireItem name="choice" aria-label={req.summary}>
+					<QuestionnaireChoices>
+						{choices.map((label, i) => (
+							<QuestionnaireChoice key={i} value={String(i + 1)} checked={picked === i + 1} onChange={() => setPicked(i + 1)}>
+								{label}
+							</QuestionnaireChoice>
+						))}
+					</QuestionnaireChoices>
+				</QuestionnaireItem>
+			</Questionnaire>
+			<div className="flex flex-wrap items-center justify-end gap-2">
 				<Button size="sm" variant="ghost" data-action="deny" disabled={sending} onClick={() => void store.decide(req.id, false)}>
 					Cancel
 				</Button>
@@ -282,6 +277,7 @@ function formatTurnAnswers(questions: KeptQuestion[], answers: string[]): string
 /** Inline multi-question / single-question answering body usable from both toasts and the drawer. */
 function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; task: number; questions: KeptQuestion[] } }) {
 	const { questions } = turn;
+	const questionId = useId();
 	const [step, setStep] = useState(0);
 	const [picked, setPicked] = useState<number[][]>(() => questions.map((q) => (q.options?.length && !q.multiSelect ? [0] : [])));
 	const [typed, setTyped] = useState<string[]>(() => questions.map(() => ""));
@@ -349,39 +345,33 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 
 	return (
 		<div className="flex flex-col gap-2.5">
-			<div className="flex items-center gap-2">
-				{q.header ? <Badge variant="secondary">{q.header}</Badge> : null}
-				{questions.length > 1 ? <span className="text-xs text-muted-foreground tabular-nums">Question {idx + 1} of {questions.length}</span> : null}
-				{q.multiSelect ? <span className="text-xs text-faint">Pick any</span> : null}
-			</div>
-			<div className="text-sm font-medium text-foreground">{q.question}</div>
-			{q.options?.length ? (
-				<div className="flex flex-col gap-1.5">
-					{q.options.map((opt, oIdx) => {
-						const on = sel.includes(oIdx);
-						return (
-							<Button
-								key={`${opt.label}-${oIdx}`}
-								type="button"
-								variant={on ? "secondary" : "outline"}
-								size="sm"
-								className="h-auto flex-col items-start gap-0.5 py-2 text-left whitespace-normal"
-								onClick={() => toggleOption(oIdx)}
-							>
-								<span className="flex w-full items-center gap-2">
-									<span className={cn("grid size-3.5 shrink-0 place-items-center border", q.multiSelect ? "rounded-[4px]" : "rounded-full", on ? "border-primary bg-primary text-primary-foreground" : "border-input")}>
-										{on ? <CheckIcon className="size-2.5" /> : null}
-									</span>
-									<span className="font-medium text-foreground">{opt.label}</span>
-									{oIdx === 0 && !q.multiSelect ? <Badge variant="secondary" className="ml-auto">Recommended</Badge> : null}
-								</span>
-								{opt.description ? <span className="pl-5.5 text-xs font-normal text-muted-foreground">{opt.description}</span> : null}
-							</Button>
-						);
-					})}
+			{q.header || questions.length > 1 || q.multiSelect ? (
+				<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+					{q.header ? <Badge variant="secondary" className="h-auto max-w-full rounded-lg whitespace-normal">{q.header}</Badge> : null}
+					{questions.length > 1 ? <span className="tabular-nums">Question {idx + 1} of {questions.length}</span> : null}
+					{q.multiSelect ? <span>Pick any</span> : null}
 				</div>
 			) : null}
+			<div id={questionId} className="text-sm font-medium text-foreground">{q.question}</div>
+			{q.options?.length ? (
+				<Questionnaire key={idx} onSubmit={(e) => e.preventDefault()}>
+					<QuestionnaireItem name="answer" multiple={q.multiSelect} aria-labelledby={questionId}>
+						<QuestionnaireChoices>
+							{q.options.map((opt, i) => (
+								<QuestionnaireChoice key={i} value={String(i)} checked={sel.includes(i)} onChange={() => toggleOption(i)}>
+									<span className="flex flex-wrap items-center justify-between gap-2">
+										<span className="min-w-0 font-medium">{opt.label}</span>
+										{i === 0 && !q.multiSelect ? <Badge variant="secondary">Recommended</Badge> : null}
+									</span>
+									{opt.description ? <QuestionnaireChoiceDescription>{opt.description}</QuestionnaireChoiceDescription> : null}
+								</QuestionnaireChoice>
+							))}
+						</QuestionnaireChoices>
+					</QuestionnaireItem>
+				</Questionnaire>
+			) : null}
 			<Input
+				aria-labelledby={questionId}
 				placeholder={q.options?.length ? "Or type your own answer…" : "Type your answer…"}
 				value={custom}
 				onChange={(e) => setCustomText(e.target.value)}
@@ -392,7 +382,7 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 					else void send();
 				}}
 			/>
-			<div className="flex items-center gap-2">
+			<div className="flex flex-wrap items-center gap-2">
 				{questions.length > 1 && idx > 0 ? (
 					<Button size="sm" variant="ghost" onClick={() => setStep(idx - 1)}>Back</Button>
 				) : null}
@@ -557,8 +547,8 @@ function DrawerRow({
 
 	return (
 		<Collapsible open={open} onOpenChange={setOpen} role="listitem" data-attention-item={item.key} data-kind={item.kind}>
-			<Item variant="outline" size="sm" className={cn("flex-col items-stretch gap-2", item.guarded && "border-destructive/45")}>
-				<div className="flex items-start gap-2">
+			<Item variant="outline" size="sm" className={cn("@container/request flex-col flex-nowrap items-stretch gap-2 wrap-anywhere", item.guarded && "border-destructive/45")}>
+				<div className="flex min-w-0 flex-wrap items-start gap-2">
 					<div className="flex pt-0.5">
 						{item.kind === "perm" && req ? (
 							<HoverTooltip>
@@ -588,17 +578,18 @@ function DrawerRow({
 						)}
 					</div>
 
-					<div className="flex min-w-0 flex-1 flex-col gap-1">
+					<div className="flex min-w-0 flex-1 basis-[min(15rem,100%-2rem)] flex-col gap-1">
 						<ProvenanceLine item={item} onJump={jump} />
 						<CollapsibleTrigger
 							render={
 								<button
 									type="button"
-									className="group/row flex min-w-0 flex-col gap-1 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
+									data-action-row
+									className="flex min-h-6 min-w-0 flex-col justify-center gap-1 rounded-sm text-left"
 								/>
 							}
 						>
-							<ItemTitle className="flex-wrap">
+							<ItemTitle className="max-w-full flex-wrap *:data-[slot=badge]:h-auto *:data-[slot=badge]:max-w-full *:data-[slot=badge]:whitespace-normal">
 								<ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
 								{item.kind === "perm" && req ? <Badge variant="secondary">{req.tool}</Badge> : null}
 								{item.kind === "token" && req ? <Badge variant="secondary">token · {req.tool}</Badge> : null}
@@ -613,7 +604,7 @@ function DrawerRow({
 								{req?.holds ? <Badge variant="secondary" data-mark="holds">for {req.holds}</Badge> : null}
 							</ItemTitle>
 							{!open ? (
-								<ItemDescription className="truncate font-mono text-xs">
+								<ItemDescription className="max-w-full truncate font-mono text-xs">
 									{itemPreview(item)}
 								</ItemDescription>
 							) : null}
@@ -621,7 +612,7 @@ function DrawerRow({
 					</div>
 
 					{item.kind === "perm" && req && !open ? (
-						<ItemActions className="shrink-0">
+						<ItemActions className="ml-auto shrink-0">
 							<Button size="xs" variant="destructive" data-action="deny" onClick={() => void store.decide(req.id, false)}>
 								Deny
 							</Button>
@@ -632,7 +623,7 @@ function DrawerRow({
 					) : null}
 				</div>
 
-				<CollapsibleContent className="flex flex-col gap-2.5 pl-6 select-text">
+				<CollapsibleContent className="flex min-w-0 flex-col gap-2.5 select-text @xs/request:pl-6">
 					{item.kind === "perm" && req ? (
 						<>
 							<ApprovalBody req={req} />
@@ -646,7 +637,7 @@ function DrawerRow({
 							) : null}
 							<WhyLines req={req} />
 							<ItemFooter className="flex-wrap items-center justify-end gap-2">
-								{left ? <span className="mr-auto text-xs text-faint tabular-nums">{left}</span> : null}
+								{left ? <span className="mr-auto text-xs text-muted-foreground tabular-nums">{left}</span> : null}
 								<Button size="sm" variant="destructive" data-action="deny" onClick={() => void store.decide(req.id, false)}>
 									Deny
 								</Button>
@@ -690,8 +681,9 @@ function DrawerRow({
  * questionnaire across all agents in one universal format (agent, group, folder/branch, session),
  * with type filter tabs and Select All / Deselect All bulk triage for yes/no permissions.
  */
-export function AttentionDrawer() {
+export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = {}) {
 	const s = useModel(store);
+	const strip = useTabStrip(s.attentionFilter);
 	const allItems = s.attentionItems();
 	const allSummary = useMemo(() => summarizeAttention(allItems), [allItems]);
 	const visible = useMemo(() => allItems.filter((it) => matchesAttentionFilter(it, s.attentionFilter)), [allItems, s.attentionFilter]);
@@ -758,6 +750,7 @@ export function AttentionDrawer() {
 	const selectedSafeCount = visibleSummary.safePermIds.filter((id) => selected.has(id)).length;
 	const allSafeSelected = visibleSummary.safePermIds.length > 0 && selectedSafeCount === visibleSummary.safePermIds.length;
 	const heldOutCount = visibleSummary.guardedPermIds.filter((id) => !selected.has(id)).length;
+	const partial = selectedIds.length > 0 && selectedIds.length < visibleSummary.allPermIds.length;
 	const showFilterBar =
 		allSummary.total > 0 ||
 		s.attentionFilter !== "all";
@@ -782,7 +775,7 @@ export function AttentionDrawer() {
 				>
 					<XIcon />
 				</TooltipTrigger>
-				<TooltipContent side="bottom">Close Attention<Kbd>{shortcut("⇧⌘N")}</Kbd></TooltipContent>
+				<TooltipContent side="left">Close Attention<Kbd>{shortcut("⇧⌘N")}</Kbd></TooltipContent>
 			</HoverTooltip>
 		</>
 	);
@@ -791,13 +784,13 @@ export function AttentionDrawer() {
 		<SideSheet
 			slot="attention-drawer"
 			title="Attention"
-			sheet={s.sheets}
+			sheet={sheet}
 			bar={bar}
-			barClassName={!s.sheets ? cn("[-webkit-app-region:drag]", s.platform !== "darwin" && "pr-window-controls") : undefined}
+			barClassName={!sheet ? cn("[-webkit-app-region:drag]", s.platform !== "darwin" && "pr-window-controls") : undefined}
 			onClose={() => s.closeAttention()}
 		>
 			{showFilterBar ? (
-				<div className="flex flex-none items-center overflow-x-auto border-b border-line-soft px-3 pt-1.5 pb-1">
+				<div ref={strip} className="flex flex-none items-center overflow-x-auto border-b border-line-soft px-3 py-1.5">
 					<Tabs value={s.attentionFilter} onValueChange={(v) => v && s.setAttentionFilter(v as AttentionFilter)}>
 						<TabsList variant="line" aria-label="Filter request type" className="h-8 justify-start gap-1 px-0">
 							<TabsTrigger value="all" className="flex-none px-2 text-xs">
@@ -829,23 +822,26 @@ export function AttentionDrawer() {
 
 			{visibleSummary.allPermIds.length > 0 ? (
 				<div className="flex flex-none items-center gap-2 border-b border-line-soft px-3 py-1.5" data-slot="attention-select-bar">
-					<Checkbox
-						id={selectAllId}
-						aria-label={allSafeSelected ? "Deselect all permissions" : "Select all safe permissions"}
-						checked={allSafeSelected}
-						disabled={visibleSummary.safePermIds.length === 0 && selectedIds.length === 0}
-						onCheckedChange={(checked) => {
-							if (checked === true && visibleSummary.safePermIds.length > 0) selectAllSafe();
-							else deselectAllVisible();
-						}}
-					/>
-					<label htmlFor={selectAllId} className="min-w-0 flex-1 cursor-pointer truncate text-xs text-muted-foreground tabular-nums">
+					{visibleSummary.safePermIds.length > 0 ? (
+						<span className="relative grid shrink-0 place-items-center">
+							<Checkbox
+								id={selectAllId}
+								aria-label={allSafeSelected ? "Deselect all permissions" : "Select all safe permissions"}
+								checked={allSafeSelected && !partial}
+								indeterminate={partial}
+								className="data-indeterminate:*:hidden"
+								onCheckedChange={() => allSafeSelected ? deselectAllVisible() : selectAllSafe()}
+							/>
+							{partial ? <MinusIcon aria-hidden className="pointer-events-none absolute size-3.5" /> : null}
+						</span>
+					) : null}
+					<label htmlFor={visibleSummary.safePermIds.length ? selectAllId : undefined} className="min-w-0 flex-1 text-xs text-muted-foreground tabular-nums [&[for]]:cursor-pointer">
 						{visibleSummary.safePermIds.length === 0 && selectedIds.length === 0 ? (
 							<span>{visibleSummary.guardedPermIds.length} flagged · tick individually</span>
 						) : (
 							<>
-								<span className="font-medium text-foreground">{selectedIds.length}</span> of {visibleSummary.allPermIds.length} selected
-								{heldOutCount > 0 ? <span className="text-destructive"> · {heldOutCount} flagged held out</span> : null}
+								<span className="font-medium text-foreground">{selectedIds.length}</span> of {visibleSummary.allPermIds.length} selected{" "}
+								{heldOutCount > 0 ? <span className="inline-block text-destructive">{` · ${heldOutCount} flagged held out`}</span> : null}
 							</>
 						)}
 					</label>
@@ -899,12 +895,12 @@ export function AttentionDrawer() {
 					<Separator />
 					<div className="flex items-center gap-2 px-3 py-2.5" data-slot="attention-bulk-footer">
 						<div className="min-w-0 flex-1">
-							<div className="truncate text-xs font-medium text-foreground">
+							<div className="text-xs font-medium text-foreground">
 								{selectedIds.length
 									? `${selectedIds.length} permission${selectedIds.length === 1 ? "" : "s"} selected`
 									: "No permissions selected"}
 							</div>
-							<div className="truncate text-xs text-muted-foreground">
+							<div className="text-xs text-muted-foreground">
 								{heldOutCount > 0 ? `${heldOutCount} flagged held out · ` : ""}
 								{!settled ? "Allow unlocks in a moment…" : "Tokens & questions answered individually"}
 							</div>
@@ -932,7 +928,7 @@ export function AttentionDrawer() {
 		</SideSheet>
 	);
 
-	if (s.sheets) return drawer;
+	if (sheet) return drawer;
 	return (
 		<div className="flex w-[28rem] max-w-[44vw] flex-none py-1.5 pr-1.5">
 			{drawer}

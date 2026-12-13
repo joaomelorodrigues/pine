@@ -182,8 +182,8 @@ function Card({ ctx }: { ctx: SetupContext }) {
 	if (done && !failed)
 		return (
 			<Item variant="outline" size="sm" data-slot="setup-signed-in">
-				<ItemContent>
-					<ItemTitle>Key saved for {picked.name}</ItemTitle>
+				<ItemContent className="min-w-0 basis-44">
+					<ItemTitle className="line-clamp-none max-w-full">Key saved for {picked.name}</ItemTitle>
 					<ItemDescription className="line-clamp-none">{run.state?.chosen ? `Your agents now run on ${run.state.chosen}.` : "Choose the model your agents run on."}</ItemDescription>
 				</ItemContent>
 				{run.state?.chosen ? null : (

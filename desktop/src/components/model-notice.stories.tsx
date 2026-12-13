@@ -3,7 +3,7 @@ import { ModelNotice } from "./model-notice.tsx";
 
 const meta = {
 	component: ModelNotice,
-	decorators: [(Story) => <div className="mx-auto max-w-xl p-7"><Story /></div>],
+	decorators: [(Story) => <div className="mx-auto w-[calc(100vw-2rem)] max-w-xl p-7"><Story /></div>],
 	args: { agent: "main", problem: "No model yet.", onSetup: () => {} },
 } satisfies Meta<typeof ModelNotice>;
 export default meta;
@@ -16,6 +16,11 @@ export const NoModelYet: Story = {};
 /** A model is set, but nobody is signed in to its provider. */
 export const CannotAnswer: Story = {
 	args: { agent: "books", model: "opencode/big-pickle", problem: "opencode/big-pickle needs a sign-in to opencode or a key for it, and there is none." },
+};
+
+const model = `local/${"northboundStationSurvey".repeat(4)}`;
+export const LongModelName: Story = {
+	args: { model, problem: `The provider has no model named ${model}.`, actionLabel: "Use default model" },
 };
 
 /** After a message that was not answered for it. */

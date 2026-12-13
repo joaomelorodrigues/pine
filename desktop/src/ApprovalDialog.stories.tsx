@@ -96,6 +96,18 @@ export const SingleSecretInput: Story = {
 	},
 };
 
+export const LongFieldNames: Story = {
+	...SingleSecretInput,
+	args: {
+		...SingleSecretInput.args,
+		items: [{
+			id: secretApproval.id,
+			kind: "token",
+			req: { ...secretApproval, inputs: [{ name: "KEY", label: "SURVEY_STATION_".repeat(6) + "KEY" }, { name: "USER", label: "User name", secret: false }] },
+		}],
+	},
+};
+
 /** "Save and allow" with nothing typed marks the input invalid without deciding. */
 export const SecretInputMissing: Story = {
 	...SingleSecretInput,

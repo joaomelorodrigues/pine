@@ -76,7 +76,7 @@ export function ConversationChip({
 			data-slot="conversation-chip"
 			data-agent={reference.agent}
 			data-session={reference.session}
-			className={cn("max-w-72 min-w-0", className)}
+			className={cn("max-w-[min(18rem,100%)] min-w-0", className)}
 		>
 			{showPreview && canHover ? (
 				<HoverCard onOpenChange={(open) => void (open && onPreview?.())}>

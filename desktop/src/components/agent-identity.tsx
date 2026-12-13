@@ -1,4 +1,5 @@
 import { type ReactElement, type ReactNode, useId, useRef, useState } from "react";
+import { CheckIcon } from "lucide-react";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
@@ -37,15 +38,16 @@ export function AgentAvatarPicker({ agent, onChange, onInitials, trigger, native
 			<PopoverTrigger render={trigger} nativeButton={nativeButton}>
 				{children}
 			</PopoverTrigger>
-			<PopoverContent align="start" className="w-auto" data-slot="agent-avatar-picker">
+			<PopoverContent align="start" className="w-auto max-w-(--available-width)" data-slot="agent-avatar-picker">
 				<PopoverHeader>
-					<PopoverTitle>Avatar of {agent.id}</PopoverTitle>
+					<PopoverTitle className="wrap-anywhere">Avatar of {agent.id}</PopoverTitle>
 					<PopoverDescription>How the agent's avatar looks throughout the app.</PopoverDescription>
 				</PopoverHeader>
-				<ToggleGroup aria-label={`Color of ${agent.id}`} variant="outline" size="sm" className="flex-wrap" value={[choice]} onValueChange={(v) => v[0] && v[0] !== "other" && onChange(v[0])}>
+				<ToggleGroup aria-label={`Color of ${agent.id}`} variant="outline" size="sm" className="max-w-full flex-wrap" value={[choice]} onValueChange={(v) => v[0] && v[0] !== "other" && onChange(v[0])}>
 					<ToggleGroupItem value="none" data-color="none">None</ToggleGroupItem>
 					{AGENT_COLORS.map((c) => (
-						<ToggleGroupItem key={c.hex} value={c.hex} data-color={c.hex} aria-label={c.name} title={c.name}>
+						<ToggleGroupItem key={c.hex} className="relative" value={c.hex} data-color={c.hex} aria-label={c.name} title={c.name}>
+							{choice === c.hex ? <CheckIcon aria-hidden className="absolute top-0.5 right-0 size-2.5" /> : null}
 							<AgentAvatar agent={{ id: agent.id, color: c.hex, initials: agent.initials, main: agent.main }} size="sm" />
 						</ToggleGroupItem>
 					))}
@@ -53,7 +55,7 @@ export function AgentAvatarPicker({ agent, onChange, onInitials, trigger, native
 				<Field orientation="horizontal">
 					<FieldLabel htmlFor={`${field}-other`}>Other</FieldLabel>
 					{/* Without a color of its own the input shows a neutral grey, which is no change until one is set there. */}
-					<Input id={`${field}-other`} name="color" type="color" className="w-10 p-0.5" value={color ?? "#808080"} onChange={(e) => onChange(e.target.value)} />
+					<Input id={`${field}-other`} name="color" type="color" className="w-10 shrink-0 p-0.5" value={color ?? "#808080"} onChange={(e) => onChange(e.target.value)} />
 				</Field>
 				{/* Keyed by the initials in force, so that the field starts again from them once a change has landed. */}
 				<AgentInitialsField key={agent.initials ?? ""} id={`${field}-initials`} agent={agent} onInitials={onInitials} />

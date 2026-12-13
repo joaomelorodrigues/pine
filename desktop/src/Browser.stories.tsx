@@ -6,7 +6,7 @@ import { BrowserSkeleton as Shape } from "./Browser.tsx";
 const meta = {
 	component: Shape,
 	render: () => (
-		<div className="flex h-96 flex-col">
+		<div className="flex h-96 w-md max-w-[calc(100vw-2rem)] flex-col">
 			<Shape className="min-h-0 flex-1" />
 		</div>
 	),

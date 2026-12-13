@@ -4,9 +4,8 @@
 // as props, so that their stories need no bridge; the store is wired in by the parts that use them.
 import { LaptopIcon, LinkIcon, TriangleAlertIcon } from "lucide-react";
 import { useId, useState } from "react";
-import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
@@ -53,8 +52,8 @@ export function PairConfirm({ link, device, onPair, onCancel }: { link: PairLink
 	const other = otherService(link);
 	return (
 		<AlertDialog open onOpenChange={(open) => open || onCancel()}>
-			<AlertDialogContent data-slot="pair-confirm">
-				<AlertDialogHeader>
+			<AlertDialogContent data-slot="pair-confirm" className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto">
+				<AlertDialogHeader className="min-h-12 grid-cols-1 overflow-y-auto wrap-anywhere">
 					<AlertDialogTitle>Pair with this computer?</AlertDialogTitle>
 					<AlertDialogDescription>
 						This {device} will ask the computer named in the link to let it in. The computer then shows four digits beside this {device}'s name. Press Allow there if they match the digits shown here.
@@ -65,9 +64,9 @@ export function PairConfirm({ link, device, onPair, onCancel }: { link: PairLink
 						</AlertDialogDescription>
 					) : null}
 				</AlertDialogHeader>
-				<AlertDialogFooter>
+				<AlertDialogFooter className="shrink-0">
 					<AlertDialogCancel>Cancel</AlertDialogCancel>
-					<Button data-slot="pair-confirm-yes" onClick={onPair}>Pair</Button>
+					<AlertDialogAction data-slot="pair-confirm-yes" onClick={onPair}>Pair</AlertDialogAction>
 				</AlertDialogFooter>
 			</AlertDialogContent>
 		</AlertDialog>
@@ -97,7 +96,7 @@ export function NearbyComputers({ found, device, onPick }: { found: NearbyFound;
 							<ItemMedia variant="icon"><LaptopIcon /></ItemMedia>
 							<ItemContent className="min-w-0 text-start">
 								<ItemTitle>Pine <span className="font-mono text-muted-foreground">{shortId(c.id)}</span></ItemTitle>
-								{c.service !== OFFICIAL_SERVICE ? <ItemDescription className="wrap-anywhere">Through {new URL(c.service).host}, not Pine's own service</ItemDescription> : null}
+								{c.service !== OFFICIAL_SERVICE ? <ItemDescription className="line-clamp-none wrap-anywhere">Through {new URL(c.service).host}, not Pine's own service</ItemDescription> : null}
 							</ItemContent>
 						</Item>
 					))}

@@ -7,6 +7,13 @@ type Story = StoryObj<typeof meta>;
 
 export const Text: Story = { args: { stash: { id: 1, at: Date.now() - 3 * 3_600_000, draft: "Draft the reply to Northwind", attachments: [], quotes: [], references: [] } } };
 
+export const LongDraft: Story = {
+	args: {
+		swaps: true,
+		stash: { id: 3, at: Date.now(), draft: Array.from({ length: 20 }, (_, i) => `${i + 1}. Northwind-${"202603".repeat(8)}`).join("\n"), attachments: [], quotes: [], references: [] },
+	},
+};
+
 export const WithQuotesAndFiles: Story = {
 	args: {
 		swaps: true,

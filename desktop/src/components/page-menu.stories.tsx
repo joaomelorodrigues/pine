@@ -22,6 +22,19 @@ export const Conversation: Story = {
 	},
 };
 
+const folder = "station_accessibility_annual_platform_capacity_study_comparison_sheet_export";
+
+export const LongNames: Story = {
+	args: {
+		at: { x: 48, y: 48 },
+		onDone: fn(),
+		items: [
+			{ id: "copy", label: `Copy path to ${folder}`, keys: "⌥⌘C" },
+			{ id: "move", label: "Move to Group", items: [{ id: "g:work", label: "Work", checked: false }, { id: "g:archive", label: folder, checked: true }] },
+		],
+	},
+};
+
 export const Choices: Story = {
 	args: {
 		at: { x: 48, y: 48 },

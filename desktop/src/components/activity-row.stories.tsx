@@ -5,7 +5,6 @@ import { useResizeObserver } from "usehooks-ts";
 import { PanelLeftIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SidebarProvider } from "@/components/ui/sidebar";
-import { AgentPicker } from "@/components/agent-picker";
 import type { Standing } from "../standing.ts";
 import { ActivityRow as Row, type CallingAgent } from "./activity-row.tsx";
 
@@ -129,6 +128,13 @@ export const ActivityRowOverflow: Story = {
 	},
 };
 
+export const SharedNames: Story = {
+	args: {
+		calling: [...calling([["regional-planning-east", "waits"], ["regional-planning-west", "waits"]]), ...TWELVE],
+		availableWidth: 72,
+	},
+};
+
 function OverflowInteractive(args: ComponentProps<typeof Row>) {
 	const [list, setList] = useState(args.calling);
 	return (
@@ -170,15 +176,6 @@ function ComesUp({ onOpen }: { onOpen: (id: string) => void }) {
 	);
 }
 
-const SAMPLE_AGENTS = [
-	{ id: "main", main: true, color: "#e0805a" },
-	{ id: "dev", color: "#3aa675" },
-	{ id: "finance", color: "#7a6ff0" },
-	{ id: "scout", color: "#e0805a" },
-	{ id: "mail", color: "#d4a72c" },
-	{ id: "coder", color: "#4c8bf5" },
-];
-
 const VARIATION_ROWS: Array<{ label: string; scope: string[]; calling: CallingAgent[] }> = [
 	{ label: "No activity", scope: [], calling: [] },
 	{ label: "1 active (!)", scope: [], calling: calling([["finance", "waits", "#7a6ff0"]]) },
@@ -214,7 +211,7 @@ function TopBarPreview({ width, list, onOpen }: { width: number; scope: string[]
 	const { width: avail } = useResizeObserver({ ref: box as RefObject<HTMLDivElement> });
 	return (
 		<div
-			className="relative flex h-12 items-center gap-0.5 rounded-lg border border-sidebar-border bg-sidebar pt-2.5 pr-2 pb-1.5"
+			className="relative flex h-12 shrink-0 items-center gap-0.5 rounded-lg border border-sidebar-border bg-sidebar pt-2.5 pr-2 pb-1.5"
 			style={{ width, paddingLeft: 76 }}
 		>
 			<div aria-hidden className="pointer-events-none absolute top-5 left-4 flex items-center gap-2">
@@ -223,36 +220,35 @@ function TopBarPreview({ width, list, onOpen }: { width: number; scope: string[]
 				<span className="size-3 rounded-full bg-primary/75" />
 			</div>
 			<div ref={box} className="flex min-w-0 flex-1 items-center justify-end">
-				<Row calling={list} onOpen={onOpen} availableWidth={avail} />
+				<Row sidebarHint="below" calling={list} onOpen={onOpen} availableWidth={avail} />
 			</div>
-			<Button variant="ghost" size="icon" className="flex-none" aria-label="Hide the sidebar">
+			<Button variant="ghost" size="icon-sm" className="flex-none" aria-label="Hide the sidebar">
 				<PanelLeftIcon />
 			</Button>
 		</div>
 	);
 }
 
-/** Responsive matrix of the integrated top-bar picker + activity monitor across sidebar widths and activity counts. */
+/** Compare activity at four sidebar widths. Keep each preview at its labeled width. */
 export const ActivityVariations: Story = {
-	parameters: { layout: "padded" },
+	parameters: { layout: "fullscreen" },
 	render: (args) => (
-		<SidebarProvider className="min-h-0 flex-col gap-4 bg-background p-4 text-sm">
-			<div className="flex flex-col gap-3">
-				<div className="flex items-center gap-4">
-					<div className="w-40 shrink-0 text-xs font-medium text-muted-foreground">State \ Sidebar width</div>
-					{VARIATION_WIDTHS.map((w) => (
-						<div key={w} className="shrink-0 text-xs font-medium text-muted-foreground tabular-nums" style={{ width: w }}>
-							{w}px {w === 240 ? "(min)" : w === 280 ? "(default)" : ""}
+		<SidebarProvider className="h-dvh min-h-0 overflow-y-auto bg-background p-2 text-sm sm:p-4">
+			<div className="grid min-w-0 flex-1 grid-cols-[repeat(auto-fit,minmax(min(100%,38rem),1fr))] content-start gap-6">
+				{VARIATION_WIDTHS.map((width) => (
+					<section key={width} className="@container flex min-w-0 flex-col gap-2">
+						<h2 className="text-xs font-medium text-muted-foreground tabular-nums">{width}px {width === 240 ? "(min)" : width === 280 ? "(default)" : ""}</h2>
+						<div className="flex flex-row-reverse overflow-x-auto">
+							<div className="flex min-w-full flex-none flex-col gap-2">
+								{VARIATION_ROWS.map((r) => (
+									<div key={r.label} className="flex flex-col gap-1 @min-[38rem]:flex-row @min-[38rem]:items-center @min-[38rem]:gap-4">
+										<div className="sticky left-0 w-fit text-xs text-muted-foreground @min-[38rem]:w-40">{r.label}</div>
+										<TopBarPreview width={width} scope={r.scope} list={r.calling} onOpen={args.onOpen} />
+									</div>
+								))}
+							</div>
 						</div>
-					))}
-				</div>
-				{VARIATION_ROWS.map((r) => (
-					<div key={r.label} className="flex items-center gap-4">
-						<div className="w-40 shrink-0 text-xs text-muted-foreground">{r.label}</div>
-						{VARIATION_WIDTHS.map((w) => (
-							<TopBarPreview key={w} width={w} scope={r.scope} list={r.calling} onOpen={args.onOpen} />
-						))}
-					</div>
+					</section>
 				))}
 			</div>
 		</SidebarProvider>

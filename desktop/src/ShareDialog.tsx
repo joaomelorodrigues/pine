@@ -120,15 +120,15 @@ export function ShareDialog({ share, agents, conversations, activeAgent, preview
 
 	return (
 		<Dialog open onOpenChange={(open) => open || busy || onCancel()}>
-			<DialogContent ref={popup} initialFocus={touch ? popup : true} showCloseButton={!busy} className="gap-0 overflow-hidden p-0 sm:max-w-lg" data-slot="share-dialog">
-				<DialogHeader className="p-4">
+			<DialogContent ref={popup} initialFocus={touch ? popup : true} showCloseButton={!busy} className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg" data-slot="share-dialog">
+				<DialogHeader className="shrink-0 p-4">
 					<DialogTitle className="flex items-center gap-2">
 						{busy ? <Spinner /> : null}
 						Share to Pine
 					</DialogTitle>
 					<DialogDescription>Pick a conversation or agent.</DialogDescription>
 					{text || files.length > 0 || skipped.length > 0 ? (
-						<Item variant="muted" size="sm" data-slot="share-preview">
+						<Item variant="muted" size="sm" data-slot="share-preview" className="max-h-[min(15rem,32dvh)] flex-nowrap overflow-y-auto">
 							{preview.kind === "image" && previewUrl ? (
 								<ItemMedia variant="image">
 									<img src={previewUrl} alt={preview.firstFile?.name ?? "Shared image"} />
@@ -138,9 +138,9 @@ export function ShareDialog({ share, agents, conversations, activeAgent, preview
 									{preview.kind === "link" ? <Link2Icon /> : FileIcon ? <FileIcon /> : <FileTextIcon />}
 								</ItemMedia>
 							)}
-							<ItemContent>
-								{preview.title ? <ItemTitle>{preview.title}</ItemTitle> : null}
-								{preview.description ? <ItemDescription className="line-clamp-2 break-words">{preview.description}</ItemDescription> : null}
+							<ItemContent className="min-w-0 self-start wrap-anywhere">
+								{preview.title ? <ItemTitle className="line-clamp-none max-w-full">{preview.title}</ItemTitle> : null}
+								{preview.description ? <ItemDescription>{preview.description}</ItemDescription> : null}
 								{files.length > 1 ? (
 									<div className="flex flex-wrap gap-1.5">
 										{files.slice(0, 4).map((f) => {
@@ -156,13 +156,13 @@ export function ShareDialog({ share, agents, conversations, activeAgent, preview
 										{files.length > 4 ? <Badge variant="outline">+{files.length - 4} more</Badge> : null}
 									</div>
 								) : null}
-								{skipped.length > 0 ? <ItemDescription>{skipped.join(" ")}</ItemDescription> : null}
+								{skipped.length > 0 ? <ItemDescription className="line-clamp-none">{skipped.join(" ")}</ItemDescription> : null}
 							</ItemContent>
 						</Item>
 					) : null}
 				</DialogHeader>
 				<Separator />
-				<Command {...line} shouldFilter={false} loop>
+				<Command {...line} className="h-auto min-h-0" shouldFilter={false} loop>
 					<CommandInput placeholder="Search agents or conversations…" value={query} onValueChange={setQuery} disabled={busy} />
 					<CommandList className="scroll-fade">
 						{showCurrent ? (

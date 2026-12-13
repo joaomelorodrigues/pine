@@ -121,7 +121,7 @@ function SoundSkeleton({ className }: { className?: string }) {
 		<span data-slot="sound" data-sound="skeleton" className={cn("inline-flex max-w-full items-center gap-2.5 align-middle text-sm", className)}>
 			<Skeleton className="size-7 shrink-0" />
 			{/* BANDS bars of w-1 with gap-px: about w-30. */}
-			<Skeleton className="h-6 w-30 shrink-0" />
+			<Skeleton className="h-6 w-30 shrink-3" />
 			<Skeleton className="h-4 w-28" />
 		</span>
 	);
@@ -182,7 +182,7 @@ function SoundLine({ src, name, id, bytes, auto, className, onContextMenu }: Sou
 			</Button>
 			{bars ? (
 				// One bar for each range of pitch, low to high. The lowest a bar gets is an eighth, the flat row of the terminal.
-				<span data-slot="sound-bars" aria-hidden className={cn("flex h-6 shrink-0 items-end gap-px", state === "idle" ? "text-muted-foreground/40" : "text-primary")}>
+				<span data-slot="sound-bars" aria-hidden className={cn("flex h-6 min-w-[min(20%,3.75rem)] shrink-3 items-end gap-px overflow-hidden", state === "idle" ? "text-muted-foreground/40" : "text-primary")}>
 					{bars.map((level, i) => (
 						<span key={i} data-level={level} className="w-1 rounded-xs bg-current transition-[height] duration-100 ease-linear" style={{ height: `${((1 + (level / 255) * 7) / 8) * 100}%` }} />
 					))}
@@ -190,8 +190,8 @@ function SoundLine({ src, name, id, bytes, auto, className, onContextMenu }: Sou
 			) : null}
 			<span className="flex min-w-0 items-center gap-1.5 text-muted-foreground" title={failed ? "The file is missing, or it is in a format that cannot be played here." : undefined}>
 				<MusicIcon className="size-3.5 shrink-0" aria-hidden />
-				<span className="truncate">{name}</span>
-				{time ? <span data-slot="sound-time" className="shrink-0 text-faint tabular-nums">{time}</span> : null}
+				<span className="min-w-0 truncate" title={name}>{name}</span>
+				{time ? <span data-slot="sound-time" className="shrink-0 tabular-nums">{time}</span> : null}
 			</span>
 		</span>
 	);

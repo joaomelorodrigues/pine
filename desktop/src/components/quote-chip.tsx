@@ -19,7 +19,7 @@ export function opening(text: string, max = 40): string {
 export function QuoteChip({ text, reply, replying, onOpen, onReply, onRemove, className }: { text: string; reply?: string; replying?: boolean; onOpen?: (event: MouseEvent<HTMLButtonElement>) => void; onReply?: () => void; onRemove?: () => void; className?: string }) {
 	const said = reply?.trim();
 	return (
-		<Attachment size="sm" data-slot="quote-chip" data-replying={replying || undefined} className={cn("max-w-72 min-w-0", replying && "border-primary/60", className)}>
+		<Attachment size="sm" data-slot="quote-chip" data-replying={replying || undefined} className={cn("max-w-[min(18rem,100%)] min-w-0", replying && "border-primary/60", className)}>
 			<HoverTooltip>
 				<TooltipTrigger render={<AttachmentTrigger onClick={onOpen} data-action="open" aria-label={onOpen ? `Go to the quoted text: ${opening(text)}` : `Quoted text: ${opening(text)}`} />} />
 				<TooltipContent className="max-w-sm">
@@ -74,7 +74,7 @@ export function QuoteReply({ text, value, onChange, onDone, inputRef, autoFocus,
 	};
 	return (
 		// The stock prompt shape (Input Group): what is quoted in the addon above, the reply in the textarea under it.
-		<InputGroup data-quote-reply="" onClick={(e) => e.stopPropagation()} className={cn("cursor-auto font-normal select-text", className)}>
+		<InputGroup data-quote-reply="" onClick={(e) => e.stopPropagation()} className={cn("cursor-auto font-normal text-foreground select-text md:[&_[data-slot=input-group-control]]:text-read", className)}>
 			<InputGroupAddon align="block-start" className="min-w-0 text-xs">
 				<QuoteIcon />
 				<HoverTooltip>
@@ -102,7 +102,7 @@ export function QuoteReply({ text, value, onChange, onDone, inputRef, autoFocus,
 				onKeyDown={onKey}
 				placeholder="Reply to this quote"
 				aria-label={`Your reply to: ${opening(text)}`}
-				className="max-h-40 min-h-0"
+				className="max-h-40 min-h-0 leading-snug"
 			/>
 		</InputGroup>
 	);

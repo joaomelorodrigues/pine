@@ -1,8 +1,9 @@
-import { CheckIcon, ChevronUpIcon, CornerDownRightIcon, EyeIcon, MessageCircleQuestionIcon, Undo2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronUpIcon, CornerDownRightIcon, EyeIcon, MessageCircleQuestionIcon, Undo2Icon, XIcon } from "lucide-react";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import {
@@ -29,8 +30,7 @@ import { answerText, questionLabel, questionNumbers } from "../questions.ts";
 export { answerText, questionNumbers };
 
 /**
- * A question once it is settled, folded into one line of the conversation: what was asked, and what
- * was answered (or that it was not).
+ * A settled question and its answer. Long answers wrap below the question.
  */
 export function QuestionTrace({ question, answer, answered, by, ...props }: React.ComponentProps<typeof Trace> & {
 	question: string;
@@ -43,12 +43,14 @@ export function QuestionTrace({ question, answer, answered, by, ...props }: Reac
 	const about = [answered && answer ? answer : "", by ? `(${by})` : ""].filter(Boolean).join(" · ");
 	return (
 		<Trace {...props}>
-			<TraceLine>
-				<TraceIcon>{answered ? <CheckIcon /> : <XIcon />}</TraceIcon>
-				<TraceTitle className="select-text" title={question}>
-					{answered ? "Answered" : "No answer"} · {question.replace(/\s+/g, " ")}
-				</TraceTitle>
-				{about ? <TraceDescription className="select-text">{about}</TraceDescription> : null}
+			<TraceLine className="items-start">
+				<TraceIcon className="h-lh">{answered ? <CheckIcon /> : <XIcon />}</TraceIcon>
+				<span className="flex min-w-0 flex-wrap gap-x-2 gap-y-0.5 wrap-anywhere select-text">
+					<TraceTitle className="whitespace-normal" title={question}>
+						{answered ? "Answered" : "No answer"} · {question.replace(/\s+/g, " ")}
+					</TraceTitle>
+					{about ? <TraceDescription className="max-w-full text-muted-foreground">{about}</TraceDescription> : null}
+				</span>
 			</TraceLine>
 		</Trace>
 	);
@@ -60,9 +62,9 @@ export function QuestionTrace({ question, answer, answered, by, ...props }: Reac
  * long option lists scroll inside, and the composer is never pushed out of the pane. A cut option
  * fades out (stock `scroll-fade-y` on the viewport) rather than ending at a hard edge. The viewport
  * clips what it holds, a field's focus ring too: it is padded by the ring's width (stock `ring-3`),
- * and the slot reaches out by as much, so that the card keeps the column's edges and its ring is whole.
+ * and the slot reaches out by as much. Leave room for the scrollbar only when the card overflows.
  */
-export const COMPOSER_QUESTION = "-m-[3px] flex max-h-[min(28rem,45dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:p-[3px] *:data-[slot=scroll-area-viewport]:scroll-fade-y";
+export const COMPOSER_QUESTION = "-m-[3px] flex max-h-[min(28rem,45dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:p-[3px] *:data-[slot=scroll-area-viewport]:data-has-overflow-y:pe-2.5 *:data-[slot=scroll-area-viewport]:scroll-fade-y";
 
 /** Scroll container inside a framed `Card` above the composer: caps height and preserves top/bottom focus rings. */
 export const COMPOSER_QUESTION_CARD_SCROLL = "-my-[3px] flex max-h-[min(28rem,45dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:py-[3px] *:data-[slot=scroll-area-viewport]:scroll-fade-y";
@@ -217,7 +219,7 @@ export function QuestionCard({ id, question, header, from, options, multiple, re
 	return (
 		<Questionnaire
 			data-question={id}
-			className={cn(fold && "relative")}
+			className={cn("wrap-anywhere", fold && "relative")}
 			defaultItem="answer"
 			shortcuts="numbers"
 			onSubmit={(e) => {
@@ -228,12 +230,12 @@ export function QuestionCard({ id, question, header, from, options, multiple, re
 		>
 			{fold ? <div className="absolute end-0 top-0">{fold}</div> : null}
 			<QuestionnaireItem ref={item} name="answer" multiple={multiple} aria-labelledby={title} onStatusChange={(status) => setTicked(status === "answered")}>
-				<QuestionnaireTitle id={title} className={cn("whitespace-pre-wrap select-text", fold && "pe-8")}>
+				<QuestionnaireTitle id={title} className={cn("max-w-full whitespace-pre-wrap select-text", fold && "pe-8")}>
 					{question}
 				</QuestionnaireTitle>
 				{about ? <QuestionnaireDescription>{about}</QuestionnaireDescription> : null}
 				{options.length ? (
-					<QuestionnaireChoices>
+					<QuestionnaireChoices className="grid-cols-1">
 						{options.map((o, i) => (
 							<QuestionnaireChoice key={i} value={String(i + 1)} data-option={o.id} data-recommended={i === 0 && recommended && !multiple ? "" : undefined}>
 								<span className="flex flex-wrap items-center gap-2">
@@ -346,7 +348,7 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 		<Questionnaire
 			defaultItem={`q${start}`}
 			shortcuts="numbers"
-			className={cn((several || fold) && "relative")}
+			className={cn("wrap-anywhere", (several || fold) && "relative")}
 			onItemChange={(name) => {
 				setCurrent(Number(name.slice(1)) || 0);
 				bumpDraft();
@@ -384,12 +386,12 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 							bumpDraft();
 						}}
 					>
-						<QuestionnaireTitle id={`${id}-${i}`} className={cn("whitespace-pre-wrap select-text", several && "pe-12", fold && (several ? "pe-20" : "pe-8"))}>
+						<QuestionnaireTitle id={`${id}-${i}`} className={cn("max-w-full whitespace-pre-wrap select-text", several && "pe-12", fold && (several ? "pe-20" : "pe-8"))}>
 							{q.question}
 						</QuestionnaireTitle>
 						<QuestionnaireDescription>{aboutOf(q, from)}</QuestionnaireDescription>
 						{q.options?.length ? (
-							<QuestionnaireChoices>
+							<QuestionnaireChoices className="grid-cols-1">
 								{q.options.map((o, n) => (
 									<QuestionnaireChoice
 										key={n}
@@ -497,13 +499,13 @@ export function FoldedQuestionBar({
 			<ItemContent className="min-w-0">
 				<ItemTitle className="line-clamp-none flex w-full min-w-0 items-center gap-2">
 					{badge ? (
-						<Badge variant="secondary" className="shrink-0">
-							{badge}
+						<Badge variant="secondary" className="max-w-1/2">
+							<span className="truncate">{badge}</span>
 						</Badge>
 					) : null}
 					<span className="min-w-0 truncate">{oneLine(first.question)}</span>
 				</ItemTitle>
-				<ItemDescription className="line-clamp-1">{detail}</ItemDescription>
+				<ItemDescription className="line-clamp-1 wrap-anywhere">{detail}</ItemDescription>
 			</ItemContent>
 			<ItemActions className="shrink-0">
 				<ChevronUpIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -542,25 +544,29 @@ export function AskedInFull({ questions, numbers, from, ...props }: React.Compon
 			{questions.map((q, i) => (
 				<Item key={i} variant="outline" size="sm" data-question-number={numbers?.[i] ?? i + 1}>
 					<ItemMedia variant="icon"><MessageCircleQuestionIcon /></ItemMedia>
-					<ItemContent>
-						<ItemTitle className="whitespace-pre-wrap select-text">{questionLabel(numbers?.[i] ?? i + 1)} · {q.question}</ItemTitle>
-						<ItemDescription>{aboutOf(q, from)}</ItemDescription>
-						{q.options?.length ? (
-							<ol className="flex flex-col gap-1 select-text">
-								{q.options.map((o, n) => (
-									<li key={n} data-recommended={n === 0 && !q.multiSelect ? "" : undefined}>
-										<span className="font-medium">{n + 1}. {o.label}</span>
-										{/* As on the card: the option the agent would pick comes first, for a question with one answer. */}
-										{n === 0 && !q.multiSelect ? <> <Badge variant="secondary">recommended</Badge></> : null}
-										{o.description ? <span className="text-muted-foreground"> · {o.description}</span> : null}
-									</li>
-								))}
-							</ol>
-						) : null}
+					<ItemContent className="min-w-0 wrap-anywhere">
+						<ItemTitle className="line-clamp-none max-w-full whitespace-pre-wrap select-text">{questionLabel(numbers?.[i] ?? i + 1)} · {q.question}</ItemTitle>
+						<ItemDescription className="line-clamp-none">{aboutOf(q, from)}</ItemDescription>
+						<OptionDetails question={q} />
 					</ItemContent>
 				</Item>
 			))}
 		</ItemGroup>
+	);
+}
+
+function OptionDetails({ question }: { question: AskedQuestion }) {
+	if (!question.options?.length) return null;
+	return (
+		<ol className="flex flex-col gap-1 wrap-anywhere select-text">
+			{question.options.map((o, n) => (
+				<li key={n} data-recommended={n === 0 && !question.multiSelect ? "" : undefined}>
+					<span className="font-medium">{n + 1}. {o.label}</span>
+					{n === 0 && !question.multiSelect ? <> <Badge variant="secondary">recommended</Badge></> : null}
+					{o.description ? <span className="text-muted-foreground"> · {o.description}</span> : null}
+				</li>
+			))}
+		</ol>
 	);
 }
 
@@ -570,13 +576,11 @@ function AnsweredChoiceChip({
 	chosen,
 	multiple,
 	recommended,
-	dimmed,
 }: {
 	option: { label: string; description?: string };
 	chosen: boolean;
 	multiple?: boolean;
 	recommended?: boolean;
-	dimmed?: boolean;
 }) {
 	const chip = (
 		<span
@@ -585,9 +589,8 @@ function AnsweredChoiceChip({
 			data-checked={chosen ? "" : undefined}
 			data-recommended={recommended ? "" : undefined}
 			className={cn(
-				"inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs leading-snug select-text",
+				"inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs leading-snug wrap-anywhere select-text",
 				chosen ? "border-primary/40 bg-muted font-medium text-foreground" : "border-input bg-transparent text-muted-foreground",
-				dimmed && !chosen && "opacity-70",
 			)}
 		>
 			<span
@@ -613,12 +616,12 @@ function AnsweredChoiceChip({
 	);
 }
 
-function AnsweredChoiceList({ question, chosen, custom }: { question: AskedQuestion; chosen: ReadonlyArray<number>; custom?: string }) {
+function AnsweredChoiceList({ question, num, chosen, custom }: { question: AskedQuestion; num: number; chosen: ReadonlyArray<number>; custom?: string }) {
 	if (!question.options?.length && !custom) return null;
-	return (
-		<div className="flex flex-wrap gap-1.5" role="list">
+	const chips = (
+		<div className="flex min-w-0 flex-wrap gap-1.5" role="list">
 			{question.options?.map((o, n) => (
-				<AnsweredChoiceChip key={n} option={o} chosen={chosen.includes(n + 1)} multiple={question.multiSelect} recommended={n === 0 && !question.multiSelect} dimmed={chosen.length === 0} />
+				<AnsweredChoiceChip key={n} option={o} chosen={chosen.includes(n + 1)} multiple={question.multiSelect} recommended={n === 0 && !question.multiSelect} />
 			))}
 			{custom ? (
 				<span
@@ -627,10 +630,23 @@ function AnsweredChoiceList({ question, chosen, custom }: { question: AskedQuest
 					className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-primary/40 bg-muted px-2 py-0.5 text-xs font-medium leading-snug text-foreground select-text"
 				>
 					<CornerDownRightIcon aria-hidden="true" className="size-3 shrink-0 text-primary" />
-					<span className="whitespace-pre-wrap break-words">{custom}</span>
+					<span className="min-w-0 whitespace-pre-wrap wrap-anywhere">{custom}</span>
 				</span>
 			) : null}
 		</div>
+	);
+	if (!question.options?.length || (question.multiSelect && !question.options.some((o) => o.description))) return chips;
+	return (
+		<Collapsible className="flex flex-wrap items-center gap-1.5">
+			{chips}
+			<CollapsibleTrigger render={<Button size="xs" variant="ghost" aria-label={`Option details for ${questionLabel(num)}`} />}>
+				Details
+				<ChevronDownIcon data-icon="inline-end" className="group-aria-expanded/button:rotate-180" />
+			</CollapsibleTrigger>
+			<CollapsibleContent className="w-full">
+				<OptionDetails question={question} />
+			</CollapsibleContent>
+		</Collapsible>
 	);
 }
 
@@ -665,7 +681,7 @@ function ChangeAnswerButton({
 /**
  * A turn's settled questions inline in the conversation: keeps every offered option visible as a
  * compact read-only chip (radio dot for single choice, checkbox check for `multiSelect`, option
- * description on hover) so the owner never loses sight of what was offered, and offers a `Change`
+ * descriptions on hover or under Details) and offers a `Change`
  * action that rewinds the answer turn and reopens `QuestionsCard` pre-filled.
  */
 export function AnsweredQuestions({
@@ -707,18 +723,18 @@ export function AnsweredQuestions({
 					<ItemMedia variant="icon" className="mt-0.5 text-muted-foreground">
 						<MessageCircleQuestionIcon />
 					</ItemMedia>
-					<ItemContent className="min-w-0 gap-2">
-						<div className="flex items-start justify-between gap-2">
-							<div className="flex min-w-0 flex-col gap-0.5">
-								<ItemTitle className="line-clamp-none whitespace-pre-wrap select-text">
+					<ItemContent className="min-w-0 gap-2 wrap-anywhere">
+						<div className="flex flex-wrap items-start justify-between gap-2">
+							<div className="flex min-w-0 grow basis-40 flex-col gap-0.5">
+								<ItemTitle className="line-clamp-none max-w-full whitespace-pre-wrap select-text">
 									<span className="me-1.5 text-muted-foreground tabular-nums">{questionLabel(num)}</span>
 									<span>{q.question}</span>
 								</ItemTitle>
-								{sub ? <ItemDescription className="line-clamp-1">{sub}</ItemDescription> : null}
+								{sub ? <ItemDescription className="line-clamp-none">{sub}</ItemDescription> : null}
 							</div>
 							{onEdit ? <ChangeAnswerButton label="Change" aria={`Change answer to ${questionLabel(num)}`} tip={editTip} onClick={() => onEdit(0)} /> : null}
 						</div>
-						<AnsweredChoiceList question={q} chosen={chosen} custom={typed?.[0]?.trim() || undefined} />
+						<AnsweredChoiceList question={q} num={num} chosen={chosen} custom={typed?.[0]?.trim() || undefined} />
 					</ItemContent>
 				</Item>
 			</ItemGroup>
@@ -730,8 +746,8 @@ export function AnsweredQuestions({
 				<ItemMedia variant="icon" className="text-muted-foreground">
 					<MessageCircleQuestionIcon />
 				</ItemMedia>
-				<ItemContent>
-					<ItemDescription className="line-clamp-1">
+				<ItemContent className="min-w-0 basis-24">
+					<ItemDescription className="line-clamp-none wrap-anywhere">
 						<span className="font-medium text-foreground">{questions.length} questions</span> · {from}
 					</ItemDescription>
 				</ItemContent>
@@ -750,19 +766,19 @@ export function AnsweredQuestions({
 					<div key={i} className="flex flex-col">
 						{i > 0 ? <ItemSeparator className="my-0" /> : null}
 						<Item size="sm" className="group/qrow items-start rounded-none border-0" data-question-number={num}>
-							<ItemContent className="min-w-0 gap-1.5">
-								<div className="flex items-start justify-between gap-2">
-									<ItemTitle className="line-clamp-none whitespace-pre-wrap select-text">
+							<ItemContent className="min-w-0 gap-1.5 wrap-anywhere">
+								<div className="flex flex-wrap items-start justify-between gap-2">
+									<ItemTitle className="line-clamp-none min-w-0 grow basis-48 whitespace-pre-wrap select-text">
 										<span className="me-1.5 text-muted-foreground tabular-nums">{questionLabel(num)}</span>
 										<span>{q.question}</span>
 									</ItemTitle>
-									<div className="flex shrink-0 items-center gap-1.5">
+									<div className="flex max-w-full flex-wrap items-center gap-1.5 empty:hidden">
 										{skipped ? (
 											<Badge variant="outline" className="border-dashed text-muted-foreground">
 												{q.options?.length ? "Skipped" : "Skipped · open"}
 											</Badge>
 										) : q.header ? (
-											<Badge variant="secondary">{q.header}</Badge>
+											<Badge variant="secondary" className="max-w-full"><span className="truncate">{q.header}</span></Badge>
 										) : null}
 										{onEdit ? (
 											<ChangeAnswerButton
@@ -775,7 +791,7 @@ export function AnsweredQuestions({
 										) : null}
 									</div>
 								</div>
-								<AnsweredChoiceList question={q} chosen={chosen} custom={custom} />
+								<AnsweredChoiceList question={q} num={num} chosen={chosen} custom={custom} />
 							</ItemContent>
 						</Item>
 					</div>

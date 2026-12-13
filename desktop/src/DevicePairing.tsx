@@ -18,6 +18,8 @@ import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { createToastManager, Toast, ToastContent, ToastDescription, ToastPortal, ToastProvider, ToastTitle, ToastViewport, toast, useToastManager } from "@/components/ui/toast";
 import { QrCode } from "@/components/qr-code";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { useAccessState } from "./access-state.ts";
 import { type AccessState, bridge } from "./bridge.ts";
 import { computerWord } from "./machines.ts";
@@ -63,20 +65,22 @@ function TestServiceWarning({ address }: { address: string }) {
 export function AddDeviceDialog({ opened, stale, now, testService, onClose, onNew, onCopy }: { opened?: Opened; stale: boolean; now: number; testService?: string; onClose: () => void; onNew: () => void; onCopy: () => void }) {
 	return (
 		<Dialog open={Boolean(opened)} onOpenChange={(open) => !open && onClose()}>
-			<DialogContent className="sm:max-w-sm">
+			<DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto sm:max-w-sm">
 				<div data-slot="pairing-dialog" className="contents">
 					<DialogHeader>
 						<DialogTitle>Add a device</DialogTitle>
 						<DialogDescription>{stale ? "This code no longer works. It was already used, or the two minutes ran out." : "Scan the code with the device's camera, or send yourself the link and open it in the device's browser."}</DialogDescription>
 					</DialogHeader>
-					{testService && opened && !stale ? <TestServiceWarning address={testService} /> : null}
 					{opened && !stale ? (
-						<>
-							<QrCode value={opened.link} label="QR code for the pairing link" className="mx-auto w-full max-w-56 rounded-lg" />
-							<p className="text-center text-sm text-muted-foreground">Works once, for <span data-slot="pairing-time" className="font-mono tabular-nums">{left(Date.parse(opened.expires) - now)}</span> more.</p>
-						</>
+						<ScrollArea className="flex min-h-56 flex-col">
+							<ScrollContent className="flex flex-col gap-4">
+								{testService ? <TestServiceWarning address={testService} /> : null}
+								<QrCode value={opened.link} label="QR code for the pairing link" className="mx-auto w-full max-w-56 rounded-lg" />
+								<p className="text-center text-sm text-muted-foreground">Works once, for <span data-slot="pairing-time" className="font-mono tabular-nums">{left(Date.parse(opened.expires) - now)}</span> more.</p>
+							</ScrollContent>
+						</ScrollArea>
 					) : null}
-					<DialogFooter>
+					<DialogFooter className="shrink-0">
 						{opened && !stale ? <Button variant="outline" data-action="copy" onClick={onCopy}><CopyIcon data-icon="inline-start" />Copy link</Button> : <Button data-action="new-code" onClick={onNew}><RotateCwIcon data-icon="inline-start" />New code</Button>}
 					</DialogFooter>
 				</div>

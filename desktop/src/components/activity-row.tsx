@@ -1,5 +1,5 @@
 import { CheckCheckIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ComponentProps, useCallback, useEffect, useState } from "react";
 import { AvatarBadge, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -16,7 +16,8 @@ import { plural } from "@/text";
 
 export type CallingAgent = { agent: { id: string; color?: string; main?: boolean }; standing: Standing };
 
-const ACTIVITY_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-72");
+// Reserve the popover insets, header and gap before capping the scrolling grid.
+const ACTIVITY_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-[min(18rem,var(--available-height)-3.5rem)]");
 
 /** Stack order so earlier (higher-priority) avatars and their status badges stay unobstructed above later ones. */
 const STACK_Z = ["z-40", "z-30", "z-20", "z-10"] as const;
@@ -93,6 +94,7 @@ export function ActivityRow({
 	onClearUnread,
 	availableWidth,
 	align = "end",
+	sidebarHint,
 	className,
 	noDrag,
 }: {
@@ -101,10 +103,15 @@ export function ActivityRow({
 	onClearUnread?: () => void;
 	availableWidth?: number;
 	align?: "start" | "end";
+	sidebarHint?: "outside" | "below";
 	className?: string;
 	noDrag?: boolean;
 }) {
 	const [open, setOpen] = useState(false);
+	const [size, setSize] = useState<{ width: number; height: number }>();
+	const measureHint = useCallback((el: HTMLDivElement | null) => {
+		setSize(el ? { width: el.offsetWidth, height: el.offsetHeight } : undefined);
+	}, []);
 	const sorted = [...calling].sort((a, b) => STANDING_WEIGHT[b.standing] - STANDING_WEIGHT[a.standing]);
 	const layout = activityLayout(sorted.length, availableWidth);
 	const shown = sorted.slice(0, layout.visible);
@@ -119,12 +126,26 @@ export function ActivityRow({
 
 	const dragClass = noDrag ? "[-webkit-app-region:no-drag]" : undefined;
 
+	// A single hint can sit between the window buttons and the 32px trigger if it fits in two lines.
+	const beside = sorted.length === 1 && size && size.height <= 44 && size.width + 4 + 32 <= (availableWidth ?? 0);
+	const passClicks = sidebarHint === "below" && !beside;
+	const hint = (trailing = 0): ComponentProps<typeof TooltipContent> => {
+		if (!sidebarHint) return { side: "bottom" };
+		if (beside) return { side: "left" };
+		// A Mac sheet leaves a quarter of the window free past Hide (2px gap, 28px button and 8px inset).
+		if (sidebarHint === "outside" && (sorted.length > 1 || size)) {
+			return { side: "right", sideOffset: trailing + 38, style: { maxWidth: "min(20rem, 25vw - 6px)" } };
+		}
+		// Otherwise skip the toolbar and let clicks reach the list.
+		return { side: "bottom", sideOffset: 48 };
+	};
+
 	// Single active agent: 32px icon button aligned directly over the `+` button in the toolbar below.
 	if (sorted.length === 1) {
 		const { agent, standing } = sorted[0];
 		const label = `${agent.id} · ${STANDING_WORD[standing]}`;
 		return (
-			<HoverTooltip>
+			<HoverTooltip disableHoverablePopup={passClicks}>
 				<TooltipTrigger
 					render={
 						<Button
@@ -145,7 +166,7 @@ export function ActivityRow({
 						</AgentAvatar>
 					</span>
 				</TooltipTrigger>
-				<TooltipContent side="bottom">{label}</TooltipContent>
+				<TooltipContent key={label} ref={sidebarHint ? measureHint : undefined} {...hint()}>{label}</TooltipContent>
 			</HoverTooltip>
 		);
 	}
@@ -153,6 +174,7 @@ export function ActivityRow({
 	// All active agents fit (either unstacked with breathing room, or stacked without `+N`): borderless and directly clickable, no popover.
 	if (left === 0) {
 		const stacked = layout.mode === "stacked";
+		const avatarHint = (i: number) => hint(4 + (shown.length - i - 1) * (stacked ? 18 : 28));
 		return (
 			<div
 				data-slot="activity-row"
@@ -165,7 +187,7 @@ export function ActivityRow({
 						{shown.map(({ agent, standing }, i) => {
 							const label = `${agent.id} · ${STANDING_WORD[standing]}`;
 							return (
-								<HoverTooltip key={agent.id}>
+								<HoverTooltip key={agent.id} disableHoverablePopup={passClicks}>
 									<TooltipTrigger
 										render={
 											<button
@@ -185,17 +207,17 @@ export function ActivityRow({
 											<StandingBadge standing={standing} />
 										</AgentAvatar>
 									</TooltipTrigger>
-									<TooltipContent side="bottom">{label}</TooltipContent>
+									<TooltipContent {...avatarHint(i)}>{label}</TooltipContent>
 								</HoverTooltip>
 							);
 						})}
 					</AvatarGroup>
 				) : (
 					<div className="flex items-center gap-1">
-						{shown.map(({ agent, standing }) => {
+						{shown.map(({ agent, standing }, i) => {
 							const label = `${agent.id} · ${STANDING_WORD[standing]}`;
 							return (
-								<HoverTooltip key={agent.id}>
+								<HoverTooltip key={agent.id} disableHoverablePopup={passClicks}>
 									<TooltipTrigger
 										render={
 											<button
@@ -212,7 +234,7 @@ export function ActivityRow({
 											<StandingBadge standing={standing} />
 										</AgentAvatar>
 									</TooltipTrigger>
-									<TooltipContent side="bottom">{label}</TooltipContent>
+									<TooltipContent {...avatarHint(i)}>{label}</TooltipContent>
 								</HoverTooltip>
 							);
 						})}
@@ -228,7 +250,7 @@ export function ActivityRow({
 	return (
 		// Modal so Base UI's portal backdrop covers window drag regions and iframes, letting any click outside close it.
 		<Popover modal open={open} onOpenChange={setOpen}>
-			<HoverTooltip disabled={open}>
+			<HoverTooltip disabled={open} disableHoverablePopup={passClicks}>
 				<TooltipTrigger
 					render={
 						<PopoverTrigger
@@ -257,13 +279,13 @@ export function ActivityRow({
 						<AvatarGroupCount className="z-0 pl-1 text-[10px] font-medium tabular-nums">{`+${left}`}</AvatarGroupCount>
 					</AvatarGroup>
 				</TooltipTrigger>
-				<TooltipContent side="bottom">{summary}</TooltipContent>
+				<TooltipContent {...hint()}>{summary}</TooltipContent>
 			</HoverTooltip>
 			<PopoverContent align={align} side="bottom" className="w-72 p-2" data-slot="activity-popover">
 				<div className="flex min-h-6 items-center justify-between gap-2 px-1.5 pb-1.5">
 					<div className="flex items-center gap-1.5">
 						<span className="text-xs font-medium text-muted-foreground">Activity</span>
-						<span className="text-xs text-muted-foreground/70 tabular-nums">{sorted.length}</span>
+						<span className="text-xs text-muted-foreground tabular-nums">{sorted.length}</span>
 					</div>
 					{onClearUnread && unreadCount > 0 ? (
 						<HoverTooltip>
@@ -292,23 +314,27 @@ export function ActivityRow({
 							{sorted.map(({ agent, standing }) => {
 								const label = `${agent.id} · ${STANDING_WORD[standing]}`;
 								return (
-									<Button
-										key={agent.id}
-										variant="ghost"
-										data-activity-item={agent.id}
-										data-standing={standing}
-										aria-label={label}
-										className="h-auto min-w-0 flex-col gap-1 px-1.5 py-2 font-normal"
-										onClick={() => (setOpen(false), onOpen(agent.id))}
-									>
-										<AgentAvatar agent={agent} size="default">
-											<StandingBadge standing={standing} size="default" />
-										</AgentAvatar>
-										<span className="w-full truncate text-center text-xs font-medium">{agent.id}</span>
-										<span className={cn("w-full truncate text-center text-[11px]", STANDING_TEXT[standing])}>
-											{STANDING_WORD[standing]}
-										</span>
-									</Button>
+									<HoverTooltip key={agent.id}>
+										<TooltipTrigger render={
+											<Button
+												variant="ghost"
+												data-activity-item={agent.id}
+												data-standing={standing}
+												aria-label={label}
+												className="h-auto min-w-0 flex-col justify-start gap-1 px-1.5 py-2"
+												onClick={() => (setOpen(false), onOpen(agent.id))}
+											/>
+										}>
+											<AgentAvatar agent={agent} size="default">
+												<StandingBadge standing={standing} size="default" />
+											</AgentAvatar>
+											<span className="w-full text-center text-xs wrap-anywhere whitespace-normal">{agent.id}</span>
+											<span className={cn("w-full truncate text-center text-[11px] font-normal", STANDING_TEXT[standing])}>
+												{STANDING_WORD[standing]}
+											</span>
+										</TooltipTrigger>
+										<TooltipContent side="bottom">{label}</TooltipContent>
+									</HoverTooltip>
 								);
 							})}
 						</div>

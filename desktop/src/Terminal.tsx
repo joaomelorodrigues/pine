@@ -15,7 +15,7 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { bridge } from "./bridge.ts";
-import { SUB } from "./CodePanel.tsx";
+import { PanelValue, SUB } from "./CodePanel.tsx";
 import { store, type Tab, useModel } from "./model.ts";
 import { errText, macKeys, tilde } from "./text.ts";
 import { cn } from "@/lib/utils";
@@ -185,10 +185,12 @@ export function TerminalView({ tab }: { tab: Tab }) {
 		<>
 			<div className={SUB}>
 				<SquareTerminalIcon className="size-3.5 flex-none" aria-hidden />
-				<span data-slot="terminal-cwd" data-state={state.ended !== undefined ? "ended" : state.cwd ? "ready" : "starting"} className="min-w-0 flex-1 truncate font-mono">
-					{state.cwd ? tilde(state.cwd) : "Starting…"}
-					{state.ended !== undefined ? ` · ended${state.ended ? ` (${state.ended})` : ""}` : ""}
-				</span>
+				<div data-slot="terminal-cwd" data-state={state.error ? "failed" : state.ended !== undefined ? "ended" : state.cwd ? "ready" : "starting"} className="flex min-w-0 flex-1 items-center gap-1.5">
+					{state.error ? "Failed to start" : state.cwd ? (
+						<PanelValue value={state.cwd}><span className="truncate font-mono">{tilde(state.cwd)}</span></PanelValue>
+					) : state.ended === undefined ? "Starting…" : null}
+					{state.ended !== undefined ? <span className="shrink-0 tabular-nums">{state.cwd ? "· " : ""}ended ({state.ended})</span> : null}
+				</div>
 				<HoverTooltip>
 					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Restart the shell" onClick={() => void restart()}><RotateCwIcon /></Button>} />
 					<TooltipContent>Restart the shell</TooltipContent>
@@ -197,8 +199,8 @@ export function TerminalView({ tab }: { tab: Tab }) {
 			<div className="relative flex min-h-0 flex-1 flex-col p-1.5" onClick={() => !state.error && term.current?.focus()}>
 				<div ref={host} data-slot="terminal" className={cn("min-h-0 flex-1", (!state.cwd || state.error) && "opacity-0")} />
 				{state.error ? (
-					<div className="absolute inset-0 flex items-center justify-center bg-background">
-						<Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>Could not start the terminal</EmptyTitle><EmptyDescription>{state.error}</EmptyDescription></EmptyHeader></Empty>
+					<div className="absolute inset-0 flex overflow-auto bg-background">
+						<Empty className="my-auto"><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>Could not start the terminal</EmptyTitle><EmptyDescription>{state.error}</EmptyDescription></EmptyHeader></Empty>
 					</div>
 				) : (
 					<>

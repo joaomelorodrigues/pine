@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { Tree, TreeItem } from "@ui-sdk/react/tree";
-import { ChangeRow, ChangesGitDetail, DirRow } from "./CodePanel.tsx";
+import { ChangeRow, ChangesGitDetail, DirRow, type FileSource, FileView } from "./CodePanel.tsx";
 import type { Conversation, GitBrief } from "./api.ts";
 import { LISTBOX, TREE_ITEM } from "./lists.tsx";
 import { store } from "./model.ts";
@@ -38,6 +38,24 @@ export const DirRowDefault: Story = {
 /** While a folder is read: rows of its shape, at its depth. */
 export const DirRowSkeleton: Story = { render: () => <div className="flex flex-col">{[0, 1, 2].map((i) => <DirRow key={i} depth={1} skeleton />)}</div> };
 
+/** A 240px preview with a long path. Pick the filename to read the full path. */
+export const NarrowEditor: Story = {
+	render: () => {
+		let text = "# Morning counts by station\n\nNorth Quay had 38 passengers. River Road had 15.";
+		const source: FileSource = {
+			edits: new Map(), tick: 0, fill: true,
+			read: async () => ({ text, size: text.length, binary: false, truncated: false }),
+			write: async (_, next) => { text = next; },
+			media: () => "", saved: () => {},
+		};
+		return (
+			<div className="flex h-96 w-60 max-w-full flex-col text-sm">
+				<FileView file="agents/scout/workspace/northbound-boardings-and-alightings-by-station.md" source={source} at="story" />
+			</div>
+		);
+	},
+};
+
 const STACK_REPO = "/home/me/code/pine";
 const STACK_CONVS: Conversation[] = [
 	{ session: "wt-1", tasks: 2, last: Date.now() - 3600_000, pinned: false, open: false, folder: STACK_REPO, repo: true, worktree: { branch: "pine/sidebar-chips", base: "next", path: `${STACK_REPO}/.pine/worktrees/wt-1`, repo: STACK_REPO } },
@@ -59,7 +77,7 @@ export const ChangesPrAndStack: Story = {
 		return () => void Object.assign(store, { conversations, gitWorktrees });
 	},
 	render: () => (
-		<div className="w-[340px] rounded-lg border border-line bg-surface">
+		<div className="w-[340px] max-w-full rounded-lg border border-line bg-surface">
 			<ChangesGitDetail git={STACK_GIT[1][1]} repo={STACK_REPO} />
 			<Listbox aria-label="Changed files" className="outline-none" {...LISTBOX}>
 				<ChangeRow c={{ path: "src/github.ts", status: "?", added: 298, removed: 0 }} />
@@ -73,7 +91,7 @@ export const ChangesPrAndStack: Story = {
 /** All four pull request states (`open`, `merged`, `closed`, `draft`) with GitHub-aligned tones. */
 export const ChangesPrStates: Story = {
 	render: () => (
-		<div className="flex w-[340px] flex-col rounded-lg border border-line bg-surface">
+		<div className="flex w-[340px] max-w-full flex-col rounded-lg border border-line bg-surface">
 			<ChangesGitDetail git={{ branch: "pine/open", base: "next", ahead: 1, behind: 0, dirty: 0, pr: { number: 219, state: "open", url: "https://github.com/pmndre/pine/pull/219", title: "Open pull request", base: "next", ci: "pass" } }} />
 			<ChangesGitDetail git={{ branch: "pine/merged", base: "next", ahead: 0, behind: 0, dirty: 0, merged: true, pr: { number: 218, state: "merged", url: "https://github.com/pmndre/pine/pull/218", title: "Merged pull request", base: "next", ci: "pass" } }} />
 			<ChangesGitDetail git={{ branch: "pine/closed", base: "next", ahead: 1, behind: 0, dirty: 0, pr: { number: 217, state: "closed", url: "https://github.com/pmndre/pine/pull/217", title: "Closed without merging", base: "next", ci: "fail" } }} />

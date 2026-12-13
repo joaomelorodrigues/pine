@@ -97,16 +97,17 @@ export const Standard: Story = {
 		await expect(covrflow.textContent).toContain("↓71");
 		await expect(covrflow.textContent).not.toContain("+48");
 		await expect(covrflow.querySelector("[data-slot=git-dirty]")).not.toBeNull();
-		// Clean ahead worktree shows compact total diff vs base (sync hides at >=232px to avoid bloated chips) without a dirty dot.
+		// A clean worktree shows the diff instead of the sync count when there's room.
 		const polishRow = canvasElement.querySelector(`[data-session="Storybook layout polish"] [data-slot=row-git]`)!;
 		await expect(getComputedStyle(polishRow.querySelector("[data-slot=git-sync]")!).display).toBe("none");
 		await expect(getComputedStyle(polishRow.querySelector("[data-slot=git-diff]")!).display).not.toBe("none");
 		await expect(polishRow.textContent).toContain("+184");
 		await expect(polishRow.textContent).toContain("−42");
 		await expect(polishRow.querySelector("[data-slot=git-dirty]")).toBeNull();
-		// Folder chips and worktree chips share one vertical right rail beside the time/action column.
+		// On narrow screens and touch devices the folder reserves an extra 16px for More next to New.
+		const folderInset = matchMedia("(width < 48rem), (hover: none)").matches ? 16 : 0;
 		const visibleChips = [...canvasElement.querySelectorAll<HTMLElement>("[data-slot=project-branch], [data-slot=row-git]")].filter((el) => getComputedStyle(el).display !== "none");
-		const rights = new Set(visibleChips.map((el) => Math.round(el.getBoundingClientRect().right)));
+		const rights = new Set(visibleChips.map((el) => Math.round(el.getBoundingClientRect().right) + (el.dataset.slot === "project-branch" ? folderInset : 0)));
 		await expect(rights.size).toBe(1);
 	},
 };
@@ -123,7 +124,7 @@ export const Compact: Story = {
 	},
 };
 
-/** Minimum 180px sidebar (`SIDE_MIN`): folder chips collapse cleanly to `[⎇ ●]` without 1-char truncation, and row git counters hide so titles stay readable. */
+/** Below the app minimum, folder chips keep the status dot and conversation titles keep the space. */
 export const MinimumWidth: Story = {
 	args: { width: 180 },
 	play: async ({ canvasElement }) => {
@@ -137,7 +138,7 @@ export const MinimumWidth: Story = {
 	},
 };
 
-/** 320px sidebar with PR, CI, and stack indicators: unified secondary chips with `#number ● index/size`, deferred diff (`@[340px]/row`), and merged PR replacing standalone merged badge. */
+/** At 320px, the PR, CI and stack fit. A merged PR replaces the standalone merged badge. */
 export const WithPrAndStack: Story = {
 	args: { width: 320 },
 	beforeEach: () => {
@@ -153,7 +154,7 @@ export const WithPrAndStack: Story = {
 		await expect(authRow.textContent).toContain("#42");
 		await expect(authRow.textContent).toContain("2/3");
 		await expect(authRow.querySelector("[data-slot=git-ci]")).not.toBeNull();
-		// Diff stays deferred until wide rows (`@[340px]/row`) when PR/stack is present so titles stay legible at 320px.
+		// Leave the diff for wider rows.
 		await expect(getComputedStyle(authRow.querySelector("[data-slot=git-diff]")!).display).toBe("none");
 		await expect(getComputedStyle(authRow.querySelector("[data-slot=git-stack]")!).display).not.toBe("none");
 		await expect(getComputedStyle(authRow.querySelector("[data-slot=git-pr]")!).display).not.toBe("none");
@@ -172,7 +173,7 @@ export const WithPrAndStack: Story = {
 	},
 };
 
-/** 240px sidebar (224px row): folder PR chips shed branch+sync so `[#312 ●]` never clips, worktree rows shed stack (`@[232px]`), and every chip aligns to the same right rail. */
+/** At 240px, the folder hides branch and sync, and the worktrees hide stack position. The PRs still line up. */
 export const PrAndStackMidWidth: Story = {
 	args: { width: 240 },
 	beforeEach: () => {

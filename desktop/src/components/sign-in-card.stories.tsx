@@ -9,7 +9,7 @@ const meta = {
 	args: {
 		provider: "Claude",
 		onOpen: () => {},
-		onCopy: () => {},
+		onCopy: async (): Promise<boolean> => true,
 		onAnswer: () => {},
 		onCancel: () => {},
 	},
@@ -26,6 +26,8 @@ export const Waiting: Story = { args: { url: "https://claude.ai/oauth/authorize"
 
 /** A device-code sign-in: the code to enter on the page, with Copy. */
 export const DeviceCode: Story = { args: { provider: "GitHub Copilot", url: "https://github.com/login/device", code: "8F2C-41DA" } };
+
+export const ClipboardUnavailable: Story = { args: { ...DeviceCode.args, onCopy: async () => false } };
 
 /** The flow asks for something to type, such as the code the page shows after signing in. */
 export const AsksToType: Story = { args: { url: "https://claude.ai/oauth/authorize", question: { message: "Paste the authorization code", secret: false } } };

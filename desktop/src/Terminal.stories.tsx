@@ -5,8 +5,9 @@ import { TerminalSkeleton as Shape } from "./Terminal.tsx";
 // The terminal itself needs the main process's shell; its skeleton is drawn alone.
 const meta = {
 	component: Shape,
+	parameters: { layout: "padded" },
 	render: () => (
-		<div className="flex h-64 flex-col">
+		<div className="flex h-64 w-full max-w-md flex-col">
 			<Shape className="min-h-0 flex-1" />
 		</div>
 	),

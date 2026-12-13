@@ -17,7 +17,7 @@ import { FileIcon as FileKind } from "@/components/file-icon";
 import { cn } from "@/lib/utils";
 import { api, media } from "./api.ts";
 import { bridge } from "./bridge.ts";
-import { DirRow, type FileSource, FileView, SUB } from "./CodePanel.tsx";
+import { DirRow, type FileSource, FileView, indentOf, SUB } from "./CodePanel.tsx";
 import { downloadFromView } from "./FileActions.tsx";
 import { rowClass, TREE_ITEM } from "./lists.tsx";
 import { store, useModel } from "./model.ts";
@@ -35,8 +35,6 @@ const TREE_MIN = 180;
 const TREE_MAX = 640;
 const TREE_KEY = "pine.files.width";
 
-const indentOf = (depth: number) => ({ paddingLeft: `calc(var(--spacing) * ${2.5 + depth * 3.5})` });
-
 /** A folder's rows, read when it opens; `onLoad` redraws the tree around once they are read. */
 function HomeDir({ dir, depth, tick, onLoad }: { dir: string; depth: number; tick: number; onLoad: () => void }) {
 	const read = useLoad(() => api.homeTree(dir), [dir, tick]);
@@ -48,7 +46,7 @@ function HomeDir({ dir, depth, tick, onLoad }: { dir: string; depth: number; tic
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [read.loading, read.data, read.error]);
 	const failed = home.failed.get(dir);
-	if (failed !== undefined) return dir ? <p className="py-2.5 pr-3 text-sm wrap-anywhere text-faint select-text" style={indentOf(depth)}>{failed}</p> : null;
+	if (failed !== undefined) return dir ? <p className="py-2.5 pr-3 text-sm wrap-anywhere text-muted-foreground select-text" style={indentOf(depth)}>{failed}</p> : null;
 	const entries = home.dirs.get(dir);
 	if (!entries) return <>{Array.from({ length: dir ? 2 : 8 }, (_, i) => <DirRow key={i} depth={depth} skeleton />)}</>;
 	return (
@@ -60,14 +58,14 @@ function HomeDir({ dir, depth, tick, onLoad }: { dir: string; depth: number; tic
 					<TreeItem key={full} value={full} label={e.name} branch={e.dir} className={TREE_ITEM} data-path={full} data-secret={e.secret || undefined}>
 						{e.secret && !e.dir ? (
 							// A file that holds a secret: its name and a lock where its size would be.
-							<TreeItemLabel className={rowClass(store.codeFile("home") === full)} style={indentOf(depth)}>
+							<TreeItemLabel className={rowClass(store.codeFile("home") === full)} style={indentOf(depth)} title={full}>
 								<span className="w-3.5 flex-none" />
 								<FileKind name={e.name} />
 								<span className="min-w-0 flex-1 truncate text-muted-foreground">{e.name}</span>
 								<LockIcon className="size-3.5 shrink-0 text-faint" aria-label="Holds secrets" />
 							</TreeItemLabel>
 						) : (
-							<DirRow name={e.name} dir={e.dir} size={e.size} depth={depth} open={open} active={store.codeFile("home") === full} />
+							<DirRow name={e.name} path={full} dir={e.dir} size={e.size} depth={depth} open={open} active={store.codeFile("home") === full} />
 						)}
 						{e.dir ? <TreeGroup>{open ? <HomeDir dir={full} depth={depth + 1} tick={tick} onLoad={onLoad} /> : null}</TreeGroup> : null}
 					</TreeItem>

@@ -3,8 +3,9 @@
 // has which task and what was found, adds a task, takes one back, answers one that waits for them.
 // Everything is read and changed through the control API. What is on a board was written by agents
 // (and can repeat outside content): it is drawn as plain text, never as markup.
-import { CircleCheckIcon, CircleHelpIcon, CircleIcon, CircleXIcon, ClipboardListIcon, EllipsisIcon, HourglassIcon, PlusIcon, SendIcon, StickyNoteIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronDownIcon, ChevronRightIcon, CircleCheckIcon, CircleHelpIcon, CircleIcon, CircleXIcon, ClipboardListIcon, EllipsisIcon, HourglassIcon, PlusIcon, SendIcon, StickyNoteIcon } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { cn } from "@/lib/utils";
 import { ConfirmButton } from "@/components/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ import { ScrollContent } from "@/components/scroll-content";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Pulse } from "@/components/pulse";
+import { Skeleton } from "@/components/ui/skeleton";
 import { api, type BoardBrief, type BoardItem, type BoardView } from "./api.ts";
 import { store, type Tab, useModel } from "./model.ts";
 import { plural } from "./text.ts";
@@ -92,10 +94,41 @@ function Fields({ data }: { data?: Record<string, unknown> }) {
 		<span className="flex flex-wrap gap-1">
 			{fields.map(([k, v]) => (
 				<Badge variant="secondary" key={k} className="max-w-full">
-					<span className="truncate font-mono">{fieldText(k, v)}</span>
+					<span className="truncate font-mono" title={fieldText(k, v)}>{fieldText(k, v)}</span>
 				</Badge>
 			))}
 		</span>
+	);
+}
+
+/** With no details, only a title that ran past the second line needs to unfold. */
+function TaskTitle({ task, shown, details }: { task: BoardItem; shown: boolean; details: boolean }) {
+	const text = useRef<HTMLSpanElement>(null);
+	const [clipped, setClipped] = useState(false);
+	useLayoutEffect(() => {
+		const el = text.current;
+		if (!el || shown || details) return;
+		const measure = () => setClipped(el.scrollHeight > el.clientHeight + 1);
+		measure();
+		const resize = new ResizeObserver(measure);
+		resize.observe(el);
+		return () => resize.disconnect();
+	}, [shown, details, task.text, clipped]);
+	const label = (
+		<span ref={text} className={cn("block min-w-0 flex-1", shown ? "whitespace-pre-wrap" : "line-clamp-2")}>
+			<span className="text-muted-foreground">#{task.id}</span> {task.text}
+		</span>
+	);
+	const Chevron = shown ? ChevronDownIcon : ChevronRightIcon;
+	return (
+		<ItemTitle className="line-clamp-none w-full select-text">
+			{task.state !== "blocked" && (details || clipped || shown) ? (
+				<CollapsibleTrigger data-action-row className="flex min-h-6 w-full items-start gap-1 rounded-sm text-left select-text">
+					{label}
+					<Chevron className="size-4 shrink-0 text-muted-foreground" />
+				</CollapsibleTrigger>
+			) : label}
+		</ItemTitle>
 	);
 }
 
@@ -112,26 +145,23 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 	const loose = view.notes.filter((n) => n.about === undefined || !view.tasks.some((t) => t.id === n.about));
 	return (
 		<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-			<ScrollContent className="flex min-h-full flex-col gap-3 p-2">
+			<ScrollContent className="flex min-h-full flex-col gap-3 p-2 wrap-anywhere">
 				{view.tasks.length ? (
-					<ItemGroup data-slot="board-tasks">
+					<ItemGroup data-slot="board-tasks" className="has-data-[size=sm]:gap-3">
 						{view.tasks.map((t) => {
 							const shown = open.has(t.id) || t.state === "blocked";
 							const about = notesOf(t.id);
 							const result = t.result ? <p className="whitespace-pre-wrap text-muted-foreground select-text">{t.result}</p> : null;
+							const details = Boolean(about.length || (t.result && t.state !== "failed") || Object.keys(t.data ?? {}).length);
 							return (
-								<Item size="sm" key={t.id} data-task={t.id} data-state={t.state} data-by={t.by}>
-									<ItemMedia variant="icon">
+								<Item size="sm" key={t.id} data-task={t.id} data-state={t.state} data-by={t.by} className="flex-nowrap items-start">
+									<ItemMedia variant="icon" className="size-4">
 										<TaskIcon task={t} />
 									</ItemMedia>
 									{/* The task's text opens the rest of it, by a click or the keyboard. A task that waits for the owner stays open. */}
-									<Collapsible open={shown} onOpenChange={() => t.state !== "blocked" && toggle(t.id)} render={<ItemContent />}>
-										<CollapsibleTrigger nativeButton={false} render={<ItemTitle className="w-full cursor-default rounded-sm text-left outline-none select-text focus-visible:ring-1 focus-visible:ring-ring" />}>
-											<span className={shown ? "whitespace-pre-wrap" : "line-clamp-2"}>
-												<span className="text-faint">#{t.id}</span> {t.text}
-											</span>
-										</CollapsibleTrigger>
-										<ItemDescription>
+									<Collapsible open={shown} onOpenChange={() => t.state !== "blocked" && toggle(t.id)} render={<ItemContent className="min-w-0" />}>
+										<TaskTitle task={t} shown={shown} details={details} />
+										<ItemDescription className="line-clamp-none">
 											{taskLine(t)}
 											{t.by === "owner" ? " · yours" : null}
 											{about.length ? ` · ${plural(about.length, "note")}` : null}
@@ -139,10 +169,10 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 										{t.outside ? <Badge variant="secondary">from outside content</Badge> : null}
 										<CollapsibleContent className="flex flex-col gap-1">
 											<Fields data={t.data} />
-											{result}
+											{t.state !== "failed" ? result : null}
 											{about.map((n) => <Note note={n} key={n.id} />)}
 										</CollapsibleContent>
-										{!shown && t.state === "failed" ? result : null}
+										{t.state === "failed" ? result : null}
 										{t.state === "blocked" ? <Entry entry="answer" label={`Answer task ${t.id}`} placeholder="Your answer" icon={SendIcon} send={(text) => actions.act(t.id, "answer", text)} /> : null}
 									</Collapsible>
 									<ItemActions>
@@ -190,7 +220,7 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 function Note({ note, remove }: { note: BoardItem; remove?: () => void }) {
 	return (
 		<div className="flex flex-col gap-1 border-l-2 border-line-soft pl-2" data-note={note.id}>
-			<span className="flex items-center gap-1.5 text-faint">
+			<span className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
 				<span>
 					#{note.id} · {note.by === "owner" ? "you" : note.by}
 				</span>
@@ -221,6 +251,7 @@ export function BoardTab({ tab }: { tab: Tab }) {
 	useEffect(() => setPicked(tab.boardPicked), [tab.key, tab.boardPicked]);
 	const board = tab.boards.find((b) => b.id === picked) ?? tab.boards[0];
 	const view = useLoad(async () => (board ? await api.board(board.id) : undefined), [tab.key, board?.id, tab.boardTick]);
+	const current = view.data?.board.id === board?.id ? view.data : undefined;
 	const done = () => store.refreshBoards(tab);
 	const actions: BoardActions = {
 		post: (text) => store.attempt(() => api.boardPost(board ? board.id : { agent: tab.agent, session: tab.session }, text)).then(done),
@@ -252,36 +283,51 @@ export function BoardTab({ tab }: { tab: Tab }) {
 	return (
 		<>
 			<div className={SUB} data-slot="board-bar">
-				{tab.boards.length > 1 ? (
-					<Select items={items} value={String(board.id)} onValueChange={(v) => setPicked(Number(v))}>
-						<SelectTrigger size="sm" aria-label="Which board">
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectGroup>
-								{items.map((o) => (
-									<SelectItem key={o.value} value={o.value}>
-										{o.label}
-									</SelectItem>
-								))}
-							</SelectGroup>
-						</SelectContent>
-					</Select>
-				) : (
-					<span className="text-foreground">{boardLabel(board)}</span>
-				)}
-				<span className="min-w-0 flex-1 truncate">{countsLine(board)}</span>
+				<div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+					{tab.boards.length > 1 ? (
+						<Select items={items} value={String(board.id)} onValueChange={(v) => setPicked(Number(v))}>
+							<SelectTrigger size="sm" aria-label="Which board" className="max-w-full min-w-0">
+								<SelectValue><span className="truncate">{boardLabel(board)}</span></SelectValue>
+							</SelectTrigger>
+							<SelectContent alignItemWithTrigger={false} align="start" className="w-max max-w-[min(24rem,var(--available-width))]">
+								<SelectGroup>
+									{items.map((o) => (
+										<SelectItem key={o.value} value={o.value}>
+											<span className="min-w-0 wrap-anywhere whitespace-normal">{o.label}</span>
+										</SelectItem>
+									))}
+								</SelectGroup>
+							</SelectContent>
+						</Select>
+					) : (
+						<span className="wrap-anywhere text-foreground">{boardLabel(board)}</span>
+					)}
+					<span className="min-w-0 truncate" title={countsLine(board)}>{countsLine(board)}</span>
+				</div>
 				<ConfirmButton
+					key={board.id}
+					disabled={!current}
 					label="Clear"
 					size="xs"
 					action="clear"
-					title="Remove this board?"
+					title={`Remove the board “${boardLabel(board)}”?`}
 					description="This also deletes the board's tasks, results and notes. A sub-agent still working on one of the tasks finishes without the board."
 					confirmLabel="Remove"
 					onConfirm={() => store.attempt(() => api.boardRemove(board.id)).then(done)}
 				/>
 			</div>
-			{view.data ? <BoardList view={view.data} actions={actions} /> : view.error ? <Empty><EmptyHeader><EmptyMedia variant="icon"><ClipboardListIcon /></EmptyMedia><EmptyTitle>Could not load the board</EmptyTitle><EmptyDescription>{view.error}</EmptyDescription></EmptyHeader></Empty> : <Pulse label="Loading" className="m-auto" />}
+			{current ? <BoardList key={board.id} view={current} actions={actions} /> : view.error && !view.loading ? (
+				<Empty><EmptyHeader><EmptyMedia variant="icon"><ClipboardListIcon /></EmptyMedia><EmptyTitle>Could not load the board</EmptyTitle><EmptyDescription>{view.error}</EmptyDescription></EmptyHeader></Empty>
+			) : (
+				<ItemGroup aria-busy="true" aria-label="Loading the board" className="min-h-0 flex-1 overflow-hidden p-2 has-data-[size=sm]:gap-3">
+					{[1, 2, 3].map((n) => (
+						<Item key={n} size="sm" className="items-start">
+							<Skeleton className="size-4 rounded-full" />
+							<ItemContent><Skeleton className="h-5 w-3/4" /><Skeleton className="h-4 w-1/3" /></ItemContent>
+						</Item>
+					))}
+				</ItemGroup>
+			)}
 			{add}
 		</>
 	);

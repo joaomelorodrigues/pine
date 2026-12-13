@@ -26,7 +26,7 @@
 import { createCodePlugin } from "@streamdown/code";
 import type { HighlightResult } from "@streamdown/code";
 import { ArrowRightIcon, ChevronRightIcon, FileCodeIcon, PlayIcon } from "lucide-react";
-import { Children, createContext, createElement, Fragment, isValidElement, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Children, createContext, createElement, Fragment, isValidElement, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import type { GrammarState } from "shiki/core";
@@ -189,6 +189,11 @@ async function linkMenu(url: string, where: Where | undefined): Promise<void> {
 	else if (picked === "copy") void navigator.clipboard.writeText(url).then(() => store.flash("Copied the address."), () => store.flash("Could not copy the address.", "warn"));
 }
 
+// Even a picture inside emphasis can turn into a button, a player or a retry action.
+function hasPicture(node: HastNode): boolean {
+	return node.tagName === "img" || Boolean(node.children?.some(hasPicture));
+}
+
 function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) {
 	const where = useContext(WhereContext);
 	const follow = useContext(FollowContext);
@@ -197,23 +202,22 @@ function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) 
 	// A place in the answer itself, as a footnote's number is: its words alone. The way back from a note
 	// to where it was called is no words at all.
 	if (url.startsWith("#user-content-fnref-")) return null;
+	const media = node && hasPicture(node);
 	if (follow && url && !url.startsWith("#user-content-") && follow.can(url)) {
 		const go = (e: React.SyntheticEvent) => (e.preventDefault(), follow.go(url));
-		return <a data-follow={url} role="link" tabIndex={0} className={LINK_CLASS} onClick={go} onKeyDown={(e) => e.key === "Enter" && go(e)}>{children}</a>;
+		return <>{media ? children : null}<a data-follow={url} role="link" tabIndex={0} className={LINK_CLASS} onClick={go} onKeyDown={(e) => e.key === "Enter" && go(e)}>{media ? url : children}</a></>;
 	}
 	if (url.startsWith("#")) return <>{children}</>;
 	if (!isWeb(url)) return <span>{url && shown !== url ? <>{children} ({url})</> : children}</span>;
-	const plain = shown === url || shown === url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+	const plain = !media && (shown === url || shown === url.replace(/^https?:\/\//, "").replace(/\/$/, ""));
 	const on = linkHandlers(url, where);
 	return (
 		<>
-			<a data-href={url} title={url} className={LINK_CLASS} {...on}>
-				{children}
-			</a>
+			{media ? children : <a data-href={url} title={url} className={LINK_CLASS} {...on}>{children}</a>}
 			{/* Beside the link, not inside it: it is the address in plain letters, not more of the link's words.
 			    It flows with the sentence: a line of its own would cut the link off from where it leads. */}
 			{plain ? null : (
-				<span data-target="" className={cn("ml-1 inline cursor-pointer font-mono text-xs text-faint wrap-anywhere", FOCUS)} title={url} {...on}>
+				<span data-target="" className={cn("ml-1 inline cursor-pointer font-mono text-xs text-muted-foreground wrap-anywhere", FOCUS)} title={url} {...on}>
 					<ArrowRightIcon className="mr-1 inline size-3" aria-hidden />
 					{short(url.replace(/^https?:\/\//, ""), 72)}
 				</span>
@@ -250,7 +254,7 @@ export const MEDIA = {
 	box: { image: "block max-w-md", video: "block max-w-lg", audio: "block max-w-md" },
 	image: "block max-h-80 max-w-full cursor-zoom-in rounded-md border",
 	video: "block max-h-90 max-w-full rounded-md bg-black",
-	cap: "mt-1 block text-xs text-faint",
+	cap: "mt-1 block text-xs wrap-anywhere text-muted-foreground",
 };
 
 /** Clickable image attachment card (stock `Attachment`) that opens enlarged in a zoomable, annotatable lightbox dialog. */
@@ -329,13 +333,15 @@ function Remote({ url, alt }: { url: string; alt: string }) {
 			setState({ error: errText(err) });
 		}
 	};
-	const label = state.loading ? `Loading ${short(url, 90)}` : state.error ? `Could not load ${short(url, 70)}: ${state.error}` : `Load ${kind === "image" ? "picture" : kind} · ${short(url, 90)}`;
+	const label = state.loading ? "Loading" : state.error ? "Retry" : `Load ${kind === "image" ? "picture" : kind}`;
 	return (
-		<Button variant="outline" size="xs" data-remote={url} title={state.error ? `${url}: ${state.error}` : url} className="max-w-full" disabled={state.loading} onClick={() => void load()}>
-			{/* Loading, the stock way: an indicator as the button's icon, and the button disabled. */}
-			{state.loading ? <Pulse label="Loading" data-icon="inline-start" /> : null}
-			<span className="truncate">{label}</span>
-		</Button>
+		<span className="inline-flex max-w-full flex-col items-start gap-1 align-middle">
+			<Button variant="outline" size="xs" data-remote={url} title={url} className="max-w-full" disabled={state.loading} onClick={() => void load()}>
+				{state.loading ? <Pulse label="Loading" data-icon="inline-start" /> : null}
+				<span className="truncate">{label} · {short(url, 90)}</span>
+			</Button>
+			{state.error ? <span role="status" className="text-xs wrap-anywhere text-muted-foreground">{state.error}</span> : null}
+		</span>
 	);
 }
 
@@ -365,23 +371,29 @@ function Picture({ src, alt, node }: React.ComponentProps<"img"> & ExtraProps) {
  *  since the component is the same on every render (COMPONENTS is a constant) and keeps its own state. */
 function Details({ open, children }: React.ComponentProps<"details"> & ExtraProps) {
 	const parts = Children.toArray(children);
-	const isSummary = (part: ReactNode) => isValidElement<ExtraProps>(part) && part.props.node?.tagName === "summary";
+	const summary = parts.find((part) => isValidElement<ExtraProps>(part) && part.props.node?.tagName === "summary");
 	return (
 		<Collapsible defaultOpen={open !== undefined && open !== false} data-details="" className="my-3 rounded-lg border px-3">
-			{parts.filter(isSummary)}
-			<CollapsibleContent className="pb-2.5">{parts.filter((part) => !isSummary(part))}</CollapsibleContent>
+			{summary ?? <Summary>Details</Summary>}
+			<CollapsibleContent className="pb-2.5">{parts.filter((part) => part !== summary)}</CollapsibleContent>
 		</Collapsible>
 	);
 }
 
-function Summary({ children }: React.ComponentProps<"summary"> & ExtraProps) {
+function Summary({ children, node }: React.ComponentProps<"summary"> & ExtraProps) {
+	const label = useId();
+	// Keep the whole heading clickable, with the link and media targets above it as siblings.
 	return (
-		<CollapsibleTrigger className={cn("group flex w-full cursor-pointer items-start gap-1 py-2 text-left font-medium text-muted-foreground select-none hover:text-foreground", FOCUS)}>
-			<span className="flex h-[1lh] shrink-0 items-center">
-				<ChevronRightIcon className="size-4 transition-transform group-data-panel-open:rotate-90" aria-hidden />
+		<div className="relative flex items-start gap-1 py-2 font-medium text-muted-foreground select-none hover:text-foreground">
+			<CollapsibleTrigger aria-labelledby={label} className={cn("group absolute inset-0 flex cursor-pointer items-start py-2", FOCUS)}>
+				<span className="flex h-lh items-center">
+					<ChevronRightIcon className="size-4 transition-transform group-data-panel-open:rotate-90" aria-hidden />
+				</span>
+			</CollapsibleTrigger>
+			<span id={label} className="pointer-events-none relative min-w-0 ps-5 [&_:is(a,button,video,[role=link])]:pointer-events-auto">
+				{node && !textOf(node).trim() && !hasPicture(node) ? "Details" : children}
 			</span>
-			{children}
-		</CollapsibleTrigger>
+		</div>
 	);
 }
 
@@ -657,7 +669,7 @@ function AnswerTable({ node: _, className, ...props }: React.ComponentProps<"tab
 }
 
 function AnswerCell({ node: _, className, ...props }: React.ComponentProps<"td"> & ExtraProps) {
-	return <TableCell className={cn("align-top whitespace-normal", className)} {...props} />;
+	return <TableCell className={cn("align-top whitespace-normal has-[a,code,[data-target]]:min-w-44", className)} {...props} />;
 }
 
 // Lists as shadcn's typography draws them: the marker outside, so that a wrapped line starts under the
@@ -706,8 +718,8 @@ const HEADING = {
 	h2: "mt-10 border-b pb-2 text-xl leading-tight font-semibold tracking-tight",
 	h3: "mt-8 text-lg leading-snug font-semibold tracking-tight",
 	h4: "mt-6 text-read font-semibold",
-	h5: "mt-6 text-read font-semibold",
-	h6: "mt-6 text-read font-semibold text-muted-foreground",
+	h5: "mt-6 text-read font-medium",
+	h6: "mt-6 text-read font-medium text-muted-foreground",
 } as const;
 function heading(Tag: keyof typeof HEADING) {
 	return function Heading({ node: _, className, ...props }: React.ComponentProps<"h1"> & ExtraProps) {
@@ -776,7 +788,7 @@ const LINK_SAFETY = { enabled: false } as const;
 
 // Streamdown draws every element with its own look, and a folded part written as raw HTML is
 // Details above. `data-slot="markdown"` and `data-live` are what the tests look for.
-const LOOK = "cursor-auto select-text wrap-anywhere";
+const LOOK = "cursor-auto select-text wrap-anywhere [--code-comment:var(--muted-foreground)]";
 
 /**
  * Memoized block renderer for Streamdown that fast-paths standalone fenced code blocks and plain

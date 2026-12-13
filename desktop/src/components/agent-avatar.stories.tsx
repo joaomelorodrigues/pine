@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { AvatarBadge } from "@/components/ui/avatar";
 import { AGENT_COLORS } from "../theme.ts";
 import { AgentAvatar as Avatar } from "./agent-avatar.tsx";
 
@@ -56,6 +57,11 @@ export const AgentAvatarInitials: Story = {
 			))}
 		</div>
 	),
+};
+
+export const InitialsWithActivity: Story = {
+	args: { agent: { id: "coder", initials: "🧑‍💻🚀" }, size: "sm" },
+	render: (args) => <Avatar {...args} aria-label="coder"><AvatarBadge /></Avatar>,
 };
 
 /** While it loads: its own shape, from stock Skeleton blocks. */

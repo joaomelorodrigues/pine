@@ -173,6 +173,7 @@ function Card({ ctx }: { ctx: SetupContext }) {
 		if (s.step === "terminal") {
 			return (
 				<FormCard
+					key="terminal"
 					data-card="setup-acp-signin"
 					data-acp-sign-in={s.id}
 					title={`Sign in to ${name}`}
@@ -195,6 +196,7 @@ function Card({ ctx }: { ctx: SetupContext }) {
 		if (s.step === "failed") {
 			return (
 				<FormCard
+					key="failed"
 					data-card="setup-acp-signin"
 					data-acp-sign-in={s.id}
 					title={`Sign in to ${name}`}
@@ -254,7 +256,7 @@ function Card({ ctx }: { ctx: SetupContext }) {
 		const name = flow.picked?.name ?? acp.list?.installed.find((p) => p.id === acp.busy!.id)?.name ?? acp.busy.id;
 		const val = progressValue(acp.progress);
 		return (
-			<FormCard data-card="setup-acp-install" title={acp.busy.step === "install" ? `Installing ${name}…` : `Asking ${name}…`}>
+			<FormCard key="install" data-card="setup-acp-install" title={acp.busy.step === "install" ? `Installing ${name}…` : `Asking ${name}…`}>
 				<Progress data-acp-progress="" value={val}>
 					<ProgressLabel>{progressText(acp.progress)}</ProgressLabel>
 					{val === null ? null : <ProgressValue />}
@@ -269,8 +271,8 @@ function Card({ ctx }: { ctx: SetupContext }) {
 		const models = [`acp-${id}/default`, ...answer.models.filter((m) => m !== "default").map((m) => `acp-${id}/${m}`)];
 		return (
 			<Item variant="outline" size="sm" data-slot="setup-acp-ready">
-				<ItemContent>
-					<ItemTitle>{name} is ready</ItemTitle>
+				<ItemContent className="min-w-0 basis-44">
+					<ItemTitle className="line-clamp-none max-w-full">{name} is ready</ItemTitle>
 					<ItemDescription className="line-clamp-none">
 						{answer.chosen ? `Your agents now run on ${answer.chosen}.` : "Choose the model your agents run on."}
 					</ItemDescription>
@@ -290,6 +292,7 @@ function Card({ ctx }: { ctx: SetupContext }) {
 		const whose = target.vendor ?? target.name;
 		return (
 			<FormCard
+				key="confirm"
 				data-card="setup-acp-confirm"
 				title={`Install ${target.name}?`}
 				about={`This runs ${whose}'s own program ${where()}. It signs in with your account at ${whose}, and your plan's terms decide whether this use is allowed. pine keeps the program in a sandbox and turns its own tools off, so it acts only through pine's tools.`}

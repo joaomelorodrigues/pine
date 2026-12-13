@@ -89,16 +89,14 @@ export const HostKeyToConfirm: Story = {
 	play: async (context) => {
 		await meta.play(context);
 		const { canvasElement, userEvent } = context;
-		const gate = canvasElement.querySelector<HTMLElement>('[data-slot="gate-machines"]')!.parentElement!;
-		await expect(gate.querySelector('[data-slot="host-key-fingerprint"]')).toHaveTextContent(fingerprint);
-		await userEvent.click(gate.querySelector<HTMLElement>(':scope > div > [data-slot="trust-host-key"]')!);
+		await expect(canvasElement.querySelector('[data-slot="host-key-fingerprint"]')).toHaveTextContent(fingerprint);
+		await userEvent.click(canvasElement.querySelector<HTMLElement>('[data-slot="trust-host-key"]')!);
 		await expect(trusted).toHaveBeenCalledTimes(1);
 		await expect(trusted).toHaveBeenCalledWith("me@build-box", fingerprint);
-		// The machine's row says it too, with a button of its own.
+		// Gate handles recovery. The machine row keeps its own actions below the text.
 		const row = canvasElement.querySelector<HTMLElement>('[data-environment="me@build-box"]')!;
-		await expect(row.querySelector('[data-slot="host-key-fingerprint"]')).toHaveTextContent(fingerprint);
-		await expect(row.querySelector('[data-slot="trust-host-key"]')).not.toBeNull();
-		// Its three buttons go below the text where they would squeeze it into a column (a phone, and the Gate's narrow card at any width).
+		await expect(row.querySelector('[data-slot="host-key-fingerprint"]')).toBeNull();
+		await expect(row.querySelector('[data-slot="trust-host-key"]')).toBeNull();
 		const text = row.querySelector<HTMLElement>('[data-slot="item-content"]')!;
 		await expect(text.getBoundingClientRect().width).toBeGreaterThan(row.getBoundingClientRect().width / 2);
 	},
@@ -267,16 +265,20 @@ export const PairFirst: Story = {
 };
 
 const renamed = fn(async () => {});
+const absent = "Studio Mac does not answer: it is off, asleep, or Pine is closed. This browser keeps trying, and connects when Studio Mac is back.";
 
-/** A paired computer that does not answer: by its name, never its id, with what the owner is told and Rename and Forget on its row. */
+/** The browser can't reach a paired computer. Gate explains why, and the row offers Rename and Forget. */
 export const PairedComputerNotReached: Story = {
-	args: { hosts: [PAIRED], canAddHost: false, names: { [PAIRED]: "Studio Mac" }, state: { status: "error", kind: "ssh", host: PAIRED, message: "Studio Mac does not answer: it is off, asleep, or Pine is closed. This browser keeps trying, and connects when Studio Mac is back." } },
+	args: { hosts: [PAIRED], canPair: true, canAddHost: false, names: { [PAIRED]: "Studio Mac" }, state: { status: "error", kind: "ssh", host: PAIRED, message: absent } },
 	beforeEach: () => {
 		renamed.mockClear();
+		// The browser bridge can't open another desktop window.
+		Object.assign(window.pine, { newWindow: false });
 		window.pine.renameHost = async () => store.prefs;
 		const was = store.renameMachine;
 		store.renameMachine = renamed;
 		return () => {
+			delete (window.pine as Partial<typeof window.pine>).newWindow;
 			delete (window.pine as Partial<typeof window.pine>).renameHost;
 			store.renameMachine = was;
 		};
@@ -284,11 +286,12 @@ export const PairedComputerNotReached: Story = {
 	play: async (context) => {
 		await meta.play(context);
 		const { canvasElement, userEvent } = context;
-		await expect(within(canvasElement).getByText(/^Could not reach/)).toHaveTextContent("Could not reach Studio Mac");
-		await expect(within(canvasElement).queryAllByText(/q1w2e3r4/)).toHaveLength(0);
+		const canvas = within(canvasElement);
+		await expect(canvas.getByText(/^Could not reach/)).toHaveTextContent("Could not reach Studio Mac");
+		await expect(canvas.getByText(absent)).toBeInTheDocument();
+		await expect(canvas.queryAllByText(/q1w2e3r4/)).toHaveLength(0);
 		const row = canvasElement.querySelector<HTMLElement>(`[data-environment="${PAIRED}"]`)!;
 		await expect(row).toHaveTextContent("Studio Mac");
-		await expect(row).toHaveTextContent(/Studio Mac does not answer/);
 		await userEvent.click(row.querySelector<HTMLElement>('[data-slot="rename-machine"]')!);
 		await expect(renamed).toHaveBeenCalledWith(PAIRED);
 		await expect(within(row).getByText("Forget")).toBeInTheDocument();

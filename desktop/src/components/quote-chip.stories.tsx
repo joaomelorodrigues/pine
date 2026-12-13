@@ -19,6 +19,11 @@ export const Replying: Story = { args: { text, reply, replying: true, onOpen: fn
 /** In a sent message: no ×. */
 export const Sent: Story = { args: { text, onOpen: fn() } };
 
+export const NarrowSentReply: Story = {
+	args: { text, reply, onOpen: fn() },
+	decorators: [(Story) => <div className="w-56"><Story /></div>],
+};
+
 export const Short: Story = { args: { text: "Clearing the cache", onOpen: fn() } };
 
 function Editing({ start }: { start: string }) {

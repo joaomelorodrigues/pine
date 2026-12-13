@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
-import { expect, fireEvent, fn, within } from "storybook/test";
+import { expect, fn, within } from "storybook/test";
 import { SidebarMenu, SidebarMenuItem, SidebarProvider } from "@/components/ui/sidebar";
 import { ViewMenu as Menu } from "./view-menu.tsx";
 
@@ -82,6 +82,8 @@ function Held(args: Args) {
 /** At its defaults: grouped by agent, the last used first, no filter on. */
 export const ViewMenu: Story = {};
 
+export const ThreeLevels: Story = { args: { group: ["agent", "folder", "time"] } };
+
 /** Open: Group by, Sort by, Show and Layout each say what they are at, and Reset to defaults has nothing to do. */
 export const ViewMenuOpen: Story = {
 	play: async ({ canvas, userEvent }) => {
@@ -113,7 +115,7 @@ export const ViewMenuMultiGroup: Story = {
 		const body = within(document.body);
 		const groupTrigger = await body.findByRole("menuitem", { name: /Group by/ });
 		await expect(groupTrigger).toHaveTextContent("Folder › Time");
-		await userEvent.hover(groupTrigger);
+		await userEvent.keyboard("{ArrowDown}{ArrowRight}");
 		const items = await body.findAllByRole("menuitemcheckbox");
 		await expect(items.map((el) => el.getAttribute("data-group-by"))).toEqual(["folder", "time", "agent"]);
 		await expect(items[0]).toHaveAttribute("aria-checked", "true");
@@ -125,7 +127,7 @@ export const ViewMenuMultiGroup: Story = {
 		await expect(items[2]).toHaveAttribute("aria-checked", "false");
 		await expect(items[2].querySelector("[data-slot=order-box]")).toHaveTextContent("");
 		// Alt+ArrowUp on Time moves it above Folder and renumbers both to 1, 2.
-		fireEvent.keyDown(items[1], { key: "ArrowUp", altKey: true });
+		await userEvent.keyboard("{ArrowDown}{Alt>}{ArrowUp}{/Alt}");
 		await expect(groupTrigger).toHaveTextContent("Time › Folder");
 		const reordered = body.getAllByRole("menuitemcheckbox");
 		await expect(reordered[0]).toHaveAttribute("data-group-by", "time");
@@ -139,11 +141,14 @@ export const ViewMenuMultiGroup: Story = {
 		await expect(body.queryByRole("menuitemcheckbox", { name: "None" })).toBeNull();
 		// Sort by supports checkboxes (Last used, Name, Active) and reordering.
 		const sortTrigger = body.getByRole("menuitem", { name: /Sort by/ });
-		await userEvent.hover(sortTrigger);
+		await userEvent.keyboard("{ArrowLeft}{ArrowDown}{ArrowRight}");
 		await userEvent.click(await body.findByRole("menuitemcheckbox", { name: "Active" }));
 		await expect(sortTrigger).toHaveTextContent("Last used › Active");
-		const sortItems = body.getAllByRole("menuitemcheckbox");
-		fireEvent.keyDown(sortItems[1], { key: "ArrowUp", altKey: true });
+		await userEvent.keyboard("{Home}{ArrowDown}{Alt>}{ArrowUp}{/Alt}");
 		await expect(sortTrigger).toHaveTextContent("Active › Last used");
+		// Show the reordered groups alongside the new sort order.
+		await userEvent.keyboard("{ArrowLeft}{ArrowUp}{ArrowRight}");
+		await userEvent.click(await body.findByRole("menuitemcheckbox", { name: "Time" }));
+		await userEvent.click(body.getByRole("menuitemcheckbox", { name: "Folder" }));
 	},
 };

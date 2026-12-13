@@ -5,6 +5,7 @@ import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton } from "@/components/ui/sidebar";
+import { Kbd } from "@/components/ui/kbd";
 import { Switch } from "@/components/ui/switch";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -13,29 +14,23 @@ import { type ConversationNode, sectionStanding, threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { shortcut } from "../text.ts";
-import { oneAgent, StartWith } from "./add-menu.tsx";
+import { oneAgent } from "./add-menu.tsx";
 import { AgentSection, ConversationGroup } from "./agents.tsx";
 import { DROP_TARGET, useDragScroll, useDrop, usePinDragActive, usePinDrop } from "./drag.ts";
 import { ProjectLine } from "./projects.tsx";
 import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, rowsPick } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
-/**
- * What the Agents lens starts from its toolbar: a new conversation draft. With one agent shown it is with that agent;
- * with several the button opens a menu of them first (`StartWith`), so no conversation starts with an agent unseen.
- */
+/** Like the empty state, start a draft whose agent can still be changed before sending. */
 export function AllNew() {
-	const s = store;
+	const agent = oneAgent()?.id;
 	return (
-		<StartWith
-			render={<SidebarMenuButton data-lens-action="conversation" disabled={s.loadingWorkspace} className="w-8 flex-none" aria-label="New conversation" />}
-			label="New conversation with"
-			tooltip={(agent) => (agent ? `New conversation with ${agent}` : "New conversation: pick the agent")}
-			kbd={shortcut("⌘T")}
-			onPick={(agent) => void s.openDraft({ agent })}
-		>
-			<PlusIcon />
-		</StartWith>
+		<HoverTooltip>
+			<TooltipTrigger render={<SidebarMenuButton data-lens-action="conversation" disabled={store.loadingWorkspace} className="w-8 flex-none" aria-label="New conversation" onClick={() => void store.newConversation(agent)} />}>
+				<PlusIcon />
+			</TooltipTrigger>
+			<TooltipContent side="bottom">{agent ? `New conversation with ${agent}` : "New conversation"}<Kbd>{shortcut("⌘T")}</Kbd></TooltipContent>
+		</HoverTooltip>
 	);
 }
 
@@ -190,12 +185,12 @@ function Pinned() {
 			{pinDrag ? <PinnedDash /> : null}
 			<div className="relative flex items-center">
 				<SidebarGroupLabel
-					render={<CollapsibleTrigger />}
-					className="w-full gap-1.5 text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+					render={searching ? undefined : <CollapsibleTrigger />}
+					className={cn("w-full gap-1.5 text-left", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground")}
 				>
 					<StarIcon className="text-faint" />
 					<span>Pinned</span>
-					{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
+					{!searching && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
 					{mark ? <StatusMark standing={mark} className={open ? "ml-1" : "ml-auto"} /> : null}
 				</SidebarGroupLabel>
 				{open ? (
@@ -358,7 +353,7 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 				}
 				if (node.kind === "agent") {
 					return (
-						<LensSection key={node.key} nested={nested} name={node.key} label={<AgentLabel id={node.agent} />} standing={s.entriesStanding(node.entries)}>
+						<LensSection key={node.key} nested={nested} name={node.key} agent={node.agent} folder={ctx.folder} label={<AgentLabel id={node.agent} />} standing={s.entriesStanding(node.entries)}>
 							{bodyOf(node, `Conversations with ${node.agent}`, { ...ctx, agent: node.agent })}
 						</LensSection>
 					);

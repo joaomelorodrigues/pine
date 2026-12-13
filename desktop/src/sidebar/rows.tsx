@@ -1,6 +1,6 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
-import { EllipsisIcon, GitBranchIcon, type LucideIcon, MessageSquareIcon, StarIcon } from "lucide-react";
-import { createContext, type CSSProperties, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { EllipsisIcon, GitBranchIcon, type LucideIcon, MessageSquareIcon, StarIcon, TimerIcon } from "lucide-react";
+import { type ComponentProps, createContext, type CSSProperties, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -18,6 +18,7 @@ import { SHOW_IN } from "../FileActions.tsx";
 import { conversationKey, type Entry } from "../lenses.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
 import { type ActiveSubtask, type LoadedWorktree, store } from "../model.ts";
+import type { Standing } from "../standing.ts";
 import { childKind, ephemeralTooltip, macKeys, queuePlace, shortAgo, shortElapsed, until } from "../text.ts";
 import { parseWorktreeAction, worktreeMenuEntries } from "../worktree-actions.ts";
 import { useTick } from "../use-load.ts";
@@ -45,7 +46,63 @@ export const ROW_SLOT = "grid size-4 flex-none place-items-center";
 export const rowSlot = (wide = false) => (wide ? "grid h-4 w-6 flex-none place-items-center" : ROW_SLOT);
 
 /** Hides what a row's hover/focus action button takes the place of, keeping its room so that nothing beside it moves. */
-export const UNDER_ACTIONS = "group-hover/menu-item:invisible group-focus-within/menu-item:invisible max-md:invisible";
+export const UNDER_ACTIONS = "group-hover/menu-item:invisible group-focus-within/menu-item:invisible max-md:invisible [@media(hover:none)]:invisible";
+
+// Actions share a 24px pitch. The stock touch extension would reach into the next action.
+export const ROW_ACTION = "top-1 right-0.5 size-6 peer-data-[size=default]/menu-button:top-1 after:hidden";
+export const REVEAL_ACTION = "md:pointer-events-none group-hover/menu-item:pointer-events-auto group-focus-within/menu-item:pointer-events-auto [@media(hover:none)]:pointer-events-auto! [@media(hover:none)]:opacity-100!";
+export const PAIR_ROOM = "group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14! [@media(hover:none)]:pr-14!";
+
+export type MenuPoint = { x: number; y: number };
+
+export function RowMore({ title, tip, paired, onMenu, ...props }: { title: string; tip?: string; paired?: boolean; onMenu: (where: MenuPoint) => void } & ComponentProps<"button">) {
+	const label = `More for ${title}`;
+	return (
+		<HoverTooltip>
+			<TooltipTrigger render={
+				<SidebarMenuAction
+					{...props}
+					showOnHover
+					className={cn(ROW_ACTION, REVEAL_ACTION, paired && "right-6.5")}
+					aria-haspopup="menu"
+					aria-label={label}
+					onKeyDown={(e) => e.stopPropagation()}
+					onPointerDown={(e) => e.stopPropagation()}
+					onClick={(e) => {
+						const at = e.currentTarget.getBoundingClientRect();
+						onMenu({ x: at.left, y: at.bottom });
+					}}
+				/>
+			}><EllipsisIcon /></TooltipTrigger>
+			<TooltipContent>{tip ?? label}</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+/** The title takes priority over an optional owner or step. Progress and status use their actual widths. */
+export function LensRow({ icon: Icon, title, sub, about, trail, standing, onOpen, onMenu, ...props }: {
+	icon: LucideIcon; title: string; sub?: string; about: string; trail?: string; standing?: Standing;
+	onOpen: () => void; onMenu?: (where?: MenuPoint) => void;
+} & ComponentProps<"li">) {
+	return (
+		<SidebarMenuItem {...props} onContextMenu={onMenu ? (e) => (e.preventDefault(), onMenu()) : undefined}>
+			<SidebarMenuButton title={about} onClick={onOpen}>
+				<Icon className="text-faint" />
+				<span className="flex min-w-0 flex-1 items-center">
+					<span className="truncate">{title}</span>
+					{sub ? <span className="@container/sub min-w-0 flex-1"><span className="hidden truncate pl-2 text-muted-foreground @[48px]/sub:block">{sub}</span></span> : null}
+				</span>
+				{trail || standing ? (
+					<span className="flex shrink-0 items-center gap-1.5 text-xs font-medium tabular-nums">
+						{trail}
+						{standing ? <StatusMark standing={standing} /> : null}
+					</span>
+				) : null}
+			</SidebarMenuButton>
+			{onMenu ? <RowMore title={title} data-action="more" onMenu={onMenu} /> : null}
+		</SidebarMenuItem>
+	);
+}
 
 /** The key held with a click that adds a row to the selection or takes it out: ⌘ on a Mac, Ctrl elsewhere. */
 const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaKey : e.ctrlKey);
@@ -196,7 +253,7 @@ export function conversationItems(c: Conv, movable: boolean, agent?: string): Me
 		{ id: "rename", label: "Rename…" },
 		...(movable && agent ? [{ id: "move", label: "Move to Group", items: groupEntries(agent, c.group) }] : []),
 		...(agent && !c.session.endsWith("~u") && otherAgents(agent).length ? [{ id: "to-agent", label: "Move to Agent", items: otherAgents(agent) }] : []),
-		{ id: "select", label: "Select" },
+		...(store.selectable(c.session) ? [{ id: "select", label: "Select" }] : []),
 		{ id: "sep", label: "", separator: true },
 		{ id: "remove", label: "Remove…", danger: true },
 	];
@@ -395,7 +452,6 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const kept = c.pinned ? "pinned" : c.group ? `kept in the group ${c.group}` : ephemeral ? "ephemeral session" : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
 	const standing = s.standing(agent, [c.session]);
 	const on = Boolean(tab && tab === s.active);
-	const iconTone = ephemeral && !on ? "text-faint/45 group-hover/menu-button:text-faint" : "text-faint";
 	const queued = standing === "queued" ? s.queuedOf(agent, c.session) : undefined;
 	const elapsed = useElapsed(standing === "working" ? s.workingSince(agent, c.session) : undefined);
 	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
@@ -418,7 +474,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				? "pr-8"
 				: undefined;
 	const subs = s.subtasksOf(agent, c.session);
-	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinned ? <StarIcon className={iconTone} /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
+	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>;
 	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />);
 	if (renaming)
 		return (
@@ -472,38 +528,36 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				onDragEnd={endDrag}
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
-				<SidebarMenuButton isActive={on} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+				<SidebarMenuButton isActive={on} aria-description={gitSummary || undefined} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
 					{mark}
-					<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", ephemeral && !on && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
-					{ephemeral ? (
-						<HoverTooltip onOpenChange={(open) => open && s.loadEphemeralOrigin(agent, c.session)}>
-							<TooltipTrigger
-								render={<span data-slot="row-ephemeral" title="" className="inline-flex shrink-0" />}
-								onPointerEnter={() => s.loadEphemeralOrigin(agent, c.session)}
-								onFocus={() => s.loadEphemeralOrigin(agent, c.session)}
-							>
-								<Badge variant="outline" className={cn("font-normal", !on && "opacity-75 group-hover/menu-button:opacity-100")}>
-									<span className="text-faint">ephemeral</span>
-								</Badge>
-							</TooltipTrigger>
-							<TooltipContent>{ephemeralTooltip(s.ephemeralOriginOf(agent, c.session), c.pinned)}</TooltipContent>
-						</HoverTooltip>
-					) : null}
-					{/* Kept inside the button so every row's git status shares one vertical right edge beside the fixed time column and never collides with the title. */}
-					{showGit && git ? <GitCounts git={git} /> : null}
+					{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
+					<span className="@container/details flex min-w-0 flex-1 items-center gap-2">
+						<span data-slot="row-title" className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
+						{ephemeral ? (
+							<HoverTooltip onOpenChange={(open) => open && s.loadEphemeralOrigin(agent, c.session)}>
+								<TooltipTrigger
+									render={<span data-slot="row-ephemeral" title="" className="inline-flex shrink-0" />}
+									onPointerEnter={() => s.loadEphemeralOrigin(agent, c.session)}
+									onFocus={() => s.loadEphemeralOrigin(agent, c.session)}
+								>
+									<TimerIcon aria-label="Ephemeral session" className={cn("text-muted-foreground", !showGit && "@[160px]/details:hidden")} />
+									{!showGit ? <Badge variant="outline" className="hidden @[160px]/details:inline-flex">ephemeral</Badge> : null}
+								</TooltipTrigger>
+								<TooltipContent>{ephemeralTooltip(s.ephemeralOriginOf(agent, c.session), c.pinned)}</TooltipContent>
+							</HoverTooltip>
+						) : null}
+						{showGit && git ? <GitCounts git={git} /> : null}
+					</span>
 				</SidebarMenuButton>
-				{/* The avatar stands last, aligned on the More button's own 20px slot (`right-1` + `pr-0.5` = 6px inset, the same center as a 16px icon inside `SidebarMenuAction`); with the pointer or the keyboard on the row, More takes the last place. */}
+				{/* More and the trailing avatar share a centre 14px from the edge. Where More is permanent, the avatar leads. */}
 				{time || showAgent ? (
 					<SidebarMenuBadge className={cn("gap-2", showAgent && "pr-0.5")}>
-						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && ephemeral && !on && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
+						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
 						{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}
 				{/* The row's menu as a button: a stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's. */}
-				<HoverTooltip>
-					<TooltipTrigger render={<SidebarMenuAction showOnHover data-action="more" aria-haspopup="menu" aria-label={`More for ${title}`} onKeyDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { const at = e.currentTarget.getBoundingClientRect(); void menu({ x: at.left, y: at.bottom }); }} />}><EllipsisIcon /></TooltipTrigger>
-					<TooltipContent>Pin, rename, branch, remove and more</TooltipContent>
-				</HoverTooltip>
+				<RowMore title={title} tip="Pin, rename, branch, remove and more" data-action="more" onMenu={menu} />
 			</SidebarMenuItem>
 			{subRows}
 		</>

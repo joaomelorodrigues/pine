@@ -49,6 +49,7 @@ export const MarkdownBlock = memo(function MarkdownBlock({
 		if (!previewing || expanded) return;
 		const el = previewRef.current;
 		if (!el) return;
+		el.scrollTop = 0;
 		const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 4);
 		measure();
 		if (typeof ResizeObserver === "undefined") return;
@@ -101,6 +102,11 @@ export const MarkdownBlock = memo(function MarkdownBlock({
 						id={previewId}
 						ref={previewRef}
 						data-slot="markdown-block-preview"
+						onFocus={(event) => {
+							// A keyboard jump to a clipped link must expand the preview, not scroll a hidden overflow box.
+							const box = event.currentTarget;
+							if (!expanded && (box.scrollTop || event.target.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom)) setExpanded(true);
+						}}
 						className={cn(
 							"px-4 py-3 text-read",
 							PREVIEW_HEADING_FLUSH,

@@ -3,7 +3,7 @@ import { EventRow } from "./event-row.tsx";
 
 const meta = {
 	component: EventRow,
-	decorators: [(Story) => <div className="mx-auto max-w-xl p-7"><Story /></div>],
+	decorators: [(Story) => <div className="mx-auto max-w-[calc(100vw-2rem)] py-7 sm:max-w-xl sm:px-7"><Story /></div>],
 } satisfies Meta<typeof EventRow>;
 export default meta;
 

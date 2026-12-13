@@ -41,7 +41,7 @@ function Box({ draft = "", files = false, quotes = false, references = false, re
 	if (outside) store.taints.set("main:main", "a web page");
 	else store.taints.delete("main:main");
 	return (
-		<div className="relative w-full max-w-160">
+		<div className="relative flex w-full max-w-160 flex-col gap-1">
 			<Composer tab={tab} />
 		</div>
 	);
@@ -54,7 +54,10 @@ type Story = StoryObj<typeof meta>;
 export const Empty: Story = { args: {} };
 
 /** A message being written, with files attached, in a conversation that has read outside content. */
-export const Written: Story = { args: { draft: "Sum up the invoice and say what is missing from @notes.md", files: true, outside: true } };
+export const Written: Story = {
+	args: { draft: "Sum up the invoice and say what is missing from @notes.md", files: true, outside: true },
+	decorators: [(Story) => <div className="flex min-h-[calc(100dvh-2rem)] flex-col justify-end"><Story /></div>],
+};
 
 /** Parts of the conversation quoted from its selection toolbar, as badges above the input beside a file. */
 export const Quoted: Story = { args: { draft: "Why is that one still open?", quotes: true, files: true } };
@@ -63,6 +66,8 @@ export const Quoted: Story = { args: { draft: "Why is that one still open?", quo
 export const Referenced: Story = { args: { draft: "Reuse the approach of both for the drag preview, but keep it simpler", references: true } };
 
 export const Stashed: Story = { args: { draft: "First check why the build fails", stashed: true } };
+
+export const MixedAttachments: Story = { args: { files: true, quotes: true, references: true, stashed: true } };
 
 export const Replying: Story = { args: { draft: "And file the rest.", quotes: true, replying: true } };
 
@@ -84,6 +89,10 @@ export const PromptGhostHistory: Story = { args: { draft: "run the", history: ["
 
 /** Pre-drafted follow-up reply suggested from the latest turn, shown inline on an empty composer. */
 export const ReplyGhostPlaceholder: Story = { args: { suggestedReply: "Yes, commit these changes and push the branch" } };
+
+export const LongReplyGhost: Story = {
+	args: { suggestedReply: "Compare each day in the survey with the corresponding platform counts and highlight missing station names before publishing the final summary." },
+};
 
 /** Partial prefix match continuing a turn-suggested reply. */
 export const ReplyGhostPrefix: Story = { args: { draft: "Yes, com", suggestedReply: "Yes, commit these changes and push the branch" } };

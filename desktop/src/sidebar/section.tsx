@@ -1,21 +1,48 @@
-import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { cn } from "cn";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel } from "@/components/ui/sidebar";
+import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenuAction, SidebarMenuButton } from "@/components/ui/sidebar";
+import { HoverTooltip } from "@/components/hover-tooltip";
+import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { BotsIcon } from "@/components/bots-icon";
 import { StatusMark } from "@/components/status-mark";
 import type { Standing } from "@/standing";
 import { EVERY, sectionStanding } from "../lenses.ts";
 import { store } from "../model.ts";
-import { WideSlot } from "./rows.tsx";
+import { agentMenu } from "./agent-menu.ts";
+import { type MenuPoint, PAIR_ROOM, ROW_ACTION, RowMore, WideSlot } from "./rows.tsx";
+
+/** Search expands every match without changing saved folds. The heading keeps its actions, not a dead trigger. */
+export function FoldLine({ className, children, title, ...props }: Pick<ComponentProps<"div">, "className" | "children" | "title">) {
+	return store.isSearching() ? (
+		<SidebarGroupLabel {...props} title={title} className={cn("w-full gap-2 overflow-hidden pr-8 text-sm text-sidebar-foreground", className)}>{children}</SidebarGroupLabel>
+	) : (
+		<CollapsibleTrigger render={<SidebarMenuButton {...props} title={title} className={className} />}>{children}</CollapsibleTrigger>
+	);
+}
+
+export function AgentLineActions({ id, folder, onMenu }: { id: string; folder?: string; onMenu: (where: MenuPoint) => void }) {
+	const label = `New conversation with ${id}`;
+	return (
+		<>
+			<RowMore paired data-agent-action="more" title={id} onMenu={onMenu} />
+			<HoverTooltip>
+				<TooltipTrigger render={<SidebarMenuAction className={ROW_ACTION} data-agent-action="new" aria-label={label} onClick={() => void store.openDraft({ agent: id, folder })} />}><PlusIcon /></TooltipTrigger>
+				<TooltipContent>{label}</TooltipContent>
+			</HoverTooltip>
+		</>
+	);
+}
 
 type LensSectionProps = {
 	/** Section key within the active lens (`store.sectionOpen`). */
 	name: string;
 	/** Header label; omit for a flat, uncollapsible section. */
 	label?: ReactNode;
+	agent?: string;
+	folder?: string;
 	/** What the section's rows call for; shown when folded, or when one waits. */
 	standing?: Standing;
 	/** True when rendered inside another grouping section: drops the outer `SidebarGroup` padding so edges stay aligned. */
@@ -31,7 +58,7 @@ type LensSectionProps = {
  * rows call for (`standing`); open, only that one waits, since its rows show the rest. Without a label (one list, one
  * agent's own) it is the group alone, which nothing folds.
  */
-export function LensSection({ name, label, standing, nested = false, children, className, ...props }: LensSectionProps) {
+export function LensSection({ name, label, agent, folder, standing, nested = false, children, className, ...props }: LensSectionProps) {
 	const s = store;
 	if (!label) {
 		if (nested) return <div data-slot="lens-section" data-section={name} className={cn("flex flex-col gap-1", className)} {...props}>{children}</div>;
@@ -40,16 +67,25 @@ export function LensSection({ name, label, standing, nested = false, children, c
 	const searching = s.isSearching();
 	const open = searching || s.sectionOpen(name);
 	const mark = sectionStanding(standing, open);
+	const a = agent && agent !== EVERY ? s.agent(agent) : undefined;
+	const heading = (
+		<SidebarGroupLabel render={searching ? undefined : <CollapsibleTrigger />} className={cn("w-full gap-1.5 text-left", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground", a && "pr-8", a && PAIR_ROOM)}>
+			{label}
+			{!searching && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
+			{mark ? <StatusMark standing={mark} className="ml-auto" /> : null}
+		</SidebarGroupLabel>
+	);
 	const container = nested
 		? <div data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("flex flex-col py-0 data-[state=open]:pb-1", className)} {...props} />
 		: <SidebarGroup data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("py-0 data-[state=open]:pb-3", className)} {...props} />;
 	return (
 		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection(name)} render={container}>
-			<SidebarGroupLabel render={<CollapsibleTrigger />} className="gap-1.5 text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground">
-				{label}
-				{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
-				{mark ? <StatusMark standing={mark} className="ml-auto" /> : null}
-			</SidebarGroupLabel>
+			{a ? (
+				<div className="group/menu-item relative" onContextMenu={(e) => (e.preventDefault(), void agentMenu(a, undefined, folder))}>
+					{heading}
+					<AgentLineActions id={a.id} folder={folder} onMenu={(at) => void agentMenu(a, at, folder)} />
+				</div>
+			) : heading}
 			<CollapsibleContent>
 				<SidebarGroupContent className={nested ? "flex flex-col gap-0.5 pl-2" : "flex flex-col gap-1"}>
 					{nested ? <WideSlot value={false}>{children}</WideSlot> : children}

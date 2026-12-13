@@ -22,10 +22,10 @@ export function ModelNotice({ agent, model, problem, retry, onSetup, actionLabel
 	actionLabel?: string;
 }) {
 	return (
-		<Alert className="select-text" data-slot="model-notice" data-agent={agent}>
+		<Alert className="@container/notice wrap-anywhere select-text has-data-[slot=alert-action]:pr-2.5" data-slot="model-notice" data-agent={agent}>
 			{/* The stock alert draws its icon in the text's color: the warning's own color wins here. */}
 			<TriangleAlertIcon className="text-warn!" />
-			<AlertDescription>
+			<AlertDescription className="col-start-2 min-w-0">
 				{model ? (
 					/\bwhich is hidden\.$/.test(problem) ? (
 						<>
@@ -42,7 +42,7 @@ export function ModelNotice({ agent, model, problem, retry, onSetup, actionLabel
 				{retry ? " Then send your message again." : null}
 			</AlertDescription>
 			{onSetup ? (
-				<AlertAction>
+				<AlertAction className="static col-start-2 pt-1 @md/notice:col-start-3 @md/notice:row-start-1 @md/notice:pt-0">
 					<Button variant="outline" size="xs" onClick={onSetup}>{actionLabel ?? "Set up a model…"}</Button>
 				</AlertAction>
 			) : null}

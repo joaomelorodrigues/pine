@@ -69,8 +69,8 @@ function Card({ ctx }: { ctx: SetupContext }) {
 	if (s?.done && !s.error && !run.error)
 		return (
 			<Item variant="outline" size="sm" data-slot="setup-signed-in">
-				<ItemContent>
-					<ItemTitle>Signed in to {name}</ItemTitle>
+				<ItemContent className="min-w-0 basis-44">
+					<ItemTitle className="line-clamp-none max-w-full">Signed in to {name}</ItemTitle>
 					<ItemDescription className="line-clamp-none">{s.chosen ? `Your agents now run on ${s.chosen}.` : "Choose the model your agents run on."}</ItemDescription>
 				</ItemContent>
 				{s.chosen ? null : (
@@ -90,7 +90,16 @@ function Card({ ctx }: { ctx: SetupContext }) {
 			question={s?.done ? undefined : s?.question}
 			error={error}
 			onOpen={() => run.openPage()}
-			onCopy={(code) => void navigator.clipboard.writeText(code).then(() => store.flash("Code copied.", "good", 3000), () => store.flash("Could not copy the code.", "bad"))}
+			onCopy={async (code) => {
+				try {
+					await navigator.clipboard.writeText(code);
+					store.flash("Code copied.", "good", 3000);
+					return true;
+				} catch {
+					store.flash("Could not copy the code.", "bad");
+					return false;
+				}
+			}}
 			onAnswer={(answer) => void run.answer(answer)}
 			onCancel={() => {
 				picked.stop();

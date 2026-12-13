@@ -8,7 +8,7 @@ const meta: Meta<typeof ConversationPreview> = {
 	parameters: { layout: "centered" },
 	decorators: [
 		(Story) => (
-			<div className="w-[356px] overflow-hidden rounded-lg border border-border bg-popover shadow-lg">
+			<div className="w-[min(356px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-border bg-popover shadow-lg">
 				<Story />
 			</div>
 		),
@@ -54,6 +54,14 @@ const MULTI_ATTENTION: PreviewAttentionItem[] = [
 
 export const Default: Story = {
 	args: { data: LONG_DATA, metadata: PR_METADATA },
+};
+
+export const ShortWindow: Story = {
+	args: {
+		data: LONG_DATA,
+		metadata: { ...PR_METADATA, base: "release/2026/integrations", model: "next-generation-extended-thinking-model-2026-11-q4" },
+		className: "[--available-height:255px]",
+	},
 };
 
 export const AttentionStack: Story = {

@@ -24,9 +24,16 @@ export function SideSheet({ slot, title, sheet, bar, barClassName, onClose, chil
 }) {
 	const frame = (
 		<div data-slot={slot} className={cn("flex min-w-0 flex-1 flex-col overflow-hidden bg-background", !sheet && "rounded-xl border")}>
-			{/* A sheet as wide as a phone-wide window reaches under the window's buttons at the top left on a Mac; a sheet
-			    reaches under the system's window controls at the top right on Windows and Linux whatever its width. */}
-			<div className={cn("flex h-10 flex-none items-center gap-1.5 border-b border-line-soft px-2", barClassName, sheet && (document.documentElement.dataset.platform === "darwin" ? "max-sm:pl-window-buttons" : "pr-window-controls"))}>{bar}</div>
+			{/* Once the sheet reaches max-w-xl, subtract the uncovered part of the window from the Mac inset.
+			    The sheet always reaches the controls on the right on Windows and Linux. */}
+			<div className={cn(
+				"flex h-10 flex-none items-center gap-1.5 border-b border-line-soft px-2",
+				barClassName,
+				sheet && (document.documentElement.dataset.platform === "darwin"
+					? "max-sm:pl-window-buttons sm:pl-[max(var(--bar-edge,--spacing(2)),env(titlebar-area-x,0px)+var(--container-xl)-100vw)]"
+					: "pr-window-controls"),
+				slot === "view-aside" && "[--bar-edge:--spacing(3)]",
+			)}>{bar}</div>
 			{children}
 		</div>
 	);
