@@ -242,7 +242,7 @@ export const TitleBarWithTabs: Story = {
 	},
 };
 
-/** Even when tabs overflow the bar and scroll, the reserved drag space before the window controls keeps room to grab the window. */
+/** When tabs overflow the bar and scroll, the drag spacer collapses cleanly instead of leaving an empty gap. */
 export const TitleBarWithManyTabs: Story = {
 	args: { local: true },
 	parameters: { layout: "fullscreen" },
@@ -261,7 +261,7 @@ export const TitleBarWithManyTabs: Story = {
 	play: async ({ canvasElement }) => {
 		const drag = canvasElement.querySelector("[data-slot=drag-space]");
 		await expect(drag).toBeTruthy();
-		await expect(drag!.getBoundingClientRect().width).toBeGreaterThanOrEqual(40);
+		await expect(drag!.getBoundingClientRect().width).toBeLessThanOrEqual(4);
 	},
 };
 

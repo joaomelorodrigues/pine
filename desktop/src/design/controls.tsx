@@ -933,7 +933,7 @@ export const LayerRows = memo(function LayerRows({
 								active && "font-medium",
 							)}
 						>
-							<span className="max-w-1/2 shrink-0 truncate font-mono text-foreground">&lt;{node.tag}&gt;</span>
+							<span className="max-w-1/2 shrink-0 truncate font-mono text-code-tag">&lt;{node.tag}&gt;</span>
 							{identifier ? (
 								<span className={cn("min-w-0 font-mono wrap-anywhere text-muted-foreground", !active && "truncate group-focus-visible/layer:whitespace-normal")}>
 									{identifier}

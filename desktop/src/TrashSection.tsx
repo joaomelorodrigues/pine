@@ -267,7 +267,7 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 												onClick={() => setSelectedKey(k)}
 												className={cn(
 													"flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors",
-													isSelected && "bg-select [--action-hover:var(--select)]",
+													isSelected && "bg-active-fill [--action-hover:var(--active-fill)]",
 												)}
 											>
 												<span className="mt-0.5 shrink-0">

@@ -185,6 +185,7 @@ const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, 
 function Child({ part }: { part: Extract<Part, { p: "child" }> }) {
 	const running = part.status === "run";
 	useTick(1000, running && Boolean(part.startedAt));
+	const title = `↳ ${part.agent} · ${childKind(part.kind)} #${part.task}${part.label ? `: ${part.label}` : ""}`;
 	const meta = running
 		? [
 				"running",
@@ -197,17 +198,16 @@ function Child({ part }: { part: Extract<Part, { p: "child" }> }) {
 		: (part.how ?? "");
 	return (
 		<button type="button" data-part="child" data-action-row className="min-h-6 items-center rounded-md outline-none" style={part.depth > 1 ? { paddingLeft: `calc(var(--spacing) * ${(part.depth - 1) * 3.5})` } : undefined} onClick={() => void store.openTask(part.task)}>
-			<TraceLine status={traceStatus(part.status)} className={TRACE_GRID}>
+			<TraceLine status={traceStatus(part.status)}>
 				<TraceIcon>
 					<StatusIcon status={part.status} />
 				</TraceIcon>
-				<TraceTitle className={cn(TRACE_SUBJECT, STEPPED)}>
-					↳ {part.agent} · {childKind(part.kind)} #{part.task}
-					{part.label ? `: ${part.label}` : ""}
+				<TraceTitle className={STEPPED} title={title}>
+					{title}
 					<span className="sr-only"> (opens in a new tab)</span>
 				</TraceTitle>
-				{meta ? <TraceDescription className={TRACE_DETAIL}>{meta}</TraceDescription> : null}
-				<TraceIcon className="col-start-3 row-start-1">
+				{meta ? <TraceDescription className="whitespace-nowrap text-muted-foreground">{meta}</TraceDescription> : null}
+				<TraceIcon>
 					<ArrowUpRightIcon />
 				</TraceIcon>
 			</TraceLine>

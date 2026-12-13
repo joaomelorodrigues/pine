@@ -35,8 +35,8 @@ export function rowClass(on?: boolean) {
 	// Keep the selection wash under keyboard focus, distinct from hover and the medium-weight open file.
 	return cn(
 		"flex h-6 flex-none items-center gap-2 px-2.5 text-sm whitespace-nowrap ring-ring outline-none ring-inset focus-visible:ring-1 [[data-slot=tree-item]:focus-visible>&]:ring-1",
-		"aria-selected:bg-select data-[selected]:bg-select",
-		on ? "bg-select font-medium" : "[&:not([aria-hidden],[data-selected],[aria-selected=true])]:hover:bg-accent",
+		"aria-selected:bg-active-fill data-[selected]:bg-active-fill",
+		on ? "bg-active-fill font-medium" : "[&:not([aria-hidden],[data-selected],[aria-selected=true])]:hover:bg-accent",
 	);
 }
 

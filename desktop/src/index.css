@@ -186,6 +186,7 @@
 	--color-add: var(--add);
 	--color-del: var(--del);
 	--color-merged: var(--merged);
+	--color-code-tag: var(--code-tag);
 	--radius-sm: calc(var(--radius) * 0.6);
 	--radius-md: calc(var(--radius) * 0.8);
 	--radius-lg: var(--radius);
@@ -216,11 +217,11 @@
 	--accent: var(--hover);
 	--accent-foreground: var(--text);
 	--control-hover: color-mix(in srgb, var(--hover) 97%, var(--foreground));
-	--control-open: color-mix(in srgb, var(--press) 96%, var(--foreground));
+	--active-fill: color-mix(in srgb, var(--press) 94%, var(--foreground));
+	--control-open: var(--active-fill);
 	--control-press: color-mix(in srgb, var(--press) 88%, var(--foreground));
 	--control-edge: color-mix(in srgb, var(--ring) 93%, var(--foreground));
 	--active-edge: color-mix(in srgb, var(--border) 92%, var(--foreground));
-	--active-fill: color-mix(in srgb, var(--raised) 84%, var(--foreground));
 	--selection-mark: color-mix(in srgb, var(--foreground) 72%, var(--background));
 	--destructive: var(--bad);
 	--border: var(--line);
@@ -254,11 +255,6 @@ html[data-translucent="true"] {
 	--secondary: color-mix(in srgb, var(--raised) calc(var(--pane-opacity) * 100%), transparent);
 	--muted: color-mix(in srgb, var(--sunk) calc(var(--pane-opacity) * 100%), transparent);
 	--sidebar: color-mix(in srgb, var(--side) calc(var(--window-opacity) * 100%), transparent);
-}
-
-/* Keep light-mode switch thumbs opaque when --background is thinned. */
-html:not(.dark)[data-translucent="true"] [data-slot="switch-thumb"] {
-	background-color: var(--bg);
 }
 
 /* Keep floating scroll-to-bottom buttons opaque over scrolling text when --background is thinned. */
@@ -685,8 +681,8 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 .group\/field-label:has([data-checked]):not([data-invalid], :has(:focus-visible)) {
 	border-color: var(--active-edge);
 }
-/* The stock check, switch thumb and radio dot use the theme's foreground and background. */
-:is([data-slot="checkbox"], .group\/switch, [data-slot="slider-range"],
+/* The stock check and radio dot use the theme's foreground and background. */
+:is([data-slot="checkbox"], [data-slot="slider-range"],
 	[data-slot="questionnaire-choice-indicator"], [data-slot="order-box"]) {
 	--primary: var(--foreground);
 	--primary-foreground: var(--background);
@@ -695,8 +691,24 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 .group\/questionnaire-choice:not([data-checked]) [data-slot="questionnaire-choice-indicator"] {
 	border-color: var(--control-edge);
 }
-.group\/switch[data-unchecked], [data-slot="slider-track"] {
+[data-slot="slider-track"] {
 	background-color: var(--control-edge);
+}
+/* Quiet monochrome switches across the app: recessed track with a subtle inset rim,
+   faint thumb when off and foreground thumb when on. */
+.group\/switch {
+	background-color: color-mix(in srgb, var(--foreground) 10%, var(--sunk));
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+.group\/switch[data-checked] {
+	background-color: color-mix(in srgb, var(--foreground) 22%, var(--sunk));
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 14%, transparent);
+}
+.group\/switch > [data-slot="switch-thumb"] {
+	background-color: var(--faint);
+}
+.group\/switch[data-checked] > [data-slot="switch-thumb"] {
+	background-color: var(--foreground);
 }
 
 /* A disabled add-on isn't a disabled editor. Don't dim the shell and the child twice. */
@@ -721,16 +733,20 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 }
 .group\/button.bg-primary,
 :is(.group\/toggle, .group\/button)[aria-pressed="true"],
+.group\/tabs-list[data-variant="default"] [role="tab"][aria-selected="true"],
 [data-slot="steps-capsule"][data-pinned],
 [data-slot="quote-chip"][data-replying],
 .group\/questionnaire-choice[data-checked],
 .group\/field-label:has([data-checked]),
-[data-layer-id][aria-current="true"],
-[data-active-split] {
+[data-layer-id][aria-current="true"] {
 	background-color: var(--active-fill);
 	color: var(--foreground);
-	--action-hover: color-mix(in srgb, var(--raised) 79%, var(--foreground));
-	--action-press: color-mix(in srgb, var(--raised) 75%, var(--foreground));
+	--action-hover: color-mix(in srgb, var(--press) 91%, var(--foreground));
+	--action-press: var(--control-press);
+}
+.group\/tabs-list[data-variant="default"] [role="tab"][aria-selected="true"] {
+	border-color: transparent;
+	box-shadow: none;
 }
 /* A filled button uses the brand colour only for sending or accepting. */
 .group\/button.bg-primary:is(
@@ -776,8 +792,7 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	--action-hover: var(--control-press);
 	color: var(--foreground);
 }
-[data-active-split]:not(:focus-visible),
-:is(.group\/toggle, .group\/button)[aria-pressed="true"]:not(:focus-visible) {
+:is(.group\/toggle, .group\/button).border[aria-pressed="true"]:not(:focus-visible) {
 	outline: 1px solid var(--active-edge);
 	outline-offset: -1px;
 }
@@ -1099,20 +1114,12 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	height: 0.75rem;
 	width: 1.375rem;
 	padding-inline: 1px;
-	background-color: color-mix(in srgb, var(--foreground) 10%, var(--sunk));
-	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
-}
-[data-slot="pinned-zone"] [data-slot="switch"][data-checked] {
-	background-color: color-mix(in srgb, var(--foreground) 22%, var(--sunk));
-	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 14%, transparent);
 }
 [data-slot="pinned-zone"] [data-slot="switch-thumb"] {
 	width: 0.5rem;
 	height: 0.5rem;
 	translate: 0 0;
-	background-color: var(--faint);
 }
 [data-slot="pinned-zone"] [data-slot="switch"][data-checked] [data-slot="switch-thumb"] {
 	translate: 0.625rem 0;
-	background-color: var(--foreground);
 }
