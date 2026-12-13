@@ -415,6 +415,14 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	scrollbar-color: auto;
 }
 
+/* Stock `scroll-fade` ramps in over 96px (`calc(var(--spacing) * 24)`) with `ease-in-out`, so
+   short leading items like the sidebar's `Pinned` well clip nearly all the way off the top edge
+   before the mask becomes visible. Reveal over 1rem so clipped content fades right away while
+   resting at scroll 0 stays crisp. */
+:root {
+	--scroll-fade-reveal: 1rem;
+}
+
 /* Stock MessageScrollerViewport applies `scroll-fade-b` (bottom-only), which leaves the top edge of
    scrolled transcripts and logs hard-clipped right under borderless headers like ConvHead. Fade both
    vertical edges with stock `scroll-fade` and point `--scroll-fade-mask` at `--scroll-fade-block` so
@@ -972,8 +980,8 @@ button.group\/tile:enabled:active > [data-slot="card"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="project-name"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="group-label"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-name"],
-[data-section-tinted] > [data-slot="sidebar-menu"] [data-sidebar="menu-button"] > svg,
-[data-section-tinted] > [data-slot="sidebar-menu"] [data-sidebar="menu-button"] > [data-slot="row-slot"] > svg,
+[data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > svg,
+[data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > [data-slot="row-slot"] > svg,
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg {
 	color: var(--section-ink);
 }

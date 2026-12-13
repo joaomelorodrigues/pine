@@ -17,7 +17,7 @@ import { type MenuPoint, PAIR_ROOM, ROW_ACTION, RowMore, WideSlot } from "./rows
 /** Search expands every match without changing saved folds. The heading keeps its actions, not a dead trigger. */
 export function FoldLine({ className, children, title, ...props }: Pick<ComponentProps<"div">, "className" | "children" | "title">) {
 	return store.isSearching() ? (
-		<SidebarGroupLabel {...props} title={title} className={cn("w-full gap-2 overflow-hidden pr-8 text-sm text-sidebar-foreground", className)}>{children}</SidebarGroupLabel>
+		<SidebarGroupLabel {...props} title={title} className={cn("w-full gap-2 overflow-hidden pr-8 text-sm font-normal text-sidebar-foreground [&_svg]:size-4 [&_svg]:shrink-0", className)}>{children}</SidebarGroupLabel>
 	) : (
 		<CollapsibleTrigger render={<SidebarMenuButton {...props} title={title} className={className} />}>{children}</CollapsibleTrigger>
 	);
