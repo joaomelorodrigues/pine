@@ -590,7 +590,7 @@ function AnsweredChoiceChip({
 			data-recommended={recommended ? "" : undefined}
 			className={cn(
 				"inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs leading-snug wrap-anywhere select-text",
-				chosen ? "border-primary/40 bg-muted font-medium text-foreground" : "border-input bg-transparent text-muted-foreground",
+				chosen ? "border-active-edge bg-muted font-medium text-foreground" : "border-input bg-transparent text-muted-foreground",
 			)}
 		>
 			<span
@@ -627,7 +627,7 @@ function AnsweredChoiceList({ question, num, chosen, custom }: { question: Asked
 				<span
 					role="listitem"
 					data-slot="answered-custom"
-					className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-primary/40 bg-muted px-2 py-0.5 text-xs font-medium leading-snug text-foreground select-text"
+					className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-active-edge bg-muted px-2 py-0.5 text-xs font-medium leading-snug text-foreground select-text"
 				>
 					<CornerDownRightIcon aria-hidden="true" className="size-3 shrink-0 text-primary" />
 					<span className="min-w-0 whitespace-pre-wrap wrap-anywhere">{custom}</span>

@@ -155,7 +155,7 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 				allDone
 					? "text-muted-foreground"
 					: "max-w-52 gap-1.5 overflow-hidden @xl:max-w-72 @2xl:max-w-92",
-				pinned && "border-primary/50 text-foreground",
+				pinned && "text-foreground",
 			)}
 			onClick={() => {
 				// Clicking while hover-opened within Base UI's patient-click window skips onOpenChange: latch here.

@@ -180,6 +180,7 @@
 	--color-faint: var(--faint);
 	--color-select: var(--select);
 	--color-line-soft: var(--line-soft);
+	--color-active-edge: var(--active-edge);
 	--color-add: var(--add);
 	--color-del: var(--del);
 	--color-merged: var(--merged);
@@ -216,6 +217,7 @@
 	--control-open: color-mix(in srgb, var(--press) 96%, var(--foreground));
 	--control-press: color-mix(in srgb, var(--press) 88%, var(--foreground));
 	--control-edge: color-mix(in srgb, var(--ring) 93%, var(--foreground));
+	--active-edge: color-mix(in srgb, var(--border) 92%, var(--foreground));
 	--destructive: var(--bad);
 	--border: var(--line);
 	--input: var(--line);
@@ -640,6 +642,11 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	outline: 1px solid var(--ring);
 	outline-offset: 1px;
 }
+[data-slot="steps-capsule"][data-pinned]:not(:focus-visible),
+.group\/questionnaire-choice[data-checked]:not([data-invalid], :has(> input:focus-visible)),
+.group\/field-label:has([data-checked]):not([data-invalid], :has(:focus-visible)) {
+	border-color: var(--active-edge);
+}
 [data-slot="checkbox"]:not([data-checked], [aria-invalid="true"]),
 .group\/questionnaire-choice:not([data-checked]) [data-slot="questionnaire-choice-indicator"] {
 	border-color: var(--control-edge);
@@ -715,7 +722,7 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	--action-press: color-mix(in srgb, var(--primary) 18%, var(--raised));
 }
 :is(.group\/toggle, .group\/button)[aria-pressed="true"]:not(:focus-visible) {
-	outline: 1px solid color-mix(in srgb, var(--primary-ink) 80%, var(--line));
+	outline: 1px solid var(--active-edge);
 	outline-offset: -1px;
 }
 :is(

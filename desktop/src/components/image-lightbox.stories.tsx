@@ -98,7 +98,7 @@ const shifts: LightboxSlideEntry[] = Array.from({ length: 12 }, (_, i) => ({
 	alt: `platform-${i + 1}.png`,
 }));
 
-/** The filmstrip scrolls to the active image as you move between groups. */
+/** Use the arrow keys to cross a group boundary, then Tab out. The filmstrip follows the current image and keeps its border after focus leaves. */
 export const LongFilmstrip: Story = {
 	tags: ["!autodocs"],
 	render: (args) => {

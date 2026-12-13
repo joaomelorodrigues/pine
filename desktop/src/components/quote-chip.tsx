@@ -19,7 +19,7 @@ export function opening(text: string, max = 40): string {
 export function QuoteChip({ text, reply, replying, onOpen, onReply, onRemove, className }: { text: string; reply?: string; replying?: boolean; onOpen?: (event: MouseEvent<HTMLButtonElement>) => void; onReply?: () => void; onRemove?: () => void; className?: string }) {
 	const said = reply?.trim();
 	return (
-		<Attachment size="sm" data-slot="quote-chip" data-replying={replying || undefined} className={cn("max-w-[min(18rem,100%)] min-w-0", replying && "border-primary/60", className)}>
+		<Attachment size="sm" data-slot="quote-chip" data-replying={replying || undefined} className={cn("max-w-[min(18rem,100%)] min-w-0", replying && "border-active-edge", className)}>
 			<HoverTooltip>
 				<TooltipTrigger render={<AttachmentTrigger onClick={onOpen} data-action="open" aria-label={onOpen ? `Go to the quoted text: ${opening(text)}` : `Quoted text: ${opening(text)}`} />} />
 				<TooltipContent className="max-w-sm">

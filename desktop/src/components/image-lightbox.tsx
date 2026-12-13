@@ -1188,10 +1188,8 @@ export function LightboxDialog({
 																"relative flex size-11 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border bg-muted outline-none transition-[opacity,border-color,box-shadow] duration-150 focus-visible:ring-1 focus-visible:ring-ring sm:size-12",
 																isFailed
 																	? "border-dashed border-destructive/30 bg-destructive/10 text-destructive"
-																	: "border-border",
-																isActive
-																	? "border-primary opacity-100"
-																	: "opacity-60 hover:opacity-100",
+																	: isActive ? "border-active-edge" : "border-border",
+																isActive ? "opacity-100" : "opacity-60 hover:opacity-100",
 															)}
 														/>
 													}

@@ -269,6 +269,13 @@ Use the shared styles, not raw theme swatches. `theme.ts` derives `--primary-ink
 `--control-open`, `--control-press` and `--control-edge`. Don't change the editor palette or
 hard-code light and dark colours to fix one button.
 
+**Selection borders.** Use one neutral 1px line, just a shade stronger than the ordinary tab
+border. The active tab in a split and **Last turn** in Changes should match. Use `--active-edge`
+(`border-active-edge` or an inset `outline-active-edge`), never `primary` or `--brand`. Keep the
+label, fill or check that shows the choice. Don't add borders to controls that don't need them.
+Keyboard focus still gets the stronger `--ring`. This rule doesn't change error marks, drag
+targets or inspection overlays.
+
 | State | What must be visible |
 |---|---|
 | At rest | Don't use `faint` for instructions, paths, destinations, errors or times. Check contrast on the actual surface, including translucent windows. Aim for 4.5:1 for ordinary text, 3:1 for a necessary boundary or state mark, not every divider or wash. |
