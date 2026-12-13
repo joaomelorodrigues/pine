@@ -752,7 +752,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					}}
 					onClick={() => s.front(item)}
 					onAuxClick={(e) => e.button === 1 && close()}
-					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, output, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
+					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
 					<TabFace item={item} />
 					{kept ? <StarIcon className="text-warn" /> : null}

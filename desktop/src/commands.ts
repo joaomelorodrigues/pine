@@ -85,12 +85,12 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "code", title: "Code panel", about: "Agent, files, changes, tool output, running programs, board, terminal, browser and design for the current conversation", hint: "[agent|files|changes|base|turn|output|running|board|terminal|browser|design|off]", keys: "⌥⌘B",
+		name: "code", title: "Code panel", about: "Agent, files, changes, running programs, board, terminal, browser and design for the current conversation", hint: "[agent|files|changes|base|turn|running|board|terminal|browser|design|off]", keys: "⌥⌘B",
 		run: (args) => {
 			const word = args.trim().toLowerCase();
 			if (!word) return store.command("code");
 			if (word === "off") return void (store.close("code"), store.touch());
-			if (!["agent", "changes", "base", "turn", "files", "output", "running", "board", "terminal", "browser", "design"].includes(word)) return store.flash("The panel shows: agent, files, changes, base, turn, output, running, board, terminal, browser, design.");
+			if (!["agent", "changes", "base", "turn", "files", "running", "board", "terminal", "browser", "design"].includes(word)) return store.flash("The panel shows: agent, files, changes, base, turn, running, board, terminal, browser, design.");
 			return store.command(`code-${word}`);
 		},
 	},

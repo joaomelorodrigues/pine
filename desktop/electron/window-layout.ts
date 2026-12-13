@@ -105,7 +105,7 @@ export type NonChatTab = (typeof NON_CHAT_TABS)[number];
 export const isNonChatTab = (value: unknown): value is NonChatTab => typeof value === "string" && (NON_CHAT_TABS as readonly string[]).includes(value);
 
 /** Side panel views that can be persisted across restarts. */
-export const CODE_VIEWS = ["agent", "files", "changes", "base", "turn", "output", "running", "board", "terminal", "browser", "design"] as const;
+export const CODE_VIEWS = ["agent", "files", "changes", "base", "turn", "running", "board", "terminal", "browser", "design"] as const;
 
 export type CodeViewName = (typeof CODE_VIEWS)[number];
 
