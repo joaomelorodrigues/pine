@@ -115,12 +115,12 @@ tokens, and what no `className` can reach. A look belongs in the markup.
 
 **Every hand reaches it.** What the pointer can do, the keyboard can do: a control of your own is
 the stock part that brings the keyboard with it (a `Button`, `Tabs`, a `Collapsible`, a link), and
-shows keyboard focus with the [shared focus edge](#colour-and-interaction). Actions that appear
+shows keyboard focus with the [shared focus styles](#colour-and-interaction). Actions that appear
 on hover also appear on keyboard focus. Keep them visible without hover, even on a wide touch
 screen. A hint isn't a substitute for an accessible name or a way to open the details.
 
 ```tsx
-// Do: a stock part, which brings the keyboard and the focus ring with it.
+// Do: a stock part with keyboard support and visible focus.
 <CollapsibleTrigger render={<Button variant="ghost" />}>Details</CollapsibleTrigger>
 
 // Don't: something only a mouse can use, with a focus of its own.
@@ -262,19 +262,19 @@ viewport. Paths start in `desktop/src/`; `C/` means `components/`.
 Read each pair as **surface → ink**. Use `background → foreground`, `card → card-foreground`,
 `popover → popover-foreground`, `secondary → secondary-foreground`. `muted` is recessed;
 `muted-foreground` is readable secondary text. `sidebar → sidebar-foreground` is the frame.
-`primary → primary-foreground` is for sending or accepting. `warn` on `warn-soft`, `destructive`, `info`,
-`add`, `del` and `merged` carry meaning. Keep the word, sign, icon or check that says which.
+Send, Allow and New use `add`. Getting or installing a new tool counts as New. If the label
+is hard to read on a solid button, use the colour on its border instead. Stop, Deny, Remove
+and Delete keep their red text and soft background.
 
 Use the shared styles, not raw theme swatches. `theme.ts` derives `--primary-ink`, `--danger-ink`,
 `--hunk-ink` and `--on-warn` for their actual fills. `index.css` supplies `--control-hover`,
 `--control-open`, `--control-press` and `--control-edge`. Don't change the editor palette or
 hard-code light and dark colours to fix one button.
 
-**Everyday controls are neutral.** Match every active tab, row, toggle and open trigger to
-`--active-fill` with `foreground` text and icons. Keep the fill on a selected tool, answer or
-filter when the pointer moves away. If there's a border, use one neutral 1px `--active-edge`,
-just a shade stronger than the ordinary tab border. Never use `primary` or `--brand` to show
-selection. Keep keyboard focus separate with `--ring`.
+**Marks show the selection.** Use the theme's `info` colour (`--selection-mark`) for a check,
+radio dot, switch thumb or selected icon. Give selected tabs and pressed buttons a lighter
+neutral background (`--active-fill`). Don't add a border or outline on click. Keep the normal
+field border while typing, including in the composer.
 
 **The border alone isn't enough.** When content hides the fill, add a check or a contrasting
 `--selection-mark`. Try adjacent identical images, hover a neighbour, then Tab away. Can you
@@ -285,8 +285,8 @@ distinct from selection.
 |---|---|
 | At rest | Don't use `faint` for instructions, paths, destinations, errors or times. Check contrast on the actual surface, including translucent windows. Aim for 4.5:1 for ordinary text, 3:1 for a necessary boundary or state mark, not every divider or wash. |
 | Hover / pointer down | Only actionable rows respond. Neutral hover (`accent → accent-foreground` in menus), stronger momentary `press`, no movement. Keep variant ink legible. |
-| Open / on / current | Mark the open trigger. A persistent choice needs a mark, edge or distinct fill and ink after the pointer leaves. Hovering its neighbour mustn't suggest a second selection. Distinguish current, selected and focused. |
-| Keyboard | One complete 1px `--ring` edge on `:focus-visible`. Use the field border, an inset on flush rows and joined controls, or the unmasked frame when its viewport has focus. An invalid field keeps its destructive border and adds a separate focus outline. Nested fields and actions get their own edge. |
+| Open / on / current | Mark the open trigger. A persistent choice needs a mark or distinct fill and ink after the pointer leaves. Hovering its neighbour mustn't suggest a second selection. Distinguish current, selected and focused. |
+| Keyboard | Buttons and tabs get a stronger fill on keyboard focus. The caret and a subtle change of fill show where you're typing. In a nested reply, only the field with the caret changes. Keep `--ring` for keyboard navigation on switches, checks, rows and scroll areas. |
 | Disabled / busy / invalid | Native, ARIA and Base UI disabled states agree. Dim once (normally 50%). No hover, press or activation. Keep busy width stable. Pair `data-disabled` or `data-invalid` on `Field` with `disabled` or `aria-invalid` on the control. Explain the error beside it. Preserve focus and the destructive edge. |
 | Touch and keys | Give icon actions a name and normally at least a 24×24 target. A 16px glyph isn't a target. Keep stock label and hit extensions for small controls. Adjacent hit areas never overlap. Reveal actions on focus and without hover, even on a wide touch screen. Invisible actions don't take taps. No nested buttons or two actions from one click. |
 | Waiting and motion | First load: `Skeleton` r8 at the final size (shared delay 300ms, visible by 450ms). Refresh in place only for the same subject, query and scope. Distinguish empty, no matches, failure and work in progress. `Pulse` 8 for ongoing work, `Spinner` 16 for a pending action. Under reduced motion, stop travel, pulse and spin. Keep the working badge hollow and the queued badge solid. |
@@ -323,12 +323,13 @@ distinct from selection.
 
 | Job | Use |
 |---|---|
-| Finish | Use one filled default button. Routine actions like Next and Save are neutral. Reserve the brand fill for Send and explicit acceptance (Allow, Pair, Trust this key). Keep the `data-action` or `data-slot` that identifies the decision. |
-| Open, add, change, show | `outline`, with the stock border and neutral hover. `secondary` is a quiet filled alternative on the raised surface. `link` uses foreground ink and underlines on hover. |
-| Back, discard, tools | `ghost`, clear at rest. Remove on a row can ask first. Use `destructive` for Deny, Refuse, Bypass, Stop and Delete. Keep Cancel separate. |
+| Finish or create | Keep Next and Save neutral. Keep the `data-action` or `data-slot` for Send and explicit acceptance (Allow, Pair, Trust this key). Always allow gets an outline. Use `data-action="new-…"`, `data-action="install"` or `data-create` for actions that add something, including Get the extension. Leave Show the folder and ordinary file downloads neutral. |
+| Open, change, show | `outline`, with the stock border and neutral hover. `secondary` is a quiet filled alternative on the raised surface. `link` uses foreground ink and underlines on hover. |
+| Back, Cancel, tools | `ghost`, clear at rest. Keep Cancel neutral. |
+| Stop or reject | Use `destructive` for Stop, Deny, Refuse, Remove and Delete. Keep the background soft, even on the final confirmation. The Bypass picker uses the same warning colours. |
 | Related commands | `ButtonGroup`: join matching sizes with a single seam, no inside radii, r10 outer ends even on compact pairs. Leave 8 between groups. Don't join unrelated actions to save space. |
 | Choice within a view | `Toggle` default 32, `sm` 28, `lg` 36 (height and minimum width), gap 4. `ToggleGroup` usually `outline sm`: spaced 8 apart, sides 10, r8. Joined (`spacing={0}`): sides 8, r10 ends. Preview/Edit and change ranges are spaced; reasoning, Local/Worktree, Details/JSON and drawing tools are joined. Keep the pressed mark when focus moves. |
-| Switch panels | `Tabs` gap 8, `TabsList` 32 high, inset 3, default r10 on muted. Trigger 25 high, 6/2, gap 6, r8, 14/20 medium, icon 16. Filled current tab for a dock or mode; `line` list transparent, gap 4, current underline 2. Leave room below the **list** (6 in a scrolling strip); don't squeeze the trigger. |
+| Switch panels | `Tabs` gap 8, `TabsList` 32 high, inset 3, default r10 on muted. Trigger 25 high, 6/2, gap 6, r8, 14/20 medium, icon 16. Fill the current tab in both variants. A `line` list has a transparent background and gap 4, no underline. Leave room below the **list** (6 in a scrolling strip); don't squeeze the trigger. |
 | Path or hierarchy | `Breadcrumb` 14/20, gap 6, item gap 4. The last crumb identifies the open item. `Collapsible` takes the host row's size. Chevron and expanded state agree. No disclosure if there's nothing to open. |
 
 ### Fields, cards and small parts
@@ -339,7 +340,7 @@ distinct from selection.
 | `Input` / `Textarea` / `Select` | Input 32, 10/4; textarea min 64, 10/8. Both r10, 1px edge. Select 32 r10 (`sm` 28 r8), start 10, end 8, gap 6. Use `items` and `SelectGroup`; `Combobox` for searchable options. |
 | `InputGroup` | 32, r10, auto height for textarea or block add-ons. Use `InputGroupInput` or `InputGroupTextarea`. Inline add-on: outer inset 8, vertical 6, gap 8, adjoining field inset 6. Block sides 10. `InputGroupButton` is different: ghost `xs` 24, sides 6, 14/20, gap 4, r7; `icon-xs` 24 with 16 icon, `icon-sm` **32**, not 28. |
 | Search | Same 32 group and focus in Files, Find, Settings, Manual, Events, side bar and pickers. Reserve navigation and one Clear. Favour the query over hints. Keep caret, count and disabled directions visible. |
-| `Checkbox`, `Switch`, `Slider`, `Progress` | Checkbox 16, r4, check 14. Switch for a setting: 32×18.4, thumb 16; small 24×14, thumb 12. Off must still show the track or box. Checked shows a check or moved thumb against a contrasting neutral fill. Slider track 4, thumb 12. Progress track 4, label gap 12. |
+| `Checkbox`, `Switch`, `Slider`, `Progress` | Checkbox 16, r4, check 14. Switch for a setting: 32×18, thumb 14; small 24×14, thumb 10. Off must still show the track or box. Keep the track neutral and colour the thumb. Slider track 4, thumb 12. Progress track 4, label gap 12. |
 | `Card` | r14, padding and gap 16 (`sm` 12), header gap 4, title 16/22 medium (`sm` 14/19.25). Don't double the inset. |
 | `Item` | r10, plain, outline or muted. Default and `sm` 12/10, gap 10; `xs` 10/8, gap 8, flush inside a menu. `ItemGroup` gaps 16/10/8 respectively. Title 14/19.25 medium, description 14/21 or 12/18 compact; actions gap 8. Only interactive Items take focus and press. |
 | `Alert` / `Empty` | Alert r10, 10/8, gap 2, icon 16 with gap 8. Actions wider than the 72 reserve need their own column or line. Empty r14, padding 24, gap 16, icon box 32, title 14/20, description 14/22.75, header/content ≤384, gaps 8/10. Wrap actions and errors. |
@@ -353,7 +354,7 @@ distinct from selection.
 | Part | Geometry and constraints |
 |---|---|
 | All menu families | `DropdownMenu`, `ContextMenu`, `Select`, `Combobox`, `Command`: popup r10, frame 6, groups flush and 6 apart. Rows r8 **also inside dialogs**, 10/6, gap 8, icon 16, 14/20 (32 high). A 24 avatar makes 36. Label 12/16 (28 high). Separators 1 with 6 above/below and −6 at the sides (0 in Command). |
-| Choice and highlight | Inset rows start at 32. Reserve 36 at the checked edge, indicator 10 from the end. Use Groups. A moving neutral highlight is not a check. Keep danger ink and its own soft highlight. Put the distinguishing part of a long name or consequence on another line, not behind an indicator or shortcut. |
+| Choice and highlight | Inset rows start at 32. Reserve 36 at the checked edge, indicator 10 from the end. Use Groups. A checked option keeps its mark when the neutral highlight moves. Keep danger ink and its own soft highlight. Put the distinguishing part of a long name or consequence on another line, not behind an indicator or shortcut. |
 | Anchors | Dropdown offset 4, min width 128; context min 144. `C/page-menu` (anchored dropdown) and `C/tab-menu` (context) min 192; page submenus min 176. Select offset 4, min 144; combo offset 6, list ≤252. Fit the available side even if the preferred width won't fit. |
 | `Palette` / `PickDialog` | `Command` search 32 with 6 below, list ≤288, empty vertical padding 24. From 640, cap width at 576. Use `command-dialog-fit` only for a direct Command with one search, no preview or footer, no extra inset or vertical translation. It starts a third of the way down when it fits. For irreversible choices use `AlertDialog` and show each consequence under its action. |
 | `ShareDialog` and anchored pickers | Subtract search, preview, footer and margins **before** capping the list. Scroll the actual viewport. Share caps at 512 from 640, inset 0 around Command, preview ≤`min(15rem, 32dvh)`. Wrap the caption and expose the destination. Keep the current check distinct from the moving highlight. On touch, don't open the keyboard just to show the choices. |
@@ -381,7 +382,7 @@ inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same 
   tab or undo a deliberate scroll.
 - Keep the target still from pointer down through release, even if the tab activates on press.
   Ignore pointer focus. Wait for release or cancellation before scrolling to the new selection.
-- Move only the strip. Include the count, underline and any sibling Close. Allow 3px at each end
+- Move only the strip. Include the count and any sibling Close. Allow 3px at each end
   of a plain strip, 12% up to 40 in fading panel strips and 3–8 in the dock.
 
 ### Window layout
@@ -397,7 +398,7 @@ inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same 
 | Activity hints (`C/activity-row` in the side bar) | For one agent, put the hint to the left if it's at most 44px high and the activity row has room for its width, a 4px gap and the 32px button. If it doesn't fit, or for multiple agents including `+N`, use the space past Hide on the right of a macOS sheet. Wrap at `min(20rem, 25vw - 6px)`. Elsewhere, place the fallback hint 48px below the trigger to clear the toolbar and let clicks pass through to the list. |
 | `C/agent-picker` | Match the trigger, min 224, or 208 wide for a custom trigger. Agent list normally ≤288 high. In short menus with extra commands, keep search fixed and scroll actions with agents. Below @44 in the avatar stack show a count. Below @180 scope show a pause mark instead of the pill; keep Resume in the menu. Shift+F10 opens the highlighted agent's menu without toggling its checkbox. |
 | Rows (`sidebar/rows`, `section`, `rails.ts`, `git`) | `SidebarMenuButton` 32, padding and gap 8, r8, leading slot 16, time 12/16. Subtask 28. Keep identity and title before optional Git, time and progress. More and New have separate 24 targets. In mixed lists without hover, move the avatar to the leading slot so More doesn't hide identity. Rename 28, sides 6, keep the text start. Use the same grid for Work and Automations. Keep progress counts intact. |
-| Nesting and pinning | `rails.ts`: 1px rails, folder/agent child offsets 20.5/24.5, flush leading slot 24. `section-colors.ts` tints the line, icon and wash without extra inset. `C/section-color-picker` uses 14px swatches in 36×28 targets. `C/agent-identity` uses 24px avatars in 46×28 targets. Wrap around the 40-wide custom field. Keep the check on the chosen colour. Pinned well r10, switch 22×12, thumb 8. Distinguish drop from selection. |
+| Nesting and pinning | `rails.ts`: 1px rails, folder/agent child offsets 20.5/24.5, flush leading slot 24. `section-colors.ts` tints the line, icon and wash without extra inset. `C/section-color-picker` uses 14px swatches in 36×28 targets. `C/agent-identity` uses 24px avatars in 46×28 targets. Wrap around the 40-wide custom field. Keep the check on the chosen colour. Pinned well r10, `Only here` toggle 22 high. Distinguish drop from selection. |
 | Activity and machines (`C/activity-row`, `App`, `Settings`) | 24 avatars in a 32 row, gap 4 or overlap 6. Grid popup 288, padding 8, three columns, gap 4, avatars 32, list ≤288 high. Service and machine footer rows 32, gap 0, dot 8 in 16. Expose full agent IDs on focus and hover. Wrap similar machine names through the distinguishing suffix or port in the menu, Gate and Environments. Keep the 24 new-window action clear of the check. |
 | `FirstStart` and Gate | Frame inset 6, r14, `Empty`, `C/logo` 36 (normally 18), column ≤384. Start log 12px mono, scroll cap 256. Retry 32. Show one explanation and recovery group per failure. Keep the selectable fingerprint with its decision. A changed host key doesn't offer Trust. |
 | No tabs, releases, Help and notices (`App`, `C/whats-new`) | No-tab sides 16, 32 from @512; vertical padding and section gap 24. Release grid ≤896, gaps 8/12, compact Items below @512, version Select 28, dismiss 24. Match the skeleton to the grid. Save Featured for three columns (@768). Keep title before metadata and dismiss/restore tied to the displayed version. Help ≤672, list ≤50vh, 12/16, key column 96, gaps 12 across and 6 down. Notice ≤576, update and home-screen tip ≤512. |
@@ -464,8 +465,8 @@ inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same 
 | Part | Rule |
 |---|---|
 | Navigation | At @768 show a 212 px Settings rail with grouped pages. Manual keeps its 256 px rail and adds a 224 px outline at @1024. Below @768 put search and the grouped page picker above the page, gap 8. In Settings use two equal columns, stacked below @304. Keep search highlights, current page and keyboard focus separate. Mark only the visible current entry. Up from the first result returns to search. |
-| `settings-parts:Page` | Centre a column up to 760 wide. Sides 16, then 32 at @512 Settings. Bottom 24. Title 20/28 semibold, header 62 minimum, sections 18 apart. In Models and General put tabs beside the title. Below @768 the page picker supplies the visible title. Wrap whole tabs rather than scrolling sideways. Keep counts and dirty dots with their labels and leave 8 between lines for the underline. |
-| `Section`, `SettingsRows`, `Disclosure` | Group headings and actions sit 8 above the card. Inset rows 14 and separate them with hairlines. Minimum height 44 for fields, 52 for providers and local servers. Align controls across cards: at @448 **field group** use a 192 px column. `ACTION_GRID` splits it into two 92 px buttons with an 8 px gap. On narrow screens use half the row for short choices and stack longer controls below their labels. Put explanations beside labels in accessible popovers. Keep warnings and errors visible. |
+| `settings-parts:Page` | Centre a column up to 760 wide. Sides 16, then 32 at @512 Settings. Bottom 24. Title 20/28 semibold, header 62 minimum, sections 18 apart. In Models and General put tabs beside the title. Keep the 60px hit area around each 28px tab. Below @768 the page picker supplies the visible title. Wrap whole tabs rather than scrolling sideways. Keep counts and dirty dots with their labels and leave 8 between lines for the underline. |
+| `Section`, `SettingsRows`, `Disclosure` | Group headings and actions sit 8 above the card. Inset rows 14 and separate them with hairlines. Minimum height 44 for fields, 52 for providers and local servers. Align controls across cards: at @448 **field group** use a 192 px column. `ACTION_GRID` splits it into two 92 px buttons with an 8 px gap. `SELECT_ACTION_GRID` pairs a 192 px selector with a 92 px action on one line from @576 **page**, folding into `ACTION_GRID` below. `SECTION_ACTION` holds repeated section header buttons on a shared 160 px column. On narrow screens use half the row for short choices and stack longer controls below their labels. Put explanations beside labels in accessible popovers. Keep warnings and errors visible. |
 | `Settings` | `C/subscription-pill` 18 high, sides 6, gap 4, 11/11 with 6px dot; hit area ≥24. Use `LIST` and `Wrapped` for long options. Paths and saved permission rules wrap clear of the removal column. Keep saved rules at 12/16. Rule action and Rule target use monospace at the [ordinary editing size](#type-space-and-edges): 16/24 below 768, 14/20 from 768. Link errors to their fields. A validation summary must reopen the right tab and focus the first invalid field above Save. |
 | `TrashSection` | Browser 460 high. Split at @672 **Trash**, list 256 wide; otherwise stack with list ≤192 high. Records 12/10, gap 10; locked folder entries 12/8, gap 8, type 12/16. These aren't tree rows. Use the shared file preview, `Failed` Alert and destructive confirmation. |
 | Add, edit, publish and sign-in | Use the same forms from the side bar and Settings. Common width caps 512/576, complex source and route forms 672/768. `PublishDialog` ≤512, payload 96–240. `SettingsDialog` and `DialogFields` reserve at least 96 for the field viewport. Even a list capped at 50, 55 or 65vh has to fit **with** header, validation, actions and margins. Keep Back, Cancel and Save reachable. |

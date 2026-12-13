@@ -57,7 +57,7 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { ModelNotice } from "@/components/model-notice";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { BrowserAccess } from "./BrowserAccess.tsx";
-import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, PICKER, Section, SettingsDialog as DialogContent, SettingsRows, Wrapped } from "./settings-parts.tsx";
+import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, PICKER, Section, SECTION_ACTION, SELECT_ACTION_GRID, SettingsDialog as DialogContent, SettingsRows, Wrapped } from "./settings-parts.tsx";
 import { subscriber } from "./lenses.ts";
 import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeKept, routeOf, routeSaid, span, wakes } from "./things.ts";
 import { type Entry, entries, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, settingTitle, TIMEOUT_KEYS } from "./settings-index.ts";
@@ -735,7 +735,7 @@ function General() {
 								</FieldContent>
 								{(command.state === "none" || command.state === "here") && !command.managed ? (
 									<Control>
-										{command.state === "none" ? <Button variant="outline" onClick={() => void bridge.command("install").then(setCommand)}>Set up</Button> : <Button variant="outline" onClick={() => void bridge.command("remove").then(setCommand)}>Remove</Button>}
+										{command.state === "none" ? <Button data-create="" onClick={() => void bridge.command("install").then(setCommand)}>Set up</Button> : <Button variant="destructive" onClick={() => void bridge.command("remove").then(setCommand)}>Remove</Button>}
 									</Control>
 								) : null}
 							</Field>
@@ -1333,7 +1333,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 												<Button variant="outline" onClick={() => void bridge.reveal(d.designsDir!)}><ExternalLinkIcon data-icon="inline-start" />Show</Button>
 											)}
 											{d.holdings.designs?.length ? (
-												<Button variant="outline" data-action="clear-designs" onClick={() => setClearingDesigns(true)}><Trash2Icon data-icon="inline-start" />Clear…</Button>
+												<Button variant="destructive" data-action="clear-designs" onClick={() => setClearingDesigns(true)}><Trash2Icon data-icon="inline-start" />Clear…</Button>
 											) : null}
 										</div>
 									</Control>
@@ -1503,7 +1503,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 					)}
 				</PageTabPanel>
 
-				<PageTabPanel value="capabilities">
+				<PageTabPanel value="capabilities" className="gap-0 divide-y [&>section]:py-4 [&>section:first-child]:pt-0 [&>section:last-child]:pb-0">
 					{/* What the agent has of its own, each where it can be opened, added and removed; things for all agents are on their pages. */}
 					<McpList agent={d.id} />
 					<SkillList agent={d.id} workspace={d.workspace} />
@@ -1611,7 +1611,7 @@ export function NewAgent({ close, made }: { close: () => void; made: (id: string
 						</FieldGroup>
 					</ScrollContent>
 				</ScrollArea>
-				<DialogFooter><Button variant="outline" onClick={close}>Cancel</Button><Button disabled={!f.id.trim() || !f.instructions.trim()} data-action="submit" onClick={() => void create()}>Create agent</Button></DialogFooter>
+				<DialogFooter><Button variant="outline" onClick={close}>Cancel</Button><Button disabled={!f.id.trim() || !f.instructions.trim()} data-action="submit" data-create="" onClick={() => void create()}>Create agent</Button></DialogFooter>
 			</DialogContent>
 		</Dialog>
 	);
@@ -2045,7 +2045,7 @@ function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 			<div className={MODEL_ACTIONS}>
 				{connect ? (
 					<Dialog onOpenChange={(open) => open || reload()}>
-						<DialogTrigger render={<Button variant="outline" size="sm" className="min-w-19" data-action={p.oauth ? undefined : "api-key"} />}>{p.oauth ? "Sign in" : "Add key"}</DialogTrigger>
+						<DialogTrigger render={<Button variant="outline" size="sm" className="min-w-19" data-create={p.oauth ? undefined : ""} data-action={p.oauth ? undefined : "api-key"} />}>{p.oauth ? "Sign in" : "Add key"}</DialogTrigger>
 						<DialogContent className="sm:max-w-xl"><SignIn provider={p.id} type={p.oauth ? "oauth" : "api_key"} reload={reload} /></DialogContent>
 					</Dialog>
 				) : (
@@ -2188,7 +2188,7 @@ function NewModelServer({ existing, taken, made }: { existing: ModelServer[]; ta
 													description={desc}
 													actions={
 														alreadyConnected ? null : (
-															<Button variant="outline" size="sm" data-action={`connect-${s.id}`} disabled={busy} onClick={() => void connectFound(s)}>
+															<Button data-create="" size="sm" data-action={`connect-${s.id}`} disabled={busy} onClick={() => void connectFound(s)}>
 																{connectingId === s.id ? <Spinner data-icon="inline-start" /> : null}
 																Connect
 															</Button>
@@ -2230,7 +2230,7 @@ function NewModelServer({ existing, taken, made }: { existing: ModelServer[]; ta
 			</ScrollArea>
 			<DialogFooter>
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button disabled={!f.name.trim() || !f.url.trim() || busy} onClick={() => void add()}>{busy && !connectingId ? <><Pulse label="Loading" data-icon="inline-start" />Asking the server…</> : "Connect"}</Button>
+				<Button data-create="" disabled={!f.name.trim() || !f.url.trim() || busy} onClick={() => void add()}>{busy && !connectingId ? <><Pulse label="Loading" data-icon="inline-start" />Asking the server…</> : "Connect"}</Button>
 			</DialogFooter>
 		</>
 	);
@@ -2437,7 +2437,7 @@ function Models() {
 						flush
 						actions={
 							<Dialog actionsRef={connecting}>
-								<DialogTrigger render={<Button variant="outline" size="sm" />}><PlusIcon data-icon="inline-start" />Connect a server</DialogTrigger>
+								<DialogTrigger render={<Button data-create="" size="sm" />}><PlusIcon data-icon="inline-start" />Connect a server</DialogTrigger>
 								<DialogContent showCloseButton={false} className="sm:max-w-xl">
 									<NewModelServer
 										existing={servers.data ?? []}
@@ -2701,7 +2701,7 @@ function AcpInstallDialog({ acp, close }: { acp: AcpPrograms; close: () => void 
 													...(a.vendor ? [`By ${a.vendor}.`] : []),
 													...(a.cannot ? [`Cannot be installed here: ${a.cannot}.`] : a.installed && a.installed !== a.version ? [`Version ${a.installed} is installed.`] : []),
 												]}
-												actions={a.cannot ? null : <Button variant="outline" size="sm" disabled={a.installed === a.version || Boolean(acp.busy)} onClick={() => setPicked(a)}>{a.installed && a.installed !== a.version ? "Update" : a.installed ? "Installed" : "Install"}</Button>}
+												actions={a.cannot ? null : <Button variant="outline" data-create={a.installed ? undefined : ""} size="sm" disabled={a.installed === a.version || Boolean(acp.busy)} onClick={() => setPicked(a)}>{a.installed && a.installed !== a.version ? "Update" : a.installed ? "Installed" : "Install"}</Button>}
 											/>
 										)) : <SettingsItemsSkeleton count={3} />}
 									</ItemGroup>
@@ -2738,7 +2738,7 @@ function AcpSection() {
 			about="Use a coding agent you already pay for, like Google Antigravity, Gemini CLI, Claude Code, or Codex, as the AI model behind a Pine agent."
 			flush
 			actions={acp.list && !cannot ? (
-				<Button variant="outline" size="sm" data-action="acp-available" onClick={() => (setInstalling(true), void acp.look())}><PlusIcon data-icon="inline-start" />Install a program…</Button>
+				<Button data-create="" size="sm" data-action="acp-available" onClick={() => (setInstalling(true), void acp.look())}><PlusIcon data-icon="inline-start" />Install a program…</Button>
 			) : null}
 		>
 			{cannot ? (
@@ -2838,7 +2838,7 @@ function TypesafeRow({ decisions, reload }: { decisions: Decisions; reload: () =
 					/>
 				) : null}
 				<Dialog onOpenChange={(open) => open || reload()}>
-					<DialogTrigger render={<Button variant="outline" size="sm" />}>{signedIn ? "New API key" : "API key"}</DialogTrigger>
+					<DialogTrigger render={<Button variant="outline" size="sm" data-create={signedIn ? "" : undefined} />}>{signedIn ? "New API key" : "API key"}</DialogTrigger>
 					<DialogContent showCloseButton={false} className="sm:max-w-xl">
 						<ApiKeyDialog
 							title="Sign in to TypeSafe"
@@ -2956,7 +2956,7 @@ function NewDecision({ servers, signedIn, made }: { servers: string[]; signedIn:
 			</DialogFields>
 			<DialogFooter>
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button data-action="submit" disabled={busy || !ready} onClick={() => void add()}>Add decision model</Button>
+				<Button data-action="submit" data-create="" disabled={busy || !ready} onClick={() => void add()}>Add decision model</Button>
 			</DialogFooter>
 		</>
 	);
@@ -3030,7 +3030,7 @@ function NewMcpServer({ agent, made }: { agent?: string; made: () => void }) {
 			</ScrollArea>
 			<DialogFooter>
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button data-action="submit" disabled={!f.name.trim() || !f.target.trim()} onClick={() => void add()}>Add server</Button>
+				<Button data-action="submit" data-create="" disabled={!f.name.trim() || !f.target.trim()} onClick={() => void add()}>Add server</Button>
 			</DialogFooter>
 		</>
 	);
@@ -3061,7 +3061,7 @@ function McpList({ agent }: { agent?: string }) {
 			flush
 			actions={
 				<Dialog actionsRef={adding}>
-					<DialogTrigger render={<Button variant="outline" size="sm" data-action="new-server" />}><PlusIcon data-icon="inline-start" />Add server</DialogTrigger>
+					<DialogTrigger render={<Button variant="outline" size="sm" className={SECTION_ACTION} data-action="new-server" />}><PlusIcon data-icon="inline-start" />Add server</DialogTrigger>
 					<DialogContent showCloseButton={false} className="sm:max-w-2xl"><NewMcpServer agent={agent} made={() => adding.current?.close()} /></DialogContent>
 				</Dialog>
 			}
@@ -3087,7 +3087,7 @@ function McpList({ agent }: { agent?: string }) {
 											{x.allowTools?.length ? <Badge variant="secondary">allow: {x.allowTools.join(", ")}</Badge> : null}
 										</>}
 									description={<span className="font-mono text-[13px]">{x.target}</span>}
-									actionsClassName={ACTION_GRID}
+									actionsClassName={SELECT_ACTION_GRID}
 									actions={x.target.startsWith("bundled:") && !x.remote ? undefined : <>
 										{x.target.startsWith("bundled:") ? null : (
 											<Choose
@@ -3103,8 +3103,8 @@ function McpList({ agent }: { agent?: string }) {
 												onChange={(approve) => void store.attempt(() => api.updateMcp(x.name, { approve: approve as "never" | "tainted" | "always" }, of)).then((r) => r && (store.flash(`Updated ${x.name}.`), changed()))}
 											/>
 										)}
-										{x.remote ? <Button variant="outline" size="sm" data-action="sign-in" disabled={busy === x.name} onClick={() => void login(x.name, of)}>{busy === x.name ? <><Pulse label="Loading" data-icon="inline-start" />In your browser…</> : "Sign in"}</Button> : null}
-										{x.target.startsWith("bundled:") ? null : <RemoveButton className="col-start-2" what={`the MCP server ${x.name}`} onRemove={() => store.attempt(() => api.removeMcp(x.name, of)).then((r) => r && (store.flash(`Removed ${x.name}.`), changed()))} />}
+										{x.remote ? <Button variant="outline" size="sm" className="@min-[36rem]/page:order-first @min-[36rem]/page:w-23" data-action="sign-in" disabled={busy === x.name} onClick={() => void login(x.name, of)}>{busy === x.name ? <><Pulse label="Loading" data-icon="inline-start" />In your browser…</> : "Sign in"}</Button> : null}
+										{x.target.startsWith("bundled:") ? null : <RemoveButton className="col-start-2 @min-[36rem]/page:w-23" what={`the MCP server ${x.name}`} onRemove={() => store.attempt(() => api.removeMcp(x.name, of)).then((r) => r && (store.flash(`Removed ${x.name}.`), changed()))} />}
 									</>}
 								/>
 							);
@@ -3184,7 +3184,7 @@ function SearchKeyRow({ engine: k, state, reload }: { engine: (typeof SEARCH_KEY
 					/>
 				) : null}
 				<Dialog onOpenChange={(open) => open || reload()}>
-					<DialogTrigger render={<Button variant="outline" size="sm" className="col-start-2" data-action="api-key" />}>{set ? "New key" : "API key"}</DialogTrigger>
+					<DialogTrigger render={<Button variant="outline" size="sm" className="col-start-2" data-create={set ? "" : undefined} data-action="api-key" />}>{set ? "New key" : "API key"}</DialogTrigger>
 					<DialogContent showCloseButton={false} className="sm:max-w-xl">
 						<ApiKeyDialog
 							title={`${k.name} API key`}
@@ -3228,7 +3228,7 @@ function BrowserToolsSection() {
 						</FieldContent>
 						{s.browser ? null : (
 							<Control>
-								<Button variant="outline" data-action="download" disabled={s.browserFetching} onClick={() => void s.fetchBrowser()}>{s.browserFetching ? <><Pulse label="Loading" data-icon="inline-start" />Downloading…</> : "Download"}</Button>
+								<Button data-create="" data-action="download" className="min-w-23" disabled={s.browserFetching} onClick={() => void s.fetchBrowser()}>{s.browserFetching ? <><Pulse label="Loading" data-icon="inline-start" />Downloading…</> : "Download"}</Button>
 							</Control>
 						)}
 					</Field>
@@ -3315,7 +3315,7 @@ function SkillDialog({ draft, close, lockAgent }: { draft: SkillDraft; close: ()
 				<DialogFooter>
 					{was?.managed ? <RemoveButton what={`the skill ${was.name}`} size="default" className="sm:mr-auto" onRemove={remove} /> : null}
 					<DialogClose render={<Button variant="outline" />}>{managed ? "Cancel" : "Close"}</DialogClose>
-					{managed ? <Button disabled={!edit.name.trim() || !edit.description.trim() || !edit.instructions.trim()} data-action="submit" onClick={() => void save()}>{was ? "Save changes" : "Add skill"}</Button> : null}
+					{managed ? <Button disabled={!edit.name.trim() || !edit.description.trim() || !edit.instructions.trim()} data-action="submit" data-create={was ? undefined : ""} onClick={() => void save()}>{was ? "Save changes" : "Add skill"}</Button> : null}
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
@@ -3354,7 +3354,7 @@ function SkillFolderDialog({ agent, workspace, close }: { agent: string; workspa
 				</DialogFields>
 				<DialogFooter>
 					<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-					<Button disabled={!folder.trim()} data-action="submit" onClick={() => void add()}>Add skill folder</Button>
+					<Button disabled={!folder.trim()} data-action="submit" data-create="" onClick={() => void add()}>Add skill folder</Button>
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
@@ -3377,17 +3377,18 @@ function SkillList({ agent, workspace }: { agent?: string; workspace?: string })
 	};
 	const compactEmpty = Boolean(agent && list && !list.length && !mine.length);
 	return (
+		<>
+		{agent && adding ? <SkillFolderDialog agent={agent} workspace={workspace} close={() => setAdding(false)} /> : null}
 		<Section
 			title={agent ? "Skills" : "For all agents"}
 			data-find={agent ? "agent-skills" : undefined}
 			about={agent ? `Saved checklists that only ${agent} uses.` : "Saved checklists that every agent can use."}
 			flush
 			actions={<>
-					{agent ? <Button variant="outline" size="sm" data-action="new-skill-folder" onClick={() => setAdding(true)}><FolderIcon data-icon="inline-start" />Add skill folder</Button> : null}
-					<Button variant="outline" size="sm" data-action="new-skill" onClick={() => openThing({ kind: "skill", agent })}><PlusIcon data-icon="inline-start" />New skill</Button>
+					{agent ? <Button variant="outline" size="sm" className={SECTION_ACTION} data-action="add-skill-folder" onClick={() => setAdding(true)}><FolderIcon data-icon="inline-start" />Add skill folder</Button> : null}
+					<Button variant="outline" size="sm" className={SECTION_ACTION} data-action="new-skill" onClick={() => openThing({ kind: "skill", agent })}><PlusIcon data-icon="inline-start" />New skill</Button>
 				</>}
 		>
-			{agent && adding ? <SkillFolderDialog agent={agent} workspace={workspace} close={() => setAdding(false)} /> : null}
 			{compactEmpty ? null : (
 				<>
 					{mine.length ? (
@@ -3433,6 +3434,7 @@ function SkillList({ agent, workspace }: { agent?: string; workspace?: string })
 				</>
 			)}
 		</Section>
+		</>
 	);
 }
 
@@ -3539,7 +3541,7 @@ function InstallExtensionDialog({ agent, source, close }: { agent?: string; sour
 				<DialogFooter>
 					<DialogClose render={<Button variant="outline" disabled={busy} />}>Cancel</DialogClose>
 					{found ? (
-						<Button disabled={busy} onClick={() => void install()}>{busy ? <Spinner data-icon="inline-start" /> : null}{busy ? "Installing" : "Install"}</Button>
+						<Button data-action="install" disabled={busy} onClick={() => void install()}>{busy ? <Spinner data-icon="inline-start" /> : null}{busy ? "Installing" : "Install"}</Button>
 					) : (
 						<Button disabled={busy || !edit.source.trim()} onClick={() => void look()}>{busy ? <Spinner data-icon="inline-start" /> : null}Look it up</Button>
 					)}
@@ -3632,7 +3634,7 @@ function ExtensionList({ agent }: { agent?: string }) {
 			data-find={agent ? "agent-extensions" : undefined}
 			about={agent ? `Extensions loaded only for ${agent}.` : "Extensions loaded for every agent."}
 			flush
-			actions={<Button variant="outline" size="sm" onClick={() => openThing({ kind: "extension", agent })}><PlusIcon data-icon="inline-start" />Install extension</Button>}
+			actions={<Button data-create="" size="sm" className={SECTION_ACTION} onClick={() => openThing({ kind: "extension", agent })}><PlusIcon data-icon="inline-start" />Install extension</Button>}
 		>
 			{compactEmpty ? null : (
 				<Listed load={all} list={list} bars={agent ? 1 : 3} empty={<NoneYet agent={agent} icon={BlocksIcon} title="No extensions">Click Install extension here, or ask the main agent (for example, “install the extension npm:name”).</NoneYet>}>
@@ -3675,7 +3677,7 @@ function FromPi() {
 							variant="default"
 							title={<>{x.name}{x.version ? <Badge variant="secondary">{x.version}</Badge> : null}</>}
 							description={short(x.description ?? x.source, 220)}
-							actions={<Button variant="outline" size="sm" onClick={() => openThing({ kind: "extension", source: x.source })}>Install</Button>}
+							actions={<Button data-create="" size="sm" onClick={() => openThing({ kind: "extension", source: x.source })}>Install</Button>}
 						/>
 					</Fragment>
 				))}
@@ -3871,7 +3873,7 @@ function NewSource({ types, agent, defaultAgent, made }: { types: SourceType[]; 
 					)}
 				</ScrollContent>
 			</ScrollArea>
-			<DialogFooter>{plan ? <><Button variant="outline" onClick={() => setPlan(undefined)}>Back</Button><Button disabled={busy || plan.needs.some((n) => !values[n.name]?.trim())} data-action="submit" onClick={() => void add()}>Add source</Button></> : <><DialogClose render={<Button variant="outline" />}>Cancel</DialogClose><Button data-action="continue" disabled={busy || !f.name.trim() || !f.type} onClick={() => void check()}>Continue</Button></>}</DialogFooter>
+			<DialogFooter>{plan ? <><Button variant="outline" onClick={() => setPlan(undefined)}>Back</Button><Button disabled={busy || plan.needs.some((n) => !values[n.name]?.trim())} data-action="submit" data-create="" onClick={() => void add()}>Add source</Button></> : <><DialogClose render={<Button variant="outline" />}>Cancel</DialogClose><Button data-action="continue" disabled={busy || !f.name.trim() || !f.type} onClick={() => void check()}>Continue</Button></>}</DialogFooter>
 		</>
 	);
 }
@@ -3923,7 +3925,7 @@ function Sources({ agent }: { agent?: string }) {
 					</DropdownMenu>
 				) : null}
 				<Dialog actionsRef={adding}>
-					<DialogTrigger render={<Button variant="outline" size="sm" data-action="new-source" disabled={!types.data} />}><PlusIcon data-icon="inline-start" />New source</DialogTrigger>
+					<DialogTrigger render={<Button variant="outline" size="sm" className={SECTION_ACTION} data-action="new-source" disabled={!types.data} />}><PlusIcon data-icon="inline-start" />New source</DialogTrigger>
 					<DialogContent showCloseButton={false} className="sm:max-w-2xl">{types.data ? <NewSource types={types.data} agent={agent} made={() => (adding.current?.close(), changed())} /> : <DialogHeader><DialogTitle>New source</DialogTitle></DialogHeader>}</DialogContent>
 				</Dialog>
 			</>}
@@ -3950,7 +3952,7 @@ function Sources({ agent }: { agent?: string }) {
 										{x.description ? <>{x.description}<br /></> : null}
 										{x.error ? `not running: ${x.error}` : x.running ? (x.status ?? "running") : "idle, nobody is listening"} · {x.last ? `last event ${ago(x.last.ts)}, ${x.events} since pine started` : "no events since pine started"}
 									</>}
-								actionsClassName={ACTION_GRID}
+								actionsClassName={SELECT_ACTION_GRID}
 								actions={agent && x.scope === "global" ? undefined : <>
 									<Choose
 										row
@@ -3963,7 +3965,7 @@ function Sources({ agent }: { agent?: string }) {
 										value={x.trust === "owner" ? "owner" : "untrusted"}
 										onChange={(trust) => void store.attempt(() => api.setSourceTrust(x.name, trust as "owner" | "untrusted", x.scope === "global" ? undefined : x.scope)).then((r) => r && (store.flash(`Updated ${x.name}.`), changed()))}
 									/>
-									<RemoveButton className="col-start-2" what={`the source ${x.name}`} onRemove={() => store.attempt(() => api.removeSource(x.name, x.scope === "global" ? undefined : x.scope)).then((r) => r && (store.flash(`Removed the source ${x.name}.`), changed()))} />
+									<RemoveButton className="col-start-2 @min-[36rem]/page:w-23" what={`the source ${x.name}`} onRemove={() => store.attempt(() => api.removeSource(x.name, x.scope === "global" ? undefined : x.scope)).then((r) => r && (store.flash(`Removed the source ${x.name}.`), changed()))} />
 								</>}
 							>
 								<div className="flex flex-wrap items-center gap-1">
@@ -3974,7 +3976,7 @@ function Sources({ agent }: { agent?: string }) {
 											<TooltipContent>Stop {w} listening</TooltipContent>
 										</HoverTooltip>
 									))}
-									{agent && who.length ? null : <Button variant="outline" size="sm" onClick={() => void subscribe(x.name)}><PlusIcon data-icon="inline-start" />{agent ? "Listen" : "Add listener"}</Button>}
+									{agent && who.length ? null : <Button data-create="" size="sm" onClick={() => void subscribe(x.name)}><PlusIcon data-icon="inline-start" />{agent ? "Listen" : "Add listener"}</Button>}
 								</div>
 							</SettingsItem>
 						);
@@ -4105,7 +4107,7 @@ export function ScheduleForm({ schedule: was, agent, defaultAgent, made }: { sch
 			<DialogFooter>
 				{was ? <RemoveButton what={`the schedule ${was.name}`} size="default" className="sm:mr-auto" onRemove={remove} /> : null}
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button disabled={busy || !f.name.trim() || (f.kind !== "start" && !f.when.trim()) || !f.task.trim()} data-action="submit" onClick={() => void save()}>{was ? "Save changes" : "Add schedule"}</Button>
+				<Button disabled={busy || !f.name.trim() || (f.kind !== "start" && !f.when.trim()) || !f.task.trim()} data-action="submit" data-create={was ? undefined : ""} onClick={() => void save()}>{was ? "Save changes" : "Add schedule"}</Button>
 			</DialogFooter>
 		</>
 	);
@@ -4126,7 +4128,7 @@ export function Schedules({ agent }: { agent?: string }) {
 			data-find={agent ? "agent-schedules" : "schedules"}
 			about={agent ? `Tasks ${agent} runs automatically on a timer or when Pine starts.` : "Scheduled tasks sent to every agent at once. Schedules for a single agent live on that agent's page."}
 			flush
-			actions={<Button variant="outline" size="sm" data-action="new-schedule" onClick={() => openThing({ kind: "schedule", agent })}><PlusIcon data-icon="inline-start" />New schedule</Button>}
+			actions={<Button variant="outline" size="sm" className={SECTION_ACTION} data-action="new-schedule" onClick={() => openThing({ kind: "schedule", agent })}><PlusIcon data-icon="inline-start" />New schedule</Button>}
 		>
 			{compactEmpty ? null : (
 				<Listed load={list} list={mine} bars={agent ? 1 : 3} empty={<NoneYet agent={agent} icon={ClockIcon} title="No schedules for all agents">Most schedules belong to one agent. You'll find those on that agent's page.</NoneYet>}>
@@ -4391,7 +4393,7 @@ export function RouteForm({ route: was, agent, defaultAgent, made, does: first =
 			<DialogFooter>
 				{was ? <RemoveButton what={`the route ${was.name}`} size="default" className="sm:mr-auto" onRemove={remove} /> : null}
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button data-action="submit" disabled={busy || !ready} onClick={() => void add()}>{was ? "Save changes" : "Add route"}</Button>
+				<Button data-action="submit" data-create={was ? undefined : ""} disabled={busy || !ready} onClick={() => void add()}>{was ? "Save changes" : "Add route"}</Button>
 			</DialogFooter>
 		</>
 	);
@@ -4445,7 +4447,7 @@ export function Routes({ agent }: { agent?: string }) {
 			data-find={agent ? "agent-routes" : "routes"}
 			about={agent ? `Automatic rules that react to events for ${agent}.` : "Automatic rules that react to events right away, often without even waking an agent. Most setups don't need any."}
 			flush
-			actions={<Button variant="outline" size="sm" data-action="new-route" onClick={() => openThing({ kind: "route", agent })}><PlusIcon data-icon="inline-start" />New route</Button>}
+			actions={<Button variant="outline" size="sm" className={SECTION_ACTION} data-action="new-route" onClick={() => openThing({ kind: "route", agent })}><PlusIcon data-icon="inline-start" />New route</Button>}
 		>
 			{compactEmpty ? null : (
 				<Listed load={list} list={mine} bars={agent ? 1 : 3} empty={<NoneYet agent={agent} icon={GitBranchIcon} title="No routes">You don't need any routes to get started. Sources and schedules work fine on their own.</NoneYet>}>
@@ -4685,7 +4687,7 @@ function WindowOpacityField() {
 						onValueChange={(v) => s.previewAppearance({ opacity: toOpacity(v) })}
 						onValueCommitted={(v) => void s.setAppearance({ opacity: toOpacity(v) })}
 					/>
-					<span className="w-10 shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">{pct}%</span>
+					<output htmlFor={id} className="w-10 shrink-0 text-right font-mono text-xs text-muted-foreground tabular-nums">{pct}%</output>
 				</div>
 			</Control>
 		</Field>
@@ -4907,7 +4909,7 @@ export function MachineList({ gate = false }: { gate?: boolean }) {
 			actions={<>
 				{key && key.host === h ? <Button size="sm" data-slot="trust-host-key" onClick={() => void s.trustHostKey(key)}>Trust this key</Button> : null}
 				{h?.startsWith("wsl:") && state.host === h && state.status === "error" && /is not installed in/.test(state.message ?? "") && bridge.wslInstall ? (
-					<Button size="sm" data-slot="wsl-install" disabled={installing === h.slice(4)} onClick={() => void install(h.slice(4))}>
+					<Button data-create="" size="sm" data-slot="wsl-install" disabled={installing === h.slice(4)} onClick={() => void install(h.slice(4))}>
 						{installing === h.slice(4) ? <Pulse label="Installing" data-icon="inline-start" /> : null}Install pine
 					</Button>
 				) : null}
@@ -4984,7 +4986,7 @@ export function MachineList({ gate = false }: { gate?: boolean }) {
 							<Item key={d} variant="outline" data-environment={`wsl:${d}`}>
 								<ItemMedia variant="icon"><TerminalSquareIcon /></ItemMedia>
 								<ItemContent><ItemTitle>{d}</ItemTitle></ItemContent>
-								<ItemActions><Button variant="outline" size="sm" onClick={() => void addWsl(d)}><PlusIcon data-icon="inline-start" />Add</Button></ItemActions>
+								<ItemActions><Button data-create="" size="sm" onClick={() => void addWsl(d)}><PlusIcon data-icon="inline-start" />Add</Button></ItemActions>
 							</Item>
 						))}
 					</ItemGroup>
@@ -5013,7 +5015,7 @@ export function MachineList({ gate = false }: { gate?: boolean }) {
 							<InputGroup>
 								<InputGroupInput id={`${field}-host`} data-field="host" className="font-mono" placeholder="you@server" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} aria-invalid={refused ? true : undefined} value={host} onChange={(e) => (setHost(e.target.value), setRefused(undefined))} onKeyDown={(e) => e.key === "Enter" && host.trim() && void add()} />
 								<InputGroupAddon align="inline-end">
-									<InputGroupButton data-action="add" disabled={!host.trim()} onClick={() => void add()}><PlusIcon data-icon="inline-start" />Add</InputGroupButton>
+									<InputGroupButton data-create="" data-action="add" disabled={!host.trim()} onClick={() => void add()}><PlusIcon data-icon="inline-start" />Add</InputGroupButton>
 								</InputGroupAddon>
 							</InputGroup>
 							<FieldDescription>{s.local ? "Type the same address you'd use with ssh, like host, user@host, or a nickname from ~/.ssh/config. Pine connects once you pick it." : "Type the same address you'd use with ssh, like user@host or user@host:port. Pine connects once you pick it."}</FieldDescription>
@@ -5104,7 +5106,7 @@ function PairHowTo() {
 					</FieldGroup>
 				</CardContent>
 				<CardFooter>
-					<Button variant="outline" size="sm" data-slot="get-the-app" onClick={() => void store.attempt(() => bridge.open(APP_DOWNLOAD))}><ExternalLinkIcon data-icon="inline-start" />Get the Pine app</Button>
+					<Button data-create="" size="sm" data-slot="get-the-app" onClick={() => void store.attempt(() => bridge.open(APP_DOWNLOAD))}><ExternalLinkIcon data-icon="inline-start" />Get the Pine app</Button>
 				</CardFooter>
 			</Card>
 		</>
@@ -5193,9 +5195,9 @@ function OwnBrowser() {
 				{waiting && !b.store ? <FieldDescription><span className="block font-mono wrap-anywhere">{tilde(b.folder)}</span></FieldDescription> : null}
 			</FieldContent>
 			<Control>
-				{waiting && b.store ? <Button variant="outline" data-action="extension" onClick={() => void bridge.open(b.store!)}><ExternalLinkIcon data-icon="inline-start" />Get the extension</Button> : null}
+				{waiting && b.store ? <Button data-create="" data-action="extension" onClick={() => void bridge.open(b.store!)}><ExternalLinkIcon data-icon="inline-start" />Get the extension</Button> : null}
 				{waiting && !b.store && here ? <Button variant="outline" data-action="extension" onClick={() => void bridge.reveal(b.folder)}><FolderIcon data-icon="inline-start" />Show the folder</Button> : null}
-				{b.set ? <Button variant="ghost" data-action="disconnect" disabled={busy} onClick={() => connect(false)}>Disconnect</Button> : <Button variant="outline" data-action="connect" disabled={busy} onClick={() => connect(true)}>Connect</Button>}
+				{b.set ? <Button variant="ghost" data-action="disconnect" disabled={busy} onClick={() => connect(false)}>Disconnect</Button> : <Button data-create="" data-action="connect" className="min-w-23" disabled={busy} onClick={() => connect(true)}>Connect</Button>}
 			</Control>
 		</Field>
 	);

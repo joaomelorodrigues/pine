@@ -1,7 +1,7 @@
 // Settings pages share one header and one column of groups. The group heading and its
 // actions sit outside the card, so a list, a field group and an empty group line up.
 import { ChevronDownIcon, ChevronLeftIcon, TriangleAlertIcon } from "lucide-react";
-import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
+import { Children, useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -67,7 +67,7 @@ export function Section({ title, about, actions, footer, flush, children, classN
 	flush?: boolean;
 	contentClassName?: string;
 } & Omit<ComponentProps<"section">, "title" | "about">) {
-	const hasBody = children !== undefined && children !== null && children !== false;
+	const hasBody = Children.toArray(children).length > 0;
 	return (
 		<section className={cn("flex min-w-0 scroll-mt-4 flex-col gap-2", className)} {...rest}>
 			{title || about || actions ? (
@@ -138,9 +138,9 @@ export function PageTabs({ tabs, value, onChange, children, heading }: Navigatio
 		<Tabs value={value} onValueChange={(v) => v && onChange(v)} className="min-w-0 gap-4.5">
 			<header className={cn("flex flex-wrap items-center justify-between gap-x-4 border-b", heading ? "min-h-12 @3xl/settings:min-h-15.5" : "pb-1.5")}>
 				{heading ? <div className="sr-only @3xl/settings:not-sr-only">{heading}</div> : null}
-				<TabsList variant="line" className={cn("flex max-w-full flex-wrap justify-start gap-y-2 px-0 group-data-horizontal/tabs:h-auto", heading && "@3xl/settings:gap-x-5 @3xl/settings:py-0")}>
+				<TabsList variant="line" className={cn("flex max-w-full flex-wrap justify-start gap-y-2 px-0 group-data-horizontal/tabs:h-auto", heading && "@3xl/settings:gap-x-1 @3xl/settings:py-0")}>
 					{tabs.map((t) => (
-						<TabsTrigger key={t.id} value={t.id} data-settings-tab={t.id} className={cn("h-[25px] flex-none @max-sm/settings:px-1", heading && "@3xl/settings:h-15 @3xl/settings:px-0 @3xl/settings:group-data-horizontal/tabs:after:bottom-[-3px]")}>
+						<TabsTrigger key={t.id} value={t.id} data-settings-tab={t.id} className={cn("h-[25px] flex-none @max-sm/settings:px-1", heading && "@3xl/settings:h-7 @3xl/settings:px-2 @3xl/settings:before:absolute @3xl/settings:before:inset-x-0 @3xl/settings:before:-inset-y-[17px]")}>
 							{t.label}
 							{t.count !== undefined && t.count > 0 ? <Badge variant="secondary" className="h-4 px-1.5 text-xs tabular-nums">{t.count}</Badge> : null}
 							{t.dirty ? <span aria-label="unsaved changes" className="size-1.5 rounded-full bg-primary" /> : null}
@@ -160,11 +160,17 @@ export function PageTabPanel({ className, ...props }: ComponentProps<typeof Tabs
 	return <TabsContent className={cn("flex min-w-0 flex-col gap-4.5 [&[hidden]]:hidden", className)} {...props} />;
 }
 
-// Lists and fields share one control column. A picker spans both button cells.
+// Lists and fields share one control column. A picker spans both button cells on narrow panes.
 export const CONTROL = "w-full @md/field-group:w-48";
 export const PICKER = cn(CONTROL, "gap-1 px-1.5 text-[13px]");
 // 28rem of field space plus the card's two 14px insets.
 export const ACTION_GRID = "grid w-full grid-cols-2 gap-2 @min-[29.75rem]/page:w-48 @min-[29.75rem]/page:shrink-0 [&>[data-slot=select-trigger]]:col-span-full";
+// Rows pairing a 192px selector with a 92px action button sit on one aligned horizontal line on wide panes,
+// and fold into the 2-column 192px grid below @min-[36rem]/page.
+export const SELECT_ACTION_GRID =
+	"grid w-full grid-cols-2 gap-2 @min-[29.75rem]/page:w-48 @min-[29.75rem]/page:shrink-0 [&>[data-slot=select-trigger]]:col-span-full @min-[36rem]/page:flex @min-[36rem]/page:w-auto @min-[36rem]/page:flex-nowrap @min-[36rem]/page:items-center @min-[36rem]/page:justify-end @min-[36rem]/page:[&>[data-slot=select-trigger]]:w-48 @min-[36rem]/page:[&>[data-slot=select-trigger]]:shrink-0";
+// Shared column width for repeated section header create buttons so stacked headers line up cleanly.
+export const SECTION_ACTION = "@min-[29.75rem]/page:w-40";
 
 /** Model names can be longer than their trigger. Let options use the available width and wrap. */
 export const LIST = "w-auto min-w-(--anchor-width) max-w-(--available-width) [&_[data-slot=select-item]>span:first-child]:min-w-0";

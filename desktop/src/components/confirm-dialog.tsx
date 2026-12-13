@@ -39,11 +39,11 @@ export function ConfirmDialog({ open, onOpenChange, ...body }: ConfirmBodyProps 
 	);
 }
 
-/** Ghost/custom button that opens an AlertDialog confirmation before running `onConfirm`. */
+/** Ask for confirmation before running a destructive action. */
 export function ConfirmButton({
 	label,
 	size = "sm",
-	variant = "ghost",
+	variant = "destructive",
 	action,
 	className,
 	disabled,

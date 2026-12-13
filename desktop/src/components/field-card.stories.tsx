@@ -23,7 +23,7 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 /** An address to type. */
-export const Address: Story = {};
+export const Address: Story = { args: { create: true } };
 
 const server = `https://models.example.org/${"workspace".repeat(8)}`;
 

@@ -185,6 +185,7 @@ function AskCard({ title, about, field, label, help, secret, button, onSend, onB
 			input={{ "data-setup": field }}
 			help={help}
 			button={button}
+			create={field === "address" || field === "context"}
 			busy={local.busy ? "Asking the server…" : undefined}
 			start={<Button size="sm" variant="ghost" data-action="back" onClick={onBack}>Back</Button>}
 			onSend={onSend}

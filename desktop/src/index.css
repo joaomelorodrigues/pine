@@ -180,7 +180,6 @@
 	--color-faint: var(--faint);
 	--color-select: var(--select);
 	--color-line-soft: var(--line-soft);
-	--color-active-edge: var(--active-edge);
 	--color-active-fill: var(--active-fill);
 	--color-selection-mark: var(--selection-mark);
 	--color-add: var(--add);
@@ -206,7 +205,11 @@
 	--primary: var(--brand);
 	--primary-foreground: var(--on-accent);
 	--primary-ink: var(--brand);
-	--button-shift: black;
+	--positive-fill: var(--add);
+	--positive-on: var(--on-accent);
+	--positive-ink: var(--add);
+	--positive-edge: transparent;
+	--positive-shift: var(--foreground);
 	--danger-ink: color-mix(in srgb, var(--bad) 75%, white);
 	--on-warn: var(--bg);
 	--hunk-ink: var(--info);
@@ -217,17 +220,16 @@
 	--accent: var(--hover);
 	--accent-foreground: var(--text);
 	--control-hover: color-mix(in srgb, var(--hover) 97%, var(--foreground));
-	--active-fill: color-mix(in srgb, var(--press) 94%, var(--foreground));
-	--control-open: var(--active-fill);
-	--control-press: color-mix(in srgb, var(--press) 88%, var(--foreground));
-	--control-edge: color-mix(in srgb, var(--ring) 93%, var(--foreground));
-	--active-edge: color-mix(in srgb, var(--border) 92%, var(--foreground));
-	--selection-mark: color-mix(in srgb, var(--foreground) 72%, var(--background));
+	--control-open: color-mix(in srgb, var(--press) 94%, var(--foreground));
+	--active-fill: color-mix(in srgb, var(--press) 90%, var(--foreground));
+	--active-ink: var(--foreground);
+	--control-press: color-mix(in srgb, var(--press) 84%, var(--foreground));
+	--control-edge: var(--faint);
+	--selection-mark: var(--info);
 	--destructive: var(--bad);
 	--border: var(--line);
 	--input: var(--line);
-	/* Keyboard focus stays distinct from selection. */
-	--ring: var(--faint);
+	--ring: var(--selection-mark);
 	--chart-1: var(--brand);
 	--chart-2: var(--info);
 	--chart-3: var(--plan);
@@ -373,6 +375,8 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	animation: skeleton-wait 450ms ease-out both;
 }
 [data-slot="skeleton"] {
+	/* Lift softly above whatever surface the placeholder sits on; stock bg-muted is darker than cards in dark themes. */
+	background-color: color-mix(in srgb, var(--foreground) 8%, transparent);
 	animation: skeleton-wait 450ms ease-out both, pulse 2s cubic-bezier(0.4, 0, 0.6, 1) 450ms infinite;
 }
 @keyframes skeleton-wait {
@@ -674,59 +678,72 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	}
 }
 
-/* An inset outline also closes the missing border on joined buttons and flush rows. */
+/* Only keyboard navigation marks a row. Tabs and buttons use a fill below. */
 :is(
-	.group\/button, .group\/toggle, .group\/badge, .group\/item, [data-action-row],
-	.group\/tabs-list [role="tab"], [role="combobox"][data-size],
+	.group\/badge, .group\/item, [data-action-row],
 	[data-sidebar="menu-button"], [data-sidebar="menu-action"], [data-sidebar="menu-sub-button"],
 	[data-sidebar="group-label"], [data-sidebar="group-action"],
 	[data-slot="trace-collapsible-trigger"], [data-slot="trace"] > :has(> [data-slot="trace-line"])
 ):focus-visible,
 .group\/menu-button:has(> [data-slot="agent-line"]:focus-visible),
-.group\/attachment:has(> :is(button, a):focus-visible),
-.group\/questionnaire-choice:has(> input:focus-visible) {
+.group\/attachment:has(> :is(button, a):focus-visible) {
 	--tw-ring-shadow: 0 0 #0000;
 	outline: 1px solid var(--ring);
 	outline-offset: -1px;
 }
-/* The composer wraps its textarea once. A nested reply in an add-on has its own group. */
-.group\/input-group:has(> :is(input, textarea):focus-visible, > :not([data-slot="input-group-addon"]) > textarea:focus-visible) {
-	border-color: var(--ring);
-}
-.group\/input-group:has(> [data-slot="input-group-addon"] .group\/input-group :focus-visible) {
+/* Text fields match :focus-visible even on a click. Keep their normal edge.
+   Only the group containing the caret changes fill, not the whole reply stack. */
+.group\/input-group:has(> :is(input, textarea):focus-visible, > :not([data-slot="input-group-addon"]) > :is(input, textarea):focus-visible),
+[data-slot="combobox-chips"]:focus-within,
+[data-slot="input-otp-slot"][data-active="true"]:not([aria-invalid="true"]),
+[role="combobox"][data-size]:focus-visible,
+:is(input, textarea)[class~="focus-visible:border-ring"]:not([aria-invalid="true"]):focus-visible {
 	border-color: var(--input);
+}
+.group\/input-group:has(> :is(input, textarea):focus, > :not([data-slot="input-group-addon"]) > :is(input, textarea):focus),
+[data-slot="combobox-chips"]:focus-within,
+:is(input, textarea)[class~="focus-visible:border-ring"]:not(.group\/input-group *):focus {
+	background-color: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.group\/input-group.bg-popover:has(> :is(input, textarea):focus) {
+	background-color: color-mix(in srgb, var(--foreground) 6%, var(--popover));
 }
 :is([data-slot="input"], [data-slot="textarea"], [data-slot="questionnaire-input"], [role="combobox"][data-size])[aria-invalid="true"],
 .group\/input-group:has(> :is(input, textarea)[aria-invalid="true"]) {
 	border-color: var(--destructive);
 }
 :is([data-slot="checkbox"], .group\/switch, [data-slot="lightbox-thumb"]):focus-visible,
-:is([data-slot="input"], [data-slot="textarea"], [data-slot="questionnaire-input"], [role="combobox"][data-size])[aria-invalid="true"]:focus-visible,
-[data-slot="slider-thumb"]:has(> input:focus-visible),
-.group\/input-group:has(> :is(input, textarea)[aria-invalid="true"]:focus-visible) {
+[data-slot="slider-thumb"]:has(> input:focus-visible) {
 	outline: 1px solid var(--ring);
 	outline-offset: 1px;
 }
-[data-slot="steps-capsule"][data-pinned]:not(:focus-visible),
-.group\/questionnaire-choice[data-checked]:not([data-invalid], :has(> input:focus-visible)),
-.group\/field-label:has([data-checked]):not([data-invalid], :has(:focus-visible)) {
-	border-color: var(--active-edge);
+:is(.group\/questionnaire-choice, .group\/field-label):not([data-invalid]) {
+	border-color: var(--input);
 }
-/* The stock check and radio dot use the theme's foreground and background. */
-:is([data-slot="checkbox"], [data-slot="slider-range"],
-	[data-slot="questionnaire-choice-indicator"], [data-slot="order-box"]) {
-	--primary: var(--foreground);
-	--primary-foreground: var(--background);
-}
-[data-slot="checkbox"]:not([data-checked], [aria-invalid="true"]),
-.group\/questionnaire-choice:not([data-checked]) [data-slot="questionnaire-choice-indicator"] {
+[data-slot="checkbox"]:not([aria-invalid="true"]),
+[data-slot="questionnaire-choice-indicator"], [data-slot="order-box"] {
 	border-color: var(--control-edge);
 }
-[data-slot="slider-track"] {
-	background-color: var(--control-edge);
+[data-slot="checkbox"][data-checked],
+.group\/questionnaire-choice[data-checked] [data-slot="questionnaire-choice-indicator"] {
+	--primary-foreground: var(--selection-mark);
+	background-color: var(--background);
+	color: var(--selection-mark);
 }
-/* Quiet monochrome switches across the app: recessed track with a subtle inset rim,
-   faint thumb when off and foreground thumb when on, sized to sit cleanly inside the rim. */
+[data-slot="order-box"][data-checked] {
+	background-color: var(--background);
+	color: var(--foreground);
+}
+[data-slot="slider-track"], [data-slot="progress-track"] {
+	background-color: color-mix(in srgb, var(--foreground) 18%, transparent);
+}
+[data-slot="slider-range"], [data-slot="progress-indicator"] {
+	background-color: var(--selection-mark);
+}
+[data-slot="slider-thumb"] {
+	border: 2px solid var(--selection-mark);
+	background-color: var(--background);
+}
 .group\/switch {
 	padding-inline: 1px;
 	background-color: color-mix(in srgb, var(--foreground) 10%, var(--sunk));
@@ -736,8 +753,7 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	height: 1.125rem;
 }
 .group\/switch[data-checked] {
-	background-color: color-mix(in srgb, var(--foreground) 22%, var(--sunk));
-	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 14%, transparent);
+	background-color: var(--active-fill);
 }
 .group\/switch > [data-slot="switch-thumb"] {
 	translate: 0 0;
@@ -758,7 +774,22 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	translate: 0.625rem 0;
 }
 .group\/switch[data-checked] > [data-slot="switch-thumb"] {
-	background-color: var(--foreground);
+	background-color: var(--selection-mark);
+}
+:is(input, textarea) {
+	caret-color: var(--selection-mark);
+}
+[data-slot="input-otp-slot"][data-active="true"] {
+	background-color: var(--active-fill);
+}
+.group\/input-group:focus-within .lucide-search,
+[role="combobox"][data-size] > .lucide-chevron-down,
+.group\/input-group:has(> [role="combobox"]) .lucide-chevron-down {
+	color: var(--selection-mark);
+}
+[role="combobox"][data-size][aria-expanded="true"]:not([aria-invalid="true"]),
+.group\/input-group:has(> [role="combobox"][aria-expanded="true"]:not([aria-invalid="true"])) {
+	background-color: var(--control-open);
 }
 
 /* A disabled add-on isn't a disabled editor. Don't dim the shell and the child twice. */
@@ -781,32 +812,39 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 .group\/button:active {
 	--tw-translate-y: 0px;
 }
-.group\/button.bg-primary,
+.group\/button.bg-primary {
+	background-color: var(--control-open);
+	color: var(--foreground);
+	--action-hover: var(--active-fill);
+	--action-press: var(--control-press);
+}
 :is(.group\/toggle, .group\/button)[aria-pressed="true"],
-.group\/tabs-list[data-variant="default"] [role="tab"][aria-selected="true"],
+.group\/tabs-list[data-variant] [role="tab"][aria-selected="true"],
 [data-slot="steps-capsule"][data-pinned],
 [data-slot="quote-chip"][data-replying],
 .group\/questionnaire-choice[data-checked],
 .group\/field-label:has([data-checked]),
 [data-layer-id][aria-current="true"] {
 	background-color: var(--active-fill);
-	color: var(--foreground);
-	--action-hover: color-mix(in srgb, var(--press) 91%, var(--foreground));
+	color: var(--active-ink);
+	--action-hover: color-mix(in srgb, var(--press) 87%, var(--foreground));
 	--action-press: var(--control-press);
 }
-.group\/tabs-list[data-variant="default"] [role="tab"][aria-selected="true"] {
+:is(.group\/toggle, .group\/button)[aria-pressed="true"] > svg,
+.group\/tabs-list [role="tab"][aria-selected="true"] > svg:first-child,
+.group\/tabs-list [role="tab"][aria-selected="true"] > [data-slot="tab-icon"] > svg,
+.group\/menu-button[aria-current="page"] > svg {
+	color: var(--selection-mark);
+}
+.group\/tabs-list [role="tab"][aria-selected="false"]:not(:hover) {
+	color: var(--muted-foreground);
+}
+.group\/tabs-list [role="tab"] {
 	border-color: transparent;
 	box-shadow: none;
 }
-/* A filled button uses the brand colour only for sending or accepting. */
-.group\/button.bg-primary:is(
-	[data-action="send"], [data-action="send-answer"], [data-action="allow"], [data-action="bulk-allow"],
-	[data-action="confirm"], [data-slot="pairing-allow"], [data-slot="pair-confirm-yes"], [data-slot="trust-host-key"]
-) {
-	background-color: var(--primary);
-	color: var(--primary-foreground);
-	--action-hover: color-mix(in srgb, var(--primary) 90%, var(--button-shift));
-	--action-press: color-mix(in srgb, var(--primary) 82%, var(--button-shift));
+.group\/tabs-list[data-variant="line"] [role="tab"]::after {
+	display: none;
 }
 .group\/button.text-primary {
 	color: var(--foreground);
@@ -819,6 +857,12 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 }
 .group\/button.bg-destructive\/10, .group\/badge[data-variant="destructive"] {
 	background-color: color-mix(in srgb, var(--destructive) 10%, transparent);
+}
+/* Persistent permissions stay secondary to the one-time decision. */
+.group\/button:is([data-action="always"], [data-action="persist"]) {
+	color: var(--positive-ink);
+	border-color: color-mix(in srgb, var(--add) 42%, transparent);
+	--action-hover: color-mix(in srgb, var(--add) 7%, transparent);
 }
 .group\/button[aria-disabled="true"]:not(.bg-primary, .bg-secondary, .bg-background, .text-destructive) {
 	background-color: transparent;
@@ -837,14 +881,10 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 }
 /* Menus open on pointer down and can take :active away from the trigger. Keep the
    stronger wash while the pointer is there, then show the open state on its own. */
-:is(.group\/button:not(.bg-primary, .text-destructive, [data-pinned], [aria-pressed="true"]), [data-sidebar="menu-button"], [role="combobox"][data-size])[aria-haspopup]:is([aria-expanded="true"], [data-popup-open]) {
+:is(.group\/button:not(.bg-primary, .text-destructive, [data-pinned], [aria-pressed="true"], [data-action^="new-"], [data-action="add-device"], [data-create]), [data-sidebar="menu-button"], [role="combobox"][data-size])[aria-haspopup]:is([aria-expanded="true"], [data-popup-open]) {
 	background-color: var(--control-open);
 	--action-hover: var(--control-press);
 	color: var(--foreground);
-}
-:is(.group\/toggle, .group\/button).border[aria-pressed="true"]:not(:focus-visible) {
-	outline: 1px solid var(--active-edge);
-	outline-offset: -1px;
 }
 :is(
 	.group\/button, .group\/toggle, [role="combobox"][data-size],
@@ -873,6 +913,44 @@ button.group\/tile:enabled:active > [data-slot="card"],
 .group\/menu-button:has(> [data-slot="agent-line"]:active) {
 	background-color: var(--control-press);
 	transition-duration: 0s;
+}
+
+/* Keyboard focus has a stronger fill than selection. Keep the usual seams
+   between joined controls and don't draw a second box inside the first. */
+:is(.group\/button, .group\/toggle, .group\/tabs-list [role="tab"], [role="combobox"][data-size]):focus-visible {
+	--tw-ring-shadow: 0 0 #0000;
+	--ring: transparent;
+	outline: none;
+	&:is(.border-input, .border-border) { --ring: var(--input); }
+}
+:is(.group\/button:not(.text-destructive), .group\/toggle, [role="combobox"][data-size]):focus-visible,
+.group\/tabs-list[data-variant] [role="tab"][aria-selected]:focus-visible,
+.group\/questionnaire-choice:has(> input:focus-visible) {
+	background-color: var(--control-press);
+	color: var(--active-ink);
+}
+.group\/button.text-destructive:focus-visible {
+	background-color: var(--action-press);
+}
+
+/* A destructive confirmation can share its action name with an approval. */
+.group\/button:not(.text-destructive):is(
+	[data-action="send"], [data-action="send-answer"], [data-action="send-now"],
+	[data-action="allow"], [data-action="bulk-allow"], [data-action="confirm"],
+	[data-slot="pairing-allow"], [data-slot="pair-confirm-yes"], [data-slot="trust-host-key"],
+	[data-action^="new-"], [data-empty-action^="new-"], [data-action="design-new"],
+	[data-action="add-device"], [data-action="install"], [data-create]
+) {
+	--action-hover: color-mix(in srgb, var(--positive-fill) 88%, var(--positive-shift));
+	--action-press: color-mix(in srgb, var(--positive-fill) 78%, var(--positive-shift));
+	background-color: var(--positive-fill);
+	color: var(--positive-on);
+	border-color: var(--positive-edge);
+	&:focus-visible { background-color: var(--action-press); }
+	& [data-slot="kbd"] {
+		background-color: transparent;
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
+	}
 }
 
 /* Colored sidebar collapsibles (folders, conversation groups, agent sections): no box, border, or
@@ -1030,15 +1108,22 @@ button.group\/tile:enabled:active > [data-slot="card"],
 [cmdk-item][data-selected="true"] > svg {
 	color: inherit;
 }
+/* Command's aria-selected follows the cursor, not the saved choice. */
+[cmdk-item][data-checked="true"]:not([data-variant="destructive"]),
+:is([data-slot="select-item"], [data-slot="combobox-item"]):is([data-selected], [aria-selected="true"]),
+:is([role="menuitemradio"], [role="menuitemcheckbox"])[aria-checked="true"] {
+	background-color: var(--active-fill);
+	color: var(--active-ink);
+	& .lucide-check { color: var(--selection-mark); }
+	&:is(:focus, [data-highlighted], [cmdk-item][data-selected="true"]) {
+		background-color: var(--control-press);
+	}
+}
 :is([cmdk-item], [role="menuitem"])[data-variant="destructive"] {
 	color: var(--danger-ink);
 }
 :is([cmdk-item], [role="menuitem"])[data-variant="destructive"] > svg {
 	color: inherit;
-}
-/* Keep a numbered Group-by/Sort-by checkbox legible when its parent menu item is highlighted (`focus:**:text-accent-foreground`). */
-[data-slot="dropdown-menu-item"]:focus [data-slot="order-box"][data-checked] {
-	color: var(--primary-foreground);
 }
 :is([cmdk-item][data-selected="true"], [role="menuitem"]:focus)[data-variant="destructive"] {
 	background-color: color-mix(in srgb, var(--destructive) 16%, transparent);

@@ -51,11 +51,12 @@ export function FormCard({ title, about, error, children, start, end, ...props }
  * emptied once sent, so that a key is never kept on screen. What else the card shows goes under the
  * field (`children`).
  */
-export function FieldCard({ label, type = "text", help, error, button, busy, waiting, input, onSend, children, ...props }: Omit<React.ComponentProps<typeof FormCard>, "end" | "onSubmit"> & {
+export function FieldCard({ label, type = "text", help, error, button, create, busy, waiting, input, onSend, children, ...props }: Omit<React.ComponentProps<typeof FormCard>, "end" | "onSubmit"> & {
 	label: string;
 	type?: "text" | "url" | "password" | "number";
 	help?: React.ReactNode;
 	button: string;
+	create?: boolean;
 	/** Something is under way: what is said beside the button while it is, and the button waits. */
 	busy?: string;
 	/** The card cannot take a value yet (a sign-in that has not asked for it): the button waits, with no words. */
@@ -90,7 +91,7 @@ export function FieldCard({ label, type = "text", help, error, button, busy, wai
 							{busy}
 						</span>
 					) : null}
-					<QuestionnaireSubmit size="sm" disabled={!typed.trim() || !ready}>{button}</QuestionnaireSubmit>
+					<QuestionnaireSubmit size="sm" data-create={create ? "" : undefined} disabled={!typed.trim() || !ready}>{button}</QuestionnaireSubmit>
 				</>
 			}
 		>

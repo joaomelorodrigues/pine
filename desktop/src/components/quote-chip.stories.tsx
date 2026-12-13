@@ -22,6 +22,7 @@ export const ReplySelection: Story = {
 		<div className="flex max-w-full flex-wrap gap-2">
 			<Chip {...args} />
 			<Chip {...args} text="Clearing the cache" replying />
+			<Chip {...args} text="Installing the update" />
 		</div>
 	),
 };
