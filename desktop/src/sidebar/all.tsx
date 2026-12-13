@@ -15,7 +15,7 @@ import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { shortcut } from "../text.ts";
 import { oneAgent } from "./add-menu.tsx";
-import { AgentSection, ConversationGroup } from "./agents.tsx";
+import { AgentSection, ConversationGroup, EphemeralGroup } from "./agents.tsx";
 import { DROP_TARGET, useDragScroll, useDrop, usePinDragActive, usePinDrop } from "./drag.ts";
 import { ProjectLine } from "./projects.tsx";
 import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, rowsPick } from "./rows.tsx";
@@ -281,6 +281,7 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 	if (!nested && nodes[0].kind === "folder") {
 		const projects = nodes.filter((n): n is Extract<ConversationNode, { kind: "folder" }> => n.kind === "folder" && Boolean(n.project));
 		const loose = nodes.find((n): n is Extract<ConversationNode, { kind: "folder" }> => n.kind === "folder" && !n.project);
+		const ephemeral = nodes.find((n): n is Extract<ConversationNode, { kind: "ephemeral" }> => n.kind === "ephemeral");
 		return (
 			<div className="flex flex-col">
 				{projects.length ? (
@@ -297,6 +298,11 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 						{bodyOf(loose, projects.length ? "Conversations that work in no folder" : "Conversations")}
 					</LensSection>
 				) : null}
+				{ephemeral ? (
+					<LensSection name={ephemeral.key} label="Ephemeral" standing={s.entriesStanding(ephemeral.entries)}>
+						<EntryRows label="Ephemeral conversations" entries={ephemeral.entries} showAgent={!s.soleAgent() && !ctx.agent} />
+					</LensSection>
+				) : null}
 			</div>
 		);
 	}
@@ -304,6 +310,9 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 		return (
 			<LensSection name={`agent:${nodes[0].agent}`}>
 				{nodes.map((node) => {
+					if (node.kind === "ephemeral") {
+						return <EphemeralGroup key={node.key} agent={node.agent!} rows={threaded(node.entries.map((e) => e.c))} sectionKey={node.key} />;
+					}
 					if (node.kind !== "group") return null;
 					if (node.group) {
 						return (
@@ -331,6 +340,13 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 					return (
 						<LensSection key={node.key} name={node.key}>
 							<EntryRows label="Conversations" entries={node.entries} />
+						</LensSection>
+					);
+				}
+				if (node.kind === "ephemeral") {
+					return (
+						<LensSection key={node.key} nested={nested} name={node.key} label="Ephemeral" standing={s.entriesStanding(node.entries)}>
+							<EntryRows label="Ephemeral conversations" entries={node.entries} showAgent={!s.soleAgent() && !ctx.agent} />
 						</LensSection>
 					);
 				}
