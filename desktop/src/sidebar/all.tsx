@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, StarIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, StarIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { cn } from "cn";
@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton } from "@/components/ui/sidebar";
 import { Kbd } from "@/components/ui/kbd";
-import { Switch } from "@/components/ui/switch";
+import { Toggle } from "@/components/ui/toggle";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { StatusMark } from "@/components/status-mark";
@@ -197,21 +197,18 @@ function Pinned() {
 					<HoverTooltip>
 						<TooltipTrigger
 							render={
-								<label
-									className={cn(
-										"absolute right-1 flex cursor-pointer items-center gap-1.5 rounded-sm py-0.5 pl-1 text-xs text-faint transition-colors hover:text-muted-foreground has-data-checked:text-muted-foreground",
-										showAgent ? "pr-0.5" : "pr-1",
-									)}
+								<Toggle
+									size="sm"
+									pressed={s.pinnedOnlyHere}
+									onPressedChange={(pressed) => s.setPinnedOnlyHere(pressed)}
+									aria-label="Show pinned conversations only in Pinned"
+									data-pinned-action="only-here"
+									className="absolute right-1 h-5.5 min-w-0 cursor-pointer gap-1 rounded-md border border-transparent px-1.5 text-xs font-medium text-faint hover:text-muted-foreground has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3"
 								/>
 							}
 						>
+							{s.pinnedOnlyHere ? <CheckIcon data-icon="inline-start" className="text-muted-foreground" /> : null}
 							<span>Only here</span>
-							<Switch
-								size="sm"
-								checked={s.pinnedOnlyHere}
-								onCheckedChange={(checked) => s.setPinnedOnlyHere(checked)}
-								aria-label="Show pinned conversations only in Pinned"
-							/>
 						</TooltipTrigger>
 						<TooltipContent side="bottom">
 							{s.pinnedOnlyHere

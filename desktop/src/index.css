@@ -1045,9 +1045,7 @@ button.group\/tile:enabled:active > [data-slot="card"],
 }
 
 /* Recessed Pinned drop well in the sidebar: pure recessed pocket at rest; flush muted animated
-   dashed border during an eligible drag (respecting prefers-reduced-motion), and a quiet
-   monochrome mini-switch so it never competes with live status dots. Outside any layer so the
-   mini-switch overrides stock components/ui/switch.tsx utilities without modifying ui/. */
+   dashed border during an eligible drag (respecting prefers-reduced-motion). */
 [data-slot="pinned-zone"] {
 	position: relative;
 	border-radius: var(--radius-lg);
@@ -1158,18 +1156,4 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	[aria-expanded] > .transition-transform {
 		transition: none;
 	}
-}
-
-[data-slot="pinned-zone"] [data-slot="switch"] {
-	height: 0.75rem;
-	width: 1.375rem;
-	padding-inline: 1px;
-}
-[data-slot="pinned-zone"] [data-slot="switch-thumb"] {
-	width: 0.5rem;
-	height: 0.5rem;
-	translate: 0 0;
-}
-[data-slot="pinned-zone"] [data-slot="switch"][data-checked] [data-slot="switch-thumb"] {
-	translate: 0.625rem 0;
 }
