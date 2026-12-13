@@ -24,6 +24,7 @@ const longDocument = [
 	"Pine shares a single renderer across desktop, web, and mobile clients built on stock shadcn primitives.",
 	"",
 	...Array.from({ length: 14 }, (_, i) => `## Section ${i + 1}\n\nParagraph detailing subsystem ${i + 1} with \`inlineCode()\` and **key invariants** kept consistent across views.`),
+	"[Source](https://example.org/architecture)",
 ].join("\n\n");
 
 const nestedFence = [

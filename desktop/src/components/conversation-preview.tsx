@@ -1,6 +1,6 @@
 import { PreviewCard as PreviewCardPrimitive } from "@base-ui/react/preview-card";
 import { CircleAlertIcon, GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, MessageCircleQuestionIcon, MessageSquareIcon, ShieldAlertIcon } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { cn } from "cn";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -39,7 +39,7 @@ export const FROSTED_POPOVER_SURFACE =
 
 /** Shared floating surface for non-interactive conversation preview hovercards (tab/sidebar host & inline chips). */
 export const PREVIEW_POPOVER_CLASS =
-	`pointer-events-none w-[356px] overflow-hidden rounded-lg p-0 text-sm text-popover-foreground outline-hidden ${FROSTED_POPOVER_SURFACE}`;
+	`pointer-events-none w-[min(356px,calc(100vw-1rem))] max-h-(--available-height) overflow-hidden rounded-lg p-0 text-sm text-popover-foreground outline-hidden ${FROSTED_POPOVER_SURFACE}`;
 
 export interface ConversationPreviewProps {
 	data?: ConversationPreviewData;
@@ -178,18 +178,20 @@ function PreviewFooter({ metadata }: { metadata: PreviewMetadata }) {
 			<div data-slot="preview-footer" className={cn("flex flex-col gap-1 bg-muted/40 px-3 text-[11px] text-muted-foreground", metadata.pr ? "py-2" : "py-1.5")}>
 				{hasRow1 ? (
 					<div className="flex items-center justify-between gap-2">
-						<div className="flex min-w-0 items-center gap-1.5">
+						<div className="flex min-w-0 flex-1 items-center gap-1.5">
 							{metadata.branch ? (
-								<span className="inline-flex min-w-0 items-center gap-1 font-mono text-[11px] text-muted-foreground">
-									<GitBranchIcon className="size-3 shrink-0 text-faint" />
-									{metadata.base ? <span className="shrink-0 text-faint">{metadata.base} ←</span> : null}
+								<span className="@container/branch inline-flex min-w-0 flex-1 items-center gap-1 overflow-hidden font-mono">
+									<GitBranchIcon className="size-3 shrink-0" />
+									{metadata.base ? <span className="hidden max-w-2/5 items-center gap-1 @[144px]/branch:inline-flex"><span className="truncate">{metadata.base}</span> ←</span> : null}
 									<span className="truncate">{metadata.branch}</span>
 								</span>
 							) : metadata.contextLabel ? (
 								<span className="truncate text-[11px] text-muted-foreground">{metadata.contextLabel}</span>
 							) : null}
 							{metadata.model ? (
-								<Badge variant="secondary" className="h-[18px] shrink-0 rounded px-1.5 font-mono text-[10px] font-normal text-muted-foreground">{metadata.model}</Badge>
+								<Badge variant="secondary" className={cn("h-[18px] min-w-0 rounded px-1.5 font-mono text-[10px] font-normal text-muted-foreground", metadata.branch || metadata.contextLabel ? "max-w-1/2" : "max-w-full")}>
+									<span className="truncate">{metadata.model}</span>
+								</Badge>
 							) : null}
 						</div>
 						<div className="flex shrink-0 items-center gap-1.5 tabular-nums">
@@ -203,7 +205,7 @@ function PreviewFooter({ metadata }: { metadata: PreviewMetadata }) {
 								<span className="font-mono text-[11px] text-merged">merged</span>
 							) : null}
 							{(hasDiff || metadata.merged) && metadata.messageCount !== undefined ? <span className="text-faint" aria-hidden="true">·</span> : null}
-							{metadata.messageCount !== undefined ? <span className="text-[11px] text-faint">{metadata.messageCount} msg</span> : null}
+							{metadata.messageCount !== undefined ? <span>{metadata.messageCount} msg</span> : null}
 						</div>
 					</div>
 				) : null}
@@ -244,11 +246,36 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 	useTick(60_000, hasTimestamps);
 	const timestamps = slice ? previewTimestamps(slice, now) : undefined;
 	const hasMessages = Boolean(slice && (slice.head || slice.tail.length));
+	// The card can't scroll. Yield whole older messages, not the footer or half a line of the newest reply.
+	const messages = useRef<HTMLDivElement>(null);
+	const [limit, setLimit] = useState(3);
+	const latest = slice?.tail.at(-1)?.id;
+	useLayoutEffect(() => {
+		const box = messages.current;
+		if (!box) return;
+		const reset = () => setLimit(3);
+		reset();
+		const observer = new ResizeObserver(() => {
+			if (!box.clientHeight || box.scrollHeight <= box.clientHeight) return;
+			const rows = [...box.querySelectorAll<HTMLElement>("[data-preview-role]")];
+			const last = rows.at(-1);
+			if (!last) return;
+			const room = box.clientHeight - 20; // message padding
+			const start = last.offsetTop + last.offsetHeight - room;
+			setLimit(Math.max(1, rows.filter((row) => row.offsetTop >= start).length));
+		});
+		observer.observe(box);
+		window.addEventListener("resize", reset);
+		return () => {
+			observer.disconnect();
+			window.removeEventListener("resize", reset);
+		};
+	}, [hasMessages, latest]);
 	const steps = !loading && data?.steps?.length ? data.steps : undefined;
 	const liveSteps = Boolean(data?.runningStep || sortedAttention.some((a) => a.kind === "running"));
 
 	return (
-		<div data-slot="conversation-preview" className={cn("flex flex-col text-popover-foreground", className)}>
+		<div data-slot="conversation-preview" className={cn("flex max-h-(--available-height) flex-col overflow-hidden text-popover-foreground", className)}>
 			{header ? (
 				<>
 					<div data-slot="preview-header" className="flex items-start gap-2 px-3 py-2.5">
@@ -277,8 +304,8 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 			) : (
 				<>
 					{hasMessages ? (
-						<div data-slot="preview-messages" className={cn("flex flex-col gap-2.5 px-3 pt-2.5", steps || frontAttention ? "pb-2" : "pb-2.5")}>
-							{slice?.head ? (
+						<div ref={messages} data-slot="preview-messages" className={cn("flex min-h-0 flex-col gap-2.5 overflow-hidden px-3 pt-2.5 *:shrink-0", steps || frontAttention ? "pb-2" : "pb-2.5")}>
+							{slice?.head && limit > slice.tail.length ? (
 								<>
 									<PreviewMessageRow message={slice.head} timeLabel={timestamps?.get(slice.head.id)} first />
 									{slice.hiddenCount > 0 ? (
@@ -290,7 +317,7 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 									) : null}
 								</>
 							) : null}
-							{slice?.tail.map((msg, i) => (
+							{slice?.tail.slice(-limit).map((msg, i) => (
 								<PreviewMessageRow key={msg.id} message={msg} timeLabel={timestamps?.get(msg.id)} first={!slice.head && i === 0} />
 							))}
 						</div>
@@ -355,7 +382,7 @@ function LiveConversationPreview({ agent, session }: { agent: string; session: s
 	}, [agent, session, key, ready]);
 
 	const shown = !ready && lastReadyRef.current && allowSkeletonFor !== key ? lastReadyRef.current : { data, attention, metadata };
-	return <ConversationPreview data={shown.data} attention={shown.attention} metadata={shown.metadata} />;
+	return <ConversationPreview key={key} data={shown.data} attention={shown.attention} metadata={shown.metadata} />;
 }
 
 /**
@@ -418,16 +445,34 @@ export function ConversationPreviewHoverHost() {
 		};
 
 		const onScrollOrWheel = () => dismissImmediate(true);
-		const onPointerDown = () => dismissImmediate();
+		const onPointerDown = () => { navigating = false; dismissImmediate(); };
 		const onDragStart = () => dismissImmediate();
-		const onKeyDown = (e: KeyboardEvent) => { if (e.key === "Escape" && activeRef.current !== null) dismissImmediate(); };
+		// Focus-visible alone includes script focus (e.g. opening a sheet). Only arm a preview for a navigation key.
+		let navigating = false;
+		const onKeyDown = (e: KeyboardEvent) => {
+			navigating = e.key === "Tab" || e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End";
+			if (e.key === "Escape") dismissImmediate();
+		};
+		const onKeyUp = () => { navigating = false; };
+		const onFocus = (e: FocusEvent) => {
+			if (!navigating || !(e.target instanceof HTMLElement) || !e.target.matches(":focus-visible")) return;
+			const trigger = e.target.closest<HTMLElement>("[data-preview-trigger]");
+			// Close buttons, subscription controls and other child actions have their own hints.
+			if (trigger && (trigger === e.target || e.target.matches("[data-slot=agent-line]"))) schedule(trigger);
+		};
+		const onBlur = () => { navigating = false; dismissImmediate(); };
+		const onFocusOut = (e: FocusEvent) => {
+			if (e.target instanceof Element && e.target.closest("[data-preview-trigger]")) dismissImmediate();
+		};
 		const onWindowLeave = () => { clearOpen(); scheduleClose(); };
 
 		const onPointerMove = (e: PointerEvent) => {
 			if (e.pointerType === "touch" || e.buttons !== 0) return;
+			navigating = false;
+			schedule(e.target instanceof Element ? e.target.closest<HTMLElement>("[data-preview-trigger]") : null);
+		};
+		const schedule = (trigger: HTMLElement | null) => {
 			if (Date.now() < scrollQuietUntilRef.current || store.dragging !== undefined || store.tabDragIn) return;
-
-			const trigger = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-preview-trigger]") : null;
 			const agent = trigger?.dataset.agent;
 			const session = trigger?.dataset.session;
 			if (trigger && agent && session) {
@@ -475,7 +520,11 @@ export function ConversationPreviewHoverHost() {
 		document.addEventListener("scroll", onScrollOrWheel, { capture: true, passive: true });
 		document.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
 		document.addEventListener("dragstart", onDragStart, { capture: true, passive: true });
-		document.addEventListener("keydown", onKeyDown, { capture: true });
+		document.addEventListener("keydown", onKeyDown, true);
+		document.addEventListener("keyup", onKeyUp, true);
+		document.addEventListener("focusin", onFocus, true);
+		document.addEventListener("focusout", onFocusOut, true);
+		window.addEventListener("blur", onBlur);
 		document.addEventListener("pointermove", onPointerMove, { passive: true });
 		document.documentElement.addEventListener("pointerleave", onWindowLeave);
 
@@ -484,7 +533,11 @@ export function ConversationPreviewHoverHost() {
 			document.removeEventListener("scroll", onScrollOrWheel, { capture: true });
 			document.removeEventListener("pointerdown", onPointerDown, { capture: true });
 			document.removeEventListener("dragstart", onDragStart, { capture: true });
-			document.removeEventListener("keydown", onKeyDown, { capture: true });
+			document.removeEventListener("keydown", onKeyDown, true);
+			document.removeEventListener("keyup", onKeyUp, true);
+			document.removeEventListener("focusin", onFocus, true);
+			document.removeEventListener("focusout", onFocusOut, true);
+			window.removeEventListener("blur", onBlur);
 			document.removeEventListener("pointermove", onPointerMove);
 			document.documentElement.removeEventListener("pointerleave", onWindowLeave);
 			dismissImmediate();

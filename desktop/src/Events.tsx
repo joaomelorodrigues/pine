@@ -31,56 +31,66 @@ function fits(pattern: string, e: PineEvent): boolean {
 	return want.length === have.length;
 }
 
+// Live-only events share id 0. Their sequence stays with them as older rows drop out.
+const eventKey = (e: PineEvent) => e.id || `live:${e.ts}:${e.seq}`;
+
 export function Events({ tab }: { tab: Tab }) {
-	useModel(tab);
-	const [filter, setFilter] = useState(tab.logFilter);
-	const [open, setOpen] = useState<number>();
-	const [paused, setPaused] = useState(false);
-	const [frozen, setFrozen] = useState<PineEvent[]>([]);
-	const source = paused ? frozen : tab.log;
-	const shown = source.filter((e) => fits(filter, e)).slice(-600);
+	const { logFilter } = useModel(tab);
+	const [open, setOpen] = useState<ReturnType<typeof eventKey>>();
+	const [frozen, setFrozen] = useState<PineEvent[]>();
+	const source = frozen ?? tab.log;
+	const shown = source.filter((e) => fits(logFilter, e)).slice(-600);
+	const expanded = open !== undefined && shown.some((e) => eventKey(e) === open);
 	useEffect(() => {
-		setFilter(tab.logFilter);
-	}, [tab, tab.logFilter]);
-	useEffect(() => {
-		tab.logFilter = filter;
-	}, [filter, tab]);
+		if (!expanded) setOpen(undefined);
+	}, [expanded]);
+	const clear = () => {
+		tab.log = [];
+		if (frozen) setFrozen([]);
+		tab.touch();
+	};
 	return (
-		<div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm">
+		<div className="@container/events flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm">
 			<div className="flex flex-none flex-wrap items-center gap-2 border-b border-line-soft px-4 py-2.5">
-				<InputGroup className="max-w-90">
+				<InputGroup className="max-w-90 grow basis-72">
 					<InputGroupAddon>
 						<SearchIcon />
 					</InputGroupAddon>
-					<InputGroupInput aria-label="Filter the events" placeholder="Filter by word or topic (agent/#)" value={filter} onChange={(e) => setFilter(e.target.value)} spellCheck={false} />
+					<InputGroupInput aria-label="Filter the events" placeholder="Filter by word or topic (agent/#)" value={logFilter} onChange={(e) => {
+						tab.logFilter = e.target.value;
+						tab.touch();
+					}} spellCheck={false} />
 				</InputGroup>
-				<span className="truncate text-faint">{shown.length} shown · text deltas are hidden</span>
-				<span className="min-w-0 flex-1" />
-				<Button variant="outline" size="xs" onClick={() => (setFrozen([...tab.log]), setPaused(!paused))}>{paused ? <PlayIcon data-icon="inline-start" /> : <SquareIcon data-icon="inline-start" />}{paused ? "Follow" : "Pause"}</Button>
-				<Button variant="outline" size="xs" data-action="publish" onClick={() => store.setPublishing(true)}><ZapIcon data-icon="inline-start" />Publish…</Button>
-				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Clear the view" onClick={() => ((tab.log = []), tab.touch())} />}><Trash2Icon /></TooltipTrigger>
-					<TooltipContent>Clear the view</TooltipContent>
-				</HoverTooltip>
+				<div className="flex grow flex-wrap items-center justify-between gap-2">
+					<span className="text-muted-foreground tabular-nums">{shown.length} shown · text deltas are hidden</span>
+					<div className="flex items-center gap-2">
+						<Button variant="outline" size="xs" onClick={() => setFrozen(frozen ? undefined : [...tab.log])}>{frozen ? <PlayIcon data-icon="inline-start" /> : <SquareIcon data-icon="inline-start" />}{frozen ? "Follow" : "Pause"}</Button>
+						<Button variant="outline" size="xs" data-action="publish" onClick={() => store.setPublishing(true)}><ZapIcon data-icon="inline-start" />Publish…</Button>
+						<HoverTooltip>
+							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Clear the view" onClick={clear} />}><Trash2Icon /></TooltipTrigger>
+							<TooltipContent>Clear the view</TooltipContent>
+						</HoverTooltip>
+					</div>
+				</div>
 			</div>
 			{/* The log follows its end while it is scrolled to there, and holds still while a line is open. Each line
 			    is an item of the scroller, held at a line's height (not a message's) while it is out of sight. */}
-			<MessageScrollerProvider autoScroll={open === undefined} defaultScrollPosition="end">
+			<MessageScrollerProvider autoScroll={!expanded} defaultScrollPosition="end">
 				<MessageScrollArea className="flex-1">
 					<MessageScrollViewport data-log="events" aria-label="Events">
 						<MessageScrollContent className="cursor-auto gap-0 py-1.5 font-mono text-xs select-text">
 							{shown.length ? (
-								shown.map((e, i) => (
-									<MessageScrollerItem key={`${e.id}:${e.ts}:${i}`} className="[contain-intrinsic-size:auto_1.5rem]">
-										<Collapsible open={open === i} onOpenChange={(now) => setOpen(now ? i : undefined)}>
-											<CollapsibleTrigger className="flex w-full items-center gap-3 px-4 py-0.5 text-start whitespace-nowrap outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset data-panel-open:bg-accent">
-												<span className="flex-none text-faint">{new Date(e.ts).toLocaleTimeString("sv-SE")}</span>
+								shown.map((e) => (
+									<MessageScrollerItem key={eventKey(e)} className="[contain-intrinsic-size:auto_1.5rem]">
+										<Collapsible open={open === eventKey(e)} onOpenChange={(now) => setOpen(now ? eventKey(e) : undefined)}>
+											<CollapsibleTrigger data-action-row className="flex w-full items-center gap-3 px-4 py-0.5 text-start whitespace-nowrap data-panel-open:bg-accent">
+												<span className="flex-none text-muted-foreground">{new Date(e.ts).toLocaleTimeString("sv-SE")}</span>
 												<Badge variant={e.trust === "owner" ? "default" : "secondary"} className="w-14">{e.trust === "owner" ? "owner" : "other"}</Badge>
-												<span className="flex-none font-semibold">{e.topic}</span>
-												<span className="truncate text-muted-foreground">{short(JSON.stringify(e.payload ?? null), 220)}</span>
+												<span className="truncate font-semibold" title={e.topic}>{e.topic}</span>
+												<span className="flex-1 truncate text-muted-foreground">{short(JSON.stringify(e.payload ?? null), 220)}</span>
 											</CollapsibleTrigger>
-											<CollapsibleContent>
-												<Printed sm text={`#${e.id} · from ${e.source}\n${JSON.stringify(e.payload ?? null, null, 2)}`} className="mr-4 mb-1.5 ml-20" />
+											<CollapsibleContent className="min-w-0 px-4 pb-1.5 @lg/events:pl-20">
+												<Printed sm text={`#${e.id} · ${e.topic} · from ${e.source}\n${JSON.stringify(e.payload ?? null, null, 2)}`} />
 											</CollapsibleContent>
 										</Collapsible>
 									</MessageScrollerItem>
@@ -93,7 +103,7 @@ export function Events({ tab }: { tab: Tab }) {
 									) : tab.logError && !tab.log.length ? (
 										<Empty><EmptyHeader><EmptyMedia variant="icon"><CircleAlertIcon /></EmptyMedia><EmptyTitle>Could not load the events</EmptyTitle><EmptyDescription>{tab.logError}</EmptyDescription></EmptyHeader><EmptyContent><Button variant="outline" size="xs" onClick={() => void store.fillEvents(tab)}>Try again</Button></EmptyContent></Empty>
 									) : (
-										<Empty><EmptyHeader><EmptyMedia variant="icon"><AudioLinesIcon /></EmptyMedia><EmptyTitle>{tab.log.length ? "No events match the filter" : "No events yet"}</EmptyTitle><EmptyDescription>Messages, tool calls, sources, schedules and approvals all appear here.</EmptyDescription></EmptyHeader></Empty>
+										<Empty><EmptyHeader><EmptyMedia variant="icon"><AudioLinesIcon /></EmptyMedia><EmptyTitle>{source.length ? "No events match the filter" : "No events yet"}</EmptyTitle><EmptyDescription>Messages, tool calls, sources, schedules and approvals all appear here.</EmptyDescription></EmptyHeader></Empty>
 									)}
 								</MessageScrollerItem>
 							)}

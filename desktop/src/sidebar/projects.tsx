@@ -1,10 +1,8 @@
-import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, FolderIcon, PlusIcon, StarIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, FolderIcon, PlusIcon, StarIcon } from "lucide-react";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { SidebarGroup, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
-import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { HoverTooltip } from "@/components/hover-tooltip";
+import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
+import { SidebarGroup, SidebarMenu, SidebarMenuAction, SidebarMenuItem } from "@/components/ui/sidebar";
 import { contextMenu } from "@/components/page-menu";
 import { SectionColorPicker } from "@/components/section-color-picker";
 import { StatusMark } from "@/components/status-mark";
@@ -16,8 +14,8 @@ import { sectionTintStyle } from "../section-colors.ts";
 import { baseName, plural, tilde } from "../text.ts";
 import { agentEntries, oneAgent, StartWith } from "./add-menu.tsx";
 import { FolderGitChip, gitTitle } from "./git.tsx";
-import { agentRail, EntryRows, rowSlot, treeRail, WideSlot } from "./rows.tsx";
-import { LensSection } from "./section.tsx";
+import { agentRail, EntryRows, PAIR_ROOM, ROW_ACTION, RowMore, rowSlot, treeRail, WideSlot } from "./rows.tsx";
+import { FoldLine, LensSection } from "./section.tsx";
 
 /**
  * A folder in the list by folder, drawn as an agent's line is in the list by agent: the line folds what is under it
@@ -44,11 +42,10 @@ export function ProjectLine({ project, sectionKey, agent, group, children }: { p
 	const git = s.folderGit(project.folder);
 	const gitSummary = git ? gitTitle(git, "folder") : "";
 	const showAgent = s.rowShowsAgent();
-	// Share the exact right-edge rail (`pr-10` / `pr-16`) with `ConversationRow` whenever row git chips are shown
-	// (`@[190px]/row`), expanding to `pr-14` on hover/focus/touch when the folder's `...` action appears beside `+`.
+	// Keep the Git rail aligned with mixed-agent rows when the two actions already fit.
 	const pad = showAgent
-		? "@[190px]/row:pr-16 @[190px]/row:group-has-data-[sidebar=menu-action]/menu-item:pr-16 @max-[190px]/row:group-hover/menu-item:pr-14! @max-[190px]/row:group-focus-within/menu-item:pr-14! @max-[190px]/row:max-md:pr-14!"
-		: "@[190px]/row:pr-10 @[190px]/row:group-has-data-[sidebar=menu-action]/menu-item:pr-10 group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14!";
+		? `${PAIR_ROOM} @[190px]/row:pr-16!`
+		: `${PAIR_ROOM} @[190px]/row:group-has-data-[sidebar=menu-action]/menu-item:pr-10`;
 	const [coloring, setColoring] = useState(false);
 	const color = s.sectionColor(pinKey);
 	const fresh = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: false, ...(group ? { group } : {}) });
@@ -104,9 +101,9 @@ export function ProjectLine({ project, sectionKey, agent, group, children }: { p
 				<SidebarMenuItem className="@container/row" onContextMenu={(e) => (e.preventDefault(), void menu())}>
 					<SectionColorPicker label={name} color={color} open={coloring} onOpenChange={setColoring} onChange={(next) => s.setSectionColor(pinKey, next)} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} />
 					{/* Room for its buttons with the pointer or the keyboard on the line, aligned to the conversation rows' right rail. */}
-					<CollapsibleTrigger render={<SidebarMenuButton data-slot="project-line" className={pad} title={`${project.folder}: ${plural(project.count, "conversation")}${gitSummary ? ` · ${gitSummary}` : ""}`} />}>
+					<FoldLine data-slot="project-line" className={pad} title={`${project.folder}: ${plural(project.count, "conversation")}${gitSummary ? ` · ${gitSummary}` : ""}`}>
 						<span data-slot="row-slot" className={rowSlot(wide)}>
-							{open ? (
+							{searching ? <Icon className="text-faint" /> : open ? (
 								<>
 									<Icon className="text-faint group-hover/menu-button:hidden group-focus-visible/menu-button:hidden" />
 									<ChevronDownIcon className="hidden text-faint group-hover/menu-button:block group-focus-visible/menu-button:block" />
@@ -124,11 +121,11 @@ export function ProjectLine({ project, sectionKey, agent, group, children }: { p
 							) : null}
 						</span>
 						{mark ? <StatusMark standing={mark} /> : null}
-					</CollapsibleTrigger>
-					<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className="right-7" data-project-action="more" aria-haspopup="menu" aria-label={`More for ${name}`} onClick={(e) => { const at = e.currentTarget.getBoundingClientRect(); void menu({ x: at.left, y: at.bottom }); }} />}><EllipsisIcon /></TooltipTrigger><TooltipContent>{`Rename ${name}, pin it and more`}</TooltipContent></HoverTooltip>
+					</FoldLine>
+					<RowMore paired title={name} tip={`Rename ${name}, pin it and more`} data-project-action="more" onMenu={menu} />
 					<StartWith
 						agent={agent}
-						render={<SidebarMenuAction data-project-action="new" aria-label={`New conversation in ${name}`} />}
+						render={<SidebarMenuAction className={ROW_ACTION} data-project-action="new" aria-label={`New conversation in ${name}`} />}
 						label={`New conversation in ${name} with`}
 						tooltip={(who) => (who ? `New conversation in ${name}, with ${who}` : `New conversation in ${name}: pick the agent`)}
 						onPick={(who) => void start(who)}

@@ -84,34 +84,36 @@ export const NotVisible: Story = {
 	},
 };
 
-/** Visibility paused after three refusals: said under the switch, which turns it back on at once. */
+/** After three declined requests, visibility pauses. The switch lets the owner turn it back on. */
 export const VisibilityPaused: Story = {
 	args: { state: { ...waiting, paused: new Date(NOW + 3_000_000).toISOString() } },
 	play: async ({ canvasElement, args }) => {
 		const visible = within(canvasElement).getByRole("switch", { name: "Visible on this network" });
 		await expect(visible).not.toBeChecked();
-		await expect(canvasElement).toHaveTextContent(/after 3 refusals/);
+		await expect(canvasElement).toHaveTextContent(/3 pairing requests/);
 		await userEvent.click(visible);
 		await expect(args.actions.set).toHaveBeenCalledWith({ visible: true });
 	},
 };
 
-/** No relay server: its fields are empty, with the sentence that says when one is used. */
+/** With no relay configured, the form explains when a backup server helps. */
 export const NoRelay: Story = {
 	args: { state: waiting },
 	play: async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
 		await userEvent.click(canvas.getByRole("button", { name: /Advanced network & testing/i }));
 		await expect(canvas.getByText("Relay server (TURN)")).toBeInTheDocument();
-		await expect(canvas.getByText(/Used when a direct connection is not possible/)).toBeInTheDocument();
-		await expect(canvas.getByLabelText("Address")).toHaveValue("");
+		await expect(canvas.getByText(/direct link/)).toBeInTheDocument();
+		const address = canvas.getByLabelText("Address");
+		await userEvent.click(address);
+		await expect(address).toHaveValue("");
 		await expect(canvasElement.querySelector("[data-slot=relay-check]")).toBeNull();
 	},
 };
 
 const RELAY = { address: "turn:relay.example.com:3478", username: "pine" };
 
-/** A relay that gave this Mac an address, and a device connected through it. The password field shows that one is kept, never the password. */
+/** A device is using the relay. The empty password field says a password is saved. */
 export const RelayUsable: Story = {
 	args: {
 		state: {
@@ -122,13 +124,15 @@ export const RelayUsable: Story = {
 	},
 	play: async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
-		await expect(canvas.getByLabelText("Password")).toHaveValue("");
-		await expect(canvas.getByLabelText("Password")).toHaveAttribute("placeholder", expect.stringMatching(/^Kept/));
+		const password = canvas.getByLabelText("Password");
+		await userEvent.click(password);
+		await expect(password).toHaveValue("");
+		await expect(password).toHaveAttribute("placeholder", expect.stringMatching(/^Saved/));
 		await expect(canvas.getByText(/relayed/)).toBeInTheDocument();
 	},
 };
 
-/** Another address typed over a relay whose password is kept: the field says that password is not kept for it. */
+/** Changing the relay address brings up a note below Password asking for it again. */
 export const RelayMoved: Story = {
 	args: { state: { ...waiting, relay: { ...RELAY, password: true } } },
 	play: async ({ canvasElement }) => {
@@ -136,7 +140,9 @@ export const RelayMoved: Story = {
 		const address = canvas.getByLabelText("Address");
 		await userEvent.clear(address);
 		await userEvent.type(address, "turn:other.example.com:3478");
-		await expect(canvas.getByLabelText("Password")).toHaveAttribute("placeholder", expect.stringMatching(/^The saved password was for another address/));
+		const password = canvas.getByLabelText("Password");
+		await userEvent.click(password);
+		await expect(password).toHaveAccessibleDescription(/another address/);
 	},
 };
 

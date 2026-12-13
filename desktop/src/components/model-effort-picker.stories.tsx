@@ -31,7 +31,7 @@ function Held(args: ModelEffortPickerProps) {
 	const modelOverride = Boolean(model && args.defaultModel && model !== args.defaultModel);
 	const thinkingOverride = Boolean(args.defaultThinking && thinking !== args.defaultThinking);
 	return (
-		<div className="flex h-112 w-120 items-end justify-end">
+		<div className="flex h-112 max-h-[calc(100dvh-2rem)] w-120 max-w-[calc(100vw-2rem)] items-end justify-end">
 			<ModelEffortPicker
 				{...args}
 				model={model}
@@ -82,6 +82,16 @@ export const Overridden: Story = {
 		open: true,
 		model: "anthropic/claude-opus-4-6",
 		thinking: "xhigh",
+	},
+};
+
+export const LongNames: Story = {
+	args: {
+		open: true,
+		models: [...MODELS, ...Array.from({ length: 16 }, (_, i) => `local/${"station-survey-".repeat(4)}${i}`)],
+		allModels: ALL_MODELS,
+		providers: PROVIDERS,
+		thinking: "high",
 	},
 };
 

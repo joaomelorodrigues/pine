@@ -12,7 +12,7 @@ type Story = StoryObj<typeof meta>;
 /** The view's frame until the view says it is ready. */
 export const ViewFrameSkeleton: Story = {
 	render: () => (
-		<div className="relative h-80">
+		<div className="relative h-80 w-160 max-w-[calc(100vw-2rem)]">
 			<Frame className="absolute inset-0" />
 		</div>
 	),

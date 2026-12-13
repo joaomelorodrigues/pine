@@ -17,7 +17,7 @@ export default meta;
 export const PasteField: StoryObj<{ onLink: (text: string) => string | undefined }> = {
 	args: { onLink: fn((text: string) => (readPairLink(text) ? undefined : "That is not a pairing link. On your computer, choose Pine > Add a device, and copy the link shown there.")) },
 	render: (args) => (
-		<div className="w-96">
+		<div className="w-96 max-w-[calc(100vw-2rem)]">
 			<PairLinkField {...args} />
 		</div>
 	),

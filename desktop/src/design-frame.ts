@@ -334,7 +334,6 @@ function finishInlineEdit(commit: boolean) {
 	const nodeId = editingNodeId;
 	const nextText = readInlineText(el);
 	el.contentEditable = "false";
-	el.style.outline = "";
 	editingEl = undefined;
 	editingNodeId = "";
 	if (commit && nodeId && nextText !== editingOrigText) {
@@ -354,7 +353,6 @@ function startInlineEdit(el: HTMLElement) {
 	editingNodeId = nodeId;
 	editingOrigText = readInlineText(el);
 	el.contentEditable = "true";
-	el.style.outline = "2px solid #2563eb";
 	tell({ type: "editing", active: true, nodeId });
 	el.focus();
 	const sel = window.getSelection();

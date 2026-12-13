@@ -55,13 +55,14 @@ function PrintedText({ text, failed = false, sm = false, capped = sm, className,
 				// follows its end while it is scrolled to there, and holds still once the owner scrolled up to
 				// read. That is Message Scroller's to do, with its button back to the end.
 				<MessageScrollerProvider autoScroll defaultScrollPosition="end">
-					<MessageScrollArea>
+					{/* The jump shares Copy's gutter, outside the viewport but inside the block. */}
+					<MessageScrollArea className="overflow-visible">
 						<MessageScrollViewport aria-label="Output" className="max-h-64 outline-none">
 							<MessageScrollContent className="gap-0">
 								<MessageScrollerItem>{content}</MessageScrollerItem>
 							</MessageScrollContent>
 						</MessageScrollViewport>
-						<MessageScrollerButton size="icon-xs" />
+						<MessageScrollerButton size="icon-xs" className="start-auto -end-6 translate-x-0 rtl:translate-x-0" />
 					</MessageScrollArea>
 				</MessageScrollerProvider>
 			) : (

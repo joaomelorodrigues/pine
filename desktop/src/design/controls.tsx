@@ -1,5 +1,5 @@
 import { ChevronRightIcon, MessageSquarePlusIcon, PlusIcon, SendIcon, XIcon } from "lucide-react";
-import { type CSSProperties, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -94,6 +94,7 @@ export const ColorInput = memo(function ColorInput({
 	className?: string;
 }) {
 	const [draft, setDraft] = useState(value);
+	const fieldId = useId();
 	const pickerRef = useRef<HTMLInputElement>(null);
 	const draftRef = useRef(value);
 	const committedRef = useRef(value);
@@ -126,28 +127,21 @@ export const ColorInput = memo(function ColorInput({
 
 	return (
 		<div className={cn("relative flex min-w-0 flex-col gap-1", className)}>
-			<Label className="truncate text-[11px] leading-none font-normal text-muted-foreground" title={label}>
-				{label}
-			</Label>
+			<Label htmlFor={fieldId} className="text-xs font-normal wrap-anywhere text-muted-foreground">{label}</Label>
 			<InputGroup className="h-7 rounded-md">
-				<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-1.5 has-[>button]:ml-0">
-					<button
-						type="button"
-						aria-label={`Pick ${label.toLowerCase()}`}
-						onClick={() => pickerRef.current?.click()}
-						className="size-4 shrink-0 cursor-pointer overflow-hidden rounded-[4px] border border-border/80 outline-none focus-visible:ring-1 focus-visible:ring-ring"
-						style={CHECKERBOARD_STYLE}
-					>
-						{!isTransparent ? (
-							<span aria-hidden className="block size-full" style={{ backgroundColor: trimmed }} />
-						) : null}
-					</button>
+				<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-0.5 has-[>button]:ml-0">
+					<InputGroupButton size="icon-xs" aria-label={`Pick ${label.toLowerCase()}`} onClick={() => pickerRef.current?.click()}>
+						<span aria-hidden className="size-4 overflow-hidden rounded-xs border border-border/80" style={CHECKERBOARD_STYLE}>
+							{!isTransparent ? <span className="block size-full" style={{ backgroundColor: trimmed }} /> : null}
+						</span>
+					</InputGroupButton>
 				</InputGroupAddon>
 				<InputGroupInput
+					id={fieldId}
 					aria-label={label}
 					value={draft}
 					placeholder="#000000"
-					className="h-full min-w-0 px-1.5 font-mono text-xs md:text-xs"
+					className="h-full min-w-0 px-1.5 py-0 font-mono md:text-xs"
 					onChange={(e) => {
 						const next = e.target.value;
 						setDraft(next);
@@ -237,14 +231,14 @@ export const AffixInput = memo(function AffixInput({
 	};
 	return (
 		<InputGroup className={cn("h-7 rounded-md", className)} title={label}>
-			<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-2">
-				<InputGroupText className="font-mono text-[11px] font-normal text-muted-foreground">{prefix}</InputGroupText>
+			<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-1.5">
+				<InputGroupText><span className="font-mono text-xs font-normal">{prefix}</span></InputGroupText>
 			</InputGroupAddon>
 			<InputGroupInput
 				aria-label={label}
 				value={draft}
 				placeholder={placeholder}
-				className="h-full min-w-0 px-1.5 font-mono text-xs md:text-xs"
+				className="h-full min-w-0 px-1.5 py-0 font-mono md:text-xs"
 				onChange={(e) => {
 					setDraft(e.target.value);
 					onLive?.(e.target.value.trim());
@@ -282,16 +276,16 @@ export const PropInput = memo(function PropInput({
 		const trimmed = draft.trim();
 		if (trimmed !== value) onCommit(trimmed);
 	};
+	const fieldId = useId();
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-1", className)}>
-			<Label className="truncate text-[11px] leading-none font-normal text-muted-foreground" title={label}>
-				{label}
-			</Label>
+			<Label htmlFor={fieldId} className="text-xs font-normal wrap-anywhere text-muted-foreground">{label}</Label>
 			<Input
+				id={fieldId}
 				aria-label={label}
 				value={draft}
 				placeholder={placeholder}
-				className="h-7 w-full rounded-md font-mono text-xs md:text-xs"
+				className="h-7 w-full rounded-md py-0 font-mono md:text-xs"
 				onChange={(e) => {
 					setDraft(e.target.value);
 					onLive?.(e.target.value.trim());
@@ -323,18 +317,17 @@ export const SelectField = memo(function SelectField({
 	onChange: (value: string) => void;
 	className?: string;
 }) {
+	const fieldId = useId();
 	const matched = items.some((it) => it.value === value) ? value : (items[0]?.value ?? "");
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-1", className)}>
-			<Label className="truncate text-[11px] leading-none font-normal text-muted-foreground" title={label}>
-				{label}
-			</Label>
+			<Label htmlFor={fieldId} className="text-xs font-normal text-muted-foreground">{label}</Label>
 			<Select
 				items={items as Array<{ label: string; value: string }>}
 				value={matched}
 				onValueChange={(v) => v !== null && onChange(String(v))}
 			>
-				<SelectTrigger size="sm" className="h-7 w-full rounded-md text-xs">
+				<SelectTrigger id={fieldId} aria-label={label} size="sm" className="w-full text-xs">
 					<SelectValue className="block min-w-0 truncate" />
 				</SelectTrigger>
 				<SelectContent alignItemWithTrigger={false} align="start" className={cn("w-fit", minWidth)}>
@@ -378,7 +371,7 @@ export const InspectorSection = memo(function InspectorSection({
 	};
 	return (
 		<Collapsible open={isOpen} onOpenChange={setIsOpen} className={cn("flex min-w-0 flex-col gap-2", className)}>
-			<CollapsibleTrigger className="flex w-full items-center gap-1.5 rounded-sm py-0.5 text-left text-xs font-medium text-foreground outline-none transition-colors hover:text-foreground/80 focus-visible:ring-1 focus-visible:ring-ring">
+			<CollapsibleTrigger data-action-row="" className="flex min-h-6 w-full items-center gap-1.5 rounded-md text-left text-xs font-medium transition-colors">
 				<ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", isOpen && "rotate-90")} />
 				<span className="shrink-0">{title}</span>
 				{active ? <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden /> : null}
@@ -411,20 +404,22 @@ export const OpacityInput = memo(function OpacityInput({
 	const pct = Number.isFinite(parsed) ? Math.round(Math.max(0, Math.min(1, parsed)) * 100) : 100;
 	const [draftPct, setDraftPct] = useState(pct);
 	useEffect(() => setDraftPct(pct), [pct]);
+	const labelId = useId();
 	const toCss = (p: number) => String(Math.round(Math.max(0, Math.min(100, p))) / 100);
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-1", className)}>
 			<div className="flex items-center justify-between gap-1">
-				<Label className="text-[11px] leading-none font-normal text-muted-foreground">Opacity</Label>
-				<span className="font-mono text-[11px] leading-none text-muted-foreground">{draftPct}%</span>
+				<Label id={labelId} className="text-xs font-normal text-muted-foreground">Opacity</Label>
+				<span className="font-mono text-xs text-muted-foreground">{draftPct}%</span>
 			</div>
 			<div className="flex h-7 items-center px-0.5">
 				<Slider
 					aria-label="Opacity"
+					aria-labelledby={labelId}
 					min={0}
 					max={100}
 					step={1}
-					value={draftPct}
+					value={[draftPct]}
 					onValueChange={(v) => {
 						const n = Array.isArray(v) ? v[0] : v;
 						setDraftPct(n);
@@ -468,21 +463,17 @@ export const FourSideInput = memo(function FourSideInput({
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-1", expanded && "col-span-full", className)}>
 			<div className="flex items-center justify-between gap-1">
-				<Label className="text-[11px] leading-none font-normal text-muted-foreground">{label}</Label>
-				<button
-					type="button"
-					onClick={() => setExpanded((e) => !e)}
-					className="text-[10px] leading-none text-muted-foreground transition-colors hover:text-foreground"
-				>
-					{expanded ? "All" : "4 sides"}
-				</button>
+				<Label className="text-xs font-normal text-muted-foreground">{label}</Label>
+				<Button variant="ghost" size="xs" aria-expanded={expanded} onClick={() => setExpanded((e) => !e)}>
+					<span className="sr-only">{label}: </span>{expanded ? "All" : "4 sides"}
+				</Button>
 			</div>
 			{!expanded ? (
 				<Input
 					aria-label={label}
 					value={draft}
 					placeholder={placeholder}
-					className="h-7 w-full rounded-md font-mono text-xs md:text-xs"
+					className="h-7 w-full rounded-md py-0 font-mono md:text-xs"
 					onChange={(e) => {
 						setDraft(e.target.value);
 						onLive(propName, e.target.value.trim());
@@ -496,7 +487,7 @@ export const FourSideInput = memo(function FourSideInput({
 					}}
 				/>
 			) : (
-				<div className="grid grid-cols-2 gap-1.5 @xs/sec:grid-cols-4">
+				<div className="grid grid-cols-2 gap-2 @sm/sec:grid-cols-4">
 					{sides.map((s) => (
 						<AffixInput
 							key={s.key}
@@ -543,16 +534,12 @@ export const SizeBlock = memo(function SizeBlock({
 	return (
 		<div className="flex min-w-0 flex-col gap-1.5">
 			<div className="flex items-center justify-between gap-1">
-				<Label className="text-[11px] leading-none font-normal text-muted-foreground">Size</Label>
-				<button
-					type="button"
-					onClick={() => setShowConstraints((v) => !v)}
-					className="text-[10px] leading-none text-muted-foreground transition-colors hover:text-foreground"
-				>
-					{showConstraints ? "Hide min / max" : "Min / Max"}
-				</button>
+				<Label className="text-xs font-normal text-muted-foreground">Size</Label>
+				<Button variant="ghost" size="xs" aria-expanded={showConstraints} onClick={() => setShowConstraints((v) => !v)}>
+					<span className="sr-only">Size: </span>{showConstraints ? "Hide min / max" : "Min / Max"}
+				</Button>
 			</div>
-			<div className="grid grid-cols-2 gap-1.5">
+			<div className="grid grid-cols-2 gap-2">
 				<AffixInput
 					prefix="W"
 					label="Width"
@@ -572,7 +559,7 @@ export const SizeBlock = memo(function SizeBlock({
 			</div>
 			{showConstraints ? (
 				<div className="flex flex-col gap-1.5">
-					<div className="grid grid-cols-2 gap-1.5 @sm/sec:grid-cols-4">
+					<div className="grid grid-cols-1 gap-2 @[240px]/sec:grid-cols-2 @md/sec:grid-cols-4">
 						<AffixInput
 							prefix="Min W"
 							label="Min width"
@@ -606,7 +593,7 @@ export const SizeBlock = memo(function SizeBlock({
 							onCommit={(v) => onCommit({ "max-height": v || null })}
 						/>
 					</div>
-					<div className="grid grid-cols-1 gap-1.5 @[240px]/sec:grid-cols-2">
+					<div className="grid grid-cols-1 gap-2 @[240px]/sec:grid-cols-2">
 						<AffixInput
 							prefix="Ratio"
 							label="Aspect ratio"
@@ -646,7 +633,7 @@ export const QuickNoteBar = memo(function QuickNoteBar({
 				value={value}
 				onChange={(e) => setValue(e.target.value)}
 				placeholder={placeholder}
-				className="min-h-8 max-h-24 py-2 text-xs leading-4 md:text-xs"
+				className="max-h-24 md:min-h-14"
 				onKeyDown={(e) => {
 					if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !empty) {
 						e.preventDefault();
@@ -715,7 +702,7 @@ const InlineStyleValue = memo(function InlineStyleValue({
 		<Input
 			aria-label={prop}
 			value={draft}
-			className="h-6 min-w-0 flex-1 rounded-md px-1.5 font-mono text-[11px] md:text-[11px]"
+			className="h-7 min-w-0 flex-1 rounded-md px-1.5 py-0 font-mono md:text-xs"
 			onChange={(e) => {
 				setDraft(e.target.value);
 				onLive(e.target.value.trim());
@@ -758,8 +745,8 @@ export const InlineStylesEditor = memo(function InlineStylesEditor({
 			{entries.length ? (
 				<div className="flex flex-col gap-1.5">
 					{entries.map(([k, v]) => (
-						<div key={k} className="flex items-center gap-1">
-							<span className="w-24 shrink-0 truncate font-mono text-[11px] text-muted-foreground" title={k}>{k}</span>
+						<div key={k} className="flex flex-wrap items-center gap-1.5">
+							<span className="w-full font-mono text-xs wrap-anywhere text-muted-foreground @[240px]/sec:w-24">{k}</span>
 							<InlineStyleValue
 								prop={k}
 								value={v}
@@ -784,25 +771,26 @@ export const InlineStylesEditor = memo(function InlineStylesEditor({
 			) : (
 				<p className="text-[11px] text-muted-foreground">No inline style overrides yet. Add any CSS property below.</p>
 			)}
-			<div className="flex items-center gap-1">
+			<div className="flex flex-wrap items-center gap-2">
 				<Input
 					value={newProp}
 					onChange={(e) => setNewProp(e.target.value)}
+					aria-label="CSS property"
 					placeholder="property"
-					className="h-7 min-w-0 flex-1 rounded-md font-mono text-xs md:text-xs"
+					className="h-7 min-w-0 basis-full rounded-md py-0 font-mono md:text-xs @[240px]/sec:flex-1"
 					onKeyDown={(e) => e.key === "Enter" && addProp()}
 				/>
 				<Input
 					value={newVal}
 					onChange={(e) => setNewVal(e.target.value)}
+					aria-label="CSS value"
 					placeholder="value"
-					className="h-7 min-w-0 flex-1 rounded-md font-mono text-xs md:text-xs"
+					className="h-7 min-w-0 flex-1 rounded-md py-0 font-mono md:text-xs"
 					onKeyDown={(e) => e.key === "Enter" && addProp()}
 				/>
 				<Button
 					variant="outline"
 					size="icon-xs"
-					className="size-7 shrink-0"
 					aria-label="Add CSS property"
 					disabled={!newProp.trim() || !newVal.trim()}
 					onClick={addProp}
@@ -811,7 +799,7 @@ export const InlineStylesEditor = memo(function InlineStylesEditor({
 				</Button>
 			</div>
 			{entries.length > 1 ? (
-				<Button variant="ghost" size="xs" className="self-end text-[11px] text-muted-foreground" onClick={onClearAll}>
+				<Button variant="ghost" size="xs" className="self-end" onClick={onClearAll}>
 					Reset inline styles
 				</Button>
 			) : null}
@@ -832,6 +820,7 @@ export const LiveTextInput = memo(function LiveTextInput({
 	onCommit: (text: string) => void;
 }) {
 	const [draft, setDraft] = useState(value);
+	const fieldId = useId();
 	const focusedRef = useRef(false);
 	const draftRef = useRef(value);
 	const committedRef = useRef(value);
@@ -872,12 +861,13 @@ export const LiveTextInput = memo(function LiveTextInput({
 
 	return (
 		<div className="flex flex-col gap-1">
-			<Label className="text-xs text-muted-foreground">Text</Label>
+			<Label htmlFor={fieldId} className="text-xs text-muted-foreground">Text</Label>
 			<Textarea
+				id={fieldId}
 				data-slot="design-text-input"
 				value={draft}
 				rows={2}
-				className="min-h-12 resize-y text-xs"
+				className="min-h-12 resize-y"
 				onFocus={() => {
 					focusedRef.current = true;
 				}}
@@ -926,22 +916,30 @@ export const LayerRows = memo(function LayerRows({
 				const id = node.attrs.find((a) => a.name === "id")?.value;
 				const cls = node.attrs.find((a) => a.name === "class")?.value.trim().split(/\s+/)[0];
 				const active = node.nodeId === selectedId;
+				const identifier = id ? `#${id}` : cls ? `.${cls}` : undefined;
 				return (
 					<div key={node.nodeId}>
 						<button
 							type="button"
 							data-layer-id={node.nodeId}
+							data-action-row=""
+							aria-current={active || undefined}
+							title={identifier}
 							onClick={() => onPick(node)}
-							style={{ paddingLeft: `${8 + depth * 12}px` }}
+							style={{ paddingLeft: `min(${8 + depth * 12}px, 28%)` }}
 							className={cn(
-								"flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-xs transition-colors hover:bg-accent",
+								"group/layer flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-xs transition-colors hover:bg-accent",
 								active && "bg-primary/12 text-foreground font-medium",
 							)}
 						>
-							<span className="shrink-0 font-mono text-primary">&lt;{node.tag}&gt;</span>
-							{id ? <span className="shrink-0 font-mono text-muted-foreground">#{id}</span> : cls ? <span className="shrink-0 font-mono text-muted-foreground">.{cls}</span> : null}
-							{node.textPreview ? <span className="min-w-0 flex-1 truncate text-muted-foreground">{node.textPreview}</span> : <span className="min-w-0 flex-1" />}
-							<span className="shrink-0 font-mono text-[10px] text-muted-foreground/70">L{node.lineStart}</span>
+							<span className="max-w-1/2 shrink-0 truncate font-mono text-primary">&lt;{node.tag}&gt;</span>
+							{identifier ? (
+								<span className={cn("min-w-0 font-mono wrap-anywhere text-muted-foreground", !active && "truncate group-focus-visible/layer:whitespace-normal")}>
+									{identifier}
+								</span>
+							) : null}
+							<span className="min-w-0 flex-1 truncate text-muted-foreground">{node.textPreview}</span>
+							<span className="shrink-0 font-mono text-[10px] text-muted-foreground">L{node.lineStart}</span>
 						</button>
 						{node.children.length ? <LayerRows nodes={node.children} depth={depth + 1} selectedId={selectedId} onPick={onPick} /> : null}
 					</div>

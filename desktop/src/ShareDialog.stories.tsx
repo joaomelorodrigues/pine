@@ -53,6 +53,13 @@ export const Screenshot: StoryObj<typeof ShareDialog> = {
 	},
 };
 
+export const LongFilename: StoryObj<typeof ShareDialog> = {
+	args: {
+		previewUrl: SAMPLE_PREVIEW,
+		share: { id: "long", files: [{ id: "f0", name: `${"summer_station_data".repeat(6)}.png`, mime: "image/png", size: 1600 }] },
+	},
+};
+
 export const MultipleFilesBusy: StoryObj<typeof ShareDialog> = {
 	args: {
 		busy: true,

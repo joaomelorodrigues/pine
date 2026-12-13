@@ -73,11 +73,17 @@ export function PageMenu({ items, at, sideOffset = 4, onDone, onGone }: { items:
 		) : (
 			<DropdownMenuGroup>{run.map((i) => entry(i, nested))}</DropdownMenuGroup>
 		);
+	const label = (i: MenuEntry) => (
+		<>
+			<span className="min-w-0 wrap-anywhere">{i.label}</span>
+			{i.keys ? <DropdownMenuShortcut className="shrink-0 whitespace-nowrap">{shortcut(i.keys)}</DropdownMenuShortcut> : null}
+		</>
+	);
 	const entry = (i: MenuEntry, nested: boolean) =>
 		!nested && i.items ? (
 			<DropdownMenuSub key={i.id}>
-				<DropdownMenuSubTrigger disabled={i.enabled === false}>{i.label}</DropdownMenuSubTrigger>
-				<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-auto min-w-44">
+				<DropdownMenuSubTrigger disabled={i.enabled === false}>{label(i)}</DropdownMenuSubTrigger>
+				<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-auto max-w-(--available-width) min-w-[min(11rem,var(--available-width))]">
 					{i.items.reduce<MenuEntry[][]>((all, x) => (x.separator ? all.push([]) : all[all.length - 1].push(x), all), [[]]).filter((run) => run.length).map((run, n) => (
 						<Fragment key={n}>
 							{n ? <DropdownMenuSeparator /> : null}
@@ -88,18 +94,17 @@ export function PageMenu({ items, at, sideOffset = 4, onDone, onGone }: { items:
 			</DropdownMenuSub>
 		) : typeof i.checked === "boolean" ? (
 			<DropdownMenuRadioItem key={i.id} value={i.id} closeOnClick disabled={i.enabled === false} onClick={() => end(i.id)}>
-				{i.label}
+				{label(i)}
 			</DropdownMenuRadioItem>
 		) : (
 			<DropdownMenuItem key={i.id} variant={i.danger ? "destructive" : "default"} disabled={i.enabled === false} onClick={() => end(i.id)}>
-				{i.label}
-				{i.keys ? <DropdownMenuShortcut>{shortcut(i.keys)}</DropdownMenuShortcut> : null}
+				{label(i)}
 			</DropdownMenuItem>
 		);
 	return (
 		<DropdownMenu open={open} onOpenChange={(now) => now || queueMicrotask(() => end())} onOpenChangeComplete={(now) => now || onGone?.()}>
 			<DropdownMenuTrigger render={<button type="button" tabIndex={-1} aria-hidden className="pointer-events-none fixed size-0" style={{ left: at.x, top: at.y }} />} />
-			<DropdownMenuContent sideOffset={sideOffset} className="w-auto min-w-48" finalFocus={handBack && back ? { current: back } : false}>
+			<DropdownMenuContent sideOffset={sideOffset} className="w-auto max-w-(--available-width) min-w-[min(12rem,var(--available-width))]" finalFocus={handBack && back ? { current: back } : false}>
 				{runs.map((run, n) => (
 					<Fragment key={n}>
 						{n ? <DropdownMenuSeparator /> : null}

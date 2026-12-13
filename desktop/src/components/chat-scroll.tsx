@@ -61,6 +61,8 @@ export interface ChatScrollHandle {
 	scrollToEnd: (opts?: ScrollToOptions) => boolean;
 	scrollToStart: (opts?: ScrollToOptions) => boolean;
 	scrollToMessage: (messageId: string, opts?: ScrollToMessageOptions) => boolean;
+	/** Leave follow/anchor mode before the browser reveals a search result or a bookmark. */
+	yieldToFree: () => void;
 	/** Called when the owner sends a message: anchors it to the top (`"top"`) or follows at the end (`"follow"`). */
 	onOwnerSend: (messageId: string, mode: ScrollMode) => void;
 	/** Re-syncs anchor/follow layout synchronously (e.g. when Checkpoint mounts/unmounts above the last turn). */
@@ -94,10 +96,11 @@ export function useChatScroll(): ChatScrollHandle {
 			scrollToEnd: ctx.scrollToEnd,
 			scrollToStart: ctx.scrollToStart,
 			scrollToMessage: ctx.scrollToMessage,
+			yieldToFree: ctx.yieldToFree,
 			onOwnerSend: ctx.onOwnerSend,
 			reconcile: ctx.reconcile,
 		}),
-		[ctx.scrollToEnd, ctx.scrollToStart, ctx.scrollToMessage, ctx.onOwnerSend, ctx.reconcile],
+		[ctx.scrollToEnd, ctx.scrollToStart, ctx.scrollToMessage, ctx.yieldToFree, ctx.onOwnerSend, ctx.reconcile],
 	);
 }
 
@@ -729,6 +732,7 @@ export function ChatScrollProvider({
 			scrollToEnd,
 			scrollToStart,
 			scrollToMessage,
+			yieldToFree,
 			onOwnerSend,
 			reconcile,
 			setRoot,
@@ -750,6 +754,7 @@ export function ChatScrollProvider({
 			scrollToEnd,
 			scrollToStart,
 			scrollToMessage,
+			yieldToFree,
 			onOwnerSend,
 			reconcile,
 			setRoot,
@@ -781,12 +786,14 @@ function useInternal(): InternalContext {
 export function ChatScrollArea({ className, children, ...props }: React.ComponentProps<"div">) {
 	const { setRoot, onScrollbarPointerDown, subscribePending, getPending } = useInternal();
 	const pending = useSyncExternalStore(subscribePending, getPending, getPending);
+	// A translated jump button extends past the frame. Only the viewport should scroll when
+	// the browser brings a link or search result into view, never the frame as well.
 	const rootNode = (
 		<div
 			ref={setRoot}
 			data-slot="message-scroller"
 			data-pending-scroll={pending ? "" : undefined}
-			className={cn("group/message-scroller relative flex size-full min-h-0 flex-col overflow-hidden", className)}
+			className={cn("group/message-scroller relative flex size-full min-h-0 flex-col overflow-clip", className)}
 			{...props}
 		/>
 	);

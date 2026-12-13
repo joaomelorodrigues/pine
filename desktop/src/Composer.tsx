@@ -14,10 +14,13 @@ import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-
 import { ConversationChip } from "@/components/conversation-chip";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { FooterTipOffset } from "@/components/model-effort-picker";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
+import { ScrollContent } from "@/components/scroll-content";
 import { StashChip } from "@/components/stash-chip";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ComposerCardSlot } from "@/components/question-card";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "@/lib/utils";
@@ -50,6 +53,9 @@ function ComposerReferenceChip({ reference, onOpen, onRemove }: { reference: Sen
 		/>
 	);
 }
+
+const NOTICE = "@container/notice wrap-anywhere has-data-[slot=alert-action]:pr-2.5";
+const NOTICE_ACTIONS = "static col-start-2 flex items-center gap-1 pt-1 @md/notice:col-start-3 @md/notice:row-span-2 @md/notice:row-start-1 @md/notice:self-center @md/notice:pt-0";
 
 const MAX_FILE = 20 * 1024 * 1024;
 const MAX_FILES = 10;
@@ -125,6 +131,75 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const area = useRef<HTMLTextAreaElement>(null);
 	const ghostRef = useRef<HTMLDivElement>(null);
 	const anchor = useComboboxAnchor();
+	// The other action hints need room beyond the footer or, when flipped, above the visible requests.
+	const toolOffset = ({ side, anchor: button }: { side: string; anchor: { height: number } }) => {
+		const input = anchor.current;
+		if (side === "top" && input) {
+			const dock = input.closest('[data-slot="scroll-area-viewport"]') ?? input;
+			return input.getBoundingClientRect().bottom - dock.getBoundingClientRect().top - button.height + 4;
+		}
+		// Clear the input's bottom inset and border, the gap and the 24px footer.
+		return 9 + 4 + 24 + 4;
+	};
+	const trustMark = useRef<HTMLDivElement>(null);
+	const draftGrid = useRef<HTMLDivElement>(null);
+	const [beside, setBeside] = useState(false);
+	const activeHint = useRef<HTMLDivElement | null>(null);
+	// Use the free space beside Trust. Otherwise give the hint a column beside the draft
+	// while it's open. Keep the badge under the pointer if the dock has to scroll.
+	const fitHint = useCallback((hint: HTMLDivElement | null) => {
+		const mark = trustMark.current;
+		const draft = draftGrid.current;
+		const lane = mark?.parentElement;
+		if (!hint || !mark || !draft || !lane) return;
+		activeHint.current = hint;
+		const dock = draft.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+		const reserve = (column: boolean) => {
+			const top = mark.getBoundingClientRect().top;
+			draft.style.paddingLeft = column ? `${hint.offsetWidth + 12}px` : "";
+			draft.style.minHeight = column ? `${hint.offsetHeight + 12}px` : "";
+			const shift = mark.getBoundingClientRect().top - top;
+			if (dock && shift) dock.scrollTop += shift;
+		};
+		const fit = () => {
+			if (activeHint.current !== hint) return;
+			hint.style.width = `${Math.min(320, draft.clientWidth / 2 - 8)}px`;
+			const gap = lane.getBoundingClientRect().right - mark.getBoundingClientRect().right;
+			const fits = gap >= hint.offsetWidth + 8 && hint.offsetHeight <= 44;
+			setBeside(fits);
+			reserve(!fits);
+			if (dock && mark.matches(":focus-within") && mark.getBoundingClientRect().bottom > dock.getBoundingClientRect().bottom) {
+				dock.scrollTop = dock.scrollHeight;
+			}
+		};
+		const observer = new ResizeObserver(fit);
+		observer.observe(hint);
+		observer.observe(lane);
+		if (dock) observer.observe(dock);
+		fit();
+		return () => {
+			observer.disconnect();
+			if (activeHint.current === hint) {
+				activeHint.current = null;
+				reserve(false);
+			}
+		};
+	}, []);
+	const trustHint = (part: "badge" | "button"): React.ComponentProps<typeof TooltipContent> => ({
+		ref: fitHint,
+		className: "in-data-[anchor-hidden]:invisible",
+		side: beside ? "right" : "top",
+		align: beside ? "center" : "start",
+		sideOffset: ({ anchor }) => {
+			if (!beside) return part === "badge" ? 10 : 8;
+			return part === "badge" && trustMark.current ? trustMark.current.offsetWidth - anchor.width + 8 : 8;
+		},
+		alignOffset: () => {
+			const trigger = part === "button" ? trustMark.current?.lastElementChild : trustMark.current;
+			const draft = draftGrid.current;
+			return !beside && trigger && draft ? draft.getBoundingClientRect().left + 10 - trigger.getBoundingClientRect().left : 0;
+		},
+	});
 	const picker = useRef<HTMLInputElement>(null);
 	const replyArea = useRef<HTMLTextAreaElement>(null);
 	const [over, setOver] = useState<false | "file" | "reference">(false);
@@ -704,39 +779,39 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	return (
 		<>
 			{goal && goal.status !== "active" ? (
-				<Alert>
+				<Alert className={NOTICE}>
 					<ClockIcon />
 					<AlertTitle>Goal {goal.status === "paused" ? "paused" : goal.status === "blocked" ? "waiting for you" : "limit reached"}</AlertTitle>
-					<AlertDescription className="truncate">{goal.note}</AlertDescription>
-					<AlertAction>
+					<AlertDescription>{goal.note}</AlertDescription>
+					<AlertAction className={NOTICE_ACTIONS}>
 						<Button variant="link" size="xs" onClick={() => void store.setGoal(tab, "resume")}>Resume</Button>
 						<Button variant="link" size="xs" onClick={() => void store.setGoal(tab, "clear")}>Clear</Button>
 					</AlertAction>
 				</Alert>
 			) : null}
 			{swarm ? (
-				<Alert data-notice="swarm" data-state={swarm.status}>
+				<Alert data-notice="swarm" data-state={swarm.status} className={NOTICE}>
 					<ClockIcon />
 					<AlertTitle>Swarm {swarm.status === "paused" ? "paused" : "limit reached"}</AlertTitle>
-					<AlertDescription className="truncate">{swarm.note}</AlertDescription>
-					<AlertAction>
+					<AlertDescription>{swarm.note}</AlertDescription>
+					<AlertAction className={NOTICE_ACTIONS}>
 						<Button variant="link" size="xs" data-action="resume" onClick={() => void store.setSwarm(tab, "resume")}>Resume</Button>
 						<Button variant="link" size="xs" data-action="clear" onClick={() => void store.setSwarm(tab, "clear")}>Clear</Button>
 					</AlertAction>
 				</Alert>
 			) : null}
 			{paused && tainted && !untrusted ? (
-				<Alert data-notice="bypass-paused">
+				<Alert data-notice="bypass-paused" className={NOTICE}>
 					<EyeIcon />
 					<AlertTitle>Bypass paused after outside content</AlertTitle>
-					<AlertDescription className="truncate">This conversation read outside content ({tainted}), so critical actions and sending out ask again.</AlertDescription>
-					<AlertAction>
+					<AlertDescription>This conversation read outside content ({tainted}), so critical actions and sending out ask again.</AlertDescription>
+					<AlertAction className={NOTICE_ACTIONS}>
 						<Button variant="link" size="xs" data-action="untaint" onClick={() => void store.untaint(tab.agent, tab.session)}>Trust thread</Button>
 					</AlertAction>
 				</Alert>
 			) : null}
 			{voice !== "off" ? (
-				<Alert data-notice="voice" data-state={voice}>
+				<Alert data-notice="voice" data-state={voice} className="wrap-anywhere">
 					<MicIcon />
 					<AlertTitle>{voice === "starting" ? "getting ready to listen…" : "listening"}</AlertTitle>
 					<AlertDescription>{voice === "starting" ? "" : "speak · ↩ when you are done · esc to discard"}{voiceNote ? ` · ${voiceNote}` : ""}</AlertDescription>
@@ -749,7 +824,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			<div
 				data-slot="composer"
 				data-drop={over || undefined}
-				className={cn("@container/bar relative", draggedReferences().length > 0 && "z-30")}
+				className={cn("@container/bar relative flex flex-col gap-2", draggedReferences().length > 0 && "z-30")}
 				onDragOver={(e) => {
 					if (draggedReferences().length) {
 						e.preventDefault();
@@ -775,17 +850,31 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 				onDrop={(e) => void onDrop(e)}
 			>
 				{tab.stashes.length ? (
-					<div data-slot="stashes" className="mb-2 flex flex-wrap gap-1.5">
-						{tab.stashes.map((s) => (
-							<StashChip key={s.id} stash={s} swaps={tab.drafted} onRestore={() => unstash(s.id)} onRemove={() => tab.dropStash(s.id)} />
-						))}
-					</div>
+					<ScrollArea data-slot="stashes" className="flex max-h-[min(9.625rem,22dvh)] min-h-0 flex-col">
+						<ScrollContent className="flex flex-wrap gap-1.5">
+							{tab.stashes.map((s) => (
+								<StashChip key={s.id} stash={s} swaps={tab.drafted} onRestore={() => unstash(s.id)} onRemove={() => tab.dropStash(s.id)} />
+							))}
+						</ScrollContent>
+					</ScrollArea>
 				) : null}
-				<InputGroup ref={anchor} className={cn("overflow-hidden has-[[data-slot=input-group-control]:focus-visible]:ring-0 md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", over === "reference" && "ring-2 ring-info/70")}>
+				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", over === "reference" && "ring-2 ring-info/70")}>
 					{questionChips.length || tab.attachments.length || tab.quotes.length || tab.references.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
-						<InputGroupAddon align="block-start" className="flex-col items-stretch">
+						<InputGroupAddon align="block-start" className={cn("flex-col items-stretch", replying && "[@media(max-height:32rem)]:gap-1 [@media(max-height:32rem)]:py-0!")}>
 							{/* Question answers, design pins/selection, quotes, references and files, as a stock row of attachments; the reply being written under them. */}
-							<AttachmentGroup className="empty:hidden">
+							<AttachmentGroup
+								className="snap-none focus-within:mask-none empty:hidden"
+								onFocus={(event) => {
+									// The face and its actions share a chip. Keep the whole chip in reach as focus moves.
+									const strip = event.currentTarget;
+									const chip = event.target.closest("[data-orientation=horizontal]");
+									if (!chip) return;
+									const bounds = strip.getBoundingClientRect();
+									const { left, right } = chip.getBoundingClientRect();
+									if (left < bounds.left) strip.scrollLeft += left - bounds.left;
+									else if (right > bounds.right) strip.scrollLeft += right - bounds.right;
+								}}
+							>
 							{questionChips.map((chip) => {
 								const label = chip.several ? questionLabel(chip.num) : chip.header || "question";
 								return (
@@ -962,6 +1051,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									key={`reply:${replying.id}`}
 									autoFocus
 									inputRef={replyArea}
+									className="[&>textarea]:max-h-[clamp(2.5rem,50dvh-12.5rem,10rem)]"
 									text={replying.text}
 									value={replying.reply ?? ""}
 									onChange={(value) => ((replying.reply = value), tab.touchDraft())}
@@ -986,23 +1076,25 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 						}}
 						itemToStringLabel={(s) => s.label}
 					>
-						<div className="relative w-full">
+						{/* Both layers size the same cell. When replying, share the space left after the
+						    transcript, chips and controls, up to each editor's ordinary cap. */}
+						<div ref={draftGrid} className={cn("relative grid w-full grid-cols-1 [--draft-max:12rem]", replying && "[--draft-max:clamp(4rem,50dvh-12rem,12rem)]")}>
 							{ghost ? (
 								<div
-									ref={ghostRef}
 									data-slot="composer-ghost"
 									data-source={ghost.source}
 									aria-hidden="true"
-									className="pointer-events-none absolute inset-0 overflow-hidden p-3 text-base leading-snug whitespace-pre-wrap break-words select-none"
+									className="pointer-events-none col-start-1 row-start-1 flex min-w-0 items-start gap-1.5 p-3 text-base leading-snug select-none"
 								>
-									<span className="text-transparent">{text}</span>
-									<span className="text-faint">{ghost.suffix}</span>
-									{ghost.source === "reply" && !text ? <Kbd className="ml-1.5 align-middle">Tab</Kbd> : null}
+									<div ref={ghostRef} className="max-h-[round(down,calc(var(--draft-max)-1.5rem),1lh)] min-w-0 overflow-hidden whitespace-pre-wrap wrap-anywhere text-muted-foreground">
+										<span className="text-transparent">{text}</span><wbr /><span className={ghost.source === "command" ? "break-all" : undefined}>{ghost.suffix}</span>
+									</div>
+									{ghost.source === "reply" && !text ? <Kbd className="shrink-0">Tab</Kbd> : null}
 								</div>
 							) : null}
 							<ComboboxPrimitive.Input
 								ref={area as unknown as React.Ref<HTMLInputElement>}
-								render={<InputGroupTextarea rows={1} enterKeyHint={newlineByDefault ? "enter" : undefined} className="relative z-10 max-h-48 p-3 leading-snug placeholder:text-faint" />}
+								render={<InputGroupTextarea rows={1} enterKeyHint={newlineByDefault ? "enter" : undefined} className="relative col-start-1 row-start-1 max-h-(--draft-max) p-3 leading-snug" />}
 								data-above={card?.secret ? "secret" : card?.type ? "typed" : undefined}
 								placeholder={
 									ghost?.source === "reply" && !text
@@ -1061,7 +1153,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 														<ComboboxLabel>Files</ComboboxLabel>
 														{fileItems.map((s) => (
 															<ComboboxItem key={s.value} value={s} index={idx++}>
-																<span data-part="label" className="shrink-0 font-mono">{s.label}</span>
+																<span data-part="label" className="min-w-0 max-w-full shrink-0 font-mono wrap-anywhere">{s.label}</span>
 																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
 															</ComboboxItem>
 														))}
@@ -1088,7 +1180,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 										{kind === "skill" ? <ComboboxLabel>Skills</ComboboxLabel> : null}
 										{items.map((s, i) => (
 											<ComboboxItem key={s.value} value={s} index={i}>
-												<span data-part="label" className="shrink-0 font-mono">{s.label}</span>
+												<span data-part="label" className="min-w-0 max-w-full shrink-0 font-mono wrap-anywhere">{s.label}</span>
 												{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
 											</ComboboxItem>
 										))}
@@ -1101,10 +1193,13 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 						<div className="flex min-w-0 flex-1 items-center gap-1 @max-sm/bar:gap-0.5">
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="outline" className="rounded-full @max-sm/bar:size-7" onClick={() => picker.current?.click()} aria-label="Attach files (or drop them here)" />}><PlusIcon /></TooltipTrigger>
-								<TooltipContent>Attach files (or drop them here)</TooltipContent>
+								{/* Keep the hint between the controls, clear of both the draft and the footer. */}
+								<TooltipContent side="right" sideOffset={() => trustMark.current ? trustMark.current.offsetWidth + 12 : 4}>
+									{tainted ? "Attach" : "Attach or drop files"}
+								</TooltipContent>
 							</HoverTooltip>
 							{tainted ? (
-								<div className="flex min-w-0 items-center gap-1 @max-sm/bar:gap-0.5" data-mark="tainted">
+								<div ref={trustMark} className="flex min-w-0 items-center gap-1 @max-sm/bar:gap-0.5" data-mark="tainted">
 									<HoverTooltip>
 										<TooltipTrigger
 											render={
@@ -1119,7 +1214,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 											<EyeIcon data-icon="inline-start" />
 											{untrusted ? <span className="@max-sm/bar:hidden">outside content</span> : null}
 										</TooltipTrigger>
-										<TooltipContent>This conversation has read outside content ({tainted}), so the agent asks before sending anything out.</TooltipContent>
+										<TooltipContent {...trustHint("badge")}>The agent read outside content ({tainted}) here, so it asks before sending anything out.</TooltipContent>
 									</HoverTooltip>
 									{!untrusted ? (
 										<HoverTooltip>
@@ -1138,7 +1233,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 												<ShieldCheckIcon data-icon="inline-start" />
 												<span className="@max-sm/bar:hidden">Trust thread</span>
 											</TooltipTrigger>
-											<TooltipContent>Clear the outside-content mark for this conversation (/untaint)</TooltipContent>
+											<TooltipContent {...trustHint("button")}>Clear the outside-content mark for this conversation (/untaint)</TooltipContent>
 										</HoverTooltip>
 									) : null}
 								</div>
@@ -1147,7 +1242,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 						<div className="flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5">
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7 aria-disabled:opacity-50" onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
-								<TooltipContent>
+								<TooltipContent side="bottom" sideOffset={toolOffset}>
 									Stash the message to bring it back later
 									<Kbd>{shortcut("⇧⌘S")}</Kbd>
 								</TooltipContent>
@@ -1155,7 +1250,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							{DICTATES.includes(store.platform) ? (
 								<HoverTooltip>
 									<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voice !== "off" ? "destructive" : "ghost"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>
-									<TooltipContent>
+									<TooltipContent side="bottom" sideOffset={toolOffset}>
 										{voice === "off" ? "Dictate the message" : "Stop listening"}
 										{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
 									</TooltipContent>
@@ -1164,7 +1259,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							{(tab.busy || tab.isQueued) && !hasMessage ? (
 								<HoverTooltip>
 									<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="default" className="rounded-full @max-sm/bar:size-7" onClick={() => void store.stop(tab)} data-action="stop" aria-label={tab.busy ? "Stop" : "Cancel queued"} />}><SquareIcon /></TooltipTrigger>
-									<TooltipContent>
+									<TooltipContent side="bottom" sideOffset={toolOffset}>
 										{tab.busy ? "Stop" : "Cancel queued"}
 										<Kbd>esc</Kbd>
 									</TooltipContent>
@@ -1188,7 +1283,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									>
 										{tab.starting ? <Spinner /> : <ArrowUpIcon />}
 									</TooltipTrigger>
-									<TooltipContent>
+									<TooltipContent side="bottom" sideOffset={toolOffset}>
 										{tab.starting ? (
 											"Starting conversation…"
 										) : (
@@ -1204,7 +1299,9 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					</InputGroupAddon>
 				</InputGroup>
 			</div>
-			<ComposerFooterBar tab={tab} />
+			<FooterTipOffset.Provider value={({ side }) => side === "top" && anchor.current ? anchor.current.offsetHeight + 8 : 4}>
+				<ComposerFooterBar tab={tab} />
+			</FooterTipOffset.Provider>
 			<input ref={picker} type="file" multiple hidden onChange={(e) => (void attach(tab, [...(e.target.files ?? [])]), (e.target.value = ""))} />
 		</>
 	);

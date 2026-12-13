@@ -1,14 +1,19 @@
 // The parts every page of Settings is made of, so that all of them look alike: Settings.tsx and
 // BrowserAccess.tsx draw their pages with these and stock components, and nothing else frames a page.
-import { ChevronDownIcon, ChevronLeftIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronLeftIcon, TriangleAlertIcon } from "lucide-react";
 import { Children, Fragment, isValidElement, useEffect, useState, type ComponentProps, type ReactNode } from "react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { DialogContent } from "@/components/ui/dialog";
 import { FieldGroup, FieldSeparator } from "@/components/ui/field";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useTabStrip } from "@/hooks/use-tab-strip";
 import { cn } from "cn";
 
 // One rhythm for every page:
@@ -39,11 +44,11 @@ export function Page({ title, lead, children, actions, back }: { title: ReactNod
 					</Button>
 				) : null}
 				<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
-					<div className="flex min-w-0 grow basis-72 flex-col gap-1">
+					<div className="flex min-w-0 grow basis-72 flex-col gap-1 wrap-anywhere">
 						<h1 data-slot="settings-title" className="text-xl font-semibold tracking-tight">{title}</h1>
 						{lead ? <p className="max-w-2xl text-muted-foreground">{lead}</p> : null}
 					</div>
-					{actions ? <div className="flex flex-none items-center gap-2">{actions}</div> : null}
+					{actions ? <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div> : null}
 				</div>
 			</header>
 			<div className="flex flex-col gap-5">{children}</div>
@@ -92,10 +97,14 @@ export function Section({
 			{...rest}
 		>
 			{hasHeader ? (
-				<CardHeader className={cn(hasBody && "border-b")}>
-					{title ? <CardTitle>{title}</CardTitle> : null}
-					{about ? <CardDescription>{about}</CardDescription> : null}
-					{actions ? <CardAction className="flex items-center gap-2">{actions}</CardAction> : null}
+				<CardHeader className={cn("flex flex-wrap gap-2", hasBody && "border-b")}>
+					{title || about ? (
+						<div className="flex min-w-0 grow basis-48 flex-col gap-1 wrap-anywhere">
+							{title ? <CardTitle>{title}</CardTitle> : null}
+							{about ? <CardDescription>{about}</CardDescription> : null}
+						</div>
+					) : null}
+					{actions ? <CardAction className="flex max-w-full flex-wrap items-center gap-2">{actions}</CardAction> : null}
 				</CardHeader>
 			) : null}
 			{hasBody ? <CardContent className={cn(flush && "px-0", contentClassName)}>{children}</CardContent> : null}
@@ -205,12 +214,13 @@ export interface PageTab {
  * short instead of stacking unrelated sections vertically.
  */
 export function PageTabs({ tabs, value, onChange, children }: { tabs: PageTab[]; value: string; onChange: (id: string) => void; children: ReactNode }) {
+	const strip = useTabStrip(value);
 	return (
 		<Tabs value={value} onValueChange={(v) => v && onChange(v)} className="gap-5">
-			<div className="overflow-x-auto border-b">
-				<TabsList variant="line" className="h-9 justify-start gap-2 px-0 pb-1.5">
+			<div ref={strip} className="flex overflow-x-auto border-b pb-1.5">
+				<TabsList variant="line" className="shrink-0 justify-start px-0">
 					{tabs.map((t) => (
-						<TabsTrigger key={t.id} value={t.id} data-settings-tab={t.id} data-toc-tab-label={t.label} className="flex-none px-2">
+						<TabsTrigger key={t.id} value={t.id} data-settings-tab={t.id} data-toc-tab-label={t.label} className="flex-none">
 							{t.label}
 							{t.count !== undefined && t.count > 0 ? <Badge variant="secondary" className="h-4 px-1.5 text-xs tabular-nums">{t.count}</Badge> : null}
 							{t.dirty ? <span aria-label="unsaved changes" className="size-1.5 rounded-full bg-primary" /> : null}
@@ -239,14 +249,45 @@ export const CONTROL = "w-full @md/field-group:w-52";
  * (`fireworks/accounts/<account>/routers/<model>`) is wider than a column, so it was cut in the list too and
  * could be read nowhere. An option that does not fit even so wraps (`Wrapped`).
  */
-export const LIST = "w-auto min-w-(--anchor-width) max-w-(--available-width)";
+export const LIST = "w-auto min-w-(--anchor-width) max-w-(--available-width) [&_[data-slot=select-item]>span:first-child]:min-w-0";
 
 /** An option's text that wraps where the list has no room for it, rather than being cut: stock keeps it on one line. */
 export function Wrapped({ children }: { children: ReactNode }) {
-	return <span className="min-w-0 whitespace-normal wrap-break-word">{children}</span>;
+	return <span className="min-w-0 whitespace-normal wrap-anywhere">{children}</span>;
 }
 
 /** Where a row's control goes: right-aligned, with whatever buttons go with it. */
 export function Control({ children }: { children: ReactNode }) {
-	return <div className="flex flex-wrap items-center justify-end gap-2">{children}</div>;
+	return <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">{children}</div>;
+}
+
+/** Reserve space for the dialog's own header and actions. If even those crowd out the field
+ * viewport, let the whole dialog scroll rather than shrinking the viewport to nothing. */
+export function SettingsDialog({ className, ...props }: Omit<ComponentProps<typeof DialogContent>, "className"> & { className?: string }) {
+	return (
+		<DialogContent
+			showCloseButton={false}
+			className={cn(
+				"flex max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto wrap-anywhere",
+				"*:data-[slot=dialog-header]:shrink-0 *:data-[slot=dialog-footer]:shrink-0 *:data-[slot=scroll-area]:min-h-24",
+				className,
+			)}
+			{...props}
+		/>
+	);
+}
+
+export function DialogFields({ className, ...props }: ComponentProps<typeof FieldGroup>) {
+	return (
+		<ScrollArea className="-mx-4 flex min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+			<ScrollContent>
+				<FieldGroup className={cn("px-4", className)} {...props} />
+			</ScrollContent>
+		</ScrollArea>
+	);
+}
+
+/** Why something did not load, in place of what it would show. */
+export function Failed({ error }: { error: string }) {
+	return <Alert variant="destructive"><TriangleAlertIcon /><AlertDescription className="min-w-0 wrap-anywhere">{error}</AlertDescription></Alert>;
 }

@@ -1,6 +1,6 @@
 import { Listbox } from "@ui-sdk/react/listbox";
 import { type ReactNode, useContext, useState } from "react";
-import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, PlusIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
 import { cn } from "cn";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
@@ -18,9 +18,10 @@ import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { agentSectionKey, groupSectionKey, sectionTintStyle } from "../section-colors.ts";
 import { plural, shortAgo } from "../text.ts";
+import { AgentLineActions, FoldLine } from "./section.tsx";
 import { agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { DROP_TARGET, endDrag, startDrag, useDrop } from "./drag.ts";
-import { agentRail, conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, isLastAtDepth, rowSlot, rowsPick, SubtaskRow, treeRail, UNDER_ACTIONS, WideSlot } from "./rows.tsx";
+import { agentRail, conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, isLastAtDepth, PAIR_ROOM, REVEAL_ACTION, ROW_ACTION, RowMore, rowSlot, rowsPick, SubtaskRow, treeRail, UNDER_ACTIONS, WideSlot } from "./rows.tsx";
 
 /**
  * A group of an agent's conversations: its line folds it, by the chevron at its start as every line does (Enter or
@@ -83,14 +84,14 @@ export function ConversationGroup({ agent, name, folder, rows, sectionKey, child
 				<SidebarMenuItem onContextMenu={(e) => (e.preventDefault(), void menu())} draggable onDragStart={(e) => startDrag(e, held, name, name)} onDragEnd={endDrag}>
 					<SectionColorPicker label={name} color={color} open={coloring} onOpenChange={setColoring} onChange={(next) => s.setSectionColor(colorKey, next)} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} />
 					{/* Room for both buttons with the pointer or the keyboard on the line (see the agent's line). */}
-					<CollapsibleTrigger render={<SidebarMenuButton className="group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14!" title={`${name}: ${count === 1 ? "1 conversation" : `${count} conversations`}, kept even when unused`} />}>
-						<span data-slot="row-slot" className={rowSlot(wide)}>{folded ? <ChevronRightIcon className="text-faint" /> : <ChevronDownIcon className="text-faint" />}</span>
+					<FoldLine className={PAIR_ROOM} title={`${name}: ${count === 1 ? "1 conversation" : `${count} conversations`}, kept even when unused`}>
+						{!searching && <span data-slot="row-slot" className={rowSlot(wide)}>{folded ? <ChevronRightIcon className="text-faint" /> : <ChevronDownIcon className="text-faint" />}</span>}
 						<span data-slot="group-label" className="min-w-0 flex-1 truncate font-medium">{name}</span>
 						{standing ? <StatusMark standing={standing} /> : null}
-					</CollapsibleTrigger>
-					<SidebarMenuBadge className={UNDER_ACTIONS}>{count}</SidebarMenuBadge>
-					<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className="right-7" data-group-action="more" aria-haspopup="menu" aria-label={`More for ${name}`} onClick={(e) => { const at = e.currentTarget.getBoundingClientRect(); void menu({ x: at.left, y: at.bottom }); }} />}><EllipsisIcon /></TooltipTrigger><TooltipContent>{`Rename, color or remove ${name}`}</TooltipContent></HoverTooltip>
-					<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover data-group-action="new" onClick={() => void s.newConversationIn(agent, name, folder)} aria-label={`New conversation in ${name}`} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation in ${name}`}</TooltipContent></HoverTooltip>
+					</FoldLine>
+					<SidebarMenuBadge className={cn("top-1.5", UNDER_ACTIONS)}>{count}</SidebarMenuBadge>
+					<RowMore paired data-group-action="more" title={name} tip={`Rename, color or remove ${name}`} onMenu={menu} />
+					<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className={cn(ROW_ACTION, REVEAL_ACTION)} data-group-action="new" onClick={() => void s.newConversationIn(agent, name, folder)} aria-label={`New conversation in ${name}`} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation in ${name}`}</TooltipContent></HoverTooltip>
 				</SidebarMenuItem>
 			</SidebarMenu>
 			<CollapsibleContent className={(wide ? agentRail : treeRail)(s.sidebarLayout, true)}>
@@ -191,12 +192,10 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 	const label = (
 		<span data-slot="agent-label" className="flex min-w-0 flex-1 items-center gap-1.5">
 			<span data-slot="agent-name" className="min-w-0 flex-initial truncate font-semibold">{a.id}</span>
-			{!only ? (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />) : null}
+			{!only && !searching ? (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />) : null}
 			{what ? <span className="min-w-0 flex-1 truncate text-xs text-faint">{what}</span> : null}
 		</span>
 	);
-	// With the pointer or the keyboard on the line it makes room for its two buttons (More and +).
-	const room = "group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14!";
 	const line = (
 		<SidebarMenu>
 			<SidebarMenuItem {...drop} className={DROP_TARGET} onContextMenu={(e) => (e.preventDefault(), void menu())}>
@@ -208,7 +207,14 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 					</div>
 				) : (
 					<>
-						{hasSubs ? (
+						{searching && !only ? (
+							<div data-slot="agent-line" className={cn("flex h-8 items-center gap-2 pr-8 pl-2 text-sm", PAIR_ROOM)}>
+								<AgentAvatar agent={a} size="sm" />
+								{label}
+								{pill}
+								{mark ? <StatusMark standing={mark} /> : null}
+							</div>
+						) : hasSubs ? (
 							// A button cannot hold a button: the row button stretches across the line (`after:inset-0`) while
 							// the subscription pill sits as a sibling (`relative z-1`) directly after the agent's name.
 							<div
@@ -217,8 +223,8 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 								data-agent={only ? a.id : undefined}
 								data-session={only ? only.session : undefined}
 								className={cn(
-									"peer/menu-button group/menu-button relative flex h-8 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md p-2 text-left text-sm transition-[width,height,padding] group-has-data-[sidebar=menu-action]/menu-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground has-[>[data-slot=agent-line]:focus-visible]:ring-2 has-[>[data-slot=agent-line]:focus-visible]:ring-sidebar-ring data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground",
-									room,
+									"peer/menu-button group/menu-button relative flex h-8 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md p-2 text-left text-sm transition-[width,height,padding] group-has-data-[sidebar=menu-action]/menu-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground",
+									PAIR_ROOM,
 								)}
 							>
 								{only ? (
@@ -255,20 +261,19 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 								{mark ? <StatusMark standing={mark} className="pointer-events-none" /> : only && only.tasks ? <span data-slot="row-time" className="pointer-events-none flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
 							</div>
 						) : only ? (
-							<SidebarMenuButton data-slot="agent-line" data-preview-trigger="sidebar" data-agent={a.id} data-session={only.session} isActive={Boolean(front)} className={room} title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}`} onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}>
+							<SidebarMenuButton data-slot="agent-line" data-preview-trigger="sidebar" data-agent={a.id} data-session={only.session} isActive={Boolean(front)} className={PAIR_ROOM} title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}`} onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}>
 								<AgentAvatar agent={a} size="sm" />
 								{label}
 								{mark ? <StatusMark standing={mark} /> : only.tasks ? <span data-slot="row-time" className="flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
 							</SidebarMenuButton>
 						) : (
-							<CollapsibleTrigger render={<SidebarMenuButton data-slot="agent-line" className={room} title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}`} />}>
+							<CollapsibleTrigger render={<SidebarMenuButton data-slot="agent-line" className={PAIR_ROOM} title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}`} />}>
 								<AgentAvatar agent={a} size="sm" />
 								{label}
 								{mark ? <StatusMark standing={mark} /> : null}
 							</CollapsibleTrigger>
 						)}
-						<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className="right-7" data-agent-action="more" aria-haspopup="menu" aria-label={`More for ${a.id}`} onClick={(e) => { const at = e.currentTarget.getBoundingClientRect(); void menu({ x: at.left, y: at.bottom }); }} />}><EllipsisIcon /></TooltipTrigger><TooltipContent>{`Rename ${a.id}, its color, its settings and more`}</TooltipContent></HoverTooltip>
-						<HoverTooltip><TooltipTrigger render={<SidebarMenuAction data-agent-action="new" aria-label={`New conversation with ${a.id}`} onClick={() => void s.newConversation(a.id)} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation with ${a.id}`}</TooltipContent></HoverTooltip>
+						<AgentLineActions id={a.id} onMenu={menu} />
 					</>
 				)}
 			</SidebarMenuItem>

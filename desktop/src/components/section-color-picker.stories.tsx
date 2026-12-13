@@ -5,12 +5,12 @@ import { Button } from "@/components/ui/button";
 import { SECTION_COLORS } from "../section-colors.ts";
 import { SectionColorPicker } from "./section-color-picker.tsx";
 
-function Demo({ initial }: { initial?: string }) {
+function Demo({ initial, label = "pine-site" }: { initial?: string; label?: string }) {
 	const [color, setColor] = useState<string | undefined>(initial);
 	const [open, setOpen] = useState(true);
 	return (
 		<SectionColorPicker
-			label="pine-site"
+			label={label}
 			color={color}
 			open={open}
 			onOpenChange={setOpen}
@@ -28,6 +28,10 @@ const meta = {
 } satisfies Meta<typeof Demo>;
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+export const LongFolder: Story = {
+	args: { initial: SECTION_COLORS[4].hex, label: "StationPlatformWidthMeasurementsNorthboundAndSouthbound2026" },
+};
 
 export const Open: Story = {
 	args: { initial: SECTION_COLORS[0].hex },

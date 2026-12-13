@@ -206,8 +206,8 @@ function Card({ ctx }: { ctx: SetupContext }) {
 	if (local.added && chosen && !local.busy && !local.needs && !local.error)
 		return (
 			<Item variant="outline" size="sm" data-slot="setup-local">
-				<ItemContent>
-					<ItemTitle>{chosen.title} is added</ItemTitle>
+				<ItemContent className="min-w-0 basis-44">
+					<ItemTitle className="line-clamp-none max-w-full">{chosen.title} is added</ItemTitle>
 					<ItemDescription className="line-clamp-none">Choose the model your agents run on.</ItemDescription>
 				</ItemContent>
 				<ItemActions>

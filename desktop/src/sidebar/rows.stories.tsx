@@ -170,7 +170,22 @@ export const WithPrAndStack: Story = {
 	},
 };
 
-/** At 256px (`w-64`, 240px row), deferred diff (`@[340px]`) stays hidden when PR/stack is present while stack `index/size` (`@[232px]`) and `#number` (`@[212px]`) stay visible without starving `row-title`. */
+/** A long timer and a second agent leave room for a CI dot rather than the full pull request. */
+export const CompactRunningWorktree: Story = {
+	args: { width: 240 },
+	beforeEach: () => {
+		const key = "scout:manifest v3 perms";
+		store.busy = new Map([[key, new Set([7])]]);
+		store.busySince = new Map([[key, Date.now() - 609 * MINUTE]]);
+		store.gitWorktrees = new Map([[key, {
+			branch: "pine/mv3-perms", base: "main", ahead: 2, behind: 11, dirty: 1, added: 1214, removed: 2350,
+			pr: { number: 12345, state: "open", ci: "pass", url: "https://github.com/org/zen-ext/pull/12345" },
+			stack: { index: 2, size: 3, root: "main", parent: "pine/mv3-base" },
+		}]]);
+	},
+};
+
+/** With a short time and no agent avatar, the PR and stack still fit beside the title at 256px. */
 export const WithPrAndStackDeferredDiff: Story = {
 	beforeEach: () => {
 		store.scope = ["scout"];
@@ -217,13 +232,25 @@ export const WithSubtasks: Story = {
 };
 
 export const RenamedInPlace: Story = {
+	beforeEach: () => {
+		const { tabs, active, dock, focus, conversations, groups } = store;
+		store.tabs = [];
+		store.active = undefined;
+		store.conversations = new Map(AGENTS.map(({ id }) => [id, ENTRIES.filter((e) => e.agent === id).map((e) => e.c)]));
+		store.groups = new Map();
+		window.pine.setShareTargets = async () => {};
+		return () => {
+			delete window.pine.setShareTargets;
+			Object.assign(store, { tabs, active, dock, focus, conversations, groups });
+		};
+	},
 	play: async ({ canvasElement, userEvent }) => {
-		const row = await waitFor(() => {
+		const row = () => waitFor(() => {
 			const found = canvasElement.querySelector<HTMLElement>('[data-sidebar=menu-button][data-session="the okapi invoice"]');
 			if (!found) throw new Error("the row is not drawn yet");
 			return found;
 		});
-		await userEvent.dblClick(row);
+		await userEvent.dblClick(await row());
 		const field = await waitFor(() => {
 			const found = canvasElement.querySelector<HTMLInputElement>("[data-field=rename-conversation]");
 			if (!found) throw new Error("the name is not editable yet");
@@ -235,5 +262,7 @@ export const RenamedInPlace: Story = {
 		await userEvent.keyboard("{Escape}");
 		await waitFor(() => expect(canvasElement.querySelector("[data-field=rename-conversation]")).toBeNull());
 		await expect(canvasElement.querySelector('[data-sidebar=menu-button][data-session="the okapi invoice"]')).not.toBeNull();
+		// Reopen the field for the snapshot.
+		await userEvent.dblClick(await row());
 	},
 };

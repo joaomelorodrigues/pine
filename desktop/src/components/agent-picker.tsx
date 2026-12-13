@@ -1,7 +1,7 @@
 import { cn } from "cn";
 import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
-import { ChevronsUpDownIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
+import { ChevronsUpDownIcon, EllipsisIcon, PauseIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
@@ -17,9 +17,10 @@ import { StatusMark } from "@/components/status-mark";
 import type { Standing } from "@/standing";
 import { macKeys, plural } from "@/text";
 
-export type PickerAgent = { id: string; color?: string; main?: boolean; description?: string; model?: string };
+export type PickerAgent = { id: string; color?: string; main?: boolean; description?: string; model?: string; subscriptionsPaused?: boolean };
 
-const AGENT_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-72");
+type MenuPoint = { x: number; y: number };
+const AGENT_LIST_CLASS = "*:data-[slot=scroll-area-viewport]:max-h-72";
 
 /** The key held with a click or Return that adds or takes away an agent instead of picking it alone: ⌘ on a Mac, Ctrl elsewhere. */
 const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaKey : e.ctrlKey);
@@ -30,7 +31,7 @@ const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaK
  * flags toggle search (`searchable`), activity dots (`showActivity`), multi-select + "All agents"
  * (`multiple`), and the "New agent…" footer (`showNewAgent`) — all default to `true` for the side bar.
  */
-export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, variant = "sidebar", noDrag, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle?: (id: string) => void; onMenu?: (id: string) => void; onNewAgent?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; variant?: "sidebar" | "outline"; noDrag?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
+export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, variant = "sidebar", noDrag, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle?: (id: string) => void; onMenu?: (id: string, where?: MenuPoint) => void; onNewAgent?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; variant?: "sidebar" | "outline"; noDrag?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
 	const [own, setOwn] = useState(false);
 	const shown = open ?? own;
 	const show = (to: boolean) => (onOpenChange ? onOpenChange(to) : setOwn(to));
@@ -38,10 +39,18 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 	const find = useRef<HTMLInputElement>(null);
 	const popup = useRef<HTMLDivElement>(null);
 	const picked = scope.flatMap((id) => agents.find((a) => a.id === id) ?? []);
-	const toggleSelected = (e: KeyboardEvent<HTMLDivElement>) => {
-		if (!multiple || !onToggle || e.key !== "Enter" || !held(e)) return;
-		const id = e.currentTarget.querySelector("[cmdk-item][aria-selected=true]")?.getAttribute("data-agent");
-		if (!id) return;
+	const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+		const menu = onMenu && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"));
+		if (!menu && e.key !== "Enter") return;
+		const row = e.currentTarget.querySelector<HTMLElement>("[cmdk-item][aria-selected=true]");
+		const id = row?.dataset.agent;
+		if (!row || !id) return;
+		if (menu) {
+			e.preventDefault();
+			const at = row.getBoundingClientRect();
+			return onMenu(id, { x: at.left, y: at.bottom });
+		}
+		if (!multiple || !onToggle || !held(e)) return;
 		e.preventDefault();
 		onToggle(id);
 	};
@@ -52,7 +61,8 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 			: picked.length > 1
 				? `${plural(picked.length, "agent")}: ${picked.map((a) => a.id).join(", ")}`
 				: `All agents (${plural(agents.length, "agent")})`);
-	const ariaLabel = `Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. Pick others`;
+	const paused = picked.length === 1 && picked[0].subscriptionsPaused;
+	const ariaLabel = `Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. ${paused ? "Event subscriptions paused. " : ""}Pick others`;
 	const shownContent = <Shown picked={picked} />;
 	const defaultTrigger =
 		variant === "outline" ? (
@@ -60,17 +70,17 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 				variant="outline"
 				data-slot="agent-picker"
 				data-scope={scope.join(" ")}
-				className={cn("min-w-0 flex-1 shrink justify-start gap-1.5 px-1.5 font-normal", noDrag && "[-webkit-app-region:no-drag]")}
+				className={cn("@container/picker min-w-8 flex-1 shrink justify-center gap-1.5 px-0.5 font-normal", noDrag && "[-webkit-app-region:no-drag]")}
 				aria-label={ariaLabel}
 				onContextMenu={onContextMenu}
 			>
 				{shownContent}
-				<ChevronsUpDownIcon className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+				<ChevronsUpDownIcon className="mr-1 hidden size-3.5 shrink-0 text-muted-foreground @[48px]/picker:block" />
 			</Button>
 		) : (
-			<SidebarMenuButton data-slot="agent-picker" data-scope={scope.join(" ")} className="min-w-0 flex-1" aria-label={ariaLabel} onContextMenu={onContextMenu}>
+			<SidebarMenuButton data-slot="agent-picker" data-scope={scope.join(" ")} className="@container/picker min-w-0 flex-1" aria-label={ariaLabel} onContextMenu={onContextMenu}>
 				{shownContent}
-				<ChevronsUpDownIcon className="text-muted-foreground" />
+				<ChevronsUpDownIcon className="hidden text-muted-foreground @[48px]/picker:block" />
 			</SidebarMenuButton>
 		);
 	return (
@@ -78,24 +88,23 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 		<Popover modal open={shown} onOpenChange={show} onOpenChangeComplete={(opened) => !opened && onClosed?.()}>
 			<HoverTooltip disabled={shown}>
 				<TooltipTrigger render={<PopoverTrigger render={trigger ?? defaultTrigger} />} />
-				<TooltipContent side={trigger ? undefined : "bottom"}>{tip}</TooltipContent>
+				<TooltipContent side={trigger ? undefined : "bottom"}>{tip}{paused ? " · Event subscriptions paused" : null}</TooltipContent>
 			</HoverTooltip>
 			<PopoverContent
 				ref={popup}
 				side={side}
 				align={align}
-				className={trigger ? "w-52 p-0" : "w-(--anchor-width) min-w-56 p-0"}
+				className={cn("max-h-(--available-height) max-w-(--available-width) p-0", trigger ? "w-52" : "w-(--anchor-width) min-w-56")}
 				initialFocus={searchable ? find : popup}
 				finalFocus={returnFocus}
 				data-agent-menu=""
 			>
-				<Command className="p-0" loop defaultValue={!searchable ? scope[0] : undefined} onKeyDown={toggleSelected}>
+				<Command className="h-auto min-h-0 p-0" loop defaultValue={!searchable ? scope[0] : undefined} onKeyDown={onKeyDown}>
 					{searchable ? <CommandInput ref={find} placeholder="Find an agent" aria-label="Find an agent" /> : null}
-					{/* The list is unbounded: the agents scroll inside it, the actions stay under them. */}
-					<CommandList className="max-h-none">
+					{/* Keep search fixed. On short screens cmdk scrolls through the agents and actions as one list. */}
+					<CommandList className="min-h-0 max-h-none">
 						{searchable ? <CommandEmpty>No agent found.</CommandEmpty> : null}
-						{/* The agents scroll on their own; the bar shows while the pointer is over it or the list moves, the edges fade. */}
-						<ScrollArea data-slot="agent-list" className={AGENT_LIST_CLASS}>
+						<ScrollArea data-slot="agent-list" className={cn(SCROLL_LIST_CLASS, children ? "[@media(min-height:800px)]:*:data-[slot=scroll-area-viewport]:max-h-72" : AGENT_LIST_CLASS)}>
 							<ScrollContent>
 								<CommandGroup heading="Agents">
 									{multiple ? (
@@ -112,7 +121,7 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 											picked={scope.includes(a.id)}
 											onPick={() => (close(), onPick([a.id]))}
 											onToggle={multiple && onToggle ? () => onToggle(a.id) : undefined}
-											onMenu={onMenu && (() => onMenu(a.id))}
+											onMenu={onMenu && ((where) => onMenu(a.id, where))}
 										/>
 									))}
 								</CommandGroup>
@@ -148,16 +157,18 @@ function Shown({ picked }: { picked: PickerAgent[] }) {
 		const a = picked[0];
 		return (
 			<>
-				<AgentAvatar agent={a} size="sm" />
-				<span data-slot="agent-name" className="min-w-0 flex-1 truncate text-left font-medium">{a.id}</span>
+				<AgentAvatar agent={a} size="sm" className="@[72px]/picker:ml-1">
+					{a.subscriptionsPaused ? <PauseIcon aria-hidden className="absolute -right-0.5 bottom-0 size-3! rounded-full bg-warn-soft fill-current p-0.5 text-warn @[180px]/scope:hidden" /> : null}
+				</AgentAvatar>
+				<span data-slot="agent-name" className="hidden min-w-0 flex-1 truncate text-left font-medium @[72px]/picker:block">{a.id}</span>
 			</>
 		);
 	}
 	if (picked.length > 1) return <PickedGroup picked={picked} />;
 	return (
 		<>
-			<Avatar size="sm"><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
-			<span data-slot="agent-name" className="min-w-0 flex-1 truncate text-left font-medium">All agents</span>
+			<Avatar size="sm" className="@[72px]/picker:ml-1"><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
+			<span data-slot="agent-name" className="hidden min-w-0 flex-1 truncate text-left font-medium @[72px]/picker:block">All agents</span>
 		</>
 	);
 }
@@ -178,10 +189,11 @@ function PickedGroup({ picked }: { picked: PickerAgent[] }) {
 	const visible = fittingAvatars(row.current, label.current, width, picked.length);
 	const rest = picked.length - visible;
 	// Drop the count text when the picker is squeezed so narrow that only the avatars + chevron fit.
-	const compact = width !== undefined && width < 64;
+	const compact = width !== undefined && width < 88;
 	return (
-		<span ref={row} className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-			<AvatarGroup className="shrink-0">
+		<span ref={row} className="@container/stack flex min-w-0 flex-1 items-center justify-center gap-1.5 @[72px]/picker:ml-1">
+			<Avatar size="sm" className="@[44px]/stack:hidden"><AvatarFallback className="text-xs tabular-nums">{picked.length}</AvatarFallback></Avatar>
+			<AvatarGroup className="shrink-0 @max-[44px]/stack:hidden">
 				{picked.slice(0, visible).map((a) => <AgentAvatar key={a.id} agent={a} size="sm" />)}
 				{rest ? <AvatarGroupCount className="text-[10px] tabular-nums">{`+${rest}`}</AvatarGroupCount> : null}
 			</AvatarGroup>
@@ -199,8 +211,8 @@ function PickedGroup({ picked }: { picked: PickerAgent[] }) {
  */
 function fittingAvatars(row: HTMLElement | null, label: HTMLElement | null, width: number | undefined, count: number): number {
 	if (count <= 2) return count;
-	if (width !== undefined && width < 64) return 1;
-	const group = row?.firstElementChild;
+	if (width !== undefined && width < 88) return 1;
+	const group = row?.querySelector("[data-slot=avatar-group]");
 	const first = group?.firstElementChild;
 	const second = first?.nextElementSibling;
 	if (!row || !label || !width || !(first instanceof HTMLElement) || !(second instanceof HTMLElement)) {
@@ -225,7 +237,7 @@ function fittingAvatars(row: HTMLElement | null, label: HTMLElement | null, widt
  * place of the stock check. It is no stop of the Tab key, and keeps the keyboard in the field, so that cmdk's
  * keys work on.
  */
-function AgentRow({ agent, standing, picked, onPick, onToggle, onMenu }: { agent: PickerAgent; standing?: Standing; picked: boolean; onPick: () => void; onToggle?: () => void; onMenu?: () => void }) {
+function AgentRow({ agent, standing, picked, onPick, onToggle, onMenu }: { agent: PickerAgent; standing?: Standing; picked: boolean; onPick: () => void; onToggle?: () => void; onMenu?: (where?: MenuPoint) => void }) {
 	const [over, setOver] = useState(false);
 	const label = picked ? `Stop showing ${agent.id}` : `Show ${agent.id} too`;
 	const toggle = (e: MouseEvent) => (e.stopPropagation(), onToggle?.());
@@ -238,13 +250,29 @@ function AgentRow({ agent, standing, picked, onPick, onToggle, onMenu }: { agent
 			data-checked={picked}
 			onSelect={onPick}
 			// cmdk takes the row's click for itself: with the key held, it is caught on the way down.
-			onClickCapture={onToggle ? (e) => held(e) && toggle(e) : undefined}
+			onClickCapture={onToggle ? (e) => held(e) && !(e.target as Element).closest("button") && toggle(e) : undefined}
 			onContextMenu={onMenu && ((e) => (e.preventDefault(), onMenu()))}
-			className={onToggle ? "hover:*:[svg]:last:hidden data-selected:*:[svg]:last:hidden pointer-coarse:*:[svg]:last:hidden" : undefined}
+			className={onToggle ? "hover:*:[svg]:last:hidden data-selected:*:[svg]:last:hidden pointer-coarse:*:[svg]:last:hidden [@media(hover:none)]:*:[svg]:last:hidden" : undefined}
 		>
 			<AgentAvatar agent={agent} size="sm" />
 			<span className="min-w-0 flex-1 truncate">{agent.id}</span>
 			{standing ? <StatusMark standing={standing} /> : null}
+			{onMenu ? (
+				<Button
+					variant="ghost"
+					size="icon-xs"
+					aria-label={`More for ${agent.id}`}
+					aria-haspopup="menu"
+					className="hidden group-hover/command-item:inline-flex group-data-selected/command-item:inline-flex focus-visible:inline-flex pointer-coarse:inline-flex [@media(hover:none)]:inline-flex"
+					onPointerDown={(e) => e.preventDefault()}
+					onKeyDown={(e) => e.stopPropagation()}
+					onClick={(e) => {
+						e.stopPropagation();
+						const at = e.currentTarget.getBoundingClientRect();
+						onMenu({ x: at.left, y: at.bottom });
+					}}
+				><EllipsisIcon /></Button>
+			) : null}
 			{onToggle ? (
 				<Button
 					variant={over ? "outline" : "ghost"}
@@ -252,7 +280,7 @@ function AgentRow({ agent, standing, picked, onPick, onToggle, onMenu }: { agent
 					tabIndex={-1}
 					aria-label={label}
 					data-scope-toggle={agent.id}
-					className="hidden group-hover/command-item:inline-flex group-data-selected/command-item:inline-flex pointer-coarse:inline-flex"
+					className="hidden group-hover/command-item:inline-flex group-data-selected/command-item:inline-flex pointer-coarse:inline-flex [@media(hover:none)]:inline-flex"
 					onPointerEnter={() => setOver(true)}
 					onPointerLeave={() => setOver(false)}
 					onPointerDown={(e) => e.preventDefault()}

@@ -91,6 +91,27 @@ export const Slideshow: Story = {
 	},
 };
 
+const shifts: LightboxSlideEntry[] = Array.from({ length: 12 }, (_, i) => ({
+	key: `platform-${i}`,
+	groupId: i < 6 ? "morning" : "evening",
+	src: svgDataUrl(960, 640, i < 6 ? "First shift" : "Last shift"),
+	alt: `platform-${i + 1}.png`,
+}));
+
+/** The filmstrip scrolls to the active image as you move between groups. */
+export const LongFilmstrip: Story = {
+	tags: ["!autodocs"],
+	render: (args) => {
+		const [open, setOpen] = useState(true);
+		return (
+			<>
+				<Button variant="outline" size="sm" onClick={() => setOpen(true)}>Open slideshow</Button>
+				<LightboxDialog open={open} onOpenChange={setOpen} slides={shifts} initialIndex={5} onAttach={args.onAttach} />
+			</>
+		);
+	},
+};
+
 /** Interactive multi-turn conversation: click any owner attachment or agent reply image to browse the continuous slideshow with inter-message filmstrip separators. */
 export const ConversationGallery: Story = {
 	tags: ["!autodocs"],

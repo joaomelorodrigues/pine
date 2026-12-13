@@ -26,8 +26,8 @@ export function FormCard({ title, about, error, children, start, end, ...props }
 	const id = useId();
 	return (
 		<Questionnaire defaultItem="value" {...props}>
-			<QuestionnaireItem name="value" aria-labelledby={id}>
-				<QuestionnaireTitle id={id} className="select-text">{title}</QuestionnaireTitle>
+			<QuestionnaireItem name="value" aria-labelledby={id} className="wrap-anywhere">
+				<QuestionnaireTitle id={id} className="max-w-full select-text">{title}</QuestionnaireTitle>
 				{about ? <QuestionnaireDescription className="select-text">{about}</QuestionnaireDescription> : null}
 				{error ? (
 					<Alert variant="destructive">
@@ -95,7 +95,7 @@ export function FieldCard({ label, type = "text", help, error, button, busy, wai
 			}
 		>
 			<Field data-invalid={error ? true : undefined}>
-				<FieldLabel htmlFor={id}>{label}</FieldLabel>
+				<FieldLabel htmlFor={id} className="max-w-full">{label}</FieldLabel>
 				<QuestionnaireInput
 					ref={field}
 					id={id}
@@ -103,12 +103,13 @@ export function FieldCard({ label, type = "text", help, error, button, busy, wai
 					autoComplete="off"
 					spellCheck={false}
 					aria-invalid={error ? true : undefined}
+					aria-describedby={error ? `${id}-error` : undefined}
 					value={typed}
 					onChange={(e) => setTyped(e.target.value)}
 					{...input}
 				/>
 				{help ? <FieldDescription>{help}</FieldDescription> : null}
-				{error ? <FieldError className="select-text">{error}</FieldError> : null}
+				{error ? <FieldError id={`${id}-error`} className="select-text">{error}</FieldError> : null}
 			</Field>
 			{children}
 		</FormCard>

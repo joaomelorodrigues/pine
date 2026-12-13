@@ -17,7 +17,7 @@ import { FileView, type FileSource } from "./CodePanel.tsx";
 import { downloadFromView } from "./FileActions.tsx";
 import { sizeText } from "./cleanup-fields.ts";
 import { store } from "./model.ts";
-import { Section } from "./settings-parts.tsx";
+import { Failed, Section } from "./settings-parts.tsx";
 import { ago, baseName, plural, tilde } from "./text.ts";
 import { useLoad } from "./use-load.ts";
 
@@ -88,7 +88,8 @@ function TrashedFolderView({ rootPath, source }: { rootPath: string; source: Fil
 									key={entry.name}
 									type="button"
 									onClick={() => (entry.dir ? setDir(full) : setFile(full))}
-									className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-muted/60"
+									data-action-row=""
+									className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors"
 								>
 									<FileKind name={entry.name} dir={entry.dir} />
 									<span className="min-w-0 flex-1 truncate font-mono">{entry.name}{entry.dir ? "/" : ""}</span>
@@ -212,7 +213,7 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 								Open folder
 							</Button>
 						) : null}
-						<Button variant="destructive" size="sm" data-action="trash-empty" disabled={acting} onClick={() => setEmptying(true)}>
+						<Button variant="destructive" size="sm" data-action="trash-empty" className="h-auto min-h-7 max-w-full whitespace-normal wrap-anywhere" disabled={acting} onClick={() => setEmptying(true)}>
 							<Trash2Icon data-icon="inline-start" />
 							{emptyLabel}
 						</Button>
@@ -221,7 +222,7 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 			}
 		>
 			{error ? (
-				<p className="text-sm text-destructive">{error}</p>
+				<Failed error={error} />
 			) : !data ? (
 				<div className="flex flex-col gap-2">
 					<Skeleton className="h-12 w-full rounded-lg" />
@@ -236,21 +237,21 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 					</EmptyHeader>
 				</Empty>
 			) : (
-				<div className="flex flex-col gap-2.5">
+				<div className="@container/trash flex flex-col gap-2.5">
 					{agents.length > 1 ? (
 						<div className="flex flex-wrap items-center gap-1" data-slot="storage-trash-filter">
-							<Button variant={activeFilter === "all" ? "secondary" : "ghost"} size="xs" onClick={() => setFilter("all")}>
+							<Button variant="ghost" aria-pressed={activeFilter === "all"} size="xs" onClick={() => setFilter("all")}>
 								All ({items.length})
 							</Button>
 							{agents.map(([id, count]) => (
-								<Button key={id} variant={activeFilter === id ? "secondary" : "ghost"} size="xs" onClick={() => setFilter(id)}>
+								<Button key={id} variant="ghost" aria-pressed={activeFilter === id} size="xs" className="h-auto min-h-6 max-w-full whitespace-normal wrap-anywhere" onClick={() => setFilter(id)}>
 									{id} ({count})
 								</Button>
 							))}
 						</div>
 					) : null}
-					<div data-slot="storage-trash-browser" className="flex h-[460px] flex-col overflow-hidden rounded-lg border bg-background @xl/settings:flex-row">
-						<div className="flex max-h-48 w-full shrink-0 flex-col border-b @xl/settings:max-h-none @xl/settings:w-64 @xl/settings:border-r @xl/settings:border-b-0">
+					<div data-slot="storage-trash-browser" className="flex h-[460px] flex-col overflow-hidden rounded-lg border bg-background @2xl/trash:flex-row">
+						<div className="flex max-h-48 w-full shrink-0 flex-col border-b @2xl/trash:max-h-none @2xl/trash:w-64 @2xl/trash:border-r @2xl/trash:border-b-0">
 							<ScrollArea className="h-full">
 								<div className="flex flex-col divide-y divide-border/50">
 									{visible.map((item) => {
@@ -261,11 +262,12 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 												key={k}
 												type="button"
 												data-trash-item={`${item.agent}/${item.path}`}
+												data-action-row=""
 												aria-current={isSelected ? "true" : undefined}
 												onClick={() => setSelectedKey(k)}
 												className={cn(
-													"flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-muted/60",
-													isSelected && "bg-muted",
+													"flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors",
+													isSelected && "bg-select [--action-hover:var(--select)]",
 												)}
 											>
 												<span className="mt-0.5 shrink-0">

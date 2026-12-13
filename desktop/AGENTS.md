@@ -1,8 +1,13 @@
 # Working on pine's desktop app
 
-Before you change anything under `src/`, and when you review such a change, read the shadcn skill
-(`.agents/skills/shadcn/SKILL.md` and every file in its `rules/`), then `DESIGN.md`, and hold the
-change to both. The skill says how shadcn works; `DESIGN.md` says how pine holds to it.
+Before you change or review anything under `src/`, read the shadcn skill
+(`.agents/skills/shadcn/SKILL.md` and every file in its `rules/`), then [DESIGN.md](DESIGN.md).
+The skill explains shadcn. **DESIGN.md is the single source of truth for Pine's shared renderer.**
+
+Name the matching control and context before you edit. For a visible change, follow
+[Before approval](DESIGN.md#before-approval) and include the comparison in the review. If a story,
+an audit or a nearby screen disagrees, follow the guide and flag the mismatch. Record an approved
+exception in `DESIGN.md`, not here.
 
 @.agents/skills/shadcn/SKILL.md
 @DESIGN.md
@@ -16,8 +21,8 @@ Run `npm install` in `desktop/` once before running scripts directly in `desktop
 | `npm run desktop` (root) / `npm run dev` (here) | Build and open the Electron app (`dev` reloads on edit). On macOS, launches a locally signed `Pine` copy (`scripts/dev-electron.mjs`, cached in `node_modules/.cache/pine-dev`). |
 | `npm run check` | Type check (`tsc --noEmit`). |
 | `npm test` / `npm run test:unit` | Pure-Node unit and renderer-security tests (`test/*.test.ts`). No build, no Electron window, no browser (~5 s). Run after changing `desktop/`, `src/http.ts`, or `src/owner.ts`. |
-| `npm run dev:preview` / `dev:preview:home` | Page in a normal browser on a throwaway pine or `~/.pine` (never stops `~/.pine`'s daemon). |
-| `npm run storybook` | Component stories at port 6006 (`*.stories.tsx`; toolbar covers themes + 360/1280 widths). Update stories when changing `src/components/` outside `ui/`. |
+| `npm run dev:preview` / `dev:preview:home` | Use `dev:preview` for UI review. It runs a throwaway pine in a normal browser. `dev:preview:home` uses the owner's `~/.pine`, not a fixture. |
+| `npm run storybook` | Component stories at port 6006 (`*.stories.tsx`; toolbar covers themes + 360/1280 widths). For changes under `src/components/` outside `ui/`, update the story that exercises the part, including its host story when needed. |
 | `npm run desktop:pack` (root) + `node desktop/scripts/smoke.mjs` | Pack `Pine.app` / unpacked folder (`--dist` for AppImage/deb/NSIS) and run headless bundle verification (`node-pty`, `node-datachannel`, bundled Node & daemon, `codesign`). No Electron window, no Playwright. |
 
 ## Layout

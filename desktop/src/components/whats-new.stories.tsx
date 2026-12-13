@@ -33,7 +33,8 @@ const resolveMock = (url: string) => thumb(`PR #${/\/(\d+)\//.exec(url)?.[1] ?? 
 
 const meta = {
 	component: WhatsNewView,
-	decorators: [(Story) => <div className="@container/notab mx-auto w-full max-w-5xl bg-background p-6"><Story /></div>],
+	parameters: { layout: "fullscreen" },
+	decorators: [(Story) => <div className="@container/notab mx-auto w-full max-w-5xl bg-background text-sm"><div className="flex justify-center px-4 py-6 @lg/notab:px-8"><Story /></div></div>],
 	args: { release: SAMPLE, resolveImage: resolveMock, onDismiss: () => {}, onRestore: () => {}, onOpenUrl: () => {} },
 } satisfies Meta<typeof WhatsNewView>;
 export default meta;
@@ -84,8 +85,9 @@ export const BentoFull: Story = {};
 export const VersionSwitcher: Story = {
 	render: (args) => {
 		const [tag, setTag] = useState(HISTORY[0].tag);
+		const [dismissed, setDismissed] = useState(false);
 		const active = HISTORY.find((r) => r.tag === tag) ?? HISTORY[0];
-		return <WhatsNewView {...args} resolveImage={resolveAsync} release={active} releases={HISTORY} onSelectTag={setTag} />;
+		return <WhatsNewView {...args} resolveImage={resolveAsync} release={active} releases={HISTORY} onSelectTag={setTag} dismissed={dismissed} onDismiss={() => setDismissed(true)} onRestore={() => setDismissed(false)} />;
 	},
 };
 export const SingleHighlight: Story = { args: { release: { ...SAMPLE, highlights: SAMPLE.highlights.slice(0, 1), totalChanges: 4 } } };

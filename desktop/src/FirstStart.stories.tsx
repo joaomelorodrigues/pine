@@ -47,13 +47,13 @@ const bars = (upTo: number, size: string) => Array.from({ length: upTo + 1 }, (_
 const chromium = "Downloading Chromium 141.0.7390.37 (playwright build v1194) from https://cdn.playwright.dev/dbazure/download/playwright/builds/chromium/1194/chromium-mac-arm64.zip";
 const chromiumDone = [chromium, ...bars(10, "129.7 MiB"), "Chromium 141.0.7390.37 (playwright build v1194) downloaded to /Users/you/Library/Caches/ms-playwright/chromium-1194"];
 
-/** pine init at work: the example home was copied and the browser is asked for. Nothing to press. */
+/** Setup runs without a prompt. The log has its own controls, but Try again is only available after a failure. */
 export const SettingUp: Story = {
 	args: { running: true, lines: created },
 	play: async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
 		await expect(canvas.getByText("Setting up pine")).toBeInTheDocument();
-		await expect(canvas.queryAllByRole("button")).toHaveLength(0);
+		await expect(canvas.queryByRole("button", { name: "Try again" })).toBeNull();
 	},
 };
 

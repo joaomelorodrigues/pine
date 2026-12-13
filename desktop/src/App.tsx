@@ -2,17 +2,17 @@
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
 import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
-import { useMediaQuery } from "usehooks-ts";
+import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Field, FieldGroup } from "@/components/ui/field";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { type Layout, usePanelRef } from "react-resizable-panels";
-import { Component, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { Component, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
 import { api, bytesOf, type Notice } from "./api.ts";
@@ -58,6 +58,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { Pulse } from "@/components/pulse";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
+import { SideSheet } from "@/components/side-sheet";
 import { Printed } from "@/components/printed";
 
 // Pieces of the frame drawn the same in several places.
@@ -140,7 +141,7 @@ export function Gate() {
 	// its text wraps as text does, not balanced like the centred header's.
 	const machines = s.local ? null : (
 		<FieldGroup className="text-start text-pretty" data-slot="gate-machines">
-			<MachineList />
+			<MachineList gate />
 		</FieldGroup>
 	);
 	// The way back from the SSH view to pairing, above the header it changes, as a Settings page has its way back above its title:
@@ -172,6 +173,9 @@ export function Gate() {
 	// The sentence under the title follows the view shown, never the emptiness of the list (machines.ts).
 	const said = state.status === "error" ? noMachineSaid(state, s.machinesShown.view, s.pairFailed) : undefined;
 	const pairFirst = state.status === "error" && said === undefined && !s.prefs.hosts.length;
+	// Some bridges include the fingerprint in their explanation. Keep the exact message and mark that copy.
+	const fingerprintAt = key && said ? said.indexOf(key.fingerprint) : -1;
+	const fingerprint = key ? <code className="text-xs break-all select-text" data-slot="host-key-fingerprint">{key.fingerprint}</code> : null;
 	const [title, about, actions]: Screen = pairing
 		? [
 				pairing.title,
@@ -203,13 +207,12 @@ export function Gate() {
 					? [
 							state.kind === "no-node" ? "pine needs Node" : state.kind === "no-pine" ? "pine is not installed" : state.kind === "ssh" ? (host ? paired ? <>Could not reach {named}</> : <>Could not reach {named} over SSH</> : s.pairFailed ? "Pairing failed" : pairFirst ? `Pair this ${s.device} with your computer` : "Choose a machine") : host ? <>pine on {named} did not start</> : "pine did not start",
 							// No machine in use in the pairing view: the list's three lines say how, once.
-							said ?? "",
+							said && key && fingerprintAt >= 0 ? <>{said.slice(0, fingerprintAt)}{fingerprint}{said.slice(fingerprintAt + key.fingerprint.length)}</> : said,
 							<div key="b" className="flex w-full flex-col items-center gap-4">
-								{/* A host key met for the first time: its fingerprint, and the owner's yes to exactly that one. */}
-								{key ? <span className="font-mono text-xs break-all select-text" data-slot="host-key-fingerprint">{key.fingerprint}</span> : null}
+								{fingerprintAt < 0 ? fingerprint : null}
 								{/* Only a row with a button in it: an empty one would still take a gap above the machines. */}
 								{key || host || s.local || state.kind === "no-node" ? (
-									<div className="flex items-center gap-2">
+									<div className="flex flex-wrap items-center justify-center gap-2">
 										{key ? <Button data-slot="trust-host-key" onClick={() => void s.trustHostKey(key)}>Trust this key</Button> : null}
 										{host || s.local ? <Button variant={key ? "outline" : "default"} onClick={() => void bridge.retry()}>Try again</Button> : null}
 										{state.kind === "no-node" ? <Button variant="outline" onClick={() => void bridge.open("https://nodejs.org")}>nodejs.org</Button> : null}
@@ -264,6 +267,13 @@ export function Sidebar() {
 	const older = s.service.status === "ready" && s.service.olderThan ? s.service : undefined;
 	const { isMobile } = useSidebar();
 	const calling = s.activity();
+	const header = useRef<HTMLDivElement>(null);
+	const [compact, setCompact] = useState(true);
+	// A full hint needs 144px beside the 28px button, plus the tooltip gap.
+	useResizeObserver({ ref: header as React.RefObject<HTMLDivElement>, onResize: ({ width }) => setCompact((width ?? 0) < 180) });
+	// On a Mac the sheet has a free edge on the right. In a column, activity sits flush against Hide.
+	const hintRight = isMobile && s.platform === "darwin" && calling.length > 0;
+	const activity = <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} hintRight={hintRight} noDrag={!isMobile} />;
 	const { Body } = LENS_VIEW[s.lens];
 	const sideScroll = useRef<HTMLDivElement>(null);
 	const sideRestored = useRef(false);
@@ -332,9 +342,14 @@ export function Sidebar() {
 	// same button and key.
 	return (
 		<SidebarRoot collapsible={isMobile ? "offcanvas" : "none"} className="w-full min-w-0 bg-transparent text-sm">
-			<SidebarHeader className={cn("h-12 flex-none flex-row items-center gap-0.5 pt-2.5 pr-2 pb-1.5 pl-window-buttons", !isMobile && "[-webkit-app-region:drag]")}>
-				<SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} noDrag={!isMobile} />
-				<HoverTooltip><TooltipTrigger render={<SidebarTrigger size="icon" className={cn("flex-none", !isMobile && "[-webkit-app-region:no-drag]")} aria-label="Hide the sidebar" />} /><TooltipContent side="bottom">Hide the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>
+			<SidebarHeader ref={header} className={cn("h-12 flex-none flex-row items-center gap-0.5 pt-2.5 pr-2 pb-1.5 pl-window-buttons", !isMobile && "[-webkit-app-region:drag]")}>
+				{/* Focus Hide first when the sidebar opens as a sheet. */}
+				{!isMobile && activity}
+				<HoverTooltip disabled={calling.length > 0 && !hintRight}>
+					<TooltipTrigger render={<SidebarTrigger className={cn("flex-none", isMobile ? "order-last" : "[-webkit-app-region:no-drag]")} aria-label="Hide the sidebar" />} />
+					<TooltipContent side={hintRight ? "right" : "left"}>{hintRight || (!isMobile && compact) ? "Hide" : "Hide the sidebar"}<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent>
+				</HoverTooltip>
+				{isMobile && activity}
 			</SidebarHeader>
 			<SidebarHeader className="pt-0.5">
 				<LensHeader />
@@ -395,7 +410,7 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 				}}
 			>
 				{iconFor(host)}
-				<span className="truncate">{label}</span>
+				<span className="min-w-0 wrap-anywhere">{label}</span>
 			</DropdownMenuRadioItem>
 			{s.canOpenWindow ? (
 				<Button
@@ -405,7 +420,7 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 					data-host={host ?? "local"}
 					className="flex-none"
 					aria-label={`Open ${label} in new window`}
-					title="Open in new window"
+					title={`Open ${label} in new window`}
 					onClick={(e) => {
 						e.preventDefault();
 						e.stopPropagation();
@@ -650,10 +665,9 @@ function TabFace({ item }: { item: string }) {
  * A tab in a group's row: a tab of the window (a conversation, a task, the events, the settings) or one of the two
  * panes. Clicked, it comes to the front; dragged, it goes before or after another tab, into another group, or to an
  * edge of one, where it gets a group of its own. A conversation's tab can also go to another window, or out of every
- * window into one of its own.
+ * window into one of its own. For a drop past the last tab (`end`), the row draws the insertion mark.
  */
-/** `end`: a tab is dragged over the end of the row, and the last tab draws the line where it would land. */
-function DockTab({ item, row, index, end }: { item: string; row: string[]; index: number; end?: boolean }) {
+function DockTab({ item, row, index, end, grouped }: { item: string; row: string[]; index: number; end?: boolean; grouped: boolean }) {
 	const s = store;
 	const canHover = useCanHover();
 	const tab = s.tabOf(item);
@@ -663,14 +677,9 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 	// Where a dragged tab would land: before this one or after it, by the half of it the pointer is over.
 	const [over, setDrop] = useState<"before" | "after" | false>(false);
 	const drop = over || (end ? "after" : false);
-	const on = tab ? s.active === tab : false;
-	const front = !s.sheets && holder?.front === item;
+	const focused = holder && holder.id === s.focus && holder.front === item;
 	const kept = tab?.kind === "chat" && s.pins.has(tab.key);
-	// The tab brought to the front is scrolled into view when there are more tabs than the row shows.
-	const ref = useRef<HTMLButtonElement>(null);
-	useEffect(() => {
-		if (on || front) ref.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-	}, [on, front]);
+	const siblings = tab ? s.siblings(tab) : [];
 	if (!tab && !pane) return null;
 	const close = () => s.closeItem(item);
 	const act = (action: TabMenuAction) => {
@@ -681,7 +690,7 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 		if (action === "move-to-window") return void s.moveTabToNewWindow(tab);
 		s.closeTabs(action, tab);
 	};
-	const splits = !s.sheets && (holder?.items.length ?? 0) > 1;
+	const splits = grouped && (holder?.items.length ?? 0) > 1;
 	const hoverPreview = tab?.kind === "chat" && canHover;
 	// The least width is what the tab holds besides its name (the avatar, the gaps, the close button) and a few letters of the
 	// name: narrower, what does not shrink spills over the next tab. Past that, the row scrolls.
@@ -690,14 +699,13 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 		<TabMenu
 			pin={tab?.kind !== "chat" ? undefined : kept ? "unpin" : "pin"}
 			moveToWindow={tab?.kind === "chat" && typeof bridge.newWindow === "function"}
-			others={Boolean(tab) && s.siblings(tab).length > 1}
-			right={Boolean(tab) && index < row.length - 1}
+			others={siblings.length > 1}
+			right={siblings.length > 1 && siblings.at(-1) !== tab}
 			closeMany={Boolean(tab)}
 			split={splits}
 			onAction={act}
 			trigger={
 				<TabsTrigger
-					ref={ref}
 					value={item}
 					nativeButton={false}
 					render={<div />}
@@ -709,9 +717,15 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 					data-session={tab?.kind === "chat" ? tab.session : undefined}
 					data-kind={tab?.kind}
 					data-pinned={kept || undefined}
-					data-focus={on || undefined}
+					data-focus={focused || undefined}
 					data-drop={drop || undefined}
-					className={cn("group/tab max-w-55 min-w-28 flex-initial justify-start gap-2 px-1 after:hidden", drop && "before:absolute before:inset-y-1 before:w-1 before:rounded-full before:bg-primary", drop && (drop === "after" ? "before:-right-1" : "before:-left-1"))}
+					className={cn(
+						"group/tab flex-initial justify-start gap-2 px-1 after:hidden @max-xs/title:gap-1 @max-xs/title:px-0.5",
+						row.length === 1 ? "max-w-55 min-w-0" : "max-w-[min(13.75rem,var(--tab-limit,13.75rem))] min-w-[min(7rem,var(--tab-limit,7rem))]",
+						grouped && focused && s.dock.kind === "split" && "outline -outline-offset-1 outline-primary/60",
+						over && !end && "before:absolute before:inset-y-1 before:w-1 before:rounded-full before:bg-primary",
+						over && (over === "after" ? index === row.length - 1 ? "before:right-0" : "before:-right-1" : index === 0 ? "before:left-0" : "before:-left-1"),
+					)}
 					draggable
 					onDragStart={(e) => {
 						e.dataTransfer.setData(ownType(), item);
@@ -744,7 +758,7 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 					<TabFace item={item} />
 					{kept ? <StarIcon className="text-warn" /> : null}
 					{/* No stop of its own: a row of tabs is one stop, and ⌘W closes the tab in front. */}
-					<Button variant="ghost" size="icon-xs" tabIndex={-1} data-action="close" aria-label={pane ? `Close the ${pane === "code" ? "code panel" : "view"}` : "Close this tab"} className={cn("size-5", !on && !front && "opacity-0 group-hover/tab:opacity-100")} onClick={(e) => (e.stopPropagation(), close())}><XIcon className="size-3" /></Button>
+					<Button variant="ghost" size="icon-xs" tabIndex={-1} data-action="close" aria-label={pane ? `Close the ${pane === "code" ? "code panel" : "view"}` : "Close this tab"} className={cn(canHover && "invisible group-hover/tab:visible group-focus-visible/tab:visible group-aria-selected/tab:visible")} onClick={(e) => (e.stopPropagation(), close())}><XIcon className="size-3" /></Button>
 				</TabsTrigger>
 			}
 		/>
@@ -769,23 +783,23 @@ function WindowControls() {
 			</HoverTooltip>
 			<DropdownMenuContent align="end" className="w-fit min-w-52">
 				<DropdownMenuGroup>
-					<DropdownMenuItem data-window-menu="code" data-toggle="code" data-open={s.isOpen("code") || undefined} disabled={!s.codeTab} onClick={() => s.toggle("code")}>
+					<DropdownMenuCheckboxItem data-window-menu="code" data-toggle="code" checked={s.shown("code")} disabled={!s.codeTab} closeOnClick onCheckedChange={() => s.toggle("code")}>
 						<CodeXmlIcon />
 						Code panel
 						<DropdownMenuShortcut>{shortcut("⌥⌘B")}</DropdownMenuShortcut>
-					</DropdownMenuItem>
+					</DropdownMenuCheckboxItem>
 					{s.hasView ? (
-						<DropdownMenuItem data-window-menu="view" data-toggle="view" data-open={s.isOpen("view") || undefined} onClick={() => s.toggle("view")}>
+						<DropdownMenuCheckboxItem data-window-menu="view" data-toggle="view" checked={s.shown("view")} closeOnClick onCheckedChange={() => s.toggle("view")}>
 							<RadarIcon />
 							View
 							<DropdownMenuShortcut>{shortcut("⇧⌘O")}</DropdownMenuShortcut>
-						</DropdownMenuItem>
+						</DropdownMenuCheckboxItem>
 					) : null}
-					<DropdownMenuItem data-window-menu="attention" data-toggle="attention" data-open={s.attentionOpen || undefined} disabled={waiting} onClick={() => s.toggleAttention()}>
+					<DropdownMenuCheckboxItem data-window-menu="attention" data-toggle="attention" checked={s.attentionOpen} disabled={waiting} closeOnClick onCheckedChange={() => s.toggleAttention()}>
 						<BellIcon />
 						Attention
 						<DropdownMenuShortcut>{shortcut("⇧⌘N")}</DropdownMenuShortcut>
-					</DropdownMenuItem>
+					</DropdownMenuCheckboxItem>
 					<DropdownMenuItem data-window-menu="events" disabled={waiting} onClick={() => void s.openEvents()}>
 						<AudioLinesIcon />
 						Events
@@ -833,8 +847,9 @@ function WindowControls() {
 
 function NewConversationButton({ group, disabled, noDrag }: { group?: string; disabled?: boolean; noDrag?: boolean }) {
 	const s = store;
-	const with_ = s.agentInFront();
-	const say = with_ ? `New conversation with ${with_}` : "New conversation: choose an agent";
+	const front = group ? s.tabOf(dock.findGroup(s.dock, group)?.front) : s.active;
+	const agent = s.soleAgent()?.id ?? (front && (front.kind === "chat" || front.kind === "task") && s.agent(front.agent) ? front.agent : undefined);
+	const say = agent ? `New conversation with ${agent}` : "New conversation";
 	return <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" disabled={disabled} className={cn("shrink-0 text-muted-foreground", noDrag && "[-webkit-app-region:no-drag]")} onClick={() => (group && s.focusGroup(group), void s.newConversation())} aria-label={say} />}><PlusIcon /></TooltipTrigger><TooltipContent side="bottom">{say}<Kbd>{shortcut("⌘T")}</Kbd></TooltipContent></HoverTooltip>;
 }
 
@@ -891,22 +906,63 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
 	const s = useModel(store);
 	const [end, setEnd] = useState(false);
 	const dragging = s.dragging !== undefined || s.tabDragIn;
+	const strip = useRef<HTMLDivElement>(null);
+	const order = items.join(" ");
+	useLayoutEffect(() => {
+		const view = strip.current?.querySelector<HTMLElement>("[data-slot=scroll-area-viewport]");
+		const list = view?.querySelector<HTMLElement>("[role=tablist]");
+		if (!view || !list) return;
+		// A shortcut can change the selection without moving focus. Only a new keyboard focus should override it.
+		let keyboard: Element | undefined;
+		let lastScroll = view.scrollLeft;
+		const reveal = () => {
+			const bounds = view.getBoundingClientRect();
+			// Leave room for the edge fade, down to the list's own padding in the tightest strips.
+			const inset = Math.max(3, Math.min(8, (bounds.width - 96) / 2));
+			view.style.setProperty("--scroll-fade-size", `${inset}px`);
+			view.style.setProperty("--tab-limit", `${Math.max(96, bounds.width - 2 * inset)}px`);
+			const target = keyboard?.matches(":focus-visible") ? keyboard : list.querySelector('[role=tab][aria-selected="true"]');
+			if (!target) return;
+			const r = target.getBoundingClientRect();
+			if (r.right > bounds.right - inset) view.scrollLeft += Math.ceil(r.right - bounds.right + inset);
+			else if (r.left < bounds.left + inset) view.scrollLeft -= Math.ceil(bounds.left + inset - r.left);
+			lastScroll = view.scrollLeft;
+		};
+		reveal();
+		const observer = new ResizeObserver((entries) => {
+			if (entries.some((entry) => entry.target === view)) keyboard = undefined;
+			else if (view.scrollLeft !== lastScroll) return;
+			reveal();
+		});
+		observer.observe(view);
+		observer.observe(list);
+		// A pointer down on a nested Close must not move the target out from under the pointer.
+		const onFocus = (e: FocusEvent) => {
+			if (!(e.target instanceof Element && e.target.matches("[role=tab]:focus-visible"))) return;
+			keyboard = e.target;
+			reveal();
+		};
+		list.addEventListener("focusin", onFocus);
+		return () => {
+			observer.disconnect();
+			list.removeEventListener("focusin", onFocus);
+		};
+	}, [front, order]);
 	// The row and its end are one box, so that the end, which takes no room, takes no gap of the bar either.
 	return (
 		<div data-slot="tab-row" className={cn("flex min-w-0 items-center", noDrag && "[-webkit-app-region:no-drag]")}>
-			<ScrollArea className={cn("flex min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x", noDrag && "[-webkit-app-region:initial]")}>
-				<ScrollContent className="min-w-fit">
+			<ScrollArea ref={strip} className={cn("flex min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x", noDrag && "[-webkit-app-region:initial]")}>
+				<ScrollContent className={cn(items.length > 1 && "min-w-fit")}>
 					<Tabs value={front ?? null} onValueChange={(item) => typeof item === "string" && store.front(item)}>
-						<TabsList aria-label="Tabs" className="gap-1">
-							{items.map((item, i) => <DockTab key={item} item={item} row={items} index={i} end={end && i === items.length - 1} />)}
+						<TabsList aria-label="Tabs" className="max-w-full gap-1">
+							{items.map((item, i) => <DockTab key={item} item={item} row={items} index={i} grouped={Boolean(group)} end={end && i === items.length - 1} />)}
 						</TabsList>
 					</Tabs>
 				</ScrollContent>
 			</ScrollArea>
-			{/* The end of the row takes no room: while a tab is dragged it reaches over the gap and the new conversation's
-			button, and the last tab draws its own line after itself, so that one place shows one line. An empty row draws it here. */}
+			{/* Draw the insertion mark outside the scrolling clip, even if the final tab is offscreen. */}
 			{group ? <span data-slot="row-end" className="relative h-8 w-0 flex-none">{dragging ? <span
-				className={cn("absolute inset-y-0 left-0 z-10 w-10", end && !items.length && "before:absolute before:inset-y-1 before:left-1 before:w-1 before:rounded-full before:bg-primary")}
+				className={cn("absolute inset-y-0 left-0 z-10 w-10", end && "before:absolute before:inset-y-2 before:-left-1 before:w-1 before:rounded-full before:bg-primary")}
 				onDragOver={(e) => {
 					if (!tabDragKind(e)) return;
 					e.preventDefault();
@@ -925,7 +981,7 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
  * window's title bar there too: it moves the window, the one at the left carries the side bar's button (or makes room
  * for a Mac's window buttons), the one at the right the window's controls.
  */
-function GroupBar({ g, sides, column }: { g: dock.Group; sides: dock.Sides; column: boolean }) {
+function GroupBar({ g, sides, column, drawer, ref }: { g: dock.Group; sides: dock.Sides; column: boolean; drawer: boolean; ref?: React.Ref<HTMLElement> }) {
 	const s = useModel(store);
 	const items = g.items.filter((i) => !paneOf(i) || (paneOf(i) === "view" ? s.hasView : true));
 	const lead = sides.top && sides.left && !column;
@@ -937,12 +993,13 @@ function GroupBar({ g, sides, column }: { g: dock.Group; sides: dock.Sides; colu
 	// tab list's own 3px inside the other, room for its focus ring.
 	return (
 		<header
+			ref={ref}
 			data-slot="group-bar"
 			data-group={g.id}
-			className={cn("flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && !s.attentionOpen && "pr-window-controls")}
+			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
 		>
 			{lead ? <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip> : null}
-			{lead ? <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" noDrag /> : null}
+			{lead ? <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag /> : null}
 			{lead && s.connecting ? <ConnectingPill /> : null}
 			<TabRow items={items} group={g.id} front={g.front} noDrag={sides.top} />
 			{talks || !items.length ? (
@@ -966,7 +1023,7 @@ function GroupBar({ g, sides, column }: { g: dock.Group; sides: dock.Sides; colu
 }
 
 /** A narrow window's one row: the side bar's button, every tab of the window, and the window's controls. */
-export function TitleBar() {
+export function TitleBar({ ref }: { ref?: React.Ref<HTMLElement> }) {
 	const s = useModel(store);
 	// Drawn again when the window crosses the width where the panes become sheets: what the icons say depends on it.
 	useMediaQuery(ROOM);
@@ -975,9 +1032,10 @@ export function TitleBar() {
 	// This row runs to the window's edge, the pane's frame below stops `pr-1.5` short of it: the last control ends on that
 	// frame's edge, and the first tab starts the tab list's own 3px inside its other, as in a group's bar.
 	return (
-		<header className={cn("flex h-12 flex-none items-center gap-1 pt-2.5 pb-1.5 text-sm [-webkit-app-region:drag]", s.platform === "darwin" ? "pr-1.5" : "pr-window-controls", !column && "pl-window-buttons")}>
+		<header ref={ref} className={cn("@container/title flex h-12 flex-none items-center gap-1 pt-2.5 pb-1.5 text-sm [-webkit-app-region:drag]", s.platform === "darwin" ? "pr-1.5" : "pr-window-controls", !column && "pl-window-buttons")}>
 			{column ? null : <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>}
-			{column ? null : <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" noDrag />}
+			{/* When native window buttons take most of the bar, activity is still in the sidebar. */}
+			{column ? null : <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" className={s.tabs.length ? "@max-sm/title:hidden" : undefined} noDrag />}
 			{!column && s.connecting ? <ConnectingPill /> : null}
 			<TabRow items={s.ordered.map((t) => t.item)} front={s.active?.item} noDrag />
 			<div className="flex shrink-0 items-center">
@@ -1010,13 +1068,13 @@ class TabBoundary extends Component<{ what: string; close: () => void; children:
 		if (!error) return this.props.children;
 		return (
 			<PaneFrame>
-				<Empty>
+				<Empty className="min-h-0 justify-center-safe overflow-y-auto">
 					<EmptyHeader>
 						<EmptyMedia variant="icon">
 							<TriangleAlertIcon />
 						</EmptyMedia>
 						<EmptyTitle>Could not show that tab</EmptyTitle>
-						<EmptyDescription>{error.message || String(error)}</EmptyDescription>
+						<EmptyDescription className="select-text">{error.message || String(error)}</EmptyDescription>
 					</EmptyHeader>
 					<EmptyContent>
 						<Button variant="outline" size="sm" onClick={this.props.close}>
@@ -1105,13 +1163,10 @@ const GAP = 6;
 /** The page's root font size in pixels, which rem are of. */
 const rem = () => parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
 /**
- * The least a group is wide or tall, in pixels, however its edges are dragged or its tabs are moved: room for a
- * conversation's input and all its toolbar controls on one row at full icon size (420px - 32px padding - 2px border = 386px >= @sm).
- * A window too small for every group at that size makes them all smaller alike: the composer switches to compact icons
- * and wraps if pushed below @xs, so nothing is ever drawn past its edge.
+ * Preferred group width: room for the composer toolbar at full icon size (420px - 32px padding - 2px border = 386px >= @sm).
+ * Groups shrink together down to the compact width. Below that, DockArea shows one strip without changing the saved layout.
  */
 export const PANE_MIN = 420;
-const least = (): dock.Least => ({ row: (PANE_MIN / 16) * rem(), column: 10 * rem() });
 /** How tall a group's bar is (h-12 along the top of the window, h-9 elsewhere), in pixels at the page's root font size. */
 const barHeight = (top: boolean) => (top ? 3 : 2.25) * rem();
 
@@ -1146,6 +1201,7 @@ function Edge({ h, next }: { h: dock.Handle; next?: string }) {
 			role="separator"
 			tabIndex={0}
 			aria-orientation={row ? "vertical" : "horizontal"}
+			aria-valuenow={Math.round(100 * h.sizes.slice(0, h.index + 1).reduce((sum, size) => sum + size, 0))}
 			onKeyDown={(e) => {
 				const step = e.shiftKey ? 100 : 20;
 				const keys: Record<string, number> = row ? { ArrowLeft: -step, ArrowRight: step } : { ArrowUp: -step, ArrowDown: step };
@@ -1154,7 +1210,7 @@ function Edge({ h, next }: { h: dock.Handle; next?: string }) {
 				by(keys[e.key]);
 			}}
 			title="Drag to resize the groups"
-			className={cn("absolute z-10 touch-none rounded-full after:absolute after:rounded-full after:bg-ring/0 after:transition-colors hover:after:bg-ring/50 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden", row ? "cursor-col-resize after:inset-y-2 after:left-1/2 after:w-0.5 after:-translate-x-1/2" : "cursor-row-resize after:inset-x-2 after:top-1/2 after:h-0.5 after:-translate-y-1/2")}
+			className={cn("absolute z-10 touch-none rounded-full after:absolute after:rounded-full after:bg-ring/0 after:transition-colors hover:after:bg-ring/50 active:after:bg-ring focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden", row ? "cursor-col-resize after:inset-y-2 after:left-1/2 after:w-0.5 after:-translate-x-1/2" : "cursor-row-resize after:inset-x-2 after:top-1/2 after:h-0.5 after:-translate-y-1/2")}
 			style={{ left: h.rect.x, top: h.rect.y, width: h.rect.width, height: h.rect.height }}
 			onPointerDown={(e) => {
 				if (e.button !== 0 || drag.current) return;
@@ -1185,7 +1241,6 @@ function DockArea({ column }: { column: boolean }) {
 	const s = useModel(store);
 	// Drawn again when the window crosses the width where the groups give way to one tab at a time and the panes to sheets (`store.sheets`).
 	useMediaQuery(ROOM);
-	const sheets = s.sheets;
 	const [room, setRoom] = useState<{ width: number; height: number }>();
 	// A ref of a callback that stays the same, so that the room is observed once, from when it is there.
 	// Seeding from `getBoundingClientRect` keeps `room` ready even if the window starts narrow and widens before ResizeObserver fires.
@@ -1198,12 +1253,40 @@ function DockArea({ column }: { column: boolean }) {
 		observer.observe(el);
 		return () => observer.disconnect();
 	}, []);
-	const dragging = !sheets && (s.dragging !== undefined || s.tabDragIn);
-	// With no tab open the window says so, whatever panes were open: they come back with the next tab.
+	// The right inset changes with native caption buttons and fullscreen. Read it from the bar
+	// in either layout so switching to one strip doesn't lose the measurement that put us there.
+	const [caption, setCaption] = useState(0);
+	const measureBar = useCallback((bar: HTMLElement | null) => {
+		if (!bar) return;
+		const update = () => setCaption(parseFloat(getComputedStyle(bar).paddingRight));
+		update();
+		const observer = new ResizeObserver(update);
+		observer.observe(bar);
+		return () => observer.disconnect();
+	}, []);
+	// Measure before Attention takes its share. Measuring the smaller dock instead would make the
+	// drawer alternate between sheet and column. Never rewrite the saved tree for a smaller window.
 	const tree = s.tabs.length ? s.dock : NONE;
 	const groups = dock.groupsOf(tree);
-	const area = !sheets && room ? { x: column ? 0 : GAP, y: 0, width: room.width - GAP - (column ? 0 : GAP), height: room.height - GAP } : undefined;
-	const at = area ? dock.layout(tree, area, GAP, least()) : undefined;
+	const gutter = column ? GAP : GAP * 2;
+	// Leave a compact composer and readable transcript under each bar, even in a stack.
+	const unit = rem();
+	const compact = { row: 22 * unit, column: 18 * unit + barHeight(true) };
+	const needed = dock.leastOf(tree, "row", compact, GAP) + gutter;
+	const drawerWidth = Math.min(28 * unit, window.innerWidth * 0.44);
+	const single = s.sheets || Boolean(room && tree.kind === "split" && (room.width < needed || room.height - GAP < dock.leastOf(tree, "column", compact, GAP)));
+	const overlay = single || !room || room.width - drawerWidth < needed;
+	const drawer = s.attentionOpen && !overlay ? drawerWidth : 0;
+	const area = !single && room ? { x: column ? 0 : GAP, y: 0, width: room.width - gutter - drawer, height: room.height - GAP } : undefined;
+	const at = area ? dock.layout(tree, area, GAP, { row: (PANE_MIN / 16) * unit, column: compact.column }) : undefined;
+	// The last bar also needs the window commands, drag space and (for chats) the picker and Plus.
+	const sheets = single || Boolean(at && !drawer && tree.kind === "split" && groups.some((g) => {
+		const sides = at.sides.get(g.id)!;
+		if (!sides.top || !sides.right) return false;
+		const talks = g.items.some((item) => !paneOf(item));
+		return at.groups.get(g.id)!.width - caption < (talks ? 18 : 15) * unit;
+	}));
+	const dragging = !sheets && (s.dragging !== undefined || s.tabDragIn);
 	/** Where a group's body lies: under its bar. */
 	const bodyOf = (id: string): dock.Rect | undefined => {
 		const r = at?.groups.get(id);
@@ -1221,21 +1304,23 @@ function DockArea({ column }: { column: boolean }) {
 		: at
 			? shown.map(({ g, item }) => ({ key: item ?? g.id, item, g, rect: bodyOf(g.id)! }))
 			: [];
-	return (
+	const panes = sheets ? (Object.keys(PANE) as Beside[]).filter((which) => s.shown(which)) : [];
+	const pane = panes.find((which) => dock.groupHolding(tree, PANE[which])?.id === s.focus) ?? panes[0];
+	const content = (
 		<div
-			ref={measure}
 			data-slot={sheets ? undefined : "dock"}
 			data-dropping={dragging || undefined}
 			className={sheets ? "flex min-h-0 min-w-0 flex-1 flex-col" : "relative min-h-0 min-w-0 flex-1"}
 		>
 			{sheets ? (
-				<TitleBar />
+				<TitleBar ref={measureBar} />
 			) : at ? (
 				byId.map((g) => {
 					const r = at.groups.get(g.id)!;
+					const sides = at.sides.get(g.id)!;
 					return (
 						<div key={g.id} className="absolute flex flex-col" style={{ left: r.x, top: r.y, width: r.width }}>
-							<GroupBar g={g} sides={at.sides.get(g.id)!} column={column} />
+							<GroupBar g={g} sides={sides} column={column} drawer={drawer > 0} ref={sides.top && sides.right && !drawer ? measureBar : undefined} />
 						</div>
 					);
 				})
@@ -1260,10 +1345,13 @@ function DockArea({ column }: { column: boolean }) {
 				</div>
 			))}
 			{sheets ? (
-				<>
-					{s.shown("code") ? <Body item={PANE.code} /> : null}
-					{s.shown("view") ? <ViewAside /> : null}
-				</>
+				// Below ROOM each panel supplies its own sheet. A squeezed wide window still has
+				// docked panels, so keep their tabs and Close controls together in one sheet.
+				!pane ? null : s.sheets ? <Body item={PANE[pane]} /> : (
+					<SideSheet slot="pane-sheet" sheet title={tabLabel(PANE[pane])} onClose={() => s.close(pane)} bar={<TabRow items={panes.map((which) => PANE[which])} front={PANE[pane]} />}>
+						<Body item={PANE[pane]} />
+					</SideSheet>
+				)
 			) : at ? (
 				<>
 					{at.handles.map((h) => {
@@ -1274,6 +1362,12 @@ function DockArea({ column }: { column: boolean }) {
 					{dragging ? byId.map((g) => <DropZones key={g.id} group={g.id} rect={bodyOf(g.id)!} sides={at.sides.get(g.id)!} area={area!} />) : null}
 				</>
 			) : null}
+		</div>
+	);
+	return (
+		<div ref={measure} className="flex min-h-0 min-w-0 flex-1">
+			{content}
+			<AttentionDrawer sheet={overlay} />
 		</div>
 	);
 }
@@ -1299,7 +1393,7 @@ function NoTab() {
 		<div
 			data-slot="no-tab"
 			data-drop={drop || undefined}
-			className="@container/notab flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-xl px-4 py-6 @lg/notab:px-8 data-[drop]:bg-accent"
+			className="@container/notab flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-xl py-6 data-[drop]:bg-primary/15 data-[drop]:ring-2 data-[drop]:ring-primary/60 data-[drop]:ring-inset"
 			onDragOver={(e) => {
 				if (tabDragKind(e) !== "other") return;
 				e.preventDefault();
@@ -1314,16 +1408,16 @@ function NoTab() {
 				void s.dropTab({ group: dock.groupsOf(s.dock)[0].id });
 			}}
 		>
-			<div className="my-auto flex w-full flex-col items-center gap-6">
+			<div className="my-auto flex w-full flex-col items-center gap-6 px-4 @lg/notab:px-8">
 				<Empty className="flex-none p-0">
 					<EmptyHeader>
 						<EmptyMedia variant="icon"><MessageSquareIcon /></EmptyMedia>
 						<EmptyTitle>No tab is open</EmptyTitle>
 						<EmptyDescription>Open something from the sidebar, or start something new.</EmptyDescription>
 					</EmptyHeader>
-					<EmptyContent className="flex-row justify-center">
+					<EmptyContent className="flex-row flex-wrap justify-center">
 						<ButtonGroup>
-							<Button onClick={() => void s.newConversation()}>New conversation<Kbd>{shortcut("⌘T")}</Kbd></Button>
+							<Button onClick={() => void s.newConversation()}>New conversation<Kbd className="hidden @xs/notab:inline-flex">{shortcut("⌘T")}</Kbd></Button>
 							<DropdownMenu>
 								<DropdownMenuTrigger render={<Button size="icon" data-action="new-more" aria-label="Start work or an automation" />}>
 									<ChevronDownIcon />
@@ -1341,7 +1435,7 @@ function NoTab() {
 								</DropdownMenuContent>
 							</DropdownMenu>
 						</ButtonGroup>
-						{main ? <Button variant="outline" data-action="open-main" onClick={() => void s.openTab(main.id, "main")}>Open {main.id}</Button> : null}
+						{main ? <Button variant="outline" data-action="open-main" className="max-w-full" onClick={() => void s.openTab(main.id, "main")}><span className="truncate">Open {main.id}</span></Button> : null}
 					</EmptyContent>
 				</Empty>
 				<WhatsNew />
@@ -1432,13 +1526,13 @@ function UpdateAsk() {
 	}[u.phase];
 	return (
 		<Dialog open onOpenChange={(open) => open || close()}>
-			<DialogContent showCloseButton={false} className="sm:max-w-lg" data-dialog="update" data-update={u.phase} data-version={u.version}>
+			<DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto wrap-anywhere sm:max-w-lg" data-dialog="update" data-update={u.phase} data-version={u.version}>
 				<DialogHeader>
 					<DialogTitle>{title}</DialogTitle>
 					{u.phase === "link" && u.reason ? <DialogDescription className="select-text">{u.reason}</DialogDescription> : null}
 					<DialogDescription className="select-text">{text} Your pine home, with your agents, conversations and settings, stays as it is.</DialogDescription>
 				</DialogHeader>
-				{u.phase === "link" ? <p className="cursor-auto font-mono text-xs text-faint select-text">{u.url}</p> : null}
+				{u.phase === "link" ? <p className="cursor-auto font-mono text-xs text-muted-foreground select-text">{u.url}</p> : null}
 				<DialogFooter>
 					<Button variant="outline" data-action="close" onClick={close}>{u.phase === "link" || u.phase === "ready" ? "Not now" : "Close"}</Button>
 					{u.phase === "link" ? <Button data-action="release-page" onClick={() => (void bridge.open(u.url), close())}><ExternalLinkIcon data-icon="inline-start" />Open the release page</Button> : null}
@@ -1459,7 +1553,7 @@ function HomeScreenTip() {
 	const close = () => ((s.homeScreen = false), s.touch());
 	return (
 		<Dialog open onOpenChange={(open) => open || close()}>
-			<DialogContent showCloseButton={false} className="sm:max-w-lg" data-slot="home-screen-tip">
+			<DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto wrap-anywhere sm:max-w-lg" data-slot="home-screen-tip">
 				<DialogHeader>
 					<DialogTitle>Add Pine to your home screen</DialogTitle>
 					<DialogDescription className="select-text">In your browser's menu, choose Add to Home screen. Pine then opens like an app and connects to {s.service.host ? s.nameOf(s.service.host) : "your computer"} automatically. It keeps this browser's key, so you do not have to pair again.</DialogDescription>
@@ -1484,13 +1578,13 @@ function StartNotice({ notice }: { notice: Notice }) {
 	const later = () => void s.noticeLater(notice.id);
 	return (
 		<Dialog open onOpenChange={(open) => open || busy || later()}>
-			<DialogContent showCloseButton={false} className="sm:max-w-xl" data-dialog="notice" data-notice={notice.id} data-kind={notice.kind}>
-				<DialogHeader>
+			<DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto wrap-anywhere sm:max-w-xl" data-dialog="notice" data-notice={notice.id} data-kind={notice.kind}>
+				<DialogHeader className="shrink-0">
 					<DialogTitle>{notice.title}</DialogTitle>
 					<DialogDescription className="select-text">{notice.text}</DialogDescription>
 				</DialogHeader>
-				{busy && s.initLines.length ? <Printed sm text={s.initLines.slice(-12).join("\n")} /> : null}
-				<DialogFooter>
+				{busy && s.initLines.length ? <Printed sm className="min-h-16" text={s.initLines.slice(-12).join("\n")} /> : null}
+				<DialogFooter className="shrink-0">
 					<Button variant="outline" data-action="later" disabled={busy} onClick={later}>{notice.kind === "news" ? "Got it" : "Not now"}</Button>
 					{notice.action ? (
 						<Button data-action="act" disabled={busy} onClick={() => void s.noticeAct(notice.id)}>
@@ -1654,15 +1748,12 @@ export function App() {
 								<ResizablePanel id="sidebar-panel" className="flex" panelRef={side} defaultSize={Math.min(SIDE_MAX, Math.max(SIDE_MIN, store.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)))} minSize={SIDE_MIN} maxSize={SIDE_MAX} groupResizeBehavior="preserve-pixel-size">
 									<Sidebar />
 								</ResizablePanel>
-								<ResizableHandle className="bg-transparent" disableDoubleClick onDoubleClick={() => (side.current?.resize(SIDE_WIDTH), store.setPanelWidth("sidebar", SIDE_WIDTH), typeof bridge.windowLayout !== "function" && localStorage.setItem(SIDE_KEY, String(SIDE_WIDTH)))} title="Drag to resize the sidebar" />
+								<ResizableHandle className="bg-transparent before:absolute before:inset-y-2 before:right-0 before:w-0.5 before:rounded-full before:transition-colors data-[separator=hover]:before:bg-ring/50 data-[separator=active]:before:bg-ring" disableDoubleClick onDoubleClick={() => (side.current?.resize(SIDE_WIDTH), store.setPanelWidth("sidebar", SIDE_WIDTH), typeof bridge.windowLayout !== "function" && localStorage.setItem(SIDE_KEY, String(SIDE_WIDTH)))} title="Drag to resize the sidebar" />
 							</>
 						) : null}
 						<ResizablePanel id="main" className="flex" minSize={MAIN_MIN}>
-							<div className="flex min-h-0 min-w-0 flex-1 flex-col">
-								<SidebarSignals />
-								<DockArea column={column} />
-							</div>
-							<AttentionDrawer />
+							<SidebarSignals />
+							<DockArea column={column} />
 						</ResizablePanel>
 					</ResizablePanelGroup>
 				</SidebarProvider>

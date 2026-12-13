@@ -1,4 +1,5 @@
 import { type ReactElement, type ReactNode, useId } from "react";
+import { CheckIcon } from "lucide-react";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
@@ -41,9 +42,9 @@ export function SectionColorPicker({
 			<PopoverTrigger render={trigger} nativeButton={nativeButton}>
 				{children}
 			</PopoverTrigger>
-			<PopoverContent align="start" className="w-auto" data-slot="section-color-picker">
+			<PopoverContent align="start" className="w-auto max-w-(--available-width)" data-slot="section-color-picker">
 				<PopoverHeader>
-					<PopoverTitle>Color of {label}</PopoverTitle>
+					<PopoverTitle className="wrap-anywhere">Color of {label}</PopoverTitle>
 					<PopoverDescription>Tints this section in the sidebar. Vivid picks are softened to stay readable.</PopoverDescription>
 				</PopoverHeader>
 				<ToggleGroup
@@ -51,13 +52,14 @@ export function SectionColorPicker({
 					variant="outline"
 					size="sm"
 					spacing={1}
-					className="flex-wrap"
+					className="max-w-full flex-wrap"
 					value={[choice]}
 					onValueChange={(v) => v[0] && v[0] !== "other" && onChange(v[0] === "none" ? undefined : v[0])}
 				>
 					<ToggleGroupItem value="none" data-color="none">None</ToggleGroupItem>
 					{SECTION_COLORS.map((c) => (
-						<ToggleGroupItem key={c.hex} value={c.hex} data-color={c.hex} aria-label={c.name} title={c.name}>
+						<ToggleGroupItem key={c.hex} className="relative" value={c.hex} data-color={c.hex} aria-label={c.name} title={c.name}>
+							{choice === c.hex ? <CheckIcon aria-hidden className="absolute top-0.5 right-0 size-2.5" /> : null}
 							<span aria-hidden className="size-3.5 rounded-full border border-border/50" style={{ backgroundColor: c.hex }} />
 						</ToggleGroupItem>
 					))}
@@ -68,7 +70,7 @@ export function SectionColorPicker({
 						id={`${field}-other`}
 						name="section-color"
 						type="color"
-						className="w-10 p-0.5"
+						className="w-10 shrink-0 p-0.5"
 						value={safe ?? "#808080"}
 						onChange={(e) => onChange(clampSectionColor(e.target.value))}
 					/>

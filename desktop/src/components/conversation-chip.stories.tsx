@@ -24,6 +24,11 @@ export const InComposer: Story = {
 	},
 };
 
+export const Narrow: Story = {
+	args: { reference: { ...ref, title: "northboundStationSurvey".repeat(4) }, onOpen: fn(), onRemove: fn() },
+	decorators: [(Story) => <div className="w-56"><Story /></div>],
+};
+
 /** In a sent message: no remove button, hover preview card. */
 export const Sent: Story = {
 	args: {

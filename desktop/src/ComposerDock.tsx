@@ -1,4 +1,5 @@
 import { cn } from "cn";
+import { useLayoutEffect, useRef } from "react";
 import {
 	ChevronDownIcon,
 	ChevronRightIcon,
@@ -64,6 +65,16 @@ function approvalRowLabel(req: Approval): string {
 		return `Secret needed: ${names}`;
 	}
 	return oneLine(approvalHeadline(req));
+}
+
+function ApprovalMarks({ req }: { req: Approval }) {
+	return (
+		<>
+			<Badge variant="secondary" className="h-auto min-h-5 max-w-full py-0 whitespace-normal wrap-anywhere">{req.tool}</Badge>
+			{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
+			{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
+		</>
+	);
 }
 
 /** Short muted preview shown on a collapsed rail row when the row is not expanded. */
@@ -153,6 +164,18 @@ export function ComposerRailView({
 	onDraftChange?: (task: number, picked: number[][], typed: (string | undefined)[], step: number) => void;
 	onSendQuestions?: (text: string) => void;
 }) {
+	const list = useRef<HTMLDivElement>(null);
+	// Reveal a newly expanded request without moving the transcript or taking focus from its fields.
+	useLayoutEffect(() => {
+		const rail = list.current?.closest<HTMLElement>("[data-slot=scroll-area-viewport]");
+		const row = list.current?.querySelector("[data-rail-item][data-open]");
+		if (!rail || !row) return;
+		const bounds = rail.getBoundingClientRect();
+		const { top, bottom } = row.getBoundingClientRect();
+		if (top < bounds.top) rail.scrollTop += top - bounds.top;
+		else if (bottom > bounds.bottom) rail.scrollTop += Math.min(top - bounds.top, bottom - bounds.bottom);
+	}, [expandedId, folded, items.length, showAll]);
+
 	if (!items.length) return null;
 
 	// ---- 1. Folded into a single compact summary bar ------------------------------------------------
@@ -194,7 +217,7 @@ export function ComposerRailView({
 				size="xs"
 				data-slot="composer-rail-folded"
 				aria-expanded={false}
-				className="flex-nowrap cursor-pointer bg-card text-left hover:bg-muted/50"
+				className="shrink-0 flex-nowrap cursor-pointer bg-card text-left"
 				render={<button type="button" onClick={() => onFold(false)} />}
 			>
 				<ItemMedia variant="icon" className={isToken ? "text-destructive" : "text-warn"}>
@@ -207,9 +230,7 @@ export function ComposerRailView({
 								{items.length}
 							</Badge>
 						) : first.req ? (
-							<Badge variant="secondary" className="shrink-0">
-								{first.req.tool}
-							</Badge>
+							<Badge variant="secondary" className="max-w-1/2"><span className="truncate">{first.req.tool}</span></Badge>
 						) : null}
 						<span className="min-w-0 truncate">{title}</span>
 					</ItemTitle>
@@ -230,7 +251,7 @@ export function ComposerRailView({
 			const q = only.questions;
 			const start = q.draft && q.draft.item >= 0 && q.draft.item < q.asked.length ? q.draft.item : 0;
 			return (
-				<Card size="sm" data-slot="composer-question" className="min-h-0">
+				<Card size="sm" data-slot="composer-question" className="shrink-0">
 					<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
 						<ScrollContent>
 							<CardContent>
@@ -267,7 +288,7 @@ export function ComposerRailView({
 			const req = only.req;
 			const options = (req.choices ?? []).map((label) => ({ label }));
 			return (
-				<Card size="sm" data-slot="composer-question" className="min-h-0">
+				<Card size="sm" data-slot="composer-question" className="shrink-0">
 					<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
 						<ScrollContent>
 							<CardContent>
@@ -291,29 +312,19 @@ export function ComposerRailView({
 			const req = only.req;
 			const isToken = only.kind === "token";
 			return (
-				<Card size="sm" data-slot="composer-approval" data-tool={req.tool} className="min-h-0 gap-0 overflow-hidden py-0 select-text">
+				<Card size="sm" data-slot="composer-approval" data-tool={req.tool} className="shrink-0 gap-0 py-0 select-text">
 					<div className="flex items-center gap-2 px-3 py-2">
 						{isToken ? (
 							<KeyRoundIcon className="size-3.5 shrink-0 text-destructive" />
 						) : (
 							<TriangleAlertIcon className="size-3.5 shrink-0 text-warn" />
 						)}
-						<span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-							{approvalRowLabel(req)}
-						</span>
-						<Badge variant="secondary" className="shrink-0">
-							{req.tool}
-						</Badge>
-						{req.critical ? (
-							<Badge variant="destructive" className="shrink-0" data-mark="critical">
-								critical
-							</Badge>
-						) : null}
-						{req.tainted ? (
-							<Badge variant="destructive" className="shrink-0" data-mark="tainted">
-								after outside content
-							</Badge>
-						) : null}
+						<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+							<span className="min-w-0 flex-[1_1_10rem] truncate text-xs font-medium text-foreground">
+								{approvalRowLabel(req)}
+							</span>
+							<ApprovalMarks req={req} />
+						</div>
 						<FoldButton label={isToken ? "Hide secret input" : "Hide approval"} onClick={() => onFold(true)} />
 					</div>
 					<Separator />
@@ -333,8 +344,8 @@ export function ComposerRailView({
 	const hiddenCount = items.length - visible.length;
 
 	return (
-		<Card size="sm" data-slot="composer-rail" className="min-h-0 gap-0 overflow-hidden py-0 select-text">
-			<div className="flex items-center justify-between gap-2 border-b bg-muted/40 px-3 py-1.5">
+		<Card size="sm" data-slot="composer-rail" className="max-h-[clamp(17rem,100dvh-22rem,36rem)] shrink-0 gap-0 py-0 select-text">
+			<div className="flex shrink-0 items-center justify-between gap-2 border-b bg-muted/40 px-3 py-1.5">
 				<div className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
 					<TriangleAlertIcon className="size-3.5 shrink-0 text-warn" />
 					<span className="truncate">Needs your input</span>
@@ -348,8 +359,8 @@ export function ComposerRailView({
 				</Button>
 			</div>
 
-			<div role="list" className="flex flex-col divide-y">
-				{visible.map((entry) => {
+			<ScrollArea className="flex min-h-0 flex-col">
+				<ScrollContent ref={list} role="list" className="divide-y">{visible.map((entry) => {
 					const isOpen = expandedId === entry.id;
 					const isQ = entry.kind === "questions" && entry.questions;
 					const isChoice = entry.kind === "choice" && entry.req;
@@ -386,56 +397,34 @@ export function ComposerRailView({
 								type="button"
 								aria-expanded={isOpen}
 								onClick={() => onToggleRow(entry.id)}
+								data-action-row
 								className={cn(
-									"flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-muted/50",
+									"flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors",
 									isOpen && "bg-muted/30 font-medium",
 								)}
 							>
 								<KindDot kind={entry.kind} />
-								<span className={cn("truncate text-foreground", isOpen ? "min-w-0 flex-1" : "max-w-[48%] shrink-0")}>
-									{label}
-								</span>
-								{isQ && q ? (
-									qDrafted > 0 ? (
-										<Badge variant="secondary" className="shrink-0 tabular-nums">
-											{qDrafted}/{q.asked.length} drafted
-										</Badge>
-									) : (
-										<Badge variant="secondary" className="shrink-0 tabular-nums">
-											{q.asked.length === 1 ? q.asked[0]?.header || "1 question" : `${q.asked.length} questions`}
-										</Badge>
-									)
-								) : isChoice ? (
-									<Badge variant="secondary" className="shrink-0">
-										choice
-									</Badge>
-								) : req ? (
-									<>
-										<Badge variant="secondary" className="shrink-0">
-											{req.tool}
-										</Badge>
-										{req.critical ? (
-											<Badge variant="destructive" className="shrink-0" data-mark="critical">
-												critical
-											</Badge>
-										) : null}
-										{req.tainted ? (
-											<Badge variant="destructive" className="shrink-0" data-mark="tainted">
-												after outside content
-											</Badge>
-										) : null}
-									</>
-								) : null}
-								{!isOpen && preview ? (
-									<span
-										className={cn(
-											"min-w-0 flex-1 truncate text-muted-foreground",
-											entry.kind === "approval" && "font-mono text-[11px]",
-										)}
-									>
-										{preview}
+								<span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+									<span className={cn("min-w-0 truncate text-foreground", isOpen ? "flex-[1_1_8rem]" : "max-w-1/2")}>
+										{label}
 									</span>
-								) : null}
+									{isQ && q ? (
+										<Badge variant="secondary" className="max-w-full tabular-nums">
+											<span className="truncate">
+												{qDrafted > 0 ? `${qDrafted}/${q.asked.length} drafted` : q.asked.length === 1 ? q.asked[0]?.header || "1 question" : `${q.asked.length} questions`}
+											</span>
+										</Badge>
+									) : isChoice ? (
+										<Badge variant="secondary">choice</Badge>
+									) : req ? <ApprovalMarks req={req} /> : null}
+									{!isOpen && preview ? (
+										<span className="@container/preview min-w-0 flex-1">
+											<span className={cn("block truncate text-muted-foreground @max-[4rem]/preview:hidden", entry.kind === "approval" && "font-mono text-[11px]")}>
+												{preview}
+											</span>
+										</span>
+									) : null}
+								</span>
 								{isOpen ? (
 									<ChevronDownIcon className="ms-auto size-3.5 shrink-0 text-muted-foreground" />
 								) : (
@@ -493,15 +482,17 @@ export function ComposerRailView({
 							) : null}
 						</div>
 					);
-				})}
-			</div>
+				})}</ScrollContent>
+			</ScrollArea>
 
 			{items.length > MAX_VISIBLE_ROWS ? (
 				<button
 					type="button"
 					data-action="toggle-overflow"
+					data-action-row
+					aria-expanded={showAll}
 					onClick={() => onShowAll(!showAll)}
-					className="flex w-full items-center justify-between border-t bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+					className="flex w-full shrink-0 items-center justify-between border-t bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
 				>
 					<span>
 						{hiddenCount > 0

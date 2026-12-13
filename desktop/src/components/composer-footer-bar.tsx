@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { ModelEffortPicker } from "@/components/model-effort-picker";
+import { FooterTooltip, ModelEffortPicker } from "@/components/model-effort-picker";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { api, type WorktreeInfo } from "../api.ts";
 import { bridge } from "../bridge.ts";
@@ -23,7 +23,7 @@ import { type DraftLoop, store, type Tab, useModel, useSignal } from "../model.t
 import { baseName, MODES, tilde } from "../text.ts";
 import { type WorktreeAction, worktreeActions, worktreeSafeToDiscard, worktreeSummary } from "../worktree-actions.ts";
 
-const BRANCH_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-52");
+const BRANCH_LIST_CLASS = cn(SCROLL_LIST_CLASS, "flex min-h-0 flex-col");
 
 const MODE_SHORT: Record<string, string> = {
 	auto: "Works freely; asks before risky actions.",
@@ -62,8 +62,8 @@ export function DraftLoopStripView({
 			>
 				<Icon />
 				<AlertTitle>{title}</AlertTitle>
-				<AlertDescription className="col-start-2">{about}</AlertDescription>
-				<AlertAction className="static col-start-3 row-span-2 row-start-1 flex items-center gap-1 self-center @max-lg/loop:col-span-full @max-lg/loop:col-start-1 @max-lg/loop:row-span-1 @max-lg/loop:row-start-3 @max-lg/loop:mt-1 @max-lg/loop:justify-between">
+				<AlertDescription className="col-start-2 wrap-anywhere">{about}</AlertDescription>
+				<AlertAction className="static col-start-3 row-span-2 row-start-1 flex items-center gap-1 self-center @max-lg/loop:col-span-full @max-lg/loop:col-start-1 @max-lg/loop:row-span-1 @max-lg/loop:row-start-3 @max-lg/loop:pt-1 @max-lg/loop:justify-between">
 					<ToggleGroup
 						size="sm"
 						spacing={0}
@@ -129,7 +129,7 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 					<ClipboardListIcon />
 				</ItemMedia>
 				<ItemContent className="min-w-0">
-					<ItemDescription className="truncate">{`Posts to ${tab.agent}'s main board · switch agent above or pick Goal / Swarm`}</ItemDescription>
+					<ItemDescription className="line-clamp-none wrap-anywhere">{`Posts to ${tab.agent}'s main board · switch agent above or pick Goal / Swarm`}</ItemDescription>
 				</ItemContent>
 			</Item>
 		);
@@ -209,7 +209,7 @@ function FooterTrigger({
 	className?: string;
 } & Omit<ComponentProps<typeof Button>, "variant" | "size" | "children">) {
 	return (
-		<HoverTooltip disabled={open}>
+		<FooterTooltip menuOpen={open} tip={tip}>
 			<TooltipTrigger render={<Trigger render={<Button variant={variant} size="xs" className={cn(variant === "ghost" && "text-muted-foreground hover:text-foreground", className)} {...props} />} />}>
 				<Icon data-icon="inline-start" />
 				<span className={cn("min-w-0 truncate", collapseClass)}>
@@ -218,8 +218,7 @@ function FooterTrigger({
 				</span>
 				<ChevronDownIcon data-icon="inline-end" className={collapseClass} />
 			</TooltipTrigger>
-			<TooltipContent>{tip}</TooltipContent>
-		</HoverTooltip>
+		</FooterTooltip>
 	);
 }
 
@@ -416,12 +415,12 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 				aria-label={`Checkout: ${fullLabel}`}
 				tip={draft.worktree ? `Creates a Git worktree branched from ${baseLabel ?? "HEAD"} when you send` : "Works directly in the repository checkout"}
 			/>
-			<PopoverContent ref={popup} side="top" align="start" initialFocus={touch ? popup : find} className="w-76 max-w-[calc(100vw-2rem)] gap-0 p-0">
+			<PopoverContent ref={popup} side="top" align="start" initialFocus={touch ? popup : find} className="max-h-(--available-height) w-76 max-w-[calc(100vw-2rem)] gap-0 overflow-y-auto p-0">
 				{branchList.length ? (
 					<>
-						<Command loop>
+						<Command loop className="h-auto min-h-28">
 							<CommandInput ref={find} placeholder="Filter branches…" aria-label="Filter branches" />
-							<CommandList className="max-h-none">
+							<CommandList className="flex max-h-52 min-h-0 flex-col overflow-hidden *:flex *:min-h-0 *:flex-col">
 								<CommandEmpty>No matching branch.</CommandEmpty>
 								<ScrollArea className={BRANCH_LIST_CLASS}>
 									<ScrollContent>
@@ -438,7 +437,7 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 													}}
 												>
 													<GitBranchIcon />
-													<code className="min-w-0 flex-1 truncate font-mono">{b}</code>
+													<code className="min-w-0 flex-1 font-mono wrap-anywhere">{b}</code>
 													{b === draft.head ? <span className="shrink-0 text-xs text-muted-foreground">current</span> : null}
 												</CommandItem>
 											))}
@@ -450,7 +449,7 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 						<Separator />
 					</>
 				) : null}
-				<div className="flex flex-col gap-1.5 p-2">
+				<div className="flex shrink-0 flex-col gap-1.5 p-2">
 					<div className="flex items-baseline justify-between gap-2 px-2 py-0.5">
 						<span className="text-xs font-medium text-muted-foreground">Checkout</span>
 						<span className="truncate text-xs text-muted-foreground">{draft.worktree ? "Isolated worktree" : "Direct checkout"}</span>

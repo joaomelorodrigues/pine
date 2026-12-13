@@ -31,9 +31,13 @@ export const CODE_LINES = "leading-normal";
  */
 export function rowClass(on?: boolean) {
 	// The focus is drawn as stock controls draw it: a ring, inside the row so that the next row does not cover it.
-	// A selected row (several can be, in the tree and the lists of files) is drawn as the open one. The tree marks one with an
-	// empty data-selected, which the stock `data-selected:` ("true") does not match.
-	return cn("flex h-6 flex-none items-center gap-2 px-2.5 text-sm whitespace-nowrap ring-ring outline-none ring-inset focus-visible:ring-1 aria-selected:bg-accent [&[data-selected]]:bg-accent [[data-slot=tree-item]:focus-visible>&]:ring-1", on ? "bg-accent font-medium" : "hover:bg-accent");
+	// The tree marks a selection with an empty data-selected, the list with aria-selected.
+	// Keep the selection wash under keyboard focus, distinct from hover and the medium-weight open file.
+	return cn(
+		"flex h-6 flex-none items-center gap-2 px-2.5 text-sm whitespace-nowrap ring-ring outline-none ring-inset focus-visible:ring-1 [[data-slot=tree-item]:focus-visible>&]:ring-1",
+		"aria-selected:bg-select data-[selected]:bg-select",
+		on ? "bg-select font-medium" : "[&:not([aria-hidden],[data-selected],[aria-selected=true])]:hover:bg-accent",
+	);
 }
 
 /** Arrow keys in Manual and Settings results; Up from the first row returns to the search field. */

@@ -7,6 +7,7 @@ import { CommandGroup, CommandItem } from "@/components/ui/command";
 import { SidebarMenu, SidebarMenuItem, SidebarProvider } from "@/components/ui/sidebar";
 import { toggledIn } from "../lenses.ts";
 import type { Standing } from "../standing.ts";
+import { macKeys } from "../text.ts";
 import { AgentPicker as Picker } from "./agent-picker.tsx";
 
 // Which agents a lens shows, at the top of the side bar.
@@ -98,22 +99,34 @@ export const AgentPickerOpen: Story = {
 	},
 };
 
-/** Adding another agent with the row's button leaves the picker open; ⌘Return takes the highlighted one away again. */
+/** The picker stays open when you add coder. Press Return with Command or Ctrl to remove it, then add it back for the snapshot. */
 export const AgentPickerToggle: Story = {
 	args: { scope: ["main"], standing: STANDING },
 	play: async ({ canvas, userEvent, args }) => {
 		await userEvent.click(canvas.getByRole("button", { name: /Pick others/ }));
 		const body = within(document.body);
 		await body.findByRole("combobox");
-		await userEvent.click(body.getByRole("button", { name: "Show coder too", hidden: true }));
+		await userEvent.hover(body.getByRole("option", { name: /coder/ }));
+		await userEvent.click(await body.findByRole("button", { name: "Show coder too" }));
 		await expect(args.onToggle).toHaveBeenCalledWith("coder");
 		await expect(args.onPick).not.toHaveBeenCalled();
-		await waitFor(() => expect(body.getByRole("button", { name: "Stop showing coder", hidden: true })).toBeDefined());
+		await waitFor(() => expect(body.getByRole("button", { name: "Stop showing coder" })).toBeDefined());
 		await userEvent.keyboard("coder");
-		await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
-		await waitFor(() => expect(body.getByRole("button", { name: "Show coder too", hidden: true })).toBeDefined());
+		await userEvent.keyboard(macKeys() ? "{Meta>}{Enter}{/Meta}" : "{Control>}{Enter}{/Control}");
+		await waitFor(() => expect(body.getByRole("button", { name: "Show coder too" })).toBeDefined());
 		await expect(body.queryByRole("combobox")).not.toBeNull();
+		await userEvent.click(body.getByRole("button", { name: "Show coder too" }));
+		await userEvent.clear(body.getByRole("combobox"));
 	},
+};
+
+export const CompactPaused: Story = {
+	args: { agents: [{ ...AGENTS[1], subscriptionsPaused: true }, ...AGENTS.slice(2)], scope: ["scout"], variant: "outline", onMenu: fn() },
+	render: (args) => <SidebarProvider className="min-h-0 w-14"><Picker {...args} /></SidebarProvider>,
+};
+
+export const ManyWithActions: Story = {
+	args: { agents: MANY, scope: ["books"], standing: STANDING, children: ACTIONS, onMenu: fn(), open: true },
 };
 
 /** Fifty agents: the list scrolls on its own, a word finds one, New agent stays in reach. */

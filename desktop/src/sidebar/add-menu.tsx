@@ -10,10 +10,6 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import type { MenuEntry } from "@/components/page-menu";
 import { store } from "../model.ts";
 
-// With whom something is started, where the place does not say: one way in the whole side bar. With one agent shown
-// it is that agent, and nothing is asked. With several it is a menu of them at the button or as a submenu of the item:
-// never an agent picked unseen.
-
 /** The one agent something started from the side bar is with, when only one is shown (or there is only one). */
 export const oneAgent = () => store.soleAgent() ?? (store.scopedAgents().length === 1 ? store.scopedAgents()[0] : undefined);
 
@@ -62,9 +58,9 @@ export function StartWith({ agent, render, label, tooltip, kbd, onPick, children
 					{kbd ? <Kbd>{kbd}</Kbd> : null}
 				</TooltipContent>
 			</HoverTooltip>
-			<DropdownMenuContent align="end" className="w-fit min-w-48">
+			<DropdownMenuContent align="end" className="w-fit max-w-(--available-width) min-w-48">
 				<DropdownMenuGroup>
-					<DropdownMenuLabel>{label}</DropdownMenuLabel>
+					<DropdownMenuLabel className="wrap-anywhere">{label}</DropdownMenuLabel>
 					<AgentItems onPick={onPick} />
 				</DropdownMenuGroup>
 			</DropdownMenuContent>

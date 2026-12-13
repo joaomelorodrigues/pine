@@ -55,15 +55,36 @@ const look = EditorView.theme({
 	// Lines one and a half times the text apart, as an editor sets code (VS Code's on a Mac); a diff and
 	// what a program printed are set the same in the panel (CODE_LINES).
 	".cm-scroller": { fontFamily: "var(--font-mono)", fontSize: "var(--text-sm)", lineHeight: "var(--leading-normal)" },
+	".cm-scroller:has(.cm-content[aria-readonly=true]:focus-visible)": { outline: "1px solid var(--ring)", outlineOffset: "-1px" },
 	".cm-gutters": { borderRight: "1px solid var(--line-soft)", backgroundColor: "var(--background)", color: "var(--code-gutter)" },
 	".cm-activeLine": { backgroundColor: "var(--code-active-line)" },
 	".cm-activeLineGutter": { backgroundColor: "var(--code-active-line)", color: "var(--code-gutter-active)" },
 	".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": { background: "var(--select)" },
 	".cm-cursor": { borderLeftColor: "var(--code-cursor)" },
-	".cm-panels": { borderColor: "var(--border)", backgroundColor: "var(--secondary)", color: "var(--foreground)" },
-	".cm-textfield, .cm-button": { borderRadius: "calc(var(--radius) * 0.8)", borderColor: "var(--border)", backgroundColor: "var(--card)", backgroundImage: "none", fontFamily: "var(--font-sans)", fontSize: "var(--text-sm)", color: "var(--foreground)" },
+	".cm-panels": { containerType: "inline-size", flexShrink: 0, maxHeight: "70%", overflowY: "auto", borderColor: "var(--border)", backgroundColor: "var(--secondary)", color: "var(--foreground)" },
+	".cm-textfield, .cm-button": { height: "1.75rem", padding: "0 0.5rem", borderRadius: "calc(var(--radius) * 0.8)", borderColor: "var(--border)", backgroundColor: "var(--card)", backgroundImage: "none", fontFamily: "var(--font-sans)", fontSize: "var(--text-sm)", color: "var(--foreground)" },
+	"@media (hover: hover)": { ".cm-panel.cm-search button:hover": { backgroundColor: "var(--control-hover)" } },
+	".cm-panel.cm-search": {
+		display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.25rem 0.375rem", padding: "0.375rem 2.375rem 0.375rem 0.5rem",
+		"& br": { display: "none" },
+		"& input, & button, & label, & input[type=checkbox]": { margin: 0 },
+		"& label": { display: "inline-flex", alignItems: "center", gap: "0.25rem", minHeight: "1.5rem", fontSize: "var(--text-xs)", lineHeight: "var(--text-xs--line-height)" },
+		"& input[type=checkbox]": { width: "1rem", height: "1rem", accentColor: "var(--primary)" },
+		"& [name=close]": { top: "0.5rem", right: "0.5rem", width: "1.5rem", height: "1.5rem", borderRadius: "calc(var(--radius) * 0.8)" },
+		"& button:active": { backgroundImage: "none", backgroundColor: "var(--control-press)" },
+		"& :is(input, button):focus-visible": { outline: "1px solid var(--ring)", outlineOffset: "-1px" },
+		// CodeMirror supplies flat siblings. Leave one row for each field and its actions, or put the actions below as a group.
+		"& .cm-textfield": { flex: "1 0 100%", minWidth: 0 },
+		"& .cm-textfield::placeholder": { color: "var(--muted-foreground)" },
+	},
+	"@container (min-width: 19rem)": { ".cm-panel.cm-search .cm-textfield": { flexBasis: "calc(100% - 11.5rem)" } },
+	"@media (width < 48rem)": { ".cm-panel.cm-search .cm-textfield": { fontSize: "var(--text-base)", lineHeight: "var(--text-base--line-height)" } },
 	".cm-searchMatch": { backgroundColor: "var(--code-match)", outline: "1px solid var(--code-match-line)" },
 });
+
+// Closing Find removes its buttons before Escape can reach the surrounding sheet or dialog.
+// Keep the handled key here so it doesn't also dismiss the file.
+const findKeys = searchKeymap.map((binding) => binding.key === "Escape" ? { ...binding, stopPropagation: true } : binding);
 
 function language(file: string): Extension {
 	const ext = file.slice(file.lastIndexOf(".") + 1).toLowerCase();
@@ -124,7 +145,9 @@ export function Editor({ file, text, readOnly, scrollTop, onScroll, onChange, on
 					syntaxHighlighting(colors),
 					language(file),
 					EditorView.lineWrapping,
-					keymap.of([{ key: "Mod-s", run: () => (live.current.onSave?.(), true) }, ...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+					// A read-only document loses contenteditable. Keep it focusable for Find.
+					EditorView.contentAttributes.of({ tabindex: "0" }),
+					keymap.of([{ key: "Mod-s", run: () => (live.current.onSave?.(), true) }, ...defaultKeymap, ...historyKeymap, ...findKeys, indentWithTab]),
 					lock.current.of([EditorState.readOnly.of(Boolean(readOnly)), EditorView.editable.of(!readOnly)]),
 					EditorView.updateListener.of((u) => {
 						if (!u.docChanged || loading.current || !live.current.onChange) return;

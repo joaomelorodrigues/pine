@@ -36,6 +36,20 @@ type Story = StoryObj<typeof meta>;
 
 export const Table: Story = {};
 
+export const Disclosures: Story = {
+	args: {
+		text: [
+			'<details><summary>Read the <strong>station report</strong> for <a href="https://example.org/archive">Wednesday</a> before filing a correction.</summary>',
+			"The gate counter missed the 08:10 train.",
+			"</details>",
+			"<details>",
+			"Extra counts from the east gate.",
+			"</details>",
+			"[![Platform plan](https://example.org/plan.png)](https://example.org/details)",
+		].join("\n\n"),
+	},
+};
+
 /** More columns than a phone has room for: the table scrolls sideways in a ScrollArea, the page does not, and the side with more beyond it fades. */
 export const WideTable: Story = { args: { text: wide } };
 

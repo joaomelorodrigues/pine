@@ -7,7 +7,7 @@ import { ComposerFooterBar, DraftLoopStripView } from "./composer-footer-bar.tsx
 const meta = {
 	title: "Components/DraftLoopStrip",
 	component: DraftLoopStripView,
-	decorators: [(Story) => <div className="w-[42rem] max-w-full p-6"><Story /></div>],
+	decorators: [(Story) => <div className="w-[42rem] max-w-[calc(100vw-2rem)] p-6"><Story /></div>],
 	args: {
 		loop: "goal" as DraftLoop,
 		agent: "dev",
@@ -88,6 +88,14 @@ export const ActiveWorktreeMenus: Story = {
 				<ComposerFooterBar tab={tab} />
 			</div>
 		);
+	},
+};
+
+export const BoardTaskFooter: Story = {
+	render: () => {
+		const tab = new Tab("chat", "station-survey", "story-board-task");
+		tab.draftSetup = { loop: "board-task", branches: [], worktree: false };
+		return <div className="w-72 max-w-full"><ComposerFooterBar tab={tab} /></div>;
 	},
 };
 

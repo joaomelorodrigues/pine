@@ -257,7 +257,7 @@ export const OwnerPicture: Story = { args: { items: ownerPicture } };
 export const PictureLarger: Story = {
 	args: { items: picture },
 	tags: ["!autodocs"],
-	play: async ({ canvas, userEvent }) => await userEvent.click(canvas.getByRole("button", { name: "okapi.svg" })),
+	play: async ({ canvas, userEvent }) => await userEvent.click(canvas.getByRole("button", { name: "Enlarge okapi.svg" })),
 };
 
 const quoted: Made[] = [
@@ -287,6 +287,16 @@ const quoted: Made[] = [
 
 /** Quotes sent with a message stay badges at the top of its bubble: a click goes back to where they were taken from. */
 export const Quoted: Story = { args: { items: quoted } };
+
+export const SentReferences: Story = {
+	args: {
+		items: [{
+			t: "user", task: 1, at: now, text: "Compare the platform counts.",
+			references: ["Northbound service on weekdays", "Southbound service on weekdays", "Archived platform readings"].map((title, i) => ({ agent: "main", session: `archive-${i}`, title })),
+			quotes: [{ text: "The gate counter missed the 08:10 train.", reply: "Check the date." }],
+		}],
+	},
+};
 
 /** A conversation that has not loaded yet: its shape, from stock Skeleton blocks. */
 export const ConversationSkeleton: Story = { args: { items: [] }, render: () => <ConversationSkeletonView /> };

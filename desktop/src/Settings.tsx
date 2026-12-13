@@ -39,7 +39,7 @@ import { AcpPrograms, limitText, progressText, progressValue } from "./acp-progr
 const IDLE = new Model();
 import { ago, commaList, errText, MODES, newApp, plural, REASONING, sameList, SCROLLS, short, SUBAGENT_WAITS, tilde } from "./text.ts";
 import type { DialogRootActions } from "@base-ui/react/dialog";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockTitle } from "@/components/ui/code-block";
 import { Printed } from "@/components/printed";
 import { ScrollContent } from "@/components/scroll-content";
@@ -57,7 +57,7 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { ModelNotice } from "@/components/model-notice";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { BrowserAccess } from "./BrowserAccess.tsx";
-import { Control, CONTROL, Disclosure, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, Section, SettingsRows, Wrapped } from "./settings-parts.tsx";
+import { Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, Section, SettingsDialog as DialogContent, SettingsRows, Wrapped } from "./settings-parts.tsx";
 import { subscriber } from "./lenses.ts";
 import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeKept, routeOf, routeSaid, span, wakes } from "./things.ts";
 import { type Entry, entries, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, TIMEOUT_KEYS } from "./settings-index.ts";
@@ -268,7 +268,9 @@ function Choose<T extends string>({ id, items, value, onChange, row, placeholder
 	return (
 		<Select items={items as Array<{ value: string; label: string }>} value={(placeholder !== undefined && !value ? null : value) as string | null} onValueChange={pick}>
 			<SelectTrigger id={id} className={row ? CONTROL : "w-full"} disabled={disabled} aria-required={required || undefined}>
-				<SelectValue placeholder={placeholder} />
+				<SelectValue className="min-w-0" placeholder={placeholder}>
+					{(v) => <span className="truncate">{items.find((o) => o.value === v)?.label ?? placeholder}</span>}
+				</SelectValue>
 			</SelectTrigger>
 			<SelectContent className={LIST} {...(row ? { alignItemWithTrigger: false, align: "end" as const } : {})}>
 				<SelectGroup>
@@ -348,12 +350,12 @@ export function SettingsItem(props: SettingsItemProps) {
 			{...rest}
 		>
 			{media ? <ItemMedia variant={mediaVariant}>{media}</ItemMedia> : null}
-			<ItemContent className={cn("min-w-0", contentClassName)}>
-				<ItemTitle className={cn("flex-wrap", titleClassName)}>{title}</ItemTitle>
+			<ItemContent className={cn("min-w-0", actions && !interactive && "basis-44", contentClassName)}>
+				<ItemTitle className={cn("line-clamp-none flex max-w-full flex-wrap wrap-anywhere", titleClassName)}>{title}</ItemTitle>
 				{lines.map((line, i) => <ItemDescription key={i} className={cn("line-clamp-none wrap-anywhere", descriptionClassName)}>{line}</ItemDescription>)}
 				{children}
 			</ItemContent>
-			{actions ? <ItemActions className={actionsClassName} {...actionsProps}>{actions}</ItemActions> : null}
+			{actions ? <ItemActions className={cn("max-w-full flex-wrap", actionsClassName)} {...actionsProps}>{actions}</ItemActions> : null}
 		</Item>
 	);
 }
@@ -374,11 +376,6 @@ function FieldSkeleton(props: ComponentProps<"div">) {
 			<Skeleton className="h-8 w-24" />
 		</Field>
 	);
-}
-
-/** Why something did not load, in place of what it would show. */
-function Failed({ error }: { error: string }) {
-	return <Alert variant="destructive"><TriangleAlertIcon /><AlertDescription>{error}</AlertDescription></Alert>;
 }
 
 /**
@@ -814,15 +811,15 @@ function SavedPermissionsSection() {
 			{data ? (
 				<div className="flex flex-col gap-3">
 					{rows.length ? (
-						<ItemGroup className={LIST}>
+						<ItemGroup>
 							{rows.map((row) => (
-								<Item key={`${row.scope}:${row.index}:${row.rule.action}:${row.rule.target}`} size="sm">
-									<ItemContent>
-										<ItemTitle className="flex flex-wrap items-center gap-2 font-mono text-xs">
+								<Item key={`${row.scope}:${row.index}:${row.rule.action}:${row.rule.target}`} size="sm" className="flex-nowrap">
+									<ItemContent className="min-w-0">
+										<ItemTitle className="line-clamp-none flex max-w-full flex-wrap font-mono text-xs wrap-anywhere">
 											<Badge variant={effectVariant(row.rule.effect)}>{row.rule.effect}</Badge>
 											<Badge variant="outline">{row.scope === "global" ? "all agents" : row.scope}</Badge>
 											<span>{row.rule.action}</span>
-											<span className="text-muted-foreground">{row.rule.target}</span>
+											<span className="min-w-0 text-muted-foreground">{row.rule.target}</span>
 										</ItemTitle>
 									</ItemContent>
 									<ItemActions>
@@ -857,8 +854,8 @@ function SavedPermissionsSection() {
 								<SelectItem value="deny">deny</SelectItem>
 							</SelectContent>
 						</Select>
-						<Input className="w-32 font-mono text-xs" placeholder="action (bash, send, ...)" aria-label="Rule action" value={action} onChange={(e) => setAction(e.target.value)} />
-						<Input className="min-w-44 flex-1 font-mono text-xs" placeholder="target (e.g. git push *, Slack, *)" aria-label="Rule target" value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void add()} />
+						<Input className="w-32 font-mono" placeholder="action (bash, send, ...)" aria-label="Rule action" value={action} onChange={(e) => setAction(e.target.value)} />
+						<Input className="min-w-44 flex-1 font-mono" placeholder="target (e.g. git push *, Slack, *)" aria-label="Rule target" value={target} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void add()} />
 						<Button size="sm" variant="outline" disabled={busy || !action.trim() || !target.trim()} onClick={() => void add()}>
 							<PlusIcon className="size-3.5" /> Add
 						</Button>
@@ -990,17 +987,47 @@ function AgentHeading({ id, color, initials }: { id: string; color?: string; ini
 	);
 }
 
-/** An agent's page on its first load: its heading, a group of fields and the files' editor, as bars. */
-function AgentPageSkeleton() {
+const AGENT_TABS = [
+	{ id: "overview", label: "Overview" },
+	{ id: "instructions", label: "Instructions" },
+	{ id: "permissions", label: "Permissions" },
+	{ id: "capabilities", label: "Capabilities" },
+	{ id: "cleanup", label: "Cleanup" },
+];
+
+const agentLead = (a: Pick<AgentDetail, "main" | "description" | "workspace">) =>
+	a.main ? "Your main agent. It manages Pine for you and can hand tasks off to any other agent." : a.description || `Works in ${tilde(a.workspace)}.`;
+
+const instructionsAbout = "The instruction and memory files this agent reads to know what its job is and how to help you.";
+
+/** Keep the current tab and the space for its contents while the detail request is in flight. */
+function AgentPageSkeleton({ tab, setTab }: { tab: string; setTab: (tab: string) => void }) {
 	return (
-		<div data-slot="agent-page-skeleton" className="flex flex-col gap-6">
-			<div className="flex items-center gap-3">
-				<Skeleton className="size-10 rounded-full" />
-				<Skeleton className="h-6 w-40" />
-			</div>
-			<SettingsGroupSkeleton />
-			<FilesSkeleton />
-		</div>
+		<PageTabs tabs={AGENT_TABS} value={tab} onChange={setTab}>
+			<PageTabPanel value={tab} data-slot="agent-page-skeleton">
+				{tab === "instructions" ? (
+					<Section title="Instructions" about={instructionsAbout}><FilesSkeleton /></Section>
+				) : tab === "capabilities" ? (
+					<Section flush><SettingsItemsSkeleton /></Section>
+				) : tab === "overview" ? (
+					<Section title="Model & behavior"><SettingsRows>{Array.from({ length: 5 }, (_, i) => <FieldSkeleton key={i} />)}</SettingsRows></Section>
+				) : <SettingsGroupSkeleton />}
+			</PageTabPanel>
+		</PageTabs>
+	);
+}
+
+/** A new error can bring up the sticky bar over the field that caused it. */
+function CleanupInput({ id, error, ...props }: ComponentProps<typeof Input> & { id: string; error?: string }) {
+	const input = useRef<HTMLInputElement>(null);
+	useLayoutEffect(() => {
+		if (error && input.current === document.activeElement) input.current?.scrollIntoView({ block: "nearest" });
+	}, [error]);
+	return (
+		<>
+			<Input {...props} ref={input} id={id} className="scroll-mt-16 scroll-mb-44" aria-invalid={error ? true : undefined} aria-describedby={error ? `${id}-error` : undefined} />
+			{error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
+		</>
 	);
 }
 
@@ -1026,13 +1053,20 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const busy = writing || refreshing;
 	const [clearingDesigns, setClearingDesigns] = useState(false);
 	const field = useId();
-	const [tab, setTab] = useSettingsTab(`agent:${id}`, "overview", ["overview", "instructions", "permissions", "capabilities", "cleanup"], s.settingsFind?.tab);
-	if (!d)
+	const [tab, setTab] = useSettingsTab(`agent:${id}`, "overview", AGENT_TABS.map((t) => t.id), s.settingsFind?.tab);
+	if (!d) {
+		const agent = s.agent(id);
 		return (
-			<Page title={id} back={{ label: "Agents", onClick: back }}>
-				{detail.error ? <Failed error={detail.error} /> : <AgentPageSkeleton />}
+			<Page
+				back={{ label: "Agents", onClick: back }}
+				title={<span className="flex min-h-8 items-center gap-2">{agent ? <AgentAvatar agent={agent} /> : null}{id}</span>}
+				lead={agent && agentLead(agent)}
+				actions={!detail.error && <Skeleton className="h-8 w-42" />}
+			>
+				{detail.error ? <Failed error={detail.error} /> : <AgentPageSkeleton tab={tab} setTab={setTab} />}
 			</Page>
 		);
+	}
 	const now = <K extends keyof AgentDetail>(key: K): AgentDetail[K] => (key in change ? (change[key as string] as AgentDetail[K]) : d[key]);
 	const put = (key: string, value: unknown) => setChange({ ...change, [key]: value });
 	const dirtyFiles = changedFiles(d.files, texts);
@@ -1132,7 +1166,16 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	};
 	const cleanText = (key: CleanupKey | "folders" | "protect") => raw[key] ?? (key === "folders" ? foldersText(ownCleanup.folders) : key === "protect" ? (ownCleanup.protect ?? []).join(", ") : ownCleanup[key] === undefined ? "" : String(ownCleanup[key]));
 	const cleanBad = (key: CleanupKey | "folders" | "protect") => (key === "folders" ? foldersChange(cleanText(key), ownCleanup.folders) : key === "protect" ? protectChange(cleanText(key), ownCleanup.protect ?? []) : numberChange(key, cleanText(key), ownCleanup[key])).invalid === true;
-	const anyCleanBad = CLEANUP_FIELDS.some((f) => cleanBad(f.key)) || cleanBad("folders") || cleanBad("protect");
+	const firstBad = cleanBad("protect") ? "protect" : cleanBad("folders") ? "sweep" : CLEANUP_FIELDS.find((f) => cleanBad(f.key))?.key;
+	const anyCleanBad = !!firstBad;
+	const showError = () => {
+		setTab("cleanup");
+		requestAnimationFrame(() => {
+			const input = document.getElementById(`${field}-${firstBad}`);
+			input?.focus({ preventScroll: true });
+			input?.scrollIntoView({ block: "center" });
+		});
+	};
 	// How its workspace is tidied: its own way, or the one for all agents.
 	const tidyAll = TIDY.find((x) => x.value === (d.defaultCleanup?.tidy ?? "auto"));
 	const tidyChange = (change.cleanup as Record<string, unknown> | undefined)?.tidy as string | undefined;
@@ -1160,24 +1203,18 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const overviewDirty = "model" in change || "thinking" in change || "mode" in change || "scroll" in change || "notify" in change || "subagentWait" in change || "standardSkills" in change;
 	const instructionsDirty = dirtyFiles.length > 0;
 	const permissionsDirty = "network" in change || "tools" in change || "delegates" in change || "listen" in change || "allowWhenTainted" in change || "unattendedApproval" in change || "read" in change || "write" in change || "forget" in change;
-	const cleanupDirty = "cleanup" in change;
+	const dirtyTabs: Record<string, boolean> = { overview: overviewDirty, instructions: instructionsDirty, permissions: permissionsDirty, cleanup: "cleanup" in change || anyCleanBad };
 	return (
 		<Page
 			back={{ label: "Agents", onClick: back }}
 			title={<AgentHeading id={d.id} color={(store.agent(d.id) ?? d).color} initials={(store.agent(d.id) ?? d).initials} />}
-			lead={d.main ? "Your main agent. It manages Pine for you and can hand tasks off to any other agent." : d.description || `Works in ${tilde(d.workspace)}.`}
+			lead={agentLead(d)}
 			actions={<Button variant="outline" data-action="open-conversation" onClick={() => void store.openTab(id, "main")}><MessageSquareIcon data-icon="inline-start" />Open conversation</Button>}
 		>
 			<PageTabs
 				value={tab}
 				onChange={setTab}
-				tabs={[
-					{ id: "overview", label: "Overview", dirty: overviewDirty },
-					{ id: "instructions", label: "Instructions", dirty: instructionsDirty },
-					{ id: "permissions", label: "Permissions", dirty: permissionsDirty },
-					{ id: "capabilities", label: "Capabilities" },
-					{ id: "cleanup", label: "Cleanup", dirty: cleanupDirty },
-				]}
+				tabs={AGENT_TABS.map((t) => ({ ...t, dirty: dirtyTabs[t.id] }))}
 			>
 				<PageTabPanel value="overview">
 					<Section title="Model & behavior">
@@ -1315,7 +1352,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 				</PageTabPanel>
 
 				<PageTabPanel value="instructions">
-					<Section title="Instructions" about="The instruction and memory files this agent reads to know what its job is and how to help you." data-find="agent-instructions">
+					<Section title="Instructions" about={instructionsAbout} data-find="agent-instructions">
 						<AgentFiles id={id} files={d.files} texts={texts} onText={(key, v) => setTexts((was) => ({ ...was, [key]: v }))} onSave={() => void save()} />
 					</Section>
 				</PageTabPanel>
@@ -1390,7 +1427,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 												variant="default"
 												media={added ? <PlusIcon /> : <FolderIcon />}
 												mediaVariant="icon"
-												title={<span className={cn("font-mono", dropped && "line-through")}>{tilde(p)}</span>}
+												title={<span className={cn("min-w-0 font-mono", dropped && "line-through")}>{tilde(p)}</span>}
 												actions={<>
 													<Badge variant="secondary">{`${write ? "read and write" : "read only"}${added ? ", not saved yet" : ""}`}</Badge>
 													<HoverTooltip>
@@ -1471,12 +1508,12 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 							</Field>
 							<Field data-invalid={cleanBad("protect") || undefined} data-find="agent-protect">
 								<FieldLabel htmlFor={`${field}-protect`}>Protected files and folders</FieldLabel>
-								<Input id={`${field}-protect`} placeholder="projects, contacts.csv" aria-invalid={cleanBad("protect") || undefined} value={cleanText("protect")} onChange={(e) => clean("protect", e.target.value)} />
+								<CleanupInput id={`${field}-protect`} placeholder="projects, contacts.csv" error={cleanBad("protect") ? "Use workspace paths up to 200 characters long, with forward slashes and no . or .. segments." : undefined} value={cleanText("protect")} onChange={(e) => clean("protect", e.target.value)} />
 								<FieldDescription>Files or folders in this workspace that should never be deleted by automatic tidying, age rules, or the agent itself.</FieldDescription>
 							</Field>
 							<Field data-invalid={cleanBad("folders") || undefined}>
 								<FieldLabel htmlFor={`${field}-sweep`}>Folders cleared by age</FieldLabel>
-								<Input id={`${field}-sweep`} placeholder="audio: 2, exports: 14" aria-invalid={cleanBad("folders") || undefined} value={cleanText("folders")} onChange={(e) => clean("folders", e.target.value)} />
+								<CleanupInput id={`${field}-sweep`} placeholder="audio: 2, exports: 14" error={cleanBad("folders") ? "Enter each folder and its retention period in days, for example audio: 2. Use 1 to 3650 days." : undefined} value={cleanText("folders")} onChange={(e) => clean("folders", e.target.value)} />
 								<FieldDescription>Workspace folders and how many days to keep files in them, separated by commas (like audio: 2, exports: 14). Files left untouched that long are deleted permanently.</FieldDescription>
 							</Field>
 						</SettingsRows>
@@ -1485,10 +1522,11 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 						<div className="grid grid-cols-1 gap-x-6 gap-y-4 @lg/settings:grid-cols-2">
 							{CLEANUP_FIELDS.map((f) => {
 								const all = d.defaultCleanup?.[f.key];
+								const error = !cleanBad(f.key) ? undefined : /^\d+$/.test(cleanText(f.key).trim()) ? "This number is too large. Enter a smaller value." : "Enter a whole number of 0 or more.";
 								return (
-									<Field key={f.key} data-invalid={cleanBad(f.key) || undefined}>
+									<Field key={f.key} data-invalid={error ? true : undefined}>
 										<FieldLabel htmlFor={`${field}-${f.key}`}>{f.label}</FieldLabel>
-										<Input id={`${field}-${f.key}`} inputMode="numeric" aria-invalid={cleanBad(f.key) || undefined} placeholder={all === undefined ? "Default" : `Default (${all})`} value={cleanText(f.key)} onChange={(e) => clean(f.key, e.target.value)} />
+										<CleanupInput id={`${field}-${f.key}`} inputMode="numeric" error={error} placeholder={all === undefined ? "Default" : `Default (${all})`} value={cleanText(f.key)} onChange={(e) => clean(f.key, e.target.value)} />
 										<FieldDescription>{f.about} {f.zero}</FieldDescription>
 									</Field>
 								);
@@ -1501,7 +1539,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 			{/* While something is changed, the way to keep it stays in sight at the foot of the page, wherever the change was made. */}
 			{dirty || anyCleanBad ? (
 				<UnsavedBar busy={busy} invalid={anyCleanBad} discard={() => (setChange({}), setTexts({}), setRaw({}))} save={() => void save()}>
-					{anyCleanBad ? "Fix invalid cleanup fields" : "Unsaved changes"}
+					{anyCleanBad ? <Button variant="link" className="h-auto min-h-6 px-0 whitespace-normal" onClick={showError}>Fix invalid cleanup fields</Button> : "Unsaved changes"}
 				</UnsavedBar>
 			) : null}
 		</Page>
@@ -1896,7 +1934,7 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 				<ScrollContent className="flex flex-col gap-3 px-4 select-text">
 					{error || state?.error ? <Alert id={`${field}-error`} variant="destructive"><TriangleAlertIcon /><AlertDescription>{error ?? state?.error}</AlertDescription></Alert> : null}
 					{state?.lines.length ? <Printed sm text={state.lines.join("\n")} /> : null}
-					{state?.url && !state.done ? <div className="flex items-center gap-2"><Button variant="outline" onClick={() => void bridge.open(state.url!)}><ExternalLinkIcon data-icon="inline-start" />Open the sign-in page again</Button>{state.code ? <span>Code: <code className="cursor-auto font-semibold">{state.code}</code></span> : null}</div> : null}
+					{state?.url && !state.done ? <div className="flex flex-wrap items-center gap-2 wrap-anywhere"><Button variant="outline" onClick={() => void bridge.open(state.url!)}><ExternalLinkIcon data-icon="inline-start" />Open the sign-in page again</Button>{state.code ? <span>Code: <code className="cursor-auto font-semibold">{state.code}</code></span> : null}</div> : null}
 					{q && !state?.done ? (
 						q.options?.length ? (
 							<FieldSet>
@@ -1919,18 +1957,18 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 								{q.secret ? <FieldDescription>What you type stays hidden. Pine saves it in auth.json inside Pine's home folder, where no agent can read it.</FieldDescription> : null}
 							</Field>
 						)
-					) : !state?.done && !error ? (
+					) : !state?.done && !state?.error && !error ? (
 						<div className="flex items-start gap-2 text-muted-foreground"><Pulse label="Loading" className="translate-y-1.5" /> {state?.url ? "Waiting for you to sign in in the browser…" : "Starting…"}</div>
 					) : null}
 					{state?.done && !state.error ? (
 						<Alert data-tone="good">
 							<CheckIcon />
-							<AlertDescription>{state.models?.length ? `${plural(state.models.length, "model")} available, for example ${state.models.slice(0, 4).join(", ")}.` : "Signed in."}</AlertDescription>
+							<AlertDescription className="min-w-0 wrap-anywhere">{state.models?.length ? `${plural(state.models.length, "model")} available, for example ${state.models.slice(0, 4).join(", ")}.` : "Signed in."}</AlertDescription>
 						</Alert>
 					) : null}
 					{/* Where the agents' model could not answer, pine took one of the new ones (src/owner.ts, settleModel), and says so; else the choice is offered here, where they were just made available. */}
-					{state?.done && !state.error && state.chosen ? <div className="flex items-center gap-2"><span>Your agents now run on <b className="font-mono">{state.chosen}</b>.</span><DialogClose render={<Button variant="outline" data-action="choose-model" />} onClick={() => void store.chooseDefaultModel(state.models).then(reload)}>Another one…</DialogClose></div> : null}
-					{state?.done && !state.error && !state.chosen && state.models?.length ? <div className="flex items-center gap-2"><DialogClose render={<Button variant="outline" data-action="choose-model" />} onClick={() => void store.chooseDefaultModel(state.models).then(reload)}>Choose the model your agents run on…</DialogClose><span className="text-muted-foreground">Or do it later with Change on the Models page.</span></div> : null}
+					{state?.done && !state.error && state.chosen ? <div className="flex flex-wrap items-center gap-2 wrap-anywhere"><span>Your agents now run on <b className="font-mono">{state.chosen}</b>.</span><DialogClose render={<Button variant="outline" data-action="choose-model" />} onClick={() => void store.chooseDefaultModel(state.models).then(reload)}>Another one…</DialogClose></div> : null}
+					{state?.done && !state.error && !state.chosen && state.models?.length ? <div className="flex flex-wrap items-center gap-2"><DialogClose render={<Button variant="outline" data-action="choose-model" className="h-auto min-h-8 max-w-full whitespace-normal" />} onClick={() => void store.chooseDefaultModel(state.models).then(reload)}>Choose the model your agents run on…</DialogClose><span className="text-muted-foreground">Or do it later with Change on the Models page.</span></div> : null}
 				</ScrollContent>
 			</ScrollArea>
 			<DialogFooter><DialogClose render={<Button variant={state?.done ? "default" : "outline"} />}>{state?.done ? "Done" : "Cancel"}</DialogClose></DialogFooter>
@@ -2327,7 +2365,7 @@ function Models() {
 						<Section title="Default model">
 							<Field orientation="responsive" data-setting="fallback-model">
 								<FieldContent className="min-w-0">
-									<FieldTitle><span className="font-mono">{fallback.data}</span></FieldTitle>
+									<FieldTitle className="max-w-full"><span className="min-w-0 font-mono wrap-anywhere">{fallback.data}</span></FieldTitle>
 									<FieldDescription>Every agent uses this model by default unless you pick a different one on the agent's page or inside a chat.</FieldDescription>
 								</FieldContent>
 								<Control>
@@ -2498,7 +2536,7 @@ function AcpSignInDialog({ acp }: { acp: AcpPrograms }) {
 							: `Sign in with your account in the browser. Pine keeps your sign-in saved privately for ${name} inside Pine's home folder.`}
 					</DialogDescription>
 				</DialogHeader>
-				<FieldGroup className="select-text">
+				<DialogFields className="select-text">
 					{s.step === "terminal" ? (
 						<CodeBlock size="sm">
 							<CodeBlockHeader>
@@ -2530,7 +2568,7 @@ function AcpSignInDialog({ acp }: { acp: AcpPrograms }) {
 					) : s.step !== "failed" && s.step !== "terminal" ? (
 						<div className="flex items-start gap-2 text-muted-foreground"><Pulse label="Loading" className="translate-y-1.5" /> {s.url ? "Waiting for you to sign in in the browser…" : "Starting…"}</div>
 					) : null}
-				</FieldGroup>
+				</DialogFields>
 				<DialogFooter>
 					{s.step === "terminal" ? <Button onClick={() => void acp.cancelSignIn().then(() => acp.refresh(s.id))}>Ask for models again</Button> : null}
 					{s.step === "failed" ? <Button variant="outline" onClick={() => void acp.signIn(s.id)}>Try again</Button> : null}
@@ -2789,13 +2827,13 @@ function ApiKeyDialog({ title, description, doneText, submitLabel, busyLabel, co
 				<DialogTitle>{title}</DialogTitle>
 				<DialogDescription>{description}</DialogDescription>
 			</DialogHeader>
-			<FieldGroup>
-				<Field data-invalid={refused ? true : undefined}>
+			<DialogFields>
+				<Field data-invalid={refused ? true : undefined} data-disabled={done || undefined}>
 					<FieldLabel htmlFor={`${field}-key`}>API key</FieldLabel>
 					<Input id={`${field}-key`} autoFocus className="font-mono" type="password" autoComplete="off" aria-invalid={refused ? true : undefined} value={key} disabled={done} onChange={(e) => (setKey(e.target.value), setRefused(""))} onKeyDown={(e) => e.key === "Enter" && key.trim() && !busy && void save()} />
 					<FieldDescription>{done ? doneText : refused || <>Get one at <Button variant="link" className="h-auto p-0" onClick={() => void bridge.open(where)}>{where.replace(/^https:\/\//, "")}</Button>.</>}</FieldDescription>
 				</Field>
-			</FieldGroup>
+			</DialogFields>
 			<DialogFooter>
 				<DialogClose render={<Button variant={done ? "default" : "outline"} />}>{done ? "Done" : "Cancel"}</DialogClose>
 				{done ? null : <Button disabled={!key.trim() || busy} onClick={() => void save()}>{busy ? <><Pulse label="Checking" data-icon="inline-start" />{busyLabel}</> : submitLabel}</Button>}
@@ -2828,7 +2866,7 @@ function NewDecision({ servers, signedIn, made }: { servers: string[]; signedIn:
 				<DialogTitle>Add a decision model</DialogTitle>
 				<DialogDescription>Give this decision model a name so your event rules can use it. To put it to work, go to Events &gt; New route &gt; Make a decision.</DialogDescription>
 			</DialogHeader>
-			<FieldGroup>
+			<DialogFields>
 				<Field>
 					<FieldLabel htmlFor={`${field}-where`}>Where it runs</FieldLabel>
 					<Choose id={`${field}-where`} items={whereItems} value={f.where} onChange={(where) => setF({ ...f, where })} />
@@ -2863,7 +2901,7 @@ function NewDecision({ servers, signedIn, made }: { servers: string[]; signedIn:
 					<Input id={`${field}-name`} className="font-mono" placeholder="decider" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase() })} />
 					<FieldDescription>A short nickname your routes will use. Lowercase letters, numbers, dashes (-), and underscores (_) only.</FieldDescription>
 				</Field>
-			</FieldGroup>
+			</DialogFields>
 			<DialogFooter>
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
 				<Button data-action="submit" disabled={busy || !ready} onClick={() => void add()}>Add decision model</Button>
@@ -3247,7 +3285,7 @@ function SkillFolderDialog({ agent, workspace, close }: { agent: string; workspa
 					<DialogTitle>Add a skill folder</DialogTitle>
 					<DialogDescription>Pick a folder inside {agent}'s workspace where {agent} can write and update its own skills. Any subfolder containing a SKILL.md file counts as a skill.</DialogDescription>
 				</DialogHeader>
-				<FieldGroup>
+				<DialogFields>
 					<Field>
 						<FieldLabel htmlFor={`${field}-folder`}>Folder</FieldLabel>
 						<Input id={`${field}-folder`} className="font-mono" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="skills" onKeyDown={(e) => e.key === "Enter" && folder.trim() && void add()} />
@@ -3258,7 +3296,7 @@ function SkillFolderDialog({ agent, workspace, close }: { agent: string; workspa
 						<AlertTitle>{agent} changes these skills without asking you</AlertTitle>
 						<AlertDescription>Handy for notes and skills that grow over time. After {agent} reads outside content (like a web page), Pine asks for your OK before letting it edit these files in Safe and Manual modes, though not in Auto or Bypass modes. If you want a skill the agent can't change itself, use "New skill" instead.</AlertDescription>
 					</Alert>
-				</FieldGroup>
+				</DialogFields>
 				<DialogFooter>
 					<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
 					<Button disabled={!folder.trim()} data-action="submit" onClick={() => void add()}>Add skill folder</Button>
@@ -3403,8 +3441,8 @@ function InstallExtensionDialog({ agent, source, close }: { agent?: string; sour
 					<DialogTitle>Install an extension</DialogTitle>
 					<DialogDescription>Install a pi extension or package to add new tools and features. Pine copies it into Pine's folder, locks it to one version, and never auto-updates it.</DialogDescription>
 				</DialogHeader>
-				<FieldGroup className="select-text">
-					<Field>
+				<DialogFields className="select-text">
+					<Field data-disabled={busy || undefined}>
 						<FieldLabel htmlFor={`${field}-source`}>Source</FieldLabel>
 						<Input
 							id={`${field}-source`}
@@ -3442,7 +3480,7 @@ function InstallExtensionDialog({ agent, source, close }: { agent?: string; sour
 							</Alert>
 						</>
 					) : null}
-				</FieldGroup>
+				</DialogFields>
 				<DialogFooter>
 					<DialogClose render={<Button variant="outline" disabled={busy} />}>Cancel</DialogClose>
 					{found ? (
@@ -4494,7 +4532,7 @@ function SharedInstructions() {
 		files.reload();
 	};
 	return (
-		<Section data-find="shared-instructions" title="Instructions for all agents" about="Shared files (AGENTS.md, TOOLS.md, and USER.md) that every agent reads so they all know your preferences and setup.">
+		<Section data-find="shared-instructions" contentClassName="flex flex-col gap-6" title="Instructions for all agents" about="Shared files (AGENTS.md, TOOLS.md, and USER.md) that every agent reads so they all know your preferences and setup.">
 			{files.data ? (
 				<FileTabs files={files.data.map((f) => ({ key: f.name, label: f.name, about: f.about }))} value={name} onChange={setName}>
 					{(key) => (
@@ -4506,7 +4544,7 @@ function SharedInstructions() {
 			) : files.error ? (
 				<Failed error={files.error} />
 			) : (
-				<FilesSkeleton />
+				<FilesSkeleton shared />
 			)}
 			{changed.length ? <UnsavedBar busy={busy} discard={() => setTexts({})} save={() => void save()}>Unsaved changes in {changed.map((f) => f.name).join(", ")}</UnsavedBar> : null}
 		</Section>
@@ -4706,7 +4744,7 @@ export function Breakable({ host }: { host: string }) {
  * The machines whose pine the app can use, their state, and a field to add one: Settings >
  * Environments, and the Gate under a bridge with no local machine, where it is the only way to a pine.
  */
-export function MachineList() {
+export function MachineList({ gate = false }: { gate?: boolean }) {
 	const s = useModel(store);
 	const [host, setHost] = useState("");
 	const [error, setError] = useState<string>();
@@ -4715,7 +4753,8 @@ export function MachineList() {
 	const [forgetting, setForgetting] = useState<{ host: string; count: number }>();
 	const field = useId();
 	const state = s.service;
-	const key = s.keyToTrust;
+	// Gate already shows the error, fingerprint and recovery actions above this list.
+	const key = gate ? undefined : s.keyToTrust;
 	const here = `This ${computerWord(s.platform)}`;
 	// How to pair, or the user@host machines over SSH: never both at once (`machinesView`).
 	const shown = s.machinesShown;
@@ -4799,7 +4838,7 @@ export function MachineList() {
 			media={isLocalHome(h) ? <FolderIcon /> : h?.startsWith("wsl:") ? <TerminalSquareIcon /> : h && !isPaired(h) ? <ServerIcon /> : <LaptopIcon />}
 			mediaVariant="icon"
 			// The text asks for 20rem before it shares its line: where the buttons would leave it less (a phone, the Gate, the four of a machine in error), the Item wraps them onto a line of their own.
-			contentClassName="grow basis-80"
+			contentClassName="basis-[min(20rem,85%)]"
 			// A long host (a Tailscale Funnel name and its port) wraps where it breaks naturally, and the badge goes onto the next line: neither spills out of the row. `flex` again after `line-clamp-none`, which sets `display: block`.
 			titleClassName="name line-clamp-none flex w-full min-w-0 flex-wrap"
 			title={<>
@@ -4809,7 +4848,7 @@ export function MachineList() {
 					{h && isLocalHome(h) && state.host !== h && s.isLocalDaemonRunning(h) ? <Badge data-slot="local-running">running</Badge> : null}
 					{h && s.otherWindowsOn(h) > 0 ? <Badge variant="secondary" data-slot="in-another-window">in another window</Badge> : null}
 				</>}
-			description={state.host === h && state.status === "error" ? state.message : h?.startsWith("wsl:") ? `Pine inside ${h.slice(4)} (a Windows Subsystem for Linux environment on this PC), which gives agents a full sandbox.` : h ? about(h) : "Pine running right on this computer, either one you already started or one this app starts for you."}
+			description={!gate && state.host === h && state.status === "error" ? state.message : h?.startsWith("wsl:") ? `Pine inside ${h.slice(4)} (a Windows Subsystem for Linux environment on this PC), which gives agents a full sandbox.` : h ? about(h) : "Pine running right on this computer, either one you already started or one this app starts for you."}
 			actions={<>
 				{key && key.host === h ? <Button size="sm" data-slot="trust-host-key" onClick={() => void s.trustHostKey(key)}>Trust this key</Button> : null}
 				{h?.startsWith("wsl:") && state.host === h && state.status === "error" && /is not installed in/.test(state.message ?? "") && bridge.wslInstall ? (
@@ -4817,7 +4856,7 @@ export function MachineList() {
 						{installing === h.slice(4) ? <Pulse label="Installing" data-icon="inline-start" /> : null}Install pine
 					</Button>
 				) : null}
-				{state.host === h && state.status === "error" ? <Button variant="outline" size="sm" onClick={() => void bridge.retry()}>Try again</Button> : null}
+				{!gate && state.host === h && state.status === "error" ? <Button variant="outline" size="sm" onClick={() => void bridge.retry()}>Try again</Button> : null}
 				{state.host === h ? null : <Button variant="outline" size="sm" onClick={() => void s.useMachine(h)}>Use</Button>}
 				{s.canOpenWindow ? <Button variant="outline" size="sm" data-slot="open-in-new-window" onClick={() => void s.openMachineWindow(h)}>Open in new window</Button> : null}
 				{state.host === h && s.canDisconnect ? <Button variant="outline" size="sm" data-slot="disconnect" onClick={() => void s.disconnect()}>Disconnect</Button> : null}
@@ -4849,7 +4888,7 @@ export function MachineList() {
 								data-environment={d.host}
 								media={<FolderIcon />}
 								mediaVariant="icon"
-								contentClassName="grow basis-80"
+								contentClassName="basis-[min(20rem,85%)]"
 								titleClassName="name line-clamp-none flex w-full min-w-0 flex-wrap"
 								title={
 									<>
@@ -4858,10 +4897,10 @@ export function MachineList() {
 										{s.otherWindowsOn(d.host) > 0 ? <Badge variant="secondary" data-slot="in-another-window">in another window</Badge> : null}
 									</>
 								}
-								description={state.host === d.host && state.status === "error" ? state.message : <span className="font-mono wrap-anywhere">{tilde(d.home)}</span>}
+								description={!gate && state.host === d.host && state.status === "error" ? state.message : <span className="font-mono wrap-anywhere">{tilde(d.home)}</span>}
 								actions={
 									<>
-										{state.host === d.host && state.status === "error" ? <Button variant="outline" size="sm" onClick={() => void bridge.retry()}>Try again</Button> : null}
+										{!gate && state.host === d.host && state.status === "error" ? <Button variant="outline" size="sm" onClick={() => void bridge.retry()}>Try again</Button> : null}
 										{state.host === d.host ? null : <Button variant="outline" size="sm" onClick={() => void s.useMachine(d.host)}>Use</Button>}
 										{s.canOpenWindow ? <Button variant="outline" size="sm" data-slot="open-in-new-window" onClick={() => void s.openMachineWindow(d.host)}>Open in new window</Button> : null}
 										<Button variant="outline" size="sm" data-action="save-local" onClick={() => void addLocalHome(d.home)}><PlusIcon data-icon="inline-start" />Save</Button>
@@ -5204,7 +5243,7 @@ function SettingsSearch({ field, query, setQuery, keys, className }: { field: Re
 			<InputGroupAddon>
 				<SearchIcon />
 			</InputGroupAddon>
-			<InputGroupInput ref={field} type="search" aria-label="Search Settings" placeholder="Search" data-slot="settings-search" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={keys} />
+			<InputGroupInput ref={field} type="search" className="[&::-webkit-search-cancel-button]:hidden" aria-label="Search Settings" placeholder="Search" data-slot="settings-search" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={keys} />
 			{query ? (
 				<InputGroupAddon align="inline-end">
 					<InputGroupButton size="icon-xs" aria-label="Clear search" onClick={() => (setQuery(""), field.current?.focus())}><XIcon /></InputGroupButton>
@@ -5452,7 +5491,7 @@ export function Settings() {
 										<SidebarGroupContent>
 											<SidebarMenu className="gap-0.5">
 												{g.items.map((x) => {
-													const hasActiveSub = !searching && x.subs.some((sub) => sub.active);
+													const hasActiveSub = !searching && open.has(x.id) && x.subs.some((sub) => sub.active);
 													const dimmed = searching && !hits.has(x.id);
 													const openMain = () => {
 														setQuery("");
@@ -5482,7 +5521,7 @@ export function Settings() {
 															})}
 															render={<SidebarMenuItem />}
 														>
-															<SidebarMenuButton data-section={x.id} data-dimmed={dimmed || undefined} isActive={!searching && section === x.id && !hasActiveSub} aria-current={!searching && section === x.id ? "page" : undefined} className={cn(dimmed && "opacity-50")} onClick={openMain}>
+															<SidebarMenuButton data-section={x.id} data-dimmed={dimmed || undefined} isActive={!searching && section === x.id && !hasActiveSub} aria-current={!searching && section === x.id && !hasActiveSub ? "page" : undefined} className={cn(dimmed && "opacity-50")} onClick={openMain}>
 																<x.icon />
 																<span className="truncate">{x.label}</span>
 															</SidebarMenuButton>
@@ -5493,7 +5532,7 @@ export function Settings() {
 																<SidebarMenuSub>
 																	{x.subs.map((sub) => (
 																		<SidebarMenuSubItem key={sub.id}>
-																			<SidebarMenuSubButton render={<button type="button" />} isActive={!searching && sub.active} title={sub.label} onClick={sub.onClick}>
+																			<SidebarMenuSubButton render={<button type="button" />} className="max-w-full" isActive={!searching && sub.active} aria-current={!searching && sub.active ? "page" : undefined} title={sub.label} onClick={sub.onClick}>
 																				<span className="truncate">{sub.label}</span>
 																			</SidebarMenuSubButton>
 																		</SidebarMenuSubItem>
@@ -5591,6 +5630,7 @@ export function Settings() {
 																					<SidebarMenuSubButton
 																						render={<button type="button" />}
 																						size="sm"
+																						className="max-w-full"
 																						data-toc-item={item.key}
 																						isActive={activeToc === item.key}
 																						title={item.title}

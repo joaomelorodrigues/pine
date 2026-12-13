@@ -126,6 +126,23 @@ export const DefaultModel: Story = {
 	},
 };
 
+const server = `https://models.example.org/${"workspace".repeat(11)}`;
+const model: AskedQuestion = {
+	question: "Which server?",
+	options: [{ label: server, description: "Use the original address" }, { label: "Another address" }],
+};
+
+export const LongAnswers: Story = {
+	render: () => (
+		<div className="flex flex-col gap-4">
+			<QuestionTrace question={model.question} answer={server} answered by="you" />
+			<AskedInFull questions={[model]} from="main asks" />
+			<AnsweredQuestions questions={[model, name]} from="main asks" picked={[[1], []]} typed={[undefined, "survey_station_".repeat(6)]} exact onEdit={() => {}} />
+			<QuestionsCard questions={[model, name]} from="main asks" fold={fold} onSend={() => {}} />
+		</div>
+	),
+};
+
 /** Several may be ticked, and are sent together. */
 export const Multiple: Story = {
 	args: {

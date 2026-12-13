@@ -28,8 +28,8 @@ function Sections() {
 	return (
 		<SidebarProvider className="min-h-0 w-64 flex-col">
 			<LensSection name="today" label="Today" standing="unread"><Rows /></LensSection>
-			<LensSection name="agent:books" label={<AgentLabel id="books" />} standing="waits"><Rows /></LensSection>
-			<LensSection name={`agent:${EVERY}`} label={<AgentLabel id={EVERY} />}><Rows /></LensSection>
+			<LensSection name="agent:books" agent="books" label={<AgentLabel id="books" />} standing="waits"><Rows /></LensSection>
+			<LensSection name={`agent:${EVERY}`} agent={EVERY} label={<AgentLabel id={EVERY} />}><Rows /></LensSection>
 			<LensSection name="earlier" label="Earlier" standing="unread"><Rows /></LensSection>
 			<LensSection name="older" label="Older"><Rows /></LensSection>
 			<LensSection name="all"><Rows /></LensSection>

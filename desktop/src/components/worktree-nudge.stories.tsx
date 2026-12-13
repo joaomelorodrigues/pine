@@ -3,7 +3,7 @@ import { WorktreeNudgeBar } from "./worktree-nudge.tsx";
 
 const meta = {
 	component: WorktreeNudgeBar,
-	decorators: [(Story) => <div className="mx-auto max-w-3xl p-6"><Story /></div>],
+	decorators: [(Story) => <div className="mx-auto w-[calc(100vw-2rem)] max-w-3xl p-6"><Story /></div>],
 	args: {
 		onAttach: () => {},
 		onDismiss: () => {},
@@ -53,6 +53,15 @@ export const MultipleWorktrees: Story = {
 				at: 1,
 			},
 		],
+	},
+};
+
+export const LongBranches: Story = {
+	args: {
+		candidates: MultipleWorktrees.args!.candidates!.map((item, i) => ({
+			...item,
+			branch: `pine/${"northboundStationSurvey".repeat(4)}-${i}`,
+		})),
 	},
 };
 

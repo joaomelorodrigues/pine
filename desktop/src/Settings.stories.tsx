@@ -1,9 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, waitFor, within } from "storybook/test";
-import type { AgentDetail, AgentInfo, McpServer, Overview, Route, Schedule, Setting } from "./api.ts";
+import type { AgentDetail, AgentInfo, McpServer, Overview, OwnBrowser, PermissionsList, Route, Schedule, Setting, WebSearch } from "./api.ts";
 import { store } from "./model.ts";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Dialog } from "@/components/ui/dialog";
+import { SettingsDialog } from "./settings-parts.tsx";
 import { NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker, ThingDialog } from "./Settings.tsx";
 import { THEMES } from "../.storybook/themes.ts";
 import type { ThemeEntry } from "./theme.ts";
@@ -30,6 +31,8 @@ const settings: Setting[] = [
 	{ key: "defaults.thinking", title: "Reasoning", about: "How long the model thinks before answering.", kind: { one: ["off", "minimal", "low", "medium", "high", "xhigh"] }, now: "medium", live: true },
 	{ key: "ui.toolCalls", title: "Tool calls in conversations", about: "How tool calls are shown while an agent works.", kind: { one: ["compact", "expanded", "off"] }, now: "compact", live: true },
 	{ key: "defaults.replySuggestions", title: "Ghost reply suggestions", about: "When on (the default), agents suggest a short follow-up reply at the end of their answer with no extra turn, shown as Tab-acceptable ghost text in the composer.", kind: "boolean", now: "true", live: true },
+	{ key: "defaults.search", title: "Web search", about: "Agents use this search engine by default. They can pick a different one for a single search.", kind: { one: ["brave", "keenable", "duckduckgo"] }, now: "keenable", live: true },
+	{ key: "defaults.browser", title: "Browser", about: "Which web browser agents use in your conversations.", kind: { one: ["pine", "chrome"] }, now: "pine", live: true },
 	{ key: "limits.taskTimeout", title: "Time for a task", about: "How long one task may run before pine stops it.", kind: "duration", now: "10m", live: true },
 	{ key: "limits.parallel", title: "Model slots", about: "How many requests go to the models at once.", kind: { from: 1, to: 16 }, now: "4", live: false },
 	{ key: "security.askAccess", title: "Ask for access", about: "Ask you when a command needs more than its sandbox gives it.", kind: "boolean", now: "true", live: true },
@@ -48,9 +51,15 @@ const agents: AgentInfo[] = [
 	{ id: "mail", main: false, description: "", workspace: "/Users/owner/.pine/agents/mail/workspace", model: "anthropic/claude-haiku", mode: "auto", thinking: "off", delegates: [] },
 ];
 
-const mcp: McpServer[] = [
+const globalMcp: McpServer[] = [
 	{ name: "browser", scope: "global", agents: ["main", "scout", "mail"], target: "bundled:browser", remote: false, taints: true, approve: "never", enabled: true },
 	{ name: "linear", scope: "global", agents: ["main"], target: "https://mcp.linear.app/mcp", remote: true, taints: false, approve: "never", enabled: true },
+	{ name: "docs", scope: "global", agents: ["main", "scout"], target: "https://docs.example.com/mcp", remote: true, taints: true, approve: "tainted", enabled: true },
+	{ name: "archive", scope: "global", agents: ["main"], target: "https://archive.example.com/mcp", remote: true, taints: false, approve: "always", enabled: false },
+];
+
+const mcp: McpServer[] = [
+	...globalMcp,
 	{ name: "notes", scope: "scout", agents: ["scout"], target: "npx -y @example/notes-mcp@1.2.0 --root ~/notes", remote: false, taints: false, approve: "always", enabled: true },
 	{ name: "calendar", scope: "main", session: "planning", agents: ["main"], target: "https://calendar.example.com/mcp", remote: true, taints: false, approve: "never", enabled: false },
 ];
@@ -127,7 +136,16 @@ const answers: Record<string, unknown> = {
 		{ source: "npm:pi-git-helpers@2.0.1", name: "pi-git-helpers", version: "2.0.1", description: "Commit, branch and review helpers for a coding session.", kind: "npm", installed: false },
 	],
 	"/mcp": mcp,
-	"/mcp/states": { linear: "needs sign-in", notes: "connected" },
+	"/mcp/states": { linear: "needs sign-in", docs: "connected", notes: "connected" },
+	"/search": {
+		engine: "keenable", chosen: "keenable",
+		keys: { brave: { set: false, console: "https://api-dashboard.search.brave.com" }, keenable: { set: false, console: "https://app.keenable.ai/console/api-keys" } },
+	} satisfies WebSearch,
+	"/chrome": { set: false, browsers: [], folder: "/Users/owner/.pine/extension" } satisfies OwnBrowser,
+	"/permissions": {
+		global: [{ action: "bash", target: "git push *", effect: "ask" }],
+		agents: { main: [], scout: [{ action: "bash", target: "git push *", effect: "deny" }], mail: [] },
+	} satisfies PermissionsList,
 	"/routes": routes,
 	// Decision models: one on a model server of the owner's own, which a route asks; TypeSafe not signed in.
 	"/decisions": { typesafe: { signedIn: false, console: "https://console.typesafe.ai" }, models: [{ name: "decider", model: "decider", server: "studio", where: "the model server studio", routes: ["mail-judge"] }] },
@@ -229,15 +247,18 @@ export const AgentPage: Story = { args: { section: "agents", agent: "scout" } };
 /** Extensions: those for all agents with their versions, the agents' own, and what pi has that pine does not, each with Install. */
 export const Extensions: Story = { args: { section: "extensions" } };
 
-/** MCP servers in each scope and state, with Sign in and Remove, above the form that adds one. */
+/** Shared MCP servers, web search settings and links to each agent’s own servers. */
 export const McpServers: Story = { args: { section: "mcp" } };
 
 /** Models: the default, the providers signed in to, and the owner's own model servers, each with its models on lines of their own, and for each model how many runs it takes at a time. */
 export const Models: Story = {
 	args: { section: "models" },
-	play: async ({ canvasElement }) => {
-		const local = await within(canvasElement).findByText("qwen3-coder");
-		await expect(local.closest("[data-server]")).toHaveAttribute("data-server", "local");
+	play: async ({ canvas, canvasElement, userEvent }) => {
+		await userEvent.click(await canvas.findByRole("button", { name: /^local\b/ }));
+		await userEvent.click(canvas.getByRole("button", { name: /^studio\b/ }));
+		const local = (await canvas.findByText("qwen3-coder")).closest("[data-server]");
+		await expect(local).toHaveAttribute("data-server", "local");
+		local?.scrollIntoView({ block: "center" });
 		await expect(canvasElement.querySelectorAll('[data-server="local"] [data-model]')).toHaveLength(3);
 		await expect(within(canvasElement).getByText("66k context · text only · can reason")).toBeInTheDocument();
 		// Each model says its number: one has its own, the others what holds everywhere. No number for a whole server.
@@ -300,7 +321,8 @@ export const EnvironmentsMultiWindow: Story = {
 		await expect(within(studio).getByText("in another window")).toBeVisible();
 		await expect(canvasElement.querySelectorAll('[data-slot="open-in-new-window"]')).toHaveLength(3);
 		await userEvent.click(within(studio).getByRole("button", { name: "Forget" }));
-		await expect(await within(document.body).findByRole("button", { name: "Close the window and forget" })).toBeVisible();
+		const confirm = await within(document.body).findByRole("button", { name: "Close the window and forget" });
+		await waitFor(() => expect(confirm).toBeVisible());
 	},
 };
 
@@ -326,7 +348,7 @@ export const NewScheduleForm: Story = {
 		store.agents = agents;
 		return (
 			<Dialog open>
-				<DialogContent showCloseButton={false} className="sm:max-w-2xl"><NewSchedule made={() => {}} /></DialogContent>
+				<SettingsDialog className="sm:max-w-2xl"><NewSchedule made={() => {}} /></SettingsDialog>
 			</Dialog>
 		);
 	},
@@ -354,7 +376,7 @@ export const NewRouteWake: Story = {
 		store.agents = agents;
 		return (
 			<Dialog open>
-				<DialogContent showCloseButton={false} className="sm:max-w-2xl"><NewRoute made={() => {}} /></DialogContent>
+				<SettingsDialog className="sm:max-w-2xl"><NewRoute made={() => {}} /></SettingsDialog>
 			</Dialog>
 		);
 	},
@@ -367,7 +389,7 @@ export const NewRouteAsk: Story = {
 		store.agents = agents;
 		return (
 			<Dialog open>
-				<DialogContent showCloseButton={false} className="sm:max-w-2xl"><NewRoute made={() => {}} does="ask" /></DialogContent>
+				<SettingsDialog className="sm:max-w-2xl"><NewRoute made={() => {}} does="ask" /></SettingsDialog>
 			</Dialog>
 		);
 	},
@@ -387,7 +409,7 @@ export const NewRouteDecide: Story = {
 		store.agents = agents;
 		return (
 			<Dialog open>
-				<DialogContent showCloseButton={false} className="sm:max-w-2xl"><NewRoute made={() => {}} does="decide" /></DialogContent>
+				<SettingsDialog className="sm:max-w-2xl"><NewRoute made={() => {}} does="decide" /></SettingsDialog>
 			</Dialog>
 		);
 	},
@@ -491,7 +513,7 @@ export const Theme: Story = {
 };
 
 /** The entries of the settings' navigation, by their label. */
-const entries = (root: HTMLElement) => [...root.querySelectorAll("[data-slot=sidebar-menu-button]")].map((b) => b.textContent);
+const entries = (root: HTMLElement) => [...root.querySelectorAll("[data-slot=sidebar-menu-button][data-section]")].map((b) => b.textContent);
 
 /** The page drawn for a section that is not offered: General, marked as the entry in use, never a page with no entry lit. */
 async function generalInstead(root: HTMLElement) {
@@ -499,9 +521,14 @@ async function generalInstead(root: HTMLElement) {
 	await expect(root.querySelector("[data-slot=sidebar-menu-button][aria-current=page]")).toHaveTextContent("General");
 }
 
-/** The desktop app on this computer's pine: Browser access is in the navigation, after Environments. (App is no entry of its own any more: it is a part of General.) */
+/** The local app lists Browser access after Environments. The switch is off. */
 export const AccessOffered: Story = {
-	args: { section: "general" },
+	args: { section: "access" },
+	beforeEach: () => {
+		const access = window.pine.access;
+		window.pine.access = async () => ({ enabled: false, visible: true, service: "https://pine.example.workers.dev", openAtLogin: false, status: "off", devices: [] });
+		return () => void (window.pine.access = access);
+	},
 	play: async ({ canvasElement }) => {
 		await expect(entries(canvasElement).slice(-2)).toEqual(["Environments", "Browser access"]);
 	},
@@ -534,6 +561,23 @@ export const AccessNotOfferedWithoutBridgeCalls: Story = {
 export const SettingsItemDefault: Story = {
 	args: { section: "general" },
 	render: () => <SettingsItem title="linear" description={["https://mcp.linear.app/mcp", "for main"]} actions={<Button variant="outline" size="sm">Sign in</Button>} />,
+};
+
+export const CompactActions: Story = {
+	args: { section: "models" },
+	render: () => (
+		<div className="w-72 max-w-full">
+			<SettingsItem
+				title="Cloud Agent"
+				description="Models: cloud/default"
+				actions={<>
+					<Button variant="outline" size="sm">Sign in</Button>
+					<Button variant="outline" size="sm">Ask for models again</Button>
+					<Button variant="ghost" size="sm">Remove</Button>
+				</>}
+			/>
+		</div>
+	),
 };
 
 /** The same row while its list loads: a bar for the title, bars for the lines, a block for the actions. */
@@ -574,7 +618,7 @@ export const SkillsLoading = neverAnswers("skills");
 export const ExtensionsLoading = neverAnswers("extensions");
 /** Events on their first load: sources, schedules and routes as skeleton rows. */
 export const EventsLoading = neverAnswers("events");
-/** One agent's page on its first load: its heading, fields and editor as skeletons. */
+/** One agent's page while its Overview loads. */
 export const AgentPageLoading = neverAnswers("agents", "scout");
 /** The shared instructions on their first load. */
 export const InstructionsLoading = neverAnswers("instructions");
@@ -597,9 +641,9 @@ export const McpStatesLoading: Story = {
 	play: async ({ canvasElement }) => {
 		await within(canvasElement).findByText("linear");
 		const rows = canvasElement.querySelectorAll("[data-find^='mcp:']");
-		await expect(rows.length).toBe(mcp.length);
+		await expect(rows.length).toBe(globalMcp.length);
 		// The server turned off says so; the others wait on their state.
-		await expect(canvasElement.querySelectorAll("[data-find^='mcp:'] [data-slot=skeleton]")).toHaveLength(mcp.filter((x) => x.enabled).length);
+		await expect(canvasElement.querySelectorAll("[data-find^='mcp:'] [data-slot=skeleton]")).toHaveLength(globalMcp.filter((x) => x.enabled).length);
 	},
 };
 

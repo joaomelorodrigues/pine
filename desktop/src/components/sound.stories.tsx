@@ -50,7 +50,7 @@ export const WithoutBars: Story = { args: { bytes: undefined } };
 /** A file that is not there, or of a kind that is not played here. */
 export const CannotBePlayed: Story = { args: { src: "nothing.wav", name: "gone" } };
 
-/** A long name in a narrow place is cut; the control, the bars and the time keep their room. */
+/** During playback the bars give up some space so the name and time stay readable. */
 export const Narrow: Story = { args: { name: "the briefing for Monday morning, read aloud, second take", className: "w-72" } };
 
 /** While it loads: its own shape, from stock Skeleton blocks. */

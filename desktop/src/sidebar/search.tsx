@@ -71,6 +71,11 @@ export function SidebarSearchField() {
 		if (focusSeq > 0) input.current?.focus();
 	}, [focusSeq]);
 
+	const close = () => {
+		input.current?.closest("[data-sidebar=header]")?.querySelector<HTMLElement>("[data-slot=search-trigger], [data-selection-action=clear]")?.focus();
+		s.closeSearch();
+	};
+
 	const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
 		if (e.key === "ArrowDown") {
 			const first = document.querySelector<HTMLElement>("[data-slot=lens-list] [data-slot=sidebar-menu-button], [data-slot=lens-list] [role=option]");
@@ -82,7 +87,7 @@ export function SidebarSearchField() {
 			e.preventDefault();
 			e.stopPropagation();
 			if (s.searchQuery) s.setSearchQuery("");
-			else s.closeSearch();
+			else close();
 		}
 	};
 
@@ -114,7 +119,7 @@ export function SidebarSearchField() {
 									size="icon-xs"
 									data-slot="search-close"
 									aria-label={closeLabel}
-									onClick={() => s.closeSearch()}
+									onClick={close}
 								/>
 							}
 						>

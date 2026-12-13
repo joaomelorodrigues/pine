@@ -1,21 +1,23 @@
-import { useEffect, useState } from "react";
-import { api, type ManualHit } from "../api.ts";
+import { useDebounceValue } from "usehooks-ts";
+import { api } from "../api.ts";
+import { errText } from "../text.ts";
+import { useLoad } from "../use-load.ts";
 
-/** Keep the last results while typing, with their query so Enter never opens a stale match. */
-export function useManualSearch(query: string, delay: number) {
-	const q = query.trim();
-	const [hits, setHits] = useState<{ q: string; list: ManualHit[] }>();
-	useEffect(() => {
-		if (!q) return setHits(undefined);
-		let live = true;
-		const timer = setTimeout(async () => {
-			const list = await api.manualSearch(q).catch(() => []);
-			if (live) setHits({ q, list });
-		}, delay);
-		return () => {
-			live = false;
-			clearTimeout(timer);
-		};
-	}, [q, delay]);
-	return hits;
+/** Undo table escapes without treating identifiers like mcp__web__search as Markdown. */
+export const manualLiteral = (text: string) => text.replaceAll("\\|", "|");
+
+/** Only the current query's results can take focus in Manual or the palette. */
+export function useManualSearch(term: string, delay: number) {
+	const [lookup] = useDebounceValue(term, delay);
+	const { data, loading, reload } = useLoad(async () => {
+		if (!lookup) return;
+		try {
+			const list = await api.manualSearch(lookup);
+			return { q: lookup, hits: list.map((h) => ({ ...h, title: manualLiteral(h.title) })) };
+		} catch (e) {
+			return { q: lookup, error: errText(e) };
+		}
+	}, [lookup]);
+	const current = !loading && data?.q === term ? data : undefined;
+	return { hits: current?.hits, error: current?.error, loading: !!term && !current, retry: reload };
 }

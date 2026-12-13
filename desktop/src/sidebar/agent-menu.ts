@@ -12,28 +12,34 @@ export async function pickFolder(agent?: string): Promise<void> {
  * An agent's menu, the same wherever the agent shows: its line in the list (right click, or its More button), its
  * row in the agent picker, and the picker itself while it shows that agent alone.
  */
-export function agentItems(a: AgentInfo): MenuEntry[] {
-	return [
-		{ id: "new", label: `New Conversation with ${a.id}` },
-		{ id: "folder", label: `Open a Folder with ${a.id}…` },
-		{ id: "group", label: "New Group…" },
-		...(a.subscriptions ? [{ id: "subscriptions", label: a.subscriptionsPaused ? "Resume Event Subscriptions" : "Pause Event Subscriptions" }] : []),
+export function agentItems(a: AgentInfo, inline = false): MenuEntry[] {
+	const items: MenuEntry[] = [
+		{ id: "new", label: inline ? "New conversation" : `New Conversation with ${a.id}` },
+		{ id: "folder", label: inline ? "Open a folder…" : `Open a Folder with ${a.id}…` },
+		{ id: "group", label: inline ? "New group…" : "New Group…" },
+	];
+	if (a.subscriptions) {
+		const action = a.subscriptionsPaused ? "Resume" : "Pause";
+		items.push({ id: "subscriptions", enabled: !store.pausingSubscriptions.has(a.id), label: inline ? `${action} subscriptions` : `${action} Event Subscriptions` });
+	}
+	const notify = a.notify === false ? (inline ? "Turn on notifications" : "Turn On Notifications") : (inline ? "Mute notifications" : "Mute Notifications");
+	items.push(
 		{ id: "sep-own", label: "", separator: true },
 		{ id: "rename", label: "Rename…" },
 		{ id: "color", label: "Avatar…" },
-		{ id: "notify", label: a.notify === false ? "Turn On Notifications" : "Mute Notifications" },
-		{ id: "settings", label: "Agent Settings…" },
-		// The main agent administers pine and stays.
-		...(a.main ? [] : [{ id: "sep-remove", label: "", separator: true }, { id: "remove", label: `Remove ${a.id}…`, danger: true }]),
-	];
+		{ id: "notify", label: notify },
+		{ id: "settings", label: inline ? "Agent settings…" : "Agent Settings…" },
+	);
+	if (!a.main) items.push({ id: "sep-remove", label: "", separator: true }, { id: "remove", label: `Remove ${a.id}…`, danger: true });
+	return items;
 }
 
 export type AgentEdit = "rename" | "color";
 
 /** Does what was picked from an agent's menu. Its name and avatar are changed where the side bar shows the agent (`store.editAgent`), unless `edit` says where. */
-export async function agentPicked(a: AgentInfo, picked: string | undefined | null, edit: (what: AgentEdit) => void = (what) => store.editAgent(a.id, what)): Promise<void> {
+export async function agentPicked(a: AgentInfo, picked: string | undefined | null, edit: (what: AgentEdit) => void = (what) => store.editAgent(a.id, what), folder?: string): Promise<void> {
 	const s = store;
-	if (picked === "new") await s.newConversation(a.id);
+	if (picked === "new") await s.openDraft({ agent: a.id, folder });
 	if (picked === "folder") await pickFolder(a.id);
 	if (picked === "group") await s.newGroup(a.id);
 	if (picked === "subscriptions") await s.setSubscriptionsPaused(a.id, !a.subscriptionsPaused);
@@ -44,6 +50,6 @@ export async function agentPicked(a: AgentInfo, picked: string | undefined | nul
 }
 
 /** An agent's menu at the pointer, or at `where` for the More button. */
-export async function agentMenu(a: AgentInfo, where?: { x: number; y: number }): Promise<void> {
-	await agentPicked(a, await contextMenu(agentItems(a), where));
+export async function agentMenu(a: AgentInfo, where?: { x: number; y: number }, folder?: string): Promise<void> {
+	await agentPicked(a, await contextMenu(agentItems(a), where), undefined, folder);
 }

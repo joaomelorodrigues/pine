@@ -18,6 +18,7 @@ export const Default: Story = {};
 
 export const Failed: Story = { args: { text: "$ npm test\n\u001b[31m✖\u001b[0m 1 test failed", failed: true } };
 
+/** Scroll up to see Copy and the jump button beside the output. */
 export const Small: Story = { args: { text: lines, sm: true } };
 
 /** Capped at the stock block's own size, as in the panel beside a conversation. */

@@ -18,16 +18,15 @@ import {
 	UnderlineIcon,
 	XIcon,
 } from "lucide-react";
-import { memo, useMemo } from "react";
+import { memo, type ReactNode, useMemo } from "react";
+import { useFileTabStrip } from "../AgentFiles.tsx";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { ScrollContent } from "@/components/scroll-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ButtonGroup } from "@/components/ui/button-group";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -84,6 +83,7 @@ export interface DesignInspectorProps {
 	onTabChange: (tab: InspectorTab) => void;
 	activeFile?: string;
 	activeFrame?: DesignFrameLayout;
+	frameMenu?: ReactNode;
 	activeParsed?: ParsedHtml;
 	activeTokens: DesignToken[];
 	selection?: DesignSelection;
@@ -109,6 +109,7 @@ export const DesignInspector = memo(function DesignInspector({
 	onTabChange,
 	activeFile,
 	activeFrame,
+	frameMenu,
 	activeParsed,
 	activeTokens,
 	selection,
@@ -128,6 +129,7 @@ export const DesignInspector = memo(function DesignInspector({
 	onClearPins,
 	onSendAllPins,
 }: DesignInspectorProps) {
+	const strip = useFileTabStrip(inspectorTab);
 	const isImageSelection = selection?.nodeId === IMAGE_NODE_ID;
 	const selectedDynamic = Boolean(!isImageSelection && selection?.nodeId && (selection.nodeId.startsWith("dyn") || !selectedNode));
 	const selectedIdAttr = selectedNode?.attrs.find((a) => a.name === "id")?.value ?? selection?.id ?? "";
@@ -143,30 +145,30 @@ export const DesignInspector = memo(function DesignInspector({
 
 	return (
 		<div data-slot="design-inspector" className="@container/inspector flex min-h-0 flex-1 flex-col bg-background text-sm">
-			<div className="flex flex-none items-center border-b border-line-soft px-2 pt-1.5 pb-1">
-				<Tabs value={inspectorTab} onValueChange={(v) => onTabChange(v as InspectorTab)} className="w-full">
-					<TabsList variant="line" className="w-full @sm/inspector:w-fit">
+			<div ref={strip} className="flex-none overflow-x-auto overflow-y-hidden border-b border-line-soft pt-1 pb-1.5 @[256px]/inspector:px-2">
+				<Tabs value={inspectorTab} onValueChange={(v) => onTabChange(v as InspectorTab)} className="min-w-fit">
+					<TabsList variant="line" className="w-full justify-start @sm/inspector:w-fit @max-[256px]/inspector:*:px-1">
 						<TabsTrigger value="style" className="text-xs">
-							<SlidersHorizontalIcon className="hidden size-3.5 @3xs/inspector:block" />
+							<SlidersHorizontalIcon className="hidden size-3.5 @xs/inspector:block" />
 							Style
 						</TabsTrigger>
 						<TabsTrigger value="layers" className="text-xs">
-							<LayersIcon className="hidden size-3.5 @3xs/inspector:block" />
+							<LayersIcon className="hidden size-3.5 @xs/inspector:block" />
 							Layers
 						</TabsTrigger>
 						<TabsTrigger value="tokens" className="text-xs">
-							<PaletteIcon className="hidden size-3.5 @3xs/inspector:block" />
+							<PaletteIcon className="hidden size-3.5 @xs/inspector:block" />
 							Tokens
 						</TabsTrigger>
-						<TabsTrigger value="notes" className="text-xs">
+						<TabsTrigger value="notes" className="gap-0.5 text-xs">
 							Notes
-							{workspacePins.length ? <Badge variant="secondary" className="ml-1 px-1 py-0 text-[10px]">{workspacePins.length}</Badge> : null}
+							{workspacePins.length ? <Badge variant="secondary" className="h-4 px-1 text-[10px]">{workspacePins.length}</Badge> : null}
 						</TabsTrigger>
 					</TabsList>
 				</Tabs>
 			</div>
 
-			<ScrollArea className="flex min-h-0 flex-1 flex-col">
+			<ScrollArea key={inspectorTab} className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:relative">
 				<ScrollContent className="flex flex-col gap-2.5 p-2.5 @sm/inspector:p-3">
 					{inspectorTab === "style" ? (
 						<>
@@ -180,10 +182,9 @@ export const DesignInspector = memo(function DesignInspector({
 									className="border-b border-line-soft pb-2"
 								>
 									<div className="flex items-center justify-between gap-1.5">
-										<span className="truncate font-mono text-[11px] text-muted-foreground" title={activeFrame.file}>
-											{activeFrame.file}
-										</span>
+										<span className="min-w-0 flex-1 font-mono text-xs wrap-anywhere text-muted-foreground">{activeFrame.file}</span>
 										<Badge variant="outline" className="shrink-0 text-[10px] uppercase">{activeFrame.kind}</Badge>
+										{frameMenu}
 									</div>
 									<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2 @md/sec:grid-cols-4">
 										<PropInput
@@ -239,7 +240,7 @@ export const DesignInspector = memo(function DesignInspector({
 										</Button>
 									</div>
 									<QuickNoteBar
-										placeholder="Reference note about this image…"
+										placeholder="Note about this image…"
 										onAdd={onAddQuickNote}
 									/>
 								</div>
@@ -307,13 +308,13 @@ export const DesignInspector = memo(function DesignInspector({
 															</HoverTooltip>
 														</div>
 													</div>
-													<p className="truncate font-mono text-[11px] text-muted-foreground" title={selection.selector}>
+													<p className="select-text font-mono text-xs wrap-anywhere text-muted-foreground">
 														{selection.selector}
 													</p>
 												</div>
 
 												<QuickNoteBar
-													placeholder="Describe what to change on this element…"
+													placeholder="What should change?"
 													onAdd={onAddQuickNote}
 												/>
 											</div>
@@ -336,7 +337,7 @@ export const DesignInspector = memo(function DesignInspector({
 															/>
 														) : null}
 
-														<div className="grid grid-cols-2 gap-1.5">
+														<div className="grid grid-cols-2 gap-2">
 															<AffixInput
 																prefix="#"
 																label="ID"
@@ -437,7 +438,7 @@ export const DesignInspector = memo(function DesignInspector({
 														{isFlex ? (
 															<div className="flex flex-col gap-2 rounded-md border border-line-soft bg-muted/25 p-2">
 																<div className="flex flex-col gap-1">
-																	<Label className="text-[11px] leading-none font-normal text-muted-foreground">Direction</Label>
+																	<Label className="text-xs font-normal text-muted-foreground">Direction</Label>
 																	<ToggleGroup
 																		variant="outline"
 																		size="sm"
@@ -631,7 +632,7 @@ export const DesignInspector = memo(function DesignInspector({
 														</div>
 														<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2 @sm/sec:grid-cols-4">
 															<div className="flex min-w-0 flex-col gap-1">
-																<Label className="text-[11px] leading-none font-normal text-muted-foreground">Align</Label>
+																<Label className="text-xs font-normal text-muted-foreground">Align</Label>
 																<ToggleGroup
 																	variant="outline"
 																	size="sm"
@@ -653,7 +654,7 @@ export const DesignInspector = memo(function DesignInspector({
 																</ToggleGroup>
 															</div>
 															<div className="flex min-w-0 flex-col gap-1">
-																<Label className="text-[11px] leading-none font-normal text-muted-foreground">Style</Label>
+																<Label className="text-xs font-normal text-muted-foreground">Style</Label>
 																<ToggleGroup
 																	multiple
 																	variant="outline"
@@ -802,7 +803,7 @@ export const DesignInspector = memo(function DesignInspector({
 															className={SECTION_CARD_CLASS}
 														>
 														<div className="flex flex-col gap-1">
-															<Label className="text-[11px] leading-none font-normal text-muted-foreground">Shadow presets</Label>
+															<Label className="text-xs font-normal text-muted-foreground">Shadow presets</Label>
 															<ToggleGroup
 																variant="outline"
 																size="sm"
@@ -895,7 +896,7 @@ export const DesignInspector = memo(function DesignInspector({
 																onCommit={(v) => onCommitStyles({ "z-index": v || null })}
 															/>
 														</div>
-														<div className="grid grid-cols-2 gap-1.5 @xs/sec:grid-cols-4">
+														<div className="grid grid-cols-2 gap-2 @xs/sec:grid-cols-4">
 															<AffixInput
 																prefix="T"
 																label="Top"
@@ -973,7 +974,7 @@ export const DesignInspector = memo(function DesignInspector({
 					) : inspectorTab === "layers" ? (
 						activeParsed?.roots.length ? (
 							<div className="flex max-w-xl flex-col gap-0.5">
-								<span className="mb-1 truncate font-mono text-[11px] text-muted-foreground">{activeFile}</span>
+								<span className="font-mono text-xs wrap-anywhere text-muted-foreground">{activeFile}</span>
 								<LayerRows
 									nodes={activeParsed.roots}
 									depth={0}
@@ -998,7 +999,7 @@ export const DesignInspector = memo(function DesignInspector({
 								const showGroupLabels = colorTokens.length > 0 && otherTokens.length > 0;
 								return (
 									<div className="flex flex-col gap-3">
-										<p className="text-xs text-muted-foreground">
+										<p className="text-xs wrap-anywhere text-muted-foreground">
 											Theme variables in <code className="font-mono">:root</code> of <code className="font-mono">{activeFile}</code>.
 										</p>
 										{colorTokens.length ? (
@@ -1073,7 +1074,8 @@ export const DesignInspector = memo(function DesignInspector({
 											<div className="flex items-center justify-between gap-1.5">
 												<button
 													type="button"
-													className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+													data-action-row=""
+													className="flex min-h-6 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left"
 													onClick={() => onFocusPin(pin.file, pin.nodeId)}
 												>
 													<Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">#{idx + 1}</Badge>
@@ -1088,8 +1090,8 @@ export const DesignInspector = memo(function DesignInspector({
 													<XIcon />
 												</Button>
 											</div>
-											<p className="text-xs text-foreground">{pin.note}</p>
-											<span className="truncate font-mono text-[10px] text-muted-foreground">
+											<p className="select-text text-xs wrap-anywhere">{pin.note}</p>
+											<span className="font-mono text-[11px] wrap-anywhere text-muted-foreground">
 												{pin.file}{pin.lines ? ` · L${pin.lines.start}–${pin.lines.end}` : ""}
 											</span>
 										</div>

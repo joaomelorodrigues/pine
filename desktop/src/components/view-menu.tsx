@@ -196,7 +196,6 @@ function OrderedCheckItems<T extends string>({
 			| {
 					order: T[];
 					fromIndex: number;
-					rects: DOMRect[];
 					step: number;
 					minDy: number;
 					maxDy: number;
@@ -245,7 +244,6 @@ function OrderedCheckItems<T extends string>({
 				snapshot = {
 					order,
 					fromIndex,
-					rects: measured,
 					step,
 					minDy: measured[0].top - measured[fromIndex].top,
 					maxDy: measured[measured.length - 1].bottom - measured[fromIndex].bottom,
@@ -260,14 +258,9 @@ function OrderedCheckItems<T extends string>({
 			if (!snapshot) return;
 			ev.preventDefault();
 			const dy = Math.max(snapshot.minDy, Math.min(snapshot.maxDy, ev.clientY - startY));
-			const fromRect = snapshot.rects[snapshot.fromIndex];
-			const center = (fromRect.top + fromRect.bottom) / 2 + dy;
-			let toIndex = 0;
-			for (let i = 0; i < snapshot.rects.length; i++) {
-				if (i === snapshot.fromIndex) continue;
-				const mid = (snapshot.rects[i].top + snapshot.rects[i].bottom) / 2;
-				if (center > mid) toIndex++;
-			}
+			// Cross halfway to the next slot in either direction, including the two clamped ends.
+			const steps = Math.sign(dy) * Math.round(Math.abs(dy) / snapshot.step);
+			const toIndex = Math.max(0, Math.min(snapshot.order.length - 1, snapshot.fromIndex + steps));
 			currentTo = toIndex;
 			setDrag({ value, fromIndex: snapshot.fromIndex, toIndex, dy, step: snapshot.step });
 		};
@@ -343,11 +336,12 @@ function OrderedCheckItems<T extends string>({
 				data-dragging={isDragging ? "" : undefined}
 				style={drag && isChecked ? { transform: `translate3d(0, ${shiftY}px, 0)` } : undefined}
 				className={cn(
+					"gap-2 px-2.5 py-1.5",
 					draggable && "cursor-grab touch-none",
 					(isHolding || isDragging) && "cursor-grabbing",
-					isDragging && "z-10 bg-accent text-accent-foreground shadow-sm ring-1 ring-border",
+					isDragging && "z-10 bg-popover shadow-sm ring-1 ring-border focus:bg-popover",
 					drag && !isDragging && "pointer-events-none",
-					drag && isChecked && !isDragging && "transition-transform duration-150 ease-out",
+					drag && isChecked && !isDragging && "motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-out",
 				)}
 				onPointerDown={draggable ? (e) => startPointer(o.value, e) : undefined}
 				onDragStart={draggable ? (e) => e.preventDefault() : undefined}

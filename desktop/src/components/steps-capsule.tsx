@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { ChevronDownIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ListChecksIcon } from "lucide-react";
-import { type ComponentProps, useState } from "react";
+import { type ComponentProps, useRef, useState } from "react";
 import { FROSTED_POPOVER_SURFACE } from "@/components/conversation-preview";
 import { useCanHover } from "@/components/hover-tooltip";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
@@ -32,7 +32,7 @@ export interface StepsPillProps {
 }
 
 const STEPPED_PULSE = "[animation:pulse_2s_steps(4,jump-none)_infinite] motion-reduce:animate-none";
-const STEPS_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-72");
+const STEPS_LIST_CLASS = cn(SCROLL_LIST_CLASS, "flex max-h-72 min-h-0 flex-col");
 const PROGRESS_STYLE = "**:data-[slot=progress-track]:bg-foreground/15 **:data-[slot=progress-indicator]:rounded-full";
 
 function summarizeSteps(items: readonly StepItem[], live: boolean) {
@@ -105,6 +105,7 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 	const canHover = useCanHover();
 	const [open, setOpen] = useState(defaultOpen);
 	const [pinned, setPinned] = useState(defaultOpen);
+	const current = useRef<HTMLSpanElement>(null);
 
 	if (!items.length) return null;
 
@@ -130,6 +131,16 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 		setOpen(next);
 	};
 
+	// Position just this list on opening. Live progress must not pull a reader away from another step.
+	const revealCurrent = (opened: boolean) => {
+		const row = current.current;
+		const list = row?.closest('[data-slot="scroll-area-viewport"]');
+		if (!opened || !row || !list) return;
+		const bounds = list.getBoundingClientRect();
+		const { top, bottom, height } = row.getBoundingClientRect();
+		if (bottom > bounds.bottom - 16) list.scrollTop += top - bounds.top - Math.max(0, (bounds.height - height) / 2);
+	};
+
 	const trigger = (
 		<Button
 			variant={allDone && !pinned ? "ghost" : "outline"}
@@ -140,11 +151,11 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 			aria-label={label}
 			title={summaryItem?.text ?? label}
 			className={cn(
-				"shrink-0 rounded-full font-normal",
+				"min-w-0 shrink rounded-full font-normal @max-sm:px-1",
 				allDone
 					? "text-muted-foreground"
-					: "max-w-52 gap-1.5 overflow-hidden bg-background shadow-xs hover:bg-muted/50 dark:bg-background dark:hover:bg-muted/50 @xl:max-w-72 @2xl:max-w-92",
-				pinned && "border-primary/50 text-foreground dark:border-primary/50",
+					: "max-w-52 gap-1.5 overflow-hidden @xl:max-w-72 @2xl:max-w-92",
+				pinned && "border-primary/50 text-foreground",
 			)}
 			onClick={() => {
 				// Clicking while hover-opened within Base UI's patient-click window skips onOpenChange: latch here.
@@ -156,22 +167,22 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 		>
 			{allDone ? (
 				<>
-					<CircleCheckIcon className="text-primary" />
-					<span className="tabular-nums">
+					<CircleCheckIcon className="hidden text-primary @sm:block" />
+					<span className="truncate tabular-nums">
 						{done}/{total}
 					</span>
 				</>
 			) : (
 				<>
 					{active ? (
-						<CircleDotIcon className={cn("text-primary", running && STEPPED_PULSE)} />
+						<CircleDotIcon className={cn("hidden text-primary @sm:block", running && STEPPED_PULSE)} />
 					) : (
-						<ListChecksIcon className="text-muted-foreground" />
+						<ListChecksIcon className="hidden text-muted-foreground @sm:block" />
 					)}
 					<Badge
 						variant="secondary"
 						className={cn(
-							"h-[18px] px-1.5 text-[11px] tabular-nums",
+							"h-[18px] min-w-0 shrink px-1.5 text-[11px] tabular-nums @max-sm:px-1",
 							active ? "bg-primary/15 text-primary" : "text-muted-foreground",
 						)}
 					>
@@ -179,18 +190,18 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 					</Badge>
 					{summaryItem ? <span className="hidden min-w-0 flex-1 truncate text-foreground @lg:inline">{summaryItem.text}</span> : null}
 					<Progress value={pct} aria-hidden className={cn("hidden w-6 shrink-0 @xl:flex", PROGRESS_STYLE)} />
-					<ChevronDownIcon className={cn("text-muted-foreground transition-transform", open && "rotate-180")} />
+					<ChevronDownIcon className={cn("hidden text-muted-foreground transition-transform @md:block", open && "rotate-180")} />
 				</>
 			)}
 		</Button>
 	);
 
 	return (
-		<Popover open={open} onOpenChange={onOpenChange}>
+		<Popover open={open} onOpenChange={onOpenChange} onOpenChangeComplete={revealCurrent}>
 			<PopoverTrigger openOnHover={canHover && !pinned} delay={180} closeDelay={150} render={trigger} />
 			<PopoverContent
 				data-steps-card=""
-				className={cn("ring-0 w-fit max-w-[calc(100vw-1rem)] p-3 text-xs", FROSTED_POPOVER_SURFACE)}
+				className={cn("max-h-(--available-height) w-fit max-w-[calc(100vw-1rem)] p-3 text-xs ring-0", FROSTED_POPOVER_SURFACE)}
 			>
 				<Progress value={pct} className={cn("gap-2", PROGRESS_STYLE)}>
 					<ProgressLabel className="inline-flex items-center gap-2 text-xs">
@@ -200,7 +211,7 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 					<ProgressValue className="text-xs">{() => `${done} of ${total} done`}</ProgressValue>
 				</Progress>
 				<ScrollArea className={STEPS_LIST_CLASS}>
-					<ScrollContent>
+					<ScrollContent className="in-data-has-overflow-y:pe-2.5">
 						<Trace className="gap-1.5">
 							{items.map((t, i) => {
 								const activeStep = t.status === "in_progress";
@@ -208,10 +219,11 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 								return (
 									<TraceLine
 										key={i}
+										ref={t === summaryItem ? current : undefined}
 										status={activeLive ? "running" : t.status === "done" ? undefined : "pending"}
 										className={cn(
-											"text-xs leading-snug",
-											activeStep && "opacity-100 text-foreground font-medium",
+											"items-start text-xs leading-snug data-[status=pending]:opacity-100",
+											activeStep && "font-medium text-foreground",
 										)}
 									>
 										<TraceIcon className={cn("size-3.5 [&_svg:not([class*='size-'])]:size-3.5", activeStep && "text-primary")}>
@@ -225,7 +237,7 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 										</TraceIcon>
 										<TraceTitle
 											title={t.text}
-											className="bg-none! select-text [-webkit-text-fill-color:currentColor]!"
+											className="bg-none! wrap-anywhere whitespace-normal select-text [-webkit-text-fill-color:currentColor]!"
 										>
 											{t.text}
 										</TraceTitle>

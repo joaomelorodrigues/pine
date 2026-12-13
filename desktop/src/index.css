@@ -160,6 +160,7 @@
 	--color-destructive: var(--destructive);
 	--color-accent-foreground: var(--accent-foreground);
 	--color-accent: var(--accent);
+	--color-press: var(--control-press);
 	--color-muted-foreground: var(--muted-foreground);
 	--color-muted: var(--muted);
 	--color-secondary-foreground: var(--secondary-foreground);
@@ -200,12 +201,21 @@
 	--popover-foreground: var(--text);
 	--primary: var(--brand);
 	--primary-foreground: var(--on-accent);
+	--primary-ink: var(--brand);
+	--button-shift: black;
+	--danger-ink: color-mix(in srgb, var(--bad) 75%, white);
+	--on-warn: var(--bg);
+	--hunk-ink: var(--info);
 	--secondary: var(--raised);
 	--secondary-foreground: var(--text);
 	--muted: var(--sunk);
 	--muted-foreground: var(--text-muted);
 	--accent: var(--hover);
 	--accent-foreground: var(--text);
+	--control-hover: color-mix(in srgb, var(--hover) 97%, var(--foreground));
+	--control-open: color-mix(in srgb, var(--press) 96%, var(--foreground));
+	--control-press: color-mix(in srgb, var(--press) 88%, var(--foreground));
+	--control-edge: color-mix(in srgb, var(--ring) 93%, var(--foreground));
 	--destructive: var(--bad);
 	--border: var(--line);
 	--input: var(--line);
@@ -224,7 +234,7 @@
 	--sidebar-accent: var(--press);
 	--sidebar-accent-foreground: var(--text);
 	--sidebar-border: var(--line);
-	--sidebar-ring: var(--faint);
+	--sidebar-ring: var(--ring);
 }
 
 /* When a native backdrop material is active (Settings > General), thin the outer chrome (`--sidebar`) by
@@ -298,7 +308,7 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	}
 	::highlight(pine-find-at) {
 		background-color: var(--warn);
-		color: var(--background);
+		color: var(--on-warn);
 	}
 	/* What moves the window on a Mac takes the clicks in its place whatever is drawn over it: a menu, a popover or a
 	   dialog that opens over the side bar would move the window instead of being chosen from. What Base UI puts in
@@ -322,10 +332,34 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
    into it. It takes the button's text colour, on a wash of that colour. In the utilities layer, and by
    both slots, so that it wins over the key's own classes whatever order Tailwind writes them in. */
 @layer utilities {
-	[data-slot="button"] [data-slot="kbd"] {
+	.group\/button [data-slot="kbd"] {
 		color: inherit;
 		background-color: color-mix(in oklab, currentColor 16%, transparent);
 	}
+}
+
+/* A solid popup needs solid ink even when the window behind it is translucent. */
+[data-slot="tooltip-content"] {
+	color: var(--bg);
+	max-width: min(20rem, 100vw - 1rem, var(--available-width, 100vw));
+	overflow-wrap: anywhere;
+}
+[data-slot="tooltip-content"] [data-slot="kbd"] {
+	flex-shrink: 0;
+	white-space: nowrap;
+	color: inherit;
+	background-color: color-mix(in srgb, currentColor 16%, transparent);
+}
+/* The viewport, not the individual toast, shares a stacking context with sheets (z-50). */
+[data-slot="toast-viewport"] {
+	z-index: 51;
+}
+:is([data-slot="toast-title"], [data-slot="toast-description"]) {
+	overflow-wrap: anywhere;
+}
+[data-slot="empty-header"] {
+	max-width: min(100%, var(--container-sm));
+	overflow-wrap: anywhere;
 }
 
 /* A skeleton that is gone within a moment only flickers (a tab whose data comes back at once): every skeleton
@@ -384,21 +418,19 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	@apply scroll-fade;
 }
 
-/* Base UI's ScrollArea disables the native overlay scrollbar and draws its own track, which stock
-   scroll-area.tsx leaves visible at full opacity whenever content overflows. Hide it at rest like
-   macOS overlay scrollbars, showing it only while scrolling or while the pointer is on the scrollbar
-   itself. Outside any layer so it wins over stock ScrollBar's utilities without modifying it. */
+/* Base UI reports pointer entry on the scroll area. Reveal the thumb there: waiting for
+   :hover on a transparent, inert track makes the first drag impossible. Let row actions
+   through the rest of the track. Keep the thumb engaged until the drag ends. */
 [data-slot="scroll-area-scrollbar"] {
 	opacity: 0;
 	pointer-events: none;
-	transition: opacity 200ms ease 250ms;
+	transition: opacity 150ms;
 }
-[data-slot="scroll-area-scrollbar"][data-scrolling],
-[data-slot="scroll-area-scrollbar"]:hover,
-[data-slot="scroll-area-scrollbar"]:active {
+[data-slot="scroll-area-scrollbar"]:is([data-hovering], [data-scrolling], :hover, :active) {
 	opacity: 1;
+}
+[data-slot="scroll-area-scrollbar"]:is([data-hovering], [data-scrolling], :active) > [data-slot="scroll-area-thumb"] {
 	pointer-events: auto;
-	transition: opacity 100ms ease 0ms;
 }
 /* Target `[data-message-scrollbar]` instead of `[data-slot="scroll-area-scrollbar"]` so toggling
    `data-autoscrolling` on the scroller only invalidates its scrollbar child rather than triggering
@@ -406,6 +438,34 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 [data-slot="message-scroller"][data-autoscrolling] > [data-message-scrollbar]:not(:hover):not(:active) {
 	opacity: 0;
 	pointer-events: none;
+}
+
+/* Scroll masks also fade outlines. Mark the unmasked frame, only for its own viewport.
+   Capped Printed output already marks the CodeBlock around its scroller. */
+:is([data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"]):focus-visible {
+	--tw-ring-shadow: 0 0 #0000;
+	outline: none;
+}
+[role="presentation"]:has(> [data-slot="scroll-area-viewport"]:focus-visible),
+.group\/message-scroller:not(.group\/code-block > *):has(> [data-slot="message-scroller-viewport"]:focus-visible) {
+	outline: 1px solid var(--ring);
+	outline-offset: -1px;
+}
+
+/* Floating Copy stays over the first visible line even after a scroll. Reserve its column
+   before hover, outside the scrolling content. Headed blocks have their own action row. */
+[data-slot="code-block"]:has(> [data-slot="code-block-actions"]) {
+	padding-inline-end: 2rem;
+}
+@media (hover: hover) and (pointer: fine) {
+	[data-slot="code-block"]:not(:hover, :focus-within) > [data-slot="code-block-actions"] {
+		pointer-events: none;
+	}
+}
+@media (hover: none) {
+	[data-slot="code-block"] > [data-slot="code-block-actions"] {
+		opacity: 1;
+	}
 }
 
 /* xterm.js v6 applies theme.background only to .xterm-scrollable-element, leaving .xterm-viewport
@@ -447,7 +507,7 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 }
 [data-slot="code-block-line"][data-variant="highlighted"] {
 	background-color: color-mix(in srgb, var(--info) 11%, transparent);
-	color: var(--info);
+	color: var(--hunk-ink);
 	box-shadow: inset 2px 0 0 color-mix(in srgb, var(--info) 65%, transparent);
 }
 [data-slot="code-block"][data-diff] [data-slot="code-block-line"][data-diff-kind="file"] {
@@ -455,7 +515,7 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	font-weight: 500;
 }
 [data-slot="code-block"][data-diff] [data-slot="code-block-line"][data-diff-kind="meta"] {
-	color: var(--faint);
+	color: var(--muted-foreground);
 }
 
 /* Quiet tags: stock default badges fill with full-strength --primary (which shouts beside titles
@@ -463,40 +523,31 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
    `merged` pill everywhere: --secondary surface with --primary text for active/positive tags and
    --muted-foreground for neutral ones, keeping StatusMark's unread dot solid. Outside any layer so
    it wins over stock components/ui/badge.tsx utilities without modifying ui/. */
-[data-slot="badge"] {
+.group\/badge:not([data-slot="row-git"]) {
 	font-family: var(--font-sans);
 }
-[data-slot="badge"][data-variant="default"] {
+.group\/badge[data-variant="default"] {
 	background-color: var(--secondary);
-	color: var(--primary);
+	color: var(--primary-ink);
 }
-[data-slot="badge"][data-variant="secondary"] {
+.group\/badge[data-variant="secondary"]:not([data-slot="row-git"]) {
 	color: var(--muted-foreground);
 }
-[data-slot="badge"][data-variant="outline"] {
+.group\/badge[data-variant="outline"]:not([data-slot="subscription-pill"]) {
 	border-color: var(--line-soft);
 	color: var(--muted-foreground);
 }
-[data-slot="badge"][data-variant="outline"] b {
+.group\/badge[data-variant="outline"] b {
 	color: var(--foreground);
 	font-weight: 500;
 }
-button[data-slot="badge"][data-variant="outline"]:hover {
-	background-color: var(--accent);
-	color: var(--foreground);
-}
-[data-slot="status-mark"] [data-slot="badge"][data-variant="default"] {
+[data-slot="status-mark"] .group\/badge[data-variant="default"] {
 	background-color: var(--primary);
 	color: var(--primary-foreground);
 }
 
-/* No glow rings or background-colored cutout halos: bordered controls already show keyboard focus
-   with a crisp 1px `border-ring` and invalid state with `border-destructive`, borderless controls
-   get a crisp 1px `--ring` line on keyboard focus instead of a 3px halo, and avatars, avatar
-   badges, and bubble reactions drop their `ring-background` / `ring-card` cutout rings. Match
-   `group/*` and `ring-3` utilities in addition to `data-slot` so buttons and fields whose
-   `data-slot` is replaced by a Base UI trigger or caller never leak a halo. Outside any layer so
-   it wins over stock shadcn utilities in `components/ui/` without modifying `ui/`. */
+/* Base UI triggers and caller hooks can replace data-slot. The registry group and sidebar
+   markers survive composition. Remove only the stock halo, not drag or selection marks. */
 :is(
 	.group\/button,
 	.group\/badge,
@@ -507,7 +558,7 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 	[data-slot="input"],
 	[data-slot="textarea"],
 	[data-slot="select-trigger"],
-	[data-slot="tabs-trigger"],
+	.group\/tabs-list [role="tab"],
 	[data-slot="checkbox"],
 	[data-slot="switch"],
 	[data-slot="badge"],
@@ -535,10 +586,10 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 [data-slot="slider-thumb"]:active,
 [data-slot="input-otp-slot"][data-active="true"],
 [data-slot="combobox-chips"]:focus-within,
-[data-slot="attachment"]:focus-within,
+.group\/attachment:focus-within,
 :is(
-	[data-slot="input-group"],
-	[data-slot="questionnaire-choice"],
+	.group\/input-group:not(.ring-2),
+	.group\/questionnaire-choice,
 	[data-slot="code-block"],
 	[data-slot="field-label"]
 ):has(:focus-visible),
@@ -556,24 +607,144 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 [data-slot="avatar-group-count"] {
 	border: 1px solid var(--border);
 }
-[data-slot="tabs-trigger"]:focus-visible {
-	outline-style: none;
+/* An inset outline also closes the missing border on joined buttons and flush rows. */
+:is(
+	.group\/button, .group\/toggle, .group\/badge, .group\/item, [data-action-row],
+	.group\/tabs-list [role="tab"], [role="combobox"][data-size],
+	[data-sidebar="menu-button"], [data-sidebar="menu-action"], [data-sidebar="menu-sub-button"],
+	[data-sidebar="group-label"], [data-sidebar="group-action"],
+	[data-slot="trace-collapsible-trigger"], [data-slot="trace"] > :has(> [data-slot="trace-line"])
+):focus-visible,
+.group\/menu-button:has(> [data-slot="agent-line"]:focus-visible),
+.group\/attachment:has(> :is(button, a):focus-visible),
+.group\/questionnaire-choice:has(> input:focus-visible) {
+	--tw-ring-shadow: 0 0 #0000;
+	outline: 1px solid var(--ring);
+	outline-offset: -1px;
+}
+/* The composer wraps its textarea once. A nested reply in an add-on has its own group. */
+.group\/input-group:has(> :is(input, textarea):focus-visible, > :not([data-slot="input-group-addon"]) > textarea:focus-visible) {
+	border-color: var(--ring);
+}
+.group\/input-group:has(> [data-slot="input-group-addon"] .group\/input-group :focus-visible) {
+	border-color: var(--input);
+}
+:is([data-slot="input"], [data-slot="textarea"], [data-slot="questionnaire-input"], [role="combobox"][data-size])[aria-invalid="true"],
+.group\/input-group:has(> :is(input, textarea)[aria-invalid="true"]) {
+	border-color: var(--destructive);
+}
+:is([data-slot="checkbox"], .group\/switch):focus-visible,
+:is([data-slot="input"], [data-slot="textarea"], [data-slot="questionnaire-input"], [role="combobox"][data-size])[aria-invalid="true"]:focus-visible,
+[data-slot="slider-thumb"]:has(> input:focus-visible),
+.group\/input-group:has(> :is(input, textarea)[aria-invalid="true"]:focus-visible) {
+	outline: 1px solid var(--ring);
+	outline-offset: 1px;
+}
+[data-slot="checkbox"]:not([data-checked], [aria-invalid="true"]),
+.group\/questionnaire-choice:not([data-checked]) [data-slot="questionnaire-choice-indicator"] {
+	border-color: var(--control-edge);
+}
+.group\/switch[data-unchecked], [data-slot="slider-track"] {
+	background-color: var(--control-edge);
+}
+
+/* A disabled add-on isn't a disabled editor. Don't dim the shell and the child twice. */
+.group\/input-group:has(:disabled):not(:has(> :is(input, textarea):disabled)) {
+	opacity: 1;
+	background-color: transparent;
+}
+.dark .group\/input-group:has(:disabled):not(:has(> :is(input, textarea):disabled)) {
+	background-color: color-mix(in oklab, var(--input) 30%, transparent);
+}
+.group\/input-group > :is(input, textarea):disabled,
+.group\/field[data-disabled="true"] .group\/field-label :is([data-slot="checkbox"], .group\/switch) {
+	opacity: 1;
+}
+:is(.group\/button, [data-slot="checkbox"]):is(:disabled, [data-disabled], [aria-disabled="true"]) {
+	opacity: 0.5;
+}
+
+/* The stock Button has no variant attribute. Match its semantic utility only inside that
+   group. Primary and destructive washes keep their own ink, links keep the underline. */
+.group\/button:active {
+	--tw-translate-y: 0px;
+}
+.group\/button.bg-primary {
+	background-color: var(--primary);
+	--action-hover: color-mix(in srgb, var(--primary) 90%, var(--button-shift));
+	--action-press: color-mix(in srgb, var(--primary) 82%, var(--button-shift));
+}
+.group\/button.text-primary {
+	color: var(--primary-ink);
+	--action-hover: transparent;
+}
+.group\/button.text-destructive, .group\/badge[data-variant="destructive"] {
+	color: var(--danger-ink);
+	--action-hover: color-mix(in srgb, var(--destructive) 16%, transparent);
+	--action-press: color-mix(in srgb, var(--destructive) 22%, transparent);
+}
+.group\/button.bg-destructive\/10, .group\/badge[data-variant="destructive"] {
+	background-color: color-mix(in srgb, var(--destructive) 10%, transparent);
+}
+.group\/button[aria-disabled="true"]:not(.bg-primary, .bg-secondary, .bg-background, .text-destructive) {
+	background-color: transparent;
+}
+/* A moving highlight isn't a second selection. Keep the current row's tint and the
+   selected segment's own mark, even while the pointer is on its neighbour. */
+[data-section-tinted] .group\/menu-button {
+	--action-hover: var(--sidebar-accent);
+}
+.group\/menu-button[data-active]:not([data-picked]) {
+	--action-hover: color-mix(in srgb, var(--sidebar-accent) 94%, var(--foreground));
+	background-color: var(--action-hover);
+}
+.group\/menu-button[data-picked] {
+	--action-hover: var(--select);
+}
+/* Menus open on pointer down and can take :active away from the trigger. Keep the
+   stronger wash while the pointer is there, then show the open state on its own. */
+:is(.group\/button:not(.bg-primary, .text-destructive), [data-sidebar="menu-button"], [role="combobox"][data-size])[aria-haspopup]:is([aria-expanded="true"], [data-popup-open]) {
+	background-color: var(--control-open);
+	--action-hover: var(--control-press);
+	color: var(--foreground);
+}
+:is(.group\/toggle, .group\/button)[aria-pressed="true"] {
+	background-color: color-mix(in srgb, var(--primary) 9%, var(--raised));
+	color: var(--primary-ink);
+	--action-hover: color-mix(in srgb, var(--primary) 13%, var(--raised));
+	--action-press: color-mix(in srgb, var(--primary) 18%, var(--raised));
+}
+:is(.group\/toggle, .group\/button)[aria-pressed="true"]:not(:focus-visible) {
+	outline: 1px solid color-mix(in srgb, var(--primary-ink) 80%, var(--line));
+	outline-offset: -1px;
 }
 :is(
-	.group\/toggle,
-	[data-slot="toggle"],
-	[data-slot="toggle-group-item"],
-	[data-slot="sidebar-menu-button"],
-	[data-slot="sidebar-menu-action"],
-	[data-slot="sidebar-group-label"],
-	[data-slot="sidebar-group-action"],
-	[data-slot="sidebar-menu-sub-button"],
-	[data-slot="scroll-area-viewport"],
-	[data-slot="trace-collapsible-trigger"],
-	[data-slot="trace"] > :has(> [data-slot="trace-line"])
-):focus-visible {
-	--tw-ring-shadow: var(--tw-ring-inset, ) 0 0 0 1px var(--ring);
-	outline-style: none;
+	.group\/button, .group\/toggle, [role="combobox"][data-size],
+	.group\/tabs-list [role="tab"]:not([aria-selected="true"]),
+	[data-sidebar="menu-button"], [data-sidebar="menu-action"], [data-sidebar="menu-sub-button"],
+	:is(button, a[href], [role="button"]).group\/item, button.group\/badge[data-variant="outline"]:not([data-slot="subscription-pill"]),
+	.group\/questionnaire-choice, [data-action-row], [data-slot="trace-collapsible-trigger"]
+):not(:disabled, [data-disabled], [aria-disabled="true"]) {
+	@media (hover: hover) {
+		&:hover { background-color: var(--action-hover, var(--control-hover)); }
+	}
+	&:active {
+		background-color: var(--action-press, var(--control-press));
+		transition-duration: 0s;
+	}
+}
+@media (hover: hover) {
+	.group\/attachment:has(> :is(button, a):not(:disabled, [data-disabled], [aria-disabled="true"]):hover),
+	button.group\/tile:enabled:hover > [data-slot="card"],
+	.group\/menu-button:not([data-active]):has(> [data-slot="agent-line"]:hover) {
+		background-color: var(--control-hover);
+	}
+}
+.group\/attachment:has(> :is(button, a):not(:disabled, [data-disabled], [aria-disabled="true"]):active),
+button.group\/tile:enabled:active > [data-slot="card"],
+.group\/menu-button:has(> [data-slot="agent-line"]:active) {
+	background-color: var(--control-press);
+	transition-duration: 0s;
 }
 
 /* Colored sidebar collapsibles (folders, conversation groups, agent sections): no box, border, or
@@ -612,8 +783,9 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 	[data-slot="context-menu-sub-content"],
 	[data-slot="select-content"] > [role="listbox"],
 	[data-slot="combobox-list"]:not([data-empty]),
-	[data-slot="command"]
+	[cmdk-root]
 ) {
+	--accent: var(--control-hover);
 	padding: 0.375rem;
 }
 :is([data-slot="select-group"], [data-slot="command-group"]) {
@@ -626,19 +798,42 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 [data-slot="combobox-content"] > [data-slot="input-group"] {
 	margin: 0.375rem 0.375rem 0;
 }
+/* Keep the popup still as results shrink. Budget 18rem for the list, 32px for search,
+   6px below search, 12px for the frame and 16px below the dialog. */
+.command-dialog-fit {
+	top: clamp(1rem, 100dvh - 22.125rem, 100% / 3);
+}
+.command-dialog-fit > [cmdk-root] {
+	max-height: calc(100dvh - 2rem);
+}
 [data-slot="command-input-wrapper"] {
 	padding: 0 0 0.375rem;
+	flex-shrink: 0;
+}
+[cmdk-input]::placeholder {
+	color: var(--muted-foreground);
+}
+@media (width < 48rem) {
+	[cmdk-input] {
+		@apply text-base;
+	}
 }
 :is(
-	[data-slot="dropdown-menu-item"],
+	.group\/dropdown-menu-item[role="menuitem"],
 	[data-slot="dropdown-menu-sub-trigger"],
 	[data-slot="context-menu-item"],
 	[data-slot="context-menu-sub-trigger"],
-	[data-slot="command-item"]
+	[cmdk-item]
 ) {
 	padding: 0.375rem 0.625rem;
 	gap: 0.5rem;
 	border-radius: var(--radius-md);
+}
+/* Command's dialog-only radius is important in the utilities layer. */
+@layer base {
+	[data-slot="dialog-content"] [cmdk-item] {
+		border-radius: var(--radius-md) !important;
+	}
 }
 :is(
 	[data-slot="dropdown-menu-checkbox-item"],
@@ -700,33 +895,25 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 	margin-inline: 0;
 	margin-block: 0.375rem;
 }
-:is([data-slot="command-item"][data-selected="true"], [data-slot="command-item"][aria-selected="true"]):not([data-variant="destructive"]) {
+[cmdk-item][data-selected="true"]:not([data-variant="destructive"]) {
 	background-color: var(--accent);
 	color: var(--accent-foreground);
 }
-:is([data-slot="command-item"][data-selected="true"], [data-slot="command-item"][aria-selected="true"]):not([data-variant="destructive"]) > svg {
-	color: var(--accent-foreground);
+[cmdk-item][data-selected="true"] > svg {
+	color: inherit;
 }
-[data-slot="command-item"][data-variant="destructive"],
-[data-slot="command-item"][data-variant="destructive"] > svg {
-	color: var(--destructive);
+:is([cmdk-item], [role="menuitem"])[data-variant="destructive"] {
+	color: var(--danger-ink);
+}
+:is([cmdk-item], [role="menuitem"])[data-variant="destructive"] > svg {
+	color: inherit;
 }
 /* Keep a numbered Group-by/Sort-by checkbox legible when its parent menu item is highlighted (`focus:**:text-accent-foreground`). */
 [data-slot="dropdown-menu-item"]:focus [data-slot="order-box"][data-checked] {
 	color: var(--primary-foreground);
 }
-:is(
-	[data-slot="command-item"][data-variant="destructive"][data-selected="true"],
-	[data-slot="command-item"][data-variant="destructive"][aria-selected="true"]
-) {
-	background-color: color-mix(in oklab, var(--destructive) 10%, transparent);
-	color: var(--destructive);
-}
-.dark :is(
-	[data-slot="command-item"][data-variant="destructive"][data-selected="true"],
-	[data-slot="command-item"][data-variant="destructive"][aria-selected="true"]
-) {
-	background-color: color-mix(in oklab, var(--destructive) 20%, transparent);
+:is([cmdk-item][data-selected="true"], [role="menuitem"]:focus)[data-variant="destructive"] {
+	background-color: color-mix(in srgb, var(--destructive) 16%, transparent);
 }
 
 /* Recessed Pinned drop well in the sidebar: pure recessed pocket at rest; flush muted animated
@@ -821,8 +1008,27 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	animation-duration: 1.2s;
 }
 @media (prefers-reduced-motion: reduce) {
-	[data-slot="pinned-dash"] rect {
+	[data-slot="pinned-dash"] rect,
+	[data-slot="pulse"], [data-slot="avatar-badge"][data-standing="working"],
+	[data-slot="spinner"], [data-slot="toast-icon"] .animate-spin,
+	[data-base-ui-portal] .data-open\:animate-in {
 		animation: none;
+	}
+	/* Queued stays solid. A working badge keeps its silhouette without pulsing. */
+	[data-slot="avatar-badge"][data-standing="working"] {
+		background-color: var(--bg);
+		border: 2px solid var(--muted-foreground);
+	}
+	[data-slot="skeleton"], [data-slot$="-skeleton"] {
+		animation: skeleton-wait 300ms steps(1, end) both;
+	}
+	[data-slot="toast"], [data-slot="toast-content"],
+	[data-slot="sheet-overlay"], [data-slot="sheet-content"],
+	[data-slot="message-scroller-button"], [data-slot="scroll-area-scrollbar"],
+	[data-slot="switch-thumb"], [data-slot="progress-indicator"],
+	[data-base-ui-portal] .data-open\:animate-in, [data-base-ui-portal] [data-glide],
+	[aria-expanded] > .transition-transform {
+		transition: none;
 	}
 }
 

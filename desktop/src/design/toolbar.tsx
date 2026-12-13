@@ -1,5 +1,4 @@
 import {
-	CheckIcon,
 	ChevronDownIcon,
 	DownloadIcon,
 	EllipsisIcon,
@@ -11,19 +10,19 @@ import {
 	Maximize2Icon,
 	MessageSquarePlusIcon,
 	MousePointer2Icon,
+	PanelBottomIcon,
 	PanelRightIcon,
 	PencilIcon,
 	PlusIcon,
 	Redo2Icon,
 	RotateCwIcon,
-	SearchIcon,
 	Trash2Icon,
 	Undo2Icon,
 	UploadIcon,
 	ZoomInIcon,
 	ZoomOutIcon,
 } from "lucide-react";
-import { memo, type RefObject, useMemo, useState } from "react";
+import { memo, type RefObject, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,9 +36,8 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
+import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -54,12 +52,13 @@ export interface DesignToolbarProps {
 	activeFrame?: DesignFrameLayout;
 	mode: ToolMode;
 	inspectorOpen: boolean;
+	inspectorWide: boolean;
 	canUndo: boolean;
 	canRedo: boolean;
 	saving: boolean;
 	exporting?: string;
 	pinCount: number;
-	zoomReadoutRef: RefObject<HTMLButtonElement | null>;
+	zoomReadoutRef: RefObject<HTMLSpanElement | null>;
 	onPickerOpen: () => void;
 	onOpenWorkspace: (slug: string, firstFile?: string) => void;
 	onCloseWorkspace: () => void;
@@ -94,6 +93,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 	activeFrame,
 	mode,
 	inspectorOpen,
+	inspectorWide,
 	canUndo,
 	canRedo,
 	saving,
@@ -122,34 +122,24 @@ export const DesignToolbar = memo(function DesignToolbar({
 }: DesignToolbarProps) {
 	// Isolated locally so opening or typing in the workspace search never re-renders the canvas or inspector.
 	const [pickerOpen, setPickerOpen] = useState(false);
-	const [pickerQuery, setPickerQuery] = useState("");
-
-	const filteredWorkspaces = useMemo(() => {
-		const q = pickerQuery.trim().toLowerCase();
-		if (!q) return workspaces;
-		return workspaces.filter((w) => w.name.toLowerCase().includes(q) || w.slug.toLowerCase().includes(q));
-	}, [workspaces, pickerQuery]);
 
 	return (
-		<div data-slot="design-toolbar" className="flex flex-none flex-wrap items-center gap-1.5 border-b border-line-soft bg-background px-2.5 py-1.5">
+		<div data-slot="design-toolbar" className="flex flex-none flex-wrap items-center gap-1.5 border-b border-line-soft bg-background px-2.5 py-1.5 @2xl:flex-nowrap">
 			{/* Searchable Workspace Switcher */}
 			<Popover
 				open={pickerOpen}
 				onOpenChange={(open) => {
 					setPickerOpen(open);
-					if (open) {
-						setPickerQuery("");
-						onPickerOpen();
-					}
+					if (open) onPickerOpen();
 				}}
 			>
 				<PopoverTrigger
 					render={
 						<Button
 							variant="outline"
-							size="xs"
+							size="sm"
 							data-slot="design-workspace-picker"
-							className="h-7 max-w-52 justify-between gap-1.5 px-2 font-medium"
+							className={cn("min-w-0 max-w-52 justify-between", workspace && "max-w-[min(13rem,calc(100%-9.75rem))] shrink")}
 						/>
 					}
 				>
@@ -157,56 +147,44 @@ export const DesignToolbar = memo(function DesignToolbar({
 					{workspace ? (
 						<Badge variant="secondary" className="px-1 py-0 font-mono text-[10px]">{workspace.frames.length}</Badge>
 					) : null}
-					<ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
+					<ChevronDownIcon data-icon="inline-end" />
 				</PopoverTrigger>
-				<PopoverContent align="start" className="w-72 gap-1.5 p-1.5">
-					<div className="relative">
-						<SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-						<Input
-							autoFocus
-							data-slot="design-workspace-search"
-							value={pickerQuery}
-							onChange={(e) => setPickerQuery(e.target.value)}
-							placeholder="Search workspaces…"
-							className="h-8 pl-8 text-sm"
-						/>
-					</div>
-					<ScrollArea className="max-h-60">
-						<div className="flex flex-col">
-							{filteredWorkspaces.length ? (
-								filteredWorkspaces.map((w) => {
-									const isCurrent = w.slug === workspace?.slug;
-									return (
-										<button
-											key={w.slug}
-											type="button"
-											data-workspace-item={w.slug}
-											onClick={() => {
-												setPickerOpen(false);
-												onOpenWorkspace(w.slug, w.frames[0]?.file);
-											}}
-											className={cn(
-												"flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground",
-												isCurrent && "bg-accent font-medium text-accent-foreground",
-											)}
-										>
-											<span className="min-w-0 flex-1 truncate">{w.name}</span>
-											<span className="shrink-0 font-mono text-xs text-muted-foreground">
-												{w.frames.length === 1 ? "1 frame" : `${w.frames.length} frames`}
-											</span>
-											{isCurrent ? <CheckIcon className="size-4 shrink-0" /> : null}
-										</button>
-									);
-								})
-							) : (
-								<p className="px-2.5 py-4 text-center text-sm text-muted-foreground">
-									{workspaces.length ? "No matching workspaces." : "No saved workspaces yet."}
-								</p>
-							)}
-						</div>
-					</ScrollArea>
-					<Separator className="-mx-1.5" />
-					<div className="flex items-center gap-1">
+				<PopoverContent align="start" className="max-w-(--available-width) gap-0 p-0">
+					<Command
+						loop
+						defaultValue={workspace?.slug}
+						className="h-auto"
+						filter={(slug, query, names) => {
+							const term = query.trim().toLowerCase();
+							return slug.toLowerCase().includes(term) || names?.some((name) => name.toLowerCase().includes(term)) ? 1 : 0;
+						}}
+					>
+						<CommandInput autoFocus data-slot="design-workspace-search" aria-label="Search workspaces" placeholder="Search workspaces…" />
+						<CommandList className="max-h-[min(15rem,calc(var(--available-height)-87px))]">
+							<CommandEmpty>{workspaces.length ? "No matching workspaces." : "No saved workspaces yet."}</CommandEmpty>
+							{workspaces.map((w) => (
+								<CommandItem
+									key={w.slug}
+									value={w.slug}
+									keywords={[w.name]}
+									data-workspace-item={w.slug}
+									data-checked={w.slug === workspace?.slug}
+									aria-current={w.slug === workspace?.slug || undefined}
+									onSelect={() => {
+										setPickerOpen(false);
+										onOpenWorkspace(w.slug, w.frames[0]?.file);
+									}}
+								>
+									<span className="min-w-0 flex-1 wrap-anywhere">{w.name}</span>
+									<span className="shrink-0 font-mono text-xs text-muted-foreground">
+										{w.frames.length === 1 ? "1 frame" : `${w.frames.length} frames`}
+									</span>
+								</CommandItem>
+							))}
+						</CommandList>
+					</Command>
+					<Separator />
+					<div className="flex items-center gap-1 p-1.5">
 						<Button
 							size="xs"
 							variant="ghost"
@@ -316,11 +294,11 @@ export const DesignToolbar = memo(function DesignToolbar({
 						</DropdownMenuContent>
 					</DropdownMenu>
 
-					<Separator orientation="vertical" className="mx-0.5 h-4" />
+					<Separator orientation="vertical" className="hidden h-4 data-vertical:self-center @2xl:block" />
 
 					{/* Tool Mode */}
 					<Tabs data-slot="design-mode" data-mode={mode} value={mode} onValueChange={(v) => onModeChange(v as ToolMode)}>
-						<TabsList aria-label="Canvas mode" className="h-7">
+						<TabsList aria-label="Canvas mode">
 							<HoverTooltip>
 								<TooltipTrigger render={<TabsTrigger value="select" aria-label="Select & Edit" className="min-w-7 px-1.5 [&_svg:not([class*='size-'])]:size-3.5" />}>
 									<MousePointer2Icon />
@@ -342,20 +320,21 @@ export const DesignToolbar = memo(function DesignToolbar({
 						</TabsList>
 					</Tabs>
 
+					<div className="flex flex-1 basis-full items-center gap-1.5 @2xl:basis-auto">
 					{/* Zoom Controls */}
 					<ButtonGroup>
 						<Button variant="ghost" size="icon-xs" aria-label="Zoom out" onClick={() => onZoomStep(-0.1)}>
 							<ZoomOutIcon />
 						</Button>
 						<Button
-							ref={zoomReadoutRef}
 							variant="ghost"
 							size="xs"
-							className="min-w-11 px-1.5 font-mono text-xs"
+							className="min-w-11"
 							title="Fit all frames"
 							onClick={onFitAll}
 						>
-							100%
+							<span className="sr-only">Fit all frames</span>
+							<span ref={zoomReadoutRef} className="font-mono">100%</span>
 						</Button>
 						<Button variant="ghost" size="icon-xs" aria-label="Zoom in" onClick={() => onZoomStep(0.1)}>
 							<ZoomInIcon />
@@ -374,10 +353,10 @@ export const DesignToolbar = memo(function DesignToolbar({
 						</HoverTooltip>
 					</ButtonGroup>
 
-					<span className="flex-1" />
-
-					{saving ? <Badge variant="secondary" className="text-[11px]">Saving…</Badge> : null}
-					{exporting ? <Badge variant="secondary" className="text-[11px]">Exporting {exporting}…</Badge> : null}
+					<div role="status" className="flex min-w-0 flex-1 justify-end gap-1.5">
+						{saving ? <Badge variant="secondary" className="max-w-full"><span className="truncate">Saving…</span></Badge> : null}
+						{exporting ? <Badge variant="secondary" className="max-w-full shrink"><span className="truncate">Exporting {exporting}…</span></Badge> : null}
+					</div>
 
 					{pinCount ? (
 						<Button variant="secondary" size="xs" onClick={onOpenNotes}>
@@ -402,9 +381,9 @@ export const DesignToolbar = memo(function DesignToolbar({
 							>
 								{exporting ? <Spinner /> : <DownloadIcon />}
 							</DropdownMenuTrigger>
-							<DropdownMenuContent align="end" className="w-fit min-w-52">
+							<DropdownMenuContent align="end" className="w-fit min-w-52 max-w-[min(20rem,var(--available-width))]">
 								<DropdownMenuGroup>
-									<DropdownMenuLabel className="truncate">Export {activeFrame.label || activeFrame.file}</DropdownMenuLabel>
+									<DropdownMenuLabel className="wrap-anywhere">Export {activeFrame.label || activeFrame.file}</DropdownMenuLabel>
 									<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => onExportFile(activeFrame.file, "pdf")}>
 										<FileTextIcon />
 										Export PDF
@@ -426,10 +405,11 @@ export const DesignToolbar = memo(function DesignToolbar({
 						</DropdownMenu>
 					) : null}
 
-					<HoverTooltip>
+					{activeFrame ? <HoverTooltip>
 						<TooltipTrigger
 							render={
 								<Button
+									aria-expanded={inspectorOpen}
 									variant={inspectorOpen ? "secondary" : "ghost"}
 									size="icon-xs"
 									aria-label="Toggle Inspector"
@@ -437,10 +417,11 @@ export const DesignToolbar = memo(function DesignToolbar({
 								/>
 							}
 						>
-							<PanelRightIcon />
+							{inspectorWide ? <PanelRightIcon /> : <PanelBottomIcon />}
 						</TooltipTrigger>
 						<TooltipContent>{inspectorOpen ? "Hide Inspector" : "Show Inspector"}</TooltipContent>
-					</HoverTooltip>
+					</HoverTooltip> : null}
+					</div>
 				</>
 			) : null}
 		</div>

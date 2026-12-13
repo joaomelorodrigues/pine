@@ -22,3 +22,13 @@ export const HoverTooltip: Story = {
 
 /** Open, as a mouse over the button shows it. */
 export const HoverTooltipOpen: Story = { ...HoverTooltip, args: { defaultOpen: true } };
+
+export const LongNameWithShortcut: Story = {
+	args: { defaultOpen: true },
+	render: (args) => (
+		<Hint {...args}>
+			<TooltipTrigger render={<Button variant="outline" size="sm" />}>Open</TooltipTrigger>
+			<TooltipContent>station_accessibility_annual_platform_capacity_study_comparison_sheet_export.xlsx<Kbd>⌘O</Kbd></TooltipContent>
+		</Hint>
+	),
+};

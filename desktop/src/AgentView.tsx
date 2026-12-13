@@ -40,7 +40,7 @@ export function AgentRow({ media, title, about, tag, onOpen }: { media: ReactNod
 			{/* An icon's box (size-4), also for a dot smaller than an icon, so that it sits on the title's line. */}
 			<ItemMedia variant="icon" className="size-4">{media}</ItemMedia>
 			<ItemContent className="min-w-0 text-left">
-				<ItemTitle className="max-w-full">{title}</ItemTitle>
+				<ItemTitle className="max-w-full wrap-anywhere">{typeof title === "string" ? <span className="min-w-0">{title}</span> : title}</ItemTitle>
 				{about ? <ItemDescription className="wrap-anywhere">{about}</ItemDescription> : null}
 			</ItemContent>
 			{tag || onOpen ? (

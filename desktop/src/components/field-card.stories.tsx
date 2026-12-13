@@ -25,6 +25,19 @@ type Story = StoryObj<typeof meta>;
 /** An address to type. */
 export const Address: Story = {};
 
+const server = `https://models.example.org/${"workspace".repeat(8)}`;
+
+export const LongServerName: Story = {
+	args: {
+		title: `${server} requires a key`,
+		label: `Key for ${server}`,
+		type: "password",
+		about: undefined,
+		help: undefined,
+		button: "Unlock",
+	},
+};
+
 /** A key: a password field, emptied once sent. */
 export const Key: Story = {
 	args: {

@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { Pulse } from "@/components/pulse";
 import { Textarea } from "@/components/ui/textarea";
 import { store } from "./model.ts";
 import { shortcut } from "./text.ts";
+import { DialogFields } from "./settings-parts.tsx";
 
 /** What is wrong with a topic, if anything. The old one-line form split at the first space, so a topic never had one. */
 function topicError(topic: string): string | undefined {
@@ -49,15 +50,15 @@ export function PublishDialog({ topic: firstTopic = "", payload: firstPayload = 
 	const showPayload = left.payload && wrong.payload;
 	return (
 		<Dialog open onOpenChange={(open) => open || close()}>
-			<DialogContent className="sm:max-w-lg">
+			<DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto wrap-anywhere sm:max-w-lg">
 				{/* Not a form: the web client's page runs in a frame that may not submit one (no `allow-forms`,
 				    AGENTS.md rule 10). Publish sends by its click, Enter in the topic and ⌘↩ in the payload by their keys. */}
-				<div data-slot="publish-form" className="contents">
-					<DialogHeader>
+				<div data-slot="publish-form" className="contents *:data-[slot=scroll-area]:min-h-24">
+					<DialogHeader className="shrink-0">
 						<DialogTitle>Publish an event</DialogTitle>
 						<DialogDescription>The event is published in your name, as the owner. Routes and agents subscribed to the topic receive it.</DialogDescription>
 					</DialogHeader>
-					<FieldGroup>
+					<DialogFields>
 						<Field data-invalid={showTopic ? true : undefined}>
 							<FieldLabel htmlFor="publish-topic">Topic</FieldLabel>
 							<Input id="publish-topic" autoFocus className="font-mono" placeholder="house/mode" spellCheck={false} autoComplete="off" value={topic} aria-invalid={showTopic ? true : undefined} onChange={(e) => setTopic(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && (e.preventDefault(), void send())} onBlur={() => topic && setLeft((l) => ({ ...l, topic: true }))} />
@@ -80,8 +81,8 @@ export function PublishDialog({ topic: firstTopic = "", payload: firstPayload = 
 							/>
 							{showPayload ? <FieldError>{wrong.payload}</FieldError> : <FieldDescription>JSON: an object, a list, a quoted string, a number, true or false. Leave it empty to publish the event without a payload.</FieldDescription>}
 						</Field>
-					</FieldGroup>
-					<DialogFooter>
+					</DialogFields>
+					<DialogFooter className="shrink-0">
 						<Button type="button" variant="outline" onClick={close}>Cancel</Button>
 						<Button data-action="send" disabled={sending} onClick={() => void send()}>{sending ? <Pulse label="Loading" data-icon="inline-start" /> : null}Publish <Kbd>{shortcut("⌘↩")}</Kbd></Button>
 					</DialogFooter>

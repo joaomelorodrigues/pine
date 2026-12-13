@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { api, bytesOf, type ReleaseHighlight, type ReleaseSummary } from "@/api";
 import { bridge } from "@/bridge";
 import { store, useModel } from "@/model";
+import { plural } from "@/text";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,7 +13,11 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Skeleton } from "@/components/ui/skeleton";
 
 const DISMISSED_KEY = "pine.whatsNew.dismissed";
-const CARD_HOVER = "h-full transition-colors group-hover/tile:bg-accent/40";
+const TILE = "h-full transition-colors";
+// Share the first-load grid with the common release: one lead, two smaller tiles and the compact row.
+const GRID = "grid-cols-2 @3xl/notab:grid-cols-3";
+const LEAD = "@lg/notab:flex-row @lg/notab:items-stretch @3xl/notab:flex-col";
+const MEDIA = "@lg/notab:w-1/2 @lg/notab:border-r @lg/notab:border-b-0 @3xl/notab:w-full @3xl/notab:border-r-0 @3xl/notab:border-b";
 
 interface ResolvedMedia { src: string; isVideo: boolean }
 type MediaResolver = (url: string) => string | Promise<ResolvedMedia | null>;
@@ -75,7 +80,7 @@ function formatReleaseDate(iso: string): string | undefined {
 function formatReleaseMeta(release: ReleaseSummary): string {
 	return [
 		formatReleaseDate(release.publishedAt),
-		release.totalChanges ? `${release.totalChanges} ${release.totalChanges === 1 ? "change" : "changes"}` : undefined,
+		release.totalChanges ? plural(release.totalChanges, "change") : undefined,
 	].filter(Boolean).join(" · ");
 }
 
@@ -147,7 +152,7 @@ function CompactTile({ item, onClick, resolveImage, className }: { item: Release
 	return (
 		<TileButton onClick={onClick} className={className}>
 			{(playing) => (
-				<Card size="sm" className={cn(CARD_HOVER, "flex-row items-center gap-2.5 p-2")}>
+				<Card size="sm" className={cn(TILE, "flex-row items-center gap-2.5 p-2")}>
 					<div className="w-20 shrink-0 overflow-hidden rounded-md border border-border/60">
 						<HighlightMedia url={item.videoUrl ?? item.imageUrl} fallbackUrl={item.videoUrl ? item.imageUrl : undefined} alt={item.title} playing={playing} resolveImage={resolveImage} />
 					</div>
@@ -185,18 +190,30 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 		return (
 			<div data-slot="whats-new-skeleton" className="flex w-full max-w-4xl flex-col gap-3" aria-busy="true" aria-label="Loading release highlights">
 				<div className="flex items-center justify-between gap-2">
-					<div className="flex items-center gap-2"><Skeleton className="h-4 w-20" /><Skeleton className="h-7 w-20 rounded-md" /></div>
-					<Skeleton className="h-6 w-20" />
+					<div className="flex items-center gap-2"><Skeleton className="h-4 w-20 bg-accent" /><Skeleton className="h-7 w-20 bg-accent" /></div>
+					<Skeleton className="size-6 bg-accent" />
 				</div>
-				<div className="grid grid-cols-2 gap-2 @lg/notab:gap-3 @3xl/notab:grid-cols-3">
-					<Card size="sm" className="col-span-2 gap-0 py-0 @3xl/notab:row-span-2">
-						<Skeleton className="aspect-video w-full rounded-none" />
-						<div className="flex flex-col gap-1.5 p-3"><Skeleton className="h-4 w-48" /><Skeleton className="h-3 w-72 max-w-full" /></div>
+				<div className={cn("grid gap-2 @lg/notab:gap-3", GRID)}>
+					<Card size="sm" className={cn("col-span-2 gap-0 py-0 @3xl/notab:row-span-2", LEAD)}>
+						<div className={cn("shrink-0 border-b border-transparent", MEDIA)}><Skeleton className="aspect-video w-full rounded-none" /></div>
+						<div className="flex min-w-0 flex-1 flex-col gap-1 p-3 @lg/notab:p-4 @3xl/notab:p-3.5">
+							<Skeleton className="h-5 w-48 max-w-full" />
+							<Skeleton className="h-4 w-72 max-w-full" />
+							<Skeleton className="h-3 w-1/2 @3xl/notab:hidden" />
+						</div>
 					</Card>
 					{[0, 1].map((i) => (
 						<Card key={i} size="sm" className="gap-0 py-0">
-							<Skeleton className="aspect-video w-full rounded-none" />
-							<div className="p-2.5"><Skeleton className="h-3.5 w-3/4" /></div>
+							<Skeleton className="aspect-video w-full rounded-none border-b border-transparent" />
+							<div className="px-2.5 py-2 @lg/notab:px-3 @lg/notab:py-2.5"><Skeleton className="h-4 w-3/4 @sm/notab:h-5" /></div>
+						</Card>
+					))}
+				</div>
+				<div className="grid grid-cols-1 gap-3 @lg/notab:grid-cols-2 @3xl/notab:grid-cols-3">
+					{["", "hidden @lg/notab:flex", "hidden @3xl/notab:flex"].map((visibility) => (
+						<Card key={visibility} size="sm" className={cn("h-9 justify-center gap-1 px-3 @lg/notab:h-16", visibility)}>
+							<Skeleton className="h-4 w-1/2" />
+							<Skeleton className="hidden h-4 w-3/4 @lg/notab:block" />
 						</Card>
 					))}
 				</div>
@@ -204,12 +221,11 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 		);
 	}
 	if (!release) return null;
-	const latest = releases?.[0] ?? release;
 	if (dismissed) {
 		return (
 			<div data-slot="whats-new-dismissed" className="flex w-full max-w-4xl justify-center">
 				<Button variant="ghost" size="sm" className="text-muted-foreground" onClick={onRestore}>
-					<SparklesIcon data-icon="inline-start" />What&apos;s new in {latest.tag}
+					<SparklesIcon data-icon="inline-start" />What&apos;s new in {release.tag}
 				</Button>
 			</div>
 		);
@@ -226,7 +242,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 	const medium = rest.slice(0, 2);
 	const compact = highlights.slice(3, 5);
 	const hasBottomRow = compact.length > 0;
-	const remaining = Math.max(0, release.totalChanges - Math.min(highlights.length, 5));
+	const remaining = (visible: number) => release.totalChanges > visible ? `+ ${plural(release.totalChanges - visible, "more change")}` : `Release ${release.tag}`;
 
 	return (
 		<section data-slot="whats-new" aria-label={`What's new in Pine ${release.tag}`} className="flex w-full max-w-4xl flex-col gap-3">
@@ -267,12 +283,12 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 				{!hasBottomRow || onDismiss ? (
 					<div className="flex shrink-0 items-center gap-1">
 						{!hasBottomRow ? (
-							<Button variant="ghost" size="sm" className="hidden text-muted-foreground @sm/notab:inline-flex" onClick={() => openUrl(release.url)}>
+							<Button variant="ghost" size="sm" className="hidden @lg/notab:inline-flex" onClick={() => openUrl(release.url)}>
 								Changelog<ArrowUpRightIcon data-icon="inline-end" />
 							</Button>
 						) : null}
 						{onDismiss ? (
-							<Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label={`Dismiss What's new for ${latest.tag}`} onClick={onDismiss}>
+							<Button variant="ghost" size="icon-xs" aria-label="Dismiss What's new" onClick={onDismiss}>
 								<XIcon />
 							</Button>
 						) : null}
@@ -281,20 +297,20 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 			</div>
 
 			{hero ? (
-				<div className="flex flex-col gap-2.5 @lg/notab:gap-3">
-					<div className={cn("grid gap-2 @lg/notab:gap-3", highlights.length === 1 ? "grid-cols-1" : highlights.length === 2 ? "grid-cols-1 @sm/notab:grid-cols-2" : "grid-cols-2 @3xl/notab:grid-cols-3")}>
+				<div className="flex flex-col gap-2 @lg/notab:gap-3">
+					<div className={cn("grid gap-2 @lg/notab:gap-3", highlights.length === 1 ? "grid-cols-1" : highlights.length === 2 ? "grid-cols-1 @sm/notab:grid-cols-2" : GRID)}>
 						<TileButton key={hero.imageUrl} onClick={() => openUrl(hero.prUrl)} className={cn(highlights.length >= 3 && "col-span-2 @3xl/notab:row-span-2")}>
 							{(playing) => (
-								<Card size="sm" className={cn(CARD_HOVER, "gap-0 py-0", highlights.length === 1 ? "@lg/notab:flex-row @lg/notab:items-stretch" : highlights.length >= 3 && "@lg/notab:flex-row @lg/notab:items-stretch @3xl/notab:flex-col")}>
-									<div className={cn("shrink-0 overflow-hidden border-b border-border/60", highlights.length === 1 && "@lg/notab:w-1/2 @lg/notab:border-r @lg/notab:border-b-0", highlights.length >= 3 && "@lg/notab:w-1/2 @lg/notab:border-r @lg/notab:border-b-0 @3xl/notab:w-full @3xl/notab:border-r-0 @3xl/notab:border-b")}>
+								<Card size="sm" className={cn(TILE, "gap-0 py-0", highlights.length === 1 ? "@lg/notab:flex-row @lg/notab:items-stretch" : highlights.length >= 3 && LEAD)}>
+									<div className={cn("shrink-0 overflow-hidden border-b border-border/60", highlights.length === 1 && "@lg/notab:w-1/2 @lg/notab:border-r @lg/notab:border-b-0", highlights.length >= 3 && MEDIA)}>
 										<HighlightMedia url={hero.videoUrl ?? hero.imageUrl} fallbackUrl={hero.videoUrl ? hero.imageUrl : undefined} alt={hero.title} playing={playing} resolveImage={resolveImage} />
 									</div>
 									<div className={cn("flex min-w-0 flex-1 flex-col justify-between gap-2 p-3", highlights.length >= 3 && "@lg/notab:p-4 @3xl/notab:p-3.5")}>
 										<CardHeader className="p-0">
-											<CardTitle className="truncate text-sm">{hero.title}</CardTitle>
+											<CardTitle className="truncate">{hero.title}</CardTitle>
 											{hero.description ? <CardDescription className="line-clamp-2 text-xs @3xl/notab:line-clamp-1">{hero.description}</CardDescription> : null}
 											<CardAction className="flex items-center gap-1.5">
-												{highlights.length >= 3 ? <Badge variant="secondary" className="hidden @lg/notab:inline-flex"><span className="text-primary">Featured</span></Badge> : null}
+												{highlights.length >= 3 ? <Badge variant="secondary" className="hidden @3xl/notab:inline-flex"><span className="text-primary">Featured</span></Badge> : null}
 												{hero.prNumber ? <Badge variant="secondary"><code className="font-mono text-muted-foreground">#{hero.prNumber}</code></Badge> : null}
 											</CardAction>
 										</CardHeader>
@@ -306,7 +322,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 						{medium.map((item) => (
 							<TileButton key={item.imageUrl} onClick={() => openUrl(item.prUrl)}>
 								{(playing) => (
-									<Card size="sm" className={cn(CARD_HOVER, "gap-0 py-0")}>
+									<Card size="sm" className={cn(TILE, "gap-0 py-0")}>
 										<div className="overflow-hidden border-b border-border/60">
 											<HighlightMedia url={item.videoUrl ?? item.imageUrl} fallbackUrl={item.videoUrl ? item.imageUrl : undefined} alt={item.title} playing={playing} resolveImage={resolveImage} />
 										</div>
@@ -336,11 +352,12 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 								onClick={() => openUrl(release.url)}
 								className="group/tile min-w-0 cursor-pointer rounded-xl text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
 							>
-								<Card size="sm" className={cn(CARD_HOVER, "flex-row items-center justify-between gap-2.5 px-3 py-2")}>
+								<Card size="sm" className={cn(TILE, "flex-row items-center justify-between gap-2.5 px-3 py-2")}>
 									<div className="flex min-w-0 flex-col gap-0.5">
 										<span className="truncate text-xs font-medium text-foreground">Full changelog</span>
 										<span className="truncate text-xs text-muted-foreground">
-											{remaining > 0 ? `+ ${remaining} more ${remaining === 1 ? "change" : "changes"}` : `Release ${release.tag}`}
+											<span className="@3xl/notab:hidden">{remaining(4)}</span>
+											<span className="hidden @3xl/notab:inline">{remaining(3 + compact.length)}</span>
 										</span>
 									</div>
 									<ArrowUpRightIcon className="size-4 shrink-0 text-primary" />
@@ -353,7 +370,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 						<Item variant="outline" size="xs" className="bg-card" render={<button type="button" onClick={() => openUrl(release.url)} />}>
 							<ItemContent>
 								<ItemTitle className="text-xs">
-									Full changelog{release.totalChanges ? ` · ${release.totalChanges} changes` : ""}
+									Full changelog{release.totalChanges ? ` · ${plural(release.totalChanges, "change")}` : ""}
 								</ItemTitle>
 							</ItemContent>
 							<ItemActions><ArrowUpRightIcon className="size-3.5 shrink-0 text-primary" /></ItemActions>
@@ -364,11 +381,9 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 				<ItemGroup className="gap-1.5">
 					{release.changes.slice(0, 5).map((c, idx) => (
 						<Item key={c.prNumber ? `pr-${c.prNumber}` : `${idx}-${c.text}`} variant="outline" size="xs" className="bg-card" render={<button type="button" onClick={() => openUrl(c.prUrl ?? release.url)} />}>
-							<ItemContent>
-								<ItemTitle className="w-full text-xs">
-									{c.kind ? <Badge variant="secondary"><code className="font-mono text-muted-foreground">{c.kind}</code></Badge> : null}
-									<span className="truncate">{c.text}</span>
-								</ItemTitle>
+							{c.kind ? <Badge variant="secondary"><code className="font-mono text-muted-foreground">{c.kind}</code></Badge> : null}
+							<ItemContent className="min-w-0">
+								<ItemTitle className="line-clamp-none w-full text-left wrap-anywhere">{c.text}</ItemTitle>
 							</ItemContent>
 							<ItemActions>
 								{c.prNumber ? <code className="font-mono text-xs text-muted-foreground">#{c.prNumber}</code> : null}
@@ -376,7 +391,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 							</ItemActions>
 						</Item>
 					))}
-					<Item variant="outline" size="xs" className="bg-card" render={<button type="button" onClick={() => openUrl(release.url)} />}>
+					<Item variant="outline" size="xs" className="bg-card @lg/notab:hidden" render={<button type="button" onClick={() => openUrl(release.url)} />}>
 						<ItemContent><ItemTitle className="text-xs">Full changelog</ItemTitle></ItemContent>
 						<ItemActions><ArrowUpRightIcon className="size-3.5 shrink-0 text-primary" /></ItemActions>
 					</Item>

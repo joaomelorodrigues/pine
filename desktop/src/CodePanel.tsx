@@ -5,7 +5,8 @@
 // the daemon, inside a sandbox that reaches only this folder.
 import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FolderIcon, GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, LockIcon, PencilIcon, PlayIcon, RotateCwIcon, SaveIcon, SearchIcon, SquareTerminalIcon, TextSearchIcon, Undo2Icon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -17,6 +18,7 @@ import { Printed } from "@/components/printed";
 import { SideSheet } from "@/components/side-sheet";
 import { api, type Change, type GitBrief, type GitPrBrief, media, type TranscriptEntry } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
+import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
 import { Markdown, type Where } from "./markdown.tsx";
 import { isMarkdownFile } from "./markdown-clean.ts";
@@ -41,7 +43,7 @@ import { downloadFromView, SHOW_IN, useFileActions } from "./FileActions.tsx";
 import { Skeleton } from "@/components/ui/skeleton";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import { cn } from "@/lib/utils";
@@ -53,7 +55,7 @@ import { ScrollContent } from "@/components/scroll-content";
 // scrolls), a flex column so that its viewport shrinks to it, and a sideways bar where a diff can
 // be wider than the panel. Inside, a flex column at least its height, for an Empty centred with `m-auto`.
 export const SUB = "flex min-h-9 flex-none items-center gap-1.5 border-b border-line-soft px-2.5 py-1.5 text-sm text-muted-foreground";
-const PICTURE = "block max-h-80 max-w-full rounded-lg border sm:max-w-md";
+const PICTURE = "block max-h-80 max-w-[min(100%,var(--container-md))] rounded-lg border";
 const STATUS: Record<string, string> = { M: "text-warn", A: "text-add", "?": "text-add", C: "text-add", D: "text-del", U: "text-del", R: "text-info" };
 
 /**
@@ -93,24 +95,53 @@ function gitTones(data?: { root: string; top?: string; files: Change[] }): (path
 
 /** A unified diff, colored line by line (shared with markdown diffs in chat and the manual). */
 export function Diff({ text }: { text: string }) {
-	return <DiffBlock text={text} className="m-2 w-auto" />;
+	return <div className="p-2"><DiffBlock text={text} /></div>;
 }
 
-/** A path in the folder, a crumb per folder and the file last. */
+/** A shortened value in a panel. The full text is selectable by keyboard and touch as well. */
+export function PanelValue({ value, children, className, current }: { value: string; children: React.ReactNode; className?: string; current?: boolean }) {
+	return (
+		<Popover>
+			<PopoverTrigger data-action-row="" aria-label={value} aria-current={current ? "page" : undefined} className={cn("flex min-h-6 min-w-6 max-w-full items-center rounded-md text-left data-[popup-open]:bg-muted", className)}>
+				{children}
+			</PopoverTrigger>
+			<PopoverContent align="start" className="max-h-[min(50dvh,var(--available-height))] max-w-[calc(100vw-2rem)] overflow-auto">
+				<code className="wrap-anywhere select-text">{value}</code>
+			</PopoverContent>
+		</Popover>
+	);
+}
+
+/** Keep the filename, extension and dirty mark ahead of the folder trail in a narrow split. */
 export function PathCrumbs({ path, children }: { path: string; children?: React.ReactNode }) {
 	const parts = path.split("/");
-	const last = parts.length - 1;
+	const name = parts.pop()!;
+	const dot = name.lastIndexOf(".");
+	const suffix = dot > 0 && name.length - dot <= 8 ? name.slice(dot) : "";
+	const trail = parts.length > 3 ? [parts[0], "…", parts.at(-1)!] : parts;
 	return (
-		<Breadcrumb className="min-w-0 flex-1" title={path}>
+		<Breadcrumb className="@container/path min-w-0 flex-1">
 			<BreadcrumbList className="flex-nowrap">
-				{parts.map((part, i) => (
-					<Fragment key={i}>
-						{i ? <BreadcrumbSeparator /> : null}
-						<BreadcrumbItem className={i === last ? "min-w-0" : undefined}>
-							{i === last ? <BreadcrumbPage className="truncate"><span className="font-mono">{part}</span>{children}</BreadcrumbPage> : <span className="font-mono">{part}</span>}
-						</BreadcrumbItem>
-					</Fragment>
-				))}
+				{trail.map((part, i) => {
+					const last = i === trail.length - 1;
+					return (
+						<Fragment key={i}>
+							<BreadcrumbItem className={cn("hidden min-w-0 shrink-0 @md/path:max-w-1/5 @md/path:inline-flex", last && "max-w-2/5 @3xs/path:inline-flex")}>
+								<span className="truncate font-mono">{last && i > 0 ? <span className="@md/path:hidden">…/</span> : null}{part}</span>
+							</BreadcrumbItem>
+							<BreadcrumbSeparator className={cn("hidden shrink-0 @md/path:block", last && "@3xs/path:block")} />
+						</Fragment>
+					);
+				})}
+				<BreadcrumbItem className="min-w-0">
+					<PanelValue value={path} current>
+						<span data-slot="breadcrumb-page" className="flex min-w-0 font-mono text-foreground">
+							<span className="truncate">{name.slice(0, name.length - suffix.length)}</span>
+							{suffix ? <span className="shrink-0">{suffix}</span> : null}
+						</span>
+					</PanelValue>
+					{children}
+				</BreadcrumbItem>
 			</BreadcrumbList>
 		</Breadcrumb>
 	);
@@ -138,7 +169,7 @@ export function MediaFile({ kind, src, name, fill }: { kind: "image" | "video" |
 			{kind === "image" ? (
 				<img className={fill ? "block max-h-full max-w-full rounded-lg border object-contain" : PICTURE} src={src} alt={name} onContextMenu={onMediaContextMenu("image", src)} />
 			) : kind === "video" ? (
-				<video className={cn("block max-w-full rounded-lg bg-black", fill ? "max-h-full" : "max-h-90 sm:max-w-lg")} src={src} controls onContextMenu={onMediaContextMenu("video", src)} />
+				<video className={cn("block rounded-lg bg-black", fill ? "max-h-full max-w-full" : "max-h-90 max-w-[min(100%,var(--container-lg))]")} src={src} controls onContextMenu={onMediaContextMenu("video", src)} />
 			) : (
 				<audio className="block w-full max-w-md" src={src} controls onContextMenu={onMediaContextMenu("audio", src)} />
 			)}
@@ -154,9 +185,12 @@ export function LinesSkeleton({ rows = 6 }: { rows?: number }) {
 	);
 }
 
+/** Leave room for both icon columns, a name and a lock even in the smallest Home tree. */
+export const indentOf = (depth: number) => ({ paddingLeft: `clamp(0.625rem, calc(var(--spacing) * ${2.5 + depth * 3.5}), 100% - 9rem)` });
+
 /** One row of the file tree: a folder (open or not) or a file with its size, indented by its depth. */
-export function DirRow(props: { name: string; dir: boolean; size: number; depth: number; open?: boolean; active?: boolean; /** Cut, and waiting to be pasted: drawn faded. */ cut?: boolean; /** git's color for it (`gitTones`). */ tone?: string; /** One of the agent's own files (AGENTS.md and the others): its name drawn grey. */ own?: boolean; skeleton?: false } | { name?: undefined; dir?: undefined; size?: undefined; depth: number; open?: undefined; active?: undefined; /** While a folder is read: a row of its shape. */ skeleton: true }) {
-	const indent = { paddingLeft: `calc(var(--spacing) * ${2.5 + props.depth * 3.5})` };
+export function DirRow(props: { name: string; path?: string; dir: boolean; size: number; depth: number; open?: boolean; active?: boolean; /** Cut, and waiting to be pasted: drawn faded. */ cut?: boolean; /** git's color for it (`gitTones`). */ tone?: string; /** One of the agent's own files (AGENTS.md and the others): its name drawn grey. */ own?: boolean; skeleton?: false } | { name?: undefined; dir?: undefined; size?: undefined; depth: number; open?: undefined; active?: undefined; /** While a folder is read: a row of its shape. */ skeleton: true }) {
+	const indent = indentOf(props.depth);
 	if (props.skeleton || props.name === undefined)
 		return (
 			<div data-slot="dir-row-skeleton" className={rowClass()} style={indent} aria-hidden>
@@ -167,11 +201,11 @@ export function DirRow(props: { name: string; dir: boolean; size: number; depth:
 		);
 	const { name, dir, size: bytes, open, active, cut, tone, own } = props;
 	return (
-		<TreeItemLabel className={cn(rowClass(active), cut && "opacity-50")} style={indent}>
+		<TreeItemLabel className={cn(rowClass(active), "@container", cut && "opacity-50")} style={indent} title={props.path ?? name}>
 			{dir ? (open ? <ChevronDownIcon className="size-3.5 shrink-0 text-faint" /> : <ChevronRightIcon className="size-3.5 shrink-0 text-faint" />) : <span className="w-3.5 flex-none" />}
 			<FileKind name={name} dir={dir} open={open} tone={tone} />
 			<span className={cn("min-w-0 flex-1 truncate", own && "text-muted-foreground")}>{name}</span>
-			{!dir ? <span className="text-faint">{size(bytes)}</span> : null}
+			{!dir ? <span className="hidden shrink-0 text-muted-foreground tabular-nums @min-[12rem]:inline">{size(bytes)}</span> : null}
 		</TreeItemLabel>
 	);
 }
@@ -187,7 +221,7 @@ export function ChangeRow(props: { c: Change; skeleton?: false } | { c?: undefin
 		<ListboxItem value={c.path} label={c.path.slice(at + 1)} className={rowClass()} title={c.path}>
 			<span className={cn("w-4 flex-none text-center font-mono font-semibold", STATUS[c.status])}>{c.status === "?" ? "U" : c.status}</span>
 			<span className="truncate">{c.path.slice(at + 1)}</span>
-			<span className="min-w-0 flex-1 truncate text-faint">{at > 0 ? c.path.slice(0, at) : ""}</span>
+			<span className="min-w-0 flex-1 truncate text-muted-foreground">{at > 0 ? c.path.slice(0, at) : ""}</span>
 			{c.added ? <span className="font-mono text-add">+{c.added}</span> : null}
 			{c.removed ? <span className="font-mono text-del">−{c.removed}</span> : null}
 		</ListboxItem>
@@ -302,8 +336,8 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 								<span className={cn("shrink-0 font-mono tabular-nums", prTone(pr.state))}>#{pr.number}</span>
 								{pr.title ? <span className="min-w-0 truncate" title={pr.title}>{pr.title}</span> : null}
 							</ItemTitle>
-							<ItemDescription>
-								<span className="inline-flex flex-wrap items-center gap-1.5">
+							<ItemDescription className="line-clamp-none">
+								<span className="flex flex-wrap items-center gap-1.5">
 									<Badge variant="secondary" data-slot="pr-state">
 										<span className={prTone(pr.state)}>{pr.state}</span>
 									</Badge>
@@ -313,7 +347,7 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 											<span className={prCiText}>{ciLabel(pr.ci)}</span>
 										</Badge>
 									) : null}
-									{pr.base ? <span className="truncate font-mono text-xs text-faint">→ {pr.base}</span> : null}
+									{pr.base ? <PanelValue value={pr.base}><span className="truncate font-mono text-xs">→ {pr.base}</span></PanelValue> : null}
 								</span>
 							</ItemDescription>
 						</ItemContent>
@@ -338,7 +372,7 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 						<Badge variant="secondary" data-slot="stack-position">
 							<span className="font-mono tabular-nums">{stack.index}/{stack.size}</span>
 						</Badge>
-						<span className="min-w-0 truncate font-mono text-faint">on {stack.root}</span>
+						<span className="min-w-0 truncate font-mono text-muted-foreground" title={stack.root}>on {stack.root}</span>
 					</CollapsibleTrigger>
 					<CollapsibleContent>
 						<ul className="flex flex-col gap-1 px-2 py-1">
@@ -351,15 +385,16 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 										data-branch={entry.branch}
 										data-current={entry.current || undefined}
 										className={cn(
-											"flex items-center gap-1.5 rounded-md px-2 py-1 text-xs",
+											"flex items-center gap-1.5 rounded-md px-2 text-xs",
 											entry.current ? "bg-muted font-medium text-foreground" : "text-muted-foreground",
 										)}
 									>
-										<span className="shrink-0 font-mono tabular-nums text-faint">{entry.index}</span>
-										<span className="min-w-0 flex-1 truncate font-mono" title={`${entry.parent} ← ${entry.branch}`}>
-											<span className="text-faint">{entry.parent} ← </span>
-											<span>{entry.branch}</span>
-										</span>
+										<span className="shrink-0 font-mono text-muted-foreground tabular-nums">{entry.index}</span>
+										<PanelValue className="flex-1 gap-1 font-mono" value={`${entry.parent} ← ${entry.branch}`}>
+											<span className="max-w-2/5 truncate text-muted-foreground">{entry.parent}</span>
+											<span className="shrink-0 text-muted-foreground">←</span>
+											<span className="truncate">{entry.branch}</span>
+										</PanelValue>
 										{entry.pr ? (
 											<span data-slot="stack-entry-pr" className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
 												<span className={prTone(entry.pr.state)}>#{entry.pr.number}</span>
@@ -415,10 +450,10 @@ function Changes({ tab, range, openFile, onSinceBase }: { tab: Tab; range: Chang
 				{turn ? <><Undo2Icon className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.prompt ? `Since “${short(oneLine(data.prompt), 60)}”` : "Since your last message"}</span>{data.files.length ? <Button variant="outline" size="xs" onClick={() => void store.undo(tab, false)}>Undo</Button> : null}</> : <><GitBranchIcon className="size-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.branch || "no branch"}{data.since ? ` · since ${shortBase(data.since.base)} (${data.since.sha.slice(0, 7)})` : data.worktree ? ` · ${data.worktree.ahead} ahead of ${data.worktree.base}${data.worktree.behind ? `, ${data.worktree.behind} behind` : ""}` : ""} · {data.files.length ? plural(data.files.length, "changed file") : "clean"}</span>{data.worktree ? <Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.worktreeMenu(tab)}>{data.worktree.ahead && !data.worktree.dirty ? "Merge…" : "Worktree…"}</Button> : tab.folder && !tab.session.endsWith("~u") ? <HoverTooltip><TooltipTrigger render={<Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.makeWorktree(tab)}>Worktree</Button>} /><TooltipContent>Move this conversation into a git worktree</TooltipContent></HoverTooltip> : null}</>}
 				<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={list.reload} data-action="refresh" aria-label="Refresh"><RotateCwIcon /></Button>} /><TooltipContent>Refresh</TooltipContent></HoverTooltip>
 			</div>
-			{git && (git.pr || (git.stack && git.stack.size > 1)) ? <ChangesGitDetail git={git} repo={repo} /> : null}
 			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
-				{data.note ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">{data.note}</p> : null}
-				{data.files.length ? <Listbox aria-label={turn ? "Files the last message changed" : base ? "Files the branch changed" : "Changed files"} className="outline-none" {...LISTBOX} onValueChange={onPick(setFile)}>{data.files.map((c) => <ChangeRow key={c.path} c={c} />)}</Listbox> : <Empty><EmptyHeader><EmptyMedia variant="icon"><CheckIcon /></EmptyMedia><EmptyTitle>{turn ? "The last message changed no files" : data.since ? `Nothing changed since ${shortBase(data.since.base)}` : "Nothing changed since the last commit"}</EmptyTitle>{!turn && !data.since && data.worktree && data.worktree.ahead > 0 ? <EmptyDescription>{plural(data.worktree.ahead, "commit")} ahead of {shortBase(data.worktree.base)}.</EmptyDescription> : null}</EmptyHeader>{!turn && !data.since && data.worktree && data.worktree.ahead > 0 ? <EmptyContent><Button variant="outline" size="sm" data-action="since-base" onClick={onSinceBase}>Show since {shortBase(data.worktree.base)}</Button></EmptyContent> : null}</Empty>}
+				{git ? <ChangesGitDetail git={git} repo={repo} /> : null}
+				{data.note ? <p className="px-3 py-2.5 text-sm wrap-anywhere text-muted-foreground select-text">{data.note}</p> : null}
+				{data.files.length ? <Listbox aria-label={turn ? "Files the last message changed" : base ? "Files the branch changed" : "Changed files"} className="outline-none" {...LISTBOX} onValueChange={onPick(setFile)}>{data.files.map((c) => <ChangeRow key={c.path} c={c} />)}</Listbox> : <Empty><EmptyHeader><EmptyMedia variant="icon"><CheckIcon /></EmptyMedia><EmptyTitle>{turn ? "The last message changed no files" : data.since ? `Nothing changed since ${shortBase(data.since.base)}` : "Nothing changed since the last commit"}</EmptyTitle>{!turn && !data.since && data.worktree && data.worktree.ahead > 0 ? <EmptyDescription>{plural(data.worktree.ahead, "commit")} ahead of {shortBase(data.worktree.base)}.</EmptyDescription> : null}</EmptyHeader>{!turn && !data.since && data.worktree && data.worktree.ahead > 0 ? <EmptyContent><Button variant="outline" size="sm" data-action="since-base" className="max-w-full" onClick={onSinceBase}>Show since <span className="truncate" title={data.worktree.base}>{shortBase(data.worktree.base)}</span></Button></EmptyContent> : null}</Empty>}
 				{data.more ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">… and more.</p> : null}
 			</ScrollContent></ScrollArea>
 		</>
@@ -434,6 +469,8 @@ interface TreeState {
 	selected: string[];
 	/** Whether the search looks inside files too, besides their names. */
 	contents: boolean;
+	/** The Markdown file in Edit or Source mode. Switching between dock and sheet remounts the view, not the file. */
+	editing?: string;
 	/** What was typed in a file and not saved, and what it was typed over, by file. Kept here and not in the editor's
 	 *  state because the panel's body is mounted again when the window crosses the width where it becomes a sheet. */
 	edits: Map<string, { draft?: string; base?: string }>;
@@ -514,7 +551,7 @@ function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; d
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [read.loading, read.data, read.error]);
 	const failed = state.failed.get(dir);
-	if (failed && dir) return <p className="py-2.5 pr-3 text-sm wrap-anywhere text-faint select-text" style={{ paddingLeft: `calc(var(--spacing) * ${2.5 + depth * 3.5})` }}>{failed}</p>;
+	if (failed && dir) return <p className="py-2.5 pr-3 text-sm wrap-anywhere text-muted-foreground select-text" style={indentOf(depth)}>{failed}</p>;
 	if (failed !== undefined) return null;
 	const entries = state.dirs.get(dir);
 	if (!entries) return <>{Array.from({ length: dir ? 2 : 6 }, (_, i) => <DirRow key={i} depth={depth} skeleton />)}</>;
@@ -525,7 +562,7 @@ function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; d
 				const open = state.open.has(full);
 				return (
 					<TreeItem key={full} value={full} label={e.name} branch={e.dir} className={TREE_ITEM} data-path={full} onDoubleClick={e.dir ? undefined : (ev: React.MouseEvent) => held(ev) || rows.pick(full)}>
-						<DirRow name={e.name} dir={e.dir} size={e.size} depth={depth} open={open} active={store.codeFile(tab.key) === full} cut={rows.isCut(full)} tone={rows.tone(full, e.dir)} own={!e.dir && rows.own(full)} />
+						<DirRow name={e.name} path={full} dir={e.dir} size={e.size} depth={depth} open={open} active={store.codeFile(tab.key) === full} cut={rows.isCut(full)} tone={rows.tone(full, e.dir)} own={!e.dir && rows.own(full)} />
 						{e.dir ? <TreeGroup>{open ? <Dir tab={tab} dir={full} depth={depth + 1} tick={tick} onLoad={onLoad} rows={rows} /> : null}</TreeGroup> : null}
 					</TreeItem>
 				);
@@ -583,11 +620,19 @@ const conversationFiles = (tab: Tab): FileSource => ({
 	saved: () => (tab.codeTick++, tab.touch()),
 });
 
+type MarkdownMode = "preview" | "edit";
+
 /**
  * One file, to read and to change. What an agent changes meanwhile is shown unless the owner has typed: the file is
  * read again when its place says so (`tick`) and whenever anything may have changed on disk (`store.diskTick`).
  */
-export function FileView({ source, at, file, close }: { source: FileSource; at: string; file: string; close?: () => void }) {
+export function FileView({ source, at, file, close, markdownMode }: {
+	source: FileSource;
+	at: string;
+	file: string;
+	close?: () => void;
+	markdownMode?: [MarkdownMode, (mode: MarkdownMode) => void];
+}) {
 	useModel(DISK);
 	const disk = useLoad(() => source.read(file), [at, file, source.tick, store.diskTick]);
 	const edits = source.edits;
@@ -599,10 +644,8 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 	const [saving, setSaving] = useState(false);
 	const [downloading, setDownloading] = useState(false);
 	const markdownFile = isMarkdownFile(file);
-	const [mode, setMode] = useState<"preview" | "edit">(markdownFile ? "preview" : "edit");
-	useEffect(() => {
-		setMode(markdownFile ? "preview" : "edit");
-	}, [file, markdownFile]);
+	const localMode = useState<MarkdownMode>("preview");
+	const [mode, setMode] = markdownMode ?? localMode;
 	// By its name a picture, a video or a sound, unless it turned out to be text or to hold a secret.
 	const kind = disk.data && (disk.data.secret || !disk.data.binary) ? undefined : mediaKind(file);
 	const text = disk.data?.text;
@@ -653,30 +696,36 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 	const previewMarkdown = Boolean(shown && markdownFile && mode === "preview");
 	return (
 		<>
-			<div className={SUB} data-slot="file-view" data-path={file}>
-				{close ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => (dirty ? setLeaving(true) : leave())} data-action="back" aria-label="Back to the files"><ChevronLeftIcon /></Button>} /><TooltipContent>Back to the files</TooltipContent></HoverTooltip> : null}
-				<ConfirmDialog open={leaving} onOpenChange={setLeaving} title={`Leave ${file} without saving your changes?`} confirmLabel="Leave" onConfirm={leave} />
-				<PathCrumbs path={file}>{dirty ? <span className="text-warn"> ●</span> : null}</PathCrumbs>
+			<div className={cn(SUB, "flex-wrap")} data-slot="file-view" data-path={file}>
+				<div className="flex min-w-0 flex-1 basis-28 items-center gap-1.5">
+					{close ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => (dirty ? setLeaving(true) : leave())} data-action="back" aria-label="Back to the files"><ChevronLeftIcon /></Button>} /><TooltipContent>Back to the files</TooltipContent></HoverTooltip> : null}
+					<ConfirmDialog open={leaving} onOpenChange={setLeaving} title={`Leave ${file} without saving your changes?`} confirmLabel="Leave" onConfirm={leave} />
+					<PathCrumbs path={file}>{dirty ? <span role="img" aria-label="Unsaved changes" className="size-1.5 shrink-0 rounded-full bg-warn" /> : null}</PathCrumbs>
+				</div>
 				{disk.data?.truncated ? <Badge variant="secondary">too large to edit</Badge> : null}
 				{locked && shown ? <HoverTooltip><TooltipTrigger render={<Badge variant="secondary" data-locked={locked} />}>read-only</TooltipTrigger><TooltipContent>{LOCKED[locked]}</TooltipContent></HoverTooltip> : null}
 				{kind && disk.data ? <Badge variant="secondary">{size(disk.data.size)}</Badge> : null}
-				{shown && markdownFile ? (
-					<ToggleGroup aria-label="Markdown view" variant="outline" size="sm" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as "preview" | "edit")}>
-						<ToggleGroupItem value="preview" data-mode="preview">Preview</ToggleGroupItem>
-						<ToggleGroupItem value="edit" data-mode="edit">{disk.data!.truncated || locked ? "Source" : "Edit"}</ToggleGroupItem>
-					</ToggleGroup>
+				{(shown && (markdownFile || !locked)) || (root && local) || canDownload ? (
+					<div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
+						{shown && markdownFile ? (
+							<ToggleGroup aria-label="Markdown view" variant="outline" size="sm" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as MarkdownMode)}>
+								<ToggleGroupItem value="preview" data-mode="preview">Preview</ToggleGroupItem>
+								<ToggleGroupItem value="edit" data-mode="edit">{disk.data!.truncated || locked ? "Source" : "Edit"}</ToggleGroupItem>
+							</ToggleGroup>
+						) : null}
+						{root && local ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
+						{canDownload ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="download" disabled={downloading} onClick={() => void doDownload()} aria-label="Download"><DownloadIcon /></Button>} /><TooltipContent>Download</TooltipContent></HoverTooltip> : null}
+						{!shown || locked ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving || disk.data?.truncated} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
+					</div>
 				) : null}
-				{root && local ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
-				{canDownload ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="download" disabled={downloading} onClick={() => void doDownload()} aria-label="Download"><DownloadIcon /></Button>} /><TooltipContent>Download</TooltipContent></HoverTooltip> : null}
-				{!shown || locked ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving || disk.data?.truncated} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
 			</div>
 			{changedOnDisk ? (
-				<Alert className="m-2 w-auto">
-					<AlertDescription>This file changed on disk while you were typing.</AlertDescription>
-					<AlertAction>
+				<div className="p-2">
+					<Alert className="flex flex-wrap items-center justify-between gap-2">
+						<AlertDescription>This file changed on disk while you were typing.</AlertDescription>
 						<Button variant="outline" size="xs" onClick={() => edit({ base: text, draft: undefined })}>Load the new version</Button>
-					</AlertAction>
-				</Alert>
+					</Alert>
+				</div>
 			) : null}
 			{/* The editor scrolls itself (CodeMirror draws only the lines in view): around it nothing scrolls. */}
 			{kind && source.fill ? (
@@ -736,15 +785,7 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 		const id = setTimeout(() => setDebouncedQuery(trimmed), 150);
 		return () => clearTimeout(id);
 	}, [query]);
-	const q = file ? "" : debouncedQuery;
-	// Names first, then (with the toggle) files whose text holds it; a file found both ways shows its line.
-	const found = useLoad(async () => {
-		if (!q) return undefined;
-		const [names, texts] = await Promise.all([api.find(tab.agent, tab.session, q), state.contents ? api.grep(tab.agent, tab.session, q) : undefined]);
-		const rows = new Map(names.files.map((path) => [path, { path, line: 0, text: "" }]));
-		for (const t of texts?.files ?? []) rows.set(t.path, t);
-		return [...rows.values()];
-	}, [tab.key, q, state.contents, tick]);
+	const q = query.trim();
 	// What git says of the folder's files, for the color of their icons; nothing where it is no repository.
 	const git = useLoad(async () => file ? undefined : api.changes(tab.agent, tab.session).catch(() => undefined), [tab.key, tick, Boolean(file)]);
 	const tone = useMemo(() => gitTones(git.data), [git.data]);
@@ -782,7 +823,16 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 		},
 	});
 	const rows: Rows = { pick: setFile, isCut: actions.isCut, coarse, tone, own: actions.own };
-	if (file) return <FileView key={file} source={conversationFiles(tab)} at={tab.key} file={file} close={() => setFile(undefined)} />;
+	useEffect(() => {
+		if (state.editing !== file) state.editing = undefined;
+	}, [state, file]);
+	if (file) {
+		const setMode = (mode: MarkdownMode) => {
+			state.editing = mode === "edit" ? file : undefined;
+			redraw();
+		};
+		return <FileView key={file} source={conversationFiles(tab)} at={tab.key} file={file} close={() => setFile(undefined)} markdownMode={[state.editing === file ? "edit" : "preview", setMode]} />;
+	}
 	const inside = state.contents ? "Search inside files too: on" : "Search inside files too";
 	return (
 		<>
@@ -806,41 +856,62 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 				{/* A right click beside the rows is about the folder itself: new files go to its top. */}
 				<ScrollContent className="flex min-h-full flex-col" onContextMenu={(e) => void actions.menu(e)} onKeyDown={actions.keys} onCopy={actions.onCopy} onCut={actions.onCut} onPaste={actions.onPaste}>
-					{q ? (
-						found.data?.length ? (
-							<Listbox
-								aria-label="Matching files"
-								className="outline-none"
-								multiple
-								activation="automatic"
-								value={state.selected}
-								onValueChange={(v) => select(Array.isArray(v) ? v : [])}
-								onKeyDown={(e) => {
-									// Enter opens the row that has the keyboard, as in the tree.
-									const at = (e.target as Element).closest("[data-path]")?.getAttribute("data-path");
-									if (e.key === "Enter" && !held(e) && at) (e.preventDefault(), setFile(at));
-								}}
-							>
-								{found.data.map((f) => (
-									<ListboxItem key={f.path} value={f.path} label={f.path} data-path={f.path} className={cn(rowClass(), rows.isCut(f.path) && "opacity-50")} onDoubleClick={(e) => held(e) || setFile(f.path)} onClick={coarse ? () => setFile(f.path) : undefined}>
-										<FileKind name={f.path.slice(f.path.lastIndexOf("/") + 1)} tone={rows.tone(f.path)} />
-										<span className={cn(f.line ? "max-w-3/5 shrink-0 truncate" : "min-w-0 truncate", rows.own(f.path) && "text-muted-foreground")}>{f.path}</span>
-										{f.line ? <span className="min-w-0 flex-1 truncate font-mono text-faint">{f.line}: {f.text}</span> : null}
-									</ListboxItem>
-								))}
-							</Listbox>
-						) : found.loading ? (
-							<Pulse label="Loading" className="m-auto" />
-						) : (
-							<Empty><EmptyHeader><EmptyMedia variant="icon"><SearchIcon /></EmptyMedia><EmptyTitle>{state.contents ? "No file name or contents match" : "No matching files"}</EmptyTitle></EmptyHeader></Empty>
-						)
-					) : (
+					{!q ? (
 						<FileTree tab={tab} tick={tick} rows={rows} select={select} isDir={isDir} redraw={redraw} />
+					) : q !== debouncedQuery ? (
+						<Pulse label="Loading" className="m-auto" />
+					) : (
+						<FileMatches key={`${state.contents}:${q}`} tab={tab} tick={tick} query={q} rows={rows} select={select} />
 					)}
 				</ScrollContent>
 			</ScrollArea>
 			{actions.dialog}
 		</>
+	);
+}
+
+/** Keyed by query and scope: a refresh keeps the same results, a new search never offers the old ones. */
+function FileMatches({ tab, tick, query, rows, select }: { tab: Tab; tick: number; query: string; rows: Rows; select: (paths: string[]) => void }) {
+	const { contents, selected } = treeOf(tab);
+	const found = useLoad(async () => {
+		// Names first. A file found both ways shows its matching line.
+		const [names, texts] = await Promise.all([api.find(tab.agent, tab.session, query), contents ? api.grep(tab.agent, tab.session, query) : undefined]);
+		const matches = new Map(names.files.map((path) => [path, { path, line: 0, text: "" }]));
+		for (const t of texts?.files ?? []) matches.set(t.path, t);
+		return [...matches.values()];
+	}, [tab.key, query, contents, tick]);
+	if (!found.data && found.loading) return <Pulse label="Loading" className="m-auto" />;
+	if (!found.data?.length) return (
+		<Empty>
+			<EmptyHeader>
+				<EmptyMedia variant="icon"><SearchIcon /></EmptyMedia>
+				<EmptyTitle>{found.error !== undefined ? "Could not search files" : contents ? "No file name or contents match" : "No matching files"}</EmptyTitle>
+				{found.error ? <EmptyDescription>{found.error}</EmptyDescription> : null}
+			</EmptyHeader>
+		</Empty>
+	);
+	return (
+		<Listbox
+			aria-label="Matching files"
+			className="outline-none"
+			multiple
+			activation="automatic"
+			value={selected}
+			onValueChange={(v) => select(Array.isArray(v) ? v : [])}
+			onKeyDown={(e) => {
+				// Enter opens the row that has the keyboard, as in the tree.
+				const at = (e.target as Element).closest("[data-path]")?.getAttribute("data-path");
+				if (e.key === "Enter" && !held(e) && at) (e.preventDefault(), rows.pick(at));
+			}}
+		>
+			{found.data.map((f) => (
+				<ListboxItem key={f.path} value={f.path} label={f.path} data-path={f.path} title={f.path} className={cn(rowClass(), rows.isCut(f.path) && "opacity-50")} onDoubleClick={(e) => held(e) || rows.pick(f.path)} onClick={rows.coarse ? () => rows.pick(f.path) : undefined}>
+					<FileKind name={f.path.slice(f.path.lastIndexOf("/") + 1)} tone={rows.tone(f.path)} />
+					<span className={cn(f.line ? "max-w-3/5 shrink-0 truncate" : "min-w-0 truncate", rows.own(f.path) && "text-muted-foreground")}>{f.path}</span>
+					{f.line ? <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{f.line}: {f.text}</span> : null}
+				</ListboxItem>
+			))}
+		</Listbox>
 	);
 }
 
@@ -865,14 +936,14 @@ function Output({ tab }: { tab: Tab }) {
 			<>
 				<div className={SUB}>
 					<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => setOpen(undefined)} data-action="back" aria-label="Back to the list"><ChevronLeftIcon /></Button>} /><TooltipContent>Back to the list</TooltipContent></HoverTooltip>
-					<span className="font-mono">{shown.entry.tool}</span>
-					<span className="min-w-0 flex-1 truncate font-mono text-faint">{shown.entry.subject}</span>
+					{shown.entry.tool ? <PanelValue value={shown.entry.tool} className={shown.entry.subject ? "max-w-1/2" : undefined}><span className="truncate font-mono">{shown.entry.tool}</span></PanelValue> : null}
+					<span className="min-w-0 flex-1 truncate font-mono" title={shown.entry.subject}>{shown.entry.subject}</span>
 				</div>
-				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
-					<Printed text={shown.entry.result || "(no output)"} failed={shown.entry.ok === false} className="m-2" contentClassName={CODE_LINES} />
+				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col gap-2 p-2">
+					<Printed text={shown.entry.result || "(no output)"} failed={shown.entry.ok === false} contentClassName={CODE_LINES} />
 					{(shown.entry.images ?? []).map((id) => {
 						const url = media.tool(id);
-						return <div className="p-3" key={id}><img className={PICTURE} src={url} alt="" onContextMenu={onMediaContextMenu("image", url)} /></div>;
+						return <div className="p-1.5" key={id}><img className={PICTURE} src={url} alt="" onContextMenu={onMediaContextMenu("image", url)} /></div>;
 					})}
 				</ScrollContent></ScrollArea>
 			</>
@@ -883,9 +954,9 @@ function Output({ tab }: { tab: Tab }) {
 			{calls.data.map((c) => (
 				<ListboxItem key={`${c.task}:${c.n}`} value={`${c.task}:${c.n}`} label={`${c.entry.tool} ${c.entry.subject ?? ""}`} className={rowClass()}>
 					{c.entry.ok === false ? <XIcon className="size-4 flex-none text-destructive" /> : c.entry.ok ? <CheckIcon className="size-4 flex-none text-primary" /> : <Pulse />}
-					<span className="font-mono">{c.entry.tool}</span>
-					<span className="min-w-0 flex-1 truncate font-mono text-faint">{c.entry.subject ? oneLine(c.entry.subject) : ""}</span>
-					{c.entry.ms !== undefined ? <span className="text-faint">{took(c.entry.ms)}</span> : null}
+					<span className={cn("truncate font-mono", c.entry.subject && "max-w-1/2")} title={c.entry.tool}>{c.entry.tool}</span>
+					<span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={c.entry.subject}>{c.entry.subject ? oneLine(c.entry.subject) : ""}</span>
+					{c.entry.ms !== undefined ? <span className="shrink-0 text-muted-foreground tabular-nums">{took(c.entry.ms)}</span> : null}
 				</ListboxItem>
 			))}
 				</Listbox>
@@ -908,14 +979,14 @@ function Running({ tab }: { tab: Tab }) {
 						<ItemMedia>
 							<span className="size-2 rounded-full bg-primary" />
 						</ItemMedia>
-						<ItemContent>
-							<ItemTitle><code className="font-mono">{p.command}</code></ItemTitle>
-							<ItemDescription>
+						<ItemContent className="min-w-0 basis-40">
+							<ItemTitle className="line-clamp-none max-w-full"><code className="font-mono wrap-anywhere select-text">{p.command}</code></ItemTitle>
+							<ItemDescription className="line-clamp-none">
 								running for {clock(p.seconds)} · {plural(p.processes, "process", "processes")}
 								{p.background ? " · in the background" : null}
 							</ItemDescription>
 						</ItemContent>
-						<ItemActions>
+						<ItemActions className="max-w-full flex-wrap">
 							{p.ports.map((port) => (
 								<HoverTooltip key={port}>
 									<TooltipTrigger render={<Button variant="link" size="xs" onClick={() => void store.showInBrowser(tab, `http://localhost:${port}`)} />}>localhost:{port}</TooltipTrigger>
@@ -954,6 +1025,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	const view = store.codeView;
 	const setView = (v: CodeView) => store.setCodeView(v);
 	const range = changesRange(view, tab);
+	const strip = useFileTabStrip(view, true);
 	const openFile = store.codeFile(tab.key);
 	const setFile = (file?: string) => (store.setCodeFile(tab.key, file), redraw((n) => n + 1));
 	// The tasks of its boards that are not settled yet: what the tab's number says.
@@ -978,7 +1050,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 					<ScrollContent className="min-w-fit pb-1.5">
 					{/* Since base and Last turn are ranges of Changes, chosen inside that view: one tab for all three. */}
 					<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => setView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
-						<TabsList variant="line" activateOnFocus>
+						<TabsList ref={strip} variant="line" activateOnFocus>
 							<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
 							<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
 							{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
@@ -1020,7 +1092,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 				<>
 					{/* Which changes: all the worktree's branch did since its base, uncommitted work since HEAD, or what the owner's last message changed. */}
 					<div className={SUB}>
-						<ToggleGroup aria-label="Which changes" variant="outline" size="sm" value={[range]} onValueChange={(v) => v[0] && setView(v[0] as CodeView)}>
+						<ToggleGroup aria-label="Which changes" variant="outline" size="sm" className="flex-wrap" value={[range]} onValueChange={(v) => v[0] && setView(v[0] as CodeView)}>
 							{changeRanges(tab).map((r) => <ToggleGroupItem key={r} value={r} data-range={r}>{RANGE_LABELS[r]}</ToggleGroupItem>)}
 						</ToggleGroup>
 					</div>

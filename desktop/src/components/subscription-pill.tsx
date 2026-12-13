@@ -38,7 +38,8 @@ export function SubscriptionPill({
 						data-agent-action="subscriptions"
 						data-state={paused ? "paused" : "active"}
 						className={cn(
-							"h-4.5 cursor-pointer gap-1 px-1.5 text-[11px] leading-none disabled:pointer-events-none disabled:opacity-50",
+							// Extend the 16px interior to a 24px target without taking space from the picker.
+							"relative h-4.5 cursor-pointer gap-1 overflow-visible px-1.5 text-[11px] leading-none before:absolute before:inset-x-0 before:-inset-y-1 enabled:active:bg-press disabled:pointer-events-none disabled:opacity-50",
 							paused
 								? "border-warn/35 bg-warn-soft text-warn hover:border-warn/60"
 								: "border-border text-muted-foreground hover:border-ring hover:bg-sidebar-accent hover:text-foreground",

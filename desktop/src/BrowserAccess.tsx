@@ -74,7 +74,7 @@ export function BrowserAccessView({ state, now, platform, actions }: { state: Ac
 	const relayMoved = relay.address.trim() !== (state.relay?.address ?? "") || relay.username.trim() !== (state.relay?.username ?? "");
 	const relayChanged = relayMoved || relay.password !== "";
 	// A kept password belongs to the relay it was given for: saved with another address or user name, it is forgotten.
-	const passwordHint = !state.relay?.password ? "" : relayMoved && relay.address.trim() ? "The saved password was for another address or user name. Enter it again" : "Saved. Type a new one to change it";
+	const needsPassword = Boolean(state.relay?.password && relayMoved && relay.address.trim());
 	const saveRelay = async () => {
 		setRelayError(undefined);
 		try {
@@ -85,6 +85,7 @@ export function BrowserAccessView({ state, now, platform, actions }: { state: Ac
 		}
 	};
 	const check = state.relay?.check;
+	const savedRelay = relayMoved && state.relay?.address ? `Saved relay (${state.relay.address}): ` : "";
 
 	const status = STATUS[state.status];
 	/** A change from a switch or a dialog; what went wrong is said under the switch. */
@@ -182,7 +183,6 @@ export function BrowserAccessView({ state, now, platform, actions }: { state: Ac
 											label="Remove"
 											action="remove"
 											title={`Remove ${d.name}?`}
-											titleClassName="wrap-anywhere"
 											description="This disconnects the device right away. You'll need to pair it again before it can reconnect."
 											confirmLabel="Remove"
 											confirmAction="confirm"
@@ -232,13 +232,14 @@ export function BrowserAccessView({ state, now, platform, actions }: { state: Ac
 								</Field>
 								<Field>
 									<FieldLabel htmlFor={`${field}-relay-password`}>Password</FieldLabel>
-									<Input id={`${field}-relay-password`} data-slot="relay-password" data-kept={!state.relay?.password ? "no" : relayMoved && relay.address.trim() ? "other" : "yes"} type="password" autoComplete="new-password" placeholder={passwordHint} value={relay.password} onChange={(e) => setRelay({ ...relay, password: e.target.value })} onKeyDown={(e) => e.key === "Enter" && relayChanged && void saveRelay()} />
+									<Input id={`${field}-relay-password`} data-slot="relay-password" data-kept={!state.relay?.password ? "no" : needsPassword ? "other" : "yes"} type="password" autoComplete="new-password" placeholder={state.relay?.password && !needsPassword ? "Saved. Type a new one to change it" : undefined} aria-describedby={needsPassword ? `${field}-relay-hint` : undefined} value={relay.password} onChange={(e) => setRelay({ ...relay, password: e.target.value })} onKeyDown={(e) => e.key === "Enter" && relayChanged && void saveRelay()} />
+									{needsPassword ? <FieldDescription id={`${field}-relay-hint`}>The saved password was for another address or user name. Enter it again.</FieldDescription> : null}
 								</Field>
 							</div>
 							{/* Save, and beside it how the relay was tried: a failed try is said as an error, like a refused save. */}
-							<Field orientation="horizontal">
+							<Field orientation="horizontal" className="wrap-anywhere">
 								<Button variant="outline" data-action="save" disabled={!relayChanged} onClick={() => void saveRelay()}>Save</Button>
-								{relayError ? <FieldError>{relayError}</FieldError> : check?.result === "failed" ? <FieldError data-slot="relay-check" data-result={check.result} data-why={check.why}>{check.message}</FieldError> : check ? <FieldDescription data-slot="relay-check" data-result={check.result}>{check.message}</FieldDescription> : null}
+								{relayError ? <FieldError>{relayError}</FieldError> : check?.result === "failed" ? <FieldError data-slot="relay-check" data-result={check.result} data-why={check.why}>{savedRelay}{check.message}</FieldError> : check ? <FieldDescription data-slot="relay-check" data-result={check.result}>{savedRelay}{check.message}</FieldDescription> : null}
 							</Field>
 						</FieldGroup>
 					</FieldSet>
