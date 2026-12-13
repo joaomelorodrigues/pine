@@ -36,6 +36,7 @@ export const InProgress: Story = {
 	render: () => <HeaderFrame width="720px" items={ACTIVE_STEPS} live />,
 };
 
+/** The pinned trigger stays marked when the pointer leaves the checklist. */
 export const PopoverOpen: Story = {
 	render: () => (
 		<div className="pb-64">

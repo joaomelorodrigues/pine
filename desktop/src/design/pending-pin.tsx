@@ -49,7 +49,7 @@ export const PendingPinPopover = memo(function PendingPinPopover({
 			<div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
 				<Button size="xs" variant="ghost" onClick={onCancel}>Cancel</Button>
 				<Button size="xs" variant="outline" disabled={!trimmed} onClick={() => trimmed && onSave(trimmed, false)}>Pin</Button>
-				<Button size="xs" disabled={!trimmed} onClick={() => trimmed && onSave(trimmed, true)}>
+				<Button size="xs" data-action="send" disabled={!trimmed} onClick={() => trimmed && onSave(trimmed, true)}>
 					<SendIcon data-icon="inline-start" />
 					Pin & send
 				</Button>

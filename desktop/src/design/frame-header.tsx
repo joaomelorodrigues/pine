@@ -62,7 +62,7 @@ export const FrameHeader = memo(function FrameHeader({
 			onPointerCancel={onPointerUp}
 			className={cn(
 				"@container absolute top-0 left-0 z-15 -mt-7 flex h-6 cursor-grab items-center gap-1 overflow-hidden rounded-t px-1 text-xs active:cursor-grabbing",
-				focused ? "font-medium text-primary" : "text-muted-foreground hover:text-foreground",
+				focused ? "bg-active-fill font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
 			)}
 		>
 			<span

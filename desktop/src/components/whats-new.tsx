@@ -253,7 +253,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 						<Select items={versionItems} value={release.tag} onValueChange={(v) => v && v !== release.tag && onSelectTag?.(String(v))}>
 							<SelectTrigger size="sm" aria-label="Release version" data-slot="whats-new-version">
 								<SelectValue>
-									{(value: string | null) => <code className="font-mono text-primary">{value ?? release.tag}</code>}
+									{(value: string | null) => <code className="font-mono">{value ?? release.tag}</code>}
 								</SelectValue>
 							</SelectTrigger>
 							<SelectContent alignItemWithTrigger={false} align="start" className="w-auto min-w-64 max-w-(--available-width)">
@@ -265,7 +265,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 												<span className="flex w-full min-w-0 items-center justify-between gap-4">
 													<span className="flex items-center gap-2">
 														<code className="font-mono">{r.tag}</code>
-														{idx === 0 ? <Badge variant="secondary"><span className="text-primary">Latest</span></Badge> : null}
+														{idx === 0 ? <Badge variant="secondary">Latest</Badge> : null}
 													</span>
 													{itemMeta ? <span className="truncate text-xs text-muted-foreground tabular-nums">{itemMeta}</span> : null}
 												</span>
@@ -276,7 +276,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 							</SelectContent>
 						</Select>
 					) : (
-						<Badge variant="secondary"><code className="font-mono text-primary">{release.tag}</code></Badge>
+						<Badge variant="secondary"><code className="font-mono">{release.tag}</code></Badge>
 					)}
 					{meta ? <span className="hidden text-xs text-muted-foreground @sm/notab:inline">{meta}</span> : null}
 				</div>
@@ -310,7 +310,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 											<CardTitle className="truncate">{hero.title}</CardTitle>
 											{hero.description ? <CardDescription className="line-clamp-2 text-xs @3xl/notab:line-clamp-1">{hero.description}</CardDescription> : null}
 											<CardAction className="flex items-center gap-1.5">
-												{highlights.length >= 3 ? <Badge variant="secondary" className="hidden @3xl/notab:inline-flex"><span className="text-primary">Featured</span></Badge> : null}
+												{highlights.length >= 3 ? <Badge variant="secondary" className="hidden @3xl/notab:inline-flex">Featured</Badge> : null}
 												{hero.prNumber ? <Badge variant="secondary"><code className="font-mono text-muted-foreground">#{hero.prNumber}</code></Badge> : null}
 											</CardAction>
 										</CardHeader>
@@ -360,7 +360,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 											<span className="hidden @3xl/notab:inline">{remaining(3 + compact.length)}</span>
 										</span>
 									</div>
-									<ArrowUpRightIcon className="size-4 shrink-0 text-primary" />
+									<ArrowUpRightIcon className="size-4 shrink-0 text-muted-foreground" />
 								</Card>
 							</button>
 						</div>
@@ -373,7 +373,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 									Full changelog{release.totalChanges ? ` · ${plural(release.totalChanges, "change")}` : ""}
 								</ItemTitle>
 							</ItemContent>
-							<ItemActions><ArrowUpRightIcon className="size-3.5 shrink-0 text-primary" /></ItemActions>
+							<ItemActions><ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground" /></ItemActions>
 						</Item>
 					</ItemGroup>
 				</div>
@@ -393,7 +393,7 @@ export function WhatsNewView({ release, releases, onSelectTag, loading = false, 
 					))}
 					<Item variant="outline" size="xs" className="bg-card @lg/notab:hidden" render={<button type="button" onClick={() => openUrl(release.url)} />}>
 						<ItemContent><ItemTitle className="text-xs">Full changelog</ItemTitle></ItemContent>
-						<ItemActions><ArrowUpRightIcon className="size-3.5 shrink-0 text-primary" /></ItemActions>
+						<ItemActions><ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground" /></ItemActions>
 					</Item>
 				</ItemGroup>
 			)}

@@ -718,11 +718,11 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					data-kind={tab?.kind}
 					data-pinned={kept || undefined}
 					data-focus={focused || undefined}
+					data-active-split={(grouped && focused && s.dock.kind === "split") || undefined}
 					data-drop={drop || undefined}
 					className={cn(
 						"group/tab flex-initial justify-start gap-2 px-1 after:hidden @max-xs/title:gap-1 @max-xs/title:px-0.5",
 						row.length === 1 ? "max-w-55 min-w-0" : "max-w-[min(13.75rem,var(--tab-limit,13.75rem))] min-w-[min(7rem,var(--tab-limit,7rem))]",
-						grouped && focused && s.dock.kind === "split" && "outline -outline-offset-1 outline-primary/60",
 						over && !end && "before:absolute before:inset-y-1 before:w-1 before:rounded-full before:bg-primary",
 						over && (over === "after" ? index === row.length - 1 ? "before:right-0" : "before:-right-1" : index === 0 ? "before:left-0" : "before:-left-1"),
 					)}

@@ -1060,6 +1060,7 @@ export const DesignInspector = memo(function DesignInspector({
 									</Button>
 									<Button
 										size="xs"
+										data-action="send"
 										onClick={() => onSendAllPins()}
 									>
 										<SendIcon data-icon="inline-start" />

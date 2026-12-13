@@ -16,6 +16,16 @@ export const Replied: Story = { args: { text, reply, onOpen: fn(), onReply: fn()
 
 export const Replying: Story = { args: { text, reply, replying: true, onOpen: fn(), onReply: fn(), onRemove: fn() } };
 
+export const ReplySelection: Story = {
+	args: { text, onOpen: fn(), onReply: fn(), onRemove: fn() },
+	render: (args) => (
+		<div className="flex max-w-full flex-wrap gap-2">
+			<Chip {...args} />
+			<Chip {...args} text="Clearing the cache" replying />
+		</div>
+	),
+};
+
 /** In a sent message: no ×. */
 export const Sent: Story = { args: { text, onOpen: fn() } };
 

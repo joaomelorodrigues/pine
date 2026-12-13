@@ -309,7 +309,7 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 												<Undo2Icon data-icon="inline-start" />
 												Put back
 											</Button>
-											<Button variant="ghost" size="xs" data-action="trash-delete" disabled={acting} onClick={() => setDeleting(selected)}>
+											<Button variant="destructive" size="xs" data-action="trash-delete" disabled={acting} onClick={() => setDeleting(selected)}>
 												<Trash2Icon data-icon="inline-start" />
 												Delete…
 											</Button>

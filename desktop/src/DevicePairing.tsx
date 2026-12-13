@@ -152,7 +152,7 @@ function QuestionBody({ request, testService, answer }: { request: Request; test
 			</div>
 			{testService ? null : <p data-slot="pairing-code" className="text-center font-mono text-3xl font-semibold tracking-widest tabular-nums select-text">{request.code}</p>}
 			<div className="flex justify-end gap-2">
-				<Button variant="outline" size="sm" data-slot="pairing-refuse" onClick={() => answer(false, request)}>Refuse</Button>
+				<Button variant="destructive" size="sm" data-slot="pairing-refuse" onClick={() => answer(false, request)}>Refuse</Button>
 				<AllowButton key={request.id} disabled={Boolean(testService) && digits.length !== 4} onAllow={() => void allow()} />
 			</div>
 		</>

@@ -60,7 +60,7 @@ export const AgentAsksAfterOutsideContent: Story = {
 	render: () => <QuestionsCard questions={[database]} from="main asks" outside fold={fold} onSend={() => {}} />,
 };
 
-/** Reopened via undo on a specific question: previous picks and typed text are pre-filled and focus opens on Q2. */
+/** Undo reopens Q2 with both choices checked. Move focus to the third option to compare selection with keyboard focus. */
 export const AgentAsksPreFilled: Story = {
 	render: () => <QuestionsCard questions={[database, colors, name]} from="main asks" initialPicked={[[2], [1, 2], []]} initialTyped={[undefined, undefined, "pine-v2"]} initialItem={1} fold={fold} onSend={() => {}} />,
 };

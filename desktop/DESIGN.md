@@ -261,13 +261,24 @@ viewport. Paths start in `desktop/src/`; `C/` means `components/`.
 Read each pair as **surface → ink**. Use `background → foreground`, `card → card-foreground`,
 `popover → popover-foreground`, `secondary → secondary-foreground`. `muted` is recessed;
 `muted-foreground` is readable secondary text. `sidebar → sidebar-foreground` is the frame.
-`primary → primary-foreground` is the filled action. `warn` on `warn-soft`, `destructive`, `info`,
+`primary → primary-foreground` is for sending or accepting. `warn` on `warn-soft`, `destructive`, `info`,
 `add`, `del` and `merged` carry meaning. Keep the word, sign, icon or check that says which.
 
 Use the shared styles, not raw theme swatches. `theme.ts` derives `--primary-ink`, `--danger-ink`,
 `--hunk-ink` and `--on-warn` for their actual fills. `index.css` supplies `--control-hover`,
 `--control-open`, `--control-press` and `--control-edge`. Don't change the editor palette or
 hard-code light and dark colours to fix one button.
+
+**Everyday controls are neutral.** Match the active tab in a split to **Last turn** in Changes:
+`--active-fill` with `foreground` text and icons. Keep the fill on a selected tool, answer or
+filter when the pointer moves away. If there's a border, use one neutral 1px `--active-edge`,
+just a shade stronger than the ordinary tab border. Never use `primary` or `--brand` to show
+selection. Keep keyboard focus separate with `--ring`.
+
+**The border alone isn't enough.** When content hides the fill, add a check or a contrasting
+`--selection-mark`. Try adjacent identical images, hover a neighbour, then Tab away. Can you
+still tell which one is selected? Keep status marks, diffs, drag targets and inspection overlays
+distinct from selection.
 
 | State | What must be visible |
 |---|---|
@@ -311,9 +322,9 @@ hard-code light and dark colours to fix one button.
 
 | Job | Use |
 |---|---|
-| Finish | Filled default for the one action that completes the task: Submit, Save changes, Restart to update, Allow. Don't add another competing primary. |
-| Open, add, change, show | `outline`, with the stock border and neutral hover. `secondary` is a quiet filled alternative on the raised surface. `link` uses primary ink and underlines on hover. |
-| Back, discard, tools | `ghost`, clear at rest. Remove on a row can ask first. `destructive` uses danger ink on its soft wash for the final removal or an explicit Deny. Keep Cancel separate. |
+| Finish | Use one filled default button. Routine actions like Next and Save are neutral. Reserve the brand fill for Send and explicit acceptance (Allow, Pair, Trust this key). Keep the `data-action` or `data-slot` that identifies the decision. |
+| Open, add, change, show | `outline`, with the stock border and neutral hover. `secondary` is a quiet filled alternative on the raised surface. `link` uses foreground ink and underlines on hover. |
+| Back, discard, tools | `ghost`, clear at rest. Remove on a row can ask first. Use `destructive` for Deny, Refuse, Bypass, Stop and Delete. Keep Cancel separate. |
 | Related commands | `ButtonGroup`: join matching sizes with a single seam, no inside radii, r10 outer ends even on compact pairs. Leave 8 between groups. Don't join unrelated actions to save space. |
 | Choice within a view | `Toggle` default 32, `sm` 28, `lg` 36 (height and minimum width), gap 4. `ToggleGroup` usually `outline sm`: spaced 8 apart, sides 10, r8. Joined (`spacing={0}`): sides 8, r10 ends. Preview/Edit and change ranges are spaced; reasoning, Local/Worktree, Details/JSON and drawing tools are joined. Keep the pressed mark when focus moves. |
 | Switch panels | `Tabs` gap 8, `TabsList` 32 high, inset 3, default r10 on muted. Trigger 25 high, 6/2, gap 6, r8, 14/20 medium, icon 16. Filled current tab for a dock or mode; `line` list transparent, gap 4, current underline 2. Leave room below the **list** (6 in a scrolling strip); don't squeeze the trigger. |
@@ -327,7 +338,7 @@ hard-code light and dark colours to fix one button.
 | `Input` / `Textarea` / `Select` | Input 32, 10/4; textarea min 64, 10/8. Both r10, 1px edge. Select 32 r10 (`sm` 28 r8), start 10, end 8, gap 6. Use `items` and `SelectGroup`; `Combobox` for searchable options. |
 | `InputGroup` | 32, r10, auto height for textarea or block add-ons. Use `InputGroupInput` or `InputGroupTextarea`. Inline add-on: outer inset 8, vertical 6, gap 8, adjoining field inset 6. Block sides 10. `InputGroupButton` is different: ghost `xs` 24, sides 6, 14/20, gap 4, r7; `icon-xs` 24 with 16 icon, `icon-sm` **32**, not 28. |
 | Search | Same 32 group and focus in Files, Find, Settings, Manual, Events, side bar and pickers. Reserve navigation and one Clear. Favour the query over hints. Keep caret, count and disabled directions visible. |
-| `Checkbox`, `Switch`, `Slider`, `Progress` | Checkbox 16, r4, check 14. Switch for a setting: 32×18.4, thumb 16; small 24×14, thumb 12. Off must still show the track or box. Checked shows a check or moved thumb on primary. Slider track 4, thumb 12. Progress track 4, label gap 12. |
+| `Checkbox`, `Switch`, `Slider`, `Progress` | Checkbox 16, r4, check 14. Switch for a setting: 32×18.4, thumb 16; small 24×14, thumb 12. Off must still show the track or box. Checked shows a check or moved thumb against a contrasting neutral fill. Slider track 4, thumb 12. Progress track 4, label gap 12. |
 | `Card` | r14, padding and gap 16 (`sm` 12), header gap 4, title 16/22 medium (`sm` 14/19.25). Don't double the inset. |
 | `Item` | r10, plain, outline or muted. Default and `sm` 12/10, gap 10; `xs` 10/8, gap 8, flush inside a menu. `ItemGroup` gaps 16/10/8 respectively. Title 14/19.25 medium, description 14/21 or 12/18 compact; actions gap 8. Only interactive Items take focus and press. |
 | `Alert` / `Empty` | Alert r10, 10/8, gap 2, icon 16 with gap 8. Actions wider than the 72 reserve need their own column or line. Empty r14, padding 24, gap 16, icon box 32, title 14/20, description 14/22.75, header/content ≤384, gaps 8/10. Wrap actions and errors. |
@@ -419,7 +430,7 @@ inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same 
 | Disclosure and linked media | Give a missing summary a Details button. Honour authored open state, then the reader's choice as the answer streams. A summary link opens the address without folding. Never fetch remote media automatically. Load, Retry and Enlarge don't follow an enclosing link. Show the failure reason below Retry and return focus after viewing. |
 | Previews (`C/conversation-preview`, `C/steps-capsule`) | Conversation ≤356, r10, frame flush, sections 12/10, gap 10, bubble ≤86%. Delays side bar/tab/chip 850/500/350ms. Show the latest exchange and footer before older messages. Shorten branch and model independently. Keyboard and pointer open the same tab preview; Escape, blur or wheel dismiss it. Steps popup padding 12, window sides ≥8, list ≤288, gap 6, labels 12/16.5. Reveal the current step once on open. Reserve the frosted treatment for these previews. |
 | Selection and bookmarks | `C/selection-toolbar` offset 8, padding and gap 2, `sm` actions. `C/bookmark-list` 320, padding 6, list ≤320, rows 2 apart, jump 10/6, up to two lines; independent Remove 24. Don't steal the selection. |
-| Media (`C/sound`, `C/image-lightbox`) | Image/audio ≤448, video ≤512×360. Caption 12/16, 4 above. Play/Pause 28, gap 10, waveform 24 high, bars up to 4 wide with 1px gaps. Shrink bars before the name, never the time. Gallery inset 16 (narrow 8/12), padding 16, stage inset 12, thumbnails 48 (44 narrow). Zoom, Close, Copy, Attach 24; navigation and drawing groups 28, swatches 14. Keep selections visible. Focused controls get keys before gallery shortcuts. |
+| Media (`C/sound`, `C/image-lightbox`) | Image/audio ≤448, video ≤512×360. Caption 12/16, 4 above. Play/Pause 28, gap 10, waveform 24 high, bars up to 4 wide with 1px gaps. Shrink bars before the name, never the time. Gallery inset 16 (narrow 8/12), padding 16, stage inset 12, thumbnails 48 (44 narrow). Zoom, Close, Copy, Attach 24; navigation and drawing groups 28, swatches 14. Frame the current thumbnail with a 2px `selection-mark` and a 2px gap inside it. Keep the outer size fixed. Focused controls get keys before gallery shortcuts. |
 
 ## Composer and footer
 

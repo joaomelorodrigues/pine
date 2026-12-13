@@ -98,7 +98,7 @@ const shifts: LightboxSlideEntry[] = Array.from({ length: 12 }, (_, i) => ({
 	alt: `platform-${i + 1}.png`,
 }));
 
-/** The filmstrip scrolls to the active image as you move between groups. */
+/** Each group has six identical images. Cross the boundary with an arrow key, then Tab out. The frame should still identify the current image. */
 export const LongFilmstrip: Story = {
 	tags: ["!autodocs"],
 	render: (args) => {
