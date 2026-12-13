@@ -1474,7 +1474,7 @@ function Help({ close }: { close: () => void }) {
 									<dd className="text-muted-foreground">{about}</dd>
 								</div>
 							))}
-							{COMMANDS.map((c) => (
+							{COMMANDS.filter((c) => !c.available || c.available()).map((c) => (
 								<div key={c.name} className="flex items-baseline gap-3">
 									<dt className="w-24 flex-none font-mono">/{c.name}</dt>
 									<dd className="text-muted-foreground">{c.about}{c.keys ? <> <Kbd>{shortcut(c.keys)}</Kbd></> : null}</dd>

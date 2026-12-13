@@ -77,6 +77,7 @@ import {
 	zoomCameraAt,
 } from "@/lib/pan-zoom";
 import { cn } from "@/lib/utils";
+import { anchorOf, shareIcon } from "@/share";
 import { shortcut } from "@/text";
 
 export interface LightboxSlideEntry extends LightboxSlide {
@@ -85,6 +86,8 @@ export interface LightboxSlideEntry extends LightboxSlide {
 	resolveSourceBlob?: () => Promise<Blob>;
 	/** Optional copy handler (defaults to browser Clipboard API when omitted). */
 	onCopy?: (blob: Blob) => Promise<void>;
+	/** Optional native share handler (macOS ShareMenu, iOS/Android share sheet, Web Share API). */
+	onShare?: (blob: Blob, name: string, anchor?: { x: number; y: number; width: number; height: number }) => Promise<void>;
 	/** Optional handler to attach the (annotated) PNG image directly to the active conversation composer. */
 	onAttach?: (file: File) => Promise<void>;
 	/** Optional batch handler to attach several annotated PNG images from a slideshow in one step. */
@@ -110,6 +113,8 @@ export interface LightboxDialogProps {
 	resolveSourceBlob?: () => Promise<Blob>;
 	/** Optional copy handler (defaults to browser Clipboard API when omitted). */
 	onCopy?: (blob: Blob) => Promise<void>;
+	/** Optional native share handler (macOS ShareMenu, iOS/Android share sheet, Web Share API). */
+	onShare?: (blob: Blob, name: string, anchor?: { x: number; y: number; width: number; height: number }) => Promise<void>;
 	/** Optional handler to attach the (annotated) PNG image directly to the active conversation composer. */
 	onAttach?: (file: File) => Promise<void>;
 	/** Optional batch handler to attach several annotated PNG images from a slideshow in one step. */
@@ -243,13 +248,14 @@ export function LightboxDialog({
 	onContextMenu,
 	resolveSourceBlob,
 	onCopy,
+	onShare,
 	onAttach,
 	onAttachMany,
 }: LightboxDialogProps) {
 	const items = useMemo<readonly LightboxSlideEntry[]>(() => {
 		if (slides && slides.length > 0) return slides;
-		return [{ src, alt, title, surface, onContextMenu, resolveSourceBlob, onCopy, onAttach, onAttachMany }];
-	}, [slides, src, alt, title, surface, onContextMenu, resolveSourceBlob, onCopy, onAttach, onAttachMany]);
+		return [{ src, alt, title, surface, onContextMenu, resolveSourceBlob, onCopy, onShare, onAttach, onAttachMany }];
+	}, [slides, src, alt, title, surface, onContextMenu, resolveSourceBlob, onCopy, onShare, onAttach, onAttachMany]);
 
 	const isSlideshow = items.length > 1;
 	const [navState, setNavState] = useState<{ index: number; dir: -1 | 0 | 1 }>(() => ({
@@ -266,8 +272,10 @@ export function LightboxDialog({
 	const activeSurface = active.surface ?? false;
 	const activeContextMenu = active.onContextMenu ?? onContextMenu;
 	const activeOnCopy = active.onCopy ?? onCopy;
+	const activeOnShare = active.onShare ?? onShare;
 	const activeOnAttach = active.onAttach ?? onAttach;
 	const activeOnAttachMany = active.onAttachMany ?? onAttachMany;
+	const shareBtnRef = useRef<HTMLButtonElement>(null);
 
 	const groupBreaks = useMemo(() => slideGroupBreaks(items), [items]);
 	const hasPrev = isSlideshow && safeIndex > 0;
@@ -287,7 +295,7 @@ export function LightboxDialog({
 	const [draft, setDraft] = useState<Annotation | null>(null);
 	const [spaceHeld, setSpaceHeld] = useState(false);
 	const [panning, setPanning] = useState(false);
-	const [busy, setBusy] = useState<"copy" | "attach" | null>(null);
+	const [busy, setBusy] = useState<"copy" | "share" | "attach" | null>(null);
 	const [copied, setCopied] = useState(false);
 
 	const loadError = !activeSrc || errorKey === activeKey || failedKeys.has(activeKey);
@@ -851,6 +859,21 @@ export function LightboxDialog({
 		}
 	};
 
+	const handleShare = async () => {
+		if (!activeOnShare || busy || loadError || !ready) return;
+		setBusy("share");
+		try {
+			const blob = await renderSlidePngBlob(active, annotations, imgRef.current);
+			const base = (activeTitle || activeAlt || "image").trim() || "image";
+			const name = annotations.length > 0 ? annotatedFilename(base) : base.toLowerCase().endsWith(".png") ? base : `${base}.png`;
+			await activeOnShare(blob, name, anchorOf(shareBtnRef.current));
+		} catch {
+			// Share errors are surfaced by onShare.
+		} finally {
+			setBusy(null);
+		}
+	};
+
 	const handleAttach = async () => {
 		if (busy) return;
 		if (annotatedSlides.length > 0) {
@@ -1365,6 +1388,15 @@ export function LightboxDialog({
 								)}
 								{copied ? "Copied" : "Copy"}
 							</Button>
+							{activeOnShare ? (() => {
+								const ShareGlyph = shareIcon();
+								return (
+									<Button ref={shareBtnRef} variant="ghost" size="xs" data-action="share" disabled={loadError || busy !== null} onClick={() => void handleShare()}>
+										{busy === "share" ? <Spinner data-icon="inline-start" /> : <ShareGlyph data-icon="inline-start" />}
+										Share
+									</Button>
+								);
+							})() : null}
 							{hasAttachAction ? (
 								<Button
 									key={annotatedCount > 0 ? "annotated" : "plain"}
@@ -1404,7 +1436,7 @@ function useGalleryRegistration(
 			entry: entryRef.current,
 		});
 		return () => gallery.unregister(id);
-	}, [gallery, id, elementRef, entry.src, entry.alt, entry.title, entry.surface, entry.groupId, groupId, entry.onContextMenu, entry.resolveSourceBlob, entry.onCopy, entry.onAttach, entry.onAttachMany]);
+	}, [gallery, id, elementRef, entry.src, entry.alt, entry.title, entry.surface, entry.groupId, groupId, entry.onContextMenu, entry.resolveSourceBlob, entry.onCopy, entry.onShare, entry.onAttach, entry.onAttachMany]);
 
 	return { gallery, id };
 }
@@ -1420,6 +1452,7 @@ export function ImageLightboxAttachment({
 	onContextMenu,
 	resolveSourceBlob,
 	onCopy,
+	onShare,
 	onAttach,
 	onAttachMany,
 }: {
@@ -1432,6 +1465,7 @@ export function ImageLightboxAttachment({
 	onContextMenu?: React.MouseEventHandler<HTMLElement>;
 	resolveSourceBlob?: () => Promise<Blob>;
 	onCopy?: (blob: Blob) => Promise<void>;
+	onShare?: (blob: Blob, name: string, anchor?: { x: number; y: number; width: number; height: number }) => Promise<void>;
 	onAttach?: (file: File) => Promise<void>;
 	onAttachMany?: (files: File[]) => Promise<void>;
 }) {
@@ -1443,6 +1477,7 @@ export function ImageLightboxAttachment({
 		onContextMenu,
 		resolveSourceBlob,
 		onCopy,
+		onShare,
 		onAttach,
 		onAttachMany,
 	});
@@ -1486,6 +1521,7 @@ export function ImageLightboxAttachment({
 			onContextMenu={onContextMenu}
 			resolveSourceBlob={resolveSourceBlob}
 			onCopy={onCopy}
+			onShare={onShare}
 			onAttach={onAttach}
 			onAttachMany={onAttachMany}
 		/>
@@ -1502,6 +1538,7 @@ export function ImageLightboxTrigger({
 	onContextMenu,
 	resolveSourceBlob,
 	onCopy,
+	onShare,
 	onAttach,
 	onAttachMany,
 }: {
@@ -1513,6 +1550,7 @@ export function ImageLightboxTrigger({
 	onContextMenu?: React.MouseEventHandler<HTMLImageElement>;
 	resolveSourceBlob?: () => Promise<Blob>;
 	onCopy?: (blob: Blob) => Promise<void>;
+	onShare?: (blob: Blob, name: string, anchor?: { x: number; y: number; width: number; height: number }) => Promise<void>;
 	onAttach?: (file: File) => Promise<void>;
 	onAttachMany?: (files: File[]) => Promise<void>;
 }) {
@@ -1524,6 +1562,7 @@ export function ImageLightboxTrigger({
 		onContextMenu,
 		resolveSourceBlob,
 		onCopy,
+		onShare,
 		onAttach,
 		onAttachMany,
 	});
@@ -1565,6 +1604,7 @@ export function ImageLightboxTrigger({
 			onContextMenu={onContextMenu}
 			resolveSourceBlob={resolveSourceBlob}
 			onCopy={onCopy}
+			onShare={onShare}
 			onAttach={onAttach}
 			onAttachMany={onAttachMany}
 		/>

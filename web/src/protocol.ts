@@ -1,6 +1,7 @@
 // What the page in its iframe may ask of the web bridge at the top, and how. This is the whole
 // list: a method that is not here is refused, and each one's arguments are checked here before
 // the bridge sees them, as desktop/electron/main.ts checks what comes through its IPC.
+import { isShareUrl, MAX_SHARE_FILES, MAX_SHARE_TEXT_CHARS, MAX_SHARE_TITLE_CHARS } from "../../desktop/electron/share.ts";
 
 /** The most media the bridge hands over at once, and the page keeps in its object URL cache. */
 export const MEDIA_MAX = 256 * 1024 * 1024;
@@ -59,6 +60,22 @@ export const METHODS = {
 		args[1] !== null &&
 		!Array.isArray(args[1]) &&
 		(args[2] === undefined || (typeof args[2] === "string" && args[2].length <= 1000)),
+	/** Text, checked http(s) URL, files, or an allowed daemon download handed to the browser's Web Share API. */
+	share: (args: unknown[]) => {
+		if (args.length !== 1 || typeof args[0] !== "object" || args[0] === null || Array.isArray(args[0])) return false;
+		const r = args[0] as Record<string, unknown>;
+		if (r.filePaths !== undefined) return false;
+		if (r.title !== undefined && (typeof r.title !== "string" || r.title.length > MAX_SHARE_TITLE_CHARS)) return false;
+		if (r.text !== undefined && (typeof r.text !== "string" || r.text.length > MAX_SHARE_TEXT_CHARS)) return false;
+		if (r.url !== undefined && !isShareUrl(r.url)) return false;
+		if (r.files !== undefined && (!Array.isArray(r.files) || r.files.length > MAX_SHARE_FILES)) return false;
+		if (r.download !== undefined) {
+			if (typeof r.download !== "object" || r.download === null || Array.isArray(r.download)) return false;
+			const d = r.download as Record<string, unknown>;
+			if (typeof d.url !== "string" || d.url.length > 4096 || !daemonPath(d.url)) return false;
+		}
+		return true;
+	},
 } satisfies Record<string, (args: unknown[]) => boolean>;
 
 export type Method = keyof typeof METHODS;

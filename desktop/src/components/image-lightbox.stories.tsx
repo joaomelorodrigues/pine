@@ -31,6 +31,7 @@ const meta = {
 		alt: "Changes panel — 3 states",
 		imageClassName: "block max-h-80 max-w-full cursor-zoom-in rounded-md border",
 		draggable: false,
+		onShare: async () => {},
 		onAttach: async () => {},
 	},
 	parameters: { layout: "padded" },
@@ -59,7 +60,7 @@ export const Small: Story = {
 
 /** Vertical Attachment card trigger (as used on owner messages) that opens the full lightbox dialog. */
 export const AsAttachment: Story = {
-	render: (args) => <ImageLightboxAttachment src={args.src} alt={args.alt} onAttach={args.onAttach} />,
+	render: (args) => <ImageLightboxAttachment src={args.src} alt={args.alt} onShare={args.onShare} onAttach={args.onAttach} />,
 };
 
 const SLIDESHOW_ITEMS: LightboxSlideEntry[] = [
@@ -84,6 +85,7 @@ export const Slideshow: Story = {
 					onOpenChange={setOpen}
 					slides={SLIDESHOW_ITEMS}
 					initialIndex={1}
+					onShare={args.onShare}
 					onAttach={args.onAttach}
 				/>
 			</>

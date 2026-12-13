@@ -16,6 +16,7 @@ import type { Conversation as Conv } from "../api.ts";
 import { bridge, type SidebarLayout } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
 import { conversationKey, type Entry, isEphemeral } from "../lenses.ts";
+import { canShareText, shareConversation } from "../share.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
 import { type ActiveSubtask, type LoadedWorktree, store } from "../model.ts";
 import type { Standing } from "../standing.ts";
@@ -235,7 +236,8 @@ export function conversationItems(c: Conv, movable: boolean, agent?: string): Me
 	const shareable = Boolean(agent && !isUntrustedSession(c.session));
 	const activeChat = store.active?.kind === "chat" ? store.active : undefined;
 	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
-	const hasCopySection = Boolean(dir || branch || shareable);
+	const canShare = Boolean(agent && c.tasks && canShareText());
+	const hasCopySection = Boolean(dir || branch || shareable || canShare);
 	return [
 		{ id: "open", label: "Open" },
 		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window" }] : []),
@@ -247,6 +249,7 @@ export function conversationItems(c: Conv, movable: boolean, agent?: string): Me
 		...(dir ? [{ id: "copy-path", label: "Copy Path" }] : []),
 		...(shareable ? [{ id: "copy-reference", label: "Copy Reference" }] : []),
 		...(canRefHere ? [{ id: "reference-here", label: "Reference Here" }] : []),
+		...(canShare ? [{ id: "share", label: "Share…" }] : []),
 		...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
 		...(hasCopySection ? [{ id: "sep-manage", label: "", separator: true }] : []),
 		{ id: "pin", label: c.pinned ? "Unpin" : "Pin" },
@@ -270,6 +273,7 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	if (picked === "copy-path" && dir) await s.copyText(dir, "Copied the path.");
 	if (picked === "copy-reference") await s.copyReference(agent, c.session);
 	if (picked === "reference-here") s.referenceHere([{ agent, session: c.session }]);
+	if (picked === "share") await shareConversation(agent, c.session, false);
 	if (picked === "reveal" && dir) void bridge.reveal(dir);
 	if (picked?.startsWith("group:")) await groupPicked(agent, [c.session], picked);
 	if (picked?.startsWith("agent:")) await s.moveToAgent([{ agent, session: c.session }], picked.slice("agent:".length));

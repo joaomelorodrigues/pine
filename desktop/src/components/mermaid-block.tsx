@@ -151,6 +151,7 @@ export const MermaidBlock = memo(function MermaidBlock({
 	fallback,
 	className,
 	onCopy,
+	onShare,
 	onAttach,
 }: {
 	code: string;
@@ -161,6 +162,7 @@ export const MermaidBlock = memo(function MermaidBlock({
 	fallback?: ReactNode;
 	className?: string;
 	onCopy?: (blob: Blob) => Promise<void>;
+	onShare?: (blob: Blob, name: string, anchor?: { x: number; y: number; width: number; height: number }) => Promise<void>;
 	onAttach?: (file: File) => Promise<void>;
 }) {
 	const themeKey = useSyncExternalStore(subscribeTheme, getThemeKey, () => "dark");
@@ -266,7 +268,7 @@ export const MermaidBlock = memo(function MermaidBlock({
 				</div>
 			)}
 
-			{url ? <LightboxDialog open={open} onOpenChange={setOpen} src={url} alt={file || "Mermaid diagram"} title={file || "Diagram"} surface onCopy={onCopy} onAttach={onAttach} /> : null}
+			{url ? <LightboxDialog open={open} onOpenChange={setOpen} src={url} alt={file || "Mermaid diagram"} title={file || "Diagram"} surface onCopy={onCopy} onShare={onShare} onAttach={onAttach} /> : null}
 		</CodeBlock>
 	);
 });

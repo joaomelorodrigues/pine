@@ -9,7 +9,7 @@
 // the main process's (electron/access/control.ts); only the desktop app's bridge has it.
 import { REGEXP_ONLY_DIGITS } from "input-otp";
 import { CopyIcon, MonitorSmartphoneIcon, RotateCwIcon, TriangleAlertIcon } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useInterval } from "usehooks-ts";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -21,9 +21,10 @@ import { QrCode } from "@/components/qr-code";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
 import { useAccessState } from "./access-state.ts";
-import { type AccessState, bridge } from "./bridge.ts";
+import { type AccessState, bridge, type ShareAnchor } from "./bridge.ts";
 import { computerWord } from "./machines.ts";
 import { store, useModel } from "./model.ts";
+import { anchorOf, canShareText, shareIcon, shareUrl } from "./share.ts";
 import { errText } from "./text.ts";
 
 /** The pairing the dialog shows: the link and when it stops working, and whether a device has asked with it. */
@@ -62,7 +63,9 @@ function TestServiceWarning({ address }: { address: string }) {
  * Add a device: the QR code of the pairing link while it works, and a new one once it does not. Closing it
  * cancels the pairing. `testService`: the pairing is that test service's, which the dialog says first.
  */
-export function AddDeviceDialog({ opened, stale, now, testService, onClose, onNew, onCopy }: { opened?: Opened; stale: boolean; now: number; testService?: string; onClose: () => void; onNew: () => void; onCopy: () => void }) {
+export function AddDeviceDialog({ opened, stale, now, testService, onClose, onNew, onCopy, onShare }: { opened?: Opened; stale: boolean; now: number; testService?: string; onClose: () => void; onNew: () => void; onCopy: () => void; onShare?: (anchor?: ShareAnchor) => void }) {
+	const shareBtn = useRef<HTMLButtonElement>(null);
+	const ShareGlyph = shareIcon();
 	return (
 		<Dialog open={Boolean(opened)} onOpenChange={(open) => !open && onClose()}>
 			<DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto sm:max-w-sm">
@@ -81,7 +84,19 @@ export function AddDeviceDialog({ opened, stale, now, testService, onClose, onNe
 						</ScrollArea>
 					) : null}
 					<DialogFooter className="shrink-0">
-						{opened && !stale ? <Button variant="outline" data-action="copy" onClick={onCopy}><CopyIcon data-icon="inline-start" />Copy link</Button> : <Button data-action="new-code" onClick={onNew}><RotateCwIcon data-icon="inline-start" />New code</Button>}
+						{opened && !stale ? (
+							<>
+								{onShare ? (
+									<Button ref={shareBtn} variant="outline" data-action="share" onClick={() => onShare(anchorOf(shareBtn.current))}>
+										<ShareGlyph data-icon="inline-start" />
+										Share
+									</Button>
+								) : null}
+								<Button variant="outline" data-action="copy" onClick={onCopy}><CopyIcon data-icon="inline-start" />Copy link</Button>
+							</>
+						) : (
+							<Button data-action="new-code" onClick={onNew}><RotateCwIcon data-icon="inline-start" />New code</Button>
+						)}
 					</DialogFooter>
 				</div>
 			</DialogContent>
@@ -256,6 +271,7 @@ export function DevicePairing() {
 				onClose={() => s.closePairing()}
 				onNew={() => void s.addDevice()}
 				onCopy={() => void bridge.copyPairingLink!().then(() => store.flash("Link copied.", "good", 3000), (e: unknown) => store.flash(errText(e), "bad"))}
+				onShare={canShareText() && opened ? (anchor) => void shareUrl(opened.link, { title: "Pair with Pine", anchor }) : undefined}
 			/>
 			<PairingQuestion request={state?.request} testService={state?.testService} answer={answer} />
 		</>
