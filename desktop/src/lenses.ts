@@ -349,6 +349,8 @@ export const conversationKey = (agent: string, session: string) => `${agent}:${s
 /** Whether a conversation is in the Pinned section: pinned by the owner. */
 export const isPinned = (c: Conversation) => c.pinned;
 
+export const isEphemeral = (c: Conversation) => c.session.startsWith("_t");
+
 const newestFirst = (x: Entry, y: Entry) => y.c.last - x.c.last;
 
 const newest = (entries: Entry[]) => entries.reduce((last, e) => Math.max(last, e.c.last), 0);
@@ -444,12 +446,14 @@ export interface AgentBody {
 	head: Threaded[];
 	groups: Array<{ name: string; rows: Threaded[] }>;
 	rest: Threaded[];
+	ephemeral: Threaded[];
 }
 
 /**
  * An agent's body from all its conversations. Groups are listed even when empty, as they are kept so; with `keep`
  * (filters on) only the conversations it keeps are, and a group left empty is not. `sort` is the side bar's order,
  * for the conversations and for the groups; without it, the order the agent keeps (`grouping.order`).
+ * Ephemeral sessions (`_t...`) are always separated into `ephemeral` so they group last underneath all other sessions.
  */
 export function agentBody(
 	rows: Conversation[],
@@ -468,9 +472,12 @@ export function agentBody(
 		latestByGroup.set(name, -1);
 	}
 	const looseRows: Conversation[] = [];
+	const ephemeralRows: Conversation[] = [];
 	for (const c of rows) {
 		if (keep && !keep(c)) continue;
-		if (c.group && nameSet.has(c.group)) {
+		if (isEphemeral(c)) {
+			ephemeralRows.push(c);
+		} else if (c.group && nameSet.has(c.group)) {
 			byGroup.get(c.group)!.push(c);
 			if (c.last > (latestByGroup.get(c.group) ?? -1)) latestByGroup.set(c.group, c.last);
 		} else {
@@ -483,10 +490,11 @@ export function agentBody(
 	const order = [...names].sort(compareBy<string>(sort, (name) => latestByGroup.get(name) ?? -1, (name) => name, standing ? (name) => standingWeight(mostStanding(byGroup.get(name)!.map(standing))) : undefined));
 	const groups = order.map((name) => ({ name, rows: threaded(ordered(byGroup.get(name)!)) })).filter((g) => !keep || g.rows.length);
 	const loose = threaded(ordered(looseRows));
-	return { head: [], groups, rest: loose };
+	const ephemeral = threaded(ordered(ephemeralRows));
+	return { head: [], groups, rest: loose, ephemeral };
 }
 
-export const isEmptyBody = (body: AgentBody) => !body.head.length && !body.groups.length && !body.rest.length;
+export const isEmptyBody = (body: AgentBody) => !body.head.length && !body.groups.length && !body.rest.length && !body.ephemeral.length;
 
 /** A node in the unified conversation grouping tree (1, 2, or 3 levels, or flat `"none"`). */
 export type ConversationNode =
@@ -494,14 +502,16 @@ export type ConversationNode =
 	| { kind: "agent"; key: string; agent: string; entries: Entry[]; children?: ConversationNode[] }
 	| { kind: "group"; key: string; agent: string; group?: string; entries: Entry[]; children?: ConversationNode[] }
 	| { kind: "folder"; key: string; project?: Project; entries: Entry[]; children?: ConversationNode[] }
-	| { kind: "time"; key: string; day: Day; label: string; entries: Entry[]; children?: ConversationNode[] };
+	| { kind: "time"; key: string; day: Day; label: string; entries: Entry[]; children?: ConversationNode[] }
+	| { kind: "ephemeral"; key: string; agent?: string; entries: Entry[]; children?: ConversationNode[] };
 
 const nestKey = (prefix: string, part: string) => (prefix ? `${prefix}/${part}` : part);
 
 /**
  * Recursively partitions `entries` according to an ordered list of group-by levels (`agent`, `folder`, `time`, `none`).
  * One path for single-level and multi-level groupings alike. When `sole` is set (single-agent scope), `"agent"`
- * partitions by that agent's manual conversation groups (`Groups`).
+ * partitions by that agent's manual conversation groups (`Groups`). Ephemeral sessions (`_t...`) stay with their
+ * agent when multi-agent grouping starts by agent, and otherwise collect into a trailing `"ephemeral"` section.
  */
 export function conversationTree(
 	levels: readonly GroupBy[],
@@ -528,39 +538,7 @@ export function conversationTree(
 	const split = (remaining: readonly GroupBy[], items: Entry[], prefix: string): ConversationNode[] => {
 		const [head, ...rest] = remaining;
 		if (!head) return [];
-		if (head === "none") return items.length ? [{ kind: "none", key: prefix || "all", entries: [...items].sort(entryOrder) }] : [];
-		if (head === "agent") {
-			if (input.sole) {
-				const grouping = input.groupsOf?.(input.sole) ?? { order: "recent", groups: [] };
-				const names = grouping.groups.map((g) => g.name);
-				const nameSet = new Set(names);
-				const byGroup = new Map<string, Entry[]>(names.map((n) => [n, []]));
-				const latestByGroup = new Map<string, number>(names.map((n) => [n, -1]));
-				const loose: Entry[] = [];
-				for (const e of items) {
-					if (e.c.group && nameSet.has(e.c.group)) {
-						byGroup.get(e.c.group)!.push(e);
-						if (e.c.last > (latestByGroup.get(e.c.group) ?? -1)) latestByGroup.set(e.c.group, e.c.last);
-					} else {
-						loose.push(e);
-					}
-				}
-				const orderedNames = [...names].sort(compareBy<string>(sort, (n) => latestByGroup.get(n) ?? -1, (n) => n, standing ? (n) => standingWeight(mostStanding(byGroup.get(n)!.map(standing))) : undefined));
-				const keepEmpty = !input.filtered && !rest.length && !prefix;
-				const out: ConversationNode[] = [];
-				for (const name of orderedNames) {
-					const bucket = [...byGroup.get(name)!].sort(entryOrder);
-					if (!bucket.length && !keepEmpty) continue;
-					const key = nestKey(prefix, `group:${name}`);
-					out.push({ kind: "group", key, agent: input.sole, group: name, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });
-				}
-				if (loose.length) {
-					const bucket = [...loose].sort(entryOrder);
-					const key = nestKey(prefix, "ungrouped");
-					out.push({ kind: "group", key, agent: input.sole, group: undefined, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });
-				}
-				return out;
-			}
+		if (head === "agent" && !input.sole) {
 			const keepEmpty = !input.filtered && !rest.length && !prefix;
 			const out: ConversationNode[] = [];
 			const byAgent = new Map<string, Entry[]>();
@@ -577,9 +555,59 @@ export function conversationTree(
 			}
 			return out;
 		}
+		const normal: Entry[] = [];
+		const ephemeral: Entry[] = [];
+		for (const e of items) (isEphemeral(e.c) ? ephemeral : normal).push(e);
+		const appendEphemeral = (out: ConversationNode[]) => {
+			if (ephemeral.length) {
+				out.push({
+					kind: "ephemeral",
+					key: nestKey(prefix, "ephemeral"),
+					...(input.sole ? { agent: input.sole } : {}),
+					entries: [...ephemeral].sort(entryOrder),
+				});
+			}
+			return out;
+		};
+		if (head === "none") {
+			const out: ConversationNode[] = normal.length ? [{ kind: "none", key: prefix || "all", entries: [...normal].sort(entryOrder) }] : [];
+			return appendEphemeral(out);
+		}
+		if (head === "agent") {
+			const sole = input.sole!;
+			const grouping = input.groupsOf?.(sole) ?? { order: "recent", groups: [] };
+			const names = grouping.groups.map((g) => g.name);
+			const nameSet = new Set(names);
+			const byGroup = new Map<string, Entry[]>(names.map((n) => [n, []]));
+			const latestByGroup = new Map<string, number>(names.map((n) => [n, -1]));
+			const loose: Entry[] = [];
+			for (const e of normal) {
+				if (e.c.group && nameSet.has(e.c.group)) {
+					byGroup.get(e.c.group)!.push(e);
+					if (e.c.last > (latestByGroup.get(e.c.group) ?? -1)) latestByGroup.set(e.c.group, e.c.last);
+				} else {
+					loose.push(e);
+				}
+			}
+			const orderedNames = [...names].sort(compareBy<string>(sort, (n) => latestByGroup.get(n) ?? -1, (n) => n, standing ? (n) => standingWeight(mostStanding(byGroup.get(n)!.map(standing))) : undefined));
+			const keepEmpty = !input.filtered && !rest.length && !prefix;
+			const out: ConversationNode[] = [];
+			for (const name of orderedNames) {
+				const bucket = [...byGroup.get(name)!].sort(entryOrder);
+				if (!bucket.length && !keepEmpty) continue;
+				const key = nestKey(prefix, `group:${name}`);
+				out.push({ kind: "group", key, agent: sole, group: name, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });
+			}
+			if (loose.length) {
+				const bucket = [...loose].sort(entryOrder);
+				const key = nestKey(prefix, "ungrouped");
+				out.push({ kind: "group", key, agent: sole, group: undefined, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });
+			}
+			return appendEphemeral(out);
+		}
 		if (!items.length) return [];
 		if (head === "folder") {
-			const fv = folderView(items, { filters: [], standing: standing ?? (() => undefined), pins: input.pins, sort, titleOf, nameOf });
+			const fv = folderView(normal, { filters: [], standing: standing ?? (() => undefined), pins: input.pins, sort, titleOf, nameOf });
 			const out: ConversationNode[] = [];
 			for (const project of fv.projects) {
 				const key = nestKey(prefix, projectKey(project.folder));
@@ -589,13 +617,14 @@ export function conversationTree(
 				const key = nestKey(prefix, "no-folder");
 				out.push({ kind: "folder", key, project: undefined, entries: fv.loose, ...(rest.length ? { children: split(rest, fv.loose, key) } : {}) });
 			}
-			return out;
+			return appendEphemeral(out);
 		}
 		if (head === "time") {
-			return timeSections(items, input.now, entryOrder).map((sec) => {
+			const out: ConversationNode[] = timeSections(normal, input.now, entryOrder).map((sec) => {
 				const key = nestKey(prefix, sec.key);
 				return { kind: "time" as const, key, day: sec.key as Day, label: sec.label ?? sec.key, entries: sec.entries, ...(rest.length ? { children: split(rest, sec.entries, key) } : {}) };
 			});
+			return appendEphemeral(out);
 		}
 		return [];
 	};
@@ -604,6 +633,13 @@ export function conversationTree(
 
 /** Section keys along a conversation's path in `conversationTree`, from outermost to innermost. */
 export function revealSectionKeys(groups: readonly GroupBy[], agent: string, c: Conversation | undefined, sole: boolean, now: number): string[] {
+	if (c && isEphemeral(c)) {
+		if (!sole && groups[0] === "agent") {
+			const agentKey = `agent:${agent}`;
+			return [agentKey, nestKey(agentKey, "ephemeral")];
+		}
+		return ["ephemeral"];
+	}
 	const folder = c?.worktree?.repo ?? c?.folder;
 	const keys: string[] = [];
 	let prefix = "";

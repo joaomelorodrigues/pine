@@ -107,7 +107,43 @@ export function ConversationGroup({ agent, name, folder, rows, sectionKey, child
 	);
 }
 
-/** The conversations of the agent the side bar shows: its groups, then the others; with `skeleton`, their shape while they load. */
+/** An agent's ephemeral sessions (`_t...`), always grouped last underneath its other groups and conversations. */
+export function EphemeralGroup({ agent, rows, sectionKey }: { agent: string; rows: Threaded[]; sectionKey?: string }) {
+	const s = store;
+	const wide = useContext(WideSlot);
+	const key = sectionKey ?? `agent:${agent}/ephemeral`;
+	const searching = s.isSearching();
+	const open = searching || s.sectionOpen(key);
+	const standing = sectionStanding(s.standing(agent, rows.map((r) => r.c.session)), open);
+	const count = rows.length;
+	return (
+		<Collapsible
+			open={open}
+			onOpenChange={() => !searching && s.toggleSection(key)}
+			render={<div data-slot="ephemeral-group" data-section={key} data-state={open ? "open" : "closed"} className="flex flex-col" />}
+		>
+			<SidebarMenu>
+				<SidebarMenuItem>
+					<FoldLine className="pr-8" title={`Ephemeral: ${plural(count, "session")}`}>
+						{!searching && <span data-slot="row-slot" className={rowSlot(wide)}>{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}</span>}
+						<span data-slot="group-label" className="min-w-0 flex-1 truncate font-medium text-muted-foreground group-hover/menu-button:text-sidebar-accent-foreground">Ephemeral</span>
+						{standing ? <StatusMark standing={standing} /> : null}
+					</FoldLine>
+					<SidebarMenuBadge className="top-1.5 text-faint">{count}</SidebarMenuBadge>
+				</SidebarMenuItem>
+			</SidebarMenu>
+			<CollapsibleContent className={(wide ? agentRail : treeRail)(s.sidebarLayout, true)}>
+				<WideSlot value={false}>
+					<Listbox aria-label={`Ephemeral conversations with ${agent}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
+						{rows.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} last={isLastAtDepth(rows, i)} hasChild={(rows[i + 1]?.depth ?? 0) > depth} />)}
+					</Listbox>
+				</WideSlot>
+			</CollapsibleContent>
+		</Collapsible>
+	);
+}
+
+/** The conversations of the agent the side bar shows: its groups, then the others, then ephemeral; with `skeleton`, their shape while they load. */
 export function AgentConversations(props: { skeleton?: false; a: AgentInfo } | { skeleton: true; a?: AgentInfo }) {
 	if (props.skeleton) return <ConversationsSkeleton />;
 	return <Conversations a={props.a} />;
@@ -115,7 +151,7 @@ export function AgentConversations(props: { skeleton?: false; a: AgentInfo } | {
 
 function Conversations({ a }: { a: AgentInfo }) {
 	const s = store;
-	const { head, groups, rest } = s.agentBody(a.id);
+	const { head, groups, rest, ephemeral } = s.agentBody(a.id);
 	const looseDrop = useDrop(a.id, null);
 	const ownDrop = useDrop(a.id, null);
 	const pick = rowsPick();
@@ -136,6 +172,7 @@ function Conversations({ a }: { a: AgentInfo }) {
 					</Listbox>
 				</div>
 			) : null}
+			{ephemeral.length ? <EphemeralGroup agent={a.id} rows={ephemeral} /> : null}
 		</>
 	);
 }

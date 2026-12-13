@@ -15,7 +15,7 @@ import { StatusMark } from "@/components/status-mark";
 import type { Conversation as Conv } from "../api.ts";
 import { bridge, type SidebarLayout } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
-import { conversationKey, type Entry } from "../lenses.ts";
+import { conversationKey, type Entry, isEphemeral } from "../lenses.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
 import { type ActiveSubtask, type LoadedWorktree, store } from "../model.ts";
 import type { Standing } from "../standing.ts";
@@ -448,10 +448,11 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	// A click with ⌘ (Ctrl elsewhere) adds the row to the selection or takes it out, one with Shift selects up to it;
 	// neither opens it. Caught on the way down, before the list takes the click for a pick.
 	const selects = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; target: EventTarget }) => s.selectable(c.session) && (held(e) || e.shiftKey) && !(e.target as Element).closest?.("[data-action=more]");
-	const ephemeral = c.session.startsWith("_t");
+	const ephemeral = isEphemeral(c);
 	const kept = c.pinned ? "pinned" : c.group ? `kept in the group ${c.group}` : ephemeral ? "ephemeral session" : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
 	const standing = s.standing(agent, [c.session]);
 	const on = Boolean(tab && tab === s.active);
+	const iconTone = ephemeral && !on ? "text-faint/45 group-hover/menu-button:text-faint" : "text-faint";
 	const queued = standing === "queued" ? s.queuedOf(agent, c.session) : undefined;
 	const elapsed = useElapsed(standing === "working" ? s.workingSince(agent, c.session) : undefined);
 	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
@@ -474,7 +475,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				? "pr-8"
 				: undefined;
 	const subs = s.subtasksOf(agent, c.session);
-	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>;
+	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinned ? <StarIcon className={iconTone} /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
 	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />);
 	if (renaming)
 		return (
@@ -532,7 +533,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 					{mark}
 					{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
 					<span className="@container/details flex min-w-0 flex-1 items-center gap-2">
-						<span data-slot="row-title" className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
+						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", ephemeral && !on && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
 						{ephemeral ? (
 							<HoverTooltip onOpenChange={(open) => open && s.loadEphemeralOrigin(agent, c.session)}>
 								<TooltipTrigger
@@ -540,8 +541,12 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 									onPointerEnter={() => s.loadEphemeralOrigin(agent, c.session)}
 									onFocus={() => s.loadEphemeralOrigin(agent, c.session)}
 								>
-									<TimerIcon aria-label="Ephemeral session" className={cn("text-muted-foreground", !showGit && "@[160px]/details:hidden")} />
-									{!showGit ? <Badge variant="outline" className="hidden @[160px]/details:inline-flex">ephemeral</Badge> : null}
+									<TimerIcon aria-label="Ephemeral session" className={cn(iconTone, !showGit && "@[160px]/details:hidden")} />
+									{!showGit ? (
+										<Badge variant="outline" className={cn("hidden @[160px]/details:inline-flex font-normal", !on && "opacity-75 group-hover/menu-button:opacity-100")}>
+											<span className="text-faint">ephemeral</span>
+										</Badge>
+									) : null}
 								</TooltipTrigger>
 								<TooltipContent>{ephemeralTooltip(s.ephemeralOriginOf(agent, c.session), c.pinned)}</TooltipContent>
 							</HoverTooltip>
@@ -552,7 +557,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				{/* More and the trailing avatar share a centre 14px from the edge. Where More is permanent, the avatar leads. */}
 				{time || showAgent ? (
 					<SidebarMenuBadge className={cn("gap-2", showAgent && "pr-0.5")}>
-						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
+						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && ephemeral && !on && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
 						{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}

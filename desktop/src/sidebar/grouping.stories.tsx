@@ -155,3 +155,47 @@ export const FlushByAgent: Story = {
 		await expect(Math.round(title.left)).toBe(Math.round(name.left));
 	},
 };
+
+const EPHEMERAL_CONVERSATIONS = new Map<string, Conversation[]>([
+	[
+		"dev",
+		[
+			...CONVERSATIONS.get("dev")!,
+			said("_t901", 12 * MINUTE, { name: "PR #436 triage" }),
+			said("_t902", 5 * HOUR, { name: "nightly lint check" }),
+		],
+	],
+	[
+		"main",
+		[
+			...CONVERSATIONS.get("main")!,
+			said("_t903", 30 * MINUTE, { name: "morning digest" }),
+			said("_t904", 2 * DAY, { name: "weather alert" }),
+		],
+	],
+	["finance", CONVERSATIONS.get("finance")!],
+]);
+
+/** Ephemeral sessions group last under each agent with their dimmed row style. */
+export const EphemeralByAgent: Story = {
+	args: { lens: "all", group: ["agent"] },
+	beforeEach: () => {
+		store.conversations = EPHEMERAL_CONVERSATIONS;
+	},
+};
+
+/** In Group by Time, ephemeral sessions stay out of Today/Yesterday buckets and collect into one Ephemeral section last. */
+export const EphemeralByTime: Story = {
+	args: { lens: "all", group: ["time"] },
+	beforeEach: () => {
+		store.conversations = EPHEMERAL_CONVERSATIONS;
+	},
+};
+
+/** In Group by Folder, ephemeral sessions collect into one Ephemeral section underneath folders and No folder. */
+export const EphemeralByFolder: Story = {
+	args: { lens: "all", group: ["folder"] },
+	beforeEach: () => {
+		store.conversations = EPHEMERAL_CONVERSATIONS;
+	},
+};
