@@ -55,7 +55,7 @@ export const PAIR_ROOM = "group-hover/menu-item:pr-14! group-focus-within/menu-i
 
 export type MenuPoint = { x: number; y: number };
 
-export function RowMore({ title, tip, paired, onMenu, ...props }: { title: string; tip?: string; paired?: boolean; onMenu: (where: MenuPoint) => void } & ComponentProps<"button">) {
+export function RowMore({ title, tip, paired, onMenu, className, ...props }: { title: string; tip?: string; paired?: boolean; onMenu: (where: MenuPoint) => void } & ComponentProps<"button">) {
 	const label = `More for ${title}`;
 	return (
 		<HoverTooltip>
@@ -63,7 +63,7 @@ export function RowMore({ title, tip, paired, onMenu, ...props }: { title: strin
 				<SidebarMenuAction
 					{...props}
 					showOnHover
-					className={cn(ROW_ACTION, REVEAL_ACTION, paired && "right-6.5")}
+					className={cn(ROW_ACTION, REVEAL_ACTION, paired && "right-6.5", className)}
 					aria-haspopup="menu"
 					aria-label={label}
 					onKeyDown={(e) => e.stopPropagation()}
@@ -331,7 +331,7 @@ export type ConversationRowProps =
 export const subtaskKey = (task: number) => `#task:${task}`;
 
 /** A running sub-task (sub-agent or one-off delegated run) nested beneath its parent conversation; disappears when it finishes. */
-export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebarLayout }: { sub: ActiveSubtask; depth?: number; last?: boolean; layout?: SidebarLayout }) {
+export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebarLayout, inPinned = false }: { sub: ActiveSubtask; depth?: number; last?: boolean; layout?: SidebarLayout; inPinned?: boolean }) {
 	const s = store;
 	const wide = useContext(WideSlot);
 	const { setOpenMobile } = useSidebar();
@@ -342,7 +342,7 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebar
 	const title = other ? `${sub.agent} · ${label}` : label;
 	const tip = `${sub.agent} · ${childKind(sub.kind)} #${sub.task}${sub.label ? `: ${sub.label}` : ""}`;
 	return (
-		<SidebarMenuItem role="none" className={nest(depth, layout, last, true, wide)} data-subtask={sub.task} data-origin-agent={sub.origin.agent} data-origin-session={sub.origin.session}>
+		<SidebarMenuItem role="none" className={cn(nest(depth, layout, last, true, wide), inPinned && depth === 1 && (wide ? "ml-[17.5px]" : "ml-[13.5px]"))} data-subtask={sub.task} data-origin-agent={sub.origin.agent} data-origin-session={sub.origin.session}>
 			<SidebarMenuButton
 				size="sm"
 				isActive={on}
@@ -476,12 +476,12 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				: undefined;
 	const subs = s.subtasksOf(agent, c.session);
 	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinned ? <StarIcon className="size-3! fill-current stroke-none text-warn" /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
-	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />);
+	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} inPinned={inPinned} />);
 	if (renaming)
 		return (
 			<>
 				<SidebarMenuItem ref={item} role="none" className={nest(depth, layout, last, false, wide)} data-agent={agent} data-session={c.session} data-renaming="">
-					<div className="flex h-8 items-center gap-2 px-2 text-sm [&_svg]:size-4 [&_svg]:shrink-0">
+					<div className={cn("flex h-8 items-center gap-2 px-2 text-sm [&_svg]:size-4 [&_svg]:shrink-0", inPinned && "pl-1.5")}>
 						{mark}
 						<ConversationNameInput title={title} onDone={(to, byKey) => {
 							const from = c.session;
@@ -529,7 +529,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				onDragEnd={endDrag}
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
-				<SidebarMenuButton isActive={on} aria-description={gitSummary || undefined} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+				<SidebarMenuButton isActive={on} aria-description={gitSummary || undefined} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", inPinned && "pl-1.5", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
 					{mark}
 					{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
 					<span className="@container/details flex min-w-0 flex-1 items-center gap-2">
@@ -556,13 +556,13 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				</SidebarMenuButton>
 				{/* More and the trailing avatar share a centre 14px from the edge. Where More is permanent, the avatar leads. */}
 				{time || showAgent ? (
-					<SidebarMenuBadge className={cn("gap-2", showAgent && "pr-0.5")}>
+					<SidebarMenuBadge className={cn("gap-2", showAgent && !inPinned && "pr-0.5", !showAgent && inPinned && "right-0.5")}>
 						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && ephemeral && !on && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
 						{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}
 				{/* The row's menu as a button: a stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's. */}
-				<RowMore title={title} tip="Pin, rename, branch, remove and more" data-action="more" onMenu={menu} />
+				<RowMore title={title} tip="Pin, rename, branch, remove and more" data-action="more" className={inPinned ? "right-0" : undefined} onMenu={menu} />
 			</SidebarMenuItem>
 			{subRows}
 		</>
