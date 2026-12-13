@@ -56,7 +56,7 @@ export const COMMANDS: Command[] = [
 			const t = chat(tab);
 			if (!t) return;
 			const name = args.trim();
-			const now = store.conversations.get(t.agent)?.find((c) => c.session === t.session)?.group;
+			const now = t.draftSetup ? t.draftSetup.group : store.conversations.get(t.agent)?.find((c) => c.session === t.session)?.group;
 			if (!name) return store.askMoveToGroup(t.agent, t.session, now);
 			return store.moveToGroup(t.agent, t.session, name === "-" ? null : name);
 		},

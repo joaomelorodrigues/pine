@@ -6342,6 +6342,16 @@ export class Store extends Model {
 
 	/** Put a conversation into a group (made if there is none of that name), or with null take it out. */
 	async moveToGroup(agent: string, session: string, group: string | null): Promise<void> {
+		const draft = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session && t.draftSetup);
+		if (draft?.draftSetup) {
+			if (draft.starting) return;
+			draft.draftSetup.group = group || undefined;
+			if (group) this.placed.set(`${agent}:${session}`, group);
+			else this.placed.delete(`${agent}:${session}`);
+			draft.touch();
+			this.touch();
+			return;
+		}
 		const done = await this.attempt(() => api.setGroup(agent, session, group));
 		if (!done) return;
 		if (group) this.placed.set(`${agent}:${session}`, done.group ?? group);
@@ -6553,6 +6563,12 @@ export class Store extends Model {
 	/** Move a conversation into a worktree of its folder's repository. */
 	async makeWorktree(tab: Tab, name?: string): Promise<void> {
 		if (tab.kind !== "chat") return;
+		if (tab.draftSetup) {
+			if (tab.draftProbe) await tab.draftProbe;
+			if (!tab.draftSetup?.folder || !tab.draftSetup.repo) return this.flash("This conversation has no git repository folder to make a worktree from. Open a folder for it first.", "bad");
+			this.setDraftWorktree(tab, true);
+			return;
+		}
 		if (!tab.folder) return this.flash("This conversation has no folder to make a worktree from. Open a folder for it first.", "bad");
 		const made = await this.attempt(() => api.makeWorktree(tab.agent, tab.session, name));
 		if (!made) return;
@@ -6598,6 +6614,14 @@ export class Store extends Model {
 	/** What can be done with a conversation's worktree: merge it, bring its base in, discard it; or make one. */
 	async worktreeMenu(tab: Tab, read?: { worktree: WorktreeInfo | null }): Promise<void> {
 		if (tab.kind !== "chat") return;
+		if (tab.draftSetup) {
+			if (tab.draftProbe) await tab.draftProbe;
+			if (!tab.draftSetup?.repo) return this.flash("This conversation has no git repository folder to make a worktree from. Open a folder for it first.", "bad");
+			const next = !tab.draftSetup.worktree;
+			this.setDraftWorktree(tab, next);
+			this.flash(next ? "This conversation will start in a worktree on your first message." : "This conversation will work directly in the folder.");
+			return;
+		}
 		const w = (read ?? (await this.loadPick(`Worktree of ${tab.agent} · ${tab.session}`, () => api.worktree(tab.agent, tab.session))))?.worktree;
 		if (w === undefined) return;
 		if (!w) {
@@ -7223,6 +7247,7 @@ export class Store extends Model {
 		const key = `${tab.agent}:${tab.session}`;
 		let attachedFolder = false;
 		let createdWorktree = false;
+		let createdWorktreeNote: Of<"note"> | undefined;
 		let attachedGroup = false;
 		let attachedModel = false;
 		let attachedReasoning = false;
@@ -7239,6 +7264,7 @@ export class Store extends Model {
 				this.bumpOwnFolder(key, 1);
 				await api.discardWorktree(tab.agent, tab.session, false).catch(() => this.bumpOwnFolder(key, -1));
 				tab.worktree = undefined;
+				if (createdWorktreeNote) tab.remove(createdWorktreeNote);
 			}
 			if (attachedFolder) {
 				this.bumpOwnFolder(key, 1);
@@ -7275,6 +7301,7 @@ export class Store extends Model {
 					attachedFolder = true;
 					tab.folder = done.folder;
 					tab.repo = done.repo;
+					tab.codeTick++;
 				} catch (e) {
 					this.bumpOwnFolder(key, -1);
 					throw e;
@@ -7287,7 +7314,8 @@ export class Store extends Model {
 						tab.folder = made.folder ?? tab.folder;
 						tab.repo = true;
 						tab.worktree = { branch: made.branch, base: made.base ?? setup.base ?? "", path: made.path, repo: made.repo ?? setup.repoRoot ?? setup.folder };
-						tab.note(worktreeNote(made));
+						tab.codeTick++;
+						createdWorktreeNote = tab.note(worktreeNote(made));
 					} catch (e) {
 						this.bumpOwnFolder(key, -1);
 						throw e;
@@ -7398,20 +7426,24 @@ export class Store extends Model {
 					if (typed) tab.inputs.push(typed);
 					const titleKey = `${tab.agent}:${tab.session}`;
 					const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
-					if (typed && !conv?.name && !conv?.topic && !this.titles.has(titleKey)) this.titles.set(titleKey, short(oneLine(typed), 48));
-					const started = mat.loop === "goal" ? await this.setGoal(tab, typed) : await this.setSwarm(tab, typed);
+					const setTitle = Boolean(typed && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
+					if (setTitle) this.titles.set(titleKey, short(oneLine(typed), 48));
+					const started = mat.loop === "goal" ? await this.startGoal(tab, typed) : await this.startSwarm(tab, typed);
 					if (!started) {
+						if (setTitle) this.titles.delete(titleKey);
 						await mat.rollback();
 						return;
 					}
 					tab.draftSetup = undefined;
 					tab.draftProbe = undefined;
+					this.saveTabs();
 					void this.refreshConversations(tab.agent);
 					this.touch();
 					return;
 				}
 				tab.draftSetup = undefined;
 				tab.draftProbe = undefined;
+				this.saveTabs();
 			} finally {
 				tab.starting = false;
 				tab.touch();
@@ -7727,7 +7759,7 @@ export class Store extends Model {
 		const items = [
 			{ value: "none", label: "No folder", about: `${tab.agent}'s own workspace` },
 			...(tab.folder ? [{ value: tab.folder, label: tilde(tab.folder), about: "this conversation's folder" }] : []),
-			...(tab.folder && tab.repo && !tab.worktree && !tab.session.endsWith("~u") ? [{ value: "worktree", label: "Move into a worktree", about: "A separate checkout of this repository on a branch pine/<name>" }] : []),
+			...(tab.folder && tab.repo && !tab.worktree && !tab.draftSetup?.worktree && !tab.session.endsWith("~u") ? [{ value: "worktree", label: "Move into a worktree", about: "A separate checkout of this repository on a branch pine/<name>" }] : []),
 		];
 		for (const u of used) if (!items.some((i) => i.value === u.folder) && items.length < 9) items.push({ value: u.folder, label: tilde(u.folder), about: `also open in ${u.session}` });
 		items.push({ value: "pick", label: "Choose a folder…", about: this.remote ? `any folder on ${this.remote}` : "any of your folders" });
@@ -7877,36 +7909,102 @@ export class Store extends Model {
 		await this.refreshTaints();
 	}
 
+	private async startGoal(tab: Tab, text: string): Promise<boolean> {
+		// The first round is the objective itself, sent as a message of the owner's.
+		const mine = tab.add({ t: "user", text });
+		tab.awaiting.push(text);
+		tab.touch();
+		try {
+			const res = await api.setGoal(tab.agent, tab.session, { objective: text });
+			if (res.goal) tab.goal = res.goal;
+			this.firstRound(tab, mine, res.goal?.task);
+			return true;
+		} catch (e) {
+			tab.awaiting = tab.awaiting.filter((x) => x !== text);
+			tab.remove(mine);
+			tab.note(`No goal set: ${errText(e)}`, "bad");
+			tab.touch();
+			return false;
+		}
+	}
+
+	private async startSwarm(tab: Tab, text: string): Promise<boolean> {
+		// The first round is the job itself, sent as a message of the owner's.
+		const mine = tab.add({ t: "user", text });
+		tab.awaiting.push(text);
+		tab.touch();
+		try {
+			const res = await api.setSwarm(tab.agent, tab.session, { objective: text });
+			if (res.swarm) tab.swarm = res.swarm;
+			this.firstRound(tab, mine, res.swarm?.task);
+			return true;
+		} catch (e) {
+			tab.awaiting = tab.awaiting.filter((x) => x !== text);
+			tab.remove(mine);
+			tab.note(`No swarm started: ${errText(e)}`, "bad");
+			tab.touch();
+			return false;
+		}
+	}
+
+	/** Starts a Goal or Swarm on a tab, materializing any lazy draft (mode, folder, worktree, group, overrides) first. */
+	private async startLoop(kind: "goal" | "swarm", tab: Tab, text: string): Promise<boolean> {
+		const run = () => (kind === "goal" ? this.startGoal(tab, text) : this.startSwarm(tab, text));
+		if (!tab.draftSetup) {
+			const started = await run();
+			if (started) void this.refreshConversations(tab.agent);
+			return started;
+		}
+		if (tab.starting) return false;
+		tab.starting = true;
+		tab.touch();
+		try {
+			const mat = await this.materializeDraft(tab, `/${kind} ${text}`, false);
+			if (!mat.ok) return false;
+			const titleKey = `${tab.agent}:${tab.session}`;
+			const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
+			const setTitle = Boolean(text && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
+			if (setTitle) this.titles.set(titleKey, short(oneLine(text), 48));
+			const started = await run();
+			if (!started) {
+				if (setTitle) this.titles.delete(titleKey);
+				await mat.rollback();
+				return false;
+			}
+			tab.draftSetup = undefined;
+			tab.draftProbe = undefined;
+			this.saveTabs();
+			void this.refreshConversations(tab.agent);
+			this.touch();
+			return true;
+		} finally {
+			tab.starting = false;
+			tab.touch();
+		}
+	}
+
 	async setGoal(tab: Tab, arg: string): Promise<boolean> {
 		if (tab.kind !== "chat") return false;
-		const word = arg.trim().toLowerCase();
-		if (!arg.trim()) {
-			tab.goal = (await api.goal(tab.agent, tab.session).catch(() => undefined))?.goal;
+		const text = arg.trim();
+		const word = text.toLowerCase();
+		if (!text) {
+			tab.goal = tab.draftSetup ? undefined : (await api.goal(tab.agent, tab.session).catch(() => undefined))?.goal;
 			if (tab.goal) tab.add({ t: "goal", goal: tab.goal, full: true });
 			else tab.note("This conversation has no goal. Set one, and the agent keeps working until the goal is met.");
 			tab.touch();
 			return true;
 		}
 		if (word === "pause" || word === "resume" || word === "clear") {
+			if (tab.draftSetup) {
+				this.flash(word === "clear" ? "This conversation has no goal." : "This conversation has no goal yet.");
+				return false;
+			}
 			// What changes is drawn when the daemon reports it.
 			const done = await this.attempt(() => api.setGoal(tab.agent, tab.session, { action: word }));
 			if (word === "clear" && done && !done.cleared) this.flash("This conversation has no goal.");
 			return Boolean(done);
 		}
-		// The first round is the objective itself, sent as a message of the owner's.
-		const mine = tab.add({ t: "user", text: arg.trim() });
-		tab.awaiting.push(arg.trim());
-		tab.touch();
-		try {
-			this.firstRound(tab, mine, (await api.setGoal(tab.agent, tab.session, { objective: arg.trim() })).goal?.task);
-			return true;
-		} catch (e) {
-			tab.awaiting = tab.awaiting.filter((x) => x !== arg.trim());
-			tab.remove(mine);
-			tab.note(`No goal set: ${errText(e)}`, "bad");
-			tab.touch();
-			return false;
-		}
+		return this.startLoop("goal", tab, text);
 	}
 
 	/** The objective of a goal or the job of a swarm is a message of the owner's and a task, like one that was typed. */
@@ -7922,35 +8020,25 @@ export class Store extends Model {
 	/** /swarm: show it, start one on a job, or pause, resume or clear it. The daemon keeps it and decides everything about it. */
 	async setSwarm(tab: Tab, arg: string): Promise<boolean> {
 		if (tab.kind !== "chat") return false;
-		const word = arg.trim().toLowerCase();
-		if (!arg.trim()) {
-			tab.swarm = (await api.swarm(tab.agent, tab.session).catch(() => undefined))?.swarm;
+		const text = arg.trim();
+		const word = text.toLowerCase();
+		if (!text) {
+			tab.swarm = tab.draftSetup ? undefined : (await api.swarm(tab.agent, tab.session).catch(() => undefined))?.swarm;
 			if (tab.swarm) tab.add({ t: "swarm", swarm: tab.swarm, full: true });
 			else tab.note("This conversation has no swarm. Type /swarm followed by the job. The agent splits the job among sub-agents on the board, and the result is checked before the agent reports that it is done.");
 			tab.touch();
 			return true;
 		}
 		if (word === "pause" || word === "resume" || word === "clear") {
+			if (tab.draftSetup) {
+				this.flash(word === "clear" ? "This conversation has no swarm." : "This conversation has no swarm yet.");
+				return false;
+			}
 			const done = await this.attempt(() => api.setSwarm(tab.agent, tab.session, { action: word }));
 			if (word === "clear" && done && !done.cleared) this.flash("This conversation has no swarm.");
 			return Boolean(done);
 		}
-		// The first round is the job itself, sent as a message of the owner's.
-		const mine = tab.add({ t: "user", text: arg.trim() });
-		tab.awaiting.push(arg.trim());
-		tab.touch();
-		try {
-			const res = await api.setSwarm(tab.agent, tab.session, { objective: arg.trim() });
-			if (res.swarm) tab.swarm = res.swarm;
-			this.firstRound(tab, mine, res.swarm?.task);
-			return true;
-		} catch (e) {
-			tab.awaiting = tab.awaiting.filter((x) => x !== arg.trim());
-			tab.remove(mine);
-			tab.note(`No swarm started: ${errText(e)}`, "bad");
-			tab.touch();
-			return false;
-		}
+		return this.startLoop("swarm", tab, text);
 	}
 
 	async askGoal(tab: Tab): Promise<void> {
