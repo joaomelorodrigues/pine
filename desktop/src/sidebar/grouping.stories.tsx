@@ -176,23 +176,33 @@ const EPHEMERAL_CONVERSATIONS = new Map<string, Conversation[]>([
 	["finance", CONVERSATIONS.get("finance")!],
 ]);
 
-/** Ephemeral sessions group last under each agent with their dimmed row style. */
+/** Ephemeral sessions group last under each agent, collapsed by default. */
 export const EphemeralByAgent: Story = {
 	args: { lens: "all", group: ["agent"] },
 	beforeEach: () => {
 		store.conversations = EPHEMERAL_CONVERSATIONS;
 	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=ephemeral-group]")).toHaveLength(2));
+		for (const group of canvasElement.querySelectorAll("[data-slot=ephemeral-group]")) {
+			await expect(group.getAttribute("data-state")).toBe("closed");
+		}
+	},
 };
 
-/** In Group by Time, ephemeral sessions stay out of Today/Yesterday buckets and collect into one Ephemeral section last. */
+/** In Group by Time, ephemeral sessions collect into one collapsed Ephemeral section last underneath Today/Yesterday/This week. */
 export const EphemeralByTime: Story = {
 	args: { lens: "all", group: ["time"] },
 	beforeEach: () => {
 		store.conversations = EPHEMERAL_CONVERSATIONS;
 	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelector('[data-section="ephemeral"]')).not.toBeNull());
+		await expect(canvasElement.querySelector('[data-section="ephemeral"]')!.getAttribute("data-state")).toBe("closed");
+	},
 };
 
-/** In Group by Folder, ephemeral sessions collect into one Ephemeral section underneath folders and No folder. */
+/** In Group by Folder, ephemeral sessions collect into one collapsed Ephemeral section underneath folders and No folder. */
 export const EphemeralByFolder: Story = {
 	args: { lens: "all", group: ["folder"] },
 	beforeEach: () => {
