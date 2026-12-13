@@ -400,7 +400,7 @@ export function ComposerRailView({
 								data-action-row
 								className={cn(
 									"flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors",
-									isOpen && "bg-muted/30 font-medium",
+									isOpen && "bg-active-fill font-medium",
 								)}
 							>
 								<KindDot kind={entry.kind} />

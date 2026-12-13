@@ -102,7 +102,7 @@ export function Diff({ text }: { text: string }) {
 export function PanelValue({ value, children, className, current }: { value: string; children: React.ReactNode; className?: string; current?: boolean }) {
 	return (
 		<Popover>
-			<PopoverTrigger data-action-row="" aria-label={value} aria-current={current ? "page" : undefined} className={cn("flex min-h-6 min-w-6 max-w-full items-center rounded-md text-left data-[popup-open]:bg-muted", className)}>
+			<PopoverTrigger data-action-row="" aria-label={value} aria-current={current ? "page" : undefined} className={cn("flex min-h-6 min-w-6 max-w-full items-center rounded-md text-left data-[popup-open]:bg-active-fill", className)}>
 				{children}
 			</PopoverTrigger>
 			<PopoverContent align="start" className="max-h-[min(50dvh,var(--available-height))] max-w-[calc(100vw-2rem)] overflow-auto">

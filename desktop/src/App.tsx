@@ -718,7 +718,6 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					data-kind={tab?.kind}
 					data-pinned={kept || undefined}
 					data-focus={focused || undefined}
-					data-active-split={(grouped && focused && s.dock.kind === "split") || undefined}
 					data-drop={drop || undefined}
 					className={cn(
 						"group/tab flex-initial justify-start gap-2 px-1 after:hidden @max-xs/title:gap-1 @max-xs/title:px-0.5",
@@ -1008,15 +1007,15 @@ function GroupBar({ g, sides, column, drawer, ref }: { g: dock.Group; sides: doc
 					<NewConversationButton group={g.id} disabled={s.loadingWorkspace} noDrag={sides.top} />
 				</div>
 			) : null}
-			{/* Every top-row bar keeps an open drag handle even when tabs overflow. */}
+			{/* Fill remaining top-row bar space as a drag handle without reserving a fixed gap when tabs overflow. */}
 			{tail ? (
 				<>
-					<span data-slot="drag-space" className={cn("h-full flex-1", s.local ? "min-w-16" : "min-w-0")} />
+					<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
 					<AttentionTrigger noDrag />
 					<WindowControls />
 				</>
 			) : sides.top ? (
-				<span data-slot="drag-space" className={cn("h-full flex-1", s.local ? "min-w-12" : "min-w-0")} />
+				<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
 			) : null}
 		</header>
 	);
@@ -1042,7 +1041,7 @@ export function TitleBar({ ref }: { ref?: React.Ref<HTMLElement> }) {
 				{s.ordered.length > 1 ? <TabListButton items={s.ordered.map((t) => t.item)} front={s.active?.item} noDrag /> : null}
 				<NewConversationButton disabled={s.loadingWorkspace} noDrag />
 			</div>
-			<span data-slot="drag-space" className={cn("h-full flex-1", s.local ? "min-w-10 sm:min-w-16" : "min-w-0")} />
+			<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
 			<AttentionTrigger noDrag />
 			<WindowControls />
 		</header>

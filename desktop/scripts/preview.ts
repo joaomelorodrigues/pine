@@ -50,7 +50,7 @@ const write = (file: string, content: string) => {
  * looks after some months of use rather than on its first day.
  */
 const AGENTS: Array<{ id: string; purpose: string; color?: string; approve?: string[] }> = [
-	{ id: "main", purpose: "The main agent: it administers pine and hands work to the others.", color: "#e0805a" },
+	{ id: "main", purpose: "The main agent: it administers pine and hands work to the others.", color: "#ffffff" },
 	{ id: "scout", purpose: "Looks things up on the web and says what it found, with its sources.", color: "#5a9be0" },
 	{ id: "coder", purpose: "Works in my repositories: fixes, reviews, refactors and benches.", color: "#7cc46a" },
 	{ id: "mail", purpose: "Reads my mail, drafts replies and keeps the inbox short.", color: "#d6b44a" },

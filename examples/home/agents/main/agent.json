@@ -1,4 +1,4 @@
 {
-  "color": "#e0805a",
+  "color": "#ffffff",
   "tools": ["read", "bash", "edit", "write", "grep", "find", "ls"]
 }
