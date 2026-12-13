@@ -549,34 +549,32 @@ function DrawerRow({
 		<Collapsible open={open} onOpenChange={setOpen} role="listitem" data-attention-item={item.key} data-kind={item.kind}>
 			<Item variant="outline" size="sm" className={cn("@container/request flex-col flex-nowrap items-stretch gap-2 wrap-anywhere", item.guarded && "border-destructive/45")}>
 				<div className="flex min-w-0 flex-wrap items-start gap-2">
-					<div className="flex pt-0.5">
-						{item.kind === "perm" && req ? (
-							<HoverTooltip>
-								<TooltipTrigger
-									render={
-										<span className="inline-flex">
-											<Checkbox
-												aria-label={`Select ${req.tool} from ${item.agent}`}
-												checked={checked}
-												onCheckedChange={(v) => onToggleCheck(req.id, v === true)}
-											/>
-										</span>
-									}
-								/>
-								<TooltipContent side="left">
-									{item.guarded ? "Flagged: skipped by Select all. Tick to include." : "Include in bulk Allow/Deny"}
-								</TooltipContent>
-							</HoverTooltip>
-						) : item.kind === "token" ? (
-							<ItemMedia variant="icon" className="size-5">
-								<KeyRoundIcon className="size-3.5 text-warn" />
-							</ItemMedia>
-						) : (
-							<ItemMedia variant="icon" className="size-5">
-								<MessageCircleQuestionIcon className="size-3.5 text-info" />
-							</ItemMedia>
-						)}
-					</div>
+					{item.kind === "perm" && req ? (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<span className="inline-flex shrink-0">
+										<Checkbox
+											aria-label={`Select ${req.tool} from ${item.agent}`}
+											checked={checked}
+											onCheckedChange={(v) => onToggleCheck(req.id, v === true)}
+										/>
+									</span>
+								}
+							/>
+							<TooltipContent side="left">
+								{item.guarded ? "Flagged: skipped by Select all. Tick to include." : "Include in bulk Allow/Deny"}
+							</TooltipContent>
+						</HoverTooltip>
+					) : item.kind === "token" ? (
+						<ItemMedia variant="icon" className="size-4 group-has-data-[slot=item-description]/item:translate-y-0">
+							<KeyRoundIcon className="text-warn" />
+						</ItemMedia>
+					) : (
+						<ItemMedia variant="icon" className="size-4 group-has-data-[slot=item-description]/item:translate-y-0">
+							<MessageCircleQuestionIcon className="text-info" />
+						</ItemMedia>
+					)}
 
 					<div className="flex min-w-0 flex-1 basis-[min(15rem,100%-2rem)] flex-col gap-1">
 						<ProvenanceLine item={item} onJump={jump} />
