@@ -894,7 +894,7 @@ export class Store extends Model {
 	pins = new Set<string>();
 
 	/** The page the settings tab shows, and the agent whose page is open there. */
-	section = "general";
+	section = "models";
 	settingsAgent?: string;
 	/** What the search of Settings (or the palette) picked on that page: the element to show, the tab inside the page, and the words for the page's own search. Taken once the page shows it. */
 	settingsFind?: { find?: string; filter?: string; tab?: string };
@@ -4673,7 +4673,7 @@ export class Store extends Model {
 					? this.active.kind
 					: undefined;
 		const arranged = dock.save(this.dock, (item) => this.keepItem(item));
-		const settings = this.tabs.some((t) => t.kind === "settings") || this.section !== "general" || this.settingsAgent
+		const settings = this.tabs.some((t) => t.kind === "settings") || this.section !== "models" || this.settingsAgent
 			? { section: this.section, ...(this.settingsAgent ? { agent: this.settingsAgent } : {}) }
 			: undefined;
 		if (typeof bridge.windowLayout === "function") {

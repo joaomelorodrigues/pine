@@ -42,13 +42,13 @@ export interface Shown {
 }
 
 export const LABELS: Record<string, string> = {
-	general: "General",
 	models: "Models",
 	agents: "Agents",
 	mcp: "Tools & Web",
 	skills: "Skills",
 	extensions: "Extensions",
 	events: "Events",
+	general: "General",
 	safety: "Safety & Limits",
 	storage: "Storage",
 	environments: "Environments",
@@ -57,9 +57,9 @@ export const LABELS: Record<string, string> = {
 
 /** The sidebar navigation, grouped from everyday essentials to system/connection settings. */
 export const NAV_GROUPS: Array<{ id: string; label: string; sections: Array<keyof typeof LABELS> }> = [
-	{ id: "core", label: "Core", sections: ["general", "models", "agents"] },
+	{ id: "core", label: "Core", sections: ["models", "agents"] },
 	{ id: "capabilities", label: "Capabilities", sections: ["mcp", "skills", "extensions", "events"] },
-	{ id: "system", label: "System", sections: ["safety", "storage", "environments", "access"] },
+	{ id: "system", label: "System", sections: ["general", "safety", "storage", "environments", "access"] },
 ];
 
 /** Where each backend setting key lives in the redesigned Settings. */
@@ -72,10 +72,21 @@ export interface SettingPlacement {
 	group: string;
 }
 
+/** Show the same short labels on the page and in search. Keep the daemon's titles as search terms. */
+const SHORT_TITLES: Record<string, string> = {
+	"ui.toolCalls": "Tool calls",
+	"defaults.replySuggestions": "Suggest replies",
+	"defaults.search": "Default search engine",
+	"defaults.browser": "Default browser",
+};
+export function settingTitle(s: Setting): string {
+	return SHORT_TITLES[s.key] ?? s.title ?? s.key;
+}
+
 /** Map a backend setting key to the page, sub-tab and card heading that shows it (undefined = handled specially or hidden). */
 export function settingPlace(key: string): SettingPlacement | undefined {
-	if (key === "ui.toolCalls" || key === "defaults.replySuggestions") return { section: "general", group: "Appearance & conversations" };
-	if ((GENERAL_DEFAULT_KEYS as readonly string[]).includes(key)) return { section: "general", group: "Agent defaults" };
+	if (key === "ui.toolCalls" || key === "defaults.replySuggestions") return { section: "general", tab: "appearance", group: "Appearance" };
+	if ((GENERAL_DEFAULT_KEYS as readonly string[]).includes(key)) return { section: "general", tab: "defaults", group: "Agent defaults" };
 	if (key === "defaults.search") return { section: "mcp", group: "Web search" };
 	if (key === "defaults.browser") return { section: "mcp", group: "Browser" };
 	if (key === "defaults.standardSkills") return { section: "skills", group: "Standard skills" };
@@ -92,7 +103,7 @@ export const GROUPS: Array<{ prefix: string; title: string; about: string }> = [
 	{ prefix: "limits.", title: "Limits & timeouts", about: "How many tasks can run at once, and how long commands or tasks can run." },
 	{ prefix: "security.", title: "Security & approvals", about: "When pine asks for your permission before an agent acts." },
 	{ prefix: "cleanup.", title: "Cleanup rules", about: "What pine deletes automatically and when. Each agent can set its own rules too." },
-	{ prefix: "ui.toolCalls", title: "Appearance & conversations", about: "How conversations show what an agent is doing in this app, the terminal, and the web client." },
+	{ prefix: "ui.toolCalls", title: "Appearance", about: "How conversations show what an agent is doing in this app, the terminal, and the web client." },
 ];
 
 // CSS string escapes keep quotes and backslashes in paths (especially Windows skill directories) literal.
@@ -101,29 +112,33 @@ const at = (name: string) => attr("find", name);
 
 type Static = { id: string; section: string; tab?: string; path?: string[]; title: string; about?: string; words?: string; find?: string; when?: (s: Shown) => boolean };
 
+const appearance = { section: "general", tab: "appearance", path: ["Appearance"] };
+const app = { section: "general", tab: "app", path: ["App & pine"] };
+const system = { ...app, path: [...app.path, "System & CLI"] };
+
 export const PLACES: Static[] = [
 	// General
-	{ id: "theme", section: "general", path: ["Appearance & conversations"], title: "Theme", about: "Pick the app's colors using any VS Code color theme.", words: "dark light appearance color colour look", find: "[data-setting=theme]" },
-	{ id: "window-backdrop", section: "general", path: ["Appearance & conversations"], title: "Window blur / backdrop", about: "Choose the frosted blur or glass backdrop behind translucent window surfaces.", words: "transparency translucent vibrancy blur acrylic mica glass frosted material ghostty subtle medium strong", find: at("window-backdrop"), when: (s) => s.windowAppearance === true },
-	{ id: "window-opacity", section: "general", path: ["Appearance & conversations"], title: "Background opacity", about: "Adjust how opaque panels and the terminal are over the window backdrop.", words: "transparency translucent alpha opacity background-opacity ghostty", find: at("window-opacity"), when: (s) => s.windowAppearance === true },
-	{ id: "sidebar-layout", section: "general", path: ["Appearance & conversations"], title: "Sidebar layout", about: "Keep folders and agents flush-left for wider titles, or indent their conversations along a subtle tree rail.", words: "sidebar indent indentation tree rail flush compact layout", find: at("sidebar-layout") },
-	{ id: "hover-previews", section: "general", path: ["Appearance & conversations"], title: "Show sidebar previews on hover", about: "Open a preview card with recent messages and live status when hovering a conversation in the sidebar.", words: "sidebar hover preview card hovercard popover tooltip transcript", find: at("hover-previews") },
-	{ id: "notifications", section: "general", path: ["Appearance & conversations"], title: "Notifications", about: "Get desktop alerts when an agent finishes, stops, or needs your input while the app is in the background.", words: "notify alert banner sound done", find: at("notifications") },
-	{ id: "question-cards", section: "general", path: ["Appearance & conversations"], title: "Answer questions with a card", about: "Show an agent's questions in a collapsible card above the input, or in full in the conversation.", words: "question ask choices options card questionnaire answer conversation collapse fold", find: at("question-cards") },
-	{ id: "worktree-by-default", section: "general", path: ["Appearance & conversations"], title: "Start repo conversations in a worktree", about: "Check \"As worktree\" by default when starting a new conversation in a git repository.", words: "git worktree branch repo folder new conversation default", find: at("worktree-by-default") },
-	{ id: "worktree-nudges", section: "general", path: ["Appearance & conversations"], title: "Suggest attaching worktrees", about: "Show a quiet one-line suggestion when an Agent workspace conversation edits a git repository or creates a worktree.", words: "git worktree branch repo nudge banner attach link suggestion workspace", find: at("worktree-nudges") },
-	{ id: "updates", section: "general", path: ["App & pine"], title: "Updates", about: "Check if a newer version of Pine is available right now.", words: "version release new check restart upgrade", find: "[data-setting=updates]", when: (s) => s.updates },
-	{ id: "updates-at-start", section: "general", path: ["App & pine"], title: "Check for updates at start", about: "Check GitHub for a new app version each time Pine starts.", words: "github version", find: at("updates-at-start"), when: (s) => s.updates },
-	{ id: "auto-update", section: "general", path: ["App & pine"], title: "Update automatically", about: "Download app updates in the background and install them when you restart or quit.", words: "background install download", find: at("auto-update"), when: (s) => s.updates && s.selfUpdate },
-	{ id: "pine", section: "general", path: ["App & pine"], title: "pine and the log", about: "Status, logs, and restart controls for the background service running your agents.", words: "daemon service connected version log restart sandbox", find: at("pine") },
-	{ id: "keep-running", section: "general", path: ["App & pine"], title: "Keep pine running after the app quits", about: "Keep schedules, event sources, and Telegram active even after you quit the app.", words: "background quit close window daemon tray", find: at("keep-running"), when: (s) => s.local },
-	{ id: "command", section: "general", path: ["System & CLI"], title: "The pine command in a terminal", about: "Install or remove the pine command so you can run pine from your terminal.", words: "cli shell path install command line", find: at("command"), when: (s) => s.local },
-	{ id: "home", section: "general", path: ["System & CLI"], title: "Home folder", about: "The folder on this computer where pine stores your agents and settings.", words: "~/.pine data location directory", find: at("home"), when: (s) => s.local },
+	{ id: "theme", ...appearance, title: "Theme", about: "Pick the app's colors using any VS Code color theme.", words: "dark light appearance color colour look", find: "[data-setting=theme]" },
+	{ id: "window-backdrop", ...appearance, title: "Window blur / backdrop", about: "Choose the frosted blur or glass backdrop behind translucent window surfaces.", words: "transparency translucent vibrancy blur acrylic mica glass frosted material ghostty subtle medium strong", find: at("window-backdrop"), when: (s) => s.windowAppearance === true },
+	{ id: "window-opacity", ...appearance, title: "Background opacity", about: "Adjust how opaque panels and the terminal are over the window backdrop.", words: "transparency translucent alpha opacity background-opacity ghostty", find: at("window-opacity"), when: (s) => s.windowAppearance === true },
+	{ id: "sidebar-layout", ...appearance, title: "Sidebar layout", about: "Keep folders and agents flush-left for wider titles, or indent their conversations along a subtle tree rail.", words: "sidebar indent indentation tree rail flush compact layout", find: at("sidebar-layout") },
+	{ id: "hover-previews", ...appearance, title: "Preview conversations on hover", about: "Open a preview card with recent messages and live status when hovering a conversation in the sidebar.", words: "sidebar hover preview card hovercard popover tooltip transcript", find: at("hover-previews") },
+	{ id: "notifications", ...appearance, title: "Desktop notifications", about: "Get desktop alerts when an agent finishes, stops, or needs your input while the app is in the background.", words: "notify alert banner sound done", find: at("notifications") },
+	{ id: "question-cards", ...appearance, title: "Show questions as cards", about: "Show an agent's questions in a collapsible card above the input, or in full in the conversation.", words: "question ask choices options card questionnaire answer conversation collapse fold", find: at("question-cards") },
+	{ id: "worktree-by-default", ...appearance, title: "Start new repository chats in a worktree", about: "Check \"As worktree\" by default when starting a new conversation in a git repository.", words: "git worktree branch repo folder new conversation default", find: at("worktree-by-default") },
+	{ id: "worktree-nudges", ...appearance, title: "Suggest attaching worktrees", about: "Show a quiet one-line suggestion when an Agent workspace conversation edits a git repository or creates a worktree.", words: "git worktree branch repo nudge banner attach link suggestion workspace", find: at("worktree-nudges") },
+	{ id: "updates", ...app, title: "Updates", about: "Check if a newer version of Pine is available right now.", words: "version release new check restart upgrade", find: "[data-setting=updates]", when: (s) => s.updates },
+	{ id: "updates-at-start", ...app, title: "Check for updates at start", about: "Check GitHub for a new app version each time Pine starts.", words: "github version", find: at("updates-at-start"), when: (s) => s.updates },
+	{ id: "auto-update", ...app, title: "Update automatically", about: "Download app updates in the background and install them when you restart or quit.", words: "background install download", find: at("auto-update"), when: (s) => s.updates && s.selfUpdate },
+	{ id: "pine", ...app, title: "pine and the log", about: "Status, logs, and restart controls for the background service running your agents.", words: "daemon service connected version log restart sandbox", find: at("pine") },
+	{ id: "keep-running", ...app, title: "Keep Pine running after the app quits", about: "Keep schedules, event sources, and Telegram active even after you quit the app.", words: "background quit close window daemon tray", find: at("keep-running"), when: (s) => s.local },
+	{ id: "command", ...system, title: "pine terminal command", about: "Install or remove the pine command so you can run pine from your terminal.", words: "cli shell path install command line", find: at("command"), when: (s) => s.local },
+	{ id: "home", ...system, title: "Home folder", about: "The folder on this computer where pine stores your agents and settings.", words: "~/.pine data location directory", find: at("home"), when: (s) => s.local },
 
 	// Models
 	{ id: "default-model", section: "models", tab: "providers", title: "Default model", about: "The AI model all agents use unless an agent picks its own.", words: "fallback llm", find: "[data-setting=fallback-model]" },
 	{ id: "providers", section: "models", tab: "providers", title: "Subscriptions and API keys", about: "Connect your cloud AI accounts or API keys.", words: "sign in login account key token internet cloud claude chatgpt openai anthropic gemini mistral openrouter copilot", find: at("providers") },
-	{ id: "model-servers", section: "models", tab: "providers", title: "Models on your own computer", about: "Connect a local AI server running on your own computer.", words: "local llama.cpp llama ollama lm studio server offline limit runs at the same time at once parallel concurrent slots", find: at("model-servers") },
+	{ id: "model-servers", section: "models", tab: "providers", title: "Local servers", about: "Connect a local AI server running on your own computer.", words: "local llama.cpp llama ollama lm studio server offline limit runs at the same time at once parallel concurrent slots", find: at("model-servers") },
 	{ id: "acp", section: "models", tab: "acp", title: "Agent Client Protocol", about: "Run a coding agent you already pay for (like Claude Code or Codex) as a pine agent's model.", words: "acp claude code codex coding agent program plan install registry harness antigravity gemini opencode", find: at("acp") },
 	{ id: "decision-models", section: "models", tab: "decisions", title: "Decision models", about: "Fast models that answer quick yes/no, choice, or level questions for automation routes.", words: "decision decide typesafe jev pinecone classify classifier probability option judge triage urgent route ask", find: at("decision-models") },
 
@@ -236,10 +251,10 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 						: "";
 		add({
 			id: `setting:${x.key}`,
-			title: x.title ?? x.key,
+			title: settingTitle(x),
 			path: [LABELS[dest.section], dest.group],
 			about: x.about.split("\n")[0],
-			words: `${x.key}${extra}`,
+			words: `${x.key}${extra} ${x.title ?? ""}`,
 			place: { section: dest.section, tab: dest.tab, find: attr("setting-key", x.key) },
 		});
 	}
@@ -266,7 +281,7 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 		}
 	}
 	for (const x of lists.modelServers ?? []) {
-		add({ id: `model-server:${x.name}`, title: x.name, path: [LABELS.models, "Models on your own computer"], about: x.baseUrl, words: x.models.map((m) => m.id).join(" "), place: { section: "models", tab: "providers", find: at(`model-server:${x.name}`) } });
+		add({ id: `model-server:${x.name}`, title: x.name, path: [LABELS.models, "Local servers"], about: x.baseUrl, words: x.models.map((m) => m.id).join(" "), place: { section: "models", tab: "providers", find: at(`model-server:${x.name}`) } });
 	}
 	// Each thing is where it belongs: what is for all agents on its page, an agent's own on the agent's page.
 	const home = (agent: string | undefined, section: string, part: string, find: string, tab?: string): { path: string[]; place: Place } =>
