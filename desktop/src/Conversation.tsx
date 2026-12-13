@@ -81,10 +81,10 @@ type RunStatus = "run" | "ok" | "fail" | "done" | "failed" | "cancelled";
  */
 const STEPPED = "bg-none! [-webkit-text-fill-color:currentColor]! in-data-[status=running]:[animation:pulse_2s_steps(4,jump-none)_infinite]! motion-reduce:animate-none!";
 
-// Long explanations wrap below the subject. A short duration stays beside it.
+// Wrap decisions and explanations. Tool calls keep TraceTitle's single-line ellipsis.
 const TRACE_SUBJECT = "whitespace-normal wrap-anywhere";
 const TRACE_DETAIL = "col-start-2 row-start-2 min-w-0 wrap-anywhere text-muted-foreground";
-const TRACE_GRID = "grid grid-cols-[1rem_minmax(0,1fr)_auto] items-start gap-y-0.5 [&>[data-slot=trace-icon]]:h-lh";
+const TRACE_GRID = "grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-y-0.5";
 
 const traceStatus = (status: RunStatus) => (status === "run" ? "running" : status === "fail" || status === "failed" ? "error" : undefined);
 
@@ -106,14 +106,14 @@ const Thought = memo(function Thought({ text, title, description, live = false }
 			<TraceIcon>
 				<BrainIcon />
 			</TraceIcon>
-			<TraceTitle className={STEPPED}>{title}</TraceTitle>
-			{description ? <TraceDescription className="max-w-1/2 wrap-anywhere text-muted-foreground">{description}</TraceDescription> : null}
+			<TraceTitle className={cn("shrink-0", STEPPED)}>{title}</TraceTitle>
+			{description ? <TraceDescription className="min-w-0 shrink truncate text-muted-foreground" title={description}>{description}</TraceDescription> : null}
 		</TraceLine>
 	);
 	if (!text) return <div data-part="thought">{line}</div>;
 	return (
 		<TraceCollapsible open={open ?? live} onOpenChange={setOpen} data-part="thought">
-			<TraceCollapsibleTrigger className="min-h-6">{line}</TraceCollapsibleTrigger>
+			<TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
 			<TraceCollapsibleContent>
 				<ThoughtText text={text} live={live} />
 			</TraceCollapsibleContent>
@@ -154,18 +154,18 @@ const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, 
 				<StatusIcon status={status} />
 			</TraceIcon>
 			{/* Font family only: a tool's name and its subject are code. */}
-			<TraceTitle className={cn("font-mono", TRACE_SUBJECT, STEPPED)} title={subject}>
+			<TraceTitle className={cn("font-mono", STEPPED)} title={subject ? `${tool} ${subject}` : tool}>
 				<span data-tool>{tool}</span>
 				{subject ? ` ${subject}` : null}
 			</TraceTitle>
-			{ms !== undefined ? <TraceDescription className="text-muted-foreground">{took(ms)}</TraceDescription> : null}
+			{ms !== undefined ? <TraceDescription className="whitespace-nowrap text-muted-foreground">{took(ms)}</TraceDescription> : null}
 		</TraceLine>
 	);
 	// A line until there is something to open (Trace's rule).
 	if (!more) return line;
 	return (
 		<TraceCollapsible {...root}>
-			<TraceCollapsibleTrigger className="min-h-6">{line}</TraceCollapsibleTrigger>
+			<TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
 			<TraceCollapsibleContent className="flex flex-col gap-2">
 				{output || error ? <Printed sm text={(error ?? output)!} failed={Boolean(error)} /> : null}
 				{(images ?? []).map((id) => (
@@ -266,7 +266,7 @@ function Work({ item }: { item: Extract<Item, { t: "work" }> }) {
 	// While the turn runs its last lines show under the head; a click shows all of them, another folds it.
 	return (
 		<TraceCollapsible open={shown.length > 0} onOpenChange={() => ((item.open = !open), setOpen(!open))} data-item="work" data-open={open || undefined} data-tools={parts.filter((p) => p.p === "tool").length}>
-			<TraceCollapsibleTrigger className="min-h-6">
+			<TraceCollapsibleTrigger>
 				<TraceLine status={item.done ? undefined : "running"}>
 					<TraceIcon>{item.done ? <ListChecksIcon /> : <Pulse />}</TraceIcon>
 					<TraceTitle className={STEPPED} title={head}>{head}</TraceTitle>
@@ -635,8 +635,8 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 		const what = [head, question ? "" : req.tool, oneLine(headline)].filter(Boolean).join(" · ");
 		return (
 			<Trace data-item="approval" data-state={state}>
-				<TraceLine className="grid grid-cols-[1rem_minmax(0,1fr)] items-start gap-y-0.5">
-					<TraceIcon className="h-lh">{state === "allowed" ? <CheckIcon /> : <XIcon />}</TraceIcon>
+				<TraceLine className="grid grid-cols-[1rem_minmax(0,1fr)] gap-y-0.5">
+					<TraceIcon>{state === "allowed" ? <CheckIcon /> : <XIcon />}</TraceIcon>
 					<TraceTitle className={cn(TRACE_SUBJECT, "select-text")} title={headline}>
 						{what}
 					</TraceTitle>
@@ -817,7 +817,7 @@ function Steps({ items, live }: { items: Array<{ text: string; status: string }>
 	return (
 		<Trace data-item="steps">
 			<TraceCollapsible defaultOpen>
-				<TraceCollapsibleTrigger className="min-h-6">
+				<TraceCollapsibleTrigger>
 					<TraceLine status={items.some(doing) ? "running" : undefined}>
 						<TraceIcon>
 							<ListChecksIcon />
@@ -829,8 +829,8 @@ function Steps({ items, live }: { items: Array<{ text: string; status: string }>
 				<TraceCollapsibleContent>
 					<Trace>
 						{items.map((t, i) => (
-							<TraceLine key={i} className={cn("items-start data-[status=pending]:opacity-100", t.status === "in_progress" && "font-medium text-foreground")} status={doing(t) ? "running" : t.status === "done" ? undefined : "pending"}>
-								<TraceIcon className="h-lh">{t.status === "done" ? <CircleCheckIcon /> : t.status === "in_progress" ? <CircleDotIcon /> : <CircleIcon />}</TraceIcon>
+							<TraceLine key={i} className={cn("data-[status=pending]:opacity-100", t.status === "in_progress" && "font-medium text-foreground")} status={doing(t) ? "running" : t.status === "done" ? undefined : "pending"}>
+								<TraceIcon>{t.status === "done" ? <CircleCheckIcon /> : t.status === "in_progress" ? <CircleDotIcon /> : <CircleIcon />}</TraceIcon>
 								<TraceTitle className={cn("select-text", TRACE_SUBJECT, STEPPED)} title={t.text}>{t.text}</TraceTitle>
 							</TraceLine>
 						))}
@@ -919,7 +919,7 @@ function CompactionRow({ item, tab }: { item: Extract<Item, { t: "compact" }>; t
 	return (
 		<Trace data-item="compact" data-status="done">
 			<TraceCollapsible open={open} onOpenChange={onOpenChange}>
-				<TraceCollapsibleTrigger className="min-h-6">
+				<TraceCollapsibleTrigger>
 					<TraceLine>
 						<TraceIcon>
 							<FoldVerticalIcon />
