@@ -13,6 +13,8 @@ type Story = StoryObj<typeof meta>;
 /** A new home: nothing connected yet. */
 export const NoModelYet: Story = {};
 
+export const ModelSettings: Story = { args: { actionLabel: "Model settings…" } };
+
 /** A model is set, but nobody is signed in to its provider. */
 export const CannotAnswer: Story = {
 	args: { agent: "books", model: "opencode/big-pickle", problem: "opencode/big-pickle needs a sign-in to opencode or a key for it, and there is none." },

@@ -589,19 +589,19 @@ function AnsweredChoiceChip({
 			data-checked={chosen ? "" : undefined}
 			data-recommended={recommended ? "" : undefined}
 			className={cn(
-				"inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs leading-snug wrap-anywhere select-text",
-				chosen ? "border-active-edge bg-active-fill font-medium text-foreground" : "border-input bg-transparent text-muted-foreground",
+				"inline-flex max-w-full items-center gap-1.5 rounded-md border border-input px-2 py-0.5 text-xs leading-snug wrap-anywhere select-text",
+				chosen ? "bg-active-fill font-medium text-foreground" : "bg-transparent text-muted-foreground",
 			)}
 		>
 			<span
 				aria-hidden="true"
 				className={cn(
-					"flex size-3.5 shrink-0 items-center justify-center border",
+					"flex size-3.5 shrink-0 items-center justify-center border border-input",
 					multiple ? "rounded-[4px]" : "rounded-full",
-					chosen ? "border-foreground bg-foreground text-background" : "border-input",
+					chosen && "bg-background text-selection-mark",
 				)}
 			>
-				{chosen ? (multiple ? <CheckIcon className="size-2.5 stroke-[2.75]" /> : <span className="size-1.5 rounded-full bg-background" />) : null}
+				{chosen ? (multiple ? <CheckIcon className="size-2.5 stroke-[2.75]" /> : <span className="size-1.5 rounded-full bg-current" />) : null}
 			</span>
 			<span>{option.label}</span>
 		</span>
@@ -627,7 +627,7 @@ function AnsweredChoiceList({ question, num, chosen, custom }: { question: Asked
 				<span
 					role="listitem"
 					data-slot="answered-custom"
-					className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-active-edge bg-active-fill px-2 py-0.5 text-xs font-medium leading-snug text-foreground select-text"
+					className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-input bg-active-fill px-2 py-0.5 text-xs font-medium leading-snug text-foreground select-text"
 				>
 					<CornerDownRightIcon aria-hidden="true" className="size-3 shrink-0" />
 					<span className="min-w-0 whitespace-pre-wrap wrap-anywhere">{custom}</span>

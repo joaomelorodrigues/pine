@@ -100,17 +100,36 @@ function controlColors(c: Look["colors"]): Record<string, string> {
 	const roles: Record<string, string> = {};
 	const raised = c.raised ?? c.bg;
 	if (c.brand && c["on-accent"]) {
-		const ink = readable(c["on-accent"], c.brand);
-		roles["primary-foreground"] = ink;
+		roles["primary-foreground"] = readable(c["on-accent"], c.brand);
 		roles["primary-ink"] = readable(c.brand, mix(raised, c.brand, 0.18));
-		// The stronger press must still leave enough contrast for the same label.
-		roles["button-shift"] = contrast(ink, mix(c.brand, "#000000", 0.18)) >= 4.5 ? "#000000" : "#ffffff";
+	}
+	if (c.add) {
+		// Keep the action colour on the edge if no theme ink reads on a solid fill.
+		const inks = [c["on-accent"], c.sunk, c.bg, c.surface, c.text, raised].filter(Boolean);
+		const ink = inks.reduce((best, next) => contrast(next, c.add) > contrast(best, c.add) ? next : best);
+		if (contrast(ink, c.add) >= 4.5) {
+			roles["positive-on"] = ink;
+			roles["positive-shift"] = contrast(ink, c.bg) > contrast(ink, c.text) ? c.bg : c.text;
+		} else {
+			roles["positive-fill"] = c.surface ?? c.bg;
+			roles["positive-on"] = readable(c.text, c.surface ?? c.bg);
+			roles["positive-edge"] = c.add;
+			roles["positive-shift"] = raised;
+		}
+		const hover = mix(raised, c.add, 0.07);
+		roles["positive-ink"] = contrast(c.add, hover) >= 4.5 ? c.add : readable(c.text, hover);
 	}
 	if (c.bad) roles["danger-ink"] = readable(c.bad, mix(raised, c.bad, 0.22));
 	if (c.warn) roles["on-warn"] = readable(c.bg, c.warn);
-	if (c.info) roles["hunk-ink"] = readable(c.info, mix(raised, c.info, 0.11));
+	// Check the strongest neutral press, so the label and icon stay readable on hover too.
+	const pressed = mix(raised, c.text, 0.26);
+	roles["active-ink"] = readable(c.text, pressed);
+	if (c.info) {
+		roles["hunk-ink"] = readable(c.info, mix(raised, c.info, 0.11));
+		roles["selection-mark"] = readable(c.info, pressed, 3);
+	}
 	if (c["text-muted"]) roles["muted-foreground"] = readable(c["text-muted"], raised);
-	if (c.faint) roles.ring = readable(c.faint, raised, 3.5);
+	if (c.faint) roles["control-edge"] = readable(c.faint, raised, 3.5);
 	return roles;
 }
 

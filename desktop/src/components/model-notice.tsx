@@ -43,7 +43,7 @@ export function ModelNotice({ agent, model, problem, retry, onSetup, actionLabel
 			</AlertDescription>
 			{onSetup ? (
 				<AlertAction className="static col-start-2 pt-1 @md/notice:col-start-3 @md/notice:row-start-1 @md/notice:pt-0">
-					<Button variant="outline" size="xs" onClick={onSetup}>{actionLabel ?? "Set up a model…"}</Button>
+					<Button variant="outline" size="xs" data-create={actionLabel === undefined ? "" : undefined} onClick={onSetup}>{actionLabel ?? "Set up a model…"}</Button>
 				</AlertAction>
 			) : null}
 		</Alert>

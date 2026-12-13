@@ -1022,7 +1022,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					model={store.modelOf(tab)}
 					problem={problem}
 					retry
-					actionLabel={canUseDefault ? "Use default model" : store.shouldAutoOpenSetup ? "Set up a model…" : "Model settings…"}
+					actionLabel={canUseDefault ? "Use default model" : store.shouldAutoOpenSetup ? undefined : "Model settings…"}
 					onSetup={canUseDefault ? () => void store.useDefaultModel(item.agent) : () => store.openModelSetup(item.agent)}
 				/>
 			) : null;
@@ -1262,7 +1262,7 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 						agent={tab.agent}
 						model={store.modelOf(tab)}
 						problem={tabProblem}
-						actionLabel={!tab.model && info?.ownModel && store.agents.some((a) => !a.modelProblem) ? "Use default model" : store.shouldAutoOpenSetup ? "Set up a model…" : "Model settings…"}
+						actionLabel={!tab.model && info?.ownModel && store.agents.some((a) => !a.modelProblem) ? "Use default model" : store.shouldAutoOpenSetup ? undefined : "Model settings…"}
 						onSetup={!tab.model && info?.ownModel && store.agents.some((a) => !a.modelProblem) ? () => void store.useDefaultModel(tab.agent) : () => store.openModelSetup(tab.agent)}
 					/>
 				) : null}
@@ -2140,7 +2140,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					) : tab.busy || tab.isQueued ? (
 						<div className="flex flex-col gap-1">
 							<StatusLine tab={tab} />
-							<div className="flex items-center gap-2"><span className="min-w-0 flex-1 text-muted-foreground">This tab shows the work of one task and is read-only.</span><Button variant="outline" size="xs" onClick={() => void store.stop(tab)}><SquareIcon data-icon="inline-start" />Stop this task</Button></div>
+							<div className="flex items-center gap-2"><span className="min-w-0 flex-1 text-muted-foreground">This tab shows the work of one task and is read-only.</span><Button variant="destructive" size="xs" onClick={() => void store.stop(tab)}><SquareIcon data-icon="inline-start" />Stop this task</Button></div>
 						</div>
 					) : (
 						<StatusLine tab={tab} />

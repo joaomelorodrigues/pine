@@ -69,6 +69,7 @@ export const AgentAsksPreFilled: Story = {
 export const AgentAnsweredInline: Story = {
 	render: () => (
 		<div className="flex flex-col gap-4">
+			<AnsweredQuestions questions={[database, colors]} from="main asks" picked={[[2], [1, 2]]} exact onEdit={() => {}} />
 			<AnsweredQuestions questions={[database]} from="main asks" picked={[[2]]} exact onEdit={() => {}} />
 			<AnsweredQuestions questions={[colors]} from="main asks" picked={[[1, 2]]} exact onEdit={() => {}} />
 			<AnsweredQuestions questions={[name]} from="main asks" picked={[[]]} onEdit={() => {}} />

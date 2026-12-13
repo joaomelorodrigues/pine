@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { ConfirmDialog } from "./confirm-dialog.tsx";
+import { ConfirmButton, ConfirmDialog } from "./confirm-dialog.tsx";
 
 const meta = {
 	title: "Components/ConfirmDialog",
@@ -8,6 +8,12 @@ const meta = {
 	parameters: { layout: "fullscreen" },
 } satisfies Meta<typeof ConfirmDialog>;
 export default meta;
+
+export const Remove = () => (
+	<div className="p-4">
+		<ConfirmButton label="Remove" action="remove" title="Remove server?" confirmLabel="Remove" confirmAction="confirm" onConfirm={() => {}} />
+	</div>
+);
 
 export const LongFilename: StoryObj<typeof meta> = {
 	args: {

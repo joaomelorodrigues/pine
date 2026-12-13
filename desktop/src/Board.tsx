@@ -57,7 +57,7 @@ function Entry({ entry, label, placeholder, icon: Icon, send }: { entry: "answer
 		<InputGroup>
 			<InputGroupInput data-entry={entry} aria-label={label} placeholder={placeholder} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && go()} />
 			<InputGroupAddon align="inline-end">
-				<InputGroupButton size="icon-xs" aria-label={label} disabled={!text.trim()} onClick={go}>
+				<InputGroupButton size="icon-xs" data-action={entry === "add" ? "new-task" : "send"} aria-label={label} disabled={!text.trim()} onClick={go}>
 					<Icon />
 				</InputGroupButton>
 			</InputGroupAddon>
@@ -227,7 +227,7 @@ function Note({ note, remove }: { note: BoardItem; remove?: () => void }) {
 				{note.outside ? <Badge variant="secondary">from outside content</Badge> : null}
 				<span className="flex-1" />
 				{remove ? (
-					<Button variant="ghost" size="xs" onClick={remove}>
+					<Button variant="destructive" size="xs" onClick={remove}>
 						Remove
 					</Button>
 				) : null}

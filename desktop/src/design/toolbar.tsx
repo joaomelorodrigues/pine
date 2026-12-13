@@ -187,7 +187,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 					<div className="flex items-center gap-1 p-1.5">
 						<Button
 							size="xs"
-							variant="ghost"
+							data-action="design-new"
 							className="flex-1 justify-start"
 							onClick={() => {
 								setPickerOpen(false);

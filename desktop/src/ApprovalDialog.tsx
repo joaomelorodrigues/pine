@@ -290,7 +290,7 @@ export function ApprovalInlineContent({
 	const showKeys = shortcuts && !fields.length;
 	const decisions = (
 		<CardFooter ref={footer} className="shrink-0 flex-wrap justify-end gap-2 py-2 [&_button]:scroll-my-2">
-			<Button className="me-auto" size="sm" variant="destructive" data-action="deny" onClick={() => send(req.id, false)}>
+			<Button className="me-auto" size="sm" variant={fields.length ? "ghost" : "destructive"} data-action="deny" onClick={() => send(req.id, false)}>
 				{fields.length ? "Cancel" : "Deny"}
 				{showKeys ? <Kbd>d</Kbd> : null}
 			</Button>
