@@ -18,7 +18,7 @@ import { oneAgent } from "./add-menu.tsx";
 import { AgentSection, ConversationGroup, EphemeralGroup } from "./agents.tsx";
 import { DROP_TARGET, useDragScroll, useDrop, usePinDragActive, usePinDrop } from "./drag.ts";
 import { ProjectLine } from "./projects.tsx";
-import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, rowsPick } from "./rows.tsx";
+import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, ROW_SLOT, rowsPick } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 /** Like the empty state, start a draft whose agent can still be changed before sending. */
@@ -161,7 +161,7 @@ function Pinned() {
 				className="mx-1.5 mt-0.5 mb-2 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
 			>
 				<PinnedDash />
-				<StarIcon className="size-3.5 shrink-0" />
+				<StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" />
 				<span>Drop here to pin</span>
 			</div>
 		);
@@ -188,7 +188,7 @@ function Pinned() {
 					render={searching ? undefined : <CollapsibleTrigger />}
 					className={cn("w-full gap-1.5 text-left", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground")}
 				>
-					<StarIcon className="text-faint" />
+					<span className={ROW_SLOT}><StarIcon className="size-3! fill-current stroke-none text-warn" /></span>
 					<span>Pinned</span>
 					{!searching && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
 					{mark ? <StatusMark standing={mark} className={open ? "ml-1" : "ml-auto"} /> : null}

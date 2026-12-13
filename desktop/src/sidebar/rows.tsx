@@ -475,7 +475,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				? "pr-8"
 				: undefined;
 	const subs = s.subtasksOf(agent, c.session);
-	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinned ? <StarIcon className={iconTone} /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
+	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinned ? <StarIcon className="size-3! fill-current stroke-none text-warn" /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
 	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />);
 	if (renaming)
 		return (

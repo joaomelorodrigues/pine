@@ -38,6 +38,7 @@ export function ProjectLine({ project, sectionKey, agent, group, children }: { p
 	const within = name === own ? tilde(project.folder).slice(0, -own.length).replace(/\/+$/, "") : tilde(project.folder);
 	const mark = sectionStanding(s.entriesStanding(projectEntries(project)), open);
 	const Icon = pinned ? StarIcon : FolderIcon;
+	const iconClass = pinned ? "size-3! fill-current stroke-none text-warn" : "text-faint";
 	const isRepo = project.entries.some((e) => e.c.repo || e.c.worktree);
 	const git = s.folderGit(project.folder);
 	const gitSummary = git ? gitTitle(git, "folder") : "";
@@ -103,9 +104,9 @@ export function ProjectLine({ project, sectionKey, agent, group, children }: { p
 					{/* Room for its buttons with the pointer or the keyboard on the line, aligned to the conversation rows' right rail. */}
 					<FoldLine data-slot="project-line" className={pad} title={`${project.folder}: ${plural(project.count, "conversation")}${gitSummary ? ` · ${gitSummary}` : ""}`}>
 						<span data-slot="row-slot" className={rowSlot(wide)}>
-							{searching ? <Icon className="text-faint" /> : open ? (
+							{searching ? <Icon className={iconClass} /> : open ? (
 								<>
-									<Icon className="text-faint group-hover/menu-button:hidden group-focus-visible/menu-button:hidden" />
+									<Icon className={cn(iconClass, "group-hover/menu-button:hidden group-focus-visible/menu-button:hidden")} />
 									<ChevronDownIcon className="hidden text-faint group-hover/menu-button:block group-focus-visible/menu-button:block" />
 								</>
 							) : (

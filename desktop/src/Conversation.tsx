@@ -1663,12 +1663,12 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 								onClick={onJumpToFirstPrompt}
 							>
 								<span className="truncate">{title}</span>
-								{pinned ? <StarIcon data-icon="inline-end" className="text-faint" /> : null}
+								{pinned ? <StarIcon data-icon="inline-end" className="size-3! fill-current stroke-none text-warn" /> : null}
 							</Button>
 						) : (
 							<>
 								<BreadcrumbPage className="truncate">{title}</BreadcrumbPage>
-								{pinned ? <StarIcon className="size-3 shrink-0 text-faint" /> : null}
+								{pinned ? <StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" /> : null}
 							</>
 						)}
 					</BreadcrumbItem>
