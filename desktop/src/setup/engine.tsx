@@ -27,7 +27,7 @@ const DEFAULT = "Which default model should your agents run on?";
 /** How many models of the provider pine chose from the card offers besides pine's choice: with "Another…", six options at most. */
 const OTHERS = 4;
 /** The owner's message once the default model is chosen, as theirs: the main agent takes over from it. */
-export const GO_ON = "My agents have a model now. I am new to pine, so do not give me too much at once. Look at what is already set up, then ask me, with one question where I can tick several, about the few things most worth setting up first, and give me a way to leave it for later.";
+export const GO_ON = "I've picked a default model. I'm new to pine, so keep things simple. Check what's already configured, then ask me one multi-select question with a few useful things to set up first, plus an option to skip for now.";
 /** pine's one line for what the owner typed that names no option, while no model can answer it. */
 export const NO_MODEL_LINE = "There is no model yet to answer that. Pick one of the options, or type an option's name. Each description explains what the option means.";
 
