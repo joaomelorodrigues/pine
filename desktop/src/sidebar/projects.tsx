@@ -134,7 +134,7 @@ export function ProjectLine({ project, sectionKey, agent, group, children }: { p
 					</StartWith>
 				</SidebarMenuItem>
 			</SidebarMenu>
-			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col", (wide ? agentRail : treeRail)(s.sidebarLayout))}>
+			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col", wide ? agentRail(s.sidebarLayout, false, false, Boolean(children)) : treeRail(s.sidebarLayout, false, Boolean(children)))}>
 				{children ?? (project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} /> : null)}
 			</CollapsibleContent>
 		</Collapsible>
