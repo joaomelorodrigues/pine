@@ -741,6 +741,9 @@ const storedLens = (value: string | null | undefined): Lens => (isLens(value) ? 
 /** A section's fold among the folded keys the window keeps. */
 const sectionFold = (lens: Lens, key: string) => `section:${lens}:${key}`;
 
+/** Ephemeral sections (`"ephemeral"` or `".../ephemeral"`) start folded; `folded` records keys toggled away from their default. */
+const isEphemeralSection = (key: string) => key === "ephemeral" || key.endsWith("/ephemeral");
+
 /** How the side bar's list is shown, as it is kept with the window: each lens's group-by and filters, and the agents shown. */
 interface SideView {
 	grouped?: Record<string, string>;
@@ -2773,9 +2776,10 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Whether a lens's section is open (`key` as the lens's sections name it). */
+	/** Whether a lens's section is open (`key` as the lens's sections name it). Ephemeral sections start closed by default. */
 	sectionOpen(key: string, lens: Lens = this.lens): boolean {
-		return !this.folded.has(sectionFold(lens, key));
+		const toggled = this.folded.has(sectionFold(lens, key));
+		return isEphemeralSection(key) ? toggled : !toggled;
 	}
 
 	/** Fold or unfold a lens's section (an agent, a folder, a worktree, a day): kept with the window, like a folded group. */
@@ -4551,14 +4555,26 @@ export class Store extends Model {
 		const c = this.agentRows(agent).get(session);
 		const groups = this.groupBys("all");
 		const keys = revealSectionKeys(groups, agent, c, Boolean(this.soleAgent()), Date.now());
-		const holders =
-			this.pinnedOnlyHere && c && isPinned(c)
-				? [sectionFold("all", "pinned")]
-				: [
-						...keys.map((key) => sectionFold("all", key)),
-						...(c?.group && groups.includes("agent") ? [`${agent}:group:${c.group}`] : []),
-					];
-		if (holders.filter((key) => this.folded.delete(key)).length) {
+		let changed = false;
+		if (this.pinnedOnlyHere && c && isPinned(c)) {
+			changed = this.folded.delete(sectionFold("all", "pinned"));
+		} else {
+			for (const key of keys) {
+				const foldKey = sectionFold("all", key);
+				if (isEphemeralSection(key)) {
+					if (!this.folded.has(foldKey)) {
+						this.folded.add(foldKey);
+						changed = true;
+					}
+				} else if (this.folded.delete(foldKey)) {
+					changed = true;
+				}
+			}
+			if (c?.group && groups.includes("agent") && this.folded.delete(`${agent}:group:${c.group}`)) {
+				changed = true;
+			}
+		}
+		if (changed) {
 			this.keepSidebar();
 		}
 		this.revealed = { agent, session, n: (this.revealed?.n ?? 0) + 1 };
