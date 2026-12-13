@@ -458,6 +458,18 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	outline-offset: -1px;
 }
 
+/* Trace puts the chevron outside the line. Align both icons with the first line of text,
+   even when a decision, step or summary wraps. */
+[data-slot="trace-collapsible-trigger"] {
+	@apply min-h-6 py-0.5 text-sm;
+}
+:is([data-slot="trace-line"], [data-slot="trace-collapsible-trigger"]) {
+	align-items: start;
+}
+:is([data-slot="trace-line"], [data-slot="trace-collapsible-trigger"]) > [data-slot="trace-icon"] {
+	height: 1lh;
+}
+
 /* Floating Copy stays over the first visible line even after a scroll. Reserve its column
    before hover, outside the scrolling content. Headed blocks have their own action row. */
 [data-slot="code-block"]:has(> [data-slot="code-block-actions"]) {

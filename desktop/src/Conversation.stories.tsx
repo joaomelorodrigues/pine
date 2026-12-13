@@ -84,6 +84,21 @@ type Story = StoryObj<typeof meta>;
 
 export const Conversation: Story = { args: { items: conversation } };
 
+/** Long commands share a row with their duration. Open the failed call to read its output. */
+export const ToolCalls: Story = {
+	args: {
+		items: [{
+			t: "work", done: true, open: true, startedAt: now, ms: 13200,
+			parts: [
+				{ p: "thought", text: "Check which files changed before running the desktop build.", done: true, ms: 7300, speed: "↑ 48 t/s", startedAt: now },
+				{ p: "tool", key: "1", tool: "bash", subject: "git diff --check; git diff --stat origin/next -- desktop/src/Conversation.tsx desktop/src/Conversation.stories.tsx desktop/DESIGN.md", status: "ok", ms: 136, depth: 0 },
+				{ p: "tool", key: "2", tool: "read", subject: "desktop/build/logs/preview/desktop-web-mobile/compilation/renderer/last-build.log", status: "fail", ms: 27, depth: 1, preview: "The working directory has no build log yet." },
+				{ p: "child", task: 12, agent: "scout", kind: "subagent", label: "Compare the desktop, web and mobile build logs and report which package failed to compile.", status: "done", how: "answered (1.4s, 3 tool calls)", tools: 3, depth: 1 },
+			],
+		}],
+	},
+};
+
 /** What the agent asks: an approval open, then an approval and a sign-in's choice as they were answered. */
 export const Ask: Story = { args: { items: asks } };
 
