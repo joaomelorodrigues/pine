@@ -1,5 +1,5 @@
 // The panel beside a conversation: the files with an editor, what changed in the folder (git, or
-// what the last message changed), what the agent's tool calls printed, the owner's terminal, the
+// what the last message changed), the owner's terminal, the agent's browser and design canvas, the
 // agent itself (AgentView.tsx), and, while there is something in them, what its commands left
 // running and the board it shares with its sub-agents (Board.tsx). Everything is read through the control API; a file is written through it too, by
 // the daemon, inside a sandbox that reaches only this folder.
@@ -16,7 +16,7 @@ import { useMediaQuery } from "usehooks-ts";
 import { DiffBlock } from "@/components/diff-block";
 import { Printed } from "@/components/printed";
 import { SideSheet } from "@/components/side-sheet";
-import { api, type Change, type GitBrief, type GitPrBrief, media, type TranscriptEntry } from "./api.ts";
+import { api, type Change, type GitBrief, type GitPrBrief, media } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
@@ -27,7 +27,7 @@ import { bridge } from "./bridge.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
 import { changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
 import { ciDotTone, ciLabel, ciTextTone, prTone } from "./sidebar/git.tsx";
-import { clock, errText, oneLine, plural, short, size, tilde, took } from "./text.ts";
+import { clock, errText, oneLine, plural, short, size, tilde } from "./text.ts";
 import { ConfirmButton, ConfirmDialog } from "@/components/confirm-dialog";
 import { CODE_LINES, LISTBOX, onPick, rowClass, TREE_ITEM } from "./lists.tsx";
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
@@ -915,55 +915,6 @@ function FileMatches({ tab, tick, query, rows, select }: { tab: Tab; tick: numbe
 	);
 }
 
-/** The tool calls of the last messages, each with what it printed. */
-function Output({ tab }: { tab: Tab }) {
-	const calls = useLoad(async () => {
-		const tasks = (await api.history(tab.agent, tab.session, 8)).filter((x) => x.depth === 0 && !x.meta?.compact);
-		const transcripts = await Promise.all(tasks.map((task) => api.transcript(task.id, true).catch(() => undefined)));
-		const out: Array<{ task: number; n: number; entry: TranscriptEntry }> = [];
-		tasks.forEach((task, i) => {
-			const entries = transcripts[i]?.entries ?? [];
-			entries.filter((e) => e.kind === "tool").forEach((entry, n) => out.push({ task: task.id, n, entry }));
-		});
-		return out;
-	}, [tab.key, tab.codeTick]);
-	const [open, setOpen] = useState<string>();
-	if (!calls.data) return calls.error ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>Could not load the tool calls</EmptyTitle><EmptyDescription>{calls.error}</EmptyDescription></EmptyHeader></Empty> : <div className="flex flex-col">{Array.from({ length: 5 }, (_, i) => <ChangeRow key={i} skeleton />)}</div>;
-	if (!calls.data.length) return <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No tool calls yet</EmptyTitle><EmptyDescription>Output from the agent's commands and tools appears here.</EmptyDescription></EmptyHeader></Empty>;
-	const shown = calls.data.find((c) => `${c.task}:${c.n}` === open);
-	if (shown)
-		return (
-			<>
-				<div className={SUB}>
-					<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => setOpen(undefined)} data-action="back" aria-label="Back to the list"><ChevronLeftIcon /></Button>} /><TooltipContent>Back to the list</TooltipContent></HoverTooltip>
-					{shown.entry.tool ? <PanelValue value={shown.entry.tool} className={shown.entry.subject ? "max-w-1/2" : undefined}><span className="truncate font-mono">{shown.entry.tool}</span></PanelValue> : null}
-					<span className="min-w-0 flex-1 truncate font-mono" title={shown.entry.subject}>{shown.entry.subject}</span>
-				</div>
-				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col gap-2 p-2">
-					<Printed text={shown.entry.result || "(no output)"} failed={shown.entry.ok === false} contentClassName={CODE_LINES} />
-					{(shown.entry.images ?? []).map((id) => {
-						const url = media.tool(id);
-						return <div className="p-1.5" key={id}><img className={PICTURE} src={url} alt="" onContextMenu={onMediaContextMenu("image", url)} /></div>;
-					})}
-				</ScrollContent></ScrollArea>
-			</>
-		);
-	return (
-		<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
-			<Listbox aria-label="Tool calls" className="outline-none" {...LISTBOX} onValueChange={onPick(setOpen)}>
-			{calls.data.map((c) => (
-				<ListboxItem key={`${c.task}:${c.n}`} value={`${c.task}:${c.n}`} label={`${c.entry.tool} ${c.entry.subject ?? ""}`} className={rowClass()}>
-					{c.entry.ok === false ? <XIcon className="size-4 flex-none text-destructive" /> : c.entry.ok ? <CheckIcon className="size-4 flex-none text-primary" /> : <Pulse />}
-					<span className={cn("truncate font-mono", c.entry.subject && "max-w-1/2")} title={c.entry.tool}>{c.entry.tool}</span>
-					<span className="min-w-0 flex-1 truncate font-mono text-muted-foreground" title={c.entry.subject}>{c.entry.subject ? oneLine(c.entry.subject) : ""}</span>
-					{c.entry.ms !== undefined ? <span className="shrink-0 text-muted-foreground tabular-nums">{took(c.entry.ms)}</span> : null}
-				</ListboxItem>
-			))}
-				</Listbox>
-			</ScrollContent></ScrollArea>
-	);
-}
-
 /** What the conversation's commands left running, and the way to stop each. */
 function Running({ tab }: { tab: Tab }) {
 	if (!tab.programsRead) return <LinesSkeleton rows={3} />;
@@ -1042,7 +993,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 			bar={
 				<>
 					{/* What is always there first, in the order it is used: the folder (Changes, Files), the owner's Terminal,
-					    the agent's Browser and Design canvas, then tool Output and the Agent. After them the two that are there
+					    the agent's Browser and Design canvas, then the Agent. After them the two that are there
 					    only while they hold something, with their number, so that the others never move. In a narrow panel the
 					    row scrolls sideways, and fades where it is cut. The padding is the room for the line under the tab in
 					    front, which stock draws below the list. */}
@@ -1060,7 +1011,6 @@ export function CodePanel({ tab }: { tab: Tab }) {
 								Design
 								{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
 							</TabsTrigger>
-							<TabsTrigger value="output" data-view="output">Output</TabsTrigger>
 							<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
 							{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
 							{tab.programs.length || view === "running" ? (
@@ -1101,8 +1051,6 @@ export function CodePanel({ tab }: { tab: Tab }) {
 				</>
 			) : view === "files" ? (
 				<Files key={treeKey(tab)} tab={tab} file={openFile} setFile={setFile} />
-			) : view === "output" ? (
-				<Output tab={tab} />
 			) : view === "board" ? (
 				<BoardTab tab={tab} />
 			) : view === "browser" ? (
