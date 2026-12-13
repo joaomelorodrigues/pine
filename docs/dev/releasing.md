@@ -59,7 +59,7 @@ failed. Such a run adds only what the release is missing and replaces nothing: a
 there already keeps its bytes, which Homebrew, winget, Scoop and the AUR pin by their hash, and
 the log names each one it kept. `-f replace=true` replaces them, for when that is meant; to
 replace one file only, delete it from the release first and run without it. `-f apps=android`
-builds one app alone (a comma list without spaces of `mac`, `linux`, `windows`, `android`, `ios` (the TestFlight build); empty
+builds one app alone (a comma list without spaces of `mac`, `linux`, `windows`, `android`, `ios` (the TestFlight build), `play` (Google Play); empty
 is all of them). The release's notes say that the Windows app is signed only when
 `app-windows-sign` signed and uploaded its installers: that job adds the sentence with the link to
 the code signing policy, `scripts/release.mjs` does not. The helpers need the macOS 26 SDK, so the job selects the newest Xcode on the runner.
@@ -102,26 +102,21 @@ armeabi-v7a alone, stripped by the NDK `mobile/android/variables.gradle` pins, a
 when one still carries `.debug_info`. Before the APK is built the job runs `npm run check` and `npm test` in `mobile/`. The
 smoke test is not run there (`npm run smoke`, on a computer of your own, with an emulator).
 
-The `play` job in `release.yml` is disabled until Google Play registration is complete. Manual
-runs reject `play`. Use `-f apps=android` for the APK.
-
-Once enabled, the job will upload the Android app to Google Play for each release from `main`
-and each preview from `next` (docs/adr/0007-android-google-play.md): `npm run aab:release` in
+Every release from `main` puts the Android app on Google Play (the jobs `play-build` and `play` in
+`release.yml`, docs/adr/0007-android-google-play.md): `play-build` runs in the environment `release`
+(reusing the four `ANDROID_*` secrets without duplicating them) to build `npm run aab:release` in
 `mobile/`, an App Bundle signed with the release key, which is Play's upload key (Play signs what
 it hands out with its own app signing key, Play App Signing, so a Play install and an APK never
-update over each other), with the versionCode `playVersionCode` (the iOS build number: Play takes
-no versionCode twice, and a preview goes there before its release), checked to carry the release
-key's certificate, kept with the run as an artifact, and uploaded by `mobile/scripts/play.ts`
-(Node's own modules, an RS256 JWT for Google's token address and no other, the Play Developer
-API's edits; tested in `mobile/test/play.test.ts` against a stand-in API): a release to the
-production track (or the track the repository variable `PLAY_TRACK` names), a preview to the
-internal track, with the commit subject as "What's new". A bundle whose versionCode Play has
-already is no error. It runs in the environment `play`, restricted to `main` and `next`, with the
-four `ANDROID_*` secrets again (the same keystore: `release` stays `main`'s alone) and
-`PLAY_SERVICE_ACCOUNT`, a Google Cloud service account's JSON key, invited in Play Console. With
-the four alone it builds the bundle and uploads nothing (Play takes an app's first bundle only by
-hand in Play Console); with none it builds nothing and says so; with only some it fails. The App
-Links statement names the release key and Play's app signing key (`ANDROID_CERT_SHA256` in
+update over each other), with `playVersionCode` (the iOS build number: Play takes no versionCode
+twice), checks the upload key's certificate, and keeps the bundle as a run artifact. `play` then
+runs in the environment `play` with `PLAY_SERVICE_ACCOUNT` (a Google Cloud service account's JSON
+key, invited in Play Console) and uploads the bundle via `mobile/scripts/play.ts` (Node's own
+modules, an RS256 JWT for Google's token address and no other, the Play Developer API's edits;
+tested in `mobile/test/play.test.ts` against a stand-in API) to the production track (or the track
+the repository variable `PLAY_TRACK` names), with the commit subject as "What's new". A bundle
+whose versionCode Play has already is no error. Without `PLAY_SERVICE_ACCOUNT`, `play-build` still
+keeps the signed bundle as an artifact for manual upload in Play Console. The App Links statement
+names the release key and Play's app signing key (`ANDROID_CERT_SHA256` in
 `web/relay/wrangler.jsonc`), so a pairing link opens the app whichever installed it. Play refuses
 a bundle whose target API level is more than a year behind the latest Android
 (`targetSdkVersion` in `mobile/android/variables.gradle`).

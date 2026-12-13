@@ -53,6 +53,6 @@
     // whichever of the two installed it. Without them they open the browser. They are public: a
     // variable, not a secret. The app's App Link names pine-main alone
     // (mobile/android/app/src/main/AndroidManifest.xml).
-    "ANDROID_CERT_SHA256": "7E:B3:9B:29:D0:39:58:42:E7:E5:76:C4:A0:40:93:1B:89:AB:EC:CA:D6:0E:4D:2C:90:8B:5F:D1:71:40:A5:EC"
+    "ANDROID_CERT_SHA256": "7E:B3:9B:29:D0:39:58:42:E7:E5:76:C4:A0:40:93:1B:89:AB:EC:CA:D6:0E:4D:2C:90:8B:5F:D1:71:40:A5:EC,0F:5F:FB:75:EB:45:43:60:C4:7C:B1:B6:62:21:B1:0A:AF:44:6F:F2:D2:E3:F0:36:4F:5C:0B:41:A6:7A:4C:A6"
   }
 }
