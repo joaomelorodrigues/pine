@@ -21,7 +21,7 @@ The official service at `https://pine-main.drcmda.workers.dev` hosts the web cli
 | Wake & reconnect | Listens to `online`, `focus`, `visibilitychange`, and `pageshow` (bfcache). Pauses retry loops while hidden so sleeping tabs park instead of burning backoff. On wake, restarts stale dials (≥ 5 s hidden), probes live connections with `/health` for half-open sockets, and reconnects with backoff (**1 s** doubling to **30 s**), keeping conversations visible across the first **3 quiet attempts** before showing the gate. Reconnecting reloads conversations and catches up open tabs |
 | Touch input | On touch screens, `Enter` inserts a new line; tap **Send** (or press `Cmd/Ctrl+Enter`) to send |
 | Links & media | Links open in a new tab with `noopener,noreferrer` and full URL shown; images, video (with fullscreen), and audio play as in the desktop app |
-| Sharing | Uses the browser's native Web Share API (`navigator.share`, plus file sharing when `navigator.canShare({ files })` is supported) for messages, links, media, non-secret files, conversations, and pairing links; hidden in browsers without Web Share |
+| Sharing | Uses the browser's native Web Share API (`navigator.share`, plus file sharing when `navigator.canShare({ files })` is supported) for messages, links, media, non-secret files, and conversations; hidden in browsers without Web Share |
 | Not available | Local daemon, integrated terminal, voice dictation, local folder picker, and starting/updating pine |
 
 If a connected pine has no model, **Onboarding** opens against that machine ([desktop.md](desktop.md#onboarding-getting-started)).

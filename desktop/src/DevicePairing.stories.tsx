@@ -19,14 +19,13 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Add a device: the QR code of the pairing link, Copy link, Share, and the time left. */
+/** Add a device: the QR code of the pairing link, Copy link, and the time left. */
 export const AddADevice: Story = {
-	render: () => <AddDeviceDialog opened={{ link: LINK, expires: new Date(NOW + 98_000).toISOString() }} stale={false} now={NOW} onClose={fn()} onNew={fn()} onCopy={fn()} onShare={fn()} />,
+	render: () => <AddDeviceDialog opened={{ link: LINK, expires: new Date(NOW + 98_000).toISOString() }} stale={false} now={NOW} onClose={fn()} onNew={fn()} onCopy={fn()} />,
 	play: async () => {
 		const dialog = await within(document.body).findByRole("dialog");
 		await expect(within(dialog).getByText("1:38")).toBeInTheDocument();
 		await expect(within(dialog).getByRole("button", { name: /Copy link/ })).toBeInTheDocument();
-		await expect(within(dialog).getByRole("button", { name: /Share/ })).toBeInTheDocument();
 	},
 };
 

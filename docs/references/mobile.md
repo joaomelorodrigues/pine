@@ -89,7 +89,7 @@ Switch machines at the bottom of the sidebar. If a connected pine has no model, 
 ## Sharing with Pine
 
 - **Into Pine**: Share text, links, screenshots, images, or files from other apps directly into Pine via the system share sheet on both Android and iOS/iPadOS.
-- **From Pine**: Share messages, images (including annotated lightbox exports), video/audio, non-secret workspace and home files, Markdown conversations (`/share [full]` or sidebar context menu), Markdown links, and pairing links out to other apps via the native iOS/iPadOS (`UIActivityViewController`, popover-anchored on iPad) or Android (`FileProvider` `ACTION_SEND` / `ACTION_SEND_MULTIPLE` with rich `ClipData` previews) share sheet (up to **10 files**, **50 MB** total).
+- **From Pine**: Share messages, images (including annotated lightbox exports), video/audio, non-secret workspace and home files, Markdown conversations (`/share [full]` or sidebar context menu), and Markdown links out to other apps via the native iOS/iPadOS (`UIActivityViewController`, popover-anchored on iPad) or Android (`FileProvider` `ACTION_SEND` / `ACTION_SEND_MULTIPLE` with rich `ClipData` previews) share sheet (up to **10 files**, **50 MB** total).
 
 | Detail | Behaviour |
 |---|---|

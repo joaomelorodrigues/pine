@@ -267,7 +267,7 @@ below the input before sending. Closing an unsent draft leaves no empty session 
   (`ACTION_SEND` / `ACTION_SEND_MULTIPLE` via `FileProvider`), and browsers with the Web Share API
   (files when `navigator.canShare({ files })` holds), Pine exposes **Share** on messages, media
   context menus, the lightbox, non-secret files in the Code panel and Home files, conversations
-  (sidebar context menu or `/share [full]`), Markdown links, and pairing links. Share controls are
+  (sidebar context menu or `/share [full]`), and Markdown links. Share controls are
   hidden on platforms without a native share sheet.
 
 ### Slash commands and shortcuts
