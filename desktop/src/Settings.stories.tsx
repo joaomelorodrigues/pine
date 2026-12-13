@@ -29,7 +29,7 @@ const settings: Setting[] = [
 	{ key: "defaults.model", title: "Model", about: "The model an agent runs on when its agent.json names none.", kind: "model", now: "anthropic/claude-sonnet", live: true },
 	{ key: "defaults.mode", title: "Mode", about: "How much an agent asks, and how far it reaches.\nsafe and manual work in the sandbox; auto and bypass without one.", kind: { one: ["manual", "safe", "auto", "bypass"] }, now: "safe", live: true },
 	{ key: "defaults.thinking", title: "Reasoning", about: "How long the model thinks before answering.", kind: { one: ["off", "minimal", "low", "medium", "high", "xhigh"] }, now: "medium", live: true },
-	{ key: "ui.toolCalls", title: "Tool calls in conversations", about: "How tool calls are shown while an agent works.", kind: { one: ["compact", "expanded", "off"] }, now: "compact", live: true },
+	{ key: "ui.toolCalls", title: "Tool calls in conversations", about: "How tool calls are shown while an agent works.", kind: { one: ["compact", "standard", "extended"] }, now: "standard", live: true },
 	{ key: "defaults.replySuggestions", title: "Ghost reply suggestions", about: "When on (the default), agents suggest a short follow-up reply at the end of their answer with no extra turn, shown as Tab-acceptable ghost text in the composer.", kind: "boolean", now: "true", live: true },
 	{ key: "defaults.search", title: "Web search", about: "Agents use this search engine by default. They can pick a different one for a single search.", kind: { one: ["brave", "keenable", "duckduckgo"] }, now: "keenable", live: true },
 	{ key: "defaults.browser", title: "Browser", about: "Which web browser agents use in your conversations.", kind: { one: ["pine", "chrome"] }, now: "pine", live: true },
@@ -112,11 +112,12 @@ const answers: Record<string, unknown> = {
 	"/agents/scout/detail": scout,
 	"/settings": settings,
 	"/models": models,
-	// Signed in to one provider, and two model servers of the owner's own: one with several models and a number of
-	// runs of its own, one as it comes.
+	// Signed-in accounts, a hidden provider, and both ways to connect.
 	"/models/providers": [
 		{ id: "anthropic", name: "Anthropic", signedIn: true, oauth: true, models: 6, hidden: false },
-		{ id: "openai", name: "OpenAI", signedIn: false, oauth: true, models: 12, hidden: false },
+		{ id: "openai-codex", name: "OpenAI", signedIn: true, oauth: true, apiKey: false, models: 12, hidden: false },
+		{ id: "github-copilot", name: "GitHub Copilot", signedIn: false, oauth: true, apiKey: false, models: 0, hidden: false },
+		{ id: "mistral", name: "Mistral", signedIn: false, oauth: false, models: 0, hidden: false },
 		{ id: "openrouter", name: "OpenRouter", signedIn: true, oauth: true, models: 412, hidden: true },
 	],
 	"/models/servers": [
@@ -203,14 +204,20 @@ type Story = StoryObj<typeof meta>;
 /** pine's own settings: the version and home, a note on the setup, and a control of each kind. */
 export const General: Story = { args: { section: "general" } };
 
-/** Wide 3-column layout matching Manual.tsx: left section tree, centered page, and right "On this page" TOC. */
+/** The desktop rail and the full set of macOS appearance controls. */
 export const GeneralWide: Story = {
 	args: { section: "general", width: "max-w-320" },
-	play: async ({ canvasElement }) => {
-		const toc = await waitFor(() => canvasElement.querySelector('[data-slot="settings-toc"]') ?? Promise.reject(new Error("no toc")));
-		await expect(within(toc as HTMLElement).getByText("On this page")).toBeVisible();
-		await expect(within(toc as HTMLElement).getByRole("button", { name: "Appearance & conversations" })).toBeVisible();
-		await expect(within(toc as HTMLElement).getByRole("button", { name: "Agent defaults" })).toBeVisible();
+	beforeEach: ({ globals }) => {
+		const { platform, windowAppearance, themes, theme } = store;
+		store.platform = "darwin";
+		store.windowAppearance = { active: true, live: true };
+		store.themes = THEMES;
+		store.theme = globals.theme;
+		answers["/overview"] = { ...overview, warnings: [] };
+		return () => {
+			answers["/overview"] = overview;
+			Object.assign(store, { platform, windowAppearance, themes, theme });
+		};
 	},
 };
 
@@ -231,7 +238,8 @@ export const GeneralLoading: Story = {
 		window.pine.call = (method, url) => (url === "/overview" || url === "/settings" ? new Promise(() => {}) : call(method, url));
 		return () => void (window.pine.call = call);
 	},
-	play: async ({ canvasElement }) => {
+	play: async ({ canvasElement, canvas, userEvent }) => {
+		await userEvent.click(await canvas.findByRole("tab", { name: "Agent defaults" }));
 		await expect(canvasElement.querySelector("[data-slot=settings-overview-skeleton]")).not.toBeNull();
 		await expect(canvasElement.querySelectorAll("[data-slot=settings-group-skeleton]").length).toBeGreaterThan(0);
 		await expect(canvasElement.querySelectorAll("[data-slot=settings-page] [data-slot=pulse]")).toHaveLength(0);
@@ -250,7 +258,7 @@ export const Extensions: Story = { args: { section: "extensions" } };
 /** Shared MCP servers, web search settings and links to each agent’s own servers. */
 export const McpServers: Story = { args: { section: "mcp" } };
 
-/** Models: the default, the providers signed in to, and the owner's own model servers, each with its models on lines of their own, and for each model how many runs it takes at a time. */
+/** Providers, expanded local servers with per-model limits, and the default model. */
 export const Models: Story = {
 	args: { section: "models" },
 	play: async ({ canvas, canvasElement, userEvent }) => {
@@ -518,7 +526,7 @@ const entries = (root: HTMLElement) => [...root.querySelectorAll("[data-slot=sid
 /** The page drawn for a section that is not offered: General, marked as the entry in use, never a page with no entry lit. */
 async function generalInstead(root: HTMLElement) {
 	await expect(entries(root)).not.toContain("Browser access");
-	await expect(root.querySelector("[data-slot=sidebar-menu-button][aria-current=page]")).toHaveTextContent("General");
+	await expect(root.querySelector('[data-section="general"]')).toHaveAttribute("aria-current", "page");
 }
 
 /** The local app lists Browser access after Environments. The switch is off. */
@@ -650,7 +658,8 @@ export const McpStatesLoading: Story = {
 /** General with its settings drawn while the models are still asked: the model select is pending, not a list of one. */
 export const GeneralModelsLoading: Story = {
 	...withholding("general", ["/models"]),
-	play: async ({ canvasElement }) => {
+	play: async ({ canvasElement, canvas, userEvent }) => {
+		await userEvent.click(await canvas.findByRole("tab", { name: "Agent defaults" }));
 		const row = await waitFor(() => canvasElement.querySelector('[data-setting-key="defaults.model"]') ?? Promise.reject(new Error("no model row")));
 		await expect(row.querySelector("[data-pending]")).not.toBeNull();
 		await expect(row.querySelector("[data-slot=select-trigger]")).toBeNull();

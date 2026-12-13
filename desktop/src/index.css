@@ -625,6 +625,28 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 [data-slot="avatar-group-count"] {
 	border: 1px solid var(--border);
 }
+/* A one-line setting centres its control. Keep switches beside the first line when
+   a row also has a status, warning or explanation. Only the page uses this density. */
+[data-settings-rows] > [data-slot="field"]:not(:has([data-slot="field-description"])) {
+	align-items: center;
+}
+[data-settings-rows] > [data-slot="field"] > [data-slot="field-content"] {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+[data-settings-rows] [data-slot="field-description"] {
+	font-size: 0.8125rem;
+	line-height: 1.25rem;
+}
+/* Short choices still fit beside their labels on a phone. Longer fields and
+   multi-button actions keep Field's normal stacked layout. */
+@container field-group (16rem <= width < 28rem) {
+	[data-settings-rows] > [data-orientation="responsive"]:has(> [data-slot="setting-control"] :is([data-slot="select-trigger"], [data-pending], [data-slot="slider"])):not(:has([data-slot="field-description"])) {
+		flex-direction: row;
+		& > [data-slot="setting-control"] { width: calc(50% - 0.25rem); }
+	}
+}
+
 /* An inset outline also closes the missing border on joined buttons and flush rows. */
 :is(
 	.group\/button, .group\/toggle, .group\/badge, .group\/item, [data-action-row],

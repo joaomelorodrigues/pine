@@ -372,7 +372,7 @@ Measure the pane. Scroll a strip, code or table locally.
 
 ### Revealing tabs
 
-Use `hooks/use-tab-strip` for Code, instruction files, Settings, Attention, Browser and the Design
+Use `hooks/use-tab-strip` for Code, instruction files, Attention, Browser and the Design
 inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same rules apply:
 
 - On open, resize or a change of selection, show the selected tab even if a shortcut left focus
@@ -463,9 +463,9 @@ inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same 
 
 | Part | Rule |
 |---|---|
-| Navigation | At @768 show the left rail, @1024 the right outline. Widths Settings 240/208, Manual 256/224. Below @768, search and grouped Select in a wrapping 12/10 bar, gap 8, selector 160–288. Keep search highlight, current page and keyboard focus separate. Mark only the visible current entry. Indent inside the outline width so focus never pans the rail. Up from the first result returns to search. |
-| `settings-parts:Page` | Centre ≤768, sides 16, top 24, both 32 at @512 settings, bottom 64. Title 20/28 semibold, lead gap 4, actions gap 8. Header to body 24. Sections and `PageTabs` content 20 apart. Line tabs, count and dirty dot must fit without losing the underline. |
-| `Section`, `SettingsRows`, `Disclosure` | Card inset 16. In flush lists move it to the rows. Field gaps 16 with `FieldSeparator` between populated rows. `CONTROL` full width, 208 from @448 **field group**. Disclosure 16/12, gap 12, title to description 2, content padding 16. Wrap actions below long labels. |
+| Navigation | At @768 show a 212 px Settings rail with grouped pages. Manual keeps its 256 px rail and adds a 224 px outline at @1024. Below @768 put search and the grouped page picker above the page, gap 8. In Settings use two equal columns, stacked below @304. Keep search highlights, current page and keyboard focus separate. Mark only the visible current entry. Up from the first result returns to search. |
+| `settings-parts:Page` | Centre a column up to 760 wide. Sides 16, then 32 at @512 Settings. Bottom 24. Title 20/28 semibold, header 62 minimum, sections 18 apart. In Models and General put tabs beside the title. Below @768 the page picker supplies the visible title. Wrap whole tabs rather than scrolling sideways. Keep counts and dirty dots with their labels and leave 8 between lines for the underline. |
+| `Section`, `SettingsRows`, `Disclosure` | Group headings and actions sit 8 above the card. Inset rows 14 and separate them with hairlines. Minimum height 44 for fields, 52 for providers and local servers. Align controls across cards: at @448 **field group** use a 192 px column. `ACTION_GRID` splits it into two 92 px buttons with an 8 px gap. On narrow screens use half the row for short choices and stack longer controls below their labels. Put explanations beside labels in accessible popovers. Keep warnings and errors visible. |
 | `Settings` | `C/subscription-pill` 18 high, sides 6, gap 4, 11/11 with 6px dot; hit area ≥24. Use `LIST` and `Wrapped` for long options. Paths and saved permission rules wrap clear of the removal column. Keep saved rules at 12/16. Rule action and Rule target use monospace at the [ordinary editing size](#type-space-and-edges): 16/24 below 768, 14/20 from 768. Link errors to their fields. A validation summary must reopen the right tab and focus the first invalid field above Save. |
 | `TrashSection` | Browser 460 high. Split at @672 **Trash**, list 256 wide; otherwise stack with list ≤192 high. Records 12/10, gap 10; locked folder entries 12/8, gap 8, type 12/16. These aren't tree rows. Use the shared file preview, `Failed` Alert and destructive confirmation. |
 | Add, edit, publish and sign-in | Use the same forms from the side bar and Settings. Common width caps 512/576, complex source and route forms 672/768. `PublishDialog` ≤512, payload 96–240. `SettingsDialog` and `DialogFields` reserve at least 96 for the field viewport. Even a list capped at 50, 55 or 65vh has to fit **with** header, validation, actions and margins. Keep Back, Cancel and Save reachable. |
