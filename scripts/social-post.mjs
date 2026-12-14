@@ -6,7 +6,7 @@
 //
 // Usage:
 //   node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]
-//   node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv] [--exclude abernier]
+//   node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv] [--exclude login1,login2]
 //   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--keep-compiled out.mp4]
 //   node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]
 //   node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]
@@ -948,7 +948,7 @@ function saveContributorsCsv(csvPath, data) {
 }
 
 /**
- * Resolves unique external contributors from a release's changelog (`by @login in .../pull/N`),
+ * Resolves unique release contributors from a release's changelog (`by @login in .../pull/N`),
  * deduplicating multi-PR authors into `mentionIn: "first-post"` vs `"pr-reply"`, and merging
  * human-maintained `contributors.csv` overrides (priority), `state.contributors` cache, and
  * GitHub user profiles + social_accounts.
@@ -959,7 +959,7 @@ function saveContributorsCsv(csvPath, data) {
  */
 function resolveReleaseContributors(
 	tag,
-	{ repo: repoArg, statePath = null, csvPath = null, exclude = ["abernier"] } = {},
+	{ repo: repoArg, statePath = null, csvPath = null, exclude = [] } = {},
 ) {
 	const repo = repoArg || repoSlugOf();
 	const raw = execFileSync(
@@ -1148,7 +1148,7 @@ async function main() {
 		const statePath = argValue(args, "--state");
 		const csvPath = argValue(args, "--contributors-csv");
 		const excludeArg = argValue(args, "--exclude");
-		const exclude = excludeArg ? excludeArg.split(",").map((s) => s.trim()).filter(Boolean) : ["abernier"];
+		const exclude = excludeArg ? excludeArg.split(",").map((s) => s.trim()).filter(Boolean) : [];
 		const info = resolveReleaseContributors(tag, { repo, statePath, csvPath, exclude });
 		console.log(JSON.stringify(info, null, 2));
 		return;
