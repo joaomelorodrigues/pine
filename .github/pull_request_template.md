@@ -1,6 +1,6 @@
 ## Summary
 
-<!-- Short description of what changed and why. -->
+<!-- Short description of what changed and why. Include a compact diagram, tree, or diff sketch when it makes control flow or boundaries clearer. -->
 
 ## Screenshots
 
@@ -13,6 +13,11 @@ Add `<!-- changelog-ignore -->` on a reel line (or `<!-- changelog-ignore-pr -->
 to opt a reel out of release notes. Remove this section for non-visual PRs.
 -->
 
-## Testing
+## Evidence
 
-<!-- Commands run and results (e.g. `npm run check`, `npm test`, `npm run desktop:test`). -->
+<!-- Commands run and results (e.g. `npm run check`, `npm test`, `npm run desktop:test`), or before/after output. -->
+
+## Merge Danger
+
+- **Door:** <!-- Two-way (easy to revert) or One-way (hard to reverse, e.g. schema/data/protocol change) -->
+- **Blast Radius:** <!-- Low / Medium / High — one line on scope and potential impact -->
