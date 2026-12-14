@@ -10,7 +10,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
-import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
@@ -994,6 +994,8 @@ export class Store extends Model {
 	viewsHere = false;
 	/** Desktop-only: backdrop translucency support for this window (`AppState.windowAppearance`). */
 	windowAppearance?: WindowAppearanceSupport;
+	/** Native outbound share capabilities on this device (`AppState.share`); absent where no OS share sheet exists. */
+	shareSupport?: ShareSupport;
 	/** The view pine has in force (`ui.view`), the ones in its folder, and the one pine.json names; no view in force: no panel, no button. */
 	view: string | null = null;
 	views: Array<{ id: string; problem?: string }> = [];
@@ -1110,6 +1112,7 @@ export class Store extends Model {
 		this.serviceHost = typeof first.serviceHost === "string" && first.serviceHost ? first.serviceHost : undefined;
 		this.viewsHere = first.views === true;
 		this.windowAppearance = first.windowAppearance;
+		this.shareSupport = first.share;
 		if (typeof document !== "undefined") applyAppearance(this.appearance, this.windowAppearance);
 		this.focused = first.focused;
 		this.versions = first.versions;
@@ -8186,10 +8189,10 @@ export class Store extends Model {
 		tab.touch();
 	}
 
-	/** The conversation as Markdown: what was said, and with `full` what the agent thought and called. */
-	async markdownOf(tab: Tab, full: boolean): Promise<string> {
-		const tasks = (await api.history(tab.agent, tab.session, 500)).filter((t) => isConversationTurn(t)).reverse();
-		const out = [`# ${tab.agent} · ${tab.session}`, "", `Exported from pine on ${new Date().toLocaleString("sv-SE")}.`];
+	/** A conversation as Markdown: what was said, and with `full` what the agent thought and called. */
+	async markdownFor(agent: string, session: string, full: boolean): Promise<string> {
+		const tasks = (await api.history(agent, session, 500)).filter((t) => isConversationTurn(t)).reverse();
+		const out = [`# ${agent} · ${session}`, "", `Exported from pine on ${new Date().toLocaleString("sv-SE")}.`];
 		for (const t of tasks) {
 			if (t.meta?.compact) {
 				out.push("", "---", "", `*${t.result || "The earlier part of the conversation was summarised here."}*`);
@@ -8211,6 +8214,11 @@ export class Store extends Model {
 			out.push("", `## ${t.agent}`, "", t.status === "done" ? t.result?.trim() || "(no answer)" : `*${t.status}${t.error && t.error !== t.status ? `: ${t.error}` : ""}*`);
 		}
 		return `${out.join("\n")}\n`;
+	}
+
+	/** The conversation as Markdown: what was said, and with `full` what the agent thought and called. */
+	async markdownOf(tab: Tab, full: boolean): Promise<string> {
+		return this.markdownFor(tab.agent, tab.session, full);
 	}
 
 	async exportConversation(tab: Tab, full: boolean): Promise<void> {

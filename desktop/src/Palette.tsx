@@ -50,7 +50,7 @@ export function Palette() {
 			rows.push({ id: `j:${p.folder}`, group: "Projects", label: name, about: tilde(p.folder), run: () => s.showProject(p.folder) });
 			for (const w of p.worktrees) rows.push({ id: `w:${w.path}`, group: "Projects", label: `${name} · ${w.branch}`, about: plural(w.entries.length, "conversation"), run: () => void s.openTab(w.entries[0].agent, w.entries[0].c.session) });
 		}
-		for (const c of COMMANDS) if (!c.chat || chat) rows.push({ id: `c:${c.name}`, group: "Commands", label: c.title, about: c.about, keys: c.keys, run: () => void c.run("", s.active) });
+		for (const c of COMMANDS) if ((!c.chat || chat) && (!c.available || c.available())) rows.push({ id: `c:${c.name}`, group: "Commands", label: c.title, about: c.about, keys: c.keys, run: () => void c.run("", s.active) });
 		if (chat && s.active) {
 			const dir = s.active.worktree?.path ?? s.active.folder ?? s.active.workspace;
 			const branch = s.branchOf(s.active);

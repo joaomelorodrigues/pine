@@ -56,6 +56,7 @@ import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, type Where
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
 import { type Bookmark, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
@@ -450,6 +451,21 @@ function CopyMessageButton({ text }: { text: string }) {
 	);
 }
 
+/** Share a message through the device's native share sheet (hidden where no OS share sheet exists). */
+function ShareMessageButton({ text }: { text: string }) {
+	const button = useRef<HTMLButtonElement>(null);
+	if (!canShareText()) return null;
+	const ShareGlyph = shareIcon();
+	return (
+		<HoverTooltip>
+			<TooltipTrigger render={<Button ref={button} variant="ghost" size="icon-xs" data-action="share" aria-label="Share the message" onClick={() => void shareText(text, { anchor: anchorOf(button.current) })} />}>
+				<ShareGlyph />
+			</TooltipTrigger>
+			<TooltipContent side="bottom" sideOffset={messageTipOffset(button)}>Share</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
 /**
  * Attach quoted text (from a selection or a whole answer) to the conversation's composer,
  * focusing either the main composer or the quote's own reply box (`reply`).
@@ -494,13 +510,14 @@ export function OwnerActions({ at, text, last, onRewind, onBranch }: { at?: numb
 					</HoverTooltip>
 				) : null}
 				{text?.trim() ? <CopyMessageButton text={text} /> : null}
+				{text?.trim() ? <ShareMessageButton text={text} /> : null}
 			</div>
 		</>
 	);
 }
 
 /**
- * Under a settled answer of the agent's: copying it, quoting it into the composer, quoting it with a dedicated
+ * Under a settled answer of the agent's: copying it, sharing it, quoting it into the composer, quoting it with a dedicated
  * reply box, and when it arrived. Mirrors `OwnerActions` on the start side.
  */
 export function AnswerActions({ at, text, onQuote, onReply }: { at?: number; text?: string; onQuote?: () => void; onReply?: () => void }) {
@@ -513,6 +530,7 @@ export function AnswerActions({ at, text, onQuote, onReply }: { at?: number; tex
 			{hasText ? (
 				<div ref={actions} className="flex">
 					<CopyMessageButton text={text!} />
+					<ShareMessageButton text={text!} />
 					{onQuote ? (
 						<HoverTooltip>
 							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="quote" aria-label="Quote the message" onClick={onQuote} />}>

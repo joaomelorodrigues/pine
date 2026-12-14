@@ -2,6 +2,7 @@
 // with scripts only. The bridge holds the browser's key, the SSH connection and the daemon's token;
 // the page, under an opaque origin, reaches none of them and asks by message (serve.ts).
 import { chooseApp, choiceView, computerAddress, onIosDevice } from "./app-choice.ts";
+import type { ShareSupport } from "../../desktop/electron/share.ts";
 import { isDesktopBrowser } from "../../desktop/src/machines.ts";
 import { webBridge } from "./host.ts";
 import { idbStore } from "./idb-store.ts";
@@ -53,6 +54,18 @@ async function main() {
 		document.body.append(p);
 		return;
 	}
+	const shareSupport: ShareSupport | undefined =
+		typeof navigator.share === "function"
+			? {
+					files: (() => {
+						try {
+							return typeof navigator.canShare === "function" && typeof File !== "undefined" && navigator.canShare({ files: [new File(["x"], "probe.txt", { type: "text/plain" })] });
+						} catch {
+							return false;
+						}
+					})(),
+				}
+			: undefined;
 	const bridge = webBridge({
 		connect,
 		store: idbStore(),
@@ -67,6 +80,28 @@ async function main() {
 		serviceHost: location.host,
 		clipboard: (text) => navigator.clipboard.writeText(text),
 		share: typeof navigator.share === "function" ? (title, text) => navigator.share({ title, text }) : undefined,
+		shareSupport,
+		shareNative: shareSupport
+			? async (item) => {
+					const files = item.files?.map((f) => new File([Uint8Array.from(f.data)], f.name, { type: f.mime }));
+					const data: ShareData = {
+						...(item.title ? { title: item.title } : {}),
+						...(item.text ? { text: item.text } : {}),
+						...(item.url ? { url: item.url } : {}),
+						...(files?.length ? { files } : {}),
+					};
+					if (files?.length && typeof navigator.canShare === "function" && !navigator.canShare({ files })) {
+						throw new Error("This browser cannot share that file type.");
+					}
+					try {
+						await navigator.share(data);
+						return "shared";
+					} catch (e) {
+						if (e instanceof Error && e.name === "AbortError") return "dismissed";
+						throw e;
+					}
+				}
+			: undefined,
 		version: __PINE_WEB_VERSION__,
 		// A new tab that gets no handle on this document, and is not told where it was opened from.
 		open: (url) => void window.open(url, "_blank", "noopener,noreferrer"),

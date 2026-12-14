@@ -2,6 +2,7 @@
 // in the terminal UI. One list, so that the three never differ.
 import { api } from "./api.ts";
 import { isPick, store, type Tab } from "./model.ts";
+import { canShareText, shareConversation } from "./share.ts";
 import { ago, errText, MODES, oneLine, plural, REASONING, short } from "./text.ts";
 
 export interface Command {
@@ -13,6 +14,8 @@ export interface Command {
 	keys?: string;
 	/** Needs a conversation in front. */
 	chat?: boolean;
+	/** Optional runtime availability check (hidden from palette/completions when false). */
+	available?: () => boolean;
 	run(args: string, tab: Tab | undefined): void | Promise<void>;
 }
 
@@ -284,6 +287,16 @@ export const COMMANDS: Command[] = [
 			if (!/\bcopy\b/.test(args)) return store.exportConversation(t, full);
 			const text = await store.attempt(() => store.markdownOf(t, full));
 			if (text) (await navigator.clipboard.writeText(text), store.flash("Copied the conversation as Markdown."));
+		},
+	},
+	{
+		name: "share", title: "Share conversation", about: "Share this conversation through your device's share sheet", hint: "[full]", chat: true,
+		available: () => canShareText(),
+		run: async (args, tab) => {
+			const t = chat(tab);
+			if (!t) return;
+			if (!canShareText()) return store.flash("Native share is not available on this device. Use /export instead.");
+			await shareConversation(t.agent, t.session, /\bfull\b/.test(args));
 		},
 	},
 	{

@@ -86,9 +86,11 @@ export interface Prefs {
 }
 
 export type { NotifyAction, NotifyOptions } from "../electron/notifications.ts";
+export type { OutgoingShare, OutgoingShareDownload, OutgoingShareFile, ShareAnchor, ShareOutcome, ShareSupport } from "../electron/share.ts";
 export type { Update, UpdaterState } from "../electron/updates.ts";
 export type { WindowAppearance, WindowAppearanceSupport, WindowMaterial } from "../electron/window-appearance.ts";
 export type { ChromeLayout, EnvSidebar, NewWindowOptions, WindowAttachment, WindowDraft, WindowLayout, WindowQuote, WindowTabRef, WindowWidths } from "../electron/window-layout.ts";
+import type { ShareSupport } from "../electron/share.ts";
 import type { WindowAppearance, WindowAppearanceSupport } from "../electron/window-appearance.ts";
 import type { ChromeLayout, EnvSidebar, WindowDraft, WindowLayout, WindowTabRef } from "../electron/window-layout.ts";
 
@@ -162,6 +164,8 @@ export interface AppState {
 	initialDraft?: WindowDraft;
 	/** Desktop-only: remote hosts currently displayed in any open window. */
 	openHosts?: string[];
+	/** Native outbound share sheet capabilities on this device; absent where none exists. */
+	share?: ShareSupport;
 }
 
 export type { AccessChange, AccessDevice, AccessProblem, AccessState } from "../electron/access/control.ts";
@@ -233,7 +237,7 @@ export function orderShareAgents<T extends { id: string }>(agents: readonly T[],
  * The bridge as the page sees it: the preload script's, or a stand-in of the same shape (the
  * preview's, the mobile app's, the web client's).
  */
-export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls>> & {
+export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls>> & {
 	state: () => Promise<AppState>;
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
@@ -255,6 +259,8 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	copyFile?: Bridge["copyFile"];
 	/** Downloads a file or ZIP archive from an allowed daemon download endpoint (desktop app and web client). */
 	download?: Bridge["download"];
+	/** Opens the device's native share sheet (macOS ShareMenu, iOS UIActivityViewController, Android ACTION_SEND, Web Share API). */
+	share?: Bridge["share"];
 	/**
 	 * Where the daemon's pictures, video and sound are fetched from, set by a bridge whose page
 	 * fetches them from another address than the app's scheme (the mobile app's, on its own origin; the web client's, whose page asks its bridge for the bytes).

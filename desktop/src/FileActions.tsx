@@ -10,6 +10,7 @@ import { suggestedDownloadName } from "../electron/daemon.ts";
 import { api, type FileChange } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { store, type Tab } from "./model.ts";
+import { canShareFiles, shareWorkspacePaths } from "./share.ts";
 import { errText, macKeys, plural } from "./text.ts";
 
 /** What "Show in …" is called on each system. */
@@ -128,6 +129,7 @@ export function useFileActions(host: FileHost) {
 			// The system's file manager can only show what lies on this computer; elsewhere the owner downloads copies.
 			...(local && root ? [entry("reveal", showIn, !some || one)] : []),
 			...(canDownload && some ? [entry("download", paths.length > 1 ? `Download ${paths.length} Items…` : "Download…", true, { keys: undefined })] : []),
+			...(canShareFiles() && some ? [entry("share", paths.length > 1 ? `Share ${paths.length} Items…` : "Share…", true, { keys: undefined })] : []),
 			sep("s1"),
 			entry("new-file", "New File…", paths.length <= 1, { keys: undefined }),
 			entry("new-folder", "New Folder…", paths.length <= 1, { keys: undefined }),
@@ -162,6 +164,11 @@ export function useFileActions(host: FileHost) {
 			case "download":
 				if (canDownload && paths.length) {
 					void downloadFromView(`/agents/${encodeURIComponent(tab.agent)}/view/download`, { session: tab.session, paths }, suggestedDownloadName(paths, isDir, root));
+				}
+				return;
+			case "share":
+				if (canShareFiles() && paths.length) {
+					void shareWorkspacePaths(tab, paths, isDir, root);
 				}
 				return;
 			case "new-file":

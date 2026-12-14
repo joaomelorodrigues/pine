@@ -339,7 +339,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		}
 		const word = tok.token.slice(1).toLowerCase();
 		if (tok.atStart) {
-			const cmds: Suggestion[] = COMMANDS.filter((c) => c.name.startsWith(word)).map((c) => ({ value: c.name, label: `/${c.name}${c.hint ? ` ${c.hint}` : ""}`, about: c.about }));
+			const cmds: Suggestion[] = COMMANDS.filter((c) => (!c.available || c.available()) && c.name.startsWith(word)).map((c) => ({ value: c.name, label: `/${c.name}${c.hint ? ` ${c.hint}` : ""}`, about: c.about }));
 			if ("skill:".startsWith(word)) cmds.push(skillCommandEntry(skills.length));
 			// Non-empty `/<query>` also searches skills below native commands so `/foo` finds `/skill:<pack>:foo`.
 			if (word) cmds.push(...searchSkillsForSlash(skills, word));
@@ -560,7 +560,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			? ghostSuggestion({
 					text,
 					skills: activeSkills,
-					commands: COMMANDS,
+					commands: COMMANDS.filter((c) => !c.available || c.available()),
 					activeSuggestion,
 					history: text && !activeSuggestion && !text.includes("\n") ? [...tab.items.flatMap((i) => (i.t === "user" && !i.from ? [i.text] : [])), ...tab.inputs] : undefined,
 					suggestedReply: replyCandidate,
