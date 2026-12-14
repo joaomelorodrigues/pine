@@ -326,9 +326,11 @@ function previewServer(service: Service, nonce: string): Plugin {
 					const isView = url.pathname.toLowerCase().endsWith("/view.html");
 					res.setHeader(
 						"content-security-policy",
-						isDesign || isView
-							? pageCsp({ media: [], connect: [`ws://${host}`], script: [`'nonce-${nonce}'`, "blob:"], frame: [] })
-							: pageCsp({ media: [], connect: [`ws://${host}`], script: [`'nonce-${nonce}'`], frame: ["'self'"] }),
+						isDesign
+							? pageCsp({ media: [], connect: [`ws://${host}`], script: [`'nonce-${nonce}'`, "blob:"], style: ["blob:", "data:"], frame: [] })
+							: isView
+								? pageCsp({ media: [], connect: [`ws://${host}`], script: [`'nonce-${nonce}'`, "blob:"], frame: [] })
+								: pageCsp({ media: [], connect: [`ws://${host}`], script: [`'nonce-${nonce}'`], frame: ["'self'"] }),
 					);
 					// Sandboxed view.html / design.html iframes run with an opaque origin ("null") and load Vite ESM modules cross-origin.
 					if (req.headers.origin === "null") {

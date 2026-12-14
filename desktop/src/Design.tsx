@@ -21,6 +21,7 @@ import {
 	type HtmlNode,
 	isDesignHtmlFile,
 	isDesignImageFile,
+	patchCssToken,
 	patchHtml,
 	selectorOf,
 } from "../../src/design.ts";
@@ -1051,6 +1052,10 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			clearSelection();
 			fitAllFrames(false);
 			if (focus.kind === "shared") {
+				if (targetFile && !(resolvedActiveFile && bundles[resolvedActiveFile]?.assets[targetFile])) {
+					const ownerFrame = frames.find((f) => bundles[f.file]?.assets[targetFile]);
+					if (ownerFrame) void store.updateDesign(tab, { open: true, activeFile: ownerFrame.file, selection: null });
+				}
 				setInspectorOpen(true);
 				setInspectorTab("tokens");
 			}
@@ -1131,6 +1136,45 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		(file: string, op: DesignPatchOp) => {
 			const cur = bundlesRef.current[file];
 			if (!cur) return;
+			// External linked stylesheet token edit (e.g. `tokens.css`): patch the CSS file and broadcast live to all frames that link it.
+			if (op.op === "setToken" && op.file && cur.assets[op.file]) {
+				const cssFile = op.file;
+				const ws = workspaceRef.current;
+				if (!ws) return;
+				const cssText = new TextDecoder().decode(bytesOf(cur.assets[cssFile].data));
+				const patched = patchCssToken(cssText, op.name, op.value);
+				if (!patched.changed) return;
+				const nextAsset = {
+					mime: cur.assets[cssFile].mime,
+					data: arrayBufferToBase64(new TextEncoder().encode(patched.css).buffer),
+				};
+				setBundles((prev) => {
+					const next: Record<string, FrameBundle> = { ...prev };
+					for (const [frameFile, b] of Object.entries(prev)) {
+						if (!b.assets[cssFile]) continue;
+						const nextAssets = { ...b.assets, [cssFile]: nextAsset };
+						const updated: FrameBundle = { ...b, assets: nextAssets, etag: undefined };
+						next[frameFile] = updated;
+						const conn = portsRef.current.get(frameFile);
+						if (conn?.ready && conn.rendered) {
+							conn.rendered = { html: conn.rendered.html, assets: nextAssets };
+							sendToFrame(frameFile, { type: "patch-dom", op: "setToken", name: op.name, value: op.value });
+						}
+					}
+					return next;
+				});
+				setSaving(true);
+				void api
+					.writeDesignFrame(agent, ws.slug, cssFile, patched.css)
+					.then(() => {
+						selfCodeTickRef.current = tab.codeTick + 1;
+						tab.codeTick++;
+						tab.touch();
+					})
+					.catch((e) => store.flash(`Could not save design edit: ${errText(e)}`, "bad"))
+					.finally(() => setSaving(false));
+				return;
+			}
 			const res = patchHtml(cur.html, op);
 			if (!res.changed) return;
 			if (op.op === "delete") clearSelection();

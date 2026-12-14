@@ -5,9 +5,11 @@ import {
 	type DesignSelection,
 	type DesignToken,
 	type DesignWorkspaceInfo,
+	extractCssTokens,
 	instrumentHtml,
 	type ParsedHtml,
 } from "../../../src/design.ts";
+import { bytesOf } from "../api.ts";
 
 export type ToolMode = "select" | "annotate" | "preview";
 export type InspectorTab = "style" | "layers" | "tokens" | "notes";
@@ -308,7 +310,23 @@ export function analyzeBundle(b: FrameBundle): FrameAnalysis {
 	const assetPlaceholders: Record<string, string> = {};
 	for (const rel of Object.keys(b.assets)) assetPlaceholders[rel] = `pine-asset://${rel}`;
 	const inst = instrumentHtml(b.html, { baseFile: b.file, assetMap: assetPlaceholders, stripScripts: false });
-	const out: FrameAnalysis = { parsed: inst.parsed, tokens: inst.tokens, instrumentedHtml: inst.html };
+	const tokens: DesignToken[] = [...inst.tokens];
+	const seen = new Set(tokens.map((t) => t.name));
+	const decoder = new TextDecoder();
+	for (const [rel, asset] of Object.entries(b.assets)) {
+		if (!asset.mime.startsWith("text/css") && !rel.toLowerCase().endsWith(".css")) continue;
+		try {
+			const cssText = decoder.decode(bytesOf(asset.data));
+			for (const tok of extractCssTokens(cssText, rel)) {
+				if (seen.has(tok.name)) continue;
+				seen.add(tok.name);
+				tokens.push(tok);
+			}
+		} catch {
+			// Skip unreadable asset base64 cleanly.
+		}
+	}
+	const out: FrameAnalysis = { parsed: inst.parsed, tokens, instrumentedHtml: inst.html };
 	analysisCache.set(b, out);
 	return out;
 }

@@ -177,6 +177,8 @@ export interface DesignToken {
 	valueStart: number;
 	valueEnd: number;
 	line: number;
+	/** Relative path of the linked CSS stylesheet when the token comes from an external `.css` file. */
+	file?: string;
 }
 
 export interface DesignArtboardMeta {
@@ -224,7 +226,7 @@ export type DesignPatchOp =
 	| { op: "setText"; nodeId: string; text: string }
 	| { op: "setStyle"; nodeId: string; styles: Record<string, string | null> }
 	| { op: "setAttr"; nodeId: string; name: string; value: string | null }
-	| { op: "setToken"; name: string; value: string }
+	| { op: "setToken"; name: string; value: string; file?: string }
 	| { op: "delete"; nodeId: string }
 	| { op: "duplicate"; nodeId: string }
 	| { op: "move"; nodeId: string; direction: "up" | "down" };
@@ -791,6 +793,46 @@ export function selectorOf(node: HtmlNode, byId: Map<string, HtmlNode>): string 
 	return parts.join(" > ");
 }
 
+/** Extracts `:root` / `html` CSS custom properties (`--name: value;`) from a CSS stylesheet string. */
+export function extractCssTokens(css: string, file?: string): DesignToken[] {
+	const lineStarts = buildLineIndex(css);
+	const tokens: DesignToken[] = [];
+	const seen = new Set<string>();
+	const blockRe = /(?::root|html)\s*\{([^}]*)\}/gi;
+	let bm: RegExpExecArray | null;
+	while ((bm = blockRe.exec(css))) {
+		const bodyOffset = bm.index + bm[0].indexOf("{") + 1;
+		const body = bm[1];
+		const propRe = /(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]+);/g;
+		let pm: RegExpExecArray | null;
+		while ((pm = propRe.exec(body))) {
+			const name = pm[1].trim();
+			if (seen.has(name)) continue;
+			seen.add(name);
+			const valRaw = pm[2];
+			const leading = valRaw.length - valRaw.trimStart().length;
+			const trimmed = valRaw.trim();
+			const colonPos = pm[0].indexOf(":");
+			const afterColon = bodyOffset + pm.index + colonPos + 1;
+			const spaceAfterColon = pm[0].slice(colonPos + 1).indexOf(valRaw);
+			const valueStart = afterColon + Math.max(0, spaceAfterColon) + leading;
+			const valueEnd = valueStart + trimmed.length;
+			tokens.push({ name, value: trimmed, valueStart, valueEnd, line: lineAt(lineStarts, valueStart), ...(file ? { file } : {}) });
+		}
+	}
+	return tokens;
+}
+
+/** Surgically updates a single `:root` / `html` custom property inside a standalone CSS stylesheet. */
+export function patchCssToken(css: string, name: string, value: string): { css: string; changed: boolean } {
+	if (!/^--[A-Za-z0-9_-]+$/.test(name)) return { css, changed: false };
+	const cleanVal = value.replace(/[;{}<>]/g, "").trim();
+	if (!cleanVal) return { css, changed: false };
+	const token = extractCssTokens(css).find((t) => t.name === name);
+	if (!token || token.value === cleanVal) return { css, changed: false };
+	return { css: css.slice(0, token.valueStart) + cleanVal + css.slice(token.valueEnd), changed: true };
+}
+
 /** Extracts `:root` / `html` CSS custom properties (`--name: value;`) from `<style>` blocks. */
 export function extractTokens(html: string, preParsed?: ParsedHtml): DesignToken[] {
 	const parsed = preParsed ?? parseHtmlSource(html);
@@ -801,27 +843,12 @@ export function extractTokens(html: string, preParsed?: ParsedHtml): DesignToken
 		if (node.tag !== "style" || node.closeStart === undefined) continue;
 		const cssStart = node.openEnd;
 		const css = html.slice(cssStart, node.closeStart);
-		const blockRe = /(?::root|html)\s*\{([^}]*)\}/gi;
-		let bm: RegExpExecArray | null;
-		while ((bm = blockRe.exec(css))) {
-			const bodyOffset = cssStart + bm.index + bm[0].indexOf("{") + 1;
-			const body = bm[1];
-			const propRe = /(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]+);/g;
-			let pm: RegExpExecArray | null;
-			while ((pm = propRe.exec(body))) {
-				const name = pm[1].trim();
-				if (seen.has(name)) continue;
-				seen.add(name);
-				const valRaw = pm[2];
-				const leading = valRaw.length - valRaw.trimStart().length;
-				const trimmed = valRaw.trim();
-				const colonPos = pm[0].indexOf(":");
-				const afterColon = bodyOffset + pm.index + colonPos + 1;
-				const spaceAfterColon = pm[0].slice(colonPos + 1).indexOf(valRaw);
-				const valueStart = afterColon + Math.max(0, spaceAfterColon) + leading;
-				const valueEnd = valueStart + trimmed.length;
-				tokens.push({ name, value: trimmed, valueStart, valueEnd, line: lineAt(lineStarts, valueStart) });
-			}
+		for (const tok of extractCssTokens(css)) {
+			if (seen.has(tok.name)) continue;
+			seen.add(tok.name);
+			const valueStart = cssStart + tok.valueStart;
+			const valueEnd = cssStart + tok.valueEnd;
+			tokens.push({ ...tok, valueStart, valueEnd, line: lineAt(lineStarts, valueStart) });
 		}
 	}
 	return tokens;
