@@ -79,10 +79,10 @@ export function ConversationGroup({ agent, name, folder, rows, sectionKey, child
 							{empty ? null : folded ? <ChevronRightIcon className="text-faint" /> : <ChevronDownIcon className="text-faint" />}
 						</span>
 					)}
-					<span data-slot="group-label" className="min-w-0 flex-1 truncate font-medium">{name}</span>
+					<span data-slot="group-label" className="min-w-0 flex-1 truncate font-medium text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground">{name}</span>
 					{standing ? <StatusMark standing={standing} /> : null}
 				</FoldLine>
-				<SidebarMenuBadge className={cn("top-1.5 right-1.5", empty && "text-faint", UNDER_ACTIONS)}>{count}</SidebarMenuBadge>
+				<SidebarMenuBadge className={cn("top-1.5 right-1.5 text-faint", UNDER_ACTIONS)}>{count}</SidebarMenuBadge>
 				<RowMore paired data-group-action="more" title={name} tip={`Rename, color or remove ${name}`} onMenu={menu} />
 				<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className={cn(ROW_ACTION, REVEAL_ACTION)} data-group-action="new" onClick={() => void s.newConversationIn(agent, name, folder)} aria-label={`New conversation in ${name}`} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation in ${name}`}</TooltipContent></HoverTooltip>
 			</SidebarMenuItem>
@@ -152,7 +152,7 @@ export function EphemeralGroup({ agent, rows, sectionKey }: { agent: string; row
 				<SidebarMenuItem>
 					<FoldLine className="pr-8" title={`Ephemeral: ${plural(count, "session")}`}>
 						{!searching && <span data-slot="row-slot" className={rowSlot(wide)}>{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}</span>}
-						<span data-slot="group-label" className="min-w-0 flex-1 truncate font-medium text-muted-foreground group-hover/menu-button:text-sidebar-accent-foreground">Ephemeral</span>
+						<span data-slot="group-label" className="min-w-0 flex-1 truncate font-medium text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground">Ephemeral</span>
 						{standing ? <StatusMark standing={standing} /> : null}
 					</FoldLine>
 					<SidebarMenuBadge className="top-1.5 right-1.5 text-faint">{count}</SidebarMenuBadge>
@@ -255,7 +255,7 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 	) : null;
 	const label = (
 		<span data-slot="agent-label" className="flex min-w-0 flex-1 items-center gap-1.5">
-			<span data-slot="agent-name" className="min-w-0 flex-initial truncate font-semibold">{a.id}</span>
+			<span data-slot="agent-name" className="min-w-0 flex-initial truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground">{a.id}</span>
 			{!only && !searching ? (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />) : null}
 			{what ? <span className="min-w-0 flex-1 truncate text-xs text-faint">{what}</span> : null}
 		</span>
@@ -302,7 +302,7 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 										onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}
 									>
 										<AgentAvatar agent={a} size="sm" />
-										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold", a.subscriptionsPaused && "text-muted-foreground")}>{a.id}</span>
+										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "text-faint")}>{a.id}</span>
 									</button>
 								) : (
 									<CollapsibleTrigger
@@ -316,7 +316,7 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 										}
 									>
 										<AgentAvatar agent={a} size="sm" className="mr-0.5" />
-										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold", a.subscriptionsPaused && "text-muted-foreground")}>{a.id}</span>
+										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "text-faint")}>{a.id}</span>
 										{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
 									</CollapsibleTrigger>
 								)}

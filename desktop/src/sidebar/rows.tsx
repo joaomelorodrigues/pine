@@ -90,7 +90,7 @@ export function LensRow({ icon: Icon, title, sub, about, trail, standing, onOpen
 			<SidebarMenuButton title={about} onClick={onOpen}>
 				<Icon className="text-faint" />
 				<span className="flex min-w-0 flex-1 items-center">
-					<span className="truncate">{title}</span>
+					<span className="truncate text-foreground">{title}</span>
 					{sub ? <span className="@container/sub min-w-0 flex-1"><span className="hidden truncate pl-2 text-muted-foreground @[48px]/sub:block">{sub}</span></span> : null}
 				</span>
 				{trail || standing ? (
@@ -411,7 +411,7 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebar
 				render={<ListboxItem value={subtaskKey(sub.task)} label={title} title={tip} />}
 			>
 				<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}><StatusMark standing="working" /></span>
-				<span data-slot="row-title" className="min-w-0 flex-1 truncate">{title}</span>
+				<span data-slot="row-title" className="min-w-0 flex-1 truncate text-foreground">{title}</span>
 			</SidebarMenuButton>
 			{elapsed ? (
 				<SidebarMenuBadge className={inPinned ? "right-0.5" : undefined}>
@@ -592,7 +592,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 					{mark}
 					{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
 					<span className="@container/details flex min-w-0 flex-1 items-center gap-2">
-						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", ephemeral && !on && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
+						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", ephemeral && !on ? "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground" : "text-foreground")}><Title agent={agent} session={c.session} /></span>
 						{ephemeral ? (
 							<HoverTooltip onOpenChange={(open) => open && s.loadEphemeralOrigin(agent, c.session)}>
 								<TooltipTrigger
@@ -616,7 +616,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				{/* More and the trailing avatar share one centre across both zones and the main list (16px from list/zone edge). */}
 				{time || showAgent ? (
 					<SidebarMenuBadge className={cn("gap-2", inPinned && "right-0.5")}>
-						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && ephemeral && !on && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
+						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && (ephemeral && !on ? "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground" : "text-sidebar-section"), !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
 						{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}

@@ -149,6 +149,7 @@
 	--color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
 	--color-sidebar-primary: var(--sidebar-primary);
 	--color-sidebar-foreground: var(--sidebar-foreground);
+	--color-sidebar-section: var(--sidebar-section);
 	--color-sidebar: var(--sidebar);
 	--color-chart-5: var(--chart-5);
 	--color-chart-4: var(--chart-4);
@@ -239,6 +240,7 @@
 	--radius: 0.625rem;
 	--sidebar: var(--side);
 	--sidebar-foreground: var(--text-muted);
+	--sidebar-section: color-mix(in srgb, var(--muted-foreground) 45%, var(--faint));
 	--sidebar-primary: var(--brand);
 	--sidebar-primary-foreground: var(--on-accent);
 	--sidebar-accent: var(--press);

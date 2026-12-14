@@ -221,7 +221,7 @@ function Pinned({ wide = false, canReorder = false, first = false, reorderDraggi
 				/>
 				<SidebarGroupLabel
 					render={searching ? undefined : <CollapsibleTrigger />}
-					className={cn("w-full gap-2 px-1.5 pr-8 text-left", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground")}
+					className={cn("w-full gap-2 px-1.5 pr-8 text-left text-sidebar-section", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground")}
 				>
 					<span data-slot="row-slot" className={rowSlot(wide)}><StarIcon className="size-3! fill-current stroke-none text-warn" /></span>
 					<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
@@ -410,7 +410,7 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false, reo
 							setRenaming(true);
 						}}
 						className={cn(
-							"w-full gap-2 px-1.5 pr-8 text-left",
+							"w-full gap-2 px-1.5 pr-8 text-left text-sidebar-section",
 							!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
 						)}
 					>

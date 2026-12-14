@@ -17,7 +17,7 @@ import { type MenuPoint, PAIR_ROOM, ROW_ACTION, RowMore, WideSlot } from "./rows
 /** Search (or an empty group) drops the fold button without changing saved folds. The heading keeps its actions, not a dead trigger. */
 export function FoldLine({ className, children, title, foldable = true, ...props }: Pick<ComponentProps<"div">, "className" | "children" | "title"> & { foldable?: boolean }) {
 	return !foldable || store.isSearching() ? (
-		<SidebarGroupLabel {...props} title={title} className={cn("w-full gap-2 overflow-hidden pr-8 text-sm font-normal text-sidebar-foreground [&_svg]:size-4 [&_svg]:shrink-0", className)}>{children}</SidebarGroupLabel>
+		<SidebarGroupLabel {...props} title={title} className={cn("w-full gap-2 overflow-hidden pr-8 text-sm font-normal text-sidebar-section [&_svg]:size-4 [&_svg]:shrink-0", className)}>{children}</SidebarGroupLabel>
 	) : (
 		<CollapsibleTrigger render={<SidebarMenuButton {...props} title={title} className={className} />}>{children}</CollapsibleTrigger>
 	);
@@ -69,7 +69,7 @@ export function LensSection({ name, label, agent, folder, standing, nested = fal
 	const mark = sectionStanding(standing, open);
 	const a = agent && agent !== EVERY ? s.sidebarAgent(agent) : undefined;
 	const heading = (
-		<SidebarGroupLabel render={searching ? undefined : <CollapsibleTrigger />} className={cn("w-full gap-1.5 text-left", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground", a && "pr-8", a && PAIR_ROOM)}>
+		<SidebarGroupLabel render={searching ? undefined : <CollapsibleTrigger />} className={cn("w-full gap-1.5 text-left text-sidebar-section", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground", a && "pr-8", a && PAIR_ROOM)}>
 			{label}
 			{!searching && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
 			{mark ? <StatusMark standing={mark} className="ml-auto" /> : null}

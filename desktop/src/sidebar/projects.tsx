@@ -114,7 +114,7 @@ export function ProjectLine({ project, sectionKey, agent, group, children }: { p
 							)}
 						</span>
 						<span className="flex min-w-0 flex-1 items-center gap-2">
-							<span data-slot="project-name" className={cn("min-w-0 truncate font-semibold", git?.branch ? "flex-1" : "flex-initial")}>{name}</span>
+							<span data-slot="project-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground", git?.branch ? "flex-1" : "flex-initial")}>{name}</span>
 							{git?.branch ? (
 								<FolderGitChip git={git} />
 							) : within ? (
