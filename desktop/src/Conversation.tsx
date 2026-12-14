@@ -991,7 +991,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: chat ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
 						{touches?.length ? (
 							<AttachmentGroup
-								className="mt-2 flex-wrap gap-1.5"
+								className="mt-2 flex-wrap overflow-x-visible mask-none"
 								aria-label="Design mockups touched in this reply"
 							>
 								{touches.map((touch: DesignTouch, i: number) => (

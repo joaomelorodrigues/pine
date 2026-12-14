@@ -23,6 +23,7 @@ import {
 	AttachmentTrigger,
 } from "@/components/ui/attachment";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -353,17 +354,27 @@ function DesignPreviewBody({
 			: Math.round(Math.min(0, Math.max(PREVIEW_H - scaledH, PREVIEW_H / 2 - cy * scale)));
 	}
 
+	const Icon = variantIcon(variant);
 	const metaParts = [workspace, file, formatLines(lines)].filter(Boolean).join(" · ");
+	const subtitle = metaParts || description;
+	const hasVisual = Boolean((isImage && workspace && file) || isHtml);
 
 	return (
-		<div className="flex flex-col divide-y divide-border">
-			<div className="px-3 py-2">
-				<div className="truncate text-xs font-medium text-foreground">{title}</div>
-				<div className="mt-0.5 truncate text-[11px] text-muted-foreground">{metaParts || description}</div>
+		<div data-slot="design-preview" className="flex max-h-(--available-height) flex-col overflow-hidden text-popover-foreground">
+			<div data-slot="preview-header" className="flex items-start gap-2 px-3 py-2.5">
+				<span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/15 text-primary">
+					<Icon className="size-3.5" />
+				</span>
+				<div className="min-w-0 flex-1">
+					<div className="truncate text-sm font-medium text-foreground">{title}</div>
+					{subtitle ? <div className="truncate text-xs text-muted-foreground">{subtitle}</div> : null}
+				</div>
 			</div>
 
+			{hasVisual ? <Separator /> : null}
+
 			{isImage && workspace && file ? (
-				<div className="flex max-h-52 items-center justify-center overflow-hidden bg-muted/30 p-2">
+				<div data-slot="preview-media" className="flex max-h-52 items-center justify-center overflow-hidden bg-muted/30 p-2">
 					<img
 						src={media.designAsset(agent, workspace, file, version)}
 						alt=""
@@ -371,13 +382,13 @@ function DesignPreviewBody({
 					/>
 				</div>
 			) : isHtml ? (
-				<div className="relative overflow-hidden bg-muted/25" style={{ width: PREVIEW_W, height: PREVIEW_H }}>
+				<div data-slot="preview-media" className="relative w-full overflow-hidden bg-muted/25" style={{ height: PREVIEW_H }}>
 					{!bundle && !loadError ? (
-						<div className="flex size-full items-center justify-center p-4">
-							<Skeleton className="h-full w-full rounded-md" />
+						<div className="flex size-full items-center justify-center p-3">
+							<Skeleton className="h-full w-full rounded-md bg-foreground/10" />
 						</div>
 					) : loadError ? (
-						<div className="flex size-full items-center justify-center px-4 text-xs text-muted-foreground">
+						<div className="flex size-full items-center justify-center px-3 text-xs text-muted-foreground">
 							Artboard preview unavailable
 						</div>
 					) : bundle ? (
@@ -401,7 +412,7 @@ function DesignPreviewBody({
 							/>
 							{rendered && highlightRect && highlightRect.width > 0 && highlightRect.height > 0 ? (
 								<div
-									className="pointer-events-none absolute rounded-[2px] border-2 border-primary bg-primary/15"
+									className="pointer-events-none absolute rounded-xs border-2 border-primary bg-primary/15"
 									style={{
 										left: offsetX + highlightRect.x * scale,
 										top: offsetY + highlightRect.y * scale,
@@ -411,8 +422,8 @@ function DesignPreviewBody({
 								/>
 							) : null}
 							{!rendered ? (
-								<div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
-									<Skeleton className="h-full w-full rounded-md" />
+								<div className="pointer-events-none absolute inset-0 flex items-center justify-center p-3">
+									<Skeleton className="h-full w-full rounded-md bg-foreground/10" />
 								</div>
 							) : null}
 						</>
@@ -421,26 +432,13 @@ function DesignPreviewBody({
 			) : null}
 
 			{note ? (
-				<div className="px-3 py-2 text-xs leading-snug text-foreground">
-					<p className="line-clamp-4 whitespace-pre-wrap">{note}</p>
-				</div>
+				<>
+					<Separator />
+					<div data-slot="preview-note" className="px-3 py-2.5 text-xs leading-snug text-foreground">
+						<p className="line-clamp-4 whitespace-pre-wrap">{note}</p>
+					</div>
+				</>
 			) : null}
-
-			<div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] text-muted-foreground">
-				<span className="truncate">
-					{isHtml && bundle
-						? `${bundle.width}×${bundle.height} · Live preview`
-						: variant === "export" && isImage
-							? "Exported image"
-							: isImage
-								? "Image preview"
-								: variant === "export"
-									? "Exported file"
-									: variant === "shared"
-										? "Shared stylesheet"
-										: description}
-				</span>
-			</div>
 		</div>
 	);
 }
