@@ -30,6 +30,7 @@ import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, bu
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
+import { type NavEntry, NavHistory, type NavHistoryItem } from "./nav-history.ts";
 
 let questionDraftIds = 0;
 
@@ -1054,6 +1055,10 @@ export class Store extends Model {
 	private pendingCodeViews = new Map<string, CodeView>();
 	/** Tabs in the order they were last brought to the front, the most recent last. */
 	private recentTabs: Tab[] = [];
+	/** Back/forward navigation stack for this window (tabs, closed conversations, and Settings sections). */
+	navHistory = new NavHistory();
+	/** Set while `navigate()` is stepping through `navHistory` so `activate()` does not push a duplicate entry. */
+	private navigating = false;
 	/** In a narrow window, which pane lies over the tab as a sheet, if one does: a matter of the moment, never kept. */
 	sheet?: Beside;
 	/** A tab is being dragged over this window (one of its own, or one of another window's): the app's own browser page,
@@ -1539,6 +1544,7 @@ export class Store extends Model {
 		this.tabs = this.tabs.filter((t) => t.agent !== id || t.kind === "events");
 		if (this.chatLast?.agent === id) this.chatLast = undefined;
 		this.recentTabs = this.recentTabs.filter((t) => this.tabs.includes(t));
+		this.navHistory.removeAgent(id);
 		if (this.active?.agent === id) this.active = this.tabs[0];
 		if (this.settingsAgent === id) this.settingsAgent = undefined;
 		for (const key of [...this.codeFiles.keys()]) if (key.startsWith(`${id}:`)) this.codeFiles.delete(key);
@@ -1609,6 +1615,7 @@ export class Store extends Model {
 		this.agents = this.agents.map((a) => (a.id === from ? { ...a, id: to } : a));
 		this.scope = this.scope.map((x) => (x === from ? to : x));
 		this.forgetAgentLists(from);
+		this.navHistory.renameAgent(from, to);
 		this.renameAgentViews(from, to);
 		this.keepSidebar(false);
 		this.saveTabs();
@@ -2198,6 +2205,7 @@ export class Store extends Model {
 		this.agents = [];
 		this.tabs = [];
 		this.recentTabs = [];
+		this.navHistory.clear();
 		this.active = undefined;
 		this.dock = dock.group();
 		this.focus = undefined;
@@ -2497,6 +2505,7 @@ export class Store extends Model {
 		this.saveOpenDrafts();
 		this.tabs = waitingSettings ? [waitingSettings] : [];
 		this.recentTabs = [];
+		this.navHistory.clear();
 		this.active = waitingSettings;
 		this.dock = waitingSettings ? dock.group([waitingSettings.item], waitingSettings.item) : dock.group();
 		this.focus = waitingSettings ? this.dock.id : undefined;
@@ -2775,6 +2784,7 @@ export class Store extends Model {
 		// An agent that is gone has no conversations to show.
 		for (const id of gone) {
 			this.forgetAgentLists(id);
+			this.navHistory.removeAgent(id);
 			this.shut(this.tabs.filter((x) => x.agent === id && (x.kind === "chat" || x.kind === "task")));
 		}
 		if (gone.length) this.scopeToAgents();
@@ -4467,6 +4477,8 @@ export class Store extends Model {
 		const seen = this.recentTabs.indexOf(tab);
 		if (seen >= 0) this.recentTabs.splice(seen, 1);
 		this.recentTabs.push(tab);
+		const nav = this.navEntryOf(tab);
+		if (nav) this.recordNav(nav);
 		tab.unread = false;
 		// The side bar follows the tab in front, unless the side bar itself brought it there (its row is where the owner is)
 		// or closing/removing a tab had to fall back outside the current agent scope.
@@ -4925,6 +4937,111 @@ export class Store extends Model {
 		this.saveTabs();
 	}
 
+	private navEntryOf(tab: Tab): NavEntry | undefined {
+		switch (tab.kind) {
+			case "chat":
+				return { kind: "chat", agent: tab.agent, session: tab.session };
+			case "task":
+				return tab.task !== undefined ? { kind: "task", task: tab.task } : undefined;
+			case "settings":
+				return { kind: "settings", section: this.section, agent: this.settingsAgent };
+			case "events":
+				return { kind: "events" };
+			case "manual":
+				return { kind: "manual" };
+			case "files":
+				return { kind: "files" };
+		}
+	}
+
+	private recordNav(entry: NavEntry): void {
+		if (this.navigating) return;
+		if (this.restoring) this.navHistory.reset(entry);
+		else this.navHistory.push(entry);
+	}
+
+	private navEntryValid(entry: NavEntry): boolean {
+		if (this.waitingForDaemon) return entry.kind === "settings";
+		if (entry.kind === "chat") {
+			if (this.tabs.some((t) => t.kind === "chat" && t.agent === entry.agent && t.session === entry.session)) return true;
+			if (!this.agent(entry.agent)) return false;
+			return entry.session === "main" || Boolean(this.convOf(entry.agent, entry.session));
+		}
+		if (entry.kind === "settings") return !entry.agent || Boolean(this.agent(entry.agent));
+		return true;
+	}
+
+	get canGoBack(): boolean {
+		return this.navHistory.canStep(-1, (e) => this.navEntryValid(e));
+	}
+
+	get canGoForward(): boolean {
+		return this.navHistory.canStep(1, (e) => this.navEntryValid(e));
+	}
+
+	navList(dir: -1 | 1): NavHistoryItem[] {
+		return this.navHistory.list(dir, (e) => this.navEntryValid(e));
+	}
+
+	async goBack(): Promise<void> {
+		await this.navigate(-1);
+	}
+
+	async goForward(): Promise<void> {
+		await this.navigate(1);
+	}
+
+	async goToNav(index: number): Promise<void> {
+		if (this.navigating) return;
+		const entry = this.navHistory.jumpTo(index, (e) => this.navEntryValid(e));
+		await this.applyNavEntry(entry);
+	}
+
+	private async navigate(dir: -1 | 1): Promise<void> {
+		if (this.navigating) return;
+		const entry = this.navHistory.step(dir, (e) => this.navEntryValid(e));
+		await this.applyNavEntry(entry);
+	}
+
+	private async applyNavEntry(entry: NavEntry | undefined): Promise<void> {
+		if (!entry) {
+			this.touch();
+			return;
+		}
+		this.navigating = true;
+		try {
+			switch (entry.kind) {
+				case "chat": {
+					const existing = this.tabs.find((t) => t.kind === "chat" && t.agent === entry.agent && t.session === entry.session);
+					if (existing) this.activate(existing);
+					else await this.openTab(entry.agent, entry.session);
+					break;
+				}
+				case "task": {
+					const existing = this.tabs.find((t) => t.kind === "task" && t.task === entry.task);
+					if (existing) this.activate(existing);
+					else await this.openTask(entry.task);
+					break;
+				}
+				case "events":
+					await this.openEvents();
+					break;
+				case "files":
+					this.openFiles();
+					break;
+				case "manual":
+					this.openManual();
+					break;
+				case "settings":
+					this.openSettings(entry.section, entry.agent);
+					break;
+			}
+		} finally {
+			this.navigating = false;
+			this.touch();
+		}
+	}
+
 	/** Sets the Settings tab's section and agent page, persisting with the window layout. */
 	setSettingsPlace(section: string, agent?: string): void {
 		if (this.loadingWorkspace) {
@@ -4937,6 +5054,7 @@ export class Store extends Model {
 		if (this.section === section && this.settingsAgent === agent) return;
 		this.section = section;
 		this.settingsAgent = agent;
+		if (this.active?.kind === "settings") this.recordNav({ kind: "settings", section, agent });
 		this.saveTabs();
 		this.touch();
 	}
@@ -5828,6 +5946,7 @@ export class Store extends Model {
 		this.activate(tab);
 		const data = await this.attempt(() => api.transcript(id));
 		if (!data) {
+			this.navHistory.removeTask(id);
 			if (!this.tabs.includes(tab)) return;
 			// Back to the tab it was opened from, not a neighbour.
 			this.tabs.splice(this.tabs.indexOf(tab), 1);
@@ -6378,6 +6497,7 @@ export class Store extends Model {
 			if (!detach) {
 				if (tab.draftSetup) {
 					this.placed.delete(tab.key);
+					this.navHistory.removeSession(tab.agent, tab.session);
 					continue;
 				}
 				if (tab.drafted || tab.stashes.length) this.envDrafts().set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes });
@@ -6537,6 +6657,8 @@ export class Store extends Model {
 		if (tab.kind !== "chat" || !tab.draftSetup || tab.starting) return;
 		const info = this.agent(agentId);
 		if (!info || tab.agent === agentId) return;
+		const oldAgent = tab.agent;
+		const oldSession = tab.session;
 		const oldKey = tab.key;
 		if (tab.draftSetup.group) {
 			this.placed.delete(oldKey);
@@ -6551,6 +6673,7 @@ export class Store extends Model {
 		if (info.workspace) learnHome(info.workspace);
 		const collision = this.tabs.some((t) => t !== tab && t.kind === "chat" && t.agent === agentId && t.session === tab.session) || (this.conversations.get(agentId) ?? []).some((c) => c.session === tab.session);
 		if (collision) tab.session = this.freshSessionFor(agentId);
+		this.navHistory.replaceChat(oldAgent, oldSession, tab.agent, tab.session);
 		tab.touch();
 		this.touch();
 	}
@@ -8434,6 +8557,7 @@ export class Store extends Model {
 		const done = await this.attempt(() => api.renameSession(agent, session, to));
 		if (!done) return undefined;
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent && t.session === session) ((t.session = done.session), t.touch());
+		this.navHistory.renameSession(agent, session, done.session);
 		const list = this.conversations.get(agent);
 		if (list) this.conversations.set(agent, list.map((c) => c.session === session ? { ...c, session: done.session, name: done.name } : c));
 		if (this.conversationPreviews.delete(`${agent}:${session}`)) PREVIEWS.touch();
@@ -8497,6 +8621,7 @@ export class Store extends Model {
 			this.scrolls.delete(`chat:${key}`);
 			if (this.conversationPreviews.delete(key)) PREVIEWS.touch();
 			this.selected.delete(conversationKey(agent, session));
+			this.navHistory.removeSession(agent, session);
 			const list = this.conversations.get(agent);
 			if (list) this.conversations.set(agent, list.filter((c) => c.session !== session));
 		}
@@ -9587,6 +9712,10 @@ export class Store extends Model {
 			}
 			case "close":
 				return tab ? this.closeTab(tab) : void bridge.closeWindow?.();
+			case "back":
+				return this.goBack();
+			case "forward":
+				return this.goForward();
 			case "next-tab":
 				return this.cycle(1);
 			case "prev-tab":

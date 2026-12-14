@@ -126,9 +126,10 @@
 /* Room for the Mac's window buttons at the start of a bar along the top (`pl-window-buttons`). The window says
    where they end (main.ts sets titleBarOverlay, which gives the page Chromium's titlebar-area variables), so the
    room follows the buttons themselves: none in full screen, none in an ordinary browser or on another system,
-   where the bar keeps the scale's 2 of its own. */
+   where the bar keeps the scale's 2 of its own. Subtracting 8px trims macOS's extra trailing margin so icon
+   buttons sit visually balanced beside the green traffic light while staying clear of its hit target. */
 @theme inline {
-	--spacing-window-buttons: max(env(titlebar-area-x, 0px), calc(var(--spacing) * 2));
+	--spacing-window-buttons: max(calc(env(titlebar-area-x, 0px) - var(--spacing) * 2), calc(var(--spacing) * 2));
 }
 
 /* Room for the system's window controls at the end of a bar along the top (`pr-window-controls`): on Windows and

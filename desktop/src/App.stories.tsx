@@ -35,7 +35,11 @@ const meta = {
 	// What a story sets on the store is put back after it: the next story starts from the store as it was.
 	beforeEach: () => {
 		const { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, stateRead, stayInGate, loadError } = store;
-		return () => void Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, stateRead, stayInGate, loadError });
+		store.navHistory.clear();
+		return () => {
+			store.navHistory.clear();
+			Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, stateRead, stayInGate, loadError });
+		};
 	},
 	// Opened, so that the snapshot shows the list of machines.
 	play: async ({ canvas, userEvent }) => await userEvent.click(canvas.getByRole("button", { name: /The pine this app uses/ })),
@@ -133,6 +137,20 @@ function setTabs(tabs: Tab[]) {
 	store.active = tabs[0];
 	store.dock = group(tabs.map((tab) => tab.item));
 	store.focus = store.dock.id;
+	const first = tabs[0];
+	store.navHistory.reset(
+		!first
+			? undefined
+			: first.kind === "chat"
+				? { kind: "chat", agent: first.agent, session: first.session }
+				: first.kind === "task" && first.task !== undefined
+					? { kind: "task", task: first.task }
+					: first.kind === "settings"
+						? { kind: "settings", section: store.section, agent: store.settingsAgent }
+						: first.kind === "events" || first.kind === "manual" || first.kind === "files"
+							? { kind: first.kind }
+							: undefined,
+	);
 }
 
 /** The bar along the top, without tabs: its buttons, and the tooltip of the one that starts a conversation, with its key. */
@@ -236,8 +254,20 @@ export const TitleBarWithTabs: Story = {
 		const tabs = canvas.getAllByRole("tab");
 		await expect(tabs).toHaveLength(3);
 		await expect(tabs[0]).toHaveAttribute("data-active");
+		const back = canvas.getByRole("button", { name: "Back" });
+		const forward = canvas.getByRole("button", { name: "Forward" });
+		await expect(back).toBeDisabled();
+		await expect(forward).toBeDisabled();
 		tabs[0].focus();
 		await userEvent.keyboard("{ArrowRight}{Enter}");
+		await waitFor(() => expect(canvas.getAllByRole("tab")[1]).toHaveAttribute("data-active"));
+		await expect(back).toBeEnabled();
+		await expect(forward).toBeDisabled();
+		await userEvent.click(back);
+		await waitFor(() => expect(canvas.getAllByRole("tab")[0]).toHaveAttribute("data-active"));
+		await expect(back).toBeDisabled();
+		await expect(forward).toBeEnabled();
+		await userEvent.click(forward);
 		await waitFor(() => expect(canvas.getAllByRole("tab")[1]).toHaveAttribute("data-active"));
 	},
 };

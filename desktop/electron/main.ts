@@ -1202,6 +1202,15 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 	win.on("unmaximize", keep);
 	win.on("enter-full-screen", keep);
 	win.on("leave-full-screen", keep);
+	// Mouse side buttons (Windows/Linux) and macOS three-finger swipe navigate conversation history.
+	win.on("app-command", (_e, cmd) => {
+		if (cmd === "browser-backward") sendTo(w, "pine:menu", "back");
+		else if (cmd === "browser-forward") sendTo(w, "pine:menu", "forward");
+	});
+	win.on("swipe", (_e, dir) => {
+		if (dir === "left") sendTo(w, "pine:menu", "back");
+		else if (dir === "right") sendTo(w, "pine:menu", "forward");
+	});
 	win.on("close", () => {
 		browsers.detach(win);
 		if (!quitting) {
@@ -1667,6 +1676,9 @@ function buildMenu(): void {
 				{ type: "separator" },
 				item("Pin", "pin"),
 				item("Rename…", "rename"),
+				{ type: "separator" },
+				item("Back", "back", isMac ? "Cmd+[" : "Alt+Left"),
+				item("Forward", "forward", isMac ? "Cmd+]" : "Alt+Right"),
 				{ type: "separator" },
 				item("Next Tab", "next-tab", "Ctrl+Tab"),
 				item("Previous Tab", "prev-tab", "Ctrl+Shift+Tab"),

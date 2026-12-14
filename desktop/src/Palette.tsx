@@ -11,6 +11,7 @@ import { computerWord, isLocalHome, localHomeOf } from "./machines.ts";
 import { useNamedLine } from "./lists.tsx";
 import { store, useModel } from "./model.ts";
 import { ago, fuzzy, plural, shortcut, tilde } from "./text.ts";
+import { navShortcut } from "./nav-history.ts";
 import { offersAccess, useSettingsIndex } from "./Settings.tsx";
 import { goTo } from "./things.ts";
 import { LABELS, NAV_GROUPS, search } from "./settings-index.ts";
@@ -58,6 +59,8 @@ export function Palette() {
 			if (dir) rows.push({ id: "c:copy-path", group: "Commands", label: "Copy folder path", about: tilde(dir), run: () => void s.copyText(dir, "Copied the path.") });
 			if (!s.remote && dir) rows.push({ id: "c:reveal-folder", group: "Commands", label: SHOW_IN[s.platform] ?? SHOW_IN.darwin, about: tilde(dir), run: () => void bridge.reveal(dir) });
 		}
+		if (s.canGoBack) rows.push({ id: "c:nav-back", group: "Commands", label: "Go back", about: "Return to the previous tab or view", keys: navShortcut("back", s.platform), run: () => void s.goBack() });
+		if (s.canGoForward) rows.push({ id: "c:nav-forward", group: "Commands", label: "Go forward", about: "Step forward to the next tab or view", keys: navShortcut("forward", s.platform), run: () => void s.goForward() });
 		if (typeof bridge.newWindow === "function") rows.push({ id: "c:new-window", group: "Commands", label: "New window", about: "Open another Pine window", keys: "⌘N", run: () => void bridge.newWindow?.() });
 		for (const a of s.agents) rows.push({ id: `a:${a.id}`, group: "Agents", label: `New conversation with ${a.id}`, about: a.description, run: () => void s.newConversation(a.id) });
 		for (const id of NAV_GROUPS.flatMap((g) => g.sections)) if (id !== "access" || offersAccess(s)) rows.push({ id: `p:${id}`, group: "Settings", label: `Settings: ${LABELS[id]}`, run: () => void s.command(`settings:${id}`) });
@@ -74,7 +77,7 @@ export function Palette() {
 				});
 		return rows;
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [s.active, s.tabs.length, s.agents, s.titles, s.titled, s.localDaemons, s.prefs.hosts, s.service.host, [...s.conversations.values()].reduce((n, c) => n + c.length, s.conversations.size)]);
+	}, [s.active, s.tabs.length, s.canGoBack, s.canGoForward, s.agents, s.titles, s.titled, s.localDaemons, s.prefs.hosts, s.service.host, [...s.conversations.values()].reduce((n, c) => n + c.length, s.conversations.size)]);
 	// Wait for both conversations and the manual before showing “No matches.”
 	const loading = !s.titled || s.agents.some((a) => !s.conversations.has(a.id)) || manual.loading;
 	// What fits by its name comes first; then the conversations in which the words were said; then

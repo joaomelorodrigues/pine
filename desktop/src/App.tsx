@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
+import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -35,7 +35,9 @@ import { PairConfirm } from "./Pairing.tsx";
 import { PickDialog } from "./PickDialog.tsx";
 import { PublishDialog } from "./PublishDialog.tsx";
 import { ShareDialog, type ShareConversationOption } from "./ShareDialog.tsx";
-import { newApp, shortcut, tilde, until } from "./text.ts";
+import { macKeys, newApp, shortcut, tilde, until } from "./text.ts";
+import { type NavEntry, type NavHistoryItem, navShortcut } from "./nav-history.ts";
+import { LABELS } from "./settings-index.ts";
 import { onPick } from "./lists.tsx";
 import { Logo } from "@/components/logo";
 import { ConversationPreviewHoverHost } from "@/components/conversation-preview";
@@ -346,6 +348,7 @@ export function Sidebar() {
 		<SidebarRoot collapsible={isMobile ? "offcanvas" : "none"} className="w-full min-w-0 bg-transparent text-sm">
 			<SidebarHeader ref={header} className={cn("h-12 flex-none flex-row items-center gap-0.5 pt-2.5 pr-2 pb-1.5 pl-window-buttons", !isMobile && "[-webkit-app-region:drag]")}>
 				{/* Focus Hide first when the sidebar opens as a sheet. */}
+				{!isMobile && <HistoryNav noDrag />}
 				{!isMobile && activity}
 				<HoverTooltip disabled={calling.length > 0 && !hintRight}>
 					<TooltipTrigger render={<SidebarTrigger className={cn("flex-none", isMobile ? "order-last" : "[-webkit-app-region:no-drag]")} aria-label="Hide the sidebar" />} />
@@ -991,6 +994,211 @@ function WindowControls() {
 	);
 }
 
+/** A history entry's name as text, for the history list's search: matches what `NavEntryFace` shows. */
+function navEntryLabel(entry: NavEntry): string {
+	const s = store;
+	switch (entry.kind) {
+		case "events":
+			return "Events";
+		case "manual":
+			return "Manual";
+		case "files":
+			return "Files";
+		case "settings": {
+			const parts = ["Settings"];
+			if (entry.section && LABELS[entry.section]) parts.push(LABELS[entry.section]);
+			if (entry.agent) parts.push(entry.agent);
+			return parts.join(" · ");
+		}
+		case "task": {
+			const tab = s.tabs.find((t) => t.kind === "task" && t.task === entry.task);
+			return tab ? `${tab.agent} #${entry.task}` : `Task #${entry.task}`;
+		}
+		case "chat":
+			return !s.hasTitle(entry.agent, entry.session) ? entry.agent : `${entry.agent} · ${s.titleOf(entry.agent, entry.session)}`;
+	}
+}
+
+/** Row face for a navigation history entry, matching `TabFace` (20px avatar/icon slot + truncated label). */
+function NavEntryFace({ entry }: { entry: NavEntry }) {
+	const s = store;
+	const openTab =
+		entry.kind === "chat"
+			? s.tabs.find((t) => t.kind === "chat" && t.agent === entry.agent && t.session === entry.session)
+			: entry.kind === "task"
+				? s.tabs.find((t) => t.kind === "task" && t.task === entry.task)
+				: undefined;
+	useModel(openTab ?? s);
+	return (
+		<>
+			<span data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
+				{entry.kind === "events" ? (
+					<AudioLinesIcon />
+				) : entry.kind === "settings" ? (
+					<SettingsIcon />
+				) : entry.kind === "manual" ? (
+					<BookOpenIcon />
+				) : entry.kind === "files" ? (
+					<FolderTreeIcon />
+				) : entry.kind === "task" ? (
+					<ListIcon />
+				) : openTab && s.waits(openTab) ? (
+					<StatusMark standing="waits" data-waiting="" />
+				) : openTab && s.isWorking(openTab) ? (
+					<StatusMark standing="working" />
+				) : openTab?.isQueued ? (
+					<StatusMark standing="queued" />
+				) : s.standing(entry.agent, [entry.session]) === "failed" ? (
+					<StatusMark standing="failed" />
+				) : openTab?.unread ? (
+					<StatusMark standing="unread" />
+				) : (
+					<AgentAvatar
+						agent={{
+							id: entry.agent,
+							color: s.agent(entry.agent)?.color,
+							initials: s.agent(entry.agent)?.initials,
+							main: s.agent(entry.agent)?.main,
+						}}
+						size="sm"
+						className="data-[size=sm]:size-5"
+					/>
+				)}
+			</span>
+			<span data-slot="tab-name" className="flex-1 truncate">
+				{entry.kind === "chat" ? (
+					!s.hasTitle(entry.agent, entry.session) ? (
+						entry.agent
+					) : (
+						<>
+							{entry.agent} · <Title agent={entry.agent} session={entry.session} />
+						</>
+					)
+				) : (
+					navEntryLabel(entry)
+				)}
+			</span>
+		</>
+	);
+}
+
+/**
+ * Back/forward navigation controls for the top bar (sidebar header when open, leading bar when collapsed).
+ * Left-click steps one entry; right-click opens a searchable popup of previous or next history entries (same combobox
+ * chrome as `TabListButton`), letting the owner jump straight to any point in the stack.
+ */
+function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: string }) {
+	const s = useModel(store);
+	const [menu, setMenu] = useState<-1 | 1 | null>(null);
+	const [query, setQuery] = useState("");
+	const backRef = useRef<HTMLButtonElement>(null);
+	const forwardRef = useRef<HTMLButtonElement>(null);
+	const inputRef = useRef<HTMLInputElement>(null);
+	const items = menu ? s.navList(menu) : [];
+	const open = menu !== null && items.length > 0;
+
+	const openMenu = (dir: -1 | 1) => (e: React.MouseEvent<HTMLButtonElement>) => {
+		if (!s.navList(dir).length) return;
+		e.preventDefault();
+		setQuery("");
+		setMenu(dir);
+	};
+
+	const close = () => {
+		setMenu(null);
+		setQuery("");
+	};
+
+	useEffect(() => {
+		if (!open) return;
+		const id = requestAnimationFrame(() => inputRef.current?.focus());
+		return () => cancelAnimationFrame(id);
+	}, [open, menu]);
+
+	return (
+		<Combobox<NavHistoryItem>
+			items={items}
+			autoHighlight
+			open={open}
+			onOpenChange={(next) => {
+				if (!next) close();
+			}}
+			inputValue={query}
+			onInputValueChange={setQuery}
+			value={null}
+			onValueChange={(item) => {
+				if (!item) return;
+				close();
+				void store.goToNav(item.index);
+			}}
+			itemToStringLabel={(item) => navEntryLabel(item.entry)}
+			isItemEqualToValue={(a, b) => a.index === b.index}
+		>
+			<ButtonGroup data-slot="history-nav" aria-label="Navigation" className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]", className)}>
+				<HoverTooltip disabled={open}>
+					<TooltipTrigger
+						render={
+							<Button
+								ref={backRef}
+								variant="ghost"
+								size="icon-xs"
+								data-action="nav-back"
+								aria-label="Back"
+								disabled={!s.canGoBack}
+								onClick={() => void s.goBack()}
+								onContextMenu={openMenu(-1)}
+							/>
+						}
+					>
+						<ChevronLeftIcon />
+					</TooltipTrigger>
+					<TooltipContent side="bottom">Back<Kbd>{navShortcut("back", s.platform)}</Kbd></TooltipContent>
+				</HoverTooltip>
+				<HoverTooltip disabled={open}>
+					<TooltipTrigger
+						render={
+							<Button
+								ref={forwardRef}
+								variant="ghost"
+								size="icon-xs"
+								data-action="nav-forward"
+								aria-label="Forward"
+								disabled={!s.canGoForward}
+								onClick={() => void s.goForward()}
+								onContextMenu={openMenu(1)}
+							/>
+						}
+					>
+						<ChevronRightIcon />
+					</TooltipTrigger>
+					<TooltipContent side="bottom">Forward<Kbd>{navShortcut("forward", s.platform)}</Kbd></TooltipContent>
+				</HoverTooltip>
+			</ButtonGroup>
+			<ComboboxContent
+				data-history-menu={menu === 1 ? "forward" : "back"}
+				align="start"
+				anchor={menu === 1 ? forwardRef : backRef}
+				className="w-72"
+			>
+				<ComboboxInput
+					ref={inputRef}
+					showTrigger={false}
+					placeholder={menu === 1 ? "Search forward history" : "Search back history"}
+					className="has-[[data-slot=input-group-control]:focus-visible]:border-input/30 has-[[data-slot=input-group-control]:focus-visible]:ring-0"
+				/>
+				<ComboboxEmpty>No matching history.</ComboboxEmpty>
+				<ComboboxList>
+					{(item: NavHistoryItem) => (
+						<ComboboxItem key={item.index} value={item} data-index={item.index}>
+							<NavEntryFace entry={item.entry} />
+						</ComboboxItem>
+					)}
+				</ComboboxList>
+			</ComboboxContent>
+		</Combobox>
+	);
+}
+
 function NewConversationButton({ group, disabled, noDrag }: { group?: string; disabled?: boolean; noDrag?: boolean }) {
 	const s = store;
 	const front = group ? s.tabOf(dock.findGroup(s.dock, group)?.front) : s.active;
@@ -1142,8 +1350,9 @@ function GroupBar({ g, sides, column, drawer, ref }: { g: dock.Group; sides: doc
 			ref={ref}
 			data-slot="group-bar"
 			data-group={g.id}
-			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
+			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-[calc(var(--spacing-window-buttons)-6px)]", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
 		>
+			{lead ? <HistoryNav noDrag /> : null}
 			{lead ? <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip> : null}
 			{lead ? <ConnectionStatusButton /> : null}
 			{lead ? <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag /> : null}
@@ -1180,6 +1389,7 @@ export function TitleBar({ ref }: { ref?: React.Ref<HTMLElement> }) {
 	// frame's edge, and the first tab starts the tab list's own 3px inside its other, as in a group's bar.
 	return (
 		<header ref={ref} className={cn("@container/title flex h-12 flex-none items-center gap-1 pt-2.5 pb-1.5 text-sm [-webkit-app-region:drag]", s.platform === "darwin" ? "pr-1.5" : "pr-window-controls", !column && "pl-window-buttons")}>
+			{column ? null : <HistoryNav noDrag />}
 			{column ? null : <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>}
 			{column ? null : <ConnectionStatusButton />}
 			{/* When native window buttons take most of the bar, activity is still in the sidebar. */}
@@ -1605,6 +1815,8 @@ function Help({ close }: { close: () => void }) {
 		["@", "Mention a file in the conversation's folder"],
 		["/", "Commands, as in the terminal UI"],
 		["⌘K", "Search everything by name"],
+		[navShortcut("back"), "Go back"],
+		[navShortcut("forward"), "Go forward"],
 		["⌘1 … ⌘9", "Go to that tab"],
 		["⌃⇥", "Next tab"],
 	];
@@ -1846,16 +2058,45 @@ export function App() {
 	const [help, setHelp] = useState(false);
 	useEffect(() => void s.boot(), [s]);
 	useSignal("help", () => setHelp(true));
-	// Browser / preview shortcut for Attention (`⇧⌘N` / `Ctrl+Shift+N`), mirroring the Electron menu accelerator.
+	// Browser / preview shortcuts mirroring the Electron menu accelerators, plus mouse side buttons.
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
+			if (e.defaultPrevented) return;
 			if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") {
 				e.preventDefault();
 				s.toggleAttention();
+				return;
+			}
+			if (macKeys(s.platform)) {
+				if (e.metaKey && !e.ctrlKey && (e.key === "[" || e.key === "]")) {
+					e.preventDefault();
+					void (e.key === "[" ? s.goBack() : s.goForward());
+					return;
+				}
+				// Secondary VS Code / AZERTY-friendly shortcut (Ctrl+- / Ctrl+Shift+-), left to xterm when the terminal has focus.
+				if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "-" || (e.shiftKey && e.key === "_"))) {
+					if (e.target instanceof Element && e.target.closest(".xterm")) return;
+					e.preventDefault();
+					void (e.shiftKey ? s.goForward() : s.goBack());
+				}
+			} else if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+				e.preventDefault();
+				void (e.key === "ArrowLeft" ? s.goBack() : s.goForward());
 			}
 		};
+		// Mouse back/forward buttons on macOS and in browsers (Windows/Linux Electron handles them via `app-command`).
+		const onMouseUp = (e: MouseEvent) => {
+			if (e.button !== 3 && e.button !== 4) return;
+			if (s.platform !== "darwin" && typeof bridge.newWindow === "function") return;
+			e.preventDefault();
+			void (e.button === 3 ? s.goBack() : s.goForward());
+		};
 		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
+		window.addEventListener("mouseup", onMouseUp);
+		return () => {
+			window.removeEventListener("keydown", onKey);
+			window.removeEventListener("mouseup", onMouseUp);
+		};
 	}, [s]);
 	// A file dropped beside the input must not take the window to that file.
 	useEffect(() => {
