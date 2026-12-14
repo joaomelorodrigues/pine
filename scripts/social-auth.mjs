@@ -6,6 +6,7 @@
 //
 // Usage:
 //   node scripts/social-auth.mjs check
+//   node scripts/social-auth.mjs x [--oob [--init]] [--pin <code|verifier>] [--no-open] [--port 8789]
 //   node scripts/social-auth.mjs linkedin [--org <id>] [--personal] [--scope "..."] [--no-open] [--port 8789]
 //   node scripts/social-auth.mjs refresh
 import { execFile } from "node:child_process";
@@ -14,6 +15,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 
 export const DEFAULT_ENV_PATH = path.join(os.homedir(), ".config", "pine-social", ".env");
@@ -88,8 +90,9 @@ export function pctEncode(value) {
  *   url: string;
  *   apiKey: string;
  *   apiSecret: string;
- *   accessToken: string;
- *   accessTokenSecret: string;
+ *   accessToken?: string;
+ *   accessTokenSecret?: string;
+ *   extraOAuthParams?: Record<string, string>;
  *   formParams?: Record<string, string>;
  * }} opts
  */
@@ -102,8 +105,9 @@ export function buildOAuth1Header(opts) {
 		oauth_nonce: crypto.randomBytes(16).toString("hex"),
 		oauth_signature_method: "HMAC-SHA1",
 		oauth_timestamp: Math.floor(Date.now() / 1000).toString(),
-		oauth_token: opts.accessToken,
 		oauth_version: "1.0",
+		...(opts.accessToken ? { oauth_token: opts.accessToken } : {}),
+		...(opts.extraOAuthParams ?? {}),
 	};
 
 	/** @type {[string, string][]} */
@@ -125,7 +129,7 @@ export function buildOAuth1Header(opts) {
 		pctEncode(baseUrl),
 		pctEncode(paramString),
 	].join("&");
-	const signingKey = `${pctEncode(opts.apiSecret)}&${pctEncode(opts.accessTokenSecret)}`;
+	const signingKey = `${pctEncode(opts.apiSecret)}&${pctEncode(opts.accessTokenSecret ?? "")}`;
 	oauthParams.oauth_signature = crypto
 		.createHmac("sha1", signingKey)
 		.update(baseString)
@@ -511,11 +515,196 @@ async function runCheck() {
 	}
 }
 
+function xPendingPath() {
+	return path.join(path.dirname(socialEnvPath()), ".x-oauth-pending.json");
+}
+
+async function exchangeXAccessToken({ apiKey, apiSecret, requestToken, requestTokenSecret, verifier }) {
+	const url = "https://api.x.com/oauth/access_token";
+	const auth = buildOAuth1Header({
+		method: "POST",
+		url,
+		apiKey,
+		apiSecret,
+		accessToken: requestToken,
+		accessTokenSecret: requestTokenSecret,
+		extraOAuthParams: { oauth_verifier: verifier },
+	});
+	const res = await fetch(url, { method: "POST", headers: { Authorization: auth } });
+	const raw = await res.text();
+	if (!res.ok) {
+		throw new Error(`X oauth/access_token failed (${res.status}): ${raw}`);
+	}
+	const params = new URLSearchParams(raw);
+	const accessToken = params.get("oauth_token");
+	const accessTokenSecret = params.get("oauth_token_secret");
+	if (!accessToken || !accessTokenSecret) {
+		throw new Error("X oauth/access_token response missing tokens");
+	}
+	saveSocialEnv({
+		X_ACCESS_TOKEN: accessToken,
+		X_ACCESS_TOKEN_SECRET: accessTokenSecret,
+	});
+	const env = loadSocialEnv();
+	const meRes = await xFetch("https://api.x.com/2/users/me", { env });
+	const meJson = await meRes.json().catch(() => ({}));
+	console.log(JSON.stringify({
+		ok: meRes.ok && Boolean(meJson.data),
+		username: meJson.data?.username || params.get("screen_name") || null,
+		name: meJson.data?.name || null,
+		userId: meJson.data?.id || params.get("user_id") || null,
+		envPath: socialEnvPath(),
+	}, null, 2));
+}
+
+async function runXAuth({ oob = false, initOnly = false, pin = null, noOpen = false, port = 8789 } = {}) {
+	const env = loadSocialEnv();
+	const { X_API_KEY, X_API_SECRET } = env;
+	if (!X_API_KEY || !X_API_SECRET) {
+		throw new Error(`Missing X_API_KEY or X_API_SECRET in ${socialEnvPath()}`);
+	}
+
+	const pendingFile = xPendingPath();
+	if (pin) {
+		if (!fs.existsSync(pendingFile)) {
+			throw new Error(`No pending X OAuth request found at ${pendingFile} — run: node scripts/social-auth.mjs x --oob --init`);
+		}
+		const pending = JSON.parse(fs.readFileSync(pendingFile, "utf8"));
+		try {
+			await exchangeXAccessToken({
+				apiKey: X_API_KEY,
+				apiSecret: X_API_SECRET,
+				requestToken: pending.oauth_token,
+				requestTokenSecret: pending.oauth_token_secret,
+				verifier: String(pin).trim(),
+			});
+		} finally {
+			try {
+				fs.unlinkSync(pendingFile);
+			} catch {}
+		}
+		return;
+	}
+
+	const callback = oob || initOnly ? "oob" : `http://127.0.0.1:${port}/callback`;
+	const reqUrl = "https://api.x.com/oauth/request_token";
+	const reqAuth = buildOAuth1Header({
+		method: "POST",
+		url: reqUrl,
+		apiKey: X_API_KEY,
+		apiSecret: X_API_SECRET,
+		extraOAuthParams: { oauth_callback: callback },
+	});
+	const reqRes = await fetch(reqUrl, { method: "POST", headers: { Authorization: reqAuth } });
+	const reqRaw = await reqRes.text();
+	if (!reqRes.ok) {
+		throw new Error(`X oauth/request_token failed (${reqRes.status}): ${reqRaw}`);
+	}
+	const reqParams = new URLSearchParams(reqRaw);
+	const requestToken = reqParams.get("oauth_token");
+	const requestTokenSecret = reqParams.get("oauth_token_secret");
+	if (!requestToken || !requestTokenSecret) {
+		throw new Error("X oauth/request_token response missing tokens");
+	}
+	const authUrl = `https://api.x.com/oauth/authorize?oauth_token=${encodeURIComponent(requestToken)}`;
+
+	if (initOnly) {
+		fs.mkdirSync(path.dirname(pendingFile), { recursive: true, mode: 0o700 });
+		fs.writeFileSync(
+			pendingFile,
+			JSON.stringify({ oauth_token: requestToken, oauth_token_secret: requestTokenSecret, createdAt: new Date().toISOString() }),
+			{ mode: 0o600 },
+		);
+		fs.chmodSync(pendingFile, 0o600);
+		console.log(`AUTH_URL=${authUrl}`);
+		if (!noOpen) openBrowser(authUrl);
+		return;
+	}
+
+	if (oob) {
+		console.log(`AUTH_URL=${authUrl}`);
+		if (!noOpen) openBrowser(authUrl);
+		const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+		const enteredPin = (await rl.question("Enter the PIN displayed by X: ")).trim();
+		rl.close();
+		if (!enteredPin) throw new Error("Empty PIN");
+		await exchangeXAccessToken({
+			apiKey: X_API_KEY,
+			apiSecret: X_API_SECRET,
+			requestToken,
+			requestTokenSecret,
+			verifier: enteredPin,
+		});
+		return;
+	}
+
+	const verifier = await new Promise((resolve, reject) => {
+		const server = http.createServer((req, res) => {
+			const cbUrl = new URL(req.url || "/", `http://127.0.0.1:${port}`);
+			if (cbUrl.pathname !== "/callback") {
+				res.writeHead(404);
+				res.end("Not found");
+				return;
+			}
+			const gotToken = cbUrl.searchParams.get("oauth_token");
+			const gotVerifier = cbUrl.searchParams.get("oauth_verifier");
+			const denied = cbUrl.searchParams.get("denied");
+			if (denied) {
+				res.writeHead(400, { "Content-Type": "text/plain" });
+				res.end("X authorization denied.");
+				server.close();
+				reject(new Error("X authorization denied"));
+				return;
+			}
+			if (gotToken !== requestToken || !gotVerifier) {
+				res.writeHead(400, { "Content-Type": "text/plain" });
+				res.end("Invalid X OAuth callback parameters.");
+				server.close();
+				reject(new Error("Invalid X OAuth callback parameters"));
+				return;
+			}
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+			res.end("<html><body><h3>X authorized for Pine Releases.</h3><p>You can close this tab.</p></body></html>");
+			server.close();
+			resolve(gotVerifier);
+		});
+		server.on("error", reject);
+		server.listen(port, "127.0.0.1", () => {
+			console.log(`AUTH_URL=${authUrl}`);
+			console.log(`Listening on ${callback} ...`);
+			if (!noOpen) openBrowser(authUrl);
+		});
+		setTimeout(() => {
+			server.close();
+			reject(new Error("Timed out waiting for X OAuth callback (180s)"));
+		}, 180_000).unref();
+	});
+
+	await exchangeXAccessToken({
+		apiKey: X_API_KEY,
+		apiSecret: X_API_SECRET,
+		requestToken,
+		requestTokenSecret,
+		verifier: String(verifier),
+	});
+}
+
 async function main() {
 	const args = process.argv.slice(2);
 	const cmd = args[0] || "check";
 	if (cmd === "check") {
 		await runCheck();
+		return;
+	}
+	if (cmd === "x") {
+		const oob = args.includes("--oob");
+		const initOnly = args.includes("--init");
+		const noOpen = args.includes("--no-open");
+		const portIdx = args.indexOf("--port");
+		const port = portIdx >= 0 ? Number(args[portIdx + 1]) : 8789;
+		const pinIdx = args.indexOf("--pin");
+		const pin = pinIdx >= 0 ? args[pinIdx + 1] : null;
+		await runXAuth({ oob, initOnly, pin, noOpen, port });
 		return;
 	}
 	if (cmd === "linkedin") {
@@ -534,7 +723,7 @@ async function main() {
 		await runLinkedinRefresh();
 		return;
 	}
-	console.error("Usage: node scripts/social-auth.mjs <check|linkedin|refresh> [--org <id>] [--personal] [--no-open] [--port 8789]");
+	console.error("Usage: node scripts/social-auth.mjs <check|x|linkedin|refresh> [--oob [--init]] [--pin <code>] [--org <id>] [--personal] [--no-open] [--port 8789]");
 	process.exit(2);
 }
 
