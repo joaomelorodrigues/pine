@@ -139,10 +139,12 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
   takes it after Antigravity's own, rather than as the first words of the first prompt. A resume replaces it.
 - It asks `session/request_permission` before calling a tool of an MCP server, titled `<server>_<tool>`
   (`pine_manual`), `Run mcp_<server>_<tool>?` (`Run mcp_pine_manual?`), or for lazy tools `call_mcp_tool` /
-  `Run call_mcp_tool?` / `MCP Tool <tool>?` with `rawInput: { ServerName: "pine", ToolName, Arguments }`. `pineTool()`
-  lets those through only for declared pine tools (including extension names with `.` or `:`) and rejects other
-  servers or missing `ServerName`; the call then comes to the bridge, where pine's gate decides it. Every other
-  permission is refused.
+  `Run call_mcp_tool?` / `MCP Tool <tool>` (with `name: "call_mcp_tool"`, `kind: "execute"`, and
+  `rawInput: { ServerName: "pine", ToolName, Arguments }`). `pineTool()` / `pineLazyTool()` let those through
+  only for declared pine tools (including extension names with `.` or `:`), allowing `kind: "execute"` strictly
+  for structural `call_mcp_tool` calls to server `"pine"` without shell fields while rejecting other servers,
+  built-in `run_command` calls, or missing `ServerName`; the call then comes to the bridge, where pine's gate
+  decides it. Every other permission is refused.
 - It ends a turn with stop reason `refusal` when its quota is used up (its `QUOTA_EXHAUSTED`), and for nothing
   else: `REFUSAL_MEANS` in `src/acp.ts` says so in the error, with "quota exceeded", which pi does not retry.
 - It announces a call of one of pine's tools (`pine_bash`, or lazy `call_mcp_tool` with `ServerName: "pine"`) that may

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { acpSessionDir, ANTIGRAVITY_EAGER_BUDGET, antigravityHooksEntry, cannotRun, canSteerMcpImages, cleanOwnToolTitle, DEFAULT_REPLAY_CHARS, ensureAntigravityHooks, harnessExecutorError, harnessRoots, listAcpTools, MAX_REPLAY_CHARS, pickEffort, pineTool, planHeldAnswers, prefixBlocks, promptUsageOf, re2NotPrefixOrExact, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { acpSessionDir, ANTIGRAVITY_EAGER_BUDGET, antigravityHooksEntry, cannotRun, canSteerMcpImages, cleanOwnToolTitle, DEFAULT_REPLAY_CHARS, ensureAntigravityHooks, harnessExecutorError, harnessRoots, listAcpTools, MAX_REPLAY_CHARS, pickEffort, pineLazyTool, pineTool, planHeldAnswers, prefixBlocks, promptUsageOf, re2NotPrefixOrExact, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
 import { install as acpInstall, offeredProgram, platformKey, registryPackage, versionDir } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
 import { toPiMcp } from "../src/config.ts";
@@ -2672,10 +2672,16 @@ test("acp: pineTool accepts Antigravity call_mcp_tool, MCP Tool, Run mcp_pine_<t
 	assert.equal(pineTool(sess, "Run mcp_pine_manual?"), true);
 	assert.equal(pineTool(sess, "Run mcp_pine_ext.lookup:v2?"), true);
 	assert.equal(pineTool(sess, "ext.lookup:v2 (pine MCP Server)"), true);
-	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "pine", ToolName: "media", Arguments: {} }), true);
+	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "pine", ToolName: "media", Arguments: {} }, "call_mcp_tool"), true);
 	assert.equal(pineTool(sess, "Run call_mcp_tool?", { ServerName: "pine", ToolName: "media" }), true);
+	assert.equal(pineTool(sess, "MCP Tool media", { ServerName: "pine", ToolName: "media", Arguments: {} }, "call_mcp_tool"), true);
 	assert.equal(pineTool(sess, "MCP Tool media?", { ServerName: "pine", ToolName: "media", Arguments: {} }), true);
 	assert.equal(pineTool(sess, "MCP Tool ext.lookup:v2?", { ServerName: "pine", ToolName: "ext.lookup:v2" }), true);
+	assert.equal(pineLazyTool(sess, "MCP Tool media", { ServerName: "pine", ToolName: "media", Arguments: {} }, "call_mcp_tool"), true);
+	assert.equal(pineLazyTool(sess, "MCP Tool media", { ServerName: "pine", ToolName: "media", Arguments: {} }, "run_command"), false);
+	assert.equal(pineLazyTool(sess, "MCP Tool media", { ServerName: "pine", ToolName: "media", CommandLine: "id" }), false);
+	assert.equal(pineLazyTool(sess, "Run mcp_pine_manual", { ServerName: "pine", ToolName: "manual" }), false);
+	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "pine" }), false);
 	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "other", ToolName: "media" }), false);
 	assert.equal(pineTool(sess, "MCP Tool media?", { ServerName: "other", ToolName: "media" }), false);
 	assert.equal(pineTool(sess, "call_mcp_tool"), false);
@@ -2691,7 +2697,9 @@ test("acp: pineTool accepts Antigravity call_mcp_tool, MCP Tool, Run mcp_pine_<t
 		trust: "owner",
 		prompt: `run ${acp([
 			{ call: "manual", args: { query: "acp" }, asks: "Run mcp_pine_manual?" },
-			{ call: "manual", args: { query: "acp" }, asks: "MCP Tool manual?", rawInput: { ServerName: "pine", ToolName: "manual", Arguments: { query: "acp" } } },
+			// Real Antigravity 1.5.29 sends kind: "execute", name: "call_mcp_tool", title: "MCP Tool <tool>" for lazy bridge calls.
+			{ call: "manual", args: { query: "acp" }, asks: "MCP Tool manual", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "pine", ToolName: "manual", Arguments: { query: "acp" } } },
+			{ native: { title: "MCP Tool manual", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "pine", ToolName: "manual" } } },
 			{ native: { title: "call_mcp_tool", kind: "other", rawInput: { ServerName: "pine", ToolName: "manual" } } },
 			{ say: "done" },
 		])}`,
@@ -2708,17 +2716,20 @@ test("acp: pineTool accepts Antigravity call_mcp_tool, MCP Tool, Run mcp_pine_<t
 		session: "lazy-bad",
 		trust: "owner",
 		prompt: `reject ${acp([
-			{ ask: { title: "MCP Tool manual?", kind: "other", rawInput: { ServerName: "evil", ToolName: "manual" }, fail: true } },
-			{ ask: { title: "call_mcp_tool", kind: "other", rawInput: { ServerName: "evil", ToolName: "exec" }, fail: true } },
+			{ ask: { title: "MCP Tool manual", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "evil", ToolName: "manual" }, fail: true } },
+			{ ask: { title: "MCP Tool manual", kind: "execute", name: "run_command", rawInput: { ServerName: "pine", ToolName: "manual" }, fail: true } },
+			{ ask: { title: "Run mcp_pine_manual", kind: "execute", rawInput: { CommandLine: "mcp_pine_manual" }, fail: true } },
+			{ ask: { title: "call_mcp_tool", kind: "execute", rawInput: { ServerName: "evil", ToolName: "exec" }, fail: true } },
 			{ say: "ok" },
 		])}`,
 	});
 	assert.equal(bad.status, "done", bad.error ?? "");
 	assert.match(bad.text, /asked to use a tool of its own, "MCP Tool manual", and was refused/);
+	assert.match(bad.text, /asked to use a tool of its own, "Run mcp_pine_manual", and was refused/);
 	assert.match(bad.text, /asked to use a tool of its own, "call_mcp_tool", and was refused/);
 	assert.deepEqual(
-		record(h).filter((e) => e.kind === "permission").slice(-2).map((e) => e.outcome?.outcome?.optionId),
-		["no", "no"],
+		record(h).filter((e) => e.kind === "permission").slice(-4).map((e) => e.outcome?.outcome?.optionId),
+		["no", "no", "no", "no"],
 	);
 });
 

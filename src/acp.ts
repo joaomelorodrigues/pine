@@ -482,7 +482,7 @@ interface Sess {
 	/** Bounded wait for a cancelled `session/prompt` RPC to settle so a hung harness cannot deadlock the next turn. */
 	cancelTimer?: NodeJS.Timeout;
 	/** Tool calls of the program's own it announced, with how many of pine's had been made by then. */
-	own: Map<string, { title: string; kind?: string; bridged: number; refused?: boolean; rawInput?: unknown }>;
+	own: Map<string, { title: string; kind?: string; name?: string; bridged: number; refused?: boolean; rawInput?: unknown }>;
 	bridged: number;
 	model?: string;
 	effort?: string;
@@ -1711,16 +1711,21 @@ export class AcpHost {
 		if (method === "session/request_permission") {
 			const options: any[] = Array.isArray(params?.options) ? params.options : [];
 			const kind = String(params?.toolCall?.kind ?? "");
-			const blockedBuiltin = ["execute", "fetch", "edit", "delete", "move"].includes(kind);
 			const id = params?.toolCall?.toolCallId;
 			const announced = sess && typeof id === "string" && id ? sess.own.get(id) : undefined;
 			const rawInput = params?.toolCall?.rawInput ?? announced?.rawInput;
-			if (announced && announced.rawInput === undefined && params?.toolCall?.rawInput !== undefined) announced.rawInput = params.toolCall.rawInput;
+			const callName = (typeof params?.toolCall?.name === "string" && params.toolCall.name ? params.toolCall.name : undefined) ?? announced?.name;
+			if (announced) {
+				if (announced.rawInput === undefined && params?.toolCall?.rawInput !== undefined) announced.rawInput = params.toolCall.rawInput;
+				if (announced.name === undefined && callName !== undefined) announced.name = callName;
+			}
 			// A program that asks before it calls a tool of an MCP server (Antigravity: "pine_manual", "Run mcp_pine_manual?",
-			// or lazy "call_mcp_tool" / "MCP Tool <tool>?" with ServerName: "pine") is let through when the tool is one of pine's
-			// and not a built-in exec/fetch/edit kind: the call comes to the bridge, and pine's gate decides it there.
-			// Never select `allow_always` — always grant one-shot `allow_once` only.
-			if (sess && !blockedBuiltin && pineTool(sess, params?.toolCall?.title, rawInput)) {
+			// or lazy "call_mcp_tool" / "MCP Tool <tool>" with ServerName: "pine", which Antigravity sends with kind "execute")
+			// is let through when the tool is one of pine's and not a built-in exec/fetch/edit kind: the call comes to the bridge,
+			// and pine's gate decides it there. Never select `allow_always` — always grant one-shot `allow_once` only.
+			const lazyPine = Boolean(sess && kind === "execute" && pineLazyTool(sess, params?.toolCall?.title, rawInput, callName));
+			const blockedBuiltin = !lazyPine && ["execute", "fetch", "edit", "delete", "move"].includes(kind);
+			if (sess && !blockedBuiltin && pineTool(sess, params?.toolCall?.title, rawInput, callName)) {
 				const yes = options.find((o) => o?.kind === "allow_once");
 				return { outcome: yes ? { outcome: "selected", optionId: yes.optionId } : { outcome: "cancelled" } };
 			}
@@ -1761,13 +1766,21 @@ export class AcpHost {
 				this.takeOptions(sess, u.configOptions);
 				break;
 			case "tool_call":
-				if (typeof u.toolCallId === "string") sess.own.set(u.toolCallId, { title: String(u.title ?? "a tool"), kind: u.kind, bridged: sess.bridged, ...(u.rawInput !== undefined ? { rawInput: u.rawInput } : {}) });
+				if (typeof u.toolCallId === "string")
+					sess.own.set(u.toolCallId, {
+						title: String(u.title ?? "a tool"),
+						kind: u.kind,
+						bridged: sess.bridged,
+						...(typeof u.name === "string" && u.name ? { name: u.name } : {}),
+						...(u.rawInput !== undefined ? { rawInput: u.rawInput } : {}),
+					});
 				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status);
 				break;
 			case "tool_call_update":
 				if (typeof u.toolCallId === "string") {
 					const announced = sess.own.get(u.toolCallId);
 					if (announced) {
+						if (announced.name === undefined && typeof u.name === "string" && u.name) announced.name = u.name;
 						if (announced.rawInput === undefined && u.rawInput !== undefined) announced.rawInput = u.rawInput;
 						if (u.status === "in_progress") announced.refused = false;
 					}
@@ -1792,9 +1805,11 @@ export class AcpHost {
 		// Only a refused call that actually failed without running ran nothing; if a harness ignored the refusal and ran it, still note and taint.
 		if (t.refused && status === "failed") return;
 		// One of pine's tools that never reached the bridge (the step ended at another call, the program failed it on
-		// its side) ran nothing: it is no tool of its own. Built-in exec/fetch kinds cannot bypass tainting by title.
-		const riskyKind = ["execute", "fetch"].includes(String(t.kind));
-		if (sess.bridged === t.bridged && (riskyKind || !pineTool(sess, t.title, t.rawInput))) this.noteOwn(sess, t.title, t.kind, false);
+		// its side) ran nothing: it is no tool of its own. Built-in exec/fetch kinds cannot bypass tainting by title
+		// (Antigravity's lazy `call_mcp_tool` to `ServerName: "pine"` reports kind "execute" and is matched structurally).
+		const lazyPine = String(t.kind) === "execute" && pineLazyTool(sess, t.title, t.rawInput, t.name);
+		const riskyKind = !lazyPine && ["execute", "fetch"].includes(String(t.kind));
+		if (sess.bridged === t.bridged && (riskyKind || !pineTool(sess, t.title, t.rawInput, t.name))) this.noteOwn(sess, t.title, t.kind, false);
 	}
 
 	/**
@@ -2085,21 +2100,32 @@ const PINE_SERVER_TITLE_RE = /^([A-Za-z0-9_.:-]+) \(pine MCP Server\)$/;
 const LAZY_CALL_RE = /^(?:Run )?call_mcp_tool\??$/;
 const MCP_TOOL_TITLE_RE = /^MCP Tool ([A-Za-z0-9_.:-]+)\??$/;
 
-/** Whether a tool call a program announced is one of pine's, by the names programs give an MCP server's tools. */
-export function pineTool(sess: Pick<Sess, "tools">, title: unknown, rawInput?: unknown): boolean {
+/**
+ * Whether a tool call is Antigravity's lazy `call_mcp_tool` targeting a declared tool on pine's MCP
+ * bridge. Antigravity emits `kind: "execute"` for `call_mcp_tool` (unlike eager `mcp_pine_*` tools,
+ * which emit `kind: "other"`), so matching structurally on `ServerName: "pine"`, a declared
+ * `ToolName`, and (when present) `name: "call_mcp_tool"` lets pine's bridge handle it while still
+ * blocking built-in `execute` tools such as `run_command`.
+ */
+export function pineLazyTool(sess: Pick<Sess, "tools">, title: unknown, rawInput?: unknown, callName?: unknown): boolean {
 	if (typeof title !== "string") return false;
-	const has = (name: string) => sess.tools.some((t) => t.name === name);
-	const m = title.match(PINE_TOOL_TITLE_RE) ?? title.match(PINE_SERVER_TITLE_RE);
-	if (m) return has(m[1]);
+	if (callName !== undefined && callName !== "call_mcp_tool") return false;
 	const lazy = LAZY_CALL_RE.test(title);
 	const mcpTitle = title.match(MCP_TOOL_TITLE_RE);
-	if (lazy || mcpTitle) {
-		if (!isRecord(rawInput) || rawInput.ServerName !== "pine") return false;
-		if (mcpTitle && typeof rawInput.ToolName === "string" && rawInput.ToolName !== mcpTitle[1]) return false;
-		const named = typeof rawInput.ToolName === "string" ? rawInput.ToolName : mcpTitle?.[1];
-		return named ? has(named) : true;
-	}
-	return false;
+	if (!lazy && !mcpTitle) return false;
+	if (!isRecord(rawInput) || rawInput.ServerName !== "pine") return false;
+	if ("CommandLine" in rawInput || "command" in rawInput || "cmd" in rawInput) return false;
+	if (mcpTitle && typeof rawInput.ToolName === "string" && rawInput.ToolName !== mcpTitle[1]) return false;
+	const named = typeof rawInput.ToolName === "string" ? rawInput.ToolName : mcpTitle?.[1];
+	return typeof named === "string" && sess.tools.some((t) => t.name === named);
+}
+
+/** Whether a tool call a program announced is one of pine's, by the names programs give an MCP server's tools. */
+export function pineTool(sess: Pick<Sess, "tools">, title: unknown, rawInput?: unknown, callName?: unknown): boolean {
+	if (typeof title !== "string") return false;
+	const m = title.match(PINE_TOOL_TITLE_RE) ?? title.match(PINE_SERVER_TITLE_RE);
+	if (m) return sess.tools.some((t) => t.name === m[1]);
+	return pineLazyTool(sess, title, rawInput, callName);
 }
 
 /**
