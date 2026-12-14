@@ -265,8 +265,8 @@ html[data-translucent="true"] [data-slot="message-scroller-button"] {
 	background-color: var(--popover);
 }
 
-/* Keep overlapping avatars and their +N counter opaque over the circles behind them when --muted is thinned. */
-html[data-translucent="true"] [data-slot="avatar-group"] {
+/* Keep overlapping avatars, their +N counter, and the floating sticky user bubble opaque over content behind them when --muted is thinned. */
+html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky-user-bubble"]) {
 	--muted: var(--sunk);
 }
 
@@ -1194,7 +1194,61 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	background-color: color-mix(in srgb, var(--foreground) 8%, var(--sunk));
 }
 
+/* Sticky last owner message: GPU-only `opacity`/`translate3d` dock cross-fade driven by
+   `IntersectionObserver` in `sticky-user-turn.tsx`; `[data-sticky-docked]` fades the anchor
+   without altering `ChatScrollViewport` layout height. */
+[data-last-user-anchor] {
+	transition: opacity 150ms ease-out;
+}
+[data-last-user-anchor][data-sticky-docked] {
+	opacity: 0;
+	pointer-events: none;
+}
+[data-slot="sticky-user-turn"] [data-slot="sticky-user-turn-control"] {
+	opacity: 0;
+	transform: translate3d(0, -6px, 0);
+	visibility: hidden;
+	pointer-events: none;
+}
+[data-slot="sticky-user-turn"][data-armed] [data-slot="sticky-user-turn-control"] {
+	transition:
+		opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
+		transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+		visibility 0s 160ms;
+}
+[data-slot="sticky-user-turn"]:is([data-docked], [data-always-visible]) [data-slot="sticky-user-turn-control"] {
+	opacity: 1;
+	transform: translate3d(0, 0, 0);
+	visibility: visible;
+	pointer-events: auto;
+	transition-delay: 0s, 0s, 0s;
+}
+[data-slot="message-scroller"][data-pending-scroll] [data-slot="sticky-user-turn-control"] {
+	opacity: 0;
+	visibility: hidden;
+	pointer-events: none;
+	transition: none;
+}
+[data-sticky-scroll] {
+	height: calc(1lh + 1rem);
+}
+[data-slot="sticky-user-turn-control"][data-expanded] [data-sticky-scroll] {
+	height: auto;
+}
+[data-slot="sticky-user-text"][data-clamped] {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 1;
+	overflow: hidden;
+}
+[data-slot="sticky-user-turn-control"][data-expanded] [data-slot="sticky-user-text"][data-clamped] {
+	-webkit-line-clamp: unset;
+}
 @media (prefers-reduced-motion: reduce) {
+	[data-last-user-anchor],
+	[data-slot="sticky-user-turn-control"] {
+		transition: none;
+	}
 	[data-slot="pulse"], [data-slot="avatar-badge"][data-standing="working"],
 	[data-slot="spinner"], [data-slot="toast-icon"] .animate-spin,
 	[data-base-ui-portal] .data-open\:animate-in {

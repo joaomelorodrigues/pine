@@ -43,6 +43,7 @@ import { DesignChip, designTouchChipProps, sentDesignChipProps } from "@/compone
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
 import { StepsCapsule } from "@/components/steps-capsule";
+import { shouldShowStickyUserTurn, type StickyUserStatus, StickyUserTurn } from "@/components/sticky-user-turn";
 import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/components/selection-toolbar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
@@ -328,6 +329,124 @@ function SentReferenceChip({ reference, onOpen }: { reference: SentReference; on
 	);
 }
 
+/** Shared attachments/quotes/text renderer reused by `OwnerTurn` and `StickyUserOverlay`. */
+function OwnerTurnDetails({
+	text,
+	files,
+	images,
+	references,
+	onOpenReference,
+	designChips,
+	onOpenDesignChip,
+	quotes,
+	onQuote,
+	where,
+	compact,
+}: {
+	text?: string;
+	files?: string[];
+	images?: OwnerImage[];
+	references?: SentReference[];
+	onOpenReference?: (ref: SentReference) => void;
+	designChips?: SentDesignChip[];
+	onOpenDesignChip?: (chip: SentDesignChip) => void;
+	quotes?: SentQuote[];
+	onQuote?: (quote: SentQuote) => void;
+	where?: Where;
+	compact?: boolean;
+}) {
+	const body = text ?? "";
+	const imageSize = compact ? "xs" : undefined;
+	const hasRefsOrDesigns = Boolean(references?.length || designChips?.length);
+	let pinIdx = 0;
+	const quotesNode = quotes?.length ? (
+		quotes.some((q) => q.reply?.trim()) ? (
+			<div className={cn("flex flex-col gap-3", body.trim() && "mb-3")}>
+				{quotes.map((q, i) => (
+					<div key={i} data-slot="quote-with-reply" className="flex min-w-0 flex-col items-start gap-1">
+						<QuoteChip text={q.text} className="bg-background whitespace-normal" onOpen={onQuote && q.source ? () => onQuote(q) : undefined} />
+						{q.reply?.trim() ? (
+							<div data-slot="quote-reply-text" className="flex min-w-0 gap-1.5 self-stretch border-l-2 border-border pl-2">
+								<ReplyIcon className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
+								<span className="min-w-0 break-words">
+									<LinkedText text={q.reply.trim()} where={where} />
+								</span>
+							</div>
+						) : null}
+					</div>
+				))}
+			</div>
+		) : (
+			<div className={cn("flex flex-wrap gap-1.5 whitespace-normal", body.trim() && "mb-2")}>
+				{quotes.map((q, i) => (
+					<QuoteChip key={i} text={q.text} className="bg-background" onOpen={onQuote && q.source ? () => onQuote(q) : undefined} />
+				))}
+			</div>
+		)
+	) : null;
+
+	return (
+		<>
+			{images?.length === 1 && !compact ? (
+				<ImageAttachment src={images[0].url} alt={images[0].name} />
+			) : images?.length ? (
+				<AttachmentGroup className="max-w-full">
+					{images.map((img, i) => (
+						<ImageAttachment key={`${img.url}:${i}`} src={img.url} alt={img.name} size={imageSize} />
+					))}
+				</AttachmentGroup>
+			) : null}
+			{files?.length === 1 && !compact ? (
+				<FileAttachment name={files[0]} />
+			) : files?.length ? (
+				<AttachmentGroup className="max-w-full" tabIndex={0} role="group" aria-label="Attached files">
+					{files.map((f) => (
+						<FileAttachment key={f} name={f} />
+					))}
+				</AttachmentGroup>
+			) : null}
+			{hasRefsOrDesigns ? (
+				<AttachmentGroup
+					className={cn("max-w-full snap-none focus-within:mask-none", !compact && "justify-end-safe")}
+					role="group"
+					aria-label="Referenced conversations and designs"
+					onFocus={(event) => event.target.closest("[data-slot=conversation-chip],[data-slot=design-chip]")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
+				>
+					{references?.map((ref) => (
+						<SentReferenceChip key={`${ref.agent}:${ref.session}`} reference={ref} onOpen={onOpenReference} />
+					))}
+					{designChips?.map((chip, i) => {
+						const index = chip.kind === "pin" ? pinIdx++ : undefined;
+						return (
+							<DesignChip
+								key={`${chip.kind}:${chip.workspace ?? ""}:${chip.file}:${chip.pinId ?? i}`}
+								agent={where?.agent ?? ""}
+								{...sentDesignChipProps(chip, { index })}
+								onOpen={onOpenDesignChip ? () => onOpenDesignChip(chip) : undefined}
+							/>
+						);
+					})}
+				</AttachmentGroup>
+			) : null}
+			{body.trim() || quotesNode ? (
+				compact ? (
+					<div className="min-w-0 wrap-break-word whitespace-pre-wrap select-text [&_a]:wrap-anywhere">
+						{quotesNode}
+						{body.trim() ? <LinkedText text={body} where={where} /> : null}
+					</div>
+				) : (
+					<Bubble align="end" variant="muted">
+						<BubbleContent className="whitespace-pre-wrap select-text">
+							{quotesNode}
+							<LinkedText text={body} where={where} />
+						</BubbleContent>
+					</Bubble>
+				)
+			) : null}
+		</>
+	);
+}
+
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
 export function OwnerTurn({ text, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	if (skeleton)
@@ -338,85 +457,11 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 				</MessageContent>
 			</Message>
 		);
-	const body = text ?? "";
-	const hasRefsOrDesigns = Boolean(references?.length || designChips?.length);
-	let pinIdx = 0;
 	return (
 		<Message align="end" data-item="user" data-from={from} data-quote-task={quoteTask} data-quote-part={quoteTask === undefined ? undefined : "prompt"} onContextMenu={menu ? (e) => (e.preventDefault(), menu()) : undefined}>
 			<MessageContent>
 				{from ? <MessageHeader>{from}</MessageHeader> : null}
-				{images?.length === 1 ? (
-					<ImageAttachment src={images[0].url} alt={images[0].name} />
-				) : images?.length ? (
-					<AttachmentGroup className="max-w-full">
-						{images.map((img, i) => (
-							<ImageAttachment key={`${img.url}:${i}`} src={img.url} alt={img.name} />
-						))}
-					</AttachmentGroup>
-				) : null}
-				{files?.length === 1 ? (
-					<FileAttachment name={files[0]} />
-				) : files?.length ? (
-					<AttachmentGroup className="max-w-full" tabIndex={0} role="group" aria-label="Attached files">
-						{files.map((f) => (
-							<FileAttachment key={f} name={f} />
-						))}
-					</AttachmentGroup>
-				) : null}
-				{hasRefsOrDesigns ? (
-					<AttachmentGroup
-						className="max-w-full snap-none justify-end-safe focus-within:mask-none"
-						role="group"
-						aria-label="Referenced conversations and designs"
-						onFocus={(event) => event.target.closest("[data-slot=conversation-chip],[data-slot=design-chip]")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
-					>
-						{references?.map((ref) => (
-							<SentReferenceChip key={`${ref.agent}:${ref.session}`} reference={ref} onOpen={onOpenReference} />
-						))}
-						{designChips?.map((chip, i) => {
-							const index = chip.kind === "pin" ? pinIdx++ : undefined;
-							return (
-								<DesignChip
-									key={`${chip.kind}:${chip.workspace ?? ""}:${chip.file}:${chip.pinId ?? i}`}
-									agent={where?.agent ?? ""}
-									{...sentDesignChipProps(chip, { index })}
-									onOpen={onOpenDesignChip ? () => onOpenDesignChip(chip) : undefined}
-								/>
-							);
-						})}
-					</AttachmentGroup>
-				) : null}
-				{/* Files or references sent without a word: no empty bubble under them. */}
-				{body.trim() || quotes?.length ? (
-					<Bubble align="end" variant="muted">
-						<BubbleContent className="whitespace-pre-wrap select-text">
-							{quotes?.length && quotes.some((q) => q.reply?.trim()) ? (
-								<div className={cn("flex flex-col gap-3", body.trim() && "mb-3")}>
-									{quotes.map((q, i) => (
-										<div key={i} data-slot="quote-with-reply" className="flex min-w-0 flex-col items-start gap-1">
-											<QuoteChip text={q.text} className="bg-background whitespace-normal" onOpen={onQuote && q.source ? () => onQuote(q) : undefined} />
-											{q.reply?.trim() ? (
-												<div data-slot="quote-reply-text" className="flex min-w-0 gap-1.5 self-stretch border-l-2 border-border pl-2">
-													<ReplyIcon className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
-													<span className="min-w-0 break-words">
-														<LinkedText text={q.reply.trim()} where={where} />
-													</span>
-												</div>
-											) : null}
-										</div>
-									))}
-								</div>
-							) : quotes?.length ? (
-								<div className={cn("flex flex-wrap gap-1.5 whitespace-normal", body.trim() && "mb-2")}>
-									{quotes.map((q, i) => (
-										<QuoteChip key={i} text={q.text} className="bg-background" onOpen={onQuote && q.source ? () => onQuote(q) : undefined} />
-									))}
-								</div>
-							) : null}
-							<LinkedText text={body} where={where} />
-						</BubbleContent>
-					</Bubble>
-				) : null}
+				<OwnerTurnDetails text={text} files={files} images={images} references={references} onOpenReference={onOpenReference} designChips={designChips} onOpenDesignChip={onOpenDesignChip} quotes={quotes} onQuote={onQuote} where={where} />
 				{footer ? <MessageFooter>{footer}</MessageFooter> : null}
 				{actions ? (
 					<MessageFooter data-part="actions" className="gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
@@ -1139,11 +1184,11 @@ const ZERO_VERSION = () => 0;
  * updates in place instead of unmounting and remounting the DOM (preserving selection, `<details>`,
  * Mermaid diagrams, and scroll layout with zero flash).
  */
-const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, openQuestions, answer, answerV, absorbed }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean }) {
+const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, stickyAnchor, openQuestions, answer, answerV, absorbed }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean }) {
 	useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
 	if (item.t === "approval" && item.state === "open" && isPick(item.req)) return null;
 	return (
-		<ChatScrollItem messageId={String(item.id)}>
+		<ChatScrollItem messageId={String(item.id)} data-last-user-anchor={stickyAnchor ? "" : undefined}>
 			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} />
 		</ChatScrollItem>
 	);
@@ -1935,6 +1980,64 @@ function PromptJump({ targetId, ready, root, done }: { targetId?: number; ready:
 	return null;
 }
 
+/** Wires `StickyUserTurn` into `ChatScrollProvider` + live transcript chips/lightbox actions. */
+function StickyUserOverlay({
+	anchorId,
+	item,
+	tab,
+	root,
+	status,
+}: {
+	anchorId: number;
+	item: Extract<Item, { t: "user" }>;
+	tab: Tab;
+	root: RefObject<HTMLElement | null>;
+	status?: StickyUserStatus;
+}) {
+	const { scrollToMessage } = useChatScroll();
+	const onJump = () => {
+		const id = String(anchorId);
+		scrollToMessage(id, { align: "start", behavior: "smooth" });
+		const el = root.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+		if (el) flash(el);
+	};
+	const where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined };
+	const onQuote = tab.kind === "chat" ? (q: SentQuote) => q.source && store.showQuote(tab.key, q.source) : undefined;
+	const onOpenDesignChip = tab.kind === "chat" ? (chip: SentDesignChip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined;
+	const hasRichDetails = Boolean(status || item.images?.length || item.files?.length || item.references?.length || item.designChips?.length || item.quotes?.length);
+	return (
+		<LightboxGroupProvider groupId={`sticky:${anchorId}`}>
+			<StickyUserTurn
+				text={item.text}
+				images={item.images}
+				files={item.files}
+				references={item.references}
+				quotes={item.quotes}
+				status={status}
+				where={where}
+				details={
+					hasRichDetails ? (
+						<OwnerTurnDetails
+							compact
+							text={item.text}
+							files={item.files}
+							images={item.images}
+							references={item.references}
+							onOpenReference={(r) => void store.openTab(r.agent, r.session)}
+							designChips={item.designChips}
+							onOpenDesignChip={onOpenDesignChip}
+							quotes={item.quotes}
+							onQuote={onQuote}
+							where={where}
+						/>
+					) : undefined
+				}
+				onJump={onJump}
+			/>
+		</LightboxGroupProvider>
+	);
+}
+
 /** Quiet worktree/repo nudge strip above the composer; subscribes to `store` so the Settings toggle applies immediately. */
 function WorktreeNudgeSlot({ tab }: { tab: Tab }) {
 	useModel(store);
@@ -2067,6 +2170,30 @@ export function Conversation({ tab }: { tab: Tab }) {
 	}
 	const visibleItems = visibleStart === 0 ? tab.items : tab.items.slice(visibleStart);
 	const firstPrompt = chat ? tab.items.find((it): it is Extract<Item, { t: "user" }> => it.t === "user") : undefined;
+	const lastOwnerItem = chat && !checkpointIsAnswer && owner >= 0 ? (tab.items[owner] as Extract<Item, { t: "user" }>) : undefined;
+	const stickyConv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
+	const convHeadShowsPrompt = Boolean(chat && !stickyConv?.name && !stickyConv?.branch?.from && !setupTab && firstPrompt?.text?.split(/\r?\n/).some((l) => l.trim()));
+	const stickyStatus: StickyUserStatus | undefined = lastOwnerItem?.steer
+		? lastOwnerItem.steer.read
+			? "read"
+			: "steered"
+		: lastOwnerItem && (typeof lastOwnerItem.waits === "number" || (lastOwnerItem.task !== undefined && tab.queued.has(lastOwnerItem.task)))
+			? "queued"
+			: undefined;
+	const showStickyUser = Boolean(
+		lastOwnerItem &&
+			owner >= visibleStart &&
+			shouldShowStickyUserTurn({
+				text: lastOwnerItem.text,
+				images: lastOwnerItem.images,
+				files: lastOwnerItem.files,
+				references: lastOwnerItem.references,
+				quotes: lastOwnerItem.quotes,
+				status: stickyStatus,
+				isFirstPrompt: lastOwnerItem.id === firstPrompt?.id,
+				convHeadShowsPrompt,
+			}),
+	);
 	const [jumpPromptId, setJumpPromptId] = useState<number | undefined>();
 	const jumpToFirstPrompt = firstPrompt && loaded ? () => {
 		setShownCount(Infinity);
@@ -2157,6 +2284,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 													tab={tab}
 													live={isLive}
 													last={isLast}
+													stickyAnchor={showStickyUser && i === owner}
 													openQuestions={openQ}
 													answer={match?.answer}
 													answerV={match?.answer.v}
@@ -2168,6 +2296,16 @@ export function Conversation({ tab }: { tab: Tab }) {
 								)}
 							</ChatScrollContent>
 						</ChatScrollViewport>
+						{showStickyUser && lastOwnerItem ? (
+							<StickyUserOverlay
+								key={lastOwnerItem.id}
+								anchorId={lastOwnerItem.id}
+								item={lastOwnerItem}
+								tab={tab}
+								root={scroller}
+								status={stickyStatus}
+							/>
+						) : null}
 						<ChatScrollButton />
 					</ChatScrollArea>
 					</LightboxGalleryProvider>
