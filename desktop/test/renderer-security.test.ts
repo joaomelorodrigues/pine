@@ -106,6 +106,11 @@ test("CSP and Electron webPreferences isolate renderer and sandbox view frames",
 	assert.match(design, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "design iframe must be sandboxed with allow-scripts only");
 	assert.doesNotMatch(design, /sandbox="[^"]*allow-same-origin/, "design iframe must never allow-same-origin");
 	assert.doesNotMatch(design, /<iframe[\s\S]*?src="design\.html"[\s\S]*?allow=/, "design iframe must not delegate browser features");
+
+	const designChip = fs.readFileSync(path.join(root, "src/components/design-chip.tsx"), "utf8");
+	assert.match(designChip, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "design chip preview iframe must be sandboxed with allow-scripts only");
+	assert.doesNotMatch(designChip, /sandbox="[^"]*allow-same-origin/, "design chip preview iframe must never allow-same-origin");
+	assert.doesNotMatch(designChip, /<iframe[\s\S]*?src="design\.html"[\s\S]*?allow=/, "design chip preview iframe must not delegate browser features");
 });
 
 test("pagePermits allows only clipboard-sanitized-write and user-initiated fullscreen for the app main frame", () => {

@@ -311,16 +311,17 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
  * page may connect (a development server's socket for reloading); `script` adds to where scripts
  * come from (the nonce of the scripts a development server writes into the page).
  */
-export function pageCsp(opts: { media?: string[]; connect?: string[]; script?: string[]; frame?: string[] } = {}): string {
+export function pageCsp(opts: { media?: string[]; connect?: string[]; script?: string[]; style?: string[]; frame?: string[] } = {}): string {
 	const media = (opts.media ?? ["pine-media:"]).map((s) => ` ${s}`).join("");
 	const frame = opts.frame?.length ? opts.frame.join(" ") : "'none'";
 	const connect = (opts.connect ?? []).map((s) => ` ${s}`).join("");
 	const script = (opts.script ?? []).map((s) => ` ${s}`).join("");
+	const style = (opts.style ?? []).map((s) => ` ${s}`).join("");
 	return [
 		"default-src 'none'",
 		`script-src 'self'${script}`,
 		// The editor writes its styles into the page as it goes.
-		"style-src 'self' 'unsafe-inline'",
+		`style-src 'self' 'unsafe-inline'${style}`,
 		// No address on the web: a picture an answer points at is fetched by the daemon, on a click.
 		`img-src 'self' data: blob:${media}`,
 		`media-src 'self' blob:${media}`,

@@ -21,6 +21,7 @@ import {
 	type HtmlNode,
 	isDesignHtmlFile,
 	isDesignImageFile,
+	patchCssToken,
 	patchHtml,
 	selectorOf,
 } from "../../src/design.ts";
@@ -52,6 +53,8 @@ import {
 	arrayBufferToBase64,
 	basenameOf,
 	clearCachedWorkspaceView,
+	decodeBase64Text,
+	downloadBlob,
 	type BoxRect,
 	type FrameAnalysis,
 	type FrameBundle,
@@ -87,18 +90,6 @@ interface FrameConnection {
 	rendered?: { html: string; assets: FrameBundle["assets"] };
 	scripted?: boolean;
 	pinRects?: Record<string, BoxRect>;
-}
-
-function downloadBlob(blob: Blob, name: string) {
-	const url = URL.createObjectURL(blob);
-	try {
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = name;
-		a.click();
-	} finally {
-		URL.revokeObjectURL(url);
-	}
 }
 
 // Dirty flags for split imperative canvas painting (avoids touching frames/headers/pins on hover).
@@ -978,15 +969,47 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		[setCamera],
 	);
 
-	const panToFrame = useCallback(
+	const fitFrameOnCanvas = useCallback(
 		(file: string) => {
 			const el = canvasRef.current;
 			const frame = liveFramesRef.current.find((f) => f.file === file);
-			if (!el || !frame) return;
-			const z = cameraRef.current.zoom;
-			const x = Math.round(el.clientWidth / 2 - (frame.x + frame.width / 2) * z);
-			const y = Math.round(el.clientHeight / 2 - (frame.y + frame.height / 2) * z);
-			setCamera(z, { x, y });
+			if (!el || el.clientWidth < 40 || el.clientHeight < 40 || !frame) return;
+			autoFit.current = false;
+			const fit = fitCameraToRect(
+				{ width: el.clientWidth, height: el.clientHeight },
+				{ x: frame.x, y: frame.y, width: Math.max(100, frame.width), height: Math.max(100, frame.height) },
+				{ padLeft: 32, padRight: 32, padTop: 52, padBottom: 36, minZoom: MIN_ZOOM, maxZoom: 1, roundZoom: false },
+			);
+			setCamera(fit.zoom, { x: Math.round(fit.x), y: Math.round(fit.y) });
+		},
+		[setCamera],
+	);
+
+	const zoomToZone = useCallback(
+		(file: string, rect: BoxRect) => {
+			const el = canvasRef.current;
+			const frame = liveFramesRef.current.find((f) => f.file === file);
+			if (!el || el.clientWidth < 40 || el.clientHeight < 40 || !frame) return;
+			if (rect.width <= 0 || rect.height <= 0) return;
+			autoFit.current = false;
+			// Frame the target element with generous surrounding context, clamped inside its artboard.
+			const padX = Math.max(96, Math.min(240, rect.width * 0.5));
+			const padY = Math.max(72, Math.min(200, rect.height * 0.65));
+			const x0 = Math.max(0, rect.x - padX);
+			const y0 = Math.max(0, rect.y - padY);
+			const x1 = Math.min(frame.width, rect.x + rect.width + padX);
+			const y1 = Math.min(frame.height, rect.y + rect.height + padY);
+			const fit = fitCameraToRect(
+				{ width: el.clientWidth, height: el.clientHeight },
+				{
+					x: frame.x + x0,
+					y: frame.y + y0,
+					width: Math.max(40, x1 - x0),
+					height: Math.max(40, y1 - y0),
+				},
+				{ padLeft: 36, padRight: 36, padTop: 56, padBottom: 40, minZoom: MIN_ZOOM, maxZoom: Math.min(MAX_ZOOM, 1.8), roundZoom: false },
+			);
+			setCamera(fit.zoom, { x: Math.round(fit.x), y: Math.round(fit.y) });
 		},
 		[setCamera],
 	);
@@ -1005,17 +1028,70 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		return () => ro.disconnect();
 	}, [canvasEl, workspace?.slug, fitAllFrames, schedulePaint]);
 
-	// Jump to & pulse an element when clicked in Composer chips or Notes tab.
+	// Jump to & pulse a workspace, frame, or element when clicked in Composer chips, OwnerTurn, Notes tab, or assistant deliverables.
+	const handledFocusSeqRef = useRef(0);
+	const pendingZoneZoomRef = useRef<string | null>(null);
 	useEffect(() => {
 		const focus = tab.designFocus;
-		if (!focus || !workspace) return;
+		if (!focus || !workspace || focus.seq === handledFocusSeqRef.current) return;
+		if (focus.workspace && workspace.slug !== focus.workspace) return;
 		const targetFile = focus.file;
-		if (!targetFile || !frameMap.has(targetFile)) return;
-		panToFrame(targetFile);
-		if (focus.nodeId && focus.nodeId !== IMAGE_NODE_ID) {
-			sendToFrame(targetFile, { type: "select", nodeId: focus.nodeId, scroll: true });
+		if (focus.kind === "shared" || !targetFile || !frameMap.has(targetFile)) {
+			if (focus.kind === "shared" && targetFile && !Object.keys(bundlesRef.current).length && frames.some((f) => f.kind === "html")) {
+				return;
+			}
+			pendingZoneZoomRef.current = null;
+			handledFocusSeqRef.current = focus.seq;
+			clearSelection();
+			fitAllFrames(false);
+			if (focus.kind === "shared") {
+				const curBundles = bundlesRef.current;
+				const curActive = activeFileRef.current ?? frames[0]?.file;
+				if (targetFile && !(curActive && curBundles[curActive]?.assets[targetFile])) {
+					const ownerFrame = frames.find((f) => curBundles[f.file]?.assets[targetFile]);
+					if (ownerFrame) void store.updateDesign(tab, { open: true, activeFile: ownerFrame.file, selection: null });
+				}
+				setInspectorOpen(true);
+				setInspectorTab("tokens");
+			}
+			return;
 		}
-	}, [focusSeq, tab, workspace, frameMap, panToFrame, sendToFrame]);
+		const frame = frameMap.get(targetFile)!;
+		fitFrameOnCanvas(targetFile);
+		const wantsZone = Boolean((focus.nodeId && focus.nodeId !== IMAGE_NODE_ID) || focus.selector || focus.lines);
+		if (frame.kind !== "html" || !wantsZone) {
+			pendingZoneZoomRef.current = null;
+			handledFocusSeqRef.current = focus.seq;
+			clearSelection();
+			return;
+		}
+		const conn = portsRef.current.get(targetFile);
+		if (!conn?.ready || !conn.rendered) return;
+		const parsed = analysisByFile.get(targetFile)?.parsed;
+		let resolvedNodeId = focus.nodeId && focus.nodeId !== IMAGE_NODE_ID && (!parsed || parsed.byId.has(focus.nodeId))
+			? focus.nodeId
+			: undefined;
+		if (!resolvedNodeId && focus.lines && parsed) {
+			let best: HtmlNode | undefined;
+			for (const node of parsed.nodes) {
+				if (node.tag === "html" || node.tag === "head" || node.tag === "body" || node.tag === "style" || node.tag === "script") continue;
+				if (node.lineStart <= focus.lines.start && node.lineEnd >= focus.lines.end) {
+					if (!best || (node.lineEnd - node.lineStart) <= (best.lineEnd - best.lineStart)) best = node;
+				}
+			}
+			resolvedNodeId = best?.nodeId;
+		}
+		handledFocusSeqRef.current = focus.seq;
+		if (resolvedNodeId) {
+			pendingZoneZoomRef.current = targetFile;
+			sendToFrame(targetFile, { type: "select", nodeId: resolvedNodeId, scroll: true });
+		} else if (focus.selector) {
+			pendingZoneZoomRef.current = targetFile;
+			sendToFrame(targetFile, { type: "select-selector", selector: focus.selector, scroll: true });
+		} else {
+			pendingZoneZoomRef.current = null;
+		}
+	}, [focusSeq, tab, workspace, frames, frameMap, analysisByFile, bootTick, clearSelection, fitFrameOnCanvas, fitAllFrames, sendToFrame]);
 
 	// Persist HTML edits for a specific HTML frame (suppresses self-triggered hot-reload).
 	const commitHtml = useCallback(
@@ -1055,6 +1131,41 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		(file: string, op: DesignPatchOp) => {
 			const cur = bundlesRef.current[file];
 			if (!cur) return;
+			// External linked stylesheet token edit (e.g. `tokens.css`): patch the CSS file and broadcast live to all frames that link it.
+			if (op.op === "setToken" && op.file && cur.assets[op.file]) {
+				const cssFile = op.file;
+				const ws = workspaceRef.current;
+				if (!ws) return;
+				const patched = patchCssToken(decodeBase64Text(cur.assets[cssFile].data), op.name, op.value);
+				if (!patched.changed) return;
+				const nextAsset = {
+					mime: cur.assets[cssFile].mime,
+					data: arrayBufferToBase64(new TextEncoder().encode(patched.css).buffer),
+				};
+				const nextByFrame: Record<string, FrameBundle> = {};
+				for (const [frameFile, b] of Object.entries(bundlesRef.current)) {
+					if (!b.assets[cssFile]) continue;
+					const nextAssets = { ...b.assets, [cssFile]: nextAsset };
+					nextByFrame[frameFile] = { ...b, assets: nextAssets, etag: undefined };
+					const conn = portsRef.current.get(frameFile);
+					if (conn?.ready && conn.rendered) {
+						conn.rendered = { html: conn.rendered.html, assets: nextAssets };
+						sendToFrame(frameFile, { type: "patch-dom", op: "setToken", name: op.name, value: op.value });
+					}
+				}
+				setBundles((prev) => ({ ...prev, ...nextByFrame }));
+				setSaving(true);
+				void api
+					.writeDesignFrame(agent, ws.slug, cssFile, patched.css)
+					.then(() => {
+						selfCodeTickRef.current = tab.codeTick + 1;
+						tab.codeTick++;
+						tab.touch();
+					})
+					.catch((e) => store.flash(`Could not save design edit: ${errText(e)}`, "bad"))
+					.finally(() => setSaving(false));
+				return;
+			}
 			const res = patchHtml(cur.html, op);
 			if (!res.changed) return;
 			if (op.op === "delete") clearSelection();
@@ -1277,6 +1388,10 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					dynamic,
 				};
 				schedulePaint(DIRTY_SELECTION);
+			}
+			if (m.pulse && rect && pendingZoneZoomRef.current === file) {
+				pendingZoneZoomRef.current = null;
+				zoomToZone(file, rect);
 			}
 			const nextSel: DesignSelection = {
 				file,
@@ -2311,7 +2426,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const onToggleInspector = useCallback(() => setInspectorOpen((o) => !o), []);
 	const onDeleteWorkspaceClick = useCallback(() => setDeletingWorkspace(true), []);
 	const onCancelPendingPin = useCallback(() => setPendingPin(undefined), []);
-	const onFocusPin = useCallback((file: string, nodeId?: string) => store.focusDesignElement(tab, file, nodeId), [tab]);
+	const onFocusPin = useCallback((file: string, nodeId?: string) => store.focusDesignTarget(tab, { workspace: tab.design.workspace, file, nodeId }), [tab]);
 	const onRemovePin = useCallback((id: string) => void store.removeDesignPin(tab, id), [tab]);
 	const onClearPins = useCallback(() => void store.clearDesignPins(tab), [tab]);
 	const onSendAllPins = useCallback(() => void store.submit(tab, "Apply these design annotations."), [tab]);
