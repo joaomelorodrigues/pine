@@ -275,7 +275,16 @@ function DesignPreviewBody({
 		const iframe = iframeRef.current;
 		if (!iframe) return;
 		let port: MessagePort | null = null;
+		let revealTimer: number | undefined;
 		let closed = false;
+
+		const revealNow = () => {
+			if (revealTimer !== undefined) {
+				window.clearTimeout(revealTimer);
+				revealTimer = undefined;
+			}
+			if (!closed) setRendered(true);
+		};
 
 		const onMessage = (e: MessageEvent) => {
 			if (closed || e.source !== iframe.contentWindow) return;
@@ -299,16 +308,21 @@ function DesignPreviewBody({
 					return;
 				}
 				if (msg.type === "rendered") {
-					setRendered(true);
 					if (msg.selected?.rect) {
 						setHighlightRect(msg.selected.rect as DesignRect);
+						revealNow();
 					} else if (selector) {
+						// Wait for the selector rect before revealing so the preview opens already zoomed, with no jump.
 						port?.postMessage({ type: "select-selector", selector, scroll: false });
+						revealTimer = window.setTimeout(revealNow, 120);
+					} else {
+						revealNow();
 					}
 					return;
 				}
-				if (msg.type === "selected" && msg.selection?.rect) {
-					setHighlightRect(msg.selection.rect as DesignRect);
+				if (msg.type === "selected") {
+					if (msg.selection?.rect) setHighlightRect(msg.selection.rect as DesignRect);
+					revealNow();
 				}
 			};
 			port.start();
@@ -318,6 +332,7 @@ function DesignPreviewBody({
 		window.addEventListener("message", onMessage);
 		return () => {
 			closed = true;
+			if (revealTimer !== undefined) window.clearTimeout(revealTimer);
 			window.removeEventListener("message", onMessage);
 			if (port) {
 				port.onmessage = null;
@@ -387,7 +402,7 @@ function DesignPreviewBody({
 								title={title}
 								tabIndex={-1}
 								className={cn(
-									"pointer-events-none absolute top-0 left-0 origin-top-left border-0 bg-background transition-[transform,opacity] duration-150",
+									"pointer-events-none absolute top-0 left-0 origin-top-left border-0 bg-background transition-opacity duration-150",
 									rendered ? "opacity-100" : "opacity-0",
 								)}
 								style={{
@@ -439,17 +454,6 @@ function DesignPreviewBody({
 											? "Unavailable"
 											: description}
 				</span>
-				{!missing ? (
-					<span className="shrink-0">
-						{variant === "export" && isImage
-							? "Click to preview"
-							: variant === "export"
-								? "Click to download"
-								: variant === "shared"
-									? "Click to inspect tokens"
-									: "Click to open"}
-					</span>
-				) : null}
 			</div>
 		</div>
 	);
