@@ -1,5 +1,5 @@
 import { CrosshairIcon, DownloadIcon, LayoutTemplateIcon, MapPinIcon, PaletteIcon, XIcon } from "lucide-react";
-import { type MouseEvent, useEffect, useRef, useState } from "react";
+import { type MouseEvent, type MouseEventHandler, useEffect, useRef, useState } from "react";
 import {
 	type DesignFrameKind,
 	type DesignRect,
@@ -11,7 +11,7 @@ import {
 } from "../../../src/design.ts";
 import { PREVIEW_POPOVER_CLASS } from "@/components/conversation-preview";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
-import { LightboxDialog } from "@/components/image-lightbox";
+import { LightboxDialog, type LightboxSlideEntry, useGalleryRegistration } from "@/components/image-lightbox";
 import {
 	Attachment,
 	AttachmentAction,
@@ -31,6 +31,10 @@ import { api, bytesOf, media } from "../api.ts";
 import { assetPlaceholderMap, basenameOf, downloadBlob } from "../design/types.ts";
 
 export type DesignChipVariant = "artboard" | "zone" | "pin" | "shared" | "export" | "selection";
+
+export type DesignChipLightboxActions = Omit<LightboxSlideEntry, "src" | "alt" | "title" | "key" | "groupId" | "surface" | "onContextMenu"> & {
+	onContextMenu?: MouseEventHandler<HTMLElement>;
+};
 
 export interface DesignChipProps {
 	agent: string;
@@ -52,6 +56,8 @@ export interface DesignChipProps {
 	onOpen?: (event: MouseEvent<HTMLButtonElement>) => void;
 	/** Optional feedback hook when an exported file download succeeds or fails. */
 	onExportNotice?: (message: string, tone: "good" | "bad") => void;
+	/** Optional copy/share/attach/context-menu handlers for exported image lightboxes. */
+	lightbox?: DesignChipLightboxActions;
 	/** Remove action (shown in composer, omitted in sent messages and assistant deliverables). */
 	onRemove?: () => void;
 	/** Show live HoverCard preview on hover (default true). */
@@ -480,6 +486,7 @@ export function DesignChip({
 	processing,
 	onOpen,
 	onExportNotice,
+	lightbox,
 	onRemove,
 	showPreview = true,
 	className,
@@ -488,17 +495,33 @@ export function DesignChip({
 	const canHover = useCanHover();
 	const [previewOpen, setPreviewOpen] = useState(false);
 	const [lightboxOpen, setLightboxOpen] = useState(false);
+	const chipRef = useRef<HTMLDivElement>(null);
 	const Icon = variantIcon(variant);
 	const showImageThumb = frameKind === "image" && Boolean(workspace && file);
 	const isExportImage = variant === "export" && showImageThumb && Boolean(workspace && file);
 	const canDownloadExport = variant === "export" && !isExportImage && Boolean(workspace && file);
 	const exportImageUrl = isExportImage && workspace && file ? media.designAsset(agent, workspace, file, version) : undefined;
+	const { gallery, id } = useGalleryRegistration(
+		chipRef,
+		exportImageUrl
+			? {
+					src: exportImageUrl,
+					alt: title,
+					title,
+					...lightbox,
+				}
+			: null,
+	);
 
 	const handleClick = (e: MouseEvent<HTMLButtonElement>) => {
 		if (isExportImage) {
 			e.preventDefault();
 			setPreviewOpen(false);
-			setLightboxOpen(true);
+			if (gallery) {
+				gallery.openSlide(id);
+			} else {
+				setLightboxOpen(true);
+			}
 			return;
 		}
 		if (onOpen) {
@@ -530,6 +553,7 @@ export function DesignChip({
 
 	return (
 		<Attachment
+			ref={chipRef}
 			size="sm"
 			state={processing ? "processing" : "done"}
 			data-slot="design-chip"
@@ -537,6 +561,7 @@ export function DesignChip({
 			data-variant={variant}
 			data-workspace={workspace}
 			data-file={file}
+			onContextMenu={isExportImage ? lightbox?.onContextMenu : undefined}
 			className={cn("max-w-[min(18rem,100%)] min-w-0", className)}
 		>
 			{showPreview && canHover ? (
@@ -587,12 +612,14 @@ export function DesignChip({
 					</HoverTooltip>
 				</AttachmentActions>
 			) : null}
-			{exportImageUrl ? (
+			{exportImageUrl && !gallery ? (
 				<LightboxDialog
 					open={lightboxOpen}
 					onOpenChange={setLightboxOpen}
 					src={exportImageUrl}
+					alt={title}
 					title={title}
+					{...lightbox}
 				/>
 			) : null}
 		</Attachment>
