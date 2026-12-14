@@ -136,11 +136,16 @@ function guessMediaFileName(kind: "image" | "video" | "audio", src: string, mime
 	return `${kind}${ext}`;
 }
 
+/** Whether the local macOS Electron daemon can hand local paths straight to ShareMenu without copying bytes. */
+function canShareLocalPath(): boolean {
+	return store.local && !store.remote && store.platform === "darwin";
+}
+
 /** Shares an image, video, or audio item via local file zero-copy (macOS local daemon) or fetched bytes. */
 export async function shareMedia(kind: "image" | "video" | "audio", src: string, opts: { anchor?: ShareAnchor } = {}): Promise<ShareOutcome | undefined> {
 	if (!canShareFiles()) return undefined;
 	const mediaPath = mediaPathOf(src, MEDIA_BASE);
-	if (mediaPath && store.local && !store.remote && store.platform === "darwin") {
+	if (mediaPath && canShareLocalPath()) {
 		const localPath = await api.mediaPath(mediaPath);
 		if (localPath) return runShare({ filePaths: [localPath], ...(opts.anchor ? { anchor: opts.anchor } : {}) });
 	}
@@ -176,7 +181,7 @@ export async function shareWorkspacePaths(
 	anchor?: ShareAnchor,
 ): Promise<ShareOutcome | undefined> {
 	if (!canShareFiles() || !paths.length) return undefined;
-	if (store.local && !store.remote && root && store.platform === "darwin") {
+	if (canShareLocalPath() && root) {
 		const filePaths = paths.map((p) => (p ? `${root}/${p}` : root));
 		return runShare({ filePaths, ...(anchor ? { anchor } : {}) });
 	}
@@ -189,6 +194,20 @@ export async function shareWorkspacePaths(
 			name,
 			mime: mimeFromFileName(name),
 		},
+		...(anchor ? { anchor } : {}),
+	});
+}
+
+/** Shares a non-secret file from pine's home Files tab (local zero-copy on macOS, `/home/download` elsewhere). */
+export async function shareHomeFile(file: string, root?: string, anchor?: ShareAnchor): Promise<ShareOutcome | undefined> {
+	if (!canShareFiles() || !file) return undefined;
+	if (canShareLocalPath() && root) {
+		return runShare({ filePaths: [`${root}/${file}`], ...(anchor ? { anchor } : {}) });
+	}
+	const name = file.slice(file.lastIndexOf("/") + 1);
+	return runShare({
+		title: name,
+		download: { url: "/home/download", body: { path: file }, name, mime: mimeFromFileName(name) },
 		...(anchor ? { anchor } : {}),
 	});
 }

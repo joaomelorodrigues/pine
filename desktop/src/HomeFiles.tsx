@@ -18,9 +18,8 @@ import { cn } from "@/lib/utils";
 import { api, media } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { DirRow, type FileSource, FileView, indentOf, SUB } from "./CodePanel.tsx";
-import { mimeFromFileName } from "../electron/share.ts";
 import { downloadFromView } from "./FileActions.tsx";
-import { runShare } from "./share.ts";
+import { shareHomeFile } from "./share.ts";
 import { rowClass, TREE_ITEM } from "./lists.tsx";
 import { store, useModel } from "./model.ts";
 import { tilde } from "./text.ts";
@@ -157,16 +156,7 @@ export function HomeFiles() {
 		root,
 		download: (f) => downloadFromView("/home/download", { path: f }, f.slice(f.lastIndexOf("/") + 1)),
 		share: async (f, anchor) => {
-			if (store.local && !store.remote && root && store.platform === "darwin") {
-				await runShare({ filePaths: [`${root}/${f}`], ...(anchor ? { anchor } : {}) });
-				return;
-			}
-			const name = f.slice(f.lastIndexOf("/") + 1);
-			await runShare({
-				title: name,
-				download: { url: "/home/download", body: { path: f }, name, mime: mimeFromFileName(name) },
-				...(anchor ? { anchor } : {}),
-			});
+			await shareHomeFile(f, root, anchor);
 		},
 		tick,
 		saved: () => store.diskChanged(),
