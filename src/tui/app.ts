@@ -1597,6 +1597,10 @@ export interface TuiOptions {
 	 * paths there: they are passed on as typed, never looked up or picked on this computer.
 	 */
 	remote?: string;
+	/** Called after consecutive SSE failures so a remote SSH tunnel can reconnect. */
+	onStreamLost?: (times: number) => void;
+	/** Lets the remote SSH supervisor report transient reconnect or fatal failures to the status bar. */
+	bindRemoteStatus?: (fn: (state: { kind: "reconnecting" | "fatal"; message?: string } | undefined) => void) => void;
 	/** MCP server administration that needs this machine: connection states and browser sign-in. */
 	mcp?: {
 		/** The configured servers. `states` also asks each one whether it connects, which takes a moment. */
@@ -1620,6 +1624,10 @@ export class PineTui {
 	private agents: AgentInfo[] = [];
 	private commands: Command[] = [];
 	private connected = false;
+	private connBanner: "hidden" | "reconnecting" | "restored" | "fatal" = "hidden";
+	private connGraceTimer?: NodeJS.Timeout;
+	private connRestoredTimer?: NodeJS.Timeout;
+	private hadConnection = false;
 	private notice = "";
 	private noticeTimer?: NodeJS.Timeout;
 	/** Dictating a message: what listens, what stood in the input before, and how far it is. */
@@ -1760,16 +1768,70 @@ export class PineTui {
 		// Don't start accepting keys or events until a tab can take them.
 		const saved = await this.client.tabs().catch(() => ({ tabs: [] as Array<{ agent: string; session: string }>, active: 0, code: false, notify: true }));
 		if (this.stopped) return;
+		this.opts.bindRemoteStatus?.((st) => {
+			if (this.stopped) return;
+			if (st?.kind === "fatal") {
+				clearTimeout(this.connGraceTimer);
+				clearTimeout(this.connRestoredTimer);
+				this.connBanner = "fatal";
+				if (st.message) this.flash(st.message, 8000);
+				this.tui.requestRender();
+			} else if (st?.kind === "reconnecting" && this.hadConnection && this.connBanner === "hidden") {
+				clearTimeout(this.connRestoredTimer);
+				clearTimeout(this.connGraceTimer);
+				this.connGraceTimer = setTimeout(() => {
+					if (!this.stopped && !this.connected && this.connBanner === "hidden") {
+						this.connBanner = "reconnecting";
+						this.tui.requestRender();
+					}
+				}, 1500);
+			}
+		});
 		this.unsubscribe = this.client.subscribe(
 			(e) => this.onEvent(e),
 			(up) => {
 				const back = up && !this.connected;
 				this.connected = up;
-				// What was asked while the line was down, or by a daemon that has since been restarted,
-				// is no longer open: a question nobody can answer must not stay on screen.
-				if (back) void this.dropAnswered();
+				if (up) {
+					this.hadConnection = true;
+					clearTimeout(this.connGraceTimer);
+					this.connGraceTimer = undefined;
+					const wasShown = this.connBanner === "reconnecting" || this.connBanner === "fatal";
+					// What was asked while the line was down, or by a daemon that has since been restarted,
+					// is no longer open: a question nobody can answer must not stay on screen.
+					if (back) {
+						void this.dropAnswered().finally(() => {
+							if (this.stopped || !this.connected || !wasShown) return;
+							this.connBanner = "restored";
+							this.tui.requestRender();
+							clearTimeout(this.connRestoredTimer);
+							this.connRestoredTimer = setTimeout(() => {
+								if (!this.stopped && this.connBanner === "restored") {
+									this.connBanner = "hidden";
+									this.tui.requestRender();
+								}
+							}, 2500);
+						});
+					} else if (wasShown) {
+						this.connBanner = "hidden";
+					}
+				} else if (this.hadConnection && this.connBanner !== "fatal") {
+					clearTimeout(this.connRestoredTimer);
+					this.connRestoredTimer = undefined;
+					if (this.connBanner === "restored") this.connBanner = "hidden";
+					if (!this.connGraceTimer && this.connBanner === "hidden") {
+						this.connGraceTimer = setTimeout(() => {
+							this.connGraceTimer = undefined;
+							if (!this.stopped && !this.connected && this.connBanner === "hidden") {
+								this.connBanner = "reconnecting";
+								this.tui.requestRender();
+							}
+						}, 1500);
+					}
+				}
 				this.tui.requestRender();
 			},
+			(times) => this.opts.onStreamLost?.(times),
 		);
 		this.terminalStarted = true;
 		this.tui.start();
@@ -1854,6 +1916,8 @@ export class PineTui {
 		clearInterval(this.spinner);
 		clearInterval(this.watching);
 		clearTimeout(this.noticeTimer);
+		clearTimeout(this.connGraceTimer);
+		clearTimeout(this.connRestoredTimer);
 		// Leaving keeps every conversation as it is: the same tabs open again next time.
 		try {
 			this.unsubscribe?.();
@@ -4463,7 +4527,15 @@ export class PineTui {
 		});
 		line.add(c.gray(" + "), () => void this.run("new"));
 		// At the right edge, and always in view however many tabs there are: the button of the code pane.
-		const right = new Line().add(this.connected ? "" : c.red(" reconnecting… "));
+		const statusBadge =
+			this.connBanner === "fatal"
+				? c.red(" ssh failed ")
+				: this.connBanner === "reconnecting"
+					? c.yellow(" reconnecting… ")
+					: this.connBanner === "restored"
+						? c.green(" reconnected ")
+						: "";
+		const right = new Line().add(statusBadge);
 		if (this.active.kind === "chat") right.add(this.codeOpen ? c.bgAccent(" ▤ code ") : c.gray(" ▤ code "), () => this.showCode(!this.codeOpen));
 		const room = Math.max(0, width - right.width);
 		const at = Math.max(0, width - right.width);

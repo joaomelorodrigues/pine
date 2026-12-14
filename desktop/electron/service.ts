@@ -27,14 +27,19 @@ export interface Service {
 	label?: string;
 	/** Stops a daemon this app started (and ends the connection to another machine). `kept`: one that was to go on past the app is stopped too, as an update needs. */
 	stop(kept?: boolean): Promise<void>;
+	/** Resolves once when an underlying remote connection (SSH or WSL) ends by itself. */
+	ended?: Promise<void>;
 }
 
 export class ServiceError extends Error {
 	/** "no-home": there is no pine home yet. "no-node", "no-pine": something to install. "ssh": another machine is not reached. "failed": the daemon said why. */
 	kind: "no-home" | "no-node" | "no-pine" | "ssh" | "failed";
-	constructor(kind: ServiceError["kind"], message: string) {
+	/** Whether the failure may pass on its own (network drop, host asleep) so the bridge retries automatically. */
+	passing: boolean;
+	constructor(kind: ServiceError["kind"], message: string, passing = false) {
 		super(message);
 		this.kind = kind;
+		this.passing = passing;
 	}
 }
 
@@ -428,12 +433,12 @@ export async function connectSsh(host: string, env: NodeJS.ProcessEnv): Promise<
 		// "wsl:<distribution>": the pine of a Linux distribution on this Windows computer (src/remote.ts).
 		if (host.startsWith("wsl:")) {
 			const w = await connectWsl(host.slice(4), { env, wsl: process.env.PINE_DESKTOP_WSL });
-			return { base: w.base, token: w.token, mode: `in WSL (${w.label})`, started: w.started, home: `${w.label}:${w.home}`, version: w.version, host: w.host, label: w.label, stop: w.stop };
+			return { base: w.base, token: w.token, mode: `in WSL (${w.label})`, started: w.started, home: `${w.label}:${w.home}`, version: w.version, host: w.host, label: w.label, stop: w.stop, ended: w.ended };
 		}
 		const r = await connectRemote(host, { env, ssh: process.env.PINE_DESKTOP_SSH });
-		return { base: r.base, token: r.token, mode: `on ${r.label}`, started: r.started, home: `${r.label}:${r.home}`, version: r.version, host: r.host, label: r.label, stop: r.stop };
+		return { base: r.base, token: r.token, mode: `on ${r.label}`, started: r.started, home: `${r.label}:${r.home}`, version: r.version, host: r.host, label: r.label, stop: r.stop, ended: r.ended };
 	} catch (e) {
-		if (e instanceof RemoteError) throw new ServiceError(e.kind, e.message);
+		if (e instanceof RemoteError) throw new ServiceError(e.kind, e.message, e.passing);
 		throw e;
 	}
 }

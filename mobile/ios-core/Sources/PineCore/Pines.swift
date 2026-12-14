@@ -208,7 +208,38 @@ public final class Pines: @unchecked Sendable {
 	}
 
 	/** Connect again to the machine in use. */
-	public func retry() { start(inUse) }
+	public func retry() {
+		let info = lock.withLock { () -> (String, Int, Bool)? in
+			guard let host = inUse else { return nil }
+			let status = current["status"] as? String
+			let inPlace = (status == "ready" || (status == "error" && (current["passing"] as? Bool) == true)) && shown == host
+			guard inPlace else { return (host, 0, false) }
+			pairingNow?.cancel()
+			pairingNow = nil
+			round += 1
+			let next = round
+			if status == "ready" {
+				streams[host] = false
+				let wasUp = up
+				up = false
+				if wasUp { page.connection(false) }
+			}
+			return (host, next, true)
+		}
+		guard let (host, mine, inPlace) = info else { return start(nil) }
+		if !inPlace { return start(host) }
+		Task.detached {
+			let stale = self.lock.withLock { self.held[host] }
+			if let s = stale?.service {
+				let alive = s.isOpen ? await answers(s) : false
+				if !alive {
+					let removed = self.lock.withLock { self.held.removeValue(forKey: host) }
+					await removed?.stop()
+				}
+			}
+			await self.connect(host, mine, tries: 0, quiet: true)
+		}
+	}
 
 	/**
 	 * The owner's yes to the host key a connection stopped at: only the one the machine showed, never
@@ -261,18 +292,19 @@ public final class Pines: @unchecked Sendable {
 	 * reached is tried again, except when its host key waits for the owner's yes. Returns when that is known.
 	 */
 	public func check() async {
-		let found = lock.withLock { () -> (String, Int, RemoteService?, Bool)? in
+		let found = lock.withLock { () -> (String, Int, RemoteService?, Bool, Bool)? in
 			guard !closed, !Task.isCancelled else { return nil }
 			paused = false
 			guard let host = shown else { return nil }
 			let status = current["status"] as? String
 			let kind = current["kind"] as? String ?? ""
 			let wasReady = status == "ready"
+			let wasPassing = status == "error" && (current["passing"] as? Bool) == true && host == inUse
 			let again = status == "error" && host == inUse && ["ssh", "failed"].contains(kind) && current["fingerprint"] == nil && !finals.contains(host)
 			if !wasReady && !again { return nil }
-			return (host, round, wasReady ? held[host]?.service : nil, wasReady)
+			return (host, round, wasReady ? held[host]?.service : nil, wasReady, wasPassing)
 		}
-		guard let (host, mine, service, wasReady) = found else { return }
+		guard let (host, mine, service, wasReady, wasPassing) = found else { return }
 		if let service, service.isOpen, await answers(service) { return }
 		let next = lock.withLock { () -> Int? in
 			if mine != round || closed || paused || Task.isCancelled { return nil }
@@ -283,14 +315,14 @@ public final class Pines: @unchecked Sendable {
 				let wasUp = up
 				up = false
 				if wasUp { page.connection(false) }
-			} else {
+			} else if !wasPassing {
 				show(again, Self.starting(host), host)
 			}
 			return again
 		}
 		guard let next else { return }
 		// Once announced, the reconnect belongs to the session. Cancelling a focus check must not strand it in "starting".
-		await Task.detached { await self.connect(host, next, quiet: wasReady) }.value
+		await Task.detached { await self.connect(host, next, quiet: wasReady || wasPassing) }.value
 	}
 
 	private func start(_ host: String?) {
@@ -341,16 +373,16 @@ public final class Pines: @unchecked Sendable {
 	private func fault(_ host: String, _ mine: Int, _ e: Error, tries: Int, quiet: Bool) {
 		let paired = host.hasPrefix(PAIRED)
 		let passing = (e as? RemoteError)?.passing == true
-		let finalSecurity = (e as? RemoteError)?.hostKey != nil || (paired && !passing)
+		let finalSecurity = (e as? RemoteError)?.hostKey != nil || !passing
 		let retry = lock.withLock {
 			guard !closed, round == mine else { return false }
 			if paired {
 				if passing { finals.remove(host) } else { finals.insert(host) }
 			}
 			if paused && current["status"] as? String == "ready" && !finalSecurity { return false }
-			let keepQuiet = quiet && paired && passing && tries + 1 < Self.QUIET_TRIES
+			let keepQuiet = quiet && passing && current["status"] as? String == "ready" && tries + 1 < Self.QUIET_TRIES
 			if !keepQuiet { show(mine, failure(host, e), host) }
-			return paired && passing
+			return passing
 		}
 		guard retry else { return }
 		let wait = min(retryEvery * (1 << min(tries, 5)), retryEvery * 30)
@@ -499,6 +531,7 @@ public final class Pines: @unchecked Sendable {
 			} else {
 				out["kind"] = e.kind
 				out["message"] = e.message
+				if e.passing { out["passing"] = true }
 			}
 		default:
 			out["kind"] = "failed"

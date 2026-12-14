@@ -127,14 +127,8 @@ public final class Remote: Sendable {
 		let given = named.given
 		let signIn = SignIn(user: user, key: try key.privateKey())
 		let hostKey = HostKeyCheck(known: known, named: named)
-		let keepAlive = { (level: Int32, name: Int32) in ChannelOptions.Types.SocketOption(level: level, name: name) }
 		let bootstrap = ClientBootstrap(group: group)
 			.connectTimeout(connectLimit)
-			// A link that died is noticed in under a minute, as ServerAliveInterval=15 and ServerAliveCountMax=3 do.
-			.channelOption(.socketOption(.so_keepalive), value: 1)
-			.channelOption(keepAlive(IPPROTO_TCP, TCP_KEEPALIVE), value: 15)
-			.channelOption(keepAlive(IPPROTO_TCP, TCP_KEEPINTVL), value: 15)
-			.channelOption(keepAlive(IPPROTO_TCP, TCP_KEEPCNT), value: 3)
 			.channelInitializer { channel in
 				channel.eventLoop.makeCompletedFuture {
 					let ssh = NIOSSHHandler(role: .client(.init(userAuthDelegate: signIn, serverAuthDelegate: hostKey)), allocator: channel.allocator, inboundChildChannelInitializer: nil)
@@ -142,7 +136,7 @@ public final class Remote: Sendable {
 				}
 			}
 		let unreachable = { (error: Error) in
-			RemoteError("ssh", "Could not connect to \(given) over SSH: \(unreachableWhy(error, host: named.host, port: named.port)). Check that this phone reaches that machine (the same Wi-Fi, or a VPN such as Tailscale on both), that SSH runs there, and that the port is right.")
+			RemoteError("ssh", "Could not connect to \(given) over SSH: \(unreachableWhy(error, host: named.host, port: named.port)). Check that this phone reaches that machine (the same Wi-Fi, or a VPN such as Tailscale on both), that SSH runs there, and that the port is right.", passing: true)
 		}
 		let session: Channel
 		do {
@@ -150,6 +144,12 @@ public final class Remote: Sendable {
 		} catch {
 			throw unreachable(error)
 		}
+		// A link that died is noticed in ~15 seconds, as ServerAliveInterval=5 and ServerAliveCountMax=3 do.
+		let sockOpt = { (level: Int32, name: Int32) in ChannelOptions.Types.SocketOption(level: level, name: name) }
+		try? await session.setOption(.socketOption(.so_keepalive), value: 1)
+		try? await session.setOption(sockOpt(IPPROTO_TCP, TCP_KEEPALIVE), value: 5)
+		try? await session.setOption(sockOpt(IPPROTO_TCP, TCP_KEEPINTVL), value: 5)
+		try? await session.setOption(sockOpt(IPPROTO_TCP, TCP_KEEPCNT), value: 3)
 		return try await serve(session, host: given, label: named.label, paired: false, named: named) { error in
 			if let refused = hostKey.refused { return refused }
 			if signIn.refused { return RemoteError("ssh", "Could not connect to \(given) over SSH: it did not take this phone's key for \(user). Add the app's public key to ~/.ssh/authorized_keys of \(user) there, then try again.") }
@@ -183,12 +183,13 @@ public final class Remote: Sendable {
 				said = line
 			case .silent:
 				let (stderr, _) = await command.ended()
-				throw failure(given: given, stderr: stderr, exit: nil)
+				let e = failure(given: given, stderr: stderr, exit: nil)
+				throw RemoteError(e.kind, e.message, passing: true)
 			case .ended:
 				// Its code and the last of stderr come with the channel's end.
 				_ = await settled(command.channel.closeFuture, within: .seconds(5))
-				// A data channel that went while pine was asked: the network, not the machine.
-				if paired && !session.isActive { throw RemoteError("ssh", "The connection to \(label) was lost while pine there was asked to start.", passing: true) }
+				// A transport that went while pine was asked: the network, not the machine.
+				if !session.isActive { throw RemoteError("ssh", "The connection to \(paired ? label : given) was lost while pine there was asked to start.", passing: true) }
 				let (stderr, code) = await command.ended()
 				throw failure(given: given, stderr: stderr, exit: code ?? -1).withUnknownExit(code == nil)
 			}

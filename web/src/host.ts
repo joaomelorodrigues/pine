@@ -385,7 +385,7 @@ export function webBridge(deps: WebBridgeDeps) {
 		const say = !again || again.say;
 		const passing = (message: string): Outcome => {
 			const hidden = deps.hidden?.() === true;
-			if (say && !hidden) setState({ status: "error", kind: "ssh", host, message });
+			if (say && !hidden) setState({ status: "error", kind: "ssh", host, message, passing: true });
 			// A first attempt that fails for a reason that may pass (the relay, the network) is tried
 			// again like a lost connection, so that the network coming back (`wake`) connects.
 			// While hidden, stay in "starting" without flashing an error and pause in reconnect(host, 0) until wake.
@@ -619,8 +619,17 @@ export function webBridge(deps: WebBridgeDeps) {
 		},
 		async retry() {
 			await load();
-			if (kept.use) void connectTo(kept.use);
-			else setState(noMachine());
+			if (!kept.use) return setState(noMachine());
+			const host = kept.use;
+			const inPlace = ((state.status === "ready" && !connected) || (state.status === "error" && state.passing === true)) && state.host === host;
+			if (inPlace) {
+				const say = state.status === "error";
+				void connectTo(host, { say }).then((outcome) => {
+					if (outcome === "passing" && kept.use === host) void reconnect(host, say ? 1 : 1);
+				});
+			} else {
+				void connectTo(host);
+			}
 		},
 		async call(method: string, url: string, body?: unknown) {
 			return callDaemon(state.status === "ready" ? current?.daemon : undefined, method, url, body);

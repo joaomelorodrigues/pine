@@ -626,8 +626,14 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		void suggest(next, next.length);
 		return true;
 	};
+	const disconnected = store.opened && !store.connected;
+	const sendPaused = Boolean(store.connectionNotice);
 	const send = async (whenBusy: "steer" | "queue") => {
 		if (tab.starting || !hasMessage) return;
+		if (disconnected) {
+			store.revealReconnecting();
+			return;
+		}
 		const value = text.trim();
 		const skillRun = isSkillInvocation(value);
 		const command = value.startsWith("/") && !value.startsWith("//") && !skillRun;
@@ -1320,8 +1326,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 												className="rounded-full @max-sm/bar:size-7 aria-disabled:opacity-50"
 												onClick={() => void send("steer")}
 												data-action="send"
-												aria-disabled={tab.starting || !hasMessage || undefined}
-												aria-label={tab.starting ? "Starting conversation…" : tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
+												aria-disabled={tab.starting || !hasMessage || sendPaused || undefined}
+												aria-label={tab.starting ? "Starting conversation…" : sendPaused ? "Waiting to reconnect…" : tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
 											/>
 										}
 									>
@@ -1330,6 +1336,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									<TooltipContent side="bottom" sideOffset={toolOffset}>
 										{tab.starting ? (
 											"Starting conversation…"
+										) : sendPaused ? (
+											"Waiting to reconnect…"
 										) : (
 											<>
 												{tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}

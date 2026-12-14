@@ -44,6 +44,8 @@ export type ServiceState = {
 			fingerprint?: string;
 			/** Whether that key differs from the one the owner trusted before (never trusted then: the machine is forgotten and added again), or is not known yet (`trustHostKey`). */
 			changed?: boolean;
+			/** Whether the failure may pass on its own (network drop, host asleep) while the bridge retries in the background. */
+			passing?: boolean;
 	  };
 
 /** How the sidebar indents rows under folders and agents: flush-left for wider titles, or along a subtle tree rail. */

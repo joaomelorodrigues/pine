@@ -26,7 +26,7 @@ import { droppedHosts, notePrefs, readPrefsFile, setAside, writePrefsFile } from
 import { connect, connectSsh, expandHomePath, findPine, hostOf, type Launch, listLocalDaemons, type LocalDaemon, loginEnv, onPath, pineRoot, pineVersion, readHosts, runPine, samePath, type Service, ServiceError } from "./service.ts";
 import { localHomeLabel, localHomeOf } from "../src/machines.ts";
 import { fromWsl, initCommand, install as installIntoWsl, toWsl } from "./wsl.ts";
-import { wslDistros } from "../../src/remote.ts";
+import { reconnectBackoff, wslDistros } from "../../src/remote.ts";
 import { shellKeeps, Terminals } from "./terminal.ts";
 import { DEFAULT_BADGE_COLOR, renderTrayIconPng, staysOpenWithoutWindows, TrayController, trayIconSizes } from "./tray.ts";
 import { makeUpdater } from "./updater.ts";
@@ -259,7 +259,7 @@ function savePrefs(): void {
 
 // One pine at a time: this computer's, or another machine's over SSH (Settings > Environments). The
 // page knows only that there is one; which it is, it is told in the state (`host`, `label`).
-type ServiceState = { status: "starting"; host?: string } | { status: "ready"; mode: string; started: boolean; home: string; version?: string; from: string; host?: string; label?: string; olderThan?: string } | { status: "error"; kind: ServiceError["kind"]; message: string; host?: string };
+type ServiceState = { status: "starting"; host?: string } | { status: "ready"; mode: string; started: boolean; home: string; version?: string; from: string; host?: string; label?: string; olderThan?: string } | { status: "error"; kind: ServiceError["kind"]; message: string; host?: string; passing?: boolean };
 
 /**
  * The version of the pine this app runs (the one it carries, in a packed app) when a local daemon
@@ -282,6 +282,7 @@ interface ManagedWindow {
 	service?: Service;
 	state: ServiceState;
 	round: number;
+	reconnectTimer?: NodeJS.Timeout;
 	bounds?: WindowBounds;
 	layout?: WindowLayout;
 	chromeLayout?: ChromeLayout;
@@ -465,11 +466,25 @@ interface ServiceStream {
 /** One shared SSE subscriber per active environment (`""` for local, `host` for remote). */
 const streams = new Map<string, ServiceStream>();
 
-async function startService(w: ManagedWindow, opts?: { quiet?: boolean }): Promise<void> {
+/** Quiet reconnect attempts kept in `"ready"` before surfacing a non-blocking passing error (matches Web and Mobile). */
+const QUIET_TRIES = 3;
+
+function clearReconnect(w: ManagedWindow): void {
+	if (w.reconnectTimer) {
+		clearTimeout(w.reconnectTimer);
+		w.reconnectTimer = undefined;
+	}
+}
+
+async function startService(w: ManagedWindow, opts?: { quiet?: boolean; attempt?: number }): Promise<void> {
+	clearReconnect(w);
 	const mine = ++w.round;
 	const host = w.host;
 	const envKey = host ?? "";
-	const quiet = opts?.quiet === true && w.state.status === "ready" && w.state.host === host;
+	const attempt = opts?.attempt ?? 0;
+	const wasReady = w.state.status === "ready" && w.state.host === host;
+	const wasPassingError = w.state.status === "error" && w.state.passing === true && w.state.host === host;
+	const quiet = opts?.quiet === true && (wasReady || wasPassingError);
 	w.service = undefined;
 	if (!quiet) setWindowState(w, { status: "starting", host });
 	try {
@@ -483,7 +498,64 @@ async function startService(w: ManagedWindow, opts?: { quiet?: boolean }): Promi
 		if (!s.host) void refreshEmbeddedHost();
 	} catch (e) {
 		if (mine !== w.round || w.win.isDestroyed()) return;
-		setWindowState(w, { status: "error", kind: e instanceof ServiceError ? e.kind : "failed", message: e instanceof Error ? e.message : String(e), host });
+		const kind = e instanceof ServiceError ? e.kind : "failed";
+		const passing = e instanceof ServiceError && e.passing && Boolean(host && !localHomeOf(host));
+		const message = e instanceof Error ? e.message : String(e);
+		const keepQuiet = quiet && passing && wasReady && attempt + 1 < QUIET_TRIES;
+		if (!keepQuiet) setWindowState(w, { status: "error", kind, message, host, ...(passing ? { passing: true } : {}) });
+		if (passing && !quitting) {
+			w.reconnectTimer = setTimeout(() => {
+				w.reconnectTimer = undefined;
+				if (mine !== w.round || w.win.isDestroyed() || quitting) return;
+				void startService(w, { quiet: quiet || wasReady || wasPassingError, attempt: attempt + 1 });
+			}, reconnectBackoff(attempt));
+		}
+	}
+}
+
+/** Handles a dead remote tunnel or lost daemon stream once, detaching it and quietly reconnecting every window viewing it. */
+function handleLostService(envKey: string, s: Service, entry?: ServiceStream): void {
+	if (quitting) return;
+	const activeEntry = streams.get(envKey);
+	const isHeld = held.get(envKey) === s;
+	const isStream = entry ? activeEntry === entry : activeEntry?.service === s;
+	if (!isHeld && !isStream) return;
+	if (isHeld) {
+		connecting.delete(envKey);
+		held.delete(envKey);
+	}
+	if (isStream && activeEntry) {
+		activeEntry.abort.abort();
+		if (activeEntry.connected) {
+			activeEntry.connected = false;
+			for (const w of windowsForHost(s.host)) if (w.service === s) sendTo(w, "pine:connection", false);
+		}
+		streams.delete(envKey);
+		refreshBadges();
+	}
+	void letGo(s);
+	for (const w of windowsForHost(s.host)) if (w.service === s) void startService(w, { quiet: true });
+}
+
+/** After OS wake from sleep, nudge any pending remote reconnect backoff and probe live remote tunnels immediately. */
+async function wakeRemotes(): Promise<void> {
+	if (quitting) return;
+	const probed = new Set<string>();
+	for (const w of windows.values()) {
+		if (w.win.isDestroyed() || isLocalEnv(w.host)) continue;
+		if (w.reconnectTimer) {
+			const inPlace = (w.state.status === "ready" || (w.state.status === "error" && w.state.passing === true)) && w.state.host === w.host;
+			void startService(w, { quiet: inPlace });
+			continue;
+		}
+		const s = w.service;
+		const envKey = w.host ?? "";
+		if (s && !probed.has(envKey)) {
+			probed.add(envKey);
+			void answers(s).then((alive) => {
+				if (!alive && !quitting && held.get(envKey) === s) handleLostService(envKey, s);
+			});
+		}
 	}
 }
 
@@ -623,6 +695,10 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 	const abort = new AbortController();
 	const entry: ServiceStream = { service: s, abort, connected: false, approvals: new Set(), taskToKey: new Map() };
 	streams.set(envKey, entry);
+	// If the underlying SSH/WSL process ends by itself, reconnect immediately instead of waiting for 5 SSE timeouts.
+	if (s.ended && isRemoteService(s)) {
+		void s.ended.then(() => handleLostService(envKey, s, entry));
+	}
 	followEvents(s, abort.signal, {
 		batch: (events) => {
 			let badgeChanged = false;
@@ -700,16 +776,7 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 		// Nor does an SSH connection that broke: it is made again.
 		lost: (times) => {
 			if (times !== 5 || !(s.started || s.host) || quitting) return false;
-			if (held.get(envKey) === s) {
-				connecting.delete(envKey);
-				held.delete(envKey);
-			}
-			if (streams.get(envKey) === entry) {
-				streams.delete(envKey);
-				refreshBadges();
-			}
-			void letGo(s);
-			for (const w of windowsForHost(s.host)) if (w.service === s) void startService(w, { quiet: true });
+			handleLostService(envKey, s, entry);
 			return true;
 		},
 	});
@@ -1171,6 +1238,7 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 	});
 	win.on("blur", () => sendTo(w, "pine:focus", false));
 	win.on("closed", () => {
+		clearReconnect(w);
 		notifications.dismissWindow(w.id);
 		cancelTabDrag(w);
 		browsers.detach(win);
@@ -1760,7 +1828,25 @@ function wire(): void {
 	});
 	handle("pine:browser-focus", (w) => browsers.focus(w.win));
 	handle("pine:browser-picture", (w) => browsers.picture(w.win));
-	handle("pine:retry", (w) => startService(w));
+	handle("pine:retry", (w) => {
+		const inPlace = (w.state.status === "ready" || (w.state.status === "error" && w.state.passing === true)) && w.state.host === w.host;
+		if (w.service) {
+			const s = w.service;
+			const envKey = s.host ?? "";
+			if (held.get(envKey) === s) {
+				connecting.delete(envKey);
+				held.delete(envKey);
+			}
+			const entry = streams.get(envKey);
+			if (entry?.service === s) {
+				entry.abort.abort();
+				streams.delete(envKey);
+				refreshBadges();
+			}
+			void letGo(s);
+		}
+		return startService(w, { quiet: inPlace });
+	});
 	handle("pine:update", (_w, again?: boolean) => update(again === true));
 	handle("pine:install-update", () => installUpdate());
 	handle("pine:restart", async (w) => {
@@ -2397,7 +2483,10 @@ else {
 		session.defaultSession.setPermissionRequestHandler((wc, permission, done, details) => done(permits(wc, permission, details)));
 		wire();
 		setInterval(() => void refreshEmbeddedHost(), 30_000).unref();
-		powerMonitor.on("resume", () => void refreshEmbeddedHost());
+		powerMonitor.on("resume", () => {
+			void refreshEmbeddedHost();
+			void wakeRemotes();
+		});
 		ipcMain.on("pine:term-focus", (e, focused) => {
 			const w = windowFromEvent(e);
 			if (w) w.terminalFocused = focused === true;

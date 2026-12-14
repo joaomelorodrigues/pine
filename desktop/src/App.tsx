@@ -48,12 +48,14 @@ import { LensHeader, SidebarActivity } from "./sidebar/header.tsx";
 import { LENS_VIEW, Title } from "./sidebar/index.tsx";
 import { WorkItems } from "./sidebar/work.tsx";
 import { AutomationItems } from "./sidebar/automations.tsx";
+import { ROW_ACTION } from "./sidebar/rows.tsx";
 import { StatusMark } from "@/components/status-mark";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Kbd } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
-import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
+import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { Pulse } from "@/components/pulse";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -436,8 +438,37 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 	const runningLocal = s.local ? s.runningLocalDaemons : [];
 	// Keep the currently selected unsaved local home visible even if its daemon just stopped.
 	const activeUnsavedLocal = isLocalHome(state.host) && !s.prefs.hosts.includes(state.host!) && !runningLocal.some((d) => d.host === state.host) ? state.host : undefined;
+	const notice = s.connectionNotice;
+	const degraded = Boolean(notice) || (s.opened && (!s.connected || s.reconnectingInPlace));
+	const isOffline = notice?.phase === "offline" || s.reconnectingInPlace;
+	const hostLabel = notice?.label ?? s.remote ?? (state.host ? s.nameOf(state.host) : undefined);
+	const statusHeading = isOffline
+		? hostLabel
+			? `${hostLabel} offline`
+			: "Offline"
+		: hostLabel
+			? `Reconnecting to ${hostLabel}…`
+			: "Reconnecting…";
 	return (
 		<DropdownMenuContent side={side} align={align} className="min-w-56">
+			{degraded ? (
+				<>
+					<DropdownMenuGroup data-slot="connection-menu-status">
+						<DropdownMenuLabel className={cn("flex items-center gap-2 font-medium", isOffline ? "text-destructive" : "text-warn")}>
+							{isOffline ? <UnplugIcon aria-hidden="true" className="size-3.5 shrink-0" /> : <Spinner aria-hidden="true" className="size-3.5 shrink-0" />}
+							<span className="min-w-0 truncate">{statusHeading}</span>
+						</DropdownMenuLabel>
+						{isOffline && notice?.detail ? (
+							<div className="px-2 pb-1.5 text-xs text-muted-foreground">{notice.detail}</div>
+						) : null}
+						<DropdownMenuItem data-action="retry-connection" onClick={() => void s.retryConnection()}>
+							<RotateCwIcon />
+							Retry connection
+						</DropdownMenuItem>
+					</DropdownMenuGroup>
+					<DropdownMenuSeparator />
+				</>
+			) : null}
 			<DropdownMenuGroup>
 				<DropdownMenuLabel>Use the pine on</DropdownMenuLabel>
 				<DropdownMenuRadioGroup value={state.host ?? ""} onValueChange={onPick}>
@@ -480,24 +511,39 @@ function MachineButton() {
 	const s = useModel(store);
 	const [open, setOpen] = useState(false);
 	const state = s.service;
+	const notice = s.connectionNotice;
 	const localHome = isLocalHome(state.host);
 	const on = state.status === "ready" ? state.label : state.host;
 	// A paired computer by its name, never its id.
 	const reached = state.host && s.nameOf(state.host);
-	const fine = state.status === "ready" && s.connected;
+	const inGrace = s.opened && state.status === "ready" && !s.connected && !notice;
+	const fine = state.status === "ready" && (s.connected || inGrace) && !notice;
 	const joining = state.status === "ready" && !s.connected && !s.opened && Boolean(reached);
+	const isOffline = notice?.phase === "offline" || state.status === "error" || (state.status === "ready" && !s.connected && !inGrace && !joining && !reached);
+	const hostLabel = notice?.label ?? reached;
 	const place = state.host ? (isPaired(state.host) ? (on ?? s.nameOf(state.host)) : s.nameOf(state.host)) : s.local ? `This ${computerWord(s.platform)}` : undefined;
-	const text =
-		state.status !== "ready"
+	const text = notice
+		? notice.phase === "offline"
+			? hostLabel
+				? `${hostLabel} offline`
+				: "Offline"
+			: hostLabel
+				? `Reconnecting to ${hostLabel}…`
+				: "Reconnecting…"
+		: state.status !== "ready"
 			? reached
 				? state.status === "error"
-					? `cannot reach ${reached}`
+					? s.reconnectingInPlace
+						? `${reached} offline`
+						: `cannot reach ${reached}`
 					: `connecting to ${reached}`
 				: "starting"
 			: joining
 				? `connecting to ${reached}`
 				: !s.connected
-					? "pine is not responding"
+					? reached
+						? `Reconnecting to ${reached}…`
+						: "pine is not responding"
 					: `pine${state.version ? ` ${state.version}` : ""} · ${on ?? (state.started ? "started here" : "attached")}`;
 	const about =
 		state.status === "ready"
@@ -512,7 +558,7 @@ function MachineButton() {
 								? "already running on this computer"
 								: "already running when the app started"
 				}`
-			: "";
+			: notice?.detail ?? "";
 	return (
 		<DropdownMenu
 			open={open}
@@ -521,9 +567,29 @@ function MachineButton() {
 				if (next) void s.refreshLocalDaemons();
 			}}
 		>
-			<DropdownMenuTrigger render={<SidebarMenuButton data-slot="service-status" data-origin={state.status !== "ready" ? undefined : state.host && !localHome ? "remote" : state.started ? "started" : "attached"} title={[text, about].filter(Boolean).join("\n")} aria-label={`The pine this app uses: ${text}. Switch to another`} className="@container/machine" />}>
-				{/* The dot stands in the place of the icons in the rows above it: its middle under theirs, and what is written beside it under their names. */}
-				<span className="grid size-4 flex-none place-items-center"><span className={cn(DOT, state.status === "error" ? "bg-destructive" : state.status !== "ready" || joining ? "bg-warn" : s.connected ? "bg-primary" : "bg-destructive")} /></span>
+			<DropdownMenuTrigger
+				render={
+					<SidebarMenuButton
+						data-slot="service-status"
+						data-phase={notice?.phase}
+						data-origin={state.status !== "ready" ? undefined : state.host && !localHome ? "remote" : state.started ? "started" : "attached"}
+						title={[text, about].filter(Boolean).join("\n")}
+						aria-label={`The pine this app uses: ${text}. Switch to another`}
+						className={cn(
+							"@container/machine",
+							notice && (notice.phase === "offline" ? "bg-destructive/10 text-foreground hover:bg-destructive/15" : "bg-warn-soft text-foreground hover:bg-warn-soft"),
+						)}
+					/>
+				}
+			>
+				{/* Connected keeps the quiet primary dot aligned with icons above; degraded states switch to dedicated icons (Spinner / UnplugIcon) so they never resemble conversation Pulse dots. */}
+				{fine ? (
+					<span className="grid size-4 flex-none place-items-center"><span className={cn(DOT, "bg-primary")} /></span>
+				) : isOffline ? (
+					<UnplugIcon aria-hidden="true" className="text-destructive" />
+				) : (
+					<Spinner aria-hidden="true" className="text-warn" />
+				)}
 				<span className="min-w-0 flex-1 truncate">
 					{fine ? (
 						<>
@@ -541,9 +607,71 @@ function MachineButton() {
 						text
 					)}
 				</span>
-				<ChevronsUpDownIcon className="text-faint" />
+				{notice ? null : <ChevronsUpDownIcon className="text-faint" />}
 			</DropdownMenuTrigger>
 			<MachineMenuContent side="top" align="start" close={() => setOpen(false)} />
+		</DropdownMenu>
+	);
+}
+
+/**
+ * Icon-only connection status button shown beside SidebarTrigger when the sidebar is hidden
+ * (collapsed desktop or mobile) and the active connection is degraded. Uses dedicated Lucide icons
+ * (amber Spinner / destructive UnplugIcon) to stay distinct from ActivityRow's circular conversation
+ * dots, and opens MachineMenuContent directly with Retry connection at the top.
+ */
+function ConnectionStatusButton() {
+	const s = useModel(store);
+	const [open, setOpen] = useState(false);
+	const notice = s.connectionNotice;
+	if (!notice || s.connecting) return null;
+	const { phase, label, detail } = notice;
+	const isOffline = phase === "offline";
+	const heading = isOffline
+		? label
+			? `${label} offline`
+			: "Offline"
+		: label
+			? `Reconnecting to ${label}…`
+			: "Reconnecting…";
+	const tip = isOffline && detail ? `${heading} — ${detail}` : heading;
+	return (
+		<DropdownMenu
+			open={open}
+			onOpenChange={(next) => {
+				setOpen(next);
+				if (next) void s.refreshLocalDaemons();
+			}}
+		>
+			<HoverTooltip disabled={open}>
+				<TooltipTrigger
+					render={
+						<DropdownMenuTrigger
+							render={
+								<Button
+									variant={isOffline ? "destructive" : "ghost"}
+									size="icon-sm"
+									role="status"
+									aria-live="polite"
+									data-slot="connection-status"
+									data-phase={phase}
+									aria-label={`${tip}. Open connection menu`}
+									className={cn(
+										"shrink-0 [-webkit-app-region:no-drag]",
+										!isOffline && "bg-warn-soft text-warn hover:bg-warn-soft hover:text-warn",
+									)}
+								/>
+							}
+						/>
+					}
+				>
+					{isOffline ? <UnplugIcon aria-hidden="true" /> : <Spinner aria-hidden="true" />}
+				</TooltipTrigger>
+				<TooltipContent side="bottom" className="max-w-xs">
+					{tip}
+				</TooltipContent>
+			</HoverTooltip>
+			<MachineMenuContent side="bottom" align="start" close={() => setOpen(false)} />
 		</DropdownMenu>
 	);
 }
@@ -577,7 +705,7 @@ function ConnectingPill() {
 					/>
 				}
 			>
-				<span className={cn(DOT, "bg-warn")} />
+				<Spinner aria-hidden="true" data-icon="inline-start" className="text-warn" />
 				<span className="truncate">{label}</span>
 				<ChevronsUpDownIcon data-icon="inline-end" className="text-faint" />
 			</DropdownMenuTrigger>
@@ -588,9 +716,28 @@ function ConnectingPill() {
 
 /** The machine as a row of its own at the foot of the side bar. */
 export function Machines() {
+	const s = useModel(store);
+	const notice = s.connectionNotice;
 	return (
 		<SidebarMenuItem>
 			<MachineButton />
+			{notice ? (
+				<HoverTooltip>
+					<TooltipTrigger
+						render={
+							<SidebarMenuAction
+								className={ROW_ACTION}
+								data-action="retry-connection"
+								aria-label="Retry connection"
+								onClick={() => void s.retryConnection()}
+							/>
+						}
+					>
+						<RotateCwIcon />
+					</TooltipTrigger>
+					<TooltipContent side="top">Retry connection</TooltipContent>
+				</HoverTooltip>
+			) : null}
 		</SidebarMenuItem>
 	);
 }
@@ -998,6 +1145,7 @@ function GroupBar({ g, sides, column, drawer, ref }: { g: dock.Group; sides: doc
 			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
 		>
 			{lead ? <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip> : null}
+			{lead ? <ConnectionStatusButton /> : null}
 			{lead ? <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag /> : null}
 			{lead && s.connecting ? <ConnectingPill /> : null}
 			<TabRow items={items} group={g.id} front={g.front} noDrag={sides.top} />
@@ -1033,6 +1181,7 @@ export function TitleBar({ ref }: { ref?: React.Ref<HTMLElement> }) {
 	return (
 		<header ref={ref} className={cn("@container/title flex h-12 flex-none items-center gap-1 pt-2.5 pb-1.5 text-sm [-webkit-app-region:drag]", s.platform === "darwin" ? "pr-1.5" : "pr-window-controls", !column && "pl-window-buttons")}>
 			{column ? null : <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>}
+			{column ? null : <ConnectionStatusButton />}
 			{/* When native window buttons take most of the bar, activity is still in the sidebar. */}
 			{column ? null : <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" className={s.tabs.length ? "@max-sm/title:hidden" : undefined} noDrag />}
 			{!column && s.connecting ? <ConnectingPill /> : null}
@@ -1364,7 +1513,7 @@ function DockArea({ column }: { column: boolean }) {
 		</div>
 	);
 	return (
-		<div ref={measure} className="flex min-h-0 min-w-0 flex-1">
+		<div ref={measure} className="relative flex min-h-0 min-w-0 flex-1">
 			{content}
 			<AttentionDrawer sheet={overlay} />
 		</div>
@@ -1715,7 +1864,7 @@ export function App() {
 		window.addEventListener("drop", stop);
 		return () => (window.removeEventListener("dragover", stop), window.removeEventListener("drop", stop));
 	}, []);
-	const ready = s.service.status === "ready" && s.agents.length > 0 && s.opened;
+	const ready = (s.service.status === "ready" || s.reconnectingInPlace) && s.agents.length > 0 && s.opened;
 	const showWorkspace = ready || s.connecting;
 	const tab = s.active;
 	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "task" ? `${tab.agent} #${tab.task}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;

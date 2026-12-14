@@ -14,11 +14,17 @@ import path from "node:path";
 export class RemoteError extends Error {
 	/** "ssh": the other machine was not reached, or pine is not there. "failed": its pine said why it did not start. */
 	kind: "ssh" | "failed";
-	constructor(kind: RemoteError["kind"], message: string) {
+	/** Whether the failure may pass on its own (network drop, host asleep, tunnel cut) so callers can retry in the background. */
+	passing: boolean;
+	constructor(kind: RemoteError["kind"], message: string, passing = false) {
 		super(message);
 		this.kind = kind;
+		this.passing = passing;
 	}
 }
+
+/** Exponential backoff for retrying a lost or unreachable remote connection: 1 s -> 30 s. */
+export const reconnectBackoff = (attempt: number): number => Math.min(1000 * 2 ** Math.min(Math.max(0, attempt), 5), 30_000);
 
 /** What may name the other machine: a host, `user@host` or an alias of ~/.ssh/config, never an option for ssh. */
 export function sshHost(value: string | undefined): { host: string; label: string } | undefined {
@@ -28,8 +34,8 @@ export function sshHost(value: string | undefined): { host: string; label: strin
 	return { host, label: host.replace(/^.*@/, "").split(".")[0] || host };
 }
 
-/** No password prompt (there is no terminal to type it in), and a link that died is noticed in under a minute. */
-const SSH_OPTIONS = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"];
+/** No password prompt (there is no terminal to type it in), and a link that died is noticed in ~15 seconds. */
+const SSH_OPTIONS = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"];
 
 /**
  * What runs on the other machine, in its owner's environment. ssh hands the command to the login
@@ -152,18 +158,30 @@ async function forwardApart(program: string, host: string, env: NodeJS.ProcessEn
 	return { err: err.trim() || "the forward did not answer" };
 }
 
-/** What went wrong with ssh, in words that say what to do. */
-function sshTrouble(host: string, a: Exclude<Answer, { said: any }>): string {
+/** What went wrong with ssh, in words that say what to do, and whether the trouble may pass on its own. */
+function sshTrouble(host: string, a: Exclude<Answer, { said: any }>): { message: string; passing: boolean } {
 	const said = a.err.replace(/^#.*\n?/gm, "").trim().slice(-500);
 	const check = /https:\/\/login\.tailscale\.com\/\S+/.exec(a.err)?.[0];
-	if (a.failed === "spawn") return `ssh could not be started (${a.detail}). Is ssh installed?`;
-	if (a.failed === "timeout") return check ? `Tailscale SSH wants you to confirm it is you before ${host} lets you in. Open ${check}, sign in, then try again.` : `${host} did not answer over SSH within a minute.${said ? ` ssh said: ${said}` : ""}`;
-	if (a.failed === "garbage") return `${host} answered with something that is not pine's service line: ${a.detail}`;
-	if (a.detail === "127") return `pine is not installed on ${host}, or not on the PATH of the login shell there. ${said}`;
+	if (a.failed === "spawn") return { message: `ssh could not be started (${a.detail}). Is ssh installed?`, passing: false };
+	if (a.failed === "timeout") {
+		return check
+			? { message: `Tailscale SSH wants you to confirm it is you before ${host} lets you in. Open ${check}, sign in, then try again.`, passing: false }
+			: { message: `${host} did not answer over SSH within a minute.${said ? ` ssh said: ${said}` : ""}`, passing: true };
+	}
+	if (a.failed === "garbage") return { message: `${host} answered with something that is not pine's service line: ${a.detail}`, passing: false };
+	if (a.detail === "127") return { message: `pine is not installed on ${host}, or not on the PATH of the login shell there. ${said}`, passing: false };
 	// Whether a new machine is the right one is ssh's question, which a terminal can answer once.
-	if (/host key verification failed|no \S+ host key is known|remote host identification has changed/i.test(said)) return `${host} is not among the machines ssh knows yet. Connect to it once from a terminal (ssh ${host}) and accept the machine's key, then try again. ssh said: ${said}`;
-	if (a.detail === "255") return `Could not connect to ${host} over SSH. ${said || "ssh gave no reason."}${/permission denied|password|publickey/i.test(said) ? " A password cannot be typed here: it needs a key in ssh-agent (ssh-add) or Tailscale SSH." : ""}`;
-	return said || `ssh to ${host} ended (exit ${a.detail}) without saying why.`;
+	if (/host key verification failed|no \S+ host key is known|remote host identification has changed/i.test(said)) {
+		return { message: `${host} is not among the machines ssh knows yet. Connect to it once from a terminal (ssh ${host}) and accept the machine's key, then try again. ssh said: ${said}`, passing: false };
+	}
+	if (a.detail === "255") {
+		const auth = /permission denied|password|publickey/i.test(said);
+		return {
+			message: `Could not connect to ${host} over SSH. ${said || "ssh gave no reason."}${auth ? " A password cannot be typed here: it needs a key in ssh-agent (ssh-add) or Tailscale SSH." : ""}`,
+			passing: !auth,
+		};
+	}
+	return { message: said || `ssh to ${host} ended (exit ${a.detail}) without saying why.`, passing: true };
 }
 
 /** A port of this computer that nothing listens on now. */
@@ -234,7 +252,10 @@ export async function connectRemote(value: string, opts: { env?: NodeJS.ProcessE
 	try {
 		const a = await answer(child);
 		if ("failed" in a && /unknown command "service"/.test(a.err)) throw new RemoteError("ssh", `The pine on ${host} is too old to be reached this way: it has no "service" command. Update it there with "pine update", then try again.`);
-		if ("failed" in a) throw new RemoteError("ssh", sshTrouble(host, a));
+		if ("failed" in a) {
+			const why = sshTrouble(host, a);
+			throw new RemoteError("ssh", why.message, why.passing);
+		}
 		const said = a.said;
 		if (said.error) throw new RemoteError("failed", `The pine on ${label} did not start: ${said.error}`);
 		const far = loopbackEnd(String(said.base));
@@ -264,7 +285,7 @@ export async function connectRemote(value: string, opts: { env?: NodeJS.ProcessE
 			if (r.code === 0) port = p;
 			else err = r.err.trim();
 		}
-		if (!port) throw new RemoteError("ssh", forward.signal.aborted ? `The SSH connection to ${host} ended before a port of this computer could be forwarded to the pine there.` : `No port of this computer could be forwarded to the pine on ${host}.${err ? ` ssh said: ${err.slice(-400)}` : ""}`);
+		if (!port) throw new RemoteError("ssh", forward.signal.aborted ? `The SSH connection to ${host} ended before a port of this computer could be forwarded to the pine there.` : `No port of this computer could be forwarded to the pine on ${host}.${err ? ` ssh said: ${err.slice(-400)}` : ""}`, true);
 		return {
 			base: `http://127.0.0.1:${port}`,
 			token: String(said.token),

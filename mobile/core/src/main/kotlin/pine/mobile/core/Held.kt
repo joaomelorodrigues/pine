@@ -67,8 +67,8 @@ class HeldRemote(
 		following = followEvents(s, object : EventHandlers by on {
 			// An SSH connection that broke does not come back by waiting: it is made again.
 			override fun lost(times: Int): Boolean {
-				// A closed data channel cannot recover by reopening the event stream.
-				if (times != 5 && !(s.paired && !s.isOpen)) return on.lost(times)
+				// A closed SSH transport or data channel cannot recover by reopening the event stream.
+				if (times != 5 && s.isOpen) return on.lost(times)
 				thread(isDaemon = true, name = "pine-reconnect") { again(s) }
 				return true
 			}

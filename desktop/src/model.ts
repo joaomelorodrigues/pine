@@ -479,6 +479,8 @@ export class Tab extends Model {
 	baseDepth = 0;
 	items: Item[] = [];
 	loaded = false;
+	/** Initial load failed (e.g. opened while offline): re-run `fill()` cleanly once reconnected. */
+	loadFailed = false;
 	/** For a conversation that is still being read: what happened in it meanwhile, taken once its history stands (`Store.fill`). */
 	held?: PineEvent[];
 
@@ -872,6 +874,10 @@ export class Store extends Model {
 	connected = false;
 	/** Whether the event stream dropped at least once after the workspace opened, so reconnect catches up missed turns and approvals. */
 	private lostConnection = false;
+	/** Non-blocking connection status phase with hysteresis (grace before showing, hidden cleanly on reconnect). */
+	connectionBanner: "hidden" | "reconnecting" | "offline" = "hidden";
+	private connGraceTimer?: ReturnType<typeof setTimeout>;
+	private lastReadyLabel?: { host?: string; label?: string };
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
 	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", hoverPreviews: false };
@@ -1152,6 +1158,7 @@ export class Store extends Model {
 		if (initial) {
 			this.applyAppState(initial);
 			this.service = initial.state;
+			if (initial.state.status === "ready") this.lastReadyLabel = { host: initial.state.host, label: initial.state.label };
 			this.stateRead = true;
 			if (initial.state.status === "error") this.stayInGate = true;
 		}
@@ -1303,14 +1310,42 @@ export class Store extends Model {
 			if (!up && this.opened) this.lostConnection = true;
 			if (up) this.lostConnection = false;
 			this.connected = up;
+			if (!up && this.opened) {
+				if (this.connectionBanner === "hidden" && !this.connGraceTimer) {
+					this.connGraceTimer = setTimeout(() => {
+						this.connGraceTimer = undefined;
+						if (!this.connected && this.opened && this.connectionBanner === "hidden") {
+							this.connectionBanner = this.reconnectingInPlace ? "offline" : "reconnecting";
+							this.touch();
+						}
+					}, 1500);
+				}
+			}
+			const wasVisible = this.connectionBanner === "reconnecting" || this.connectionBanner === "offline";
+			if (up) {
+				this.clearGraceTimer();
+			}
+			const hideNotice = () => {
+				if (!this.connected || !this.opened || this.connectionBanner === "hidden") return;
+				this.connectionBanner = "hidden";
+				this.touch();
+			};
 			if (back && this.agents.length) void this.dropAnswered(resumed && this.opened);
 			if (resumed && this.opened) {
 				this.clearPreviews();
-				void this.refreshConversations();
-				void this.refreshTaints();
+				const tasks: Array<Promise<unknown>> = [this.refreshConversations(), this.refreshTaints()];
 				for (const tab of this.tabs) {
-					if (tab.kind === "chat" && tab.loaded) void this.catchUpTab(tab);
+					if (tab.kind !== "chat") continue;
+					if (tab.loadFailed) {
+						tab.held = [];
+						tasks.push(this.fill(tab));
+					} else if (tab.loaded) {
+						tasks.push(this.catchUpTab(tab));
+					}
 				}
+				void Promise.allSettled(tasks).then(hideNotice);
+			} else if (up && wasVisible) {
+				hideNotice();
 			}
 			// A pine that was started again may read other files than before.
 			if (back) void this.checkSkills();
@@ -1765,9 +1800,20 @@ export class Store extends Model {
 		}
 		if (ended) this.pairFailed = ended === "failed";
 		else if (s.host || (s.status === "starting" && s.pairing)) this.pairFailed = false;
+		const inPlacePassing = !switched && this.opened && this.agents.length > 0 && s.status === "error" && s.passing === true;
+		const recoveredInPlace = !switched && this.opened && this.agents.length > 0 && s.status === "ready" && was === "error";
 		this.service = s;
-		if (s.status === "error") this.stayInGate = true;
-		else if (ended === "paired") this.stayInGate = false;
+		if (s.status === "ready") this.lastReadyLabel = { host: s.host, label: s.label };
+		else if (switched) this.lastReadyLabel = undefined;
+		if (s.status === "error") {
+			if (!inPlacePassing) this.stayInGate = true;
+		} else if (ended === "paired") this.stayInGate = false;
+		if (inPlacePassing) {
+			this.lostConnection = true;
+			this.connected = false;
+			this.clearConnectionTimers();
+			this.connectionBanner = "offline";
+		}
 		if (ended === "paired") void this.paired();
 		if (moved && s.status !== "starting") {
 			const failed = this.initFailed;
@@ -1780,7 +1826,7 @@ export class Store extends Model {
 			else if (failed && s.status === "ready") this.flash("pine is set up, but pine init did not finish all of it. The browser of the web tools may be missing: see Settings > Tools & Web.", "warn", 10000);
 		}
 		const envKey = s.host ?? "";
-		const again = s.status === "ready" && (was !== "ready" || (!this.agents.length && this.loadingHost !== envKey));
+		const again = s.status === "ready" && !recoveredInPlace && (was !== "ready" || (!this.agents.length && this.loadingHost !== envKey));
 		// A reason the agents did not load is wiped only by a new attempt or another pine: never left in place of one, never wiped without one.
 		if (again || moved) this.loadError = undefined;
 		this.touch();
@@ -2142,6 +2188,8 @@ export class Store extends Model {
 		this.opened = false;
 		this.waitingSection = undefined;
 		this.lostConnection = false;
+		this.clearConnectionTimers();
+		this.connectionBanner = "hidden";
 		this.catchUpAgain.clear();
 		this.machinesChosen = undefined;
 		this.agents = [];
@@ -2246,6 +2294,54 @@ export class Store extends Model {
 	/** The owner's yes to the host key the page showed: exactly that fingerprint, which the bridge then connects with. */
 	async trustHostKey(key: { host: string; fingerprint: string }): Promise<void> {
 		await this.attempt(() => bridge.trustHostKey!(key.host, key.fingerprint));
+	}
+
+	private clearGraceTimer(): void {
+		if (this.connGraceTimer) {
+			clearTimeout(this.connGraceTimer);
+			this.connGraceTimer = undefined;
+		}
+	}
+
+	private clearConnectionTimers(): void {
+		this.clearGraceTimer();
+	}
+
+	/** Whether an already-open workspace is staying mounted across a transient (passing) remote outage. */
+	get reconnectingInPlace(): boolean {
+		return this.opened && this.agents.length > 0 && !this.stayInGate && this.service.status === "error" && this.service.passing === true;
+	}
+
+	/** Non-blocking connection status payload for MachineButton and the collapsed-sidebar trigger; undefined when connected or in grace period. */
+	get connectionNotice(): { phase: "reconnecting" | "offline"; label?: string; detail?: string } | undefined {
+		if (!this.opened || this.connectionBanner === "hidden") return undefined;
+		const remembered = this.lastReadyLabel && this.lastReadyLabel.host === this.service.host ? this.lastReadyLabel.label : undefined;
+		const label = remembered ?? this.remote ?? (isLocalHome(this.service.host) ? (this.service.status === "ready" ? this.service.label : this.nameOf(this.service.host!)) : undefined);
+		let detail: string | undefined;
+		if (this.connectionBanner === "offline" && this.service.status === "error") {
+			const first = this.service.message.split(/\r?\n/)[0]?.trim() ?? "";
+			const sentence = first.split(/\.\s+/)[0]?.trim() ?? first;
+			if (sentence) detail = sentence.length > 96 ? `${sentence.slice(0, 95)}…` : sentence;
+		}
+		return { phase: this.connectionBanner, label, detail };
+	}
+
+	/** Reveal the non-blocking connection indicator immediately if the owner tries to act during the 1.5 s grace window. */
+	revealReconnecting(): void {
+		if (!this.connected && this.opened && this.connectionBanner === "hidden") {
+			this.clearGraceTimer();
+			this.connectionBanner = this.reconnectingInPlace ? "offline" : "reconnecting";
+			this.touch();
+		}
+	}
+
+	/** Immediately retry the current connection from the non-blocking workspace banner without leaving the workspace. */
+	async retryConnection(): Promise<void> {
+		if (this.connectionBanner === "offline") {
+			this.connectionBanner = "reconnecting";
+			this.touch();
+		}
+		await bridge.retry();
 	}
 
 	/** Whether the client is reconnecting into the workspace shell rather than waiting on the Gate. */
@@ -5042,7 +5138,7 @@ export class Store extends Model {
 			),
 		]);
 		if (stale()) return;
-		if (!openedOk) {
+		if (!openedOk && (historyRes.ok || this.connected)) {
 			const [folder, goal, tree, nudge, model, thinking, mode, swarm, bookmarks, todos] = await Promise.all([
 				api.folder(agent, session).catch(() => undefined),
 				api.goal(agent, session).catch(() => undefined),
@@ -5085,6 +5181,7 @@ export class Store extends Model {
 		// is the history's. What the daemon said meanwhile waited (`held`) and is taken at the end.
 		let sync: { done: Set<number>; replayed: Set<number>; replayedSeq: number; runningStarted?: number } = { done: new Set<number>(), replayed: new Set<number>(), replayedSeq: 0 };
 		if (historyRes.ok) {
+			tab.loadFailed = false;
 			if (session.startsWith("_t") && historyRes.v.length === 0 && !tab.running.size && !this.busy.has(tab.key)) {
 				this.closeTab(tab);
 				return;
@@ -5093,7 +5190,13 @@ export class Store extends Model {
 			if (!applied || stale()) return;
 			sync = applied;
 		} else {
-			tab.note(`Could not load the conversation: ${errText(historyRes.e)}`, "bad");
+			tab.loadFailed = true;
+			if (!this.connected) {
+				tab.items = [];
+				tab.note("Offline — this conversation will load once reconnected.", "muted");
+			} else {
+				tab.note(`Could not load the conversation: ${errText(historyRes.e)}`, "bad");
+			}
 		}
 		this.drainHeld(tab, sync, { markLoaded: true });
 	}
