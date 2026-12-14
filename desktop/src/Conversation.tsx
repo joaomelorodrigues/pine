@@ -2144,7 +2144,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 			)}
 			{/* Let the whole stack scroll once the thread reaches its minimum, rather than squeezing the request or hiding Send. */}
 			<ScrollArea ref={dock} onInput={revealDraft} className="flex min-h-0 flex-col">
-				<ScrollContent className="relative mx-auto flex w-full max-w-200 flex-col gap-2 px-4 pb-2 [&_[data-slot=composer]_textarea:not([data-quote-reply-input])]:scroll-mb-20">
+				<ScrollContent className="relative mx-auto flex w-full max-w-200 flex-col gap-2 px-4 pt-1 pb-2 [&_[data-slot=composer]_textarea:not([data-quote-reply-input])]:scroll-mb-20">
 					{/* Approvals, secret inputs, sign-in choices, and open questions share one collapsible inline rail above the composer. */}
 					<QuestionCardHost.Provider value={slot}>
 						{above === "dock" ? <ComposerDock tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}

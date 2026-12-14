@@ -1,8 +1,9 @@
 import { cn } from "cn";
 import { ChevronDownIcon } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockFooter, CodeBlockLine } from "@/components/ui/code-block";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -10,7 +11,6 @@ import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { ScrollContent } from "@/components/scroll-content";
-import { Printed } from "@/components/printed";
 import { type HostedCard, useHostedCard } from "@/components/question-card";
 import type { Approval } from "./api.ts";
 import { moreCountLabel, resolveApprovalDetails } from "./approval-view.ts";
@@ -39,6 +39,77 @@ export function keyboardFree(): boolean {
 	if (!field || field === document.body) return true;
 	if (field instanceof HTMLTextAreaElement && Boolean(field.closest("[data-slot=composer]")) && !field.value.trim()) return true;
 	return false;
+}
+
+/**
+ * Static code/command block inside an approval card. Follows shadcn's `CodeBlock` Show More
+ * pattern (`overflow-y-hidden scroll-fade-y` while collapsed, full height when expanded) so
+ * commands read from line 1 and never nest a second vertical scrollbar inside the approval's
+ * own `ScrollArea`.
+ */
+function ApprovalCodeBlock({ text, collapsible = true }: { text: string; collapsible?: boolean }) {
+	const [expanded, setExpanded] = useState(false);
+	const [overflows, setOverflows] = useState(false);
+	const id = useId();
+	const contentRef = useRef<HTMLPreElement>(null);
+	const lines = text.split("\n");
+
+	useEffect(() => {
+		setExpanded(false);
+	}, [text]);
+
+	useLayoutEffect(() => {
+		if (!collapsible || expanded) return;
+		const el = contentRef.current;
+		if (!el) return;
+		el.scrollTop = 0;
+		// Hysteresis (4px to enter, 1px to leave) avoids oscillating when `CodeBlockFooter`
+		// mounts and trims 2px of bottom padding (`pb-2.5` -> `pb-2`).
+		const measure = () => setOverflows((prev) => el.scrollHeight > el.clientHeight + (prev ? 1 : 4));
+		measure();
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(measure);
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, [collapsible, expanded, text]);
+
+	const capped = collapsible && !expanded;
+	const showToggle = collapsible && (overflows || expanded);
+	return (
+		<CodeBlock size="sm" className="select-text">
+			<CodeBlockActions>
+				<CodeBlockCopyButton value={text} />
+			</CodeBlockActions>
+			<CodeBlockContent
+				id={id}
+				ref={contentRef}
+				wrap
+				tabIndex={-1}
+				className={cn(
+					"[&_[data-slot=code-block-line]]:min-w-0 overflow-y-hidden",
+					capped && "max-h-36",
+					capped && overflows && "scroll-fade-y",
+				)}
+			>
+				{lines.map((line, i) => (
+					<CodeBlockLine key={i}>{line}</CodeBlockLine>
+				))}
+			</CodeBlockContent>
+			{showToggle ? (
+				<CodeBlockFooter className="justify-center">
+					<Button
+						variant="ghost"
+						size="xs"
+						aria-expanded={expanded}
+						aria-controls={id}
+						onClick={() => setExpanded((v) => !v)}
+					>
+						{expanded ? "Show less" : "Show more"}
+					</Button>
+				</CodeBlockFooter>
+			) : null}
+		</CodeBlock>
+	);
 }
 
 /** Why pine asks, and what each yes would cover. */
@@ -120,7 +191,7 @@ export function ApprovalSections({
 				<>
 					{leadSeparator()}
 					<CardContent className="py-2.5">
-						<Printed sm capped={details.code.split("\n").length > 6} text={details.code} />
+						<ApprovalCodeBlock text={details.code} />
 					</CardContent>
 				</>
 			) : null}
@@ -149,9 +220,9 @@ export function ApprovalSections({
 							<Separator />
 							<CardContent className="py-2.5">
 								{details.more.mono ? (
-									<Printed sm capped={details.more.text.split("\n").length > 6} text={details.more.text} />
+									<ApprovalCodeBlock text={details.more.text} collapsible={false} />
 								) : (
-									<div className="max-h-48 overflow-y-auto leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground select-text">
+									<div className="leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground select-text">
 										{details.more.text}
 									</div>
 								)}
