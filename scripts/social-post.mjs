@@ -7,7 +7,7 @@
 // Usage:
 //   node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]
 //   node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv] [--exclude login1,login2]
-//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--keep-compiled out.mp4]
+//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4]
 //   node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]
 //   node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]
 //   node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]
@@ -1203,7 +1203,7 @@ async function main() {
 			"Usage:\n" +
 				"  node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]\n" +
 				"  node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv]\n" +
-				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--keep-compiled out.mp4]\n" +
+				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4]\n" +
 				"  node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]\n" +
 				"  node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]\n" +
 				"  node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]",
@@ -1218,6 +1218,7 @@ async function main() {
 	const dryRun = args.includes("--dry-run");
 	const force = args.includes("--force");
 	const allowPrerelease = args.includes("--allow-prerelease");
+	const allowTextOnly = args.includes("--allow-text-only");
 	const keepCompiled = argValue(args, "--keep-compiled");
 	const statePath = argValue(args, "--state");
 	const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
@@ -1228,10 +1229,33 @@ async function main() {
 		throw new Error(`Refusing non-stable releaseTag "${tag}" (pass --allow-prerelease to override)`);
 	}
 
+	// Guardrail 2: refuse text-only plans with zero reels (reels map to features; skip
+	// fix/chore-only releases instead of publishing without video unless explicitly overridden).
+	if (!allowTextOnly) {
+		if ((platform === "x" || platform === "all") && plan.x?.posts?.length) {
+			const hasXReel = plan.x.posts.some(
+				(p) => Boolean(p.videoUrl) || (Array.isArray(p.videoUrls) && p.videoUrls.some(Boolean)),
+			);
+			if (!hasXReel) {
+				throw new Error(
+					`Refusing text-only X plan${tag ? ` for ${tag}` : ""}: no reel videos included (pass --allow-text-only to override)`,
+				);
+			}
+		}
+		if ((platform === "linkedin" || platform === "all") && plan.linkedin?.text) {
+			const hasLiReel = Array.isArray(plan.linkedin.videoUrls) && plan.linkedin.videoUrls.some(Boolean);
+			if (!hasLiReel) {
+				throw new Error(
+					`Refusing text-only LinkedIn plan${tag ? ` for ${tag}` : ""}: no reel videos included (pass --allow-text-only to override)`,
+				);
+			}
+		}
+	}
+
 	const state = loadState(statePath);
 	const relState = tag ? (state.releases[tag] ||= {}) : null;
 
-	// Guardrail 2: block duplicate PR posts GLOBALLY across all releases (never repost the same PR
+	// Guardrail 3: block duplicate PR posts GLOBALLY across all releases (never repost the same PR
 	// even if the PR or its release changed; only in-place edits are allowed where supported), and
 	// auto-chain X thread replies from state.
 	if (statePath && !force) {
