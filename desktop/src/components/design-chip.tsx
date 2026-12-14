@@ -1,4 +1,4 @@
-import { CrosshairIcon, DownloadIcon, LayersIcon, LayoutTemplateIcon, MapPinIcon, XIcon } from "lucide-react";
+import { CrosshairIcon, DownloadIcon, LayoutTemplateIcon, MapPinIcon, PaletteIcon, XIcon } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import {
 	type DesignFrameKind,
@@ -469,7 +469,7 @@ function variantIcon(variant: DesignChipVariant) {
 		case "zone":
 			return CrosshairIcon;
 		case "shared":
-			return LayersIcon;
+			return PaletteIcon;
 		case "export":
 			return DownloadIcon;
 		default:
