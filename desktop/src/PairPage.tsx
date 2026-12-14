@@ -119,6 +119,14 @@ export function PairPage({
 		if (next) setServiceUrl(next);
 	}, [status?.service, accessState?.service]);
 
+	const findTab = s.settingsFind?.tab;
+	useEffect(() => {
+		if (findTab === "computers" || findTab === "devices" || findTab === "settings") {
+			setTab(findTab);
+			setSelected(undefined);
+		}
+	}, [findTab, s.settingsFind]);
+
 	// Quietly auto-pair existing SSH hosts as owner peers once per session so switching & agents work together.
 	const sshHosts = useMemo(() => s.prefs.hosts.filter(isSshHost), [s.prefs.hosts]);
 	useEffect(() => {
@@ -360,12 +368,6 @@ export function PairPage({
 		Boolean(accessState && serviceUrl.trim() !== accessState.service);
 
 	const find = s.settingsFind?.find;
-	const findTab = s.settingsFind?.tab;
-	useEffect(() => {
-		if (findTab === "computers" || findTab === "devices" || findTab === "settings") {
-			setTab(findTab);
-		}
-	}, [findTab, s.settingsFind]);
 	const advancedOpen = Boolean(
 		find &&
 			(find.includes("peers-service") ||
