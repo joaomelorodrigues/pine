@@ -90,7 +90,7 @@ export interface HostedCard {
 	type?: (text: string) => boolean;
 	/** The card holds a secret field: what is typed in the composer is neither shown nor kept, and pine says to paste it in the card. */
 	secret?: true;
-	/** What the composer says while this card takes what is typed. */
+	/** What the composer says while this card is shown above it. */
 	placeholder?: string;
 }
 

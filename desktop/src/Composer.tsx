@@ -1205,7 +1205,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								placeholder={
 									ghost?.source === "reply" && !text
 										? ""
-										: card?.placeholder && (card.type || card.secret)
+										: card?.placeholder
 										? card.placeholder
 										: tab.draftSetup?.loop === "goal"
 											? "What should the agent achieve? It works until a judge says the goal is met"

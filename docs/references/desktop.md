@@ -236,8 +236,9 @@ below the input before sending. Closing an unsent draft leaves no empty session 
   more wait together, each appears as a compact row in an accordion rail with one row expanded at a
   time, capped at three visible rows (`+N more waiting` expands the rest) and a **Hide all**
   collapse into a one-line summary bar. Settling one item expands the next automatically, and
-  collapsing or switching rows keeps drafted questionnaire answers intact. Single-key shortcuts
-  (`a`/`y`, `s`, `p`, `d`/`n`) work on plain approvals while the composer is empty or unfocused, and
+  collapsing or switching rows keeps drafted questionnaire answers intact. Plain approvals are
+  decided via their buttons (no bare single-key shortcuts, so typing in the composer below cannot
+  approve or deny by accident; the composer placeholder indicates an approval is waiting above), and
   expanded secret inputs save directly to `~/.pine/.env` while blocking pastes into the composer
   below. Question cards can still be turned off in Settings > General, and typing in the composer
   always answers in your own words.

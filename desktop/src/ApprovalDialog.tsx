@@ -7,7 +7,6 @@ import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, Cod
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { ScrollContent } from "@/components/scroll-content";
@@ -24,14 +23,18 @@ export const labelParts = (label: string): [string, string] => {
 
 /** Registered on the composer host while a secret approval input is expanded, so pasting into the composer never leaks a key. */
 const SECRET_HOSTED: HostedCard = { secret: true, placeholder: "Paste the key in the field above, not here" };
+/** Registered on the composer host while a non-secret approval input is expanded. */
+const INPUT_HOSTED: HostedCard = { placeholder: "Fill in the field above, not here" };
+/** Registered on the composer host while a blocking approval waits above the composer. */
+export const APPROVAL_HOSTED: HostedCard = { placeholder: "Approve or deny above, or queue a message…" };
 
 /** Scroll cap for an expanded inline approval or secret form inside the composer rail. */
 export const RAIL_APPROVAL_SCROLL = "flex max-h-[min(20rem,34dvh)] min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-y [@media(max-height:48rem)]:in-[[data-rail-item]]:max-h-none";
 const MIN_APPROVAL_CONTEXT = 144;
 
 /**
- * Whether the keyboard is free for inline approval shortcuts: nothing focused, or the composer
- * focused with nothing typed, and no modal dialog open on top.
+ * Whether the keyboard is free to auto-focus a docked question card or secret input: nothing
+ * focused, or the composer focused with nothing typed, and no modal dialog open on top.
  */
 export function keyboardFree(): boolean {
 	if (document.querySelector("[role=dialog], [role=alertdialog]")) return false;
@@ -254,20 +257,20 @@ export interface ApprovalDecisionHandler {
  */
 export function ApprovalInlineContent({
 	req,
-	shortcuts = false,
+	autoFocus = false,
 	hideHeadline = true,
 	onDecide,
 }: {
 	req: Approval;
-	/** Enable single-key shortcuts (`a`/`y`, `s`, `p`, `d`/`n`) when the keyboard is free and there are no text inputs. */
-	shortcuts?: boolean;
+	/** Auto-focus the first secret/text input when the tab is active and the keyboard is free. */
+	autoFocus?: boolean;
 	hideHeadline?: boolean;
 	/** Override decision handler (for Storybook/previews); defaults to `store.decide`. */
 	onDecide?: ApprovalDecisionHandler;
 }) {
 	const fields = req.inputs ?? [];
 	const hasSecret = fields.some((f) => f.secret !== false);
-	useHostedCard(hasSecret ? SECRET_HOSTED : undefined);
+	useHostedCard(hasSecret ? SECRET_HOSTED : fields.length ? INPUT_HOSTED : APPROVAL_HOSTED);
 
 	const [values, setValues] = useState<Record<string, string>>({});
 	const [tried, setTried] = useState(false);
@@ -292,31 +295,13 @@ export function ApprovalInlineContent({
 
 	// Auto-focus first secret/text input only if the owner isn't typing in the composer.
 	useEffect(() => {
-		if (!fields.length || !shortcuts) return;
+		if (!fields.length || !autoFocus) return;
 		if (keyboardFree() && first.current) {
 			first.current.focus({ preventScroll: true });
 			first.current.scrollIntoView({ block: "nearest" });
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [req.id]);
-
-	// Single-key shortcuts work only when the keyboard is free and no text inputs are present.
-	useEffect(() => {
-		if (!shortcuts || fields.length) return;
-		const onKey = (e: KeyboardEvent) => {
-			if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
-			if (!keyboardFree()) return;
-			if (e.key === "a" || e.key === "y") allow();
-			else if (e.key === "s" && req.remember) allow(true);
-			else if (e.key === "p" && req.persist) allow(false, true);
-			else if (e.key === "d" || e.key === "n") send(req.id, false);
-			else return;
-			e.preventDefault();
-		};
-		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [req.id, shortcuts, fields.length, req.remember, req.persist]);
 
 	// Reserve the full footer, including wrapped rows. If the dock or rail can't also show
 	// the heading and a command, let it scroll the request and its decisions together.
@@ -358,29 +343,24 @@ export function ApprovalInlineContent({
 		};
 	}, []);
 
-	const showKeys = shortcuts && !fields.length;
 	const decisions = (
 		<CardFooter ref={footer} className="shrink-0 flex-wrap justify-end gap-2 py-2 [&_button]:scroll-my-2">
 			<Button className="me-auto" size="sm" variant={fields.length ? "ghost" : "destructive"} data-action="deny" onClick={() => send(req.id, false)}>
 				{fields.length ? "Cancel" : "Deny"}
-				{showKeys ? <Kbd>d</Kbd> : null}
 			</Button>
 			{req.remember && !fields.length ? (
 				<Button size="sm" variant="outline" data-action="always" onClick={() => allow(true)}>
 					Always here
-					{showKeys ? <Kbd>s</Kbd> : null}
 				</Button>
 			) : null}
 			<div className="flex flex-wrap justify-end gap-2">
 				{req.persist && !fields.length ? (
 					<Button size="sm" variant="outline" data-action="persist" onClick={() => allow(false, true)}>
 						Always allow
-						{showKeys ? <Kbd>p</Kbd> : null}
 					</Button>
 				) : null}
 				<Button size="sm" data-action="allow" onClick={() => allow()}>
 					{fields.length ? "Save and allow" : req.holds ? "Allow" : "Allow once"}
-					{showKeys ? <Kbd>a</Kbd> : null}
 				</Button>
 			</div>
 		</CardFooter>
