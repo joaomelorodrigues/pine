@@ -72,5 +72,5 @@ Live only (not stored), for a client of `GET /events/stream`, besides those in
 | `pine/board` | A board changed (`board`, `scope`, `agent`, `session`, `name`, `change`); the UI asks the control API for the rest |
 | `pine/settings` | A setting changed (`key` only) |
 | `pine/automations` | A source was set up or removed, or a route or a subscription was added or taken away (a schedule is a route), by any hand; no payload. The UI asks `GET /sources`, `/schedules` and `/routes` again |
-| `pine/skills` | The skill files pine cannot read are others than before (`unread`, a count); the UI asks `GET /skills/unread` |
+| `pine/skills` | Skills changed (added, updated, removed, skill folder or extension changed, or unreadable skill files changed; carries `unread`, a count); the UI asks `GET /skills` and `GET /skills/unread` again |
 | `pine/conversation` | A conversation was changed, by the main agent or by the owner in a UI: a tab opened or closed for it by the main agent (`open`, `close`), or it was renamed, removed, pinned or unpinned (`rename` with `to`, `remove`, `pin`), given another folder or a worktree (`folder`), or moved between groups (`group`; without `session`, a group of the agent changed). Every UI that is running is told, the one that made the change too. It names the conversation only |

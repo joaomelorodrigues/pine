@@ -2440,6 +2440,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			);
 			applyAgentChange(cfg, agent, { json: skillFolderChange(agent, found.dir) });
 			await manager.refreshSessions([agent.id]);
+			manager.skillsChanged();
 			return ok(`${asked ? "Your owner confirmed it. " : ""}${found.dir} is no longer a skill folder${found.skills.length ? `: ${found.skills.map((sk) => sk.name).join(", ")} ${found.skills.length === 1 ? "is" : "are"} gone from your skills from your next message on` : ""}. The folder and its files are where they were.`);
 		};
 		// A skill folder: skills that lie in the agent's workspace, which the agent keeps itself as files.
@@ -2461,6 +2462,7 @@ ${found.skills.length ? `${found.skills.length} skill${found.skills.length === 1
 			);
 			applyAgentChange(cfg, agent, { json: skillFolderChange(agent, found.dir, found.entry) });
 			await manager.refreshSessions([agent.id]);
+			manager.skillsChanged();
 			return ok(`${asked ? "Your owner confirmed it. " : ""}${found.dir} is a skill folder of yours now${found.skills.length ? `, with ${found.skills.length} skill${found.skills.length === 1 ? "" : "s"}: ${found.skills.map((sk) => sk.name).join(", ")}` : ", empty so far"}. From your next message on they are listed among your skills, in all your conversations.
 - To add a skill: make ${path.join(found.dir, "<name>")} and write a SKILL.md into it (a line ---, then name: and description: with the description in double quotes, then ---, then the instructions). Files it refers to go beside it.
 - To change one: edit its files. What a skill says counts as soon as you read it again; a new skill, or a new name or description, is in your list once this conversation's session starts again.
@@ -2548,6 +2550,7 @@ ${truncate(skill.instructions, 1200)}`;
 					}
 					writeSkill(dir, skill);
 					await manager.refreshSessions(scope === "global" ? undefined : [agent.id]);
+					manager.skillsChanged();
 					return ok(`${replaces ? "Replaced" : "Added"} the skill "${skill.name}" for ${whose(scope)}. It is at ${path.join(dir, "SKILL.md")}${skill.copy.length ? `, with ${skill.copy.length} file${skill.copy.length === 1 ? "" : "s"} (${sizeText(skill.bytes)}) beside it` : ""}. From your next message on it is listed among your skills; read that file when a task calls for it.`);
 				},
 			}),
@@ -2596,6 +2599,7 @@ ${found.description}`,
 					}
 					deleteSkill(found.dir, found.scope === "global" ? cfg.home : agent.dir);
 					await manager.refreshSessions(found.scope === "global" ? undefined : [agent.id]);
+					manager.skillsChanged();
 					return ok(`Removed the skill "${found.name}". It is gone from your next message on.`);
 				},
 			}),
@@ -2799,6 +2803,7 @@ ${found.description}`,
 							if (!decision.allow) throw new Error(`not installed (${decision.by}). Do not retry; tell your owner what the extension is for.`);
 							const made = await installExtension(cfg, proposal, of, p.scripts === true);
 							await manager.refreshSessions(of ? [of.id] : undefined);
+							manager.skillsChanged();
 							return ok(`Installed the extension "${made.name}"${made.version ? ` ${made.version}` : ""} ${whomOf(made)}. It brings: ${[made.extensions.length ? `${made.extensions.length} extension file${made.extensions.length === 1 ? "" : "s"}` : "", made.skills.length ? `the skills ${made.skills.join(", ")}` : ""].filter(Boolean).join(" and ") || "nothing pine loads (it holds no extension and no skill)"}. Each conversation has it from its next message.`);
 						},
 					}),
@@ -2820,6 +2825,7 @@ ${found.description}`,
 							if (!decision.allow) throw new Error(`not updated (${decision.by}). Do not retry; tell your owner.`);
 							const made = await installExtension(cfg, next, of);
 							await manager.refreshSessions(of ? [of.id] : undefined);
+							manager.skillsChanged();
 							return ok(`Updated "${made.name}" to ${made.version}. Each conversation has it from its next message.`);
 						},
 					}),
@@ -2839,6 +2845,7 @@ ${found.description}`,
 							if (!decision.allow) throw new Error(`not removed (${decision.by}). Do not retry; tell your owner.`);
 							await uninstallExtension(cfg, x.source, of);
 							await manager.refreshSessions(of ? [of.id] : undefined);
+							manager.skillsChanged();
 							return ok(`Removed the extension "${x.name}".`);
 						},
 					}),
@@ -3173,7 +3180,7 @@ ${found.description}`,
 						const asked = await confirmIf(askUpdate, "update_agent", `change the agent "${target.id}"\n${checked.lines.join("\n")}`, `this changes an agent in pine's configuration${checked.warnings.length ? `. Note: ${checked.warnings.join("; ")}` : ""}`, signal, (by) => `not changed (${by}). Do not retry; tell your owner what you proposed.`);
 						applyAgentChange(cfg, target, checked);
 						await manager.refreshSessions(change.delegates ? undefined : [target.id]);
-						if (change.standardSkills !== undefined) manager.lookAtSkills();
+						if (change.standardSkills !== undefined) manager.skillsChanged();
 						manager.agentsChanged(target.id);
 						return ok(`${asked ? "Your owner confirmed it. " : ""}Changed for ${target.id}:\n${checked.lines.join("\n")}\nThe change applies from ${target.id === agent.id ? "your" : "the agent's"} next message on.`);
 					},
@@ -3416,7 +3423,7 @@ ${found.description}`,
 						const asked = await confirmIf(askSetting, "set_setting", `set ${checked.key} to ${checked.text} (now: ${now})\n${checked.setting.title}. ${checked.setting.about}`, `this changes pine's configuration, for all agents${checked.wider ? `. Note: ${checked.wider}` : ""}`, signal, (by) => `not changed (${by}). Do not retry; tell your owner what you proposed.`);
 						applySetting(cfg, checked);
 						if (checked.key === "defaults.model") clearBrokenMainModel(cfg, manager, new Set(available));
-						if (checked.key === "defaults.standardSkills") manager.lookAtSkills();
+						if (checked.key === "defaults.standardSkills") manager.skillsChanged();
 						if (checked.setting.live) await manager.refreshSessions();
 						manager.settingChanged(checked.key);
 						return ok(`${asked ? "Your owner confirmed it. " : ""}${checked.key} is now ${checked.setting.live ? checked.setting.now(cfg) : checked.text}.${checked.setting.live ? "" : " It is saved, and holds from the next start of pine: tell your owner that pine has to be restarted for it."}`);

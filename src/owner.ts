@@ -457,7 +457,7 @@ export class OwnerApi {
 			applySetting(cfg, checked);
 			if (checked.key === "defaults.model") clearBrokenMainModel(cfg, manager, new Set(available));
 			if (checked.setting.live) await manager.refreshSessions();
-			if (checked.key === "defaults.standardSkills") manager.lookAtSkills();
+			if (checked.key === "defaults.standardSkills") manager.skillsChanged();
 			manager.settingChanged(checked.key);
 			this.log.info(`setting ${checked.key} set to ${checked.text} through the control API`);
 			return { key: checked.key, now: checked.setting.live ? checked.setting.now(cfg) : checked.text, live: checked.setting.live };
@@ -539,6 +539,7 @@ export class OwnerApi {
 			const replaced = fs.existsSync(dir);
 			writeSkill(dir, skill);
 			await manager.refreshSessions(agent ? [agent.id] : undefined);
+			manager.skillsChanged();
 			return { name: skill.name, dir, replaced };
 		}
 		if (at === "skills/remove") {
@@ -551,6 +552,7 @@ export class OwnerApi {
 			if (!found.managed) throw new Refusal(409, `"${found.name}" lies in a folder you named in the configuration (${found.dir}), and stays yours: take it out there`);
 			deleteSkill(found.dir, agent ? agent.dir : cfg.home);
 			await manager.refreshSessions(agent ? [agent.id] : undefined);
+			manager.skillsChanged();
 			return { removed: true };
 		}
 		// A skill folder: a folder in an agent's workspace becomes one whose skills the agent keeps itself.
@@ -560,6 +562,7 @@ export class OwnerApi {
 			const found = checkSkillFolder(cfg, agent, String(body.folder ?? ""));
 			applyAgentChange(cfg, agent, { json: skillFolderChange(agent, found.dir, found.entry) });
 			await manager.refreshSessions([agent.id]);
+			manager.skillsChanged();
 			this.log.info(`${found.dir} is a skill folder of ${agent.id} now, through the control API`);
 			return { agent: agent.id, dir: found.dir, skills: found.skills.map((s) => s.name), unread: found.unread.length };
 		}
@@ -568,6 +571,7 @@ export class OwnerApi {
 			const found = findSkillFolder(cfg, agent, String(body.folder ?? ""));
 			applyAgentChange(cfg, agent, { json: skillFolderChange(agent, found.dir) });
 			await manager.refreshSessions([agent.id]);
+			manager.skillsChanged();
 			this.log.info(`${found.dir} is no longer a skill folder of ${agent.id}, through the control API`);
 			return { removed: true, skills: found.skills.map((s) => s.name) };
 		}
@@ -581,6 +585,7 @@ export class OwnerApi {
 			const proposal = await proposeExtension(String(body.source ?? ""));
 			const made = await installExtension(cfg, proposal, agent, body.scripts === true);
 			await manager.refreshSessions(agent ? [agent.id] : undefined);
+			manager.skillsChanged();
 			this.log.info(`extension ${made.source} installed ${agent ? `for ${agent.id}` : "for all agents"} through the control API`);
 			const { load: _load, ...shown } = made;
 			return shown;
@@ -593,6 +598,7 @@ export class OwnerApi {
 			long();
 			await uninstallExtension(cfg, found.source, agent);
 			await manager.refreshSessions(agent ? [agent.id] : undefined);
+			manager.skillsChanged();
 			this.log.info(`extension ${found.source} removed through the control API`);
 			return { removed: true };
 		}
@@ -606,6 +612,7 @@ export class OwnerApi {
 			if (body.check === true || !next) return { from: found.version ?? null, to: next?.version ?? null, source: next?.source ?? null, updated: false };
 			const made = await installExtension(cfg, next, agent, body.scripts === true);
 			await manager.refreshSessions(agent ? [agent.id] : undefined);
+			manager.skillsChanged();
 			this.log.info(`extension ${found.source} updated to ${made.source} through the control API`);
 			return { from: found.version ?? null, to: made.version ?? null, source: made.source, updated: true };
 		}

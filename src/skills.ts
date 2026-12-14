@@ -712,10 +712,11 @@ export function dropConversationSkills(agent: AgentConfig, session: string): str
 }
 
 /** A conversation got another name: its skills follow it. */
-export function renameConversationSkills(agent: AgentConfig, from: string, to: string): void {
+export function renameConversationSkills(agent: AgentConfig, from: string, to: string): boolean {
 	const a = path.dirname(localSkillsDir(agent, from));
 	const b = path.dirname(localSkillsDir(agent, to));
-	if (!fs.existsSync(a)) return;
+	if (!fs.existsSync(a)) return false;
 	fs.rmSync(b, { recursive: true, force: true });
 	fs.renameSync(a, b);
+	return true;
 }

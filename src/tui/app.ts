@@ -3952,7 +3952,10 @@ export class PineTui {
 		const p = (e.payload ?? {}) as any;
 		const [ns, , kind] = e.topic.split("/");
 		this.logEvent(e);
-		if (e.topic === "pine/skills" || e.topic === "pine/automations") void this.refreshSkills();
+		if (e.topic === "pine/skills" || e.topic === "pine/automations") {
+			this.skillsLoaded = false;
+			void this.refreshSkills();
+		}
 
 		if (ns === "approval") {
 			if (e.topic === "approval/requested") {

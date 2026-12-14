@@ -979,3 +979,93 @@ test("standard skills: global defaults.standardSkills and per-agent standardSkil
 	assert.equal((await get("/agents/worker/detail")).standardSkills, undefined);
 	assert.equal("standardSkills" in JSON.parse(fs.readFileSync(path.join(h.home, "agents", "worker", "agent.json"), "utf8")), false);
 });
+
+test("skills: adding, updating, removing skills, skill folders, and standardSkills toggles publish pine/skills", async (t) => {
+	const prevStd = process.env.PINE_STANDARD_SKILLS_DIR;
+	const stdDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-std-refresh-"));
+	fs.mkdirSync(path.join(stdDir, "shared-skill"), { recursive: true });
+	fs.writeFileSync(path.join(stdDir, "shared-skill", "SKILL.md"), skillFile("shared-skill", "Shared body."));
+	process.env.PINE_STANDARD_SKILLS_DIR = stdDir;
+	t.after(() => {
+		if (prevStd === undefined) delete process.env.PINE_STANDARD_SKILLS_DIR;
+		else process.env.PINE_STANDARD_SKILLS_DIR = prevStd;
+		fs.rmSync(stdDir, { recursive: true, force: true });
+	});
+
+	const h = await harness({
+		pine: { main: "main", http: { port: 0 } },
+		agents: {
+			main: {
+				files: { "kb/alpha/SKILL.md": skillFile("alpha", "Alpha body.") },
+			},
+		},
+	});
+	t.after(() => h.close());
+	h.pine.bus.subscribe("approval/requested", (e) => void h.pine.approvals.decide((e.payload as any).id, true, "test"));
+
+	const events: any[] = [];
+	h.pine.bus.subscribe("pine/skills", (e) => void events.push(e.payload));
+	const drain = () => events.splice(0, events.length);
+
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const auth = { authorization: `Bearer ${h.pine.token}` };
+	const getSkills = async () => (await (await fetch(`${base}/skills`, { headers: auth })).json()) as Array<{ name: string; instructions: string; scope: string }>;
+	const post = async (at: string, body: unknown) => {
+		const res = await fetch(`${base}${at}`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
+		assert.equal(res.status, 200, `${at} -> ${res.status}: ${await res.clone().text()}`);
+		return res.json();
+	};
+
+	// 1. Agent tool: add_skill (create), add_skill (replace body only), remove_skill.
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("add_skill", { name: "deploy", description: "Deploy service.", instructions: "Step 1." })] }]), ...owner });
+	assert.deepEqual(drain(), [{ unread: 0 }], "add_skill publishes pine/skills once (no duplicate at end of turn)");
+	assert.equal((await getSkills()).find((s) => s.name === "deploy")?.instructions, "Step 1.");
+
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("add_skill", { name: "deploy", description: "Deploy service.", instructions: "Step 1 and 2." })] }]), ...owner });
+	assert.deepEqual(drain(), [{ unread: 0 }], "replacing skill body publishes pine/skills");
+	assert.equal((await getSkills()).find((s) => s.name === "deploy")?.instructions, "Step 1 and 2.");
+
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("remove_skill", { name: "deploy" })] }]), ...owner });
+	assert.deepEqual(drain(), [{ unread: 0 }], "remove_skill publishes pine/skills");
+	assert.equal((await getSkills()).some((s) => s.name === "deploy"), false);
+
+	// 2. Agent tool: add/remove skill folder, and writing a new SKILL.md directly inside the folder.
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("add_skill", { folder: "kb" })] }]), ...owner });
+	assert.deepEqual(drain(), [{ unread: 0 }], "add_skill with folder publishes pine/skills");
+	assert.equal((await getSkills()).some((s) => s.name === "alpha"), true);
+
+	fs.mkdirSync(path.join(h.workspace("main"), "kb", "beta"), { recursive: true });
+	fs.writeFileSync(path.join(h.workspace("main"), "kb", "beta", "SKILL.md"), skillFile("beta", "Beta body."));
+	await h.pine.agents.run({ agent: "main", prompt: "hello", ...owner });
+	assert.deepEqual(drain(), [{ unread: 0 }], "writing a valid SKILL.md inside a skill folder publishes pine/skills");
+	assert.equal((await getSkills()).some((s) => s.name === "beta"), true);
+
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("remove_skill", { folder: "kb" })] }]), ...owner });
+	assert.deepEqual(drain(), [{ unread: 0 }], "remove_skill with folder publishes pine/skills");
+	assert.equal((await getSkills()).some((s) => s.name === "alpha" || s.name === "beta"), false);
+
+	// 3. Owner API: skills add, replace, remove, skill folder add/remove, standardSkills toggles.
+	await post("/skills", { name: "review", description: "Review PRs.", instructions: "Check diff." });
+	assert.deepEqual(drain(), [{ unread: 0 }], "POST /skills (create) publishes pine/skills");
+	assert.equal((await getSkills()).find((s) => s.name === "review")?.instructions, "Check diff.");
+
+	await post("/skills", { name: "review", description: "Review PRs.", instructions: "Check diff and tests." });
+	assert.deepEqual(drain(), [{ unread: 0 }], "POST /skills (replace) publishes pine/skills");
+	assert.equal((await getSkills()).find((s) => s.name === "review")?.instructions, "Check diff and tests.");
+
+	await post("/skills/remove", { name: "review" });
+	assert.deepEqual(drain(), [{ unread: 0 }], "POST /skills/remove publishes pine/skills");
+	assert.equal((await getSkills()).some((s) => s.name === "review"), false);
+
+	await post("/skills/folder", { agent: "main", folder: "kb" });
+	assert.deepEqual(drain(), [{ unread: 0 }], "POST /skills/folder publishes pine/skills");
+
+	await post("/skills/folder/remove", { agent: "main", folder: "kb" });
+	assert.deepEqual(drain(), [{ unread: 0 }], "POST /skills/folder/remove publishes pine/skills");
+
+	await post("/settings", { key: "defaults.standardSkills", value: "false" });
+	assert.deepEqual(drain(), [{ unread: 0 }], "toggling defaults.standardSkills publishes pine/skills even with zero unread");
+
+	await post("/agents/main/update", { standardSkills: true });
+	assert.deepEqual(drain(), [{ unread: 0 }], "toggling agent standardSkills publishes pine/skills even with zero unread");
+});

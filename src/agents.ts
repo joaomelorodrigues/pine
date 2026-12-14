@@ -17,7 +17,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
+import { allSkills, allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
 import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
@@ -830,6 +830,7 @@ export class AgentManager {
 	private ownAllowed = new Set<string>();
 	/** The skill files pine could not read when it last looked: a change is said, once. */
 	private unreadSeen = "";
+	private skillsSeen?: string;
 	private readonly views: BrowserViews;
 	/** How much of a subscription's usage windows is used (Claude, ChatGPT sign-ins), from the model's answers (src/quota.ts). */
 	readonly quotas = new Quotas();
@@ -4582,7 +4583,7 @@ export class AgentManager {
 		for (const name of sources) await this.sources!.remove(agentId, name);
 		const servers = own ? Object.entries(agent.mcp).filter(([, s]) => s.session === keys[0]).map(([name]) => name) : [];
 		for (const name of servers) removeServer(this.cfg, name, agentId);
-		if (own && keys[0] !== "main") dropConversationSkills(agent, keys[0]);
+		if (own && keys[0] !== "main" && dropConversationSkills(agent, keys[0]).length) this.skillsChanged();
 		if (own) this.schedules?.closeSession(agentId, keys[0]);
 		// Its worktree goes with it when everything of it is merged; one with work in it stays where it is.
 		const worktree = own ? await this.dropWorktree(agentId, keys[0]) : undefined;
@@ -4685,7 +4686,7 @@ export class AgentManager {
 			}
 		}
 		await this.refreshSessions(change.delegates ? undefined : [agentId]);
-		if (change.standardSkills !== undefined) this.lookAtSkills();
+		if (change.standardSkills !== undefined) this.skillsChanged();
 		this.agentsChanged(agentId);
 		this.log.info(`agent ${agentId} updated: ${checked.lines.join("; ")}`);
 		return { lines: checked.lines, warnings: checked.warnings };
@@ -4751,6 +4752,7 @@ export class AgentManager {
 		this.sources?.agentsChanged();
 		this.schedules?.agentsChanged();
 		await this.refreshSessions();
+		this.lookAtSkills();
 		this.log.info(`removed the agent ${agentId}${gone.routes.length ? `, with the route${gone.routes.length === 1 ? "" : "s"} ${gone.routes.join(", ")}` : ""}${gone.kept ? `; the agent's folder is kept at ${gone.kept}` : ", with the agent's folder"}`);
 		return { unsubscribed: [...new Set(unsubscribed)], ...gone };
 	}
@@ -4811,6 +4813,7 @@ export class AgentManager {
 		await this.sources?.attach(to);
 		this.schedules?.agentRenamed();
 		await this.refreshSessions();
+		this.lookAtSkills();
 		if (done.problem) this.log.error(`after renaming the agent ${from} to ${to} the configuration does not load: ${done.problem}`);
 		this.log.info(`renamed the agent ${from} to ${to}`);
 		return done;
@@ -4969,7 +4972,7 @@ export class AgentManager {
 		const ui = this.uiTabs();
 		this.saveUiTabs(ui.tabs.map((t) => (t.agent === agentId && t.session === from ? { agent: agentId, session: b } : t)), ui.active);
 		await this.sources?.renameSession(agentId, a, b);
-		renameConversationSkills(agent, a, b);
+		if (renameConversationSkills(agent, a, b)) this.skillsChanged();
 		this.schedules?.renameSession(agentId, a, b);
 		const servers = Object.entries(agent.mcp).filter(([, s]) => s.session === a);
 		if (servers.length) {
@@ -6873,20 +6876,33 @@ export class AgentManager {
 	}
 
 	/**
-	 * Whether the skill files pine cannot read are others than last time. Said in the log and on
-	 * pine/skills, which holds a count and no word of a file: a UI asks the control API which they are.
+	 * Whether the skills or the skill files pine cannot read are others than last time. Said in the
+	 * log (for unread files) and on pine/skills, which holds only the unread count and no word of a
+	 * file: a UI asks the control API for the lists again. Pass `force: true` after explicit skill
+	 * mutations (whose body or extension changes may not change the sync skill signature).
 	 */
-	lookAtSkills(): void {
+	lookAtSkills(force = false): void {
 		try {
 			const list = allUnreadSkills(this.cfg);
-			const now = list.map((s) => `${s.agent ?? ""} ${s.file} ${s.why}`).join("\n");
-			if (now === this.unreadSeen) return;
-			this.unreadSeen = now;
-			if (list.length) this.log.warn(`cannot load ${list.length} skill file${list.length > 1 ? "s" : ""} ("pine skills" says why)`, list.map((s) => s.file).join(", "));
+			const unreadNow = list.map((s) => `${s.agent ?? ""} ${s.file} ${s.why}`).join("\n");
+			const skillsNow = allSkills(this.cfg)
+				.map((s) => `${s.scope}\0${s.agent ?? ""}\0${s.session ?? ""}\0${s.name}\0${s.description}\0${s.argumentHint ?? ""}\0${s.disableModelInvocation ? "1" : ""}\0${s.dir}`)
+				.join("\n");
+			const unreadChanged = unreadNow !== this.unreadSeen;
+			const skillsChanged = this.skillsSeen !== undefined && skillsNow !== this.skillsSeen;
+			this.unreadSeen = unreadNow;
+			this.skillsSeen = skillsNow;
+			if (!force && !unreadChanged && !skillsChanged) return;
+			if (unreadChanged && list.length) this.log.warn(`cannot load ${list.length} skill file${list.length > 1 ? "s" : ""} ("pine skills" says why)`, list.map((s) => s.file).join(", "));
 			this.bus.publish("pine/skills", { unread: list.length }, { persist: false, source: "pine" });
 		} catch (e) {
 			this.log.warn("could not look at the skill files", errText(e));
 		}
+	}
+
+	/** Tell running UIs that skills changed (added, modified, removed, or toggled) so they refresh immediately. */
+	skillsChanged(): void {
+		this.lookAtSkills(true);
 	}
 
 	private causeOf(task: Task): PineEvent {

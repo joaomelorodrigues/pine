@@ -92,7 +92,7 @@ export class Model {
 /**
  * Says that one of the lists changed (sources, schedules, routes, skills...), so that every list on screen asks
  * again: a page and its "Agents' own", the Automations lens. Touched by the page's own changes and by pine's word
- * that the automations changed by another hand (`pine/automations`).
+ * that the automations or skills changed by another hand (`pine/automations`, `pine/skills`).
  */
 export const LISTS = new Model();
 
@@ -1320,7 +1320,10 @@ export class Store extends Model {
 			void this.onService(s);
 		});
 		bridge.onEvents((batch: PineEvent[]) => this.onEvents(batch));
-		LISTS.subscribe(() => void this.refreshSkills());
+		LISTS.subscribe(() => {
+			this.skillsLoaded = false;
+			void this.refreshSkills();
+		});
 		bridge.onConnection((up: boolean) => {
 			const back = up && !this.connected;
 			const resumed = back && this.lostConnection;
@@ -1365,7 +1368,11 @@ export class Store extends Model {
 				hideNotice();
 			}
 			// A pine that was started again may read other files than before.
-			if (back) void this.checkSkills();
+			if (back) {
+				this.skillsLoaded = false;
+				void this.checkSkills();
+				void this.refreshSkills();
+			}
 			this.touch();
 		});
 		bridge.onMenu((command: string) => void this.command(command));
@@ -10376,7 +10383,14 @@ export class Store extends Model {
 		// A theme chosen in another UI, or by the main agent: the window follows.
 		// The model agents run on: whether it can answer is in what is said about each agent (modelProblem).
 		// A source, schedule or route added or taken away, by an agent, another UI or the CLI: the lists that show them ask again.
-		if (e.topic === "pine/automations") return void (this.briefDetails.clear(), LISTS.touch(), this.refreshAgents());
+		if (e.topic === "pine/automations") {
+			this.briefDetails.clear();
+			this.skillsLoaded = false;
+			LISTS.touch();
+			void this.refreshAgents();
+			if (!this.started) void this.refreshSkills();
+			return;
+		}
 		if (e.topic === "pine/models") {
 			this.briefDetails.clear();
 			LISTS.touch();
@@ -10385,7 +10399,14 @@ export class Store extends Model {
 			return;
 		}
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
-		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.refreshSkills());
+		if (e.topic === "pine/skills") {
+			this.briefDetails.clear();
+			this.skillsLoaded = false;
+			LISTS.touch();
+			void this.checkSkills();
+			if (!this.started) void this.refreshSkills();
+			return;
+		}
 		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
 		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (ns === "peer") {

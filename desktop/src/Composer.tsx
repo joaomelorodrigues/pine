@@ -426,6 +426,22 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		return matched.length ? { items: matched, kind: "skill" } : undefined;
 	};
 
+	// Keep an open `/` or `/skill:` popup in sync if skills refresh while the menu is up.
+	useEffect(() => {
+		if (kind !== "slash" && kind !== "skill") return;
+		const el = area.current;
+		if (!el) return;
+		const before = el.value.slice(0, el.selectionStart);
+		if (!slashTokenAt(before)) return;
+		const next = slashItemsFor(before);
+		if (next !== undefined) {
+			setKind(next.kind);
+			setItems(next.items);
+		} else {
+			close();
+		}
+	}, [activeSkills]);
+
 	/** What is being typed right before the cursor: a `/` command at start, an inline `/skill:` or `/<skill>` anywhere, or a file/conversation after `@`. */
 	const suggest = async (value: string, cursor: number) => {
 		cancelFind();
