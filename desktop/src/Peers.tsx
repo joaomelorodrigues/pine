@@ -2,24 +2,19 @@
 // One model for every peer — no human vs machine split. Every peer carries the same permission sheet:
 // trust (untrusted ~u sandbox vs owner), exposed local agents, approval (ask vs auto), hourly quota, and file handoff.
 import {
-	ArrowLeftRightIcon,
 	ChevronRightIcon,
 	CopyIcon,
-	ExternalLinkIcon,
 	LaptopIcon,
 	Link2Icon,
-	MessageSquareIcon,
 	PlusIcon,
 	RefreshCwIcon,
 	Share2Icon,
-	SmartphoneIcon,
 	Trash2Icon,
 	TriangleAlertIcon,
 	WifiIcon,
 } from "lucide-react";
 import { Fragment, useEffect, useId, useState } from "react";
 import { useInterval } from "usehooks-ts";
-import { AgentAvatar } from "@/components/agent-avatar";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -379,13 +374,9 @@ export function PeerDetailView({
 	onBack,
 	onChanged,
 	onRemoved,
-	onOpenChat,
 	backLabel = "Pair",
 	switchHost,
 	isActive = false,
-	canOpenWindow = false,
-	onSwitch,
-	onOpenWindow,
 	onForgetHost,
 }: {
 	peer: PeerSummary;
@@ -393,13 +384,10 @@ export function PeerDetailView({
 	onBack: () => void;
 	onChanged: (nextName?: string) => void;
 	onRemoved: () => void;
-	onOpenChat: (agentId: string) => void;
+	onOpenChat?: (agentId: string) => void;
 	backLabel?: string;
 	switchHost?: string;
 	isActive?: boolean;
-	canOpenWindow?: boolean;
-	onSwitch?: () => void;
-	onOpenWindow?: () => void;
 	onForgetHost?: (host: string) => Promise<void>;
 }) {
 	const [alias, setAlias] = useState(peer.name);
@@ -524,11 +512,14 @@ export function PeerDetailView({
 			? peer.approval !== "auto" || peer.rateLimit !== 0 || !peer.files || !peer.agents.includes("*")
 			: peer.approval !== "ask" || peer.rateLimit !== 20 || peer.files;
 
-	const canSwitch = Boolean(onSwitch && (peer.trust === "owner" || (switchHost && !isPeerHost(switchHost))));
 	const transportLine =
 		peer.transport === "ssh"
 			? `SSH (${peer.sshHost ?? ""})`
 			: "Direct P2P";
+	const agentLine =
+		peer.remoteAgents.length > 0
+			? ` · ${peer.remoteAgents.length} agent${peer.remoteAgents.length === 1 ? "" : "s"}`
+			: "";
 
 	return (
 		<Page
@@ -546,76 +537,9 @@ export function PeerDetailView({
 					{isActive ? <Badge variant="secondary">Active</Badge> : null}
 				</span>
 			}
-			lead={`${peer.online ? "Online" : "Offline"} · ${transportLine} · ID ${peer.shortId}`}
-			actions={
-				canSwitch ? (
-					<div className="flex items-center gap-2">
-						{!isActive ? (
-							<Button data-action="switch-computer" onClick={onSwitch}>
-								<ArrowLeftRightIcon data-icon="inline-start" />
-								Switch
-							</Button>
-						) : null}
-						{canOpenWindow && onOpenWindow ? (
-							<Button variant="outline" data-action="new-window" onClick={onOpenWindow}>
-								<ExternalLinkIcon data-icon="inline-start" />
-								New window
-							</Button>
-						) : null}
-					</div>
-				) : peer.remoteAgents.length ? (
-					<Button variant="outline" data-action="open-conversation" onClick={() => onOpenChat(peer.remoteAgents[0].id)}>
-						<MessageSquareIcon data-icon="inline-start" />
-						Chat
-					</Button>
-				) : undefined
-			}
+			lead={`${peer.online ? "Online" : "Offline"} · ${transportLine}${agentLine} · ID ${peer.shortId}`}
 		>
 			{error ? <Failed error={error} /> : null}
-
-			<Section
-				title={`Agents on ${peer.name}`}
-				actions={
-					<Button variant="outline" size="sm" disabled={refreshing} onClick={() => void refresh()}>
-						<RefreshCwIcon data-icon="inline-start" className={refreshing ? "animate-spin" : undefined} />
-						Refresh
-					</Button>
-				}
-				flush={peer.remoteAgents.length > 0}
-			>
-				{!peer.remoteAgents.length ? (
-					<Empty className="border-0 py-6">
-						<EmptyHeader>
-							<EmptyTitle>No agents available</EmptyTitle>
-							<EmptyDescription>
-								{peer.online
-									? `${peer.name} has not shared any agents with this computer yet.`
-									: `${peer.name} is currently offline or has not shared any agents yet.`}
-							</EmptyDescription>
-						</EmptyHeader>
-					</Empty>
-				) : (
-					<ItemGroup className={FLUSH_LIST}>
-						{peer.remoteAgents.map((ra, idx) => (
-							<Fragment key={ra.id}>
-								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
-								<SettingsItem
-									variant="default"
-									media={<AgentAvatar agent={{ id: `${ra.id}@${peer.name}` }} size="sm" />}
-									title={<span className="font-mono text-xs">{`${ra.id}@${peer.name}`}</span>}
-									description={ra.description}
-									actions={
-										<Button variant="outline" size="sm" onClick={() => onOpenChat(ra.id)}>
-											<MessageSquareIcon data-icon="inline-start" />
-											Chat
-										</Button>
-									}
-								/>
-							</Fragment>
-						))}
-					</ItemGroup>
-				)}
-			</Section>
 
 			<Section title="Access">
 				<div className="grid grid-cols-1 gap-3 @md/settings:grid-cols-2">
@@ -659,7 +583,7 @@ export function PeerDetailView({
 			</Section>
 
 			<Disclosure
-				title="Customize permissions"
+				title="Advanced"
 				about="Rename this computer, choose which local agents it can call, or adjust approvals and limits."
 				openWhen={isCustomPermissions}
 			>
@@ -744,7 +668,11 @@ export function PeerDetailView({
 						</div>
 					</FieldSet>
 
-					<div className="flex justify-end pt-1">
+					<div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+						<Button variant="outline" size="sm" disabled={refreshing} onClick={() => void refresh()}>
+							<RefreshCwIcon data-icon="inline-start" className={refreshing ? "animate-spin" : undefined} />
+							Refresh agents
+						</Button>
 						<Button size="sm" disabled={saving || !dirty} onClick={() => void save()}>
 							Save changes
 						</Button>
@@ -1233,40 +1161,25 @@ export function AddPeerDialog({
 }
 
 /**
- * Single unified `+ Pair` dialog for Settings > Pair:
- * - Computer: nearby Pines on this network, paste an invite link, or discreet SSH fallback (saves + pairs in one step)
- * - Phone: QR / browser pairing (auto-enables browser access if off)
+ * Lean `+ Pair` -> Computer dialog for Settings > Pair:
+ * - Connect: paste an invite link (`pine://peer#…`) or an SSH address (`user@host`) in one smart input
  * - Invite: generate a single-use QR + link with simple My computer / Someone else choice
+ * Nearby computers on the local Wi-Fi live inline in the Devices list on PairPage (no duplicate here).
+ * Phone & browser pairing opens the QR dialog directly from the `+ Pair` menu (no detour tab here).
  */
 export function PairDialog({
 	open,
 	onOpenChange,
-	initialTab = "computer",
+	initialTab = "connect",
 	localAgents,
-	nearby,
-	scanning,
-	pairingId,
-	hasAccess,
-	accessOn,
-	onScan,
-	onPairNearby,
 	onAddSsh,
-	onPairPhone,
 	onPaired,
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
-	initialTab?: "computer" | "phone" | "invite";
+	initialTab?: "connect" | "invite";
 	localAgents: string[];
-	nearby: NearbyPeer[];
-	scanning: boolean;
-	pairingId?: string;
-	hasAccess: boolean;
-	accessOn: boolean;
-	onScan: () => Promise<void>;
-	onPairNearby: (peer: NearbyPeer, trust: PeerTrust) => Promise<void>;
 	onAddSsh: (sshHost: string) => Promise<void>;
-	onPairPhone: () => Promise<void>;
 	onPaired: () => void;
 }) {
 	const [tab, setTab] = useState<string>(initialTab);
@@ -1291,11 +1204,9 @@ export function PairDialog({
 			setError(undefined);
 			setBusy(false);
 		} else {
-			setTab(initialTab === "phone" && !hasAccess ? "computer" : initialTab);
-			void onScan();
+			setTab(initialTab);
 		}
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [open, initialTab, hasAccess]);
+	}, [open, initialTab]);
 
 	const isInviteLink = (v: string) => /^(pine:\/\/|https?:\/\/)/i.test(v) || v.includes("#peer=");
 
@@ -1353,96 +1264,25 @@ export function PairDialog({
 		toast.add({ title: "Invite link copied" });
 	};
 
-	const startPhonePairing = async () => {
-		setBusy(true);
-		setError(undefined);
-		try {
-			onOpenChange(false);
-			await onPairPhone();
-		} catch (e) {
-			setError(errText(e));
-		} finally {
-			setBusy(false);
-		}
-	};
-
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent className="sm:max-w-lg">
 				<DialogHeader>
-					<DialogTitle>Pair</DialogTitle>
+					<DialogTitle>Pair a computer</DialogTitle>
 					<DialogDescription>
-						Connect another computer, a phone or browser, or invite someone else.
+						Connect with an invite link or SSH address, or create a single-use invite.
 					</DialogDescription>
 				</DialogHeader>
 
 				<Tabs value={tab} onValueChange={(v) => { setTab(v); setError(undefined); }} className="flex min-h-0 flex-1 flex-col gap-3">
 					<TabsList className="w-full shrink-0">
-						<TabsTrigger value="computer" className="flex-1">Computer</TabsTrigger>
-						{hasAccess ? <TabsTrigger value="phone" className="flex-1">Phone / web</TabsTrigger> : null}
+						<TabsTrigger value="connect" className="flex-1">Connect</TabsTrigger>
 						<TabsTrigger value="invite" className="flex-1">Invite</TabsTrigger>
 					</TabsList>
 
-					<TabsContent value="computer" className="flex min-h-0 flex-1 flex-col gap-4">
+					<TabsContent value="connect" className="flex min-h-0 flex-1 flex-col gap-4">
 						<DialogFields>
 							{error ? <FieldError>{error}</FieldError> : null}
-
-							<div className="flex flex-col gap-2">
-								<div className="flex items-center justify-between gap-2">
-									<span className="text-xs font-medium text-muted-foreground">Nearby on this network</span>
-									<Button
-										variant="ghost"
-										size="xs"
-										disabled={scanning}
-										onClick={() => void onScan()}
-									>
-										<RefreshCwIcon data-icon="inline-start" className={scanning ? "animate-spin" : undefined} />
-										{scanning ? "Scanning…" : "Refresh"}
-									</Button>
-								</div>
-								{nearby.length > 0 ? (
-									<div className="rounded-lg border">
-										<ItemGroup className={FLUSH_LIST}>
-											{nearby.map((n, idx) => (
-												<Fragment key={n.peerId}>
-													{idx > 0 ? <ItemSeparator className="my-0" /> : null}
-													<SettingsItem
-														variant="default"
-														media={<WifiIcon />}
-														mediaVariant="icon"
-														title={`Pine ${n.shortId}`}
-														description="Found on this network"
-														actions={
-															<Button
-																size="sm"
-																variant="outline"
-																disabled={pairingId === n.peerId}
-																onClick={() => {
-																	onOpenChange(false);
-																	void onPairNearby(n, myComputer ? "owner" : "untrusted");
-																}}
-															>
-																{pairingId === n.peerId ? <Spinner data-icon="inline-start" /> : null}
-																Pair
-															</Button>
-														}
-													/>
-												</Fragment>
-											))}
-										</ItemGroup>
-									</div>
-								) : (
-									<Empty className="border py-5">
-										<EmptyHeader>
-											<EmptyMedia variant="icon"><WifiIcon /></EmptyMedia>
-											<EmptyTitle>{scanning ? "Looking for nearby computers…" : "No nearby computers found"}</EmptyTitle>
-											<EmptyDescription>
-												Make sure Pine is open and visible on the other computer on this Wi-Fi.
-											</EmptyDescription>
-										</EmptyHeader>
-									</Empty>
-								)}
-							</div>
 
 							<Field>
 								<FieldLabel htmlFor={`${field}-target`}>Invite link or SSH address</FieldLabel>
@@ -1455,7 +1295,7 @@ export function PairDialog({
 									onKeyDown={(e) => e.key === "Enter" && target.trim() && !busy && void connectTarget()}
 								/>
 								<FieldDescription>
-									Paste a <span className="font-mono">pine://peer#…</span> invite link, or an SSH address (<span className="font-mono">user@host</span>) to switch and use its agents in one step.
+									Paste a <span className="font-mono">pine://peer#…</span> invite link, or an SSH address (<span className="font-mono">user@host</span>).
 								</FieldDescription>
 							</Field>
 
@@ -1481,31 +1321,6 @@ export function PairDialog({
 							</Button>
 						</DialogFooter>
 					</TabsContent>
-
-					{hasAccess ? (
-						<TabsContent value="phone" className="flex min-h-0 flex-1 flex-col gap-4">
-							<DialogFields>
-								{error ? <FieldError>{error}</FieldError> : null}
-								<Empty className="border-0 py-4">
-									<EmptyHeader>
-										<EmptyMedia variant="icon"><SmartphoneIcon /></EmptyMedia>
-										<EmptyTitle>Use Pine from your phone or browser</EmptyTitle>
-										<EmptyDescription>
-											{accessOn
-												? "Show a QR code and pairing link to connect a phone or browser directly to this computer."
-												: "Turns on phone & browser access for this computer and shows a QR code to scan."}
-										</EmptyDescription>
-									</EmptyHeader>
-								</Empty>
-							</DialogFields>
-							<DialogFooter>
-								<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-								<Button disabled={busy} onClick={() => void startPhonePairing()}>
-									{accessOn ? "Show QR code" : "Turn on & show QR code"}
-								</Button>
-							</DialogFooter>
-						</TabsContent>
-					) : null}
 
 					<TabsContent value="invite" className="flex min-h-0 flex-1 flex-col gap-4">
 						{created ? (

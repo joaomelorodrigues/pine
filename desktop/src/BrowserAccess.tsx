@@ -47,7 +47,7 @@ const PATH = { lan: "same network", ipv4: "direct, IPv4", ipv6: "direct, IPv6", 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
 
 /** What a device row says under its name: the day it was paired, and its last connection or how it is connected now. */
-function deviceLine(d: AccessDevice, now: number): string {
+export function deviceLine(d: AccessDevice, now: number): string {
 	const paired = `Paired ${day(d.paired)}`;
 	if (d.connected) return d.connected.path ? `${paired} · ${PATH[d.connected.path]}` : paired;
 	return d.seen ? `${paired} · last connected ${ago(Date.parse(d.seen), now)}` : `${paired} · never connected`;
