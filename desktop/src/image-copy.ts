@@ -98,6 +98,18 @@ export interface CopyImageOptions extends ImageToPngOptions {
 	writeClipboard?: (png: Promise<Blob>) => Promise<void>;
 }
 
+/** Writes a ready PNG `Blob` to the clipboard (desktop bridge when present, browser Clipboard API otherwise). */
+export async function copyPngBlob(blob: Blob, copyViaBridge?: (png: Uint8Array) => Promise<void>): Promise<void> {
+	if (copyViaBridge) {
+		await copyViaBridge(new Uint8Array(await blob.arrayBuffer()));
+		return;
+	}
+	if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
+		throw new Error("clipboard image write is not supported");
+	}
+	await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+}
+
 /** Copies the image at `src` to the clipboard as PNG. */
 export async function copyImagePng(src: string, opts: CopyImageOptions): Promise<void> {
 	if (opts.copyViaBridge) {

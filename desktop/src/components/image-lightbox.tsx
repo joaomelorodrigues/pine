@@ -126,6 +126,8 @@ export interface LightboxDialogProps {
 	onAttach?: (file: File) => Promise<void>;
 	/** Optional batch handler to attach several annotated PNG images from a slideshow in one step. */
 	onAttachMany?: (files: File[]) => Promise<void>;
+	/** `"attach"` adds the PNG as a new composer attachment; `"replace"` saves annotations back onto an existing attachment (shown only when annotated). */
+	attachMode?: "attach" | "replace";
 }
 
 const STAGE_PAD = 12;
@@ -259,6 +261,7 @@ export function LightboxDialog({
 	onShareMany,
 	onAttach,
 	onAttachMany,
+	attachMode = "attach",
 }: LightboxDialogProps) {
 	const items = useMemo<readonly LightboxSlideEntry[]>(() => {
 		if (slides && slides.length > 0) return slides;
@@ -1014,13 +1017,22 @@ export function LightboxDialog({
 	const heading = activeTitle ?? (activeAlt || "Picture");
 	const annotatedCount = annotatedSlides.length;
 	const annotatedShareCount = annotatedShareSlides.length;
-	const hasAttachAction = annotatedCount > 0 || Boolean(activeOnAttach || activeOnAttachMany);
+	const isReplace = attachMode === "replace";
+	const hasAttachAction = isReplace ? annotatedCount > 0 : annotatedCount > 0 || Boolean(activeOnAttach || activeOnAttachMany);
 	const hasShareAction = annotatedShareCount > 0 || Boolean(activeOnShare || activeOnShareMany);
 	const canBatchShare =
 		isSlideshow &&
 		Boolean(activeOnShareMany || shareableSlides.some((e) => e.shareMany)) &&
 		shareableSlides.length > 1;
-	const attachLabel = annotatedCount > 1 ? `Attach ${annotatedCount} annotated` : annotatedCount === 1 ? "Attach annotated" : "Attach";
+	const attachLabel = isReplace
+		? annotatedCount > 1
+			? `Save ${annotatedCount}`
+			: "Save"
+		: annotatedCount > 1
+			? `Attach ${annotatedCount} annotated`
+			: annotatedCount === 1
+				? "Attach annotated"
+				: "Attach";
 	const annotatedShareLabel =
 		annotatedShareCount > MAX_SHARE_FILES
 			? `Share first ${MAX_SHARE_FILES} annotated`
@@ -1561,7 +1573,13 @@ export function LightboxDialog({
 									disabled={busy !== null || (annotatedCount === 0 && loadError)}
 									onClick={() => void handleAttach()}
 								>
-									{busy === "attach" ? <Spinner data-icon="inline-start" /> : <PaperclipIcon data-icon="inline-start" />}
+									{busy === "attach" ? (
+										<Spinner data-icon="inline-start" />
+									) : isReplace ? (
+										<CheckIcon data-icon="inline-start" />
+									) : (
+										<PaperclipIcon data-icon="inline-start" />
+									)}
 									{attachLabel}
 								</Button>
 							) : null}

@@ -231,3 +231,26 @@ export const ConversationGallery: Story = {
 		</LightboxGalleryProvider>
 	),
 };
+
+/** Composer attachment preview: no Attach button while clean; Save appears once an image is annotated to replace it in place. */
+export const ReplaceMode: Story = {
+	tags: ["!autodocs"],
+	render: (args) => {
+		const [open, setOpen] = useState(true);
+		return (
+			<>
+				<Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+					Open attachment lightbox
+				</Button>
+				<LightboxDialog
+					open={open}
+					onOpenChange={setOpen}
+					slides={SLIDESHOW_ITEMS.slice(0, 2)}
+					initialIndex={0}
+					attachMode="replace"
+					onAttach={args.onAttach}
+				/>
+			</>
+		);
+	},
+};

@@ -7,7 +7,7 @@ import { api } from "./api.ts";
 import { bridge, MEDIA_BASE } from "./bridge.ts";
 import { attach } from "./Composer.tsx";
 import { SHOW_IN } from "./FileActions.tsx";
-import { copyImagePng, imageToPng, mediaPathOf } from "./image-copy.ts";
+import { copyImagePng, copyPngBlob, imageToPng, mediaPathOf } from "./image-copy.ts";
 import { store, type Tab } from "./model.ts";
 import { canShareFiles, shareBlob, shareBlobs, shareMedia } from "./share.ts";
 
@@ -79,13 +79,7 @@ export function lightboxActions(src: string, where?: { agent: string; session?: 
 			: undefined,
 		onCopy: async (blob: Blob) => {
 			try {
-				if (bridge.copyImage) {
-					await bridge.copyImage(new Uint8Array(await blob.arrayBuffer()));
-				} else if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-					await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-				} else {
-					throw new Error("clipboard image write is not supported");
-				}
+				await copyPngBlob(blob, bridge.copyImage);
 				store.flash("Copied the image.");
 			} catch {
 				store.flash("Could not copy the image.", "warn");

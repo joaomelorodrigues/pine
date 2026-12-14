@@ -15,6 +15,7 @@ import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, sentDesignChipProps } from "@/components/design-chip";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { LightboxDialog, type LightboxSlideEntry } from "@/components/image-lightbox";
 import { FooterTipOffset } from "@/components/model-effort-picker";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { ScrollContent } from "@/components/scroll-content";
@@ -28,6 +29,7 @@ import { cn } from "@/lib/utils";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { COMMANDS, runSlash } from "./commands.ts";
+import { copyPngBlob } from "./image-copy.ts";
 import { type Attachment, attachmentMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
 import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
@@ -106,6 +108,35 @@ export async function attach(tab: Tab, files: File[]): Promise<void> {
 		tab.attachments.push(item);
 		tab.touchDraft();
 	}
+}
+
+const pngNameOf = (name: string): string => {
+	if (/\.png$/i.test(name)) return name;
+	return /\.[^./\\]+$/.test(name) ? name.replace(/\.[^./\\]+$/, ".png") : `${name}.png`;
+};
+
+/** Replace an attached image in place with an annotated PNG exported from the lightbox. */
+export async function replaceAttachment(tab: Tab, target: Attachment, file: File): Promise<void> {
+	const nextName = pngNameOf(target.name);
+	if (file.size > MAX_FILE) {
+		store.flash(`${nextName} is larger than 20 MB.`, "bad");
+		throw new Error("attachment too large");
+	}
+	const bytes = await store.attempt(() => file.arrayBuffer());
+	if (!bytes) throw new Error("could not read annotated image");
+	const idx = tab.attachments.indexOf(target);
+	if (idx === -1) return;
+	const oldName = target.name;
+	const oldPreview = target.preview;
+	const nextPreview = URL.createObjectURL(file);
+	tab.attachments[idx] = { name: nextName, size: file.size, data: toBase64(bytes), preview: nextPreview };
+	if (oldName !== nextName) {
+		const oldToken = attachmentMention(oldName);
+		const nextToken = attachmentMention(nextName);
+		if (tab.draft.includes(oldToken)) tab.draft = tab.draft.replaceAll(oldToken, nextToken);
+	}
+	if (oldPreview?.startsWith("blob:")) URL.revokeObjectURL(oldPreview);
+	tab.touchDraft();
 }
 
 interface Suggestion {
@@ -206,6 +237,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	});
 	const picker = useRef<HTMLInputElement>(null);
 	const replyArea = useRef<HTMLTextAreaElement>(null);
+	const [lightbox, setLightbox] = useState<{ tabKey: string; index: number } | null>(null);
 	const [over, setOver] = useState<false | "file" | "reference">(false);
 	const [items, setItems] = useState<Suggestion[]>([]);
 	const highlighted = useRef<Suggestion | undefined>(undefined);
@@ -225,6 +257,39 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const text = tab.draft;
 	const info = store.agent(tab.agent);
 	const questionChips = store.questionAnswerChips(tab);
+
+	const imageSignature = tab.attachments
+		.map((f, i) => (f.preview ? `${i}:${f.name}:${f.preview}` : ""))
+		.filter(Boolean)
+		.join("\0");
+	const lightboxSlides = useMemo<LightboxSlideEntry[]>(() => {
+		const slides: LightboxSlideEntry[] = [];
+		for (const f of tab.attachments) {
+			if (!f.preview) continue;
+			const src = f.preview;
+			slides.push({
+				key: src,
+				src,
+				alt: f.name,
+				title: f.name,
+				onCopy: async (blob: Blob) => {
+					try {
+						await copyPngBlob(blob, bridge.copyImage);
+						store.flash("Copied the image.");
+					} catch {
+						store.flash("Could not copy the image.", "warn");
+						throw new Error("copy failed");
+					}
+				},
+				onAttach: async (file: File) => {
+					await replaceAttachment(tab, f, file);
+					store.flash("Saved annotations.");
+				},
+			});
+		}
+		return slides;
+	}, [tab, imageSignature]);
+	const lightboxOpen = lightbox !== null && lightbox.tabKey === tab.key && lightboxSlides.length > 0;
 
 	const set = (value: string) => {
 		tab.draft = value;
@@ -1014,33 +1079,61 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									onRemove={() => tab.removeReference(ref.agent, ref.session)}
 								/>
 							))}
-							{tab.attachments.map((f, i) => {
-								const token = attachmentMention(f.name);
-								const Kind = fileIconOf(f.name);
-								return (
-									<Chip size="sm" key={`${f.name}:${i}`}>
-										<HoverTooltip>
-											<TooltipTrigger render={<AttachmentTrigger onMouseDown={(e) => e.preventDefault()} onClick={() => callout(f.name)} data-action="callout" aria-label={`Mention ${token} in the message`} />} />
-											<TooltipContent>Insert {token} into the message</TooltipContent>
-										</HoverTooltip>
-										<AttachmentMedia variant={f.preview ? "image" : "icon"}>{f.preview ? <img src={f.preview} alt="" /> : <Kind />}</AttachmentMedia>
-										<AttachmentContent>
-											<AttachmentTitle>{f.name}</AttachmentTitle>
-											<AttachmentDescription>{size(f.size)}</AttachmentDescription>
-										</AttachmentContent>
-										<AttachmentActions>
+							{(() => {
+								let imageIdx = 0;
+								return tab.attachments.map((f, i) => {
+									const token = attachmentMention(f.name);
+									const Kind = fileIconOf(f.name);
+									const slideIndex = f.preview ? imageIdx++ : -1;
+									return (
+										<Chip size="sm" key={`${f.name}:${i}`}>
 											<HoverTooltip>
-												<TooltipTrigger render={<AttachmentAction onClick={() => {
-													const [removed] = tab.attachments.splice(i, 1);
-													if (removed?.preview) URL.revokeObjectURL(removed.preview);
-													tab.touchDraft();
-												}} aria-label={`Remove ${f.name}`} />}><XIcon /></TooltipTrigger>
-												<TooltipContent>Remove {f.name}</TooltipContent>
+												<TooltipTrigger render={<AttachmentTrigger onMouseDown={(e) => e.preventDefault()} onClick={() => callout(f.name)} data-action="callout" aria-label={`Mention ${token} in the message`} />} />
+												<TooltipContent>Insert {token} into the message</TooltipContent>
 											</HoverTooltip>
-										</AttachmentActions>
-									</Chip>
-								);
-							})}
+											{f.preview ? (
+												<AttachmentMedia variant="image" className="z-20">
+													<HoverTooltip>
+														<TooltipTrigger
+															render={
+																<button
+																	type="button"
+																	data-action="preview"
+																	aria-label={`Preview ${f.name}`}
+																	className="block size-full cursor-zoom-in rounded-[inherit] outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+																	onClick={(e) => {
+																		e.stopPropagation();
+																		setLightbox({ tabKey: tab.key, index: slideIndex });
+																	}}
+																/>
+															}
+														>
+															<img src={f.preview} alt="" draggable={false} className="size-full object-cover" />
+														</TooltipTrigger>
+														<TooltipContent>Preview {f.name}</TooltipContent>
+													</HoverTooltip>
+												</AttachmentMedia>
+											) : (
+												<AttachmentMedia variant="icon"><Kind /></AttachmentMedia>
+											)}
+											<AttachmentContent>
+												<AttachmentTitle>{f.name}</AttachmentTitle>
+												<AttachmentDescription>{size(f.size)}</AttachmentDescription>
+											</AttachmentContent>
+											<AttachmentActions>
+												<HoverTooltip>
+													<TooltipTrigger render={<AttachmentAction onClick={() => {
+														const [removed] = tab.attachments.splice(i, 1);
+														if (removed?.preview) URL.revokeObjectURL(removed.preview);
+														tab.touchDraft();
+													}} aria-label={`Remove ${f.name}`} />}><XIcon /></TooltipTrigger>
+													<TooltipContent>Remove {f.name}</TooltipContent>
+												</HoverTooltip>
+											</AttachmentActions>
+										</Chip>
+									);
+								});
+							})()}
 							{/* While conversations or files are dragged over the input: show where they land. */}
 							{over === "reference" ? (
 								<Chip size="sm" state="idle" data-slot="drop-reference">
@@ -1355,6 +1448,17 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 				<ComposerFooterBar tab={tab} />
 			</FooterTipOffset.Provider>
 			<input ref={picker} type="file" multiple hidden onChange={(e) => (void attach(tab, [...(e.target.files ?? [])]), (e.target.value = ""))} />
+			{lightboxSlides.length > 0 ? (
+				<LightboxDialog
+					open={lightboxOpen}
+					onOpenChange={(open) => {
+						if (!open) setLightbox(null);
+					}}
+					slides={lightboxSlides}
+					initialIndex={lightbox?.index ?? 0}
+					attachMode="replace"
+				/>
+			) : null}
 		</>
 	);
 }
