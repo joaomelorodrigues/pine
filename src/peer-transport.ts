@@ -510,14 +510,15 @@ export async function dialWebRtcPeer(
 	});
 }
 
-/** Remote shell command for SSH peer stdio: resolves login PATH + nvm and execs `pine peer stdio`. */
-const SSH_PEER_SCRIPT = [
+/** Remote shell command for SSH peer stdio: resolves login PATH + nvm, falls back to Pine.app on macOS, and execs `pine peer stdio`. */
+export const SSH_PEER_SCRIPT = [
 	`p=$("\${SHELL:-/bin/sh}" -l -c "printenv PATH" </dev/null 2>/dev/null | tail -n 1)`,
 	`[ -n "$p" ] || p=$("\${SHELL:-/bin/sh}" -c "printenv PATH" </dev/null 2>/dev/null | tail -n 1)`,
 	`[ -n "$p" ] && PATH="$p" && export PATH`,
 	`[ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1`,
-	`command -v pine >/dev/null || { echo "pine is not installed there: no pine command on its PATH." >&2; exit 127; }`,
-	`exec pine peer stdio`,
+	`if command -v pine >/dev/null 2>&1; then exec pine peer stdio; fi`,
+	`for app in /Applications/Pine.app "$HOME/Applications/Pine.app"; do if [ -x "$app/Contents/Resources/node/bin/node" ] && [ -f "$app/Contents/Resources/pine/bin/pine.js" ]; then exec "$app/Contents/Resources/node/bin/node" "$app/Contents/Resources/pine/bin/pine.js" peer stdio; fi; done`,
+	`echo "pine is not installed there: no pine command on its PATH or in Pine.app." >&2; exit 127`,
 ].join("; ");
 
 export function sshPeerCommand(): string {

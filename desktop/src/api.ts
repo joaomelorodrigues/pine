@@ -1533,6 +1533,14 @@ export interface PeerLanRequest {
 	receivedAt: number;
 }
 
+export interface PeerLanOutgoing {
+	peerId: string;
+	shortId: string;
+	name: string;
+	code?: string;
+	startedAt: number;
+}
+
 export interface NearbyPeer {
 	peerId: string;
 	shortId: string;
@@ -1555,6 +1563,7 @@ export interface PeersStatus {
 	invites: PeerInvite[];
 	nearby?: NearbyPeer[];
 	lanPending: PeerLanRequest[];
+	lanOutgoing?: PeerLanOutgoing[];
 	lanPausedUntil: number;
 	remoteAgents: RemoteTargetEntry[];
 }

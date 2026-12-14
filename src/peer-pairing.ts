@@ -10,7 +10,18 @@ export const BONJOUR_PEER_TYPE = "pine-peer";
 export const LAN_ALLOW_AFTER_MS = 1000;
 export const LAN_MAX_REFUSALS = 3;
 export const LAN_PAUSE_MS = 10 * 60 * 1000;
-export const DEFAULT_MEET_SERVICE = "https://meet.pine.sh";
+export const DEFAULT_MEET_SERVICE = "https://pine-main.drcmda.workers.dev";
+/** Defunct legacy default that older pine.json files may have persisted via setSettings. */
+export const LEGACY_MEET_SERVICE = "https://meet.pine.sh";
+
+/** Resolve configured peer signaling service, migrating the defunct legacy default `https://meet.pine.sh`. */
+export function resolveMeetService(configured?: string, envService?: string): string {
+	const clean = typeof configured === "string" ? configured.trim().replace(/\/+$/, "") : "";
+	if (clean && clean.toLowerCase() !== LEGACY_MEET_SERVICE) return clean;
+	const env = typeof envService === "string" ? envService.trim().replace(/\/+$/, "") : "";
+	if (env && env.toLowerCase() !== LEGACY_MEET_SERVICE) return env;
+	return DEFAULT_MEET_SERVICE;
+}
 
 export interface InviteOptions {
 	name: string;
@@ -70,7 +81,7 @@ export function normalizeMeetService(raw?: string): string {
 
 function encodeServiceForFragment(serviceUrl: string): string {
 	const u = new URL(serviceUrl);
-	// Default HTTPS omits scheme for crisp links (`meet.pine.sh`), explicit http:// (local dev/tests) keeps `http~host:port`.
+	// Default HTTPS omits scheme for crisp links (`pine-main.drcmda.workers.dev`), explicit http:// (local dev/tests) keeps `http~host:port`.
 	return u.protocol === "https:" ? u.host : `http~${u.host}`;
 }
 
@@ -92,7 +103,7 @@ export function parseInviteLink(link: string): ParsedInviteLink {
 		throw new Error("invite link must start with pine://peer#");
 	}
 	const fragment = text.slice("pine://peer#".length);
-	// Split from the right: peerId and secret contain no dots; service host does (e.g. meet.pine.sh).
+	// Split from the right: peerId and secret contain no dots; service host does (e.g. pine-main.drcmda.workers.dev).
 	const lastDot = fragment.lastIndexOf(".");
 	if (lastDot <= 0) throw new Error("malformed invite link");
 	const secret = fragment.slice(lastDot + 1);

@@ -25,7 +25,7 @@ Pairing, updating permissions, and revoking peers are owner-only actions via **S
 |---|---|---|
 | `peers.enabled` | `true` | Accept and initiate WebRTC P2P peer connections over the meeting service (`pine.json`). |
 | `peers.visible` | `true` | Advertise and discover nearby pines on the local network when `peers.enabled` is on (`_pine-peer._tcp`, `pine.json`). |
-| `peers.service` | `https://meet.pine.sh` | HTTPS URL of the meeting service used for WebRTC SDP/ICE signaling (`pine.json`). |
+| `peers.service` | `https://pine-main.drcmda.workers.dev` | HTTPS URL of the meeting service used for WebRTC SDP/ICE signaling (`pine.json`). |
 | `<peer>.peerId` | — | 43-char base64url SHA-256 fingerprint of the peer's Ed25519 key (`data/peers/peers.json`). |
 | `<peer>.publicKey` | — | Peer's `ssh-ed25519` public key (used for mutual Ed25519 challenge-response). |
 | `<peer>.transport` | `"webrtc"` | `"webrtc"` (P2P / LAN) or `"ssh"` (direct `ssh <host> pine peer stdio`). |

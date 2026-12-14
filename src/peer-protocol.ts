@@ -332,25 +332,28 @@ export async function authenticateChannel<T = unknown>(
 }
 
 export type RpcHandler = (method: string, params: unknown, signal: AbortSignal) => Promise<unknown>;
+export type NotifyHandler = (method: string, params: unknown) => void;
 
 /**
  * Bidirectional JSON-RPC channel over an already-authenticated Duplex stream.
- * Supports concurrent in-flight requests, cancellation on close, and typed PeerErrors.
+ * Supports concurrent in-flight requests, one-way notifications, cancellation on close, and typed PeerErrors.
  */
 export class PeerChannel {
 	private stream: Duplex;
 	private reader: FrameReader;
 	private handler: RpcHandler;
+	private onNotify?: NotifyHandler;
 	private nextId = 1;
 	private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 	private inFlight = new Map<number, AbortController>();
 	private closed = false;
 	private closeListeners: Array<() => void> = [];
 
-	constructor(stream: Duplex, reader: FrameReader, handler: RpcHandler) {
+	constructor(stream: Duplex, reader: FrameReader, handler: RpcHandler, onNotify?: NotifyHandler) {
 		this.stream = stream;
 		this.reader = reader;
 		this.handler = handler;
+		this.onNotify = onNotify;
 		void this.loop();
 	}
 
@@ -397,6 +400,17 @@ export class PeerChannel {
 		});
 	}
 
+	/** Send a fire-and-forget one-way notification frame (silently ignored by older peers). */
+	notify(method: string, params?: unknown): boolean {
+		if (this.closed) return false;
+		try {
+			this.stream.write(encodeFrame({ type: "notify", method, params }));
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;
@@ -418,6 +432,10 @@ export class PeerChannel {
 					void this.handleRequest(frame.id, frame.method, frame.params);
 				} else if (frame.type === "cancel" && typeof frame.id === "number") {
 					this.inFlight.get(frame.id)?.abort();
+				} else if (frame.type === "notify" && typeof frame.method === "string") {
+					try {
+						this.onNotify?.(frame.method, frame.params);
+					} catch {}
 				} else if (frame.type === "res" && typeof frame.id === "number") {
 					const wait = this.pending.get(frame.id);
 					if (!wait) continue;

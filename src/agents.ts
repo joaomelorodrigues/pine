@@ -4538,6 +4538,7 @@ export class AgentManager {
 	/** Tell running UIs that an agent's configuration changed so they refresh their agent list immediately. */
 	agentsChanged(agentId?: string): void {
 		this.bus.publish("pine/agents", agentId ? { id: agentId } : {}, { persist: false, source: "pine" });
+		this.peers?.notifyLocalAgentsChanged();
 	}
 
 	/**
@@ -4750,6 +4751,7 @@ export class AgentManager {
 		if (gone.problem) this.log.error(`after removing the agent ${agentId} the configuration does not load: ${gone.problem}. The agent's folder is kept at ${gone.kept}`);
 		this.sources?.agentsChanged();
 		this.schedules?.agentsChanged();
+		this.peers?.notifyLocalAgentsChanged();
 		await this.refreshSessions();
 		this.log.info(`removed the agent ${agentId}${gone.routes.length ? `, with the route${gone.routes.length === 1 ? "" : "s"} ${gone.routes.join(", ")}` : ""}${gone.kept ? `; the agent's folder is kept at ${gone.kept}` : ", with the agent's folder"}`);
 		return { unsubscribed: [...new Set(unsubscribed)], ...gone };
@@ -4810,6 +4812,7 @@ export class AgentManager {
 		}
 		await this.sources?.attach(to);
 		this.schedules?.agentRenamed();
+		this.peers?.notifyLocalAgentsChanged();
 		await this.refreshSessions();
 		if (done.problem) this.log.error(`after renaming the agent ${from} to ${to} the configuration does not load: ${done.problem}`);
 		this.log.info(`renamed the agent ${from} to ${to}`);

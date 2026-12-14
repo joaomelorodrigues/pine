@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import { type AskConfig, askProblem } from "./ask.ts";
+import { resolveMeetService } from "./peer-pairing.ts";
 import { loadPermissions, type PermissionRule } from "./permissions.ts";
 import type { ReplyTarget } from "./types.ts";
 import { expandHome, matchesAny, parseDuration, patternWithin, resolvePath, validateWhen, type LogLevel } from "./util.ts";
@@ -1115,7 +1116,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		peers: {
 			enabled: raw.peers?.enabled !== false,
 			visible: raw.peers?.visible !== false,
-			service: typeof raw.peers?.service === "string" && raw.peers.service.trim() ? raw.peers.service.trim() : (process.env.PINE_PEER_SERVICE?.trim() || "https://meet.pine.sh"),
+			service: resolveMeetService(raw.peers?.service, process.env.PINE_PEER_SERVICE),
 		},
 		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard" },
 		providers: { hidden: hiddenProviders(raw.providers, problems) },

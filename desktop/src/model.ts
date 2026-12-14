@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type SwarmInfo, type GroupList, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type SwarmInfo, type GroupList, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
@@ -957,6 +957,7 @@ export class Store extends Model {
 	peerAgents: RemoteTargetEntry[] = [];
 	peerChats: DirectPeerChatSummary[] = [];
 	peerLanRequests: PeerLanRequest[] = [];
+	peerLanOutgoing: PeerLanOutgoing[] = [];
 	/** All skills known to the daemon, kept fresh for `/skill:` composer autocomplete. */
 	skills: Skill[] = [];
 	skillsLoaded = false;
@@ -2880,6 +2881,7 @@ export class Store extends Model {
 			this.peersStatus = status;
 			this.peerAgents = status.remoteAgents ?? [];
 			this.peerLanRequests = status.lanPending ?? [];
+			this.peerLanOutgoing = status.lanOutgoing ?? [];
 		}
 		if (chats) {
 			this.peerChats = chats.chats ?? [];
@@ -10399,6 +10401,19 @@ export class Store extends Model {
 					receivedAt: typeof p.receivedAt === "number" ? p.receivedAt : Date.now(),
 				};
 				this.peerLanRequests = [...this.peerLanRequests.filter((r) => r.id !== req.id), req];
+				this.dirty.add(this);
+				return;
+			}
+			if (e.topic === "peer/nearby-outgoing" && p?.peerId) {
+				const out: PeerLanOutgoing = {
+					peerId: String(p.peerId),
+					shortId: String(p.shortId ?? String(p.peerId).slice(0, 8)),
+					name: String(p.name ?? ""),
+					...(typeof p.code === "string" && p.code ? { code: p.code } : {}),
+					startedAt: typeof p.startedAt === "number" ? p.startedAt : Date.now(),
+				};
+				this.peerLanOutgoing = [...this.peerLanOutgoing.filter((o) => o.peerId !== out.peerId), out];
+				if (this.peersStatus) this.peersStatus = { ...this.peersStatus, lanOutgoing: this.peerLanOutgoing };
 				this.dirty.add(this);
 				return;
 			}

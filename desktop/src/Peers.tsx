@@ -28,12 +28,13 @@ import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { ItemGroup, ItemSeparator } from "@/components/ui/item";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { QrCode } from "@/components/qr-code";
 import { toast } from "@/components/ui/toast";
 import { api, type NearbyPeer, type PeerApproval, type PeerInvite, type PeerSummary, type PeerTrust } from "./api.ts";
-import { isLocalHome, isPaired } from "./machines.ts";
+import { isLocalHome, isPaired, OFFICIAL_SERVICE } from "./machines.ts";
 import { store, useModel } from "./model.ts";
 import { CONTROL, Control, DialogFields, Disclosure, FLUSH_LIST, PICKER, Page, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
 import { errText } from "./text.ts";
@@ -76,7 +77,7 @@ export function PeersPage() {
 	const [inviteOpen, setInviteOpen] = useState(false);
 	const [addOpen, setAddOpen] = useState(false);
 	const [error, setError] = useState<string>();
-	const [service, setService] = useState(status?.service ?? "https://meet.pine.sh");
+	const [service, setService] = useState(status?.service ?? OFFICIAL_SERVICE);
 	const [savingService, setSavingService] = useState(false);
 	const field = useId();
 
@@ -226,7 +227,7 @@ export function PeersPage() {
 								className={CONTROL}
 								value={service}
 								onChange={(e) => setService(e.target.value)}
-								placeholder="https://meet.pine.sh"
+								placeholder={OFFICIAL_SERVICE}
 							/>
 							<Button
 								variant="outline"
@@ -917,8 +918,11 @@ export function AddPeerDialog({
 		}
 	};
 
+	const [pairingId, setPairingId] = useState<string>();
+
 	const pairNearby = async (n: NearbyPeer) => {
 		setBusy(true);
+		setPairingId(n.peerId);
 		setError(undefined);
 		try {
 			const res = await api.peersPairNearby({ peerId: n.peerId, service: n.service, nonce: n.nonce });
@@ -927,6 +931,7 @@ export function AddPeerDialog({
 		} catch (e) {
 			setError(errText(e));
 		} finally {
+			setPairingId(undefined);
 			setBusy(false);
 		}
 	};
@@ -1014,14 +1019,37 @@ export function AddPeerDialog({
 							</Empty>
 						) : (
 							<ItemGroup className="gap-2">
-								{nearby.map((n) => (
-									<SettingsItem
-										key={n.peerId}
-										title={`Pine ${n.shortId}`}
-										description={n.service}
-										actions={<Button size="sm" disabled={busy} onClick={() => void pairNearby(n)}>Pair</Button>}
-									/>
-								))}
+								{nearby.map((n) => {
+									const outgoing = (s.peersStatus?.lanOutgoing ?? s.peerLanOutgoing).find((o) => o.peerId === n.peerId);
+									const isPairing = pairingId === n.peerId || Boolean(outgoing);
+									return (
+										<SettingsItem
+											key={n.peerId}
+											title={`Pine ${n.shortId}`}
+											description={
+												outgoing?.code ? (
+													<>
+														Confirm code{" "}
+														<span data-slot="peer-outgoing-sas-code" className="font-mono font-semibold tracking-widest tabular-nums text-foreground select-text">
+															{outgoing.code}
+														</span>{" "}
+														on the other Pine and press Allow.
+													</>
+												) : isPairing ? (
+													`Connecting to Pine ${n.shortId}…`
+												) : (
+													n.service
+												)
+											}
+											actions={
+												<Button size="sm" disabled={busy || isPairing} onClick={() => void pairNearby(n)}>
+													{isPairing ? <Spinner data-icon="inline-start" /> : null}
+													{isPairing ? (outgoing?.code ? "Waiting…" : "Connecting…") : "Pair"}
+												</Button>
+											}
+										/>
+									);
+								})}
 							</ItemGroup>
 						)}
 						<DialogFooter>

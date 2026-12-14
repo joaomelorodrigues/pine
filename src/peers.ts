@@ -15,12 +15,15 @@ import { type AgentConfig, mainAgentId, matchRemoteDelegate, type PineConfig, pu
 import type { HandedFile } from "./handover.ts";
 import {
 	type CreatedInvite,
+	DEFAULT_MEET_SERVICE,
 	deriveSasCode,
 	InviteStore,
 	LanPairingGate,
+	LEGACY_MEET_SERVICE,
 	normalizeMeetService,
 	parseInviteLink,
 	type PendingLanRequest,
+	resolveMeetService,
 } from "./peer-pairing.ts";
 import {
 	authenticateChannel,
@@ -116,9 +119,31 @@ export interface DirectPeerChatSummary {
 	count: number;
 }
 
+export interface OutgoingLanPairing {
+	peerId: string;
+	shortId: string;
+	name: string;
+	/** 4-digit SAS code once remote hello is verified; omitted while still dialing. */
+	code?: string;
+	startedAt: number;
+}
+
 interface ActiveLanWaiter {
 	req: PendingLanRequest;
 	resolve: (decision: { allow: boolean; peer?: PeerRecord }) => void;
+}
+
+function sanitizeCatalog(raw: unknown): RemoteAgentInfo[] {
+	if (!Array.isArray(raw)) return [];
+	return raw
+		.filter((a): a is Record<string, unknown> => Boolean(a && typeof a === "object" && typeof (a as Record<string, unknown>).id === "string"))
+		.map((a) => ({
+			id: String(a.id),
+			...(a.description ? { description: String(a.description) } : {}),
+			...(a.model ? { model: String(a.model) } : {}),
+			...(a.thinking ? { thinking: String(a.thinking) } : {}),
+			...(a.mode ? { mode: String(a.mode) } : {}),
+		}));
 }
 
 function atomicWrite(file: string, content: string, mode = 0o600): void {
@@ -146,19 +171,24 @@ export class PeerManager {
 	private peers = new Map<string, PeerRecord>();
 	private byPeerId = new Map<string, PeerRecord>();
 	private channels = new Map<string, PeerChannel>();
+	private ephemeralChannels = new Map<PeerChannel, PeerRecord>();
 	private catalogs = new Map<string, RemoteAgentInfo[]>();
-	private invites = new InviteStore();
-	private lanGate = new LanPairingGate();
+	private invites: InviteStore;
+	private lanGate: LanPairingGate;
 	private lanWaiters = new Map<string, ActiveLanWaiter>();
-	private limiter = new RateLimiter();
+	private lanOutgoing = new Map<string, OutgoingLanPairing>();
+	private limiter: RateLimiter;
 	private host?: MeetHost;
 	private lan?: LanPeerDiscovery;
 	private executor?: IncomingDelegateExecutor;
 
-	constructor(opts: { cfg: PineConfig; bus: Bus; log: Logger }) {
+	constructor(opts: { cfg: PineConfig; bus: Bus; log: Logger; now?: () => number }) {
 		this.cfg = opts.cfg;
 		this.bus = opts.bus;
 		this.log = opts.log;
+		this.invites = new InviteStore(opts.now);
+		this.lanGate = new LanPairingGate(opts.now);
+		this.limiter = new RateLimiter(opts.now);
 		this.dir = path.join(opts.cfg.dataDir, "peers");
 		this.chatsDir = path.join(this.dir, "chats");
 		this.identityFile = path.join(this.dir, "identity.key");
@@ -198,8 +228,11 @@ export class PeerManager {
 		this.lan = undefined;
 		for (const w of this.lanWaiters.values()) w.resolve({ allow: false });
 		this.lanWaiters.clear();
+		this.lanOutgoing.clear();
 		for (const ch of this.channels.values()) ch.close();
 		this.channels.clear();
+		for (const ch of this.ephemeralChannels.keys()) ch.close();
+		this.ephemeralChannels.clear();
 	}
 
 	private startHost(): void {
@@ -246,7 +279,9 @@ export class PeerManager {
 					files: typeof item.files === "boolean" ? item.files : d.files,
 					transport: item.transport === "ssh" ? "ssh" : "webrtc",
 					...(typeof item.sshHost === "string" && item.sshHost ? { sshHost: item.sshHost } : {}),
-					...(typeof item.service === "string" && item.service ? { service: item.service } : {}),
+					...(typeof item.service === "string" && item.service
+						? { service: item.service.trim().replace(/\/+$/, "").toLowerCase() === LEGACY_MEET_SERVICE ? DEFAULT_MEET_SERVICE : item.service }
+						: {}),
 					addedAt: typeof item.addedAt === "number" ? item.addedAt : Date.now(),
 				};
 				this.peers.set(rec.name, rec);
@@ -323,6 +358,7 @@ export class PeerManager {
 			invites: this.invites.list(),
 			nearby: this.cfg.peers.enabled ? (this.lan?.peekNearby() ?? []).filter((n) => !this.byPeerId.has(n.peerId)) : [],
 			lanPending: this.lanGate.list(),
+			lanOutgoing: [...this.lanOutgoing.values()],
 			lanPausedUntil: pause.paused ? pause.until : 0,
 		};
 	}
@@ -417,13 +453,21 @@ export class PeerManager {
 		const next = { ...this.cfg.peers };
 		if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
 		if (typeof patch.visible === "boolean") next.visible = patch.visible;
-		if (typeof patch.service === "string" && patch.service.trim()) next.service = normalizeMeetService(patch.service);
+		if (typeof patch.service === "string") {
+			next.service = patch.service.trim()
+				? normalizeMeetService(patch.service)
+				: resolveMeetService(undefined, process.env.PINE_PEER_SERVICE);
+		}
 		this.cfg.peers = next;
 
 		const file = path.join(this.cfg.home, "pine.json");
 		try {
 			const raw = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
-			raw.peers = { enabled: next.enabled, visible: next.visible, service: next.service };
+			raw.peers = {
+				enabled: next.enabled,
+				visible: next.visible,
+				...(next.service !== DEFAULT_MEET_SERVICE ? { service: next.service } : {}),
+			};
 			atomicWrite(file, `${JSON.stringify(raw, null, 2)}\n`, 0o600);
 		} catch (err) {
 			this.log.warn(`could not persist pine.json peers settings: ${errText(err)}`);
@@ -627,8 +671,26 @@ export class PeerManager {
 		if (typeof patch.files === "boolean") rec.files = patch.files;
 
 		this.savePeers();
+		const ch = this.channels.get(rec.name);
+		if (ch) this.pushCatalogToChannel(rec, ch);
 		this.emitChanged();
 		return this.list().find((p) => p.name === rec.name)!;
+	}
+
+	/** Push the latest local agent catalog to every currently open peer channel. */
+	notifyLocalAgentsChanged(): void {
+		for (const [peerName, ch] of this.channels) {
+			const rec = this.peers.get(peerName);
+			if (rec) this.pushCatalogToChannel(rec, ch);
+		}
+		for (const [ch, rec] of this.ephemeralChannels) {
+			this.pushCatalogToChannel(rec, ch);
+		}
+	}
+
+	private pushCatalogToChannel(peer: PeerRecord, channel: PeerChannel): void {
+		if (channel.isClosed) return;
+		channel.notify("catalog", { agents: catalogForPeer(peer, this.localCatalog()) });
 	}
 
 	/** Immediately revoke a peer, closing any active connection and clearing cached state. */
@@ -666,6 +728,7 @@ export class PeerManager {
 		agents?: string[];
 		service?: string;
 		nonce?: string;
+		dialOverride?: (service: string, peerId: string) => Promise<Duplex>;
 	}): Promise<{ peer: PeerSummary; code: string }> {
 		const found = this.lan?.listNearby().find((n) => n.peerId === opts.peerId);
 		const service = opts.service || found?.service;
@@ -679,39 +742,63 @@ export class PeerManager {
 		const trust: PeerTrust = opts.trust ?? "untrusted";
 		const d = defaultsForTrust(trust);
 		const localNonce = crypto.randomBytes(32).toString("hex");
-		const stream = await dialWebRtcPeer(service, opts.peerId, alias);
-		let sasCode = "";
-		const auth = await authenticateChannel(
-			stream,
-			this.identity,
-			(remote) => {
-				if (remote.peerId !== opts.peerId) return undefined;
-				sasCode = deriveSasCode(this.identity.peerId, localNonce, remote.peerId, lanNonce);
-				return remote;
-			},
-			{ lanNonce, nonce: localNonce },
-		);
-
-		const rec: PeerRecord = {
+		const startedAt = Date.now();
+		const outgoing: OutgoingLanPairing = {
+			peerId: opts.peerId,
+			shortId: opts.peerId.slice(0, 8),
 			name: alias,
-			peerId: auth.peerId,
-			publicKey: auth.publicKey,
-			trust,
-			agents: opts.agents ? [...opts.agents] : d.agents,
-			approval: d.approval,
-			rateLimit: d.rateLimit,
-			files: d.files,
-			transport: "webrtc",
-			service,
-			addedAt: Date.now(),
+			startedAt,
 		};
-		this.peers.set(rec.name, rec);
-		this.byPeerId.set(rec.peerId, rec);
-		this.savePeers();
-		this.attachChannel(rec, stream, auth.reader);
-		await this.refreshCatalog(rec.name);
+		this.lanOutgoing.set(opts.peerId, outgoing);
+		this.bus.publish("peer/nearby-outgoing", { ...outgoing }, { persist: false, source: "peers" });
 		this.emitChanged();
-		return { peer: this.list().find((p) => p.name === rec.name)!, code: sasCode };
+
+		try {
+			const stream = opts.dialOverride
+				? await opts.dialOverride(service, opts.peerId)
+				: await dialWebRtcPeer(service, opts.peerId, alias);
+			let sasCode = "";
+			const auth = await authenticateChannel(
+				stream,
+				this.identity,
+				(remote) => {
+					if (remote.peerId !== opts.peerId) return undefined;
+					sasCode = deriveSasCode(this.identity.peerId, localNonce, remote.peerId, lanNonce);
+					const withCode: OutgoingLanPairing = { ...outgoing, code: sasCode };
+					this.lanOutgoing.set(opts.peerId, withCode);
+					this.bus.publish("peer/nearby-outgoing", { ...withCode }, { persist: false, source: "peers" });
+					this.emitChanged();
+					return remote;
+				},
+				{ lanNonce, nonce: localNonce },
+			);
+
+			const rec: PeerRecord = {
+				name: alias,
+				peerId: auth.peerId,
+				publicKey: auth.publicKey,
+				trust,
+				agents: opts.agents ? [...opts.agents] : d.agents,
+				approval: d.approval,
+				rateLimit: d.rateLimit,
+				files: d.files,
+				transport: "webrtc",
+				service,
+				addedAt: Date.now(),
+			};
+			this.peers.set(rec.name, rec);
+			this.byPeerId.set(rec.peerId, rec);
+			this.savePeers();
+			this.lanOutgoing.delete(opts.peerId);
+			this.attachChannel(rec, stream, auth.reader);
+			await this.refreshCatalog(rec.name);
+			this.emitChanged();
+			return { peer: this.list().find((p) => p.name === rec.name)!, code: sasCode };
+		} finally {
+			if (this.lanOutgoing.delete(opts.peerId)) {
+				this.emitChanged();
+			}
+		}
 	}
 
 	/** Owner answers a pending ADR 0005 LAN pairing toast on the target Pine. */
@@ -756,7 +843,7 @@ export class PeerManager {
 	}
 
 	/** Accept an incoming stream from either WebRTC `/meet/host` or loopback SSH `/peers/stdio`. */
-	async acceptStream(stream: Duplex, opts: { sshOwner: boolean }): Promise<void> {
+	async acceptStream(stream: Duplex, opts: { sshOwner: boolean; lanNonce?: string }): Promise<void> {
 		try {
 			const auth = await authenticateChannel<PeerRecord>(stream, this.identity, async (remote) => {
 				// 1. Existing paired peer (verify public key still matches and wasn't revoked)
@@ -790,7 +877,8 @@ export class PeerManager {
 				}
 
 				// 3. Bonjour LAN pairing (ADR 0005): requires matching current LAN nonce + owner confirmation on toast
-				if (remote.lanNonce && this.cfg.peers.visible && this.lan && remote.lanNonce === this.lan.currentNonce) {
+				const expectedLanNonce = opts.lanNonce ?? (this.lan ? this.lan.currentNonce : undefined);
+				if (remote.lanNonce && this.cfg.peers.visible && expectedLanNonce && remote.lanNonce === expectedLanNonce) {
 					const code = deriveSasCode(remote.peerId, remote.nonce, this.identity.peerId, remote.lanNonce);
 					const gated = this.lanGate.request(remote.peerId, remote.publicKey, code);
 					if ("error" in gated) return undefined;
@@ -848,30 +936,45 @@ export class PeerManager {
 		const existing = this.channels.get(peer.name);
 		if (existing && !existing.isClosed) existing.close();
 
-		const channel = new PeerChannel(stream, reader, async (method, params, signal) => {
-			// Always re-read live peer record (except ephemeral SSH-owner sessions) so updates/revocations apply immediately.
-			const current = this.peers.get(peer.name) ?? (peer.transport === "ssh" && peer.trust === "owner" ? peer : undefined);
-			if (!current) {
-				channel.close();
-				throw new PeerError("forbidden", "peer has been revoked");
-			}
-			if (method === "ping") return { ok: true, peerId: this.identity.peerId, ts: Date.now() };
-			if (method === "catalog") {
-				return { agents: catalogForPeer(current, this.localCatalog()) };
-			}
-			if (method === "delegate") {
-				if (!this.executor) throw new PeerError("internal", "daemon agent executor is not ready");
-				const localIds = Object.keys(this.cfg.agents);
-				const checked = enforceIncomingDelegate(current, params, localIds, this.limiter);
-				const out = await this.executor({ peer: current, checked, signal });
-				const res: DelegateResponse = {
-					answer: out.answer,
-					...(out.files?.length ? { files: encodeWireFiles(out.files) } : {}),
-				};
-				return res;
-			}
-			throw new PeerError("bad_request", `unknown peer RPC method "${method}"`);
-		});
+		const channel = new PeerChannel(
+			stream,
+			reader,
+			async (method, params, signal) => {
+				// Always re-read live peer record (except ephemeral SSH-owner sessions) so updates/revocations apply immediately.
+				const current = this.peers.get(peer.name) ?? (peer.transport === "ssh" && peer.trust === "owner" ? peer : undefined);
+				if (!current) {
+					channel.close();
+					throw new PeerError("forbidden", "peer has been revoked");
+				}
+				if (method === "ping") return { ok: true, peerId: this.identity.peerId, ts: Date.now() };
+				if (method === "catalog") {
+					return { agents: catalogForPeer(current, this.localCatalog()) };
+				}
+				if (method === "delegate") {
+					if (!this.executor) throw new PeerError("internal", "daemon agent executor is not ready");
+					const localIds = Object.keys(this.cfg.agents);
+					const checked = enforceIncomingDelegate(current, params, localIds, this.limiter);
+					const out = await this.executor({ peer: current, checked, signal });
+					const res: DelegateResponse = {
+						answer: out.answer,
+						...(out.files?.length ? { files: encodeWireFiles(out.files) } : {}),
+					};
+					return res;
+				}
+				throw new PeerError("bad_request", `unknown peer RPC method "${method}"`);
+			},
+			(method, params) => {
+				if (method !== "catalog") return;
+				if (!this.peers.has(peer.name)) return;
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
+				if (Array.isArray(p?.agents)) {
+					this.catalogs.set(peer.name, sanitizeCatalog(p.agents));
+					this.emitChanged();
+				} else {
+					void this.refreshCatalog(peer.name).catch(() => {});
+				}
+			},
+		);
 
 		if (this.peers.has(peer.name)) {
 			this.channels.set(peer.name, channel);
@@ -881,7 +984,14 @@ export class PeerManager {
 					this.emitChanged();
 				}
 			});
+			this.pushCatalogToChannel(peer, channel);
 			this.emitChanged();
+		} else {
+			this.ephemeralChannels.set(channel, peer);
+			channel.onClose(() => {
+				this.ephemeralChannels.delete(channel);
+			});
+			this.pushCatalogToChannel(peer, channel);
 		}
 		return channel;
 	}
@@ -920,17 +1030,7 @@ export class PeerManager {
 	async refreshCatalog(peerName: string): Promise<RemoteAgentInfo[]> {
 		const { channel } = await this.ensureChannel(peerName);
 		const res = await channel.call<{ agents?: RemoteAgentInfo[] }>("catalog");
-		const list = Array.isArray(res?.agents)
-			? res.agents
-				.filter((a) => a && typeof a.id === "string")
-				.map((a) => ({
-					id: a.id,
-					...(a.description ? { description: String(a.description) } : {}),
-					...(a.model ? { model: String(a.model) } : {}),
-					...(a.thinking ? { thinking: String(a.thinking) } : {}),
-					...(a.mode ? { mode: String(a.mode) } : {}),
-				}))
-			: [];
+		const list = sanitizeCatalog(res?.agents);
 		this.catalogs.set(peerName, list);
 		this.emitChanged();
 		return list;

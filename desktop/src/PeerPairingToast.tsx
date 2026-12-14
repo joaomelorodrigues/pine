@@ -3,8 +3,9 @@
 import { Link2Icon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { createToastManager, Toast, ToastContent, ToastDescription, ToastPortal, ToastProvider, ToastTitle, ToastViewport, toast, useToastManager } from "@/components/ui/toast";
-import { api, type PeerLanRequest } from "./api.ts";
+import { api, type PeerLanOutgoing, type PeerLanRequest } from "./api.ts";
 import { ALLOW_AFTER_MS } from "./DevicePairing.tsx";
 import { store, useModel } from "./model.ts";
 import { errText } from "./text.ts";
@@ -47,10 +48,35 @@ function PeerQuestionToasts() {
 	);
 }
 
+function outgoingPairingDescription(o: PeerLanOutgoing) {
+	return (
+		<>
+			<div className="flex items-start gap-3">
+				<Spinner className="mt-0.5 shrink-0 text-muted-foreground" />
+				<div className="flex min-w-0 flex-1 flex-col gap-1">
+					<ToastTitle className="wrap-anywhere">Pairing with Pine {o.shortId}</ToastTitle>
+					<ToastDescription>
+						{o.code
+							? "Press Allow on the other Pine only if it shows these four digits:"
+							: "Connecting on this network…"}
+					</ToastDescription>
+				</div>
+			</div>
+			{o.code ? (
+				<p data-slot="peer-outgoing-sas-code" className="text-center font-mono text-3xl font-semibold tracking-widest tabular-nums select-text">
+					{o.code}
+				</p>
+			) : null}
+		</>
+	);
+}
+
 export function PeerPairingToast() {
 	const s = useModel(store);
 	const shownIds = useRef(new Map<string, string>());
+	const shownOutgoing = useRef(new Map<string, { toastId: string; code?: string }>());
 	const pending = s.peerLanRequests;
+	const outgoing = s.peerLanOutgoing;
 
 	useEffect(() => {
 		const current = new Set(pending.map((r) => r.id));
@@ -103,6 +129,31 @@ export function PeerPairingToast() {
 			shownIds.current.set(req.id, toastId);
 		}
 	}, [pending, s]);
+
+	useEffect(() => {
+		const current = new Set(outgoing.map((o) => o.peerId));
+		for (const [peerId, entry] of shownOutgoing.current) {
+			if (!current.has(peerId)) {
+				peerQuestions.close(entry.toastId);
+				shownOutgoing.current.delete(peerId);
+			}
+		}
+		for (const o of outgoing) {
+			const existing = shownOutgoing.current.get(o.peerId);
+			if (!existing) {
+				const toastId = peerQuestions.add({
+					timeout: 0,
+					description: outgoingPairingDescription(o),
+				});
+				shownOutgoing.current.set(o.peerId, { toastId, code: o.code });
+			} else if (existing.code !== o.code) {
+				peerQuestions.update(existing.toastId, {
+					description: outgoingPairingDescription(o),
+				});
+				shownOutgoing.current.set(o.peerId, { toastId: existing.toastId, code: o.code });
+			}
+		}
+	}, [outgoing]);
 
 	return (
 		<ToastProvider toastManager={peerQuestions}>

@@ -18,6 +18,7 @@ import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { ItemGroup, ItemSeparator } from "@/components/ui/item";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { api, type NearbyPeer } from "./api.ts";
@@ -30,7 +31,7 @@ import {
 	useBrowserAccess,
 } from "./BrowserAccess.tsx";
 import type { AccessChange } from "./bridge.ts";
-import { computerWord } from "./machines.ts";
+import { computerWord, OFFICIAL_SERVICE } from "./machines.ts";
 import { store, useModel } from "./model.ts";
 import { AddPeerDialog, InvitePeerDialog, PeerDetailView, PendingInvitesList } from "./Peers.tsx";
 import { Disclosure, FLUSH_LIST, Page, Section, SettingsItem, SettingsRows } from "./settings-parts.tsx";
@@ -57,7 +58,7 @@ export function PairPage({
 	const [turningOnAccess, setTurningOnAccess] = useState(false);
 	const [error, setError] = useState<string>();
 	const [accessError, setAccessError] = useState<string>();
-	const [peerService, setPeerService] = useState(status?.service ?? "https://meet.pine.sh");
+	const [peerService, setPeerService] = useState(status?.service ?? OFFICIAL_SERVICE);
 	const [savingService, setSavingService] = useState(false);
 	const [scanning, setScanning] = useState(false);
 	const [pairingId, setPairingId] = useState<string>();
@@ -205,6 +206,7 @@ export function PairPage({
 	};
 
 	const pairedIds = new Set((status?.peers ?? []).map((p) => p.peerId).filter(Boolean));
+	const lanOutgoing = status?.lanOutgoing ?? s.peerLanOutgoing;
 	const liveNearby = status?.nearby ?? [];
 	const nearby = (liveNearby.length ? liveNearby : polledNearby).filter((n) => !pairedIds.has(n.peerId));
 	const hasPeersOrNearby = Boolean(status?.peers.length || nearby.length);
@@ -408,35 +410,54 @@ export function PairPage({
 							</Fragment>
 						))}
 
-						{nearby.map((n, idx) => (
-							<Fragment key={`nearby:${n.peerId}`}>
-								{(status?.peers.length ?? 0) > 0 || idx > 0 ? <ItemSeparator className="my-0" /> : null}
-								<SettingsItem
-									variant="default"
-									data-nearby-peer={n.peerId}
-									media={<WifiIcon />}
-									mediaVariant="icon"
-									title={
-										<>
-											<span>Pine {n.shortId}</span>
-											<Badge variant="secondary">nearby</Badge>
-										</>
-									}
-									description="Spotted on this local network · confirm with a 4-digit code to pair."
-									actions={
-										<Button
-											size="sm"
-											variant="outline"
-											data-action="pair-nearby"
-											disabled={pairingId === n.peerId}
-											onClick={() => void pairNearby(n)}
-										>
-											Pair
-										</Button>
-									}
-								/>
-							</Fragment>
-						))}
+						{nearby.map((n, idx) => {
+							const outgoing = lanOutgoing.find((o) => o.peerId === n.peerId);
+							const isPairing = pairingId === n.peerId || Boolean(outgoing);
+							return (
+								<Fragment key={`nearby:${n.peerId}`}>
+									{(status?.peers.length ?? 0) > 0 || idx > 0 ? <ItemSeparator className="my-0" /> : null}
+									<SettingsItem
+										variant="default"
+										data-nearby-peer={n.peerId}
+										media={<WifiIcon />}
+										mediaVariant="icon"
+										title={
+											<>
+												<span>Pine {n.shortId}</span>
+												<Badge variant="secondary">nearby</Badge>
+											</>
+										}
+										description={
+											outgoing?.code ? (
+												<>
+													Confirm code{" "}
+													<span data-slot="peer-outgoing-sas-code" className="font-mono font-semibold tracking-widest tabular-nums text-foreground select-text">
+														{outgoing.code}
+													</span>{" "}
+													on the other Pine and press Allow.
+												</>
+											) : isPairing ? (
+												`Connecting to Pine ${n.shortId}…`
+											) : (
+												"Spotted on this local network · confirm with a 4-digit code to pair."
+											)
+										}
+										actions={
+											<Button
+												size="sm"
+												variant="outline"
+												data-action="pair-nearby"
+												disabled={isPairing}
+												onClick={() => void pairNearby(n)}
+											>
+												{isPairing ? <Spinner data-icon="inline-start" /> : null}
+												{isPairing ? (outgoing?.code ? "Waiting…" : "Connecting…") : "Pair"}
+											</Button>
+										}
+									/>
+								</Fragment>
+							);
+						})}
 					</ItemGroup>
 				)}
 			</Section>
@@ -488,7 +509,7 @@ export function PairPage({
 							<InputGroupInput
 								id={`${field}-peer-service`}
 								className="font-mono"
-								placeholder="https://meet.pine.sh"
+								placeholder={OFFICIAL_SERVICE}
 								value={peerService}
 								onChange={(e) => setPeerService(e.target.value)}
 								onKeyDown={(e) => e.key === "Enter" && peerService.trim() !== (status?.service ?? "") && void savePeerService()}
