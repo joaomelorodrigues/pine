@@ -257,7 +257,7 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 		<span data-slot="agent-label" className="flex min-w-0 flex-1 items-center gap-1.5">
 			<span data-slot="agent-name" className="min-w-0 flex-initial truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground">{a.id}</span>
 			{!only && !searching ? (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />) : null}
-			{what ? <span className="min-w-0 flex-1 truncate text-xs text-faint">{what}</span> : null}
+			{what ? <span className="min-w-0 flex-1 truncate text-xs text-sidebar-section/70">{what}</span> : null}
 		</span>
 	);
 	const line = (
@@ -302,7 +302,7 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 										onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}
 									>
 										<AgentAvatar agent={a} size="sm" />
-										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "text-faint")}>{a.id}</span>
+										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{a.id}</span>
 									</button>
 								) : (
 									<CollapsibleTrigger
@@ -316,12 +316,12 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 										}
 									>
 										<AgentAvatar agent={a} size="sm" className="mr-0.5" />
-										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "text-faint")}>{a.id}</span>
+										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{a.id}</span>
 										{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
 									</CollapsibleTrigger>
 								)}
 								{pill}
-								{what ? <span className="pointer-events-none min-w-0 flex-1 truncate text-xs text-faint">{what}</span> : <span className="flex-1" />}
+								{what ? <span className="pointer-events-none min-w-0 flex-1 truncate text-xs text-sidebar-section/70">{what}</span> : <span className="flex-1" />}
 								{mark ? <StatusMark standing={mark} className="pointer-events-none" /> : only && only.tasks ? <span data-slot="row-time" className="pointer-events-none flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
 							</div>
 						) : only ? (

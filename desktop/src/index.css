@@ -240,7 +240,7 @@
 	--radius: 0.625rem;
 	--sidebar: var(--side);
 	--sidebar-foreground: var(--text-muted);
-	--sidebar-section: color-mix(in srgb, var(--muted-foreground) 45%, var(--faint));
+	--sidebar-section: color-mix(in srgb, var(--sidebar-foreground) 50%, transparent);
 	--sidebar-primary: var(--brand);
 	--sidebar-primary-foreground: var(--on-accent);
 	--sidebar-accent: var(--press);

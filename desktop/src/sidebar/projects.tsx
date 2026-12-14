@@ -38,7 +38,7 @@ export function ProjectLine({ project, sectionKey, agent, group, children }: { p
 	const within = name === own ? tilde(project.folder).slice(0, -own.length).replace(/\/+$/, "") : tilde(project.folder);
 	const mark = sectionStanding(s.entriesStanding(projectEntries(project)), open);
 	const Icon = pinned ? StarIcon : FolderIcon;
-	const iconClass = pinned ? "size-3! fill-current stroke-none text-warn" : "text-faint";
+	const iconClass = pinned ? "size-3! fill-current stroke-none text-warn" : "text-sidebar-section";
 	const isRepo = project.entries.some((e) => e.c.repo || e.c.worktree);
 	const git = s.folderGit(project.folder);
 	const gitSummary = git ? gitTitle(git, "folder") : "";
@@ -118,7 +118,7 @@ export function ProjectLine({ project, sectionKey, agent, group, children }: { p
 							{git?.branch ? (
 								<FolderGitChip git={git} />
 							) : within ? (
-								<span className="min-w-0 flex-1 truncate text-xs text-faint">{within}</span>
+								<span className="min-w-0 flex-1 truncate text-xs text-sidebar-section/70">{within}</span>
 							) : null}
 						</span>
 						{mark ? <StatusMark standing={mark} /> : null}
