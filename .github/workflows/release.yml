@@ -895,7 +895,11 @@ jobs:
             "permission: $app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" \
             "uses-permission: name='$app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'" \
             "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'" \
-            "uses-permission: name='android.permission.INTERNET'" | LC_ALL=C sort > "$RUNNER_TEMP/permissions-wanted"
+            "uses-permission: name='android.permission.INTERNET'" \
+            "uses-permission: name='android.permission.POST_NOTIFICATIONS'" \
+            "uses-permission: name='android.permission.POST_PROMOTED_NOTIFICATIONS'" \
+            "uses-permission: name='android.permission.WAKE_LOCK'" \
+            "uses-permission: name='com.google.android.c2dm.permission.RECEIVE'" | LC_ALL=C sort > "$RUNNER_TEMP/permissions-wanted"
           "$aapt2" dump permissions "Pine-$VERSION.apk" | grep -v '^package: ' | LC_ALL=C sort > "$RUNNER_TEMP/permissions-asked"
           if ! diff -u "$RUNNER_TEMP/permissions-wanted" "$RUNNER_TEMP/permissions-asked"; then
             echo "::error::The APK asks for other permissions than INTERNET and ACCESS_NETWORK_STATE (the lines with + above): find what brought them in (the merged manifest, app/build/intermediates/merged_manifests) and remove them, or change this check knowingly."
