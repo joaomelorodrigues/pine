@@ -16,6 +16,9 @@ const TESTFLIGHT_RE = /^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9]+$/;
 const PR_REEL_OPEN = /<!--\s*pr-reel\s*-->/i;
 const PR_REEL_CLOSE = /<!--\s*\/pr-reel\s*-->/i;
 
+// Human-facing gallery index linked from release notes only (never parsed by Pine's What's new).
+// What's new (src/releases.ts) reads `### Visual highlights` thumbnails produced from `<!-- pr-reel -->`
+// in PR bodies and resolves `.mp4` streams from each PR's individual media Gist — never this gallery Gist.
 export const REELS_GALLERY_URL = "https://gist.github.com/abernier/eb6861675c84d555e8e55c18b2bd77dc";
 
 function escapeAttr(value) {
