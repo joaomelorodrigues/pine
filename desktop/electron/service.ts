@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { withoutFds } from "./fds.ts";
-import { LOCAL, type LocalDaemon, localHomeLabel, localHomeOf } from "../src/machines.ts";
+import { isPeerHost, LOCAL, type LocalDaemon, localHomeLabel, localHomeOf, PEER } from "../src/machines.ts";
 import { connectRemote, connectWsl, RemoteError, sshHost, wslDistro } from "../../src/remote.ts";
 
 export interface Service {
@@ -532,12 +532,16 @@ export function readHosts(raw: unknown): string[] {
 	return out.slice(0, 20);
 }
 
-/** An environment as the app keeps it: a host for ssh, "wsl:<distribution>" for WSL, or "local:<path>" for another local pine home. */
+/** An environment as the app keeps it: a host for ssh, "wsl:<distribution>" for WSL, "peer:<name>" for a paired peer, or "local:<path>" for another local pine home. */
 export function hostOf(value: string): string | undefined {
 	const v = value.trim();
 	if (v.toLowerCase().startsWith("wsl:")) {
 		const d = wslDistro(v.slice(4))?.distro;
 		return d ? `wsl:${d}` : undefined;
+	}
+	if (v.toLowerCase().startsWith(PEER)) {
+		const norm = `${PEER}${v.slice(PEER.length).toLowerCase()}`;
+		return isPeerHost(norm) ? norm : undefined;
 	}
 	if (v.toLowerCase().startsWith(LOCAL)) {
 		return localHomeHost(v.slice(LOCAL.length));

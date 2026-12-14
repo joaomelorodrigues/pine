@@ -19,6 +19,7 @@ import {
 	catalogForPeer,
 	decodeWireFiles,
 	encodeFrame,
+	enforceControlAccess,
 	enforceIncomingDelegate,
 	generatePeerIdentity,
 	identityFromPrivateKey,
@@ -378,4 +379,52 @@ test("Rule 19: bare '*' stays local-only for non-main agents, explicit remote pa
 	assert.equal(classify("delegate", { agent: "dev@alice", task: "hi" }, { ...ctxBase, peerTrust: "untrusted" }).cls, "send");
 	assert.equal(classify("delegate", { agent: "dev@mm", task: "hi" }, { ...ctxBase, peerTrust: "owner" }).cls, "tell");
 	assert.equal(classify("delegate", { agent: "dev", task: "hi" }, ctxBase).cls, "local");
+});
+
+test("Rule 10 + Rule 19: peer Control API proxy strictly requires owner trust, strips wire auth headers, and blocks proxy recursion", () => {
+	const untrusted = makePeer({ name: "alice", trust: "untrusted" });
+	const owner = makePeer({ name: "mm", trust: "owner" });
+
+	// Untrusted peer is strictly rejected on every Control API path
+	assert.throws(
+		() => enforceControlAccess(untrusted, "GET", "/agents"),
+		(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+	);
+	assert.throws(
+		() => enforceControlAccess(untrusted, "GET", "/events/stream?topic=%23"),
+		(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+	);
+
+	// Owner peer succeeds, keeps only safe headers, and strips authorization/origin/host/cookie
+	const ok = enforceControlAccess(owner, "POST", "/agents/dev/prompt", {
+		"Content-Type": "application/json",
+		Authorization: "Bearer stolen-token",
+		Origin: "https://evil.example",
+		Host: "evil.example",
+		Cookie: "sid=123",
+		Range: "bytes=0-100",
+	});
+	assert.equal(ok.method, "POST");
+	assert.equal(ok.path, "/agents/dev/prompt");
+	assert.deepEqual(ok.headers, { "content-type": "application/json", range: "bytes=0-100" });
+
+	// Recursive peer proxy paths and stdio upgrade endpoint are always blocked even for owner peers
+	for (const blocked of ["/peers/proxy/other/agents", "/peers/proxy", "/peers/stdio"]) {
+		assert.throws(
+			() => enforceControlAccess(owner, "GET", blocked),
+			(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+		);
+	}
+
+	// Disallowed methods and malformed paths are rejected
+	assert.throws(
+		() => enforceControlAccess(owner, "DELETE", "/agents"),
+		(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+	);
+	for (const badPath of ["//evil.com/agents", "http://127.0.0.1/agents", "/agents\r\nX-Inject: 1"]) {
+		assert.throws(
+			() => enforceControlAccess(owner, "GET", badPath),
+			(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+		);
+	}
 });

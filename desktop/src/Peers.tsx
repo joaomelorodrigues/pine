@@ -2,13 +2,18 @@
 // One model for every peer — no human vs machine split. Every peer carries the same permission sheet:
 // trust (untrusted ~u sandbox vs owner), exposed local agents, approval (ask vs auto), hourly quota, and file handoff.
 import {
+	ArrowLeftRightIcon,
 	ChevronRightIcon,
 	CopyIcon,
+	ExternalLinkIcon,
+	LaptopIcon,
 	Link2Icon,
 	MessageSquareIcon,
 	PlusIcon,
 	RefreshCwIcon,
 	Share2Icon,
+	SmartphoneIcon,
+	TerminalIcon,
 	Trash2Icon,
 	TriangleAlertIcon,
 	WifiIcon,
@@ -34,7 +39,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { QrCode } from "@/components/qr-code";
 import { toast } from "@/components/ui/toast";
 import { api, type NearbyPeer, type PeerApproval, type PeerInvite, type PeerSummary, type PeerTrust } from "./api.ts";
-import { isLocalHome, isPaired, OFFICIAL_SERVICE } from "./machines.ts";
+import { isLocalHome, isPaired, isPeerHost, OFFICIAL_SERVICE } from "./machines.ts";
 import { store, useModel } from "./model.ts";
 import { CONTROL, Control, DialogFields, Disclosure, FLUSH_LIST, PICKER, Page, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
 import { errText } from "./text.ts";
@@ -377,6 +382,12 @@ export function PeerDetailView({
 	onRemoved,
 	onOpenChat,
 	backLabel = "Pair",
+	switchHost,
+	isActive = false,
+	canOpenWindow = false,
+	onSwitch,
+	onOpenWindow,
+	onForgetHost,
 }: {
 	peer: PeerSummary;
 	localAgents: string[];
@@ -385,6 +396,12 @@ export function PeerDetailView({
 	onRemoved: () => void;
 	onOpenChat: (agentId: string) => void;
 	backLabel?: string;
+	switchHost?: string;
+	isActive?: boolean;
+	canOpenWindow?: boolean;
+	onSwitch?: () => void;
+	onOpenWindow?: () => void;
+	onForgetHost?: (host: string) => Promise<void>;
 }) {
 	const [alias, setAlias] = useState(peer.name);
 	const [trust, setTrust] = useState<PeerTrust>(peer.trust);
@@ -418,6 +435,37 @@ export function PeerDetailView({
 		setAgents(next);
 	};
 
+	const applyPreset = async (next: PeerTrust) => {
+		if (next === peer.trust && !dirty) return;
+		setSaving(true);
+		setError(undefined);
+		const nextApproval: PeerApproval = next === "owner" ? "auto" : "ask";
+		const nextRate = next === "owner" ? 0 : 20;
+		const nextFiles = next === "owner";
+		const nextAgents = next === "owner" ? ["*"] : peer.agents.includes("*") ? localAgents.slice(0, 1) : peer.agents;
+		setTrust(next);
+		setApproval(nextApproval);
+		setRateLimit(String(nextRate));
+		setFiles(nextFiles);
+		setAgents(nextAgents);
+		try {
+			const res = await api.peersUpdate({
+				name: peer.name,
+				trust: next,
+				approval: nextApproval,
+				rateLimit: nextRate,
+				files: nextFiles,
+				agents: nextAgents,
+			});
+			toast.add({ title: next === "owner" ? `Set ${peer.name} as your computer` : `Set ${peer.name} as sandboxed` });
+			onChanged(res.peer.name);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setSaving(false);
+		}
+	};
+
 	const save = async () => {
 		setSaving(true);
 		setError(undefined);
@@ -432,7 +480,7 @@ export function PeerDetailView({
 				files,
 				agents,
 			});
-			toast.add({ title: "Peer updated" });
+			toast.add({ title: "Permissions saved" });
 			onChanged(res.peer.name);
 		} catch (e) {
 			setError(errText(e));
@@ -447,7 +495,7 @@ export function PeerDetailView({
 		try {
 			await api.peersRefresh(peer.name);
 			onChanged();
-			toast.add({ title: "Remote agents refreshed" });
+			toast.add({ title: "Agents refreshed" });
 		} catch (e) {
 			setError(errText(e));
 		} finally {
@@ -457,7 +505,10 @@ export function PeerDetailView({
 
 	const remove = async () => {
 		await api.peersRemove(peer.name);
-		toast.add({ title: `Revoked peer "${peer.name}"` });
+		if (switchHost && !isPeerHost(switchHost) && onForgetHost) {
+			await onForgetHost(switchHost).catch(() => {});
+		}
+		toast.add({ title: `Unpaired ${peer.name}` });
 		onRemoved();
 	};
 
@@ -469,27 +520,54 @@ export function PeerDetailView({
 		files !== peer.files ||
 		agents.join(",") !== peer.agents.join(",");
 
+	const isCustomPermissions =
+		peer.trust === "owner"
+			? peer.approval !== "auto" || peer.rateLimit !== 0 || !peer.files || !peer.agents.includes("*")
+			: peer.approval !== "ask" || peer.rateLimit !== 20 || peer.files;
+
+	const canSwitch = Boolean(onSwitch && (peer.trust === "owner" || (switchHost && !isPeerHost(switchHost))));
+	const transportLine =
+		peer.transport === "ssh"
+			? `SSH (${peer.sshHost ?? ""})`
+			: "Direct P2P";
+
 	return (
 		<Page
 			back={{ label: backLabel, onClick: onBack }}
 			title={
 				<span className="flex items-center gap-2">
 					<span className="relative flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
-						<Link2Icon className="size-3.5" />
+						<LaptopIcon className="size-3.5" />
 						<span
 							aria-label={peer.online ? "Online" : "Offline"}
 							className={`absolute right-0 bottom-0 size-2 rounded-full ring-2 ring-background ${peer.online ? "bg-good" : "bg-muted-foreground/40"}`}
 						/>
 					</span>
 					<span>{peer.name}</span>
+					{isActive ? <Badge>Active</Badge> : null}
 				</span>
 			}
-			lead={`${peer.transport === "ssh" ? `SSH (${peer.sshHost ?? ""})` : "WebRTC P2P"} · ID ${peer.shortId} · ${peer.online ? "Online" : "Offline"}`}
+			lead={`${peer.online ? "Online" : "Offline"} · ${transportLine} · ID ${peer.shortId}`}
 			actions={
-				peer.remoteAgents.length ? (
-					<Button variant="outline" data-action="open-conversation" onClick={() => onOpenChat(peer.remoteAgents[0].id)}>
+				canSwitch ? (
+					<div className="flex items-center gap-2">
+						{!isActive ? (
+							<Button size="sm" data-action="switch-computer" onClick={onSwitch}>
+								<ArrowLeftRightIcon data-icon="inline-start" />
+								Switch
+							</Button>
+						) : null}
+						{canOpenWindow && onOpenWindow ? (
+							<Button variant="outline" size="sm" data-action="new-window" onClick={onOpenWindow}>
+								<ExternalLinkIcon data-icon="inline-start" />
+								New window
+							</Button>
+						) : null}
+					</div>
+				) : peer.remoteAgents.length ? (
+					<Button variant="outline" size="sm" data-action="open-conversation" onClick={() => onOpenChat(peer.remoteAgents[0].id)}>
 						<MessageSquareIcon data-icon="inline-start" />
-						Open conversation
+						Chat
 					</Button>
 				) : undefined
 			}
@@ -502,21 +580,23 @@ export function PeerDetailView({
 			) : null}
 
 			<Section
-				title="Remote agents"
+				title={`Agents on ${peer.name}`}
 				actions={
 					<Button variant="outline" size="sm" disabled={refreshing} onClick={() => void refresh()}>
-						<RefreshCwIcon data-icon="inline-start" />
+						<RefreshCwIcon data-icon="inline-start" className={refreshing ? "animate-spin" : undefined} />
 						Refresh
 					</Button>
 				}
-				flush
+				flush={peer.remoteAgents.length > 0}
 			>
 				{!peer.remoteAgents.length ? (
-					<Empty className="py-6">
+					<Empty className="border-0 py-6">
 						<EmptyHeader>
-							<EmptyTitle>No remote agents exposed</EmptyTitle>
+							<EmptyTitle>No agents available</EmptyTitle>
 							<EmptyDescription>
-								This peer has not exposed any agents to you yet, or is currently offline.
+								{peer.online
+									? `${peer.name} has not shared any agents with this computer yet.`
+									: `${peer.name} is currently offline or has not shared any agents yet.`}
 							</EmptyDescription>
 						</EmptyHeader>
 					</Empty>
@@ -533,7 +613,7 @@ export function PeerDetailView({
 									actions={
 										<Button variant="outline" size="sm" onClick={() => onOpenChat(ra.id)}>
 											<MessageSquareIcon data-icon="inline-start" />
-											Open conversation
+											Chat
 										</Button>
 									}
 								/>
@@ -543,46 +623,60 @@ export function PeerDetailView({
 				)}
 			</Section>
 
-			<Section
-				title="Permissions"
-				footer={
-					<div className="flex w-full justify-end">
-						<Button size="sm" disabled={saving || !dirty} onClick={() => void save()}>
-							Save changes
-						</Button>
-					</div>
-				}
+			<Section title="Access">
+				<div className="grid grid-cols-1 gap-3 @md/settings:grid-cols-2">
+					<button
+						type="button"
+						disabled={saving}
+						data-slot="trust-owner"
+						aria-pressed={trust === "owner"}
+						onClick={() => void applyPreset("owner")}
+						className={`flex flex-col items-start gap-1 rounded-lg border p-3.5 text-left transition-colors ${
+							trust === "owner" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
+						}`}
+					>
+						<div className="flex w-full items-center justify-between gap-2">
+							<span className="font-medium">My computer</span>
+							{trust === "owner" ? <Badge>Selected</Badge> : null}
+						</div>
+						<p className="text-xs text-muted-foreground">
+							Switch to this computer, use all agents, and send files without asking.
+						</p>
+					</button>
+					<button
+						type="button"
+						disabled={saving}
+						data-slot="trust-untrusted"
+						aria-pressed={trust === "untrusted"}
+						onClick={() => void applyPreset("untrusted")}
+						className={`flex flex-col items-start gap-1 rounded-lg border p-3.5 text-left transition-colors ${
+							trust === "untrusted" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
+						}`}
+					>
+						<div className="flex w-full items-center justify-between gap-2">
+							<span className="font-medium">Someone else</span>
+							{trust === "untrusted" ? <Badge variant="secondary">Selected</Badge> : null}
+						</div>
+						<p className="text-xs text-muted-foreground">
+							Runs incoming tasks in your sandbox, asks before acting, and limits shared agents.
+						</p>
+					</button>
+				</div>
+			</Section>
+
+			<Disclosure
+				title="Customize permissions"
+				about="Rename this computer, choose which local agents it can call, or adjust approvals and limits."
+				openWhen={isCustomPermissions}
 			>
 				<SettingsRows>
 					<Field orientation="responsive">
 						<FieldContent className="min-w-0">
-							<FieldLabel htmlFor={`${field}-alias`}>Alias</FieldLabel>
-							<FieldDescription>Used in remote targets like dev@{alias || peer.name}.</FieldDescription>
+							<FieldLabel htmlFor={`${field}-alias`}>Name</FieldLabel>
+							<FieldDescription>Used in agent addresses like dev@{alias || peer.name}.</FieldDescription>
 						</FieldContent>
 						<Control>
 							<Input id={`${field}-alias`} className={CONTROL} value={alias} onChange={(e) => setAlias(e.target.value)} />
-						</Control>
-					</Field>
-
-					<Field orientation="responsive">
-						<FieldContent className="min-w-0">
-							<FieldLabel htmlFor={`${field}-trust`}>Trust level</FieldLabel>
-							<FieldDescription>
-								Sandbox (~u) isolates incoming tasks in your OS sandbox. Full trust (owner) grants the same trust as your own prompts.
-							</FieldDescription>
-						</FieldContent>
-						<Control>
-							<Select value={trust} items={TRUST_ITEMS} onValueChange={(v) => v && setTrust(v as PeerTrust)}>
-								<SelectTrigger id={`${field}-trust`} className={PICKER}>
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										<SelectItem value="untrusted">{TRUST_ITEMS.untrusted}</SelectItem>
-										<SelectItem value="owner">{TRUST_ITEMS.owner}</SelectItem>
-									</SelectGroup>
-								</SelectContent>
-							</Select>
 						</Control>
 					</Field>
 
@@ -612,7 +706,7 @@ export function PeerDetailView({
 						<FieldContent className="min-w-0">
 							<FieldLabel htmlFor={`${field}-rate`}>Hourly quota</FieldLabel>
 							<FieldDescription>
-								Current rolling usage: {peer.usage} request{peer.usage === 1 ? "" : "s"} in the last hour. Set 0 for unlimited.
+								{peer.usage} request{peer.usage === 1 ? "" : "s"} in the last hour. Set 0 for unlimited.
 							</FieldDescription>
 						</FieldContent>
 						<Control>
@@ -631,7 +725,7 @@ export function PeerDetailView({
 						<FieldContent className="min-w-0">
 							<FieldLabel htmlFor={`${field}-files`}>Allow file handoff</FieldLabel>
 							<FieldDescription>
-								Permit sending and receiving files via delegate files, give_files, and direct chat attachments.
+								Permit sending and receiving files with agents on this computer.
 							</FieldDescription>
 						</FieldContent>
 						<Switch id={`${field}-files`} checked={files} onCheckedChange={setFiles} />
@@ -639,7 +733,7 @@ export function PeerDetailView({
 
 					<FieldSet>
 						<FieldLegend variant="label">Local agents exposed to {peer.name}</FieldLegend>
-						<FieldDescription>Choose which of your local agents this peer may delegate tasks to.</FieldDescription>
+						<FieldDescription>Choose which of your local agents {peer.name} may call.</FieldDescription>
 						<div className="flex flex-col gap-2 pt-1">
 							<label className="flex items-center gap-2 text-sm">
 								<Checkbox checked={allAgentsChecked} onCheckedChange={() => toggleAgent("*")} />
@@ -655,24 +749,30 @@ export function PeerDetailView({
 								: null}
 						</div>
 					</FieldSet>
+
+					<div className="flex justify-end pt-1">
+						<Button size="sm" disabled={saving || !dirty} onClick={() => void save()}>
+							Save changes
+						</Button>
+					</div>
 				</SettingsRows>
-			</Section>
+			</Disclosure>
 
 			<Section>
 				<Field orientation="responsive">
 					<FieldContent className="min-w-0">
-						<FieldTitle>Revoke this peer</FieldTitle>
+						<FieldTitle>Unpair &amp; forget</FieldTitle>
 						<FieldDescription>
-							Closes any active connection immediately and rejects future requests from this Pine.
+							Disconnects {peer.name} immediately and removes it from this computer.
 						</FieldDescription>
 					</FieldContent>
 					<Control>
 						<ConfirmButton
 							variant="destructive"
-							label={<><Trash2Icon data-icon="inline-start" />Revoke…</>}
-							title={`Revoke peer "${peer.name}"?`}
-							description="Closes any active connection immediately and rejects future requests from this Pine."
-							confirmLabel="Revoke peer"
+							label={<><Trash2Icon data-icon="inline-start" />Unpair &amp; forget</>}
+							title={`Unpair ${peer.name}?`}
+							description={`Disconnects ${peer.name} immediately and removes it from your paired computers.`}
+							confirmLabel="Unpair & forget"
 							onConfirm={() => void remove()}
 						/>
 					</Control>
@@ -1131,6 +1231,411 @@ export function AddPeerDialog({
 							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
 							<Button disabled={busy || !sshName.trim() || !sshHost.trim()} onClick={() => void addSsh()}>Connect</Button>
 						</DialogFooter>
+					</TabsContent>
+				</Tabs>
+			</DialogContent>
+		</Dialog>
+	);
+}
+
+/**
+ * Single unified `+ Pair` dialog for Settings > Pair:
+ * - Computer: nearby Pines on this network, paste an invite link, or discreet SSH fallback (saves + pairs in one step)
+ * - Phone: QR / browser pairing (auto-enables browser access if off)
+ * - Invite: generate a single-use QR + link with simple My computer / Someone else choice
+ */
+export function PairDialog({
+	open,
+	onOpenChange,
+	localAgents,
+	nearby,
+	scanning,
+	pairingId,
+	hasAccess,
+	accessOn,
+	onScan,
+	onPairNearby,
+	onAddSsh,
+	onPairPhone,
+	onPaired,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	localAgents: string[];
+	nearby: NearbyPeer[];
+	scanning: boolean;
+	pairingId?: string;
+	hasAccess: boolean;
+	accessOn: boolean;
+	onScan: () => Promise<void>;
+	onPairNearby: (peer: NearbyPeer, trust: PeerTrust) => Promise<void>;
+	onAddSsh: (sshHost: string) => Promise<void>;
+	onPairPhone: () => Promise<void>;
+	onPaired: () => void;
+}) {
+	const [tab, setTab] = useState("computer");
+	const [myComputer, setMyComputer] = useState(true);
+	const [link, setLink] = useState("");
+	const [showSsh, setShowSsh] = useState(false);
+	const [sshHost, setSshHost] = useState("");
+	const [inviteName, setInviteName] = useState("");
+	const [inviteTrust, setInviteTrust] = useState<PeerTrust>("untrusted");
+	const [created, setCreated] = useState<(PeerInvite & { link: string }) | undefined>();
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string>();
+	const [now, setNow] = useState(() => Date.now());
+	const field = useId();
+
+	useInterval(() => setNow(Date.now()), open && created ? 1000 : null);
+
+	useEffect(() => {
+		if (!open) {
+			setTab("computer");
+			setLink("");
+			setShowSsh(false);
+			setSshHost("");
+			setInviteName("");
+			setInviteTrust("untrusted");
+			setCreated(undefined);
+			setError(undefined);
+			setBusy(false);
+		} else {
+			void onScan();
+		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [open]);
+
+	const joinInvite = async () => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			const trust: PeerTrust = myComputer ? "owner" : "untrusted";
+			const res = await api.peersJoin({
+				link: link.trim(),
+				trust,
+				...(trust === "owner" ? { approval: "auto", rateLimit: 0, files: true, agents: ["*"] } : {}),
+			});
+			toast.add({ title: `Paired ${res.peer.name}` });
+			onPaired();
+			onOpenChange(false);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const connectSsh = async () => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			await onAddSsh(sshHost.trim());
+			onOpenChange(false);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const generateInvite = async () => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			const isOwner = inviteTrust === "owner";
+			const res = await api.peersInvite({
+				name: inviteName.trim(),
+				trust: inviteTrust,
+				approval: isOwner ? "auto" : "ask",
+				rateLimit: isOwner ? 0 : 20,
+				files: isOwner,
+				agents: isOwner ? ["*"] : localAgents.slice(0, 1),
+			});
+			setCreated(res.invite);
+			onPaired();
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const copyInvite = async () => {
+		if (!created) return;
+		await navigator.clipboard.writeText(created.link);
+		toast.add({ title: "Invite link copied" });
+	};
+
+	const startPhonePairing = async () => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			onOpenChange(false);
+			await onPairPhone();
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	return (
+		<Dialog open={open} onOpenChange={onOpenChange}>
+			<DialogContent className="sm:max-w-md">
+				<DialogHeader>
+					<DialogTitle>Pair</DialogTitle>
+					<DialogDescription>
+						Connect another computer, a phone or browser, or invite someone else.
+					</DialogDescription>
+				</DialogHeader>
+
+				<Tabs value={tab} onValueChange={(v) => { setTab(v); setError(undefined); }}>
+					<TabsList className="w-full">
+						<TabsTrigger value="computer" className="flex-1">Computer</TabsTrigger>
+						{hasAccess ? <TabsTrigger value="phone" className="flex-1">Phone / web</TabsTrigger> : null}
+						<TabsTrigger value="invite" className="flex-1">Invite</TabsTrigger>
+					</TabsList>
+
+					<TabsContent value="computer">
+						<DialogFields>
+							{error ? <FieldError>{error}</FieldError> : null}
+
+							<div className="flex flex-col gap-2">
+								<div className="flex items-center justify-between gap-2">
+									<span className="text-xs font-medium text-muted-foreground">Nearby on this network</span>
+									<Button
+										variant="ghost"
+										size="xs"
+										disabled={scanning}
+										onClick={() => void onScan()}
+									>
+										<RefreshCwIcon data-icon="inline-start" className={scanning ? "animate-spin" : undefined} />
+										{scanning ? "Scanning…" : "Refresh"}
+									</Button>
+								</div>
+								{nearby.length > 0 ? (
+									<div className="rounded-lg border">
+										<ItemGroup className={FLUSH_LIST}>
+											{nearby.map((n, idx) => (
+												<Fragment key={n.peerId}>
+													{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+													<SettingsItem
+														variant="default"
+														media={<WifiIcon />}
+														mediaVariant="icon"
+														title={`Pine ${n.shortId}`}
+														description="Found on this network"
+														actions={
+															<Button
+																size="sm"
+																variant="outline"
+																disabled={pairingId === n.peerId}
+																onClick={() => {
+																	onOpenChange(false);
+																	void onPairNearby(n, myComputer ? "owner" : "untrusted");
+																}}
+															>
+																{pairingId === n.peerId ? <Spinner data-icon="inline-start" /> : null}
+																Pair
+															</Button>
+														}
+													/>
+												</Fragment>
+											))}
+										</ItemGroup>
+									</div>
+								) : (
+									<p className="rounded-lg border border-dashed px-3 py-3 text-xs text-muted-foreground">
+										{scanning
+											? "Looking for nearby computers running Pine…"
+											: "No other computers found on this network. Make sure Pine is open and visible on the other computer."}
+									</p>
+								)}
+							</div>
+
+							<Field>
+								<FieldLabel htmlFor={`${field}-link`}>Or paste an invite link</FieldLabel>
+								<InputGroup>
+									<InputGroupInput
+										id={`${field}-link`}
+										placeholder="https://…/#peer=…"
+										className="font-mono text-xs"
+										value={link}
+										onChange={(e) => setLink(e.target.value)}
+										onKeyDown={(e) => e.key === "Enter" && link.trim() && !busy && void joinInvite()}
+									/>
+									<InputGroupAddon align="inline-end">
+										<InputGroupButton
+											variant="outline"
+											disabled={busy || !link.trim()}
+											onClick={() => void joinInvite()}
+										>
+											Connect
+										</InputGroupButton>
+									</InputGroupAddon>
+								</InputGroup>
+							</Field>
+
+							<label className="flex items-start gap-2.5 text-sm">
+								<Checkbox
+									checked={myComputer}
+									onCheckedChange={(v) => setMyComputer(v === true)}
+									className="mt-0.5"
+								/>
+								<span className="flex flex-col gap-0.5">
+									<span className="font-medium leading-tight">This is my computer</span>
+									<span className="text-xs text-muted-foreground">
+										Allow switching to it and sharing all agents. Leave unchecked for someone else.
+									</span>
+								</span>
+							</label>
+
+							{showSsh ? (
+								<Field>
+									<FieldLabel htmlFor={`${field}-ssh`}>Connect over SSH</FieldLabel>
+									<InputGroup>
+										<InputGroupInput
+											id={`${field}-ssh`}
+											placeholder="user@mac-studio.local"
+											className="font-mono text-xs"
+											value={sshHost}
+											onChange={(e) => setSshHost(e.target.value)}
+											onKeyDown={(e) => e.key === "Enter" && sshHost.trim() && !busy && void connectSsh()}
+										/>
+										<InputGroupAddon align="inline-end">
+											<InputGroupButton
+												variant="outline"
+												disabled={busy || !sshHost.trim()}
+												onClick={() => void connectSsh()}
+											>
+												{busy ? <Spinner /> : "Connect"}
+											</InputGroupButton>
+										</InputGroupAddon>
+									</InputGroup>
+									<FieldDescription>
+										Saves this host for switching and pairs its agents automatically over SSH.
+									</FieldDescription>
+								</Field>
+							) : (
+								<div>
+									<Button
+										variant="link"
+										size="xs"
+										className="h-auto px-0 text-muted-foreground"
+										onClick={() => setShowSsh(true)}
+									>
+										<TerminalIcon data-icon="inline-start" />
+										Or connect a server over SSH
+									</Button>
+								</div>
+							)}
+						</DialogFields>
+						<DialogFooter>
+							<Button variant="outline" onClick={() => onOpenChange(false)}>Close</Button>
+						</DialogFooter>
+					</TabsContent>
+
+					{hasAccess ? (
+						<TabsContent value="phone">
+							<DialogFields>
+								{error ? <FieldError>{error}</FieldError> : null}
+								<div className="flex flex-col items-center gap-3 py-4 text-center">
+									<span className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+										<SmartphoneIcon className="size-5" />
+									</span>
+									<div className="flex flex-col gap-1">
+										<p className="font-medium">Use Pine from your phone or browser</p>
+										<p className="text-xs text-muted-foreground">
+											{accessOn
+												? "Show a QR code and pairing link to connect a phone or browser directly to this computer."
+												: "Turns on phone & browser access for this computer and shows a QR code to scan."}
+										</p>
+									</div>
+								</div>
+							</DialogFields>
+							<DialogFooter>
+								<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+								<Button disabled={busy} onClick={() => void startPhonePairing()}>
+									{accessOn ? "Show QR code" : "Turn on & show QR code"}
+								</Button>
+							</DialogFooter>
+						</TabsContent>
+					) : null}
+
+					<TabsContent value="invite">
+						{created ? (
+							<>
+								<div className="flex flex-col items-center gap-4 py-3">
+									<QrCode value={created.link} label="Invite QR code" className="w-full max-w-52 rounded-lg" />
+									<InputGroup>
+										<InputGroupInput readOnly value={created.link} aria-label="Invite link" className="font-mono text-xs" />
+										<InputGroupAddon align="inline-end">
+											<InputGroupButton size="icon-xs" aria-label="Copy invite link" onClick={() => void copyInvite()}>
+												<CopyIcon />
+											</InputGroupButton>
+										</InputGroupAddon>
+									</InputGroup>
+									<p className="text-xs text-muted-foreground">
+										Single-use · expires in <span className="font-mono tabular-nums">{ttlLeft(created.expiresAt, now)}</span>
+									</p>
+								</div>
+								<DialogFooter>
+									<Button variant="outline" onClick={() => onOpenChange(false)}>Done</Button>
+									<Button onClick={() => void copyInvite()}>
+										<CopyIcon data-icon="inline-start" />
+										Copy link
+									</Button>
+								</DialogFooter>
+							</>
+						) : (
+							<>
+								<DialogFields>
+									{error ? <FieldError>{error}</FieldError> : null}
+									<Field>
+										<FieldLabel htmlFor={`${field}-inv-name`}>Name</FieldLabel>
+										<Input
+											id={`${field}-inv-name`}
+											placeholder="mac-studio, alice…"
+											value={inviteName}
+											onChange={(e) => setInviteName(e.target.value)}
+										/>
+									</Field>
+									<FieldSet>
+										<FieldLegend variant="label">Who is this for?</FieldLegend>
+										<div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
+											<button
+												type="button"
+												aria-pressed={inviteTrust === "owner"}
+												onClick={() => setInviteTrust("owner")}
+												className={`flex flex-col items-start gap-0.5 rounded-lg border p-3 text-left transition-colors ${
+													inviteTrust === "owner" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
+												}`}
+											>
+												<span className="font-medium">My computer</span>
+												<span className="text-xs text-muted-foreground">Full trust · switch &amp; all agents</span>
+											</button>
+											<button
+												type="button"
+												aria-pressed={inviteTrust === "untrusted"}
+												onClick={() => setInviteTrust("untrusted")}
+												className={`flex flex-col items-start gap-0.5 rounded-lg border p-3 text-left transition-colors ${
+													inviteTrust === "untrusted" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
+												}`}
+											>
+												<span className="font-medium">Someone else</span>
+												<span className="text-xs text-muted-foreground">Sandboxed · asks first</span>
+											</button>
+										</div>
+									</FieldSet>
+								</DialogFields>
+								<DialogFooter>
+									<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+									<Button disabled={busy || !inviteName.trim()} onClick={() => void generateInvite()}>
+										Generate invite
+									</Button>
+								</DialogFooter>
+							</>
+						)}
 					</TabsContent>
 				</Tabs>
 			</DialogContent>
