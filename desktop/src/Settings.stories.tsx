@@ -538,8 +538,9 @@ export const AccessOffered: Story = {
 		window.pine.access = async () => ({ enabled: false, visible: true, service: "https://pine.example.workers.dev", openAtLogin: false, status: "off", devices: [] });
 		return () => void (window.pine.access = access);
 	},
-	play: async ({ canvasElement }) => {
+	play: async ({ canvasElement, userEvent }) => {
 		await expect(entries(canvasElement).slice(-2)).toEqual(["Storage", "Pair"]);
+		await userEvent.click(await within(canvasElement).findByRole("button", { name: /Advanced/i }));
 		await expect(within(canvasElement).findByText("Phones & browsers")).resolves.toBeVisible();
 	},
 };
