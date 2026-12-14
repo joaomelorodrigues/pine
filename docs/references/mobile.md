@@ -98,11 +98,22 @@ Switch machines at the bottom of the sidebar. If a connected pine has no model, 
 | Composer staging | Shared text is appended to the draft and shared files are attached (up to **10 files**, **20 MB** each). Nothing is auto-sent — review or add instructions before sending |
 | Permissions & storage | Shared files are copied into an app-private cache (App Group container on iOS via the `PineShare` extension) and removed once attached or after **1 hour**; no extra Android or iOS permissions are requested |
 
+## Push notifications
+
+Pine delivers end-to-end encrypted system notifications to Android (FCM HTTP v1) and iOS/iPadOS (APNs HTTP/2) through the stateless meeting relay. Enable them in **Settings > General > System notifications**.
+
+| Detail | Behaviour |
+|---|---|
+| End-to-end encryption | Every alert, dismissal, and Android Live Update payload is sealed by your daemon (`X25519 + HKDF-SHA256 + AES-256-GCM`) to the phone's device key and decrypted natively (`PineMessagingService` on Android, `PineNotifyService` on iOS). The relay holds zero tokens, zero keys, and logs no bodies |
+| Inline actions | **Approvals** offer `Allow`, `Always here` (omitted for Hard Red Lines / tainted sessions), and `Deny` after device unlock. **Questions** offer up to 3 quick-choice buttons plus inline text reply; **finished turns** offer inline reply. Actions travel E2E-sealed and Ed25519-signed over the paired host's relay socket (falling back to opening Pine if the Mac is offline) |
+| Smart suppression | Finished/error alerts are silenced while Pine Desktop is focused; approvals and questions wait 8 seconds before pushing to mobile. Resolving an alert on Desktop, TUI, or Telegram sends a silent `dismiss` push to clear the phone banner |
+| Live progress | **iOS Live Activities** (Lock Screen & Dynamic Island) and **Android 16 Live Updates** (`Notification.ProgressStyle`) track active agent turns. Because Apple delivers Live Activity pushes directly to SpringBoard without passing through the Notification Service Extension, iOS Live Activities carry only minimal non-sensitive telemetry (agent name, initials, step count, timer — never prompts, commands, or answers) |
+
 ## Mobile input and limits
 
 - **Enter key:** In multiline inputs on iOS and Android, `Enter` inserts a **new line** instead of sending. Tap **Send** (or press `Cmd+Enter` on iOS/iPadOS with a hardware keyboard; `Ctrl+Enter` on Android). Hardware keyboard shortcuts use `⌘` on iOS/iPadOS and `Ctrl` on Android.
 - **Back navigation:** On Android, the system back button closes open dialogs, sheets, or menus before leaving the app. On iOS, dismiss sheets with their close button.
-- **Not included on mobile:** Local daemon ("This Mac"), daemon restart, `pine` CLI, integrated terminal / Run button, voice dictation, local folder picker, in-app updates, background push notifications (use Telegram for alerts, [source-types.md](source-types.md)), `~/.ssh/config`, `ssh-agent`, jump hosts, and password auth.
+- **Not included on mobile:** Local daemon ("This Mac"), daemon restart, `pine` CLI, integrated terminal / Run button, voice dictation, local folder picker, in-app updates, `~/.ssh/config`, `ssh-agent`, jump hosts, and password auth.
 
 ## Security and privacy
 
@@ -110,9 +121,9 @@ The page follows desktop security rules ([desktop.md](desktop.md#what-the-app-is
 
 | Safeguard | Detail |
 |---|---|
-| Native key & token isolation | The Ed25519 key, daemon token, SSH client, and WebRTC transport stay in native code (Kotlin/libwebrtc on Android, Swift/libdatachannel on iOS) — never exposed to the web view. Nothing listens on the phone for other apps. The meeting service never sees keys, tokens, or conversation bytes |
+| Native key & token isolation | The Ed25519 key, X25519 push key, daemon token, SSH client, and WebRTC transport stay in native code (Kotlin/libwebrtc on Android, Swift/libdatachannel on iOS) — never exposed to the web view. Nothing listens on the phone for other apps. The meeting/push relay never sees keys, tokens, or plaintext alert bodies |
 | Locked-down WebView | Loads no external URLs, blocks popups, file access, camera/mic/geolocation prompts, and navigation away. `http(s)` links open in the system browser; media is served by the native layer; photos attach through the system file picker |
-| Minimal permissions | Android requests only `INTERNET` and `ACCESS_NETWORK_STATE` (for WebRTC interface discovery). iOS requests only `Local Network` when discovering/connecting to LAN machines |
-| Zero telemetry | No analytics, crash reports, ads, accounts, or tracking identifiers. All stored state stays on the device; deleting the app removes it. Full policy: [privacy.md](../privacy.md) |
+| Minimal permissions | Android requests `INTERNET`, `ACCESS_NETWORK_STATE`, and (only when you enable notifications) `POST_NOTIFICATIONS` / `POST_PROMOTED_NOTIFICATIONS`. iOS requests `Local Network` when discovering/connecting to LAN machines and notification permission only when enabled |
+| Zero telemetry | No analytics, crash reports, ads, accounts, or tracking identifiers (Firebase Analytics and auto-init stay disabled). All stored state stays on the device; deleting the app removes it. Full policy: [privacy.md](../privacy.md) |
 
 Contributor build, test, and release docs: [docs/dev/mobile.md](../dev/mobile.md).

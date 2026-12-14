@@ -4,7 +4,7 @@
 // other machines. What only the desktop app can do refuses or does nothing, as the preview's
 // stand-in does (desktop/src/preview-bridge.ts).
 import { cleanShareFileName, validateSharePayload } from "../../desktop/electron/share.ts";
-import type { AppState, IncomingShare, OutgoingShare, PageBridge, Prefs, SharedFile, ShareOutcome, ShareTarget } from "../../desktop/src/bridge.ts";
+import type { AppState, IncomingShare, NotificationTap, OutgoingShare, PageBridge, Prefs, PushStatus, SharedFile, ShareOutcome, ShareTarget } from "../../desktop/src/bridge.ts";
 import { isPaired, MACHINE_ID, type NearbyComputer, type NearbyFound, readPairLink } from "../../desktop/src/machines.ts";
 import { cleanLook, type Look } from "../../desktop/src/theme.ts";
 import { ORIGINS, type PagePrefs, type PinePlugin, type Platform } from "./plugin.ts";
@@ -116,7 +116,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 	// What reaches the page's listeners of a kind: from the plugin, or from the bridge itself.
 	const emit = (event: string, value: unknown) => heard.get(event)?.forEach((fn) => fn(value));
 	// `own` takes a message for the bridge itself, which the page then never hears (the back button).
-	const on = (event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share", unwrap: (data: any) => unknown, own?: (value: unknown) => boolean) => {
+	const on = (event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share" | "notificationTap", unwrap: (data: any) => unknown, own?: (value: unknown) => boolean) => {
 		const set = new Set<Listener>();
 		heard.set(event, set);
 		let listening = false;
@@ -144,6 +144,76 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		computers: Array.isArray(d?.computers) ? d.computers.filter(validNearby).map(({ id, service, nonce }) => ({ id, service, nonce })) : [],
 		...(d?.denied === true ? { denied: true } : {}),
 	}));
+
+	const cleanTap = (raw: unknown): NotificationTap | undefined => {
+		if (!raw || typeof raw !== "object") return undefined;
+		const d = raw as Record<string, unknown>;
+		const str = (k: string) => (typeof d[k] === "string" && d[k].trim() ? (d[k] as string).trim() : undefined);
+		const machineId = str("machineId");
+		const agent = str("agent");
+		const session = str("session");
+		const approvalId = str("approvalId");
+		const alertId = str("alertId");
+		const questionId = typeof d.questionId === "number" && Number.isFinite(d.questionId) ? d.questionId : undefined;
+		if (!machineId && !agent && !approvalId && questionId === undefined) return undefined;
+		return {
+			...(machineId ? { machineId } : {}),
+			...(agent ? { agent } : {}),
+			...(session ? { session } : {}),
+			...(approvalId ? { approvalId } : {}),
+			...(questionId !== undefined ? { questionId } : {}),
+			...(alertId ? { alertId } : {}),
+		};
+	};
+
+	let pushTokenListenersAttached = false;
+	const syncPushWithDaemon = async (): Promise<PushStatus | undefined> => {
+		if (typeof plugin.pushStatus !== "function") return undefined;
+		const status = await plugin.pushStatus().catch(() => undefined);
+		if (!status || !status.supported) return status;
+		if (!pushTokenListenersAttached) {
+			pushTokenListenersAttached = true;
+			void plugin.addListener("pushToken", () => void syncPushWithDaemon().catch(() => {})).catch(() => {});
+			void plugin.addListener("pushLiveStartToken", () => void syncPushWithDaemon().catch(() => {})).catch(() => {});
+			void plugin.addListener("pushLiveToken", (data) => {
+				if (!data?.conversationKey || !data?.token || !status.deviceId) return;
+				void plugin.call({
+					method: "POST",
+					url: "/ui/push/live-token",
+					body: { deviceId: status.deviceId, conversationKey: data.conversationKey, token: data.token },
+				}).catch(() => {});
+			}).catch(() => {});
+		}
+		const info = await plugin.call({ method: "GET", url: "/ui/push/info" }).catch(() => undefined);
+		const infoData = (info?.ok && info.data && typeof info.data === "object" ? info.data : undefined) as
+			| { machineId?: string; service?: string; hostPushKey?: string }
+			| undefined;
+		if (infoData?.machineId && infoData.service && infoData.hostPushKey) {
+			await plugin.pushConfigure({
+				machineId: infoData.machineId,
+				service: infoData.service,
+				hostPushKey: infoData.hostPushKey,
+			}).catch(() => {});
+		}
+		if (status.enabled && status.permission === "granted" && status.token && status.deviceId && status.pushKey) {
+			await plugin.call({
+				method: "POST",
+				url: "/ui/push/device",
+				body: {
+					deviceId: status.deviceId,
+					platform: status.platform,
+					token: status.token,
+					pushKey: status.pushKey,
+					...(status.liveStartToken ? { liveStartToken: status.liveStartToken } : {}),
+					liveActivities: status.liveActivities,
+					label: platform === "ios" ? "Pine iOS" : "Pine Android",
+				},
+			}).catch(() => {});
+		}
+		return status;
+	};
+
+	const tapEvents = on("notificationTap", (d) => cleanTap(d), (tap) => !tap);
 
 	return {
 		mediaBase: ORIGINS[platform].media,
@@ -275,6 +345,49 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 					rank: i,
 				}));
 			await plugin.setShareTargets({ targets: clean }).catch(() => {});
+		},
+		pushStatus: async () => plugin.pushStatus(),
+		pushEnable: async (enabled: boolean) => {
+			if (enabled) {
+				await plugin.pushRequestPermission();
+				const next = await plugin.pushConfigure({ enabled: true });
+				await syncPushWithDaemon();
+				return (await plugin.pushStatus().catch(() => next)) ?? next;
+			}
+			const next = await plugin.pushConfigure({ enabled: false });
+			if (next?.deviceId) {
+				await plugin.call({ method: "POST", url: "/ui/push/remove", body: { deviceId: next.deviceId } }).catch(() => {});
+			}
+			return next;
+		},
+		pushSetLiveActivities: async (enabled: boolean) => {
+			const next = await plugin.pushConfigure({ liveActivities: enabled });
+			await syncPushWithDaemon();
+			return next;
+		},
+		pushSync: async () => {
+			await syncPushWithDaemon();
+		},
+		pushOpenSettings: async () => {
+			await plugin.pushOpenSettings();
+		},
+		pushTest: async () => {
+			const status = await syncPushWithDaemon();
+			if (!status?.deviceId) return { ok: false, error: "Push notifications are not registered on this device yet." };
+			const res = await plugin.call({ method: "POST", url: "/ui/push/test", body: { deviceId: status.deviceId } });
+			if (!res.ok) {
+				const msg = typeof (res.data as { error?: unknown } | undefined)?.error === "string" ? (res.data as { error: string }).error : `Test push failed (${res.status}).`;
+				return { ok: false, error: msg };
+			}
+			return { ok: true };
+		},
+		onNotificationTap: (fn: (tap: NotificationTap) => void) => {
+			const off = tapEvents(fn);
+			void plugin.pushConsumeTap().then((res) => {
+				const tap = cleanTap(res?.tap);
+				if (tap) fn(tap);
+			}).catch(() => {});
+			return off;
 		},
 		deviceKey: async () => {
 			const { key } = await plugin.publicKey();

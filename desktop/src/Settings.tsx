@@ -25,7 +25,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
-import { bridge, type WindowMaterial } from "./bridge.ts";
+import { bridge, type PushStatus, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { useInterval } from "usehooks-ts";
 import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar, usePendingEdits } from "./AgentFiles.tsx";
@@ -530,12 +530,16 @@ function General() {
 						</FieldContent>
 						<Switch id={`${field}-question-cards`} checked={s.prefs.questionCards !== false} onCheckedChange={(questionCards) => void setPref({ questionCards })} />
 					</Field>
-					<Field orientation="horizontal" data-find="notifications">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-notify`}>Desktop notifications</FieldLabel>
-						</FieldContent>
-						<Switch id={`${field}-notify`} checked={s.prefs.notify} onCheckedChange={(notify) => void setPref({ notify })} />
-					</Field>
+					{bridge.pushStatus ? (
+						<MobilePushFields field={field} connected={s.connected} onSyncNotify={(notify) => void setPref({ notify })} />
+					) : (
+						<Field orientation="horizontal" data-find="notifications">
+							<FieldContent>
+								<FieldLabel htmlFor={`${field}-notify`}>Desktop notifications</FieldLabel>
+							</FieldContent>
+							<Switch id={`${field}-notify`} checked={s.prefs.notify} onCheckedChange={(notify) => void setPref({ notify })} />
+						</Field>
+					)}
 				</SettingsRows>
 			</Section>
 
@@ -1217,7 +1221,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 										<FieldLabel htmlFor={`${field}-notify`}>Notifications</FieldLabel>
 										<AboutPopover label="Notifications" text="When Pine is in the background, notify you if this agent finishes, stops, or needs your approval." />
 									</div>
-									{!s.prefs.notify ? <FieldDescription>Desktop notifications are off in General settings.</FieldDescription> : null}
+									{!s.prefs.notify ? <FieldDescription>{bridge.pushStatus ? "System notifications are off in General settings." : "Desktop notifications are off in General settings."}</FieldDescription> : null}
 								</FieldContent>
 								<Switch id={`${field}-notify`} checked={notify} onCheckedChange={setNotify} />
 							</Field>
@@ -5462,5 +5466,147 @@ export function Settings() {
 				</div>
 			</SidebarProvider>
 		</div>
+	);
+}
+
+/** Platform-native push controls rendered on Android and iOS in place of the desktop toggle. */
+function MobilePushFields({
+	field,
+	connected,
+	onSyncNotify,
+}: {
+	field: string;
+	connected: boolean;
+	onSyncNotify: (enabled: boolean) => void;
+}) {
+	const [status, setStatus] = useState<PushStatus | undefined>();
+	const [busy, setBusy] = useState(false);
+	const [testing, setTesting] = useState(false);
+	const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | undefined>();
+
+	useEffect(() => {
+		let live = true;
+		void bridge.pushStatus?.().then((s) => {
+			if (!live || !s) return;
+			setStatus(s);
+			onSyncNotify(s.enabled && s.permission === "granted");
+		}).catch(() => {});
+		return () => {
+			live = false;
+		};
+	}, []);
+
+	const toggleEnabled = async (next: boolean) => {
+		if (!bridge.pushEnable || busy) return;
+		setBusy(true);
+		setTestMsg(undefined);
+		try {
+			const updated = await bridge.pushEnable(next);
+			setStatus(updated);
+			onSyncNotify(updated.enabled && updated.permission === "granted");
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const toggleLive = async (next: boolean) => {
+		if (!bridge.pushSetLiveActivities || busy) return;
+		setBusy(true);
+		try {
+			const updated = await bridge.pushSetLiveActivities(next);
+			setStatus(updated);
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const sendTest = async () => {
+		if (!bridge.pushTest || testing) return;
+		setTesting(true);
+		setTestMsg(undefined);
+		try {
+			const res = await bridge.pushTest();
+			setTestMsg(res.ok ? { ok: true, text: "Test notification sent." } : { ok: false, text: res.error || "Could not send test notification." });
+		} catch (e) {
+			setTestMsg({ ok: false, text: errText(e) });
+		} finally {
+			setTesting(false);
+		}
+	};
+
+	const isIos = status?.platform === "ios";
+	const denied = status?.permission === "denied";
+	const enabled = !!status?.enabled && status.permission === "granted";
+	const needsFirebase = status?.platform === "android" && status.firebaseReady === false;
+
+	return (
+		<>
+			<Field orientation="responsive" data-find="notifications">
+				<FieldContent className="min-w-0">
+					<FieldTitle>
+						<FieldLabel htmlFor={`${field}-notify`}>System notifications</FieldLabel>
+						{denied ? <Badge variant="destructive" className="h-4">blocked in OS</Badge> : null}
+						{!denied && needsFirebase ? <Badge variant="secondary" className="h-4">local build</Badge> : null}
+						{enabled && !needsFirebase ? <Badge className="h-4">on</Badge> : null}
+					</FieldTitle>
+					<FieldDescription>
+						{denied
+							? "Allow Pine in system notification settings to receive end-to-end encrypted alerts for approvals, questions, and finished turns."
+							: needsFirebase
+								? "This debug build has no Firebase config (google-services.json), so background FCM delivery is unavailable."
+								: "End-to-end encrypted push alerts with inline approvals and quick reply. Silenced automatically while Pine Desktop is focused."}
+					</FieldDescription>
+					{testMsg ? <FieldDescription>{testMsg.text}</FieldDescription> : null}
+				</FieldContent>
+				<Control>
+					{denied ? (
+						<Button variant="outline" onClick={() => void bridge.pushOpenSettings?.()}>
+							<ExternalLinkIcon data-icon="inline-start" />
+							System settings
+						</Button>
+					) : null}
+					{enabled && connected && !needsFirebase ? (
+						<Button variant="outline" disabled={testing} onClick={() => void sendTest()}>
+							{testing ? <Spinner data-icon="inline-start" /> : <ZapIcon data-icon="inline-start" />}
+							Send test
+						</Button>
+					) : null}
+					<Switch
+						id={`${field}-notify`}
+						checked={enabled}
+						disabled={busy || denied}
+						onCheckedChange={(checked) => void toggleEnabled(checked)}
+					/>
+				</Control>
+			</Field>
+			{enabled ? (
+				<Field orientation="responsive" data-find="live-activities">
+					<FieldContent className="min-w-0">
+						<FieldTitle>
+							<FieldLabel htmlFor={`${field}-live-activities`}>{isIos ? "Live Activities" : "Live Updates"}</FieldLabel>
+						</FieldTitle>
+						<FieldDescription>
+							{isIos
+								? "Show active agent progress on the Lock Screen and Dynamic Island. Only minimal status (agent name, step count, timer) is sent."
+								: "Show an ongoing progress notification while an agent works (promoted Live Updates on Android 16)."}
+						</FieldDescription>
+					</FieldContent>
+					<Control>
+						{!isIos && status?.promotedAllowed === false ? (
+							<Button variant="outline" onClick={() => void bridge.pushOpenSettings?.()}>
+								<ExternalLinkIcon data-icon="inline-start" />
+								Allow live updates
+							</Button>
+						) : null}
+						<Switch
+							id={`${field}-live-activities`}
+							checked={status?.liveActivities !== false}
+							disabled={busy}
+							onCheckedChange={(checked) => void toggleLive(checked)}
+						/>
+					</Control>
+				</Field>
+			) : null}
+		</>
 	);
 }

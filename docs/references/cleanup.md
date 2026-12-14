@@ -25,6 +25,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Undo snapshots | `data/snapshots/` | Removed when no conversation message references them | Fixed |
 | Peer chat transcripts | `data/peers/chats/` | Days without a message (pruned on periodic tidy; identity and peer config stay) | `cleanup.conversationDays` |
 | ACP session map | `acp/<id>/sessions.json` | Keeps 200 most recent entries (the ACP program manages `acp/<id>/home` itself; [acp.md](acp.md)) | Fixed |
+| Mobile push devices | `data/push-devices.json` | Max 32 devices; removes devices inactive for 90 days or reporting invalid tokens (`410`) | Fixed |
 
 ## Settings
 

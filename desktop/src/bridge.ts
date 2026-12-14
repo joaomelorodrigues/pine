@@ -224,6 +224,32 @@ export interface ShareTarget {
 	rank: number;
 }
 
+/** Native mobile push notification status (Android FCM / iOS APNs). */
+export interface PushStatus {
+	supported: boolean;
+	platform: "android" | "ios";
+	permission: "granted" | "denied" | "prompt";
+	enabled: boolean;
+	liveActivities: boolean;
+	liveActivitiesSupported?: boolean;
+	promotedAllowed?: boolean;
+	firebaseReady?: boolean;
+	deviceId: string;
+	pushKey: string;
+	token?: string;
+	liveStartToken?: string;
+}
+
+/** Deep-link target delivered when the owner taps a mobile system notification. */
+export interface NotificationTap {
+	machineId?: string;
+	agent?: string;
+	session?: string;
+	approvalId?: string;
+	questionId?: number;
+	alertId?: string;
+}
+
 /** Order agents for share pickers and Direct Share targets: active first, then `main`, then alphabetical. */
 export function orderShareAgents<T extends { id: string }>(agents: readonly T[], activeAgent?: string): T[] {
 	return [...agents].sort((a, b) => {
@@ -315,6 +341,14 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	clearShare?: (shareId: string) => Promise<void>;
 	/** Publish recent conversations and agents as Direct Share targets in the OS share sheet (Android). */
 	setShareTargets?: (targets: ShareTarget[]) => Promise<void>;
+	/** Native mobile push notifications (Android / iOS only). */
+	pushStatus?: () => Promise<PushStatus>;
+	pushEnable?: (enabled: boolean) => Promise<PushStatus>;
+	pushSetLiveActivities?: (enabled: boolean) => Promise<PushStatus>;
+	pushSync?: () => Promise<void>;
+	pushOpenSettings?: () => Promise<void>;
+	pushTest?: () => Promise<{ ok: boolean; error?: string }>;
+	onNotificationTap?: (fn: (tap: NotificationTap) => void) => () => void;
 	/**
 	 * Look for computers that announce themselves on this network (ADR 0005), for as long as the page
 	 * listens: told every computer found, each time the list changes. Set by a bridge that can look (the

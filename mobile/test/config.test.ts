@@ -97,8 +97,13 @@ test("the privacy manifest is a resource of the App target, so it lands in App.a
 
 const manifest = fs.readFileSync(path.join(import.meta.dirname, "../android/app/src/main/AndroidManifest.xml"), "utf8");
 
-test("the Android app asks for the network and the network's state (libwebrtc's, given at install) and nothing else: no camera, a pairing link comes as an App Link", () => {
-	assert.deepEqual([...manifest.matchAll(/<uses-permission\s+android:name="([^"]+)"/g)].map((m) => m[1]).sort(), ["android.permission.ACCESS_NETWORK_STATE", "android.permission.INTERNET"]);
+test("the Android app asks for network, network state, and notifications (for push/live updates) and nothing else: no camera, a pairing link comes as an App Link", () => {
+	assert.deepEqual([...manifest.matchAll(/<uses-permission\s+android:name="([^"]+)"/g)].map((m) => m[1]).sort(), [
+		"android.permission.ACCESS_NETWORK_STATE",
+		"android.permission.INTERNET",
+		"android.permission.POST_NOTIFICATIONS",
+		"android.permission.POST_PROMOTED_NOTIFICATIONS",
+	]);
 	assert.doesNotMatch(manifest, /<uses-feature|<permission\b|uses-permission-sdk/);
 });
 

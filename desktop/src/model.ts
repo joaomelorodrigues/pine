@@ -10,7 +10,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type SwarmInfo, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
-import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type ZoneViewSaved } from "../electron/window-layout.ts";
@@ -1509,6 +1509,8 @@ export class Store extends Model {
 			});
 		// Content shared from another app on mobile: staged into the composer after picking a target, never sent automatically.
 		bridge.onShare?.((share) => this.receiveShare(share));
+		// Tapping a delivered mobile push notification switches machine (if needed) and opens the conversation.
+		bridge.onNotificationTap?.((tap) => this.handleNotificationTap(tap));
 		void this.lookForUpdate();
 		if (this.local) void this.refreshLocalDaemons();
 		bridge.ready();
@@ -1968,6 +1970,52 @@ export class Store extends Model {
 	dropPair(): void {
 		this.pairAsk = undefined;
 		this.touch();
+	}
+
+	private pendingNotificationTap?: NotificationTap;
+
+	/** Handles a tap on a mobile push notification (switches paired machine if needed, then opens the tab). */
+	handleNotificationTap(tap: NotificationTap): void {
+		if (!tap.machineId && !tap.agent) return;
+		const targetHost = tap.machineId ? `paired:${tap.machineId}` : undefined;
+		if (targetHost && this.prefs.hosts.includes(targetHost) && this.service.host !== targetHost) {
+			this.pendingNotificationTap = tap;
+			void this.useMachine(targetHost);
+			return;
+		}
+		if (this.service.status !== "ready") {
+			this.pendingNotificationTap = tap;
+			return;
+		}
+		this.openNotificationTarget(tap);
+	}
+
+	private flushPendingNotificationTap(): void {
+		const tap = this.pendingNotificationTap;
+		if (!tap || this.service.status !== "ready") return;
+		const targetHost = tap.machineId ? `paired:${tap.machineId}` : undefined;
+		if (targetHost && this.prefs.hosts.includes(targetHost) && this.service.host !== targetHost) return;
+		this.pendingNotificationTap = undefined;
+		this.openNotificationTarget(tap);
+	}
+
+	private openNotificationTarget(tap: NotificationTap): void {
+		if (!tap.agent) return;
+		const agent = tap.agent;
+		const session = tap.session || "main";
+		void this.openTab(agent, session, true).then(() => {
+			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+			if (!tab) return;
+			if (tap.approvalId) {
+				tab.dockOpen = tap.approvalId;
+				tab.dockFolded = false;
+				this.touch();
+			} else if (tap.questionId !== undefined) {
+				tab.dockOpen = "questions";
+				tab.dockFolded = false;
+				this.touch();
+			}
+		});
 	}
 
 	/**
@@ -7901,6 +7949,8 @@ export class Store extends Model {
 		this.titled = true;
 		this.touch();
 		this.syncShareTargets();
+		void bridge.pushSync?.().catch(() => {});
+		this.flushPendingNotificationTap();
 		if (this.hasGit() && Date.now() - this.gitLastAt > 3000) void this.refreshGit();
 	}
 

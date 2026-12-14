@@ -9,7 +9,7 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { CallResult } from "../../desktop/electron/daemon.ts";
 import type { PineEvent } from "../../desktop/src/api.ts";
-import type { IncomingShare, Prefs, ServiceState, ShareTarget } from "../../desktop/src/bridge.ts";
+import type { IncomingShare, NotificationTap, Prefs, PushStatus, ServiceState, ShareTarget } from "../../desktop/src/bridge.ts";
 
 /** The name the plugin is registered under, on both sides. */
 export const PLUGIN_NAME = "Pine";
@@ -178,6 +178,14 @@ export interface PinePlugin {
 	/** Publish recent conversations and agents as OS Direct Share shortcuts (Android; no-op on iOS). */
 	setShareTargets(options: { targets: ShareTarget[] }): Promise<void>;
 
+	// Native E2E push notifications (Android FCM / iOS APNs + Live Activities).
+	pushStatus(): Promise<PushStatus>;
+	pushRequestPermission(): Promise<PushStatus>;
+	pushConfigure(options: { enabled?: boolean; liveActivities?: boolean; machineId?: string; service?: string; hostPushKey?: string }): Promise<PushStatus>;
+	pushOpenSettings(): Promise<void>;
+	pushConsumeTap(): Promise<{ tap?: NotificationTap }>;
+	pushClearAll(options?: { includeLive?: boolean }): Promise<void>;
+
 	/** The page's state of the connection changed (as `pine:service` on the desktop). */
 	addListener(event: "service", fn: (data: { state: ServiceState }) => void): Promise<PluginListenerHandle>;
 	/** A batch of the daemon's events, in order (as `pine:events`). */
@@ -206,4 +214,12 @@ export interface PinePlugin {
 	 * Sent with `retainUntilConsumed`, so a share that launched the app waits for the page's listener.
 	 */
 	addListener(event: "share", fn: (data: IncomingShare) => void): Promise<PluginListenerHandle>;
+	/** FCM or APNs push token refreshed natively. */
+	addListener(event: "pushToken", fn: (data: { token: string }) => void): Promise<PluginListenerHandle>;
+	/** iOS 17.2+ Live Activity push-to-start token refreshed natively. */
+	addListener(event: "pushLiveStartToken", fn: (data: { token: string }) => void): Promise<PluginListenerHandle>;
+	/** Active iOS Live Activity update token emitted for a conversation. */
+	addListener(event: "pushLiveToken", fn: (data: { conversationKey: string; token: string }) => void): Promise<PluginListenerHandle>;
+	/** Owner tapped a delivered system notification; retained until consumed. */
+	addListener(event: "notificationTap", fn: (data: NotificationTap) => void): Promise<PluginListenerHandle>;
 }
