@@ -20,7 +20,6 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { ItemGroup, ItemSeparator } from "@/components/ui/item";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
@@ -38,11 +37,27 @@ import {
 import { computerWord, isLocalHome, isPaired, isPeerHost, localHomeOf, OFFICIAL_SERVICE, peerHostOf } from "./machines.ts";
 import { store, useModel } from "./model.ts";
 import { PairDialog, peerAliasFromHost, PeerDetailView, PendingInvitesList } from "./Peers.tsx";
-import { Disclosure, FLUSH_LIST, Page, PageTabPanel, PageTabs, Section, SettingsItem, SettingsRows } from "./settings-parts.tsx";
+import { Disclosure, Failed, FLUSH_LIST, Page, PageTabPanel, PageTabs, Section, SettingsItem, SettingsRows } from "./settings-parts.tsx";
 import { errText, tilde } from "./text.ts";
 
 /** Session-scoped set of SSH hosts we already tried auto-pairing (or that the owner explicitly unpaired). */
 const autoTriedSsh = new Set<string>();
+/** Remember the last selected Pair tab while navigating across Settings sections (matches SECTION_TABS in Settings.tsx). */
+let lastPairTab = "computers";
+
+function DeviceIcon({ icon, online }: { icon: ReactNode; online?: boolean }) {
+	return (
+		<span className="relative flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground [&_svg]:size-4">
+			{icon}
+			{online !== undefined ? (
+				<span
+					aria-label={online ? "Online" : "Offline"}
+					className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${online ? "bg-good" : "bg-muted-foreground/40"}`}
+				/>
+			) : null}
+		</span>
+	);
+}
 
 function isSshHost(h: string | undefined): h is string {
 	return Boolean(h && !isLocalHome(h) && !isPaired(h) && !isPeerHost(h) && !h.startsWith("wsl:"));
@@ -74,7 +89,11 @@ export function PairPage({
 	const accessState = access.state;
 
 	const [selected, setSelected] = useState<string>();
-	const [tab, setTab] = useState("computers");
+	const [tab, setTabState] = useState(() => (lastPairTab === "devices" && !hasAccess ? "computers" : lastPairTab));
+	const setTab = useCallback((next: string) => {
+		lastPairTab = next;
+		setTabState(next);
+	}, []);
 	const [pairOpen, setPairOpen] = useState(false);
 	const [turningOnAccess, setTurningOnAccess] = useState(false);
 	const [error, setError] = useState<string>();
@@ -125,7 +144,7 @@ export function PairPage({
 			setTab(findTab);
 			setSelected(undefined);
 		}
-	}, [findTab, s.settingsFind]);
+	}, [findTab, s.settingsFind, setTab]);
 
 	// Quietly auto-pair existing SSH hosts as owner peers once per session so switching & agents work together.
 	const sshHosts = useMemo(() => s.prefs.hosts.filter(isSshHost), [s.prefs.hosts]);
@@ -390,25 +409,14 @@ export function PairPage({
 			title="Pair"
 			lead="Connect other computers, phones, or browsers to Pine."
 			actions={
-				<Button size="sm" data-action="pair" onClick={() => setPairOpen(true)}>
+				<Button variant="outline" data-action="pair" onClick={() => setPairOpen(true)}>
 					<PlusIcon data-icon="inline-start" />
 					Pair
 				</Button>
 			}
 		>
-			{error ? (
-				<Alert variant="destructive">
-					<TriangleAlertIcon />
-					<AlertDescription>{error}</AlertDescription>
-				</Alert>
-			) : null}
-
-			{accessError ? (
-				<Alert variant="destructive">
-					<TriangleAlertIcon />
-					<AlertDescription>{accessError}</AlertDescription>
-				</Alert>
-			) : null}
+			{error ? <Failed error={error} /> : null}
+			{accessError ? <Failed error={accessError} /> : null}
 
 			{accessState?.problem ? (
 				<Alert variant="destructive" data-slot="access-error">
@@ -441,12 +449,11 @@ export function PairPage({
 							<SettingsItem
 								variant="default"
 								data-environment="local"
-								media={<LaptopIcon />}
-								mediaVariant="icon"
+								media={<DeviceIcon icon={<LaptopIcon />} online />}
 								title={
 									<>
 										<span>{here}</span>
-										{!s.service.host ? <Badge>Active</Badge> : null}
+										{!s.service.host ? <Badge variant="secondary">Active</Badge> : null}
 									</>
 								}
 								description={s.service.host ? "Switch back to this computer" : `${s.agents.length} local agent${s.agents.length === 1 ? "" : "s"}`}
@@ -471,21 +478,13 @@ export function PairPage({
 											variant="default"
 											data-peer={p.name}
 											data-environment={p.sshHost ?? switchHost}
-											className="cursor-pointer hover:bg-muted/40"
+											className="cursor-pointer hover:bg-muted/50"
 											onClick={() => setSelected(p.name)}
-											media={
-												<span className="relative flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-													<LaptopIcon className="size-4" />
-													<span
-														aria-label={p.online ? "Online" : "Offline"}
-														className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${p.online ? "bg-good" : "bg-muted-foreground/40"}`}
-													/>
-												</span>
-											}
+											media={<DeviceIcon icon={<LaptopIcon />} online={p.online} />}
 											title={
 												<>
 													<span className="min-w-0 wrap-anywhere">{p.name}</span>
-													{isActive ? <Badge>Active</Badge> : null}
+													{isActive ? <Badge variant="secondary">Active</Badge> : null}
 												</>
 											}
 											description={peerSubtitle(p)}
@@ -525,12 +524,11 @@ export function PairPage({
 										<SettingsItem
 											variant="default"
 											data-environment={h}
-											media={<LaptopIcon />}
-											mediaVariant="icon"
+											media={<DeviceIcon icon={<LaptopIcon />} />}
 											title={
 												<>
 													<span className="min-w-0 wrap-anywhere">{s.nameOf(h)}</span>
-													{isActive ? <Badge>Active</Badge> : null}
+													{isActive ? <Badge variant="secondary">Active</Badge> : null}
 												</>
 											}
 											description="SSH · Agents not paired yet"
@@ -577,12 +575,11 @@ export function PairPage({
 										<SettingsItem
 											variant="default"
 											data-environment={h}
-											media={<FolderOpenIcon />}
-											mediaVariant="icon"
+											media={<DeviceIcon icon={<FolderOpenIcon />} />}
 											title={
 												<>
 													<span className="min-w-0 wrap-anywhere">{s.nameOf(h)}</span>
-													{isActive ? <Badge>Active</Badge> : null}
+													{isActive ? <Badge variant="secondary">Active</Badge> : null}
 												</>
 											}
 											description={dir ? tilde(dir) : h}
@@ -616,12 +613,11 @@ export function PairPage({
 										<SettingsItem
 											variant="default"
 											data-environment={d.host}
-											media={<FolderOpenIcon />}
-											mediaVariant="icon"
+											media={<DeviceIcon icon={<FolderOpenIcon />} online />}
 											title={
 												<>
 													<span className="min-w-0 wrap-anywhere">{d.label}</span>
-													{isActive ? <Badge>Active</Badge> : <Badge variant="secondary">Running</Badge>}
+													{isActive ? <Badge variant="secondary">Active</Badge> : <Badge variant="secondary">Running</Badge>}
 												</>
 											}
 											description={tilde(d.home)}
@@ -642,8 +638,7 @@ export function PairPage({
 									<ItemSeparator className="my-0" />
 									<SettingsItem
 										variant="default"
-										media={<LaptopIcon />}
-										mediaVariant="icon"
+										media={<DeviceIcon icon={<LaptopIcon />} />}
 										title={d}
 										description="WSL on this computer"
 										actions={
@@ -665,8 +660,7 @@ export function PairPage({
 									<SettingsItem
 										variant="default"
 										data-nearby={n.peerId}
-										media={<WifiIcon />}
-										mediaVariant="icon"
+										media={<DeviceIcon icon={<WifiIcon />} />}
 										title={`Pine ${n.shortId}`}
 										description="Nearby on this network"
 										actions={
@@ -728,11 +722,10 @@ export function PairPage({
 								</Section>
 							)
 						) : (
-							<Section title="Phones & browsers">
-								<div className="flex flex-col gap-3">
-									<Skeleton className="h-4 w-40" />
-									<Skeleton className="h-10 w-full" />
-								</div>
+							<Section title="Phones & browsers" flush>
+								<ItemGroup className={FLUSH_LIST}>
+									<SettingsItem variant="default" skeleton />
+								</ItemGroup>
 							</Section>
 						)}
 					</PageTabPanel>

@@ -40,7 +40,7 @@ import { toast } from "@/components/ui/toast";
 import { api, type NearbyPeer, type PeerApproval, type PeerInvite, type PeerSummary, type PeerTrust } from "./api.ts";
 import { isLocalHome, isPaired, isPeerHost, OFFICIAL_SERVICE } from "./machines.ts";
 import { store, useModel } from "./model.ts";
-import { CONTROL, Control, DialogFields, Disclosure, FLUSH_LIST, PICKER, Page, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
+import { CONTROL, Control, DialogFields, Disclosure, Failed, FLUSH_LIST, PICKER, Page, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
 import { errText } from "./text.ts";
 
 const TRUST_ITEMS: Record<PeerTrust, string> = {
@@ -534,16 +534,16 @@ export function PeerDetailView({
 		<Page
 			back={{ label: backLabel, onClick: onBack }}
 			title={
-				<span className="flex items-center gap-2">
-					<span className="relative flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
-						<LaptopIcon className="size-3.5" />
+				<span className="flex items-center gap-2.5">
+					<span className="relative flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+						<LaptopIcon className="size-4" />
 						<span
 							aria-label={peer.online ? "Online" : "Offline"}
-							className={`absolute right-0 bottom-0 size-2 rounded-full ring-2 ring-background ${peer.online ? "bg-good" : "bg-muted-foreground/40"}`}
+							className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${peer.online ? "bg-good" : "bg-muted-foreground/40"}`}
 						/>
 					</span>
 					<span>{peer.name}</span>
-					{isActive ? <Badge>Active</Badge> : null}
+					{isActive ? <Badge variant="secondary">Active</Badge> : null}
 				</span>
 			}
 			lead={`${peer.online ? "Online" : "Offline"} · ${transportLine} · ID ${peer.shortId}`}
@@ -551,32 +551,27 @@ export function PeerDetailView({
 				canSwitch ? (
 					<div className="flex items-center gap-2">
 						{!isActive ? (
-							<Button size="sm" data-action="switch-computer" onClick={onSwitch}>
+							<Button data-action="switch-computer" onClick={onSwitch}>
 								<ArrowLeftRightIcon data-icon="inline-start" />
 								Switch
 							</Button>
 						) : null}
 						{canOpenWindow && onOpenWindow ? (
-							<Button variant="outline" size="sm" data-action="new-window" onClick={onOpenWindow}>
+							<Button variant="outline" data-action="new-window" onClick={onOpenWindow}>
 								<ExternalLinkIcon data-icon="inline-start" />
 								New window
 							</Button>
 						) : null}
 					</div>
 				) : peer.remoteAgents.length ? (
-					<Button variant="outline" size="sm" data-action="open-conversation" onClick={() => onOpenChat(peer.remoteAgents[0].id)}>
+					<Button variant="outline" data-action="open-conversation" onClick={() => onOpenChat(peer.remoteAgents[0].id)}>
 						<MessageSquareIcon data-icon="inline-start" />
 						Chat
 					</Button>
 				) : undefined
 			}
 		>
-			{error ? (
-				<Alert variant="destructive">
-					<TriangleAlertIcon />
-					<AlertDescription>{error}</AlertDescription>
-				</Alert>
-			) : null}
+			{error ? <Failed error={error} /> : null}
 
 			<Section
 				title={`Agents on ${peer.name}`}
@@ -630,13 +625,13 @@ export function PeerDetailView({
 						data-slot="trust-owner"
 						aria-pressed={trust === "owner"}
 						onClick={() => void applyPreset("owner")}
-						className={`flex flex-col items-start gap-1 rounded-lg border p-3.5 text-left transition-colors ${
+						className={`flex flex-col items-start gap-1 rounded-lg border p-3.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
 							trust === "owner" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
 						}`}
 					>
 						<div className="flex w-full items-center justify-between gap-2">
 							<span className="font-medium">My computer</span>
-							{trust === "owner" ? <Badge>Selected</Badge> : null}
+							{trust === "owner" ? <Badge variant="secondary">Selected</Badge> : null}
 						</div>
 						<p className="text-xs text-muted-foreground">
 							Switch to this computer, use all agents, and send files without asking.
@@ -648,7 +643,7 @@ export function PeerDetailView({
 						data-slot="trust-untrusted"
 						aria-pressed={trust === "untrusted"}
 						onClick={() => void applyPreset("untrusted")}
-						className={`flex flex-col items-start gap-1 rounded-lg border p-3.5 text-left transition-colors ${
+						className={`flex flex-col items-start gap-1 rounded-lg border p-3.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
 							trust === "untrusted" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
 						}`}
 					>
@@ -1373,7 +1368,7 @@ export function PairDialog({
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="sm:max-w-md">
+			<DialogContent className="sm:max-w-lg">
 				<DialogHeader>
 					<DialogTitle>Pair</DialogTitle>
 					<DialogDescription>
@@ -1381,14 +1376,14 @@ export function PairDialog({
 					</DialogDescription>
 				</DialogHeader>
 
-				<Tabs value={tab} onValueChange={(v) => { setTab(v); setError(undefined); }}>
-					<TabsList className="w-full">
+				<Tabs value={tab} onValueChange={(v) => { setTab(v); setError(undefined); }} className="flex min-h-0 flex-1 flex-col gap-3">
+					<TabsList className="w-full shrink-0">
 						<TabsTrigger value="computer" className="flex-1">Computer</TabsTrigger>
 						{hasAccess ? <TabsTrigger value="phone" className="flex-1">Phone / web</TabsTrigger> : null}
 						<TabsTrigger value="invite" className="flex-1">Invite</TabsTrigger>
 					</TabsList>
 
-					<TabsContent value="computer">
+					<TabsContent value="computer" className="flex min-h-0 flex-1 flex-col gap-4">
 						<DialogFields>
 							{error ? <FieldError>{error}</FieldError> : null}
 
@@ -1437,11 +1432,15 @@ export function PairDialog({
 										</ItemGroup>
 									</div>
 								) : (
-									<p className="rounded-lg border border-dashed px-3 py-3 text-xs text-muted-foreground">
-										{scanning
-											? "Looking for nearby computers running Pine…"
-											: "No other computers found on this network. Make sure Pine is open and visible on the other computer."}
-									</p>
+									<Empty className="border py-5">
+										<EmptyHeader>
+											<EmptyMedia variant="icon"><WifiIcon /></EmptyMedia>
+											<EmptyTitle>{scanning ? "Looking for nearby computers…" : "No nearby computers found"}</EmptyTitle>
+											<EmptyDescription>
+												Make sure Pine is open and visible on the other computer on this Wi-Fi.
+											</EmptyDescription>
+										</EmptyHeader>
+									</Empty>
 								)}
 							</div>
 
@@ -1460,19 +1459,19 @@ export function PairDialog({
 								</FieldDescription>
 							</Field>
 
-							<label className="flex items-start gap-2.5 text-sm">
+							<Field orientation="horizontal">
 								<Checkbox
+									id={`${field}-owner`}
 									checked={myComputer}
 									onCheckedChange={(v) => setMyComputer(v === true)}
-									className="mt-0.5"
 								/>
-								<span className="flex flex-col gap-0.5">
-									<span className="font-medium leading-tight">This is my computer</span>
-									<span className="text-xs text-muted-foreground">
+								<FieldContent>
+									<FieldLabel htmlFor={`${field}-owner`}>This is my computer</FieldLabel>
+									<FieldDescription>
 										Allow switching to it and sharing all agents. Leave unchecked for someone else.
-									</span>
-								</span>
-							</label>
+									</FieldDescription>
+								</FieldContent>
+							</Field>
 						</DialogFields>
 						<DialogFooter>
 							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -1484,22 +1483,20 @@ export function PairDialog({
 					</TabsContent>
 
 					{hasAccess ? (
-						<TabsContent value="phone">
+						<TabsContent value="phone" className="flex min-h-0 flex-1 flex-col gap-4">
 							<DialogFields>
 								{error ? <FieldError>{error}</FieldError> : null}
-								<div className="flex flex-col items-center gap-3 py-4 text-center">
-									<span className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-										<SmartphoneIcon className="size-5" />
-									</span>
-									<div className="flex flex-col gap-1">
-										<p className="font-medium">Use Pine from your phone or browser</p>
-										<p className="text-xs text-muted-foreground">
+								<Empty className="border-0 py-4">
+									<EmptyHeader>
+										<EmptyMedia variant="icon"><SmartphoneIcon /></EmptyMedia>
+										<EmptyTitle>Use Pine from your phone or browser</EmptyTitle>
+										<EmptyDescription>
 											{accessOn
 												? "Show a QR code and pairing link to connect a phone or browser directly to this computer."
 												: "Turns on phone & browser access for this computer and shows a QR code to scan."}
-										</p>
-									</div>
-								</div>
+										</EmptyDescription>
+									</EmptyHeader>
+								</Empty>
 							</DialogFields>
 							<DialogFooter>
 								<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -1510,23 +1507,25 @@ export function PairDialog({
 						</TabsContent>
 					) : null}
 
-					<TabsContent value="invite">
+					<TabsContent value="invite" className="flex min-h-0 flex-1 flex-col gap-4">
 						{created ? (
 							<>
-								<div className="flex flex-col items-center gap-4 py-3">
-									<QrCode value={created.link} label="Invite QR code" className="w-full max-w-52 rounded-lg" />
-									<InputGroup>
-										<InputGroupInput readOnly value={created.link} aria-label="Invite link" className="font-mono text-xs" />
-										<InputGroupAddon align="inline-end">
-											<InputGroupButton size="icon-xs" aria-label="Copy invite link" onClick={() => void copyInvite()}>
-												<CopyIcon />
-											</InputGroupButton>
-										</InputGroupAddon>
-									</InputGroup>
-									<p className="text-xs text-muted-foreground">
-										Single-use · expires in <span className="font-mono tabular-nums">{ttlLeft(created.expiresAt, now)}</span>
-									</p>
-								</div>
+								<DialogFields>
+									<div className="flex flex-col items-center gap-4 py-2">
+										<QrCode value={created.link} label="Invite QR code" className="w-full max-w-52 rounded-lg" />
+										<InputGroup>
+											<InputGroupInput readOnly value={created.link} aria-label="Invite link" className="font-mono text-xs" />
+											<InputGroupAddon align="inline-end">
+												<InputGroupButton size="icon-xs" aria-label="Copy invite link" onClick={() => void copyInvite()}>
+													<CopyIcon />
+												</InputGroupButton>
+											</InputGroupAddon>
+										</InputGroup>
+										<p className="text-xs text-muted-foreground">
+											Single-use · expires in <span className="font-mono tabular-nums">{ttlLeft(created.expiresAt, now)}</span>
+										</p>
+									</div>
+								</DialogFields>
 								<DialogFooter>
 									<Button variant="outline" onClick={() => onOpenChange(false)}>Done</Button>
 									<Button onClick={() => void copyInvite()}>
@@ -1555,7 +1554,7 @@ export function PairDialog({
 												type="button"
 												aria-pressed={inviteTrust === "owner"}
 												onClick={() => setInviteTrust("owner")}
-												className={`flex flex-col items-start gap-0.5 rounded-lg border p-3 text-left transition-colors ${
+												className={`flex flex-col items-start gap-0.5 rounded-lg border p-3 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
 													inviteTrust === "owner" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
 												}`}
 											>
@@ -1566,7 +1565,7 @@ export function PairDialog({
 												type="button"
 												aria-pressed={inviteTrust === "untrusted"}
 												onClick={() => setInviteTrust("untrusted")}
-												className={`flex flex-col items-start gap-0.5 rounded-lg border p-3 text-left transition-colors ${
+												className={`flex flex-col items-start gap-0.5 rounded-lg border p-3 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
 													inviteTrust === "untrusted" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
 												}`}
 											>
