@@ -60,7 +60,7 @@ import { type Bookmark, type DesignTouch, isPick, type Item, type OwnerImage, ty
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
-import { Pulse } from "@/components/pulse";
+import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { isQuotePart, MAX_QUOTE_CHARS, sameSource } from "../../src/quotes.ts";
 
 /** A note's tone is information (a warning, a failure), so it colors the note's icon. */
@@ -73,21 +73,12 @@ const TONE_ICON: Record<Tone, LucideIcon> = { muted: InfoIcon, warn: TriangleAle
 
 type RunStatus = "run" | "ok" | "fail" | "done" | "failed" | "cancelled";
 
-/** What Trace calls the state of a line: running, failed, or nothing to say. */
-/**
- * A step at work fades out and in, in steps, as the dots at work do, in place of the stock trace's
- * shimmer: a shimmer moves a gradient through the text, which the page paints again every frame for
- * as long as the step runs, a fifth of a core; a fade in steps is the system's to draw, and costs
- * nearly nothing (desktop/test/view-perf.test.ts measures both). Important, since the stock trace sets
- * the shimmer from its line, which outweighs a class of the title's.
- */
-const STEPPED = "bg-none! [-webkit-text-fill-color:currentColor]! in-data-[status=running]:[animation:pulse_2s_steps(4,jump-none)_infinite]! motion-reduce:animate-none!";
-
 // Wrap decisions and explanations. Tool calls keep TraceTitle's single-line ellipsis.
 const TRACE_SUBJECT = "whitespace-normal wrap-anywhere";
 const TRACE_DETAIL = "col-start-2 row-start-2 min-w-0 wrap-anywhere text-muted-foreground";
 const TRACE_GRID = "grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-y-0.5";
 
+/** What Trace calls the state of a line: running, failed, or nothing to say. */
 const traceStatus = (status: RunStatus) => (status === "run" ? "running" : status === "fail" || status === "failed" ? "error" : undefined);
 
 /** The icon of a line that runs: the breathing dot while it does (an agent at work), then how it ended. */

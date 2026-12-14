@@ -3,6 +3,7 @@ import { ChevronDownIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ListChecks
 import { type ComponentProps, useRef, useState } from "react";
 import { FROSTED_POPOVER_SURFACE } from "@/components/conversation-preview";
 import { useCanHover } from "@/components/hover-tooltip";
+import { STEPPED_PULSE, STEPPED_TRACE_TITLE } from "@/components/pulse";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,7 +32,6 @@ export interface StepsPillProps {
 	className?: string;
 }
 
-const STEPPED_PULSE = "[animation:pulse_2s_steps(4,jump-none)_infinite] motion-reduce:animate-none";
 const STEPS_LIST_CLASS = cn(SCROLL_LIST_CLASS, "flex max-h-72 min-h-0 flex-col");
 const PROGRESS_STYLE = "**:data-[slot=progress-track]:bg-foreground/15 **:data-[slot=progress-indicator]:rounded-full";
 
@@ -81,7 +81,7 @@ export function StepsPill({ items, live, className }: StepsPillProps) {
 			<Badge variant="secondary" className="h-[18px] shrink-0 px-1.5 text-[10px] tabular-nums">
 				{done}/{total}
 			</Badge>
-			<span className={cn("min-w-0 flex-1 truncate", allDone ? "text-muted-foreground" : "text-foreground")}>
+			<span className={cn("min-w-0 flex-1 truncate", allDone ? "text-muted-foreground" : "text-foreground", running && STEPPED_PULSE)}>
 				{allDone ? "All steps done" : summaryItem?.text}
 			</span>
 			<Progress value={pct} aria-hidden className={cn("w-6 shrink-0", PROGRESS_STYLE)} />
@@ -176,7 +176,11 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 					<Badge variant="secondary" className="h-[18px] min-w-0 shrink px-1.5 text-[11px] tabular-nums @max-sm:px-1">
 						{done}/{total}
 					</Badge>
-					{summaryItem ? <span className="hidden min-w-0 flex-1 truncate text-foreground @lg:inline">{summaryItem.text}</span> : null}
+					{summaryItem ? (
+						<span className={cn("hidden min-w-0 flex-1 truncate text-foreground @lg:inline", running && STEPPED_PULSE)}>
+							{summaryItem.text}
+						</span>
+					) : null}
 					<Progress value={pct} aria-hidden className={cn("hidden w-6 shrink-0 @xl:flex", PROGRESS_STYLE)} />
 					<ChevronDownIcon className={cn("hidden text-muted-foreground transition-transform @md:block", open && "rotate-180")} />
 				</>
@@ -225,7 +229,7 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 										</TraceIcon>
 										<TraceTitle
 											title={t.text}
-											className="bg-none! wrap-anywhere whitespace-normal select-text [-webkit-text-fill-color:currentColor]!"
+											className={cn("wrap-anywhere whitespace-normal select-text", STEPPED_TRACE_TITLE)}
 										>
 											{t.text}
 										</TraceTitle>
