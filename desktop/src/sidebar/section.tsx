@@ -14,9 +14,9 @@ import { store } from "../model.ts";
 import { agentMenu } from "./agent-menu.ts";
 import { type MenuPoint, PAIR_ROOM, ROW_ACTION, RowMore, WideSlot } from "./rows.tsx";
 
-/** Search expands every match without changing saved folds. The heading keeps its actions, not a dead trigger. */
-export function FoldLine({ className, children, title, ...props }: Pick<ComponentProps<"div">, "className" | "children" | "title">) {
-	return store.isSearching() ? (
+/** Search (or an empty group) drops the fold button without changing saved folds. The heading keeps its actions, not a dead trigger. */
+export function FoldLine({ className, children, title, foldable = true, ...props }: Pick<ComponentProps<"div">, "className" | "children" | "title"> & { foldable?: boolean }) {
+	return !foldable || store.isSearching() ? (
 		<SidebarGroupLabel {...props} title={title} className={cn("w-full gap-2 overflow-hidden pr-8 text-sm font-normal text-sidebar-foreground [&_svg]:size-4 [&_svg]:shrink-0", className)}>{children}</SidebarGroupLabel>
 	) : (
 		<CollapsibleTrigger render={<SidebarMenuButton {...props} title={title} className={className} />}>{children}</CollapsibleTrigger>

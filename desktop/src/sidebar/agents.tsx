@@ -26,17 +26,20 @@ import { agentRail, conversationItems, conversationPicked, ConversationRow, Conv
 /**
  * A group of an agent's conversations: its line folds it, by the chevron at its start as every line does (Enter or
  * Space where the keyboard is on it), and is where conversations are dropped; under it its conversations sit along a
- * tree rail, each with its branches. Its right click and More are the group's menu. Folded, its line shows what its
- * conversations call for; open, only that one waits, since its rows show the rest.
+ * tree rail, each with its branches. When empty it keeps its row, count, drop target and actions, with no disclosure
+ * or rail until a conversation is placed in it. Its right click and More are the group's menu. Folded, its line shows
+ * what its conversations call for; open, only that one waits, since its rows show the rest.
  */
 export function ConversationGroup({ agent, name, folder, rows, sectionKey, children }: { agent: string; name: string; folder?: string; rows: Threaded[]; sectionKey?: string; children?: ReactNode }) {
 	const s = store;
 	const wide = useContext(WideSlot);
 	const colorKey = groupSectionKey(agent, name);
 	const searching = s.isSearching();
-	const folded = !searching && (sectionKey ? !s.sectionOpen(sectionKey) : s.folded.has(colorKey));
+	const count = rows.length;
+	const empty = !children && count === 0;
+	const folded = !empty && !searching && (sectionKey ? !s.sectionOpen(sectionKey) : s.folded.has(colorKey));
 	const toggle = () => {
-		if (searching) return;
+		if (empty || searching) return;
 		if (sectionKey) s.toggleSection(sectionKey);
 		else s.toggleGroupFold(agent, name);
 	};
@@ -44,7 +47,6 @@ export function ConversationGroup({ agent, name, folder, rows, sectionKey, child
 	const [coloring, setColoring] = useState(false);
 	const drop = useDrop(agent, name);
 	const standing = sectionStanding(s.standing(agent, rows.map((r) => r.c.session)), !folded);
-	const count = rows.length;
 	// What a drag of the group holds: its conversations, each with its branches (which go where it goes).
 	const held = rows.filter((r) => r.depth === 0 && !r.c.session.endsWith("~u")).map((r) => ({ agent, session: r.c.session, group: r.c.group, pinned: r.c.pinned }));
 	const menu = async (where?: { x: number; y: number }) => {
@@ -63,6 +65,42 @@ export function ConversationGroup({ agent, name, folder, rows, sectionKey, child
 		if (picked === "color") setColoring(true);
 		if (picked === "remove") await s.removeGroup(agent, name);
 	};
+	const line = (
+		<SidebarMenu>
+			{/* The group is picked up by its line, and takes its conversations along: onto another group, out of any (the agent's line), onto Pinned. */}
+			<SidebarMenuItem onContextMenu={(e) => (e.preventDefault(), void menu())} draggable={held.length > 0} onDragStart={(e) => startDrag(e, held, name, name)} onDragEnd={endDrag}>
+				<SectionColorPicker label={name} color={color} open={coloring} onOpenChange={setColoring} onChange={(next) => s.setSectionColor(colorKey, next)} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} />
+				{/* Room for both buttons with the pointer or the keyboard on the line (see the agent's line). */}
+				<FoldLine foldable={!empty} className={PAIR_ROOM} title={`${name}: ${count === 1 ? "1 conversation" : `${count} conversations`}, kept even when unused`}>
+					{!searching && (
+						<span data-slot="row-slot" className={rowSlot(wide)}>
+							{empty ? null : folded ? <ChevronRightIcon className="text-faint" /> : <ChevronDownIcon className="text-faint" />}
+						</span>
+					)}
+					<span data-slot="group-label" className="min-w-0 flex-1 truncate font-medium">{name}</span>
+					{standing ? <StatusMark standing={standing} /> : null}
+				</FoldLine>
+				<SidebarMenuBadge className={cn("top-1.5", empty && "text-faint", UNDER_ACTIONS)}>{count}</SidebarMenuBadge>
+				<RowMore paired data-group-action="more" title={name} tip={`Rename, color or remove ${name}`} onMenu={menu} />
+				<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className={cn(ROW_ACTION, REVEAL_ACTION)} data-group-action="new" onClick={() => void s.newConversationIn(agent, name, folder)} aria-label={`New conversation in ${name}`} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation in ${name}`}</TooltipContent></HoverTooltip>
+			</SidebarMenuItem>
+		</SidebarMenu>
+	);
+	if (empty) {
+		return (
+			<div
+				data-slot="conversation-group"
+				data-section={sectionKey ?? colorKey}
+				data-empty=""
+				data-section-tinted={color ? "" : undefined}
+				style={sectionTintStyle(color)}
+				{...drop}
+				className={cn("flex flex-col", DROP_TARGET)}
+			>
+				{line}
+			</div>
+		);
+	}
 	return (
 		<Collapsible
 			open={!folded}
@@ -79,21 +117,7 @@ export function ConversationGroup({ agent, name, folder, rows, sectionKey, child
 				/>
 			}
 		>
-			<SidebarMenu>
-				{/* The group is picked up by its line, and takes its conversations along: onto another group, out of any (the agent's line), onto Pinned. */}
-				<SidebarMenuItem onContextMenu={(e) => (e.preventDefault(), void menu())} draggable onDragStart={(e) => startDrag(e, held, name, name)} onDragEnd={endDrag}>
-					<SectionColorPicker label={name} color={color} open={coloring} onOpenChange={setColoring} onChange={(next) => s.setSectionColor(colorKey, next)} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} />
-					{/* Room for both buttons with the pointer or the keyboard on the line (see the agent's line). */}
-					<FoldLine className={PAIR_ROOM} title={`${name}: ${count === 1 ? "1 conversation" : `${count} conversations`}, kept even when unused`}>
-						{!searching && <span data-slot="row-slot" className={rowSlot(wide)}>{folded ? <ChevronRightIcon className="text-faint" /> : <ChevronDownIcon className="text-faint" />}</span>}
-						<span data-slot="group-label" className="min-w-0 flex-1 truncate font-medium">{name}</span>
-						{standing ? <StatusMark standing={standing} /> : null}
-					</FoldLine>
-					<SidebarMenuBadge className={cn("top-1.5", UNDER_ACTIONS)}>{count}</SidebarMenuBadge>
-					<RowMore paired data-group-action="more" title={name} tip={`Rename, color or remove ${name}`} onMenu={menu} />
-					<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className={cn(ROW_ACTION, REVEAL_ACTION)} data-group-action="new" onClick={() => void s.newConversationIn(agent, name, folder)} aria-label={`New conversation in ${name}`} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation in ${name}`}</TooltipContent></HoverTooltip>
-				</SidebarMenuItem>
-			</SidebarMenu>
+			{line}
 			<CollapsibleContent className={wide ? agentRail(s.sidebarLayout, true, false, Boolean(children)) : treeRail(s.sidebarLayout, true, Boolean(children))}>
 				<WideSlot value={false}>
 					{children ?? (
