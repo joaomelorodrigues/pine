@@ -570,6 +570,44 @@ async function refreshEmbeddedHost(): Promise<void> {
 	await browsers.start().catch(() => {});
 	if (quitting || held.get("") !== local || !browsers.url) return;
 	await callDaemon(local, "POST", "/browser/embedded", { host: browsers.url }).catch(() => {});
+	if (access) {
+		const s = await access.state().catch(() => undefined);
+		if (s?.enabled && s.machineId && s.service) {
+			await callDaemon(local, "POST", "/ui/push/host", { machineId: s.machineId, service: s.service }).catch(() => {});
+		}
+	}
+}
+
+let focusHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
+
+/** Reports Desktop window focus state to connected daemons so mobile push smart suppression knows when the user is active on the Mac. */
+function syncPushFocus(): void {
+	if (quitting) return;
+	const focusedHosts = new Set<string>();
+	for (const w of windows.values()) {
+		if (!w.win.isDestroyed() && w.win.isVisible() && w.win.isFocused()) focusedHosts.add(w.host ?? "");
+	}
+	for (const [hostKey, service] of held) {
+		void callDaemon(service, "POST", "/ui/push/focus", { clientId: "desktop", focused: focusedHosts.has(hostKey) }).catch(() => {});
+	}
+	if (focusedHosts.size > 0) {
+		if (!focusHeartbeatTimer) {
+			focusHeartbeatTimer = setInterval(() => {
+				if (quitting || !anyWindowFocused()) {
+					if (focusHeartbeatTimer) {
+						clearInterval(focusHeartbeatTimer);
+						focusHeartbeatTimer = undefined;
+					}
+					return;
+				}
+				syncPushFocus();
+			}, 25_000);
+			focusHeartbeatTimer.unref?.();
+		}
+	} else if (focusHeartbeatTimer) {
+		clearInterval(focusHeartbeatTimer);
+		focusHeartbeatTimer = undefined;
+	}
 }
 /** In-flight connection attempts keyed by `host ?? ""` so concurrent callers share one connection. */
 const connecting = new Map<string, Promise<Service>>();
@@ -978,6 +1016,13 @@ function startAccess(): void {
 		paired: (device) => notifyPaired(device.name),
 		changed: (s) => {
 			for (const w of windows.values()) sendTo(w, "pine:access", accessForWindow(s, w));
+			// Tell the local daemon this machine's AccessHost id & relay service so mobile push registration & inline actions bind cleanly.
+			if (s.enabled && s.machineId && s.service) {
+				const local = held.get("");
+				if (local && !local.host) {
+					void callDaemon(local, "POST", "/ui/push/host", { machineId: s.machineId, service: s.service }).catch(() => {});
+				}
+			}
 		},
 		asked: notifyAsked,
 		announce: ACCESS_STAND_IN !== undefined ? undefined : (what) => announcer.announce(what),
@@ -1276,12 +1321,16 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 		const themeKind = (w.look ?? prefs.look)?.kind ?? "dark";
 		if (nativeTheme.themeSource !== themeKind) nativeTheme.themeSource = themeKind;
 		sendTo(w, "pine:focus", true);
+		syncPushFocus();
 		// Defer slightly so a notification click that brought this window forward still fires its click handler first.
 		setTimeout(() => {
 			if (!w.win.isDestroyed() && w.win.isFocused()) notifications.dismissWindow(w.id, w.host ?? "", w.tabKeys);
 		}, 150).unref?.();
 	});
-	win.on("blur", () => sendTo(w, "pine:focus", false));
+	win.on("blur", () => {
+		sendTo(w, "pine:focus", false);
+		syncPushFocus();
+	});
 	win.on("closed", () => {
 		clearReconnect(w);
 		notifications.dismissWindow(w.id);
@@ -1296,6 +1345,7 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 		}
 		pruneStreams();
 		broadcastOpenHosts();
+		syncPushFocus();
 	});
 	void win.loadURL(DEV_URL ?? "app://pine/");
 	if (process.env.PINE_DESKTOP_DEVTOOLS) win.webContents.openDevTools({ mode: "detach" });

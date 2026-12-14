@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import ssh2 from "ssh2";
+import { verifyPushAction } from "../../../src/push-crypto.ts";
 import { answer, type IceServer, type Peer, type PeerPath, type RelayServer, type Signal } from "./peer.ts";
 import { type AccessServer, type Admit, createAccessServer, MAX_CONNECTIONS, pairedKeys, type SessionEvent } from "./server.ts";
 import { AccessStore, type Vault } from "./store.ts";
@@ -99,6 +100,8 @@ export interface AccessHostOptions {
 	retry?: { firstMs?: number; maxMs?: number };
 	/** How long a browser may take to open its channel. */
 	peerTimeoutMs?: number;
+	/** Optional handler for verified, paired-device `push_action` frames (falls back to POST /ui/push/action on `daemon`). */
+	onPushAction?: (action: { deviceId: string; sealed: string; machineId: string }) => Promise<{ status: number; body: Record<string, unknown> }>;
 	/**
 	 * The owner's relay server, without its password, which the host reads from its own store (the
 	 * sealed file): every peer connection reserves an address on it, beside the service's STUN servers.
@@ -238,6 +241,53 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 		});
 	}
 
+	/** Calls the local daemon's authenticated control API (for push host metadata, inline actions, and device unpairing). */
+	async function callLocalDaemon(pathname: string, body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+		const raw = await options.daemon();
+		const info = JSON.parse(raw) as { base?: string; token?: string };
+		if (!info.base || !info.token) throw new Error("daemon endpoint unavailable");
+		const res = await fetch(`${info.base.replace(/\/$/, "")}${pathname}`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${info.token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify(body),
+			signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(6_000)]),
+		});
+		const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+		return { status: res.status, body: data };
+	}
+
+	/** Handles a `push_action` frame forwarded over the meeting socket from a paired phone. */
+	async function handlePushAction(ws: WebSocket, message: { r?: unknown; d?: unknown; s?: unknown; g?: unknown }) {
+		const send = (value: unknown) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(value));
+		const r = typeof message.r === "string" ? message.r : "";
+		if (!r) return;
+		const deviceId = typeof message.d === "string" ? message.d : "";
+		const sealed = typeof message.s === "string" ? message.s : "";
+		const sig = typeof message.g === "string" ? message.g : "";
+		if (!deviceId || !sealed || !sig) {
+			return send({ t: "push_action_ack", r, status: 400, body: { ok: false, error: "invalid action frame" } });
+		}
+		// Authenticate against the paired device registry: revoked/unknown devices are rejected immediately.
+		const device = store.devices().find((dev) => dev.id === deviceId);
+		if (!device) {
+			return send({ t: "push_action_ack", r, status: 403, body: { ok: false, error: "device not paired" } });
+		}
+		if (!verifyPushAction(device.key, machineId, sealed, sig)) {
+			return send({ t: "push_action_ack", r, status: 403, body: { ok: false, error: "invalid signature" } });
+		}
+		try {
+			const res = options.onPushAction
+				? await options.onPushAction({ deviceId, sealed, machineId })
+				: await callLocalDaemon("/ui/push/action", { deviceId, sealed, machineId });
+			send({ t: "push_action_ack", r, status: res.status, body: res.body });
+		} catch {
+			send({ t: "push_action_ack", r, status: 503, body: { ok: false, error: "daemon unreachable" } });
+		}
+	}
+
 	function onMessage(ws: WebSocket, ice: IceServer[], text: string) {
 		let message: any;
 		try {
@@ -254,6 +304,10 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 		if (message?.t === "waiting") {
 			failures = 0;
 			return say("waiting");
+		}
+		if (message?.t === "push_action") {
+			void handlePushAction(ws, message);
+			return;
 		}
 		const s = message?.s;
 		if (typeof s !== "string") return;

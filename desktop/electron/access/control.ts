@@ -124,6 +124,8 @@ export interface AccessState {
 	paused?: string;
 	/** The address in use: the owner's, or the official one (empty while there is none). */
 	service: string;
+	/** This computer's machine id while the access host is running (used for daemon push binding). */
+	machineId?: string;
 	openAtLogin: boolean;
 	/** `off` while no host runs; `waiting` at the meeting service; `unreachable` otherwise (also while it first connects). */
 	status: "off" | "waiting" | "unreachable";
@@ -404,6 +406,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 			service: serviceOf(prefs),
 			openAtLogin: prefs.openAtLogin,
 			status: !host ? "off" : status === "waiting" ? "waiting" : "unreachable",
+			...(host ? { machineId: host.machineId } : {}),
 			devices: devices.map((d) => ({ id: d.id, name: d.name, paired: d.paired, ...(d.seen ? { seen: d.seen } : {}), ...(live.has(d.id) ? { connected: { path: live.get(d.id) } } : {}) })),
 			...(opened ? { pairing: { link: opened.link, expires: opened.expires.toISOString() } } : {}),
 			...(asking ? { request: { ...asking.request } } : {}),
