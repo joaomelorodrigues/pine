@@ -6,6 +6,13 @@
       "skillPath": "shared/skills/device-reel/SKILL.md",
       "source": "abernier/dotagents",
       "sourceType": "github"
+    },
+    "ui-mockup": {
+      "commit": "734a9049a0c74f6e1a38b965806664e114817fc0",
+      "computedHash": "b435df2531caa71a2f0c66cb1f0344cc5f46d71b3bed5b9cfab1bf7280a1b941",
+      "skillPath": "shared/skills/ui-mockup/SKILL.md",
+      "source": "abernier/dotagents",
+      "sourceType": "github"
     }
   },
   "version": 2
