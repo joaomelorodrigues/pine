@@ -11,7 +11,8 @@
 // (`connect-src 'self'`) reaches it unchanged. Each machine id has one Durable Object, which
 // holds the sockets of that id's meeting (meet-object.ts). A configuration without that binding
 // (the default one, whose versions the preview workflow uploads) has no meeting routes at all.
-import { CLOSE, meetConfig, route } from "./meet.ts";
+import { CLOSE, isMachineId, meetConfig, route } from "./meet.ts";
+import { handlePush, type PushEnv } from "./push.ts";
 import type { Env, RelaySocket } from "./relay.ts";
 
 /** The Durable Object namespace of the meetings, as far as the Worker uses it. */
@@ -20,8 +21,9 @@ export type MeetNamespace = {
 	get(id: any): { fetch(request: Request): Promise<Response> };
 };
 
-export type SiteEnv = Env & {
-	ASSETS: { fetch(request: Request): Promise<Response> };
+export type SiteEnv = Env &
+	PushEnv & {
+		ASSETS: { fetch(request: Request): Promise<Response> };
 	/** The meetings' objects: every deployment of wrangler.jsonc has them; a configuration of one's own may leave them out. */
 	MEET?: MeetNamespace;
 	/** "on" serves the SSH relay at /ssh; anything else, or nothing, refuses it. */
@@ -61,6 +63,46 @@ export function site(deps: SiteDeps) {
 		if (url.pathname === "/ssh") {
 			if (env.RELAY !== "on") return text(404, "The SSH relay is off on this service. Pair a computer from the Pine app instead.");
 			return deps.relay(request, env);
+		}
+		if (url.pathname === "/push") {
+			return handlePush(request, env);
+		}
+		if (url.pathname === "/push/action") {
+			if (!env.MEET) return new Response(JSON.stringify({ ok: false, error: "meeting service unavailable" }), { status: 404, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+			if (request.method !== "POST") return new Response(JSON.stringify({ ok: false, error: "method not allowed" }), { status: 405, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+			if (await limited(request, env)) return new Response(JSON.stringify({ ok: false, error: "rate limited" }), { status: 429, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+			const rawBuf = new Uint8Array(await request.arrayBuffer());
+			if (rawBuf.byteLength === 0 || rawBuf.byteLength > 8192) {
+				return new Response(JSON.stringify({ ok: false, error: "payload too large or empty" }), { status: 413, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+			}
+			let parsed: Record<string, unknown>;
+			try {
+				parsed = JSON.parse(new TextDecoder().decode(rawBuf)) as Record<string, unknown>;
+			} catch {
+				return new Response(JSON.stringify({ ok: false, error: "invalid JSON" }), { status: 400, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+			}
+			const machineId = parsed.machineId;
+			const deviceId = parsed.deviceId;
+			const sealed = parsed.sealed;
+			const sig = parsed.sig;
+			if (
+				!isMachineId(machineId) ||
+				typeof deviceId !== "string" ||
+				!/^[A-Za-z0-9_.:-]{8,128}$/.test(deviceId) ||
+				typeof sealed !== "string" ||
+				!/^[A-Za-z0-9_-]{80,5600}$/.test(sealed) ||
+				typeof sig !== "string" ||
+				!/^[A-Za-z0-9_-]{64,128}$/.test(sig)
+			) {
+				return new Response(JSON.stringify({ ok: false, error: "invalid push action request" }), { status: 400, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+			}
+			return env.MEET.get(env.MEET.idFromName(machineId)).fetch(
+				new Request(new URL(`/meet/action?id=${machineId}`, url.origin), {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ deviceId, sealed, sig }),
+				}),
+			);
 		}
 		const meets = url.pathname === "/meet/config" || url.pathname === "/meet/host" || url.pathname === "/meet/join";
 		if (meets && !env.MEET) return text(404, "There is no meeting service on this deployment.");
