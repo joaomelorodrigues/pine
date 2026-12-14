@@ -37,7 +37,10 @@ What the program says goes into a queue (`Sess.queue`); a step reads from it. A 
   the conversation so far as text (`transcript`). When the declared tool set changes while a session
   is idle (a slow MCP server finishes connecting, or a server is added/removed), pine saves the
   session note, closes the handle, and reopens it via `session/resume` (or `session/new` where
-  resume is unsupported) with a fresh bridge URL so the program re-lists `tools/list`.
+  resume is unsupported) with a fresh bridge URL so the program re-lists `tools/list`. Because
+  `listChanged` is `false`, MCP servers with `exposure: "deferred"` (or `"deferred"` entries in
+  `toolExposure`) are normalized to `"direct"` family routers on ACP sessions (`toPiMcp(..., { acp: true })`),
+  and `tool_search` is omitted.
 - Official ACP usage (`usage_update` `used`/`size`/`cost` and `PromptResponse.usage` including
   `thoughtTokens`) flows into pi's message usage and `AcpHost.context()`/`currency()`: `contextOf()`
   uses the program's real `size` for display while `contextWindow` stays `100_000_000` so pi never
@@ -109,41 +112,50 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
   For a UI pine reads its stderr like a terminal's output, so the address reaches the dialog; the
   stand-in's `authenticate` does the same, and its test sends the browser's way back through the sandbox.
 - Without a Keychain it keeps the sign-in in a file of its home (`.gemini/`). Spilled large tool outputs land in
-  `.gemini/<harness>/brain/<session>/.system_generated` (or `.gemini/antigravity-cli/brain/<session>/.system_generated`
-  when Google's native `antigravity` CLI runs `antigravity acp` without `--app-data-dir`); `readableDirs()` opens both
-  read-only for that session alone. Installing the native CLI via `pine acp add antigravity-acp --local <path>` passes
-  `acp --process-per-session --app-data-dir antigravity-acp` by default so it shares `.gemini/antigravity-acp/` with the
-  legacy `.par`.
+  `.gemini/<id>/brain/<session>/.system_generated` and lazy pine MCP schemas land in `.gemini/<id>/mcp/pine` (or under
+  `.gemini/antigravity-cli/` when Google's native `antigravity` CLI runs `antigravity acp` without `--app-data-dir`);
+  `readableDirs()` opens those directories read-only for that session alone. Installing the native CLI via
+  `pine acp add antigravity-acp --local <path>` passes `acp --process-per-session --app-data-dir antigravity-acp` by
+  default so it shares `.gemini/antigravity-acp/` with the legacy `.par`.
 - Its own tools (`run_command`, `view_file`, `edit_file`, `search_web`, `finish` and the others) are turned off on
   the legacy `.par` server by `_meta.antigravity.enabledTools: []` on `session/new` and `session/resume` (an allowlist;
-  empty is none), and `eagerMcpServers: ["pine"]` declares pine's tools to the model rather than behind its
-  `call_mcp_tool`. Both are in `PLAIN`.
-- Native `agy acp` (1.5.25+) honors `eagerMcpServers: ["pine"]` but ignores `enabledTools: []` and
-  `disableBuiltInTools: true`, leaving its built-in tools (`search_web`, `read_file`, `run_command`, `swarm`,
-  `schedule`, etc.) declared alongside `mcp_pine_*`, and runs several of them (including `search_web`) without sending
+  empty is none). Pine omits server-wide `eagerMcpServers: ["pine"]` because Antigravity enforces a shared ~20k-token
+  (~55–64 KB) customization budget and silently evicts the largest eager tools when exceeded. Instead, `listAcpTools()`
+  attaches per-tool `_meta: { "antigravity/alwaysLoad": true }` up to `ANTIGRAVITY_EAGER_BUDGET` (30 KB) in priority
+  order (including on early `tools/list` calls via `AcpHost.early`), so everyday tools stay eager while oversized tools
+  (`media`, `pine_agents`, large custom MCPs) load lazily via `call_mcp_tool`.
+- Native `agy acp` (1.5.25+) ignores `enabledTools: []` and `disableBuiltInTools: true`, leaving its built-in tools
+  (`search_web`, `read_file`, `run_command`, `swarm`, `schedule`, `list_resources`, `read_resource`, etc.) declared
+  alongside `mcp_pine_*`, and runs several of them (including `search_web`) without sending
   `session/request_permission`. On startup (`isNativeAntigravityCli`), pine installs a managed `PreToolUse` hook
   (`pine-block-builtins`) into `<harnessHome>/.gemini/config/hooks.json` (after symlink checks) whose RE2 matcher skips
   `mcp_pine_*` with zero overhead, allows lazy `call_mcp_tool` only for server `pine`, and returns `{"decision":"deny"}`
   for every other tool via pure POSIX `sh` builtins. Pine also appends a short tools-only rule to Antigravity's
-  appended system prompt (`openParams` / `systemFallback`) so the model doesn't waste turns calling blocked built-ins.
+  appended system prompt (`openParams` / `systemFallback`) permitting `mcp_pine_*` and `call_mcp_tool` for server `pine`
+  while forbidding built-ins so the model doesn't waste turns calling blocked tools.
 - It lists no `sessionCapabilities.systemPrompt`. The native CLI (1.5.26) lists
   `agentCapabilities._meta.antigravity.systemPrompt.append` instead: pine then hands its prompt in
   `_meta.antigravity.systemPrompt.append` (beside `PLAIN`) on `session/new` and `session/resume`, where the model
   takes it after Antigravity's own, rather than as the first words of the first prompt. A resume replaces it.
-- It asks `session/request_permission` before it calls a tool of an MCP server, titled `<server>_<tool>`
-  (`pine_manual`). pine says yes to a title that names one of pine's tools (`pineTool`): the call then comes to
-  the bridge, where pine's gate decides it. Every other permission is refused. The native CLI (1.5.25, `agy acp`)
-  titles the same call `Run mcp_<server>_<tool>` (`Run mcp_pine_manual`); `pineTool` takes both.
+- It asks `session/request_permission` before calling a tool of an MCP server, titled `<server>_<tool>`
+  (`pine_manual`), `Run mcp_<server>_<tool>?` (`Run mcp_pine_manual?`), or for lazy tools `call_mcp_tool` /
+  `Run call_mcp_tool?` / `MCP Tool <tool>?` with `rawInput: { ServerName: "pine", ToolName, Arguments }`. `pineTool()`
+  lets those through only for declared pine tools (including extension names with `.` or `:`) and rejects other
+  servers or missing `ServerName`; the call then comes to the bridge, where pine's gate decides it. Every other
+  permission is refused.
 - It ends a turn with stop reason `refusal` when its quota is used up (its `QUOTA_EXHAUSTED`), and for nothing
   else: `REFUSAL_MEANS` in `src/acp.ts` says so in the error, with "quota exceeded", which pi does not retry.
-- It announces a call of one of pine's tools (`pine_bash`) that may never reach the bridge (a call beside the one
-  that ended the step). `toolDone` takes a title that names one of pine's tools for pine's, not one of its own.
+- It announces a call of one of pine's tools (`pine_bash`, or lazy `call_mcp_tool` with `ServerName: "pine"`) that may
+  never reach the bridge (a call beside the one that ended the step). `toolDone` checks `pineTool()` with the
+  announced `rawInput` so those are not mistaken for tools of its own.
 - After pine refuses `session/request_permission` for one of its own tools, it sends `tool_call_update` with
   `status: "failed"` for the same `toolCallId`. `toolDone` skips an announced call marked `refused` (unless it
   later entered `in_progress` or `completed`) so the refused call is not re-noted as used or tainted.
 - Its Go toolbox builder validates every MCP tool's JSON Schema with RE2 and rejects the entire toolbox if any tool
-  advertises an ECMAScript-only regex `pattern` or `patternProperties`. `sanitizeAcpSchema()` strips both on
-  `tools/list` while pi still validates `tool.parameters` against the full original schema when a tool is called.
+  advertises an ECMAScript-only regex `pattern` or `patternProperties`, or nullable JSON Schema 2020-12 shapes it
+  doesn't support. `sanitizeAcpSchema()` strips `pattern` and `patternProperties`, collapses `type: ["<T>", "null"]`
+  to `type: "<T>"`, and strips `{ type: "null" }` branches from `anyOf`/`oneOf` on `tools/list`, while pi still
+  validates `tool.parameters` against the full original schema when a tool is called.
 - External MCP tool results carrying `image` content blocks (e.g. `read` on a PNG/JPEG, `browser_take_screenshot`,
   `app_screenshot`, MCP media servers) pass through Antigravity's `(*providerToolWrapper).offloadMedia`, which writes
   them to `.system_generated/steps/<N>/media_%d.<ext>` and replaces the block with `[Resource offloaded to ...]`.

@@ -7629,11 +7629,13 @@ export class AgentManager {
 		}
 		const runtimeUsed = this.modelRuntime;
 		const model = this.modelOf(agent, live);
-		const core = this.coreExtension(agent, live, profile, roots);
+		const acpModel = String(model?.provider ?? "").startsWith(ACP_PREFIX);
+		const core = this.coreExtension(agent, live, profile, roots, acpModel);
 		const hasMcp = Object.keys(profile.mcp).length > 0;
 		// Families (src/catalogue.ts): one declared tool per group of tools.
 		const fam = short(live.trust) ? families({ servers: Object.entries(profile.mcp).map(([name, server]) => ({ name, namespace: mcpNamespace(name), kind: server.pine, about: server.description })), leaf: profile.leaf }) : undefined;
-		const extensionFactories: any[] = [...(fam ? [fam.extension] : []), ...(hasMcp ? [createCodemodeExtension(), createToolSearchExtension(), createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }), openUrl: () => {} } as any)] : []), core];
+		// ACP sessions normalize `deferred` MCP servers to `direct` family routers (bridge advertises `listChanged: false`), so omit `tool_search` there.
+		const extensionFactories: any[] = [...(fam ? [fam.extension] : []), ...(hasMcp ? [createCodemodeExtension(), ...(acpModel ? [] : [createToolSearchExtension()]), createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }), openUrl: () => {} } as any)] : []), core];
 		const excludeTools = BUILTIN_TOOLS.filter((t) => !profile.tools.includes(t));
 		const own = pineTools(this, agent, live, profile);
 		// A sub-agent is declared what its conversation is declared (steady()), so that the model server
@@ -8262,7 +8264,7 @@ export class AgentManager {
 		return run.slot.suspend(() => this.approvals.request(req, signal));
 	}
 
-	private coreExtension(agent: AgentConfig, live: Live, profile: Profile, roots: Roots) {
+	private coreExtension(agent: AgentConfig, live: Live, profile: Profile, roots: Roots, acp = false) {
 		const { cfg } = this;
 		const sandboxed = sandboxAvailable();
 		// The sandbox of a session: made anew for each command, because access granted to the session
@@ -8642,14 +8644,14 @@ export class AgentManager {
 					// what the agent's shell would not have (names only: values never go on a command line).
 					const unset = Object.keys(process.env).filter((k) => !(k in env) && /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)).flatMap((k) => ["-u", k]);
 					const argv = [bin("env"), ...unset, ...prefix, server.command, ...(server.args ?? [])];
-					pi.registerMcpServer(name, { ...toPiMcp(name, server), command: argv[0], args: argv.slice(1), env, cwd: roots.workspace });
+					pi.registerMcpServer(name, { ...toPiMcp(name, server, {}, { acp }), command: argv[0], args: argv.slice(1), env, cwd: roots.workspace });
 					continue;
 				}
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
 				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser")) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
-				pi.registerMcpServer(name, toPiMcp(name, server, extra));
+				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
 			if (profile.tools.includes("bash")) {

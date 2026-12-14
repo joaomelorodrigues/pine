@@ -482,7 +482,7 @@ interface Sess {
 	/** Bounded wait for a cancelled `session/prompt` RPC to settle so a hung harness cannot deadlock the next turn. */
 	cancelTimer?: NodeJS.Timeout;
 	/** Tool calls of the program's own it announced, with how many of pine's had been made by then. */
-	own: Map<string, { title: string; kind?: string; bridged: number; refused?: boolean }>;
+	own: Map<string, { title: string; kind?: string; bridged: number; refused?: boolean; rawInput?: unknown }>;
 	bridged: number;
 	model?: string;
 	effort?: string;
@@ -609,8 +609,8 @@ export class AcpHost {
 	private spawning = new Map<string, ChildProcess>();
 	private bySess = new Map<string, Sess>();
 	private byWord = new Map<string, Sess>();
-	/** The tools of a session that is being opened, by its word: what the bridge lists before the session is there. */
-	private early = new Map<string, Sess["tools"]>();
+	/** The tools (and harness id) of a session that is being opened, by its word: what the bridge lists before the session is there. */
+	private early = new Map<string, { harness: string; tools: Sess["tools"] }>();
 	/** The last usage limit each program reported, by its id. */
 	private limits = new Map<string, AcpLimit>();
 	/** Learned context windows by `harness:model` (`null` caches a miss), from `usage_update.size` and persisted session notes. */
@@ -765,7 +765,7 @@ export class AcpHost {
 		return [...this.procs.keys()];
 	}
 
-	/** Read-only folders inside an ACP program's home that this conversation may read (e.g. Antigravity's spilled large tool outputs). */
+	/** Read-only folders inside an ACP program's home that this conversation may read (e.g. Antigravity's spilled large tool outputs and lazy pine MCP schemas). */
 	readableDirs(piSessionId: string): string[] {
 		const sess = this.bySess.get(piSessionId);
 		if (!sess) return [];
@@ -774,7 +774,10 @@ export class AcpHost {
 			const own = realish(harnessHome(this.cfg.home, sess.harness));
 			// Native Antigravity CLI defaults its app-data dir to `.gemini/antigravity-cli/` when `--app-data-dir` is omitted.
 			return [...new Set([sess.harness, "antigravity-cli"])]
-				.map((dir) => acpSessionDir(own, [".gemini", dir, "brain", sess.id, ".system_generated"]))
+				.flatMap((dir) => [
+					acpSessionDir(own, [".gemini", dir, "brain", sess.id, ".system_generated"]),
+					acpSessionDir(own, [".gemini", dir, "mcp", "pine"]),
+				])
 				.filter((dir) => dir !== undefined);
 		}
 		return [];
@@ -887,7 +890,7 @@ export class AcpHost {
 			const word = crypto.randomBytes(18).toString("base64url");
 			// A program may connect to the bridge while it opens the session (Claude Code does, and lists the tools then):
 			// the door knows the word and the tools before session/new returns.
-			this.early.set(word, tools);
+			this.early.set(word, { harness: id, tools });
 			// Its own home, not the conversation's folder: its sandbox closes that, and a program that checks its folder (Claude Code)
 			// refuses one it cannot read. pine's tools work in the conversation's folder, and the note before each message names it.
 			let created: any;
@@ -1709,18 +1712,21 @@ export class AcpHost {
 			const options: any[] = Array.isArray(params?.options) ? params.options : [];
 			const kind = String(params?.toolCall?.kind ?? "");
 			const blockedBuiltin = ["execute", "fetch", "edit", "delete", "move"].includes(kind);
-			// A program that asks before it calls a tool of an MCP server (Antigravity: "pine_manual", "Run mcp_pine_manual") is let through when
-			// the tool is one of pine's and not a built-in exec/fetch/edit kind: the call comes to the bridge, and pine's gate decides it there.
+			const id = params?.toolCall?.toolCallId;
+			const announced = sess && typeof id === "string" && id ? sess.own.get(id) : undefined;
+			const rawInput = params?.toolCall?.rawInput ?? announced?.rawInput;
+			if (announced && announced.rawInput === undefined && params?.toolCall?.rawInput !== undefined) announced.rawInput = params.toolCall.rawInput;
+			// A program that asks before it calls a tool of an MCP server (Antigravity: "pine_manual", "Run mcp_pine_manual?",
+			// or lazy "call_mcp_tool" / "MCP Tool <tool>?" with ServerName: "pine") is let through when the tool is one of pine's
+			// and not a built-in exec/fetch/edit kind: the call comes to the bridge, and pine's gate decides it there.
 			// Never select `allow_always` — always grant one-shot `allow_once` only.
-			if (sess && !blockedBuiltin && pineTool(sess, params?.toolCall?.title)) {
+			if (sess && !blockedBuiltin && pineTool(sess, params?.toolCall?.title, rawInput)) {
 				const yes = options.find((o) => o?.kind === "allow_once");
 				return { outcome: yes ? { outcome: "selected", optionId: yes.optionId } : { outcome: "cancelled" } };
 			}
 			// Its own tools are off: whatever it asks to do itself, the answer is no.
 			const no = options.find((o) => o?.kind === "reject_once") ?? options.find((o) => o?.kind === "reject_always");
 			if (sess) {
-				const id = params?.toolCall?.toolCallId;
-				const announced = typeof id === "string" && id ? sess.own.get(id) : undefined;
 				if (announced) announced.refused = true;
 				this.noteOwn(sess, String(params?.toolCall?.title ?? "a tool of its own"), params?.toolCall?.kind, true);
 			}
@@ -1755,15 +1761,18 @@ export class AcpHost {
 				this.takeOptions(sess, u.configOptions);
 				break;
 			case "tool_call":
-				if (typeof u.toolCallId === "string") sess.own.set(u.toolCallId, { title: String(u.title ?? "a tool"), kind: u.kind, bridged: sess.bridged });
+				if (typeof u.toolCallId === "string") sess.own.set(u.toolCallId, { title: String(u.title ?? "a tool"), kind: u.kind, bridged: sess.bridged, ...(u.rawInput !== undefined ? { rawInput: u.rawInput } : {}) });
 				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status);
 				break;
 			case "tool_call_update":
-				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status);
-				else if (u.status === "in_progress" && typeof u.toolCallId === "string") {
+				if (typeof u.toolCallId === "string") {
 					const announced = sess.own.get(u.toolCallId);
-					if (announced) announced.refused = false;
+					if (announced) {
+						if (announced.rawInput === undefined && u.rawInput !== undefined) announced.rawInput = u.rawInput;
+						if (u.status === "in_progress") announced.refused = false;
+					}
 				}
+				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status);
 				break;
 			case "notice": {
 				// What the program says about itself, not to the owner: the log has it, the answer does not.
@@ -1785,7 +1794,7 @@ export class AcpHost {
 		// One of pine's tools that never reached the bridge (the step ended at another call, the program failed it on
 		// its side) ran nothing: it is no tool of its own. Built-in exec/fetch kinds cannot bypass tainting by title.
 		const riskyKind = ["execute", "fetch"].includes(String(t.kind));
-		if (sess.bridged === t.bridged && (riskyKind || !pineTool(sess, t.title))) this.noteOwn(sess, t.title, t.kind, false);
+		if (sess.bridged === t.bridged && (riskyKind || !pineTool(sess, t.title, t.rawInput))) this.noteOwn(sess, t.title, t.kind, false);
 	}
 
 	/**
@@ -1837,7 +1846,7 @@ export class AcpHost {
 	private serve(req: http.IncomingMessage, res: http.ServerResponse): void {
 		const m = /^\/mcp\/([\w-]+)$/.exec(req.url ?? "");
 		const early = m ? this.early.get(m[1]) : undefined;
-		const sess: Sess | undefined = m ? (this.byWord.get(m[1]) ?? (early ? ({ tools: early } as Sess) : undefined)) : undefined;
+		const sess: Sess | undefined = m ? (this.byWord.get(m[1]) ?? (early ? ({ harness: early.harness, tools: early.tools } as Sess) : undefined)) : undefined;
 		const word = m?.[1];
 		const auth = String(req.headers.authorization ?? "");
 		// A page in a browser names its origin; the program does not. Its word is in the address, and in the header where it sends one.
@@ -1885,7 +1894,7 @@ export class AcpHost {
 			case "ping":
 				return { result: {} };
 			case "tools/list":
-				return { result: { tools: sess.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: sanitizeAcpSchema({ type: "object", ...(t.parameters as object) }) })) } };
+				return { result: { tools: listAcpTools(sess.tools, sess.harness) } };
 			case "tools/call": {
 				const name = String(m.params?.name ?? "");
 				// Only what pi declared for this conversation: a session's tools are its registration (rule 4).
@@ -1931,13 +1940,15 @@ export class AcpHost {
  * does not know a key ignores it. These are Claude Agent's (`@agentclientprotocol/claude-agent-acp`): `disableBuiltInTools`,
  * and `claudeCode.options`, which it hands to Claude Code. `allowedTools` lets pine's tools through without Claude Code
  * asking pine about them: pine's gate decides each call when it runs it. `antigravity` is Google Antigravity's:
- * `enabledTools: []` turns every built-in tool of its own off, and `eagerMcpServers` declares pine's tools to the model
- * rather than behind its `call_mcp_tool`. docs/dev/acp.md, "What the real programs expect".
+ * `enabledTools: []` turns every built-in tool of its own off on legacy `.par` builds. Eager loading on
+ * Antigravity is managed per tool via `_meta["antigravity/alwaysLoad"]: true` in `listAcpTools()` within
+ * `ANTIGRAVITY_EAGER_BUDGET` instead of server-wide `eagerMcpServers`, which overflows Antigravity's
+ * customization budget and silently evicts the largest tools. docs/dev/acp.md, "What the real programs expect".
  */
 const PLAIN = {
 	_meta: {
 		disableBuiltInTools: true,
-		antigravity: { enabledTools: [], eagerMcpServers: ["pine"] },
+		antigravity: { enabledTools: [] },
 		claudeCode: {
 			options: {
 				tools: [],
@@ -2018,11 +2029,77 @@ export function harnessEnv(own: string, entry: AcpEntry): NodeJS.ProcessEnv {
 	return env;
 }
 
+/**
+ * Maximum JSON byte size of tools marked `_meta["antigravity/alwaysLoad"]: true` on Antigravity's
+ * `tools/list`. Antigravity enforces a shared ~20k-token (~55–64 KB) customization budget and silently
+ * evicts the largest eager tools when exceeded; keeping eager declarations within 30 KB leaves wide
+ * headroom while exposing overflow/heavy tools (`media`, `pine_agents`, large custom MCPs) lazily via
+ * `call_mcp_tool`.
+ */
+export const ANTIGRAVITY_EAGER_BUDGET = 30 * 1024;
+
+/** Eager priority order for Antigravity: everyday workspace, web, and orchestration tools stay eager; heavy/rare tools overflow to lazy. */
+const ANTIGRAVITY_EAGER_PRIORITY = [
+	"read", "bash", "edit", "write", "grep", "find", "ls",
+	"download", "manual", "question", "todo", "design", "open_file", "find_tools",
+	"mcp__web__search", "mcp__web__fetch",
+	"pine_list", "subagent", "delegate",
+	"pine_schedules", "pine_board", "pine_skills", "pine_mcp", "pine_extensions",
+	"pine_conversations", "pine_other", "pine_sources", "pine_settings", "pine_agents",
+];
+
+function antigravityEagerRank(name: string): number {
+	const idx = ANTIGRAVITY_EAGER_PRIORITY.indexOf(name);
+	if (idx >= 0) return idx;
+	if (name.startsWith("mcp__web__")) return ANTIGRAVITY_EAGER_PRIORITY.indexOf("mcp__web__fetch") + 0.5;
+	return ANTIGRAVITY_EAGER_PRIORITY.length + 1;
+}
+
+/** Format declared tools for ACP `tools/list`, attaching budgeted `antigravity/alwaysLoad` on Antigravity harnesses. */
+export function listAcpTools(
+	tools: readonly Tool[],
+	harness: string | undefined,
+	budget = ANTIGRAVITY_EAGER_BUDGET,
+): Array<{ name: string; description: string; inputSchema: unknown; _meta?: { "antigravity/alwaysLoad": true } }> {
+	const wire = tools.map((t) => ({
+		name: t.name,
+		description: t.description,
+		inputSchema: sanitizeAcpSchema({ type: "object", ...(t.parameters as object) }),
+	}));
+	if (!harness?.startsWith("antigravity")) return wire;
+	const order = wire.map((entry, index) => ({ entry, index, rank: antigravityEagerRank(entry.name) })).sort((a, b) => a.rank - b.rank || a.index - b.index);
+	const eager = new Set<number>();
+	let used = 0;
+	for (const { entry, index } of order) {
+		const size = Buffer.byteLength(JSON.stringify({ ...entry, _meta: { "antigravity/alwaysLoad": true } }), "utf8");
+		if (used + size <= budget) {
+			eager.add(index);
+			used += size;
+		}
+	}
+	return wire.map((entry, index) => (eager.has(index) ? { ...entry, _meta: { "antigravity/alwaysLoad": true as const } } : entry));
+}
+
+const PINE_TOOL_TITLE_RE = /^(?:mcp__pine__|(?:Run )?mcp_pine_|pine__|pine_|pine\.|pine\/|pine: ?)([A-Za-z0-9_.:-]+)\??$/;
+const PINE_SERVER_TITLE_RE = /^([A-Za-z0-9_.:-]+) \(pine MCP Server\)$/;
+const LAZY_CALL_RE = /^(?:Run )?call_mcp_tool\??$/;
+const MCP_TOOL_TITLE_RE = /^MCP Tool ([A-Za-z0-9_.:-]+)\??$/;
+
 /** Whether a tool call a program announced is one of pine's, by the names programs give an MCP server's tools. */
-function pineTool(sess: Sess, title: unknown): boolean {
+export function pineTool(sess: Pick<Sess, "tools">, title: unknown, rawInput?: unknown): boolean {
 	if (typeof title !== "string") return false;
-	const m = title.match(/^(?:mcp__pine__|(?:Run )?mcp_pine_|pine__|pine_|pine\.|pine\/|pine: ?)([A-Za-z0-9_-]+)$/) ?? title.match(/^([A-Za-z0-9_-]+) \(pine MCP Server\)$/);
-	return Boolean(m && sess.tools.some((t) => t.name === m[1]));
+	const has = (name: string) => sess.tools.some((t) => t.name === name);
+	const m = title.match(PINE_TOOL_TITLE_RE) ?? title.match(PINE_SERVER_TITLE_RE);
+	if (m) return has(m[1]);
+	const lazy = LAZY_CALL_RE.test(title);
+	const mcpTitle = title.match(MCP_TOOL_TITLE_RE);
+	if (lazy || mcpTitle) {
+		if (!isRecord(rawInput) || rawInput.ServerName !== "pine") return false;
+		if (mcpTitle && typeof rawInput.ToolName === "string" && rawInput.ToolName !== mcpTitle[1]) return false;
+		const named = typeof rawInput.ToolName === "string" ? rawInput.ToolName : mcpTitle?.[1];
+		return named ? has(named) : true;
+	}
+	return false;
 }
 
 /**
@@ -2064,11 +2141,12 @@ const SCHEMA_MAP_KEYS = new Set(["properties", "$defs", "definitions", "dependen
 const SCHEMA_DATA_KEYS = new Set(["enum", "const", "default", "examples"]);
 
 /**
- * Strip regex `pattern` and `patternProperties` keywords from a JSON Schema before advertising it over
- * ACP `tools/list`. Strict Go/RE2 validators (such as Antigravity's toolbox builder) reject the entire
- * toolbox if any single tool advertises an ECMAScript-only regex construct (lookaheads, `\uXXXX`,
- * backreferences, etc.), while pi still validates `tool.parameters` against the full original schema
- * when the tool is called.
+ * Sanitize a JSON Schema before advertising it over ACP `tools/list`:
+ * - Strip regex `pattern` and `patternProperties` keywords (strict Go/RE2 validators such as
+ *   Antigravity's toolbox builder reject the entire toolbox on ECMAScript-only regex constructs).
+ * - Collapse JSON Schema 2020-12 nullable arrays (`type: ["<T>", "null"]` -> `type: "<T>"`) and
+ *   strip `{ type: "null" }` branches from `anyOf`/`oneOf`.
+ * pi still validates `tool.parameters` against the full original schema when a tool is called.
  */
 export function sanitizeAcpSchema(schema: unknown): unknown {
 	if (Array.isArray(schema)) return schema.map(sanitizeAcpSchema);
@@ -2076,10 +2154,26 @@ export function sanitizeAcpSchema(schema: unknown): unknown {
 	const src = schema as Record<string, unknown>;
 	const out: Record<string, unknown> = {};
 	let droppedPatternProp = false;
+	const collapsed: Array<Record<string, unknown>> = [];
 	for (const [k, v] of Object.entries(src)) {
 		if (k === "pattern" && typeof v === "string") continue;
 		if (k === "patternProperties" && v && typeof v === "object" && !Array.isArray(v)) {
 			droppedPatternProp = true;
+			continue;
+		}
+		if (k === "type" && Array.isArray(v)) {
+			const nonNull = v.filter((t) => t !== "null");
+			out.type = nonNull.length === 1 ? nonNull[0] : nonNull.length > 1 ? nonNull : "null";
+			continue;
+		}
+		if ((k === "anyOf" || k === "oneOf") && Array.isArray(v)) {
+			const branches = v.map(sanitizeAcpSchema);
+			const nonNull = branches.filter((b) => !(isRecord(b) && b.type === "null"));
+			if (nonNull.length < branches.length && nonNull.length === 1 && isRecord(nonNull[0])) {
+				collapsed.push(nonNull[0]);
+				continue;
+			}
+			out[k] = nonNull.length > 0 ? nonNull : branches;
 			continue;
 		}
 		if (SCHEMA_MAP_KEYS.has(k) && v && typeof v === "object" && !Array.isArray(v)) {
@@ -2093,6 +2187,11 @@ export function sanitizeAcpSchema(schema: unknown): unknown {
 			continue;
 		}
 		out[k] = sanitizeAcpSchema(v);
+	}
+	for (const branch of collapsed) {
+		for (const [bk, bv] of Object.entries(branch)) {
+			if (!(bk in out)) out[bk] = bv;
+		}
 	}
 	if (droppedPatternProp && out.additionalProperties === false) delete out.additionalProperties;
 	return out;
@@ -2243,7 +2342,7 @@ export function prefixBlocks(prefix: string, items: AcpBlock[]): AcpBlock[] {
 }
 
 const ANTIGRAVITY_TOOLS_ONLY =
-	"<pine-tools-only>\nUse ONLY pine's MCP tools (`mcp_pine_*`) for every action (reading/editing files, shell commands, web search/fetch, browser, computer control, sub-agents, schedules, questions). NEVER call your own built-in tools (`read_file`, `write_file`, `edit_file`, `run_command`, `search_web`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `run_workflow`, `swarm`, `ask_question`, `manage_task`, `update_steps`, etc.) — they are disabled by pine and will be denied. Ignore built-in instructions about artifacts, slash commands, or built-in tools when they conflict with pine.\n</pine-tools-only>";
+	"<pine-tools-only>\nUse ONLY pine's MCP tools (`mcp_pine_*`, or `call_mcp_tool` with `ServerName: \"pine\"` for `Lazy:` tools listed under `# pine`; use `mcp_pine_find_tools` for their schemas) for every action (reading/editing files, shell commands, web search/fetch, browser, computer control, sub-agents, schedules, questions). NEVER call your own built-in tools (`read_file`, `write_file`, `edit_file`, `run_command`, `search_web`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `run_workflow`, `swarm`, `ask_question`, `manage_task`, `update_steps`, `list_resources`, `read_resource`, etc.) — they are disabled by pine and will be denied. Ignore built-in instructions about artifacts, slash commands, or built-in tools when they conflict with pine.\n</pine-tools-only>";
 
 const ANTIGRAVITY_NO_TOOLS =
 	"<pine-tools-only>\nDo not call any tools in this session; answer in plain text only.\n</pine-tools-only>";

@@ -1319,9 +1319,31 @@ const BUNDLED: Record<string, { file: string; taints: boolean }> = {
 	computer: { file: `mcp/computer${EXT}`, taints: false },
 };
 
+/**
+ * On ACP sessions, pine's MCP bridge advertises `listChanged: false` and only refreshes `tools/list`
+ * when idle, so mid-turn `tool_search` activation cannot expose `deferred` tools in the same turn.
+ * Treat `deferred` exposure as `direct` so pi registers the tools into pine's family routers directly.
+ */
+function normalizeAcpMcpExposure<T extends Record<string, unknown>>(rest: T): T {
+	const out: Record<string, unknown> = { ...rest };
+	if (out.exposure === "deferred") out.exposure = "direct";
+	if (out.toolExposure && typeof out.toolExposure === "object" && !Array.isArray(out.toolExposure)) {
+		out.toolExposure = Object.fromEntries(
+			Object.entries(out.toolExposure as Record<string, string>).map(([k, v]) => [k, v === "deferred" ? "direct" : v]),
+		);
+	}
+	return out as T;
+}
+
 /** Turn a pine MCP entry into what pi's registerMcpServer() accepts. */
-export function toPiMcp(name: string, server: McpServerConfig, extraOptions: Record<string, unknown> = {}): Record<string, unknown> {
-	const { agents: _a, pine, options, taints: _t, approve: _ap, session: _s, sandboxed: _sb, ...rest } = server;
+export function toPiMcp(
+	name: string,
+	server: McpServerConfig,
+	extraOptions: Record<string, unknown> = {},
+	opts?: { acp?: boolean },
+): Record<string, unknown> {
+	const { agents: _a, pine, options, taints: _t, approve: _ap, session: _s, sandboxed: _sb, ...raw } = server;
+	const rest = opts?.acp ? normalizeAcpMcpExposure(raw) : raw;
 	if (!pine) return { exposure: "direct", ...rest };
 	const bundled = Object.hasOwn(BUNDLED, pine) ? BUNDLED[pine] : undefined;
 	if (!bundled) throw new Error(`mcp.${name}: unknown bundled server "${pine}" (have: ${Object.keys(BUNDLED).join(", ")})`);
