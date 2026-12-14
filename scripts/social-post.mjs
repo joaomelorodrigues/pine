@@ -6,7 +6,7 @@
 //
 // Usage:
 //   node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]
-//   node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--exclude abernier]
+//   node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv] [--exclude abernier]
 //   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--keep-compiled out.mp4]
 //   node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]
 //   node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]
@@ -864,15 +864,103 @@ async function replyOnX(replyToId, text, { env, dryRun }) {
 	return { ok: true, id, replyToId, url: `https://x.com/i/status/${id}` };
 }
 
+const DEFAULT_CONTRIBUTOR_CSV_HEADERS = ["github", "name", "x", "linkedin", "first_seen_release", "notes"];
+const NO_ACCOUNT_SENTINELS = new Set(["-", "none", "n/a", "na"]);
+
+function isNoAccount(value) {
+	return typeof value === "string" && NO_ACCOUNT_SENTINELS.has(value.trim().toLowerCase());
+}
+
+function normalizeXHandle(value) {
+	const trimmed = String(value ?? "").trim();
+	if (!trimmed) return null;
+	if (isNoAccount(trimmed)) return "-";
+	return `@${trimmed.replace(/^@+/, "")}`;
+}
+
+function parseCsvLine(line) {
+	const fields = [];
+	let cur = "";
+	let inQuotes = false;
+	for (let i = 0; i < line.length; i++) {
+		const ch = line[i];
+		if (inQuotes) {
+			if (ch === '"' && line[i + 1] === '"') {
+				cur += '"';
+				i++;
+			} else if (ch === '"') {
+				inQuotes = false;
+			} else {
+				cur += ch;
+			}
+		} else if (ch === '"') {
+			inQuotes = true;
+		} else if (ch === ",") {
+			fields.push(cur);
+			cur = "";
+		} else {
+			cur += ch;
+		}
+	}
+	fields.push(cur);
+	return fields;
+}
+
+function formatCsvCell(value) {
+	const s = String(value ?? "");
+	return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function loadContributorsCsv(csvPath) {
+	if (!csvPath || !fs.existsSync(csvPath)) {
+		return { headers: [...DEFAULT_CONTRIBUTOR_CSV_HEADERS], rows: [] };
+	}
+	const raw = fs.readFileSync(csvPath, "utf8");
+	const lines = raw.split(/\r?\n/).filter((l) => l.length > 0);
+	if (lines.length === 0) {
+		return { headers: [...DEFAULT_CONTRIBUTOR_CSV_HEADERS], rows: [] };
+	}
+	const headers = parseCsvLine(lines[0]).map((h) => h.trim());
+	for (const req of DEFAULT_CONTRIBUTOR_CSV_HEADERS) {
+		if (!headers.includes(req)) headers.push(req);
+	}
+	const rows = [];
+	for (const line of lines.slice(1)) {
+		const cells = parseCsvLine(line);
+		const row = {};
+		for (let i = 0; i < headers.length; i++) {
+			row[headers[i]] = (cells[i] ?? "").trim();
+		}
+		if (row.github) rows.push(row);
+	}
+	return { headers, rows };
+}
+
+function saveContributorsCsv(csvPath, data) {
+	fs.mkdirSync(path.dirname(path.resolve(csvPath)), { recursive: true });
+	const lines = [
+		data.headers.map(formatCsvCell).join(","),
+		...data.rows.map((row) => data.headers.map((h) => formatCsvCell(row[h] ?? "")).join(",")),
+	];
+	const tmp = `${csvPath}.tmp.${process.pid}`;
+	fs.writeFileSync(tmp, `${lines.join("\n")}\n`, "utf8");
+	fs.renameSync(tmp, csvPath);
+}
+
 /**
  * Resolves unique external contributors from a release's changelog (`by @login in .../pull/N`),
- * deduplicating multi-PR authors into `mentionIn: "first-post"` vs `"pr-reply"`, and looking up
- * X/LinkedIn handles from GitHub user profiles + social_accounts (cached in state.contributors).
- * Never blocks when a handle cannot be resolved.
+ * deduplicating multi-PR authors into `mentionIn: "first-post"` vs `"pr-reply"`, and merging
+ * human-maintained `contributors.csv` overrides (priority), `state.contributors` cache, and
+ * GitHub user profiles + social_accounts.
+ * Marks contributors with no resolved X handle (and not explicitly marked `-`/`none`) in
+ * `unresolvedX` so callers can ask the owner before posting.
  * @param {string} tag
- * @param {{ repo?: string; statePath?: string | null; exclude?: string[] }} [opts]
+ * @param {{ repo?: string; statePath?: string | null; csvPath?: string | null; exclude?: string[] }} [opts]
  */
-function resolveReleaseContributors(tag, { repo: repoArg, statePath = null, exclude = ["abernier"] } = {}) {
+function resolveReleaseContributors(
+	tag,
+	{ repo: repoArg, statePath = null, csvPath = null, exclude = ["abernier"] } = {},
+) {
 	const repo = repoArg || repoSlugOf();
 	const raw = execFileSync(
 		"gh",
@@ -899,10 +987,21 @@ function resolveReleaseContributors(tag, { repo: repoArg, statePath = null, excl
 	if (!state.contributors || typeof state.contributors !== "object") state.contributors = {};
 	let stateDirty = false;
 
+	const csvData = csvPath ? loadContributorsCsv(csvPath) : null;
+	let csvDirty = false;
+	const csvByLogin = new Map();
+	if (csvData) {
+		for (const row of csvData.rows) {
+			csvByLogin.set(row.github.toLowerCase(), row);
+		}
+	}
+
 	const contributors = [];
 	const unresolved = [];
+	const unresolvedX = [];
 	for (const [login, prNumbers] of byAuthor.entries()) {
-		let cached = state.contributors[login];
+		let csvRow = csvByLogin.get(login.toLowerCase()) || null;
+		let cached = state.contributors[login] || null;
 		if (!cached) {
 			let xHandle = null;
 			let linkedin = null;
@@ -910,10 +1009,10 @@ function resolveReleaseContributors(tag, { repo: repoArg, statePath = null, excl
 			try {
 				const u = JSON.parse(execFileSync("gh", ["api", `/users/${login}`], { encoding: "utf8" }));
 				if (u.name && u.name !== "—") name = u.name;
-				if (u.twitter_username) xHandle = `@${String(u.twitter_username).replace(/^@/, "")}`;
+				if (u.twitter_username) xHandle = normalizeXHandle(u.twitter_username);
 				if (typeof u.blog === "string" && /linkedin\.com\/in\//i.test(u.blog)) linkedin = u.blog;
 			} catch {
-				// Non-blocking: ignore GitHub lookup failure
+				// Ignore GitHub lookup failure
 			}
 			try {
 				const socials = JSON.parse(
@@ -923,7 +1022,7 @@ function resolveReleaseContributors(tag, { repo: repoArg, statePath = null, excl
 					for (const s of socials) {
 						if (!xHandle && s.provider === "twitter" && s.url) {
 							const handle = String(s.url).replace(/\/+$/, "").split("/").pop();
-							if (handle) xHandle = `@${handle.replace(/^@/, "")}`;
+							if (handle) xHandle = normalizeXHandle(handle);
 						}
 						if (!linkedin && s.provider === "linkedin" && s.url) {
 							linkedin = String(s.url);
@@ -931,29 +1030,99 @@ function resolveReleaseContributors(tag, { repo: repoArg, statePath = null, excl
 					}
 				}
 			} catch {
-				// Non-blocking
+				// Ignore GitHub social_accounts lookup failure
 			}
 			cached = { x: xHandle, linkedin, name };
 			state.contributors[login] = cached;
 			stateDirty = true;
 		}
+
+		// Merge priority: contributors.csv (manual truth) > state.contributors > GitHub discovery.
+		const csvX = csvRow ? normalizeXHandle(csvRow.x) : null;
+		const csvLinkedin = csvRow && csvRow.linkedin ? (isNoAccount(csvRow.linkedin) ? "-" : csvRow.linkedin) : null;
+		const csvName = csvRow && csvRow.name ? csvRow.name : null;
+
+		const mergedRawX = csvX ?? (cached.x ? normalizeXHandle(cached.x) : null);
+		const mergedRawLinkedin = csvLinkedin ?? (cached.linkedin ? (isNoAccount(cached.linkedin) ? "-" : cached.linkedin) : null);
+		const mergedName = csvName ?? cached.name ?? null;
+
+		if (
+			cached.x !== mergedRawX ||
+			cached.linkedin !== mergedRawLinkedin ||
+			cached.name !== mergedName
+		) {
+			state.contributors[login] = { x: mergedRawX, linkedin: mergedRawLinkedin, name: mergedName };
+			stateDirty = true;
+		}
+
+		if (csvData) {
+			if (!csvRow) {
+				csvRow = {
+					github: login,
+					name: mergedName || "",
+					x: mergedRawX || "",
+					linkedin: mergedRawLinkedin || "",
+					first_seen_release: rel.tagName,
+					notes: "",
+				};
+				csvData.rows.push(csvRow);
+				csvByLogin.set(login.toLowerCase(), csvRow);
+				csvDirty = true;
+			} else {
+				// Never overwrite non-empty human-maintained cells in contributors.csv.
+				if (!csvRow.name && mergedName) {
+					csvRow.name = mergedName;
+					csvDirty = true;
+				}
+				if (!csvRow.x && mergedRawX) {
+					csvRow.x = mergedRawX;
+					csvDirty = true;
+				}
+				if (!csvRow.linkedin && mergedRawLinkedin) {
+					csvRow.linkedin = mergedRawLinkedin;
+					csvDirty = true;
+				}
+				if (!csvRow.first_seen_release) {
+					csvRow.first_seen_release = rel.tagName;
+					csvDirty = true;
+				}
+			}
+		}
+
+		const xStatus = mergedRawX === "-" ? "none" : mergedRawX ? "resolved" : "unknown";
+		const linkedinStatus = mergedRawLinkedin === "-" ? "none" : mergedRawLinkedin ? "resolved" : "unknown";
 		const entry = {
 			github: login,
 			prNumbers,
 			prCount: prNumbers.length,
 			mentionIn: prNumbers.length > 1 ? "first-post" : "pr-reply",
-			x: cached.x || null,
-			linkedin: cached.linkedin || null,
-			name: cached.name || null,
+			x: xStatus === "resolved" ? mergedRawX : null,
+			xStatus,
+			linkedin: linkedinStatus === "resolved" ? mergedRawLinkedin : null,
+			linkedinStatus,
+			name: mergedName,
 		};
 		contributors.push(entry);
-		if (!entry.x || !entry.linkedin) {
-			unresolved.push({ github: login, missingX: !entry.x, missingLinkedin: !entry.linkedin });
+		if (xStatus === "unknown" || linkedinStatus === "unknown") {
+			unresolved.push({
+				github: login,
+				missingX: xStatus === "unknown",
+				missingLinkedin: linkedinStatus === "unknown",
+			});
+		}
+		if (xStatus === "unknown") {
+			unresolvedX.push({
+				github: login,
+				name: mergedName,
+				prNumbers,
+				prCount: prNumbers.length,
+			});
 		}
 	}
 
 	if (stateDirty && statePath) saveState(statePath, state);
-	return { releaseTag: rel.tagName, releaseUrl: rel.url, contributors, unresolved };
+	if (csvDirty && csvPath && csvData) saveContributorsCsv(csvPath, csvData);
+	return { releaseTag: rel.tagName, releaseUrl: rel.url, contributors, unresolved, unresolvedX };
 }
 
 function argValue(args, flag) {
@@ -977,9 +1146,10 @@ async function main() {
 		if (!tag) throw new Error("--contributors requires --tag <vX.Y.Z>");
 		const repo = argValue(args, "--repo") || undefined;
 		const statePath = argValue(args, "--state");
+		const csvPath = argValue(args, "--contributors-csv");
 		const excludeArg = argValue(args, "--exclude");
 		const exclude = excludeArg ? excludeArg.split(",").map((s) => s.trim()).filter(Boolean) : ["abernier"];
-		const info = resolveReleaseContributors(tag, { repo, statePath, exclude });
+		const info = resolveReleaseContributors(tag, { repo, statePath, csvPath, exclude });
 		console.log(JSON.stringify(info, null, 2));
 		return;
 	}
@@ -1032,7 +1202,7 @@ async function main() {
 		console.error(
 			"Usage:\n" +
 				"  node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]\n" +
-				"  node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json]\n" +
+				"  node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv]\n" +
 				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--dry-run] [--keep-compiled out.mp4]\n" +
 				"  node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]\n" +
 				"  node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]\n" +
@@ -1166,7 +1336,11 @@ async function main() {
 	}
 }
 
-const isEntry = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+export { loadContributorsCsv, resolveReleaseContributors, saveContributorsCsv };
+
+const isEntry =
+	Boolean(process.argv[1]) &&
+	pathToFileURL(fs.realpathSync(path.resolve(process.argv[1]))).href === import.meta.url;
 if (isEntry) {
 	main().catch((err) => {
 		console.error(err instanceof Error ? err.message : String(err));
