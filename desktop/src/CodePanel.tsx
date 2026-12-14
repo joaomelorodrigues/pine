@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { DiffBlock } from "@/components/diff-block";
 import { Printed } from "@/components/printed";
@@ -40,6 +40,8 @@ import { DesignPanel } from "./Design.tsx";
 import { Pulse } from "@/components/pulse";
 import { FileIcon as FileKind } from "@/components/file-icon";
 import { downloadFromView, SHOW_IN, useFileActions } from "./FileActions.tsx";
+import type { ShareAnchor } from "./bridge.ts";
+import { anchorOf, canShareFiles, shareIcon, shareWorkspacePaths } from "./share.ts";
 import { Skeleton } from "@/components/ui/skeleton";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -593,6 +595,8 @@ export interface FileSource {
 	root?: string;
 	/** Download this file when viewing a remote environment (replaces Show in Finder). */
 	download?: (file: string) => Promise<boolean>;
+	/** Share this file through the device's native share sheet. */
+	share?: (file: string, anchor?: ShareAnchor) => Promise<void>;
 	/** Counts up when the files may have changed: the file is read again. */
 	tick: number;
 	/** After a save: whatever else shows the place reads it again. */
@@ -616,6 +620,9 @@ const conversationFiles = (tab: Tab): FileSource => ({
 	where: { agent: tab.agent, session: tab.session },
 	root: tab.folder ?? tab.workspace,
 	download: (file) => downloadFromView(`/agents/${encodeURIComponent(tab.agent)}/view/download`, { session: tab.session, paths: [file] }, file.slice(file.lastIndexOf("/") + 1)),
+	share: async (file, anchor) => {
+		await shareWorkspacePaths(tab, [file], () => false, tab.folder ?? tab.workspace, anchor);
+	},
 	tick: tab.codeTick,
 	saved: () => (tab.codeTick++, tab.touch()),
 });
@@ -643,6 +650,9 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	const setBase = (base?: string) => edit({ base });
 	const [saving, setSaving] = useState(false);
 	const [downloading, setDownloading] = useState(false);
+	const [sharing, setSharing] = useState(false);
+	const shareBtnRef = useRef<HTMLButtonElement>(null);
+	const binaryShareBtnRef = useRef<HTMLButtonElement>(null);
 	const markdownFile = isMarkdownFile(file);
 	const localMode = useState<MarkdownMode>("preview");
 	const [mode, setMode] = markdownMode ?? localMode;
@@ -683,6 +693,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	const root = source.root;
 	const local = store.local && !store.remote;
 	const canDownload = !local && Boolean(source.download) && typeof bridge.download === "function" && !disk.data?.secret;
+	const canShare = Boolean(source.share) && canShareFiles() && !disk.data?.secret;
 	const doDownload = async () => {
 		if (!source.download || downloading) return;
 		setDownloading(true);
@@ -692,6 +703,16 @@ export function FileView({ source, at, file, close, markdownMode }: {
 			setDownloading(false);
 		}
 	};
+	const doShare = async (anchor?: ShareAnchor) => {
+		if (!source.share || sharing) return;
+		setSharing(true);
+		try {
+			await source.share(file, anchor);
+		} finally {
+			setSharing(false);
+		}
+	};
+	const ShareGlyph = shareIcon();
 	const currentText = dirty ? draft! : (base ?? text ?? "");
 	const previewMarkdown = Boolean(shown && markdownFile && mode === "preview");
 	return (
@@ -705,7 +726,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 				{disk.data?.truncated ? <Badge variant="secondary">too large to edit</Badge> : null}
 				{locked && shown ? <HoverTooltip><TooltipTrigger render={<Badge variant="secondary" data-locked={locked} />}>read-only</TooltipTrigger><TooltipContent>{LOCKED[locked]}</TooltipContent></HoverTooltip> : null}
 				{kind && disk.data ? <Badge variant="secondary">{size(disk.data.size)}</Badge> : null}
-				{(shown && (markdownFile || !locked)) || (root && local) || canDownload ? (
+				{(shown && (markdownFile || !locked)) || (root && local) || canDownload || canShare ? (
 					<div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
 						{shown && markdownFile ? (
 							<ToggleGroup aria-label="Markdown view" variant="outline" size="sm" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as MarkdownMode)}>
@@ -715,6 +736,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 						) : null}
 						{root && local ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
 						{canDownload ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="download" disabled={downloading} onClick={() => void doDownload()} aria-label="Download"><DownloadIcon /></Button>} /><TooltipContent>Download</TooltipContent></HoverTooltip> : null}
+						{canShare ? <HoverTooltip><TooltipTrigger render={<Button ref={shareBtnRef} variant="ghost" size="icon-xs" data-action="share" disabled={sharing} onClick={() => void doShare(anchorOf(shareBtnRef.current))} aria-label="Share"><ShareGlyph /></Button>} /><TooltipContent>Share</TooltipContent></HoverTooltip> : null}
 						{!shown || locked ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving || disk.data?.truncated} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
 					</div>
 				) : null}
@@ -755,12 +777,20 @@ export function FileView({ source, at, file, close, markdownMode }: {
 				) : (
 					<Empty>
 						<EmptyHeader><EmptyMedia variant="icon"><FileIcon /></EmptyMedia><EmptyTitle>A binary file</EmptyTitle><EmptyDescription>{size(disk.data.size)}. It is not shown as text.</EmptyDescription></EmptyHeader>
-						{canDownload ? (
-							<EmptyContent>
-								<Button variant="outline" size="sm" data-action="download-binary" disabled={downloading} onClick={() => void doDownload()}>
-									<DownloadIcon data-icon="inline-start" />
-									Download
-								</Button>
+						{canDownload || canShare ? (
+							<EmptyContent className="flex-row flex-wrap justify-center gap-2">
+								{canDownload ? (
+									<Button variant="outline" size="sm" data-action="download-binary" disabled={downloading} onClick={() => void doDownload()}>
+										<DownloadIcon data-icon="inline-start" />
+										Download
+									</Button>
+								) : null}
+								{canShare ? (
+									<Button ref={binaryShareBtnRef} variant="outline" size="sm" data-action="share-binary" disabled={sharing} onClick={() => void doShare(anchorOf(binaryShareBtnRef.current))}>
+										<ShareGlyph data-icon="inline-start" />
+										Share
+									</Button>
+								) : null}
 							</EmptyContent>
 						) : null}
 					</Empty>

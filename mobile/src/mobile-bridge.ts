@@ -3,7 +3,8 @@
 // the main process does. The phone has no pine of its own (`local: false`), so the page offers only
 // other machines. What only the desktop app can do refuses or does nothing, as the preview's
 // stand-in does (desktop/src/preview-bridge.ts).
-import type { AppState, IncomingShare, PageBridge, Prefs, SharedFile, ShareTarget } from "../../desktop/src/bridge.ts";
+import { cleanShareFileName, validateSharePayload } from "../../desktop/electron/share.ts";
+import type { AppState, IncomingShare, OutgoingShare, PageBridge, Prefs, SharedFile, ShareOutcome, ShareTarget } from "../../desktop/src/bridge.ts";
 import { isPaired, MACHINE_ID, type NearbyComputer, type NearbyFound, readPairLink } from "../../desktop/src/machines.ts";
 import { cleanLook, type Look } from "../../desktop/src/theme.ts";
 import { ORIGINS, type PagePrefs, type PinePlugin, type Platform } from "./plugin.ts";
@@ -179,7 +180,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 			canNearby = s.canPairNearby === true;
 			bars(prefs.look);
 			const state = s.state.status === "starting" && !s.state.host && !s.state.pairing && prefs.use ? { status: "starting" as const, host: prefs.use } : s.state;
-			return { state, connected: s.connected, home: state.status === "ready" ? state.home : undefined, prefs: { ...prefs }, platform, focused: true, updates: false, versions: { app: s.version, electron: "none" }, local: false, canPair: s.canPair === true };
+			return { state, connected: s.connected, home: state.status === "ready" ? state.home : undefined, prefs: { ...prefs }, platform, focused: true, updates: false, versions: { app: s.version, electron: "none" }, local: false, canPair: s.canPair === true, share: { files: true } };
 		}),
 		// As Electron's `send`, nothing to wait for: a plugin that cannot start says so as a connection that failed.
 		ready: () =>
@@ -277,7 +278,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		},
 		deviceKey: async () => {
 			const { key } = await plugin.publicKey();
-			return { key, copy: () => plugin.copy({ text: key }), share: () => plugin.share({ title: "This phone's SSH key", text: key }) };
+			return { key, copy: () => plugin.copy({ text: key }), share: async () => { await plugin.share({ title: "This phone's SSH key", text: key }); } };
 		},
 		// Only an address of the web, as main.ts's openOutside: the plugin checks it again.
 		open: async (url: string) => {
@@ -291,6 +292,33 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		copyImage: async (png: Uint8Array) => {
 			if (!png.byteLength || png.byteLength > MAX_CLIPBOARD_IMAGE) throw new Error("not an image");
 			await plugin.copyImage({ base64: toBase64(png) });
+		},
+		share: async (raw: OutgoingShare): Promise<ShareOutcome> => {
+			const payload = validateSharePayload(raw);
+			const files: Array<{ name: string; mime: string; base64: string }> = [];
+			if (payload.files?.length) {
+				for (const f of payload.files) {
+					files.push({ name: cleanShareFileName(f.name), mime: f.mime, base64: toBase64(f.data) });
+				}
+			}
+			if (payload.download) {
+				const res = await plugin.call({ method: "POST", url: payload.download.url, body: payload.download.body });
+				if (!res.ok) {
+					const msg = typeof (res.data as { error?: unknown } | undefined)?.error === "string" ? (res.data as { error: string }).error : `Download failed (${res.status}).`;
+					throw new Error(msg);
+				}
+				const d = res.data as { base64?: string; mime?: string } | undefined;
+				if (typeof d?.base64 !== "string") throw new Error("Could not read file to share.");
+				files.push({ name: cleanShareFileName(payload.download.name), mime: payload.download.mime || d.mime || "application/octet-stream", base64: d.base64 });
+			}
+			const result = await plugin.share({
+				...(payload.title ? { title: payload.title } : {}),
+				...(payload.text ? { text: payload.text } : {}),
+				...(payload.url ? { url: payload.url } : {}),
+				...(files.length ? { files } : {}),
+				...(payload.anchor ? { anchor: payload.anchor } : {}),
+			});
+			return result && result.completed === false ? "dismissed" : "shared";
 		},
 		reveal: async () => {},
 		notify: async () => {},

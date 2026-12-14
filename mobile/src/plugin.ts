@@ -96,8 +96,14 @@ export interface PinePlugin {
 	savePrefs(options: { prefs: PagePrefs }): Promise<void>;
 	/** Open an address in the phone's browser. The bridge sends only http(s); the plugin checks it again. */
 	openExternal(options: { url: string }): Promise<void>;
-	/** Hand a text to the system's share sheet (a conversation exported, the phone's key). Resolves once the sheet is shown. */
-	share(options: { title: string; text: string }): Promise<void>;
+	/** Hand text, a checked http(s) URL, or files to the system's share sheet (Android ACTION_SEND / iOS UIActivityViewController). */
+	share(options: {
+		title?: string;
+		text?: string;
+		url?: string;
+		files?: Array<{ name: string; mime: string; base64: string }>;
+		anchor?: { x: number; y: number; width: number; height: number };
+	}): Promise<{ completed?: boolean } | void>;
 	/** Put a text on the phone's clipboard (the phone's key). */
 	copy(options: { text: string }): Promise<void>;
 	/** Put a PNG image (base64 bytes) on the phone's clipboard (FileProvider URI on Android, UIPasteboard on iOS). */

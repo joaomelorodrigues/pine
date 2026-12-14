@@ -58,6 +58,7 @@ import { api, bytesOf, media } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { mediaKind, store } from "./model.ts";
 import { SHELLS } from "./runnable.ts";
+import { canShareText, shareUrl } from "./share.ts";
 import { baseName, errText, localAddress, short, splitLinks } from "./text.ts";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
@@ -183,10 +184,12 @@ async function linkMenu(url: string, where: Where | undefined): Promise<void> {
 		{ id: "outside", label: "Open in Your Browser" },
 		{ id: "sep", label: "", separator: true },
 		{ id: "copy", label: "Copy Address" },
+		...(canShareText() ? [{ id: "share", label: "Share Link…" }] : []),
 	]);
 	if (picked === "pine" && where) store.openLink(where.agent, where.session, url, "inPine");
 	else if (picked === "outside") void bridge.open(url);
 	else if (picked === "copy") void navigator.clipboard.writeText(url).then(() => store.flash("Copied the address."), () => store.flash("Could not copy the address.", "warn"));
+	else if (picked === "share") void shareUrl(url);
 }
 
 // Even a picture inside emphasis can turn into a button, a player or a retry action.
@@ -577,12 +580,12 @@ const AnswerCode = memo(function AnswerCode({ code, language, file, incomplete: 
 	const incomplete = incompleteProp ?? ctxIncomplete;
 	if (language === "diff" || language === "patch") return <DiffBlock text={code} language={language} file={file} />;
 	if (isMermaidLanguage(language)) {
-		const { onCopy, onAttach } = lightboxActions("", where);
-		return <MermaidBlock code={code} language={language} file={file} incomplete={incomplete} onCopy={onCopy} onAttach={onAttach} />;
+		const { onCopy, onShare, onAttach } = lightboxActions("", where);
+		return <MermaidBlock code={code} language={language} file={file} incomplete={incomplete} onCopy={onCopy} onShare={onShare} onAttach={onAttach} />;
 	}
 	if ((language === "" || language === "flowchart") && looksLikeMermaid(code)) {
-		const { onCopy, onAttach } = lightboxActions("", where);
-		return <MermaidBlock code={code} language="mermaid" file={file} incomplete={incomplete} onCopy={onCopy} onAttach={onAttach} fallback={<HighlightedCode code={code} language={language} file={file} incomplete={incomplete} />} />;
+		const { onCopy, onShare, onAttach } = lightboxActions("", where);
+		return <MermaidBlock code={code} language="mermaid" file={file} incomplete={incomplete} onCopy={onCopy} onShare={onShare} onAttach={onAttach} fallback={<HighlightedCode code={code} language={language} file={file} incomplete={incomplete} />} />;
 	}
 	if (canPreviewMarkdown(language, depth)) {
 		return <AnswerMarkdown code={code} language={language} file={file} incomplete={incomplete} />;

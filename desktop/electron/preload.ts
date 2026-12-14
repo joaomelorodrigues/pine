@@ -3,6 +3,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { AccessChange, AccessState } from "./access/control.ts";
 import type { NotifyOptions } from "./notifications.ts";
+import type { OutgoingShare, ShareOutcome } from "./share.ts";
 import type { LocalDaemon } from "./service.ts";
 import type { NewWindowOptions, TabDrag, TabDragEnd, WindowLayout } from "./window-layout.ts";
 
@@ -64,6 +65,8 @@ const bridge = {
 	saveText: (name: string, text: string) => ipcRenderer.invoke("pine:save-text", name, text),
 	/** Downloads a file or ZIP archive from an allowed daemon download endpoint to a path the owner picks. */
 	download: (url: string, body: unknown, suggestedName?: string) => ipcRenderer.invoke("pine:download", url, body, suggestedName) as Promise<string | undefined>,
+	/** Hands text, a checked http(s) URL, or files to the OS native share sheet (macOS ShareMenu). */
+	share: (item: OutgoingShare) => ipcRenderer.invoke("pine:share", item) as Promise<ShareOutcome>,
 	open: (url: string) => ipcRenderer.invoke("pine:open", url),
 	reveal: (file: string) => ipcRenderer.invoke("pine:reveal", file),
 	notify: (title: string, body: string, tab?: string, options?: NotifyOptions) => ipcRenderer.invoke("pine:notify", title, body, tab, options),

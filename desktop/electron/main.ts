@@ -1,9 +1,10 @@
 // The app's main process. It owns three things the page must not: the daemon's token, the
 // operating system (windows, menus, dialogs, notifications), and the child that is the daemon
 // when this app had to start one. The page gets a narrow bridge (preload.ts) and nothing else.
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, Tray } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, ShareMenu, shell, Tray } from "electron";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -20,6 +21,7 @@ import { fileClipboardEntries } from "./clipboard-file.ts";
 import { type Command, install, look, remove, said } from "./command.ts";
 import { callDaemon, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
 import { NotificationCenter, type NotifyOptions } from "./notifications.ts";
+import { cleanShareFileName, MAX_SHARE_TOTAL_BYTES, type ShareOutcome, validateSharePayload } from "./share.ts";
 import { droppedHosts, notePrefs, readPrefsFile, setAside, writePrefsFile } from "./prefs-file.ts";
 import { connect, connectSsh, expandHomePath, findPine, hostOf, type Launch, listLocalDaemons, type LocalDaemon, loginEnv, onPath, pineRoot, pineVersion, readHosts, runPine, samePath, type Service, ServiceError } from "./service.ts";
 import { localHomeLabel, localHomeOf } from "../src/machines.ts";
@@ -1704,6 +1706,7 @@ function wire(): void {
 			initialTab,
 			initialDraft,
 			openHosts: openHostsList(),
+			...(isMac ? { share: { files: true } } : {}),
 		};
 	});
 	handle("pine:call", async (w, method: string, url: string, body?: unknown) => {
@@ -2195,6 +2198,129 @@ function wire(): void {
 		for (const [type, bytes] of Object.entries(entries)) item[type] = new Blob([bytes]);
 		await clipboard.write([new ClipboardItem(item)]);
 	});
+	// Native OS share sheet (macOS ShareMenu / NSSharingServicePicker: AirDrop, Messages, Mail, Notes, etc.).
+	handle("pine:share", async (w, raw: unknown): Promise<ShareOutcome> => {
+		if (!isMac) throw new Error("Native share sheet is not available on this platform.");
+		const payload = validateSharePayload(raw, { allowFilePaths: true });
+		const filePaths: string[] = [];
+		if (payload.filePaths?.length) {
+			for (const p of payload.filePaths) {
+				if (!path.isAbsolute(p) || !fs.existsSync(p)) throw new Error("File not found.");
+				filePaths.push(p);
+			}
+		}
+		if (payload.files?.length || payload.download) {
+			const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), SHARE_TMP_PREFIX));
+			await fs.promises.chmod(dir, 0o700).catch(() => {});
+			shareTempDirs.add(dir);
+			const usedNames = new Set<string>();
+			const uniqueName = (rawName: string) => {
+				const base = cleanShareFileName(rawName);
+				if (!usedNames.has(base)) {
+					usedNames.add(base);
+					return base;
+				}
+				const ext = path.extname(base);
+				const stem = ext ? base.slice(0, -ext.length) : base;
+				for (let n = 2; ; n++) {
+					const candidate = `${stem}-${n}${ext}`;
+					if (!usedNames.has(candidate)) {
+						usedNames.add(candidate);
+						return candidate;
+					}
+				}
+			};
+			try {
+				if (payload.files?.length) {
+					for (const f of payload.files) {
+						const dest = path.join(dir, uniqueName(f.name));
+						await fs.promises.writeFile(dest, Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength), { mode: 0o600 });
+						filePaths.push(dest);
+					}
+				}
+				if (payload.download) {
+					const service = w.service;
+					if (!service) throw new Error("pine is not running yet");
+					const { response } = await downloadFromDaemon(service, payload.download.url, payload.download.body);
+					if (w.service !== service) throw new Error("Environment changed before the file finished downloading.");
+					const dest = path.join(dir, uniqueName(payload.download.name));
+					if (response.body) {
+						const out = fs.createWriteStream(dest, { mode: 0o600 });
+						let written = 0;
+						const reader = response.body.getReader();
+						try {
+							while (true) {
+								const { done, value } = await reader.read();
+								if (done) break;
+								written += value.byteLength;
+								if (written > MAX_SHARE_TOTAL_BYTES) {
+									await reader.cancel().catch(() => {});
+									throw new Error("Shared file exceeds the 50 MB limit.");
+								}
+								if (!out.write(value)) await new Promise<void>((res, rej) => out.once("drain", res).once("error", rej));
+							}
+							await new Promise<void>((res, rej) => out.end((err?: Error | null) => (err ? rej(err) : res())));
+						} catch (e) {
+							out.destroy();
+							throw e;
+						}
+					} else {
+						await fs.promises.writeFile(dest, "", { mode: 0o600 });
+					}
+					filePaths.push(dest);
+				}
+			} catch (e) {
+				shareTempDirs.delete(dir);
+				await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+				throw e;
+			}
+		}
+		if (w.win.isDestroyed()) return "dismissed";
+		const menu = new ShareMenu({
+			...(payload.text ? { texts: [payload.text] } : {}),
+			...(payload.url ? { urls: [payload.url] } : {}),
+			...(filePaths.length ? { filePaths } : {}),
+		});
+		menu.popup({
+			window: w.win,
+			...(payload.anchor ? { x: Math.round(payload.anchor.x), y: Math.round(payload.anchor.y + payload.anchor.height) } : {}),
+		});
+		return "shared";
+	});
+}
+
+const SHARE_TMP_PREFIX = "pine-share-";
+const SHARE_TMP_MAX_AGE_MS = 60 * 60 * 1000;
+const shareTempDirs = new Set<string>();
+
+function sweepStaleShareTemps(): void {
+	const root = os.tmpdir();
+	const cutoff = Date.now() - SHARE_TMP_MAX_AGE_MS;
+	void fs.promises
+		.readdir(root, { withFileTypes: true })
+		.then((entries) =>
+			Promise.all(
+				entries
+					.filter((e) => e.isDirectory() && e.name.startsWith(SHARE_TMP_PREFIX))
+					.map(async (e) => {
+						const full = path.join(root, e.name);
+						const st = await fs.promises.stat(full).catch(() => undefined);
+						if (st && st.mtimeMs < cutoff) await fs.promises.rm(full, { recursive: true, force: true }).catch(() => {});
+					}),
+			),
+		)
+		.catch(() => {});
+}
+
+function cleanupSessionShareTemps(): void {
+	for (const dir of shareTempDirs) {
+		try {
+			fs.rmSync(dir, { recursive: true, force: true });
+		} catch {
+			// best-effort on quit
+		}
+	}
+	shareTempDirs.clear();
 }
 
 /** A dot for the taskbar button on Windows, drawn here: 16 pixels, in the theme's color for what is wrong or waits. */
@@ -2307,6 +2433,7 @@ else {
 		}
 		buildMenu();
 		tray.sync(prefs.keepRunning);
+		sweepStaleShareTemps();
 		// Restore every saved window from the previous quit or last close; otherwise open one window seeded from /ui/tabs.
 		reopenSavedWindows();
 		appStarted = true;
@@ -2340,6 +2467,7 @@ else {
 		terminals.closeAll();
 		browsers.close();
 		announcer.stop();
+		cleanupSessionShareTemps();
 		for (const entry of streams.values()) entry.abort.abort();
 		streams.clear();
 		// The connections to other machines end with the app, and a pine one started there with it.

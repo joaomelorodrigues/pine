@@ -9,6 +9,7 @@ import { attach } from "./Composer.tsx";
 import { SHOW_IN } from "./FileActions.tsx";
 import { copyImagePng, imageToPng, mediaPathOf } from "./image-copy.ts";
 import { store, type Tab } from "./model.ts";
+import { canShareFiles, shareBlob, shareBlobs, shareMedia } from "./share.ts";
 
 export type MediaMenuKind = "image" | "video" | "audio";
 
@@ -18,6 +19,7 @@ export async function mediaMenu(kind: MediaMenuKind, src: string, element?: HTML
 	const items: MenuEntry[] = [];
 	if (kind === "image") items.push({ id: "copy", label: "Copy Image" });
 	else if (file && bridge.copyFile) items.push({ id: "copy-file", label: kind === "video" ? "Copy Video" : "Copy Audio" });
+	if (canShareFiles()) items.push({ id: "share", label: "Share…" });
 	if (file) items.push({ id: "reveal", label: SHOW_IN[store.platform] ?? SHOW_IN.darwin });
 	if (!items.length) return;
 	const picked = await contextMenu(items);
@@ -40,6 +42,8 @@ export async function mediaMenu(kind: MediaMenuKind, src: string, element?: HTML
 		} catch {
 			store.flash(kind === "video" ? "Could not copy the video." : "Could not copy the audio.", "warn");
 		}
+	} else if (picked === "share") {
+		await shareMedia(kind, src);
 	} else if (picked === "reveal" && file) {
 		void bridge.reveal(file);
 	}
@@ -49,7 +53,7 @@ export const onMediaContextMenu =
 	(kind: MediaMenuKind, src: string) =>
 	(e: React.MouseEvent<HTMLElement>) => {
 		const canReveal = store.local && !store.remote && Boolean(mediaPathOf(src, MEDIA_BASE));
-		if (kind !== "image" && !canReveal) return;
+		if (kind !== "image" && !canReveal && !canShareFiles()) return;
 		e.preventDefault();
 		e.stopPropagation();
 		void mediaMenu(kind, src, e.currentTarget instanceof HTMLImageElement ? e.currentTarget : undefined);
@@ -88,6 +92,16 @@ export function lightboxActions(src: string, where?: { agent: string; session?: 
 				throw new Error("copy failed");
 			}
 		},
+		onShare: canShareFiles()
+			? async (blob: Blob, name: string, anchor?: { x: number; y: number; width: number; height: number }) => {
+					await shareBlob(blob, name, { anchor });
+				}
+			: undefined,
+		onShareMany: canShareFiles()
+			? async (files: Array<{ blob: Blob; name: string }>, anchor?: { x: number; y: number; width: number; height: number }) => {
+					await shareBlobs(files, { anchor });
+				}
+			: undefined,
 		onAttach: target
 			? async (file: File) => {
 					const tab = chatTabFor(where) ?? target;

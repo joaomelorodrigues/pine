@@ -102,6 +102,7 @@ class PinePlugin : Plugin() {
 		work.execute {
 			IncomingShare.pruneStale(context.cacheDir)
 			pruneClipboardImages(context.cacheDir)
+			pruneOutgoingShares()
 		}
 		harden(bridge)
 		// Posted: Capacitor's SystemBars paints the window's own background when it loads, before this runs.
@@ -345,11 +346,119 @@ class PinePlugin : Plugin() {
 
 	@PluginMethod
 	fun share(call: PluginCall) {
-		val text = call.getString("text") ?: ""
-		val title = call.getString("title") ?: "Pine"
-		val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).putExtra(Intent.EXTRA_SUBJECT, title).putExtra(Intent.EXTRA_TITLE, title)
+		val title = call.getString("title")?.takeIf { it.isNotBlank() } ?: "Pine"
+		val text = call.getString("text")?.takeIf { it.isNotEmpty() }
+		val url = call.getString("url")?.takeIf { it.isNotEmpty() }
+		if (url != null && !outside(url)) return call.reject("Only an address of the web (http or https) can be shared as a link.")
+		val rawFiles = call.getArray("files")
+		if (rawFiles != null && rawFiles.length() > 0) {
+			if (rawFiles.length() > MAX_OUTGOING_SHARE_FILES) return call.reject("At most $MAX_OUTGOING_SHARE_FILES files can be shared at once.")
+			work.execute {
+				try {
+					pruneOutgoingShares()
+					val batchDir = File(File(context.cacheDir, OUTGOING_SHARE_DIR), UUID.randomUUID().toString())
+					batchDir.mkdirs()
+					val authority = "${context.packageName}.fileprovider"
+					val uris = ArrayList<Uri>(rawFiles.length())
+					val mimes = ArrayList<String>(rawFiles.length())
+					val usedNames = HashSet<String>()
+					var totalBytes = 0L
+					for (i in 0 until rawFiles.length()) {
+						val obj = rawFiles.optJSONObject(i) ?: throw IllegalArgumentException("Invalid shared file.")
+						val b64 = obj.optString("base64", "")
+						val bytes = Base64.getDecoder().decode(b64)
+						totalBytes += bytes.size.toLong()
+						if (totalBytes > MAX_OUTGOING_SHARE_BYTES) throw IllegalArgumentException("Shared files exceed the 50 MB limit.")
+						val mime = obj.optString("mime", "").trim().ifEmpty { "application/octet-stream" }
+						val fileName = uniqueShareName(cleanOutgoingName(obj.optString("name", "")), usedNames)
+						val outFile = File(batchDir, fileName)
+						outFile.writeBytes(bytes)
+						uris.add(FileProvider.getUriForFile(context, authority, outFile))
+						mimes.add(mime)
+					}
+					val combinedText = listOfNotNull(text, url).joinToString("\n").takeIf { it.isNotEmpty() }
+					val send = if (uris.size == 1) {
+						Intent(Intent.ACTION_SEND).apply {
+							type = mimes[0]
+							putExtra(Intent.EXTRA_STREAM, uris[0])
+							putExtra(Intent.EXTRA_SUBJECT, title)
+							putExtra(Intent.EXTRA_TITLE, title)
+							if (combinedText != null) putExtra(Intent.EXTRA_TEXT, combinedText)
+							clipData = ClipData.newRawUri(title, uris[0])
+							addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+						}
+					} else {
+						Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+							type = commonMimeType(mimes)
+							putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+							putExtra(Intent.EXTRA_SUBJECT, title)
+							putExtra(Intent.EXTRA_TITLE, title)
+							if (combinedText != null) putExtra(Intent.EXTRA_TEXT, combinedText)
+							val clip = ClipData.newRawUri(title, uris[0])
+							for (idx in 1 until uris.size) clip.addItem(ClipData.Item(uris[idx]))
+							clipData = clip
+							addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+						}
+					}
+					activity.runOnUiThread {
+						activity.startActivity(Intent.createChooser(send, title))
+						call.resolve(JSObject().put("completed", true))
+					}
+				} catch (e: Throwable) {
+					call.reject(e.message ?: "Could not prepare files to share.")
+				}
+			}
+			return
+		}
+		val body = when {
+			text != null && url != null && !text.contains(url) -> "$text\n$url"
+			url != null -> url
+			text != null -> text
+			else -> return call.reject("Nothing to share.")
+		}
+		val send = Intent(Intent.ACTION_SEND)
+			.setType("text/plain")
+			.putExtra(Intent.EXTRA_TEXT, body)
+			.putExtra(Intent.EXTRA_SUBJECT, title)
+			.putExtra(Intent.EXTRA_TITLE, title)
 		activity.startActivity(Intent.createChooser(send, title))
-		call.resolve()
+		call.resolve(JSObject().put("completed", true))
+	}
+
+	private fun pruneOutgoingShares() {
+		val root = File(context.cacheDir, OUTGOING_SHARE_DIR)
+		if (!root.isDirectory) return
+		val cutoff = System.currentTimeMillis() - OUTGOING_SHARE_TTL_MS
+		root.listFiles()?.forEach { child ->
+			if (child.lastModified() < cutoff) child.deleteRecursively()
+		}
+	}
+
+	private fun cleanOutgoingName(raw: String): String {
+		val base = raw.replace(Regex("[\\u0000-\\u001f\\u007f]"), "").trim().split('/', '\\').lastOrNull { it.isNotEmpty() } ?: ""
+		val safe = base.replace(Regex("[<>:\"|?*]"), "_").trim()
+		return if (safe.isEmpty() || safe == "." || safe == "..") "shared-file" else safe.take(200)
+	}
+
+	private fun uniqueShareName(base: String, used: MutableSet<String>): String {
+		if (used.add(base)) return base
+		val dot = base.lastIndexOf('.')
+		val stem = if (dot > 0) base.substring(0, dot) else base
+		val ext = if (dot > 0) base.substring(dot) else ""
+		var n = 2
+		while (true) {
+			val candidate = "$stem-$n$ext"
+			if (used.add(candidate)) return candidate
+			n++
+		}
+	}
+
+	private fun commonMimeType(mimes: List<String>): String {
+		if (mimes.isEmpty()) return "*/*"
+		val first = mimes[0]
+		if (mimes.all { it == first }) return first
+		val prefix = first.substringBefore('/', "")
+		return if (prefix.isNotEmpty() && mimes.all { it.startsWith("$prefix/") }) "$prefix/*" else "*/*"
 	}
 
 	@PluginMethod
@@ -565,6 +674,10 @@ class PinePlugin : Plugin() {
 		const val MAX_CLIPBOARD_FILES = 5
 		const val CLIPBOARD_STALE_MS = 60L * 60L * 1000L
 		val PNG_HEADER = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+		const val OUTGOING_SHARE_DIR = "shared-out"
+		const val MAX_OUTGOING_SHARE_FILES = 10
+		const val MAX_OUTGOING_SHARE_BYTES = 50L * 1024L * 1024L
+		const val OUTGOING_SHARE_TTL_MS = 60L * 60L * 1000L
 		val BAR_COLOR = Regex("^#[0-9a-fA-F]{6}$")
 		val RANGE_START = Regex("^bytes ([0-9]{1,15})-")
 	}

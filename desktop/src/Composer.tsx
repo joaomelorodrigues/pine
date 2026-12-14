@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -343,7 +343,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		}
 		const word = tok.token.slice(1).toLowerCase();
 		if (tok.atStart) {
-			const cmds: Suggestion[] = COMMANDS.filter((c) => c.name.startsWith(word)).map((c) => ({ value: c.name, label: `/${c.name}${c.hint ? ` ${c.hint}` : ""}`, about: c.about }));
+			const cmds: Suggestion[] = COMMANDS.filter((c) => (!c.available || c.available()) && c.name.startsWith(word)).map((c) => ({ value: c.name, label: `/${c.name}${c.hint ? ` ${c.hint}` : ""}`, about: c.about }));
 			if ("skill:".startsWith(word)) cmds.push(skillCommandEntry(skills.length));
 			// Non-empty `/<query>` also searches skills below native commands so `/foo` finds `/skill:<pack>:foo`.
 			if (word) cmds.push(...searchSkillsForSlash(skills, word));
@@ -597,7 +597,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			? ghostSuggestion({
 					text,
 					skills: activeSkills,
-					commands: COMMANDS,
+					commands: COMMANDS.filter((c) => !c.available || c.available()),
 					activeSuggestion,
 					history: text && !activeSuggestion && !text.includes("\n") ? [...tab.items.flatMap((i) => (i.t === "user" && !i.from ? [i.text] : [])), ...tab.inputs] : undefined,
 					suggestedReply: replyCandidate,
@@ -608,10 +608,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		if (ghostRef.current && area.current) ghostRef.current.scrollTop = area.current.scrollTop;
 	}, [ghost?.suffix, text]);
 
-	const acceptGhost = (): boolean => {
+	const acceptGhost = (fromButton = false): boolean => {
 		const el = area.current;
 		if (!el || !ghost?.accept) return false;
-		if (el.selectionStart !== text.length || el.selectionEnd !== text.length) return false;
+		if (!fromButton && (el.selectionStart !== text.length || el.selectionEnd !== text.length)) return false;
 		if ((kind === "slash" || kind === "skill") && items.length && ghost.source === "command") {
 			const s = currentItem(highlighted.current) ?? items[0];
 			if (!s) return false;
@@ -1092,12 +1092,11 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									data-slot="composer-ghost"
 									data-source={ghost.source}
 									aria-hidden="true"
-									className="pointer-events-none col-start-1 row-start-1 flex min-w-0 items-start gap-1.5 p-3 text-base leading-snug select-none"
+									className="pointer-events-none col-start-1 row-start-1 flex min-w-0 items-start p-3 text-base leading-snug select-none"
 								>
 									<div ref={ghostRef} className="max-h-[round(down,calc(var(--draft-max)-1.5rem),1lh)] min-w-0 overflow-hidden whitespace-pre-wrap wrap-anywhere text-muted-foreground">
 										<span className="text-transparent">{text}</span><wbr /><span className={ghost.source === "command" ? "break-all" : undefined}>{ghost.suffix}</span>
 									</div>
-									{ghost.source === "reply" && !text ? <Kbd className="shrink-0">Tab</Kbd> : null}
 								</div>
 							) : null}
 							<ComboboxPrimitive.Input
@@ -1262,6 +1261,29 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							) : null}
 						</div>
 						<div className="flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5">
+							{ghost?.accept ? (
+								<HoverTooltip>
+									<TooltipTrigger
+										render={
+											<InputGroupButton
+												size="xs"
+												variant="secondary"
+												data-action="accept-ghost"
+												aria-label={ghost.source === "reply" && !text ? "Use suggested reply" : "Accept suggestion"}
+												onMouseDown={(e) => e.preventDefault()}
+												onClick={() => acceptGhost(true)}
+												className="relative after:absolute after:-inset-y-1.5 after:inset-x-0"
+											/>
+										}
+									>
+										<ArrowRightToLineIcon data-icon="inline-start" />
+										Tab
+									</TooltipTrigger>
+									<TooltipContent side="bottom" sideOffset={toolOffset}>
+										{ghost.source === "reply" && !text ? "Use suggested reply" : "Accept suggestion"}
+									</TooltipContent>
+								</HoverTooltip>
+							) : null}
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7 aria-disabled:opacity-50" onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
 								<TooltipContent side="bottom" sideOffset={toolOffset}>

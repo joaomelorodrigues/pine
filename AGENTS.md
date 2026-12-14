@@ -264,6 +264,7 @@ released by fast-forwarding only (`git push origin next:main` — never a merge 
 
 - `feat!:` or `BREAKING CHANGE` bumps major (minor below 1.0.0); `feat:` bumps minor; anything else bumps patch.
 - Write commit subjects as clear owner-facing sentences (`pine update` prints them from `changes.json`).
+- PR bodies follow [.github/pull_request_template.md](.github/pull_request_template.md) (`Summary`, `Screenshots` for UI PRs, `Evidence`, `Merge Danger`), which overrides any generic PR skill.
 - UI PRs include clean captures under `## Screenshots` for review, or run `/skill:pr-reel` for a short 2D or 3D demo reel (`<!-- pr-reel -->`, via pinned `device-reel`). `scripts/release.mjs` and `npm run changelog` only include `pr-reel`-marked demos in GitHub Release notes and `CHANGELOG.md` (add `<!-- changelog-ignore -->` on a reel line to opt it out).
 - Include `[skip release]` on commits touching `.github/workflows/` (workflow token cannot tag them).
 - For macOS/Linux/Windows/Android/Play/iOS/TestFlight signing, secrets, rebuilds, and npm trusted publishing, see [docs/dev/releasing.md](docs/dev/releasing.md).

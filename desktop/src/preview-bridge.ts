@@ -5,12 +5,26 @@
 // `window.pine` already, and in a build `__PINE_PREVIEW__` is false and none of this is kept.
 // The preview's pine is the one its server started: other machines are the app's only.
 import type { Bridge } from "../electron/preload.ts";
-import type { AccessCalls, BrowserCalls, UpdateCalls, WindowCalls } from "./bridge.ts";
+import { cleanShareFileName, validateSharePayload } from "../electron/share.ts";
+import type { AccessCalls, BrowserCalls, OutgoingShare, ShareOutcome, ShareSupport, UpdateCalls, WindowCalls } from "./bridge.ts";
 import { cleanLook } from "./theme.ts";
 
 if (import.meta.env.DEV && __PINE_PREVIEW__ && !window.pine) window.pine = standIn();
 
-function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | "copyImage" | "copyFile" | "download"> {
+function detectBrowserShare(): ShareSupport | undefined {
+	if (typeof navigator === "undefined" || typeof navigator.share !== "function") return undefined;
+	let files = false;
+	try {
+		if (typeof navigator.canShare === "function" && typeof File !== "undefined") {
+			files = navigator.canShare({ files: [new File(["x"], "probe.txt", { type: "text/plain" })] });
+		}
+	} catch {
+		files = false;
+	}
+	return { files };
+}
+
+function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | "copyImage" | "copyFile" | "download" | "share"> & { share?: Bridge["share"] } {
 	type Listener = (...args: any[]) => void;
 	const listeners = { service: new Set<Listener>(), events: new Set<Listener>(), connection: new Set<Listener>() };
 	const on = (set: Set<Listener>) => (fn: Listener) => (set.add(fn), () => void set.delete(fn));
@@ -43,7 +57,8 @@ function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | Brows
 		},
 		state: async () => {
 			const s = await service();
-			return { state: s.state, home: s.state.home, prefs: { ...prefs }, platform: s.platform, focused: document.hasFocus(), updates: false, versions: { app: "preview", electron: "none" } };
+			const share = detectBrowserShare();
+			return { state: s.state, home: s.state.home, prefs: { ...prefs }, platform: s.platform, focused: document.hasFocus(), updates: false, versions: { app: "preview", electron: "none" }, ...(share ? { share } : {}) };
 		},
 		ready: () => {
 			follow();
@@ -84,6 +99,43 @@ function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | Brows
 			a.click();
 			URL.revokeObjectURL(a.href);
 			return name;
+		},
+		share: async (raw: OutgoingShare): Promise<ShareOutcome> => {
+			if (typeof navigator === "undefined" || typeof navigator.share !== "function") throw new Error("Native share is not available in this browser.");
+			const payload = validateSharePayload(raw);
+			const files: File[] = [];
+			if (payload.files?.length) {
+				for (const f of payload.files) {
+					files.push(new File([Uint8Array.from(f.data)], cleanShareFileName(f.name), { type: f.mime }));
+				}
+			}
+			if (payload.download) {
+				const res = await fetch("/__pine/call", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ method: "POST", url: payload.download.url, body: payload.download.body }),
+				});
+				if (!res.ok) throw new Error(`Could not fetch file to share (${res.status}).`);
+				const data = (await res.json()) as { ok?: boolean; data?: { base64?: string; mime?: string } };
+				if (!data?.ok || !data.data?.base64) throw new Error("Could not fetch file to share.");
+				const bin = atob(data.data.base64);
+				const bytes = new Uint8Array(bin.length);
+				for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+				files.push(new File([bytes], cleanShareFileName(payload.download.name), { type: payload.download.mime || data.data.mime || "application/octet-stream" }));
+			}
+			const shareData: ShareData = {
+				...(payload.title ? { title: payload.title } : {}),
+				...(payload.text ? { text: payload.text } : {}),
+				...(payload.url ? { url: payload.url } : {}),
+				...(files.length ? { files } : {}),
+			};
+			try {
+				await navigator.share(shareData);
+				return "shared";
+			} catch (e) {
+				if (e instanceof Error && e.name === "AbortError") return "dismissed";
+				throw e;
+			}
 		},
 		open: async (url: string) => {
 			if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener,noreferrer");

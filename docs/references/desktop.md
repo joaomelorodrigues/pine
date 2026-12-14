@@ -259,9 +259,17 @@ below the input before sending. Closing an unsent draft leaves no empty session 
     between turns; dot badge on annotated slides).
   - **Annotations**: Tools for **Pan** (`V`/`H`), **Rectangle** (`R`), **Arrow** (`A`), and
     **Freehand** (`D`), color palette, **Undo** (`⌘Z`), and **Clear**.
-  - **Copy & batch attach**: **Copy** copies the rendered PNG; **Attach** / **Attach N annotated**
-    attaches the current image or every annotated slide in the slideshow to the composer in one
-    step.
+  - **Copy, share & batch attach**: **Copy** copies the rendered PNG; **Share** / **Share N
+    annotated** (plus the split menu's **Share all (N)** in slideshows, up to 10 images) sends one
+    or more rendered PNGs through the native share sheet where available; **Attach** / **Attach N
+    annotated** attaches the current image or every annotated slide in the slideshow to the
+    composer in one step.
+- **Native sharing**: On macOS (`ShareMenu`), iOS/iPadOS (`UIActivityViewController`), Android
+  (`ACTION_SEND` / `ACTION_SEND_MULTIPLE` via `FileProvider`), and browsers with the Web Share API
+  (files when `navigator.canShare({ files })` holds), Pine exposes **Share** on messages, media
+  context menus, the lightbox, non-secret files in the Code panel and Home files, conversations
+  (sidebar context menu or `/share [full]`), and Markdown links. Share controls are
+  hidden on platforms without a native share sheet.
 
 ### Slash commands and shortcuts
 
@@ -275,6 +283,7 @@ All TUI commands ([tui.md](tui.md)) work in the composer and palette:
 | `/browser` / `⇧⌘B` | Open Browser tab in Code panel. |
 | `/design [ws\|off]` / `⇧⌘U` | Open Design tab in Code panel ([design.md](design.md)). |
 | `/stash` / `⇧⌘S` | Stash current draft. |
+| `/share [full]` | Share the current conversation as Markdown via the native share sheet (`full` includes thinking and tool output; shown only where native sharing is supported). |
 | `/voice [lang]` / `⌃R` | Toggle local dictation. |
 | `/emit <topic> [json]` | Publish an event (`/emit` alone opens a form). |
 | `/new-goal`, `/new-swarm`, `/new-board-task` | Open a fresh unified draft in Goal, Swarm, or Board task mode (also in palette and Work lens `New work`). |
