@@ -324,6 +324,7 @@ export class HttpServer {
 				if (url.pathname === "/mcp") return send(200, listServers(this.cfg));
 				if (url.pathname === "/sources") return send(200, this.sources?.list() ?? []);
 				if (url.pathname === "/ui/tabs") return send(200, this.manager.uiTabs());
+				if (url.pathname === "/zones") return send(200, this.manager.zonesState());
 				if (url.pathname === "/boards") return send(200, this.manager.boardList());
 				if (url.pathname === "/work") return send(200, this.manager.workList());
 				if (url.pathname === "/worktrees") return send(200, await this.manager.listWorktrees());
@@ -735,6 +736,42 @@ export class HttpServer {
 			}
 			// The tabs a UI has open, kept so that it opens with the same ones next time.
 			if (url.pathname === "/ui/tabs") return send(200, (this.manager.saveUiTabs(body.tabs, body.active, body.code, body.notify), { ok: true }));
+			// Custom cross-agent sidebar zones (generalizing Pinned): owner's hand only.
+			if (url.pathname === "/zones") {
+				const text = (v: unknown, what: string) => {
+					if (typeof v !== "string" || !v.trim()) throw new HttpError(400, what);
+					return v;
+				};
+				const parseMembers = (v: unknown): Array<{ agent: string; session: string }> => {
+					if (!Array.isArray(v)) throw new HttpError(400, "items: array of { agent, session }");
+					return v.map((item) => {
+						if (!item || typeof item !== "object") throw new HttpError(400, "items: each entry needs agent and session");
+						const r = item as Record<string, unknown>;
+						return { agent: text(r.agent, "agent: the agent's id"), session: text(r.session, "session: the conversation's name") };
+					});
+				};
+				try {
+					if (body.action === "add") {
+						const members = body.items !== undefined ? parseMembers(body.items) : undefined;
+						return send(200, this.manager.addZone(typeof body.name === "string" ? body.name : undefined, { ...(typeof body.onlyHere === "boolean" ? { onlyHere: body.onlyHere } : {}), ...(members ? { members } : {}) }));
+					}
+					if (body.action === "rename") return send(200, this.manager.renameZone(text(body.id, "id: the zone's id"), text(body.to, "to: the zone's new name")));
+					if (body.action === "only-here") return send(200, this.manager.setZoneOnlyHere(text(body.id, "id: the zone's id"), body.onlyHere !== false));
+					if (body.action === "move") {
+						if (typeof body.to !== "number" || !Number.isFinite(body.to)) throw new HttpError(400, "to: target index");
+						return send(200, this.manager.moveZone(text(body.id, "id: the zone's id"), body.to));
+					}
+					if (body.action === "remove") return send(200, this.manager.removeZone(text(body.id, "id: the zone's id")));
+					if (body.action === "set") {
+						const items = parseMembers(body.items);
+						const zoneId = typeof body.zone === "string" && body.zone.trim() ? body.zone.trim() : null;
+						return send(200, this.manager.setZone(items, zoneId));
+					}
+				} catch (e) {
+					throw e instanceof HttpError ? e : new HttpError(409, errText(e));
+				}
+				throw new HttpError(400, 'action: "add", "rename", "only-here", "move", "remove" or "set"');
+			}
 			if (parts[0] === "agents" && parts[2] === "folder" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				try {

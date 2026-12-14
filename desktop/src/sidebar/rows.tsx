@@ -49,8 +49,8 @@ export const rowSlot = (wide = false) => (wide ? "grid h-4 w-6 flex-none place-i
 /** Hides what a row's hover/focus action button takes the place of, keeping its room so that nothing beside it moves. */
 export const UNDER_ACTIONS = "group-hover/menu-item:invisible group-focus-within/menu-item:invisible max-md:invisible [@media(hover:none)]:invisible";
 
-// Actions share a 24px pitch. The stock touch extension would reach into the next action.
-export const ROW_ACTION = "top-1 right-0.5 size-6 peer-data-[size=default]/menu-button:top-1 after:hidden";
+// Actions share a 24px pitch, inset 4px from the list edge (and 4px from a zone's border via `right-0.5` inside `p-0.5`) so every row, group, agent, and zone shares one right-side axis. The stock touch extension would reach into the next action.
+export const ROW_ACTION = "top-1 right-1 size-6 peer-data-[size=default]/menu-button:top-1 after:hidden";
 export const REVEAL_ACTION = "md:pointer-events-none group-hover/menu-item:pointer-events-auto group-focus-within/menu-item:pointer-events-auto [@media(hover:none)]:pointer-events-auto! [@media(hover:none)]:opacity-100!";
 export const PAIR_ROOM = "group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14! [@media(hover:none)]:pr-14!";
 
@@ -64,7 +64,7 @@ export function RowMore({ title, tip, paired, onMenu, className, ...props }: { t
 				<SidebarMenuAction
 					{...props}
 					showOnHover
-					className={cn(ROW_ACTION, REVEAL_ACTION, paired && "right-6.5", className)}
+					className={cn(ROW_ACTION, REVEAL_ACTION, paired && "right-7", className)}
 					aria-haspopup="menu"
 					aria-label={label}
 					onKeyDown={(e) => e.stopPropagation()}
@@ -115,9 +115,42 @@ const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaK
  */
 function shownOrder(row: Element): string[] {
 	const ROWS = "[data-slot=sidebar-menu-item][data-agent][data-session]";
-	const pinned = row.closest("[data-section=pinned]");
-	const rows = pinned ? [...pinned.querySelectorAll(ROWS)] : [...(row.closest("[data-slot=lens-list]")?.querySelectorAll(ROWS) ?? [])].filter((r) => !r.closest("[data-section=pinned]"));
+	const zone = row.closest("[data-slot=pinned-zone]");
+	const rows = zone ? [...zone.querySelectorAll(ROWS)] : [...(row.closest("[data-slot=lens-list]")?.querySelectorAll(ROWS) ?? [])].filter((r) => !r.closest("[data-slot=pinned-zone]"));
 	return rows.map((r) => conversationKey(r.getAttribute("data-agent") ?? "", r.getAttribute("data-session") ?? ""));
+}
+
+/**
+ * Where conversations can go in the zones stack, as the entries of a menu's submenu: Pinned (unless all selected
+ * are already pinned), custom zones (excluding the one all selected are already in), a new zone, and out of the
+ * custom zone they are in. Works across agents.
+ */
+function zoneEntries(currentZoneId?: string, allPinned = false): MenuEntry[] {
+	const others = store.zones.filter((z) => z.id !== currentZoneId);
+	const current = currentZoneId ? store.zones.find((z) => z.id === currentZoneId) : undefined;
+	const targets: MenuEntry[] = [
+		...(!allPinned ? [{ id: "zone:pin", label: "Pinned" }] : []),
+		...others.map((z) => ({ id: `zone:in:${z.id}`, label: z.name })),
+	];
+	return [
+		...targets,
+		...(targets.length ? [{ id: "sep-zones", label: "", separator: true }] : []),
+		{ id: "zone:new", label: "New Zone…" },
+		...(current ? [{ id: "zone:out", label: `Out of ${current.name}` }] : []),
+	];
+}
+
+/** Moves conversations where the zone submenu's pick says (`zoneEntries`); a new zone asks its name via PickDialog. */
+async function zonePicked(items: Array<{ agent: string; session: string }>, picked: string): Promise<void> {
+	const s = store;
+	if (picked === "zone:pin") return s.pinMany(items, true);
+	if (picked === "zone:out") return s.moveManyToZone(items, null);
+	if (picked === "zone:new") {
+		const name = await s.pick({ title: "A new zone", items: [], free: true, placeholder: "Zone name" });
+		if (name?.trim()) await s.createZoneWith(items, name.trim());
+		return;
+	}
+	if (picked.startsWith("zone:in:")) await s.moveManyToZone(items, picked.slice("zone:in:".length));
 }
 
 /**
@@ -171,14 +204,18 @@ export function selectionItems(loaded?: LoadedWorktree[] | null): MenuEntry[] {
 	const shareable = activeChat
 		? entries.filter((e) => !isUntrustedSession(e.c.session) && !(e.agent === activeChat.agent && e.c.session === activeChat.session))
 		: [];
+	const allPinned = n > 0 && entries.every((e) => e.c.pinned);
+	const firstZone = n > 0 ? store.zoneOf(entries[0].agent, entries[0].c.session) : undefined;
+	const sameZone = firstZone && entries.every((e) => store.zoneOf(e.agent, e.c.session) === firstZone) ? firstZone : undefined;
 	return [
 		{ id: "open", label: "Open", enabled: false },
 		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window", enabled: false }] : []),
 		{ id: "branch", label: "Branch", enabled: false },
 		...worktreeEntry,
 		...(shareable.length ? [{ id: "reference-here", label: `Reference ${shareable.length} Here` }] : []),
-		{ id: "pin", label: entries.every((e) => e.c.pinned) ? `Unpin ${n} Conversations` : `Pin ${n} Conversations` },
+		{ id: "pin", label: allPinned ? `Unpin ${n} Conversations` : `Pin ${n} Conversations` },
 		{ id: "rename", label: "Rename…", enabled: false },
+		{ id: "zone", label: `Move ${n} to Zone`, items: zoneEntries(sameZone, allPinned) },
 		agent ? { id: "move", label: `Move ${n} to Group`, items: groupEntries(agent, entries.every((e) => e.c.group === entries[0].c.group) ? entries[0].c.group : undefined) } : { id: "move", label: `Move ${n} to Group`, enabled: false },
 		// Handed to another agent: every agent but the one all of them are with.
 		otherAgents(agent).length && entries.some((e) => !e.c.session.endsWith("~u")) ? { id: "to-agent", label: `Move ${n} to Agent`, items: otherAgents(agent) } : { id: "to-agent", label: `Move ${n} to Agent`, enabled: false },
@@ -205,6 +242,10 @@ export async function selectionPicked(picked: string | undefined | null, loaded?
 		}
 	}
 	if (picked === "pin") await s.pinSelected();
+	if (picked?.startsWith("zone:")) {
+		await zonePicked(s.selectedEntries().map((e) => ({ agent: e.agent, session: e.c.session })), picked);
+		s.clearSelection();
+	}
 	if (picked?.startsWith("group:")) {
 		const agent = s.selectedAgent();
 		if (agent) await groupPicked(agent, s.selectedEntries().map((e) => e.c.session), picked);
@@ -238,6 +279,7 @@ export function conversationItems(c: Conv, movable: boolean, agent?: string): Me
 	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
 	const canShare = Boolean(agent && c.tasks && canShareText());
 	const hasCopySection = Boolean(dir || branch || shareable || canShare);
+	const zoneId = agent ? store.zoneOf(agent, c.session) : c.zone;
 	return [
 		{ id: "open", label: "Open" },
 		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window" }] : []),
@@ -254,6 +296,7 @@ export function conversationItems(c: Conv, movable: boolean, agent?: string): Me
 		...(hasCopySection ? [{ id: "sep-manage", label: "", separator: true }] : []),
 		{ id: "pin", label: c.pinned ? "Unpin" : "Pin" },
 		{ id: "rename", label: "Rename…" },
+		...(agent ? [{ id: "zone", label: "Move to Zone", items: zoneEntries(zoneId, c.pinned) }] : []),
 		...(movable && agent ? [{ id: "move", label: "Move to Group", items: groupEntries(agent, c.group) }] : []),
 		...(agent && !c.session.endsWith("~u") && otherAgents(agent).length ? [{ id: "to-agent", label: "Move to Agent", items: otherAgents(agent) }] : []),
 		...(store.selectable(c.session) ? [{ id: "select", label: "Select" }] : []),
@@ -275,6 +318,7 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	if (picked === "reference-here") s.referenceHere([{ agent, session: c.session }]);
 	if (picked === "share") await shareConversation(agent, c.session, false);
 	if (picked === "reveal" && dir) void bridge.reveal(dir);
+	if (picked?.startsWith("zone:")) await zonePicked([{ agent, session: c.session }], picked);
 	if (picked?.startsWith("group:")) await groupPicked(agent, [c.session], picked);
 	if (picked?.startsWith("agent:")) await s.moveToAgent([{ agent, session: c.session }], picked.slice("agent:".length));
 	if (picked === "branch" || picked === "branch-worktree") await s.branch(agent, c.session, undefined, picked === "branch-worktree");
@@ -359,7 +403,7 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebar
 				<span data-slot="row-title" className="min-w-0 flex-1 truncate">{title}</span>
 			</SidebarMenuButton>
 			{elapsed ? (
-				<SidebarMenuBadge>
+				<SidebarMenuBadge className={inPinned ? "right-0.5" : undefined}>
 					<span data-slot="row-time" data-running="" className="font-mono whitespace-nowrap text-add tabular-nums">{elapsed}</span>
 				</SidebarMenuBadge>
 			) : null}
@@ -558,15 +602,15 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 						{showGit && git ? <GitCounts git={git} /> : null}
 					</span>
 				</SidebarMenuButton>
-				{/* More and the trailing avatar share a centre 14px from the edge. Where More is permanent, the avatar leads. */}
+				{/* More and the trailing avatar share one centre across both zones and the main list (16px from list/zone edge). */}
 				{time || showAgent ? (
-					<SidebarMenuBadge className={cn("gap-2", showAgent && !inPinned && "pr-0.5", !showAgent && inPinned && "right-0.5")}>
+					<SidebarMenuBadge className={cn("gap-2", inPinned && "right-0.5")}>
 						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && ephemeral && !on && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
 						{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}
 				{/* The row's menu as a button: a stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's. */}
-				<RowMore title={title} tip="Pin, rename, branch, remove and more" data-action="more" className={inPinned ? "right-0" : undefined} onMenu={menu} />
+				<RowMore title={title} tip="Pin, rename, branch, remove and more" data-action="more" className={inPinned ? "right-0.5" : undefined} onMenu={menu} />
 			</SidebarMenuItem>
 			{subRows}
 		</>

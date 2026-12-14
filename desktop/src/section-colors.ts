@@ -27,6 +27,8 @@ const PRESETS = new Set<string>(SECTION_COLORS.map((c) => c.hex));
 export const groupSectionKey = (agent: string, name: string): string => `${agent}:group:${name}`;
 /** Key for an agent's section in the side bar (its fold key). */
 export const agentSectionKey = (agent: string): string => `agent:${agent}`;
+/** Key for a custom sidebar zone's section color (matches its fold key). */
+export const zoneSectionKey = (id: string): string => `zone:${id}`;
 
 // OKLCH safety rails: caps saturation to avoid neon/garish tints, clamps lightness so pure black
 // or white never vanishes or blinds, and fixes dark/light ink lightness for guaranteed AA contrast.

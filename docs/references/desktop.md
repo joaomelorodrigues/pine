@@ -152,8 +152,13 @@ filters persist per window separately for All agents and each single agent):
   a free model slot, showing spot in line and busy slots), red cross (failed since last viewed), dot
   (new unread answer). Folded sections bubble up inner marks.
 - **Multi-select & drag-and-drop**: `⌘`-click toggles and `⇧`-click selects ranges for batch
-  Worktree actions, Pin, Move to Group, Move to Agent, or Remove. Drag conversations, selections,
-  or groups onto groups, agents (confirms transfer), or Pinned.
+  Worktree actions, Pin, Move to Zone, Move to Group, Move to Agent, or Remove. Drag conversations,
+  selections, or groups onto groups, agents (confirms transfer), Pinned, any custom zone, or the
+  ephemeral `+ New zone` slot (creates an auto-named zone immediately, renameable inline on
+  double-click or from its menu). Custom zones are cross-agent, mutually exclusive with Pinned,
+  default to **Only Show Here** (configurable in each zone's menu, including Pinned), can be
+  reordered by dragging their headers (including Pinned), support optional section colors, and keep
+  conversations intact when removed.
 
 ### Tabs, windows, and responsive layout
 

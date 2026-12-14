@@ -561,6 +561,10 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 	for (const key of store.kv.keys("source:")) if (key.slice("source:".length).split(":")[0].endsWith(`@${id}`)) store.kv.forget(key);
 	const pinned = store.kv.get<string[]>("conversations:pinned");
 	if (Array.isArray(pinned) && pinned.some((x) => x.startsWith(`${id}:`))) store.kv.set("conversations:pinned", pinned.filter((x) => !x.startsWith(`${id}:`)));
+	const zones = store.kv.get<Array<{ id: string; name: string; onlyHere: boolean; members: string[] }>>("conversations:zones");
+	if (Array.isArray(zones) && zones.some((z) => Array.isArray(z?.members) && z.members.some((x) => x.startsWith(`${id}:`)))) {
+		store.kv.set("conversations:zones", zones.map((z) => (Array.isArray(z?.members) ? { ...z, members: z.members.filter((x) => !x.startsWith(`${id}:`)) } : z)));
+	}
 	const ui = store.kv.get<{ tabs?: Array<{ agent: string }> }>("ui:tabs");
 	if (ui && Array.isArray(ui.tabs) && ui.tabs.some((t) => t.agent === id)) store.kv.set("ui:tabs", { ...ui, tabs: ui.tabs.filter((t) => t.agent !== id) });
 	store.tasks.forgetAgent(id);
@@ -757,6 +761,10 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	forgetSlots(kv, from);
 	const pinned = kv.get<string[]>("conversations:pinned");
 	if (Array.isArray(pinned) && pinned.some((x) => x.startsWith(`${from}:`))) kv.set("conversations:pinned", pinned.map((x) => (x.startsWith(`${from}:`) ? `${to}${x.slice(from.length)}` : x)));
+	const zones = kv.get<Array<{ id: string; name: string; onlyHere: boolean; members: string[] }>>("conversations:zones");
+	if (Array.isArray(zones) && zones.some((z) => Array.isArray(z?.members) && z.members.some((x) => x.startsWith(`${from}:`)))) {
+		kv.set("conversations:zones", zones.map((z) => (Array.isArray(z?.members) ? { ...z, members: z.members.map((x) => (x.startsWith(`${from}:`) ? `${to}${x.slice(from.length)}` : x)) } : z)));
+	}
 	const ui = kv.get<{ tabs?: Array<{ agent: string }> }>("ui:tabs");
 	if (ui && Array.isArray(ui.tabs) && ui.tabs.some((t) => t.agent === from)) kv.set("ui:tabs", { ...ui, tabs: ui.tabs.map((t) => (t.agent === from ? { ...t, agent: to } : t)) });
 	store.tasks.renameAgent(from, to);

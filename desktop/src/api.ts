@@ -268,6 +268,16 @@ export interface Conversation {
 	worktree?: { branch: string; base: string; path: string; repo: string };
 	/** The group of the agent's conversations it is in. A branch is in its original's. */
 	group?: string;
+	/** The custom sidebar zone this conversation belongs to, if any. */
+	zone?: string;
+}
+
+/** A cross-agent sidebar zone generalizing Pinned. */
+export interface Zone {
+	id: string;
+	name: string;
+	onlyHere: boolean;
+	members: string[];
 }
 
 /** An agent's groups of conversations, empty ones too, and how its list is sorted. */
@@ -1085,6 +1095,16 @@ export const api = {
 	removeSession: (agent: string, session: string) => post<{ removed: boolean; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/remove`, { session }),
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
 	pinSession: (agent: string, session: string, pinned: boolean) => post<{ pinned: boolean }>(`${a(agent)}/pin`, { session, pinned }),
+	// Cross-agent sidebar zones. A pine older than zones has none: an empty list.
+	zones: () => get<{ zones: Zone[]; pinnedAt: number }>("/zones").catch(() => ({ zones: [] as Zone[], pinnedAt: 0 })),
+	addZone: (opts?: { name?: string; onlyHere?: boolean; items?: Array<{ agent: string; session: string }> }) =>
+		post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "add", ...(opts ?? {}) }),
+	renameZone: (id: string, to: string) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "rename", id, to }),
+	setZoneOnlyHere: (id: string, onlyHere: boolean) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "only-here", id, onlyHere }),
+	moveZone: (id: string, to: number) => post<{ zones: Zone[]; pinnedAt: number }>("/zones", { action: "move", id, to }),
+	removeZone: (id: string) => post<{ removed: boolean; zones: Zone[]; pinnedAt: number }>("/zones", { action: "remove", id }),
+	setZone: (items: Array<{ agent: string; session: string }>, zone: string | null) =>
+		post<{ zones: Zone[] }>("/zones", { action: "set", items, zone }),
 	bookmarks: async (agent: string, session: string): Promise<Bookmark[]> => {
 		try {
 			return await get<Bookmark[]>(`${a(agent)}/bookmarks${s(session)}`);
