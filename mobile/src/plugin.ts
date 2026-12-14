@@ -100,6 +100,8 @@ export interface PinePlugin {
 	share(options: { title: string; text: string }): Promise<void>;
 	/** Put a text on the phone's clipboard (the phone's key). */
 	copy(options: { text: string }): Promise<void>;
+	/** Put a PNG image (base64 bytes) on the phone's clipboard (FileProvider URI on Android, UIPasteboard on iOS). */
+	copyImage(options: { base64: string }): Promise<void>;
 	/**
 	 * Paint the status and navigation bars in the page's background color, with light icons on a
 	 * dark theme and dark ones on a light theme (Electron's `nativeTheme` and window background in

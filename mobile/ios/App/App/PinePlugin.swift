@@ -10,6 +10,7 @@ import Foundation
 import Network
 import PineCore
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 
 @objc(PinePlugin)
@@ -18,7 +19,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	public let jsName = "Pine"
 	public let pluginMethods: [CAPPluginMethod] = [
 		"state", "ready", "call", "retry", "use", "addHost", "forgetHost", "loadPrefs", "savePrefs",
-		"openExternal", "share", "copy", "systemBars", "leave", "publicKey", "trustHostKey", "forgetHostKey",
+		"openExternal", "share", "copy", "copyImage", "systemBars", "leave", "publicKey", "trustHostKey", "forgetHostKey",
 		"pair", "cancelPairing", "nearby", "pairNearby", "readSharedFile", "clearShare", "setShareTargets",
 	].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
@@ -257,6 +258,30 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		DispatchQueue.main.async {
 			UIPasteboard.general.string = text
 			call.resolve()
+		}
+	}
+
+	private static let maxClipboardImage = 25 * 1024 * 1024
+	private static let maxClipboardImageBase64 = ((maxClipboardImage + 2) / 3) * 4
+	private static let pngHeader: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+
+	@objc func copyImage(_ call: CAPPluginCall) {
+		let encoded = (call.getString("base64") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !encoded.isEmpty, encoded.count <= Self.maxClipboardImageBase64 else {
+			return call.reject("not an image")
+		}
+		DispatchQueue.global(qos: .userInitiated).async {
+			guard let data = Data(base64Encoded: encoded),
+			      !data.isEmpty,
+			      data.count <= Self.maxClipboardImage,
+			      data.starts(with: Self.pngHeader),
+			      UIImage(data: data) != nil else {
+				return call.reject("not a valid image")
+			}
+			DispatchQueue.main.async {
+				UIPasteboard.general.setData(data, forPasteboardType: UTType.png.identifier)
+				call.resolve()
+			}
 		}
 	}
 
