@@ -1386,6 +1386,16 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						});
 						if (!rendered) throw new Error(`HTML design file not found: ${targetFile}`);
 						const saved = await saveWorkspaceExport(designsRoot, ws.slug, targetFile, p.format, rendered.bytes);
+						manager.recordDesignTouch(live.current?.task, {
+							workspace: ws.slug,
+							workspaceName: ws.name,
+							file: saved.relativePath,
+							label: saved.name,
+							...(p.format === "png" ? { frameKind: "image" as const } : {}),
+							kind: "exported",
+							detail: p.format === "png" ? `${typeof p.scale === "number" ? p.scale : 2}×` : "PDF",
+							at: Date.now(),
+						});
 						return ok(`Exported ${targetFile} as ${p.format.toUpperCase()} (${rendered.bytes.length} bytes) to ${saved.path}`);
 					}
 					// action === "open"
@@ -1448,6 +1458,21 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					const framesDesc = synced.frames.length
 						? `Frames on canvas (${synced.frames.length}): ${synced.frames.map((f) => `${f.file} [${f.kind} ${f.width}×${f.height}]`).join(", ")}.`
 						: `Workspace folder is empty — write HTML or image files into ${wsDir} and call design open again.`;
+					// Enrich or register explicitly opened frames on the current turn's Design chips.
+					const toRecord = wantedFiles.length ? wantedFiles : (activeFile ? [activeFile] : []);
+					for (const rel of toRecord) {
+						const frame = synced.frames.find((f) => f.file === rel);
+						if (!frame) continue;
+						manager.recordDesignTouch(live.current?.task, {
+							workspace: synced.slug,
+							workspaceName: synced.name,
+							file: frame.file,
+							label: frame.label ?? path.posix.basename(frame.file),
+							frameKind: frame.kind,
+							kind: "updated",
+							at: Date.now(),
+						});
+					}
 					const warn = missing.length ? `\nNote: not found on disk yet in ${wsDir}: ${missing.join(", ")}` : "";
 					return ok(`Opened Design workspace "${synced.name}" (${synced.slug}) at ${wsDir}${next.activeFile ? `, focused on ${next.activeFile}` : ""}.\n${framesDesc}${warn}`);
 				},

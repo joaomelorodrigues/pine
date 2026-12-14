@@ -1005,17 +1005,48 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		return () => ro.disconnect();
 	}, [canvasEl, workspace?.slug, fitAllFrames, schedulePaint]);
 
-	// Jump to & pulse an element when clicked in Composer chips or Notes tab.
+	// Jump to & pulse a workspace, frame, or element when clicked in Composer chips, OwnerTurn, Notes tab, or assistant deliverables.
+	const handledFocusSeqRef = useRef(0);
 	useEffect(() => {
 		const focus = tab.designFocus;
-		if (!focus || !workspace) return;
+		if (!focus || !workspace || focus.seq === handledFocusSeqRef.current) return;
+		if (focus.workspace && workspace.slug !== focus.workspace) return;
 		const targetFile = focus.file;
-		if (!targetFile || !frameMap.has(targetFile)) return;
-		panToFrame(targetFile);
-		if (focus.nodeId && focus.nodeId !== IMAGE_NODE_ID) {
-			sendToFrame(targetFile, { type: "select", nodeId: focus.nodeId, scroll: true });
+		if (!targetFile || !frameMap.has(targetFile)) {
+			handledFocusSeqRef.current = focus.seq;
+			fitAllFrames(false);
+			return;
 		}
-	}, [focusSeq, tab, workspace, frameMap, panToFrame, sendToFrame]);
+		const frame = frameMap.get(targetFile)!;
+		panToFrame(targetFile);
+		const wantsZone = Boolean((focus.nodeId && focus.nodeId !== IMAGE_NODE_ID) || focus.selector || focus.lines);
+		if (frame.kind !== "html" || !wantsZone) {
+			handledFocusSeqRef.current = focus.seq;
+			return;
+		}
+		const conn = portsRef.current.get(targetFile);
+		if (!conn?.ready || !conn.rendered) return;
+		const parsed = analysisByFile.get(targetFile)?.parsed;
+		let resolvedNodeId = focus.nodeId && focus.nodeId !== IMAGE_NODE_ID && (!parsed || parsed.byId.has(focus.nodeId))
+			? focus.nodeId
+			: undefined;
+		if (!resolvedNodeId && focus.lines && parsed) {
+			let best: HtmlNode | undefined;
+			for (const node of parsed.nodes) {
+				if (node.tag === "html" || node.tag === "head" || node.tag === "body" || node.tag === "style" || node.tag === "script") continue;
+				if (node.lineStart <= focus.lines.start && node.lineEnd >= focus.lines.end) {
+					if (!best || (node.lineEnd - node.lineStart) <= (best.lineEnd - best.lineStart)) best = node;
+				}
+			}
+			resolvedNodeId = best?.nodeId;
+		}
+		handledFocusSeqRef.current = focus.seq;
+		if (resolvedNodeId) {
+			sendToFrame(targetFile, { type: "select", nodeId: resolvedNodeId, scroll: true });
+		} else if (focus.selector) {
+			sendToFrame(targetFile, { type: "select-selector", selector: focus.selector, scroll: true });
+		}
+	}, [focusSeq, tab, workspace, frameMap, analysisByFile, bootTick, panToFrame, fitAllFrames, sendToFrame]);
 
 	// Persist HTML edits for a specific HTML frame (suppresses self-triggered hot-reload).
 	const commitHtml = useCallback(

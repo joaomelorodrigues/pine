@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowUpIcon, ClockIcon, CrosshairIcon, EyeIcon, MapPinIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-bar";
 import { ConversationChip } from "@/components/conversation-chip";
+import { DesignChip, sentDesignChipProps } from "@/components/design-chip";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { FooterTipOffset } from "@/components/model-effort-picker";
@@ -27,7 +28,8 @@ import { cn } from "@/lib/utils";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { COMMANDS, runSlash } from "./commands.ts";
-import { type Attachment, attachmentMention, PREVIEWS, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
+import { type Attachment, attachmentMention, PREVIEWS, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
+import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
 import { heldDrag, takeDrag } from "./sidebar/drag.ts";
 import { enterInsertsNewline, shortcut, size, submitsOnEnter } from "./text.ts";
@@ -112,10 +114,12 @@ interface Suggestion {
 	about?: string;
 	/** Namespace step ending in `:` (`/skill:`, `/skill:<pack>:`): inserts without a trailing space and opens the next level. */
 	submenu?: boolean;
-	/** `@` completion group: `"conversation"` shown above `"file"`. */
-	group?: "conversation" | "file";
+	/** `@` completion group: `"design"`, `"conversation"`, or `"file"`. */
+	group?: "design" | "conversation" | "file";
 	/** Target reference when `group === "conversation"`. */
 	ref?: SentReference;
+	/** Target Design frame when `group === "design"`. */
+	designRef?: SentDesignChip;
 	/** Disabled suggestion (e.g. incognito `~u` conversation). */
 	disabled?: boolean;
 }
@@ -438,14 +442,46 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			setItems([...attached, ...convs].slice(0, 14));
 			const id = findId.current;
 			findTimer.current = setTimeout(async () => {
-				const found = await api.find(tab.agent, tab.session, query).catch(() => ({ files: [] as string[] }));
+				const [found, wsRes] = await Promise.all([
+					api.find(tab.agent, tab.session, query).catch(() => ({ files: [] as string[] })),
+					api.designWorkspaces(tab.agent).catch(() => ({ workspaces: [] as DesignWorkspaceInfo[] })),
+				]);
 				if (!wanted(id)) return;
 				for (const f of found.files) tab.files.add(f);
 				const files: Suggestion[] = found.files.filter((f) => !seen.has(f)).map((f) => ({ value: f, label: f, group: "file" }));
+				const designs: Suggestion[] = [];
+				for (const ws of wsRes.workspaces) {
+					for (const frame of ws.frames) {
+						const label = frame.label?.trim() || frame.file;
+						const hay = `${label} ${frame.file} ${ws.slug} ${ws.name}`.toLowerCase();
+						if (q && !hay.includes(q)) continue;
+						designs.push({
+							value: `design:${ws.slug}:${frame.file}`,
+							label,
+							about: `${ws.slug} · ${frame.file}`,
+							group: "design",
+							designRef: {
+								kind: "frame",
+								workspace: ws.slug,
+								workspaceName: ws.name,
+								file: frame.file,
+								label,
+								frameKind: frame.kind,
+							},
+						});
+						if (designs.length >= 6) break;
+					}
+					if (designs.length >= 6) break;
+				}
 				const fileList = [...attached, ...files];
-				const keepConvs = Math.min(convs.length, 6);
-				const takeFiles = Math.min(fileList.length, 14 - keepConvs);
-				const next = [...fileList.slice(0, takeFiles), ...convs.slice(0, 14 - takeFiles)];
+				const keepDesigns = Math.min(designs.length, 4);
+				const keepConvs = Math.min(convs.length, 5);
+				const takeFiles = Math.min(fileList.length, Math.max(0, 14 - keepDesigns - keepConvs));
+				const next = [
+					...fileList.slice(0, takeFiles),
+					...designs.slice(0, keepDesigns),
+					...convs.slice(0, Math.max(0, 14 - takeFiles - keepDesigns)),
+				];
 				if (next.length) {
 					setKind("file");
 					setItems(next);
@@ -493,6 +529,15 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		const before = text.slice(0, cursor);
 		const after = text.slice(cursor);
 		const activeKind = forcedKind ?? kind;
+		if (s.group === "design" && s.designRef) {
+			tab.addDesignRef(s.designRef);
+			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
+			const whole = lead + after;
+			set(whole);
+			close();
+			focusAt(el, whole, lead.length);
+			return;
+		}
 		if (s.group === "conversation" && s.ref) {
 			store.addReference(tab, s.ref);
 			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
@@ -859,7 +904,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					</ScrollArea>
 				) : null}
 				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", over === "reference" && "ring-2 ring-info/70")}>
-					{questionChips.length || tab.attachments.length || tab.quotes.length || tab.references.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
+					{questionChips.length || tab.attachments.length || tab.quotes.length || tab.references.length || tab.designRefs.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
 						<InputGroupAddon align="block-start" className={cn("flex-col items-stretch", replying && "[@media(max-height:32rem)]:gap-1 [@media(max-height:32rem)]:py-0!")}>
 							{/* Question answers, design pins/selection, quotes, references and files, as a stock row of attachments; the reply being written under them. */}
 							<AttachmentGroup
@@ -917,65 +962,63 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								);
 							})}
 							{tab.design.open && tab.design.selection ? (
-								<Chip size="sm" data-slot="design-selection-chip">
-									<HoverTooltip>
-										<TooltipTrigger
-											render={
-												<AttachmentTrigger
-													onMouseDown={(e) => e.preventDefault()}
-													onClick={() => {
-														const sel = tab.design.selection!;
-														if (sel.source !== "browser") store.focusDesignElement(tab, sel.file, sel.nodeId);
-														else (store.setCodeView("browser"), store.open("code"));
-													}}
-													aria-label="Jump to selected element"
-												/>
-											}
-										/>
-										<TooltipContent>Selected in Design ({tab.design.selection.selector}) — the agent sees this automatically</TooltipContent>
-									</HoverTooltip>
-									<AttachmentMedia><CrosshairIcon /></AttachmentMedia>
-									<AttachmentContent>
-										<AttachmentTitle>&lt;{tab.design.selection.tag}&gt;{tab.design.selection.id ? `#${tab.design.selection.id}` : ""}</AttachmentTitle>
-										<AttachmentDescription>{tab.design.selection.source === "browser" ? (tab.design.selection.file || "browser") : `${tab.design.selection.file}${tab.design.selection.lines ? `:${tab.design.selection.lines.start}` : ""}`}</AttachmentDescription>
-									</AttachmentContent>
-									<AttachmentActions>
-										<HoverTooltip>
-											<TooltipTrigger render={<AttachmentAction onClick={() => void store.updateDesign(tab, { selection: null })} aria-label="Clear selected element" />}><XIcon /></TooltipTrigger>
-											<TooltipContent>Clear selection</TooltipContent>
-										</HoverTooltip>
-									</AttachmentActions>
-								</Chip>
+								<DesignChip
+									agent={tab.agent}
+									data-chip="design-selection-chip"
+									{...sentDesignChipProps({
+										kind: "selection",
+										workspace: tab.design.workspace,
+										file: tab.design.selection.file,
+										selector: tab.design.selection.selector,
+										tag: tab.design.selection.tag,
+										lines: tab.design.selection.lines,
+										nodeId: tab.design.selection.nodeId,
+										source: tab.design.selection.source,
+									})}
+									onOpen={() => {
+										const sel = tab.design.selection!;
+										if (sel.source !== "browser") store.focusDesignTarget(tab, { workspace: tab.design.workspace, file: sel.file, nodeId: sel.nodeId, selector: sel.selector, lines: sel.lines });
+										else (store.setCodeView("browser"), store.open("code"));
+									}}
+									onRemove={() => void store.updateDesign(tab, { selection: null })}
+								/>
 							) : null}
 							{tab.design.pins.map((pin, idx) => (
-								<Chip size="sm" key={`pin:${pin.id}`} data-slot="design-pin-chip" data-pin={idx + 1}>
-									<HoverTooltip>
-										<TooltipTrigger
-											render={
-												<AttachmentTrigger
-													onMouseDown={(e) => e.preventDefault()}
-													onClick={() => {
-														if (pin.source !== "browser") store.focusDesignElement(tab, pin.file, pin.nodeId);
-														else (store.setCodeView("browser"), store.open("code"));
-													}}
-													aria-label={`Jump to annotation #${idx + 1}`}
-												/>
-											}
-										/>
-										<TooltipContent>#{idx + 1} {pin.selector}: {pin.note}</TooltipContent>
-									</HoverTooltip>
-									<AttachmentMedia><MapPinIcon /></AttachmentMedia>
-									<AttachmentContent>
-										<AttachmentTitle>#{idx + 1} &lt;{pin.tag}&gt; · {pin.note}</AttachmentTitle>
-										<AttachmentDescription>{pin.source === "browser" ? (pin.file || "browser") : `${pin.file}${pin.lines ? `:${pin.lines.start}` : ""}`}</AttachmentDescription>
-									</AttachmentContent>
-									<AttachmentActions>
-										<HoverTooltip>
-											<TooltipTrigger render={<AttachmentAction onClick={() => void store.removeDesignPin(tab, pin.id)} aria-label={`Remove annotation #${idx + 1}`} />}><XIcon /></TooltipTrigger>
-											<TooltipContent>Remove annotation #{idx + 1}</TooltipContent>
-										</HoverTooltip>
-									</AttachmentActions>
-								</Chip>
+								<DesignChip
+									key={`pin:${pin.id}`}
+									agent={tab.agent}
+									data-chip="design-pin-chip"
+									{...sentDesignChipProps(
+										{
+											kind: "pin",
+											workspace: tab.design.workspace,
+											file: pin.file,
+											selector: pin.selector,
+											tag: pin.tag,
+											lines: pin.lines,
+											nodeId: pin.nodeId,
+											pinId: pin.id,
+											note: pin.note,
+											source: pin.source,
+										},
+										{ index: idx },
+									)}
+									onOpen={() => {
+										if (pin.source !== "browser") store.focusDesignTarget(tab, { workspace: tab.design.workspace, file: pin.file, nodeId: pin.nodeId, selector: pin.selector, lines: pin.lines });
+										else (store.setCodeView("browser"), store.open("code"));
+									}}
+									onRemove={() => void store.removeDesignPin(tab, pin.id)}
+								/>
+							))}
+							{tab.designRefs.map((ref) => (
+								<DesignChip
+									key={`design-ref:${ref.workspace ?? ""}:${ref.file}`}
+									agent={tab.agent}
+									data-chip="design-ref-chip"
+									{...sentDesignChipProps(ref)}
+									onOpen={() => store.focusDesignTarget(tab, { workspace: ref.workspace, file: ref.file || undefined })}
+									onRemove={() => tab.removeDesignRef(ref.workspace, ref.file)}
+								/>
 							))}
 							{tab.quotes.map((q, i) => (
 								<QuoteChip
@@ -1143,7 +1186,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							<ComboboxList>
 								{kind === "file" ? (
 									(() => {
-										const fileItems = items.filter((s) => s.group !== "conversation");
+										const fileItems = items.filter((s) => s.group !== "conversation" && s.group !== "design");
+										const designItems = items.filter((s) => s.group === "design");
 										const convItems = items.filter((s) => s.group === "conversation");
 										let idx = 0;
 										return (
@@ -1159,7 +1203,20 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 														))}
 													</ComboboxGroup>
 												) : null}
-												{fileItems.length && convItems.length ? <ComboboxSeparator /> : null}
+												{fileItems.length && (designItems.length || convItems.length) ? <ComboboxSeparator /> : null}
+												{designItems.length ? (
+													<ComboboxGroup data-group="designs">
+														<ComboboxLabel>Designs</ComboboxLabel>
+														{designItems.map((s) => (
+															<ComboboxItem key={s.value} value={s} index={idx++}>
+																<LayoutTemplateIcon className="size-3.5 shrink-0 text-primary" />
+																<span data-part="label" className="min-w-0 shrink truncate font-medium">{s.label}</span>
+																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
+															</ComboboxItem>
+														))}
+													</ComboboxGroup>
+												) : null}
+												{designItems.length && convItems.length ? <ComboboxSeparator /> : null}
 												{convItems.length ? (
 													<ComboboxGroup data-group="conversations">
 														<ComboboxLabel>Conversations</ComboboxLabel>

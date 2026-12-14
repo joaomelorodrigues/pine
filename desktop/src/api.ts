@@ -3,7 +3,7 @@ import { bridge, MEDIA_BASE } from "./bridge.ts";
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
-import type { DesignFrameLayout, DesignPreset, DesignSelection, DesignState, DesignWorkspaceInfo } from "../../src/design.ts";
+import type { DesignFrameLayout, DesignPreset, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 
 export interface ReleaseHighlight {
@@ -195,7 +195,7 @@ export interface Task {
 	error?: string;
 	parent?: number;
 	depth: number;
-	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
+	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
 }
 
 export interface TranscriptEntry {
@@ -507,6 +507,7 @@ export interface UndoResult {
 	prompt: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
 	body?: string;
 	stopped: number;
 	waiting?: boolean;
@@ -517,7 +518,7 @@ export interface UndoResult {
 	/** Going back to an earlier message (`to`): how many messages were taken back, it and every later one. */
 	taken?: number;
 	/** Later messages that still waited their turn and were withdrawn with it, oldest first: nothing brings them back but the owner. */
-	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string }>;
+	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; body?: string }>;
 }
 
 export interface WithdrawResult {
@@ -526,6 +527,7 @@ export interface WithdrawResult {
 	prompt?: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
 	body?: string;
 	steered?: number;
 }
@@ -1204,7 +1206,7 @@ export const api = {
 	taskRecord: (task: number) => get<Task>(`/tasks/${task}`),
 	// `via`: the answer is read in this app, where a shell code block has a Run button; the agent is told so. The button runs it
 	// in a terminal of this computer, so an agent of another machine's pine is not told (`runs`: false): it has no terminal here.
-	prompt: (agent: string, prompt: string, session: string, attachments?: Array<{ name: string; data: string }>, whenBusy: "steer" | "queue" = "steer", mentions?: string[], quotes?: SentQuote[], runs = true, references?: SentReference[]) => post<{ task: number; steered?: number }>(`${a(agent)}/prompt`, { prompt, session, wait: false, attachments, whenBusy, mentions, quotes, ...(references?.length ? { references } : {}), ...(runs ? { via: "app" } : {}) }),
+	prompt: (agent: string, prompt: string, session: string, attachments?: Array<{ name: string; data: string }>, whenBusy: "steer" | "queue" = "steer", mentions?: string[], quotes?: SentQuote[], runs = true, references?: SentReference[], designChips?: SentDesignChip[]) => post<{ task: number; steered?: number }>(`${a(agent)}/prompt`, { prompt, session, wait: false, attachments, whenBusy, mentions, quotes, ...(references?.length ? { references } : {}), ...(designChips?.length ? { designChips } : {}), ...(runs ? { via: "app" } : {}) }),
 	transcript: (task: number, full = false) => get<{ task: Task; entries: TranscriptEntry[] }>(`/tasks/${task}/transcript${full ? "?full=1" : ""}`),
 	cancel: (task: number) => post<{ cancelled: boolean }>(`/tasks/${task}/cancel`),
 	sendNow: (task: number) => post<{ sent: boolean }>(`/tasks/${task}/now`),

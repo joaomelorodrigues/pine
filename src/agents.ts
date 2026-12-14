@@ -32,8 +32,21 @@ import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
 import { formatReferencesNote, isUntrustedSession, readReferences, type SentReference, stripReferencesNote } from "./references.ts";
 import { Refusal } from "./owner.ts";
-import { type DesignState, EMPTY_DESIGN, formatDesignNote, sanitizeDesignState } from "./design.ts";
-import { pruneOldDesigns, resolveWorkspaceDir } from "./design-store.ts";
+import {
+	designFrameKind,
+	type DesignState,
+	type DesignTouch,
+	EMPTY_DESIGN,
+	findEditedHtmlZone,
+	formatDesignNote,
+	formatDesignRefsNote,
+	mergeDesignTouches,
+	readDesignChips,
+	sanitizeDesignState,
+	type SentDesignChip,
+	stripDesignRefsNote,
+} from "./design.ts";
+import { pruneOldDesigns, readDesignWorkspace, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
@@ -478,6 +491,7 @@ export interface SubmitOptions {
 	mentions?: string[];
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
 	/**
 	 * What a UI shows of the message, where `prompt` holds words of pine's for the agent: the owner's
 	 * own words in the first message of a goal or a swarm, and of a note of pine's (`notify`) what it
@@ -580,13 +594,14 @@ export interface Withdrawn {
 	prompt: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
 	body?: string;
 	steered?: number;
 }
 
 /** Remove the notes pine appended to an owner's prompt (references, mentions, attachments) so editing restores what was typed. */
 const stripPineSuffix = (s: string) =>
-	stripReferencesNote(s)
+	stripReferencesNote(stripDesignRefsNote(s))
 		.replace(/\n\n\[your owner points at [^\]]*\]$/, "")
 		.replace(/(?:\n\n)?\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
 
@@ -1778,6 +1793,34 @@ export class AgentManager {
 				if (!ephemeral) this.grantReferences(`${agent.id}:${session}`, references);
 			}
 		}
+		let designChips: SentDesignChip[] | undefined;
+		if (o.designChips?.length) {
+			if (trust !== "owner") throw new Refusal(400, "only the owner can attach design chips");
+			const parsed = readDesignChips(o.designChips);
+			if (typeof parsed === "string") throw new Refusal(400, parsed);
+			if (parsed.length) {
+				const designsRoot = agentDesignsDir(agent);
+				const wsCache = new Map<string, ReturnType<typeof readDesignWorkspace>>();
+				designChips = parsed.map((chip) => {
+					if (!chip.workspace) return chip;
+					let ws = wsCache.get(chip.workspace);
+					if (ws === undefined && !wsCache.has(chip.workspace)) {
+						ws = readDesignWorkspace(designsRoot, chip.workspace);
+						wsCache.set(chip.workspace, ws);
+					}
+					if (!ws) return chip;
+					const frame = chip.file ? ws.frames.find((f) => f.file === chip.file) : undefined;
+					return {
+						...chip,
+						...(chip.workspaceName ? {} : { workspaceName: ws.name }),
+						...(chip.label ? {} : frame?.label ? { label: frame.label } : {}),
+						...(chip.frameKind ? {} : frame?.kind ? { frameKind: frame.kind } : {}),
+					};
+				});
+				const note = formatDesignRefsNote(designChips);
+				if (note) prompt += `${prompt ? "\n\n" : ""}${note}`;
+			}
+		}
 		// A message of the owner's own answers what is open in the conversation (`TaskStore.questions`): every client is told.
 		const answering = trust === "owner" && !ephemeral && !o.parent && !o.tainted && o.answers === undefined && (kind === "prompt" || (kind === "event" && o.reply)) ? this.openQuestions(agent.id, session) : [];
 		const told = (message: number) => {
@@ -1788,7 +1831,7 @@ export class AgentManager {
 			? (beforeRefs.startsWith(head) ? beforeRefs.slice(head.length).replace(/^\n\n/, "") : "")
 			: (trust === "owner" || o.kind === "notify") && typeof o.shown === "string"
 				? truncate(o.shown, limit)
-				: references?.length
+				: (references?.length || designChips?.length)
 					? beforeRefs
 					: undefined;
 
@@ -1808,7 +1851,7 @@ export class AgentManager {
 			if (live?.current && live.session.isStreaming && !this.stopping && sameReply && !steerCapped && !(isBackgroundSteer && activeCtx?.errored)) {
 				const into = live.current.task;
 				const label = o.label ?? `steered into #${into.id}`;
-				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, ...(sourceKey ? { sourceKey } : {}), quotes, references, body, tainted: o.tainted, answers: o.answers } });
+				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, ...(sourceKey ? { sourceKey } : {}), quotes, references, designChips, body, tainted: o.tainted, answers: o.answers } });
 				this.tasks.update(steered.id, { finished: Date.now(), result: `steered into task #${into.id}` });
 				// What a source that is not the owner's reports marks the conversation that reads it, steered in as
 				// when it starts a turn (execute): before the work reads it, so that what it sends next is asked about.
@@ -1838,7 +1881,7 @@ export class AgentManager {
 				live.steering.push(entry);
 				if (pruned) this.resyncSteering(live);
 				else this.queueSteer(live, entry);
-				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, label: o.label, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), references, body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
+				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, label: o.label, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), references, designChips, body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
 				told(steered.id);
 				return steered;
 			}
@@ -1918,6 +1961,7 @@ export class AgentManager {
 				via: trust === "owner" && o.via === "app" ? "app" : undefined,
 				quotes,
 				references,
+				designChips,
 				body,
 				trust,
 				tainted: o.tainted,
@@ -2115,7 +2159,8 @@ export class AgentManager {
 			prompt: stripPineSuffix(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
 			...(t.meta.quotes?.length ? { quotes: t.meta.quotes } : {}),
 			...(t.meta.references?.length ? { references: t.meta.references } : {}),
-			...(t.meta.quotes?.length || t.meta.references?.length ? { body: stripPineSuffix(t.meta.body ?? "") } : {}),
+			...(t.meta.designChips?.length ? { designChips: t.meta.designChips } : {}),
+			...(t.meta.quotes?.length || t.meta.references?.length || t.meta.designChips?.length ? { body: stripPineSuffix(t.meta.body ?? "") } : {}),
 			...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
 		});
 		if (t.meta.steered !== undefined) {
@@ -6075,7 +6120,7 @@ export class AgentManager {
 		// written or an event that cannot go out would keep the place and leave the task running for good.
 		try {
 			this.tasks.update(task.id, { status: "running", started });
-			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
+			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, designChips: task.meta.designChips, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
 		} catch (e) {
 			slot.release();
 			releaseBg();
@@ -6158,6 +6203,7 @@ export class AgentManager {
 			const routed = new Set<string>();
 			/** The addresses of browser_navigate calls that have not ended, by call. */
 			const going = new Map<string, unknown>();
+			const designWrites = new Map<string, { target: { workspace: string; rel: string; exists: boolean }; args: any; tool: string }>();
 			/**
 			 * Semantic progress watchdog for HTTP model streams: undici's bodyTimeout resets on raw
 			 * TCP bytes (including SSE `ping` and `: keepalive` comments that pi-ai discards), so a
@@ -6291,6 +6337,11 @@ export class AgentManager {
 					stats.tools.push(e.toolName);
 					// Where the agent sends its browser, in the owner's conversation: kept once the page came (below).
 					if (live!.trust === "owner" && this.browserTool(agent, live!, String(e.toolName)) === "browser_navigate") going.set(String(e.toolCallId), e.args?.url);
+					// Detect writes/edits targeting this agent's Design workspaces so we can emit clickable Design chips.
+					if (live!.trust === "owner" && (e.toolName === "write" || e.toolName === "edit") && typeof e.args?.path === "string") {
+						const target = resolveDesignFileTarget(agentDesignsDir(agent), e.args.path, live!.folder ?? agent.workspace);
+						if (target) designWrites.set(String(e.toolCallId), { target, args: e.args, tool: e.toolName });
+					}
 					// A question is said when it was asked, not when the model began the call (which may never run: its
 					// arguments cut off, or refused): its start goes out with its end, below, carrying what was asked.
 					if (e.toolName !== "question") this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "start", tool: e.toolName, subject: truncate(toolSubject(e.toolName, e.args), 300) }, live_);
@@ -6310,6 +6361,45 @@ export class AgentManager {
 					// An address it opened is offered to the owner again where the browser has no page (GET /agents/<id>/browser).
 					if (shown === "browser_navigate" && going.has(String(e.toolCallId))) this.visit(live!.perm, going.get(String(e.toolCallId)));
 					going.delete(String(e.toolCallId));
+					const pendingDesign = designWrites.get(String(e.toolCallId));
+					designWrites.delete(String(e.toolCallId));
+					if (pendingDesign && !e.isError) {
+						try {
+							const designsRoot = agentDesignsDir(agent);
+							const ws = readDesignWorkspace(designsRoot, pendingDesign.target.workspace);
+							const frame = ws?.frames.find((f) => f.file === pendingDesign.target.rel);
+							const frameKind = frame?.kind ?? designFrameKind(pendingDesign.target.rel);
+							const isShared = !frameKind;
+							let zone: { selector?: string; lines?: { start: number; end: number }; nodeId?: string } | undefined;
+							if (frameKind === "html" && pendingDesign.tool === "edit") {
+								const rawEdits = Array.isArray(pendingDesign.args?.edits) ? pendingDesign.args.edits : undefined;
+								const snippet = rawEdits?.length
+									? String(rawEdits[rawEdits.length - 1]?.newText ?? "")
+									: typeof pendingDesign.args?.newText === "string"
+										? pendingDesign.args.newText
+										: "";
+								if (snippet) {
+									const html = readWorkspaceTextFile(designsRoot, pendingDesign.target.workspace, pendingDesign.target.rel);
+									if (html) zone = findEditedHtmlZone(html, snippet);
+								}
+							}
+							this.recordDesignTouch(task, {
+								workspace: pendingDesign.target.workspace,
+								...(ws?.name ? { workspaceName: ws.name } : {}),
+								file: pendingDesign.target.rel,
+								label: frame?.label ?? path.posix.basename(pendingDesign.target.rel),
+								...(frameKind ? { frameKind } : {}),
+								kind: isShared ? "shared" : pendingDesign.target.exists ? "updated" : "created",
+								...(zone?.selector ? { selector: zone.selector } : {}),
+								...(zone?.lines ? { lines: zone.lines } : {}),
+								...(zone?.nodeId ? { nodeId: zone.nodeId } : {}),
+								...(isShared && ws && ws.frames.length > 1 ? { detail: `${ws.frames.length} frames` } : {}),
+								at: Date.now(),
+							});
+						} catch {
+							// Best-effort UI enrichment; never fail tool handling.
+						}
+					}
 					const images = this.keepToolImages(task.id, String(e.toolCallId), e.result?.content);
 					this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "end", tool: e.toolName, ok: !e.isError, ms: e.durationMs, preview: truncate(out, 400), ...(images.length ? { images } : {}) }, live_);
 				}
@@ -6828,7 +6918,7 @@ export class AgentManager {
 		}
 		this.log.info(`task #${task.id} ${task.agent}/${task.session} ${status}${error ? `: ${error}` : ""}${stats ? ` (${stats.ms} ms, ${stats.turns} turns, ${stats.tools.length} tool calls, ${stats.input} tokens read${stats.cached ? ` + ${stats.cached} from cache` : ""}${speedText(speedOf(stats.timing)) ? `, ${speedText(speedOf(stats.timing))}` : ""})` : ""}`);
 		this.liveTurns.delete(task.id);
-		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}) }, { source, cause, hop: true });
+		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}), ...(task.meta.designTouches?.length ? { designTouches: task.meta.designTouches } : {}) }, { source, cause, hop: true });
 		if (task.depth > 0) this.recordLive(task, ev);
 		if (task.reply && status !== "cancelled" && !(status === "done" && silent(text))) {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
@@ -7841,6 +7931,15 @@ export class AgentManager {
 	designsDir(agentId: string): string | undefined {
 		const agent = this.cfg.agents[agentId];
 		return agent ? agentDesignsDir(agent) : undefined;
+	}
+
+	/** Records a Design file/zone/export touched during an active task and publishes a live update. */
+	recordDesignTouch(task: Task | undefined, touch: DesignTouch): void {
+		if (!task || task.meta.trust !== "owner") return;
+		const next = mergeDesignTouches(task.meta.designTouches ?? [], touch);
+		task.meta.designTouches = next;
+		const ids = { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth };
+		this.publishLive(task, `agent/${task.agent}/design_touch`, { ...ids, touches: next }, { persist: false, source: `agent:${task.agent}` });
 	}
 
 	/** Updates a conversation's Design pane state and notifies UIs on `pine/design`. */

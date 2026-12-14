@@ -965,6 +965,53 @@ export async function saveWorkspaceExport(
 	return { path: path.join(dir, relativePath), relativePath, name };
 }
 
+/** Resolves a path strictly inside `designsRoot/<workspace>/<rel>`, ignoring `workspace.json` and hidden files. */
+export function resolveDesignFileTarget(
+	designsRoot: string,
+	rawPath: string,
+	baseDir?: string,
+): { workspace: string; rel: string; exists: boolean } | undefined {
+	if (typeof rawPath !== "string" || !rawPath.trim() || rawPath.includes("\0")) return undefined;
+	const base = realish(designsRoot);
+	const candidate = path.isAbsolute(rawPath.trim())
+		? rawPath.trim()
+		: baseDir
+			? path.resolve(baseDir, rawPath.trim())
+			: undefined;
+	if (!candidate) return undefined;
+	const resolved = realish(candidate);
+	if (!isInside(base, resolved) || resolved === base) return undefined;
+	const relFromRoot = path.relative(base, resolved).split(path.sep).join("/");
+	const slash = relFromRoot.indexOf("/");
+	if (slash <= 0) return undefined;
+	const workspace = cleanWorkspaceSlug(relFromRoot.slice(0, slash));
+	const rel = cleanDesignFile(relFromRoot.slice(slash + 1));
+	if (!workspace || !rel || rel === MANIFEST_FILE) return undefined;
+	if (rel.split("/").some((part) => part.startsWith("."))) return undefined;
+	let exists = false;
+	try {
+		exists = fs.lstatSync(resolved).isFile();
+	} catch {
+		exists = false;
+	}
+	return { workspace, rel, exists };
+}
+
+/** Reads a bounded UTF-8 file strictly inside a workspace directory (e.g. HTML source for zone detection). */
+export function readWorkspaceTextFile(designsRoot: string, slug: string, file: string): string | undefined {
+	const dir = resolveWorkspaceDir(designsRoot, slug);
+	if (!dir) return undefined;
+	const clean = cleanDesignFile(file);
+	if (!clean) return undefined;
+	const full = realish(path.join(dir, clean));
+	if (!isInside(dir, full)) return undefined;
+	try {
+		return readBoundedFile(full, MAX_EDIT).toString("utf8");
+	} catch {
+		return undefined;
+	}
+}
+
 /** Reads an image asset strictly inside a workspace directory. */
 export function readWorkspaceAsset(designsRoot: string, slug: string, file: string): { mime: string; bytes: Buffer } | undefined {
 	const dir = resolveWorkspaceDir(designsRoot, slug);

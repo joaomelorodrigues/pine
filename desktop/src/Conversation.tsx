@@ -39,6 +39,7 @@ import { Separator } from "@/components/ui/separator";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
 import { ConversationChip } from "@/components/conversation-chip";
+import { DesignChip, designTouchChipProps, sentDesignChipProps } from "@/components/design-chip";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
 import { StepsCapsule } from "@/components/steps-capsule";
@@ -55,7 +56,7 @@ import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/ima
 import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, type Where } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
-import { type Bookmark, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { type Bookmark, type DesignTouch, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
@@ -336,7 +337,7 @@ function SentReferenceChip({ reference, onOpen }: { reference: SentReference; on
 }
 
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
-export function OwnerTurn({ text, from, files, images, references, onOpenReference, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+export function OwnerTurn({ text, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	if (skeleton)
 		return (
 			<Message align="end" data-item="user-skeleton">
@@ -346,6 +347,8 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 			</Message>
 		);
 	const body = text ?? "";
+	const hasRefsOrDesigns = Boolean(references?.length || designChips?.length);
+	let pinIdx = 0;
 	return (
 		<Message align="end" data-item="user" data-from={from} data-quote-task={quoteTask} data-quote-part={quoteTask === undefined ? undefined : "prompt"} onContextMenu={menu ? (e) => (e.preventDefault(), menu()) : undefined}>
 			<MessageContent>
@@ -368,16 +371,27 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 						))}
 					</AttachmentGroup>
 				) : null}
-				{references?.length ? (
+				{hasRefsOrDesigns ? (
 					<AttachmentGroup
 						className="max-w-full snap-none justify-end-safe focus-within:mask-none"
 						role="group"
-						aria-label="Referenced conversations"
-						onFocus={(event) => event.target.closest("[data-slot=conversation-chip]")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
+						aria-label="Referenced conversations and designs"
+						onFocus={(event) => event.target.closest("[data-slot=conversation-chip],[data-slot=design-chip]")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
 					>
-						{references.map((ref) => (
+						{references?.map((ref) => (
 							<SentReferenceChip key={`${ref.agent}:${ref.session}`} reference={ref} onOpen={onOpenReference} />
 						))}
+						{designChips?.map((chip, i) => {
+							const index = chip.kind === "pin" ? pinIdx++ : undefined;
+							return (
+								<DesignChip
+									key={`${chip.kind}:${chip.workspace ?? ""}:${chip.file}:${chip.pinId ?? i}`}
+									agent={where?.agent ?? ""}
+									{...sentDesignChipProps(chip, { index })}
+									onOpen={onOpenDesignChip ? () => onOpenDesignChip(chip) : undefined}
+								/>
+							);
+						})}
 					</AttachmentGroup>
 				) : null}
 				{/* Files or references sent without a word: no empty bubble under them. */}
@@ -965,15 +979,36 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => {
+				if (chip.source === "browser") (store.setCodeView("browser"), store.open("code"));
+				else store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines });
+			} : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
 		case "answer": {
 			const chat = tab.kind === "chat";
 			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
+			const touches = item.designTouches;
 			return (
 				<Message data-item="answer" data-quote-task={item.task} data-quote-part="answer">
 					<MessageContent>
 						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: chat ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
+						{touches?.length ? (
+							<AttachmentGroup
+								className="mt-2 max-w-full snap-none focus-within:mask-none"
+								role="group"
+								aria-label="Design mockups touched in this reply"
+								onFocus={(event) => event.target.closest("[data-slot=design-chip]")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
+							>
+								{touches.map((touch: DesignTouch, i: number) => (
+									<DesignChip
+										key={`${touch.workspace}:${touch.file ?? ""}:${touch.kind}:${i}`}
+										agent={item.agent}
+										{...designTouchChipProps(touch, { processing: item.live })}
+										onOpen={chat ? () => store.focusDesignTarget(tab, { workspace: touch.workspace, file: touch.file, nodeId: touch.nodeId, selector: touch.selector, lines: touch.lines }) : undefined}
+									/>
+								))}
+							</AttachmentGroup>
+						) : null}
 						{hasActions ? (
 							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
 								<AnswerActions
