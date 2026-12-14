@@ -43,6 +43,16 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Pine looks for your computer on this network so that you can pair with it without scanning a code, and connects to the machines you add there.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

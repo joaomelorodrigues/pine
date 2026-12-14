@@ -104,14 +104,37 @@ export function inputsOf(argv: string[], env: Record<string, string | undefined>
 }
 
 /**
- * Entitlements applied ad hoc to `PineShare.appex` and `App.app` inside the unsigned archive so
- * `xcodebuild -exportArchive` preserves the App Group capability when re-signing for distribution.
+ * Entitlements applied ad hoc to embedded app extensions (`PineShare`, `PineNotifyService`,
+ * `PineLiveActivity`) inside the unsigned archive so `xcodebuild -exportArchive` preserves the
+ * App Group capability when re-signing for distribution.
  */
 export function archiveEntitlements(bundleId: string): string {
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.${bundleId}</string>
+	</array>
+</dict>
+</plist>
+`;
+}
+
+/**
+ * Entitlements applied ad hoc to `App.app` inside the unsigned archive so `xcodebuild -exportArchive`
+ * preserves App Groups, Push Notifications (`aps-environment`), and Time-Sensitive notifications.
+ */
+export function appArchiveEntitlements(bundleId: string): string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>aps-environment</key>
+	<string>production</string>
+	<key>com.apple.developer.usernotifications.time-sensitive</key>
+	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>group.${bundleId}</string>
@@ -279,13 +302,20 @@ async function main() {
 	run("xcodebuild archive", "xcodebuild", archiveArgs({ archive, derivedData: path.join(work, "DerivedData"), short, build, bundleId }));
 
 	// The archive ran with CODE_SIGNING_ALLOWED=NO so no dev certificate is created on CI, which
-	// also skips embedding entitlements. Ad-hoc sign the extension then the app with their App Group
+	// also skips embedding entitlements. Ad-hoc sign each extension then the app with their
 	// entitlements so `-exportArchive` requests and preserves them when re-signing for distribution.
-	const entitlements = path.join(work, "Entitlements.plist");
-	fs.writeFileSync(entitlements, archiveEntitlements(bundleId));
+	const extEntitlements = path.join(work, "ExtensionEntitlements.plist");
+	const appEntitlements = path.join(work, "AppEntitlements.plist");
+	fs.writeFileSync(extEntitlements, archiveEntitlements(bundleId));
+	fs.writeFileSync(appEntitlements, appArchiveEntitlements(bundleId));
 	const appBundle = path.join(archive, "Products", "Applications", "App.app");
-	run("codesign PineShare", "codesign", ["--force", "--sign", "-", "--timestamp=none", "--entitlements", entitlements, path.join(appBundle, "PlugIns", "PineShare.appex")]);
-	run("codesign App", "codesign", ["--force", "--sign", "-", "--timestamp=none", "--entitlements", entitlements, appBundle]);
+	for (const ext of ["PineShare.appex", "PineNotifyService.appex", "PineLiveActivity.appex"]) {
+		const extPath = path.join(appBundle, "PlugIns", ext);
+		if (fs.existsSync(extPath)) {
+			run(`codesign ${ext}`, "codesign", ["--force", "--sign", "-", "--timestamp=none", "--entitlements", extEntitlements, extPath]);
+		}
+	}
+	run("codesign App", "codesign", ["--force", "--sign", "-", "--timestamp=none", "--entitlements", appEntitlements, appBundle]);
 
 	const options = path.join(work, "ExportOptions.plist");
 	fs.writeFileSync(options, exportOptions(team));

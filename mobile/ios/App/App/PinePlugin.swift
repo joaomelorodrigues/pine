@@ -5,12 +5,14 @@
 // decides lives in the core (mobile/ios-core, PineCore, tested by `swift test`): this file is the
 // iOS glue around it (the Keychain, the app's defaults, Safari, the share sheet, the status bar,
 // the app's life). PineViewController registers it and hardens the web view.
+import ActivityKit
 import Capacitor
 import Foundation
 import Network
 import PineCore
 import UIKit
 import UniformTypeIdentifiers
+import UserNotifications
 import WebKit
 
 @objc(PinePlugin)
@@ -21,9 +23,11 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		"state", "ready", "call", "retry", "use", "addHost", "forgetHost", "loadPrefs", "savePrefs",
 		"openExternal", "share", "copy", "copyImage", "systemBars", "leave", "publicKey", "trustHostKey", "forgetHostKey",
 		"pair", "cancelPairing", "nearby", "pairNearby", "readSharedFile", "clearShare", "setShareTargets",
+		"pushStatus", "pushRequestPermission", "pushConfigure", "pushOpenSettings", "pushConsumeTap", "pushClearAll",
 	].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
 	private(set) var pines: Pines?
+	private var deviceKey: DeviceKey?
 	private var observers: [NSObjectProtocol] = []
 	private var focusCheck: Task<Void, Never>?
 	/**
@@ -43,8 +47,22 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	override public func load() {
 		phone = deviceName(UIDevice.current.model)
 		let store = KeychainSecretStore()
-		let remote = Remote(key: DeviceKey(store), known: KnownHosts(store))
+		let device = DeviceKey(store)
+		deviceKey = device
+		let remote = Remote(key: device, known: KnownHosts(store))
 		pines = Pines(remote: remote, shelf: DefaultsShelf(), page: PageOut(self))
+		PinePushManager.shared.onToken = { [weak self] token in
+			self?.notifyListeners("pushToken", data: ["token": token])
+		}
+		PinePushManager.shared.onLiveStartToken = { [weak self] token in
+			self?.notifyListeners("pushLiveStartToken", data: ["token": token])
+		}
+		PinePushManager.shared.onLiveActivityToken = { [weak self] key, token in
+			self?.notifyListeners("pushLiveToken", data: ["conversationKey": key, "token": token])
+		}
+		PinePushManager.shared.onTap = { [weak self] tap in
+			self?.notifyListeners("notificationTap", data: tap, retainUntilConsumed: true)
+		}
 		browser = NearbyBrowser { [weak self] event in self?.notifyListeners("nearby", data: event) }
 		DispatchQueue.global(qos: .utility).async { IncomingShare.pruneStale() }
 		// Background keeps nothing on purpose: iOS may cut the link there. On the return the pine in
@@ -424,6 +442,105 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	}
 
 	@objc func forgetHostKey(_ call: CAPPluginCall) { later(call) { [self] in try $0.forgetKey(try hostOf(call)); return nil } }
+
+	@objc func pushStatus(_ call: CAPPluginCall) {
+		Task {
+			let status = await buildPushStatus()
+			call.resolve(status)
+		}
+	}
+
+	@objc func pushRequestPermission(_ call: CAPPluginCall) {
+		Task {
+			let center = UNUserNotificationCenter.current()
+			let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge, .providesAppNotificationSettings])) ?? false
+			if granted {
+				PushSharedStore.isEnabled = true
+				await MainActor.run {
+					UIApplication.shared.registerForRemoteNotifications()
+				}
+			}
+			let status = await buildPushStatus()
+			call.resolve(status)
+		}
+	}
+
+	@objc func pushConfigure(_ call: CAPPluginCall) {
+		if let enabled = call.options["enabled"] as? Bool {
+			PushSharedStore.isEnabled = enabled
+			if enabled {
+				DispatchQueue.main.async {
+					UIApplication.shared.registerForRemoteNotifications()
+				}
+			}
+		}
+		if let live = call.options["liveActivities"] as? Bool {
+			PushSharedStore.liveActivitiesEnabled = live
+		}
+		let machineId = (call.getString("machineId") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+		let service = (call.getString("service") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+		let hostPushKey = (call.getString("hostPushKey") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+		if !machineId.isEmpty, !service.isEmpty, !hostPushKey.isEmpty {
+			PushSharedStore.saveHostRoute(PushHostRoute(machineId: machineId, service: service, hostPushKey: hostPushKey))
+		}
+		Task {
+			let status = await buildPushStatus()
+			call.resolve(status)
+		}
+	}
+
+	@objc func pushOpenSettings(_ call: CAPPluginCall) {
+		DispatchQueue.main.async {
+			if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+				UIApplication.shared.open(url)
+			}
+			call.resolve()
+		}
+	}
+
+	@objc func pushConsumeTap(_ call: CAPPluginCall) {
+		if let tap = PinePushManager.shared.consumePendingTap() {
+			call.resolve(["tap": tap])
+		} else {
+			call.resolve([:])
+		}
+	}
+
+	@objc func pushClearAll(_ call: CAPPluginCall) {
+		Task {
+			let center = UNUserNotificationCenter.current()
+			center.removeAllDeliveredNotifications()
+			try? await center.setBadgeCount(0)
+			call.resolve()
+		}
+	}
+
+	private func buildPushStatus() async -> [String: Any] {
+		let settings = await UNUserNotificationCenter.current().notificationSettings()
+		let permission: String
+		switch settings.authorizationStatus {
+		case .authorized, .provisional, .ephemeral: permission = "granted"
+		case .denied: permission = "denied"
+		case .notDetermined: permission = "prompt"
+		@unknown default: permission = "prompt"
+		}
+		let deviceId = (try? deviceKey?.deviceId()) ?? ""
+		let pushKey = (try? PushSharedStore.publicKeyBase64Url()) ?? ""
+		let liveSupported = ActivityAuthorizationInfo().areActivitiesEnabled
+		var out: [String: Any] = [
+			"supported": true,
+			"platform": "ios",
+			"permission": permission,
+			"enabled": PushSharedStore.isEnabled,
+			"liveActivities": PushSharedStore.liveActivitiesEnabled,
+			"liveActivitiesSupported": liveSupported,
+			"deviceId": deviceId,
+			"pushKey": pushKey,
+		]
+		if let token = PushSharedStore.apnsToken { out["token"] = token }
+		if let startToken = PushSharedStore.liveStartToken { out["liveStartToken"] = startToken }
+		return out
+	}
 }
 
 /**
