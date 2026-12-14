@@ -1045,10 +1045,15 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		if (!focus || !workspace || focus.seq === handledFocusSeqRef.current) return;
 		if (focus.workspace && workspace.slug !== focus.workspace) return;
 		const targetFile = focus.file;
-		if (!targetFile || !frameMap.has(targetFile)) {
+		if (focus.kind === "shared" || !targetFile || !frameMap.has(targetFile)) {
 			pendingZoneZoomRef.current = null;
 			handledFocusSeqRef.current = focus.seq;
+			clearSelection();
 			fitAllFrames(false);
+			if (focus.kind === "shared") {
+				setInspectorOpen(true);
+				setInspectorTab("tokens");
+			}
 			return;
 		}
 		const frame = frameMap.get(targetFile)!;
@@ -1057,6 +1062,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		if (frame.kind !== "html" || !wantsZone) {
 			pendingZoneZoomRef.current = null;
 			handledFocusSeqRef.current = focus.seq;
+			clearSelection();
 			return;
 		}
 		const conn = portsRef.current.get(targetFile);
@@ -1085,7 +1091,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		} else {
 			pendingZoneZoomRef.current = null;
 		}
-	}, [focusSeq, tab, workspace, frameMap, analysisByFile, bootTick, fitFrameOnCanvas, fitAllFrames, sendToFrame]);
+	}, [focusSeq, tab, workspace, frameMap, analysisByFile, bootTick, clearSelection, fitFrameOnCanvas, fitAllFrames, sendToFrame]);
 
 	// Persist HTML edits for a specific HTML frame (suppresses self-triggered hot-reload).
 	const commitHtml = useCallback(

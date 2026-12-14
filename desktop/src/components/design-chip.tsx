@@ -11,6 +11,7 @@ import {
 } from "../../../src/design.ts";
 import { PREVIEW_POPOVER_CLASS } from "@/components/conversation-preview";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
+import { LightboxDialog } from "@/components/image-lightbox";
 import {
 	Attachment,
 	AttachmentAction,
@@ -426,17 +427,29 @@ function DesignPreviewBody({
 				<span className="truncate">
 					{isHtml && bundle
 						? `${bundle.width}×${bundle.height} · Live preview`
-						: isImage
-							? "Image preview"
-							: variant === "export"
-								? "Exported file"
-								: variant === "shared"
-									? "Shared stylesheet"
-									: missing
-										? "Unavailable"
-										: description}
+						: variant === "export" && isImage
+							? "Exported image"
+							: isImage
+								? "Image preview"
+								: variant === "export"
+									? "Exported file"
+									: variant === "shared"
+										? "Shared stylesheet"
+										: missing
+											? "Unavailable"
+											: description}
 				</span>
-				{!missing ? <span className="shrink-0">Click to open</span> : null}
+				{!missing ? (
+					<span className="shrink-0">
+						{variant === "export" && isImage
+							? "Click to preview"
+							: variant === "export"
+								? "Click to download"
+								: variant === "shared"
+									? "Click to inspect tokens"
+									: "Click to open"}
+					</span>
+				) : null}
 			</div>
 		</div>
 	);
@@ -487,15 +500,39 @@ export function DesignChip({
 }: DesignChipProps) {
 	const canHover = useCanHover();
 	const [previewOpen, setPreviewOpen] = useState(false);
+	const [lightboxOpen, setLightboxOpen] = useState(false);
 	const Icon = variantIcon(variant);
 	const showImageThumb = frameKind === "image" && Boolean(workspace && file && !missing);
+	const isExportImage = variant === "export" && showImageThumb && Boolean(workspace && file);
+	const exportUrl = variant === "export" && workspace && file && !missing ? media.designAsset(agent, workspace, file, version) : undefined;
 
+	const handleClick = (e: MouseEvent<HTMLButtonElement>) => {
+		if (isExportImage) {
+			e.preventDefault();
+			setPreviewOpen(false);
+			setLightboxOpen(true);
+			return;
+		}
+		if (onOpen) {
+			onOpen(e);
+			return;
+		}
+		if (exportUrl && file) {
+			e.preventDefault();
+			const a = document.createElement("a");
+			a.href = exportUrl;
+			a.download = basenameOf(file) || title;
+			a.click();
+		}
+	};
+
+	const hasAction = Boolean(onOpen || isExportImage || exportUrl);
 	const trigger = (
 		<AttachmentTrigger
 			onMouseDown={(e) => e.preventDefault()}
-			onClick={onOpen}
+			onClick={hasAction ? handleClick : undefined}
 			data-action="open"
-			aria-label={onOpen ? `Open design: ${title} (${description})` : `Design: ${title} (${description})`}
+			aria-label={hasAction ? `Open design: ${title} (${description})` : `Design: ${title} (${description})`}
 		/>
 	);
 
@@ -558,6 +595,14 @@ export function DesignChip({
 						<TooltipContent>Remove</TooltipContent>
 					</HoverTooltip>
 				</AttachmentActions>
+			) : null}
+			{isExportImage && exportUrl ? (
+				<LightboxDialog
+					open={lightboxOpen}
+					onOpenChange={setLightboxOpen}
+					src={exportUrl}
+					title={title}
+				/>
 			) : null}
 		</Attachment>
 	);

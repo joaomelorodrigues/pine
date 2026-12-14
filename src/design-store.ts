@@ -45,6 +45,7 @@ const ASSET_MIME: Record<string, string> = {
 	".avif": "image/avif",
 	".bmp": "image/bmp",
 	".ico": "image/x-icon",
+	".pdf": "application/pdf",
 };
 
 /** Check size and read on the same descriptor. Only metadata reads may return a prefix. */
@@ -1012,15 +1013,17 @@ export function readWorkspaceTextFile(designsRoot: string, slug: string, file: s
 	}
 }
 
-/** Reads an image asset strictly inside a workspace directory. */
+/** Reads an image or exported PDF asset strictly inside a workspace directory. */
 export function readWorkspaceAsset(designsRoot: string, slug: string, file: string): { mime: string; bytes: Buffer } | undefined {
 	const dir = resolveWorkspaceDir(designsRoot, slug);
 	if (!dir) return undefined;
 	const clean = cleanDesignFile(file);
-	if (!clean || !isDesignImageFile(clean)) return undefined;
+	if (!clean) return undefined;
+	const ext = path.extname(clean).toLowerCase();
+	if (!isDesignImageFile(clean) && ext !== ".pdf") return undefined;
 	const full = realish(path.join(dir, clean));
 	if (!isInside(dir, full)) return undefined;
-	const mime = ASSET_MIME[path.extname(clean).toLowerCase()];
+	const mime = ASSET_MIME[ext];
 	if (!mime) return undefined;
 	try {
 		return { mime, bytes: readBoundedFile(full, MAX_IMPORT_FILE_BYTES) };

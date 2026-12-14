@@ -993,21 +993,55 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					<MessageContent>
 						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: chat ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
 						{touches?.length ? (
-							<AttachmentGroup
-								className="mt-2 max-w-full snap-none focus-within:mask-none"
+							<div
+								className="mt-2 flex flex-wrap items-center gap-1.5"
 								role="group"
 								aria-label="Design mockups touched in this reply"
-								onFocus={(event) => event.target.closest("[data-slot=design-chip]")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
 							>
-								{touches.map((touch: DesignTouch, i: number) => (
-									<DesignChip
-										key={`${touch.workspace}:${touch.file ?? ""}:${touch.kind}:${i}`}
-										agent={item.agent}
-										{...designTouchChipProps(touch, { processing: item.live })}
-										onOpen={chat ? () => store.focusDesignTarget(tab, { workspace: touch.workspace, file: touch.file, nodeId: touch.nodeId, selector: touch.selector, lines: touch.lines }) : undefined}
-									/>
-								))}
-							</AttachmentGroup>
+								{touches.map((touch: DesignTouch, i: number) => {
+									const isExportImage = touch.kind === "exported" && touch.frameKind === "image";
+									const isExportFile = touch.kind === "exported" && !isExportImage;
+									const onOpen = !chat || isExportImage
+										? undefined
+										: isExportFile && touch.file
+											? () => {
+												const name = touch.file!.split("/").pop() || touch.label || "export";
+												const url = media.designAsset(item.agent, touch.workspace, touch.file!);
+												void fetch(url)
+													.then(async (res) => {
+														if (!res.ok) throw new Error(`HTTP ${res.status}`);
+														const blob = await res.blob();
+														const blobUrl = URL.createObjectURL(blob);
+														try {
+															const a = document.createElement("a");
+															a.href = blobUrl;
+															a.download = name;
+															a.click();
+														} finally {
+															setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+														}
+														store.flash(`Downloaded ${name}`, "good", 2200);
+													})
+													.catch(() => store.flash(`Could not download ${name}`, "bad", 4000));
+											}
+											: () => store.focusDesignTarget(tab, {
+												workspace: touch.workspace,
+												file: touch.file,
+												kind: touch.kind,
+												nodeId: touch.nodeId,
+												selector: touch.selector,
+												lines: touch.lines,
+											});
+									return (
+										<DesignChip
+											key={`${touch.workspace}:${touch.file ?? ""}:${touch.kind}:${i}`}
+											agent={item.agent}
+											{...designTouchChipProps(touch, { processing: item.live })}
+											onOpen={onOpen}
+										/>
+									);
+								})}
+							</div>
 						) : null}
 						{hasActions ? (
 							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">

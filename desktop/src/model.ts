@@ -550,7 +550,7 @@ export class Tab extends Model {
 	/** The conversation's live Design pane state (open artboards, selected element, pinned annotations). */
 	design: DesignState = { ...EMPTY_DESIGN, files: [], pins: [] };
 	/** Incremented when the Design pane should jump to & pulse a specific workspace, frame, or element. */
-	designFocus?: { workspace?: string; file?: string; nodeId?: string; selector?: string; lines?: { start: number; end: number }; seq: number };
+	designFocus?: { workspace?: string; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; seq: number };
 	/** Live `DesignTouch[]` recorded per running task before its final answer settles. */
 	designTouchesByTask = new Map<number, DesignTouch[]>();
 	/** Incremented only when the agent itself updates design state (never on owner selection/pin clicks). */
@@ -7271,16 +7271,17 @@ export class Store extends Model {
 
 	focusDesignTarget(
 		tab: Tab,
-		target: { workspace?: string; file?: string; nodeId?: string; selector?: string; lines?: { start: number; end: number } },
+		target: { workspace?: string; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number } },
 	): void {
 		if (tab.kind !== "chat") return;
 		if (tab !== this.active) this.activate(tab);
 		const seq = (tab.designFocus?.seq ?? 0) + 1;
 		tab.designFocus = { ...target, seq };
+		const frameFile = target.kind === "shared" || target.kind === "exported" ? undefined : target.file;
 		if (target.workspace && target.workspace !== tab.design.workspace) {
-			void this.openDesign(tab, target.workspace, target.file);
-		} else if (target.file && tab.design.activeFile !== target.file) {
-			void this.updateDesign(tab, { open: true, activeFile: target.file });
+			void this.openDesign(tab, target.workspace, frameFile);
+		} else if (frameFile && tab.design.activeFile !== frameFile) {
+			void this.updateDesign(tab, { open: true, activeFile: frameFile });
 			this.setCodeView("design");
 			this.open("code");
 		} else {
