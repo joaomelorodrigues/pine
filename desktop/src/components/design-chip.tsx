@@ -327,11 +327,27 @@ function DesignPreviewBody({
 
 	const frameW = bundle?.width ?? 1280;
 	const frameH = bundle?.height ?? 800;
-	const scale = Math.min(PREVIEW_W / frameW, PREVIEW_H / frameH);
-	const scaledW = Math.round(frameW * scale);
-	const scaledH = Math.round(frameH * scale);
-	const offsetX = Math.max(0, Math.floor((PREVIEW_W - scaledW) / 2));
-	const offsetY = Math.max(0, Math.floor((PREVIEW_H - scaledH) / 2));
+	const fitScale = Math.min(PREVIEW_W / frameW, PREVIEW_H / frameH);
+	let scale = fitScale;
+	let offsetX = Math.max(0, Math.floor((PREVIEW_W - Math.round(frameW * scale)) / 2));
+	let offsetY = Math.max(0, Math.floor((PREVIEW_H - Math.round(frameH * scale)) / 2));
+	if (highlightRect && highlightRect.width > 0 && highlightRect.height > 0) {
+		const padX = Math.max(72, highlightRect.width * 0.45);
+		const padY = Math.max(52, highlightRect.height * 0.55);
+		const boxW = Math.min(frameW, highlightRect.width + padX * 2);
+		const boxH = Math.min(frameH, highlightRect.height + padY * 2);
+		scale = Math.max(fitScale, Math.min(1, Math.min(PREVIEW_W / boxW, PREVIEW_H / boxH)));
+		const scaledW = frameW * scale;
+		const scaledH = frameH * scale;
+		const cx = highlightRect.x + highlightRect.width / 2;
+		const cy = highlightRect.y + highlightRect.height / 2;
+		offsetX = scaledW <= PREVIEW_W
+			? Math.floor((PREVIEW_W - scaledW) / 2)
+			: Math.round(Math.min(0, Math.max(PREVIEW_W - scaledW, PREVIEW_W / 2 - cx * scale)));
+		offsetY = scaledH <= PREVIEW_H
+			? Math.floor((PREVIEW_H - scaledH) / 2)
+			: Math.round(Math.min(0, Math.max(PREVIEW_H - scaledH, PREVIEW_H / 2 - cy * scale)));
+	}
 
 	const metaParts = [workspace, file, formatLines(lines)].filter(Boolean).join(" · ");
 
@@ -370,7 +386,7 @@ function DesignPreviewBody({
 								title={title}
 								tabIndex={-1}
 								className={cn(
-									"pointer-events-none absolute top-0 left-0 origin-top-left border-0 bg-background transition-opacity duration-150",
+									"pointer-events-none absolute top-0 left-0 origin-top-left border-0 bg-background transition-[transform,opacity] duration-150",
 									rendered ? "opacity-100" : "opacity-0",
 								)}
 								style={{

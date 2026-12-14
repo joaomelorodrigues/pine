@@ -978,15 +978,47 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		[setCamera],
 	);
 
-	const panToFrame = useCallback(
+	const fitFrameOnCanvas = useCallback(
 		(file: string) => {
 			const el = canvasRef.current;
 			const frame = liveFramesRef.current.find((f) => f.file === file);
-			if (!el || !frame) return;
-			const z = cameraRef.current.zoom;
-			const x = Math.round(el.clientWidth / 2 - (frame.x + frame.width / 2) * z);
-			const y = Math.round(el.clientHeight / 2 - (frame.y + frame.height / 2) * z);
-			setCamera(z, { x, y });
+			if (!el || el.clientWidth < 40 || el.clientHeight < 40 || !frame) return;
+			autoFit.current = false;
+			const fit = fitCameraToRect(
+				{ width: el.clientWidth, height: el.clientHeight },
+				{ x: frame.x, y: frame.y, width: Math.max(100, frame.width), height: Math.max(100, frame.height) },
+				{ padLeft: 32, padRight: 32, padTop: 52, padBottom: 36, minZoom: MIN_ZOOM, maxZoom: 1, roundZoom: false },
+			);
+			setCamera(fit.zoom, { x: Math.round(fit.x), y: Math.round(fit.y) });
+		},
+		[setCamera],
+	);
+
+	const zoomToZone = useCallback(
+		(file: string, rect: BoxRect) => {
+			const el = canvasRef.current;
+			const frame = liveFramesRef.current.find((f) => f.file === file);
+			if (!el || el.clientWidth < 40 || el.clientHeight < 40 || !frame) return;
+			if (rect.width <= 0 || rect.height <= 0) return;
+			autoFit.current = false;
+			// Frame the target element with generous surrounding context, clamped inside its artboard.
+			const padX = Math.max(96, Math.min(240, rect.width * 0.5));
+			const padY = Math.max(72, Math.min(200, rect.height * 0.65));
+			const x0 = Math.max(0, rect.x - padX);
+			const y0 = Math.max(0, rect.y - padY);
+			const x1 = Math.min(frame.width, rect.x + rect.width + padX);
+			const y1 = Math.min(frame.height, rect.y + rect.height + padY);
+			const fit = fitCameraToRect(
+				{ width: el.clientWidth, height: el.clientHeight },
+				{
+					x: frame.x + x0,
+					y: frame.y + y0,
+					width: Math.max(40, x1 - x0),
+					height: Math.max(40, y1 - y0),
+				},
+				{ padLeft: 36, padRight: 36, padTop: 56, padBottom: 40, minZoom: MIN_ZOOM, maxZoom: Math.min(MAX_ZOOM, 1.8), roundZoom: false },
+			);
+			setCamera(fit.zoom, { x: Math.round(fit.x), y: Math.round(fit.y) });
 		},
 		[setCamera],
 	);
@@ -1007,20 +1039,23 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	// Jump to & pulse a workspace, frame, or element when clicked in Composer chips, OwnerTurn, Notes tab, or assistant deliverables.
 	const handledFocusSeqRef = useRef(0);
+	const pendingZoneZoomRef = useRef<{ file: string; seq: number } | null>(null);
 	useEffect(() => {
 		const focus = tab.designFocus;
 		if (!focus || !workspace || focus.seq === handledFocusSeqRef.current) return;
 		if (focus.workspace && workspace.slug !== focus.workspace) return;
 		const targetFile = focus.file;
 		if (!targetFile || !frameMap.has(targetFile)) {
+			pendingZoneZoomRef.current = null;
 			handledFocusSeqRef.current = focus.seq;
 			fitAllFrames(false);
 			return;
 		}
 		const frame = frameMap.get(targetFile)!;
-		panToFrame(targetFile);
+		fitFrameOnCanvas(targetFile);
 		const wantsZone = Boolean((focus.nodeId && focus.nodeId !== IMAGE_NODE_ID) || focus.selector || focus.lines);
 		if (frame.kind !== "html" || !wantsZone) {
+			pendingZoneZoomRef.current = null;
 			handledFocusSeqRef.current = focus.seq;
 			return;
 		}
@@ -1042,11 +1077,15 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		}
 		handledFocusSeqRef.current = focus.seq;
 		if (resolvedNodeId) {
+			pendingZoneZoomRef.current = { file: targetFile, seq: focus.seq };
 			sendToFrame(targetFile, { type: "select", nodeId: resolvedNodeId, scroll: true });
 		} else if (focus.selector) {
+			pendingZoneZoomRef.current = { file: targetFile, seq: focus.seq };
 			sendToFrame(targetFile, { type: "select-selector", selector: focus.selector, scroll: true });
+		} else {
+			pendingZoneZoomRef.current = null;
 		}
-	}, [focusSeq, tab, workspace, frameMap, analysisByFile, bootTick, panToFrame, fitAllFrames, sendToFrame]);
+	}, [focusSeq, tab, workspace, frameMap, analysisByFile, bootTick, fitFrameOnCanvas, fitAllFrames, sendToFrame]);
 
 	// Persist HTML edits for a specific HTML frame (suppresses self-triggered hot-reload).
 	const commitHtml = useCallback(
@@ -1308,6 +1347,10 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					dynamic,
 				};
 				schedulePaint(DIRTY_SELECTION);
+			}
+			if (m.pulse && rect && pendingZoneZoomRef.current?.file === file) {
+				pendingZoneZoomRef.current = null;
+				zoomToZone(file, rect);
 			}
 			const nextSel: DesignSelection = {
 				file,
