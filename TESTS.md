@@ -18,9 +18,12 @@ at all than brittle or flaky tests:
 
 - **Default to zero new tests.** Verify your changes by running the existing suite (`npm run check`,
   `npm run test:rules`, `npm test`, `npm run desktop:test`).
-- **Reproducing bugs without polluting the suite:** never apply a blind fix, and never commit an
-  unsolicited repro test. Reproduce locally with a throwaway scratch script (under `.scratch/` or
-  temp dir), verify red -> green, and delete it before committing.
+- **Throwaway verification in `.scratch/` (encouraged, never committed):** never apply a blind fix,
+  and never commit an unsolicited test. Agents are free to write throwaway verification tests of
+  **any kind** under `.scratch/` (unit, integration, timing, browser/E2E, repros — e.g.
+  `node --test .scratch/verify-*.ts`) to prove their implementation works (red -> green), then
+  **trash/delete those throwaway files when done**. `.scratch/` is gitignored — never force-add,
+  commit, or push throwaway tests (keep any `.scratch/<feature>/` specs/tickets untouched).
 - **When a test IS explicitly requested (or required for a security invariant):** write very few,
   focused **pure unit tests** only — calling deterministic functions directly with no daemon, no
   subprocess, no UI, and no network. Assert **observable behaviour** (state transitions, edge cases,
