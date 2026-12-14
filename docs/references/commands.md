@@ -95,12 +95,13 @@ Talks to the control API (default `http://127.0.0.1:7463`, [api.md](api.md)).
 | `pine reset <agent> [session]` | Resets a conversation and clears its taint. |
 | `pine mode <agent> [auto\|safe\|manual\|bypass\|plan]` | Shows or sets an agent's mode (`bypass` and `plan` last until restart; others persist). |
 | `pine storage [tidy \| review \| clear <agent> caches\|temp\|scratch\|trash\|designs \| fold <folder> \| discard <folder>]` | Disk usage and cleanup rules; sweeps expired data (`tidy`), runs workspace review (`review`), empties one folder (`clear`; `temp` aliases `scratch`), or settles an orphan worktree (`fold`/`discard`, [cleanup.md](cleanup.md)). |
+| `pine peer [list \| status \| add \| invite \| join \| update \| remove \| refresh \| stdio]` | Pair and manage Pine-to-Pine peers over WebRTC P2P, Bonjour LAN, or SSH (`add <name> --ssh <host>`, `invite`, `join <uri>`, `update`, `remove`, `refresh`, `stdio`; [peers.md](peers.md)). |
 
 ## Which commands need a daemon
 
 | Category | Commands | Behaviour |
 |---|---|---|
-| Requires daemon | `status`, `agents`, `send`, `emit`, `events`, `tasks`, `task`, `cancel`, `state`, `sources`, `subscribe`, `unsubscribe`, `approvals`, `approve`, `deny`, `permissions`, `reset`, `storage`, `mode` | Calls the control API (`127.0.0.1:7463` by default); fails if no daemon answers. |
+| Requires daemon | `status`, `agents`, `send`, `emit`, `events`, `tasks`, `task`, `cancel`, `state`, `sources`, `subscribe`, `unsubscribe`, `approvals`, `approve`, `deny`, `permissions`, `reset`, `storage`, `mode`, `peer` | Calls the control API (`127.0.0.1:7463` by default); fails if no daemon answers. |
 | Uses daemon if running, else files | `agent add\|update\|rename\|remove`, `mcp add\|remove`, `mcp login`, `model add\|remove`, `login`, `logout`, `acp add\|login\|models\|remove\|list`, `check` | Applies live or queries live state (worktrees for `check`, usage limits for `acp list`) when this home's daemon answers; else works on files. Only `agent update --model <provider/model>` requires a daemon (`--model default` works offline). |
 | Files only | `agent list`, `mcp list`, `mcp logout`, `model list`, `acp available`, `skills`, `extensions`, `schedules`, `chrome` | Reads or edits files directly; never calls the daemon. |
 | Starts or attaches | `pine`, `pine tui`, `pine start`, `pine service` | Starts a daemon or attaches to an existing one for this home. |

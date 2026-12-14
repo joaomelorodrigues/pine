@@ -72,6 +72,9 @@ export interface ModelEffortPickerProps {
 	align?: "start" | "center" | "end";
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
+	/** Read-only display (e.g. remote peer agent whose model and reasoning are controlled on the peer). */
+	disabled?: boolean;
+	disabledTip?: ReactNode;
 }
 
 export function ModelEffortPicker({
@@ -96,6 +99,8 @@ export function ModelEffortPicker({
 	align = "end",
 	open,
 	onOpenChange,
+	disabled,
+	disabledTip,
 }: ModelEffortPickerProps) {
 	const [ownOpen, setOwnOpen] = useState(false);
 	const shown = open ?? ownOpen;
@@ -137,6 +142,31 @@ export function ModelEffortPicker({
 	const touch = useMediaQuery("(pointer: coarse)");
 	const find = useRef<HTMLInputElement>(null);
 	const popup = useRef<HTMLDivElement>(null);
+
+	if (disabled) {
+		return (
+			<FooterTooltip menuOpen={false} tip={disabledTip ?? tip}>
+				<TooltipTrigger
+					render={
+						<Button
+							variant="ghost"
+							size="xs"
+							disabled
+							className="min-w-0 shrink max-w-56 text-muted-foreground hover:bg-transparent! hover:text-muted-foreground! disabled:pointer-events-auto disabled:cursor-default @max-[240px]/footer:size-6 @max-[240px]/footer:shrink-0 @max-[240px]/footer:px-0!"
+							data-control="model"
+							data-value={displayModel}
+							data-reasoning={thinking}
+							aria-label={`Model: ${displayModel}, reasoning: ${thinking} (read-only)`}
+						/>
+					}
+				>
+					<CpuIcon data-icon="inline-start" />
+					<span className="min-w-0 truncate font-medium text-foreground @max-[240px]/footer:hidden">{shortModel}</span>
+					<span className="shrink-0 text-muted-foreground @max-md/footer:hidden">{thinking}</span>
+				</TooltipTrigger>
+			</FooterTooltip>
+		);
+	}
 
 	return (
 		// Modal so Base UI's portal backdrop covers window drag regions and iframes, letting any click outside close it.

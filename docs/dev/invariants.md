@@ -963,3 +963,28 @@ that pine did not cause is reported in the answer, and any file access stays con
 harness's sandboxed home. Its sign-in stays in its home and pine never reads it. The bridge's
 door is on the loopback, answers only the word of a session, and refuses a request that names
 an `Origin`. `test/acp.test.ts` fails without each of these.
+
+## Rule 19: Pine-to-Pine peers are mutually authenticated by Ed25519 and never elevate trust
+
+A peer connection (`src/peer-protocol.ts`, `src/peer-pairing.ts`, `src/peer-transport.ts`,
+`src/peers.ts`) identifies each pine by a persistent Ed25519 keypair in `data/peers/identity.json`
+(mode `600`) whose `peerId` is the base64url SHA-256 of its RFC 8709 `ssh-ed25519` public key.
+Daemon bearer tokens never cross a peer channel; every stream completes a mutual Ed25519
+challenge-response bound to both nonces before any RPC frame is accepted. Pairing, permission
+updates, and revocation are owner-only (`pine peer`, `/peers/*`, **Settings > Peers**; no agent
+tool). Single-use invite URIs (`pine://peer#<service>.<peerId>.<secret>`) keep their 128-bit secret
+in the `#` fragment, expire after TTL, and consume atomically on first constant-time match. Bonjour
+LAN discovery advertises only `Pine <shortId>` (no hostname, username, or agent names — ADR 0005),
+verifies a 4-digit SAS derived from both peer IDs and nonces, keeps **Allow** inert for 1 s, and
+pauses after 3 refusals for 10 min. Direct SSH transport validates hostnames through `sshHost()` and
+bridges `pine peer stdio` to a loopback bearer-authenticated `/peers/stdio` WebSocket.
+
+Incoming peer calls enforce `peer.agents` allowlists, rolling hourly `rateLimit`, and `approval:
+"ask"` before waking any local agent; revoking a peer closes live channels and rejects pending work
+immediately. An `untrusted` peer always runs in `~u` under `agent.untrusted` (Rule 3 & Rule 4) and
+cannot register `give_files` unless `peer.files` is `true`; file transfers always go through
+sandboxed `handover.ts` (`inbox/from-.../` with instruction filenames renamed, Rule 15). Outgoing
+`delegate("<agent>@<peer>")` never lets local `delegates: ["*"]` reach remote peers for non-main
+agents, classifies as `send` for `untrusted` peers (`tell` for `owner`), and marks the caller with
+outside content when an `untrusted` peer answers. `test/peers-security.test.ts` fails without each
+of these.

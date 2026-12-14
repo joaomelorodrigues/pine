@@ -244,9 +244,22 @@ function useTarget(fits: (held: Held[]) => boolean, drop: (held: Held[]) => void
  */
 export function useDrop(agent: string, group: string | null) {
 	const here = (h: Held) => h.agent === agent;
+	const peerTarget = store.isPeerTarget(agent);
 	return useTarget(
-		(held) => held.some((h) => !here(h) || (h.group ?? null) !== group),
 		(held) => {
+			if (peerTarget) {
+				// A remote peer agent section only accepts dropping its own zoned conversations back to unzone them.
+				return group === null && held.every((h) => here(h)) && held.some((h) => Boolean(h.zone));
+			}
+			if (held.some((h) => store.isPeerTarget(h.agent))) return false;
+			return held.some((h) => !here(h) || (h.group ?? null) !== group);
+		},
+		(held) => {
+			if (peerTarget) {
+				const zoned = held.filter((h) => here(h) && h.zone).map(({ agent: a, session }) => ({ agent: a, session }));
+				if (zoned.length) void store.moveManyToZone(zoned, null);
+				return;
+			}
 			const own = held.filter((h) => here(h) && (h.group ?? null) !== group).map((h) => h.session);
 			const others = held.filter((h) => !here(h));
 			if (own.length) void store.moveManyToGroup(agent, own, group);

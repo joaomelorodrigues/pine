@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type SwarmInfo, type GroupList, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
@@ -470,9 +470,13 @@ function queuedTask(p: Partial<QueuedTask>, ts: number): QueuedTask {
 export class Tab extends Model {
 	id = uid();
 	readonly createdAt = Date.now();
-	kind: "chat" | "task" | "events" | "settings" | "manual" | "files";
+	kind: "chat" | "peer-chat" | "task" | "events" | "settings" | "manual" | "files";
 	agent: string;
 	session: string;
+	/** Direct peer chat fields when `kind === "peer-chat"`. */
+	peerName?: string;
+	peerAgent?: string;
+	peerCanceled?: boolean;
 	/** For a tab on one task. */
 	task?: number;
 	/** For a tab on one task: the task that started it, if one did. */
@@ -628,7 +632,7 @@ export class Tab extends Model {
 	}
 
 	get key(): string {
-		return this.kind === "chat" ? `${this.agent}:${this.session}` : this.kind === "task" ? `task:${this.task}` : this.kind;
+		return this.kind === "chat" || this.kind === "peer-chat" ? `${this.agent}:${this.session}` : this.kind === "task" ? `task:${this.task}` : this.kind;
 	}
 
 	get busy(): boolean {
@@ -948,6 +952,11 @@ export class Store extends Model {
 	home?: string;
 
 	agents: AgentInfo[] = [];
+	/** Paired peers status & cached remote agents (`<agent>@<peer>`) for Settings > Peers and AgentPicker. */
+	peersStatus?: PeersStatus;
+	peerAgents: RemoteTargetEntry[] = [];
+	peerChats: DirectPeerChatSummary[] = [];
+	peerLanRequests: PeerLanRequest[] = [];
 	/** All skills known to the daemon, kept fresh for `/skill:` composer autocomplete. */
 	skills: Skill[] = [];
 	skillsLoaded = false;
@@ -2469,6 +2478,7 @@ export class Store extends Model {
 		for (const a of this.agents) learnHome(a.workspace);
 		void this.checkSkills();
 		void this.refreshSkills();
+		void this.refreshPeers();
 		// The browser build is fetched onto this computer: another machine's pine is not asked about it here.
 		if (!this.remote) void this.checkBrowser();
 		else ((this.browserChecked = true), this.touch());
@@ -2792,6 +2802,205 @@ export class Store extends Model {
 		for (const id of fresh) void this.refreshConversations(id);
 	}
 
+	/** True when `id` is a remote peer agent target (`<agent>@<peer>`). */
+	isPeerTarget(id: string): boolean {
+		const at = id.indexOf("@");
+		return at > 0 && at < id.length - 1;
+	}
+
+	/** Virtual read-only `AgentInfo` for a remote peer agent (`<agent>@<peer>`) so sidebar sections, rows, pickers, and composer footer treat it uniformly. */
+	peerAgentInfo(target: string): AgentInfo | undefined {
+		if (!this.isPeerTarget(target)) return undefined;
+		const at = target.indexOf("@");
+		const peerName = target.slice(at + 1);
+		const remote = this.peerAgents.find((p) => p.target === target);
+		const peer = this.peersStatus?.peers.find((p) => p.name === peerName);
+		const trust = peer?.trust ?? remote?.trust ?? "untrusted";
+		const mode = (trust === "owner" ? (remote?.mode as AgentInfo["mode"] | undefined) : "safe") ?? "safe";
+		return {
+			id: target,
+			main: false,
+			description: remote?.description || `Remote agent on ${peerName}`,
+			workspace: `${peerName} workspace`,
+			model: remote?.model || peerName,
+			mode,
+			thinking: remote?.thinking || "low",
+			delegates: [],
+		};
+	}
+
+	/** Remote catalog entry (`RemoteTargetEntry`) for a `<agent>@<peer>` target, if currently known. */
+	peerAgentEntry(target: string): RemoteTargetEntry | undefined {
+		return this.peerAgents.find((p) => p.target === target);
+	}
+
+	/** Whether file transfer is enabled for a direct peer chat tab (`peer.files`). */
+	peerCanAttach(tab: Tab): boolean {
+		if (tab.kind !== "peer-chat") return true;
+		const peer = this.peersStatus?.peers.find((p) => p.name === tab.peerName);
+		const remote = this.peerAgents.find((p) => p.target === tab.agent);
+		return Boolean(peer?.files ?? remote?.files);
+	}
+
+	/** Convert persisted `DirectPeerMessage` turns into standard transcript `Item`s shared with `Conversation.tsx`. */
+	private peerMessagesToItems(target: string, messages: DirectPeerMessage[]): Item[] {
+		const out: Item[] = [];
+		for (const m of messages) {
+			if (m.role === "user") {
+				out.push({ id: uid(), v: 1, t: "user", text: m.text, ...(m.files?.length ? { files: m.files } : {}), at: m.ts });
+			} else if (m.role === "error") {
+				out.push({ id: uid(), v: 1, t: "note", tone: "bad", text: m.text });
+			} else {
+				const text = m.files?.length ? `${m.text}\n\n${m.files.map((f) => `\`${f}\``).join(" · ")}` : m.text;
+				out.push({ id: uid(), v: 1, t: "answer", task: 0, agent: target, text, live: false, at: m.ts });
+			}
+		}
+		return out;
+	}
+
+	/** Any agent shown in the sidebar: a local agent or a remote `<agent>@<peer>` target. */
+	sidebarAgent(id: string): AgentInfo | undefined {
+		return this.agent(id) ?? this.peerAgentInfo(id);
+	}
+
+	/** Remote peer agent targets that have direct chats, open tabs, or are explicitly scoped in the sidebar. */
+	peerChatTargets(): string[] {
+		const targets = new Set<string>();
+		for (const c of this.peerChats) targets.add(c.target);
+		for (const t of this.tabs) if (t.kind === "peer-chat") targets.add(t.agent);
+		for (const id of this.scope) if (this.isPeerTarget(id)) targets.add(id);
+		return [...targets].sort((a, b) => a.localeCompare(b));
+	}
+
+	/** Refresh paired peers status, cached remote agents, LAN pairing requests, and direct peer chats. */
+	async refreshPeers(): Promise<void> {
+		if (this.service.status !== "ready") return;
+		const [status, chats] = await Promise.all([api.peers().catch(() => undefined), api.peersChats().catch(() => undefined)]);
+		if (status) {
+			this.peersStatus = status;
+			this.peerAgents = status.remoteAgents ?? [];
+			this.peerLanRequests = status.lanPending ?? [];
+		}
+		if (chats) {
+			this.peerChats = chats.chats ?? [];
+			for (const key of [...this.pins]) {
+				const sep = key.indexOf(":");
+				if (sep > 0 && this.isPeerTarget(key.slice(0, sep))) this.pins.delete(key);
+			}
+			for (const c of this.peerChats) {
+				if (c.pinned) this.pins.add(`${c.target}:${c.session}`);
+			}
+		}
+		if (status || chats) this.touch();
+	}
+
+	/** Open an existing or fresh direct owner chat tab with a remote peer agent (`<agent>@<peer>`). */
+	async openPeerChat(target: string, session?: string): Promise<void> {
+		const at = target.indexOf("@");
+		if (at <= 0 || at === target.length - 1) return;
+		const peerAgent = target.slice(0, at);
+		const peerName = target.slice(at + 1);
+		const sess = session || Math.random().toString(36).slice(2, 10);
+		const existing = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === target && t.session === sess);
+		if (existing) {
+			this.activate(existing);
+			return;
+		}
+		const tab = new Tab("peer-chat", target, sess);
+		tab.peerName = peerName;
+		tab.peerAgent = peerAgent;
+		tab.loaded = !session;
+		this.tabs.push(tab);
+		this.activate(tab, { skipLiveFetch: true });
+		if (session) {
+			const data = await api.peersChat(peerName, peerAgent, session).catch(() => undefined);
+			if (this.tabs.includes(tab)) {
+				tab.items = this.peerMessagesToItems(target, data?.messages ?? []);
+				tab.loaded = true;
+				tab.touch();
+			}
+		}
+	}
+
+	/** Replace an unsent local draft tab with a fresh direct peer chat tab (`<agent>@<peer>`). */
+	switchDraftToPeerChat(draftTab: Tab, entry: { target: string; agent: string; peer: string }): void {
+		const wasActive = this.active === draftTab;
+		this.closeTab(draftTab);
+		if (wasActive || !this.active) void this.openPeerChat(entry.target);
+	}
+
+	/** Send a message in a direct peer chat tab (`POST /peers/chat`, zero local LLM) using standard transcript `Item`s. */
+	async sendPeerChat(tab: Tab, raw: string): Promise<void> {
+		if (tab.kind !== "peer-chat" || !tab.peerName || !tab.peerAgent || tab.busy) return;
+		const typed = raw.trim();
+		const quotes = tab.quotes.slice();
+		const attachments = tab.attachments.slice();
+		if (attachments.length && !this.peerCanAttach(tab)) {
+			this.flash(`File transfer is disabled for ${tab.peerName}. Enable it in Settings > Peers.`, "warn", 5000);
+			return;
+		}
+		const text = quotes.length ? withQuotes(quotes, typed) : typed;
+		if (!text && !attachments.length) return;
+		if (typed) tab.inputs.push(typed);
+		tab.draft = "";
+		tab.quotes = [];
+		tab.attachments = [];
+		tab.touchDraft();
+		const now = Date.now();
+		const userItem: Item = {
+			id: uid(),
+			v: 1,
+			t: "user",
+			text: typed,
+			...(quotes.length ? { quotes } : {}),
+			...(attachments.length ? { files: attachments.map((f) => f.name) } : {}),
+			at: now,
+		};
+		tab.items.push(userItem);
+		tab.peerCanceled = false;
+		tab.running.add(-1);
+		tab.touch();
+		this.touch();
+		try {
+			const res = await api.peersSendChat({
+				peer: tab.peerName,
+				agent: tab.peerAgent,
+				session: tab.session,
+				text: text || attachments.map((f) => f.name).join(", "),
+				attachments: attachments.length ? attachments.map((f) => ({ name: f.name, data: f.data })) : undefined,
+			});
+			if (!tab.peerCanceled) {
+				const replyText = res.reply.files?.length ? `${res.reply.text}\n\n${res.reply.files.map((f) => `\`${f}\``).join(" · ")}` : res.reply.text;
+				tab.items.push({ id: uid(), v: 1, t: "answer", task: 0, agent: tab.agent, text: replyText, live: false, at: res.reply.ts });
+			}
+		} catch (e) {
+			if (!tab.peerCanceled) {
+				tab.items.push({ id: uid(), v: 1, t: "note", tone: "bad", text: errText(e) });
+			}
+		} finally {
+			tab.running.delete(-1);
+			tab.touch();
+			this.touch();
+			void this.refreshPeers();
+		}
+	}
+
+	/** Delete a direct peer chat transcript and close its tab if open. */
+	async deletePeerChat(peer: string, agent: string, session: string): Promise<void> {
+		await api.peersDeleteChat(peer, agent, session).catch(() => {});
+		const target = `${agent}@${peer}`;
+		const key = `${target}:${session}`;
+		this.pins.delete(key);
+		this.selected.delete(conversationKey(target, session));
+		if (this.zones.some((z) => z.members.includes(key))) {
+			this.zones = this.zones.map((z) => ({ ...z, members: z.members.filter((m) => m !== key) }));
+			void this.refreshZones();
+		}
+		const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === target && t.session === session);
+		if (open) this.closeTab(open);
+		await this.refreshPeers();
+	}
+
 	/**
 	 * Ask for what was said lately (the last thousand tasks, which is what the daemon hands out
 	 * at once). Not more often than every few seconds: it is asked after each answer.
@@ -2869,6 +3078,13 @@ export class Store extends Model {
 	 * (whether `main`, a folder conversation, or a new `s…` conversation) is called by how it began.
 	 */
 	titleOf(agent: string, session: string, seen?: Set<string>): string {
+		if (this.isPeerTarget(agent)) {
+			const chat = this.peerChats.find((c) => c.target === agent && c.session === session);
+			if (chat?.title) return chat.title;
+			const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === agent && t.session === session);
+			const first = open?.items.find((it): it is Of<"user"> => it.t === "user")?.text.trim();
+			return first ? short(oneLine(first), 48) : "New conversation";
+		}
 		const conv = this.convOf(agent, session);
 		if (conv?.name) return conv.name;
 		if (session === SETUP && this.agent(agent)?.main) return "Onboarding";
@@ -2909,6 +3125,7 @@ export class Store extends Model {
 
 	/** Whether a conversation's title is known: one called by how it began is not, until conversations or history are loaded. */
 	titleKnown(agent: string, session: string): boolean {
+		if (this.isPeerTarget(agent)) return true;
 		if (this.titled || session === "main" || this.conversations.has(agent) || this.titles.has(`${agent}:${session}`)) return true;
 		const branch = /^(s[0-9a-z]{6,10})-branch(?:-(\d+))?$/.exec(session);
 		if (branch) return this.titleKnown(agent, branch[1]);
@@ -3111,7 +3328,11 @@ export class Store extends Model {
 
 	allEntries(): Entry[] {
 		const m = this.sideState();
-		if (!m.allEntries) m.allEntries = this.agents.flatMap((a) => Array.from(this.agentRows(a.id, m).values(), (c) => ({ agent: a.id, c })));
+		if (!m.allEntries) {
+			const local = this.agents.flatMap((a) => Array.from(this.agentRows(a.id, m).values(), (c) => ({ agent: a.id, c })));
+			const peer = this.peerChatTargets().flatMap((target) => Array.from(this.agentRows(target, m).values(), (c) => ({ agent: target, c })));
+			m.allEntries = [...local, ...peer];
+		}
 		return m.allEntries;
 	}
 
@@ -3358,8 +3579,9 @@ export class Store extends Model {
 
 	/** An agent that is no more is not shown: after the agents were asked for, and at a start, where the window may have kept one. */
 	private scopeToAgents(): void {
-		const live = this.scope.filter((id) => this.agents.some((a) => a.id === id));
-		const prunedViews = this.agents.length > 0 && this.dropAgentViews((id) => !this.agents.some((a) => a.id === id));
+		const known = (id: string) => this.agents.some((a) => a.id === id) || this.isPeerTarget(id);
+		const live = this.scope.filter(known);
+		const prunedViews = this.agents.length > 0 && this.dropAgentViews((id) => !known(id));
 		if (live.length === this.scope.length && !prunedViews) return;
 		this.scope = live;
 		this.keepSideView();
@@ -3416,7 +3638,7 @@ export class Store extends Model {
 
 	/** The agent the side bar shows when it shows exactly one. */
 	soleAgent(): AgentInfo | undefined {
-		return this.scope.length === 1 ? this.agent(this.scope[0]) : undefined;
+		return this.scope.length === 1 ? this.sidebarAgent(this.scope[0]) : undefined;
 	}
 
 	/**
@@ -3495,6 +3717,42 @@ export class Store extends Model {
 		const cached = memo.rows?.get(id);
 		if (cached) return cached;
 		const rows = new Map<string, Conversation>();
+		if (this.isPeerTarget(id)) {
+			for (const c of this.peerChats) {
+				if (c.target !== id) continue;
+				const key = `${id}:${c.session}`;
+				const zone = this.zoneOf(id, c.session, memo);
+				const open = this.tabs.some((t) => t.kind === "peer-chat" && t.agent === id && t.session === c.session);
+				rows.set(c.session, {
+					session: c.session,
+					name: c.title,
+					tasks: Math.max(1, c.count),
+					last: c.updatedAt,
+					pinned: Boolean(c.pinned) || this.pins.has(key),
+					...(zone ? { zone } : {}),
+					open,
+				});
+			}
+			for (const t of this.tabs) {
+				if (t.kind !== "peer-chat" || t.agent !== id || rows.has(t.session)) continue;
+				const key = `${id}:${t.session}`;
+				const zone = this.zoneOf(id, t.session, memo);
+				const first = t.items.find((it): it is Of<"user"> => it.t === "user")?.text.trim();
+				const lastItem = t.items[t.items.length - 1];
+				const lastAt = lastItem && "at" in lastItem && typeof lastItem.at === "number" ? lastItem.at : t.createdAt;
+				rows.set(t.session, {
+					session: t.session,
+					name: first ? short(oneLine(first), 48) : undefined,
+					tasks: t.items.length,
+					last: lastAt,
+					pinned: this.pins.has(key),
+					...(zone ? { zone } : {}),
+					open: true,
+				});
+			}
+			(memo.rows ??= new Map()).set(id, rows);
+			return rows;
+		}
 		for (const c of this.conversations.get(id) ?? []) rows.set(c.session, c);
 		for (const t of this.tabs) {
 			if (t.kind !== "chat" || t.agent !== id) continue;
@@ -3538,6 +3796,7 @@ export class Store extends Model {
 	 * (or it is renamed, pinned, or given a folder), the conversation shows on its own row under the agent.
 	 */
 	soleConversation(id: string): Conversation | undefined {
+		if (this.isPeerTarget(id)) return undefined;
 		const rows = this.agentRows(id);
 		const only = rows.get("main");
 		return rows.size === 1 && only && !only.tasks && !only.name && !only.topic && !only.folder && !only.pinned && !this.zoneOf(id, "main") && !this.titles.has(`${id}:main`) && !(this.groups.get(id)?.groups.length) ? only : undefined;
@@ -3602,7 +3861,7 @@ export class Store extends Model {
 			});
 			return conversationTree(levels, entries, {
 				now: ts,
-				order: this.scopedAgents().map((a) => a.id),
+				order: [...this.scopedAgents().map((a) => a.id), ...this.peerChatTargets().filter((id) => inScope(this.scope, id))],
 				sole: this.soleAgent()?.id,
 				filtered: filters.length > 0 || Boolean(q),
 				groupsOf: (id) => this.groups.get(id) ?? { order: "recent", groups: [] },
@@ -4395,22 +4654,22 @@ export class Store extends Model {
 
 	/** The mode a conversation works in: its own override, or its agent's default. */
 	modeOf(t: Tab): string {
-		return t.mode ?? this.agent(t.agent)?.mode ?? "auto";
+		return t.mode ?? this.sidebarAgent(t.agent)?.mode ?? "auto";
 	}
 
 	/** The reasoning level a conversation uses: its own override, or its agent's default. */
 	thinkingOf(t: Tab): string {
-		return t.reasoning ?? this.agent(t.agent)?.thinking ?? "medium";
+		return t.reasoning ?? this.sidebarAgent(t.agent)?.thinking ?? "medium";
 	}
 
 	/** The model a conversation runs on: its own override, or its agent's default. */
 	modelOf(t: Tab): string | undefined {
-		return t.model ?? this.agent(t.agent)?.model;
+		return t.model ?? this.sidebarAgent(t.agent)?.model;
 	}
 
 	/** Why a conversation's model cannot answer, if so. */
 	modelProblemOf(t: Tab): string | undefined {
-		return t.model ? t.modelProblem : this.agent(t.agent)?.modelProblem;
+		return t.model ? t.modelProblem : this.sidebarAgent(t.agent)?.modelProblem;
 	}
 
 	bypassPaused(_t: Tab): boolean {
@@ -4658,18 +4917,35 @@ export class Store extends Model {
 			if (sure !== "yes") return;
 		}
 		let gone = 0;
+		const localAgents = new Set<string>();
+		let touchedPeers = false;
 		for (const { agent, c } of entries) {
+			if (this.isPeerTarget(agent)) {
+				const at = agent.indexOf("@");
+				await api.peersDeleteChat(agent.slice(at + 1), agent.slice(0, at), c.session).catch(() => {});
+				const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === agent && t.session === c.session);
+				if (open) this.closeTab(open);
+				this.pins.delete(`${agent}:${c.session}`);
+				touchedPeers = true;
+				gone++;
+				continue;
+			}
 			const unmark = this.markRemove(agent, c.session);
 			if (!(await this.attempt(() => api.removeSession(agent, c.session)))) {
 				unmark();
 				continue;
 			}
 			this.dropTabs(agent, c.session);
+			localAgents.add(agent);
 			gone++;
 		}
 		this.clearSelection();
 		if (gone) this.flash(`Removed ${plural(gone, "conversation")}.`, "muted", 4000);
-		for (const agent of new Set(entries.map((e) => e.agent))) void this.refreshConversations(agent);
+		for (const agent of localAgents) void this.refreshConversations(agent);
+		if (touchedPeers) {
+			void this.refreshPeers();
+			void this.refreshZones();
+		}
 	}
 
 	/**
@@ -5301,6 +5577,10 @@ export class Store extends Model {
 
 	/** Opens a tab on a conversation; `filled` false leaves what it holds to be asked for by the caller (the start). `fresh` skips empty daemon fetches for a brand-new conversation. */
 	async openTab(agent: string, session: string, front = true, filled = true, seed?: Pick<Tab, "folder" | "repo" | "worktree">, fresh = false): Promise<void> {
+		if (this.isPeerTarget(agent)) {
+			await this.openPeerChat(agent, session);
+			return;
+		}
 		const epoch = this.loadEpoch;
 		if (!this.agent(agent)) {
 			const agents = await this.askAgents().catch(() => this.agents);
@@ -6607,6 +6887,10 @@ export class Store extends Model {
 		if (!this.agents.length) this.agents = await this.askAgents().catch(() => this.agents);
 		const id = opts.agent ?? this.soleAgent()?.id ?? this.agentInFront() ?? (this.agent("main") ? "main" : this.agents[0]?.id);
 		if (!id) return undefined;
+		if (this.isPeerTarget(id)) {
+			await this.openPeerChat(id);
+			return undefined;
+		}
 		const folder = opts.folder || undefined;
 		const group = opts.group || undefined;
 		const loop = opts.loop;
@@ -7318,6 +7602,10 @@ export class Store extends Model {
 	}
 
 	async refreshConversations(agent?: string): Promise<void> {
+		if (agent && this.isPeerTarget(agent)) {
+			await this.refreshPeers();
+			return;
+		}
 		const epoch = this.loadEpoch;
 		const ids = agent ? [agent] : this.agents.map((a) => a.id);
 		await Promise.all([...ids.map((id) => this.refreshOneAgent(id)), ...(agent ? [] : [this.refreshZones()])]);
@@ -7837,6 +8125,10 @@ export class Store extends Model {
 
 	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
 		if (tab.starting) return;
+		if (tab.kind === "peer-chat") {
+			await this.sendPeerChat(tab, raw);
+			return;
+		}
 		const typed0 = raw.trim();
 		const qState = alone ? undefined : this.activeQuestionDraft(tab);
 		const answeredText = qState
@@ -8027,6 +8319,13 @@ export class Store extends Model {
 	 * So for a few seconds after a stop, the next one leaves alone a message that was waiting.
 	 */
 	async stop(tab: Tab): Promise<void> {
+		if (tab.kind === "peer-chat") {
+			tab.peerCanceled = true;
+			tab.running.clear();
+			tab.touch();
+			this.touch();
+			return;
+		}
 		if (!tab.busy) {
 			if (!tab.isQueued) return;
 			for (const id of [...tab.queued.keys()]) await api.cancel(id).catch(() => {});
@@ -8591,6 +8890,13 @@ export class Store extends Model {
 	}
 
 	async removeConversation(agent: string, session: string): Promise<void> {
+		if (this.isPeerTarget(agent)) {
+			const title = this.titleOf(agent, session);
+			const at = agent.indexOf("@");
+			await this.deletePeerChat(agent.slice(at + 1), agent.slice(0, at), session);
+			this.flash(`Removed ${agent}'s conversation ${title}.`, "muted", 4000);
+			return;
+		}
 		const title = this.titleOf(agent, session);
 		const unmark = this.markRemove(agent, session);
 		const gone = await this.attempt(() => api.removeSession(agent, session));
@@ -10082,6 +10388,23 @@ export class Store extends Model {
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.refreshSkills());
 		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
 		if (e.topic === "pine/agents") return void this.refreshAgents();
+		if (ns === "peer") {
+			if (e.topic === "peer/nearby-request" && p?.id && p?.code) {
+				const req: PeerLanRequest = {
+					id: String(p.id),
+					peerId: String(p.peerId ?? ""),
+					shortId: String(p.shortId ?? String(p.peerId ?? "").slice(0, 8)),
+					publicKey: String(p.publicKey ?? ""),
+					code: String(p.code),
+					receivedAt: typeof p.receivedAt === "number" ? p.receivedAt : Date.now(),
+				};
+				this.peerLanRequests = [...this.peerLanRequests.filter((r) => r.id !== req.id), req];
+				this.dirty.add(this);
+				return;
+			}
+			void this.refreshPeers();
+			return;
+		}
 		if (ns !== "agent") return;
 		if (kind === "goal") return (WORK.touch(), this.goalEvent(p));
 		if (kind === "swarm") return (WORK.touch(), this.swarmEvent(p));

@@ -20,7 +20,7 @@ import { isGitRunPath, isInside, ownFileOf, realish, type Roots, tilde } from ".
 export type ActionClass = "look" | "local" | "reach" | "send" | "tell" | "own" | "critical" | "setup";
 
 /** Tools that only look. */
-export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "stop_program", "question", "todo", "design", "open_file", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
+export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "peers", "stop_program", "question", "todo", "design", "open_file", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
 /** The tools that write on a board (src/boards.ts). */
 const BOARD_WRITES = ["board_post", "board_claim", "board_done", "board_answer"];
 /** Tools that change pine's setup or ask for access. Each asks the owner where it matters, so the gate does not ask again. */
@@ -349,6 +349,8 @@ export interface ActionContext {
 	sends: boolean;
 	/** For the send tool: whether the source it names reaches the owner and nobody else (`toOwner` of its type). */
 	toOwner?: boolean;
+	/** For the delegate tool targeting `<agent>@<peer>`: the peer's configured trust ("owner" or "untrusted"). */
+	peerTrust?: "owner" | "untrusted";
 	/** Whether this conversation has handled outside content. */
 	tainted?: boolean;
 	/** Whether an address is one the agent can read anyway. */
@@ -425,8 +427,13 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 		const mine = [ctx.roots.workspace, ctx.roots.sandboxHome, ...(ctx.roots.folder ? [ctx.roots.folder] : [])];
 		return { cls: mine.some((r) => isInside(r, p)) ? "local" : "reach" };
 	}
-	// Delegating to another agent or messaging/starting another conversation stays inside pine's own trust boundary.
-	if (tool === "delegate") return { cls: "local", note: "hands a task to another agent" };
+	// Delegating to a local agent stays inside pine's trust boundary; delegating to a remote peer
+	// is classified by that peer's trust ("owner" -> tell, "untrusted" -> send).
+	if (tool === "delegate") {
+		if (ctx.peerTrust === "untrusted") return { cls: "send", note: "hands a task to an agent on a sandboxed peer" };
+		if (ctx.peerTrust === "owner") return { cls: "tell", note: "hands a task to an agent on an owner-trusted peer" };
+		return { cls: "local", note: "hands a task to another agent" };
+	}
 	if (tool === "ask_conversation") return { cls: "local", note: "messages another conversation" };
 	if (tool === "start_conversation") return { cls: "local", note: "starts a new conversation and sends it a message" };
 	if (tool === "send") return ctx.toOwner ? { cls: "tell", note: "a message to the owner, through a source that reaches nobody else" } : { cls: "send", note: "sends a message through an event source" };

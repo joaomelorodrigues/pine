@@ -92,6 +92,10 @@ src/
   owner.ts            owner control-API mutations (reuses tool check/apply logic without prompts)
   service.ts          ensureDaemon / pine service
   remote.ts           SSH and WSL (connectWsl) remote daemon tunnel (Node built-ins only)
+  peers.ts            Pine-to-Pine PeerManager: identity, invites, rosters, remote delegate, direct chats
+  peer-protocol.ts    Ed25519 mutual auth, length-prefixed framing, RPC multiplexer, SAS derivation
+  peer-pairing.ts     single-use pine://peer# invites, LAN SAS/refusal throttle, rate limits, matching
+  peer-transport.ts   WebRTC P2P (/meet/), Bonjour LAN (_pine-peer._tcp), and direct SSH stdio transports
   workspace-view.ts   code pane: sandboxed git, listings, putInto/inFolder owner edits, homeWrite
   snapshots.ts        git-tree folder snapshots under data/snapshots for undo
   worktrees.ts        conversation/task git worktrees (.pine/worktrees/<name>)
@@ -231,6 +235,11 @@ boundaries.**
     Installed only via owner hand (`pine acp` / control API) into `<home>/acp/<id>/`, always
     sandboxed (`harnessRoots`), no FS/terminal offered, loopback bridge rejects `Origin`
     (`test/acp.test.ts`).
+19. **Pine-to-Pine peers are mutually authenticated by Ed25519 and never elevate trust** ([Rule 19](docs/dev/invariants.md#rule-19-pine-to-pine-peers-are-mutually-authenticated-by-ed25519-and-never-elevate-trust)).
+    Mutual Ed25519 challenge-response (`data/peers/identity.json`, zero bearer tokens on wire);
+    owner-only pairing/revocation; single-use `#`-fragment invites + ADR 0005 LAN SAS; incoming
+    `untrusted` runs stay `~u` with rate limits/approvals/sandboxed `handover.ts`; local
+    `delegates: ["*"]` never leaks remotely (`test/peers-security.test.ts`).
 
 ## pi behaviours pine depends on
 

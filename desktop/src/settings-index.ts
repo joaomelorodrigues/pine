@@ -53,13 +53,14 @@ export const LABELS: Record<string, string> = {
 	storage: "Storage",
 	environments: "Environments",
 	access: "Browser access",
+	peers: "Peers",
 };
 
 /** The sidebar navigation, grouped from everyday essentials to system/connection settings. */
 export const NAV_GROUPS: Array<{ id: string; label: string; sections: Array<keyof typeof LABELS> }> = [
 	{ id: "core", label: "Core", sections: ["models", "agents"] },
 	{ id: "capabilities", label: "Capabilities", sections: ["mcp", "skills", "extensions", "events"] },
-	{ id: "system", label: "System", sections: ["general", "safety", "storage", "environments", "access"] },
+	{ id: "system", label: "System", sections: ["general", "safety", "storage", "environments", "access", "peers"] },
 ];
 
 /** Where each backend setting key lives in the redesigned Settings. */
@@ -181,6 +182,8 @@ export const PLACES: Static[] = [
 	{ id: "access-service", section: "access", path: ["Advanced"], title: "Service address", about: "The web address browsers use to find this computer when connecting.", words: "meeting service worker url web client", find: "[data-setting=access-service]", when: (s) => s.access },
 	{ id: "access-relay", section: "access", path: ["Advanced"], title: "Relay server (TURN)", about: "A TURN relay server that passes traffic through when a direct connection is blocked.", words: "turn stun nat network mobile", find: "[data-setting=access-relay]", when: (s) => s.access },
 	{ id: "access-test-services", section: "access", path: ["Advanced"], title: "Test services", about: "Allow preview builds of the web client to pair with this computer while testing.", words: "preview pr test sensitive", find: "[data-setting=access-test-services]", when: (s) => s.access },
+	{ id: "peers-this", section: "peers", title: "Peer-to-peer connection", about: "Connect this Pine to other Pine instances over P2P WebRTC or direct SSH.", words: "peers p2p webrtc bonjour lan ssh invite join", find: at("peers-this") },
+	{ id: "peers-list", section: "peers", title: "Paired peers", about: "Paired Pine instances, trust levels, exposed agents, approvals, and quotas.", words: "peer pair revoke trust sandbox owner agents quota files", find: at("peers-list") },
 ];
 
 /** The fields of an agent's page, found for each agent, with the tab they live on. */

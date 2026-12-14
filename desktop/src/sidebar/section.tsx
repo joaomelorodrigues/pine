@@ -67,7 +67,7 @@ export function LensSection({ name, label, agent, folder, standing, nested = fal
 	const searching = s.isSearching();
 	const open = searching || s.sectionOpen(name);
 	const mark = sectionStanding(standing, open);
-	const a = agent && agent !== EVERY ? s.agent(agent) : undefined;
+	const a = agent && agent !== EVERY ? s.sidebarAgent(agent) : undefined;
 	const heading = (
 		<SidebarGroupLabel render={searching ? undefined : <CollapsibleTrigger />} className={cn("w-full gap-1.5 text-left", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground", a && "pr-8", a && PAIR_ROOM)}>
 			{label}
@@ -100,7 +100,7 @@ export function AgentLabel({ id }: { id: string }) {
 	if (id === EVERY) return <><BotsIcon />All agents</>;
 	return (
 		<>
-			<AgentAvatar agent={store.agent(id) ?? { id }} size="xs" />
+			<AgentAvatar agent={store.sidebarAgent(id) ?? { id }} size="xs" />
 			<span className="truncate">{id}</span>
 		</>
 	);

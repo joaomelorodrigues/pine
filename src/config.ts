@@ -610,6 +610,8 @@ export interface PineConfig {
 	};
 	/** Ordered global persistent permission rules ("allow" | "ask" | "deny"); agent rules run after these. */
 	permissions: PermissionRule[];
+	/** Pine-to-Pine peers (src/peers.ts): P2P WebRTC listener, LAN Bonjour visibility, and signaling service URL. */
+	peers: { enabled: boolean; visible: boolean; service: string };
 	/** How pine's UIs look: `theme` names a file in <home>/themes (src/themes.ts). Not set: pmndre. `view` names a
 	 *  view in <home>/views for the Pine app's panel (src/views.ts), or "off"; not set: the first view there is. */
 	ui: { theme?: string; view?: string; toolCalls: ToolCalls };
@@ -1110,6 +1112,11 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			unattendedApproval: UNATTENDED_APPROVALS.includes(raw.security?.unattendedApproval) ? (raw.security.unattendedApproval as UnattendedApproval) : "deny",
 		},
 		permissions: loadPermissions(raw.permissions, "pine.json: permissions", problems),
+		peers: {
+			enabled: raw.peers?.enabled === true,
+			visible: raw.peers?.visible !== false,
+			service: typeof raw.peers?.service === "string" && raw.peers.service.trim() ? raw.peers.service.trim() : (process.env.PINE_PEER_SERVICE?.trim() || "https://meet.pine.sh"),
+		},
 		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard" },
 		providers: { hidden: hiddenProviders(raw.providers, problems) },
 		secrets: Object.values(fileEnv).filter((v) => v.length >= 8),
@@ -1174,7 +1181,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		if (!a.modeSet) a.mode = plain;
 		a.level = a.mode === "plan" || !MODES.includes(a.mode) ? plain : a.mode;
 		if (!MODES.includes(a.mode)) problems.push(`agents/${a.id}/agent.json: mode must be one of ${MODES.join(", ")} (got "${a.mode}")`);
-		for (const t of a.delegates) if (t !== "*" && !cfg.agents[t]) problems.push(`agents/${a.id}/agent.json: delegates names unknown agent "${t}"`);
+		for (const t of a.delegates) if (t !== "*" && !cfg.agents[t] && !isRemoteDelegatePattern(t)) problems.push(`agents/${a.id}/agent.json: delegates names unknown agent "${t}"`);
 		if (Array.isArray(a.globalMcp)) for (const n of a.globalMcp) if (!Object.hasOwn(cfg.mcp, n)) problems.push(`agents/${a.id}/agent.json: globalMcp names unknown server "${n}"`);
 		for (const p of [...a.extensions, ...a.skills, ...a.context]) if (!fs.existsSync(p)) problems.push(`agents/${a.id}/agent.json: ${p} does not exist`);
 		for (const sub of a.subscribe) if (!sourceFor(cfg, a.id, sub.source)) problems.push(`agents/${a.id}/agent.json: subscribe names "${sub.source}", which is not a source this agent can use`);
@@ -1498,4 +1505,58 @@ export function delegateTargets(cfg: PineConfig, from: AgentConfig): AgentConfig
 	const all = from.delegates.includes("*");
 	const main = mainAgentId(cfg);
 	return Object.values(cfg.agents).filter((a) => a.id !== from.id && (from.delegates.includes(a.id) || (all && a.id !== main)));
+}
+
+/** Valid peer alias: lowercase alphanumeric + hyphens, 1–32 chars, starting with alphanumeric. */
+export const PEER_NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const REMOTE_AGENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+export function validPeerName(name: string): boolean {
+	return typeof name === "string" && PEER_NAME_RE.test(name);
+}
+
+/** Parse a remote delegate target `"<agent>@<peer>"`, or undefined for local agent IDs or invalid syntax. */
+export function parsePeerTarget(target: string): { agent: string; peer: string } | undefined {
+	if (typeof target !== "string") return undefined;
+	const at = target.indexOf("@");
+	if (at <= 0 || at !== target.lastIndexOf("@")) return undefined;
+	const agent = target.slice(0, at);
+	const peer = target.slice(at + 1);
+	if (!REMOTE_AGENT_RE.test(agent) || !PEER_NAME_RE.test(peer)) return undefined;
+	return { agent, peer };
+}
+
+/** Whether a `delegates` entry is a valid remote pattern: `"<agent>@<peer>"`, `"*@<peer>"`, or `"*@*"`. */
+export function isRemoteDelegatePattern(pattern: string): boolean {
+	if (typeof pattern !== "string") return false;
+	const at = pattern.indexOf("@");
+	if (at <= 0 || at !== pattern.lastIndexOf("@")) return false;
+	const left = pattern.slice(0, at);
+	const right = pattern.slice(at + 1);
+	const leftOk = left === "*" || REMOTE_AGENT_RE.test(left);
+	const rightOk = right === "*" || PEER_NAME_RE.test(right);
+	return leftOk && rightOk;
+}
+
+/**
+ * Whether `patterns` (an agent's `delegates` list) permits delegating to `<agentId>@<peerName>`.
+ * Security invariant (Rule 19): bare `"*"` is strictly local-only for non-main agents.
+ * The main agent sees all paired remote targets by default in owner turns (`isMain && patterns.includes("*")`);
+ * untrusted runs must ALWAYS match an explicit remote pattern (`"<agent>@<peer>"`, `"*@<peer>"`, or `"*@*"`).
+ */
+export function matchRemoteDelegate(
+	patterns: string[],
+	agentId: string,
+	peerName: string,
+	opts?: { isMain?: boolean; trust?: "owner" | "untrusted" },
+): boolean {
+	if (!REMOTE_AGENT_RE.test(agentId) || !PEER_NAME_RE.test(peerName)) return false;
+	if (opts?.isMain && opts?.trust !== "untrusted" && patterns.includes("*")) return true;
+	for (const p of patterns) {
+		if (p === "*@*") return true;
+		if (p === `*@${peerName}`) return true;
+		if (p === `${agentId}@*`) return true;
+		if (p === `${agentId}@${peerName}`) return true;
+	}
+	return false;
 }

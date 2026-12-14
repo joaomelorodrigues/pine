@@ -100,6 +100,8 @@ export interface TaskMeta {
 	thinking?: string;
 	/** Who sent a thread-to-thread message (`kind: "thread"`), so the target tab shows where it came from. */
 	from?: { agent: string; session: string; label?: string };
+	/** Name of the remote peer when this task arrived via Pine-to-Pine `delegate`. */
+	peerFrom?: string;
 	label?: string;
 	/** Source key used to coalesce bursts of background events from the same source regardless of topic/label variation. */
 	sourceKey?: string;

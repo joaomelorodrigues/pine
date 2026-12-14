@@ -9,9 +9,11 @@ import { Card, CardContent, CardFooter } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DialogContent } from "@/components/ui/dialog";
 import { FieldGroup } from "@/components/ui/field";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
 import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "cn";
 
@@ -116,7 +118,7 @@ export function Disclosure({ title, about, badge, defaultOpen = false, openWhen 
 	return (
 		<Collapsible open={open} onOpenChange={setOpen}>
 			<Card size="sm" className={cn("min-w-0 scroll-mt-4 gap-0 py-0", className)} {...rest}>
-				<CollapsibleTrigger render={<Button variant="ghost" className={cn("h-auto min-h-11 w-full justify-between gap-3 px-3.5 py-2 text-left whitespace-normal", open && "rounded-b-none")} />}>
+				<CollapsibleTrigger render={<Button variant="ghost" className="h-auto min-h-11 w-full justify-between gap-3 rounded-none border-0 px-3.5 py-2 text-left whitespace-normal" />}>
 					<span className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
 						<span className="flex flex-wrap items-center gap-2">{title}{badge}</span>
 						{about ? <span className="text-xs font-normal text-muted-foreground">{about}</span> : null}
@@ -212,4 +214,70 @@ export function DialogFields({ className, ...props }: ComponentProps<typeof Fiel
 /** Why something did not load, in place of what it would show. */
 export function Failed({ error }: { error: string }) {
 	return <Alert variant="destructive"><TriangleAlertIcon /><AlertDescription className="min-w-0 wrap-anywhere">{error}</AlertDescription></Alert>;
+}
+
+export type SettingsItemProps = Omit<ComponentProps<typeof Item>, "title" | "size"> &
+	(
+		| {
+				skeleton?: false;
+				title: ReactNode;
+				/** One line, or a few, each an ItemDescription; `children` follow them, for lines of another shape. */
+				description?: ReactNode | ReactNode[];
+				media?: ReactNode;
+				mediaVariant?: ComponentProps<typeof ItemMedia>["variant"];
+				actions?: ReactNode;
+				titleClassName?: string;
+				descriptionClassName?: string;
+				contentClassName?: string;
+				actionsClassName?: string;
+				/** data-* attributes of the actions, for a test to find a setting by. */
+				actionsProps?: { [data: `data-${string}`]: string };
+			}
+		| { skeleton: true; title?: undefined; description?: undefined; media?: undefined; actions?: undefined }
+	);
+
+/**
+ * The row the Settings lists are made of: outlined when standalone (`variant="outline"`, default), or flush
+ * inside a Section card (`variant="default"`) with hover highlight on clickable rows and zero double borders.
+ */
+export function SettingsItem(props: SettingsItemProps) {
+	if (props.skeleton) {
+		const { skeleton: _, title: _t, description: _d, media: _m, actions: _a, children: _c, variant = "outline", className, ...rest } = props;
+		const flush = variant === "default";
+		return (
+			<Item data-slot="settings-item-skeleton" variant={variant} size="sm" className={cn(flush && "rounded-none border-0 px-3.5 py-2", className)} {...rest}>
+				<ItemContent className="min-w-0 gap-2">
+					<Skeleton className="h-4 w-32" />
+					<Skeleton className="h-3.5 w-3/4" />
+				</ItemContent>
+				<ItemActions><Skeleton className="h-8 w-20" /></ItemActions>
+			</Item>
+		);
+	}
+	// A real row keeps Item's own data-slot (item): the tests find rows by it.
+	const { skeleton: _, title, description, media, mediaVariant, actions, titleClassName, descriptionClassName, contentClassName, actionsClassName, actionsProps, children, variant = "outline", className, render, ...rest } = props;
+	const lines = Array.isArray(description) ? description : description === undefined ? [] : [description];
+	const flush = variant === "default";
+	const interactive = Boolean(render);
+	return (
+		<Item
+			variant={variant}
+			size="sm"
+			render={render}
+			className={cn(
+				flush && "min-h-11 rounded-none border-0 px-3.5 py-2 text-left",
+				interactive && "cursor-pointer hover:bg-muted/50",
+				className,
+			)}
+			{...rest}
+		>
+			{media ? <ItemMedia variant={mediaVariant}>{media}</ItemMedia> : null}
+			<ItemContent className={cn("min-w-0 gap-0.5", actions && !interactive && "basis-44", contentClassName)}>
+				<ItemTitle className={cn("line-clamp-none flex max-w-full flex-wrap wrap-anywhere", titleClassName)}>{title}</ItemTitle>
+				{lines.map((line, i) => <ItemDescription key={i} className={cn("line-clamp-none wrap-anywhere", flush && "text-[13px] leading-5", descriptionClassName)}>{line}</ItemDescription>)}
+				{children}
+			</ItemContent>
+			{actions ? <ItemActions className={cn("max-w-full flex-wrap", actionsClassName)} {...actionsProps}>{actions}</ItemActions> : null}
+		</Item>
+	);
 }

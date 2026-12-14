@@ -22,6 +22,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Daemon log | `data/pine.log` | Drops older half when size exceeds cap | `cleanup.logMb` |
 | Abandoned worktrees | `.pine/worktrees/` | Removed once merged and clean; unmerged folded after threshold | `cleanup.worktreeDays` |
 | Undo snapshots | `data/snapshots/` | Removed when no conversation message references them | Fixed |
+| Peer chat transcripts | `data/peers/chats/` | Days without a message (pruned on periodic tidy; identity and peer config stay) | `cleanup.conversationDays` |
 | ACP session map | `acp/<id>/sessions.json` | Keeps 200 most recent entries (the ACP program manages `acp/<id>/home` itself; [acp.md](acp.md)) | Fixed |
 
 ## Settings
@@ -95,7 +96,7 @@ Calling `cleanup` with no mutating arguments reads current settings (classified 
 ## Storage inspection and CLI
 
 `storage` and `pine storage` break down disk usage into:
-- **pine itself**: `database` (`pine.db`, `-wal`, `-shm`), `log`, `media` (tool images), `snapshots` (`/undo`), `sources` (received files).
+- **pine itself**: `database` (`pine.db`, `-wal`, `-shm`), `log`, `media` (tool images), `snapshots` (`/undo`), `sources` (received files), `peers` (direct peer chat transcripts in `data/peers/chats/`).
 - **Per agent**: `conversations`, `runs` (sub-agent logs), `workspace`, `designs` (`agents/<id>/designs`), `trash`, `temp` (`scratch`), `caches`, and rest of private `home`.
 - **Abandoned worktrees**: unowned/unmerged worktrees under `.pine/worktrees/`.
 

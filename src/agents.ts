@@ -19,7 +19,7 @@ import {
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
-import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverLine } from "./catalogue.ts";
@@ -55,7 +55,9 @@ import { fetchToFile, hostMatches, localTarget, normalizeHost } from "./net.ts";
 import { matchPermission, type PermissionRule, type PersistOffer, samePermissionRule, suggestBashTarget } from "./permissions.ts";
 import { APP_LOOK, appTarget, computerSession } from "./computer.ts";
 import { sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
-import { handedText } from "./handover.ts";
+import { type HandedFile, handedText, placeFiles } from "./handover.ts";
+import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
+import { PeerError } from "./peer-protocol.ts";
 import { webOptions as searchOptions } from "./search.ts";
 import type { SourceHost } from "./sources.ts";
 import { describeOptions } from "./sources.ts";
@@ -434,8 +436,8 @@ export interface CleanPlan {
 /** What pine's home holds, by what it is: for the owner's storage page and `pine storage`. */
 export interface Storage {
 	total: number;
-	/** What is pine's own: its database, its log, what it keeps of tool pictures, of folders for undo, of files its sources received. */
-	pine: { database: number; log: number; media: number; snapshots: number; sources: number };
+	/** What is pine's own: its database, its log, what it keeps of tool pictures, of folders for undo, of files its sources received, and peer metadata/direct chats. */
+	pine: { database: number; log: number; media: number; snapshots: number; sources: number; peers: number };
 	agents: Array<{
 		id: string;
 		/** What was said in its conversations, and the copies kept of reset ones. */
@@ -521,6 +523,8 @@ export interface SubmitOptions {
 	copyOf?: string;
 	/** See TaskMeta.from: for thread-to-thread messages (`kind: "thread"`). */
 	from?: { agent: string; session: string; label?: string };
+	/** See TaskMeta.peerFrom: remote peer name when delegated from a peer. */
+	peerFrom?: string;
 	label?: string;
 	/** The folder of the conversation that hands this task on (delegation). */
 	folder?: string;
@@ -780,6 +784,10 @@ export class AgentManager {
 	router?: Router;
 	/** Set by the daemon once the scheduler exists. */
 	schedules?: Scheduler;
+	/** Set by the daemon once PeerManager exists. */
+	peers?: PeerManager;
+	/** Outgoing files collected via `give_files` during an incoming peer delegate task, keyed by task id. */
+	private peerOutgoingFiles = new Map<number, HandedFile[]>();
 	private modelRuntime!: ModelRuntime;
 	private modelsStamp = "";
 	private modelsReload?: Promise<void>;
@@ -1948,6 +1956,7 @@ export class AgentManager {
 				model: o.leaf ? o.model : undefined,
 				thinking: o.leaf ? o.thinking : undefined,
 				...(o.from ? { from: o.from } : {}),
+				...(o.peerFrom ? { peerFrom: o.peerFrom } : {}),
 				label: o.label,
 				...(sourceKey ? { sourceKey } : {}),
 				...(o.unattended ? { unattended: true } : {}),
@@ -3698,7 +3707,7 @@ export class AgentManager {
 		return [key, `${key}~u`];
 	}
 
-	private pinned(): string[] {
+	pinned(): string[] {
 		return this.kv.get<string[]>("conversations:pinned") ?? [];
 	}
 
@@ -3933,9 +3942,13 @@ export class AgentManager {
 		return true;
 	}
 
+	private isPeerAgentTarget(agentId: string): boolean {
+		return /^[^:@~\s]+@[^:@~\s]+$/.test(agentId);
+	}
+
 	/** Pin a conversation, so that it stays however long it is not used, or take the pin off. */
 	pinSession(agentId: string, session: string, on: boolean): boolean {
-		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		if (!this.cfg.agents[agentId] && !this.isPeerAgentTarget(agentId)) throw new Error(`unknown agent "${agentId}"`);
 		if (session.includes("~") && !session.endsWith("~u")) throw new Error("this thread is held to a stricter mode and cannot be pinned");
 		const key = `${agentId}:${session}`;
 		const was = this.pinned();
@@ -4026,7 +4039,7 @@ export class AgentManager {
 		const keys: string[] = [];
 		const seen = new Set<string>();
 		for (const item of items) {
-			if (!this.cfg.agents[item.agent]) throw new Error(`unknown agent "${item.agent}"`);
+			if (!this.cfg.agents[item.agent] && !this.isPeerAgentTarget(item.agent)) throw new Error(`unknown agent "${item.agent}"`);
 			if (!item.session) throw new Error("session: the conversation's name");
 			if (item.session.includes("~") && !item.session.endsWith("~u")) throw new Error("this thread is held to a stricter mode and cannot be placed in a zone");
 			const key = `${item.agent}:${item.session}`;
@@ -5493,6 +5506,12 @@ export class AgentManager {
 				} catch (e) {
 					this.log.warn(`could not tidy files received by event sources: ${errText(e)}`);
 				}
+				try {
+					const days = this.cfg.cleanup.conversationDays;
+					if (days > 0) this.peers?.pruneChats(days * 86_400_000);
+				} catch (e) {
+					this.log.warn(`could not tidy direct peer chats: ${errText(e)}`);
+				}
 			}
 			if (!this.stopping) {
 				try {
@@ -5513,7 +5532,7 @@ export class AgentManager {
 		const data = this.cfg.dataDir;
 		const of = async (p: string) => (await sizeOf(p)).bytes;
 		const database = (await Promise.all(["pine.db", "pine.db-wal", "pine.db-shm"].map((f) => of(path.join(data, f))))).reduce((a, b) => a + b, 0);
-		const pine = { database, log: await of(path.join(data, "pine.log")), media: await of(path.join(data, "media")), snapshots: await of(path.join(data, "snapshots")), sources: await of(path.join(data, "sources")) };
+		const pine = { database, log: await of(path.join(data, "pine.log")), media: await of(path.join(data, "media")), snapshots: await of(path.join(data, "snapshots")), sources: await of(path.join(data, "sources")), peers: await of(path.join(data, "peers")) };
 		const agents: Storage["agents"] = [];
 		for (const agent of Object.values(this.cfg.agents)) {
 			const home = path.join(this.cfg.home, "sandbox", agent.id);
@@ -7471,6 +7490,80 @@ export class AgentManager {
 
 	// ---- sessions ------------------------------------------------------------------------------
 
+	/** Collect files handed back via `give_files` during an incoming remote peer task. */
+	collectPeerFiles(taskId: number, files: HandedFile[]): void {
+		const prev = this.peerOutgoingFiles.get(taskId) ?? [];
+		this.peerOutgoingFiles.set(taskId, [...prev, ...files]);
+	}
+
+	/**
+	 * Execute a validated incoming `delegate` RPC from a paired peer.
+	 * Enforces `peer.approval` ("ask" vs "auto"), `checked.trust` ("untrusted" -> `~u` sandbox),
+	 * sandboxed file handover via `placeFiles` (Rule 15), and collects any `give_files` returned.
+	 */
+	async runPeerDelegate(call: IncomingDelegateCall): Promise<{ answer: string; files?: HandedFile[] }> {
+		const { peer, checked, signal } = call;
+		const targetAgent = this.cfg.agents[checked.agent];
+		if (!targetAgent) throw new PeerError("forbidden", `agent "${checked.agent}" is not available`);
+
+		const cleanThread = checked.thread ? cleanName(checked.thread) : "";
+		const baseKey = cleanThread ? this.keyForName(targetAgent.id, `${peer.name} · ${cleanThread}`, `peer-${peer.name}-`) : sessionKey(`peer-${peer.name}`);
+		const title = cleanThread ? `${peer.name} · ${cleanThread}` : peer.name;
+
+		if (peer.approval === "ask") {
+			const usage = this.peers?.usageOf(peer.name) ?? 0;
+			const quotaNote = peer.rateLimit > 0 ? `, ${usage}/${peer.rateLimit} req/h` : "";
+			const decision = await this.approvals.request(
+				{
+					agent: targetAgent.id,
+					task: 0,
+					session: baseKey,
+					title,
+					tool: "peer_delegate",
+					summary: `${peer.name} -> ${targetAgent.id}: ${truncate(checked.task, 240)}`,
+					why: `Peer "${peer.name}" (${peer.trust === "owner" ? "owner" : "sandboxed ~u"}${quotaNote}) wants to run a task on ${targetAgent.id}.`,
+					persist: { action: "peer", target: peer.name, label: `always allow peer ${peer.name}` },
+					tainted: checked.trust === "untrusted",
+				},
+				signal,
+			);
+			if (!decision.allow) throw new PeerError("denied", `peer request denied (${decision.by})`);
+			if (decision.persist || decision.always) {
+				try {
+					this.peers?.updatePeer(peer.name, { approval: "auto" });
+				} catch {}
+			}
+		}
+
+		let handedNote = "";
+		if (checked.files.length) {
+			const placed = await placeFiles(this.cfg, targetAgent, `peer-${peer.name}`, checked.files, signal);
+			handedNote = `\n\n${handedText(`peer ${peer.name}`, placed.files, "task")}`;
+		}
+
+		this.nameSession(targetAgent.id, baseKey, title);
+		const task = this.submit({
+			agent: targetAgent.id,
+			prompt: `[task from peer ${peer.name}]\n${checked.task}${handedNote}`,
+			shown: checked.task,
+			session: baseKey,
+			kind: "delegate",
+			trust: checked.trust,
+			tainted: checked.trust === "untrusted" ? `peer ${peer.name}` : undefined,
+			peerFrom: peer.name,
+			label: truncate(`${peer.name}: ${checked.task}`, 80),
+		});
+
+		try {
+			const res = await this.wait(task.id);
+			const outFiles = peer.files ? (this.peerOutgoingFiles.get(task.id) ?? []) : [];
+			if (res.status !== "done") throw new PeerError("internal", res.error ?? `task ended with status ${res.status}`);
+			return { answer: res.text || "(empty answer)", ...(outFiles.length ? { files: outFiles } : {}) };
+		} finally {
+			this.peerOutgoingFiles.delete(task.id);
+		}
+	}
+
 	/**
 	 * Whom a run of this trust may hand work to, as the configuration says now. The delegate tool asks
 	 * again at every call, so that an agent made or a list changed during a turn counts at once.
@@ -8897,6 +8990,7 @@ export class AgentManager {
 				// asked for. Decided by what the call is (classify), before any question below.
 				if (live.mode() === "plan") {
 					const s = serverOf(tool);
+					const plannedPeer = tool === "delegate" ? parsePeerTarget(String(input?.agent ?? "")) : undefined;
 					const planned = classify(tool, input, {
 						roots,
 						cwd: roots.cwd,
@@ -8905,6 +8999,7 @@ export class AgentManager {
 						mcp: s !== undefined ? { readOnly: pi.getAllTools().find((x: any) => x.name === tool)?.annotations?.readOnlyHint === true, watched: false } : undefined,
 						app: appTool !== undefined ? { look: APP_LOOK.includes(appTool) } : undefined,
 						sends: false,
+						peerTrust: plannedPeer ? this.peers?.get(plannedPeer.peer)?.trust : undefined,
 						reachable: () => false,
 					});
 					if (planned.cls !== "look") return { block: true, reason: PLAN_REFUSAL };
@@ -9131,6 +9226,7 @@ export class AgentManager {
 				}
 
 				// What the action is. Everything below decides by persistent permission rules, Hard Red Lines, and mode.
+				const delegatePeer = tool === "delegate" ? parsePeerTarget(String(input?.agent ?? "")) : undefined;
 				const action = classify(tool, input, {
 					roots,
 					cwd: roots.cwd,
@@ -9141,6 +9237,7 @@ export class AgentManager {
 					app: appTool !== undefined ? { look: APP_LOOK.includes(appTool) } : undefined,
 					sends: false,
 					toOwner: tool === "send" && (this.sources?.tellsOwner(agent.id, String(input?.source ?? ""), conversationOf(agent.id, live.perm)) ?? false),
+					peerTrust: delegatePeer ? this.peers?.get(delegatePeer.peer)?.trust : undefined,
 					reachable: (url) => reachable(url) || !live.network(),
 				});
 				// Compute permission rule coordinates (action, target) and a reusable persist offer.
@@ -9275,7 +9372,12 @@ export class AgentManager {
 			if (live.leaf) lines.push("You are a sub-agent of a conversation: do the task you are given and answer. Starting sub-agents, handing work to other agents and setting things up are not yours to do. Your owner is not asked anything on your behalf: where something needs their yes, say so in your answer.");
 			// Which agents there are changes; the instructions do not. So it is said here.
 			const to = this.profileFor(agent, live.trust).delegates;
-			if (to.length) lines.push(`Agents you can hand tasks to: ${[...to].sort().map((id) => `${id} (${(this.cfg.agents[id] ? purposeOf(this.cfg.agents[id]) : "") || "no purpose given"})`).join("; ")}`);
+			const remoteTo = live.leaf ? [] : (this.peers?.remoteAgentsFor(agent, live.trust) ?? []);
+			const rosterEntries = [
+				...[...to].sort().map((id) => `${id} (${(this.cfg.agents[id] ? purposeOf(this.cfg.agents[id]) : "") || "no purpose given"})`),
+				...remoteTo.map((r) => `${r.target} (${r.description || "remote agent"}${r.online ? "" : ", offline"})`),
+			];
+			if (rosterEntries.length) lines.push(`Agents you can hand tasks to: ${rosterEntries.join("; ")}`);
 			// What there is to subscribe to, and which kinds of source this installation has of its own: that changes, so it is said here.
 			const subscribable = live.trust === "owner" && !live.leaf ? (this.sources?.available(agent.id, live.key) ?? []) : [];
 			if (subscribable.length) lines.push(`Event sources you can subscribe to: ${subscribable.map((x) => `${x.name} (${x.type}${x.description ? `: ${x.description}` : ""})`).join("; ")}`);

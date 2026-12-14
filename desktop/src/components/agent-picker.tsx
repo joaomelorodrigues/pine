@@ -1,7 +1,7 @@
 import { cn } from "cn";
 import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
-import { ChevronsUpDownIcon, EllipsisIcon, PauseIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
+import { ChevronsUpDownIcon, EllipsisIcon, Link2Icon, PauseIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
@@ -18,6 +18,7 @@ import type { Standing } from "@/standing";
 import { macKeys, plural } from "@/text";
 
 export type PickerAgent = { id: string; color?: string; main?: boolean; description?: string; model?: string; subscriptionsPaused?: boolean };
+export type PickerPeerAgent = { target: string; agent: string; peer: string; description?: string; online: boolean; trust: "owner" | "untrusted"; files: boolean };
 
 type MenuPoint = { x: number; y: number };
 const AGENT_LIST_CLASS = "*:data-[slot=scroll-area-viewport]:max-h-72";
@@ -31,14 +32,21 @@ const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaK
  * flags toggle search (`searchable`), activity dots (`showActivity`), multi-select + "All agents"
  * (`multiple`), and the "New agent…" footer (`showNewAgent`) — all default to `true` for the side bar.
  */
-export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, variant = "sidebar", noDrag, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle?: (id: string) => void; onMenu?: (id: string, where?: MenuPoint) => void; onNewAgent?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; variant?: "sidebar" | "outline"; noDrag?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
+export function AgentPicker({ agents, peerAgents, scope, standing, onPick, onPickPeer, onToggle, onMenu, onNewAgent, onAddPeer, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, variant = "sidebar", noDrag, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; peerAgents?: PickerPeerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onPickPeer?: (entry: PickerPeerAgent) => void; onToggle?: (id: string) => void; onMenu?: (id: string, where?: MenuPoint) => void; onNewAgent?: () => void; onAddPeer?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; variant?: "sidebar" | "outline"; noDrag?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
 	const [own, setOwn] = useState(false);
 	const shown = open ?? own;
 	const show = (to: boolean) => (onOpenChange ? onOpenChange(to) : setOwn(to));
 	const close = () => show(false);
 	const find = useRef<HTMLInputElement>(null);
 	const popup = useRef<HTMLDivElement>(null);
-	const picked = scope.flatMap((id) => agents.find((a) => a.id === id) ?? []);
+	const peerAsPicker = (p: PickerPeerAgent): PickerAgent => ({ id: p.target, description: p.description || `Remote agent on ${p.peer}`, model: p.peer });
+	const picked = scope.flatMap((id) => {
+		const local = agents.find((a) => a.id === id);
+		if (local) return [local];
+		const peer = peerAgents?.find((p) => p.target === id);
+		if (peer) return [peerAsPicker(peer)];
+		return id.includes("@") ? [{ id }] : [];
+	});
 	const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
 		const menu = onMenu && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"));
 		if (!menu && e.key !== "Enter") return;
@@ -125,6 +133,26 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 										/>
 									))}
 								</CommandGroup>
+								{peerAgents && peerAgents.length > 0 ? (
+									<>
+										<CommandSeparator />
+										<CommandGroup heading="Peers">
+											{peerAgents.map((p) => (
+												<AgentRow
+													key={p.target}
+													agent={peerAsPicker(p)}
+													online={p.online}
+													picked={scope.includes(p.target)}
+													onPick={() => (close(), onPickPeer ? onPickPeer(p) : onPick([p.target]))}
+													onToggle={multiple && onToggle ? () => onToggle(p.target) : undefined}
+													onMenu={onMenu && ((where) => onMenu(p.target, where))}
+													dataSlot="peer-agent-option"
+													peerTarget={p.target}
+												/>
+											))}
+										</CommandGroup>
+									</>
+								) : null}
 							</ScrollContent>
 						</ScrollArea>
 						{children ? (
@@ -133,14 +161,22 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 								{children(close)}
 							</>
 						) : null}
-						{showNewAgent && onNewAgent ? (
+						{showNewAgent && (onNewAgent || onAddPeer) ? (
 							<>
 								<CommandSeparator alwaysRender />
 								<CommandGroup forceMount>
-									<CommandItem forceMount value="new agent" data-action="new-agent" onSelect={() => (close(), onNewAgent())}>
-										<PlusIcon />
-										New agent…
-									</CommandItem>
+									{onNewAgent ? (
+										<CommandItem forceMount value="new agent" data-action="new-agent" onSelect={() => (close(), onNewAgent())}>
+											<PlusIcon />
+											New agent…
+										</CommandItem>
+									) : null}
+									{onAddPeer ? (
+										<CommandItem forceMount value="connect a peer" data-action="add-peer" onSelect={() => (close(), onAddPeer())}>
+											<Link2Icon />
+											Connect a peer…
+										</CommandItem>
+									) : null}
 								</CommandGroup>
 							</>
 						) : null}
@@ -237,15 +273,16 @@ function fittingAvatars(row: HTMLElement | null, label: HTMLElement | null, widt
  * place of the stock check. It is no stop of the Tab key, and keeps the keyboard in the field, so that cmdk's
  * keys work on.
  */
-function AgentRow({ agent, standing, picked, onPick, onToggle, onMenu }: { agent: PickerAgent; standing?: Standing; picked: boolean; onPick: () => void; onToggle?: () => void; onMenu?: (where?: MenuPoint) => void }) {
+function AgentRow({ agent, standing, online, picked, onPick, onToggle, onMenu, dataSlot = "agent-option", peerTarget }: { agent: PickerAgent; standing?: Standing; online?: boolean; picked: boolean; onPick: () => void; onToggle?: () => void; onMenu?: (where?: MenuPoint) => void; dataSlot?: string; peerTarget?: string }) {
 	const [over, setOver] = useState(false);
 	const label = picked ? `Stop showing ${agent.id}` : `Show ${agent.id} too`;
 	const toggle = (e: MouseEvent) => (e.stopPropagation(), onToggle?.());
 	return (
 		<CommandItem
 			value={agent.id}
-			data-slot="agent-option"
+			data-slot={dataSlot}
 			data-agent={agent.id}
+			data-peer-target={peerTarget}
 			data-standing={standing}
 			data-checked={picked}
 			onSelect={onPick}
@@ -256,6 +293,12 @@ function AgentRow({ agent, standing, picked, onPick, onToggle, onMenu }: { agent
 		>
 			<AgentAvatar agent={agent} size="sm" />
 			<span className="min-w-0 flex-1 truncate">{agent.id}</span>
+			{online !== undefined ? (
+				<span
+					aria-label={online ? "Online" : "Offline"}
+					className={cn("size-2 shrink-0 rounded-full", online ? "bg-emerald-500" : "bg-muted-foreground/40")}
+				/>
+			) : null}
 			{standing ? <StatusMark standing={standing} /> : null}
 			{onMenu ? (
 				<Button

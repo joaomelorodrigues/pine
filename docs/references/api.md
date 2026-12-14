@@ -261,3 +261,19 @@ Owner-only administration routes (`src/owner.ts`) reuse the same validators as m
 | `POST /models/providers/hidden` | Hide or unhide one provider `{ provider, hidden }` in `providers.hidden` |
 | `POST /models/login`, `GET /models/login/<id>`, `POST /models/login/<id>`, `POST /models/logout` | Interactive provider sign-in (`{ provider, type?: "api_key" \| "oauth" }` → `{ id }`; poll state; post `{ answer }` or `{ cancel: true }`; up to 4 concurrent sign-ins) and logout `{ provider }` |
 | `GET /mcp/states`, `POST /mcp/login` | Live MCP connection states; run remote MCP OAuth sign-in `{ name, agent? }` (`{ code, out }`) |
+
+## Pine-to-Pine peers
+
+Owner-only endpoints for pairing, permissions, LAN discovery, and direct peer chat ([peers.md](peers.md)).
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /peers`, `GET /peers/nearby` | Peer status (`peerId`, settings, active invites, paired peers with live state and remote rosters) and discovered Bonjour LAN peers |
+| `POST /peers/settings` | Toggle `{ enabled?, visible?, service? }` in `pine.json` |
+| `POST /peers/add` | Pair a peer over direct SSH `{ name, sshHost, trust?, agents?, approval?, rateLimit?, files? }` |
+| `POST /peers/invite`, `POST /peers/invite/revoke` | Create a single-use 10-minute `pine://peer#...` invite (`{ name, trust?, agents?, approval?, rateLimit?, files? }`) or revoke `{ id }` |
+| `POST /peers/join` | Accept a single-use invite URI `{ link, name?, trust?, agents?, approval?, rateLimit?, files? }` and connect over WebRTC P2P |
+| `POST /peers/update`, `POST /peers/remove`, `POST /peers/refresh` | Update a peer's permission sheet `{ name, rename?, ... }`, revoke `{ name }` immediately, or refresh remote rosters `{ name }` |
+| `POST /peers/nearby/pair`, `POST /peers/nearby/answer` | Initiate a Bonjour LAN pairing `{ peerId, name?, trust?, agents? }` (returns 4-digit SAS) or answer an incoming request `{ id, allow, name?, trust?, agents? }` |
+| `GET /peers/chats`, `GET /peers/chat?peer=&agent=&session=`, `POST /peers/chat`, `POST /peers/chat/delete` | List, read, send a direct owner message (`{ peer, agent, session?, text, title?, attachments? }`, zero local model turns), or delete a persisted peer chat transcript |
+| `GET /peers/stdio` (WebSocket) | Loopback bearer-authenticated stream upgrade used by `pine peer stdio` over SSH |

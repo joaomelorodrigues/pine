@@ -1,0 +1,86 @@
+# Pine-to-Pine peers
+
+Connect two or more pine instances — your own machines on the LAN, a remote server over SSH, or
+someone else's pine over the internet — so you can chat directly with remote agents and let local
+agents delegate tasks across pines.
+
+Every paired pine uses one unified peer record with the same permission sheet. There is no separate
+"machine" vs "person" mode: you tune `trust`, exposed `agents`, `approval`, `rateLimit`, and `files`
+per peer.
+
+## Pairing a peer
+
+Pairing, updating permissions, and revoking peers are owner-only actions via **Settings > Peers**,
+`pine peer`, or the control API. No agent has a tool to add, change, or remove peers.
+
+| Method | How it works | Default permissions |
+|---|---|---|
+| Single-use invite link | Host creates a 10-minute `pine://peer#<service>.<peerId>.<secret>` link/QR (secret stays in the URL fragment, consumed on first use). Joining pine pastes the link and connects over WebRTC P2P via the meeting relay. | `trust: "untrusted"`, `agents: []` on joiner (explicitly chosen on host), `approval: "ask"`, `rateLimit: 20`/h, `files: false` |
+| Nearby (Bonjour LAN) | Enable **LAN discovery** (`peers.visible: true`). Pines advertise `_pine-peer._tcp` as `Pine <shortId>` only (no hostname, username, or agent list). Both sides compare a 4-digit SAS code; **Allow** stays inert for 1 s, and 3 refusals pause LAN pairing for 10 min. | Chosen on approval (`untrusted` or `owner`) |
+| Direct SSH | `pine peer add <name> --ssh <host>` (or **Add peer > SSH**). Runs `ssh <host> pine peer stdio`, authenticated by mutual Ed25519 handshake over the SSH pipe. | `trust: "owner"`, `agents: ["*"]`, `approval: "auto"`, `rateLimit: 0`, `files: true` |
+
+## Peer settings (`pine.json` & `data/peers/peers.json`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `peers.enabled` | `false` | Accept and initiate WebRTC P2P peer connections over the meeting service (`pine.json`). |
+| `peers.visible` | `true` | Advertise and discover nearby pines on the local network when `peers.enabled` is on (`_pine-peer._tcp`, `pine.json`). |
+| `peers.service` | `https://meet.pine.sh` | HTTPS URL of the meeting service used for WebRTC SDP/ICE signaling (`pine.json`). |
+| `<peer>.peerId` | — | 43-char base64url SHA-256 fingerprint of the peer's Ed25519 key (`data/peers/peers.json`). |
+| `<peer>.publicKey` | — | Peer's `ssh-ed25519` public key (used for mutual Ed25519 challenge-response). |
+| `<peer>.transport` | `"webrtc"` | `"webrtc"` (P2P / LAN) or `"ssh"` (direct `ssh <host> pine peer stdio`). |
+| `<peer>.sshHost` | — | SSH destination when `transport: "ssh"` (validated by `sshHost()`). |
+| `<peer>.trust` | `"untrusted"` | `"untrusted"` (runs incoming requests in `~u` sandbox with `agent.untrusted`) or `"owner"` (owner trust). |
+| `<peer>.agents` | `[]` | Local agent IDs this peer may call (`["*"]` for all agents, or an explicit list). |
+| `<peer>.approval` | `"ask"` | `"ask"` (queue owner approval in **Needs you** before running) or `"auto"` (run immediately). |
+| `<peer>.rateLimit` | `20` | Rolling hourly cap on incoming requests (`0` = unlimited). |
+| `<peer>.files` | `false` | Allow sending and receiving file copies via sandboxed handover (`files`/`give_files`, chat attachments). |
+
+## Delegating to a remote agent
+
+Call `delegate` with `<agent>@<peer>`, e.g. `delegate(agent: "dev@mm", task: "...")`.
+
+- **Allowing remote delegation**: In `agent.json`, `delegates: ["*"]` stays strictly local for non-main
+  agents. Add explicit remote patterns (`"dev@mm"`, `"*@mm"`, or `"*@*"`) to grant an agent access to
+  remote peers. The `main` agent sees all paired peers in owner turns.
+- **Discovery**: Reachable `<agent>@<peer>` targets appear automatically in `<pine-note>` under
+  `Agents you can hand tasks to:` and via `pine_list(what: ["peers"])`.
+- **Action classification**: Delegating to an `owner`-trust peer classifies as `tell`; delegating to an
+  `untrusted` peer classifies as `send` and marks the caller's conversation with outside content when
+  the reply returns.
+- **Files**: When `files: true` is enabled on both sides, `delegate(..., files: [...])` and remote
+  `give_files` transfer copies through `handover.ts` (`inbox/from-.../`, renaming instruction files).
+- **Incoming sessions**: Remote requests run under the target agent in session
+  `peer-<peer>[-<thread>]~u` (`untrusted`) or `peer-<peer>[-<thread>]` (`owner`). Approving a request
+  with **Always allow peer `<name>`** switches that peer's `approval` to `"auto"`.
+
+## Direct chat from the Pine app
+
+Pick any remote `<agent>@<peer>` from the **Peers** group in the sidebar or new-chat **AgentPicker**.
+Direct peer chats send messages straight to the remote peer (`POST /peers/chat`) without invoking a
+local model, support file attachments when `files: true`, and appear alongside your normal
+conversations in the sidebar. Transcripts are saved under `data/peers/chats/` and pruned after
+`cleanup.conversationDays`.
+
+## CLI (`pine peer`)
+
+| Command | What it does |
+|---|---|
+| `pine peer [list]` | List paired peers, connection state, trust, exposed agents, and cached remote roster. |
+| `pine peer status` | Print this pine's `peerId`, P2P/LAN state, active invites, and paired peers (JSON). |
+| `pine peer add <name> --ssh <host>` | Pair a remote pine over SSH (`--trust owner\|untrusted`, `--agents *\|a,b`, `--approval auto\|ask`, `--rate <n>`, `--files\|--no-files`). |
+| `pine peer invite [--name <hint>]` | Create a single-use 10-minute `pine://peer#...` invite link (`--trust`, `--agents`, `--approval`, `--rate`, `--files`, `--ttl <sec>`). |
+| `pine peer join <pine://peer#...>` | Accept a single-use invite link and pair over WebRTC P2P (`--name <name>`, `--trust`, `--agents`, `--approval`, `--rate`, `--files`). |
+| `pine peer update <name>` | Change a peer's permission sheet (`--trust`, `--agents`, `--approval`, `--rate`, `--files\|--no-files`, `--ssh <host>`). |
+| `pine peer remove <name>` | Revoke a peer immediately and close any open channel. |
+| `pine peer refresh [name]` | Re-fetch remote agent rosters from connected peers. |
+| `pine peer stdio` | Run by `ssh <host> pine peer stdio` to bridge stdin/stdout to the local daemon's `/peers/stdio` endpoint. |
+
+## Security summary
+
+- **Identity**: Persistent Ed25519 key in `data/peers/identity.json` (mode `600`); daemon bearer
+  tokens never cross peer connections.
+- **Untrusted isolation**: `trust: "untrusted"` runs strictly in `~u` with `agent.untrusted` tools
+  and OS sandbox; `give_files` is only registered when `files: true`.
+- **Rate limits & revocation**: Enforced per peer in the daemon before waking any agent; revoking a
+  peer tears down live channels and rejects pending requests immediately.

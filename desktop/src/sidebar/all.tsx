@@ -76,7 +76,7 @@ export function AllBody() {
 						) : (
 							<>
 								<Button size="sm" data-empty-action="new-conversation" onClick={() => void s.newConversation(oneAgent()?.id)}><MessageSquarePlusIcon data-icon="inline-start" />New conversation</Button>
-								{openable ? <Button variant="outline" size="sm" data-empty-action="open-agent" onClick={() => void s.openTab(openable.id, "main")}>Open {openable.id}</Button> : null}
+								{openable && !s.isPeerTarget(openable.id) ? <Button variant="outline" size="sm" data-empty-action="open-agent" onClick={() => void s.openTab(openable.id, "main")}>Open {openable.id}</Button> : null}
 								{scoped && !sole ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
 							</>
 						)
@@ -514,7 +514,7 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 			<SidebarGroup className="gap-2 pt-0">
 				{nodes.map((node) => {
 					if (node.kind !== "agent") return null;
-					const a = s.agent(node.agent);
+					const a = s.sidebarAgent(node.agent);
 					if (!a) return null;
 					return (
 						<AgentSection key={node.key} a={a} sessions={filtered || searching ? node.entries.map((e) => e.c.session) : undefined}>

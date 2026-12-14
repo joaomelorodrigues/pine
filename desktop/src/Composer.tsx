@@ -255,7 +255,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const [voiceNote, setVoiceNote] = useState("");
 	const typed = useRef("");
 	const text = tab.draft;
-	const info = store.agent(tab.agent);
+	const isPeer = tab.kind === "peer-chat";
+	const canAttach = !isPeer || store.peerCanAttach(tab);
 	const questionChips = store.questionAnswerChips(tab);
 
 	const imageSignature = tab.attachments
@@ -700,8 +701,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			return;
 		}
 		const value = text.trim();
-		const skillRun = isSkillInvocation(value);
-		const command = value.startsWith("/") && !value.startsWith("//") && !skillRun;
+		const skillRun = !isPeer && isSkillInvocation(value);
+		const command = !isPeer && value.startsWith("/") && !value.startsWith("//") && !skillRun;
 		recall.current = -1;
 		close();
 		const above = host?.card;
@@ -1312,10 +1313,23 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2 @max-sm/bar:gap-1.5 @max-sm/bar:px-2">
 						<div className="flex min-w-0 flex-1 items-center gap-1 @max-sm/bar:gap-0.5">
 							<HoverTooltip>
-								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="outline" className="rounded-full @max-sm/bar:size-7" onClick={() => picker.current?.click()} aria-label="Attach files (or drop them here)" />}><PlusIcon /></TooltipTrigger>
+								<TooltipTrigger
+									render={
+										<InputGroupButton
+											size="icon-sm"
+											variant="outline"
+											className="rounded-full @max-sm/bar:size-7 aria-disabled:opacity-50"
+											aria-disabled={!canAttach || undefined}
+											onClick={() => canAttach && picker.current?.click()}
+											aria-label={canAttach ? "Attach files (or drop them here)" : `File transfer disabled for ${tab.peerName ?? "peer"}`}
+										/>
+									}
+								>
+									<PlusIcon />
+								</TooltipTrigger>
 								{/* Keep the hint between the controls, clear of both the draft and the footer. */}
 								<TooltipContent side="right" sideOffset={() => trustMark.current ? trustMark.current.offsetWidth + 12 : 4}>
-									{tainted ? "Attach" : "Attach or drop files"}
+									{!canAttach ? `File transfer disabled for ${tab.peerName ?? "peer"} (enable in Settings > Peers)` : tainted ? "Attach" : "Attach or drop files"}
 								</TooltipContent>
 							</HoverTooltip>
 							{tainted ? (

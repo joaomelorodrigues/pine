@@ -112,7 +112,7 @@ function LensToolbar() {
 		setPicking(false);
 	};
 	const rowMenu = async (id: string, where?: MenuPoint) => {
-		const a = s.agent(id);
+		const a = s.sidebarAgent(id);
 		if (!a) return;
 		const picked = await contextMenu(agentItems(a), where);
 		if (!picked) return;
@@ -147,12 +147,14 @@ function LensToolbar() {
 							<AgentPicker
 								variant="outline"
 								agents={s.agents}
+								peerAgents={s.peerAgents}
 								scope={s.scope}
 								standing={(id) => s.standing(id)}
 								onPick={pick}
 								onToggle={(id) => s.toggleScope(id)}
 								onMenu={rowMenu}
 								onNewAgent={() => ((s.newAgent = true), s.touch())}
+								onAddPeer={() => s.openSettings("peers")}
 								onContextMenu={sole ? (e) => (e.preventDefault(), void agentMenu(sole)) : undefined}
 								onClosed={closed}
 								returnFocus={!next}
@@ -215,7 +217,7 @@ function AgentActions({ a, close, onEdit }: { a: AgentInfo; close: () => void; o
 		new: MessageSquarePlusIcon, folder: FolderOpenIcon, group: FolderPlusIcon,
 		subscriptions: a.subscriptionsPaused ? PlayIcon : PauseIcon,
 		rename: PencilLineIcon, color: PaletteIcon, notify: a.notify === false ? BellIcon : BellOffIcon,
-		settings: SettingsIcon, remove: Trash2Icon,
+		settings: SettingsIcon, peers: SettingsIcon, remove: Trash2Icon,
 	};
 	const run = (id: string) => {
 		if (id !== "rename" && id !== "color") close();

@@ -6,6 +6,7 @@ import { App } from "./App.tsx";
 import "./index.css";
 import { Toaster } from "@/components/ui/toast";
 import { DevicePairing } from "./DevicePairing.tsx";
+import { PeerPairingToast } from "./PeerPairingToast.tsx";
 import { PageMenus } from "@/components/page-menu";
 
 // The notices sit beside the app, not in it: the app draws again on every change of the store, and
@@ -17,5 +18,6 @@ createRoot(document.getElementById("root")!).render(
 		<PageMenus />
 		{/* Adding a device and a device's question show wherever the owner is, not only in Settings. */}
 		<DevicePairing />
+		<PeerPairingToast />
 	</>,
 );

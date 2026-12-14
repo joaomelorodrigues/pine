@@ -1030,19 +1030,20 @@ export const Row = memo(function Row({ item, tab, last, openQuestions, answer, a
 function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean): ReactNode {
 	switch (item.t) {
 		case "user": {
+			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
 		case "answer": {
-			const chat = tab.kind === "chat";
+			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
 			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
 			const touches = item.designTouches;
 			return (
 				<Message data-item="answer" data-quote-task={item.task} data-quote-part="answer">
 					<MessageContent>
-						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: chat ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
+						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: tab.kind === "chat" ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
 						{touches?.length ? (
 							<AttachmentGroup
 								className="mt-2 flex-wrap overflow-x-visible mask-none"
@@ -1284,21 +1285,25 @@ function WelcomeBadgesSkeleton({ count = 3 }: { count?: number }) {
 function WelcomeCard({ tab }: { tab: Tab }) {
 	useModel(store);
 	useModel(tab);
-	const info = store.agent(tab.agent);
+	const peer = tab.kind === "peer-chat";
+	const info = store.sidebarAgent(tab.agent);
+	const peerEntry = peer ? store.peersStatus?.peers.find((p) => p.name === tab.peerName) : undefined;
+	const peerTarget = peer ? store.peerAgentEntry(tab.agent) : undefined;
 	const [has, setHas] = useState<AgentDetail>();
 	// Whether the detail was asked for and answered (or refused), so the badges' places are held until then.
 	const [asked, setAsked] = useState<string>();
 	useEffect(() => {
+		if (peer) return;
 		let live = true;
 		// Brief detail skips the synchronous 5000-file workspace walk and is cached across empty tabs.
 		store.agentBrief(tab.agent).then((d) => live && (setHas(d), setAsked(tab.agent)), () => live && setAsked(tab.agent));
 		return () => {
 			live = false;
 		};
-	}, [tab.agent]);
+	}, [peer, tab.agent]);
 	// The main agent without a model that answers: said once in a toast that stays, with the way to "Onboarding".
-	const problem = info?.main && !tab.model ? info.modelProblem : undefined;
-	const tabProblem = store.modelProblemOf(tab);
+	const problem = !peer && info?.main && !tab.model ? info.modelProblem : undefined;
+	const tabProblem = peer ? undefined : store.modelProblemOf(tab);
 	const othersWork = Boolean(problem) && store.agents.some((a) => !a.modelProblem);
 	useEffect(() => {
 		if (!problem) return;
@@ -1322,8 +1327,10 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 						<h1 data-slot="welcome-name">
 							<AgentPicker
 								agents={store.agents}
+								peerAgents={store.peerAgents}
 								scope={[tab.agent]}
 								onPick={(next) => next[0] && store.setDraftAgent(tab, next[0])}
+								onPickPeer={(entry) => store.switchDraftToPeerChat(tab, entry)}
 								showActivity={false}
 								multiple={false}
 								showNewAgent={false}
@@ -1343,12 +1350,24 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 					)}
 				</EmptyTitle>
 				{/* A long path is broken where the line ends, not pushed out of it. */}
-				<EmptyDescription className="wrap-anywhere">{info?.description || "One of your agents."}</EmptyDescription>
+				<EmptyDescription className="wrap-anywhere">{info?.description || (peer ? `Remote agent on ${tab.peerName ?? "peer"}.` : "One of your agents.")}</EmptyDescription>
 			</EmptyHeader>
 			<EmptyContent className="max-w-2xl">
 				<div className="flex w-full min-w-0 flex-wrap justify-center gap-1.5">
-					{info ? <AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={{ model: () => void store.pickModel(tab), reasoning: () => void store.pickReasoning(tab), mode: () => void store.pickMode(tab) }} /> : null}
-					{asked === tab.agent ? counts.filter(([, n]) => n > 0).map(([what, n]) => <Badge variant="outline" key={what}><b>{n}</b>{n === 1 ? what : `${what}s`}</Badge>) : <WelcomeBadgesSkeleton count={2} />}
+					{info ? <AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={peer ? undefined : { model: () => void store.pickModel(tab), reasoning: () => void store.pickReasoning(tab), mode: () => void store.pickMode(tab) }} /> : null}
+					{peer ? (
+						<>
+							<Badge variant="outline">
+								<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-good" : "bg-muted-foreground/50")} />
+								{peerTarget?.online ? "Online" : "Offline"}
+							</Badge>
+							{peerEntry ? <Badge variant="outline">{peerEntry.files ? "Files enabled" : "Files disabled"}</Badge> : null}
+						</>
+					) : asked === tab.agent ? (
+						counts.filter(([, n]) => n > 0).map(([what, n]) => <Badge variant="outline" key={what}><b>{n}</b>{n === 1 ? what : `${what}s`}</Badge>)
+					) : (
+						<WelcomeBadgesSkeleton count={2} />
+					)}
 				</div>
 				{/* The main agent's says it in a toast (above); another agent's (or a conversation's own model) on its card. */}
 				{tabProblem && !problem ? (
@@ -1361,8 +1380,12 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 					/>
 				) : null}
 			</EmptyContent>
-			{/* The way on to what the card only names: the agent's own page, where its model, mode, tools and instructions are changed. */}
-			<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("agents", tab.agent)}><SettingsIcon data-icon="inline-start" />Agent settings</Button>
+			{/* The way on to what the card only names: the agent's own page (or Settings > Peers for remote agents). */}
+			{peer ? (
+				<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("peers")}><SettingsIcon data-icon="inline-start" />Manage in Peers</Button>
+			) : (
+				<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("agents", tab.agent)}><SettingsIcon data-icon="inline-start" />Agent settings</Button>
+			)}
 		</Empty>
 	);
 }
@@ -1691,14 +1714,18 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPrompt?: Extract<Item, { t: "user" }>; onJumpToFirstPrompt?: () => void }) {
 	useModel(store);
 	useModel(tab);
-	const chat = tab.kind === "chat";
-	const conv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
+	const peer = tab.kind === "peer-chat";
+	const chat = tab.kind === "chat" || peer;
+	const peerEntry = peer ? store.peersStatus?.peers.find((p) => p.name === tab.peerName) : undefined;
+	const peerTarget = peer ? store.peerAgentEntry(tab.agent) : undefined;
+	const conv = tab.kind === "chat" ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
 	const group = conv?.group;
 	const ancestors = above(tab);
-	const titleKnown = !chat || store.titleKnown(tab.agent, tab.session);
+	const titleKnown = !chat || peer || store.titleKnown(tab.agent, tab.session);
 	const firstLine = firstPrompt?.text.split(/\r?\n/).find((l) => l.trim())?.trim();
-	const title =
-		chat && !conv?.name && !conv?.branch?.from && !store.isSetup(tab) && firstLine
+	const title = peer
+		? store.titleOf(tab.agent, tab.session)
+		: chat && !conv?.name && !conv?.branch?.from && !store.isSetup(tab) && firstLine
 			? oneLine(firstLine)
 			: chat
 				? store.titleOf(tab.agent, tab.session)
@@ -1770,7 +1797,15 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 			</Breadcrumb>
 			<div className="flex max-w-2/3 shrink-0 items-center gap-1 @max-xs:[&_[data-slot=bookmarks-button]_[data-slot=badge]]:hidden">
 				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} /> : null}
-				{chat ? <BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} /> : null}
+				{peer ? (
+					<Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => store.openSettings("peers")} title="Manage in Settings > Peers">
+						<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-good" : "bg-muted-foreground/50")} />
+						<span>{peerTarget?.online ? "Online" : "Offline"}</span>
+						{peerEntry ? <span className="text-muted-foreground">· {peerEntry.trust === "owner" ? "Full trust" : "Sandbox (~u)"}</span> : null}
+					</Button>
+				) : chat ? (
+					<BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} />
+				) : null}
 				{tab.context !== undefined || tab.cost !== undefined ? <ContextUsage tab={tab} /> : null}
 			</div>
 		</div>
@@ -2002,7 +2037,7 @@ function StickyUserOverlay({
 		if (el) flash(el);
 	};
 	const where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined };
-	const onQuote = tab.kind === "chat" ? (q: SentQuote) => q.source && store.showQuote(tab.key, q.source) : undefined;
+	const onQuote = tab.kind === "chat" || tab.kind === "peer-chat" ? (q: SentQuote) => q.source && store.showQuote(tab.key, q.source) : undefined;
 	const onOpenDesignChip = tab.kind === "chat" ? (chip: SentDesignChip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined;
 	const hasRichDetails = Boolean(status || item.images?.length || item.files?.length || item.references?.length || item.designChips?.length || item.quotes?.length);
 	return (
@@ -2106,7 +2141,9 @@ export function Conversation({ tab }: { tab: Tab }) {
 	// A turn's questions change form (one line each, in full, split by a steered message) as they are folded
 	// and answered: a bookmark's place in them would not be found again. They are quoted, not bookmarked.
 	// Text that is not in a source (a note of pine's, a line of work) is quoted without a way back, and not bookmarked.
-	const bookmarkable = Boolean(source) && !(source && typeof source !== "string" && source.part === "questions");
+	const peer = tab.kind === "peer-chat";
+	const chat = tab.kind === "chat" || peer;
+	const bookmarkable = !peer && Boolean(source) && !(source && typeof source !== "string" && source.part === "questions");
 	const bookmark = () => {
 		if (!selected || !source || streaming || !bookmarkable) return;
 		const el = quoteTarget(scroller.current, source);
@@ -2118,7 +2155,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 	};
 	// Where the conversation goes when the owner sends a message: the agent's `scroll`, "top" when it says
 	// nothing (Settings > the agent > When you send a message). Read when the message comes, which renders this.
-	const scroll = store.agent(tab.agent)?.scroll ?? "top";
+	const scroll = store.sidebarAgent(tab.agent)?.scroll ?? "top";
 	// Track which items were already present when this view opened (or when the scroll mode changed) so only
 	// newly sent owner messages trigger an anchor/follow glide.
 	const before = useRef<Set<number> | undefined>(undefined);
@@ -2127,8 +2164,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 		before.current = new Set(tab.items.map((item) => item.id));
 	}
 	scrolled.current = scroll;
-	const chat = tab.kind === "chat";
-	const openQTask = chat ? store.openQuestions(tab)?.task : undefined;
+	const openQTask = tab.kind === "chat" ? store.openQuestions(tab)?.task : undefined;
 	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
 	const owner = lastOwnerMessage(tab.items);
 	const ownerAnchor = owner >= 0 ? (absorbedInto.get(owner) ?? owner) : -1;
@@ -2146,7 +2182,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 	// The wavy line before the owner's last message, always shown, so that taking it back is in view without a
 	// hover; any earlier message is gone back to from its own actions.
 	const checkpointIsAnswer = owner >= 0 && absorbedInto.has(owner);
-	const checkpoint = chat && !tab.busy ? (checkpointIsAnswer && ownerAnchor < owner - 1 ? owner : ownerAnchor) : -1;
+	const checkpoint = !peer && chat && !tab.busy ? (checkpointIsAnswer && ownerAnchor < owner - 1 ? owner : ownerAnchor) : -1;
 	// Only chunk massive transcripts (200+ items) when opening at the bottom; typical threads render in one pass with zero prepend shift.
 	const wantAll = hasPendingJump || savedScroll > 0;
 	const [shownCount, setShownCount] = useState(() => (wantAll || tab.items.length <= 200 ? Infinity : 120));
@@ -2200,7 +2236,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 		setJumpPromptId(firstPrompt.id);
 	} : undefined;
 	return (
-		<div data-slot="conversation" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm">
+		<div data-slot="conversation" data-agent={tab.agent} className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm">
 			<ConvHead tab={tab} firstPrompt={firstPrompt} onJumpToFirstPrompt={jumpToFirstPrompt} />
 			{selected && chat ? (
 				<SelectionToolbar rect={selected.rect}>

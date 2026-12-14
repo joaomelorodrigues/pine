@@ -13,6 +13,13 @@ export async function pickFolder(agent?: string): Promise<void> {
  * row in the agent picker, and the picker itself while it shows that agent alone.
  */
 export function agentItems(a: AgentInfo, inline = false): MenuEntry[] {
+	if (store.isPeerTarget(a.id)) {
+		return [
+			{ id: "new", label: inline ? "New conversation" : `New Conversation with ${a.id}` },
+			{ id: "sep-own", label: "", separator: true },
+			{ id: "peers", label: "Manage in Peers…" },
+		];
+	}
 	const items: MenuEntry[] = [
 		{ id: "new", label: inline ? "New conversation" : `New Conversation with ${a.id}` },
 		{ id: "folder", label: inline ? "Open a folder…" : `Open a Folder with ${a.id}…` },
@@ -46,6 +53,7 @@ export async function agentPicked(a: AgentInfo, picked: string | undefined | nul
 	if (picked === "rename" || picked === "color") edit(picked);
 	if (picked === "notify") await s.notifyAgent(a.id, a.notify === false);
 	if (picked === "settings") s.openSettings("agents", a.id);
+	if (picked === "peers") s.openSettings("peers");
 	if (picked === "remove") await s.removeAgent(a.id);
 }
 

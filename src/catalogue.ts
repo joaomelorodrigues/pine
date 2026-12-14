@@ -43,7 +43,7 @@ export const DECLARED_SERVERS = ["web"];
  * was two calls of one tool, and a model sends two calls of one tool in two answers about half the
  * time; as two tools it sends them in one, as it does when every tool is declared by itself.
  */
-const LISTS = ["sources", "schedules", "mcp_servers", "skills", "models", "agents", "settings", "routes", "conversations", "boards", "extensions", "storage"];
+const LISTS = ["sources", "schedules", "mcp_servers", "skills", "models", "agents", "peers", "settings", "routes", "conversations", "boards", "extensions", "storage"];
 
 const GROUPS: Array<[id: string, name: string, about: string, tools: string[]]> = [
 	["lists", "pine_list", "What there is: the lists of what you have and of what pine has. Use it when your owner asks what you are watching, what is scheduled, which servers, skills, models, agents or conversations there are, how pine is set up, or how much disk space it uses", LISTS],
@@ -120,6 +120,7 @@ const BRIEF: Record<string, string> = {
 	add_skill: 'with "name", "description" and "instructions": write down how something is done, so that you can do it again without being told ("remember how to do this"); the same name replaces it. pine keeps it and it stays exactly as written: right for most skills. Or with "folder" alone: make a folder in your workspace a skill folder, where every SKILL.md is a skill that you edit yourself as a file; for knowledge that grows and is corrected, only as safe as your workspace, and your owner confirms. A fact belongs into MEMORY.md instead',
 	remove_skill: 'with "name": remove a skill that pine keeps (to change one: add it again under the same name). With "folder": stop using a skill folder; its files stay',
 	agents: "pine's agents: what each is for, the model, mode, reach and what each has; with \"id\", one agent in full with the instructions",
+	peers: "paired Pine instances (peers): online status, trust level, transport, exposed local agents, and remote agents reachable as <agent>@<peer>",
 	create_agent: "create a new agent when your owner asks for one: it has a separate job, workspace and instructions, and exists at once. Never for sub-agents: those are copies of an agent for one task, started with subagent, and are not created. The job goes into the agent's instructions and belongs to that agent from then on: do not start on it yourself",
 	update_agent: "change an agent when your owner asks: color, scroll, notifications (notify), instructions (the first paragraph is what the agent is for), model, reasoning, mode, tools, whom it may hand work to, reach, whether it waits for its sub-agents. Give only what changes. What pine deletes for an agent is cleanup with \"agent\"",
 	rename_agent: "give an agent another id when your owner asks; everything that names it follows",

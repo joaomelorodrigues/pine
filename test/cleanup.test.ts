@@ -740,7 +740,7 @@ test("cleanup: the control API says what pine's home holds, tidies now, empties 
 	let st = (await call("GET", "/storage")).body;
 	const voice = () => st.agents.find((a: any) => a.id === "voice");
 	assert.deepEqual([voice().caches, voice().trash, voice().scratch > 0, voice().cleanup.cacheMb, voice().own], [4096, 5, true, 1024, []]);
-	assert.deepEqual(Object.keys(st.pine).sort(), ["database", "log", "media", "snapshots", "sources"]);
+	assert.deepEqual(Object.keys(st.pine).sort(), ["database", "log", "media", "peers", "snapshots", "sources"]);
 
 	const tidied = (await call("POST", "/storage/tidy", {})).body;
 	assert.equal(tidied.scratch, 1, "the temp file was thirty days old");

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { createWebSocketStream, WebSocketServer } from "ws";
 import { type AcpLimit, modelsOf, readAcp, cannotRun as acpCannot } from "./acp.ts";
 import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acpInstall, OFFERED as ACP_OFFERED, remove as acpRemove, usersOf as acpUsers } from "./acp-install.ts";
 import { checkAgentId } from "./admin.ts";
@@ -42,6 +43,8 @@ import { writeZip } from "./zip.ts";
 import { type LoginRunner, OwnerApi, Refusal, settleModel } from "./owner.ts";
 import type { Router } from "./router.ts";
 import type { SourceHost } from "./sources.ts";
+import type { PeerManager } from "./peers.ts";
+import { PeerError } from "./peer-protocol.ts";
 import { pineVersion } from "./service.ts";
 import { readQuotes } from "./quotes.ts";
 import { readReferences } from "./references.ts";
@@ -120,6 +123,7 @@ export class HttpServer {
 	private log: Logger;
 	private token: string;
 	private server?: http.Server;
+	private wss?: WebSocketServer;
 	private hits = new Map<string, number[]>();
 	/** What an install or a new question to an ACP program is at, by the program's id, for `GET /acp`. */
 	private acpBusy = new Map<string, AcpProgress>();
@@ -134,13 +138,15 @@ export class HttpServer {
 	port = 0;
 
 	private sources?: SourceHost;
+	private peers?: PeerManager;
 	private notices?: Notices;
 	/** What the owner changes about pine's setup with their own hand (src/owner.ts). */
 	private owner: OwnerApi;
 
-	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
+	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
 		this.notices = deps.notices;
 		this.sources = deps.sources;
+		this.peers = deps.peers;
 		this.owner = new OwnerApi({ cfg: deps.cfg, manager: deps.manager, sources: deps.sources, schedules: deps.schedules, router: deps.router, log: deps.log, loginRunner: deps.loginRunner, tidy: deps.tidy });
 		this.cfg = deps.cfg;
 		this.bus = deps.bus;
@@ -157,6 +163,29 @@ export class HttpServer {
 		this.server = http.createServer((req, res) => void this.handle(req, res));
 		this.server.requestTimeout = 30_000;
 		this.server.headersTimeout = 10_000;
+		this.wss = new WebSocketServer({ noServer: true });
+		this.server.on("upgrade", (req, socket, head) => {
+			try {
+				const url = new URL(req.url ?? "/", "http://pine.local");
+				if (url.pathname !== "/peers/stdio" || !this.peers) {
+					socket.destroy();
+					return;
+				}
+				this.guardBrowser(req);
+				const auth = req.headers.authorization ?? "";
+				if (!auth.startsWith("Bearer ") || !timingSafeEqual(auth.slice(7), this.token)) {
+					socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+					socket.destroy();
+					return;
+				}
+				this.wss!.handleUpgrade(req, socket, head, (ws) => {
+					const stream = createWebSocketStream(ws);
+					void this.peers!.acceptStream(stream, { sshOwner: true });
+				});
+			} catch {
+				socket.destroy();
+			}
+		});
 		await new Promise<void>((resolve, reject) => {
 			this.server!.once("error", reject);
 			this.server!.listen(port, host, resolve);
@@ -172,6 +201,8 @@ export class HttpServer {
 		this.acpSignIns.stopAll();
 		this.owner.stop();
 		this.hits.clear();
+		this.wss?.close();
+		this.wss = undefined;
 		const server = this.server;
 		if (!server) return;
 		await new Promise<void>((resolve) => {
@@ -462,6 +493,34 @@ export class HttpServer {
 				if (url.pathname === "/state") return send(200, this.state.list(q.get("key") ?? "#"));
 				if (url.pathname === "/approvals") return send(200, this.approvals.pending());
 				if (url.pathname === "/permissions") return send(200, this.manager.permissionsList());
+				if (url.pathname === "/peers") {
+					if (!this.peers) throw new HttpError(404, "peers unavailable");
+					return send(200, { ...this.peers.status(), remoteAgents: this.peers.allRemoteAgents() });
+				}
+				if (url.pathname === "/peers/nearby") {
+					if (!this.peers) throw new HttpError(404, "peers unavailable");
+					return send(200, { peers: this.peers.nearby() });
+				}
+				if (url.pathname === "/peers/chats") {
+					if (!this.peers) throw new HttpError(404, "peers unavailable");
+					const pinned = new Set(this.manager.pinned());
+					const zoneByKey = new Map<string, string>();
+					for (const z of this.manager.zones()) for (const m of z.members) if (!zoneByKey.has(m)) zoneByKey.set(m, z.id);
+					const chats = this.peers.listDirectChats().map((c) => {
+						const key = `${c.target}:${c.session}`;
+						const zone = zoneByKey.get(key);
+						return { ...c, pinned: pinned.has(key), ...(zone ? { zone } : {}) };
+					});
+					return send(200, { chats });
+				}
+				if (url.pathname === "/peers/chat") {
+					if (!this.peers) throw new HttpError(404, "peers unavailable");
+					const peer = q.get("peer") ?? "";
+					const agent = q.get("agent") ?? "";
+					const session = q.get("session") ?? "";
+					if (!peer || !agent || !session) throw new HttpError(400, "peer, agent, and session required");
+					return send(200, this.peers.readDirectChat(peer, agent, session));
+				}
 				if (url.pathname === "/questions") {
 					const state = q.get("status") ?? "open";
 					if (!["open", "answered", "cancelled", "all"].includes(state)) throw new HttpError(400, 'status is "open" (the default), "answered", "cancelled" or "all"');
@@ -475,12 +534,13 @@ export class HttpServer {
 			if (method !== "POST") throw new HttpError(405, "method not allowed");
 			// A message may carry attached files; everything else stays small.
 			const isPrompt = parts[0] === "agents" && parts[2] === "prompt" && parts.length === 3;
+			const isPeerChat = url.pathname === "/peers/chat";
 			// (So does a file's text from an editor or imported design file: room for JSON/base64.)
 			const isFile =
 				(parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4) ||
 				(parts[0] === "home" && parts[1] === "write" && parts.length === 2) ||
 				(parts[0] === "agents" && parts[2] === "design" && (parts[3] === "import-file" || (parts[3] === "frame" && parts[4] === "write")));
-			const body = (await this.json(req, isPrompt || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
+			const body = (await this.json(req, isPrompt || isPeerChat || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
 			const changed = await this.owner.post(parts, body, () => res.setTimeout(0));
 			if (changed !== undefined) return send(200, changed);
 			if (url.pathname === "/images/fetch") {
@@ -817,7 +877,8 @@ export class HttpServer {
 				throw new HttpError(400, 'action: "add" or "remove"');
 			}
 			if (parts[0] === "agents" && ["remove", "rename", "pin", "move"].includes(parts[2]) && parts.length === 3) {
-				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				const peerPin = parts[2] === "pin" && /^[^:@~\s]+@[^:@~\s]+$/.test(parts[1]);
+				if (!this.cfg.agents[parts[1]] && !peerPin) throw new HttpError(404, "no such agent");
 				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
 				try {
 					// The owner hands a conversation to another agent (`to`): no agent has a tool for it.
@@ -1115,10 +1176,149 @@ export class HttpServer {
 				this.state.set(body.key, body.value ?? null, { source: "api", trust: "owner" });
 				return send(200, { ok: true });
 			}
+			if (parts[0] === "peers") {
+				if (!this.peers) throw new HttpError(404, "peers unavailable");
+				if (url.pathname === "/peers/settings") {
+					this.peers.setSettings({
+						...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+						...(typeof body.visible === "boolean" ? { visible: body.visible } : {}),
+						...(typeof body.service === "string" ? { service: body.service } : {}),
+					});
+					return send(200, { ...this.peers.status(), remoteAgents: this.peers.allRemoteAgents() });
+				}
+				if (url.pathname === "/peers/add") {
+					if (typeof body.name !== "string" || typeof body.sshHost !== "string") throw new HttpError(400, "name and sshHost required");
+					res.setTimeout(0);
+					const peer = await this.peers.addSsh({
+						name: body.name,
+						host: body.sshHost,
+						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
+						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
+						approval: body.approval === "auto" || body.approval === "ask" ? body.approval : undefined,
+						rateLimit: typeof body.rateLimit === "number" ? body.rateLimit : undefined,
+						files: typeof body.files === "boolean" ? body.files : undefined,
+					});
+					return send(200, { peer });
+				}
+				if (url.pathname === "/peers/invite") {
+					if (typeof body.name !== "string") throw new HttpError(400, "name required");
+					const invite = this.peers.createInvite({
+						name: body.name,
+						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
+						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
+						approval: body.approval === "auto" || body.approval === "ask" ? body.approval : undefined,
+						rateLimit: typeof body.rateLimit === "number" ? body.rateLimit : undefined,
+						files: typeof body.files === "boolean" ? body.files : undefined,
+					});
+					return send(200, { invite });
+				}
+				if (url.pathname === "/peers/invite/revoke") {
+					if (typeof body.id !== "string") throw new HttpError(400, "id required");
+					return send(200, { revoked: this.peers.revokeInvite(body.id) });
+				}
+				if (url.pathname === "/peers/join") {
+					if (typeof body.link !== "string") throw new HttpError(400, "link required");
+					res.setTimeout(0);
+					const peer = await this.peers.joinInvite({
+						link: body.link,
+						name: typeof body.name === "string" ? body.name : undefined,
+						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
+						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
+						approval: body.approval === "auto" || body.approval === "ask" ? body.approval : undefined,
+						rateLimit: typeof body.rateLimit === "number" ? body.rateLimit : undefined,
+						files: typeof body.files === "boolean" ? body.files : undefined,
+					});
+					return send(200, { peer });
+				}
+				if (url.pathname === "/peers/update") {
+					if (typeof body.name !== "string") throw new HttpError(400, "name required");
+					const peer = this.peers.updatePeer(body.name, {
+						...(typeof body.rename === "string" && body.rename ? { name: body.rename } : {}),
+						...(body.trust === "owner" || body.trust === "untrusted" ? { trust: body.trust } : {}),
+						...(Array.isArray(body.agents) ? { agents: body.agents.map(String) } : {}),
+						...(body.approval === "auto" || body.approval === "ask" ? { approval: body.approval } : {}),
+						...(typeof body.rateLimit === "number" ? { rateLimit: body.rateLimit } : {}),
+						...(typeof body.files === "boolean" ? { files: body.files } : {}),
+					});
+					return send(200, { peer });
+				}
+				if (url.pathname === "/peers/remove") {
+					if (typeof body.name !== "string") throw new HttpError(400, "name required");
+					return send(200, { removed: this.peers.removePeer(body.name) });
+				}
+				if (url.pathname === "/peers/refresh") {
+					if (typeof body.name !== "string") throw new HttpError(400, "name required");
+					res.setTimeout(0);
+					const agents = await this.peers.refreshCatalog(body.name);
+					return send(200, { agents });
+				}
+				if (url.pathname === "/peers/nearby/pair") {
+					if (typeof body.peerId !== "string") throw new HttpError(400, "peerId required");
+					res.setTimeout(0);
+					const resPair = await this.peers.pairNearby({
+						peerId: body.peerId,
+						name: typeof body.name === "string" ? body.name : undefined,
+						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
+						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
+						service: typeof body.service === "string" ? body.service : undefined,
+						nonce: typeof body.nonce === "string" ? body.nonce : undefined,
+					});
+					return send(200, resPair);
+				}
+				if (url.pathname === "/peers/nearby/answer") {
+					if (typeof body.id !== "string" || typeof body.allow !== "boolean") throw new HttpError(400, "id and allow required");
+					const ans = this.peers.answerNearby(body.id, body.allow, {
+						name: typeof body.name === "string" ? body.name : undefined,
+						trust: body.trust === "owner" || body.trust === "untrusted" ? body.trust : undefined,
+						agents: Array.isArray(body.agents) ? body.agents.map(String) : undefined,
+					});
+					if (!ans.ok) throw new HttpError(400, ans.error);
+					return send(200, ans);
+				}
+				if (url.pathname === "/peers/chat") {
+					if (typeof body.peer !== "string" || typeof body.agent !== "string") throw new HttpError(400, "peer and agent required");
+					const text = typeof body.text === "string" ? body.text : "";
+					const rawFiles = Array.isArray(body.attachments) ? body.attachments : [];
+					if (!text.trim() && !rawFiles.length) throw new HttpError(400, "text or attachments required");
+					const peerRec = this.peers.get(body.peer);
+					if (rawFiles.length && (!peerRec || !peerRec.files)) throw new HttpError(403, `file handoff is disabled for peer "${body.peer}"`);
+					const files = rawFiles.map((f: any) => ({ from: String(f?.name ?? "file"), data: Buffer.from(String(f?.data ?? ""), "base64") }));
+					res.setTimeout(0);
+					const gone = new AbortController();
+					res.once("close", () => !res.writableEnded && gone.abort());
+					const out = await this.peers.sendDirectChat(body.peer, body.agent, typeof body.session === "string" ? body.session : "", text, {
+						title: typeof body.title === "string" ? body.title : undefined,
+						files: files.length ? files : undefined,
+						signal: gone.signal,
+					});
+					return send(200, { user: out.user, reply: out.reply, files: out.files.map((f) => ({ name: f.from, size: f.data.length })) });
+				}
+				if (url.pathname === "/peers/chat/delete") {
+					if (typeof body.peer !== "string" || typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "peer, agent, and session required");
+					const deleted = this.peers.deleteDirectChat(body.peer, body.agent, body.session);
+					if (deleted) {
+						const target = `${body.agent}@${body.peer}`;
+						this.manager.pinSession(target, body.session, false);
+						this.manager.setZone([{ agent: target, session: body.session }], null);
+					}
+					return send(200, { deleted });
+				}
+			}
 			throw new HttpError(404, "not found");
 		} catch (e) {
 			if (e instanceof Refusal) return send(e.status, { error: e.message, ...e.more });
 			if (e instanceof DownloadError) return send(e.status, { error: e.message });
+			if (e instanceof PeerError) {
+				const map: Record<PeerError["code"], number> = {
+					bad_request: 400,
+					forbidden: 403,
+					denied: 403,
+					rate_limited: 429,
+					offline: 503,
+					internal: 500,
+				};
+				return send(map[e.code] ?? 500, { error: e.message, code: e.code });
+			}
 			const status = e instanceof HttpError ? e.status : /unknown agent|too many queued|does not accept|invalid topic|invalid state key|busy|is not defined in models.json|mode must be one of|at most 10 files|larger than 20 MB|inbox folder|can attach files|usable server name|MCP server needs|not a valid URL|must use https|reasoning level must be/.test(errText(e)) ? 400 : 500;
 			if (status === 500) this.log.error("http request failed", e);
 			send(status, { error: status === 500 ? "internal error" : errText(e) });

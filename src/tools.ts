@@ -2,11 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, PINE_ROOT, purposeOf, RESERVED_TOPICS, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
+import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, parsePeerTarget, PINE_ROOT, purposeOf, RESERVED_TOPICS, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
 import { checkNewAgent, createAgent } from "./agent-admin.ts";
 import { addRoute, AGENT_TOOLS, type AgentChange, applyAgentChange, applySetting, checkAgentChange, checkAgentId, checkRoute, checkSetting, CLEANUP_TITLES, cleanupValue, clearBrokenMainModel, dropRoute, namedBy, planModelAdd, planModelChange, planModelRemove, routesText, SETTINGS, settingsText, settleModel } from "./admin.ts";
 import { type AgentManager, type Live, parseSessionKey, type Profile, type ReviewEntry, reviewTask, subtaskReport, THINKING_LEVELS } from "./agents.ts";
-import { HAND_BYTES, HAND_FILES, HAND_TOTAL, handedText, handList, placeFiles } from "./handover.ts";
+import { HAND_BYTES, HAND_FILES, HAND_TOTAL, type HandedFile, handedText, handList, placeFiles } from "./handover.ts";
 import { taskState, type Worktree, worktreeName } from "./worktrees.ts";
 import { NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, SUBAGENTS_LATER, serverTool } from "./catalogue.ts";
 import { type Board, type BoardItem, boardName, type BoardScope, MAX_FAILED_FINALS, MAX_REWORK, verdictOf, type Who, JOB_NOTE_CHARS, TASK_CHARS } from "./boards.ts";
@@ -235,11 +235,10 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				}
 			}),
 		);
-	/** Copy files of this agent's into another agent's workspace (src/handover.ts): read as this session reads, written inside the other's sandbox. */
-	const handFiles = async (to: AgentConfig | undefined, given: unknown, signal: AbortSignal | undefined) => {
-		if (!to) throw new Error("there is no such agent to give files to");
+	/** Read files of this agent's inside its sandbox with handover size/count bounds. */
+	const readHandFiles = async (given: unknown, signal: AbortSignal | undefined): Promise<HandedFile[]> => {
 		const paths = handList(given);
-		const files: Array<{ from: string; data: Buffer }> = [];
+		const files: HandedFile[] = [];
 		let total = 0;
 		for (const p of paths) {
 			const data = await live.readFile(p, HAND_BYTES, signal);
@@ -247,6 +246,12 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			if (total > HAND_TOTAL) throw new Error(`these files are more than ${HAND_TOTAL / 1024 / 1024} MB together. Hand them over in several calls, or make them smaller first`);
 			files.push({ from: p, data });
 		}
+		return files;
+	};
+	/** Copy files of this agent's into another agent's workspace (src/handover.ts): read as this session reads, written inside the other's sandbox. */
+	const handFiles = async (to: AgentConfig | undefined, given: unknown, signal: AbortSignal | undefined) => {
+		if (!to) throw new Error("there is no such agent to give files to");
+		const files = await readHandFiles(given, signal);
 		return placeFiles(cfg, to, agent.id, files, signal);
 	};
 	const absorb = (from: string, res: TaskResult) => {
@@ -691,7 +696,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 	// exists yet: the main agent that makes its first agent in a turn can hand that agent work in
 	// the same turn. Other agents cannot create agents, so an empty roster gets no delegate tool.
 	const mayDelegate = isMain && live.trust === "owner" && !profile.leaf && agent.delegates.length > 0;
-	if (profile.delegates.length || mayDelegate) {
+	const hasRemoteDelegates = !profile.leaf && (manager.peers?.hasConfiguredRemoteDelegates(agent, live.trust) ?? false);
+	if (profile.delegates.length || mayDelegate || hasRemoteDelegates) {
 		const roster = profile.delegates.map((id) => `${id} (${purposeOf(cfg.agents[id]) || "no purpose given"})`).join("; ") || "none yet";
 		tools.push(
 			defineTool({
@@ -708,6 +714,60 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				}),
 				execute: async (_id, p: any, signal) => {
 					const r = run();
+					// Remote peer delegation (`<agent>@<peer>`): runs on the paired Pine over its authenticated PeerChannel.
+					const remote = parsePeerTarget(String(p.agent ?? ""));
+					if (remote) {
+						const peers = manager.peers;
+						if (!peers || !peers.canDelegateRemote(agent, live.trust, remote.agent, remote.peer)) {
+							const localTargets = manager.delegatesOf(agent, live.trust);
+							const remoteTargets = peers?.remoteAgentsFor(agent, live.trust).map((x) => x.target) ?? [];
+							const all = [...localTargets, ...remoteTargets];
+							throw new Error(all.length ? `cannot delegate to "${p.agent}". Available: ${all.join(", ")}` : `cannot delegate to "${p.agent}": there is no agent you may hand work to`);
+						}
+						if (p.worktree !== undefined) throw new Error('"worktree" is for local agents only; remote peer agents run in their own workspace');
+						if (p.files !== undefined && live.trust !== "owner") throw new Error('files do not go along with a task from this run: it was started by an event from outside, not by your owner. Hand the task on without "files", and say in it what the agent needs to know.');
+						const peerRec = peers.get(remote.peer);
+						const files = p.files !== undefined ? await readHandFiles(p.files, signal) : undefined;
+						const thread = typeof p.thread === "string" ? cleanName(p.thread) || undefined : undefined;
+						if (p.wait === false) {
+							r.handedOff = true;
+							const targetLabel = `${remote.agent}@${remote.peer}`;
+							const sessionForNotify = r.task.session;
+							void (async () => {
+								try {
+									const res = await peers.delegateToPeer(remote.peer, { agent: remote.agent, task: String(p.task), thread, files });
+									const placed = res.files.length ? await placeFiles(cfg, agent, `peer-${remote.peer}-${remote.agent}`, res.files) : undefined;
+									const body = `[${targetLabel}] ${res.answer || "(empty answer)"}${placed ? `\n\n${handedText(targetLabel, placed.files, "answer")}` : ""}`;
+									manager.submit({
+										agent: agent.id,
+										session: sessionForNotify,
+										kind: "notify",
+										trust: "owner",
+										tainted: peerRec?.trust === "untrusted" ? `a result from ${targetLabel}` : undefined,
+										prompt: body,
+										shown: body,
+										label: `answer from ${targetLabel}`,
+									});
+								} catch (err) {
+									const body = `[${targetLabel}] failed: ${errText(err)}`;
+									manager.submit({
+										agent: agent.id,
+										session: sessionForNotify,
+										kind: "notify",
+										trust: "owner",
+										prompt: body,
+										shown: body,
+										label: `failed: ${targetLabel}`,
+									});
+								}
+							})();
+							return ok(`Task handed to ${p.agent}${files?.length ? `, with ${files.length} file${files.length === 1 ? "" : "s"}` : ""}. The answer will arrive as a separate message later; do not wait for it now.`);
+						}
+						const res = await peers.delegateToPeer(remote.peer, { agent: remote.agent, task: String(p.task), thread, files }, signal);
+						if (peerRec?.trust === "untrusted") live.taint(`a result from ${p.agent}`);
+						const placed = res.files.length ? await placeFiles(cfg, agent, `peer-${remote.peer}-${remote.agent}`, res.files, signal) : undefined;
+						return ok(`[${p.agent}] ${res.answer || "(empty answer)"}${placed ? `\n\n${handedText(p.agent, placed.files, "answer")}` : ""}`);
+					}
 					// The list as it is now, not as it was when the session began: an agent made in this turn is on it.
 					const targets = manager.delegatesOf(agent, live.trust);
 					if (!targets.includes(p.agent)) {
@@ -998,7 +1058,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			}),
 		);
 	}
-	if (live.trust === "owner" && !profile.leaf) {
+	const peerAllowsFiles = Boolean(manager.peers?.list().some((p) => p.files && live.key.startsWith(`peer-${p.name}`)));
+	if ((live.trust === "owner" || peerAllowsFiles) && !profile.leaf) {
 		tools.push(
 			defineTool({
 				name: "give_files",
@@ -1007,6 +1068,13 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				parameters: Type.Object({ files: Type.Array(Type.String(), { description: "The files, as paths, each one by itself (not a folder)" }) }),
 				execute: async (_id, p, signal) => {
 					const r = run();
+					if (r.task.meta.peerFrom) {
+						const peer = manager.peers?.get(r.task.meta.peerFrom);
+						if (!peer || !peer.files) throw new Error(`file handoff is disabled for peer "${r.task.meta.peerFrom}"`);
+						const files = await readHandFiles(p.files, signal);
+						manager.collectPeerFiles(r.task.id, files);
+						return ok(`Given to peer ${peer.name}: ${files.length} file${files.length === 1 ? "" : "s"} (${files.map((f) => path.basename(f.from)).join(", ")}). They will be sent back with your answer.`);
+					}
 					const asker = r.task.kind === "delegate" || r.task.kind === "thread" ? (r.task.meta.chain ?? []).at(-1) : undefined;
 					const to = asker && asker !== agent.id ? cfg.agents[asker] : undefined;
 					if (!to) throw new Error(`there is nobody to give files to: this is not a task another agent handed to you. Your owner and your own conversations read the files in your workspace as they are; to send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`);
@@ -1031,6 +1099,29 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 		if (byId.length === 1) return byId[0];
 		throw new Error(byId.length ? `"${wanted}" is the name of ${byId.length} models: ${byId.join(", ")}. Give one of them in full.` : `there is no model "${wanted}". Models: ${all.slice(0, 40).join(", ")}`);
 	};
+	if (live.trust === "owner") {
+		tools.push(
+			defineTool({
+				name: "peers",
+				label: "Peers",
+				description: "List paired Pine instances (peers), their status, trust level, transport, exposed local agents, and remote agents you can delegate to as <agent>@<peer>. Pairing and permissions are managed by your owner in Settings > Peers or with `pine peer`.",
+				parameters: Type.Object({}),
+				execute: async () => {
+					const peers = manager.peers;
+					if (!peers) return ok("No paired peers.");
+					const st = peers.status();
+					if (!st.peers.length) return ok(`No paired peers. This Pine's id is ${st.shortId} (${st.enabled ? "P2P enabled" : "P2P off"}). Pair in Settings > Peers or with \`pine peer\`.`);
+					const lines = st.peers.map((p) => {
+						const remote = p.remoteAgents.length ? p.remoteAgents.map((a) => `${a.id}@${p.name}`).join(", ") : "none cached";
+						const exposed = p.agents.length ? p.agents.join(", ") : "none";
+						const quota = p.rateLimit > 0 ? `, quota ${p.usage}/${p.rateLimit}/h` : "";
+						return `- ${p.name} [${p.online ? "online" : "offline"}, ${p.transport}${p.sshHost ? ` ${p.sshHost}` : ""}]: trust ${p.trust === "owner" ? "owner" : "untrusted (~u)"}, approval ${p.approval}${quota}, files ${p.files ? "on" : "off"} · exposes local: ${exposed} · remote agents: ${remote}`;
+					});
+					return ok(`${st.peers.length} paired peer${st.peers.length === 1 ? "" : "s"} (this Pine: ${st.shortId}):\n${lines.join("\n")}`);
+				},
+			}),
+		);
+	}
 	if (live.trust === "owner") {
 		tools.push(
 			defineTool({
@@ -3159,7 +3250,7 @@ ${found.description}`,
 							.join("\n");
 						const orphans = st.orphans.length ? `\n\nWorktrees no conversation works in any more (their work is not merged; pine removes one once it is, and folds it after cleanup.worktreeDays = ${cfg.cleanup.worktreeDays}${cfg.cleanup.worktreeDays ? "" : ", which is never"}):\n${st.orphans.map((o) => `- ${o.branch} in ${o.repo}: ${sizeText(o.bytes)}${o.left ? `, left ${agoText(o.left)}` : ", not one this pine made a note of: it stays until your owner settles it"}`).join("\n")}\nYour owner folds or discards one in Settings > Storage, or with: pine storage fold <folder>, pine storage discard <folder>.` : "";
 						return ok(
-							`pine's home holds ${sizeText(st.total)}.\npine itself: database ${sizeText(st.pine.database)} (events kept ${cfg.cleanup.eventDays} days) · log ${sizeText(st.pine.log)} (at most ${cfg.cleanup.logMb} MB) · pictures tools returned ${sizeText(st.pine.media)} · folder states kept for undo ${sizeText(st.pine.snapshots)} · files event sources received ${sizeText(st.pine.sources)}\n${agentsText}${orphans}\n\nWhat is removed by itself is a setting: set_setting (cleanup.conversationDays and the others) for all agents, cleanup (with "agent" for another agent) for one agent's own settings, what it protects and cleaning up now. What lies in a workspace no rule removes by age, apart from the folders named for it: to tidy one, workspace_files with "ask": true (the agent says what it no longer needs), then clean_workspace; cleanup with "review" starts all of it now. pine sets that off by itself every cleanup.reviewDays = ${cfg.cleanup.reviewDays} days${cfg.cleanup.reviewDays ? "" : ", which is never"}.`,
+							`pine's home holds ${sizeText(st.total)}.\npine itself: database ${sizeText(st.pine.database)} (events kept ${cfg.cleanup.eventDays} days) · log ${sizeText(st.pine.log)} (at most ${cfg.cleanup.logMb} MB) · pictures tools returned ${sizeText(st.pine.media)} · folder states kept for undo ${sizeText(st.pine.snapshots)} · files event sources received ${sizeText(st.pine.sources)} · peers ${sizeText(st.pine.peers)}\n${agentsText}${orphans}\n\nWhat is removed by itself is a setting: set_setting (cleanup.conversationDays and the others) for all agents, cleanup (with "agent" for another agent) for one agent's own settings, what it protects and cleaning up now. What lies in a workspace no rule removes by age, apart from the folders named for it: to tidy one, workspace_files with "ask": true (the agent says what it no longer needs), then clean_workspace; cleanup with "review" starts all of it now. pine sets that off by itself every cleanup.reviewDays = ${cfg.cleanup.reviewDays} days${cfg.cleanup.reviewDays ? "" : ", which is never"}.`,
 						);
 					},
 				}),

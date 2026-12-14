@@ -271,6 +271,18 @@ export async function openSelectedWorktreeMenu(where: { x: number; y: number }):
 
 /** What a conversation's right click offers. */
 export function conversationItems(c: Conv, movable: boolean, agent?: string): MenuEntry[] {
+	const zoneId = agent ? store.zoneOf(agent, c.session) : c.zone;
+	if (agent && store.isPeerTarget(agent)) {
+		return [
+			{ id: "open", label: "Open" },
+			{ id: "sep-manage", label: "", separator: true },
+			{ id: "pin", label: c.pinned ? "Unpin" : "Pin" },
+			{ id: "zone", label: "Move to Zone", items: zoneEntries(zoneId, c.pinned) },
+			...(store.selectable(c.session) ? [{ id: "select", label: "Select" }] : []),
+			{ id: "sep", label: "", separator: true },
+			{ id: "remove", label: "Remove…", danger: true },
+		];
+	}
 	const dir = c.worktree?.path ?? c.folder;
 	const branch = c.worktree?.branch ?? (c.folder ? store.folderGit(c.folder)?.branch : undefined);
 	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
@@ -279,7 +291,6 @@ export function conversationItems(c: Conv, movable: boolean, agent?: string): Me
 	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
 	const canShare = Boolean(agent && c.tasks && canShareText());
 	const hasCopySection = Boolean(dir || branch || shareable || canShare);
-	const zoneId = agent ? store.zoneOf(agent, c.session) : c.zone;
 	return [
 		{ id: "open", label: "Open" },
 		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window" }] : []),
@@ -468,7 +479,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const canHover = useCanHover();
 	// A conversation is moved with its branches: a branch shown under its original is not moved by itself.
 	const movable = depth === 0 && !c.session.endsWith("~u");
-	const tab = s.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === c.session);
+	const tab = s.tabs.find((t) => (t.kind === "chat" || t.kind === "peer-chat") && t.agent === agent && t.session === c.session);
 	const { setOpenMobile } = useSidebar();
 	const key = conversationKey(agent, c.session);
 	const title = s.titleOf(agent, c.session);
@@ -566,7 +577,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 					else s.toggleSelected(agent, c.session);
 				}}
 				onDoubleClick={(e) => {
-					if (held(e) || e.shiftKey || !s.titleKnown(agent, c.session)) return;
+					if (s.isPeerTarget(agent) || held(e) || e.shiftKey || !s.titleKnown(agent, c.session)) return;
 					if (e.target instanceof Element && e.target.closest("[data-action=more]")) return;
 					focusAfterRename = undefined;
 					setRenaming(true);
@@ -579,7 +590,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
 				<SidebarMenuButton isActive={on} aria-description={gitSummary || undefined} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", inPinned && "pl-1.5", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
 					{mark}
-					{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
+					{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
 					<span className="@container/details flex min-w-0 flex-1 items-center gap-2">
 						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", ephemeral && !on && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
 						{ephemeral ? (
@@ -606,7 +617,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				{time || showAgent ? (
 					<SidebarMenuBadge className={cn("gap-2", inPinned && "right-0.5")}>
 						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && ephemeral && !on && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
-						{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
+						{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}
 				{/* The row's menu as a button: a stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's. */}
@@ -621,7 +632,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 export function rowsPick() {
 	const s = store;
 	return {
-		value: s.active?.kind === "chat" ? conversationKey(s.active.agent, s.active.session) : s.active?.kind === "task" && s.active.task !== undefined ? subtaskKey(s.active.task) : null,
+		value: s.active?.kind === "chat" || s.active?.kind === "peer-chat" ? conversationKey(s.active.agent, s.active.session) : s.active?.kind === "task" && s.active.task !== undefined ? subtaskKey(s.active.task) : null,
 		onValueChange: onPick((key) => {
 			if (key.startsWith("#task:")) return void s.openTask(Number(key.slice(6)));
 			const at = key.indexOf(":");

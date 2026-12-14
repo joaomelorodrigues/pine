@@ -1,0 +1,1063 @@
+// Settings > Peers: unified peer management for Pine-to-Pine collaboration (WebRTC P2P, Bonjour LAN, direct SSH).
+// One model for every peer — no human vs machine split. Every peer carries the same permission sheet:
+// trust (untrusted ~u sandbox vs owner), exposed local agents, approval (ask vs auto), hourly quota, and file handoff.
+import {
+	ChevronRightIcon,
+	CopyIcon,
+	Link2Icon,
+	MessageSquareIcon,
+	PlusIcon,
+	RefreshCwIcon,
+	Share2Icon,
+	Trash2Icon,
+	TriangleAlertIcon,
+	WifiIcon,
+} from "lucide-react";
+import { Fragment, useEffect, useId, useState } from "react";
+import { useInterval } from "usehooks-ts";
+import { AgentAvatar } from "@/components/agent-avatar";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { ConfirmButton } from "@/components/confirm-dialog";
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet, FieldTitle } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { ItemGroup, ItemSeparator } from "@/components/ui/item";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { QrCode } from "@/components/qr-code";
+import { toast } from "@/components/ui/toast";
+import { api, type NearbyPeer, type PeerApproval, type PeerInvite, type PeerSummary, type PeerTrust } from "./api.ts";
+import { store, useModel } from "./model.ts";
+import { CONTROL, Control, DialogFields, Disclosure, FLUSH_LIST, PICKER, Page, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
+import { errText } from "./text.ts";
+
+const TRUST_ITEMS: Record<PeerTrust, string> = {
+	untrusted: "Sandbox (~u)",
+	owner: "Full trust (owner)",
+};
+
+const APPROVAL_ITEMS: Record<PeerApproval, string> = {
+	ask: "Ask each request",
+	auto: "Automatic",
+};
+
+function ttlLeft(expiresAt: number, now: number): string {
+	const s = Math.max(0, Math.ceil((expiresAt - now) / 1000));
+	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+export function PeersPage() {
+	const s = useModel(store);
+	const status = s.peersStatus;
+	const [selected, setSelected] = useState<string>();
+	const [inviteOpen, setInviteOpen] = useState(false);
+	const [addOpen, setAddOpen] = useState(false);
+	const [error, setError] = useState<string>();
+	const [service, setService] = useState(status?.service ?? "https://meet.pine.sh");
+	const [savingService, setSavingService] = useState(false);
+	const field = useId();
+
+	useEffect(() => {
+		void s.refreshPeers();
+	}, [s]);
+
+	useEffect(() => {
+		if (status?.service) setService(status.service);
+	}, [status?.service]);
+
+	const activePeer = selected ? status?.peers.find((p) => p.name === selected) : undefined;
+	if (activePeer) {
+		return (
+			<PeerDetailView
+				peer={activePeer}
+				localAgents={s.agents.map((a) => a.id)}
+				onBack={() => setSelected(undefined)}
+				onChanged={(nextName) => {
+					if (nextName !== undefined) setSelected(nextName);
+					void s.refreshPeers();
+				}}
+				onRemoved={() => {
+					setSelected(undefined);
+					void s.refreshPeers();
+				}}
+				onOpenChat={(agentId) => void s.openPeerChat(`${agentId}@${activePeer.name}`)}
+			/>
+		);
+	}
+
+	const setPeerSetting = async (patch: { enabled?: boolean; visible?: boolean; service?: string }) => {
+		setError(undefined);
+		try {
+			await api.peersSetSettings(patch);
+			await s.refreshPeers();
+		} catch (e) {
+			setError(errText(e));
+		}
+	};
+
+	const saveService = async () => {
+		setSavingService(true);
+		try {
+			await setPeerSetting({ service });
+			toast.add({ title: "Meeting service saved" });
+		} finally {
+			setSavingService(false);
+		}
+	};
+
+	const enabled = Boolean(status?.enabled);
+	const hostBadge = !enabled
+		? { label: "off", variant: "secondary" as const }
+		: status?.hostOnline
+			? { label: "online", variant: "default" as const }
+			: { label: "connecting", variant: "outline" as const };
+	const lanPaused = Boolean(status?.lanPausedUntil && status.lanPausedUntil > Date.now());
+
+	return (
+		<Page
+			title="Peers"
+			lead="Connect this Pine to other Pine instances over P2P or SSH so your agents can delegate across machines and people."
+			actions={
+				<>
+					<Button variant="outline" data-action="peers-invite" onClick={() => setInviteOpen(true)}>
+						<Share2Icon data-icon="inline-start" />
+						Invite
+					</Button>
+					<Button data-create="" data-action="peers-add" onClick={() => setAddOpen(true)}>
+						<PlusIcon data-icon="inline-start" />
+						Add peer
+					</Button>
+				</>
+			}
+		>
+			{error ? (
+				<Alert variant="destructive">
+					<TriangleAlertIcon />
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			) : null}
+
+			{status && !status.webrtcAvailable ? (
+				<Alert>
+					<TriangleAlertIcon />
+					<AlertTitle>P2P WebRTC unavailable</AlertTitle>
+					<AlertDescription>
+						{status.webrtcReason || "Optional WebRTC module is not installed. Direct SSH peers still work normally."}
+					</AlertDescription>
+				</Alert>
+			) : null}
+
+			<Section title="This Pine" data-find="peers-this">
+				<SettingsRows>
+					<Field orientation="horizontal">
+						<FieldContent>
+							<FieldLabel htmlFor={`${field}-enabled`}>
+								Peer-to-peer connection
+								<Badge variant={hostBadge.variant} className="h-4">{hostBadge.label}</Badge>
+							</FieldLabel>
+							<FieldDescription>
+								{status?.shortId ? `Identity ${status.shortId} · ` : ""}
+								Accept direct peer-to-peer connections over WebRTC using your Ed25519 identity. When off, only SSH peers you dial are used.
+							</FieldDescription>
+						</FieldContent>
+						<Switch
+							id={`${field}-enabled`}
+							data-slot="peers-enabled"
+							checked={enabled}
+							onCheckedChange={(v) => void setPeerSetting({ enabled: v })}
+						/>
+					</Field>
+
+					<Field orientation="horizontal" data-disabled={!enabled ? true : undefined}>
+						<FieldContent>
+							<FieldLabel htmlFor={`${field}-visible`}>Visible on this network</FieldLabel>
+							<FieldDescription>
+								{lanPaused && status?.lanPausedUntil
+									? `Paused until ${new Date(status.lanPausedUntil).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })} after 3 refused pairing requests.`
+									: "Advertise this Pine on your local network via Bonjour so nearby Pines can request to pair with a 4-digit confirmation code."}
+							</FieldDescription>
+						</FieldContent>
+						<Switch
+							id={`${field}-visible`}
+							data-slot="peers-visible"
+							checked={enabled && Boolean(status?.visible) && !lanPaused}
+							disabled={!enabled}
+							onCheckedChange={(v) => void setPeerSetting({ visible: v })}
+						/>
+					</Field>
+				</SettingsRows>
+			</Section>
+
+			<Disclosure title="Advanced" about="WebRTC signaling service used for peer handshakes">
+				<SettingsRows>
+					<Field orientation="responsive">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-service`}>Signaling service</FieldLabel>
+							<FieldDescription>
+								Used only to exchange WebRTC handshakes; all peer traffic is end-to-end encrypted and mutually authenticated with Ed25519.
+							</FieldDescription>
+						</FieldContent>
+						<Control>
+							<Input
+								id={`${field}-service`}
+								className={CONTROL}
+								value={service}
+								onChange={(e) => setService(e.target.value)}
+								placeholder="https://meet.pine.sh"
+							/>
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={savingService || service.trim() === (status?.service ?? "")}
+								onClick={() => void saveService()}
+							>
+								Save
+							</Button>
+						</Control>
+					</Field>
+				</SettingsRows>
+			</Disclosure>
+
+			<Section title="Paired peers" data-find="peers-list" flush>
+				{!status?.peers.length ? (
+					<Empty className="py-8">
+						<EmptyHeader>
+							<EmptyMedia variant="icon">
+								<Link2Icon />
+							</EmptyMedia>
+							<EmptyTitle>No paired peers yet</EmptyTitle>
+							<EmptyDescription>
+								Invite another Pine with a single-use link, pair a Pine on your local network, or connect your own machine over SSH.
+							</EmptyDescription>
+						</EmptyHeader>
+					</Empty>
+				) : (
+					<ItemGroup className={FLUSH_LIST}>
+						{status.peers.map((p, idx) => (
+							<Fragment key={p.name}>
+								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+								<SettingsItem
+									variant="default"
+									render={<button type="button" />}
+									onClick={() => setSelected(p.name)}
+									data-peer-row={p.name}
+									media={
+										<div className="relative flex size-8 items-center justify-center rounded-full bg-muted text-muted-foreground">
+											<Link2Icon className="size-4" />
+											<span
+												aria-label={p.online ? "Online" : "Offline"}
+												className={`absolute right-0 bottom-0 size-2.5 rounded-full ring-2 ring-background ${p.online ? "bg-good" : "bg-muted-foreground/40"}`}
+											/>
+										</div>
+									}
+									title={
+										<>
+											{p.name}
+											<Badge variant="outline">{p.transport === "ssh" ? "SSH" : "P2P"}</Badge>
+											<Badge variant="secondary">
+												{p.trust === "owner" ? "Full trust" : "Sandbox (~u)"}
+											</Badge>
+											{p.approval === "ask" ? <Badge variant="outline">Ask</Badge> : null}
+										</>
+									}
+									description={
+										<>
+											{p.remoteAgents.length
+												? `Remote: ${p.remoteAgents.map((a) => `${a.id}@${p.name}`).join(", ")}`
+												: p.transport === "ssh" && p.sshHost
+													? `SSH ${p.sshHost}`
+													: `ID ${p.shortId}`}
+											{" · "}
+											Exposes: {p.agents.length ? p.agents.join(", ") : "none"}
+										</>
+									}
+									actions={<ChevronRightIcon className="size-4 text-muted-foreground" />}
+								/>
+							</Fragment>
+						))}
+					</ItemGroup>
+				)}
+			</Section>
+
+			{status?.invites.length ? (
+				<Section title="Pending invites" flush>
+					<PendingInvitesList
+						invites={status.invites}
+						onRevoke={async (id) => {
+							await api.peersRevokeInvite(id);
+							await s.refreshPeers();
+						}}
+					/>
+				</Section>
+			) : null}
+
+			<InvitePeerDialog
+				open={inviteOpen}
+				onOpenChange={setInviteOpen}
+				localAgents={s.agents.map((a) => a.id)}
+				onCreated={() => void s.refreshPeers()}
+			/>
+			<AddPeerDialog
+				open={addOpen}
+				onOpenChange={setAddOpen}
+				localAgents={s.agents.map((a) => a.id)}
+				onAdded={(peer) => {
+					void s.refreshPeers();
+					toast.add({ title: `Paired peer "${peer.name}"` });
+				}}
+			/>
+		</Page>
+	);
+}
+
+function PendingInvitesList({ invites, onRevoke }: { invites: PeerInvite[]; onRevoke: (id: string) => Promise<void> }) {
+	const [now, setNow] = useState(() => Date.now());
+	useInterval(() => setNow(Date.now()), 1000);
+	return (
+		<ItemGroup className={FLUSH_LIST}>
+			{invites.map((inv, idx) => (
+				<Fragment key={inv.id}>
+					{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+					<SettingsItem
+						variant="default"
+						title={
+							<>
+								{inv.name}
+								<Badge variant="secondary">
+									{inv.trust === "owner" ? "Full trust" : "Sandbox (~u)"}
+								</Badge>
+							</>
+						}
+						description={
+							<>
+								Expires in <span className="font-mono tabular-nums">{ttlLeft(inv.expiresAt, now)}</span> · Exposes: {inv.agents.length ? inv.agents.join(", ") : "none"}
+							</>
+						}
+						actions={
+							<Button variant="ghost" size="sm" onClick={() => void onRevoke(inv.id)}>
+								Revoke
+							</Button>
+						}
+					/>
+				</Fragment>
+			))}
+		</ItemGroup>
+	);
+}
+
+function PeerDetailView({
+	peer,
+	localAgents,
+	onBack,
+	onChanged,
+	onRemoved,
+	onOpenChat,
+}: {
+	peer: PeerSummary;
+	localAgents: string[];
+	onBack: () => void;
+	onChanged: (nextName?: string) => void;
+	onRemoved: () => void;
+	onOpenChat: (agentId: string) => void;
+}) {
+	const [alias, setAlias] = useState(peer.name);
+	const [trust, setTrust] = useState<PeerTrust>(peer.trust);
+	const [approval, setApproval] = useState<PeerApproval>(peer.approval);
+	const [rateLimit, setRateLimit] = useState(String(peer.rateLimit));
+	const [files, setFiles] = useState(peer.files);
+	const [agents, setAgents] = useState<string[]>(peer.agents);
+	const [saving, setSaving] = useState(false);
+	const [refreshing, setRefreshing] = useState(false);
+	const [error, setError] = useState<string>();
+	const field = useId();
+
+	useEffect(() => {
+		setAlias(peer.name);
+		setTrust(peer.trust);
+		setApproval(peer.approval);
+		setRateLimit(String(peer.rateLimit));
+		setFiles(peer.files);
+		setAgents(peer.agents);
+	}, [peer]);
+
+	const allAgentsChecked = agents.includes("*");
+
+	const toggleAgent = (id: string) => {
+		if (id === "*") {
+			setAgents(allAgentsChecked ? [] : ["*"]);
+			return;
+		}
+		const base = allAgentsChecked ? [...localAgents] : [...agents];
+		const next = base.includes(id) ? base.filter((a) => a !== id) : [...base, id];
+		setAgents(next);
+	};
+
+	const save = async () => {
+		setSaving(true);
+		setError(undefined);
+		try {
+			const rate = Math.max(0, Math.floor(Number(rateLimit) || 0));
+			const res = await api.peersUpdate({
+				name: peer.name,
+				...(alias.trim() && alias.trim() !== peer.name ? { rename: alias.trim() } : {}),
+				trust,
+				approval,
+				rateLimit: rate,
+				files,
+				agents,
+			});
+			toast.add({ title: "Peer updated" });
+			onChanged(res.peer.name);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setSaving(false);
+		}
+	};
+
+	const refresh = async () => {
+		setRefreshing(true);
+		setError(undefined);
+		try {
+			await api.peersRefresh(peer.name);
+			onChanged();
+			toast.add({ title: "Remote agents refreshed" });
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setRefreshing(false);
+		}
+	};
+
+	const remove = async () => {
+		await api.peersRemove(peer.name);
+		toast.add({ title: `Revoked peer "${peer.name}"` });
+		onRemoved();
+	};
+
+	const dirty =
+		alias.trim() !== peer.name ||
+		trust !== peer.trust ||
+		approval !== peer.approval ||
+		Math.max(0, Math.floor(Number(rateLimit) || 0)) !== peer.rateLimit ||
+		files !== peer.files ||
+		agents.join(",") !== peer.agents.join(",");
+
+	return (
+		<Page
+			back={{ label: "Peers", onClick: onBack }}
+			title={
+				<span className="flex items-center gap-2">
+					<span className="relative flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+						<Link2Icon className="size-3.5" />
+						<span
+							aria-label={peer.online ? "Online" : "Offline"}
+							className={`absolute right-0 bottom-0 size-2 rounded-full ring-2 ring-background ${peer.online ? "bg-good" : "bg-muted-foreground/40"}`}
+						/>
+					</span>
+					<span>{peer.name}</span>
+				</span>
+			}
+			lead={`${peer.transport === "ssh" ? `SSH (${peer.sshHost ?? ""})` : "WebRTC P2P"} · ID ${peer.shortId} · ${peer.online ? "Online" : "Offline"}`}
+			actions={
+				peer.remoteAgents.length ? (
+					<Button variant="outline" data-action="open-conversation" onClick={() => onOpenChat(peer.remoteAgents[0].id)}>
+						<MessageSquareIcon data-icon="inline-start" />
+						Open conversation
+					</Button>
+				) : undefined
+			}
+		>
+			{error ? (
+				<Alert variant="destructive">
+					<TriangleAlertIcon />
+					<AlertDescription>{error}</AlertDescription>
+				</Alert>
+			) : null}
+
+			<Section
+				title="Remote agents"
+				actions={
+					<Button variant="outline" size="sm" disabled={refreshing} onClick={() => void refresh()}>
+						<RefreshCwIcon data-icon="inline-start" />
+						Refresh
+					</Button>
+				}
+				flush
+			>
+				{!peer.remoteAgents.length ? (
+					<Empty className="py-6">
+						<EmptyHeader>
+							<EmptyTitle>No remote agents exposed</EmptyTitle>
+							<EmptyDescription>
+								This peer has not exposed any agents to you yet, or is currently offline.
+							</EmptyDescription>
+						</EmptyHeader>
+					</Empty>
+				) : (
+					<ItemGroup className={FLUSH_LIST}>
+						{peer.remoteAgents.map((ra, idx) => (
+							<Fragment key={ra.id}>
+								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+								<SettingsItem
+									variant="default"
+									media={<AgentAvatar agent={{ id: `${ra.id}@${peer.name}` }} size="sm" />}
+									title={<span className="font-mono text-xs">{`${ra.id}@${peer.name}`}</span>}
+									description={ra.description}
+									actions={
+										<Button variant="outline" size="sm" onClick={() => onOpenChat(ra.id)}>
+											<MessageSquareIcon data-icon="inline-start" />
+											Open conversation
+										</Button>
+									}
+								/>
+							</Fragment>
+						))}
+					</ItemGroup>
+				)}
+			</Section>
+
+			<Section
+				title="Permissions"
+				footer={
+					<div className="flex w-full justify-end">
+						<Button size="sm" disabled={saving || !dirty} onClick={() => void save()}>
+							Save changes
+						</Button>
+					</div>
+				}
+			>
+				<SettingsRows>
+					<Field orientation="responsive">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-alias`}>Alias</FieldLabel>
+							<FieldDescription>Used in remote targets like dev@{alias || peer.name}.</FieldDescription>
+						</FieldContent>
+						<Control>
+							<Input id={`${field}-alias`} className={CONTROL} value={alias} onChange={(e) => setAlias(e.target.value)} />
+						</Control>
+					</Field>
+
+					<Field orientation="responsive">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-trust`}>Trust level</FieldLabel>
+							<FieldDescription>
+								Sandbox (~u) isolates incoming tasks in your OS sandbox. Full trust (owner) grants the same trust as your own prompts.
+							</FieldDescription>
+						</FieldContent>
+						<Control>
+							<Select value={trust} items={TRUST_ITEMS} onValueChange={(v) => v && setTrust(v as PeerTrust)}>
+								<SelectTrigger id={`${field}-trust`} className={PICKER}>
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										<SelectItem value="untrusted">{TRUST_ITEMS.untrusted}</SelectItem>
+										<SelectItem value="owner">{TRUST_ITEMS.owner}</SelectItem>
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						</Control>
+					</Field>
+
+					<Field orientation="responsive">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-approval`}>Incoming requests</FieldLabel>
+							<FieldDescription>
+								Ask pauses each incoming request in Needs you before running. Automatic runs immediately.
+							</FieldDescription>
+						</FieldContent>
+						<Control>
+							<Select value={approval} items={APPROVAL_ITEMS} onValueChange={(v) => v && setApproval(v as PeerApproval)}>
+								<SelectTrigger id={`${field}-approval`} className={PICKER}>
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										<SelectItem value="ask">{APPROVAL_ITEMS.ask}</SelectItem>
+										<SelectItem value="auto">{APPROVAL_ITEMS.auto}</SelectItem>
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						</Control>
+					</Field>
+
+					<Field orientation="responsive">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-rate`}>Hourly quota</FieldLabel>
+							<FieldDescription>
+								Current rolling usage: {peer.usage} request{peer.usage === 1 ? "" : "s"} in the last hour. Set 0 for unlimited.
+							</FieldDescription>
+						</FieldContent>
+						<Control>
+							<Input
+								id={`${field}-rate`}
+								type="number"
+								min={0}
+								className={CONTROL}
+								value={rateLimit}
+								onChange={(e) => setRateLimit(e.target.value)}
+							/>
+						</Control>
+					</Field>
+
+					<Field orientation="horizontal">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-files`}>Allow file handoff</FieldLabel>
+							<FieldDescription>
+								Permit sending and receiving files via delegate files, give_files, and direct chat attachments.
+							</FieldDescription>
+						</FieldContent>
+						<Switch id={`${field}-files`} checked={files} onCheckedChange={setFiles} />
+					</Field>
+
+					<FieldSet>
+						<FieldLegend variant="label">Local agents exposed to {peer.name}</FieldLegend>
+						<FieldDescription>Choose which of your local agents this peer may delegate tasks to.</FieldDescription>
+						<div className="flex flex-col gap-2 pt-1">
+							<label className="flex items-center gap-2 text-sm">
+								<Checkbox checked={allAgentsChecked} onCheckedChange={() => toggleAgent("*")} />
+								<span>All local agents (*)</span>
+							</label>
+							{!allAgentsChecked
+								? localAgents.map((id) => (
+										<label key={id} className="flex items-center gap-2 text-sm">
+											<Checkbox checked={agents.includes(id)} onCheckedChange={() => toggleAgent(id)} />
+											<span className="font-mono text-xs">{id}</span>
+										</label>
+									))
+								: null}
+						</div>
+					</FieldSet>
+				</SettingsRows>
+			</Section>
+
+			<Section>
+				<Field orientation="responsive">
+					<FieldContent className="min-w-0">
+						<FieldTitle>Revoke this peer</FieldTitle>
+						<FieldDescription>
+							Closes any active connection immediately and rejects future requests from this Pine.
+						</FieldDescription>
+					</FieldContent>
+					<Control>
+						<ConfirmButton
+							variant="destructive"
+							label={<><Trash2Icon data-icon="inline-start" />Revoke…</>}
+							title={`Revoke peer "${peer.name}"?`}
+							description="Closes any active connection immediately and rejects future requests from this Pine."
+							confirmLabel="Revoke peer"
+							onConfirm={() => void remove()}
+						/>
+					</Control>
+				</Field>
+			</Section>
+		</Page>
+	);
+}
+
+function InvitePeerDialog({
+	open,
+	onOpenChange,
+	localAgents,
+	onCreated,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	localAgents: string[];
+	onCreated: () => void;
+}) {
+	const [name, setName] = useState("");
+	const [trust, setTrust] = useState<PeerTrust>("untrusted");
+	const [approval, setApproval] = useState<PeerApproval>("ask");
+	const [rateLimit, setRateLimit] = useState("20");
+	const [files, setFiles] = useState(false);
+	const [agents, setAgents] = useState<string[]>(localAgents.slice(0, 1));
+	const [created, setCreated] = useState<(PeerInvite & { link: string }) | undefined>();
+	const [error, setError] = useState<string>();
+	const [now, setNow] = useState(() => Date.now());
+	const field = useId();
+
+	useInterval(() => setNow(Date.now()), open && created ? 1000 : null);
+
+	useEffect(() => {
+		if (!open) {
+			setCreated(undefined);
+			setError(undefined);
+		}
+	}, [open]);
+
+	const onTrustChange = (next: PeerTrust) => {
+		setTrust(next);
+		if (next === "owner") {
+			setApproval("auto");
+			setRateLimit("0");
+			setFiles(true);
+			setAgents(["*"]);
+		} else {
+			setApproval("ask");
+			setRateLimit("20");
+			setFiles(false);
+			setAgents(localAgents.slice(0, 1));
+		}
+	};
+
+	const generate = async () => {
+		setError(undefined);
+		try {
+			const res = await api.peersInvite({
+				name: name.trim(),
+				trust,
+				approval,
+				rateLimit: Math.max(0, Math.floor(Number(rateLimit) || 0)),
+				files,
+				agents,
+			});
+			setCreated(res.invite);
+			onCreated();
+		} catch (e) {
+			setError(errText(e));
+		}
+	};
+
+	const copyLink = async () => {
+		if (!created) return;
+		await navigator.clipboard.writeText(created.link);
+		toast.add({ title: "Invite link copied" });
+	};
+
+	return (
+		<Dialog open={open} onOpenChange={onOpenChange}>
+			<DialogContent className="sm:max-w-md">
+				<DialogHeader>
+					<DialogTitle>Invite a peer</DialogTitle>
+					<DialogDescription>
+						Generate a single-use P2P invite link valid for 10 minutes.
+					</DialogDescription>
+				</DialogHeader>
+
+				{created ? (
+					<>
+						<div className="flex flex-col items-center gap-4 py-2">
+							<QrCode value={created.link} label="Peer invite QR code" className="w-full max-w-52 rounded-lg" />
+							<InputGroup>
+								<InputGroupInput readOnly value={created.link} aria-label="Peer invite link" className="font-mono text-xs" />
+								<InputGroupAddon align="inline-end">
+									<InputGroupButton size="icon-xs" aria-label="Copy invite link" onClick={() => void copyLink()}>
+										<CopyIcon />
+									</InputGroupButton>
+								</InputGroupAddon>
+							</InputGroup>
+							<p className="text-xs text-muted-foreground">
+								Single-use · expires in <span className="font-mono tabular-nums">{ttlLeft(created.expiresAt, now)}</span>
+							</p>
+						</div>
+						<DialogFooter>
+							<Button variant="outline" onClick={() => onOpenChange(false)}>Done</Button>
+							<Button onClick={() => void copyLink()}>
+								<CopyIcon data-icon="inline-start" />
+								Copy link
+							</Button>
+						</DialogFooter>
+					</>
+				) : (
+					<>
+						<DialogFields>
+							{error ? <FieldError>{error}</FieldError> : null}
+							<Field>
+								<FieldLabel htmlFor={`${field}-name`}>Peer alias</FieldLabel>
+								<Input
+									id={`${field}-name`}
+									placeholder="alice, mac-mini…"
+									value={name}
+									onChange={(e) => setName(e.target.value)}
+								/>
+							</Field>
+							<Field>
+								<FieldLabel htmlFor={`${field}-trust`}>Trust level</FieldLabel>
+								<Select value={trust} items={TRUST_ITEMS} onValueChange={(v) => v && onTrustChange(v as PeerTrust)}>
+									<SelectTrigger id={`${field}-trust`} className="w-full">
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent>
+										<SelectGroup>
+											<SelectItem value="untrusted">{TRUST_ITEMS.untrusted}</SelectItem>
+											<SelectItem value="owner">{TRUST_ITEMS.owner}</SelectItem>
+										</SelectGroup>
+									</SelectContent>
+								</Select>
+							</Field>
+							<Field>
+								<FieldLabel htmlFor={`${field}-approval`}>Incoming requests</FieldLabel>
+								<Select value={approval} items={APPROVAL_ITEMS} onValueChange={(v) => v && setApproval(v as PeerApproval)}>
+									<SelectTrigger id={`${field}-approval`} className="w-full">
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent>
+										<SelectGroup>
+											<SelectItem value="ask">{APPROVAL_ITEMS.ask}</SelectItem>
+											<SelectItem value="auto">{APPROVAL_ITEMS.auto}</SelectItem>
+										</SelectGroup>
+									</SelectContent>
+								</Select>
+							</Field>
+							<FieldSet>
+								<FieldLegend variant="label">Local agents to expose</FieldLegend>
+								<div className="flex flex-col gap-1.5 pt-1">
+									<label className="flex items-center gap-2 text-sm">
+										<Checkbox
+											checked={agents.includes("*")}
+											onCheckedChange={() => setAgents(agents.includes("*") ? [] : ["*"])}
+										/>
+										<span>All local agents (*)</span>
+									</label>
+									{!agents.includes("*")
+										? localAgents.map((id) => (
+												<label key={id} className="flex items-center gap-2 text-sm">
+													<Checkbox
+														checked={agents.includes(id)}
+														onCheckedChange={() =>
+															setAgents(agents.includes(id) ? agents.filter((a) => a !== id) : [...agents, id])
+														}
+													/>
+													<span className="font-mono text-xs">{id}</span>
+												</label>
+											))
+										: null}
+								</div>
+							</FieldSet>
+						</DialogFields>
+						<DialogFooter>
+							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+							<Button disabled={!name.trim()} onClick={() => void generate()}>Generate invite</Button>
+						</DialogFooter>
+					</>
+				)}
+			</DialogContent>
+		</Dialog>
+	);
+}
+
+function AddPeerDialog({
+	open,
+	onOpenChange,
+	localAgents,
+	onAdded,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	localAgents: string[];
+	onAdded: (peer: PeerSummary) => void;
+}) {
+	const [tab, setTab] = useState("link");
+	const [link, setLink] = useState("");
+	const [alias, setAlias] = useState("");
+	const [sshHost, setSshHost] = useState("");
+	const [sshName, setSshName] = useState("");
+	const [sshTrust, setSshTrust] = useState<PeerTrust>("owner");
+	const [nearby, setNearby] = useState<NearbyPeer[]>([]);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string>();
+	const field = useId();
+
+	useEffect(() => {
+		if (!open) {
+			setError(undefined);
+			setBusy(false);
+			return;
+		}
+		if (tab === "nearby") {
+			void api.peersNearby().then((r) => setNearby(r.peers)).catch(() => {});
+		}
+	}, [open, tab]);
+
+	const joinByLink = async () => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			const res = await api.peersJoin({ link: link.trim(), ...(alias.trim() ? { name: alias.trim() } : {}) });
+			onAdded(res.peer);
+			onOpenChange(false);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const pairNearby = async (n: NearbyPeer) => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			const res = await api.peersPairNearby({ peerId: n.peerId, service: n.service, nonce: n.nonce });
+			onAdded(res.peer);
+			onOpenChange(false);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const addSsh = async () => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			const res = await api.peersAdd({
+				name: sshName.trim(),
+				sshHost: sshHost.trim(),
+				trust: sshTrust,
+				agents: sshTrust === "owner" ? ["*"] : [],
+			});
+			onAdded(res.peer);
+			onOpenChange(false);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	return (
+		<Dialog open={open} onOpenChange={onOpenChange}>
+			<DialogContent className="sm:max-w-md">
+				<DialogHeader>
+					<DialogTitle>Add a peer</DialogTitle>
+					<DialogDescription>
+						Join with an invite link, pair a Pine on your network, or add a machine over SSH.
+					</DialogDescription>
+				</DialogHeader>
+
+				{error ? <FieldError>{error}</FieldError> : null}
+
+				<Tabs value={tab} onValueChange={(v) => v && setTab(v)} className="min-w-0 gap-3">
+					<TabsList className="w-full">
+						<TabsTrigger value="link">Invite link</TabsTrigger>
+						<TabsTrigger value="nearby">Nearby</TabsTrigger>
+						<TabsTrigger value="ssh">SSH</TabsTrigger>
+					</TabsList>
+
+					<TabsContent value="link" className="flex flex-col gap-4">
+						<DialogFields>
+							<Field>
+								<FieldLabel htmlFor={`${field}-link`}>Invite link</FieldLabel>
+								<Input
+									id={`${field}-link`}
+									placeholder="pine://peer#…"
+									value={link}
+									onChange={(e) => setLink(e.target.value)}
+								/>
+								<FieldDescription>
+									Joining exposes none of your local agents by default; you can expose agents afterward in peer settings.
+								</FieldDescription>
+							</Field>
+							<Field>
+								<FieldLabel htmlFor={`${field}-alias`}>Alias (optional)</FieldLabel>
+								<Input
+									id={`${field}-alias`}
+									placeholder="alice"
+									value={alias}
+									onChange={(e) => setAlias(e.target.value)}
+								/>
+							</Field>
+						</DialogFields>
+						<DialogFooter>
+							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+							<Button disabled={busy || !link.trim()} onClick={() => void joinByLink()}>Join peer</Button>
+						</DialogFooter>
+					</TabsContent>
+
+					<TabsContent value="nearby" className="flex flex-col gap-4">
+						{!nearby.length ? (
+							<Empty className="py-6">
+								<EmptyHeader>
+									<EmptyMedia variant="icon">
+										<WifiIcon />
+									</EmptyMedia>
+									<EmptyTitle>No Pines spotted nearby</EmptyTitle>
+									<EmptyDescription>
+										Turn on &ldquo;Visible on this network&rdquo; on the other Pine, then refresh.
+									</EmptyDescription>
+								</EmptyHeader>
+							</Empty>
+						) : (
+							<ItemGroup className="gap-2">
+								{nearby.map((n) => (
+									<SettingsItem
+										key={n.peerId}
+										title={`Pine ${n.shortId}`}
+										description={n.service}
+										actions={<Button size="sm" disabled={busy} onClick={() => void pairNearby(n)}>Pair</Button>}
+									/>
+								))}
+							</ItemGroup>
+						)}
+						<DialogFooter>
+							<Button variant="outline" onClick={() => onOpenChange(false)}>Close</Button>
+							<Button
+								variant="outline"
+								onClick={() => void api.peersNearby().then((r) => setNearby(r.peers)).catch(() => {})}
+							>
+								<RefreshCwIcon data-icon="inline-start" />
+								Refresh
+							</Button>
+						</DialogFooter>
+					</TabsContent>
+
+					<TabsContent value="ssh" className="flex flex-col gap-4">
+						<DialogFields>
+							<Field>
+								<FieldLabel htmlFor={`${field}-ssh-name`}>Peer alias</FieldLabel>
+								<Input
+									id={`${field}-ssh-name`}
+									placeholder="mm"
+									value={sshName}
+									onChange={(e) => setSshName(e.target.value)}
+								/>
+							</Field>
+							<Field>
+								<FieldLabel htmlFor={`${field}-ssh-host`}>SSH host</FieldLabel>
+								<Input
+									id={`${field}-ssh-host`}
+									placeholder="mm or user@host"
+									value={sshHost}
+									onChange={(e) => setSshHost(e.target.value)}
+								/>
+								<FieldDescription>
+									Uses your SSH keys to run <code>pine peer stdio</code> on the remote machine.
+								</FieldDescription>
+							</Field>
+							<Field>
+								<FieldLabel htmlFor={`${field}-ssh-trust`}>Trust level</FieldLabel>
+								<Select value={sshTrust} items={TRUST_ITEMS} onValueChange={(v) => v && setSshTrust(v as PeerTrust)}>
+									<SelectTrigger id={`${field}-ssh-trust`} className="w-full">
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent>
+										<SelectGroup>
+											<SelectItem value="owner">{TRUST_ITEMS.owner}</SelectItem>
+											<SelectItem value="untrusted">{TRUST_ITEMS.untrusted}</SelectItem>
+										</SelectGroup>
+									</SelectContent>
+								</Select>
+							</Field>
+							{localAgents.length > 0 && sshTrust === "owner" ? (
+								<p className="text-xs text-muted-foreground">Exposes all local agents (*) by default for full trust.</p>
+							) : null}
+						</DialogFields>
+						<DialogFooter>
+							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+							<Button disabled={busy || !sshName.trim() || !sshHost.trim()} onClick={() => void addSsh()}>Connect</Button>
+						</DialogFooter>
+					</TabsContent>
+				</Tabs>
+			</DialogContent>
+		</Dialog>
+	);
+}

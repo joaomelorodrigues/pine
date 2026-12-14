@@ -1454,7 +1454,130 @@ export const api = {
 	loginState: (id: string) => get<LoginState>(`/models/login/${e(id)}`),
 	loginAnswer: (id: string, body: { answer: string } | { cancel: true }) => post<{ ok: boolean }>(`/models/login/${e(id)}`, body),
 	logout: (provider: string) => post<{ ok: boolean }>("/models/logout", { provider }),
+	peers: () => get<PeersStatus>("/peers"),
+	peersSetSettings: (body: { enabled?: boolean; visible?: boolean; service?: string }) => post<PeersStatus>("/peers/settings", body),
+	peersAdd: (body: { name: string; sshHost: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/add", body),
+	peersInvite: (body: { name: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ invite: PeerInvite & { link: string } }>("/peers/invite", body),
+	peersRevokeInvite: (id: string) => post<{ revoked: boolean }>("/peers/invite/revoke", { id }),
+	peersJoin: (body: { link: string; name?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/join", body),
+	peersUpdate: (body: { name: string; rename?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/update", body),
+	peersRemove: (name: string) => post<{ removed: boolean }>("/peers/remove", { name }),
+	peersRefresh: (name: string) => post<{ agents: PeerRemoteAgent[] }>("/peers/refresh", { name }),
+	peersNearby: () => get<{ peers: NearbyPeer[] }>("/peers/nearby"),
+	peersPairNearby: (body: { peerId: string; name?: string; trust?: PeerTrust; agents?: string[]; service?: string; nonce?: string }) => post<{ peer: PeerSummary; code: string }>("/peers/nearby/pair", body),
+	peersAnswerNearby: (id: string, allow: boolean, opts?: { name?: string; trust?: PeerTrust; agents?: string[] }) => post<{ ok: boolean; peer?: PeerSummary; pausedUntil?: number }>("/peers/nearby/answer", { id, allow, ...opts }),
+	peersChats: () => get<{ chats: DirectPeerChatSummary[] }>("/peers/chats"),
+	peersChat: (peer: string, agent: string, session: string) => get<{ meta?: { peer: string; agent: string; session: string; title: string }; messages: DirectPeerMessage[] }>(`/peers/chat?peer=${e(peer)}&agent=${e(agent)}&session=${e(session)}`),
+	peersSendChat: (body: { peer: string; agent: string; session?: string; text: string; title?: string; attachments?: Array<{ name: string; data: string }> }) => post<{ user: DirectPeerMessage; reply: DirectPeerMessage; files: Array<{ name: string; size: number }> }>("/peers/chat", body),
+	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),
 };
+
+export type PeerTrust = "owner" | "untrusted";
+export type PeerApproval = "ask" | "auto";
+
+export interface PeerRemoteAgent {
+	id: string;
+	description?: string;
+}
+
+export interface PeerSummary {
+	name: string;
+	peerId: string;
+	shortId: string;
+	trust: PeerTrust;
+	agents: string[];
+	approval: PeerApproval;
+	rateLimit: number;
+	usage: number;
+	files: boolean;
+	transport: "webrtc" | "ssh";
+	sshHost?: string;
+	service?: string;
+	online: boolean;
+	remoteAgents: PeerRemoteAgent[];
+	addedAt: number;
+}
+
+export interface RemoteTargetEntry {
+	target: string;
+	agent: string;
+	peer: string;
+	description?: string;
+	model?: string;
+	thinking?: string;
+	mode?: string;
+	online: boolean;
+	trust: PeerTrust;
+	files: boolean;
+}
+
+export interface PeerInvite {
+	id: string;
+	name: string;
+	trust: PeerTrust;
+	agents: string[];
+	approval: PeerApproval;
+	rateLimit: number;
+	files: boolean;
+	service: string;
+	expiresAt: number;
+	link?: string;
+}
+
+export interface PeerLanRequest {
+	id: string;
+	peerId: string;
+	shortId: string;
+	publicKey: string;
+	code: string;
+	receivedAt: number;
+}
+
+export interface NearbyPeer {
+	peerId: string;
+	shortId: string;
+	service: string;
+	nonce: string;
+	seenAt: number;
+}
+
+export interface PeersStatus {
+	peerId: string;
+	shortId: string;
+	publicKey: string;
+	enabled: boolean;
+	visible: boolean;
+	service: string;
+	webrtcAvailable: boolean;
+	webrtcReason?: string;
+	hostOnline: boolean;
+	peers: PeerSummary[];
+	invites: PeerInvite[];
+	lanPending: PeerLanRequest[];
+	lanPausedUntil: number;
+	remoteAgents: RemoteTargetEntry[];
+}
+
+export interface DirectPeerMessage {
+	id: string;
+	role: "user" | "assistant" | "error";
+	text: string;
+	files?: string[];
+	ts: number;
+}
+
+export interface DirectPeerChatSummary {
+	id: string;
+	peer: string;
+	agent: string;
+	target: string;
+	session: string;
+	title: string;
+	updatedAt: number;
+	count: number;
+	pinned?: boolean;
+	zone?: string;
+}
 
 /** Addresses of pictures, videos and sounds the daemon serves. The main process adds the token. */
 /** Where a conversation's browser is. `open`: a page is open and there is a picture of it. */

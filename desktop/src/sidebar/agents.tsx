@@ -227,10 +227,11 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 	const open = searching || s.sectionOpen(key);
 	const standing = s.standing(a.id, sessions);
 	const mark = only ? standing : sectionStanding(standing, open);
-	const editing = s.editingAgent?.id === a.id ? s.editingAgent.what : undefined;
+	const isPeer = s.isPeerTarget(a.id);
+	const editing = !isPeer && s.editingAgent?.id === a.id ? s.editingAgent.what : undefined;
 	const drop = useDrop(a.id, null);
 	const what = a.description || a.model;
-	const count = (s.conversations.get(a.id) ?? []).length;
+	const count = isPeer ? s.peerChats.filter((c) => c.target === a.id).length : (s.conversations.get(a.id) ?? []).length;
 	const front = only && s.active?.kind === "chat" && s.active.agent === a.id && s.active.session === only.session;
 	const menu = async (where?: { x: number; y: number }) => {
 		if (!only) return agentMenu(a, where);
@@ -262,7 +263,7 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 	const line = (
 		<SidebarMenu>
 			<SidebarMenuItem {...drop} className={DROP_TARGET} onContextMenu={(e) => (e.preventDefault(), void menu())}>
-				<AgentAvatarPicker agent={a} open={editing === "color"} onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(a.id, c)} onInitials={(i) => void s.initialsAgent(a.id, i)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} />
+				{!isPeer ? <AgentAvatarPicker agent={a} open={editing === "color"} onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(a.id, c)} onInitials={(i) => void s.initialsAgent(a.id, i)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} /> : null}
 				{editing === "rename" ? (
 					<div className="flex h-8 items-center gap-2 px-2">
 						<AgentAvatar agent={a} size="sm" />

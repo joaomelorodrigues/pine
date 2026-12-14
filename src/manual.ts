@@ -107,6 +107,8 @@ const SYNONYMS: string[][] = [
 	["vpn", "tailscale", "tailnet", "funnel", "zerotier", "wireguard", "tunnel", "reachable"],
 	// Browser access: what an owner calls pairing a device by the QR code the Pine app shows.
 	["pair", "pairing", "paired", "qr", "qrcode", "barcode", "scan"],
+	// Pine-to-Pine peers: connecting two pines over WebRTC P2P, Bonjour LAN, or SSH.
+	["peer", "peers", "p2p", "webrtc", "bonjour", "mdns", "nearby", "invite", "join", "remote-agent", "federation", "machine", "machines"],
 	// What an owner calls taking a paired device away: Forget on the phone, Remove in the Pine app.
 	["forget", "unpair", "unpaired", "unlink", "revoke", "revoked"],
 	// How a scanned link opens the mobile app: App Links on Android, the `pine:` scheme on iOS.
