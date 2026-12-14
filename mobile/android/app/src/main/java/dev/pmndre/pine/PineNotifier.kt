@@ -278,6 +278,12 @@ object PineNotifier {
 
 		// Post/update group summary for clean Android notification bundling per conversation.
 		val summaryId = SUMMARY_ID_BASE + (abs(groupId.hashCode()) % 100_000)
+		val summaryPublic = NotificationCompat.Builder(context, channelId)
+			.setSmallIcon(R.drawable.ic_stat_pine)
+			.setColor(accentColor)
+			.setContentTitle("Pine")
+			.setContentText("New activity")
+			.build()
 		val summary = NotificationCompat.Builder(context, channelId)
 			.setSmallIcon(R.drawable.ic_stat_pine)
 			.setColor(accentColor)
@@ -287,6 +293,8 @@ object PineNotifier {
 			.setGroupSummary(true)
 			.setAutoCancel(true)
 			.setOnlyAlertOnce(true)
+			.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+			.setPublicVersion(summaryPublic)
 			.setContentIntent(contentIntent)
 			.build()
 		nm.notify("group:$groupId", summaryId, summary)
@@ -295,7 +303,26 @@ object PineNotifier {
 	/** Cancels a delivered notification silently (e.g. when resolved from Desktop, TUI, or Telegram). */
 	fun dismiss(context: Context, alertId: String) {
 		val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-		nm.cancel(alertId, stableId(alertId))
+		val targetId = stableId(alertId)
+		val active = nm.activeNotifications
+		val targetGroup = active
+			.firstOrNull { it.tag == alertId && it.id == targetId }
+			?.notification?.group
+		nm.cancel(alertId, targetId)
+		if (targetGroup != null) {
+			val hasOtherChildren = active.any {
+				it.notification?.group == targetGroup &&
+					!(it.tag == alertId && it.id == targetId) &&
+					(it.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
+			}
+			if (!hasOtherChildren) {
+				for (s in active) {
+					if (s.notification?.group == targetGroup && (s.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
+						nm.cancel(s.tag, s.id)
+					}
+				}
+			}
+		}
 	}
 
 	/**
