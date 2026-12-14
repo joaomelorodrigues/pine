@@ -807,11 +807,6 @@ class PinePlugin : Plugin() {
 
 	private fun buildPushStatus(): JSObject {
 		val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-		val promotedAllowed = if (Build.VERSION.SDK_INT >= 36 && nm != null) {
-			runCatching { nm.canPostPromotedNotifications() }.getOrDefault(false)
-		} else {
-			false
-		}
 		val pushKey = PushStore.pushKeyPair(context).publicKey
 		val out = JSObject()
 			.put("supported", true)
@@ -820,9 +815,11 @@ class PinePlugin : Plugin() {
 			.put("permission", notificationPermissionState())
 			.put("enabled", PushStore.isEnabled(context))
 			.put("liveActivities", PushStore.liveActivitiesEnabled(context))
-			.put("promotedAllowed", promotedAllowed)
 			.put("deviceId", device.deviceId)
 			.put("pushKey", pushKey)
+		if (Build.VERSION.SDK_INT >= 36 && nm != null) {
+			out.put("promotedAllowed", runCatching { nm.canPostPromotedNotifications() }.getOrDefault(false))
+		}
 		PushStore.fcmToken(context)?.let { out.put("token", it) }
 		return out
 	}
