@@ -1,0 +1,531 @@
+// Native Android notification renderer:
+// - 4 NotificationChannels (`pine_approvals`, `pine_questions`, `pine_done`, `pine_live`)
+// - Rich `MessagingStyle` with per-agent colored circular monogram avatar `Person`
+// - Lock-screen privacy (`VISIBILITY_PRIVATE` + generic redacted public version)
+// - Inline actions (`Allow` / `Always here` / `Deny`, Quick Choices, `RemoteInput` Quick Reply)
+//   with `setAuthenticationRequired(true)` so device unlock is enforced
+// - Android 16 (API 36) promoted Live Updates via `Notification.ProgressStyle` (graceful fallback on API 26-35)
+package dev.pmndre.pine
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import androidx.annotation.RequiresApi
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
+import androidx.core.graphics.drawable.IconCompat
+import org.json.JSONObject
+import kotlin.math.abs
+
+object PineNotifier {
+	const val CHANNEL_APPROVALS = "pine_approvals"
+	const val CHANNEL_QUESTIONS = "pine_questions"
+	const val CHANNEL_DONE = "pine_done"
+	const val CHANNEL_LIVE = "pine_live"
+
+	const val KEY_QUICK_REPLY = "pine_quick_reply_text"
+
+	const val EXTRA_TAP = "pine_notify_tap"
+	const val EXTRA_MACHINE_ID = "pine_machine_id"
+	const val EXTRA_AGENT = "pine_agent"
+	const val EXTRA_SESSION = "pine_session"
+	const val EXTRA_APPROVAL_ID = "pine_approval_id"
+	const val EXTRA_QUESTION_ID = "pine_question_id"
+	const val EXTRA_ALERT_ID = "pine_alert_id"
+
+	private const val SUMMARY_ID_BASE = 700_000
+
+	/** Ensures all 4 notification channels exist (safe to call repeatedly; user customizations are preserved by Android). */
+	fun ensureChannels(context: Context) {
+		val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+		val channels = listOf(
+			NotificationChannel(CHANNEL_APPROVALS, "Approvals", NotificationManager.IMPORTANCE_HIGH).apply {
+				description = "Tool and command approvals waiting on your decision"
+				enableVibration(true)
+				setShowBadge(true)
+				lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+			},
+			NotificationChannel(CHANNEL_QUESTIONS, "Questions", NotificationManager.IMPORTANCE_HIGH).apply {
+				description = "Questions asked by your agents"
+				enableVibration(true)
+				setShowBadge(true)
+				lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+			},
+			NotificationChannel(CHANNEL_DONE, "Completed turns", NotificationManager.IMPORTANCE_DEFAULT).apply {
+				description = "Finished agent turns and error alerts"
+				setShowBadge(true)
+				lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+			},
+			NotificationChannel(CHANNEL_LIVE, "Live activity", NotificationManager.IMPORTANCE_LOW).apply {
+				description = "Ongoing progress for active agent runs, goals, and swarms"
+				setShowBadge(false)
+				setSound(null, null)
+				enableVibration(false)
+				lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+			},
+		)
+		nm.createNotificationChannels(channels)
+	}
+
+	/** Whether Android 16 promoted Live Updates are permitted by the OS/user. */
+	fun canPostPromoted(context: Context): Boolean {
+		if (Build.VERSION.SDK_INT < 36) return false
+		val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+		return runCatching { nm.canPostPromotedNotifications() }.getOrDefault(false)
+	}
+
+	/** Renders a decrypted `PushAlertPayload` with MessagingStyle, avatar, inline actions, and grouping. */
+	fun showAlert(context: Context, payload: JSONObject) {
+		ensureChannels(context)
+		val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+		val category = payload.optString("category", "done")
+		val alertId = payload.optString("id", "pine:${System.currentTimeMillis()}")
+		val groupId = payload.optString("groupId", "pine:main")
+		val agent = payload.optString("agent", "Pine").ifBlank { "Pine" }
+		val agentInitials = payload.optString("agentInitials", "").ifBlank { initialsOf(agent) }
+		val accentColor = parseAccentColor(payload.optString("agentColor", ""), agent)
+		val session = payload.optString("session", "main")
+		val title = payload.optString("title", "Pine")
+		val subtitle = payload.optString("subtitle", "")
+		val body = payload.optString("body", "")
+		val badge = payload.optInt("badge", 0)
+		val machineId = payload.optString("machineId", "")
+		val approvalId = payload.optString("approvalId", "")
+		val questionId = if (payload.has("questionId") && !payload.isNull("questionId")) payload.optInt("questionId", -1) else -1
+		val ts = payload.optLong("ts", System.currentTimeMillis())
+
+		val channelId = when (category) {
+			"approval" -> CHANNEL_APPROVALS
+			"question" -> CHANNEL_QUESTIONS
+			else -> CHANNEL_DONE
+		}
+
+		val notifId = stableId(alertId)
+		val contentIntent = tapPendingIntent(
+			context = context,
+			requestCode = notifId,
+			machineId = machineId,
+			agent = agent,
+			session = session,
+			approvalId = approvalId.ifBlank { null },
+			questionId = questionId.takeIf { it >= 0 },
+			alertId = alertId,
+		)
+
+		val avatarIcon = buildAvatarIcon(context, agentInitials, accentColor)
+		val sender = Person.Builder()
+			.setKey("agent:$agent")
+			.setName(title)
+			.setIcon(avatarIcon)
+			.build()
+
+		val messageText = if (subtitle.isNotBlank() && body.isNotBlank()) "$subtitle\n$body" else body.ifBlank { subtitle }
+		val messagingStyle = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
+			.addMessage(messageText, ts, sender)
+			.also { style ->
+				if (session.isNotBlank() && session != "main") {
+					style.conversationTitle = "$agent · $session"
+					style.isGroupConversation = false
+				}
+			}
+
+		// Safe redacted lock-screen notification (never leaks commands, prompts, or answers before unlock).
+		val publicVersion = NotificationCompat.Builder(context, channelId)
+			.setSmallIcon(R.drawable.ic_stat_pine)
+			.setColor(accentColor)
+			.setContentTitle("Pine")
+			.setContentText(
+				when (category) {
+					"approval" -> "Approval needed"
+					"question" -> "New question"
+					"error" -> "Agent stopped with an error"
+					else -> "New notification"
+				},
+			)
+			.build()
+
+		val builder = NotificationCompat.Builder(context, channelId)
+			.setSmallIcon(R.drawable.ic_stat_pine)
+			.setColor(accentColor)
+			.setContentTitle(title)
+			.setContentText(body)
+			.setStyle(messagingStyle)
+			.setCategory(if (category == "approval" || category == "question") NotificationCompat.CATEGORY_MESSAGE else NotificationCompat.CATEGORY_MESSAGE)
+			.setPriority(if (category == "approval" || category == "question") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+			.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+			.setPublicVersion(publicVersion)
+			.setAutoCancel(true)
+			.setWhen(ts)
+			.setShowWhen(true)
+			.setGroup("pine:$groupId")
+			.setContentIntent(contentIntent)
+			.apply {
+				if (badge > 0) setNumber(badge)
+			}
+
+		val canRunInline = machineId.isNotBlank() && PushStore.hostRoute(context, machineId) != null
+
+		// 1. Approval inline action buttons (Allow / Always here / Deny) with unlock required.
+		val actions = payload.optJSONArray("actions")
+		if (category == "approval" && approvalId.isNotBlank() && actions != null && actions.length() > 0 && canRunInline) {
+			for (i in 0 until minOf(actions.length(), 3)) {
+				val item = actions.optJSONObject(i) ?: continue
+				val label = item.optString("label", "").ifBlank { continue }
+				val allow = item.optBoolean("allow", false)
+				val always = item.optBoolean("always", false)
+				val intent = Intent(context, PineNotifyActionReceiver::class.java).apply {
+					action = PineNotifyActionReceiver.ACTION_APPROVAL
+					putExtra(PineNotifyActionReceiver.EXTRA_ALERT_ID, alertId)
+					putExtra(PineNotifyActionReceiver.EXTRA_NOTIF_ID, notifId)
+					putExtra(PineNotifyActionReceiver.EXTRA_MACHINE_ID, machineId)
+					putExtra(PineNotifyActionReceiver.EXTRA_APPROVAL_ID, approvalId)
+					putExtra(PineNotifyActionReceiver.EXTRA_ALLOW, allow)
+					putExtra(PineNotifyActionReceiver.EXTRA_ALWAYS, always)
+					putExtra(PineNotifyActionReceiver.EXTRA_AGENT, agent)
+					putExtra(PineNotifyActionReceiver.EXTRA_SESSION, session)
+				}
+				val pi = PendingIntent.getBroadcast(
+					context,
+					stableId("$alertId:act:$i"),
+					intent,
+					PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+				)
+				val action = NotificationCompat.Action.Builder(0, label, pi)
+					.setAuthenticationRequired(true)
+					.setShowsUserInterface(false)
+					.build()
+				builder.addAction(action)
+			}
+		}
+
+		// 2. Question inline quick choices (up to 3 short options) + RemoteInput Quick Reply.
+		if (category == "question" && questionId >= 0 && canRunInline) {
+			val choices = payload.optJSONArray("choices")
+			val maxButtons = if (choices != null) minOf(choices.length(), 2) else 0
+			// Reserve 1 slot for Quick Reply if 3 choices wouldn't leave room, or show all 3 choices when <= 3.
+			val choiceCount = if (choices != null && choices.length() in 2..3) minOf(choices.length(), 2) else maxButtons
+			if (choices != null && choices.length() in 2..3) {
+				// Show up to 2 direct choice buttons + Reply (or 3 if no Reply needed; Android shows max 3 actions).
+				val directCount = if (choices.length() == 3) 2 else choices.length()
+				for (i in 0 until directCount) {
+					val label = choices.optString(i, "").ifBlank { continue }
+					val intent = Intent(context, PineNotifyActionReceiver::class.java).apply {
+						action = PineNotifyActionReceiver.ACTION_QUESTION
+						putExtra(PineNotifyActionReceiver.EXTRA_ALERT_ID, alertId)
+						putExtra(PineNotifyActionReceiver.EXTRA_NOTIF_ID, notifId)
+						putExtra(PineNotifyActionReceiver.EXTRA_MACHINE_ID, machineId)
+						putExtra(PineNotifyActionReceiver.EXTRA_QUESTION_ID, questionId)
+						putExtra(PineNotifyActionReceiver.EXTRA_ANSWER, label)
+						putExtra(PineNotifyActionReceiver.EXTRA_AGENT, agent)
+						putExtra(PineNotifyActionReceiver.EXTRA_SESSION, session)
+					}
+					val pi = PendingIntent.getBroadcast(
+						context,
+						stableId("$alertId:choice:$i"),
+						intent,
+						PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+					)
+					builder.addAction(
+						NotificationCompat.Action.Builder(0, label, pi)
+							.setAuthenticationRequired(true)
+							.setShowsUserInterface(false)
+							.build(),
+					)
+				}
+			}
+			// Quick Reply via RemoteInput (allows answering free-form or typing choice #3).
+			builder.addAction(
+				buildQuickReplyAction(
+					context = context,
+					alertId = alertId,
+					notifId = notifId,
+					machineId = machineId,
+					agent = agent,
+					session = session,
+					questionId = questionId,
+					label = if (choiceCount > 0) "Other…" else "Reply",
+				),
+			)
+		} else if (payload.optBoolean("quickReply", false) && canRunInline && (category == "done" || category == "error")) {
+			// 3. Done / Error turns: direct Quick Reply right from the notification shade.
+			builder.addAction(
+				buildQuickReplyAction(
+					context = context,
+					alertId = alertId,
+					notifId = notifId,
+					machineId = machineId,
+					agent = agent,
+					session = session,
+					questionId = null,
+					label = "Reply",
+				),
+			)
+		}
+
+		nm.notify(alertId, notifId, builder.build())
+
+		// Post/update group summary for clean Android notification bundling per conversation.
+		val summaryId = SUMMARY_ID_BASE + (abs(groupId.hashCode()) % 100_000)
+		val summary = NotificationCompat.Builder(context, channelId)
+			.setSmallIcon(R.drawable.ic_stat_pine)
+			.setColor(accentColor)
+			.setContentTitle(agent)
+			.setContentText(body)
+			.setGroup("pine:$groupId")
+			.setGroupSummary(true)
+			.setAutoCancel(true)
+			.setOnlyAlertOnce(true)
+			.setContentIntent(contentIntent)
+			.build()
+		nm.notify("group:$groupId", summaryId, summary)
+	}
+
+	/** Cancels a delivered notification silently (e.g. when resolved from Desktop, TUI, or Telegram). */
+	fun dismiss(context: Context, alertId: String) {
+		val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+		nm.cancel(alertId, stableId(alertId))
+	}
+
+	/**
+	 * Renders or ends an ongoing live progress notification.
+	 * On Android 16 (API 36+) uses `Notification.ProgressStyle` + `EXTRA_REQUEST_PROMOTED_ONGOING`
+	 * (promoted Live Updates on lock screen / status chip / AOD); falls back to ongoing progress on API 26-35.
+	 */
+	fun showLiveUpdate(context: Context, payload: JSONObject) {
+		ensureChannels(context)
+		val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+		val liveId = payload.optString("id", "live:main")
+		val notifId = stableId(liveId)
+		val status = payload.optString("status", "running")
+
+		if (status == "done" || status == "error") {
+			nm.cancel(liveId, notifId)
+			return
+		}
+		if (!PushStore.liveActivitiesEnabled(context)) return
+
+		val agent = payload.optString("agent", "Pine").ifBlank { "Pine" }
+		val session = payload.optString("session", "main")
+		val machineId = payload.optString("machineId", "")
+		val phase = payload.optString("phase", "")
+		val step = payload.optInt("step", -1)
+		val total = payload.optInt("total", -1)
+		val detail = payload.optString("detail", "")
+		val accentColor = parseAccentColor(payload.optString("agentColor", ""), agent)
+		val startedAt = payload.optLong("startedAt", System.currentTimeMillis())
+
+		val title = buildString {
+			append(agent)
+			if (phase.isNotBlank()) append(" · ").append(phase)
+			when (status) {
+				"approval" -> append(" · Needs approval")
+				"question" -> append(" · Question")
+			}
+		}
+		val text = detail.ifBlank {
+			when {
+				step >= 0 && total > 0 -> "Step $step of $total"
+				status == "approval" -> "Waiting for your approval"
+				status == "question" -> "Waiting for your answer"
+				else -> "Working…"
+			}
+		}
+		val shortChip = when {
+			status == "approval" -> "Approve"
+			status == "question" -> "Question"
+			step >= 0 && total > 0 -> "$step/$total"
+			else -> agent.take(8)
+		}
+
+		val contentIntent = tapPendingIntent(
+			context = context,
+			requestCode = notifId,
+			machineId = machineId,
+			agent = agent,
+			session = session,
+			approvalId = null,
+			questionId = null,
+			alertId = liveId,
+		)
+
+		val notification = if (Build.VERSION.SDK_INT >= 36) {
+			buildApi36LiveUpdate(context, title, text, shortChip, accentColor, step, total, startedAt, contentIntent)
+		} else {
+			val indeterminate = step < 0 || total <= 0
+			NotificationCompat.Builder(context, CHANNEL_LIVE)
+				.setSmallIcon(R.drawable.ic_stat_pine)
+				.setColor(accentColor)
+				.setContentTitle(title)
+				.setContentText(text)
+				.setOngoing(true)
+				.setOnlyAlertOnce(true)
+				.setWhen(startedAt)
+				.setUsesChronometer(true)
+				.setProgress(if (indeterminate) 0 else total, if (indeterminate) 0 else step.coerceIn(0, total), indeterminate)
+				.setContentIntent(contentIntent)
+				.build()
+		}
+		nm.notify(liveId, notifId, notification)
+	}
+
+	@RequiresApi(36)
+	private fun buildApi36LiveUpdate(
+		context: Context,
+		title: String,
+		text: String,
+		shortChip: String,
+		accentColor: Int,
+		step: Int,
+		total: Int,
+		startedAt: Long,
+		contentIntent: PendingIntent,
+	): Notification {
+		val indeterminate = step < 0 || total <= 0
+		val pct = if (indeterminate) 0 else ((step.coerceIn(0, total) * 100) / total)
+		val style = Notification.ProgressStyle()
+			.setProgressIndeterminate(indeterminate)
+			.apply {
+				if (!indeterminate) {
+					addProgressSegment(Notification.ProgressStyle.Segment(100).setColor(accentColor))
+					setProgress(pct)
+				}
+			}
+		val extras = Bundle().apply {
+			putBoolean("android.requestPromotedOngoing", true)
+		}
+		return Notification.Builder(context, CHANNEL_LIVE)
+			.setSmallIcon(R.drawable.ic_stat_pine)
+			.setColor(accentColor)
+			.setContentTitle(title)
+			.setContentText(text)
+			.setShortCriticalText(shortChip)
+			.setStyle(style)
+			.setOngoing(true)
+			.setOnlyAlertOnce(true)
+			.setWhen(startedAt)
+			.setUsesChronometer(true)
+			.setExtras(extras)
+			.setContentIntent(contentIntent)
+			.build()
+	}
+
+	private fun buildQuickReplyAction(
+		context: Context,
+		alertId: String,
+		notifId: Int,
+		machineId: String,
+		agent: String,
+		session: String,
+		questionId: Int?,
+		label: String,
+	): NotificationCompat.Action {
+		val remoteInput = RemoteInput.Builder(KEY_QUICK_REPLY)
+			.setLabel(if (questionId != null) "Answer $agent…" else "Reply to $agent…")
+			.build()
+		val intent = Intent(context, PineNotifyActionReceiver::class.java).apply {
+			action = if (questionId != null) PineNotifyActionReceiver.ACTION_QUESTION else PineNotifyActionReceiver.ACTION_REPLY
+			putExtra(PineNotifyActionReceiver.EXTRA_ALERT_ID, alertId)
+			putExtra(PineNotifyActionReceiver.EXTRA_NOTIF_ID, notifId)
+			putExtra(PineNotifyActionReceiver.EXTRA_MACHINE_ID, machineId)
+			putExtra(PineNotifyActionReceiver.EXTRA_AGENT, agent)
+			putExtra(PineNotifyActionReceiver.EXTRA_SESSION, session)
+			if (questionId != null) putExtra(PineNotifyActionReceiver.EXTRA_QUESTION_ID, questionId)
+		}
+		// RemoteInput PendingIntents MUST be FLAG_MUTABLE on Android 12+ so the OS can attach user input.
+		val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+		val pi = PendingIntent.getBroadcast(context, stableId("$alertId:reply"), intent, flags)
+		return NotificationCompat.Action.Builder(0, label, pi)
+			.addRemoteInput(remoteInput)
+			.setAllowGeneratedReplies(true)
+			.setAuthenticationRequired(true)
+			.setShowsUserInterface(false)
+			.build()
+	}
+
+	fun tapPendingIntent(
+		context: Context,
+		requestCode: Int,
+		machineId: String,
+		agent: String,
+		session: String,
+		approvalId: String?,
+		questionId: Int?,
+		alertId: String,
+	): PendingIntent {
+		val intent = Intent(context, MainActivity::class.java).apply {
+			flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+			putExtra(EXTRA_TAP, true)
+			putExtra(EXTRA_MACHINE_ID, machineId)
+			putExtra(EXTRA_AGENT, agent)
+			putExtra(EXTRA_SESSION, session)
+			putExtra(EXTRA_ALERT_ID, alertId)
+			if (approvalId != null) putExtra(EXTRA_APPROVAL_ID, approvalId)
+			if (questionId != null) putExtra(EXTRA_QUESTION_ID, questionId)
+		}
+		return PendingIntent.getActivity(
+			context,
+			requestCode,
+			intent,
+			PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+		)
+	}
+
+	fun stableId(tag: String): Int = 10_000 + (abs(tag.hashCode()) % 500_000)
+
+	private fun initialsOf(agent: String): String {
+		val clean = agent.trim()
+		return if (clean.length >= 2) clean.substring(0, 2).uppercase() else clean.uppercase().ifEmpty { "P" }
+	}
+
+	private fun parseAccentColor(hex: String, seed: String): Int {
+		if (Regex("^#[0-9a-fA-F]{6}$").matches(hex)) {
+			return runCatching { Color.parseColor(hex) }.getOrElse { fallbackColor(seed) }
+		}
+		return fallbackColor(seed)
+	}
+
+	private fun fallbackColor(seed: String): Int {
+		val palette = intArrayOf(
+			Color.parseColor("#5DE4C7"),
+			Color.parseColor("#89DDFF"),
+			Color.parseColor("#F087BD"),
+			Color.parseColor("#FFFAC2"),
+			Color.parseColor("#A6ACCD"),
+			Color.parseColor("#E0805A"),
+		)
+		return palette[abs(seed.hashCode()) % palette.size]
+	}
+
+	private fun buildAvatarIcon(context: Context, initials: String, bgColor: Int): IconCompat {
+		val size = (48 * context.resources.displayMetrics.density).toInt().coerceIn(72, 192)
+		val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+		val canvas = Canvas(bmp)
+		val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
+		canvas.drawCircle(size / 2f, size / 2f, size / 2f, bgPaint)
+
+		// Choose legible ink (dark on bright pastel, light on deep hue).
+		val lum = (0.299 * Color.red(bgColor) + 0.587 * Color.green(bgColor) + 0.114 * Color.blue(bgColor))
+		val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+			color = if (lum > 155) Color.parseColor("#1B1E28") else Color.WHITE
+			textAlign = Paint.Align.CENTER
+			textSize = size * if (initials.length > 1) 0.40f else 0.48f
+			typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+		}
+		val fm = textPaint.fontMetrics
+		val y = size / 2f - (fm.ascent + fm.descent) / 2f
+		canvas.drawText(initials.take(2), size / 2f, y, textPaint)
+		return IconCompat.createWithBitmap(bmp)
+	}
+}

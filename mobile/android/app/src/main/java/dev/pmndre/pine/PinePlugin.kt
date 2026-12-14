@@ -7,10 +7,13 @@
 // the app's life).
 package dev.pmndre.pine
 
+import android.Manifest
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -20,6 +23,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.webkit.GeolocationPermissions
@@ -28,6 +32,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import com.getcapacitor.Bridge
@@ -39,6 +45,10 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import com.getcapacitor.annotation.Permission
+import com.getcapacitor.annotation.PermissionCallback
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -56,6 +66,7 @@ import pine.mobile.core.openedLink
 import pine.mobile.core.outside
 import pine.mobile.core.stays
 import java.io.File
+import java.lang.ref.WeakReference
 import java.security.KeyStore
 import java.security.Security
 import java.util.Base64
@@ -65,10 +76,18 @@ import java.util.concurrent.RejectedExecutionException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
-@CapacitorPlugin(name = "Pine")
+@CapacitorPlugin(
+	name = "Pine",
+	permissions = [
+		Permission(alias = "notifications", strings = [Manifest.permission.POST_NOTIFICATIONS]),
+	],
+)
 class PinePlugin : Plugin() {
 	private lateinit var pines: Pines
 	private lateinit var device: DeviceKey
+	@Volatile
+	private var pendingTap: JSObject? = null
+	private var askedNotificationPermission = false
 	// Calls wait for the network: never on Capacitor's own thread, which every other call waits behind.
 	private val work = Executors.newCachedThreadPool()
 	private var connectivity: ConnectivityManager? = null
@@ -97,6 +116,9 @@ class PinePlugin : Plugin() {
 		val shelf = PrefsShelf(context.getSharedPreferences("pine", Context.MODE_PRIVATE))
 		val vault = SealedVault(::keystoreKey, shelf)
 		device = DeviceKey(vault)
+		activeInstance = WeakReference(this)
+		PineNotifier.ensureChannels(context)
+		activity.intent?.let { captureNotificationTap(it) }
 		val known = KnownHosts(vault)
 		pines = Pines(Remote(device, known, LibWebRtc(context)), known, shelf, object : Page {
 			override fun service(state: JSONObject) = notifyListeners("service", JSObject().put("state", state))
@@ -285,6 +307,7 @@ class PinePlugin : Plugin() {
 	 */
 	override fun handleOnNewIntent(intent: Intent) {
 		super.handleOnNewIntent(intent)
+		if (captureNotificationTap(intent)) return
 		if (intent.action == Intent.ACTION_VIEW) {
 			val link = openedLink(intent.dataString) ?: return
 			notifyListeners("link", JSObject().put("link", link), true)
@@ -615,6 +638,195 @@ class PinePlugin : Plugin() {
 	@PluginMethod
 	fun forgetHostKey(call: PluginCall) = later(call) { pines.forgetKey(hostOf(call)).let { null } }
 
+	@PluginMethod
+	fun pushStatus(call: PluginCall) = later(call) { buildPushStatus() }
+
+	@PluginMethod
+	fun pushRequestPermission(call: PluginCall) {
+		PineNotifier.ensureChannels(context)
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+			ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+		) {
+			askedNotificationPermission = true
+			requestPermissionForAlias("notifications", call, "notificationsPermissionCallback")
+			return
+		}
+		if (NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+			PushStore.setEnabled(context, true)
+			ensureFcmToken {
+				later(call) { buildPushStatus() }
+			}
+		} else {
+			later(call) { buildPushStatus() }
+		}
+	}
+
+	@PermissionCallback
+	private fun notificationsPermissionCallback(call: PluginCall) {
+		val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+			ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+		if (granted) {
+			PushStore.setEnabled(context, true)
+			ensureFcmToken {
+				later(call) { buildPushStatus() }
+			}
+		} else {
+			later(call) { buildPushStatus() }
+		}
+	}
+
+	@PluginMethod
+	fun pushConfigure(call: PluginCall) = later(call) {
+		val enabled = call.data.opt("enabled") as? Boolean
+		val live = call.data.opt("liveActivities") as? Boolean
+		if (enabled != null) {
+			PushStore.setEnabled(context, enabled)
+			if (enabled) {
+				PineNotifier.ensureChannels(context)
+				if (isFirebaseReady()) {
+					runCatching {
+						val fm = FirebaseMessaging.getInstance()
+						fm.isAutoInitEnabled = true
+						fm.token.addOnSuccessListener { token ->
+							if (!token.isNullOrBlank()) {
+								PushStore.setFcmToken(context, token)
+								notifyListeners("pushToken", JSObject().put("token", token))
+							}
+						}
+					}
+				}
+			} else if (isFirebaseReady()) {
+				runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = false }
+			}
+		}
+		if (live != null) {
+			PushStore.setLiveActivitiesEnabled(context, live)
+		}
+		val machineId = call.getString("machineId")?.trim() ?: ""
+		val service = call.getString("service")?.trim() ?: ""
+		val hostPushKey = call.getString("hostPushKey")?.trim() ?: ""
+		if (machineId.isNotEmpty() && service.isNotEmpty() && hostPushKey.isNotEmpty()) {
+			PushStore.saveHostRoute(context, PushHostRoute(machineId = machineId, service = service, hostPushKey = hostPushKey))
+		}
+		buildPushStatus()
+	}
+
+	@PluginMethod
+	fun pushOpenSettings(call: PluginCall) {
+		runCatching {
+			val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+				.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+				.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+			activity.startActivity(intent)
+		}
+		call.resolve()
+	}
+
+	@PluginMethod
+	fun pushConsumeTap(call: PluginCall) {
+		val tap = pendingTap
+		pendingTap = null
+		val out = JSObject()
+		if (tap != null) out.put("tap", tap)
+		call.resolve(out)
+	}
+
+	@PluginMethod
+	fun pushClearAll(call: PluginCall) {
+		val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+		val includeLive = call.getBoolean("includeLive", false) ?: false
+		if (nm != null) {
+			if (includeLive) {
+				nm.cancelAll()
+			} else {
+				for (item in nm.activeNotifications) {
+					if (item.notification.channelId != PineNotifier.CHANNEL_LIVE) {
+						nm.cancel(item.tag, item.id)
+					}
+				}
+			}
+		}
+		call.resolve()
+	}
+
+	private fun captureNotificationTap(intent: Intent): Boolean {
+		if (!intent.getBooleanExtra(PineNotifier.EXTRA_TAP, false)) return false
+		val payload = JSObject().apply {
+			intent.getStringExtra(PineNotifier.EXTRA_MACHINE_ID)?.takeIf { it.isNotBlank() }?.let { put("machineId", it) }
+			intent.getStringExtra(PineNotifier.EXTRA_AGENT)?.takeIf { it.isNotBlank() }?.let { put("agent", it) }
+			intent.getStringExtra(PineNotifier.EXTRA_SESSION)?.takeIf { it.isNotBlank() }?.let { put("session", it) }
+			intent.getStringExtra(PineNotifier.EXTRA_APPROVAL_ID)?.takeIf { it.isNotBlank() }?.let { put("approvalId", it) }
+			intent.getStringExtra(PineNotifier.EXTRA_QUESTION_ID)?.takeIf { it.isNotBlank() }?.let { put("questionId", it) }
+			intent.getStringExtra(PineNotifier.EXTRA_ALERT_ID)?.takeIf { it.isNotBlank() }?.let { put("alertId", it) }
+		}
+		if (intent === activity.intent) activity.intent = Intent(Intent.ACTION_MAIN)
+		pendingTap = payload
+		notifyListeners("notificationTap", payload, true)
+		return true
+	}
+
+	private fun isFirebaseReady(): Boolean {
+		return runCatching {
+			if (FirebaseApp.getApps(context).isNotEmpty()) return true
+			FirebaseApp.initializeApp(context) != null
+		}.getOrDefault(false)
+	}
+
+	private fun ensureFcmToken(done: (String?) -> Unit) {
+		if (!isFirebaseReady()) {
+			done(PushStore.fcmToken(context))
+			return
+		}
+		runCatching {
+			val fm = FirebaseMessaging.getInstance()
+			fm.isAutoInitEnabled = true
+			fm.token.addOnCompleteListener { task ->
+				val token = if (task.isSuccessful) task.result?.takeIf { it.isNotBlank() } else null
+				if (token != null) PushStore.setFcmToken(context, token)
+				done(token ?: PushStore.fcmToken(context))
+			}
+		}.onFailure {
+			done(PushStore.fcmToken(context))
+		}
+	}
+
+	private fun notificationPermissionState(): String {
+		if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+				val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+				if (!granted && !askedNotificationPermission) return "prompt"
+			}
+			return "denied"
+		}
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+			val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+			if (!granted) return if (askedNotificationPermission) "denied" else "prompt"
+		}
+		return "granted"
+	}
+
+	private fun buildPushStatus(): JSObject {
+		val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+		val promotedAllowed = if (Build.VERSION.SDK_INT >= 36 && nm != null) {
+			runCatching { nm.canPostPromotedNotifications() }.getOrDefault(false)
+		} else {
+			false
+		}
+		val pushKey = PushStore.pushKeyPair(context).publicKey
+		val out = JSObject()
+			.put("supported", true)
+			.put("platform", "android")
+			.put("firebaseReady", isFirebaseReady())
+			.put("permission", notificationPermissionState())
+			.put("enabled", PushStore.isEnabled(context))
+			.put("liveActivities", PushStore.liveActivitiesEnabled(context))
+			.put("promotedAllowed", promotedAllowed)
+			.put("deviceId", device.deviceId)
+			.put("pushKey", pushKey)
+		PushStore.fcmToken(context)?.let { out.put("token", it) }
+		return out
+	}
+
 	// Android may cut the link while the app is in the back: on its return the pine in use is checked
 	// (and connected again when it no longer answers) before the page is told it has the focus.
 	override fun handleOnResume() {
@@ -641,6 +853,7 @@ class PinePlugin : Plugin() {
 	}
 
 	override fun handleOnDestroy() {
+		activeInstance = null
 		resumed = false
 		focusRound++
 		networkCallback?.let { cb -> runCatching { connectivity?.unregisterNetworkCallback(cb) } }
@@ -692,8 +905,17 @@ class PinePlugin : Plugin() {
 		override fun available(): Int = remaining?.let { minOf(virtualSkip + it, Int.MAX_VALUE.toLong()).toInt() } ?: super.available()
 	}
 
-	private companion object {
-		const val KEY_ALIAS = "pine-vault"
+	companion object {
+		@Volatile
+		private var activeInstance: WeakReference<PinePlugin>? = null
+
+		@JvmStatic
+		fun onPushTokenRefreshed(token: String) {
+			val plugin = activeInstance?.get() ?: return
+			plugin.notifyListeners("pushToken", JSObject().put("token", token))
+		}
+
+		private const val KEY_ALIAS = "pine-vault"
 		const val CLIPBOARD_DIR = "clipboard-images"
 		const val MAX_CLIPBOARD_IMAGE = 25 * 1024 * 1024
 		const val MAX_CLIPBOARD_IMAGE_BASE64 = ((MAX_CLIPBOARD_IMAGE + 2) / 3) * 4

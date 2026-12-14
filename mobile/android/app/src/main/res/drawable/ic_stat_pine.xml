@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pine mark (24dp monochrome) for Android notification status bar & shade icons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group
+        android:translateX="2"
+        android:translateY="2"
+        android:scaleX="0.025"
+        android:scaleY="0.025">
+        <path android:fillColor="#FFFFFF" android:pathData="M280,560h240v240h-240z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M280,280h240v240h-240z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M0,280h240v240h-240z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M560,0H280V240H560V520H800V0H560Z" />
+    </group>
+</vector>
