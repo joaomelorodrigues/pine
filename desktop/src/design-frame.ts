@@ -951,6 +951,8 @@ function handleMessage(m: InMsg) {
 			selectedId = info.nodeId;
 			if (m.scroll) el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
 			tell({ type: "selected", selection: info, silent: true, pulse: Boolean(m.scroll) });
+		} else {
+			tell({ type: "selected", selection: null, silent: true, pulse: Boolean(m.scroll) });
 		}
 		return;
 	}

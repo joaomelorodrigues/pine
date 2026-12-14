@@ -47,7 +47,7 @@ import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/co
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
-import { api, type AgentDetail, type AskedQuestion, bytesOf, media, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AskedQuestion, media, type TranscriptEntry } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { Composer } from "./Composer.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
@@ -979,10 +979,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => {
-				if (chip.source === "browser") (store.setCodeView("browser"), store.open("code"));
-				else store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines });
-			} : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
 		case "answer": {
 			const chat = tab.kind === "chat";
@@ -993,55 +990,29 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					<MessageContent>
 						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: chat ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
 						{touches?.length ? (
-							<div
-								className="mt-2 flex flex-wrap items-center gap-1.5"
-								role="group"
+							<AttachmentGroup
+								className="mt-2 flex-wrap gap-1.5"
 								aria-label="Design mockups touched in this reply"
 							>
-								{touches.map((touch: DesignTouch, i: number) => {
-									const isExportImage = touch.kind === "exported" && touch.frameKind === "image";
-									const isExportFile = touch.kind === "exported" && !isExportImage;
-									const onOpen = !chat || isExportImage
-										? undefined
-										: isExportFile && touch.file
-											? () => {
-												const fallbackName = touch.file!.split("/").pop() || touch.label || "export";
-												void api
-													.designAssetFile(item.agent, touch.workspace, touch.file!)
-													.then((res) => {
-														const name = res.name || fallbackName;
-														const blob = new Blob([bytesOf(res.base64)], { type: res.mime || "application/octet-stream" });
-														const blobUrl = URL.createObjectURL(blob);
-														try {
-															const a = document.createElement("a");
-															a.href = blobUrl;
-															a.download = name;
-															a.click();
-														} finally {
-															setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
-														}
-														store.flash(`Downloaded ${name}`, "good", 2200);
-													})
-													.catch(() => store.flash(`Could not download ${fallbackName}`, "bad", 4000));
-											}
-											: () => store.focusDesignTarget(tab, {
+								{touches.map((touch: DesignTouch, i: number) => (
+									<DesignChip
+										key={`${touch.workspace}:${touch.file ?? ""}:${touch.kind}:${i}`}
+										agent={item.agent}
+										{...designTouchChipProps(touch, { processing: item.live })}
+										onOpen={chat && touch.kind !== "exported"
+											? () => store.focusDesignTarget(tab, {
 												workspace: touch.workspace,
 												file: touch.file,
 												kind: touch.kind,
 												nodeId: touch.nodeId,
 												selector: touch.selector,
 												lines: touch.lines,
-											});
-									return (
-										<DesignChip
-											key={`${touch.workspace}:${touch.file ?? ""}:${touch.kind}:${i}`}
-											agent={item.agent}
-											{...designTouchChipProps(touch, { processing: item.live })}
-											onOpen={onOpen}
-										/>
-									);
-								})}
-							</div>
+											})
+											: undefined}
+										onExportNotice={(msg, tone) => store.flash(msg, tone, tone === "good" ? 2200 : 4000)}
+									/>
+								))}
+							</AttachmentGroup>
 						) : null}
 						{hasActions ? (
 							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">

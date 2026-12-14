@@ -17,7 +17,7 @@ import { parsePermissionRule } from "./permissions.ts";
 import type { Bus, QuestionState, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer, updateServer } from "./mcp-config.ts";
 import { branchBase, changes, diffOf, DownloadError, git, isSha, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
-import { isDesignPreset, readDesignChips, type DesignPreset } from "./design.ts";
+import { formatDesignRefsNote, isDesignPreset, readDesignChips, type DesignPreset } from "./design.ts";
 import { isDesignExportFormat } from "./design-export.ts";
 import {
 	bundleWorkspaceFrame,
@@ -431,18 +431,7 @@ export class HttpServer {
 								if (!exported) throw new HttpError(404, "no such design file");
 								return send(200, exported);
 							}
-							if (parts[3] === "asset") {
-								const asset = readWorkspaceAsset(designsRoot, q.get("workspace") ?? "", q.get("file") ?? "");
-								if (q.get("format") === "base64") {
-									if (!asset) throw new HttpError(404, "no such design asset");
-									return send(200, {
-										mime: asset.mime,
-										name: path.posix.basename(q.get("file") ?? "export"),
-										base64: asset.bytes.toString("base64"),
-									});
-								}
-								return sendPicture(asset);
-							}
+							if (parts[3] === "asset") return sendPicture(readWorkspaceAsset(designsRoot, q.get("workspace") ?? "", q.get("file") ?? ""));
 						}
 					}
 				}
@@ -525,8 +514,8 @@ export class HttpServer {
 				if (typeof references === "string") throw new HttpError(400, references);
 				const designChips = body.designChips === undefined ? undefined : readDesignChips(body.designChips);
 				if (typeof designChips === "string") throw new HttpError(400, designChips);
-				// A message may be files, quotes, conversation references, or design chips alone.
-				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length && !references?.length && !designChips?.length && !(Array.isArray(body.attachments) && body.attachments.length))) throw new HttpError(400, "prompt required");
+				// A message may be files, quotes, conversation references, or design chips that contribute prompt text.
+				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length && !references?.length && !(designChips?.length && formatDesignRefsNote(designChips)) && !(Array.isArray(body.attachments) && body.attachments.length))) throw new HttpError(400, "prompt required");
 				// "steer": if the conversation is working, the message goes into that work instead of waiting behind it.
 				const task = this.manager.submit({ agent: parts[1], prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, designChips: designChips?.length ? designChips : undefined, via: body.via === "app" ? "app" : undefined });
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });

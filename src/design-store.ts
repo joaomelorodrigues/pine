@@ -27,6 +27,7 @@ import {
 } from "./design.ts";
 import { type DesignExportFormat, type DesignExportResult, exportFileName, renderDesignExport } from "./design-export.ts";
 import { helperArgv, isInside, realish } from "./security.ts";
+import { expandHome } from "./util.ts";
 import { bundleDesignFile, type DesignBundle, exportStandaloneHtml, inFolder, MAX_EDIT, putInto } from "./workspace-view.ts";
 
 const MANIFEST_FILE = "workspace.json";
@@ -974,10 +975,11 @@ export function resolveDesignFileTarget(
 ): { workspace: string; rel: string; exists: boolean } | undefined {
 	if (typeof rawPath !== "string" || !rawPath.trim() || rawPath.includes("\0")) return undefined;
 	const base = realish(designsRoot);
-	const candidate = path.isAbsolute(rawPath.trim())
-		? rawPath.trim()
+	const expanded = expandHome(rawPath.trim());
+	const candidate = path.isAbsolute(expanded)
+		? expanded
 		: baseDir
-			? path.resolve(baseDir, rawPath.trim())
+			? path.resolve(baseDir, expanded)
 			: undefined;
 	if (!candidate) return undefined;
 	const resolved = realish(candidate);
@@ -1019,12 +1021,10 @@ export function readWorkspaceAsset(designsRoot: string, slug: string, file: stri
 	if (!dir) return undefined;
 	const clean = cleanDesignFile(file);
 	if (!clean) return undefined;
-	const ext = path.extname(clean).toLowerCase();
-	if (!isDesignImageFile(clean) && ext !== ".pdf") return undefined;
+	const mime = ASSET_MIME[path.extname(clean).toLowerCase()];
+	if (!mime) return undefined;
 	const full = realish(path.join(dir, clean));
 	if (!isInside(dir, full)) return undefined;
-	const mime = ASSET_MIME[ext];
-	if (!mime) return undefined;
 	try {
 		return { mime, bytes: readBoundedFile(full, MAX_IMPORT_FILE_BYTES) };
 	} catch {

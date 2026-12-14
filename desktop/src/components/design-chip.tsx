@@ -27,6 +27,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { api, bytesOf, media } from "../api.ts";
+import { assetPlaceholderMap, basenameOf, downloadBlob } from "../design/types.ts";
 
 export type DesignChipVariant = "artboard" | "zone" | "pin" | "shared" | "export" | "selection";
 
@@ -34,7 +35,6 @@ export interface DesignChipProps {
 	agent: string;
 	variant: DesignChipVariant;
 	workspace?: string;
-	workspaceName?: string;
 	file?: string;
 	title: string;
 	description: string;
@@ -47,10 +47,10 @@ export interface DesignChipProps {
 	version?: number;
 	/** Shimmer while the agent is actively updating this frame. */
 	processing?: boolean;
-	/** Dashed idle border when the workspace/frame no longer exists on disk. */
-	missing?: boolean;
 	/** Click action: opens Design pane and focuses the workspace, frame, or zone. */
 	onOpen?: (event: MouseEvent<HTMLButtonElement>) => void;
+	/** Optional feedback hook when an exported file download succeeds or fails. */
+	onExportNotice?: (message: string, tone: "good" | "bad") => void;
 	/** Remove action (shown in composer, omitted in sent messages and assistant deliverables). */
 	onRemove?: () => void;
 	/** Show live HoverCard preview on hover (default true). */
@@ -58,12 +58,6 @@ export interface DesignChipProps {
 	className?: string;
 	"data-chip"?: string;
 }
-
-const basenameOf = (file?: string): string => {
-	if (!file) return "";
-	const idx = file.lastIndexOf("/");
-	return idx >= 0 ? file.slice(idx + 1) : file;
-};
 
 const formatLines = (lines?: { start: number; end: number }): string | undefined =>
 	lines ? (lines.end > lines.start ? `lines ${lines.start}–${lines.end}` : `line ${lines.start}`) : undefined;
@@ -97,7 +91,6 @@ export function designTouchChipProps(
 	return {
 		variant,
 		workspace: touch.workspace,
-		workspaceName: touch.workspaceName,
 		file: touch.file,
 		title,
 		description: descParts.join(" · "),
@@ -113,9 +106,9 @@ export function designTouchChipProps(
 /** Maps a composer or persisted `SentDesignChip` (selection, pin, or `@` frame ref) into unified `DesignChip` props. */
 export function sentDesignChipProps(
 	chip: SentDesignChip,
-	opts?: { index?: number; resolvedLabel?: string },
+	opts?: { index?: number },
 ): Omit<DesignChipProps, "agent" | "onOpen" | "onRemove" | "className"> {
-	const frameName = opts?.resolvedLabel?.trim() || chip.label?.trim() || basenameOf(chip.file) || chip.workspaceName || chip.workspace || "Design";
+	const frameName = chip.label?.trim() || basenameOf(chip.file) || chip.workspaceName || chip.workspace || "Design";
 	const sel = shortDesignSelector(chip.selector, chip.tag);
 	const wsLabel = chip.workspace || (chip.source === "browser" ? "Browser" : undefined);
 
@@ -126,7 +119,6 @@ export function sentDesignChipProps(
 		return {
 			variant: "pin",
 			workspace: chip.workspace,
-			workspaceName: chip.workspaceName,
 			file: chip.file,
 			title,
 			description: desc || wsLabel || "Pinned note",
@@ -145,7 +137,6 @@ export function sentDesignChipProps(
 		return {
 			variant: "selection",
 			workspace: chip.workspace,
-			workspaceName: chip.workspaceName,
 			file: chip.file,
 			title,
 			description: desc || "Selected element",
@@ -160,7 +151,6 @@ export function sentDesignChipProps(
 	return {
 		variant: "artboard",
 		workspace: chip.workspace,
-		workspaceName: chip.workspaceName,
 		file: chip.file,
 		title: frameName,
 		description: desc || "Design",
@@ -206,7 +196,6 @@ interface DesignPreviewBodyProps {
 	nodeId?: string;
 	note?: string;
 	version?: number;
-	missing?: boolean;
 }
 
 function DesignPreviewBody({
@@ -222,10 +211,9 @@ function DesignPreviewBody({
 	nodeId,
 	note,
 	version,
-	missing,
 }: DesignPreviewBodyProps) {
-	const isImage = frameKind === "image" && Boolean(workspace && file && !missing);
-	const isHtml = !isImage && Boolean(workspace && file && isDesignHtmlFile(file) && !missing);
+	const isImage = frameKind === "image" && Boolean(workspace && file);
+	const isHtml = !isImage && Boolean(workspace && file && isDesignHtmlFile(file));
 	const cacheKey = isHtml ? `${agent}\0${workspace}\0${file}\0${version ?? 0}` : "";
 
 	const [bundle, setBundle] = useState<CachedPreviewBundle | undefined>(() => (cacheKey ? previewBundleCache.get(cacheKey) : undefined));
@@ -251,9 +239,7 @@ function DesignPreviewBody({
 			.designBundle(agent, workspace, file)
 			.then((res) => {
 				if (cancelled) return;
-				const assetPlaceholders: Record<string, string> = {};
-				for (const rel of Object.keys(res.assets)) assetPlaceholders[rel] = `pine-asset://${rel}`;
-				const inst = instrumentHtml(res.html, { baseFile: res.file, assetMap: assetPlaceholders, stripScripts: true });
+				const inst = instrumentHtml(res.html, { baseFile: res.file, assetMap: assetPlaceholderMap(res.assets), stripScripts: true });
 				const built: CachedPreviewBundle = {
 					file: res.file,
 					instrumentedHtml: inst.html,
@@ -452,9 +438,7 @@ function DesignPreviewBody({
 									? "Exported file"
 									: variant === "shared"
 										? "Shared stylesheet"
-										: missing
-											? "Unavailable"
-											: description}
+										: description}
 				</span>
 			</div>
 		</div>
@@ -486,7 +470,6 @@ export function DesignChip({
 	agent,
 	variant,
 	workspace,
-	workspaceName,
 	file,
 	title,
 	description,
@@ -497,8 +480,8 @@ export function DesignChip({
 	note,
 	version,
 	processing,
-	missing,
 	onOpen,
+	onExportNotice,
 	onRemove,
 	showPreview = true,
 	className,
@@ -508,9 +491,10 @@ export function DesignChip({
 	const [previewOpen, setPreviewOpen] = useState(false);
 	const [lightboxOpen, setLightboxOpen] = useState(false);
 	const Icon = variantIcon(variant);
-	const showImageThumb = frameKind === "image" && Boolean(workspace && file && !missing);
+	const showImageThumb = frameKind === "image" && Boolean(workspace && file);
 	const isExportImage = variant === "export" && showImageThumb && Boolean(workspace && file);
-	const exportUrl = variant === "export" && workspace && file && !missing ? media.designAsset(agent, workspace, file, version) : undefined;
+	const canDownloadExport = variant === "export" && !isExportImage && Boolean(workspace && file);
+	const exportImageUrl = isExportImage && workspace && file ? media.designAsset(agent, workspace, file, version) : undefined;
 
 	const handleClick = (e: MouseEvent<HTMLButtonElement>) => {
 		if (isExportImage) {
@@ -523,28 +507,20 @@ export function DesignChip({
 			onOpen(e);
 			return;
 		}
-		if (variant === "export" && workspace && file && !missing) {
+		if (canDownloadExport && workspace && file) {
 			e.preventDefault();
-			const fallbackName = basenameOf(file) || title;
+			const name = basenameOf(file) || title;
 			void api
 				.designAssetFile(agent, workspace, file)
 				.then((res) => {
-					const blob = new Blob([bytesOf(res.base64)], { type: res.mime || "application/octet-stream" });
-					const url = URL.createObjectURL(blob);
-					try {
-						const a = document.createElement("a");
-						a.href = url;
-						a.download = res.name || fallbackName;
-						a.click();
-					} finally {
-						setTimeout(() => URL.revokeObjectURL(url), 1000);
-					}
+					downloadBlob(new Blob([bytesOf(res.base64)], { type: res.mime || "application/octet-stream" }), name);
+					onExportNotice?.(`Downloaded ${name}`, "good");
 				})
-				.catch(() => {});
+				.catch(() => onExportNotice?.(`Could not download ${name}`, "bad"));
 		}
 	};
 
-	const hasAction = Boolean(onOpen || isExportImage || exportUrl);
+	const hasAction = Boolean(onOpen || isExportImage || canDownloadExport);
 	const trigger = (
 		<AttachmentTrigger
 			onMouseDown={(e) => e.preventDefault()}
@@ -557,7 +533,7 @@ export function DesignChip({
 	return (
 		<Attachment
 			size="sm"
-			state={processing ? "processing" : missing ? "idle" : "done"}
+			state={processing ? "processing" : "done"}
 			data-slot="design-chip"
 			data-chip={dataChip}
 			data-variant={variant}
@@ -583,7 +559,6 @@ export function DesignChip({
 								nodeId={nodeId}
 								note={note}
 								version={version}
-								missing={missing}
 							/>
 						) : null}
 					</HoverCardContent>
@@ -614,11 +589,11 @@ export function DesignChip({
 					</HoverTooltip>
 				</AttachmentActions>
 			) : null}
-			{isExportImage && exportUrl ? (
+			{exportImageUrl ? (
 				<LightboxDialog
 					open={lightboxOpen}
 					onOpenChange={setLightboxOpen}
-					src={exportUrl}
+					src={exportImageUrl}
 					title={title}
 				/>
 			) : null}

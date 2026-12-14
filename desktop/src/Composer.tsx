@@ -28,7 +28,7 @@ import { cn } from "@/lib/utils";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { COMMANDS, runSlash } from "./commands.ts";
-import { type Attachment, attachmentMention, PREVIEWS, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
+import { type Attachment, attachmentMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
 import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
 import { heldDrag, takeDrag } from "./sidebar/drag.ts";
@@ -529,17 +529,9 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		const before = text.slice(0, cursor);
 		const after = text.slice(cursor);
 		const activeKind = forcedKind ?? kind;
-		if (s.group === "design" && s.designRef) {
-			tab.addDesignRef(s.designRef);
-			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
-			const whole = lead + after;
-			set(whole);
-			close();
-			focusAt(el, whole, lead.length);
-			return;
-		}
-		if (s.group === "conversation" && s.ref) {
-			store.addReference(tab, s.ref);
+		if ((s.group === "design" && s.designRef) || (s.group === "conversation" && s.ref)) {
+			if (s.group === "design" && s.designRef) tab.addDesignRef(s.designRef);
+			else if (s.ref) store.addReference(tab, s.ref);
 			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
 			const whole = lead + after;
 			set(whole);
@@ -965,20 +957,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								<DesignChip
 									agent={tab.agent}
 									data-chip="design-selection-chip"
-									{...sentDesignChipProps({
-										kind: "selection",
-										workspace: tab.design.workspace,
-										file: tab.design.selection.file,
-										selector: tab.design.selection.selector,
-										tag: tab.design.selection.tag,
-										lines: tab.design.selection.lines,
-										nodeId: tab.design.selection.nodeId,
-										source: tab.design.selection.source,
-									})}
+									{...sentDesignChipProps(selectionToDesignChip(tab.design.selection, tab.design.workspace))}
 									onOpen={() => {
 										const sel = tab.design.selection!;
-										if (sel.source !== "browser") store.focusDesignTarget(tab, { workspace: tab.design.workspace, file: sel.file, nodeId: sel.nodeId, selector: sel.selector, lines: sel.lines });
-										else (store.setCodeView("browser"), store.open("code"));
+										store.focusDesignTarget(tab, { workspace: tab.design.workspace, file: sel.file, nodeId: sel.nodeId, selector: sel.selector, lines: sel.lines, source: sel.source });
 									}}
 									onRemove={() => void store.updateDesign(tab, { selection: null })}
 								/>
@@ -988,25 +970,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									key={`pin:${pin.id}`}
 									agent={tab.agent}
 									data-chip="design-pin-chip"
-									{...sentDesignChipProps(
-										{
-											kind: "pin",
-											workspace: tab.design.workspace,
-											file: pin.file,
-											selector: pin.selector,
-											tag: pin.tag,
-											lines: pin.lines,
-											nodeId: pin.nodeId,
-											pinId: pin.id,
-											note: pin.note,
-											source: pin.source,
-										},
-										{ index: idx },
-									)}
-									onOpen={() => {
-										if (pin.source !== "browser") store.focusDesignTarget(tab, { workspace: tab.design.workspace, file: pin.file, nodeId: pin.nodeId, selector: pin.selector, lines: pin.lines });
-										else (store.setCodeView("browser"), store.open("code"));
-									}}
+									{...sentDesignChipProps(pinToDesignChip(pin, tab.design.workspace), { index: idx })}
+									onOpen={() => store.focusDesignTarget(tab, { workspace: tab.design.workspace, file: pin.file, nodeId: pin.nodeId, selector: pin.selector, lines: pin.lines, source: pin.source })}
 									onRemove={() => void store.removeDesignPin(tab, pin.id)}
 								/>
 							))}

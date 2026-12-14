@@ -30,7 +30,7 @@ import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, cou
 import { createAgent, type NewAgent } from "./agent-admin.ts";
 import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
-import { formatReferencesNote, isUntrustedSession, readReferences, type SentReference, stripReferencesNote } from "./references.ts";
+import { formatReferencesNote, isUntrustedSession, readReferences, type SentReference } from "./references.ts";
 import { Refusal } from "./owner.ts";
 import {
 	designFrameKind,
@@ -44,7 +44,6 @@ import {
 	readDesignChips,
 	sanitizeDesignState,
 	type SentDesignChip,
-	stripDesignRefsNote,
 } from "./design.ts";
 import { pruneOldDesigns, readDesignWorkspace, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
@@ -84,7 +83,7 @@ import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOL
 import { type Quota, Quotas } from "./quota.ts";
 import { Type } from "typebox";
 import type { AskedQuestion, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
-import { AUTO_SESSION, callTiming, cleanName, conversationTitle, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, truncate } from "./util.ts";
+import { AUTO_SESSION, callTiming, cleanName, conversationTitle, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, stripPromptSuffixes, truncate } from "./util.ts";
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
@@ -598,12 +597,6 @@ export interface Withdrawn {
 	body?: string;
 	steered?: number;
 }
-
-/** Remove the notes pine appended to an owner's prompt (references, mentions, attachments) so editing restores what was typed. */
-const stripPineSuffix = (s: string) =>
-	stripReferencesNote(stripDesignRefsNote(s))
-		.replace(/\n\n\[your owner points at [^\]]*\]$/, "")
-		.replace(/(?:\n\n)?\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
 
 /** A message given to running work (see `whenBusy: "steer"`), and its task (`meta.steered`). */
 interface Steering {
@@ -2156,11 +2149,11 @@ export class AgentManager {
 		if (!t || t.kind !== "prompt" || t.meta.trust !== "owner" || t.parent !== undefined || t.session.startsWith("_t") || t.session.endsWith("~u")) return undefined;
 		const words = (): Withdrawn => ({
 			task: t.id,
-			prompt: stripPineSuffix(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
+			prompt: stripPromptSuffixes(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
 			...(t.meta.quotes?.length ? { quotes: t.meta.quotes } : {}),
 			...(t.meta.references?.length ? { references: t.meta.references } : {}),
 			...(t.meta.designChips?.length ? { designChips: t.meta.designChips } : {}),
-			...(t.meta.quotes?.length || t.meta.references?.length || t.meta.designChips?.length ? { body: stripPineSuffix(t.meta.body ?? "") } : {}),
+			...(t.meta.quotes?.length || t.meta.references?.length || t.meta.designChips?.length ? { body: stripPromptSuffixes(t.meta.body ?? "") } : {}),
 			...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
 		});
 		if (t.meta.steered !== undefined) {

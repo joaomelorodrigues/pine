@@ -53,6 +53,8 @@ import {
 	arrayBufferToBase64,
 	basenameOf,
 	clearCachedWorkspaceView,
+	decodeBase64Text,
+	downloadBlob,
 	type BoxRect,
 	type FrameAnalysis,
 	type FrameBundle,
@@ -88,18 +90,6 @@ interface FrameConnection {
 	rendered?: { html: string; assets: FrameBundle["assets"] };
 	scripted?: boolean;
 	pinRects?: Record<string, BoxRect>;
-}
-
-function downloadBlob(blob: Blob, name: string) {
-	const url = URL.createObjectURL(blob);
-	try {
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = name;
-		a.click();
-	} finally {
-		URL.revokeObjectURL(url);
-	}
 }
 
 // Dirty flags for split imperative canvas painting (avoids touching frames/headers/pins on hover).
@@ -1040,20 +1030,25 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	// Jump to & pulse a workspace, frame, or element when clicked in Composer chips, OwnerTurn, Notes tab, or assistant deliverables.
 	const handledFocusSeqRef = useRef(0);
-	const pendingZoneZoomRef = useRef<{ file: string; seq: number } | null>(null);
+	const pendingZoneZoomRef = useRef<string | null>(null);
 	useEffect(() => {
 		const focus = tab.designFocus;
 		if (!focus || !workspace || focus.seq === handledFocusSeqRef.current) return;
 		if (focus.workspace && workspace.slug !== focus.workspace) return;
 		const targetFile = focus.file;
 		if (focus.kind === "shared" || !targetFile || !frameMap.has(targetFile)) {
+			if (focus.kind === "shared" && targetFile && !Object.keys(bundlesRef.current).length && frames.some((f) => f.kind === "html")) {
+				return;
+			}
 			pendingZoneZoomRef.current = null;
 			handledFocusSeqRef.current = focus.seq;
 			clearSelection();
 			fitAllFrames(false);
 			if (focus.kind === "shared") {
-				if (targetFile && !(resolvedActiveFile && bundles[resolvedActiveFile]?.assets[targetFile])) {
-					const ownerFrame = frames.find((f) => bundles[f.file]?.assets[targetFile]);
+				const curBundles = bundlesRef.current;
+				const curActive = activeFileRef.current ?? frames[0]?.file;
+				if (targetFile && !(curActive && curBundles[curActive]?.assets[targetFile])) {
+					const ownerFrame = frames.find((f) => curBundles[f.file]?.assets[targetFile]);
 					if (ownerFrame) void store.updateDesign(tab, { open: true, activeFile: ownerFrame.file, selection: null });
 				}
 				setInspectorOpen(true);
@@ -1088,15 +1083,15 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		}
 		handledFocusSeqRef.current = focus.seq;
 		if (resolvedNodeId) {
-			pendingZoneZoomRef.current = { file: targetFile, seq: focus.seq };
+			pendingZoneZoomRef.current = targetFile;
 			sendToFrame(targetFile, { type: "select", nodeId: resolvedNodeId, scroll: true });
 		} else if (focus.selector) {
-			pendingZoneZoomRef.current = { file: targetFile, seq: focus.seq };
+			pendingZoneZoomRef.current = targetFile;
 			sendToFrame(targetFile, { type: "select-selector", selector: focus.selector, scroll: true });
 		} else {
 			pendingZoneZoomRef.current = null;
 		}
-	}, [focusSeq, tab, workspace, frameMap, analysisByFile, bootTick, clearSelection, fitFrameOnCanvas, fitAllFrames, sendToFrame]);
+	}, [focusSeq, tab, workspace, frames, frameMap, analysisByFile, bootTick, clearSelection, fitFrameOnCanvas, fitAllFrames, sendToFrame]);
 
 	// Persist HTML edits for a specific HTML frame (suppresses self-triggered hot-reload).
 	const commitHtml = useCallback(
@@ -1141,28 +1136,24 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				const cssFile = op.file;
 				const ws = workspaceRef.current;
 				if (!ws) return;
-				const cssText = new TextDecoder().decode(bytesOf(cur.assets[cssFile].data));
-				const patched = patchCssToken(cssText, op.name, op.value);
+				const patched = patchCssToken(decodeBase64Text(cur.assets[cssFile].data), op.name, op.value);
 				if (!patched.changed) return;
 				const nextAsset = {
 					mime: cur.assets[cssFile].mime,
 					data: arrayBufferToBase64(new TextEncoder().encode(patched.css).buffer),
 				};
-				setBundles((prev) => {
-					const next: Record<string, FrameBundle> = { ...prev };
-					for (const [frameFile, b] of Object.entries(prev)) {
-						if (!b.assets[cssFile]) continue;
-						const nextAssets = { ...b.assets, [cssFile]: nextAsset };
-						const updated: FrameBundle = { ...b, assets: nextAssets, etag: undefined };
-						next[frameFile] = updated;
-						const conn = portsRef.current.get(frameFile);
-						if (conn?.ready && conn.rendered) {
-							conn.rendered = { html: conn.rendered.html, assets: nextAssets };
-							sendToFrame(frameFile, { type: "patch-dom", op: "setToken", name: op.name, value: op.value });
-						}
+				const nextByFrame: Record<string, FrameBundle> = {};
+				for (const [frameFile, b] of Object.entries(bundlesRef.current)) {
+					if (!b.assets[cssFile]) continue;
+					const nextAssets = { ...b.assets, [cssFile]: nextAsset };
+					nextByFrame[frameFile] = { ...b, assets: nextAssets, etag: undefined };
+					const conn = portsRef.current.get(frameFile);
+					if (conn?.ready && conn.rendered) {
+						conn.rendered = { html: conn.rendered.html, assets: nextAssets };
+						sendToFrame(frameFile, { type: "patch-dom", op: "setToken", name: op.name, value: op.value });
 					}
-					return next;
-				});
+				}
+				setBundles((prev) => ({ ...prev, ...nextByFrame }));
 				setSaving(true);
 				void api
 					.writeDesignFrame(agent, ws.slug, cssFile, patched.css)
@@ -1398,7 +1389,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				};
 				schedulePaint(DIRTY_SELECTION);
 			}
-			if (m.pulse && rect && pendingZoneZoomRef.current?.file === file) {
+			if (m.pulse && rect && pendingZoneZoomRef.current === file) {
 				pendingZoneZoomRef.current = null;
 				zoomToZone(file, rect);
 			}
@@ -2435,7 +2426,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const onToggleInspector = useCallback(() => setInspectorOpen((o) => !o), []);
 	const onDeleteWorkspaceClick = useCallback(() => setDeletingWorkspace(true), []);
 	const onCancelPendingPin = useCallback(() => setPendingPin(undefined), []);
-	const onFocusPin = useCallback((file: string, nodeId?: string) => store.focusDesignElement(tab, file, nodeId), [tab]);
+	const onFocusPin = useCallback((file: string, nodeId?: string) => store.focusDesignTarget(tab, { workspace: tab.design.workspace, file, nodeId }), [tab]);
 	const onRemovePin = useCallback((id: string) => void store.removeDesignPin(tab, id), [tab]);
 	const onClearPins = useCallback(() => void store.clearDesignPins(tab), [tab]);
 	const onSendAllPins = useCallback(() => void store.submit(tab, "Apply these design annotations."), [tab]);

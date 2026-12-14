@@ -221,7 +221,7 @@ export function normalizeHex(v: string | undefined): string {
 	return "#000000";
 }
 
-export const basenameOf = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+export const basenameOf = (p?: string) => (p ? p.slice(p.lastIndexOf("/") + 1) : "");
 
 export function sameAssets(
 	a: Record<string, { mime: string; data: string }>,
@@ -300,6 +300,33 @@ export function arrayBufferToBase64(buf: ArrayBuffer): string {
 	return btoa(binary);
 }
 
+const utf8Decoder = new TextDecoder();
+
+/** Decodes a base64-encoded UTF-8 string (e.g. a bundled CSS asset). */
+export function decodeBase64Text(b64: string): string {
+	return utf8Decoder.decode(bytesOf(b64));
+}
+
+/** Maps every bundled asset path to its `pine-asset://` placeholder for HTML instrumentation. */
+export function assetPlaceholderMap(assets: FrameBundle["assets"]): Record<string, string> {
+	const map: Record<string, string> = {};
+	for (const rel of Object.keys(assets)) map[rel] = `pine-asset://${rel}`;
+	return map;
+}
+
+/** Triggers a browser download for a Blob and revokes the temporary object URL. */
+export function downloadBlob(blob: Blob, name: string): void {
+	const url = URL.createObjectURL(blob);
+	try {
+		const a = document.createElement("a");
+		a.href = url;
+		a.download = name;
+		a.click();
+	} finally {
+		setTimeout(() => URL.revokeObjectURL(url), 1000);
+	}
+}
+
 // Single-pass per-bundle analysis cache: guarantees each HTML frame is parsed and instrumented
 // at most ONCE per content change, shared by renderer, Layers tab, Tokens tab, and Style inspector.
 const analysisCache = new WeakMap<FrameBundle, FrameAnalysis>();
@@ -307,17 +334,13 @@ const analysisCache = new WeakMap<FrameBundle, FrameAnalysis>();
 export function analyzeBundle(b: FrameBundle): FrameAnalysis {
 	const hit = analysisCache.get(b);
 	if (hit) return hit;
-	const assetPlaceholders: Record<string, string> = {};
-	for (const rel of Object.keys(b.assets)) assetPlaceholders[rel] = `pine-asset://${rel}`;
-	const inst = instrumentHtml(b.html, { baseFile: b.file, assetMap: assetPlaceholders, stripScripts: false });
+	const inst = instrumentHtml(b.html, { baseFile: b.file, assetMap: assetPlaceholderMap(b.assets), stripScripts: false });
 	const tokens: DesignToken[] = [...inst.tokens];
 	const seen = new Set(tokens.map((t) => t.name));
-	const decoder = new TextDecoder();
 	for (const [rel, asset] of Object.entries(b.assets)) {
 		if (!asset.mime.startsWith("text/css") && !rel.toLowerCase().endsWith(".css")) continue;
 		try {
-			const cssText = decoder.decode(bytesOf(asset.data));
-			for (const tok of extractCssTokens(cssText, rel)) {
+			for (const tok of extractCssTokens(decodeBase64Text(asset.data), rel)) {
 				if (seen.has(tok.name)) continue;
 				seen.add(tok.name);
 				tokens.push(tok);

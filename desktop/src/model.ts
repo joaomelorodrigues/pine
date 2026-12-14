@@ -110,6 +110,37 @@ export function useModel<T extends Model>(model: T): T {
 	return model;
 }
 
+export function selectionToDesignChip(sel: DesignSelection, workspace?: string): SentDesignChip {
+	return {
+		kind: "selection",
+		...(workspace ? { workspace } : {}),
+		file: sel.file,
+		selector: sel.selector,
+		tag: sel.tag,
+		...(sel.lines ? { lines: sel.lines } : {}),
+		...(sel.nodeId ? { nodeId: sel.nodeId } : {}),
+		...(sel.source === "browser" ? { source: "browser" } : {}),
+	};
+}
+
+export function pinToDesignChip(pin: DesignPin, workspace?: string): SentDesignChip {
+	return {
+		kind: "pin",
+		...(workspace ? { workspace } : {}),
+		file: pin.file,
+		selector: pin.selector,
+		tag: pin.tag,
+		...(pin.lines ? { lines: pin.lines } : {}),
+		...(pin.nodeId ? { nodeId: pin.nodeId } : {}),
+		pinId: pin.id,
+		note: pin.note,
+		...(pin.source === "browser" ? { source: "browser" } : {}),
+	};
+}
+
+const frameRefsOf = (chips?: ReadonlyArray<SentDesignChip>): SentDesignChip[] =>
+	(chips ?? []).filter((c) => c.kind === "frame").map((c) => ({ ...c }));
+
 /** Structural comparison of DesignState ignoring `updatedAt`, to suppress redundant owner echo re-renders. */
 function sameDesignContent(a: DesignState, b: DesignState): boolean {
 	if (a === b) return true;
@@ -7271,10 +7302,15 @@ export class Store extends Model {
 
 	focusDesignTarget(
 		tab: Tab,
-		target: { workspace?: string; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number } },
+		target: { workspace?: string; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; source?: "canvas" | "browser" },
 	): void {
 		if (tab.kind !== "chat") return;
 		if (tab !== this.active) this.activate(tab);
+		if (target.source === "browser") {
+			this.setCodeView("browser");
+			this.open("code");
+			return;
+		}
 		const seq = (tab.designFocus?.seq ?? 0) + 1;
 		tab.designFocus = { ...target, seq };
 		const frameFile = target.kind === "shared" || target.kind === "exported" ? undefined : target.file;
@@ -7290,10 +7326,6 @@ export class Store extends Model {
 			this.open("code");
 		}
 		tab.touch();
-	}
-
-	focusDesignElement(tab: Tab, file: string, nodeId?: string): void {
-		this.focusDesignTarget(tab, { workspace: tab.design.workspace, file, nodeId });
 	}
 
 	/**
@@ -7513,32 +7545,8 @@ export class Store extends Model {
 		}
 		const designRefs = alone ? [] : tab.designRefs.splice(0);
 		const designChipsList: SentDesignChip[] = [];
-		if (activeSelection) {
-			designChipsList.push({
-				kind: "selection",
-				...(tab.design.workspace ? { workspace: tab.design.workspace } : {}),
-				file: activeSelection.file,
-				selector: activeSelection.selector,
-				tag: activeSelection.tag,
-				...(activeSelection.lines ? { lines: activeSelection.lines } : {}),
-				...(activeSelection.nodeId ? { nodeId: activeSelection.nodeId } : {}),
-				...(activeSelection.source === "browser" ? { source: "browser" } : {}),
-			});
-		}
-		for (const p of pins) {
-			designChipsList.push({
-				kind: "pin",
-				...(tab.design.workspace ? { workspace: tab.design.workspace } : {}),
-				file: p.file,
-				selector: p.selector,
-				tag: p.tag,
-				...(p.lines ? { lines: p.lines } : {}),
-				...(p.nodeId ? { nodeId: p.nodeId } : {}),
-				pinId: p.id,
-				note: p.note,
-				...(p.source === "browser" ? { source: "browser" } : {}),
-			});
-		}
+		if (activeSelection) designChipsList.push(selectionToDesignChip(activeSelection, tab.design.workspace));
+		for (const p of pins) designChipsList.push(pinToDesignChip(p, tab.design.workspace));
 		for (const ref of designRefs) designChipsList.push({ ...ref, kind: "frame" });
 		const sentDesignChips = designChipsList.length ? designChipsList : undefined;
 		if (pins.length) void this.clearDesignPins(tab);
@@ -7693,7 +7701,7 @@ export class Store extends Model {
 				tab.draft = quotes.length ? (r.body ?? before?.text ?? "") : (r.prompt ?? before?.text ?? "");
 				tab.quotes = quotes.map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
 				tab.references = references.map((ref) => ({ ...ref }));
-				tab.designRefs = designChips.filter((c) => c.kind === "frame").map((c) => ({ ...c }));
+				tab.designRefs = frameRefsOf(designChips);
 				tab.attachments = files ? [...files] : [];
 				tab.replying = undefined;
 				this.ask_("focus-input");
@@ -7731,7 +7739,7 @@ export class Store extends Model {
 			const openNums = open ? questionNumbers(turn?.t === "questions" ? turn.asked : open.asked, openAsked) : [];
 			const parsed = openAsked.length ? parseQuestionAnswer(openAsked, rawDraft, openNums) : undefined;
 			const hasCardAnswer = Boolean(parsed?.picked.some((p) => p.length > 0) || parsed?.typed.some(Boolean));
-			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && this.questionCards);
+			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && !r.designChips?.length && this.questionCards);
 			const seedDraft = Boolean(open && parsed && this.questionCards && (hasCardAnswer || questionIndex !== undefined));
 			if (seedDraft && open && parsed) {
 				tab.folded = undefined;
@@ -7754,12 +7762,12 @@ export class Store extends Model {
 				tab.draft = seedDraft && hasCardAnswer ? (parsed?.rest ?? "") : rawDraft;
 				tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
 				tab.references = (r.references ?? []).map((ref) => ({ ...ref }));
-				tab.designRefs = (r.designChips ?? []).filter((c) => c.kind === "frame").map((c) => ({ ...c }));
+				tab.designRefs = frameRefsOf(r.designChips);
 			}
 			tab.replying = undefined;
 			tab.touchDraft();
 			// Later messages that had not started went with it, and nothing brings them back: they wait as stashes, newest first as stashes are.
-			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: [], quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })), references: (w.references ?? []).map((ref) => ({ ...ref })), designRefs: (w.designChips ?? []).filter((c) => c.kind === "frame").map((c) => ({ ...c })) });
+			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: [], quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })), references: (w.references ?? []).map((ref) => ({ ...ref })), designRefs: frameRefsOf(w.designChips) });
 			// Focus the composer only when the owner has text to edit there; pure card answers focus the reopened QuestionsCard instead.
 			if (!cardOnly) this.ask_("focus-input");
 		} else if (tab.draft === (r.quotes?.length ? (r.body ?? "") : r.prompt)) {
@@ -7767,6 +7775,7 @@ export class Store extends Model {
 			tab.draft = "";
 			tab.quotes = [];
 			tab.references = [];
+			tab.designRefs = [];
 		}
 		tab.codeTick++;
 		tab.touch();

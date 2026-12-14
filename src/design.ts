@@ -823,14 +823,24 @@ export function extractCssTokens(css: string, file?: string): DesignToken[] {
 	return tokens;
 }
 
+function replaceTokenValue(
+	source: string,
+	tokens: ReadonlyArray<DesignToken>,
+	name: string,
+	value: string,
+): { text: string; changed: boolean } {
+	if (!/^--[A-Za-z0-9_-]+$/.test(name)) return { text: source, changed: false };
+	const cleanVal = value.replace(/[;{}<>]/g, "").trim();
+	if (!cleanVal) return { text: source, changed: false };
+	const token = tokens.find((t) => t.name === name);
+	if (!token || token.value === cleanVal) return { text: source, changed: false };
+	return { text: source.slice(0, token.valueStart) + cleanVal + source.slice(token.valueEnd), changed: true };
+}
+
 /** Surgically updates a single `:root` / `html` custom property inside a standalone CSS stylesheet. */
 export function patchCssToken(css: string, name: string, value: string): { css: string; changed: boolean } {
-	if (!/^--[A-Za-z0-9_-]+$/.test(name)) return { css, changed: false };
-	const cleanVal = value.replace(/[;{}<>]/g, "").trim();
-	if (!cleanVal) return { css, changed: false };
-	const token = extractCssTokens(css).find((t) => t.name === name);
-	if (!token || token.value === cleanVal) return { css, changed: false };
-	return { css: css.slice(0, token.valueStart) + cleanVal + css.slice(token.valueEnd), changed: true };
+	const res = replaceTokenValue(css, extractCssTokens(css), name, value);
+	return { css: res.text, changed: res.changed };
 }
 
 /** Extracts `:root` / `html` CSS custom properties (`--name: value;`) from `<style>` blocks. */
@@ -1097,12 +1107,8 @@ const SAFE_CSS_PROP = /^(?:--[A-Za-z0-9_-]+|[a-z]+(?:-[a-z0-9]+)*)$/;
  */
 export function patchHtml(html: string, op: DesignPatchOp): { html: string; changed: boolean } {
 	if (op.op === "setToken") {
-		if (!/^--[A-Za-z0-9_-]+$/.test(op.name)) return { html, changed: false };
-		const cleanVal = op.value.replace(/[;{}<>]/g, "").trim();
-		if (!cleanVal) return { html, changed: false };
-		const token = extractTokens(html).find((t) => t.name === op.name);
-		if (!token || token.value === cleanVal) return { html, changed: false };
-		return { html: html.slice(0, token.valueStart) + cleanVal + html.slice(token.valueEnd), changed: true };
+		const res = replaceTokenValue(html, extractTokens(html), op.name, op.value);
+		return { html: res.text, changed: res.changed };
 	}
 
 	const parsed = parseHtmlSource(html);
@@ -1353,6 +1359,12 @@ export function mergeDesignTouches(list: ReadonlyArray<DesignTouch>, incoming: D
 	const prev = list[idx];
 	const nextKind: DesignTouchKind =
 		prev.kind === "created" && incoming.kind === "updated" ? "created" : incoming.kind;
+	const hasIncomingZone = Boolean(incoming.selector || incoming.lines || incoming.nodeId);
+	const zone = hasIncomingZone
+		? { selector: incoming.selector, lines: incoming.lines, nodeId: incoming.nodeId }
+		: incoming.kind === "created"
+			? { selector: undefined, lines: undefined, nodeId: undefined }
+			: { selector: prev.selector, lines: prev.lines, nodeId: prev.nodeId };
 	const merged: DesignTouch = {
 		workspace: incoming.workspace,
 		workspaceName: incoming.workspaceName ?? prev.workspaceName,
@@ -1360,9 +1372,7 @@ export function mergeDesignTouches(list: ReadonlyArray<DesignTouch>, incoming: D
 		label: incoming.label ?? prev.label,
 		frameKind: incoming.frameKind ?? prev.frameKind,
 		kind: nextKind,
-		selector: incoming.selector ?? prev.selector,
-		lines: incoming.lines ?? prev.lines,
-		nodeId: incoming.nodeId ?? prev.nodeId,
+		...zone,
 		detail: incoming.detail ?? prev.detail,
 		at: Math.max(prev.at, incoming.at),
 	};
@@ -1384,9 +1394,11 @@ export function readDesignChips(raw: unknown): SentDesignChip[] | string {
 		if (!kind) return 'each design chip needs kind "selection", "pin", or "frame"';
 		const source = r.source === "browser" ? "browser" : "canvas";
 		const workspace = r.workspace !== undefined ? cleanWorkspaceSlug(r.workspace) : undefined;
+		if (r.workspace !== undefined && !workspace) return "each design chip workspace must be a valid slug";
+		if (kind === "frame" && !workspace) return "frame design chips require a workspace";
 		const workspaceName = cleanLine(r.workspaceName, 120) || undefined;
 		const rawFile = typeof r.file === "string" ? r.file.trim() : "";
-		const file = rawFile ? cleanTarget(rawFile, source) : (kind === "frame" && workspace ? "" : undefined);
+		const file = rawFile ? cleanTarget(rawFile, source) : (kind === "frame" ? "" : undefined);
 		if (file === undefined) return "each design chip needs a valid file path or workspace";
 		const label = cleanLine(r.label, 120) || undefined;
 		const frameKind: DesignFrameKind | undefined =
@@ -1456,12 +1468,12 @@ export function formatDesignRefsNote(chips: ReadonlyArray<SentDesignChip>): stri
 	return blocks.join("\n\n");
 }
 
-const DESIGN_PINS_NOTE_RE = /(?:\n\n)?\[Design annotations\]\n[\s\S]*?(?=\n\n\[your owner references|$)/;
+const DESIGN_PINS_NOTE_RE = /(?:\n\n)?\[Design annotations\]\n[\s\S]*$/;
 const DESIGN_REFS_NOTE_RE = /(?:\n\n)?\[your owner references (?:a Design artboard|\d+ Design artboards):[\s\S]*?or with the design tool\.\]$/;
 
 /** Removes the Design references / annotations suffix appended to an owner's prompt. */
 export function stripDesignRefsNote(text: string): string {
-	return text.replace(DESIGN_REFS_NOTE_RE, "").replace(DESIGN_PINS_NOTE_RE, "").trimEnd();
+	return text.replace(DESIGN_REFS_NOTE_RE, "").replace(DESIGN_PINS_NOTE_RE, "");
 }
 
 // ---- Context & Prompt Formatters ---------------------------------------------------------------

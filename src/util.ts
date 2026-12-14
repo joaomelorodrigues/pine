@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { stripDesignRefsNote } from "./design.ts";
 import { stripReferencesNote } from "./references.ts";
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -449,14 +450,22 @@ export function unfolded(markdown: string, depth = 0): string {
 export const AUTO_SESSION = /^s[0-9a-z]{6,10}$/;
 
 /**
+ * Strips the bracketed suffixes that submit() appends to an owner prompt (conversation references,
+ * Design references/annotations, file-mention pointers, attached file notices) so undo, editing,
+ * and auto-titling see only what the owner typed.
+ */
+export function stripPromptSuffixes(text: string): string {
+	return stripReferencesNote(stripDesignRefsNote(text))
+		.replace(/\n\n\[your owner points at [^\]]*\]$/, "")
+		.replace(/(?:\n\n)?\[files attached by your owner, [^\]]*\]$/, "");
+}
+
+/**
  * Short one-line topic derived from a conversation's first owner prompt. Strips the attachment,
  * file-mention and conversation-reference annotations that submit() appends so only what the owner actually wrote becomes the title.
  */
 export function promptTopic(text: string): string | undefined {
-	const stripped = stripReferencesNote(text)
-		.replace(/\n\n\[your owner points at [^\]]+\]$/s, "")
-		.replace(/(?:\n\n)?\[files attached by your owner, [^\]]+\]$/s, "");
-	const line = stripped.replace(/\s+/g, " ").trim();
+	const line = stripPromptSuffixes(text).replace(/\s+/g, " ").trim();
 	if (!line) return undefined;
 	return line.length > 48 ? `${line.slice(0, 47)}…` : line;
 }
