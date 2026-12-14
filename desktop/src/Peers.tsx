@@ -13,7 +13,6 @@ import {
 	RefreshCwIcon,
 	Share2Icon,
 	SmartphoneIcon,
-	TerminalIcon,
 	Trash2Icon,
 	TriangleAlertIcon,
 	WifiIcon,
@@ -1247,6 +1246,7 @@ export function AddPeerDialog({
 export function PairDialog({
 	open,
 	onOpenChange,
+	initialTab = "computer",
 	localAgents,
 	nearby,
 	scanning,
@@ -1261,6 +1261,7 @@ export function PairDialog({
 }: {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
+	initialTab?: "computer" | "phone" | "invite";
 	localAgents: string[];
 	nearby: NearbyPeer[];
 	scanning: boolean;
@@ -1273,11 +1274,9 @@ export function PairDialog({
 	onPairPhone: () => Promise<void>;
 	onPaired: () => void;
 }) {
-	const [tab, setTab] = useState("computer");
+	const [tab, setTab] = useState<string>(initialTab);
 	const [myComputer, setMyComputer] = useState(true);
-	const [link, setLink] = useState("");
-	const [showSsh, setShowSsh] = useState(false);
-	const [sshHost, setSshHost] = useState("");
+	const [target, setTarget] = useState("");
 	const [inviteName, setInviteName] = useState("");
 	const [inviteTrust, setInviteTrust] = useState<PeerTrust>("untrusted");
 	const [created, setCreated] = useState<(PeerInvite & { link: string }) | undefined>();
@@ -1290,46 +1289,39 @@ export function PairDialog({
 
 	useEffect(() => {
 		if (!open) {
-			setTab("computer");
-			setLink("");
-			setShowSsh(false);
-			setSshHost("");
+			setTarget("");
 			setInviteName("");
 			setInviteTrust("untrusted");
 			setCreated(undefined);
 			setError(undefined);
 			setBusy(false);
 		} else {
+			setTab(initialTab === "phone" && !hasAccess ? "computer" : initialTab);
 			void onScan();
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [open]);
+	}, [open, initialTab, hasAccess]);
 
-	const joinInvite = async () => {
+	const isInviteLink = (v: string) => /^(pine:\/\/|https?:\/\/)/i.test(v) || v.includes("#peer=");
+
+	const connectTarget = async () => {
+		const raw = target.trim();
+		if (!raw) return;
 		setBusy(true);
 		setError(undefined);
 		try {
-			const trust: PeerTrust = myComputer ? "owner" : "untrusted";
-			const res = await api.peersJoin({
-				link: link.trim(),
-				trust,
-				...(trust === "owner" ? { approval: "auto", rateLimit: 0, files: true, agents: ["*"] } : {}),
-			});
-			toast.add({ title: `Paired ${res.peer.name}` });
-			onPaired();
-			onOpenChange(false);
-		} catch (e) {
-			setError(errText(e));
-		} finally {
-			setBusy(false);
-		}
-	};
-
-	const connectSsh = async () => {
-		setBusy(true);
-		setError(undefined);
-		try {
-			await onAddSsh(sshHost.trim());
+			if (isInviteLink(raw)) {
+				const trust: PeerTrust = myComputer ? "owner" : "untrusted";
+				const res = await api.peersJoin({
+					link: raw,
+					trust,
+					...(trust === "owner" ? { approval: "auto", rateLimit: 0, files: true, agents: ["*"] } : {}),
+				});
+				toast.add({ title: `Paired ${res.peer.name}` });
+				onPaired();
+			} else {
+				await onAddSsh(raw);
+			}
 			onOpenChange(false);
 		} catch (e) {
 			setError(errText(e));
@@ -1454,26 +1446,18 @@ export function PairDialog({
 							</div>
 
 							<Field>
-								<FieldLabel htmlFor={`${field}-link`}>Or paste an invite link</FieldLabel>
-								<InputGroup>
-									<InputGroupInput
-										id={`${field}-link`}
-										placeholder="https://…/#peer=…"
-										className="font-mono text-xs"
-										value={link}
-										onChange={(e) => setLink(e.target.value)}
-										onKeyDown={(e) => e.key === "Enter" && link.trim() && !busy && void joinInvite()}
-									/>
-									<InputGroupAddon align="inline-end">
-										<InputGroupButton
-											variant="outline"
-											disabled={busy || !link.trim()}
-											onClick={() => void joinInvite()}
-										>
-											Connect
-										</InputGroupButton>
-									</InputGroupAddon>
-								</InputGroup>
+								<FieldLabel htmlFor={`${field}-target`}>Invite link or SSH address</FieldLabel>
+								<Input
+									id={`${field}-target`}
+									placeholder="pine://peer#… or user@mac-studio.local"
+									className="font-mono text-xs"
+									value={target}
+									onChange={(e) => setTarget(e.target.value)}
+									onKeyDown={(e) => e.key === "Enter" && target.trim() && !busy && void connectTarget()}
+								/>
+								<FieldDescription>
+									Paste a <span className="font-mono">pine://peer#…</span> invite link, or an SSH address (<span className="font-mono">user@host</span>) to switch and use its agents in one step.
+								</FieldDescription>
 							</Field>
 
 							<label className="flex items-start gap-2.5 text-sm">
@@ -1489,49 +1473,13 @@ export function PairDialog({
 									</span>
 								</span>
 							</label>
-
-							{showSsh ? (
-								<Field>
-									<FieldLabel htmlFor={`${field}-ssh`}>Connect over SSH</FieldLabel>
-									<InputGroup>
-										<InputGroupInput
-											id={`${field}-ssh`}
-											placeholder="user@mac-studio.local"
-											className="font-mono text-xs"
-											value={sshHost}
-											onChange={(e) => setSshHost(e.target.value)}
-											onKeyDown={(e) => e.key === "Enter" && sshHost.trim() && !busy && void connectSsh()}
-										/>
-										<InputGroupAddon align="inline-end">
-											<InputGroupButton
-												variant="outline"
-												disabled={busy || !sshHost.trim()}
-												onClick={() => void connectSsh()}
-											>
-												{busy ? <Spinner /> : "Connect"}
-											</InputGroupButton>
-										</InputGroupAddon>
-									</InputGroup>
-									<FieldDescription>
-										Saves this host for switching and pairs its agents automatically over SSH.
-									</FieldDescription>
-								</Field>
-							) : (
-								<div>
-									<Button
-										variant="link"
-										size="xs"
-										className="h-auto px-0 text-muted-foreground"
-										onClick={() => setShowSsh(true)}
-									>
-										<TerminalIcon data-icon="inline-start" />
-										Or connect a server over SSH
-									</Button>
-								</div>
-							)}
 						</DialogFields>
 						<DialogFooter>
-							<Button variant="outline" onClick={() => onOpenChange(false)}>Close</Button>
+							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+							<Button disabled={busy || !target.trim()} onClick={() => void connectTarget()}>
+								{busy ? <Spinner data-icon="inline-start" /> : null}
+								Connect
+							</Button>
 						</DialogFooter>
 					</TabsContent>
 
