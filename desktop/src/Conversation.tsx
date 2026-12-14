@@ -1380,9 +1380,9 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 					/>
 				) : null}
 			</EmptyContent>
-			{/* The way on to what the card only names: the agent's own page (or Settings > Peers for remote agents). */}
+			{/* The way on to what the card only names: the agent's own page (or Settings > Pair for remote agents). */}
 			{peer ? (
-				<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("peers")}><SettingsIcon data-icon="inline-start" />Manage in Peers</Button>
+				<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("pair")}><SettingsIcon data-icon="inline-start" />Manage in Pair</Button>
 			) : (
 				<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("agents", tab.agent)}><SettingsIcon data-icon="inline-start" />Agent settings</Button>
 			)}
@@ -1798,7 +1798,7 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 			<div className="flex max-w-2/3 shrink-0 items-center gap-1 @max-xs:[&_[data-slot=bookmarks-button]_[data-slot=badge]]:hidden">
 				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} /> : null}
 				{peer ? (
-					<Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => store.openSettings("peers")} title="Manage in Settings > Peers">
+					<Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => store.openSettings("pair")} title="Manage in Settings > Pair">
 						<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-good" : "bg-muted-foreground/50")} />
 						<span>{peerTarget?.online ? "Online" : "Offline"}</span>
 						{peerEntry ? <span className="text-muted-foreground">· {peerEntry.trust === "owner" ? "Full trust" : "Sandbox (~u)"}</span> : null}

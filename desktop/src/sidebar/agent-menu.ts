@@ -17,7 +17,7 @@ export function agentItems(a: AgentInfo, inline = false): MenuEntry[] {
 		return [
 			{ id: "new", label: inline ? "New conversation" : `New Conversation with ${a.id}` },
 			{ id: "sep-own", label: "", separator: true },
-			{ id: "peers", label: "Manage in Peers…" },
+			{ id: "peers", label: "Manage in Pair…" },
 		];
 	}
 	const items: MenuEntry[] = [
@@ -53,7 +53,7 @@ export async function agentPicked(a: AgentInfo, picked: string | undefined | nul
 	if (picked === "rename" || picked === "color") edit(picked);
 	if (picked === "notify") await s.notifyAgent(a.id, a.notify === false);
 	if (picked === "settings") s.openSettings("agents", a.id);
-	if (picked === "peers") s.openSettings("peers");
+	if (picked === "peers") s.openSettings("pair");
 	if (picked === "remove") await s.removeAgent(a.id);
 }
 

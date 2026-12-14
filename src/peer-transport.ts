@@ -598,6 +598,7 @@ export class LanPeerDiscovery {
 	private peerId: string;
 	private service: string;
 	private log: Logger;
+	private onChange?: () => void;
 	private bonjour?: Bonjour;
 	private published?: ReturnType<Bonjour["publish"]>;
 	private browser?: { stop: () => void };
@@ -605,10 +606,11 @@ export class LanPeerDiscovery {
 	private found = new Map<string, NearbyPeer>();
 	private visible = false;
 
-	constructor(peerId: string, service: string, log: Logger) {
+	constructor(peerId: string, service: string, log: Logger, onChange?: () => void) {
 		this.peerId = peerId;
 		this.service = normalizeMeetService(service);
 		this.log = log;
+		this.onChange = onChange;
 	}
 
 	get currentNonce(): string {
@@ -640,11 +642,14 @@ export class LanPeerDiscovery {
 				const service = typeof txt.service === "string" ? txt.service : "";
 				const nonce = typeof txt.nonce === "string" ? txt.nonce : "";
 				if (!id || id === this.peerId || !service || !nonce) return;
+				const prev = this.found.get(id);
+				const changed = !prev || prev.service !== service || prev.nonce !== nonce;
 				this.found.set(id, { peerId: id, shortId: id.slice(0, 8), service, nonce, seenAt: Date.now() });
+				if (changed) this.onChange?.();
 			});
 			b.on("down", (svc: any) => {
 				const id = typeof svc?.txt?.id === "string" ? svc.txt.id : "";
-				if (id) this.found.delete(id);
+				if (id && this.found.delete(id)) this.onChange?.();
 			});
 			this.browser = b;
 		} catch (err) {
@@ -652,9 +657,23 @@ export class LanPeerDiscovery {
 		}
 	}
 
+	stopBrowse(): void {
+		const had = this.found.size > 0;
+		try {
+			this.browser?.stop();
+		} catch {}
+		this.browser = undefined;
+		this.found.clear();
+		if (had) this.onChange?.();
+	}
+
+	peekNearby(): NearbyPeer[] {
+		return [...this.found.values()].sort((a, b) => a.shortId.localeCompare(b.shortId));
+	}
+
 	listNearby(): NearbyPeer[] {
 		if (!this.browser) this.startBrowse();
-		return [...this.found.values()].sort((a, b) => a.shortId.localeCompare(b.shortId));
+		return this.peekNearby();
 	}
 
 	stop(): void {

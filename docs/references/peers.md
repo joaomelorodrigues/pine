@@ -10,14 +10,14 @@ per peer.
 
 ## Pairing a peer
 
-Pairing, updating permissions, and revoking peers are owner-only actions via **Settings > Peers**,
+Pairing, updating permissions, and revoking peers are owner-only actions via **Settings > Pair**,
 `pine peer`, or the control API. No agent has a tool to add, change, or remove peers.
 
 | Method | How it works | Default permissions |
 |---|---|---|
 | Single-use invite link | Host creates a 10-minute `pine://peer#<service>.<peerId>.<secret>` link/QR (secret stays in the URL fragment, consumed on first use). Joining pine pastes the link and connects over WebRTC P2P via the meeting relay. | `trust: "untrusted"`, `agents: []` on joiner (explicitly chosen on host), `approval: "ask"`, `rateLimit: 20`/h, `files: false` |
 | Nearby (Bonjour LAN) | Enable **LAN discovery** (`peers.visible: true`). Pines advertise `_pine-peer._tcp` as `Pine <shortId>` only (no hostname, username, or agent list). Both sides compare a 4-digit SAS code; **Allow** stays inert for 1 s, and 3 refusals pause LAN pairing for 10 min. | Chosen on approval (`untrusted` or `owner`) |
-| Direct SSH | `pine peer add <name> --ssh <host>` (or **Add peer > SSH**). Runs `ssh <host> pine peer stdio`, authenticated by mutual Ed25519 handshake over the SSH pipe. | `trust: "owner"`, `agents: ["*"]`, `approval: "auto"`, `rateLimit: 0`, `files: true` |
+| Direct SSH | `pine peer add <name> --ssh <host>` (or **Add Pine > SSH**, or **Pair as peer** on a saved SSH machine in **Settings > Pair**). Runs `ssh <host> pine peer stdio`, authenticated by mutual Ed25519 handshake over the SSH pipe. | `trust: "owner"`, `agents: ["*"]`, `approval: "auto"`, `rateLimit: 0`, `files: true` |
 
 ## Peer settings (`pine.json` & `data/peers/peers.json`)
 

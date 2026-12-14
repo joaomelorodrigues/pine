@@ -1329,7 +1329,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								</TooltipTrigger>
 								{/* Keep the hint between the controls, clear of both the draft and the footer. */}
 								<TooltipContent side="right" sideOffset={() => trustMark.current ? trustMark.current.offsetWidth + 12 : 4}>
-									{!canAttach ? `File transfer disabled for ${tab.peerName ?? "peer"} (enable in Settings > Peers)` : tainted ? "Attach" : "Attach or drop files"}
+									{!canAttach ? `File transfer disabled for ${tab.peerName ?? "peer"} (enable in Settings > Pair)` : tainted ? "Attach" : "Attach or drop files"}
 								</TooltipContent>
 							</HoverTooltip>
 							{tainted ? (

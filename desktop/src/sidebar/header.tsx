@@ -154,7 +154,7 @@ function LensToolbar() {
 								onToggle={(id) => s.toggleScope(id)}
 								onMenu={rowMenu}
 								onNewAgent={() => ((s.newAgent = true), s.touch())}
-								onAddPeer={() => s.openSettings("peers")}
+								onAddPeer={() => s.openSettings("pair")}
 								onContextMenu={sole ? (e) => (e.preventDefault(), void agentMenu(sole)) : undefined}
 								onClosed={closed}
 								returnFocus={!next}

@@ -479,7 +479,7 @@ export const PhoneNearbyFound: Story = {
 export const PhoneNearbyEmpty: Story = {
 	args: { hosts: [], canPair: true, phone: true, state: { status: "error", kind: "ssh", message: NO_MACHINE }, nearby: { computers: [] } },
 	play: async ({ canvasElement }) => {
-		await expect(canvasElement.querySelector('[data-slot="pair-nearby-empty"]')).toHaveTextContent("No computer found on this network yet. Pine must be open there, with Browser access turned on.");
+		await expect(canvasElement.querySelector('[data-slot="pair-nearby-empty"]')).toHaveTextContent("No computer found on this network yet. Pine must be open there, with Phones & browsers turned on in Settings > Pair.");
 	},
 };
 

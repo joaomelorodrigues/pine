@@ -2084,7 +2084,7 @@ export class Store extends Model {
 			const sure = await this.pick({
 				title: `Forget ${name}?`,
 				items: [
-					{ value: "forget", label: `Forget it on this ${this.device}`, about: `this ${this.device} stops listing it. The computer still accepts this ${this.device} until you remove it in the Pine app on ${name}, under Settings > Browser access`, tone: "bad" },
+					{ value: "forget", label: `Forget it on this ${this.device}`, about: `this ${this.device} stops listing it. The computer still accepts this ${this.device} until you remove it in the Pine app on ${name}, under Settings > Pair`, tone: "bad" },
 					{ value: "no", label: "Cancel" },
 				],
 			});
@@ -2381,9 +2381,9 @@ export class Store extends Model {
 		return this.connecting && !this.opened;
 	}
 
-	/** Active Settings section, defaulting to Environments while the workspace is still loading without overwriting the owner's saved `section`. */
+	/** Active Settings section, defaulting to Pair while the workspace is still loading without overwriting the owner's saved `section`. */
 	get settingsSection(): string {
-		return this.loadingWorkspace ? (this.waitingSection ?? "environments") : this.section;
+		return this.loadingWorkspace ? (this.waitingSection ?? "pair") : this.section;
 	}
 
 	/** Which view of the machines is shown, and with which controls (`machinesView`): for the first screen and Settings > Environments alike. */
@@ -2613,7 +2613,7 @@ export class Store extends Model {
 		} finally {
 			if (epoch === this.loadEpoch) {
 				const openedWhileLoading = this.tabs.some((t) => isWaitingSettings(t));
-				keepSettingsSection = openedWhileLoading ? (this.waitingSection ?? "environments") : undefined;
+				keepSettingsSection = openedWhileLoading ? (this.waitingSection ?? "pair") : undefined;
 				keepSettingsAgent = openedWhileLoading ? this.settingsAgent : undefined;
 				this.restoring = false;
 				this.opened = true;
@@ -2936,7 +2936,7 @@ export class Store extends Model {
 		const quotes = tab.quotes.slice();
 		const attachments = tab.attachments.slice();
 		if (attachments.length && !this.peerCanAttach(tab)) {
-			this.flash(`File transfer is disabled for ${tab.peerName}. Enable it in Settings > Peers.`, "warn", 5000);
+			this.flash(`File transfer is disabled for ${tab.peerName}. Enable it in Settings > Pair.`, "warn", 5000);
 			return;
 		}
 		const text = quotes.length ? withQuotes(quotes, typed) : typed;
@@ -4212,7 +4212,7 @@ export class Store extends Model {
 	}
 
 	openSettings(section?: string, agent?: string): void {
-		if (this.loadingWorkspace) this.waitingSection = section ?? this.waitingSection ?? "environments";
+		if (this.loadingWorkspace) this.waitingSection = section ?? this.waitingSection ?? "pair";
 		else if (section) this.section = section;
 		this.settingsAgent = agent;
 		let tab = this.tabs.find((t) => t.kind === "settings");

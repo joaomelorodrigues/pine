@@ -12,7 +12,7 @@ import { useNamedLine } from "./lists.tsx";
 import { store, useModel } from "./model.ts";
 import { ago, fuzzy, plural, shortcut, tilde } from "./text.ts";
 import { navShortcut } from "./nav-history.ts";
-import { offersAccess, useSettingsIndex } from "./Settings.tsx";
+import { useSettingsIndex } from "./Settings.tsx";
 import { goTo } from "./things.ts";
 import { LABELS, NAV_GROUPS, search } from "./settings-index.ts";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -63,8 +63,8 @@ export function Palette() {
 		if (s.canGoForward) rows.push({ id: "c:nav-forward", group: "Commands", label: "Go forward", about: "Step forward to the next tab or view", keys: navShortcut("forward", s.platform), run: () => void s.goForward() });
 		if (typeof bridge.newWindow === "function") rows.push({ id: "c:new-window", group: "Commands", label: "New window", about: "Open another Pine window", keys: "⌘N", run: () => void bridge.newWindow?.() });
 		for (const a of s.agents) rows.push({ id: `a:${a.id}`, group: "Agents", label: `New conversation with ${a.id}`, about: a.description, run: () => void s.newConversation(a.id) });
-		for (const id of NAV_GROUPS.flatMap((g) => g.sections)) if (id !== "access" || offersAccess(s)) rows.push({ id: `p:${id}`, group: "Settings", label: `Settings: ${LABELS[id]}`, run: () => void s.command(`settings:${id}`) });
-		// The environments whose pine the app can use (Settings > Environments + running local daemons), except the one it uses.
+		for (const id of NAV_GROUPS.flatMap((g) => g.sections)) rows.push({ id: `p:${id}`, group: "Settings", label: `Settings: ${LABELS[id]}`, run: () => void s.command(`settings:${id}`) });
+		// The machines whose pine the app can use (Settings > Pair + running local daemons), except the one it uses.
 		const envHosts = [...(s.local ? [undefined] : []), ...s.prefs.hosts, ...(s.local ? s.runningLocalDaemons.map((d) => d.host) : [])];
 		for (const host of envHosts)
 			if (host !== s.service.host)

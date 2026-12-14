@@ -15,7 +15,7 @@ Releases live at <https://github.com/pmndre/pine/releases/latest>.
 
 ## The phone's key
 
-On first launch, the app generates one **Ed25519** SSH key on the device (encrypted with Android Keystore on Android; device-only Keychain on iOS; never included in backups and never exported). View, copy, or share the public key in **Settings > Environments** ("This device's key").
+On first launch, the app generates one **Ed25519** SSH key on the device (encrypted with Android Keystore on Android; device-only Keychain on iOS; never included in backups and never exported). View, copy, or share the public key in **Settings > Pair** ("This device's key").
 
 - Pairing exchanges the key automatically.
 - For SSH machines, append the public key to `~/.ssh/authorized_keys` on the target user (`echo 'ssh-ed25519 AAAA… pine' >> ~/.ssh/authorized_keys`). Passwords and imported keys are not supported.
@@ -25,7 +25,7 @@ On first launch, the app generates one **Ed25519** SSH key on the device (encryp
 
 Pairing needs no SSH server setup, IP address, or manual key copy. Once paired, the phone reaches the computer peer to peer from anywhere; the meeting service handles only the initial WebRTC handshake.
 
-1. In the Pine desktop app, enable **Settings > Browser access** and click **Add a device** ([desktop.md](desktop.md#pairing-a-device)).
+1. In the Pine desktop app, enable **Phones & browsers** in **Settings > Pair** and click **Add a device** ([desktop.md](desktop.md#pairing-a-device)).
 2. Scan the QR code with your phone's camera, or tap **Copy link** and paste it into `Pairing link` on the first screen.
 3. Review the confirmation prompt (it names the meeting service if it is not Pine's default) and tap **Pair**.
 4. Verify the **4-digit code** matches on both screens, then click **Allow** on the computer. Tapping **Cancel** saves nothing.
@@ -65,14 +65,14 @@ The app does not bundle a camera scanner or request camera permission; your syst
 |---|---|
 | Background & wake | Locking the phone or backgrounding pauses retries and nearby browsing; work keeps running on the computer. Returning to the foreground probes the active connection and reconnects automatically without re-pairing, keeping your conversations visible across the first transient reconnect attempts before showing the gate screen, then reloading conversations and catching up open tabs |
 | Retry backoff | Paired connections retry transient failures starting at **1 second**, doubling up to **30 seconds**, while that computer is selected. Stops immediately on final errors ("no longer known" or changed key) |
-| `Forget` | In **Settings > Environments**, removes the computer from the phone only. Revoke access on the computer under **Settings > Browser access > Remove** (cuts off the phone immediately) |
+| `Forget` | In **Settings > Pair**, removes the computer from the phone only. Revoke access on the computer under **Settings > Pair > Phones & browsers > Remove** (cuts off the phone immediately) |
 | Relay (TURN) | Configured in the Pine desktop app ([desktop.md](desktop.md#a-relay-server-of-your-own-for-a-phone-that-cannot-connect-from-mobile-data)), not on the phone |
 
 Connection error messages match the web client ([web.md](web.md#when-a-paired-computer-does-not-answer)). On a phone, "no longer known" can also mean the device key changed (e.g. switching between TestFlight and a sideloaded IPA), and "no direct connection could be made" usually means cellular carrier NAT blocks direct peers — try Wi-Fi or configure a TURN relay in the desktop app.
 
 ## Adding an SSH machine
 
-Open **Settings > Environments** (or tap **Or connect to a server over SSH**), enter `user@host` or `user@host:port` (username required), and tap **Add**.
+Open **Settings > Pair** (or tap **Or connect to a server over SSH**), enter `user@host` or `user@host:port` (username required), and tap **Add**.
 
 - **Needs:** the phone's public key in `~/.ssh/authorized_keys`, an initialized pine home (`pine init`), a pine version with `pine service` (`pine update` if older), and network reachability (on iOS, allow **Local Network** for LAN hosts).
 - **Host key verification:** first connection displays the server's `SHA256` fingerprint; compare with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server and tap **Trust this key** to pin it to that host and port. A changed host key is refused until you forget and re-add the machine.

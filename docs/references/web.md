@@ -16,7 +16,7 @@ The official service at `https://pine-main.drcmda.workers.dev` hosts the web cli
 | Browser SSH key | Generates a non-extractable Ed25519 key in WebCrypto stored in IndexedDB for this origin. Copy/share the public key into `~/.ssh/authorized_keys` on SSH servers. Neither you nor page scripts can export the private key; no other key works |
 | Adding an SSH machine | `user@host` or `user@host:port` (up to **20 machines** total, paired + SSH combined). The relay blocks private, loopback, link-local, Tailscale (`100.64.0.0/10`), and Cloudflare IP ranges |
 | Host key pinning | Shows the server's `SHA256:…` fingerprint before sending auth; verify with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Changed keys are refused until you forget and re-add the machine |
-| Disconnect / Forget | **Disconnect** closes the connection but keeps the machine and host key; **Forget** removes both (in **Settings > Environments**; Disconnect also in the sidebar footer) |
+| Disconnect / Forget | **Disconnect** closes the connection but keeps the machine and host key; **Forget** removes both (in **Settings > Pair**; Disconnect also in the sidebar footer) |
 | Local storage | Key, machines, host keys, active machine, and UI preferences stay in this browser's site data only; clearing site data creates a new key |
 | Wake & reconnect | Listens to `online`, `focus`, `visibilitychange`, and `pageshow` (bfcache). Pauses retry loops while hidden so sleeping tabs park instead of burning backoff. On wake, restarts stale dials (≥ 5 s hidden), probes live connections with `/health` for half-open sockets, and reconnects with backoff (**1 s** doubling to **30 s**), keeping conversations visible across the first **3 quiet attempts** before showing the gate. Reconnecting reloads conversations and catches up open tabs |
 | Touch input | On touch screens, `Enter` inserts a new line; tap **Send** (or press `Cmd/Ctrl+Enter`) to send |
@@ -52,7 +52,7 @@ The relay blocks Tailscale CGNAT addresses (`100.64.0.0/10`) like all non-public
 
 ## A computer paired by QR code: a browser with no SSH to set up
 
-Enable **Settings > Browser access** in the Pine desktop app and click **Add a device** ([desktop.md](desktop.md#browser-access-a-browser-with-no-ssh-to-set-up)). Browser and computer then talk peer to peer; the meeting service only relays setup signaling.
+Enable **Phones & browsers** in **Settings > Pair** in the Pine desktop app and click **Add a device** ([desktop.md](desktop.md#browser-access-a-browser-with-no-ssh-to-set-up)). Browser and computer then talk peer to peer; the meeting service only relays setup signaling.
 
 | Feature | Detail |
 |---|---|
@@ -60,7 +60,7 @@ Enable **Settings > Browser access** in the Pine desktop app and click **Add a d
 | Pairing code | Scan the QR code or open the copied link. Confirm the matching **4 digits** before clicking **Allow**. Single-use, expires in **2 minutes**, and stripped from the address bar immediately so history/bookmarks never keep it |
 | `Open Pine on this computer` | On a desktop browser, asks the local Pine app (when Browser access is on) to open a pairing link in your default browser. Against a preview (`pine-next`, `pine-pr-*`, or `localhost`), enable `Test services` in Pine first ([desktop.md](desktop.md#for-contributors)). LAN mDNS discovery is mobile-only ([mobile.md](mobile.md#a-computer-on-this-network)) |
 | iOS Safari prompt | Scanning opens Safari, which asks **Open in the Pine app** (`pine:` URL) or **Continue in this browser**; whichever pairs first consumes the single-use code |
-| Identity & name | Host key fingerprint rides in the pairing link and is pinned for that computer alone (a link never overwrites an existing fingerprint). Rename/Forget live in **Settings > Environments**; only **Remove** in the Pine desktop app revokes access |
+| Identity & name | Host key fingerprint rides in the pairing link and is pinned for that computer alone (a link never overwrites an existing fingerprint). Rename/Forget live in **Settings > Pair**; only **Remove** in the Pine desktop app revokes access |
 | `Add to Home screen` | Suggested once after first pairing on Android (installed PWA keeps its key); skipped on iOS (standalone web apps get separate storage and would require re-pairing) |
 
 ### When a paired computer does not answer
@@ -94,7 +94,7 @@ For paired computers, SSH runs end to end inside a WebRTC data channel; the Pine
 2. Build the client: `npm run build` in `web/` (outputs `web/dist`).
 3. Deploy the Worker: `npx wrangler deploy --name <yours>` in `web/relay/`.
 
-Your deployment serves all three parts at `https://<yours>.<account>.workers.dev`. Set that URL in Pine's **Settings > Browser access** (`Service address`). Keys and paired computers are origin-scoped, so re-pair after moving addresses.
+Your deployment serves all three parts at `https://<yours>.<account>.workers.dev`. Set that URL in Pine's **Settings > Pair > Advanced** (`Browser access service address`). Keys and paired computers are origin-scoped, so re-pair after moving addresses.
 
 | Worker variable | Meaning |
 |---|---|

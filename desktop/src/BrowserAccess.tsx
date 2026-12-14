@@ -16,7 +16,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
+import { ItemGroup, ItemSeparator } from "@/components/ui/item";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -24,7 +24,7 @@ import { useAccessState } from "./access-state.ts";
 import { type AccessChange, type AccessDevice, type AccessState, bridge } from "./bridge.ts";
 import { computerWord } from "./machines.ts";
 import { store, useModel } from "./model.ts";
-import { Disclosure, FLUSH_LIST, Section, SettingsRows } from "./settings-parts.tsx";
+import { Disclosure, FLUSH_LIST, Section, SettingsItem, SettingsRows } from "./settings-parts.tsx";
 import { ago, errText } from "./text.ts";
 
 /** What the section does: each a call of the bridge in the app, a stand-in in a story. */
@@ -35,7 +35,7 @@ export interface AccessActions {
 	remove(id: string): void;
 }
 
-const STATUS = {
+export const ACCESS_STATUS = {
 	off: { text: "off", variant: "secondary" },
 	waiting: { text: "waiting", variant: "default" },
 	unreachable: { text: "cannot reach the service", variant: "destructive" },
@@ -53,19 +53,90 @@ function deviceLine(d: AccessDevice, now: number): string {
 	return d.seen ? `${paired} · last connected ${ago(Date.parse(d.seen), now)}` : `${paired} · never connected`;
 }
 
-/**
- * The section as it is drawn from a state: the page's own state stays in the dialogs (the address
- * being written, the checkbox of the first turn on). `now` is the clock the time left is counted on.
- * `platform` names this computer: "This Mac" on macOS, "This computer" elsewhere.
- */
-export function BrowserAccessView({ state, now, platform, actions }: { state: AccessState; now: number; platform: string; actions: AccessActions }) {
-	const computer = computerWord(platform);
+export function AccessDevicesSection({
+	state,
+	now,
+	actions,
+	title = "Devices",
+}: {
+	state: AccessState;
+	now: number;
+	actions: AccessActions;
+	title?: string;
+}) {
+	return (
+		<Section
+			title={title}
+			data-find="access-devices"
+			flush={state.devices.length > 0}
+			actions={
+				<Button variant="outline" size="sm" data-action="add-device" disabled={state.status === "off"} onClick={actions.add}>
+					<PlusIcon data-icon="inline-start" />
+					Add a device
+				</Button>
+			}
+		>
+			{state.devices.length ? (
+				<ItemGroup className={FLUSH_LIST}>
+					{state.devices.map((d, idx) => (
+						<Fragment key={d.id}>
+							{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+							<SettingsItem
+								variant="default"
+								data-slot="access-device"
+								data-device={d.id}
+								data-connected={d.connected ? (d.connected.path ?? "yes") : "no"}
+								media={<LaptopIcon />}
+								mediaVariant="icon"
+								title={
+									<>
+										<span className="min-w-0 wrap-anywhere">{d.name}</span>
+										{d.connected ? <Badge>connected now</Badge> : null}
+									</>
+								}
+								description={deviceLine(d, now)}
+								actions={
+									<ConfirmButton
+										label="Remove"
+										action="remove"
+										title={`Remove ${d.name}?`}
+										description="This disconnects the device right away. You'll need to pair it again before it can reconnect."
+										confirmLabel="Remove"
+										confirmAction="confirm"
+										onConfirm={() => actions.remove(d.id)}
+									/>
+								}
+							/>
+						</Fragment>
+					))}
+				</ItemGroup>
+			) : (
+				<Empty className="border-0 py-6">
+					<EmptyHeader>
+						<EmptyMedia variant="icon"><LaptopIcon /></EmptyMedia>
+						<EmptyTitle>No paired devices</EmptyTitle>
+						<EmptyDescription>Pair a phone or browser by scanning a QR code or opening a pairing link so it can connect here.</EmptyDescription>
+					</EmptyHeader>
+				</Empty>
+			)}
+		</Section>
+	);
+}
+
+export function AccessAdvancedFields({
+	state,
+	computer,
+	actions,
+	onError,
+}: {
+	state: AccessState;
+	computer: string;
+	actions: AccessActions;
+	onError?: (msg: string | undefined) => void;
+}) {
 	const field = useId();
 	const [service, setService] = useState(state.service);
 	const [serviceError, setServiceError] = useState<string>();
-	const [turningOn, setTurningOn] = useState(false);
-	const [login, setLogin] = useState(true);
-	const [error, setError] = useState<string>();
 	useEffect(() => setService(state.service), [state.service]);
 	// The relay's fields: the address and user name as kept; the password field always starts empty, and says when one is kept.
 	const [relay, setRelay] = useState({ address: state.relay?.address ?? "", username: state.relay?.username ?? "", password: "" });
@@ -86,13 +157,6 @@ export function BrowserAccessView({ state, now, platform, actions }: { state: Ac
 	};
 	const check = state.relay?.check;
 	const savedRelay = relayMoved && state.relay?.address ? `Saved relay (${state.relay.address}): ` : "";
-
-	const status = STATUS[state.status];
-	/** A change from a switch or a dialog; what went wrong is said under the switch. */
-	const change = (what: AccessChange) => void actions.set(what).then(() => setError(undefined), (e: unknown) => setError(errText(e)));
-	// "Open Pine at login" is offered when access is turned on the first time: no device yet, and the app not opened at login.
-	const first = state.devices.length === 0 && !state.openAtLogin;
-	const turn = (on: boolean) => (on && first ? (setLogin(true), setTurningOn(true)) : change({ enabled: on }));
 	const saveService = async () => {
 		setServiceError(undefined);
 		try {
@@ -101,6 +165,125 @@ export function BrowserAccessView({ state, now, platform, actions }: { state: Ac
 			setServiceError(errText(e));
 		}
 	};
+	const change = (what: AccessChange) => void actions.set(what).then(() => onError?.(undefined), (e: unknown) => onError?.(errText(e)));
+
+	return (
+		<>
+			<Field data-setting="access-service" data-invalid={serviceError ? true : undefined}>
+				<FieldLabel htmlFor={`${field}-service`}>Browser access service address</FieldLabel>
+				<InputGroup>
+					<InputGroupInput id={`${field}-service`} className="font-mono" placeholder="https://" value={service} aria-invalid={serviceError ? true : undefined} onChange={(e) => setService(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void saveService()} />
+					<InputGroupAddon align="inline-end">
+						<InputGroupButton variant="outline" data-action="save" disabled={service.trim() === state.service} onClick={() => void saveService()}>Save</InputGroupButton>
+					</InputGroupAddon>
+				</InputGroup>
+				<FieldDescription>The web address where browsers open Pine and find this {computer}. If you change it, you'll need to pair your existing devices again.</FieldDescription>
+				{serviceError ? <FieldError>{serviceError}</FieldError> : null}
+			</Field>
+
+			<FieldSet data-setting="access-relay">
+				<FieldLegend variant="label">Relay server (TURN)</FieldLegend>
+				<FieldDescription>A backup server (TURN relay) that passes your encrypted connection along when strict Wi-Fi or mobile networks block a direct link. Leave this blank if you don't have one.</FieldDescription>
+				<FieldGroup className="gap-3">
+					<Field data-invalid={relayError ? true : undefined}>
+						<FieldLabel htmlFor={`${field}-relay`}>Address</FieldLabel>
+						<Input id={`${field}-relay`} data-slot="relay-address" className="font-mono" placeholder="turn:relay.example.com:3478" autoComplete="off" spellCheck={false} value={relay.address} aria-invalid={relayError ? true : undefined} onChange={(e) => setRelay({ ...relay, address: e.target.value })} />
+					</Field>
+					<div className="grid grid-cols-1 gap-3 @lg/settings:grid-cols-2">
+						<Field>
+							<FieldLabel htmlFor={`${field}-relay-user`}>User name</FieldLabel>
+							<Input id={`${field}-relay-user`} data-slot="relay-username" autoComplete="off" spellCheck={false} value={relay.username} onChange={(e) => setRelay({ ...relay, username: e.target.value })} />
+						</Field>
+						<Field>
+							<FieldLabel htmlFor={`${field}-relay-password`}>Password</FieldLabel>
+							<Input id={`${field}-relay-password`} data-slot="relay-password" data-kept={!state.relay?.password ? "no" : needsPassword ? "other" : "yes"} type="password" autoComplete="new-password" placeholder={state.relay?.password && !needsPassword ? "Saved. Type a new one to change it" : undefined} aria-describedby={needsPassword ? `${field}-relay-hint` : undefined} value={relay.password} onChange={(e) => setRelay({ ...relay, password: e.target.value })} onKeyDown={(e) => e.key === "Enter" && relayChanged && void saveRelay()} />
+							{needsPassword ? <FieldDescription id={`${field}-relay-hint`}>The saved password was for another address or user name. Enter it again.</FieldDescription> : null}
+						</Field>
+					</div>
+					{/* Save, and beside it how the relay was tried: a failed try is said as an error, like a refused save. */}
+					<Field orientation="horizontal" className="wrap-anywhere">
+						<Button variant="outline" data-action="save" disabled={!relayChanged} onClick={() => void saveRelay()}>Save</Button>
+						{relayError ? <FieldError>{relayError}</FieldError> : check?.result === "failed" ? <FieldError data-slot="relay-check" data-result={check.result} data-why={check.why}>{savedRelay}{check.message}</FieldError> : check ? <FieldDescription data-slot="relay-check" data-result={check.result}>{savedRelay}{check.message}</FieldDescription> : null}
+					</Field>
+				</FieldGroup>
+			</FieldSet>
+
+			{/*
+			  Last, as a stock choice card (a FieldLabel around its Field): what opens this computer to more than the
+			  owner's own service. Marked as the mode where nothing asks is (a destructive badge); the card's own
+			  checked state shows it on.
+			*/}
+			<FieldLabel htmlFor={`${field}-test`}>
+				<Field orientation="horizontal" data-setting="access-test-services">
+					<FieldContent>
+						<FieldTitle>
+							Test services
+							<Badge variant="destructive" className="h-4">sensitive</Badge>
+						</FieldTitle>
+						<FieldDescription>Lets unreleased preview builds of Pine's web app pair through their own test servers instead of your normal service. Anyone who submits a code change can publish a preview, so turn this on only while testing.</FieldDescription>
+					</FieldContent>
+					<Switch id={`${field}-test`} data-slot="access-test-services" checked={state.testServices === true} onCheckedChange={(testServices) => change({ testServices })} />
+				</Field>
+			</FieldLabel>
+		</>
+	);
+}
+
+export function AccessTurnOnDialog({
+	open,
+	onOpenChange,
+	computer,
+	onConfirm,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	computer: string;
+	onConfirm: (openAtLogin: boolean) => void;
+}) {
+	const field = useId();
+	const [login, setLogin] = useState(true);
+	useEffect(() => {
+		if (open) setLogin(true);
+	}, [open]);
+	return (
+		<AlertDialog open={open} onOpenChange={onOpenChange}>
+			<AlertDialogContent>
+				<div data-slot="access-turn-on" className="contents">
+					<AlertDialogHeader>
+						<AlertDialogTitle>Turn on browser access?</AlertDialogTitle>
+						<AlertDialogDescription>This {computer} will stay ready at the connection service so your paired browsers and phones can connect while Pine is open.</AlertDialogDescription>
+					</AlertDialogHeader>
+					<Field orientation="horizontal">
+						<Checkbox id={`${field}-login-first`} checked={login} onCheckedChange={setLogin} />
+						<FieldLabel htmlFor={`${field}-login-first`}>Open Pine at login</FieldLabel>
+					</Field>
+					<AlertDialogFooter>
+						<AlertDialogCancel>Cancel</AlertDialogCancel>
+						<AlertDialogPrimitive.Close render={<AlertDialogAction data-action="confirm" />} onClick={() => onConfirm(login)}>Turn on</AlertDialogPrimitive.Close>
+					</AlertDialogFooter>
+				</div>
+			</AlertDialogContent>
+		</AlertDialog>
+	);
+}
+
+/**
+ * The section as it is drawn from a state: the page's own state stays in the dialogs (the address
+ * being written, the checkbox of the first turn on). `now` is the clock the time left is counted on.
+ * `platform` names this computer: "This Mac" on macOS, "This computer" elsewhere.
+ */
+export function BrowserAccessView({ state, now, platform, actions }: { state: AccessState; now: number; platform: string; actions: AccessActions }) {
+	const computer = computerWord(platform);
+	const field = useId();
+	const [turningOn, setTurningOn] = useState(false);
+	const [error, setError] = useState<string>();
+
+	const status = ACCESS_STATUS[state.status];
+	/** A change from a switch or a dialog; what went wrong is said under the switch. */
+	const change = (what: AccessChange) => void actions.set(what).then(() => setError(undefined), (e: unknown) => setError(errText(e)));
+	// "Open Pine at login" is offered when access is turned on the first time: no device yet, and the app not opened at login.
+	const first = state.devices.length === 0 && !state.openAtLogin;
+	const turn = (on: boolean) => (on && first ? setTurningOn(true) : change({ enabled: on }));
 
 	const s = useModel(store);
 	const find = s.settingsFind?.find;
@@ -157,46 +340,7 @@ export function BrowserAccessView({ state, now, platform, actions }: { state: Ac
 				</SettingsRows>
 			</Section>
 
-			<Section
-				title="Devices"
-				data-find="access-devices"
-				flush={state.devices.length > 0}
-				actions={<Button variant="outline" size="sm" data-action="add-device" disabled={state.status === "off"} onClick={actions.add}><PlusIcon data-icon="inline-start" />Add a device</Button>}
-			>
-				{state.devices.length ? (
-					<ItemGroup className={FLUSH_LIST}>
-						{state.devices.map((d, idx) => (
-							<Fragment key={d.id}>
-								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
-								<Item variant="default" size="sm" className="rounded-none border-0 px-4 py-3.5" data-slot="access-device" data-device={d.id} data-connected={d.connected ? (d.connected.path ?? "yes") : "no"}>
-									<ItemMedia variant="icon"><LaptopIcon /></ItemMedia>
-									<ItemContent className="min-w-0">
-										{/* `flex` again after `line-clamp-none`, which sets `display: block`: the badge keeps its gap, and goes under a long name. */}
-										<ItemTitle className="line-clamp-none flex w-full min-w-0 flex-wrap">
-											<span className="min-w-0 wrap-anywhere">{d.name}</span>
-											{d.connected ? <Badge>connected now</Badge> : null}
-										</ItemTitle>
-										<ItemDescription className="line-clamp-none">{deviceLine(d, now)}</ItemDescription>
-									</ItemContent>
-									<ItemActions>
-										<ConfirmButton
-											label="Remove"
-											action="remove"
-											title={`Remove ${d.name}?`}
-											description="This disconnects the device right away. You'll need to pair it again before it can reconnect."
-											confirmLabel="Remove"
-											confirmAction="confirm"
-											onConfirm={() => actions.remove(d.id)}
-										/>
-									</ItemActions>
-								</Item>
-							</Fragment>
-						))}
-					</ItemGroup>
-				) : (
-					<Empty className="border-0 py-6"><EmptyHeader><EmptyMedia variant="icon"><LaptopIcon /></EmptyMedia><EmptyTitle>No paired devices</EmptyTitle><EmptyDescription>Pair a phone or browser by scanning a QR code or opening a pairing link so it can connect here.</EmptyDescription></EmptyHeader></Empty>
-				)}
-			</Section>
+			<AccessDevicesSection state={state} now={now} actions={actions} />
 
 			<Disclosure
 				title="Advanced network & testing"
@@ -205,85 +349,16 @@ export function BrowserAccessView({ state, now, platform, actions }: { state: Ac
 				openWhen={openAdvanced}
 			>
 				<SettingsRows>
-					<Field data-setting="access-service" data-invalid={serviceError ? true : undefined}>
-						<FieldLabel htmlFor={`${field}-service`}>Service address</FieldLabel>
-						<InputGroup>
-							<InputGroupInput id={`${field}-service`} className="font-mono" placeholder="https://" value={service} aria-invalid={serviceError ? true : undefined} onChange={(e) => setService(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void saveService()} />
-							<InputGroupAddon align="inline-end">
-								<InputGroupButton variant="outline" data-action="save" disabled={service.trim() === state.service} onClick={() => void saveService()}>Save</InputGroupButton>
-							</InputGroupAddon>
-						</InputGroup>
-						<FieldDescription>The web address where browsers open Pine and find this {computer}. If you change it, you'll need to pair your existing devices again.</FieldDescription>
-						{serviceError ? <FieldError>{serviceError}</FieldError> : null}
-					</Field>
-
-					<FieldSet data-setting="access-relay">
-						<FieldLegend variant="label">Relay server (TURN)</FieldLegend>
-						<FieldDescription>A backup server (TURN relay) that passes your encrypted connection along when strict Wi-Fi or mobile networks block a direct link. Leave this blank if you don't have one.</FieldDescription>
-						<FieldGroup className="gap-3">
-							<Field data-invalid={relayError ? true : undefined}>
-								<FieldLabel htmlFor={`${field}-relay`}>Address</FieldLabel>
-								<Input id={`${field}-relay`} data-slot="relay-address" className="font-mono" placeholder="turn:relay.example.com:3478" autoComplete="off" spellCheck={false} value={relay.address} aria-invalid={relayError ? true : undefined} onChange={(e) => setRelay({ ...relay, address: e.target.value })} />
-							</Field>
-							<div className="grid grid-cols-1 gap-3 @lg/settings:grid-cols-2">
-								<Field>
-									<FieldLabel htmlFor={`${field}-relay-user`}>User name</FieldLabel>
-									<Input id={`${field}-relay-user`} data-slot="relay-username" autoComplete="off" spellCheck={false} value={relay.username} onChange={(e) => setRelay({ ...relay, username: e.target.value })} />
-								</Field>
-								<Field>
-									<FieldLabel htmlFor={`${field}-relay-password`}>Password</FieldLabel>
-									<Input id={`${field}-relay-password`} data-slot="relay-password" data-kept={!state.relay?.password ? "no" : needsPassword ? "other" : "yes"} type="password" autoComplete="new-password" placeholder={state.relay?.password && !needsPassword ? "Saved. Type a new one to change it" : undefined} aria-describedby={needsPassword ? `${field}-relay-hint` : undefined} value={relay.password} onChange={(e) => setRelay({ ...relay, password: e.target.value })} onKeyDown={(e) => e.key === "Enter" && relayChanged && void saveRelay()} />
-									{needsPassword ? <FieldDescription id={`${field}-relay-hint`}>The saved password was for another address or user name. Enter it again.</FieldDescription> : null}
-								</Field>
-							</div>
-							{/* Save, and beside it how the relay was tried: a failed try is said as an error, like a refused save. */}
-							<Field orientation="horizontal" className="wrap-anywhere">
-								<Button variant="outline" data-action="save" disabled={!relayChanged} onClick={() => void saveRelay()}>Save</Button>
-								{relayError ? <FieldError>{relayError}</FieldError> : check?.result === "failed" ? <FieldError data-slot="relay-check" data-result={check.result} data-why={check.why}>{savedRelay}{check.message}</FieldError> : check ? <FieldDescription data-slot="relay-check" data-result={check.result}>{savedRelay}{check.message}</FieldDescription> : null}
-							</Field>
-						</FieldGroup>
-					</FieldSet>
-
-					{/*
-					  Last, as a stock choice card (a FieldLabel around its Field): what opens this computer to more than the
-					  owner's own service. Marked as the mode where nothing asks is (a destructive badge); the card's own
-					  checked state shows it on.
-					*/}
-					<FieldLabel htmlFor={`${field}-test`}>
-						<Field orientation="horizontal" data-setting="access-test-services">
-							<FieldContent>
-								<FieldTitle>
-									Test services
-									<Badge variant="destructive" className="h-4">sensitive</Badge>
-								</FieldTitle>
-								<FieldDescription>Lets unreleased preview builds of Pine's web app pair through their own test servers instead of your normal service. Anyone who submits a code change can publish a preview, so turn this on only while testing.</FieldDescription>
-							</FieldContent>
-							<Switch id={`${field}-test`} data-slot="access-test-services" checked={state.testServices === true} onCheckedChange={(testServices) => change({ testServices })} />
-						</Field>
-					</FieldLabel>
+					<AccessAdvancedFields state={state} computer={computer} actions={actions} onError={setError} />
 				</SettingsRows>
 			</Disclosure>
 
-			{/* Turned on the first time: open at login is offered, checked. */}
-			<AlertDialog open={turningOn} onOpenChange={setTurningOn}>
-				<AlertDialogContent>
-					<div data-slot="access-turn-on" className="contents">
-						<AlertDialogHeader>
-							<AlertDialogTitle>Turn on browser access?</AlertDialogTitle>
-							<AlertDialogDescription>This {computer} will stay ready at the connection service so your paired browsers and phones can connect while Pine is open.</AlertDialogDescription>
-						</AlertDialogHeader>
-						<Field orientation="horizontal">
-							<Checkbox id={`${field}-login-first`} checked={login} onCheckedChange={setLogin} />
-							<FieldLabel htmlFor={`${field}-login-first`}>Open Pine at login</FieldLabel>
-						</Field>
-						<AlertDialogFooter>
-							<AlertDialogCancel>Cancel</AlertDialogCancel>
-							<AlertDialogPrimitive.Close render={<AlertDialogAction data-action="confirm" />} onClick={() => change({ enabled: true, openAtLogin: login })}>Turn on</AlertDialogPrimitive.Close>
-						</AlertDialogFooter>
-					</div>
-				</AlertDialogContent>
-			</AlertDialog>
-
+			<AccessTurnOnDialog
+				open={turningOn}
+				onOpenChange={setTurningOn}
+				computer={computer}
+				onConfirm={(openAtLogin) => change({ enabled: true, openAtLogin })}
+			/>
 		</>
 	);
 }
@@ -321,14 +396,11 @@ export function BrowserAccessFailed({ error }: { error: string }) {
 	);
 }
 
-/** The section in the app: the state from the bridge, told again on every change; the calls made through it. */
-export function BrowserAccess() {
+export function useBrowserAccess(on: boolean): { state?: AccessState; loadError?: string; now: number; actions: AccessActions } {
 	const [loadError, setLoadError] = useState<string>();
-	const [state, answered] = useAccessState({ failed: (e) => setLoadError(errText(e)) });
+	const [state, answered] = useAccessState({ on, failed: (e) => setLoadError(errText(e)) });
 	const [now, setNow] = useState(Date.now);
-	useInterval(() => setNow(Date.now()), state?.devices.length ? 1000 : null);
-
-	if (!state) return loadError ? <BrowserAccessFailed error={loadError} /> : <BrowserAccessSkeleton />;
+	useInterval(() => setNow(Date.now()), on && state?.devices.length ? 1000 : null);
 	const actions: AccessActions = {
 		async set(change) {
 			await answered(bridge.setAccess!(change));
@@ -336,5 +408,12 @@ export function BrowserAccess() {
 		add: () => void store.addDevice(),
 		remove: (id) => void store.attempt(() => bridge.removeDevice!(id)),
 	};
+	return { state, loadError, now, actions };
+}
+
+/** The section in the app: the state from the bridge, told again on every change; the calls made through it. */
+export function BrowserAccess() {
+	const { state, loadError, now, actions } = useBrowserAccess(true);
+	if (!state) return loadError ? <BrowserAccessFailed error={loadError} /> : <BrowserAccessSkeleton />;
 	return <BrowserAccessView state={state} now={now} platform={store.platform} actions={actions} />;
 }

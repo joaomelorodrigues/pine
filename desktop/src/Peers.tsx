@@ -33,6 +33,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { QrCode } from "@/components/qr-code";
 import { toast } from "@/components/ui/toast";
 import { api, type NearbyPeer, type PeerApproval, type PeerInvite, type PeerSummary, type PeerTrust } from "./api.ts";
+import { isLocalHome, isPaired } from "./machines.ts";
 import { store, useModel } from "./model.ts";
 import { CONTROL, Control, DialogFields, Disclosure, FLUSH_LIST, PICKER, Page, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
 import { errText } from "./text.ts";
@@ -50,6 +51,22 @@ const APPROVAL_ITEMS: Record<PeerApproval, string> = {
 function ttlLeft(expiresAt: number, now: number): string {
 	const s = Math.max(0, Math.ceil((expiresAt - now) / 1000));
 	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** Derive a valid unique peer alias (`[a-z0-9-]`) from an SSH host or machine display name. */
+export function peerAliasFromHost(host: string, displayName?: string, existing?: Iterable<string>): string {
+	const raw = (displayName && displayName !== host ? displayName : host)
+		.replace(/^[^@]+@/, "")
+		.replace(/:\d+$/, "")
+		.replace(/\.local$/i, "");
+	const base = raw.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "peer";
+	const taken = new Set(existing ?? []);
+	if (!taken.has(base)) return base;
+	for (let i = 2; i < 100; i++) {
+		const candidate = `${base.slice(0, 25)}-${i}`;
+		if (!taken.has(candidate)) return candidate;
+	}
+	return base;
 }
 
 export function PeersPage() {
@@ -316,7 +333,7 @@ export function PeersPage() {
 	);
 }
 
-function PendingInvitesList({ invites, onRevoke }: { invites: PeerInvite[]; onRevoke: (id: string) => Promise<void> }) {
+export function PendingInvitesList({ invites, onRevoke }: { invites: PeerInvite[]; onRevoke: (id: string) => Promise<void> }) {
 	const [now, setNow] = useState(() => Date.now());
 	useInterval(() => setNow(Date.now()), 1000);
 	return (
@@ -351,13 +368,14 @@ function PendingInvitesList({ invites, onRevoke }: { invites: PeerInvite[]; onRe
 	);
 }
 
-function PeerDetailView({
+export function PeerDetailView({
 	peer,
 	localAgents,
 	onBack,
 	onChanged,
 	onRemoved,
 	onOpenChat,
+	backLabel = "Pair",
 }: {
 	peer: PeerSummary;
 	localAgents: string[];
@@ -365,6 +383,7 @@ function PeerDetailView({
 	onChanged: (nextName?: string) => void;
 	onRemoved: () => void;
 	onOpenChat: (agentId: string) => void;
+	backLabel?: string;
 }) {
 	const [alias, setAlias] = useState(peer.name);
 	const [trust, setTrust] = useState<PeerTrust>(peer.trust);
@@ -451,7 +470,7 @@ function PeerDetailView({
 
 	return (
 		<Page
-			back={{ label: "Peers", onClick: onBack }}
+			back={{ label: backLabel, onClick: onBack }}
 			title={
 				<span className="flex items-center gap-2">
 					<span className="relative flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
@@ -662,7 +681,7 @@ function PeerDetailView({
 	);
 }
 
-function InvitePeerDialog({
+export function InvitePeerDialog({
 	open,
 	onOpenChange,
 	localAgents,
@@ -844,7 +863,7 @@ function InvitePeerDialog({
 	);
 }
 
-function AddPeerDialog({
+export function AddPeerDialog({
 	open,
 	onOpenChange,
 	localAgents,
@@ -855,16 +874,23 @@ function AddPeerDialog({
 	localAgents: string[];
 	onAdded: (peer: PeerSummary) => void;
 }) {
+	const s = useModel(store);
 	const [tab, setTab] = useState("link");
 	const [link, setLink] = useState("");
 	const [alias, setAlias] = useState("");
 	const [sshHost, setSshHost] = useState("");
 	const [sshName, setSshName] = useState("");
 	const [sshTrust, setSshTrust] = useState<PeerTrust>("owner");
-	const [nearby, setNearby] = useState<NearbyPeer[]>([]);
+	const [polledNearby, setPolledNearby] = useState<NearbyPeer[]>([]);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const field = useId();
+
+	const liveNearby = s.peersStatus?.nearby ?? [];
+	const nearby = liveNearby.length ? liveNearby : polledNearby;
+	const pairedSshHosts = new Set((s.peersStatus?.peers ?? []).map((p) => p.sshHost).filter(Boolean));
+	const pairedNames = (s.peersStatus?.peers ?? []).map((p) => p.name);
+	const savedSshHosts = s.prefs.hosts.filter((h) => !isLocalHome(h) && !isPaired(h) && !h.startsWith("wsl:") && !pairedSshHosts.has(h));
 
 	useEffect(() => {
 		if (!open) {
@@ -873,7 +899,7 @@ function AddPeerDialog({
 			return;
 		}
 		if (tab === "nearby") {
-			void api.peersNearby().then((r) => setNearby(r.peers)).catch(() => {});
+			void api.peersNearby().then((r) => setPolledNearby(r.peers)).catch(() => {});
 		}
 	}, [open, tab]);
 
@@ -905,15 +931,15 @@ function AddPeerDialog({
 		}
 	};
 
-	const addSsh = async () => {
+	const addSsh = async (host = sshHost.trim(), name = sshName.trim(), trust = sshTrust) => {
 		setBusy(true);
 		setError(undefined);
 		try {
 			const res = await api.peersAdd({
-				name: sshName.trim(),
-				sshHost: sshHost.trim(),
-				trust: sshTrust,
-				agents: sshTrust === "owner" ? ["*"] : [],
+				name,
+				sshHost: host,
+				trust,
+				agents: trust === "owner" ? ["*"] : [],
 			});
 			onAdded(res.peer);
 			onOpenChange(false);
@@ -928,9 +954,9 @@ function AddPeerDialog({
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent className="sm:max-w-md">
 				<DialogHeader>
-					<DialogTitle>Add a peer</DialogTitle>
+					<DialogTitle>Add a Pine</DialogTitle>
 					<DialogDescription>
-						Join with an invite link, pair a Pine on your network, or add a machine over SSH.
+						Join with an invite link, pair a Pine on your network, or connect a machine over SSH.
 					</DialogDescription>
 				</DialogHeader>
 
@@ -969,7 +995,7 @@ function AddPeerDialog({
 						</DialogFields>
 						<DialogFooter>
 							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-							<Button disabled={busy || !link.trim()} onClick={() => void joinByLink()}>Join peer</Button>
+							<Button disabled={busy || !link.trim()} onClick={() => void joinByLink()}>Join Pine</Button>
 						</DialogFooter>
 					</TabsContent>
 
@@ -1002,7 +1028,7 @@ function AddPeerDialog({
 							<Button variant="outline" onClick={() => onOpenChange(false)}>Close</Button>
 							<Button
 								variant="outline"
-								onClick={() => void api.peersNearby().then((r) => setNearby(r.peers)).catch(() => {})}
+								onClick={() => void api.peersNearby().then((r) => (setPolledNearby(r.peers), void s.refreshPeers())).catch(() => {})}
 							>
 								<RefreshCwIcon data-icon="inline-start" />
 								Refresh
@@ -1011,6 +1037,28 @@ function AddPeerDialog({
 					</TabsContent>
 
 					<TabsContent value="ssh" className="flex flex-col gap-4">
+						{savedSshHosts.length ? (
+							<FieldSet>
+								<FieldLegend variant="label">Already in your machines</FieldLegend>
+								<ItemGroup className="gap-2 pt-1">
+									{savedSshHosts.map((h) => {
+										const suggested = peerAliasFromHost(h, s.nameOf(h), pairedNames);
+										return (
+											<SettingsItem
+												key={h}
+												title={s.nameOf(h)}
+												description={s.nameOf(h) !== h ? h : "SSH"}
+												actions={
+													<Button size="sm" disabled={busy} onClick={() => void addSsh(h, suggested, "owner")}>
+														Pair
+													</Button>
+												}
+											/>
+										);
+									})}
+								</ItemGroup>
+							</FieldSet>
+						) : null}
 						<DialogFields>
 							<Field>
 								<FieldLabel htmlFor={`${field}-ssh-name`}>Peer alias</FieldLabel>

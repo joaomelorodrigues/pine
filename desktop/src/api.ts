@@ -1553,6 +1553,7 @@ export interface PeersStatus {
 	hostOnline: boolean;
 	peers: PeerSummary[];
 	invites: PeerInvite[];
+	nearby?: NearbyPeer[];
 	lanPending: PeerLanRequest[];
 	lanPausedUntil: number;
 	remoteAgents: RemoteTargetEntry[];

@@ -495,7 +495,7 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 			{/* Back to the list of machines, the one in use kept: only a bridge with no local machine offers it (the web client's). */}
 			<DropdownMenuGroup>
 				{s.canDisconnect ? <DropdownMenuItem data-slot="disconnect" onClick={() => void s.disconnect()}><UnplugIcon />Disconnect</DropdownMenuItem> : null}
-				<DropdownMenuItem onClick={() => s.openSettings("environments")}><SettingsIcon />Environments…</DropdownMenuItem>
+				<DropdownMenuItem onClick={() => s.openSettings("pair")}><SettingsIcon />Pair…</DropdownMenuItem>
 			</DropdownMenuGroup>
 		</DropdownMenuContent>
 	);

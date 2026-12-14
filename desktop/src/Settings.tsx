@@ -1,7 +1,7 @@
 // Settings: everything about pine that is otherwise a command in a shell or a sentence to the
 // main agent. Each page asks the daemon what there is and tells it what to change; the daemon
 // checks every change as it checks the main agent's, and nothing here writes a file itself.
-import { AudioLinesIcon, BlocksIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, MonitorSmartphoneIcon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
+import { AudioLinesIcon, BlocksIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -56,8 +56,9 @@ import { type Look, type ThemeEntry } from "./theme.ts";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ModelNotice } from "@/components/model-notice";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
-import { BrowserAccess } from "./BrowserAccess.tsx";
-import { PeersPage } from "./Peers.tsx";
+import { toast } from "@/components/ui/toast";
+import { PairPage } from "./PairPage.tsx";
+import { peerAliasFromHost } from "./Peers.tsx";
 import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, PICKER, Section, SECTION_ACTION, SELECT_ACTION_GRID, SettingsDialog as DialogContent, SettingsItem, SettingsRows, Wrapped } from "./settings-parts.tsx";
 export { SettingsItem } from "./settings-parts.tsx";
 import { subscriber } from "./lenses.ts";
@@ -78,22 +79,20 @@ const SECTION_ICONS: Record<string, LucideIcon> = {
 	events: ZapIcon,
 	safety: ShieldIcon,
 	storage: HardDriveIcon,
-	environments: ServerIcon,
-	access: MonitorSmartphoneIcon,
-	peers: Link2Icon,
+	pair: Link2Icon,
 };
 
 const SECTIONS: Array<{ id: string; label: string; icon: LucideIcon }> = NAV_GROUPS.flatMap((g) => g.sections).map((id) => ({ id, label: LABELS[id], icon: SECTION_ICONS[id] }));
 
 /**
- * Whether Settings > Browser access is offered: only by the desktop app's bridge, which has its calls,
- * and only while the app uses this computer's pine. Browser access is this computer's door: the web client,
- * the mobile apps and another machine's pine have none to show.
+ * Whether Browser access controls are offered inside Settings > Pair: only by the desktop app's
+ * bridge, which has its calls, and only while the app uses this computer's pine. Browser access is
+ * this computer's door: the web client, the mobile apps and another machine's pine have none to show.
  */
 export const offersAccess = (s: { local: boolean; remote?: string; service?: { host?: string } }) => s.local && !s.remote && !s.service?.host && typeof bridge.access === "function";
 
-/** The sections the navigation lists for this state: every one, but Browser access only where it is offered. */
-const offeredSections = (s: { local: boolean; remote?: string; service?: { host?: string } }) => SECTIONS.filter((x) => x.id !== "access" || offersAccess(s));
+/** Every section is always listed in the sidebar navigation. */
+const offeredSections = (_s: { local: boolean; remote?: string; service?: { host?: string } }) => SECTIONS;
 
 /** Remember each page's selected tab between visits, including jumps from search. */
 class SectionTabs extends Model {
@@ -135,14 +134,6 @@ function useSettingsTab(key: string, initial: string, valid: readonly string[], 
 /** True when Settings search is looking for an element matching any of the given substrings. */
 function matchesFind(find: string | undefined, needles: readonly string[]): boolean {
 	return Boolean(find && needles.some((n) => find.includes(n)));
-}
-
-function Access() {
-	return (
-		<Page title="Browser access" lead={`Pair a phone or browser with this ${computerWord(store.platform)} to use Pine remotely.`}>
-			<BrowserAccess />
-		</Page>
-	);
 }
 
 // Every page is made of stock Item, Field, Badge and Alert, written out where they are used. Some
@@ -1614,8 +1605,8 @@ function Agents() {
 							<span>
 								{s.peerAgents.length} remote agent{s.peerAgents.length === 1 ? "" : "s"} reachable via paired peers.
 							</span>
-							<Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => s.openSettings("peers")}>
-								Manage in Peers →
+							<Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => s.openSettings("pair")}>
+								Manage in Pair →
 							</Button>
 						</div>
 					) : null}
@@ -4748,7 +4739,7 @@ export function Breakable({ host }: { host: string }) {
  * The machines whose pine the app can use, their state, and a field to add one: Settings >
  * Environments, and the Gate under a bridge with no local machine, where it is the only way to a pine.
  */
-export function MachineList({ gate = false }: { gate?: boolean }) {
+export function MachineList({ gate = false, section = false }: { gate?: boolean; section?: boolean }) {
 	const s = useModel(store);
 	const [host, setHost] = useState("");
 	const [error, setError] = useState<string>();
@@ -4766,6 +4757,7 @@ export function MachineList({ gate = false }: { gate?: boolean }) {
 	const [distros, setDistros] = useState<string[]>([]);
 	const [installed, setInstalled] = useState<{ distro: string; sandbox: string }>();
 	const [installing, setInstalling] = useState<string>();
+	const [pairingPeer, setPairingPeer] = useState<string>();
 	useEffect(() => {
 		// (A bridge without WSL, or a stand-in, may answer with anything: only a list of names counts.)
 		if (s.local) {
@@ -4816,6 +4808,23 @@ export function MachineList({ gate = false }: { gate?: boolean }) {
 		if (count > 0) return void setForgetting({ host: h, count });
 		return s.forgetMachine(h);
 	};
+	const isSshHost = (h: string | undefined): h is string => Boolean(h && !isLocalHome(h) && !isPaired(h) && !h.startsWith("wsl:"));
+	const pairedPeerFor = (h: string | undefined) => (isSshHost(h) ? s.peersStatus?.peers.find((p) => p.transport === "ssh" && p.sshHost === h) : undefined);
+	const pairSshAsPeer = async (h: string) => {
+		setError(undefined);
+		setPairingPeer(h);
+		try {
+			const existing = (s.peersStatus?.peers ?? []).map((p) => p.name);
+			const alias = peerAliasFromHost(h, s.nameOf(h), existing);
+			const res = await api.peersAdd({ name: alias, sshHost: h, trust: "owner", agents: ["*"] });
+			await s.refreshPeers();
+			toast.add({ title: `Paired ${res.peer.name} as peer`, description: "Its agents are now available in your sidebar." });
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setPairingPeer(undefined);
+		}
+	};
 	/** How the pine of a row is, when it is the one the app uses; nothing is asked of the others. */
 	const status = (h?: string) => {
 		if (state.host !== h) return null;
@@ -4835,44 +4844,55 @@ export function MachineList({ gate = false }: { gate?: boolean }) {
 		) : (
 			<>Pine running on <Breakable host={h} /> over SSH.</>
 		);
-	const row = (h: string | undefined) => (
-		<SettingsItem
-			key={h ?? ""}
-			data-environment={h ?? "local"}
-			media={isLocalHome(h) ? <FolderIcon /> : h?.startsWith("wsl:") ? <TerminalSquareIcon /> : h && !isPaired(h) ? <ServerIcon /> : <LaptopIcon />}
-			mediaVariant="icon"
-			// The text asks for 20rem before it shares its line: where the buttons would leave it less (a phone, the Gate, the four of a machine in error), the Item wraps them onto a line of their own.
-			contentClassName="basis-[min(20rem,85%)]"
-			// A long host (a Tailscale Funnel name and its port) wraps where it breaks naturally, and the badge goes onto the next line: neither spills out of the row. `flex` again after `line-clamp-none`, which sets `display: block`.
-			titleClassName="name line-clamp-none flex w-full min-w-0 flex-wrap"
-			title={<>
+	const row = (h: string | undefined) => {
+		const pairedPeer = pairedPeerFor(h);
+		const canPairAsPeer = s.local && !gate && isSshHost(h) && !pairedPeer;
+		return (
+			<SettingsItem
+				key={h ?? ""}
+				variant={section ? "default" : "outline"}
+				data-environment={h ?? "local"}
+				media={isLocalHome(h) ? <FolderIcon /> : h?.startsWith("wsl:") ? <TerminalSquareIcon /> : h && !isPaired(h) ? <ServerIcon /> : <LaptopIcon />}
+				mediaVariant="icon"
+				// The text asks for 20rem before it shares its line: where the buttons would leave it less (a phone, the Gate, the four of a machine in error), the Item wraps them onto a line of their own.
+				contentClassName="basis-[min(20rem,85%)]"
+				// A long host (a Tailscale Funnel name and its port) wraps where it breaks naturally, and the badge goes onto the next line: neither spills out of the row. `flex` again after `line-clamp-none`, which sets `display: block`.
+				titleClassName="name line-clamp-none flex w-full min-w-0 flex-wrap"
+				title={<>
 					{/* A machine with a name (a local home, a paired computer, one the owner renamed) is shown by it; user@host without one as written, in mono. */}
 					<span className={cn("min-w-0 wrap-anywhere", h && !isLocalHome(h) && !isPaired(h) && !h.startsWith("wsl:") && !s.prefs.names?.[h] && "font-mono")}>{h?.startsWith("wsl:") ? `${h.slice(4)} (WSL)` : h ? isLocalHome(h) || isPaired(h) || s.prefs.names?.[h] ? s.nameOf(h) : <Breakable host={h} /> : here}</span>
 					{status(h)}
+					{pairedPeer ? <Badge variant="secondary" data-slot="paired-peer">peer: {pairedPeer.name}</Badge> : null}
 					{h && isLocalHome(h) && state.host !== h && s.isLocalDaemonRunning(h) ? <Badge data-slot="local-running">running</Badge> : null}
 					{h && s.otherWindowsOn(h) > 0 ? <Badge variant="secondary" data-slot="in-another-window">in another window</Badge> : null}
 				</>}
-			description={!gate && state.host === h && state.status === "error" ? state.message : h?.startsWith("wsl:") ? `Pine inside ${h.slice(4)} (a Windows Subsystem for Linux environment on this PC), which gives agents a full sandbox.` : h ? about(h) : "Pine running right on this computer, either one you already started or one this app starts for you."}
-			actions={<>
-				{key && key.host === h ? <Button size="sm" data-slot="trust-host-key" onClick={() => void s.trustHostKey(key)}>Trust this key</Button> : null}
-				{h?.startsWith("wsl:") && state.host === h && state.status === "error" && /is not installed in/.test(state.message ?? "") && bridge.wslInstall ? (
-					<Button data-create="" size="sm" data-slot="wsl-install" disabled={installing === h.slice(4)} onClick={() => void install(h.slice(4))}>
-						{installing === h.slice(4) ? <Pulse label="Installing" data-icon="inline-start" /> : null}Install pine
-					</Button>
-				) : null}
-				{!gate && state.host === h && state.status === "error" ? <Button variant="outline" size="sm" onClick={() => void bridge.retry()}>Try again</Button> : null}
-				{state.host === h ? null : <Button variant="outline" size="sm" onClick={() => void s.useMachine(h)}>Use</Button>}
-				{s.canOpenWindow ? <Button variant="outline" size="sm" data-slot="open-in-new-window" onClick={() => void s.openMachineWindow(h)}>Open in new window</Button> : null}
-				{state.host === h && s.canDisconnect ? <Button variant="outline" size="sm" data-slot="disconnect" onClick={() => void s.disconnect()}>Disconnect</Button> : null}
-				{h && s.canRename ? <Button variant="outline" size="sm" data-slot="rename-machine" onClick={() => void s.renameMachine(h)}>Rename</Button> : null}
-				{/* With no local machine to fall back on, the one in use may go when it is not reached (its host key changed, say). */}
-				{h && (state.host !== h || (!s.local && state.status === "error")) ? <Button variant="ghost" size="sm" data-action="forget" onClick={() => void forget(h)}>Forget</Button> : null}
-			</>}
-		>
+				description={!gate && state.host === h && state.status === "error" ? state.message : h?.startsWith("wsl:") ? `Pine inside ${h.slice(4)} (a Windows Subsystem for Linux environment on this PC), which gives agents a full sandbox.` : h ? about(h) : "Pine running right on this computer, either one you already started or one this app starts for you."}
+				actions={<>
+					{key && key.host === h ? <Button size="sm" data-slot="trust-host-key" onClick={() => void s.trustHostKey(key)}>Trust this key</Button> : null}
+					{h?.startsWith("wsl:") && state.host === h && state.status === "error" && /is not installed in/.test(state.message ?? "") && bridge.wslInstall ? (
+						<Button data-create="" size="sm" data-slot="wsl-install" disabled={installing === h.slice(4)} onClick={() => void install(h.slice(4))}>
+							{installing === h.slice(4) ? <Pulse label="Installing" data-icon="inline-start" /> : null}Install pine
+						</Button>
+					) : null}
+					{!gate && state.host === h && state.status === "error" ? <Button variant="outline" size="sm" onClick={() => void bridge.retry()}>Try again</Button> : null}
+					{canPairAsPeer ? (
+						<Button variant="outline" size="sm" data-slot="pair-as-peer" disabled={pairingPeer === h} onClick={() => void pairSshAsPeer(h)}>
+							{pairingPeer === h ? <Pulse label="Pairing" data-icon="inline-start" /> : null}Pair as peer
+						</Button>
+					) : null}
+					{state.host === h ? null : <Button variant="outline" size="sm" onClick={() => void s.useMachine(h)}>Use</Button>}
+					{s.canOpenWindow ? <Button variant="outline" size="sm" data-slot="open-in-new-window" onClick={() => void s.openMachineWindow(h)}>Open in new window</Button> : null}
+					{state.host === h && s.canDisconnect ? <Button variant="outline" size="sm" data-slot="disconnect" onClick={() => void s.disconnect()}>Disconnect</Button> : null}
+					{h && s.canRename ? <Button variant="outline" size="sm" data-slot="rename-machine" onClick={() => void s.renameMachine(h)}>Rename</Button> : null}
+					{/* With no local machine to fall back on, the one in use may go when it is not reached (its host key changed, say). */}
+					{h && (state.host !== h || (!s.local && state.status === "error")) ? <Button variant="ghost" size="sm" data-action="forget" onClick={() => void forget(h)}>Forget</Button> : null}
+				</>}
+			>
 				{h && reachedThrough(h, s.serviceHost) ? <ItemDescription className="line-clamp-none wrap-anywhere" data-slot="reached-through">{reachedThrough(h, s.serviceHost)}</ItemDescription> : null}
 				{key && key.host === h ? <ItemDescription className="line-clamp-none break-all select-text" data-slot="host-key-fingerprint"><code className="text-xs">{key.fingerprint}</code></ItemDescription> : null}
-		</SettingsItem>
-	);
+			</SettingsItem>
+		);
+	};
 	// Each part is a block of the column it is drawn in, a FieldGroup (Settings > Environments, the Gate): one gap
 	// between any two, which that FieldGroup says. A part with nothing to show is not drawn, so it takes no gap.
 	const rows = [...(s.local ? [undefined] : []), ...s.prefs.hosts];
@@ -4880,7 +4900,27 @@ export function MachineList({ gate = false }: { gate?: boolean }) {
 	const wsl = distros.filter((d) => !s.prefs.hosts.includes(`wsl:${d}`));
 	return (
 		<>
-			{rows.length ? <ItemGroup>{rows.map(row)}</ItemGroup> : null}
+			{rows.length ? (
+				section ? (
+					<Section
+						title="Switch machine"
+						about="Switch this app to manage another computer's Pine directly over SSH or WSL, or pair an SSH machine as a peer to use its agents from here."
+						data-find="pair-machines"
+						flush
+					>
+						<ItemGroup className={FLUSH_LIST}>
+							{rows.map((h, idx) => (
+								<Fragment key={h ?? ""}>
+									{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+									{row(h)}
+								</Fragment>
+							))}
+						</ItemGroup>
+					</Section>
+				) : (
+					<ItemGroup>{rows.map(row)}</ItemGroup>
+				)
+			) : null}
 			{runningLocal.length ? (
 				<FieldSet data-slot="local-daemons">
 					<FieldLegend>Running on this {computerWord(s.platform)}</FieldLegend>
@@ -4952,7 +4992,7 @@ export function MachineList({ gate = false }: { gate?: boolean }) {
 					Pair another computer
 				</Button>
 			) : null}
-			{shown.view === "ssh" ? <FieldSeparator /> : null}
+			{shown.view === "ssh" && !section ? <FieldSeparator /> : null}
 			{shown.view === "ssh" ? (
 				// Where a relay is in play (the web client), it is said under the section's title, plainly, so that nobody forgets it.
 				<Section title="Add a machine" about={s.serviceHost ? <span data-slot="relay-line">{relayLine(s.serviceHost)}</span> : undefined} data-find="add-machine">
@@ -5027,11 +5067,11 @@ function PairHowTo() {
 				// The button and what it does, as one stock Field: the button as wide as the column, its line under it.
 				<Field data-slot="open-app">
 					<Button data-slot="open-pine-here" onClick={() => void store.attempt(() => bridge.openApp!())}><ExternalLinkIcon data-icon="inline-start" />Open Pine on this computer</Button>
-					<FieldDescription>If the Pine app is open on this computer with Browser access turned on, this starts pairing and sends the link straight to your browser.</FieldDescription>
+					<FieldDescription>If the Pine app is open on this computer with Phones &amp; browsers turned on in Settings &gt; Pair, this starts pairing and sends the link straight to your browser.</FieldDescription>
 					{/* A preview of the web client: the app pairs here only with Test services on, which the page cannot know. */}
 					{isTestServiceHost(s.serviceHost) ? (
 						<FieldDescription data-slot="open-app-preview">
-							Turn on Test services in Pine's Browser access settings first.
+							Turn on Test services in Pine's Settings &gt; Pair &gt; Advanced first.
 						</FieldDescription>
 					) : null}
 				</Field>
@@ -5060,15 +5100,14 @@ function PairHowTo() {
 	);
 }
 
-function Environments() {
+function Pair() {
 	const s = useModel(store);
-	const pairing = s.machinesShown.view === "pair";
 	const needs = s.local
 		? [
 				<>The other computer needs Pine installed and set up with <span className="font-mono">pine init</span>.</>,
 				<>SSH must let you sign in without typing a password, using an SSH key in ssh-agent or Tailscale SSH. Connect once from a terminal (<span className="font-mono">ssh</span> and the computer's name) first so your computer trusts it.</>,
 				<>Pine on that computer stays private and never opens a public port. This app connects over SSH and forwards a private local link to it.</>,
-				<>Switching environments leaves both running, so active agents keep working. Any remote Pine started by this app stops when you quit the app.</>,
+				<>Switching machines leaves both running, so active agents keep working. Any remote Pine started by this app stops when you quit the app.</>,
 				<>When using a remote computer, project folders point to files on that computer. The built-in terminal and Run buttons are turned off since they only run on this computer.</>,
 			]
 		: [
@@ -5077,22 +5116,15 @@ function Environments() {
 				<>The first time you connect, Pine shows the computer's fingerprint (a unique ID). Check that it matches the computer, then tap Trust.</>,
 			];
 	return (
-		<Page title="Environments" back={s.machinesShown.back ? { label: "Back to pairing", onClick: () => s.showMachines("pair") } : undefined} lead={s.local ? "Choose which computer runs Pine: this one, or another machine over SSH. You can switch anytime at the bottom of the sidebar." : pairing ? `This ${s.device} connects to Pine running on a paired computer. Switch between paired computers at the bottom of the sidebar.` : "Connect this app to Pine running on another computer over SSH. Switch between machines at the bottom of the sidebar."}>
-			<MachineList />
-			{/* In the pairing view, the list's how-to is all there is to say. */}
-			{!pairing ? (
-				<Disclosure
-					title="Machine requirements"
-					about="What needs to be set up on a remote computer before you connect over SSH."
-					data-find="machine-needs"
-					openWhen={matchesFind(s.settingsFind?.find, ["machine-needs"])}
-				>
-					<ul className="flex list-disc flex-col gap-1.5 ps-5 text-muted-foreground">
-						{needs.map((line, i) => <li key={i}>{line}</li>)}
-					</ul>
-				</Disclosure>
-			) : null}
-		</Page>
+		<PairPage
+			hasAccess={offersAccess(s)}
+			machines={<MachineList section={s.local} />}
+			machineNeeds={
+				<ul className="flex list-disc flex-col gap-1.5 ps-5 text-muted-foreground">
+					{needs.map((line, i) => <li key={i}>{line}</li>)}
+				</ul>
+			}
+		/>
 	);
 }
 
@@ -5234,13 +5266,9 @@ function page(section: string) {
 								? <SafetyPage />
 								: section === "storage"
 									? <StoragePage />
-									: section === "environments"
-										? <Environments />
-										: section === "access"
-											? <Access />
-											: section === "peers"
-												? <PeersPage />
-												: <General />;
+									: section === "pair"
+										? <Pair />
+										: <General />;
 }
 
 function SettingsSearch({ field, query, setQuery, keys, narrow }: { field: React.RefObject<HTMLInputElement | null>; query: string; setQuery: (q: string) => void; keys: (e: React.KeyboardEvent<HTMLInputElement>) => void; narrow?: boolean }) {
@@ -5263,8 +5291,7 @@ export function Settings() {
 	const s = useModel(store);
 	const sections = offeredSections(s);
 	const offered = new Set(sections.map((x) => x.id));
-	// A section chosen while it was offered (Browser access, before the app went to another machine's pine) opens General, which the navigation marks.
-	// Legacy section names open where they live now: App → General, Instructions → Agents, Security/Limits → Safety & Limits, Cleanup → Storage.
+	// Legacy section names open where they live now: App → General, Instructions → Agents, Security/Limits → Safety & Limits, Cleanup → Storage, Environments/Browser access/Peers → Pair.
 	const current = s.settingsSection;
 	const asked =
 		current === "app"
@@ -5275,7 +5302,9 @@ export function Settings() {
 					? "safety"
 					: current === "cleanup"
 						? "storage"
-						: current;
+						: current === "environments" || current === "access" || current === "peers"
+							? "pair"
+							: current;
 	const section = offered.has(asked) ? asked : "general";
 	const [query, setQuery] = useState("");
 	const [visited, setVisited] = useState<string[]>([]);

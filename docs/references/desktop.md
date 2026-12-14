@@ -428,7 +428,7 @@ folder name for another local home, or host name remotely).
 - **Local homes**: Other running `--home` daemons (`pine list`) appear under **Running on this
   Mac/computer**. Switch, open in a new window (`⌘`-click), or **Save** (each concurrent home needs
   a unique `http.port`). Local terminal, Run, and Finder stay active.
-- **SSH / WSL machines**: Add in **Settings > Environments** (`server`, `user@server`, `~/.ssh/config`
+- **SSH / WSL machines**: Add in **Settings > Pair** (`server`, `user@server`, `~/.ssh/config`
   alias; options/spaces/`;` rejected). Uses a single SSH tunnel launching `pine service` (requires
   `ssh-agent` or passwordless SSH, known host key, `pine init` remotely). Remote windows disable
   local terminal, Run, and Finder, and route remote browser `localhost` to that machine. Quitting
@@ -442,7 +442,7 @@ folder name for another local home, or host name remotely).
 Lets phones, tablets, and other browsers connect peer-to-peer to this computer's pine without SSH
 ([web.md](web.md#a-computer-paired-by-qr-code-a-browser-with-no-ssh-to-set-up),
 [mobile.md](mobile.md#pairing-with-a-computer-that-runs-the-pine-app)). Off by default—no network
-contact or discovery runs until enabled in **Settings > Browser access** on a local window.
+contact or discovery runs until enabled in **Settings > Pair** on a local window.
 
 ### Pairing a device
 
@@ -475,7 +475,7 @@ daemon).
 
 ### A relay server of your own, for a phone that cannot connect from mobile data
 
-Configure `Relay server (TURN)` under **Settings > Browser access** when mobile networks block
+Configure `Relay server (TURN)` under **Settings > Pair > Advanced** when mobile networks block
 direct P2P (`turn:host:port` over UDP only—`turns:` and TCP are rejected—plus username/password,
 tested immediately on save; password stored encrypted; direct connections still try first).
 
