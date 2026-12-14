@@ -251,7 +251,9 @@ function DesignPreviewBody({
 			.designBundle(agent, workspace, file)
 			.then((res) => {
 				if (cancelled) return;
-				const inst = instrumentHtml(res.html, { baseFile: res.file, stripScripts: true });
+				const assetPlaceholders: Record<string, string> = {};
+				for (const rel of Object.keys(res.assets)) assetPlaceholders[rel] = `pine-asset://${rel}`;
+				const inst = instrumentHtml(res.html, { baseFile: res.file, assetMap: assetPlaceholders, stripScripts: true });
 				const built: CachedPreviewBundle = {
 					file: res.file,
 					instrumentedHtml: inst.html,
@@ -368,8 +370,8 @@ function DesignPreviewBody({
 	const metaParts = [workspace, file, formatLines(lines)].filter(Boolean).join(" · ");
 
 	return (
-		<div className="flex flex-col">
-			<div className="border-b px-3 py-2">
+		<div className="flex flex-col divide-y divide-border">
+			<div className="px-3 py-2">
 				<div className="truncate text-xs font-medium text-foreground">{title}</div>
 				<div className="mt-0.5 truncate text-[11px] text-muted-foreground">{metaParts || description}</div>
 			</div>
@@ -433,12 +435,12 @@ function DesignPreviewBody({
 			) : null}
 
 			{note ? (
-				<div className="border-t px-3 py-2 text-xs leading-snug text-foreground">
+				<div className="px-3 py-2 text-xs leading-snug text-foreground">
 					<p className="line-clamp-4 whitespace-pre-wrap">{note}</p>
 				</div>
 			) : null}
 
-			<div className="flex items-center justify-between gap-2 border-t px-3 py-1.5 text-[11px] text-muted-foreground">
+			<div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] text-muted-foreground">
 				<span className="truncate">
 					{isHtml && bundle
 						? `${bundle.width}×${bundle.height} · Live preview`
