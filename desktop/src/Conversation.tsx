@@ -7,7 +7,7 @@ import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, 
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
-import { onMediaContextMenu } from "./media-menu.ts";
+import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
 import { EventRow } from "@/components/event-row";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -1040,33 +1040,41 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
 			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
 			const touches = item.designTouches;
+			const where = { agent: item.agent, session: tab.kind === "chat" ? tab.session : undefined };
 			return (
 				<Message data-item="answer" data-quote-task={item.task} data-quote-part="answer">
 					<MessageContent>
-						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: tab.kind === "chat" ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
+						<Markdown text={item.text} live={item.live} where={{ ...where, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
 						{touches?.length ? (
 							<AttachmentGroup
 								className="mt-2 flex-wrap overflow-x-visible mask-none"
 								aria-label="Design mockups touched in this reply"
 							>
-								{touches.map((touch: DesignTouch, i: number) => (
-									<DesignChip
-										key={`${touch.workspace}:${touch.file ?? ""}:${touch.kind}:${i}`}
-										agent={item.agent}
-										{...designTouchChipProps(touch, { processing: item.live })}
-										onOpen={chat && touch.kind !== "exported"
-											? () => store.focusDesignTarget(tab, {
-												workspace: touch.workspace,
-												file: touch.file,
-												kind: touch.kind,
-												nodeId: touch.nodeId,
-												selector: touch.selector,
-												lines: touch.lines,
-											})
-											: undefined}
-										onExportNotice={(msg, tone) => store.flash(msg, tone, tone === "good" ? 2200 : 4000)}
-									/>
-								))}
+								{touches.map((touch: DesignTouch, i: number) => {
+									const exportSrc =
+										touch.kind === "exported" && touch.frameKind === "image" && touch.workspace && touch.file
+											? media.designAsset(item.agent, touch.workspace, touch.file, touch.at)
+											: undefined;
+									return (
+										<DesignChip
+											key={`${touch.workspace}:${touch.file ?? ""}:${touch.kind}:${i}`}
+											agent={item.agent}
+											{...designTouchChipProps(touch, { processing: item.live })}
+											onOpen={chat && touch.kind !== "exported"
+												? () => store.focusDesignTarget(tab, {
+													workspace: touch.workspace,
+													file: touch.file,
+													kind: touch.kind,
+													nodeId: touch.nodeId,
+													selector: touch.selector,
+													lines: touch.lines,
+												})
+												: undefined}
+											lightbox={exportSrc ? { ...lightboxActions(exportSrc, where), onContextMenu: onMediaContextMenu("image", exportSrc) } : undefined}
+											onExportNotice={(msg, tone) => store.flash(msg, tone, tone === "good" ? 2200 : 4000)}
+										/>
+									);
+								})}
 							</AttachmentGroup>
 						) : null}
 						{hasActions ? (

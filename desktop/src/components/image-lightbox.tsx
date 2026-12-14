@@ -192,8 +192,9 @@ function compareDomOrder(a: RegisteredSlide, b: RegisteredSlide): number {
 }
 
 /**
- * Collects every mounted `ImageLightboxAttachment` and `ImageLightboxTrigger` inside a conversation
- * into a single continuous slideshow ordered by DOM position, with zero re-renders while the dialog is closed.
+ * Collects every mounted lightbox trigger (`ImageLightboxAttachment`, `ImageLightboxTrigger`,
+ * exported image `DesignChip`, etc.) inside a conversation into a single continuous slideshow
+ * ordered by DOM position, with zero re-renders while the dialog is closed.
  */
 export function LightboxGalleryProvider({ children }: { children: ReactNode }) {
 	const recordsRef = useRef<Map<string, RegisteredSlide>>(new Map());
@@ -1591,26 +1592,26 @@ export function LightboxDialog({
 	);
 }
 
-/** Shared registration hook for triggers mounted inside a `LightboxGalleryProvider`. */
-function useGalleryRegistration(
+/** Shared registration hook for triggers mounted inside a `LightboxGalleryProvider`. Pass `null` to skip registration. */
+export function useGalleryRegistration(
 	elementRef: React.RefObject<HTMLElement | null>,
-	entry: LightboxSlideEntry,
+	entry: LightboxSlideEntry | null,
 ): { gallery: GalleryContextValue | null; id: string } {
 	const gallery = useContext(LightboxGalleryContext);
 	const groupId = useContext(LightboxGroupContext);
 	const id = useId();
-	const entryRef = useRef<LightboxSlideEntry>(entry);
-	entryRef.current = groupId && !entry.groupId ? { ...entry, groupId } : entry;
+	const entryRef = useRef<LightboxSlideEntry | null>(null);
+	entryRef.current = entry ? (groupId && !entry.groupId ? { ...entry, groupId } : entry) : null;
 
 	useLayoutEffect(() => {
-		if (!gallery) return;
+		if (!gallery || !entryRef.current) return;
 		gallery.register(id, {
 			id,
 			element: () => elementRef.current,
 			entry: entryRef.current,
 		});
 		return () => gallery.unregister(id);
-	}, [gallery, id, elementRef, entry.src, entry.alt, entry.title, entry.surface, entry.groupId, groupId, entry.onContextMenu, entry.resolveSourceBlob, entry.onCopy, entry.onShare, entry.onShareMany, entry.onAttach, entry.onAttachMany]);
+	}, [gallery, id, elementRef, entry?.src, entry?.alt, entry?.title, entry?.surface, entry?.groupId, groupId, entry?.onContextMenu, entry?.resolveSourceBlob, entry?.onCopy, entry?.onShare, entry?.onShareMany, entry?.onAttach, entry?.onAttachMany]);
 
 	return { gallery, id };
 }
