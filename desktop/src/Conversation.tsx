@@ -47,7 +47,7 @@ import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/co
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
-import { type AgentDetail, type AskedQuestion, media, type TranscriptEntry } from "./api.ts";
+import { api, type AgentDetail, type AskedQuestion, bytesOf, media, type TranscriptEntry } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { Composer } from "./Composer.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
@@ -1005,12 +1005,12 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 										? undefined
 										: isExportFile && touch.file
 											? () => {
-												const name = touch.file!.split("/").pop() || touch.label || "export";
-												const url = media.designAsset(item.agent, touch.workspace, touch.file!);
-												void fetch(url)
-													.then(async (res) => {
-														if (!res.ok) throw new Error(`HTTP ${res.status}`);
-														const blob = await res.blob();
+												const fallbackName = touch.file!.split("/").pop() || touch.label || "export";
+												void api
+													.designAssetFile(item.agent, touch.workspace, touch.file!)
+													.then((res) => {
+														const name = res.name || fallbackName;
+														const blob = new Blob([bytesOf(res.base64)], { type: res.mime || "application/octet-stream" });
 														const blobUrl = URL.createObjectURL(blob);
 														try {
 															const a = document.createElement("a");
@@ -1022,7 +1022,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 														}
 														store.flash(`Downloaded ${name}`, "good", 2200);
 													})
-													.catch(() => store.flash(`Could not download ${name}`, "bad", 4000));
+													.catch(() => store.flash(`Could not download ${fallbackName}`, "bad", 4000));
 											}
 											: () => store.focusDesignTarget(tab, {
 												workspace: touch.workspace,

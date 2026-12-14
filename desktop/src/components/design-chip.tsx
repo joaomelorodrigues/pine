@@ -26,7 +26,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { api, media } from "../api.ts";
+import { api, bytesOf, media } from "../api.ts";
 
 export type DesignChipVariant = "artboard" | "zone" | "pin" | "shared" | "export" | "selection";
 
@@ -517,12 +517,24 @@ export function DesignChip({
 			onOpen(e);
 			return;
 		}
-		if (exportUrl && file) {
+		if (variant === "export" && workspace && file && !missing) {
 			e.preventDefault();
-			const a = document.createElement("a");
-			a.href = exportUrl;
-			a.download = basenameOf(file) || title;
-			a.click();
+			const fallbackName = basenameOf(file) || title;
+			void api
+				.designAssetFile(agent, workspace, file)
+				.then((res) => {
+					const blob = new Blob([bytesOf(res.base64)], { type: res.mime || "application/octet-stream" });
+					const url = URL.createObjectURL(blob);
+					try {
+						const a = document.createElement("a");
+						a.href = url;
+						a.download = res.name || fallbackName;
+						a.click();
+					} finally {
+						setTimeout(() => URL.revokeObjectURL(url), 1000);
+					}
+				})
+				.catch(() => {});
 		}
 	};
 

@@ -432,7 +432,16 @@ export class HttpServer {
 								return send(200, exported);
 							}
 							if (parts[3] === "asset") {
-								return sendPicture(readWorkspaceAsset(designsRoot, q.get("workspace") ?? "", q.get("file") ?? ""));
+								const asset = readWorkspaceAsset(designsRoot, q.get("workspace") ?? "", q.get("file") ?? "");
+								if (q.get("format") === "base64") {
+									if (!asset) throw new HttpError(404, "no such design asset");
+									return send(200, {
+										mime: asset.mime,
+										name: path.posix.basename(q.get("file") ?? "export"),
+										base64: asset.bytes.toString("base64"),
+									});
+								}
+								return sendPicture(asset);
 							}
 						}
 					}
