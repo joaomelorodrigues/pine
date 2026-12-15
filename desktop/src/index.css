@@ -1196,9 +1196,9 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	background-color: color-mix(in srgb, var(--foreground) 8%, var(--sunk));
 }
 
-/* Sticky last owner message: GPU-only `opacity`/`translate3d` dock cross-fade driven by
+/* Sticky last owner message: GPU-only `opacity` dock cross-fade driven by
    `IntersectionObserver` in `sticky-user-turn.tsx`; `[data-sticky-docked]` fades the anchor
-   without altering `ChatScrollViewport` layout height. */
+   without altering `ChatScrollViewport` layout height or shifting 1-line bubbles vertically. */
 [data-last-user-anchor] {
 	transition: opacity 150ms ease-out;
 }
@@ -1208,22 +1208,19 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 }
 [data-slot="sticky-user-turn"] [data-slot="sticky-user-turn-control"] {
 	opacity: 0;
-	transform: translate3d(0, -6px, 0);
 	visibility: hidden;
 	pointer-events: none;
 }
 [data-slot="sticky-user-turn"][data-armed] [data-slot="sticky-user-turn-control"] {
 	transition:
-		opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
-		transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
-		visibility 0s 160ms;
+		opacity 150ms ease-out,
+		visibility 0s 150ms;
 }
 [data-slot="sticky-user-turn"]:is([data-docked], [data-always-visible]) [data-slot="sticky-user-turn-control"] {
 	opacity: 1;
-	transform: translate3d(0, 0, 0);
 	visibility: visible;
 	pointer-events: auto;
-	transition-delay: 0s, 0s, 0s;
+	transition-delay: 0s, 0s;
 }
 [data-slot="message-scroller"][data-pending-scroll] [data-slot="sticky-user-turn-control"] {
 	opacity: 0;
@@ -1234,7 +1231,7 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 [data-sticky-scroll] {
 	height: calc(1lh + 1rem);
 }
-[data-slot="sticky-user-turn-control"][data-expanded] [data-sticky-scroll] {
+[data-slot="sticky-user-turn-control"]:is([data-expanded], [data-animating]) [data-sticky-scroll] {
 	height: auto;
 }
 [data-slot="sticky-user-text"][data-clamped] {
@@ -1243,8 +1240,32 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	-webkit-line-clamp: 1;
 	overflow: hidden;
 }
-[data-slot="sticky-user-turn-control"][data-expanded] [data-slot="sticky-user-text"][data-clamped] {
+[data-slot="sticky-user-turn-control"]:is([data-expanded], [data-animating]) [data-slot="sticky-user-text"][data-clamped] {
 	-webkit-line-clamp: unset;
+}
+[data-slot="sticky-user-turn-control"][data-expanded]:not([data-animating]) [data-slot="sticky-user-compact"] {
+	display: none;
+}
+[data-slot="sticky-user-turn-control"]:not([data-expanded]):not([data-animating]) [data-slot="sticky-user-expanded"] {
+	display: none;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="sticky-user-compact"] {
+	position: absolute;
+	top: 0;
+	right: 0;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="sticky-user-bubble"] {
+	will-change: clip-path;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="sticky-user-chrome"] {
+	will-change: transform;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="scroll-area-scrollbar"] {
+	opacity: 0;
+	pointer-events: none;
+}
+[data-slot="sticky-user-turn-control"]:not([data-expanded]):not([data-animating]) [data-slot="scroll-area-viewport"] {
+	mask-image: none;
 }
 @media (prefers-reduced-motion: reduce) {
 	[data-last-user-anchor],

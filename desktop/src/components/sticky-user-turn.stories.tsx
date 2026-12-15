@@ -89,7 +89,7 @@ export const LiveScrollAnimation: Story = {
 					<ChatScrollArea>
 						<StickyUserTurn text={prompt} onJump={NOOP} />
 						<ChatScrollViewport>
-							<ChatScrollContent className="mx-auto w-full max-w-3xl px-7 pt-6 pb-8">
+							<ChatScrollContent className="mx-auto w-full max-w-3xl px-7 pt-6 pb-8 [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read">
 								<ChatScrollItem messageId="1">
 									<Message align="end">
 										<MessageContent>

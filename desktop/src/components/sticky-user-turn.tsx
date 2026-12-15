@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { ClockIcon, MessageSquareIcon, PaperclipIcon, QuoteIcon, ReplyIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { opening } from "@/components/quote-chip";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { Badge } from "@/components/ui/badge";
@@ -35,26 +35,26 @@ const EXPANDED_SCROLL_CLASS = cn(
 	SCROLL_LIST_CLASS,
 	"flex max-h-[min(22rem,55cqh)] min-h-0 flex-col rounded-[inherit] *:data-[slot=scroll-area-scrollbar]:py-1.5",
 );
-const DOCK_OFFSET_PX = 56; // `top-4` (16px) + resting 1-line bubble height (40px)
-const HOVER_OPEN_MS = 300;
-const HOVER_CLOSE_MS = 240;
-const HOVER_EASING = "cubic-bezier(0.32, 0.72, 0, 1)";
+const DOCK_OFFSET_PX = 59; // ceil(`top-4` 16px + resting 1-line BubbleContent outer height 42.375px) so 1-line bubbles dock right at `top-4`
+const HOVER_OPEN_MS = 220;
+const HOVER_CLOSE_MS = 180;
+const HOVER_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 const STATUS_LABEL: Record<StickyUserStatus, string> = { queued: "queued", steered: "next up", read: "read" };
 
 function prefersReducedMotion(): boolean {
 	return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-function visibleHeightOf(el: HTMLElement): number {
-	const r = el.getBoundingClientRect();
-	const cp = window.getComputedStyle(el).clipPath;
-	if (!cp.startsWith("inset(")) return r.height;
-	const parts = cp
-		.slice(6, cp.indexOf(" round") > 0 ? cp.indexOf(" round") : cp.lastIndexOf(")"))
-		.trim()
-		.split(/\s+/)
-		.map((p) => Number.parseFloat(p) || 0);
-	return Math.max(0, r.height - (parts[0] ?? 0) - (parts[2] ?? parts[0] ?? 0));
+function readClipInset(el: HTMLElement): { bottom: number; left: number } {
+	const raw = window.getComputedStyle(el).clipPath;
+	const match = /^inset\(([^)]+)\)/.exec(raw);
+	if (!match) return { bottom: 0, left: 0 };
+	const beforeRound = match[1].split(/\bround\b/i)[0].trim();
+	const parts = beforeRound.split(/\s+/).map((v) => Number.parseFloat(v) || 0);
+	if (parts.length === 1) return { bottom: parts[0], left: parts[0] };
+	if (parts.length === 2) return { bottom: parts[0], left: parts[1] };
+	if (parts.length === 3) return { bottom: parts[2], left: parts[1] };
+	return { bottom: parts[2] ?? 0, left: parts[3] ?? 0 };
 }
 
 export function summarizeStickyTurn({
@@ -126,9 +126,10 @@ export function shouldShowStickyUserTurn({
 }
 
 /**
- * Sticky last owner message: mirrors the real `OwnerTurn` muted bubble, docks/undocks on top-exit
- * via `IntersectionObserver` + GPU CSS `opacity`/`translate3d` (zero scroll-tick layout work), and
- * expands smoothly in place on hover/focus via GPU `clip-path` + `scaleY`.
+ * Sticky last owner message: mirrors the real `OwnerTurn` muted bubble to the pixel, docks/undocks
+ * on top-exit via `IntersectionObserver` + GPU `opacity` cross-fade (zero scroll-tick layout work),
+ * and expands smoothly in place on hover/focus/tap using compositor-only `clip-path`, `transform`,
+ * and `opacity` animations (1 layout pass at t=0, zero per-frame reflow).
  */
 export function StickyUserTurn({
 	text,
@@ -144,10 +145,11 @@ export function StickyUserTurn({
 	defaultExpanded = false,
 	className,
 }: StickyUserTurnProps) {
-	const [tappedOpen, setTappedOpen] = useState(defaultExpanded);
 	const rootRef = useRef<HTMLDivElement>(null);
 	const controlRef = useRef<HTMLDivElement>(null);
 	const bubbleRef = useRef<HTMLDivElement>(null);
+	const tappedOpenRef = useRef(defaultExpanded);
+	const setTappedOpenRef = useRef<((next: boolean, animate: boolean) => void) | null>(null);
 	const collapseNowRef = useRef<(() => void) | null>(null);
 
 	const safeText = text ?? "";
@@ -212,7 +214,7 @@ export function StickyUserTurn({
 				root.setAttribute("aria-hidden", "true");
 				clearScrollLock();
 			}
-			setTappedOpen(false);
+			tappedOpenRef.current = false;
 		};
 
 		const armAfterFrame = () => {
@@ -280,115 +282,216 @@ export function StickyUserTurn({
 		};
 	}, [alwaysVisible]);
 
-	// Compositor-only hover/focus/tap expansion: 1 layout at t=0, then GPU `clip-path` + `scaleY`.
+	// Compositor-only hover/focus/tap morph: 1 layout at t=0, then GPU `clip-path` + `scale3d` / `translate3d` / `opacity`.
 	useEffect(() => {
 		const root = rootRef.current;
 		const control = controlRef.current;
 		const bubble = bubbleRef.current;
 		if (!root || !control || !bubble) return;
 
-		let expanded = tappedOpen;
+		let expanded = tappedOpenRef.current && canExpand;
 		let hovered = false;
 		let focused = false;
 		let hoverAnims: Animation[] = [];
 
+		const layers = () => ({
+			compact: bubble.querySelector<HTMLElement>('[data-slot="sticky-user-compact"]'),
+			expanded: bubble.querySelector<HTMLElement>('[data-slot="sticky-user-expanded"]'),
+		});
+
+		const clearLayerBox = () => {
+			const { compact } = layers();
+			if (compact) {
+				compact.style.width = "";
+				compact.style.height = "";
+			}
+		};
+
 		const cancelHover = () => {
 			for (const a of hoverAnims) a.cancel();
 			hoverAnims = [];
+			delete control.dataset.animating;
+			clearLayerBox();
 		};
 
 		const setExpandedDom = (next: boolean, animate: boolean) => {
 			if (!canExpand) next = false;
-			if (next === expanded && control.hasAttribute("data-expanded") === next) return;
+			if (next === expanded && control.hasAttribute("data-expanded") === next && (animate || !control.hasAttribute("data-animating"))) {
+				return;
+			}
+			const wasExpanded = expanded;
 			expanded = next;
 
 			const svp = bubble.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+			const scrollEl = bubble.querySelector<HTMLElement>("[data-sticky-scroll]");
 			const chromeEl = control.querySelector<HTMLElement>('[data-slot="sticky-user-chrome"]');
+			const { compact, expanded: expEl } = layers();
+			const isRich = Boolean(compact && expEl);
+
 			if (!next && svp && svp.scrollTop > 0) {
 				svp.scrollTo({ top: 0, behavior: animate && !prefersReducedMotion() ? "smooth" : "auto" });
 			}
 
 			if (!animate || prefersReducedMotion()) {
 				cancelHover();
+				bubble.style.minWidth = "";
 				control.toggleAttribute("data-expanded", next);
+				if (!next && svp) svp.scrollTop = 0;
 				return;
 			}
 
-			const fromH = visibleHeightOf(bubble);
+			// Capture live visible box (accounting for in-flight clip-path) and layer opacities before cancelling.
+			const wasAnimating = control.hasAttribute("data-animating");
+			const curRect = bubble.getBoundingClientRect();
+			const curInset = wasAnimating ? readClipInset(bubble) : { bottom: 0, left: 0 };
+			const fromW = Math.max(0, curRect.width - curInset.left);
+			const fromH = Math.max(0, curRect.height - curInset.bottom);
+			const fromCompactOp = isRich
+				? wasAnimating
+					? Number.parseFloat(window.getComputedStyle(compact!).opacity) || 0
+					: wasExpanded
+						? 0
+						: 1
+				: 0;
+			const fromExpandedOp = isRich
+				? wasAnimating
+					? Number.parseFloat(window.getComputedStyle(expEl!).opacity) || 0
+					: wasExpanded
+						? 1
+						: 0
+				: 0;
+
 			cancelHover();
 
-			if (next) {
-				control.dataset.expanded = "";
-				const fullH = bubble.getBoundingClientRect().height;
-				const clipStart = Math.max(0, fullH - fromH);
-				if (clipStart < 1 || fullH <= 0) return;
+			// Measure compact rest state first, then full expanded state with `minWidth = restW`
+			// so the expanded box always contains the compact box as a top-right sub-rectangle.
+			delete control.dataset.expanded;
+			bubble.style.minWidth = "";
+			const restRect = bubble.getBoundingClientRect();
+			const compactInnerRect = isRich ? compact!.getBoundingClientRect() : null;
 
-				const clipAnim = bubble.animate(
-					[
-						{ clipPath: `inset(0px 0px ${clipStart}px 0px round 0.75rem)` },
-						{ clipPath: "inset(0px 0px 0px 0px round 0.75rem)" },
-					],
-					{ duration: HOVER_OPEN_MS, easing: HOVER_EASING },
-				);
-				hoverAnims.push(clipAnim);
-				if (chromeEl) {
-					hoverAnims.push(
-						chromeEl.animate([{ transform: `scaleY(${fromH / fullH})` }, { transform: "scaleY(1)" }], {
-							duration: HOVER_OPEN_MS,
-							easing: HOVER_EASING,
-						}),
-					);
-				}
-				clipAnim.onfinish = () => {
-					if (hoverAnims.includes(clipAnim)) hoverAnims = [];
-				};
-			} else {
+			control.dataset.expanded = "";
+			bubble.style.minWidth = `${restRect.width}px`;
+			const fullRect = bubble.getBoundingClientRect();
+
+			const restW = restRect.width;
+			const restH = restRect.height;
+			const fullW = fullRect.width;
+			const fullH = fullRect.height;
+
+			// Plain-text single-line message that already fits on 1 line: skip false expansion.
+			if (!isRich && Math.abs(fullW - restW) < 1 && Math.abs(fullH - restH) < 1) {
 				delete control.dataset.expanded;
-				const restH = bubble.getBoundingClientRect().height;
-				control.dataset.expanded = "";
-				const fullH = bubble.getBoundingClientRect().height;
-				const clipStart = Math.max(0, fullH - fromH);
-				const clipEnd = Math.max(0, fullH - restH);
-				if (Math.abs(clipEnd - clipStart) < 1 || fullH <= 0) {
-					delete control.dataset.expanded;
-					return;
-				}
-
-				const clipAnim = bubble.animate(
-					[
-						{ clipPath: `inset(0px 0px ${clipStart}px 0px round 0.75rem)` },
-						{ clipPath: `inset(0px 0px ${clipEnd}px 0px round 0.75rem)` },
-					],
-					{ duration: HOVER_CLOSE_MS, easing: HOVER_EASING, fill: "forwards" },
-				);
-				hoverAnims.push(clipAnim);
-				if (chromeEl) {
-					hoverAnims.push(
-						chromeEl.animate(
-							[{ transform: `scaleY(${fromH / fullH})` }, { transform: `scaleY(${restH / fullH})` }],
-							{ duration: HOVER_CLOSE_MS, easing: HOVER_EASING, fill: "forwards" },
-						),
-					);
-				}
-				clipAnim.onfinish = () => {
-					if (!hoverAnims.includes(clipAnim)) return;
-					delete control.dataset.expanded;
-					cancelHover();
-				};
+				bubble.style.minWidth = "";
+				expanded = false;
+				return;
 			}
+
+			const toW = next ? fullW : restW;
+			const toH = next ? fullH : restH;
+			const fromLeft = Math.max(0, fullW - fromW);
+			const fromBottom = Math.max(0, fullH - fromH);
+			const toLeft = Math.max(0, fullW - toW);
+			const toBottom = Math.max(0, fullH - toH);
+
+			if (!isRich && Math.abs(toLeft - fromLeft) < 0.5 && Math.abs(toBottom - fromBottom) < 0.5) {
+				control.toggleAttribute("data-expanded", next);
+				if (!next) bubble.style.minWidth = "";
+				return;
+			}
+
+			const duration = next ? HOVER_OPEN_MS : HOVER_CLOSE_MS;
+			const radius = window.getComputedStyle(bubble).borderTopLeftRadius || "0.875rem";
+			control.toggleAttribute("data-expanded", next);
+			control.dataset.animating = next ? "opening" : "closing";
+
+			if (isRich && compactInnerRect) {
+				compact!.style.width = `${compactInnerRect.width}px`;
+				compact!.style.height = `${compactInnerRect.height}px`;
+			}
+
+			const clipAnim = bubble.animate(
+				[
+					{ clipPath: `inset(0px 0px ${fromBottom}px ${fromLeft}px round ${radius})` },
+					{ clipPath: `inset(0px 0px ${toBottom}px ${toLeft}px round ${radius})` },
+				],
+				{ duration, easing: HOVER_EASING, fill: "forwards" },
+			);
+			hoverAnims.push(clipAnim);
+
+			if (chromeEl && fullW > 0 && fullH > 0) {
+				hoverAnims.push(
+					chromeEl.animate(
+						[
+							{ transform: `scale3d(${fromW / fullW}, ${fromH / fullH}, 1)` },
+							{ transform: `scale3d(${toW / fullW}, ${toH / fullH}, 1)` },
+						],
+						{ duration, easing: HOVER_EASING, fill: "forwards" },
+					),
+				);
+			}
+
+			// When a multi-line plain-text message is wider expanded than its 1-line compact state,
+			// slide the text layer in lockstep with the moving left clip edge so line 1 never jumps.
+			if (!isRich && scrollEl && Math.max(fromLeft, toLeft) >= 0.5) {
+				hoverAnims.push(
+					scrollEl.animate(
+						[
+							{ transform: `translate3d(${fromLeft}px, 0, 0)` },
+							{ transform: `translate3d(${toLeft}px, 0, 0)` },
+						],
+						{ duration, easing: HOVER_EASING, fill: "forwards" },
+					),
+				);
+			}
+
+			if (isRich) {
+				const outEl = next ? compact! : expEl!;
+				const inEl = next ? expEl! : compact!;
+				const outFrom = next ? fromCompactOp : fromExpandedOp;
+				const inFrom = next ? fromExpandedOp : fromCompactOp;
+				hoverAnims.push(
+					outEl.animate([{ opacity: outFrom }, { opacity: 0 }], {
+						duration: Math.round(duration * 0.5),
+						easing: "ease-out",
+						fill: "forwards",
+					}),
+					inEl.animate([{ opacity: inFrom }, { opacity: 1 }], {
+						duration: Math.round(duration * 0.8),
+						easing: "ease-out",
+						fill: "forwards",
+					}),
+				);
+			}
+
+			clipAnim.onfinish = () => {
+				if (!hoverAnims.includes(clipAnim)) return;
+				cancelHover();
+				if (!next) {
+					bubble.style.minWidth = "";
+					if (svp) svp.scrollTop = 0;
+				}
+			};
 		};
 
 		const syncExpanded = (animate: boolean) => {
-			setExpandedDom(tappedOpen || focused || (hovered && !root.hasAttribute("data-scroll-lock")), animate);
+			setExpandedDom(tappedOpenRef.current || focused || (hovered && !root.hasAttribute("data-scroll-lock")), animate);
+		};
+
+		setTappedOpenRef.current = (next: boolean, animate: boolean) => {
+			tappedOpenRef.current = next;
+			syncExpanded(animate);
 		};
 
 		collapseNowRef.current = () => {
 			hovered = false;
 			focused = false;
+			tappedOpenRef.current = false;
 			setExpandedDom(false, false);
 		};
 
-		if (tappedOpen && canExpand) control.dataset.expanded = "";
+		if (expanded) control.dataset.expanded = "";
+		else delete control.dataset.expanded;
 
 		const onEnter = () => {
 			hovered = true;
@@ -406,36 +509,40 @@ export function StickyUserTurn({
 			syncExpanded(true);
 		};
 		const onFocusOut = (e: FocusEvent) => {
-			if (e.relatedTarget instanceof Node && control.contains(e.relatedTarget)) return;
+			if (e.relatedTarget instanceof Node && bubble.contains(e.relatedTarget)) return;
 			focused = false;
 			syncExpanded(true);
 		};
 
-		control.addEventListener("pointerenter", onEnter);
-		control.addEventListener("pointermove", onMove, { passive: true });
-		control.addEventListener("pointerleave", onLeave);
-		control.addEventListener("focusin", onFocusIn);
-		control.addEventListener("focusout", onFocusOut);
+		// Listen on `bubble` (not `control`) so `clip-path` natively clips pointer hit-testing
+		// during collapse and prevents ghost re-opens in the already-retracted region.
+		bubble.addEventListener("pointerenter", onEnter);
+		bubble.addEventListener("pointermove", onMove, { passive: true });
+		bubble.addEventListener("pointerleave", onLeave);
+		bubble.addEventListener("focusin", onFocusIn);
+		bubble.addEventListener("focusout", onFocusOut);
 		return () => {
 			collapseNowRef.current = null;
+			setTappedOpenRef.current = null;
 			cancelHover();
-			control.removeEventListener("pointerenter", onEnter);
-			control.removeEventListener("pointermove", onMove);
-			control.removeEventListener("pointerleave", onLeave);
-			control.removeEventListener("focusin", onFocusIn);
-			control.removeEventListener("focusout", onFocusOut);
+			bubble.style.minWidth = "";
+			bubble.removeEventListener("pointerenter", onEnter);
+			bubble.removeEventListener("pointermove", onMove);
+			bubble.removeEventListener("pointerleave", onLeave);
+			bubble.removeEventListener("focusin", onFocusIn);
+			bubble.removeEventListener("focusout", onFocusOut);
 		};
-	}, [canExpand, tappedOpen]);
+	}, [canExpand]);
 
 	const handleBubbleClick = (e: React.MouseEvent<HTMLDivElement>) => {
 		const target = e.target as HTMLElement;
 		if (target.closest("a, button, [role='button']")) return;
 		if (window.getSelection()?.toString()) return;
 		if (canExpand && window.matchMedia("(hover: none)").matches) {
-			setTappedOpen((v) => !v);
+			setTappedOpenRef.current?.(!tappedOpenRef.current, true);
 			return;
 		}
-		setTappedOpen(false);
+		setTappedOpenRef.current?.(false, false);
 		onJump();
 	};
 
@@ -458,23 +565,22 @@ export function StickyUserTurn({
 				<div
 					ref={controlRef}
 					data-slot="sticky-user-turn-control"
-					data-expanded={tappedOpen && canExpand ? "" : undefined}
 					className="group/sticky-control relative flex w-fit max-w-[80%] min-w-0 justify-end"
 				>
 					<span
 						aria-hidden
 						data-slot="sticky-user-chrome"
-						className="pointer-events-none absolute inset-0 origin-top rounded-xl shadow-sm group-data-[expanded]/sticky-control:shadow-md"
+						className="pointer-events-none absolute inset-0 origin-top-right rounded-xl shadow-sm group-data-[expanded]/sticky-control:shadow-md"
 					/>
 					<div
 						ref={bubbleRef}
 						data-slot="sticky-user-bubble"
 						onClick={handleBubbleClick}
-						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col rounded-xl bg-muted text-read leading-relaxed text-foreground"
+						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-transparent bg-muted text-read leading-relaxed text-foreground"
 					>
 						{isPlainTextOnly ? (
 							<ScrollArea data-sticky-scroll={canExpand ? "" : undefined} className={EXPANDED_SCROLL_CLASS}>
-								<ScrollContent className="px-3 py-2 in-data-has-overflow-y:pe-4">
+								<ScrollContent className="px-3 py-2">
 									<div
 										data-slot="sticky-user-text"
 										data-clamped={canExpand ? "" : undefined}
@@ -486,7 +592,7 @@ export function StickyUserTurn({
 							</ScrollArea>
 						) : (
 							<>
-								<div data-slot="sticky-user-compact" className="flex min-w-0 items-center gap-1.5 px-3 py-2 group-data-[expanded]/sticky-control:hidden">
+								<div data-slot="sticky-user-compact" className="flex min-w-0 items-center gap-1.5 px-3 py-2">
 									{statusBadge}
 									{shownImages.length > 0 ? (
 										<span className="inline-flex shrink-0 items-center" aria-hidden>
@@ -526,18 +632,20 @@ export function StickyUserTurn({
 										</span>
 									) : null}
 								</div>
-								<ScrollArea className={cn(EXPANDED_SCROLL_CLASS, "hidden group-data-[expanded]/sticky-control:flex")}>
-									<ScrollContent className="flex flex-col gap-2 px-3 py-2 in-data-has-overflow-y:pe-4">
-										{statusBadge ? <div className="flex items-center">{statusBadge}</div> : null}
-										{details ?? (
-											safeText.trim() ? (
-												<div className="min-w-0 wrap-break-word whitespace-pre-wrap select-text [&_a]:wrap-anywhere">
-													<LinkedText text={safeText} where={where} />
-												</div>
-											) : null
-										)}
-									</ScrollContent>
-								</ScrollArea>
+								<div data-slot="sticky-user-expanded" className="flex min-h-0 min-w-0 flex-col">
+									<ScrollArea className={EXPANDED_SCROLL_CLASS}>
+										<ScrollContent className="flex flex-col gap-2 px-3 py-2">
+											{statusBadge ? <div className="flex items-center">{statusBadge}</div> : null}
+											{details ?? (
+												safeText.trim() ? (
+													<div className="min-w-0 wrap-break-word whitespace-pre-wrap select-text [&_a]:wrap-anywhere">
+														<LinkedText text={safeText} where={where} />
+													</div>
+												) : null
+											)}
+										</ScrollContent>
+									</ScrollArea>
+								</div>
 							</>
 						)}
 					</div>
