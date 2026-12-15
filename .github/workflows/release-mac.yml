@@ -1,0 +1,133 @@
+name: Release macOS app
+
+# Reusable workflow called by release.yml so Apple Silicon (arm64) builds and uploads before
+# Intel (x64) claims a macOS runner slot.
+on:
+  workflow_call:
+    inputs:
+      arch:
+        required: true
+        type: string
+      runner:
+        required: true
+        type: string
+      version:
+        required: false
+        type: string
+        default: ""
+      ref:
+        required: true
+        type: string
+      clobber:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: ${{ inputs.runner }}
+    environment: release
+    permissions:
+      contents: write # the disk image, the zip and the feed go to the release
+    env:
+      VERSION: ${{ inputs.version }}
+      CLOBBER: ${{ inputs.clobber }}
+    steps:
+      - id: signing
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_TEXT: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::\"$VERSION\" is not the version of a release (like 0.38.0)."
+            exit 1
+          fi
+          missing=""
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY_TEXT APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            if [ -z "$(printenv "$name")" ]; then missing="$missing ${name%_TEXT}"; fi
+          done
+          if [ "$(echo $missing | wc -w)" -eq 5 ]; then
+            echo "::notice::The Pine app was not built: the environment \"release\" has no signing secrets yet (see the top of release.yml)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$missing" ]; then
+            echo "::error::The Pine app cannot be signed and notarised: these secrets are missing in the environment \"release\":$missing"
+            exit 1
+          else
+            printf '%s' "$APPLE_API_KEY_TEXT" > "$RUNNER_TEMP/app-store-connect.p8"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.signing.outputs.ready == 'true'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # By hand: the release's own commit. The history goes along, for what the package says each version changed.
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - if: steps.signing.outputs.ready == 'true'
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24 # also the Node the app carries
+          package-manager-cache: false
+      - if: steps.signing.outputs.ready == 'true'
+        name: Use the newest Xcode on the runner
+        # pine's helpers are built here, and the voice helper uses the speech recognition of macOS 26
+        # where a Mac has it: that takes the macOS 26 SDK, which the runner's default Xcode is too old for.
+        run: |
+          xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          sdk="$(DEVELOPER_DIR="$xcode/Contents/Developer" xcrun --sdk macosx --show-sdk-version)"
+          echo "$xcode, macOS SDK $sdk"
+          if [ "${sdk%%.*}" -lt 26 ]; then
+            echo "::error::The newest Xcode on this runner has the macOS $sdk SDK; pine's helpers need 26 or newer."
+            exit 1
+          fi
+      - if: steps.signing.outputs.ready == 'true'
+        run: npm ci && npm ci --prefix desktop
+      - if: steps.signing.outputs.ready == 'true'
+        name: Pack, sign and notarise
+        run: node desktop/scripts/pack.mjs --dmg --arch ${{ inputs.arch }}
+        env:
+          PINE_VERSION: ${{ env.VERSION }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ runner.temp }}/app-store-connect.p8
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      - if: steps.signing.outputs.ready == 'true'
+        name: What another Mac will say to it
+        run: |
+          app="desktop/release/${{ inputs.arch == 'arm64' && 'mac-arm64' || 'mac' }}/Pine.app"
+          spctl --assess --type execute --verbose=2 "$app"
+          xcrun stapler validate "$app"
+      - if: steps.signing.outputs.ready == 'true'
+        # The disk image, and what the apps in the field update from: the app zipped after its ticket was
+        # attached, and the feed that points at that zip on this release's tag (desktop/scripts/update-feed.ts).
+        run: |
+          files=("desktop/release/Pine-$VERSION-${{ inputs.arch }}.dmg" "desktop/release/Pine-$VERSION-${{ inputs.arch }}.zip" "desktop/release/Pine-${{ inputs.arch }}.json")
+          if [ "$CLOBBER" = true ]; then
+            gh release upload "v$VERSION" --clobber "${files[@]}"
+          else
+            # By hand: only what the release does not have yet. What it has is what was published, and
+            # what Homebrew, winget, Scoop and the AUR pinned by its hash.
+            have="$(gh release view "v$VERSION" --json assets --jq '.assets[].name')"
+            kept=""
+            for file in "${files[@]}"; do
+              name="$(basename "$file")"
+              if printf '%s\n' "$have" | grep -Fxq "$name"; then
+                echo "::notice::Kept as it was: $name is on v$VERSION already (replace=true replaces it)."
+                kept="$kept $name"
+              else
+                gh release upload "v$VERSION" "$file"
+              fi
+            done
+            echo "Kept as they were:${kept:- nothing}"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/app-store-connect.p8"
