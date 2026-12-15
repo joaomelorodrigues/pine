@@ -1120,7 +1120,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			visible: raw.peers?.visible !== false,
 			service: resolveMeetService(raw.peers?.service, process.env.PINE_PEER_SERVICE),
 		},
-		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard", rememberLastFolder: raw.ui?.rememberLastFolder !== false },
+		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard", rememberLastFolder: raw.ui?.rememberLastFolder === true },
 		providers: { hidden: hiddenProviders(raw.providers, problems) },
 		secrets: Object.values(fileEnv).filter((v) => v.length >= 8),
 		search: { ...(fileEnv.BRAVE_API_KEY ? { brave: fileEnv.BRAVE_API_KEY } : {}), ...(fileEnv.KEENABLE_API_KEY ? { keenable: fileEnv.KEENABLE_API_KEY } : {}) },

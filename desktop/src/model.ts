@@ -907,7 +907,7 @@ export class Store extends Model {
 	/** Whether ghost follow-up reply suggestions are enabled (`defaults.replySuggestions`). */
 	replySuggestions = true;
 	/** Whether new conversations start in the last folder/workspace and checkout mode used with that agent (`ui.rememberLastFolder`). */
-	rememberLastFolder = true;
+	rememberLastFolder = false;
 	platform = "darwin";
 	/** Whether there is a "this computer" whose pine the app can use: not under a bridge that only reaches other machines (`AppState.local`). */
 	local = true;
@@ -2800,7 +2800,7 @@ export class Store extends Model {
 		const replyNow = list.find((s) => s.key === "defaults.replySuggestions")?.now;
 		const replySuggestions = replyNow !== "false";
 		const rememberNow = list.find((s) => s.key === "ui.rememberLastFolder")?.now;
-		const rememberLastFolder = rememberNow !== "false";
+		const rememberLastFolder = rememberNow === "true";
 		if (mode === this.toolCalls && replySuggestions === this.replySuggestions && rememberLastFolder === this.rememberLastFolder) return;
 		this.toolCalls = mode;
 		this.replySuggestions = replySuggestions;
