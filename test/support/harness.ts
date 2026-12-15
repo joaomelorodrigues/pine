@@ -157,7 +157,9 @@ export async function harness(spec: { pine?: Record<string, unknown>; agents: Re
 	// For the question pine asks itself when a call needs something outside the sandbox: a
 	// test that is not about it gets the plain refusal, which is what it is about (test/access.test.ts asks for it).
 	const security = { askAccess: false, ...((spec.pine?.security as Record<string, unknown> | undefined) ?? {}) };
-	write(path.join(home, "pine.json"), JSON.stringify({ http: false, logLevel: "debug", ...(spec.pine ?? {}), defaults, security }, null, 2));
+	// Tests run offline and isolated: keep peer networking/Bonjour off unless a test turns it on.
+	const peers = { enabled: false, visible: false, ...((spec.pine?.peers as Record<string, unknown> | undefined) ?? {}) };
+	write(path.join(home, "pine.json"), JSON.stringify({ http: false, logLevel: "debug", ...(spec.pine ?? {}), defaults, security, peers }, null, 2));
 	for (const [rel, content] of Object.entries(spec.files ?? {})) write(path.join(home, rel), content);
 	for (const [id, a] of Object.entries(spec.agents)) {
 		const dir = path.join(home, "agents", id);

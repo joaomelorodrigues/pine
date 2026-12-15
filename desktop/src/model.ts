@@ -8,28 +8,29 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type SwarmInfo, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
-import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
-import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
+import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type ZoneViewSaved } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
-import { type DesignPin, type DesignSelection, type DesignState, EMPTY_DESIGN, formatDesignPinsForPrompt, sanitizeDesignState } from "../../src/design.ts";
+import { type DesignPin, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
 import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
-import { agentSectionKey, clampSectionColor, groupSectionKey } from "./section-colors.ts";
+import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
 import { isWorkingBackground, STANDING_WEIGHT, type Standing } from "./standing.ts";
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
+import { type NavEntry, NavHistory, type NavHistoryItem } from "./nav-history.ts";
 
 let questionDraftIds = 0;
 
@@ -110,6 +111,37 @@ export function useModel<T extends Model>(model: T): T {
 	return model;
 }
 
+export function selectionToDesignChip(sel: DesignSelection, workspace?: string): SentDesignChip {
+	return {
+		kind: "selection",
+		...(workspace ? { workspace } : {}),
+		file: sel.file,
+		selector: sel.selector,
+		tag: sel.tag,
+		...(sel.lines ? { lines: sel.lines } : {}),
+		...(sel.nodeId ? { nodeId: sel.nodeId } : {}),
+		...(sel.source === "browser" ? { source: "browser" } : {}),
+	};
+}
+
+export function pinToDesignChip(pin: DesignPin, workspace?: string): SentDesignChip {
+	return {
+		kind: "pin",
+		...(workspace ? { workspace } : {}),
+		file: pin.file,
+		selector: pin.selector,
+		tag: pin.tag,
+		...(pin.lines ? { lines: pin.lines } : {}),
+		...(pin.nodeId ? { nodeId: pin.nodeId } : {}),
+		pinId: pin.id,
+		note: pin.note,
+		...(pin.source === "browser" ? { source: "browser" } : {}),
+	};
+}
+
+const frameRefsOf = (chips?: ReadonlyArray<SentDesignChip>): SentDesignChip[] =>
+	(chips ?? []).filter((c) => c.kind === "frame").map((c) => ({ ...c }));
+
 /** Structural comparison of DesignState ignoring `updatedAt`, to suppress redundant owner echo re-renders. */
 function sameDesignContent(a: DesignState, b: DesignState): boolean {
 	if (a === b) return true;
@@ -169,8 +201,8 @@ export interface OwnerImage {
 
 export type Item = Base &
 	(
-		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; references?: SentReference[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
-		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
+		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
+		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** Design artboards/zones/exports touched by this turn. */ designTouches?: DesignTouch[]; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
@@ -211,13 +243,12 @@ export interface Attachment {
 /** How an attached file is named as a callout in a message: `@foo.png`, or quoted when the name holds whitespace. */
 export const attachmentMention = (name: string): string => (/\s/.test(name) ? `@"${name}"` : `@${name}`);
 
-export type { Bookmark, QuoteSource, SentQuote, SentReference };
+export type { Bookmark, DesignTouch, QuoteSource, SentDesignChip, SentQuote, SentReference };
 
 export interface ReferenceCandidate {
 	agent: string;
 	session: string;
 	title: string;
-	group?: string;
 	last: number;
 	untrusted: boolean;
 }
@@ -247,6 +278,7 @@ export interface Stash {
 	attachments: Attachment[];
 	quotes: Quote[];
 	references: SentReference[];
+	designRefs?: SentDesignChip[];
 }
 
 let stashIds = 0;
@@ -255,12 +287,18 @@ let stashIds = 0;
  * What the owner wrote, as it is shown: quotes apart from what was typed after them, and where pine put a
  * frame of its own around the owner's words (the first message of a goal or a swarm), those words alone.
  */
-const ownerText = (p: { prompt?: unknown; quotes?: unknown; references?: unknown; body?: unknown }): { text: string; quotes?: SentQuote[]; references?: SentReference[] } => {
+const ownerText = (p: { prompt?: unknown; quotes?: unknown; references?: unknown; designChips?: unknown; body?: unknown }): { text: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[] } => {
 	const refs = Array.isArray(p.references) && p.references.length ? (p.references as SentReference[]) : undefined;
+	const chips = Array.isArray(p.designChips) && p.designChips.length ? (p.designChips as SentDesignChip[]) : undefined;
+	const clean = (s: string) => stripReferencesNote(stripDesignRefsNote(s));
 	const base = Array.isArray(p.quotes) && p.quotes.length
-		? { text: stripReferencesNote(String(p.body ?? "")), quotes: p.quotes as SentQuote[] }
-		: { text: stripReferencesNote(String(typeof p.body === "string" ? p.body : (p.prompt ?? ""))) };
-	return refs ? { ...base, references: refs } : base;
+		? { text: clean(String(p.body ?? "")), quotes: p.quotes as SentQuote[] }
+		: { text: clean(String(typeof p.body === "string" ? p.body : (p.prompt ?? ""))) };
+	return {
+		...base,
+		...(refs ? { references: refs } : {}),
+		...(chips ? { designChips: chips } : {}),
+	};
 };
 
 /** The name of a picture attached to a task, stripped of pine's inbox timestamp prefix where it came from inbox/. */
@@ -382,10 +420,10 @@ export interface DraftSetup {
 	worktree: boolean;
 	/** Selected base branch/ref to branch the worktree from (defaults to `head`). */
 	base?: string;
-	/** Group to assign the conversation to on first prompt. */
-	group?: string;
 	/** Optional Work mode (`"goal"`, `"swarm"`, or `"board-task"`), shown as an attached strip above the composer. */
 	loop?: DraftLoop;
+	/** True once the owner explicitly chose a folder/checkout for this draft (or opened it from a specific project), so switching agents keeps it. */
+	folderExplicit?: boolean;
 }
 
 export interface DraftOptions {
@@ -393,7 +431,6 @@ export interface DraftOptions {
 	folder?: string;
 	worktree?: boolean;
 	base?: string;
-	group?: string;
 	loop?: DraftLoop;
 	/** Reuse an identical untouched blank draft when true (default true). */
 	reuse?: boolean;
@@ -431,9 +468,13 @@ function queuedTask(p: Partial<QueuedTask>, ts: number): QueuedTask {
 export class Tab extends Model {
 	id = uid();
 	readonly createdAt = Date.now();
-	kind: "chat" | "task" | "events" | "settings" | "manual" | "files";
+	kind: "chat" | "peer-chat" | "task" | "events" | "settings" | "manual" | "files";
 	agent: string;
 	session: string;
+	/** Direct peer chat fields when `kind === "peer-chat"`. */
+	peerName?: string;
+	peerAgent?: string;
+	peerCanceled?: boolean;
 	/** For a tab on one task. */
 	task?: number;
 	/** For a tab on one task: the task that started it, if one did. */
@@ -441,6 +482,8 @@ export class Tab extends Model {
 	baseDepth = 0;
 	items: Item[] = [];
 	loaded = false;
+	/** Initial load failed (e.g. opened while offline): re-run `fill()` cleanly once reconnected. */
+	loadFailed = false;
 	/** For a conversation that is still being read: what happened in it meanwhile, taken once its history stands (`Store.fill`). */
 	held?: PineEvent[];
 
@@ -536,12 +579,16 @@ export class Tab extends Model {
 	attachments: Attachment[] = [];
 	quotes: Quote[] = [];
 	references: SentReference[] = [];
+	/** Explicit `@`-referenced Design artboards attached in this tab's composer. */
+	designRefs: SentDesignChip[] = [];
 	replying?: number;
 	bookmarks: Bookmark[] = [];
 	/** The conversation's live Design pane state (open artboards, selected element, pinned annotations). */
 	design: DesignState = { ...EMPTY_DESIGN, files: [], pins: [] };
-	/** Incremented when the Design pane should jump to & pulse a specific element/file. */
-	designFocus?: { file: string; nodeId?: string; seq: number };
+	/** Incremented when the Design pane should jump to & pulse a specific workspace, frame, or element. */
+	designFocus?: { workspace?: string; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; seq: number };
+	/** Live `DesignTouch[]` recorded per running task before its final answer settles. */
+	designTouchesByTask = new Map<number, DesignTouch[]>();
 	/** Incremented only when the agent itself updates design state (never on owner selection/pin clicks). */
 	designAgentTick = 0;
 	stashes: Stash[] = [];
@@ -583,7 +630,7 @@ export class Tab extends Model {
 	}
 
 	get key(): string {
-		return this.kind === "chat" ? `${this.agent}:${this.session}` : this.kind === "task" ? `task:${this.task}` : this.kind;
+		return this.kind === "chat" || this.kind === "peer-chat" ? `${this.agent}:${this.session}` : this.kind === "task" ? `task:${this.task}` : this.kind;
 	}
 
 	get busy(): boolean {
@@ -604,7 +651,23 @@ export class Tab extends Model {
 	}
 
 	get drafted(): boolean {
-		return !!(this.draft.trim() || this.attachments.length || this.quotes.length || this.references.length);
+		return !!(this.draft.trim() || this.attachments.length || this.quotes.length || this.references.length || this.designRefs.length);
+	}
+
+	/** Add a referenced Design artboard chip to this tab's composer, rejecting duplicates and over-limit additions. */
+	addDesignRef(ref: SentDesignChip): boolean {
+		if (this.kind !== "chat") return false;
+		if (this.designRefs.some((r) => r.workspace === ref.workspace && r.file === ref.file)) return false;
+		if (this.designRefs.length >= MAX_DESIGN_CHIPS) return false;
+		this.designRefs.push({ ...ref, kind: "frame" });
+		this.touchDraft();
+		return true;
+	}
+
+	removeDesignRef(workspace: string | undefined, file: string): void {
+		const before = this.designRefs.length;
+		this.designRefs = this.designRefs.filter((r) => !(r.workspace === workspace && r.file === file));
+		if (this.designRefs.length !== before) this.touchDraft();
 	}
 
 	/** Add a referenced conversation chip to this tab's composer, rejecting self, untrusted (`~u`), duplicates, and over-limit additions. */
@@ -627,11 +690,12 @@ export class Tab extends Model {
 
 	stash(): boolean {
 		if (!this.drafted) return false;
-		this.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: this.draft, attachments: this.attachments, quotes: this.quotes, references: this.references });
+		this.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: this.draft, attachments: this.attachments, quotes: this.quotes, references: this.references, designRefs: this.designRefs });
 		this.draft = "";
 		this.attachments = [];
 		this.quotes = [];
 		this.references = [];
+		this.designRefs = [];
 		this.replying = undefined;
 		this.touchDraft();
 		return true;
@@ -646,6 +710,7 @@ export class Tab extends Model {
 		this.attachments = taken.attachments;
 		this.quotes = taken.quotes;
 		this.references = taken.references ?? [];
+		this.designRefs = taken.designRefs ?? [];
 		this.touchDraft();
 	}
 
@@ -698,7 +763,7 @@ export class Tab extends Model {
 
 	clear(): void {
 		this.items = [];
-		for (const live of [this.roots, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals]) live.clear();
+		for (const live of [this.roots, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals, this.designTouchesByTask]) live.clear();
 		this.awaiting = [];
 		this.work = this.said = this.lastThought = this.steps = this.folded = this.questionDraft = this.suggestedReply = undefined;
 		this.thinking = false;
@@ -793,7 +858,7 @@ const MAX_ENV_SIDEBARS_BYTES = 12_000;
 /** Per-environment sidebar configs kept in localStorage outside desktop Electron (`host ?? ""` -> `EnvSidebar`). */
 const storedEnvSidebars = (): Record<string, unknown> => localJson(ENV_SIDEBARS_KEY, {} as Record<string, unknown>, isPlainObject);
 
-type KeptDraft = { draft: string; attachments: Attachment[]; quotes: Quote[]; references?: SentReference[]; stashes?: Stash[] };
+type KeptDraft = { draft: string; attachments: Attachment[]; quotes: Quote[]; references?: SentReference[]; designRefs?: SentDesignChip[]; stashes?: Stash[] };
 
 /** The app as a whole. */
 export class Store extends Model {
@@ -812,6 +877,10 @@ export class Store extends Model {
 	connected = false;
 	/** Whether the event stream dropped at least once after the workspace opened, so reconnect catches up missed turns and approvals. */
 	private lostConnection = false;
+	/** Non-blocking connection status phase with hysteresis (grace before showing, hidden cleanly on reconnect). */
+	connectionBanner: "hidden" | "reconnecting" | "offline" = "hidden";
+	private connGraceTimer?: ReturnType<typeof setTimeout>;
+	private lastReadyLabel?: { host?: string; label?: string };
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
 	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", hoverPreviews: false };
@@ -824,6 +893,8 @@ export class Store extends Model {
 	toolCalls: ToolCallsMode = "standard";
 	/** Whether ghost follow-up reply suggestions are enabled (`defaults.replySuggestions`). */
 	replySuggestions = true;
+	/** Whether new conversations start in the last folder/workspace and checkout mode used with that agent (`ui.rememberLastFolder`). */
+	rememberLastFolder = true;
 	platform = "darwin";
 	/** Whether there is a "this computer" whose pine the app can use: not under a bridge that only reaches other machines (`AppState.local`). */
 	local = true;
@@ -881,20 +952,28 @@ export class Store extends Model {
 	home?: string;
 
 	agents: AgentInfo[] = [];
+	/** Paired peers status & cached remote agents (`<agent>@<peer>`) for Settings > Peers and AgentPicker. */
+	peersStatus?: PeersStatus;
+	peerAgents: RemoteTargetEntry[] = [];
+	peerChats: DirectPeerChatSummary[] = [];
+	peerLanRequests: PeerLanRequest[] = [];
+	peerLanOutgoing: PeerLanOutgoing[] = [];
 	/** All skills known to the daemon, kept fresh for `/skill:` composer autocomplete. */
 	skills: Skill[] = [];
 	skillsLoaded = false;
 	tabs: Tab[] = [];
 	active?: Tab;
 	conversations = new Map<string, Conversation[]>();
-	/** Each agent's groups of conversations and how its list is sorted, as the daemon keeps them. */
-	groups = new Map<string, GroupList>();
-	/** The group a new conversation was started in, until the daemon lists it (after its first message). */
-	placed = new Map<string, string>();
 	taints = new Map<string, string>();
 	sessionModes = new Map<string, string>();
 	bypassWhenTainted = false;
 	pins = new Set<string>();
+	/** Cross-agent custom sidebar zones (generalizing Pinned), as kept by the daemon. */
+	zones: Zone[] = [];
+	pinnedAt = 0;
+	zoneOrderRaw: string[] = [];
+	/** Conversations placed in the built-in Archive zone ("agent:session" -> archivedAt ms). */
+	archived = new Map<string, number>();
 
 	/** The page the settings tab shows, and the agent whose page is open there. */
 	section = "models";
@@ -916,6 +995,19 @@ export class Store extends Model {
 	lensPins = new Set<string>(localJson("pine.lensPins", [] as string[], isStringArray));
 	/** When true, pinned conversations are shown only in the Pinned zone and hidden from the list below. */
 	pinnedOnlyHere = localStorage.getItem("pine.pinnedOnlyHere") === "true";
+	/** Per-zone view settings ("pinned", "archive", or custom zone ids); absent defaults to flat (`none`) + `flush` with Global defaults off. */
+	zoneViews = new Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>(
+		Object.entries(localJson("pine.zoneViews", {} as Record<string, ZoneViewSaved>, (v): v is Record<string, ZoneViewSaved> => Boolean(v && typeof v === "object" && !Array.isArray(v)))).flatMap(([id, raw]) => {
+			if (!raw || typeof raw !== "object") return [];
+			const global = raw.global === true ? true : undefined;
+			const group = parseGroupBy("all", raw.group) ?? (["none"] as GroupBy[]);
+			const sort = parseSort(raw.sort) ?? DEFAULT_SORT;
+			const allowed = FILTERS.all as readonly Filter[];
+			const filters = Array.isArray(raw.filters) ? raw.filters.filter((f): f is Filter => typeof f === "string" && allowed.includes(f as Filter)) : [];
+			const layout: SidebarLayout = raw.layout === "flush" || raw.layout === "tree" || raw.layout === "curved" ? raw.layout : "flush";
+			return [[id, { ...(global ? { global } : {}), group, sort, filters, layout }] as const];
+		}),
+	);
 	/** The names the owner gave folders in the side bar, by folder; a folder without one goes by its own name (`projectName`). */
 	projectNames = new Map<string, string>(Object.entries(localJson("pine.projectNames", {} as Record<string, string>, isStringRecord)));
 	/** The colors the owner gave sidebar collapsible sections (folders and groups), by section key (`#rrggbb`, clamped for readability). */
@@ -985,6 +1077,10 @@ export class Store extends Model {
 	private pendingCodeViews = new Map<string, CodeView>();
 	/** Tabs in the order they were last brought to the front, the most recent last. */
 	private recentTabs: Tab[] = [];
+	/** Back/forward navigation stack for this window (tabs, closed conversations, and Settings sections). */
+	navHistory = new NavHistory();
+	/** Set while `navigate()` is stepping through `navHistory` so `activate()` does not push a duplicate entry. */
+	private navigating = false;
 	/** In a narrow window, which pane lies over the tab as a sheet, if one does: a matter of the moment, never kept. */
 	sheet?: Beside;
 	/** A tab is being dragged over this window (one of its own, or one of another window's): the app's own browser page,
@@ -994,6 +1090,8 @@ export class Store extends Model {
 	viewsHere = false;
 	/** Desktop-only: backdrop translucency support for this window (`AppState.windowAppearance`). */
 	windowAppearance?: WindowAppearanceSupport;
+	/** Native outbound share capabilities on this device (`AppState.share`); absent where no OS share sheet exists. */
+	shareSupport?: ShareSupport;
 	/** The view pine has in force (`ui.view`), the ones in its folder, and the one pine.json names; no view in force: no panel, no button. */
 	view: string | null = null;
 	views: Array<{ id: string; problem?: string }> = [];
@@ -1090,6 +1188,7 @@ export class Store extends Model {
 		if (initial) {
 			this.applyAppState(initial);
 			this.service = initial.state;
+			if (initial.state.status === "ready") this.lastReadyLabel = { host: initial.state.host, label: initial.state.label };
 			this.stateRead = true;
 			if (initial.state.status === "error") this.stayInGate = true;
 		}
@@ -1110,6 +1209,7 @@ export class Store extends Model {
 		this.serviceHost = typeof first.serviceHost === "string" && first.serviceHost ? first.serviceHost : undefined;
 		this.viewsHere = first.views === true;
 		this.windowAppearance = first.windowAppearance;
+		this.shareSupport = first.share;
 		if (typeof document !== "undefined") applyAppearance(this.appearance, this.windowAppearance);
 		this.focused = first.focused;
 		this.versions = first.versions;
@@ -1139,12 +1239,45 @@ export class Store extends Model {
 		const kept = this.envDrafts(env);
 		for (const tab of this.tabs) {
 			if (tab.kind !== "chat") continue;
-			if (tab.drafted || tab.stashes.length) kept.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, stashes: tab.stashes });
+			if (tab.drafted || tab.stashes.length) kept.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes });
 			else kept.delete(tab.key);
 		}
 	}
 
+	private savedZoneViews(): Record<string, ZoneViewSaved> | undefined {
+		if (!this.zoneViews.size) return undefined;
+		return Object.fromEntries(
+			[...this.zoneViews.entries()].map(([id, v]) => [
+				id,
+				{
+					...(v.global ? { global: true } : {}),
+					group: formatGroupBy(v.group),
+					sort: formatSort(v.sort),
+					...(v.filters.length ? { filters: [...v.filters] } : {}),
+					layout: v.layout,
+				},
+			]),
+		);
+	}
+
+	private loadZoneViews(raw?: Record<string, ZoneViewSaved>): Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }> {
+		const out = new Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>();
+		if (!raw) return out;
+		const allowed = FILTERS.all as readonly Filter[];
+		for (const [id, entry] of Object.entries(raw)) {
+			if (!entry || typeof entry !== "object") continue;
+			const global = entry.global === true ? true : undefined;
+			const group = parseGroupBy("all", entry.group) ?? (["none"] as GroupBy[]);
+			const sort = parseSort(entry.sort) ?? DEFAULT_SORT;
+			const filters = Array.isArray(entry.filters) ? entry.filters.filter((f): f is Filter => typeof f === "string" && allowed.includes(f as Filter)) : [];
+			const layout: SidebarLayout = entry.layout === "flush" || entry.layout === "tree" || entry.layout === "curved" ? entry.layout : "flush";
+			out.set(id, { ...(global ? { global } : {}), group, sort, filters, layout });
+		}
+		return out;
+	}
+
 	private captureSidebar(): EnvSidebar {
+		const zoneViews = this.savedZoneViews();
 		return {
 			lens: this.lens,
 			folded: [...this.folded],
@@ -1152,6 +1285,7 @@ export class Store extends Model {
 			...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
 			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
+			...(zoneViews ? { zoneViews } : {}),
 			...this.sideView(),
 		};
 	}
@@ -1169,6 +1303,7 @@ export class Store extends Model {
 				.filter((entry): entry is [string, string] => Boolean(entry[1])),
 		);
 		this.pinnedOnlyHere = saved?.pinnedOnlyHere === true;
+		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
 	}
 
 	private syncFlatSidebarStorage(): void {
@@ -1180,6 +1315,7 @@ export class Store extends Model {
 			localStorage.setItem("pine.projectNames", JSON.stringify(Object.fromEntries(this.projectNames)));
 			localStorage.setItem("pine.sectionColors", JSON.stringify(Object.fromEntries(this.sectionColors)));
 			localStorage.setItem("pine.pinnedOnlyHere", this.pinnedOnlyHere ? "true" : "false");
+			localStorage.setItem("pine.zoneViews", JSON.stringify(this.savedZoneViews() ?? {}));
 		} catch {
 			// No writable storage here (e.g. private browsing).
 		}
@@ -1240,14 +1376,42 @@ export class Store extends Model {
 			if (!up && this.opened) this.lostConnection = true;
 			if (up) this.lostConnection = false;
 			this.connected = up;
+			if (!up && this.opened) {
+				if (this.connectionBanner === "hidden" && !this.connGraceTimer) {
+					this.connGraceTimer = setTimeout(() => {
+						this.connGraceTimer = undefined;
+						if (!this.connected && this.opened && this.connectionBanner === "hidden") {
+							this.connectionBanner = this.reconnectingInPlace ? "offline" : "reconnecting";
+							this.touch();
+						}
+					}, 1500);
+				}
+			}
+			const wasVisible = this.connectionBanner === "reconnecting" || this.connectionBanner === "offline";
+			if (up) {
+				this.clearGraceTimer();
+			}
+			const hideNotice = () => {
+				if (!this.connected || !this.opened || this.connectionBanner === "hidden") return;
+				this.connectionBanner = "hidden";
+				this.touch();
+			};
 			if (back && this.agents.length) void this.dropAnswered(resumed && this.opened);
 			if (resumed && this.opened) {
 				this.clearPreviews();
-				void this.refreshConversations();
-				void this.refreshTaints();
+				const tasks: Array<Promise<unknown>> = [this.refreshConversations(), this.refreshTaints()];
 				for (const tab of this.tabs) {
-					if (tab.kind === "chat" && tab.loaded) void this.catchUpTab(tab);
+					if (tab.kind !== "chat") continue;
+					if (tab.loadFailed) {
+						tab.held = [];
+						tasks.push(this.fill(tab));
+					} else if (tab.loaded) {
+						tasks.push(this.catchUpTab(tab));
+					}
 				}
+				void Promise.allSettled(tasks).then(hideNotice);
+			} else if (up && wasVisible) {
+				hideNotice();
 			}
 			// A pine that was started again may read other files than before.
 			if (back) void this.checkSkills();
@@ -1438,6 +1602,7 @@ export class Store extends Model {
 		this.tabs = this.tabs.filter((t) => t.agent !== id || t.kind === "events");
 		if (this.chatLast?.agent === id) this.chatLast = undefined;
 		this.recentTabs = this.recentTabs.filter((t) => this.tabs.includes(t));
+		this.navHistory.removeAgent(id);
 		if (this.active?.agent === id) this.active = this.tabs[0];
 		if (this.settingsAgent === id) this.settingsAgent = undefined;
 		for (const key of [...this.codeFiles.keys()]) if (key.startsWith(`${id}:`)) this.codeFiles.delete(key);
@@ -1445,7 +1610,6 @@ export class Store extends Model {
 		const drafts = this.envDrafts();
 		for (const key of [...drafts.keys()]) if (key.startsWith(`${id}:`)) drafts.delete(key);
 		this.sectionColors.delete(agentSectionKey(id));
-		for (const key of [...this.sectionColors.keys()]) if (key.startsWith(`${id}:group:`)) this.sectionColors.delete(key);
 		this.scope = this.scope.filter((x) => x !== id);
 		this.dropAgentViews((agent) => agent === id);
 		this.keepSidebar(false);
@@ -1468,7 +1632,7 @@ export class Store extends Model {
 		if (!done) return false;
 		const moved = (key: string) => (key === from ? to : key.startsWith(`${from}:`) ? `${to}${key.slice(from.length)}` : /^section:[a-z]+:agent:/.test(key) && key.endsWith(`:agent:${from}`) ? `${key.slice(0, -from.length)}${to}` : key);
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === from) ((t.agent = to), t.touch());
-		for (const map of [this.conversations, this.groups, this.placed, this.taints, this.sessionModes, this.busy, this.busySince, this.ended, this.titles, this.codeFiles, this.pendingCodeViews, this.envDrafts()] as Array<Map<string, unknown>>) {
+		for (const map of [this.conversations, this.taints, this.sessionModes, this.busy, this.busySince, this.ended, this.titles, this.codeFiles, this.pendingCodeViews, this.envDrafts()] as Array<Map<string, unknown>>) {
 			for (const [key, value] of [...map]) {
 				if (moved(key) === key) continue;
 				map.delete(key);
@@ -1508,6 +1672,7 @@ export class Store extends Model {
 		this.agents = this.agents.map((a) => (a.id === from ? { ...a, id: to } : a));
 		this.scope = this.scope.map((x) => (x === from ? to : x));
 		this.forgetAgentLists(from);
+		this.navHistory.renameAgent(from, to);
 		this.renameAgentViews(from, to);
 		this.keepSidebar(false);
 		this.saveTabs();
@@ -1702,9 +1867,20 @@ export class Store extends Model {
 		}
 		if (ended) this.pairFailed = ended === "failed";
 		else if (s.host || (s.status === "starting" && s.pairing)) this.pairFailed = false;
+		const inPlacePassing = !switched && this.opened && this.agents.length > 0 && s.status === "error" && s.passing === true;
+		const recoveredInPlace = !switched && this.opened && this.agents.length > 0 && s.status === "ready" && was === "error";
 		this.service = s;
-		if (s.status === "error") this.stayInGate = true;
-		else if (ended === "paired") this.stayInGate = false;
+		if (s.status === "ready") this.lastReadyLabel = { host: s.host, label: s.label };
+		else if (switched) this.lastReadyLabel = undefined;
+		if (s.status === "error") {
+			if (!inPlacePassing) this.stayInGate = true;
+		} else if (ended === "paired") this.stayInGate = false;
+		if (inPlacePassing) {
+			this.lostConnection = true;
+			this.connected = false;
+			this.clearConnectionTimers();
+			this.connectionBanner = "offline";
+		}
 		if (ended === "paired") void this.paired();
 		if (moved && s.status !== "starting") {
 			const failed = this.initFailed;
@@ -1717,7 +1893,7 @@ export class Store extends Model {
 			else if (failed && s.status === "ready") this.flash("pine is set up, but pine init did not finish all of it. The browser of the web tools may be missing: see Settings > Tools & Web.", "warn", 10000);
 		}
 		const envKey = s.host ?? "";
-		const again = s.status === "ready" && (was !== "ready" || (!this.agents.length && this.loadingHost !== envKey));
+		const again = s.status === "ready" && !recoveredInPlace && (was !== "ready" || (!this.agents.length && this.loadingHost !== envKey));
 		// A reason the agents did not load is wiped only by a new attempt or another pine: never left in place of one, never wiped without one.
 		if (again || moved) this.loadError = undefined;
 		this.touch();
@@ -1956,7 +2132,7 @@ export class Store extends Model {
 			const sure = await this.pick({
 				title: `Forget ${name}?`,
 				items: [
-					{ value: "forget", label: `Forget it on this ${this.device}`, about: `this ${this.device} stops listing it. The computer still accepts this ${this.device} until you remove it in the Pine app on ${name}, under Settings > Browser access`, tone: "bad" },
+					{ value: "forget", label: `Forget it on this ${this.device}`, about: `this ${this.device} stops listing it. The computer still accepts this ${this.device} until you remove it in the Pine app on ${name}, under Settings > Pair`, tone: "bad" },
 					{ value: "no", label: "Cancel" },
 				],
 			});
@@ -2079,11 +2255,14 @@ export class Store extends Model {
 		this.opened = false;
 		this.waitingSection = undefined;
 		this.lostConnection = false;
+		this.clearConnectionTimers();
+		this.connectionBanner = "hidden";
 		this.catchUpAgain.clear();
 		this.machinesChosen = undefined;
 		this.agents = [];
 		this.tabs = [];
 		this.recentTabs = [];
+		this.navHistory.clear();
 		this.active = undefined;
 		this.dock = dock.group();
 		this.focus = undefined;
@@ -2095,11 +2274,13 @@ export class Store extends Model {
 		if (typeof bridge.windowLayout !== "function") this.syncFlatSidebarStorage();
 		this.pendingProjectReveal = undefined;
 		this.conversations = new Map();
-		this.groups = new Map();
-		this.placed = new Map();
 		this.taints = new Map();
 		this.sessionModes = new Map();
 		this.pins = new Set();
+		this.zones = [];
+		this.pinnedAt = 0;
+		this.zoneOrderRaw = [];
+		this.archived = new Map();
 		this.busy = new Map();
 		this.busySince = new Map();
 		this.queued = new Map();
@@ -2185,6 +2366,54 @@ export class Store extends Model {
 		await this.attempt(() => bridge.trustHostKey!(key.host, key.fingerprint));
 	}
 
+	private clearGraceTimer(): void {
+		if (this.connGraceTimer) {
+			clearTimeout(this.connGraceTimer);
+			this.connGraceTimer = undefined;
+		}
+	}
+
+	private clearConnectionTimers(): void {
+		this.clearGraceTimer();
+	}
+
+	/** Whether an already-open workspace is staying mounted across a transient (passing) remote outage. */
+	get reconnectingInPlace(): boolean {
+		return this.opened && this.agents.length > 0 && !this.stayInGate && this.service.status === "error" && this.service.passing === true;
+	}
+
+	/** Non-blocking connection status payload for MachineButton and the collapsed-sidebar trigger; undefined when connected or in grace period. */
+	get connectionNotice(): { phase: "reconnecting" | "offline"; label?: string; detail?: string } | undefined {
+		if (!this.opened || this.connectionBanner === "hidden") return undefined;
+		const remembered = this.lastReadyLabel && this.lastReadyLabel.host === this.service.host ? this.lastReadyLabel.label : undefined;
+		const label = remembered ?? this.remote ?? (isLocalHome(this.service.host) ? (this.service.status === "ready" ? this.service.label : this.nameOf(this.service.host!)) : undefined);
+		let detail: string | undefined;
+		if (this.connectionBanner === "offline" && this.service.status === "error") {
+			const first = this.service.message.split(/\r?\n/)[0]?.trim() ?? "";
+			const sentence = first.split(/\.\s+/)[0]?.trim() ?? first;
+			if (sentence) detail = sentence.length > 96 ? `${sentence.slice(0, 95)}…` : sentence;
+		}
+		return { phase: this.connectionBanner, label, detail };
+	}
+
+	/** Reveal the non-blocking connection indicator immediately if the owner tries to act during the 1.5 s grace window. */
+	revealReconnecting(): void {
+		if (!this.connected && this.opened && this.connectionBanner === "hidden") {
+			this.clearGraceTimer();
+			this.connectionBanner = this.reconnectingInPlace ? "offline" : "reconnecting";
+			this.touch();
+		}
+	}
+
+	/** Immediately retry the current connection from the non-blocking workspace banner without leaving the workspace. */
+	async retryConnection(): Promise<void> {
+		if (this.connectionBanner === "offline") {
+			this.connectionBanner = "reconnecting";
+			this.touch();
+		}
+		await bridge.retry();
+	}
+
 	/** Whether the client is reconnecting into the workspace shell rather than waiting on the Gate. */
 	get connecting(): boolean {
 		return this.stateRead && !this.stayInGate && isConnecting(this.service, this.opened, this.loadError);
@@ -2200,9 +2429,9 @@ export class Store extends Model {
 		return this.connecting && !this.opened;
 	}
 
-	/** Active Settings section, defaulting to Environments while the workspace is still loading without overwriting the owner's saved `section`. */
+	/** Active Settings section, defaulting to Pair while the workspace is still loading without overwriting the owner's saved `section`. */
 	get settingsSection(): string {
-		return this.loadingWorkspace ? (this.waitingSection ?? "environments") : this.section;
+		return this.loadingWorkspace ? (this.waitingSection ?? "pair") : this.section;
 	}
 
 	/** Which view of the machines is shown, and with which controls (`machinesView`): for the first screen and Settings > Environments alike. */
@@ -2297,6 +2526,7 @@ export class Store extends Model {
 		for (const a of this.agents) learnHome(a.workspace);
 		void this.checkSkills();
 		void this.refreshSkills();
+		void this.refreshPeers();
 		// The browser build is fetched onto this computer: another machine's pine is not asked about it here.
 		if (!this.remote) void this.checkBrowser();
 		else ((this.browserChecked = true), this.touch());
@@ -2333,6 +2563,7 @@ export class Store extends Model {
 		this.saveOpenDrafts();
 		this.tabs = waitingSettings ? [waitingSettings] : [];
 		this.recentTabs = [];
+		this.navHistory.clear();
 		this.active = waitingSettings;
 		this.dock = waitingSettings ? dock.group([waitingSettings.item], waitingSettings.item) : dock.group();
 		this.focus = waitingSettings ? this.dock.id : undefined;
@@ -2430,7 +2661,7 @@ export class Store extends Model {
 		} finally {
 			if (epoch === this.loadEpoch) {
 				const openedWhileLoading = this.tabs.some((t) => isWaitingSettings(t));
-				keepSettingsSection = openedWhileLoading ? (this.waitingSection ?? "environments") : undefined;
+				keepSettingsSection = openedWhileLoading ? (this.waitingSection ?? "pair") : undefined;
 				keepSettingsAgent = openedWhileLoading ? this.settingsAgent : undefined;
 				this.restoring = false;
 				this.opened = true;
@@ -2495,9 +2726,12 @@ export class Store extends Model {
 		const mode = now === "compact" || now === "extended" ? now : "standard";
 		const replyNow = list.find((s) => s.key === "defaults.replySuggestions")?.now;
 		const replySuggestions = replyNow !== "false";
-		if (mode === this.toolCalls && replySuggestions === this.replySuggestions) return;
+		const rememberNow = list.find((s) => s.key === "ui.rememberLastFolder")?.now;
+		const rememberLastFolder = rememberNow !== "false";
+		if (mode === this.toolCalls && replySuggestions === this.replySuggestions && rememberLastFolder === this.rememberLastFolder) return;
 		this.toolCalls = mode;
 		this.replySuggestions = replySuggestions;
+		this.rememberLastFolder = rememberLastFolder;
 		this.touch();
 	}
 
@@ -2574,7 +2808,6 @@ export class Store extends Model {
 
 	private forgetAgentLists(id: string): void {
 		this.conversations.delete(id);
-		this.groups.delete(id);
 		this.convAgain.delete(id);
 		this.briefDetails.delete(id);
 		this.clearPreviews(id);
@@ -2611,11 +2844,213 @@ export class Store extends Model {
 		// An agent that is gone has no conversations to show.
 		for (const id of gone) {
 			this.forgetAgentLists(id);
+			this.navHistory.removeAgent(id);
 			this.shut(this.tabs.filter((x) => x.agent === id && (x.kind === "chat" || x.kind === "task")));
 		}
 		if (gone.length) this.scopeToAgents();
 		this.touch();
 		for (const id of fresh) void this.refreshConversations(id);
+	}
+
+	/** True when `id` is a remote peer agent target (`<agent>@<peer>`). */
+	isPeerTarget(id: string): boolean {
+		const at = id.indexOf("@");
+		return at > 0 && at < id.length - 1;
+	}
+
+	/** Virtual read-only `AgentInfo` for a remote peer agent (`<agent>@<peer>`) so sidebar sections, rows, pickers, and composer footer treat it uniformly. */
+	peerAgentInfo(target: string): AgentInfo | undefined {
+		if (!this.isPeerTarget(target)) return undefined;
+		const at = target.indexOf("@");
+		const peerName = target.slice(at + 1);
+		const remote = this.peerAgents.find((p) => p.target === target);
+		const peer = this.peersStatus?.peers.find((p) => p.name === peerName);
+		const trust = peer?.trust ?? remote?.trust ?? "untrusted";
+		const mode = (trust === "owner" ? (remote?.mode as AgentInfo["mode"] | undefined) : "safe") ?? "safe";
+		return {
+			id: target,
+			main: false,
+			description: remote?.description || `Remote agent on ${peerName}`,
+			workspace: `${peerName} workspace`,
+			model: remote?.model || peerName,
+			mode,
+			thinking: remote?.thinking || "low",
+			delegates: [],
+		};
+	}
+
+	/** Remote catalog entry (`RemoteTargetEntry`) for a `<agent>@<peer>` target, if currently known. */
+	peerAgentEntry(target: string): RemoteTargetEntry | undefined {
+		return this.peerAgents.find((p) => p.target === target);
+	}
+
+	/** Whether file transfer is enabled for a direct peer chat tab (`peer.files`). */
+	peerCanAttach(tab: Tab): boolean {
+		if (tab.kind !== "peer-chat") return true;
+		const peer = this.peersStatus?.peers.find((p) => p.name === tab.peerName);
+		const remote = this.peerAgents.find((p) => p.target === tab.agent);
+		return Boolean(peer?.files ?? remote?.files);
+	}
+
+	/** Convert persisted `DirectPeerMessage` turns into standard transcript `Item`s shared with `Conversation.tsx`. */
+	private peerMessagesToItems(target: string, messages: DirectPeerMessage[]): Item[] {
+		const out: Item[] = [];
+		for (const m of messages) {
+			if (m.role === "user") {
+				out.push({ id: uid(), v: 1, t: "user", text: m.text, ...(m.files?.length ? { files: m.files } : {}), at: m.ts });
+			} else if (m.role === "error") {
+				out.push({ id: uid(), v: 1, t: "note", tone: "bad", text: m.text });
+			} else {
+				const text = m.files?.length ? `${m.text}\n\n${m.files.map((f) => `\`${f}\``).join(" · ")}` : m.text;
+				out.push({ id: uid(), v: 1, t: "answer", task: 0, agent: target, text, live: false, at: m.ts });
+			}
+		}
+		return out;
+	}
+
+	/** Any agent shown in the sidebar: a local agent or a remote `<agent>@<peer>` target. */
+	sidebarAgent(id: string): AgentInfo | undefined {
+		return this.agent(id) ?? this.peerAgentInfo(id);
+	}
+
+	/** Remote peer agent targets that have direct chats, open tabs, or are explicitly scoped in the sidebar. */
+	peerChatTargets(): string[] {
+		const targets = new Set<string>();
+		for (const c of this.peerChats) targets.add(c.target);
+		for (const t of this.tabs) if (t.kind === "peer-chat") targets.add(t.agent);
+		for (const id of this.scope) if (this.isPeerTarget(id)) targets.add(id);
+		return [...targets].sort((a, b) => a.localeCompare(b));
+	}
+
+	/** Refresh paired peers status, cached remote agents, LAN pairing requests, and direct peer chats. */
+	async refreshPeers(): Promise<void> {
+		if (this.service.status !== "ready") return;
+		const [status, chats] = await Promise.all([api.peers().catch(() => undefined), api.peersChats().catch(() => undefined)]);
+		if (status) {
+			this.peersStatus = status;
+			this.peerAgents = status.remoteAgents ?? [];
+			this.peerLanRequests = status.lanPending ?? [];
+			this.peerLanOutgoing = status.lanOutgoing ?? [];
+		}
+		if (chats) {
+			this.peerChats = chats.chats ?? [];
+			for (const key of [...this.pins]) {
+				const sep = key.indexOf(":");
+				if (sep > 0 && this.isPeerTarget(key.slice(0, sep))) this.pins.delete(key);
+			}
+			for (const c of this.peerChats) {
+				if (c.pinned) this.pins.add(`${c.target}:${c.session}`);
+			}
+		}
+		if (status || chats) this.touch();
+	}
+
+	/** Open an existing or fresh direct owner chat tab with a remote peer agent (`<agent>@<peer>`). */
+	async openPeerChat(target: string, session?: string): Promise<void> {
+		const at = target.indexOf("@");
+		if (at <= 0 || at === target.length - 1) return;
+		const peerAgent = target.slice(0, at);
+		const peerName = target.slice(at + 1);
+		const sess = session || Math.random().toString(36).slice(2, 10);
+		const existing = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === target && t.session === sess);
+		if (existing) {
+			this.activate(existing);
+			return;
+		}
+		const tab = new Tab("peer-chat", target, sess);
+		tab.peerName = peerName;
+		tab.peerAgent = peerAgent;
+		tab.loaded = !session;
+		this.tabs.push(tab);
+		this.activate(tab, { skipLiveFetch: true });
+		if (session) {
+			const data = await api.peersChat(peerName, peerAgent, session).catch(() => undefined);
+			if (this.tabs.includes(tab)) {
+				tab.items = this.peerMessagesToItems(target, data?.messages ?? []);
+				tab.loaded = true;
+				tab.touch();
+			}
+		}
+	}
+
+	/** Replace an unsent local draft tab with a fresh direct peer chat tab (`<agent>@<peer>`). */
+	switchDraftToPeerChat(draftTab: Tab, entry: { target: string; agent: string; peer: string }): void {
+		const wasActive = this.active === draftTab;
+		this.closeTab(draftTab);
+		if (wasActive || !this.active) void this.openPeerChat(entry.target);
+	}
+
+	/** Send a message in a direct peer chat tab (`POST /peers/chat`, zero local LLM) using standard transcript `Item`s. */
+	async sendPeerChat(tab: Tab, raw: string): Promise<void> {
+		if (tab.kind !== "peer-chat" || !tab.peerName || !tab.peerAgent || tab.busy) return;
+		const typed = raw.trim();
+		const quotes = tab.quotes.slice();
+		const attachments = tab.attachments.slice();
+		if (attachments.length && !this.peerCanAttach(tab)) {
+			this.flash(`File transfer is disabled for ${tab.peerName}. Enable it in Settings > Pair.`, "warn", 5000);
+			return;
+		}
+		const text = quotes.length ? withQuotes(quotes, typed) : typed;
+		if (!text && !attachments.length) return;
+		if (typed) tab.inputs.push(typed);
+		tab.draft = "";
+		tab.quotes = [];
+		tab.attachments = [];
+		tab.touchDraft();
+		const now = Date.now();
+		const userItem: Item = {
+			id: uid(),
+			v: 1,
+			t: "user",
+			text: typed,
+			...(quotes.length ? { quotes } : {}),
+			...(attachments.length ? { files: attachments.map((f) => f.name) } : {}),
+			at: now,
+		};
+		tab.items.push(userItem);
+		tab.peerCanceled = false;
+		tab.running.add(-1);
+		tab.touch();
+		this.touch();
+		try {
+			const res = await api.peersSendChat({
+				peer: tab.peerName,
+				agent: tab.peerAgent,
+				session: tab.session,
+				text: text || attachments.map((f) => f.name).join(", "),
+				attachments: attachments.length ? attachments.map((f) => ({ name: f.name, data: f.data })) : undefined,
+			});
+			if (!tab.peerCanceled) {
+				const replyText = res.reply.files?.length ? `${res.reply.text}\n\n${res.reply.files.map((f) => `\`${f}\``).join(" · ")}` : res.reply.text;
+				tab.items.push({ id: uid(), v: 1, t: "answer", task: 0, agent: tab.agent, text: replyText, live: false, at: res.reply.ts });
+			}
+		} catch (e) {
+			if (!tab.peerCanceled) {
+				tab.items.push({ id: uid(), v: 1, t: "note", tone: "bad", text: errText(e) });
+			}
+		} finally {
+			tab.running.delete(-1);
+			tab.touch();
+			this.touch();
+			void this.refreshPeers();
+		}
+	}
+
+	/** Delete a direct peer chat transcript and close its tab if open. */
+	async deletePeerChat(peer: string, agent: string, session: string): Promise<void> {
+		await api.peersDeleteChat(peer, agent, session).catch(() => {});
+		const target = `${agent}@${peer}`;
+		const key = `${target}:${session}`;
+		this.pins.delete(key);
+		this.selected.delete(conversationKey(target, session));
+		if (this.zones.some((z) => z.members.includes(key)) || this.archived.has(key)) {
+			this.zones = this.zones.map((z) => ({ ...z, members: z.members.filter((m) => m !== key) }));
+			this.archived.delete(key);
+			void this.refreshZones();
+		}
+		const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === target && t.session === session);
+		if (open) this.closeTab(open);
+		await this.refreshPeers();
 	}
 
 	/**
@@ -2695,6 +3130,13 @@ export class Store extends Model {
 	 * (whether `main`, a folder conversation, or a new `s…` conversation) is called by how it began.
 	 */
 	titleOf(agent: string, session: string, seen?: Set<string>): string {
+		if (this.isPeerTarget(agent)) {
+			const chat = this.peerChats.find((c) => c.target === agent && c.session === session);
+			if (chat?.title) return chat.title;
+			const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === agent && t.session === session);
+			const first = open?.items.find((it): it is Of<"user"> => it.t === "user")?.text.trim();
+			return first ? short(oneLine(first), 48) : "New conversation";
+		}
 		const conv = this.convOf(agent, session);
 		if (conv?.name) return conv.name;
 		if (session === SETUP && this.agent(agent)?.main) return "Onboarding";
@@ -2735,6 +3177,7 @@ export class Store extends Model {
 
 	/** Whether a conversation's title is known: one called by how it began is not, until conversations or history are loaded. */
 	titleKnown(agent: string, session: string): boolean {
+		if (this.isPeerTarget(agent)) return true;
 		if (this.titled || session === "main" || this.conversations.has(agent) || this.titles.has(`${agent}:${session}`)) return true;
 		const branch = /^(s[0-9a-z]{6,10})-branch(?:-(\d+))?$/.exec(session);
 		if (branch) return this.titleKnown(agent, branch[1]);
@@ -2795,6 +3238,155 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Whether a zone (`"pinned"`, `"archive"`, or a custom zone id) follows global sidebar view settings (default false: flat + flush). */
+	zoneUsesGlobal(id: string): boolean {
+		return Boolean(this.zoneViews.get(id)?.global);
+	}
+
+	private isDefaultZoneView(v: { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }): boolean {
+		return (
+			!v.global &&
+			v.group.length === 1 &&
+			v.group[0] === "none" &&
+			formatSort(v.sort) === formatSort(DEFAULT_SORT) &&
+			v.filters.length === 0 &&
+			v.layout === "flush"
+		);
+	}
+
+	/** Switch a zone between following global sidebar settings (`true`) and its own independent settings (`false`, defaulting to flat + flush). */
+	setZoneGlobalDefaults(id: string, useGlobal: boolean): void {
+		const cur = this.zoneViews.get(id);
+		if (useGlobal) {
+			if (cur?.global) return;
+			this.zoneViews.set(id, {
+				group: cur?.group ?? ["none"],
+				sort: cur?.sort ?? { by: [...DEFAULT_SORT.by], up: DEFAULT_SORT.up },
+				filters: cur?.filters ?? [],
+				layout: cur?.layout ?? "flush",
+				global: true,
+			});
+		} else {
+			if (!cur?.global) return;
+			const next = { group: cur.group, sort: cur.sort, filters: cur.filters, layout: cur.layout };
+			if (this.isDefaultZoneView(next)) this.zoneViews.delete(id);
+			else this.zoneViews.set(id, next);
+		}
+		this.keepSidebar();
+		this.touch();
+	}
+
+	private patchZoneView(id: string, patch: Partial<{ group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>): void {
+		const cur = this.zoneViews.get(id);
+		if (cur?.global) return;
+		const next = {
+			group: cur?.group ?? (["none"] as GroupBy[]),
+			sort: cur?.sort ?? { by: [...DEFAULT_SORT.by], up: DEFAULT_SORT.up },
+			filters: cur?.filters ?? [],
+			layout: cur?.layout ?? ("flush" as SidebarLayout),
+			...patch,
+		};
+		if (this.isDefaultZoneView(next)) this.zoneViews.delete(id);
+		else this.zoneViews.set(id, next);
+		this.keepSidebar();
+		this.touch();
+	}
+
+	/** Effective group-by levels for a zone (global when Global defaults is checked, else its own setting defaulting to flat `["none"]`). */
+	zoneGroupBys(id: string): GroupBy[] {
+		const cur = this.zoneViews.get(id);
+		if (cur?.global) return this.groupBys("all");
+		return groupBysOf("all", this.scope, cur?.group ?? ["none"]);
+	}
+
+	/** Effective sort for a zone (global when Global defaults is checked, else its own setting defaulting to last used). */
+	zoneSort(id: string): Sort {
+		const cur = this.zoneViews.get(id);
+		if (cur?.global) return this.sort();
+		return cur?.sort ?? DEFAULT_SORT;
+	}
+
+	/** Effective filters for a zone (global when Global defaults is checked, else its own setting defaulting to none). */
+	zoneFilters(id: string): Filter[] {
+		const cur = this.zoneViews.get(id);
+		if (cur?.global) return this.lensView("all").filters;
+		return cur?.filters ?? [];
+	}
+
+	/** Effective layout (`curved` / `tree` / `flush`) for a zone (global when Global defaults is checked, else its own setting defaulting to `flush`). */
+	zoneLayout(id: string): SidebarLayout {
+		const cur = this.zoneViews.get(id);
+		if (cur?.global) return this.sidebarLayout;
+		return cur?.layout ?? "flush";
+	}
+
+	toggleZoneGroupBy(id: string, g: GroupBy): void {
+		const allowed = GROUP_BY.all.filter((x) => x !== "agent" || this.scope.length !== 1);
+		this.patchZoneView(id, { group: toggleGroupByIn(this.zoneGroupBys(id), g, allowed) });
+	}
+
+	setZoneGroupBy(id: string, next: readonly GroupBy[]): void {
+		const normalized = normalizeGroupBy("all", next);
+		this.patchZoneView(id, { group: normalized.length ? normalized : ["none"] });
+	}
+
+	toggleZoneSortBy(id: string, by: SortBy): void {
+		const cur = this.zoneSort(id);
+		this.patchZoneView(id, { sort: { ...cur, by: toggleSortByIn(cur.by, by) } });
+	}
+
+	setZoneSortBy(id: string, next: readonly SortBy[]): void {
+		const cur = this.zoneSort(id);
+		this.patchZoneView(id, { sort: { ...cur, by: normalizeSortBy(next) } });
+	}
+
+	setZoneSortUp(id: string, up: boolean): void {
+		const cur = this.zoneSort(id);
+		this.patchZoneView(id, { sort: { ...cur, up } });
+	}
+
+	toggleZoneFilter(id: string, f: Filter): void {
+		const cur = this.zoneFilters(id);
+		this.patchZoneView(id, { filters: cur.includes(f) ? cur.filter((x) => x !== f) : [...cur, f] });
+	}
+
+	setZoneLayout(id: string, layout: SidebarLayout): void {
+		this.patchZoneView(id, { layout });
+	}
+
+	/** Filter match counts scoped to the conversations inside a single zone (`"pinned"`, `"archive"`, or custom zone id). */
+	zoneFilterCounts(id: string): Partial<Record<Filter, number>> {
+		const standing = this.entryStandings();
+		const q = this.searchQuery.trim().toLowerCase();
+		const matches = this.conversationMatcher(q);
+		const raw = this.zoneRawEntries(id).filter((e) => matches(e.agent, e.c));
+		const byFolder = this.zoneGroupBys(id).includes("folder");
+		const out: Partial<Record<Filter, number>> = {};
+		for (const f of FILTERS.all) {
+			out[f] = raw.filter((e) => {
+				const folder = e.c.worktree?.repo ?? e.c.folder;
+				const pinned = id === "pinned" || e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
+				return passes([f], pinned, standing(e));
+			}).length;
+		}
+		return out;
+	}
+
+	/** Raw scoped entries belonging to a zone before filters/search (used to keep customized zones accessible and count filters). */
+	zoneRawEntries(id: string): Entry[] {
+		if (id === "pinned") return this.scopedEntries().filter((e) => isPinned(e.c));
+		if (id === "archive") return this.archived.size ? this.scopedEntries().filter((e) => this.archived.has(`${e.agent}:${e.c.session}`)) : [];
+		const zone = this.zones.find((z) => z.id === id);
+		if (!zone || !zone.members.length) return [];
+		const memberSet = new Set(zone.members);
+		return this.scopedEntries().filter((e) => memberSet.has(`${e.agent}:${e.c.session}`));
+	}
+
+	/** Whether a conversation is currently in the built-in Archive zone. */
+	isArchived(agent: string, session: string): boolean {
+		return this.archived.has(`${agent}:${session}`);
+	}
+
 	/**
 	 * Every conversation of every agent: the same ones in every grouping of the side bar. An agent's own conversation
 	 * is among them from the start, before anything was said in it, so that no agent is ever without one.
@@ -2805,6 +3397,9 @@ export class Store extends Model {
 		tabsLen: number;
 		tabsV: number;
 		agentsRef: AgentInfo[];
+		zonesRef: Zone[];
+		archivedRef: Map<string, number>;
+		archivedSize: number;
 		convsSize: number;
 		convRefs: Array<[string, Conversation[], number]>;
 		endedSize: number;
@@ -2817,6 +3412,11 @@ export class Store extends Model {
 		allEntries?: Entry[];
 		scopedEntries?: Entry[];
 		pinnedEntries?: Entry[];
+		archiveEntries?: Entry[];
+		zoneEntries?: Map<string, Entry[]>;
+		zoneTrees?: Map<string, { minute: number; list: ConversationNode[] }>;
+		zoneByKey?: Map<string, string>;
+		hiddenInMain?: Set<string>;
 		folderView?: FolderView;
 		tree?: { minute: number; list: ConversationNode[] };
 		agentBodies?: Map<string, AgentBody>;
@@ -2836,6 +3436,9 @@ export class Store extends Model {
 			m.tabsLen === this.tabs.length &&
 			m.tabsV === tabsV &&
 			m.agentsRef === this.agents &&
+			m.zonesRef === this.zones &&
+			m.archivedRef === this.archived &&
+			m.archivedSize === this.archived.size &&
 			m.convsSize === this.conversations.size &&
 			m.endedSize === this.ended.size &&
 			m.busySize === this.busy.size &&
@@ -2856,6 +3459,9 @@ export class Store extends Model {
 			tabsLen: this.tabs.length,
 			tabsV,
 			agentsRef: this.agents,
+			zonesRef: this.zones,
+			archivedRef: this.archived,
+			archivedSize: this.archived.size,
 			convsSize: this.conversations.size,
 			convRefs,
 			endedSize: this.ended.size,
@@ -2931,7 +3537,11 @@ export class Store extends Model {
 
 	allEntries(): Entry[] {
 		const m = this.sideState();
-		if (!m.allEntries) m.allEntries = this.agents.flatMap((a) => Array.from(this.agentRows(a.id, m).values(), (c) => ({ agent: a.id, c })));
+		if (!m.allEntries) {
+			const local = this.agents.flatMap((a) => Array.from(this.agentRows(a.id, m).values(), (c) => ({ agent: a.id, c })));
+			const peer = this.peerChatTargets().flatMap((target) => Array.from(this.agentRows(target, m).values(), (c) => ({ agent: target, c })));
+			m.allEntries = [...local, ...peer];
+		}
 		return m.allEntries;
 	}
 
@@ -3126,9 +3736,9 @@ export class Store extends Model {
 	}
 
 	/** The side bar's order for conversations across agents, by active standing, when each was last used, or title. */
-	private entryOrder(standing: (e: Entry) => Standing | undefined): (x: Entry, y: Entry) => number {
+	private entryOrder(standing: (e: Entry) => Standing | undefined, sort: Sort = this.sort()): (x: Entry, y: Entry) => number {
 		return compareBy<Entry>(
-			this.sort(),
+			sort,
 			(e) => e.c.last,
 			(e) => this.titleOf(e.agent, e.c.session),
 			(e) => standingWeight(standing(e)),
@@ -3178,8 +3788,9 @@ export class Store extends Model {
 
 	/** An agent that is no more is not shown: after the agents were asked for, and at a start, where the window may have kept one. */
 	private scopeToAgents(): void {
-		const live = this.scope.filter((id) => this.agents.some((a) => a.id === id));
-		const prunedViews = this.agents.length > 0 && this.dropAgentViews((id) => !this.agents.some((a) => a.id === id));
+		const known = (id: string) => this.agents.some((a) => a.id === id) || this.isPeerTarget(id);
+		const live = this.scope.filter(known);
+		const prunedViews = this.agents.length > 0 && this.dropAgentViews((id) => !known(id));
 		if (live.length === this.scope.length && !prunedViews) return;
 		this.scope = live;
 		this.keepSideView();
@@ -3236,7 +3847,7 @@ export class Store extends Model {
 
 	/** The agent the side bar shows when it shows exactly one. */
 	soleAgent(): AgentInfo | undefined {
-		return this.scope.length === 1 ? this.agent(this.scope[0]) : undefined;
+		return this.scope.length === 1 ? this.sidebarAgent(this.scope[0]) : undefined;
 	}
 
 	/**
@@ -3315,17 +3926,63 @@ export class Store extends Model {
 		const cached = memo.rows?.get(id);
 		if (cached) return cached;
 		const rows = new Map<string, Conversation>();
-		for (const c of this.conversations.get(id) ?? []) rows.set(c.session, c);
+		if (this.isPeerTarget(id)) {
+			for (const c of this.peerChats) {
+				if (c.target !== id) continue;
+				const key = `${id}:${c.session}`;
+				const zone = this.zoneOf(id, c.session, memo);
+				const archivedAt = c.archived ?? this.archived.get(key);
+				const open = this.tabs.some((t) => t.kind === "peer-chat" && t.agent === id && t.session === c.session);
+				rows.set(c.session, {
+					session: c.session,
+					name: c.title,
+					tasks: Math.max(1, c.count),
+					last: c.updatedAt,
+					pinned: Boolean(c.pinned) || this.pins.has(key),
+					...(zone ? { zone } : {}),
+					...(archivedAt !== undefined ? { archived: archivedAt } : {}),
+					open,
+				});
+			}
+			for (const t of this.tabs) {
+				if (t.kind !== "peer-chat" || t.agent !== id || rows.has(t.session)) continue;
+				const key = `${id}:${t.session}`;
+				const zone = this.zoneOf(id, t.session, memo);
+				const archivedAt = this.archived.get(key);
+				const first = t.items.find((it): it is Of<"user"> => it.t === "user")?.text.trim();
+				const lastItem = t.items[t.items.length - 1];
+				const lastAt = lastItem && "at" in lastItem && typeof lastItem.at === "number" ? lastItem.at : t.createdAt;
+				rows.set(t.session, {
+					session: t.session,
+					name: first ? short(oneLine(first), 48) : undefined,
+					tasks: t.items.length,
+					last: lastAt,
+					pinned: this.pins.has(key),
+					...(zone ? { zone } : {}),
+					...(archivedAt !== undefined ? { archived: archivedAt } : {}),
+					open: true,
+				});
+			}
+			(memo.rows ??= new Map()).set(id, rows);
+			return rows;
+		}
+		for (const c of this.conversations.get(id) ?? []) {
+			const archivedAt = c.archived ?? this.archived.get(`${id}:${c.session}`);
+			rows.set(c.session, archivedAt !== undefined && c.archived === undefined ? { ...c, archived: archivedAt } : c);
+		}
 		for (const t of this.tabs) {
 			if (t.kind !== "chat" || t.agent !== id) continue;
 			const c = rows.get(t.session);
 			if (c?.tasks) continue;
 			// An empty conversation is as new as its tab, even if the daemon hasn't listed it yet.
 			const eph = !c && t.session.startsWith("_t") ? this.ephemeralMeta.get(t.key) : undefined;
+			const archivedAt = c?.archived ?? this.archived.get(t.key);
 			rows.set(t.session, {
-				...(c ?? { session: t.session, tasks: eph?.tasks ?? 0, group: this.placed.get(t.key) }),
+				...(c ?? { session: t.session, tasks: eph?.tasks ?? 0 }),
 				last: c?.last || (eph?.last ?? (t.session === "main" ? 0 : t.createdAt)),
 				pinned: c?.pinned || this.pins.has(t.key),
+				zone: this.zoneOf(id, t.session),
+				...(archivedAt !== undefined ? { archived: archivedAt } : {}),
 				open: true,
 				...(!c?.folder && t.folder ? { folder: t.folder } : {}),
 				...(!c?.repo && t.repo ? { repo: true } : {}),
@@ -3343,22 +4000,43 @@ export class Store extends Model {
 			if (rows.has(session)) continue;
 			const eph = session.startsWith("_t") ? this.ephemeralMeta.get(key) : undefined;
 			const last = eph?.last || this.busySince.get(key) || this.queuedOf(id, session)?.since || 0;
-			rows.set(session, { session, tasks: eph?.tasks ?? (last ? 1 : 0), last, pinned: this.pins.has(key), open: false, group: this.placed.get(key) });
+			const zone = this.zoneOf(id, session);
+			const archivedAt = this.archived.get(key);
+			rows.set(session, { session, tasks: eph?.tasks ?? (last ? 1 : 0), last, pinned: this.pins.has(key), ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: false });
 		}
-		if (!rows.size && !this.groups.get(id)?.groups.length) rows.set("main", { session: "main", tasks: 0, last: 0, pinned: false, open: false });
+		if (!rows.size) rows.set("main", { session: "main", tasks: 0, last: 0, pinned: false, open: false });
 		(memo.rows ??= new Map()).set(id, rows);
 		return rows;
 	}
 
 	/**
-	 * The one conversation of an agent that has no other, no group, and no title/messages/pin/folder yet. In the list
-	 * by agent such an agent is one line, which is that conversation, with nothing to fold. Once anything is said in it
-	 * (or it is renamed, pinned, or given a folder), the conversation shows on its own row under the agent.
+	 * The one conversation of an agent that has no other and no title/messages/pin/folder yet. In the list by agent
+	 * such an agent is one line, which is that conversation, with nothing to fold. Once anything is said in it (or it
+	 * is renamed, pinned, or given a folder), the conversation shows on its own row under the agent.
 	 */
 	soleConversation(id: string): Conversation | undefined {
+		if (this.isPeerTarget(id)) return undefined;
 		const rows = this.agentRows(id);
 		const only = rows.get("main");
-		return rows.size === 1 && only && !only.tasks && !only.name && !only.topic && !only.folder && !only.pinned && !this.titles.has(`${id}:main`) && !(this.groups.get(id)?.groups.length) ? only : undefined;
+		return rows.size === 1 && only && !only.tasks && !only.name && !only.topic && !only.folder && !only.pinned && !this.zoneOf(id, "main") && !this.isArchived(id, "main") && !this.titles.has(`${id}:main`) ? only : undefined;
+	}
+
+	/** The custom zone id a conversation belongs to, if any (O(1) via sidebar memo). */
+	zoneOf(agent: string, session: string, m = this.sideState()): string | undefined {
+		if (!m.zoneByKey) {
+			const byKey = new Map<string, string>();
+			for (const z of this.zones) for (const member of z.members) if (!byKey.has(member)) byKey.set(member, z.id);
+			m.zoneByKey = byKey;
+		}
+		return m.zoneByKey.get(`${agent}:${session}`);
+	}
+
+	private hiddenByZoneKeys(m = this.sideState()): Set<string> {
+		if (m.hiddenInMain) return m.hiddenInMain;
+		const keys = new Set<string>();
+		for (const z of this.zones) if (z.onlyHere) for (const member of z.members) keys.add(member);
+		for (const key of this.archived.keys()) keys.add(key);
+		return (m.hiddenInMain = keys);
 	}
 
 	/**
@@ -3371,14 +4049,15 @@ export class Store extends Model {
 		const cached = m.agentBodies.get(id);
 		if (cached) return cached;
 		const all = [...this.agentRows(id, m).values()];
-		const rows = this.pinnedOnlyHere ? all.filter((c) => !isPinned(c)) : all;
+		const hiddenZones = this.hiddenByZoneKeys(m);
+		const rows = all.filter((c) => !(this.pinnedOnlyHere && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`));
 		const filters = this.lensView("all").filters;
 		const { bySession } = this.standingMaps(m);
 		const standing = (c: Conversation) => bySession.get(conversationKey(id, c.session));
 		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
 		const keep = filters.length || q ? (c: Conversation) => passes(filters, c.pinned, standing(c)) && matches(id, c) : undefined;
-		const body = agentBody(rows, this.groups.get(id) ?? { order: "recent", groups: [] }, (session) => this.titleOf(id, session), keep, this.sort(), standing);
+		const body = agentBody(rows, (session) => this.titleOf(id, session), keep, this.sort(), standing);
 		m.agentBodies.set(id, body);
 		return body;
 	}
@@ -3392,18 +4071,19 @@ export class Store extends Model {
 			const standing = this.entryStandings();
 			const q = this.searchQuery.trim().toLowerCase();
 			const matches = this.conversationMatcher(q);
+			const hiddenZones = this.hiddenByZoneKeys();
 			const entries = this.scopedEntries().filter((e) => {
 				if (this.pinnedOnlyHere && isPinned(e.c)) return false;
+				if (hiddenZones.has(`${e.agent}:${e.c.session}`)) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
 				return (!filters.length || passes(filters, pinned, standing(e))) && matches(e.agent, e.c);
 			});
 			return conversationTree(levels, entries, {
 				now: ts,
-				order: this.scopedAgents().map((a) => a.id),
+				order: [...this.scopedAgents().map((a) => a.id), ...this.peerChatTargets().filter((id) => inScope(this.scope, id))],
 				sole: this.soleAgent()?.id,
 				filtered: filters.length > 0 || Boolean(q),
-				groupsOf: (id) => this.groups.get(id) ?? { order: "recent", groups: [] },
 				pins: this.lensPins,
 				sort: this.sort(),
 				standing,
@@ -3432,11 +4112,108 @@ export class Store extends Model {
 	pinnedEntries(): Entry[] {
 		const m = this.sideState();
 		if (m.pinnedEntries) return m.pinnedEntries;
-		const filters = this.lensView("all").filters;
+		const filters = this.zoneFilters("pinned");
+		const sort = this.zoneSort("pinned");
 		const standing = this.entryStandings();
 		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
-		m.pinnedEntries = this.scopedEntries().filter((e) => isPinned(e.c) && passes(filters, true, standing(e)) && matches(e.agent, e.c)).sort(this.entryOrder(standing));
+		m.pinnedEntries = this.scopedEntries().filter((e) => isPinned(e.c) && passes(filters, true, standing(e)) && matches(e.agent, e.c)).sort(this.entryOrder(standing, sort));
 		return m.pinnedEntries;
+	}
+
+	/** The conversations belonging to a custom zone that are in scope and pass that zone's effective filters/search. */
+	zoneEntries(zoneId: string): Entry[] {
+		const m = this.sideState();
+		if (!m.zoneEntries) m.zoneEntries = new Map();
+		const cached = m.zoneEntries.get(zoneId);
+		if (cached) return cached;
+		const zone = this.zones.find((z) => z.id === zoneId);
+		if (!zone || !zone.members.length) {
+			m.zoneEntries.set(zoneId, []);
+			return [];
+		}
+		const memberSet = new Set(zone.members);
+		const filters = this.zoneFilters(zoneId);
+		const sort = this.zoneSort(zoneId);
+		const byFolder = this.zoneGroupBys(zoneId).includes("folder");
+		const standing = this.entryStandings();
+		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
+		const list = this.scopedEntries()
+			.filter((e) => {
+				if (!memberSet.has(`${e.agent}:${e.c.session}`)) return false;
+				const folder = e.c.worktree?.repo ?? e.c.folder;
+				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
+				return passes(filters, pinned, standing(e)) && matches(e.agent, e.c);
+			})
+			.sort(this.entryOrder(standing, sort));
+		m.zoneEntries.set(zoneId, list);
+		return list;
+	}
+
+	/** The archived conversations in scope that pass Archive's effective filters/search, ordered by Archive's sort. */
+	archiveEntries(): Entry[] {
+		const m = this.sideState();
+		if (m.archiveEntries) return m.archiveEntries;
+		if (!this.archived.size) return (m.archiveEntries = []);
+		const filters = this.zoneFilters("archive");
+		const sort = this.zoneSort("archive");
+		const byFolder = this.zoneGroupBys("archive").includes("folder");
+		const standing = this.entryStandings();
+		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
+		m.archiveEntries = this.scopedEntries()
+			.filter((e) => {
+				if (!this.archived.has(`${e.agent}:${e.c.session}`)) return false;
+				const folder = e.c.worktree?.repo ?? e.c.folder;
+				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
+				return passes(filters, pinned, standing(e)) && matches(e.agent, e.c);
+			})
+			.sort(this.entryOrder(standing, sort));
+		return m.archiveEntries;
+	}
+
+	/** Grouped tree for a zone's entries following that zone's effective group-by and sort-by, with isolated fold keys. */
+	zoneTree(zoneId: string, prefix: string, entries: Entry[], now?: number): ConversationNode[] {
+		const build = (ts: number) => {
+			if (!entries.length) return [];
+			const levels = this.zoneGroupBys(zoneId);
+			const sort = this.zoneSort(zoneId);
+			const standing = this.entryStandings();
+			return conversationTree(levels, entries, {
+				now: ts,
+				order: [...this.scopedAgents().map((a) => a.id), ...this.peerChatTargets().filter((id) => inScope(this.scope, id))],
+				sole: this.soleAgent()?.id,
+				filtered: true,
+				keepEmpty: false,
+				prefix,
+				pins: this.lensPins,
+				sort,
+				standing,
+				titleOf: (e) => this.titleOf(e.agent, e.c.session),
+				nameOf: (folder) => this.projectName(folder),
+				entryOrder: this.entryOrder(standing, sort),
+			});
+		};
+		if (now === undefined) {
+			const m = this.sideState();
+			const minute = Math.floor(Date.now() / 60_000);
+			const cached = m.zoneTrees?.get(prefix);
+			if (cached && cached.minute === minute) return cached.list;
+			const list = build(Date.now());
+			(m.zoneTrees ??= new Map()).set(prefix, { minute, list });
+			return list;
+		}
+		return build(now);
+	}
+
+	/** Custom zones currently shown above the list: all at rest, matching ones when searching/filtering (or customized zones with raw members so their filter stays reachable). */
+	visibleZones(): Zone[] {
+		const searching = this.isSearching();
+		const globalFiltering = this.lensView("all").filters.length > 0;
+		return this.zones.filter((z) => {
+			if (searching) return this.zoneEntries(z.id).length > 0;
+			if (!this.zoneUsesGlobal(z.id)) return true;
+			if (globalFiltering) return this.zoneEntries(z.id).length > 0;
+			return true;
+		});
 	}
 
 	/** What a folder is called in the side bar: the name the owner gave it, else its own. */
@@ -3490,7 +4267,8 @@ export class Store extends Model {
 		const m = this.sideState();
 		if (m.lensEmpty) return m.lensEmpty;
 		if (this.agents.length > 0 && this.conversations.size === 0) return (m.lensEmpty = { empty: true, unfilteredEmpty: true });
-		const empty = this.pinnedEntries().length === 0 && this.conversationTree().length === 0;
+		const hasZoneMatch = this.zones.some((z) => this.zoneEntries(z.id).length > 0);
+		const empty = this.pinnedEntries().length === 0 && !hasZoneMatch && this.archiveEntries().length === 0 && this.conversationTree().length === 0;
 		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.isSearching() ? empty : this.scopedEntries().length === 0;
 		return (m.lensEmpty = { empty, unfilteredEmpty });
 	}
@@ -3722,7 +4500,7 @@ export class Store extends Model {
 	}
 
 	openSettings(section?: string, agent?: string): void {
-		if (this.loadingWorkspace) this.waitingSection = section ?? this.waitingSection ?? "environments";
+		if (this.loadingWorkspace) this.waitingSection = section ?? this.waitingSection ?? "pair";
 		else if (section) this.section = section;
 		this.settingsAgent = agent;
 		let tab = this.tabs.find((t) => t.kind === "settings");
@@ -4164,22 +4942,22 @@ export class Store extends Model {
 
 	/** The mode a conversation works in: its own override, or its agent's default. */
 	modeOf(t: Tab): string {
-		return t.mode ?? this.agent(t.agent)?.mode ?? "auto";
+		return t.mode ?? this.sidebarAgent(t.agent)?.mode ?? "auto";
 	}
 
 	/** The reasoning level a conversation uses: its own override, or its agent's default. */
 	thinkingOf(t: Tab): string {
-		return t.reasoning ?? this.agent(t.agent)?.thinking ?? "medium";
+		return t.reasoning ?? this.sidebarAgent(t.agent)?.thinking ?? "medium";
 	}
 
 	/** The model a conversation runs on: its own override, or its agent's default. */
 	modelOf(t: Tab): string | undefined {
-		return t.model ?? this.agent(t.agent)?.model;
+		return t.model ?? this.sidebarAgent(t.agent)?.model;
 	}
 
 	/** Why a conversation's model cannot answer, if so. */
 	modelProblemOf(t: Tab): string | undefined {
-		return t.model ? t.modelProblem : this.agent(t.agent)?.modelProblem;
+		return t.model ? t.modelProblem : this.sidebarAgent(t.agent)?.modelProblem;
 	}
 
 	bypassPaused(_t: Tab): boolean {
@@ -4246,6 +5024,8 @@ export class Store extends Model {
 		const seen = this.recentTabs.indexOf(tab);
 		if (seen >= 0) this.recentTabs.splice(seen, 1);
 		this.recentTabs.push(tab);
+		const nav = this.navEntryOf(tab);
+		if (nav) this.recordNav(nav);
 		tab.unread = false;
 		// The side bar follows the tab in front, unless the side bar itself brought it there (its row is where the owner is)
 		// or closing/removing a tab had to fall back outside the current agent scope.
@@ -4401,12 +5181,14 @@ export class Store extends Model {
 	 * What a drag of a row takes along: the selection when the row is part of it, else the row alone. Only what can be
 	 * moved: not one of an outside run, and not a branch that stands under its original (it goes where that goes).
 	 */
-	dragged(agent: string, session: string): Array<{ agent: string; session: string; group?: string; pinned: boolean }> {
+	dragged(agent: string, session: string): Array<{ agent: string; session: string; pinned: boolean; zone?: string; archived: boolean }> {
 		const memo = this.sideState();
 		const c = this.agentRows(agent, memo).get(session);
 		const entries = this.selected.has(conversationKey(agent, session)) ? this.selectedEntries() : c ? [{ agent, c }] : [];
 		const under = (e: Entry) => Boolean(e.c.branch && e.c.branch.from !== e.c.session && this.agentRows(e.agent, memo).has(e.c.branch.from));
-		return entries.filter((e) => !e.c.session.endsWith("~u") && (e.c.session === session || !under(e))).map((e) => ({ agent: e.agent, session: e.c.session, group: e.c.group, pinned: e.c.pinned }));
+		return entries
+			.filter((e) => !e.c.session.endsWith("~u") && (e.c.session === session || !under(e)))
+			.map((e) => ({ agent: e.agent, session: e.c.session, pinned: e.c.pinned, zone: this.zoneOf(e.agent, e.c.session, memo), archived: this.isArchived(e.agent, e.c.session) }));
 	}
 
 	/** Removes the selected conversations for good, after one yes for all of them. */
@@ -4423,27 +5205,43 @@ export class Store extends Model {
 			if (sure !== "yes") return;
 		}
 		let gone = 0;
+		const localAgents = new Set<string>();
+		let touchedPeers = false;
 		for (const { agent, c } of entries) {
+			if (this.isPeerTarget(agent)) {
+				const at = agent.indexOf("@");
+				await api.peersDeleteChat(agent.slice(at + 1), agent.slice(0, at), c.session).catch(() => {});
+				const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === agent && t.session === c.session);
+				if (open) this.closeTab(open);
+				this.pins.delete(`${agent}:${c.session}`);
+				touchedPeers = true;
+				gone++;
+				continue;
+			}
 			const unmark = this.markRemove(agent, c.session);
 			if (!(await this.attempt(() => api.removeSession(agent, c.session)))) {
 				unmark();
 				continue;
 			}
 			this.dropTabs(agent, c.session);
+			localAgents.add(agent);
 			gone++;
 		}
 		this.clearSelection();
 		if (gone) this.flash(`Removed ${plural(gone, "conversation")}.`, "muted", 4000);
-		for (const agent of new Set(entries.map((e) => e.agent))) void this.refreshConversations(agent);
+		for (const agent of localAgents) void this.refreshConversations(agent);
+		if (touchedPeers) {
+			void this.refreshPeers();
+			void this.refreshZones();
+		}
 	}
 
 	/**
 	 * Hands conversations to another agent (a drop on that agent, Move to Agent in a menu), after one yes for all of
 	 * them: the other agent will read everything that was said, and what was the first agent's does not go along. One
-	 * that is with that agent already stays. With `group`, they go into that group of the agent's. A tab that showed
-	 * one goes on with it under the other agent.
+	 * that is with that agent already stays. A tab that showed one goes on with it under the other agent.
 	 */
-	async moveToAgent(items: Array<{ agent: string; session: string }>, to: string, group?: string): Promise<void> {
+	async moveToAgent(items: Array<{ agent: string; session: string }>, to: string): Promise<void> {
 		const moving = items.filter((i) => i.agent !== to && !i.session.endsWith("~u"));
 		if (!moving.length || !this.agent(to)) return;
 		const from = [...new Set(moving.map((i) => i.agent))];
@@ -4478,9 +5276,9 @@ export class Store extends Model {
 		this.clearSelection();
 		if (arrived.length) this.flash(`Moved ${plural(arrived.length, "conversation")} to ${to}.`, "muted", 4000);
 		for (const agent of new Set([...from, to])) await this.refreshConversations(agent);
+		if (arrived.length) await this.refreshZones();
 		// What was said is the other agent's now: read again, so that each is called by how it began there too.
 		if (arrived.length) await this.refreshSaid(true);
-		if (group && arrived.length) await this.moveManyToGroup(to, arrived, group);
 	}
 
 	/** Pins the selected conversations, or unpins them when every one is pinned. */
@@ -4493,32 +5291,193 @@ export class Store extends Model {
 
 	/** Pins or unpins several conversations (the selection; what was dropped on Pinned). */
 	async pinMany(items: Array<{ agent: string; session: string }>, pinned: boolean): Promise<void> {
+		let unzoned = false;
+		const keys = new Set<string>();
 		for (const { agent, session } of items) {
 			if (!(await this.attempt(() => api.pinSession(agent, session, pinned)))) continue;
-			if (pinned) this.pins.add(`${agent}:${session}`);
-			else this.pins.delete(`${agent}:${session}`);
+			const key = `${agent}:${session}`;
+			keys.add(key);
+			if (pinned) this.pins.add(key);
+			else this.pins.delete(key);
+		}
+		if (pinned && keys.size && (this.zones.some((z) => z.members.some((m) => keys.has(m))) || [...keys].some((k) => this.archived.has(k)))) {
+			this.zones = this.zones.map((z) => ({ ...z, members: z.members.filter((m) => !keys.has(m)) }));
+			for (const k of keys) this.archived.delete(k);
+			this.archived = new Map(this.archived);
+			unzoned = true;
+		}
+		this.touch();
+		if (unzoned) void this.refreshZones();
+		for (const agent of new Set(items.map((i) => i.agent))) void this.refreshConversations(agent);
+	}
+
+	/** Creates a custom zone (auto-named `Zone N` when `name` is omitted) and optionally moves conversations into it. */
+	async createZoneWith(items: Array<{ agent: string; session: string }> = [], name?: string): Promise<Zone | undefined> {
+		const res = await this.attempt(() => api.addZone({ ...(name?.trim() ? { name: name.trim() } : {}), ...(items.length ? { items } : {}) }));
+		if (!res) return undefined;
+		this.zones = res.zones;
+		if (res.order) this.zoneOrderRaw = res.order;
+		if (res.archived) this.archived = new Map(Object.entries(res.archived));
+		for (const { agent, session } of items) this.pins.delete(`${agent}:${session}`);
+		this.touch();
+		for (const agent of new Set(items.map((i) => i.agent))) void this.refreshConversations(agent);
+		return res.zone;
+	}
+
+	/** Moves one or more conversations into a custom zone, or with `null` out of any custom zone. */
+	async moveManyToZone(items: Array<{ agent: string; session: string }>, zoneId: string | null): Promise<void> {
+		if (!items.length) return;
+		const res = await this.attempt(() => api.setZone(items, zoneId));
+		if (!res) return;
+		this.zones = res.zones;
+		if (res.archived) this.archived = new Map(Object.entries(res.archived));
+		if (zoneId !== null) {
+			for (const { agent, session } of items) this.pins.delete(`${agent}:${session}`);
 		}
 		this.touch();
 		for (const agent of new Set(items.map((i) => i.agent))) void this.refreshConversations(agent);
 	}
 
-	/** Moves several conversations of one agent into one of its groups, or with null out of theirs (a drop, the selection's Move to Group…). */
-	async moveManyToGroup(agent: string, sessions: string[], group: string | null): Promise<void> {
-		let any = false;
-		for (const session of sessions) {
-			const done = await this.attempt(() => api.setGroup(agent, session, group));
-			if (!done) continue;
-			any = true;
-			if (group) this.placed.set(`${agent}:${session}`, done.group ?? group);
-			else this.placed.delete(`${agent}:${session}`);
+	/** Moves one or more conversations into the built-in Archive zone, or out of it when `archived` is false. */
+	async archiveMany(items: Array<{ agent: string; session: string }>, archived: boolean): Promise<void> {
+		if (!items.length) return;
+		const res = await this.attempt(() => api.archiveSessions(items, archived));
+		if (!res) return;
+		this.zones = res.zones;
+		this.archived = new Map(Object.entries(res.archived));
+		if (archived) {
+			for (const { agent, session } of items) this.pins.delete(`${agent}:${session}`);
 		}
-		if (any) await this.refreshConversations(agent);
+		this.touch();
+		for (const agent of new Set(items.map((i) => i.agent))) void this.refreshConversations(agent);
 	}
 
-	/** The agent every selected conversation is with, when it is one: only then can they go into one group. */
-	selectedAgent(): string | undefined {
-		const agents = new Set(this.selectedEntries().map((e) => e.agent));
-		return agents.size === 1 ? [...agents][0] : undefined;
+	/** Permanently deletes all conversations currently in the Archive zone after owner confirmation. */
+	async emptyArchive(): Promise<void> {
+		const entries = this.allEntries().filter((e) => this.archived.has(`${e.agent}:${e.c.session}`));
+		if (!entries.length) return;
+		const sure = await this.pick({
+			title: `Empty Archive (${plural(entries.length, "conversation")})?`,
+			items: [
+				{ value: "yes", label: `Remove ${plural(entries.length, "conversation")} permanently`, about: "This deletes the archived messages, permissions, subscriptions, and conversation-scoped setup. This cannot be undone.", tone: "bad" },
+				{ value: "no", label: "Cancel" },
+			],
+		});
+		if (sure !== "yes") return;
+		let gone = 0;
+		const localAgents = new Set<string>();
+		let touchedPeers = false;
+		for (const { agent, c } of entries) {
+			if (this.isPeerTarget(agent)) {
+				const at = agent.indexOf("@");
+				await api.peersDeleteChat(agent.slice(at + 1), agent.slice(0, at), c.session).catch(() => {});
+				const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === agent && t.session === c.session);
+				if (open) this.closeTab(open);
+				this.archived.delete(`${agent}:${c.session}`);
+				touchedPeers = true;
+				gone++;
+				continue;
+			}
+			const unmark = this.markRemove(agent, c.session);
+			if (!(await this.attempt(() => api.removeSession(agent, c.session)))) {
+				unmark();
+				continue;
+			}
+			this.archived.delete(`${agent}:${c.session}`);
+			this.dropTabs(agent, c.session);
+			localAgents.add(agent);
+			gone++;
+		}
+		this.archived = new Map(this.archived);
+		this.touch();
+		await Promise.all([
+			...[...localAgents].map((agent) => this.refreshConversations(agent)),
+			...(touchedPeers ? [this.refreshPeers()] : []),
+			this.refreshZones(),
+		]);
+		if (gone) this.flash(`Removed ${plural(gone, "archived conversation")}.`);
+	}
+
+	async renameZone(id: string, to: string): Promise<boolean> {
+		const res = await this.attempt(() => api.renameZone(id, to));
+		if (!res) return false;
+		this.zones = res.zones;
+		this.touch();
+		return true;
+	}
+
+	async setZoneOnlyHere(id: string, onlyHere: boolean): Promise<void> {
+		const res = await this.attempt(() => api.setZoneOnlyHere(id, onlyHere));
+		if (!res) return;
+		this.zones = res.zones;
+		this.touch();
+	}
+
+	/** Unified order of the built-in Pinned and Archive wells and all custom zone ids. */
+	zoneOrder(): string[] {
+		const customIds = new Set(this.zones.map((z) => z.id));
+		const valid = new Set<string>(["pinned", "archive", ...customIds]);
+		if (this.zoneOrderRaw.length) {
+			const seen = new Set<string>();
+			const out: string[] = [];
+			for (const id of this.zoneOrderRaw) {
+				if (valid.has(id) && !seen.has(id)) {
+					seen.add(id);
+					out.push(id);
+				}
+			}
+			if (!seen.has("pinned")) out.unshift("pinned");
+			for (const z of this.zones) if (!seen.has(z.id)) out.push(z.id);
+			if (!seen.has("archive")) out.push("archive");
+			return out;
+		}
+		const ids = this.zones.map((z) => z.id);
+		const at = Math.max(0, Math.min(ids.length, this.pinnedAt));
+		ids.splice(at, 0, "pinned");
+		ids.push("archive");
+		return ids;
+	}
+
+	async moveZone(id: string, to: number): Promise<void> {
+		const curOrder = this.zoneOrder();
+		const from = curOrder.indexOf(id);
+		const dest = Math.max(0, Math.min(curOrder.length - 1, Math.floor(to)));
+		if (from < 0 || from === dest) return;
+		// Optimistic reorder so pointer-drag drop settles immediately without snapping back.
+		const nextOrder = [...curOrder];
+		const [moved] = nextOrder.splice(from, 1);
+		nextOrder.splice(dest, 0, moved);
+		const byId = new Map(this.zones.map((z) => [z.id, z]));
+		this.zoneOrderRaw = nextOrder;
+		this.zones = nextOrder.filter((k) => k !== "pinned" && k !== "archive").map((k) => byId.get(k)!);
+		this.pinnedAt = Math.max(0, nextOrder.filter((k) => k !== "archive").indexOf("pinned"));
+		this.touch();
+		const res = await this.attempt(() => api.moveZone(id, dest));
+		if (!res) {
+			void this.refreshZones();
+			return;
+		}
+		this.zones = res.zones;
+		this.pinnedAt = res.pinnedAt;
+		if (res.order) this.zoneOrderRaw = res.order;
+		this.touch();
+	}
+
+	/** Removes a custom zone container; conversations inside it stay untouched. */
+	async removeZone(id: string): Promise<void> {
+		const res = await this.attempt(() => api.removeZone(id));
+		if (!res) return;
+		this.zones = res.zones;
+		this.pinnedAt = res.pinnedAt;
+		if (res.order) this.zoneOrderRaw = res.order;
+		const colorKey = zoneSectionKey(id);
+		const foldKey = sectionFold("all", `zone:${id}`);
+		let sidebarDirty = false;
+		if (this.sectionColors.delete(colorKey)) sidebarDirty = true;
+		if (this.folded.delete(foldKey)) sidebarDirty = true;
+		if (this.zoneViews.delete(id)) sidebarDirty = true;
+		if (sidebarDirty) this.keepSidebar();
+		this.touch();
 	}
 
 	/** While a row of the side bar opens its conversation: the list is not moved under the owner's hand. */
@@ -4553,14 +5512,13 @@ export class Store extends Model {
 			this.keepSideView();
 		}
 		const c = this.agentRows(agent).get(session);
-		const groups = this.groupBys("all");
-		const keys = revealSectionKeys(groups, agent, c, Boolean(this.soleAgent()), Date.now());
+		const sole = Boolean(this.soleAgent());
+		const now = Date.now();
 		let changed = false;
-		if (this.pinnedOnlyHere && c && isPinned(c)) {
-			changed = this.folded.delete(sectionFold("all", "pinned"));
-		} else {
-			for (const key of keys) {
-				const foldKey = sectionFold("all", key);
+		const unfoldFor = (levels: readonly GroupBy[], prefix?: string) => {
+			for (const key of revealSectionKeys(levels, agent, c, sole, now)) {
+				const full = prefix ? `${prefix}/${key}` : key;
+				const foldKey = sectionFold("all", full);
 				if (isEphemeralSection(key)) {
 					if (!this.folded.has(foldKey)) {
 						this.folded.add(foldKey);
@@ -4570,9 +5528,21 @@ export class Store extends Model {
 					changed = true;
 				}
 			}
-			if (c?.group && groups.includes("agent") && this.folded.delete(`${agent}:group:${c.group}`)) {
-				changed = true;
-			}
+		};
+		const zoneId = this.zoneOf(agent, session);
+		const zone = zoneId ? this.zones.find((z) => z.id === zoneId) : undefined;
+		if (this.isArchived(agent, session)) {
+			if (this.folded.delete(sectionFold("all", "archive"))) changed = true;
+			unfoldFor(this.zoneGroupBys("archive"), "archive");
+		} else if (this.pinnedOnlyHere && c && isPinned(c)) {
+			if (this.folded.delete(sectionFold("all", "pinned"))) changed = true;
+			unfoldFor(this.zoneGroupBys("pinned"), "pinned");
+		} else if (zone?.onlyHere) {
+			const zKey = `zone:${zone.id}`;
+			if (this.folded.delete(sectionFold("all", zKey))) changed = true;
+			unfoldFor(this.zoneGroupBys(zone.id), zKey);
+		} else {
+			unfoldFor(this.groupBys("all"));
 		}
 		if (changed) {
 			this.keepSidebar();
@@ -4619,6 +5589,111 @@ export class Store extends Model {
 		this.saveTabs();
 	}
 
+	private navEntryOf(tab: Tab): NavEntry | undefined {
+		switch (tab.kind) {
+			case "chat":
+				return { kind: "chat", agent: tab.agent, session: tab.session };
+			case "task":
+				return tab.task !== undefined ? { kind: "task", task: tab.task } : undefined;
+			case "settings":
+				return { kind: "settings", section: this.section, agent: this.settingsAgent };
+			case "events":
+				return { kind: "events" };
+			case "manual":
+				return { kind: "manual" };
+			case "files":
+				return { kind: "files" };
+		}
+	}
+
+	private recordNav(entry: NavEntry): void {
+		if (this.navigating) return;
+		if (this.restoring) this.navHistory.reset(entry);
+		else this.navHistory.push(entry);
+	}
+
+	private navEntryValid(entry: NavEntry): boolean {
+		if (this.waitingForDaemon) return entry.kind === "settings";
+		if (entry.kind === "chat") {
+			if (this.tabs.some((t) => t.kind === "chat" && t.agent === entry.agent && t.session === entry.session)) return true;
+			if (!this.agent(entry.agent)) return false;
+			return entry.session === "main" || Boolean(this.convOf(entry.agent, entry.session));
+		}
+		if (entry.kind === "settings") return !entry.agent || Boolean(this.agent(entry.agent));
+		return true;
+	}
+
+	get canGoBack(): boolean {
+		return this.navHistory.canStep(-1, (e) => this.navEntryValid(e));
+	}
+
+	get canGoForward(): boolean {
+		return this.navHistory.canStep(1, (e) => this.navEntryValid(e));
+	}
+
+	navList(dir: -1 | 1): NavHistoryItem[] {
+		return this.navHistory.list(dir, (e) => this.navEntryValid(e));
+	}
+
+	async goBack(): Promise<void> {
+		await this.navigate(-1);
+	}
+
+	async goForward(): Promise<void> {
+		await this.navigate(1);
+	}
+
+	async goToNav(index: number): Promise<void> {
+		if (this.navigating) return;
+		const entry = this.navHistory.jumpTo(index, (e) => this.navEntryValid(e));
+		await this.applyNavEntry(entry);
+	}
+
+	private async navigate(dir: -1 | 1): Promise<void> {
+		if (this.navigating) return;
+		const entry = this.navHistory.step(dir, (e) => this.navEntryValid(e));
+		await this.applyNavEntry(entry);
+	}
+
+	private async applyNavEntry(entry: NavEntry | undefined): Promise<void> {
+		if (!entry) {
+			this.touch();
+			return;
+		}
+		this.navigating = true;
+		try {
+			switch (entry.kind) {
+				case "chat": {
+					const existing = this.tabs.find((t) => t.kind === "chat" && t.agent === entry.agent && t.session === entry.session);
+					if (existing) this.activate(existing);
+					else await this.openTab(entry.agent, entry.session);
+					break;
+				}
+				case "task": {
+					const existing = this.tabs.find((t) => t.kind === "task" && t.task === entry.task);
+					if (existing) this.activate(existing);
+					else await this.openTask(entry.task);
+					break;
+				}
+				case "events":
+					await this.openEvents();
+					break;
+				case "files":
+					this.openFiles();
+					break;
+				case "manual":
+					this.openManual();
+					break;
+				case "settings":
+					this.openSettings(entry.section, entry.agent);
+					break;
+			}
+		} finally {
+			this.navigating = false;
+			this.touch();
+		}
+	}
+
 	/** Sets the Settings tab's section and agent page, persisting with the window layout. */
 	setSettingsPlace(section: string, agent?: string): void {
 		if (this.loadingWorkspace) {
@@ -4631,6 +5706,7 @@ export class Store extends Model {
 		if (this.section === section && this.settingsAgent === agent) return;
 		this.section = section;
 		this.settingsAgent = agent;
+		if (this.active?.kind === "settings") this.recordNav({ kind: "settings", section, agent });
 		this.saveTabs();
 		this.touch();
 	}
@@ -4716,6 +5792,7 @@ export class Store extends Model {
 				...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
 				...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 				...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
+				...(this.savedZoneViews() ? { zoneViews: this.savedZoneViews() } : {}),
 				...this.sideView(),
 			};
 			this.tabsSaved = bridge.windowLayout(snapshot).catch(() => {});
@@ -4877,6 +5954,10 @@ export class Store extends Model {
 
 	/** Opens a tab on a conversation; `filled` false leaves what it holds to be asked for by the caller (the start). `fresh` skips empty daemon fetches for a brand-new conversation. */
 	async openTab(agent: string, session: string, front = true, filled = true, seed?: Pick<Tab, "folder" | "repo" | "worktree">, fresh = false): Promise<void> {
+		if (this.isPeerTarget(agent)) {
+			await this.openPeerChat(agent, session);
+			return;
+		}
 		const epoch = this.loadEpoch;
 		if (!this.agent(agent)) {
 			const agents = await this.askAgents().catch(() => this.agents);
@@ -4910,7 +5991,7 @@ export class Store extends Model {
 		}
 		const drafts = this.envDrafts();
 		const kept = drafts.get(tab.key);
-		if (kept) ((tab.draft = kept.draft), (tab.attachments = kept.attachments), (tab.quotes = kept.quotes), (tab.references = kept.references ?? []), (tab.stashes = kept.stashes ?? []), drafts.delete(tab.key));
+		if (kept) ((tab.draft = kept.draft), (tab.attachments = kept.attachments), (tab.quotes = kept.quotes), (tab.references = kept.references ?? []), (tab.designRefs = kept.designRefs ?? []), (tab.stashes = kept.stashes ?? []), drafts.delete(tab.key));
 		this.tabs.push(tab);
 		// When `fill(tab)` is about to run, it loads programs and boards in the single `/open` batch call.
 		const skipLiveFetch = fresh || filled;
@@ -4979,7 +6060,7 @@ export class Store extends Model {
 			),
 		]);
 		if (stale()) return;
-		if (!openedOk) {
+		if (!openedOk && (historyRes.ok || this.connected)) {
 			const [folder, goal, tree, nudge, model, thinking, mode, swarm, bookmarks, todos] = await Promise.all([
 				api.folder(agent, session).catch(() => undefined),
 				api.goal(agent, session).catch(() => undefined),
@@ -5022,6 +6103,7 @@ export class Store extends Model {
 		// is the history's. What the daemon said meanwhile waited (`held`) and is taken at the end.
 		let sync: { done: Set<number>; replayed: Set<number>; replayedSeq: number; runningStarted?: number } = { done: new Set<number>(), replayed: new Set<number>(), replayedSeq: 0 };
 		if (historyRes.ok) {
+			tab.loadFailed = false;
 			if (session.startsWith("_t") && historyRes.v.length === 0 && !tab.running.size && !this.busy.has(tab.key)) {
 				this.closeTab(tab);
 				return;
@@ -5030,7 +6112,13 @@ export class Store extends Model {
 			if (!applied || stale()) return;
 			sync = applied;
 		} else {
-			tab.note(`Could not load the conversation: ${errText(historyRes.e)}`, "bad");
+			tab.loadFailed = true;
+			if (!this.connected) {
+				tab.items = [];
+				tab.note("Offline — this conversation will load once reconnected.", "muted");
+			} else {
+				tab.note(`Could not load the conversation: ${errText(historyRes.e)}`, "bad");
+			}
 		}
 		this.drainHeld(tab, sync, { markLoaded: true });
 	}
@@ -5436,7 +6524,7 @@ export class Store extends Model {
 			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
 			if (silent(t.result)) return;
 			if (t.result) tab.lastAnswer = t.result;
-			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false, at: t.finished ?? t.created });
+			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false, ...(t.meta?.designTouches?.length ? { designTouches: t.meta.designTouches } : {}), at: t.finished ?? t.created });
 		} else {
 			tab.suggestedReply = undefined;
 			if (t.status === "cancelled") tab.note("Stopped", "muted");
@@ -5488,7 +6576,7 @@ export class Store extends Model {
 			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
 		} else {
-			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, references: t.meta?.references, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && steeredInto === undefined ? t.id : undefined, at: t.created, steer: steeredInto === undefined ? undefined : { task: t.id, into: steeredInto, read: replayedRead ? undefined : t.meta?.read, at: t.created }, ...waits });
+			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, references: t.meta?.references, designChips: t.meta?.designChips, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && steeredInto === undefined ? t.id : undefined, at: t.created, steer: steeredInto === undefined ? undefined : { task: t.id, into: steeredInto, read: replayedRead ? undefined : t.meta?.read, at: t.created }, ...waits });
 		}
 		// It was read by work that was already running; the final outcome of that work lands below its last read steered message.
 		if (steeredInto !== undefined) {
@@ -5515,6 +6603,7 @@ export class Store extends Model {
 		this.activate(tab);
 		const data = await this.attempt(() => api.transcript(id));
 		if (!data) {
+			this.navHistory.removeTask(id);
 			if (!this.tabs.includes(tab)) return;
 			// Back to the tab it was opened from, not a neighbour.
 			this.tabs.splice(this.tabs.indexOf(tab), 1);
@@ -5695,22 +6784,20 @@ export class Store extends Model {
 		this.endDrag();
 	}
 
-	/** Enrich a conversation reference with known title, group, and last activity, then attach it to `tab`. */
-	addReference(tab: Tab, ref: { agent: string; session: string; title?: string; group?: string; last?: number }): boolean {
+	/** Enrich a conversation reference with known title and last activity, then attach it to `tab`. */
+	addReference(tab: Tab, ref: { agent: string; session: string; title?: string; last?: number }): boolean {
 		const conv = this.convOf(ref.agent, ref.session);
 		const title = ref.title?.trim() || (conv ? this.titleOf(ref.agent, ref.session) : ref.session);
-		const group = ref.group?.trim() || conv?.group;
 		const last = ref.last ?? conv?.last;
 		return tab.addReference({
 			agent: ref.agent,
 			session: ref.session,
 			...(title ? { title } : {}),
-			...(group ? { group } : {}),
 			...(last !== undefined ? { last } : {}),
 		});
 	}
 
-	addReferences(tab: Tab, refs: ReadonlyArray<{ agent: string; session: string; title?: string; group?: string; last?: number }>): number {
+	addReferences(tab: Tab, refs: ReadonlyArray<{ agent: string; session: string; title?: string; last?: number }>): number {
 		let added = 0;
 		for (const r of refs) if (this.addReference(tab, r)) added++;
 		return added;
@@ -5756,15 +6843,13 @@ export class Store extends Model {
 					const hit =
 						title.toLowerCase().includes(q) ||
 						c.session.toLowerCase().includes(q) ||
-						agent.toLowerCase().includes(q) ||
-						(c.group?.toLowerCase().includes(q) ?? false);
+						agent.toLowerCase().includes(q);
 					if (!hit) continue;
 				}
 				out.push({
 					agent,
 					session: c.session,
 					title,
-					...(c.group ? { group: c.group } : {}),
 					last: c.last,
 					untrusted: isUntrustedSession(c.session),
 				});
@@ -6064,10 +7149,10 @@ export class Store extends Model {
 			if (tab.kind !== "chat") continue;
 			if (!detach) {
 				if (tab.draftSetup) {
-					this.placed.delete(tab.key);
+					this.navHistory.removeSession(tab.agent, tab.session);
 					continue;
 				}
-				if (tab.drafted || tab.stashes.length) this.envDrafts().set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, stashes: tab.stashes });
+				if (tab.drafted || tab.stashes.length) this.envDrafts().set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, references: tab.references, designRefs: tab.designRefs, stashes: tab.stashes });
 				// The conversation's terminal ends with its last tab.
 				if (!this.tabs.some((t) => t.kind === "chat" && t.key === tab.key)) void bridge.termClose(tab.key).catch(() => {});
 				// What a conversation was subscribed to on its own ends when its tab closes (not for an agent's main one).
@@ -6164,6 +7249,13 @@ export class Store extends Model {
 		return name;
 	}
 
+	/** Update the cached remembered folder/checkout for an agent in memory (also synced from daemon SSE). */
+	private setAgentLastFolder(agentId: string, lastFolder: AgentInfo["lastFolder"]): void {
+		const info = this.agent(agentId);
+		if (!info) return;
+		info.lastFolder = lastFolder;
+	}
+
 	/**
 	 * Unified 100% lazy draft entry point. Opens a fresh unsent chat tab with in-memory `draftSetup`
 	 * (zero daemon writes and zero Git mutations until the first prompt). Reuses an identical
@@ -6174,15 +7266,22 @@ export class Store extends Model {
 		if (!this.agents.length) this.agents = await this.askAgents().catch(() => this.agents);
 		const id = opts.agent ?? this.soleAgent()?.id ?? this.agentInFront() ?? (this.agent("main") ? "main" : this.agents[0]?.id);
 		if (!id) return undefined;
-		const folder = opts.folder || undefined;
-		const group = opts.group || undefined;
+		if (this.isPeerTarget(id)) {
+			await this.openPeerChat(id);
+			return undefined;
+		}
+		const explicitFolder = opts.folder !== undefined;
+		const remembered = !explicitFolder && this.rememberLastFolder ? this.agent(id)?.lastFolder : undefined;
+		const folder = opts.folder || (remembered?.folder ?? undefined);
+		const worktree = opts.worktree !== undefined ? opts.worktree : remembered?.folder ? remembered.worktree : undefined;
+		const base = opts.base ?? (remembered?.folder && worktree !== false ? remembered.base : undefined);
+		const baseFromMemory = opts.base === undefined && Boolean(remembered?.folder && worktree !== false && remembered.base);
 		const loop = opts.loop;
 		if (opts.reuse !== false) {
 			const matches = (t: Tab): boolean => {
 				if (t.kind !== "chat" || !t.draftSetup || t.starting || t.drafted || t.items.length > 0 || t.busy) return false;
 				if (t.agent !== id) return false;
 				if ((t.draftSetup.folder ?? undefined) !== folder) return false;
-				if ((t.draftSetup.group ?? undefined) !== group) return false;
 				if ((t.draftSetup.loop ?? undefined) !== loop) return false;
 				if (opts.worktree !== undefined && t.draftSetup.worktree !== opts.worktree) return false;
 				if (opts.base !== undefined && t.draftSetup.base !== opts.base) return false;
@@ -6196,22 +7295,18 @@ export class Store extends Model {
 			}
 		}
 		const session = this.freshSessionFor(id);
-		if (group) this.placed.set(`${id}:${session}`, group);
 		await this.openTab(id, session, true, true, folder ? { folder } : undefined, true);
 		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === id && t.session === session);
-		if (!tab) {
-			if (group) this.placed.delete(`${id}:${session}`);
-			return undefined;
-		}
+		if (!tab) return undefined;
 		tab.draftSetup = {
 			branches: [],
-			worktree: opts.worktree ?? false,
-			...(opts.base ? { base: opts.base } : {}),
-			...(group ? { group } : {}),
+			worktree: worktree ?? false,
+			...(base ? { base } : {}),
 			...(loop ? { loop } : {}),
+			...(explicitFolder ? { folderExplicit: true } : {}),
 		};
 		if (folder) {
-			await this.setDraftFolder(tab, folder, { worktree: opts.worktree, base: opts.base });
+			await this.setDraftFolder(tab, folder, { worktree, base, explicit: explicitFolder, baseFromMemory });
 		}
 		tab.touch();
 		this.touch();
@@ -6224,11 +7319,8 @@ export class Store extends Model {
 		if (tab.kind !== "chat" || !tab.draftSetup || tab.starting) return;
 		const info = this.agent(agentId);
 		if (!info || tab.agent === agentId) return;
-		const oldKey = tab.key;
-		if (tab.draftSetup.group) {
-			this.placed.delete(oldKey);
-			tab.draftSetup.group = undefined;
-		}
+		const oldAgent = tab.agent;
+		const oldSession = tab.session;
 		tab.agent = agentId;
 		tab.workspace = info.workspace;
 		tab.model = undefined;
@@ -6238,15 +7330,25 @@ export class Store extends Model {
 		if (info.workspace) learnHome(info.workspace);
 		const collision = this.tabs.some((t) => t !== tab && t.kind === "chat" && t.agent === agentId && t.session === tab.session) || (this.conversations.get(agentId) ?? []).some((c) => c.session === tab.session);
 		if (collision) tab.session = this.freshSessionFor(agentId);
+		this.navHistory.replaceChat(oldAgent, oldSession, tab.agent, tab.session);
+		if (!tab.draftSetup.folderExplicit && this.rememberLastFolder) {
+			const last = info.lastFolder;
+			if (last?.folder) {
+				void this.setDraftFolder(tab, last.folder, { worktree: last.worktree, base: last.worktree !== false ? last.base : undefined, explicit: false, baseFromMemory: Boolean(last.worktree !== false && last.base) });
+			} else if (tab.draftSetup.folder) {
+				void this.setDraftFolder(tab, null, { explicit: false });
+			}
+		}
 		tab.touch();
 		this.touch();
 	}
 
 	/** Set or clear the candidate folder on an unsent draft and run a read-only Git branch probe. */
-	async setDraftFolder(tab: Tab, folder: string | null, opts?: { worktree?: boolean; base?: string }): Promise<void> {
+	async setDraftFolder(tab: Tab, folder: string | null, opts?: { worktree?: boolean; base?: string; explicit?: boolean; baseFromMemory?: boolean }): Promise<void> {
 		if (tab.kind !== "chat" || !tab.draftSetup || tab.starting) return;
 		const seq = ++tab.draftProbeSeq;
 		const setup = tab.draftSetup;
+		if (opts?.explicit !== false) setup.folderExplicit = true;
 		if (!folder) {
 			setup.folder = undefined;
 			setup.repo = false;
@@ -6289,7 +7391,8 @@ export class Store extends Model {
 			tab.draftSetup.branches = probed.branches;
 			if (probed.repo) {
 				tab.draftSetup.worktree = opts?.worktree !== undefined ? opts.worktree : this.worktreeByDefault;
-				tab.draftSetup.base = opts?.base ?? probed.head ?? probed.branches[0];
+				const rememberedBaseValid = !opts?.baseFromMemory || !opts?.base || opts.base === probed.head || probed.branches.includes(opts.base);
+				tab.draftSetup.base = (rememberedBaseValid ? opts?.base : undefined) ?? probed.head ?? probed.branches[0];
 			} else {
 				tab.draftSetup.worktree = false;
 				tab.draftSetup.base = undefined;
@@ -6304,6 +7407,7 @@ export class Store extends Model {
 	/** Toggle Local vs. Worktree checkout mode on an unsent Git draft. */
 	setDraftWorktree(tab: Tab, worktree: boolean): void {
 		if (tab.kind !== "chat" || !tab.draftSetup?.repo || tab.starting) return;
+		tab.draftSetup.folderExplicit = true;
 		tab.draftSetup.worktree = worktree;
 		if (worktree && !tab.draftSetup.base) tab.draftSetup.base = tab.draftSetup.head ?? tab.draftSetup.branches[0];
 		tab.touch();
@@ -6313,6 +7417,7 @@ export class Store extends Model {
 	/** Pick the base branch/ref for an unsent Git worktree draft. */
 	setDraftBase(tab: Tab, base: string): void {
 		if (tab.kind !== "chat" || !tab.draftSetup?.repo || tab.starting) return;
+		tab.draftSetup.folderExplicit = true;
 		tab.draftSetup.base = base;
 		tab.touch();
 		this.touch();
@@ -6348,103 +7453,6 @@ export class Store extends Model {
 
 	// ---- groups of conversations -----------------------------------------------------------------
 	// The daemon keeps them (an agent's groups, which group each conversation is in, how the list is
-	// sorted); the side bar draws them and changes them through the control API. A conversation moves
-	// with its branches, and a branch is never moved by itself.
-
-	/** A new conversation with an agent, placed into a group lazily on first prompt. */
-	async newConversationIn(agent: string, group: string, folder?: string): Promise<void> {
-		await this.openDraft({ agent, group, ...(folder ? { folder } : {}) });
-	}
-
-	/** Put a conversation into a group (made if there is none of that name), or with null take it out. */
-	async moveToGroup(agent: string, session: string, group: string | null): Promise<void> {
-		const draft = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session && t.draftSetup);
-		if (draft?.draftSetup) {
-			if (draft.starting) return;
-			draft.draftSetup.group = group || undefined;
-			if (group) this.placed.set(`${agent}:${session}`, group);
-			else this.placed.delete(`${agent}:${session}`);
-			draft.touch();
-			this.touch();
-			return;
-		}
-		const done = await this.attempt(() => api.setGroup(agent, session, group));
-		if (!done) return;
-		if (group) this.placed.set(`${agent}:${session}`, done.group ?? group);
-		else this.placed.delete(`${agent}:${session}`);
-		await this.refreshConversations(agent);
-	}
-
-	/** Where a conversation goes: one of the agent's groups, a new one, or out of the one it is in. */
-	async askMoveToGroup(agent: string, session: string, now?: string): Promise<void> {
-		const names = (this.groups.get(agent)?.groups ?? []).map((g) => g.name).filter((n) => n !== now);
-		const items = [...names.map((n) => ({ value: `in:${n}`, label: n })), { value: "new", label: "New group…" }, ...(now ? [{ value: "out", label: `Out of ${now}`, about: "Out of any group" }] : [])];
-		const picked = await this.pick({ title: `Move ${this.titleOf(agent, session)} to`, items, placeholder: "A group" });
-		if (!picked) return;
-		if (picked === "out") return this.moveToGroup(agent, session, null);
-		const name = picked === "new" ? await this.pick({ title: "A new group", items: [], free: true, placeholder: "Group name" }) : picked.slice(3);
-		if (name?.trim()) await this.moveToGroup(agent, session, name.trim());
-	}
-
-	/** Make an empty group under an agent, for conversations to be dragged into. */
-	async newGroup(agent: string): Promise<void> {
-		const name = await this.pick({ title: `A new group for ${agent}'s conversations`, items: [], free: true, placeholder: "Group name" });
-		if (!name?.trim()) return;
-		if (await this.attempt(() => api.addGroup(agent, name.trim()))) await this.refreshConversations(agent);
-	}
-
-	async renameGroup(agent: string, name: string): Promise<void> {
-		const to = await this.pick({ title: `Rename the group ${name}`, items: [], free: true, placeholder: "New name" });
-		if (!to?.trim() || to.trim() === name) return;
-		const done = await this.attempt(() => api.renameGroup(agent, name, to.trim()));
-		if (!done) return;
-		const folded = groupSectionKey(agent, name);
-		const movedKey = groupSectionKey(agent, done.group);
-		let sidebarChanged = false;
-		if (this.folded.delete(folded)) {
-			this.folded.add(movedKey);
-			sidebarChanged = true;
-		}
-		const prevColor = this.sectionColors.get(folded);
-		if (prevColor) {
-			this.sectionColors.delete(folded);
-			this.sectionColors.set(movedKey, prevColor);
-			sidebarChanged = true;
-		}
-		if (sidebarChanged) this.keepSidebar();
-		for (const [key, value] of this.placed) if (key.startsWith(`${agent}:`) && value === name) this.placed.set(key, done.group);
-		await this.refreshConversations(agent);
-	}
-
-	/** Remove a group and every conversation in it, after the owner's yes. */
-	async removeGroup(agent: string, name: string): Promise<void> {
-		const inIt = (this.conversations.get(agent) ?? []).filter((c) => c.group === name && !c.session.endsWith("~u"));
-		const goes = inIt.map((c) => this.titleOf(agent, c.session));
-		const about = goes.length ? `${goes.join(", ")}: the messages and anything set up only for ${goes.length === 1 ? "this conversation" : "these conversations"} are deleted. This cannot be undone.` : "The group has no conversations.";
-		const sure = await this.pick({ title: goes.length ? `Remove the group ${name} and the ${plural(goes.length, "conversation")} in it permanently?` : `Remove the group ${name}?`, items: [{ value: "yes", label: goes.length ? "Remove permanently" : "Remove the group", about, tone: goes.length ? "bad" : undefined }, { value: "no", label: "Cancel" }] });
-		if (sure !== "yes") return;
-		const unmarks = inIt.map((c) => this.markRemove(agent, c.session));
-		const gone = await this.attempt(() => api.removeGroup(agent, name));
-		if (!gone) {
-			for (const u of unmarks) u();
-			return;
-		}
-		for (const session of gone.removed) this.dropTabs(agent, session);
-		const groupKey = groupSectionKey(agent, name);
-		const droppedFold = this.folded.delete(groupKey);
-		const droppedColor = this.sectionColors.delete(groupKey);
-		if (droppedFold || droppedColor) {
-			this.keepSidebar();
-		}
-		this.flash(`Removed the group ${name}${gone.removed.length ? ` with ${plural(gone.removed.length, "conversation")}` : ""}.`, "muted", 4000);
-		await this.refreshConversations(agent);
-	}
-
-	/** Fold or unfold a group in the side bar; kept in this window's storage. */
-	toggleGroupFold(agent: string, name: string): void {
-		this.toggleFold(`${agent}:group:${name}`);
-	}
-
 	/** Count of self-initiated `folder` SSE echoes expected from `openFolder`, consumed 1-for-1 so external changes are never suppressed. */
 	private ownFolderEvents = new Map<string, number>();
 
@@ -6847,13 +7855,11 @@ export class Store extends Model {
 		const epoch = this.loadEpoch;
 		const run = (async () => {
 			try {
-				const [list, groups] = await Promise.all([api.sessions(id).catch(() => undefined), api.groups(id).catch(() => undefined)]);
+				const list = await api.sessions(id).catch(() => undefined);
 				if (epoch !== this.loadEpoch || !this.agent(id)) return;
-				// Not read: the agent shows its real group (its main line) rather than a skeleton forever, unless it was read before.
+				// Not read: the agent shows its main line rather than a skeleton forever, unless it was read before.
 				if (!this.conversations.has(id) || list) this.conversations.set(id, list ?? []);
-				if (!this.groups.has(id) || groups) this.groups.set(id, groups ?? { order: "recent", groups: [] });
 				if (list) {
-					for (const c of list) this.placed.delete(`${id}:${c.session}`);
 					// A conversation with nothing said yet is not in the list: its pin, kept by the daemon, stays as it was.
 					for (const c of list) {
 						if (c.pinned) this.pins.add(`${id}:${c.session}`);
@@ -6872,10 +7878,25 @@ export class Store extends Model {
 		return run;
 	}
 
+	async refreshZones(): Promise<void> {
+		const epoch = this.loadEpoch;
+		const state = await api.zones().catch(() => undefined);
+		if (epoch !== this.loadEpoch || !state) return;
+		this.zones = state.zones;
+		this.pinnedAt = state.pinnedAt;
+		this.zoneOrderRaw = state.order ?? [];
+		this.archived = new Map(Object.entries(state.archived ?? {}));
+		this.touch();
+	}
+
 	async refreshConversations(agent?: string): Promise<void> {
+		if (agent && this.isPeerTarget(agent)) {
+			await this.refreshPeers();
+			return;
+		}
 		const epoch = this.loadEpoch;
 		const ids = agent ? [agent] : this.agents.map((a) => a.id);
-		await Promise.all(ids.map((id) => this.refreshOneAgent(id)));
+		await Promise.all([...ids.map((id) => this.refreshOneAgent(id)), ...(agent ? [] : [this.refreshZones()])]);
 		if (epoch !== this.loadEpoch) return;
 		this.titled = true;
 		this.touch();
@@ -7240,20 +8261,36 @@ export class Store extends Model {
 		await this.updateDesign(tab, { pins: [] });
 	}
 
-	focusDesignElement(tab: Tab, file: string, nodeId?: string): void {
+	focusDesignTarget(
+		tab: Tab,
+		target: { workspace?: string; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; source?: "canvas" | "browser" },
+	): void {
 		if (tab.kind !== "chat") return;
 		if (tab !== this.active) this.activate(tab);
+		if (target.source === "browser") {
+			this.setCodeView("browser");
+			this.open("code");
+			return;
+		}
 		const seq = (tab.designFocus?.seq ?? 0) + 1;
-		tab.designFocus = { file, nodeId, seq };
-		if (file && tab.design.activeFile !== file) void this.updateDesign(tab, { open: true, activeFile: file });
-		else if (!tab.design.open) void this.updateDesign(tab, { open: true });
-		this.setCodeView("design");
-		this.open("code");
+		tab.designFocus = { ...target, seq };
+		const frameFile = target.kind === "shared" || target.kind === "exported" ? undefined : target.file;
+		if (target.workspace && target.workspace !== tab.design.workspace) {
+			void this.openDesign(tab, target.workspace, frameFile);
+		} else if (frameFile && tab.design.activeFile !== frameFile) {
+			void this.updateDesign(tab, { open: true, activeFile: frameFile });
+			this.setCodeView("design");
+			this.open("code");
+		} else {
+			if (!tab.design.open) void this.updateDesign(tab, { open: true });
+			this.setCodeView("design");
+			this.open("code");
+		}
 		tab.touch();
 	}
 
 	/**
-	 * Atomically persists an unsent draft's configuration (folder, worktree, group, model, reasoning,
+	 * Atomically persists an unsent draft's configuration (folder, worktree, model, reasoning,
 	 * mode) right before the first prompt. Returns a `rollback` handler so a later Goal/Swarm start
 	 * failure can undo every materialized change too.
 	 */
@@ -7264,7 +8301,6 @@ export class Store extends Model {
 		let attachedFolder = false;
 		let createdWorktree = false;
 		let createdWorktreeNote: Of<"note"> | undefined;
-		let attachedGroup = false;
 		let attachedModel = false;
 		let attachedReasoning = false;
 		let attachedMode = false;
@@ -7272,10 +8308,6 @@ export class Store extends Model {
 		const rollback = async () => {
 			if (attachedReasoning) await api.setThinking(tab.agent, null, tab.session).catch(() => {});
 			if (attachedModel) await api.setModel(tab.agent, null, tab.session).catch(() => {});
-			if (attachedGroup) {
-				this.placed.delete(key);
-				await api.setGroup(tab.agent, tab.session, null).catch(() => {});
-			}
 			if (createdWorktree) {
 				this.bumpOwnFolder(key, 1);
 				await api.discardWorktree(tab.agent, tab.session, false).catch(() => this.bumpOwnFolder(key, -1));
@@ -7284,7 +8316,7 @@ export class Store extends Model {
 			}
 			if (attachedFolder) {
 				this.bumpOwnFolder(key, 1);
-				await api.setFolder(tab.agent, tab.session, null).catch(() => this.bumpOwnFolder(key, -1));
+				await api.setFolder(tab.agent, tab.session, null, { remember: false }).catch(() => this.bumpOwnFolder(key, -1));
 			}
 			if (attachedMode) await api.setMode(tab.agent, null, tab.session).catch(() => {});
 			tab.folder = setup.folder;
@@ -7338,11 +8370,6 @@ export class Store extends Model {
 					}
 				}
 			}
-			if (setup.group) {
-				const res = await api.setGroup(tab.agent, tab.session, setup.group);
-				attachedGroup = true;
-				this.placed.set(key, res.group ?? setup.group);
-			}
 			if (tab.model) {
 				const gen = this.propState("model", tab.agent, tab.session);
 				const write = ++gen.write;
@@ -7371,11 +8398,23 @@ export class Store extends Model {
 			this.touch();
 			return { ok: false };
 		}
+		if (setup.folder && setup.repo && setup.worktree) {
+			const base = tab.worktree?.base ?? setup.base;
+			this.setAgentLastFolder(tab.agent, { folder: setup.folder, worktree: true, ...(base ? { base } : {}) });
+		} else if (setup.folder) {
+			this.setAgentLastFolder(tab.agent, { folder: tab.folder ?? setup.folder, worktree: false });
+		} else {
+			this.setAgentLastFolder(tab.agent, { folder: null });
+		}
 		return { ok: true, loop: setup.loop === "goal" || setup.loop === "swarm" ? setup.loop : undefined, rollback };
 	}
 
 	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
 		if (tab.starting) return;
+		if (tab.kind === "peer-chat") {
+			await this.sendPeerChat(tab, raw);
+			return;
+		}
 		const typed0 = raw.trim();
 		const qState = alone ? undefined : this.activeQuestionDraft(tab);
 		const answeredText = qState
@@ -7389,12 +8428,14 @@ export class Store extends Model {
 				)
 			: typed0;
 		const pins = alone ? [] : tab.design.pins;
+		const activeSelection = !alone && tab.design.open ? tab.design.selection : undefined;
 		const designBlock = !alone && pins.length ? formatDesignPinsForPrompt(pins) : "";
-		const typed = [designBlock, answeredText].filter(Boolean).join("\n\n");
-		if ((!typed && (alone || (!tab.quotes.length && !tab.attachments.length && !tab.references.length))) || tab.kind !== "chat") return;
+		const loopTyped = [designBlock, answeredText].filter(Boolean).join("\n\n");
+		const typed = answeredText;
+		if ((!typed && (alone || (!tab.quotes.length && !tab.attachments.length && !tab.references.length && !tab.designRefs.length && !pins.length))) || tab.kind !== "chat") return;
 		// Board task draft: posts the first task directly to the agent's main board and opens it without creating a conversation.
 		if (tab.draftSetup?.loop === "board-task") {
-			if (!typed) return;
+			if (!loopTyped) return;
 			tab.starting = true;
 			if (!alone) {
 				tab.draft = "";
@@ -7403,7 +8444,7 @@ export class Store extends Model {
 			tab.touch();
 			try {
 				const agent = tab.agent;
-				const posted = await this.attempt(() => api.boardPost({ agent, session: "main" }, typed));
+				const posted = await this.attempt(() => api.boardPost({ agent, session: "main" }, loopTyped));
 				if (!posted) {
 					if (!alone && !tab.draft) {
 						tab.draft = raw;
@@ -7439,12 +8480,12 @@ export class Store extends Model {
 				if (!mat.ok) return;
 				if (mat.loop) {
 					if (pins.length) void this.clearDesignPins(tab);
-					if (typed) tab.inputs.push(typed);
+					if (loopTyped) tab.inputs.push(loopTyped);
 					const titleKey = `${tab.agent}:${tab.session}`;
 					const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
-					const setTitle = Boolean(typed && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
-					if (setTitle) this.titles.set(titleKey, short(oneLine(typed), 48));
-					const started = mat.loop === "goal" ? await this.startGoal(tab, typed) : await this.startSwarm(tab, typed);
+					const setTitle = Boolean(loopTyped && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
+					if (setTitle) this.titles.set(titleKey, short(oneLine(loopTyped), 48));
+					const started = mat.loop === "goal" ? await this.startGoal(tab, loopTyped) : await this.startSwarm(tab, loopTyped);
 					if (!started) {
 						if (setTitle) this.titles.delete(titleKey);
 						await mat.rollback();
@@ -7465,6 +8506,12 @@ export class Store extends Model {
 				tab.touch();
 			}
 		}
+		const designRefs = alone ? [] : tab.designRefs.splice(0);
+		const designChipsList: SentDesignChip[] = [];
+		if (activeSelection) designChipsList.push(selectionToDesignChip(activeSelection, tab.design.workspace));
+		for (const p of pins) designChipsList.push(pinToDesignChip(p, tab.design.workspace));
+		for (const ref of designRefs) designChipsList.push({ ...ref, kind: "frame" });
+		const sentDesignChips = designChipsList.length ? designChipsList : undefined;
 		if (pins.length) void this.clearDesignPins(tab);
 		if (typed) tab.inputs.push(typed);
 		const quotes = alone ? [] : tab.quotes.splice(0);
@@ -7484,7 +8531,7 @@ export class Store extends Model {
 		const waits = tab.busy || tab.isQueued ? { waits: true as const } : {};
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
 		const images = files.filter((f): f is Attachment & { preview: string } => Boolean(f.preview)).map((f) => ({ name: f.name, url: f.preview }));
-		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, ...(sentRefs ? { references: sentRefs } : {}), at: Date.now(), ...waits });
+		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, ...(sentRefs ? { references: sentRefs } : {}), ...(sentDesignChips ? { designChips: sentDesignChips } : {}), at: Date.now(), ...waits });
 		// Whatever response was already shown when the owner replied stays as a response and is never folded into tool calls.
 		if (tab.said) tab.said = undefined;
 		if (files.length) this.sentFiles.set(mine, files);
@@ -7509,7 +8556,7 @@ export class Store extends Model {
 			const busy = tab.busy;
 			const attached = new Set(files.map((f) => f.name));
 			const mentions = [...typed.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1]).filter((m) => !attached.has(m) && tab.files.has(m.split("#")[0]));
-			const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs);
+			const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs, sentDesignChips);
 			tab.roots.add(task);
 			// A sign-in's choice the owner folded away is set aside by what they wrote: it is closed without an answer, so that
 			// the agent goes on and reads the message, which was given to its work first (a message after it would wait for the choice).
@@ -7540,6 +8587,7 @@ export class Store extends Model {
 			tab.attachments.unshift(...files);
 			tab.quotes.unshift(...quotes);
 			tab.references.unshift(...references);
+			tab.designRefs.unshift(...designRefs);
 			tab.remove(mine);
 			if (!alone) {
 				tab.draft = typed;
@@ -7557,6 +8605,13 @@ export class Store extends Model {
 	 * So for a few seconds after a stop, the next one leaves alone a message that was waiting.
 	 */
 	async stop(tab: Tab): Promise<void> {
+		if (tab.kind === "peer-chat") {
+			tab.peerCanceled = true;
+			tab.running.clear();
+			tab.touch();
+			this.touch();
+			return;
+		}
 		if (!tab.busy) {
 			if (!tab.isQueued) return;
 			for (const id of [...tab.queued.keys()]) await api.cancel(id).catch(() => {});
@@ -7612,9 +8667,11 @@ export class Store extends Model {
 				if (tab.drafted) tab.stash();
 				const quotes = r.quotes ?? before?.quotes ?? [];
 				const references = r.references ?? before?.references ?? [];
+				const designChips = r.designChips ?? before?.designChips ?? [];
 				tab.draft = quotes.length ? (r.body ?? before?.text ?? "") : (r.prompt ?? before?.text ?? "");
 				tab.quotes = quotes.map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
 				tab.references = references.map((ref) => ({ ...ref }));
+				tab.designRefs = frameRefsOf(designChips);
 				tab.attachments = files ? [...files] : [];
 				tab.replying = undefined;
 				this.ask_("focus-input");
@@ -7652,7 +8709,7 @@ export class Store extends Model {
 			const openNums = open ? questionNumbers(turn?.t === "questions" ? turn.asked : open.asked, openAsked) : [];
 			const parsed = openAsked.length ? parseQuestionAnswer(openAsked, rawDraft, openNums) : undefined;
 			const hasCardAnswer = Boolean(parsed?.picked.some((p) => p.length > 0) || parsed?.typed.some(Boolean));
-			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && this.questionCards);
+			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && !r.designChips?.length && this.questionCards);
 			const seedDraft = Boolean(open && parsed && this.questionCards && (hasCardAnswer || questionIndex !== undefined));
 			if (seedDraft && open && parsed) {
 				tab.folded = undefined;
@@ -7670,15 +8727,17 @@ export class Store extends Model {
 				tab.draft = "";
 				tab.quotes = [];
 				tab.references = [];
+				tab.designRefs = [];
 			} else {
 				tab.draft = seedDraft && hasCardAnswer ? (parsed?.rest ?? "") : rawDraft;
 				tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
 				tab.references = (r.references ?? []).map((ref) => ({ ...ref }));
+				tab.designRefs = frameRefsOf(r.designChips);
 			}
 			tab.replying = undefined;
 			tab.touchDraft();
 			// Later messages that had not started went with it, and nothing brings them back: they wait as stashes, newest first as stashes are.
-			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: [], quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })), references: (w.references ?? []).map((ref) => ({ ...ref })) });
+			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: [], quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })), references: (w.references ?? []).map((ref) => ({ ...ref })), designRefs: frameRefsOf(w.designChips) });
 			// Focus the composer only when the owner has text to edit there; pure card answers focus the reopened QuestionsCard instead.
 			if (!cardOnly) this.ask_("focus-input");
 		} else if (tab.draft === (r.quotes?.length ? (r.body ?? "") : r.prompt)) {
@@ -7686,6 +8745,7 @@ export class Store extends Model {
 			tab.draft = "";
 			tab.quotes = [];
 			tab.references = [];
+			tab.designRefs = [];
 		}
 		tab.codeTick++;
 		tab.touch();
@@ -8070,20 +9130,44 @@ export class Store extends Model {
 		const key = `${tab.agent}:${tab.session}`;
 		if (pinned) this.pins.add(key);
 		else this.pins.delete(key);
+		if (pinned && (this.zones.some((z) => z.members.includes(key)) || this.archived.has(key))) {
+			this.zones = this.zones.map((z) => ({ ...z, members: z.members.filter((m) => m !== key) }));
+			if (this.archived.delete(key)) this.archived = new Map(this.archived);
+			void this.refreshZones();
+		}
 		this.touch();
 		void this.refreshConversations(tab.agent);
+	}
+
+	/** Keeps client-side pin, custom zone, archive, and selection keys aligned when a conversation session key changes (rename). */
+	private remapConversationKey(fromKey: string, toKey: string): void {
+		if (fromKey === toKey) return;
+		if (this.pins.delete(fromKey)) this.pins.add(toKey);
+		if (this.zones.some((z) => z.members.includes(fromKey))) {
+			this.zones = this.zones.map((z) => (z.members.includes(fromKey) ? { ...z, members: z.members.map((m) => (m === fromKey ? toKey : m)) } : z));
+		}
+		const archivedAt = this.archived.get(fromKey);
+		if (archivedAt !== undefined) {
+			this.archived.delete(fromKey);
+			this.archived.set(toKey, archivedAt);
+			this.archived = new Map(this.archived);
+		}
+		if (this.selected.delete(fromKey)) this.selected.add(toKey);
 	}
 
 	async rename(agent: string, session: string, to: string): Promise<string | undefined> {
 		const done = await this.attempt(() => api.renameSession(agent, session, to));
 		if (!done) return undefined;
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent && t.session === session) ((t.session = done.session), t.touch());
+		this.navHistory.renameSession(agent, session, done.session);
 		const list = this.conversations.get(agent);
 		if (list) this.conversations.set(agent, list.map((c) => c.session === session ? { ...c, session: done.session, name: done.name } : c));
+		this.remapConversationKey(`${agent}:${session}`, `${agent}:${done.session}`);
 		if (this.conversationPreviews.delete(`${agent}:${session}`)) PREVIEWS.touch();
 		this.saveTabs();
 		this.touch();
 		void this.refreshConversations(agent);
+		void this.refreshZones();
 		void this.refreshTaints();
 		return done.session;
 	}
@@ -8111,6 +9195,13 @@ export class Store extends Model {
 	}
 
 	async removeConversation(agent: string, session: string): Promise<void> {
+		if (this.isPeerTarget(agent)) {
+			const title = this.titleOf(agent, session);
+			const at = agent.indexOf("@");
+			await this.deletePeerChat(agent.slice(at + 1), agent.slice(0, at), session);
+			this.flash(`Removed ${agent}'s conversation ${title}.`, "muted", 4000);
+			return;
+		}
 		const title = this.titleOf(agent, session);
 		const unmark = this.markRemove(agent, session);
 		const gone = await this.attempt(() => api.removeSession(agent, session));
@@ -8135,12 +9226,12 @@ export class Store extends Model {
 			this.pins.delete(key);
 			this.taints.delete(key);
 			this.sessionModes.delete(key);
-			this.placed.delete(key);
 			this.envDrafts().delete(key);
 			this.codeFiles.delete(key);
 			this.scrolls.delete(`chat:${key}`);
 			if (this.conversationPreviews.delete(key)) PREVIEWS.touch();
 			this.selected.delete(conversationKey(agent, session));
+			this.navHistory.removeSession(agent, session);
 			const list = this.conversations.get(agent);
 			if (list) this.conversations.set(agent, list.filter((c) => c.session !== session));
 		}
@@ -8186,10 +9277,10 @@ export class Store extends Model {
 		tab.touch();
 	}
 
-	/** The conversation as Markdown: what was said, and with `full` what the agent thought and called. */
-	async markdownOf(tab: Tab, full: boolean): Promise<string> {
-		const tasks = (await api.history(tab.agent, tab.session, 500)).filter((t) => isConversationTurn(t)).reverse();
-		const out = [`# ${tab.agent} · ${tab.session}`, "", `Exported from pine on ${new Date().toLocaleString("sv-SE")}.`];
+	/** A conversation as Markdown: what was said, and with `full` what the agent thought and called. */
+	async markdownFor(agent: string, session: string, full: boolean): Promise<string> {
+		const tasks = (await api.history(agent, session, 500)).filter((t) => isConversationTurn(t)).reverse();
+		const out = [`# ${agent} · ${session}`, "", `Exported from pine on ${new Date().toLocaleString("sv-SE")}.`];
 		for (const t of tasks) {
 			if (t.meta?.compact) {
 				out.push("", "---", "", `*${t.result || "The earlier part of the conversation was summarised here."}*`);
@@ -8211,6 +9302,11 @@ export class Store extends Model {
 			out.push("", `## ${t.agent}`, "", t.status === "done" ? t.result?.trim() || "(no answer)" : `*${t.status}${t.error && t.error !== t.status ? `: ${t.error}` : ""}*`);
 		}
 		return `${out.join("\n")}\n`;
+	}
+
+	/** The conversation as Markdown: what was said, and with `full` what the agent thought and called. */
+	async markdownOf(tab: Tab, full: boolean): Promise<string> {
+		return this.markdownFor(tab.agent, tab.session, full);
 	}
 
 	async exportConversation(tab: Tab, full: boolean): Promise<void> {
@@ -8477,6 +9573,8 @@ export class Store extends Model {
 		if (!item) {
 			this.endWork(tab);
 			item = tab.add({ t: "questions", task, agent: tab.agent, asked: [] });
+		} else if (tab.said?.task === task) {
+			tab.said = undefined;
 		}
 		item.asked[at] = question;
 		item.v++;
@@ -8816,7 +9914,7 @@ export class Store extends Model {
 	}
 
 	/**
-	 * Resolves full provenance (agent, conversation group, folder/worktree branch, session title) for
+	 * Resolves full provenance (agent, folder/worktree branch, session title) for
 	 * an approval or open question, combining daemon-supplied fields with the store's conversation list.
 	 */
 	private attentionProvenance(agent: string, session?: string, req?: Approval): AttentionProvenance {
@@ -8826,7 +9924,6 @@ export class Store extends Model {
 			(req ? this.tabFor(req) : undefined) ??
 			(plain ? this.tabs.find((t) => t.kind === "chat" && t.agent === avatarAgent && t.session === plain) : undefined);
 		const conv = plain ? this.convOf(avatarAgent, plain) : undefined;
-		const group = req?.group ?? conv?.group;
 		const folder = req?.folder ?? tab?.worktree?.repo ?? conv?.worktree?.repo ?? tab?.folder ?? conv?.folder;
 		const branch = req?.branch ?? tab?.worktree?.branch ?? conv?.worktree?.branch;
 		const resolvedSession = plain ?? (tab?.kind === "chat" ? tab.session : undefined);
@@ -8837,7 +9934,6 @@ export class Store extends Model {
 		return {
 			agent,
 			avatarAgent,
-			group,
 			folder,
 			folderLabel: folderLabelOf(folder),
 			branch,
@@ -9226,6 +10322,10 @@ export class Store extends Model {
 			}
 			case "close":
 				return tab ? this.closeTab(tab) : void bridge.closeWindow?.();
+			case "back":
+				return this.goBack();
+			case "forward":
+				return this.goForward();
 			case "next-tab":
 				return this.cycle(1);
 			case "prev-tab":
@@ -9590,8 +10690,42 @@ export class Store extends Model {
 		}
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.refreshSkills());
-		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
+		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "ui.rememberLastFolder" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
+		if (e.topic === "pine/last-folder" && typeof p.agent === "string" && p.lastFolder && typeof p.lastFolder === "object") {
+			this.setAgentLastFolder(p.agent, p.lastFolder as AgentInfo["lastFolder"]);
+			return;
+		}
 		if (e.topic === "pine/agents") return void this.refreshAgents();
+		if (ns === "peer") {
+			if (e.topic === "peer/nearby-request" && p?.id && p?.code) {
+				const req: PeerLanRequest = {
+					id: String(p.id),
+					peerId: String(p.peerId ?? ""),
+					shortId: String(p.shortId ?? String(p.peerId ?? "").slice(0, 8)),
+					publicKey: String(p.publicKey ?? ""),
+					code: String(p.code),
+					receivedAt: typeof p.receivedAt === "number" ? p.receivedAt : Date.now(),
+				};
+				this.peerLanRequests = [...this.peerLanRequests.filter((r) => r.id !== req.id), req];
+				this.dirty.add(this);
+				return;
+			}
+			if (e.topic === "peer/nearby-outgoing" && p?.peerId) {
+				const out: PeerLanOutgoing = {
+					peerId: String(p.peerId),
+					shortId: String(p.shortId ?? String(p.peerId).slice(0, 8)),
+					name: String(p.name ?? ""),
+					...(typeof p.code === "string" && p.code ? { code: p.code } : {}),
+					startedAt: typeof p.startedAt === "number" ? p.startedAt : Date.now(),
+				};
+				this.peerLanOutgoing = [...this.peerLanOutgoing.filter((o) => o.peerId !== out.peerId), out];
+				if (this.peersStatus) this.peersStatus = { ...this.peersStatus, lanOutgoing: this.peerLanOutgoing };
+				this.dirty.add(this);
+				return;
+			}
+			void this.refreshPeers();
+			return;
+		}
 		if (ns !== "agent") return;
 		if (kind === "goal") return (WORK.touch(), this.goalEvent(p));
 		if (kind === "swarm") return (WORK.touch(), this.swarmEvent(p));
@@ -9911,6 +11045,7 @@ export class Store extends Model {
 		} else if (p.change === "close") {
 			for (const t of showing) this.closeTab(t);
 		} else if (p.change === "rename" && typeof p.to === "string") {
+			this.remapConversationKey(`${agent}:${session}`, `${agent}:${p.to}`);
 			if (this.conversationPreviews.delete(`${agent}:${session}`)) PREVIEWS.touch();
 			for (const t of showing) ((t.session = p.to), t.touch());
 			if (showing.length) this.saveTabs();
@@ -9941,6 +11076,7 @@ export class Store extends Model {
 				this.backgrounds.set(`${agent}:${p.to}`, bg.map((j) => ({ ...j, session: p.to })));
 				this.backgroundsV++;
 			}
+			void this.refreshZones();
 			void this.refreshTaints();
 		} else if (p.change === "remove") {
 			const key = `${agent}:${session}`;
@@ -9965,7 +11101,12 @@ export class Store extends Model {
 		else if (p.change === "mode") return void (await this.followMode(agent, session), this.touch());
 		else if (p.change === "nudge") return void (await this.followNudge(agent, session), this.touch());
 		else if (p.change === "taint") return void (await this.refreshTaints());
-		void this.refreshConversations(agent);
+		else if (p.change === "zone") {
+			await this.refreshZones();
+			if (agent) void this.refreshConversations(agent);
+			return;
+		}
+		void this.refreshConversations(agent || undefined);
 		this.touch();
 	}
 
@@ -10222,12 +11363,25 @@ export class Store extends Model {
 			case "todos":
 				this.showSteps(tab, p.task, Array.isArray(p.items) ? p.items : [], at);
 				break;
+			case "design_touch": {
+				if (depth > 0) break;
+				const touches = Array.isArray(p.touches) ? (p.touches as DesignTouch[]) : [];
+				if (!touches.length) break;
+				tab.designTouchesByTask.set(p.task, touches);
+				const ans = tab.answers.get(p.task) ?? (tab.said?.task === p.task ? tab.said?.item : undefined);
+				if (ans) {
+					ans.designTouches = touches;
+					ans.v++;
+				}
+				break;
+			}
 			case "delta": {
 				tab.thinking = false;
 				this.endThought(tab, p.task, undefined, at);
 				let item = tab.answers.get(p.task);
 				if (!item) {
-					item = tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: "", live: true });
+					const touches = tab.designTouchesByTask.get(p.task);
+					item = tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: "", live: true, ...(touches?.length ? { designTouches: touches } : {}) });
 					tab.answers.set(p.task, item);
 					tab.said = { task: p.task, item };
 				}
@@ -10304,14 +11458,16 @@ export class Store extends Model {
 							this.pendingCodeViews.set(tab.key, "browser");
 						}
 					}
-					tab.toolCalls++;
-					if (depth === 0) this.foldWords(tab, p.task, at);
-					// A question to the owner is not work: it stands in the thread as what was asked. What it asked comes with
-					// the call's start or its end, whichever the daemon says it on; a call that failed gets its line at its end.
+					// A question to the owner is not work: it stands in the thread as what was asked, and prose
+					// written right before it stays an answer rather than folding into work. What it asked comes
+					// with the call's start or its end, whichever the daemon says it on; a call that failed gets
+					// its line at its end.
 					if (p.tool === "question" && depth === 0) {
 						if (typeof p.asked?.question === "string") this.noteAsked(tab, p.task, p.asked);
 						break;
 					}
+					tab.toolCalls++;
+					if (depth === 0) this.foldWords(tab, p.task, at);
 					const part: Extract<Part, { p: "tool" }> = { p: "tool", key, tool: p.tool, subject: p.subject ? short(oneLine(String(p.subject)), 200) : undefined, status: "run", depth };
 					tab.tools.set(key, part);
 					this.did(tab, part, at);
@@ -10423,16 +11579,28 @@ export class Store extends Model {
 					}
 				} else if (p.status === "done") {
 					// Streaming normally showed the answer already; this covers a missed stream.
+					const touches = Array.isArray(p.designTouches) && p.designTouches.length
+						? (p.designTouches as DesignTouch[])
+						: tab.designTouchesByTask.get(p.task);
+					tab.designTouchesByTask.delete(p.task);
 					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
-					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
+					const targetAnswer = item ?? (tab.said?.task === p.task ? tab.said?.item : undefined);
+					if (targetAnswer && touches?.length) {
+						targetAnswer.designTouches = touches;
+						targetAnswer.v++;
+					}
+					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 					if (!tab.busy) tab.suggestedReply = typeof p.suggestedReply === "string" && p.suggestedReply ? p.suggestedReply : undefined;
 				} else if (p.status === "cancelled") {
+					tab.designTouchesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
 					tab.note("Stopped");
 				} else if (p.status === "failed") {
+					tab.designTouchesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
 					this.failed(tab, p.error);
 				} else {
+					tab.designTouchesByTask.delete(p.task);
 					if (!tab.busy) tab.suggestedReply = undefined;
 					tab.note(`${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`, "bad");
 				}

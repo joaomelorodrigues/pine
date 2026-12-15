@@ -1,4 +1,4 @@
-// Restrained, contrast-safe colors for sidebar collapsible sections (folders, conversation groups,
+// Restrained, contrast-safe colors for sidebar collapsible sections (folders, zones,
 // and agent sections). Any user-chosen hex is clamped in OKLCH so wild or extreme picks (neon green,
 // pure black, pure white, electric yellow) are softened into calm tones whose tint, border, and
 // header ink stay readable on every light and dark theme.
@@ -23,10 +23,10 @@ export const SECTION_COLORS = [
 
 const PRESETS = new Set<string>(SECTION_COLORS.map((c) => c.hex));
 
-/** Key for a conversation group's section color (matches its fold key). */
-export const groupSectionKey = (agent: string, name: string): string => `${agent}:group:${name}`;
 /** Key for an agent's section in the side bar (its fold key). */
 export const agentSectionKey = (agent: string): string => `agent:${agent}`;
+/** Key for a custom sidebar zone's section color (matches its fold key). */
+export const zoneSectionKey = (id: string): string => `zone:${id}`;
 
 // OKLCH safety rails: caps saturation to avoid neon/garish tints, clamps lightness so pure black
 // or white never vanishes or blinds, and fixes dark/light ink lightness for guaranteed AA contrast.

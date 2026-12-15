@@ -73,7 +73,7 @@ function itemPreview(item: AttentionItem): string {
 
 /**
  * Full provenance breadcrumb shown consistently on every toast and drawer item:
- * Agent avatar + name › Group › Folder (branch) › Session ↗
+ * Agent avatar + name › Folder (branch) › Session ↗
  */
 function ProvenanceLine({
 	item,
@@ -101,9 +101,6 @@ function ProvenanceLine({
 		</>,
 		"agent",
 	);
-	if (item.group) {
-		push(<span className="min-w-0 wrap-anywhere text-muted-foreground" title={`Group: ${item.group}`}>{item.group}</span>, "group");
-	}
 	if (item.folderLabel) {
 		push(
 			<>
@@ -486,7 +483,7 @@ export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 						<div className="flex flex-col gap-1">
 							{previewAgents.map((entry) => {
 								const agentInfo = s.agent(entry.avatarAgent);
-								const contextHint = [entry.groups[0], entry.folders[0]].filter(Boolean).join(" · ");
+								const contextHint = entry.folders[0] ?? "";
 								return (
 									<button
 										key={entry.agent}

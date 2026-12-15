@@ -4,6 +4,7 @@
 // makes every call to the control API for the page, which asks through serve.ts and never sees
 // the token. The browser has no pine of its own (`local: false`).
 import { cleanDownloadName, dispositionName, isDownloadPath, MEDIA } from "../../desktop/electron/daemon.ts";
+import { cleanShareFileName, MAX_SHARE_TOTAL_BYTES, type OutgoingShare, type OutgoingShareFile, type ShareOutcome, type ShareSupport, validateSharePayload } from "../../desktop/electron/share.ts";
 import type { AppState, Prefs, ServiceState } from "../../desktop/src/bridge.ts";
 import { isPaired, PAIRED, YOUR_COMPUTER } from "../../desktop/src/machines.ts";
 import { cleanLook, type Look } from "../../desktop/src/theme.ts";
@@ -54,6 +55,10 @@ export type WebBridgeDeps = {
 	clipboard(text: string): Promise<void>;
 	/** Hands a text to the system's share sheet; none: the clipboard. */
 	share?(title: string, text: string): Promise<void>;
+	/** Native Web Share API capabilities detected in the top document; absent when `navigator.share` is unavailable. */
+	shareSupport?: ShareSupport;
+	/** Hands validated text, http(s) URL, or files to the browser's `navigator.share`. */
+	shareNative?(item: { title?: string; text?: string; url?: string; files?: OutgoingShareFile[] }): Promise<ShareOutcome>;
 	/** The host of this deployment (the document's address), which the page names as the relay's and the meeting service's. */
 	serviceHost?: string;
 	/** The web client's version. */
@@ -380,7 +385,7 @@ export function webBridge(deps: WebBridgeDeps) {
 		const say = !again || again.say;
 		const passing = (message: string): Outcome => {
 			const hidden = deps.hidden?.() === true;
-			if (say && !hidden) setState({ status: "error", kind: "ssh", host, message });
+			if (say && !hidden) setState({ status: "error", kind: "ssh", host, message, passing: true });
 			// A first attempt that fails for a reason that may pass (the relay, the network) is tried
 			// again like a lost connection, so that the network coming back (`wake`) connects.
 			// While hidden, stay in "starting" without flashing an error and pause in reconnect(host, 0) until wake.
@@ -596,7 +601,7 @@ export function webBridge(deps: WebBridgeDeps) {
 			await load();
 			await relearn();
 			answered = true;
-			return { state, connected, home: state.status === "ready" ? state.home : undefined, prefs: prefsOut(), platform: "web", focused: true, updates: false, versions: { app: deps.version, electron: "none" }, local: false, canAddHost, canPair, ...(canPair && deps.openApp ? { canOpenApp: true } : {}), ...(deps.serviceHost ? { serviceHost: deps.serviceHost } : {}) };
+			return { state, connected, home: state.status === "ready" ? state.home : undefined, prefs: prefsOut(), platform: "web", focused: true, updates: false, versions: { app: deps.version, electron: "none" }, local: false, canAddHost, canPair, ...(canPair && deps.openApp ? { canOpenApp: true } : {}), ...(deps.serviceHost ? { serviceHost: deps.serviceHost } : {}), ...(deps.shareSupport ? { share: deps.shareSupport } : {}) };
 		},
 		/** The page has started: it is told the state as it is now, and the pairing link is paired with, or else the machine in use connected to (once). */
 		async ready() {
@@ -614,8 +619,17 @@ export function webBridge(deps: WebBridgeDeps) {
 		},
 		async retry() {
 			await load();
-			if (kept.use) void connectTo(kept.use);
-			else setState(noMachine());
+			if (!kept.use) return setState(noMachine());
+			const host = kept.use;
+			const inPlace = ((state.status === "ready" && !connected) || (state.status === "error" && state.passing === true)) && state.host === host;
+			if (inPlace) {
+				const say = state.status === "error";
+				void connectTo(host, { say }).then((outcome) => {
+					if (outcome === "passing" && kept.use === host) void reconnect(host, say ? 1 : 1);
+				});
+			} else {
+				void connectTo(host);
+			}
 		},
 		async call(method: string, url: string, body?: unknown) {
 			return callDaemon(state.status === "ready" ? current?.daemon : undefined, method, url, body);
@@ -771,6 +785,28 @@ export function webBridge(deps: WebBridgeDeps) {
 				}
 				throw new Error("The remote pine daemon is older and does not support this download yet. Update pine on that machine (`pine update`) and reconnect.");
 			}
+		},
+		/** Hands validated text, checked http(s) URL, files, or a daemon download to the browser's native Web Share API. */
+		async share(raw: OutgoingShare): Promise<ShareOutcome> {
+			if (!deps.shareNative) throw new Error("Native share is not available in this browser.");
+			const payload = validateSharePayload(raw);
+			const files: OutgoingShareFile[] = payload.files ? [...payload.files] : [];
+			if (payload.download) {
+				if (!deps.shareSupport?.files) throw new Error("This browser does not support sharing files.");
+				const daemon = state.status === "ready" ? current?.daemon : undefined;
+				if (!daemon) throw new Error("pine is not connected. Wait until it is, or choose a machine in Settings > Environments.");
+				const res = await downloadOf(daemon, payload.download.url, payload.download.body);
+				if (res.bytes.byteLength > MAX_SHARE_TOTAL_BYTES) throw new Error("Shared file exceeds the 50 MB limit.");
+				const named = dispositionName(res.disposition) ?? cleanShareFileName(payload.download.name);
+				files.push({ name: named, mime: payload.download.mime || res.type || "application/octet-stream", data: res.bytes });
+			}
+			if (files.length && !deps.shareSupport?.files) throw new Error("This browser does not support sharing files.");
+			return deps.shareNative({
+				...(payload.title ? { title: payload.title } : {}),
+				...(payload.text ? { text: payload.text } : {}),
+				...(payload.url ? { url: payload.url } : {}),
+				...(files.length ? { files } : {}),
+			});
 		},
 		deviceKey: () => keyLine(),
 		copyKey: async () => deps.clipboard(await keyLine()),

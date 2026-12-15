@@ -36,12 +36,11 @@ Each tab holds one conversation (an agent and a session). Tab 1 is the main agen
 
 Open tabs, active tab, code pane state, and `/notify` are saved and restored next start. Closing a tab keeps the conversation (and ends subscriptions scoped only to that conversation, except on `main`). Messages from Telegram, `pine send`, or routes appear in the tab too.
 
-Unused conversations are removed after `cleanup.conversationDays` (default `7`; `0` keeps all) unless pinned, grouped, or open in a tab ([agents.md](agents.md#sessions)). Open `/sessions` (or click the conversation name) to browse, filter by name or group, and manage them:
+Unused conversations are removed after `cleanup.conversationDays` (default `7`; `0` keeps all) unless pinned, in a custom zone, or open in a tab ([agents.md](agents.md#sessions)). Open `/sessions` (or click the conversation name) to browse, filter, and manage them:
 
 | In `/sessions` | Action |
 |---|---|
 | `enter` or click | Open in a tab |
-| `▸ <group>` | Group label; type a group name to filter |
 | `pin` / `unpin` (`ctrl+p`) | Pin or unpin (pinned conversations sort first) |
 | `×` (`ctrl+x`) | Permanently remove after a second press (`remove? ×`), with history, grants, and conversation-only subscriptions/setup; blocked while busy. On a non-main agent's `main`, asks whether to remove the agent or reset |
 | `reset` (`ctrl+x` on main's `main`) | Starts over like `/reset` after a second press; the main agent cannot be removed |
@@ -92,7 +91,6 @@ Type `/` to open autocomplete; keep typing to filter.
 | `/rename <name>` | Rename this conversation and tab (works while busy) |
 | `/branch [--worktree\|-w] [name]` | Branch from a chosen message (or all of the conversation when named); `--worktree` (`-w`) gives the branch its own worktree ([agents.md](agents.md#branching-a-conversation)) |
 | `/pin`, `/unpin` | Keep this conversation indefinitely, or allow age cleanup |
-| `/group [name\|-]` | Move this conversation and its branches into a group (created if new); `-` removes it; bare `/group` shows current group |
 | `/reset` | Start this conversation fresh and clear `outside content` |
 | `/untaint` | Clear this conversation's `outside content` mark without resetting its history |
 | `/undo`, `/redo` | Take back your last message and revert its file changes, or redo until you send a new message ([coding.md](coding.md#taking-a-message-back)) |

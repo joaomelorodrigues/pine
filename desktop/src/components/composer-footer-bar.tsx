@@ -118,7 +118,8 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	useModel(tab);
 	const draft = tab.draftSetup;
 	const isDraft = draft !== undefined;
-	const info = s.agent(tab.agent);
+	const isPeer = tab.kind === "peer-chat";
+	const info = s.sidebarAgent(tab.agent);
 	const folder = isDraft ? draft.folder : tab.folder;
 	const repo = isDraft ? draft.repo : tab.repo;
 
@@ -166,6 +167,8 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 					thinking={s.thinkingOf(tab)}
 					defaultThinking={info?.thinking}
 					thinkingOverride={Boolean(tab.reasoning)}
+					disabled={isPeer}
+					disabledTip={isPeer ? `Model: ${s.modelOf(tab) ?? "remote"} · Reasoning: ${s.thinkingOf(tab)} · Controlled by ${tab.peerName ?? "peer"}` : undefined}
 					loadModels={() => s.attempt(() => api.models())}
 					loadAllModels={() => s.attempt(async () => {
 						const [models, providers] = await Promise.all([api.models({ all: true }), api.providers()]);
@@ -225,13 +228,39 @@ function FooterTrigger({
 function ModePicker({ tab }: { tab: Tab }) {
 	const s = store;
 	const [open, setOpen] = useState(false);
+	const isPeer = tab.kind === "peer-chat";
 	const mode = s.modeOf(tab);
-	const defaultMode = s.agent(tab.agent)?.mode ?? "auto";
+	const defaultMode = s.sidebarAgent(tab.agent)?.mode ?? "auto";
 	const paused = s.bypassPaused(tab);
 	const tainted = s.taints.get(`${tab.agent}:${tab.session}`);
 	const untrusted = tab.session.endsWith("~u");
 	const label = MODES.find((m) => m.value === mode)?.label ?? mode;
 	const danger = mode === "bypass" && !paused;
+
+	if (isPeer) {
+		const peer = s.peersStatus?.peers.find((p) => p.name === tab.peerName);
+		const trustLabel = peer?.trust === "owner" ? "Full trust" : "Sandbox (~u)";
+		return (
+			<FooterTooltip menuOpen={false} tip={`Mode: ${label} · Controlled by ${tab.peerName ?? "peer"} (${trustLabel})`}>
+				<TooltipTrigger
+					render={
+						<Button
+							variant="ghost"
+							size="xs"
+							disabled
+							data-control="mode"
+							data-value={mode}
+							className="shrink-0 text-muted-foreground hover:bg-transparent! hover:text-muted-foreground! disabled:pointer-events-auto disabled:cursor-default @max-md/footer:size-6 @max-md/footer:px-0!"
+							aria-label={`Mode: ${mode} (read-only)`}
+						/>
+					}
+				>
+					<ShieldIcon data-icon="inline-start" />
+					<span className="min-w-0 truncate @max-md/footer:hidden">{label}</span>
+				</TooltipTrigger>
+			</FooterTooltip>
+		);
+	}
 
 	return (
 		<DropdownMenu open={open} onOpenChange={setOpen}>
@@ -304,13 +333,14 @@ function ModePicker({ tab }: { tab: Tab }) {
 function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDraft: boolean }) {
 	const s = store;
 	const [open, setOpen] = useState(false);
+	const isPeer = tab.kind === "peer-chat";
 	const known = s.knownFolders();
 	const suggested = (tab.nudge?.candidates ?? [])
 		.map((c) => c.repo)
 		.filter((dir, i, arr) => Boolean(dir) && arr.indexOf(dir) === i && !known.includes(dir));
 	const folders = [...suggested, ...known];
 	const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
-	const locked = !isDraft && (Boolean(tab.worktree) || tab.busy);
+	const locked = isPeer || (!isDraft && (Boolean(tab.worktree) || tab.busy));
 	useSignal("open-folder-menu", () => {
 		if (s.active === tab && !locked) setOpen(true);
 	});
@@ -320,6 +350,29 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 			: await s.chooseFolder(`Folder for ${tab.agent}`);
 		if (picked?.trim()) void s.setFolder(tab, picked.trim());
 	};
+
+	if (isPeer) {
+		const label = `${tab.peerName ?? "peer"} workspace`;
+		return (
+			<FooterTooltip menuOpen={false} tip={`Runs in ${tab.agent}'s workspace on ${tab.peerName ?? "peer"} (remote)`}>
+				<TooltipTrigger
+					render={
+						<Button
+							variant="ghost"
+							size="xs"
+							disabled
+							data-control="folder"
+							className="min-w-0 shrink max-w-44 text-muted-foreground hover:bg-transparent! hover:text-muted-foreground! disabled:pointer-events-auto disabled:cursor-default @max-sm/footer:size-6 @max-sm/footer:shrink-0 @max-sm/footer:px-0!"
+							aria-label={`Folder: ${label} (read-only)`}
+						/>
+					}
+				>
+					<FolderIcon data-icon="inline-start" />
+					<span className="min-w-0 truncate @max-sm/footer:hidden">{label}</span>
+				</TooltipTrigger>
+			</FooterTooltip>
+		);
+	}
 
 	return (
 		<DropdownMenu open={open} onOpenChange={setOpen}>

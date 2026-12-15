@@ -10,7 +10,7 @@ import java.io.FilterInputStream
 import java.io.InputStream
 
 /** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
-val MEDIA: List<Regex> = listOf(Regex("^/media/tool/[^/]+$"), Regex("^/tasks/\\d+/images/\\d+$"), Regex("^/agents/[^/]+/image$"), Regex("^/agents/[^/]+/browser/frame$"), Regex("^/home/media$"))
+val MEDIA: List<Regex> = listOf(Regex("^/media/tool/[^/]+$"), Regex("^/tasks/\\d+/images/\\d+$"), Regex("^/agents/[^/]+/image$"), Regex("^/agents/[^/]+/browser/frame$"), Regex("^/agents/[^/]+/design/asset$"), Regex("^/home/media$"))
 
 /** An answer for the page: its status, its headers by lower-case name, and its body, read as it arrives (close it when done). */
 class MediaAnswer(val status: Int, val headers: Map<String, String>, val body: InputStream)

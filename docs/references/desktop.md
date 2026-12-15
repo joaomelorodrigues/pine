@@ -96,16 +96,19 @@ On Linux and Windows, `Ctrl` replaces `⌘` in all shortcuts. Drop a folder onto
 `Pine <folder>` to open a conversation in that folder. The app badge counts conversations waiting
 for you across connected machines.
 
-- **Top bar**: Left side holds the window drag bar with the borderless, responsive **activity
-  monitor** (`!` needs you > `×` failed > green new answer > pulsing grey working > queued: spaced
-  unstacked when room allows, stacked when tighter, and collapsing to `+N` with an **Activity** grid
-  popover — including a one-click **Clear new** action when unread answers are present — only when
-  overflowing) between the window buttons and the sidebar collapse button (`⌘B`), with open drag
-  space beside it. When the sidebar is collapsed, a compact width-capped activity monitor stays
-  visible beside the show-sidebar button so active agents remain reachable without crowding tabs.
-  Right of the tab bar sits the **window menu (`☰`)** opening **Code panel**
-  (`⌥⌘B`), **View** (`⇧⌘O`), **Events**, **Files**, **Settings** (`⌘,`), and **Manual** (plus app
-  menus on Linux/Windows).
+- **Top bar**: Left side holds the window drag bar with **Back / Forward** history buttons
+  (`⌘[` / `⌘]` on macOS, `Alt+←` / `Alt+→` on Windows/Linux, plus `⌃-` / `⌃⇧-` on macOS, mouse
+  side buttons, macOS three-finger swipe, and right-click on either button for a searchable
+  previous/next history list) right after the window buttons, followed by the
+  borderless, responsive **activity monitor** (`!` needs you > `×` failed > green new answer >
+  pulsing grey working > queued: spaced unstacked when room allows, stacked when tighter, and
+  collapsing to `+N` with an **Activity** grid popover — including a one-click **Clear new** action
+  when unread answers are present — only when overflowing) and the sidebar collapse button (`⌘B`),
+  with open drag space between them. When the sidebar is collapsed, Back / Forward stays anchored in
+  the same leading spot ahead of the show-sidebar button and compact width-capped activity monitor
+  so navigation and active agents remain reachable without shifting or crowding tabs. Right of the tab bar sits the **window menu
+  (`☰`)** opening **Code panel** (`⌥⌘B`), **View** (`⇧⌘O`), **Events**, **Files**, **Settings**
+  (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
   switcher (adapts to sidebar width). View and Manual live in `☰`, not the footer.
 
@@ -134,10 +137,10 @@ filters persist per window separately for All agents and each single agent):
 - **Agent picker**: Selects All agents, a single agent, or a subset (`⌘`-click / checkbox / `⌘↩`
   toggles without closing), with inline search and **New agent…**.
 - **Color menus & row actions**: Hovering or focusing a section row shows `+` (opens a lazy draft
-  for that agent, group, or folder) and `⋯`. Right-click or `⋯` on an **agent** offers New
-  Conversation, Open a Folder…, New Group…, Rename…, **Avatar…** (avatar color & 1–2 char initials),
-  **Mute / Turn On Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New Worktree, Rename…,
-  **Color…** (tints the folder section), Pin/Unpin.
+  for that agent or folder) and `⋯`. Right-click or `⋯` on an **agent** offers New Conversation,
+  Open a Folder…, Rename…, **Avatar…** (avatar color & 1–2 char initials), **Mute / Turn On
+  Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New
+  Worktree, Rename…, **Color…** (tints the folder section), Pin/Unpin.
 - **Rename in place**: Double-click a conversation row to edit its name where it stands; `Enter`
   or clicking away confirms, `Esc` keeps the old name.
 - **Active sub-agents**: Running sub-tasks (sub-agents and one-off delegated runs) nest directly
@@ -151,9 +154,20 @@ filters persist per window separately for All agents and each single agent):
 - **Status marks**: `!` (needs approval/question), pulsing dot (working), queued badge (waiting for
   a free model slot, showing spot in line and busy slots), red cross (failed since last viewed), dot
   (new unread answer). Folded sections bubble up inner marks.
-- **Multi-select & drag-and-drop**: `⌘`-click toggles and `⇧`-click selects ranges for batch
-  Worktree actions, Pin, Move to Group, Move to Agent, or Remove. Drag conversations, selections,
-  or groups onto groups, agents (confirms transfer), or Pinned.
+- **Multi-select, drag-and-drop & zones**: `⌘`-click toggles and `⇧`-click selects ranges for batch
+  Worktree actions, Pin, Move to Zone, Move to Agent, or Remove. Drag conversations or selections
+  onto agents (confirms transfer, or unzones/unarchives the agent's own threads), Pinned, Archive
+  (shown in soft red as `Drop here to archive` while dragging, then kept subdued gray with a red X
+  icon and auto-cleaned after `cleanup.archiveDays`), any custom zone, or the ephemeral `+ New zone`
+  slot (creates an auto-named zone immediately, renameable inline on double-click or from its menu).
+  Zones default to a flat, flush list (**Group by: None**, **Layout: Flush**) and adhere to sidebar
+  search. Open any zone's `⋯` menu (or right-click its header) for per-zone **Group by**, **Sort
+  by**, **Show**, **Layout**, and **Global defaults** (checking **Global defaults** greys out those
+  four options and mirrors the sidebar's global view, rails, and alignment). Custom
+  zones are cross-agent, mutually exclusive with Pinned and Archive, default to **Only Show Here**
+  (configurable in each zone's menu, including Pinned), support optional section colors, and keep
+  conversations intact when removed. Reorder zones (including Pinned and Archive) by dragging their
+  headers or pressing `Alt+↑`/`Alt+↓`.
 
 ### Tabs, windows, and responsive layout
 
@@ -175,7 +189,7 @@ filters persist per window separately for All agents and each single agent):
 
 ### Header, scrolling, and transcript
 
-- **Breadcrumb header**: Displays a clickable path (`group › parent branch › title`), bookmark
+- **Breadcrumb header**: Displays a clickable path (`parent branch › title`), bookmark
   count, and context usage. Where a conversation works (folder, branch, and worktree actions) lives
   in the permanent footer bar below the composer.
 - **First-prompt hover card**: Hovering or focusing the conversation title opens a HoverCard with
@@ -228,8 +242,9 @@ below the input before sending. Closing an unsent draft leaves no empty session 
   more wait together, each appears as a compact row in an accordion rail with one row expanded at a
   time, capped at three visible rows (`+N more waiting` expands the rest) and a **Hide all**
   collapse into a one-line summary bar. Settling one item expands the next automatically, and
-  collapsing or switching rows keeps drafted questionnaire answers intact. Single-key shortcuts
-  (`a`/`y`, `s`, `p`, `d`/`n`) work on plain approvals while the composer is empty or unfocused, and
+  collapsing or switching rows keeps drafted questionnaire answers intact. Plain approvals are
+  decided via their buttons (no bare single-key shortcuts, so typing in the composer below cannot
+  approve or deny by accident; the composer placeholder indicates an approval is waiting above), and
   expanded secret inputs save directly to `~/.pine/.env` while blocking pastes into the composer
   below. Question cards can still be turned off in Settings > General, and typing in the composer
   always answers in your own words.
@@ -259,9 +274,17 @@ below the input before sending. Closing an unsent draft leaves no empty session 
     between turns; dot badge on annotated slides).
   - **Annotations**: Tools for **Pan** (`V`/`H`), **Rectangle** (`R`), **Arrow** (`A`), and
     **Freehand** (`D`), color palette, **Undo** (`⌘Z`), and **Clear**.
-  - **Copy & batch attach**: **Copy** copies the rendered PNG; **Attach** / **Attach N annotated**
-    attaches the current image or every annotated slide in the slideshow to the composer in one
-    step.
+  - **Copy, share & batch attach**: **Copy** copies the rendered PNG; **Share** / **Share N
+    annotated** (plus the split menu's **Share all (N)** in slideshows, up to 10 images) sends one
+    or more rendered PNGs through the native share sheet where available; **Attach** / **Attach N
+    annotated** attaches the current image or every annotated slide in the slideshow to the
+    composer in one step.
+- **Native sharing**: On macOS (`ShareMenu`), iOS/iPadOS (`UIActivityViewController`), Android
+  (`ACTION_SEND` / `ACTION_SEND_MULTIPLE` via `FileProvider`), and browsers with the Web Share API
+  (files when `navigator.canShare({ files })` holds), Pine exposes **Share** on messages, media
+  context menus, the lightbox, non-secret files in the Code panel and Home files, conversations
+  (sidebar context menu or `/share [full]`), and Markdown links. Share controls are
+  hidden on platforms without a native share sheet.
 
 ### Slash commands and shortcuts
 
@@ -275,10 +298,12 @@ All TUI commands ([tui.md](tui.md)) work in the composer and palette:
 | `/browser` / `⇧⌘B` | Open Browser tab in Code panel. |
 | `/design [ws\|off]` / `⇧⌘U` | Open Design tab in Code panel ([design.md](design.md)). |
 | `/stash` / `⇧⌘S` | Stash current draft. |
+| `/share [full]` | Share the current conversation as Markdown via the native share sheet (`full` includes thinking and tool output; shown only where native sharing is supported). |
 | `/voice [lang]` / `⌃R` | Toggle local dictation. |
 | `/emit <topic> [json]` | Publish an event (`/emit` alone opens a form). |
 | `/new-goal`, `/new-swarm`, `/new-board-task` | Open a fresh unified draft in Goal, Swarm, or Board task mode (also in palette and Work lens `New work`). |
 | `⌘T`, `⇧⌘T`, `⌘O`, `⌥⌘T` | New conversation draft (reuses untouched blank draft / pick agent upfront / pre-filled with folder / in worktree). |
+| `⌘[` / `⌘]` (`Alt+←` / `Alt+→`) | Go back / forward in navigation history (also `⌃-` / `⌃⇧-` on macOS and mouse side buttons). |
 | `⌘1`–`⌘9`, `⌃⇥`, `⌘K`, `⌘,` | Switch tabs, next tab, command palette, Settings. |
 
 ## Code panel and home files
@@ -376,7 +401,7 @@ The daemon validates and saves changes. Settings that need a restart are marked 
 | Capabilities | `Skills` | **Standard skills** (`defaults.standardSkills` for `~/.agents/skills` and project `.agents/skills` / `.claude/skills`), shared skills (create/edit/delete), and **Agents' own** links. |
 | Capabilities | `Extensions` | Installed extensions (check updates, install from npm/git/path, remove) and **In pi** migration list ([extensions.md](extensions.md)). |
 | Capabilities | `Events` | Sub-tabs for shared **Sources** (typed forms + secret fields, subscribe/remove), **Schedules**, and **Routes** (read-only if using advanced features). |
-| System | `General` | **Appearance**: theme, window blur/backdrop and background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), notifications, question cards, worktree preferences, `ui.toolCalls`, `defaults.replySuggestions` (press Tab to accept a suggested reply). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. **App & pine**: updates, daemon status and restart, Keep pine running, and **System & CLI** for the `pine` command and home folder. |
+| System | `General` | **Appearance**: theme, window blur/backdrop and background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), notifications, question cards, worktree preferences, `ui.toolCalls`, `ui.rememberLastFolder`, `defaults.replySuggestions` (press Tab to accept a suggested reply). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. **App & pine**: updates, daemon status and restart, Keep pine running, and **System & CLI** for the `pine` command and home folder. |
 | System | `Safety & Limits` | **Security & approvals** (`security.*`), **Saved permissions** (global and per-agent ordered `allow`/`ask`/`deny` rules), **Limits & timeouts** (`limits.*`, `defaults.bashTimeoutSec`, `defaults.taskTimeoutSec`), and **More agent defaults** (`defaults.subagentWait`, `defaults.introduce`, goal/swarm judges). |
 | System | `Storage` | **Disk usage**: per-agent breakdown (conversations, sub-agent history, workspace, **designs**, temp, caches, trash) with **Clear** (incl. Designs), **Tidy now**, **Review workspaces**, pine DB/log, and abandoned worktrees (Fold/Discard). **Trash**: inspect/restore/delete `~/.pine/trash/<agent>`. **Cleanup rules**: global `cleanup.*` rules including `cleanup.designDays` ([cleanup.md](cleanup.md)). |
 | System | `Environments` | Switch, save, add, or forget local pine homes and SSH/WSL machines. |
@@ -409,7 +434,7 @@ folder name for another local home, or host name remotely).
 - **Local homes**: Other running `--home` daemons (`pine list`) appear under **Running on this
   Mac/computer**. Switch, open in a new window (`⌘`-click), or **Save** (each concurrent home needs
   a unique `http.port`). Local terminal, Run, and Finder stay active.
-- **SSH / WSL machines**: Add in **Settings > Environments** (`server`, `user@server`, `~/.ssh/config`
+- **SSH / WSL machines**: Add in **Settings > Pair** (`server`, `user@server`, `~/.ssh/config`
   alias; options/spaces/`;` rejected). Uses a single SSH tunnel launching `pine service` (requires
   `ssh-agent` or passwordless SSH, known host key, `pine init` remotely). Remote windows disable
   local terminal, Run, and Finder, and route remote browser `localhost` to that machine. Quitting
@@ -423,7 +448,7 @@ folder name for another local home, or host name remotely).
 Lets phones, tablets, and other browsers connect peer-to-peer to this computer's pine without SSH
 ([web.md](web.md#a-computer-paired-by-qr-code-a-browser-with-no-ssh-to-set-up),
 [mobile.md](mobile.md#pairing-with-a-computer-that-runs-the-pine-app)). Off by default—no network
-contact or discovery runs until enabled in **Settings > Browser access** on a local window.
+contact or discovery runs until enabled in **Settings > Pair** on a local window.
 
 ### Pairing a device
 
@@ -456,7 +481,7 @@ daemon).
 
 ### A relay server of your own, for a phone that cannot connect from mobile data
 
-Configure `Relay server (TURN)` under **Settings > Browser access** when mobile networks block
+Configure `Relay server (TURN)` under **Settings > Pair > Advanced** when mobile networks block
 direct P2P (`turn:host:port` over UDP only—`turns:` and TCP are rejected—plus username/password,
 tested immediately on save; password stored encrypted; direct connections still try first).
 

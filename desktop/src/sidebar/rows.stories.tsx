@@ -233,15 +233,14 @@ export const WithSubtasks: Story = {
 
 export const RenamedInPlace: Story = {
 	beforeEach: () => {
-		const { tabs, active, dock, focus, conversations, groups } = store;
+		const { tabs, active, dock, focus, conversations } = store;
 		store.tabs = [];
 		store.active = undefined;
 		store.conversations = new Map(AGENTS.map(({ id }) => [id, ENTRIES.filter((e) => e.agent === id).map((e) => e.c)]));
-		store.groups = new Map();
 		window.pine.setShareTargets = async () => {};
 		return () => {
 			delete window.pine.setShareTargets;
-			Object.assign(store, { tabs, active, dock, focus, conversations, groups });
+			Object.assign(store, { tabs, active, dock, focus, conversations });
 		};
 	},
 	play: async ({ canvasElement, userEvent }) => {

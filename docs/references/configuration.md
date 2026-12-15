@@ -119,7 +119,8 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 
 | Key | Default | Meaning |
 |---|---|---|
-| `cleanup.conversationDays` | `7` | Days before deleting inactive conversations (excludes main, pinned, grouped, open-tab, subscribed, scheduled). `0` = forever. |
+| `cleanup.conversationDays` | `7` | Days before deleting inactive conversations (excludes main, pinned, zoned, open-tab, subscribed, scheduled). `0` = forever. |
+| `cleanup.archiveDays` | `7` | Days before deleting conversations in the Archive zone. `0` = forever. |
 | `cleanup.runDays` | `7` | Days to keep finished sub-agent and delegated run logs (`sessions/_tasks/`). `0` = keep with conversation. |
 | `cleanup.scratchDays` | `7` | Days before deleting untouched files in sandbox `tmp/`. `0` = forever. |
 | `cleanup.cacheMb` | `1024` | Max MB for an agent's private home caches (npm, pip, browser); oldest evicted first. `0` = unlimited. |
@@ -144,6 +145,7 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 | `ui.theme` | `pmndre` | Pine app theme: filename in `themes/` without `.json` (max 2 MB; [desktop.md](desktop.md)). |
 | `ui.view` | `overview` | Pine app panel view: filename in `views/` without `.ts` or `.js` (`.ts` wins over `.js`, max 1 MB), or `"off"` to hide the panel. Falls back to first valid view if `overview` is absent ([views.md](views.md)). |
 | `ui.toolCalls` | `standard` | Live tool-call display in TUI, Pine app, and web client: `compact` (summary only), `standard` (summary + last 6), `extended` (summary + all). Folds to one line after the turn ([tui.md](tui.md)). |
+| `ui.rememberLastFolder` | `true` | Remember each agent's last used folder (or workspace) and Git checkout mode/base branch in daemon kv so new conversations start there across desktop, mobile, and web. |
 | `providers.hidden` | `[]` | Provider ids (for example `["openrouter"]`) kept out of model pickers, `/model`, `pine model list`, and the `models` tool, even when signed in or set via an environment variable. Survives sign-out and re-sign-in; in-use models stay visible and flagged via `modelProblem`. |
 
 Legacy keys `security.taint`, `security.taintTools`, and `security.bypassWhenTainted` are accepted for config compatibility and ignored on owner chats (`security.taint` and `security.bypassWhenTainted` are removed from `set_setting`).

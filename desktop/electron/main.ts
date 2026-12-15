@@ -1,9 +1,10 @@
 // The app's main process. It owns three things the page must not: the daemon's token, the
 // operating system (windows, menus, dialogs, notifications), and the child that is the daemon
 // when this app had to start one. The page gets a narrow bridge (preload.ts) and nothing else.
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, Tray } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, ShareMenu, shell, Tray } from "electron";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -20,11 +21,12 @@ import { fileClipboardEntries } from "./clipboard-file.ts";
 import { type Command, install, look, remove, said } from "./command.ts";
 import { callDaemon, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
 import { NotificationCenter, type NotifyOptions } from "./notifications.ts";
+import { cleanShareFileName, MAX_SHARE_TOTAL_BYTES, type ShareOutcome, validateSharePayload } from "./share.ts";
 import { droppedHosts, notePrefs, readPrefsFile, setAside, writePrefsFile } from "./prefs-file.ts";
 import { connect, connectSsh, expandHomePath, findPine, hostOf, type Launch, listLocalDaemons, type LocalDaemon, loginEnv, onPath, pineRoot, pineVersion, readHosts, runPine, samePath, type Service, ServiceError } from "./service.ts";
-import { localHomeLabel, localHomeOf } from "../src/machines.ts";
+import { isPeerHost, localHomeLabel, localHomeOf, peerNameOf } from "../src/machines.ts";
 import { fromWsl, initCommand, install as installIntoWsl, toWsl } from "./wsl.ts";
-import { wslDistros } from "../../src/remote.ts";
+import { reconnectBackoff, wslDistros } from "../../src/remote.ts";
 import { shellKeeps, Terminals } from "./terminal.ts";
 import { DEFAULT_BADGE_COLOR, renderTrayIconPng, staysOpenWithoutWindows, TrayController, trayIconSizes } from "./tray.ts";
 import { makeUpdater } from "./updater.ts";
@@ -190,8 +192,8 @@ function loadPrefs(): void {
 			windows: cleanWindows(raw.windows, hosts),
 			access: readAccessPrefs(raw.access),
 		};
-		// Only a machine that is in the list: what else might be written there is not connected to.
-		if (typeof raw.use === "string" && prefs.hosts.includes(raw.use)) prefs.use = raw.use;
+		// Only a machine that is in the list (or a paired peer): what else might be written there is not connected to.
+		if (typeof raw.use === "string" && (prefs.hosts.includes(raw.use) || isPeerHost(raw.use))) prefs.use = raw.use;
 		for (const host of droppedHosts(raw.hosts, prefs.hosts)) notePrefs(prefsFile(), `machine ${host} left the list: it is not a host for ssh, or past the limit of 20`);
 	}
 	nativeTheme.themeSource = prefs.look?.kind ?? "dark";
@@ -257,7 +259,7 @@ function savePrefs(): void {
 
 // One pine at a time: this computer's, or another machine's over SSH (Settings > Environments). The
 // page knows only that there is one; which it is, it is told in the state (`host`, `label`).
-type ServiceState = { status: "starting"; host?: string } | { status: "ready"; mode: string; started: boolean; home: string; version?: string; from: string; host?: string; label?: string; olderThan?: string } | { status: "error"; kind: ServiceError["kind"]; message: string; host?: string };
+type ServiceState = { status: "starting"; host?: string } | { status: "ready"; mode: string; started: boolean; home: string; version?: string; from: string; host?: string; label?: string; olderThan?: string } | { status: "error"; kind: ServiceError["kind"]; message: string; host?: string; passing?: boolean };
 
 /**
  * The version of the pine this app runs (the one it carries, in a packed app) when a local daemon
@@ -280,6 +282,7 @@ interface ManagedWindow {
 	service?: Service;
 	state: ServiceState;
 	round: number;
+	reconnectTimer?: NodeJS.Timeout;
 	bounds?: WindowBounds;
 	layout?: WindowLayout;
 	chromeLayout?: ChromeLayout;
@@ -463,11 +466,25 @@ interface ServiceStream {
 /** One shared SSE subscriber per active environment (`""` for local, `host` for remote). */
 const streams = new Map<string, ServiceStream>();
 
-async function startService(w: ManagedWindow, opts?: { quiet?: boolean }): Promise<void> {
+/** Quiet reconnect attempts kept in `"ready"` before surfacing a non-blocking passing error (matches Web and Mobile). */
+const QUIET_TRIES = 3;
+
+function clearReconnect(w: ManagedWindow): void {
+	if (w.reconnectTimer) {
+		clearTimeout(w.reconnectTimer);
+		w.reconnectTimer = undefined;
+	}
+}
+
+async function startService(w: ManagedWindow, opts?: { quiet?: boolean; attempt?: number }): Promise<void> {
+	clearReconnect(w);
 	const mine = ++w.round;
 	const host = w.host;
 	const envKey = host ?? "";
-	const quiet = opts?.quiet === true && w.state.status === "ready" && w.state.host === host;
+	const attempt = opts?.attempt ?? 0;
+	const wasReady = w.state.status === "ready" && w.state.host === host;
+	const wasPassingError = w.state.status === "error" && w.state.passing === true && w.state.host === host;
+	const quiet = opts?.quiet === true && (wasReady || wasPassingError);
 	w.service = undefined;
 	if (!quiet) setWindowState(w, { status: "starting", host });
 	try {
@@ -475,13 +492,70 @@ async function startService(w: ManagedWindow, opts?: { quiet?: boolean }): Promi
 		// Another machine was picked while this one connected, or the window closed: it stays held.
 		if (mine !== w.round || w.win.isDestroyed()) return;
 		w.service = s;
-		setWindowState(w, { status: "ready", mode: s.mode, started: s.started, home: s.home, version: s.version, from: host ? (localHomeOf(host) ? (launch?.from ?? "") : host.startsWith("wsl:") ? `wsl ${host.slice(4)}` : `ssh ${host}`) : (launch?.from ?? ""), host: s.host, label: s.label, olderThan: olderThan(s, host) });
+		setWindowState(w, { status: "ready", mode: s.mode, started: s.started, home: s.home, version: s.version, from: host ? (localHomeOf(host) ? (launch?.from ?? "") : host.startsWith("wsl:") ? `wsl ${host.slice(4)}` : peerNameOf(host) ? `peer ${peerNameOf(host)}` : `ssh ${host}`) : (launch?.from ?? ""), host: s.host, label: s.label, olderThan: olderThan(s, host) });
 		const entry = ensureStream(envKey, s);
 		sendTo(w, "pine:connection", entry.connected);
 		if (!s.host) void refreshEmbeddedHost();
 	} catch (e) {
 		if (mine !== w.round || w.win.isDestroyed()) return;
-		setWindowState(w, { status: "error", kind: e instanceof ServiceError ? e.kind : "failed", message: e instanceof Error ? e.message : String(e), host });
+		const kind = e instanceof ServiceError ? e.kind : "failed";
+		const passing = e instanceof ServiceError && e.passing && Boolean(host && !localHomeOf(host));
+		const message = e instanceof Error ? e.message : String(e);
+		const keepQuiet = quiet && passing && wasReady && attempt + 1 < QUIET_TRIES;
+		if (!keepQuiet) setWindowState(w, { status: "error", kind, message, host, ...(passing ? { passing: true } : {}) });
+		if (passing && !quitting) {
+			w.reconnectTimer = setTimeout(() => {
+				w.reconnectTimer = undefined;
+				if (mine !== w.round || w.win.isDestroyed() || quitting) return;
+				void startService(w, { quiet: quiet || wasReady || wasPassingError, attempt: attempt + 1 });
+			}, reconnectBackoff(attempt));
+		}
+	}
+}
+
+/** Handles a dead remote tunnel or lost daemon stream once, detaching it and quietly reconnecting every window viewing it. */
+function handleLostService(envKey: string, s: Service, entry?: ServiceStream): void {
+	if (quitting) return;
+	const activeEntry = streams.get(envKey);
+	const isHeld = held.get(envKey) === s;
+	const isStream = entry ? activeEntry === entry : activeEntry?.service === s;
+	if (!isHeld && !isStream) return;
+	if (isHeld) {
+		connecting.delete(envKey);
+		held.delete(envKey);
+	}
+	if (isStream && activeEntry) {
+		activeEntry.abort.abort();
+		if (activeEntry.connected) {
+			activeEntry.connected = false;
+			for (const w of windowsForHost(s.host)) if (w.service === s) sendTo(w, "pine:connection", false);
+		}
+		streams.delete(envKey);
+		refreshBadges();
+	}
+	void letGo(s);
+	for (const w of windowsForHost(s.host)) if (w.service === s) void startService(w, { quiet: true });
+}
+
+/** After OS wake from sleep, nudge any pending remote reconnect backoff and probe live remote tunnels immediately. */
+async function wakeRemotes(): Promise<void> {
+	if (quitting) return;
+	const probed = new Set<string>();
+	for (const w of windows.values()) {
+		if (w.win.isDestroyed() || isLocalEnv(w.host)) continue;
+		if (w.reconnectTimer) {
+			const inPlace = (w.state.status === "ready" || (w.state.status === "error" && w.state.passing === true)) && w.state.host === w.host;
+			void startService(w, { quiet: inPlace });
+			continue;
+		}
+		const s = w.service;
+		const envKey = w.host ?? "";
+		if (s && !probed.has(envKey)) {
+			probed.add(envKey);
+			void answers(s).then((alive) => {
+				if (!alive && !quitting && held.get(envKey) === s) handleLostService(envKey, s);
+			});
+		}
 	}
 }
 
@@ -514,8 +588,8 @@ const isRemoteService = (s: Service | undefined) => Boolean(s?.host && !localHom
 /** The primary local home path this app uses when no environment host is selected. */
 const primaryHome = () => path.resolve(expandHomePath(prefs.home ?? process.env.PINE_HOME ?? "~/.pine"));
 
-/** Whether a window may switch to `host`: primary local, a saved environment, or a running local daemon discovered by the main process. */
-const isKnownHost = (host: string | undefined) => host === undefined || prefs.hosts.includes(host) || (Boolean(localHomeOf(host)) && discoveredLocal.has(host));
+/** Whether a window may switch to `host`: primary local, a saved environment, a paired peer (`peer:<name>`), or a running local daemon discovered by the main process. */
+const isKnownHost = (host: string | undefined) => host === undefined || prefs.hosts.includes(host) || isPeerHost(host) || (Boolean(localHomeOf(host)) && discoveredLocal.has(host));
 
 /** A path of this computer as the daemon for `host` knows it: the same, or under /mnt in WSL (undefined where WSL cannot reach it). */
 const forDaemon = (host: string | undefined, p: string) => {
@@ -545,8 +619,44 @@ async function hold(host: string | undefined): Promise<Service> {
 			void letGo(s);
 		}
 		const localHome = localHomeOf(host);
+		const peerName = peerNameOf(host);
 		let made: Service;
-		if (host && !localHome) {
+		if (peerName) {
+			const local = await hold(undefined);
+			if (!current()) throw cancelled();
+			const proxyBase = `${local.base}/peers/proxy/${encodeURIComponent(peerName)}`;
+			let info: { home?: string; version?: string } = {};
+			try {
+				const res = await fetch(`${proxyBase}/_info`, {
+					headers: { authorization: `Bearer ${local.token}` },
+					signal: AbortSignal.timeout(12_000),
+				});
+				const data = (await res.json().catch(() => ({}))) as { home?: string; version?: string; error?: string };
+				if (!res.ok) {
+					const msg =
+						res.status === 403
+							? `${peerName} only allows chat, not switching. On ${peerName}, open Settings > Pair and set it to "Full control (my computer)".`
+							: data.error || `Could not reach ${peerName} (HTTP ${res.status}).`;
+					throw new ServiceError("ssh", msg, res.status === 503 || res.status === 502);
+				}
+				info = data;
+			} catch (e) {
+				if (e instanceof ServiceError) throw e;
+				throw new ServiceError("ssh", `${peerName} is offline (${e instanceof Error ? e.message : e}).`, true);
+			}
+			if (!current()) throw cancelled();
+			made = {
+				base: proxyBase,
+				token: local.token,
+				mode: `on ${peerName}`,
+				started: false,
+				home: `${peerName}:${info.home || "~/.pine"}`,
+				version: info.version,
+				host,
+				label: peerName,
+				stop: async () => {},
+			};
+		} else if (host && !localHome) {
 			const env = await loginEnv();
 			if (!current()) throw cancelled();
 			made = await connectSsh(host, env);
@@ -575,7 +685,7 @@ async function hold(host: string | undefined): Promise<Service> {
 }
 
 /** Whether a pine still answers: one on another machine may have lost its connection meanwhile. */
-const answers = (s: Service) => fetch(`${s.base}/health`, { signal: AbortSignal.timeout(2500) }).then((r) => {
+const answers = (s: Service) => fetch(`${s.base}/health`, { headers: { authorization: `Bearer ${s.token}` }, signal: AbortSignal.timeout(2500) }).then((r) => {
 	void r.body?.cancel().catch(() => {});
 	return r.ok;
 }, () => false);
@@ -600,7 +710,7 @@ async function useInWindow(w: ManagedWindow, host: string | undefined): Promise<
 	if (w.chromeLayout) w.chromeLayout = withEnvSidebar(w.chromeLayout, prefs.envSidebars?.[host ?? ""]);
 	w.tabKeys.clear();
 	w.badgeCount = 0;
-	if (!host || prefs.hosts.includes(host)) prefs.use = host;
+	if (!host || prefs.hosts.includes(host) || isPeerHost(host)) prefs.use = host;
 	persistOpenWindows();
 	broadcastOpenHosts();
 	// Detach this window's embedded browser when leaving the primary local pine, and close this window's local terminals when changing environments.
@@ -621,6 +731,10 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 	const abort = new AbortController();
 	const entry: ServiceStream = { service: s, abort, connected: false, approvals: new Set(), taskToKey: new Map() };
 	streams.set(envKey, entry);
+	// If the underlying SSH/WSL process ends by itself, reconnect immediately instead of waiting for 5 SSE timeouts.
+	if (s.ended && isRemoteService(s)) {
+		void s.ended.then(() => handleLostService(envKey, s, entry));
+	}
 	followEvents(s, abort.signal, {
 		batch: (events) => {
 			let badgeChanged = false;
@@ -698,16 +812,7 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 		// Nor does an SSH connection that broke: it is made again.
 		lost: (times) => {
 			if (times !== 5 || !(s.started || s.host) || quitting) return false;
-			if (held.get(envKey) === s) {
-				connecting.delete(envKey);
-				held.delete(envKey);
-			}
-			if (streams.get(envKey) === entry) {
-				streams.delete(envKey);
-				refreshBadges();
-			}
-			void letGo(s);
-			for (const w of windowsForHost(s.host)) if (w.service === s) void startService(w, { quiet: true });
+			handleLostService(envKey, s, entry);
 			return true;
 		},
 	});
@@ -1133,11 +1238,20 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 	win.on("unmaximize", keep);
 	win.on("enter-full-screen", keep);
 	win.on("leave-full-screen", keep);
+	// Mouse side buttons (Windows/Linux) and macOS three-finger swipe navigate conversation history.
+	win.on("app-command", (_e, cmd) => {
+		if (cmd === "browser-backward") sendTo(w, "pine:menu", "back");
+		else if (cmd === "browser-forward") sendTo(w, "pine:menu", "forward");
+	});
+	win.on("swipe", (_e, dir) => {
+		if (dir === "left") sendTo(w, "pine:menu", "back");
+		else if (dir === "right") sendTo(w, "pine:menu", "forward");
+	});
 	win.on("close", () => {
 		browsers.detach(win);
 		if (!quitting) {
 			captureBounds(w);
-			if (!w.host || prefs.hosts.includes(w.host)) prefs.use = w.host;
+			if (!w.host || prefs.hosts.includes(w.host) || isPeerHost(w.host)) prefs.use = w.host;
 			if (w.bounds) prefs.bounds = w.bounds;
 			if (w.layout) {
 				prefs.layout = chromeOf(w.layout);
@@ -1169,6 +1283,7 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 	});
 	win.on("blur", () => sendTo(w, "pine:focus", false));
 	win.on("closed", () => {
+		clearReconnect(w);
 		notifications.dismissWindow(w.id);
 		cancelTabDrag(w);
 		browsers.detach(win);
@@ -1598,6 +1713,9 @@ function buildMenu(): void {
 				item("Pin", "pin"),
 				item("Rename…", "rename"),
 				{ type: "separator" },
+				item("Back", "back", isMac ? "Cmd+[" : "Alt+Left"),
+				item("Forward", "forward", isMac ? "Cmd+]" : "Alt+Right"),
+				{ type: "separator" },
 				item("Next Tab", "next-tab", "Ctrl+Tab"),
 				item("Previous Tab", "prev-tab", "Ctrl+Shift+Tab"),
 				...Array.from({ length: 9 }, (_, i) => item(`Tab ${i + 1}`, `tab-${i + 1}`, `CmdOrCtrl+${i + 1}`, { visible: false, acceleratorWorksWhenHidden: true })),
@@ -1704,6 +1822,7 @@ function wire(): void {
 			initialTab,
 			initialDraft,
 			openHosts: openHostsList(),
+			...(isMac ? { share: { files: true } } : {}),
 		};
 	});
 	handle("pine:call", async (w, method: string, url: string, body?: unknown) => {
@@ -1757,7 +1876,25 @@ function wire(): void {
 	});
 	handle("pine:browser-focus", (w) => browsers.focus(w.win));
 	handle("pine:browser-picture", (w) => browsers.picture(w.win));
-	handle("pine:retry", (w) => startService(w));
+	handle("pine:retry", (w) => {
+		const inPlace = (w.state.status === "ready" || (w.state.status === "error" && w.state.passing === true)) && w.state.host === w.host;
+		if (w.service) {
+			const s = w.service;
+			const envKey = s.host ?? "";
+			if (held.get(envKey) === s) {
+				connecting.delete(envKey);
+				held.delete(envKey);
+			}
+			const entry = streams.get(envKey);
+			if (entry?.service === s) {
+				entry.abort.abort();
+				streams.delete(envKey);
+				refreshBadges();
+			}
+			void letGo(s);
+		}
+		return startService(w, { quiet: inPlace });
+	});
 	handle("pine:update", (_w, again?: boolean) => update(again === true));
 	handle("pine:install-update", () => installUpdate());
 	handle("pine:restart", async (w) => {
@@ -2195,6 +2332,129 @@ function wire(): void {
 		for (const [type, bytes] of Object.entries(entries)) item[type] = new Blob([bytes]);
 		await clipboard.write([new ClipboardItem(item)]);
 	});
+	// Native OS share sheet (macOS ShareMenu / NSSharingServicePicker: AirDrop, Messages, Mail, Notes, etc.).
+	handle("pine:share", async (w, raw: unknown): Promise<ShareOutcome> => {
+		if (!isMac) throw new Error("Native share sheet is not available on this platform.");
+		const payload = validateSharePayload(raw, { allowFilePaths: true });
+		const filePaths: string[] = [];
+		if (payload.filePaths?.length) {
+			for (const p of payload.filePaths) {
+				if (!path.isAbsolute(p) || !fs.existsSync(p)) throw new Error("File not found.");
+				filePaths.push(p);
+			}
+		}
+		if (payload.files?.length || payload.download) {
+			const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), SHARE_TMP_PREFIX));
+			await fs.promises.chmod(dir, 0o700).catch(() => {});
+			shareTempDirs.add(dir);
+			const usedNames = new Set<string>();
+			const uniqueName = (rawName: string) => {
+				const base = cleanShareFileName(rawName);
+				if (!usedNames.has(base)) {
+					usedNames.add(base);
+					return base;
+				}
+				const ext = path.extname(base);
+				const stem = ext ? base.slice(0, -ext.length) : base;
+				for (let n = 2; ; n++) {
+					const candidate = `${stem}-${n}${ext}`;
+					if (!usedNames.has(candidate)) {
+						usedNames.add(candidate);
+						return candidate;
+					}
+				}
+			};
+			try {
+				if (payload.files?.length) {
+					for (const f of payload.files) {
+						const dest = path.join(dir, uniqueName(f.name));
+						await fs.promises.writeFile(dest, Buffer.from(f.data.buffer, f.data.byteOffset, f.data.byteLength), { mode: 0o600 });
+						filePaths.push(dest);
+					}
+				}
+				if (payload.download) {
+					const service = w.service;
+					if (!service) throw new Error("pine is not running yet");
+					const { response } = await downloadFromDaemon(service, payload.download.url, payload.download.body);
+					if (w.service !== service) throw new Error("Environment changed before the file finished downloading.");
+					const dest = path.join(dir, uniqueName(payload.download.name));
+					if (response.body) {
+						const out = fs.createWriteStream(dest, { mode: 0o600 });
+						let written = 0;
+						const reader = response.body.getReader();
+						try {
+							while (true) {
+								const { done, value } = await reader.read();
+								if (done) break;
+								written += value.byteLength;
+								if (written > MAX_SHARE_TOTAL_BYTES) {
+									await reader.cancel().catch(() => {});
+									throw new Error("Shared file exceeds the 50 MB limit.");
+								}
+								if (!out.write(value)) await new Promise<void>((res, rej) => out.once("drain", res).once("error", rej));
+							}
+							await new Promise<void>((res, rej) => out.end((err?: Error | null) => (err ? rej(err) : res())));
+						} catch (e) {
+							out.destroy();
+							throw e;
+						}
+					} else {
+						await fs.promises.writeFile(dest, "", { mode: 0o600 });
+					}
+					filePaths.push(dest);
+				}
+			} catch (e) {
+				shareTempDirs.delete(dir);
+				await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+				throw e;
+			}
+		}
+		if (w.win.isDestroyed()) return "dismissed";
+		const menu = new ShareMenu({
+			...(payload.text ? { texts: [payload.text] } : {}),
+			...(payload.url ? { urls: [payload.url] } : {}),
+			...(filePaths.length ? { filePaths } : {}),
+		});
+		menu.popup({
+			window: w.win,
+			...(payload.anchor ? { x: Math.round(payload.anchor.x), y: Math.round(payload.anchor.y + payload.anchor.height) } : {}),
+		});
+		return "shared";
+	});
+}
+
+const SHARE_TMP_PREFIX = "pine-share-";
+const SHARE_TMP_MAX_AGE_MS = 60 * 60 * 1000;
+const shareTempDirs = new Set<string>();
+
+function sweepStaleShareTemps(): void {
+	const root = os.tmpdir();
+	const cutoff = Date.now() - SHARE_TMP_MAX_AGE_MS;
+	void fs.promises
+		.readdir(root, { withFileTypes: true })
+		.then((entries) =>
+			Promise.all(
+				entries
+					.filter((e) => e.isDirectory() && e.name.startsWith(SHARE_TMP_PREFIX))
+					.map(async (e) => {
+						const full = path.join(root, e.name);
+						const st = await fs.promises.stat(full).catch(() => undefined);
+						if (st && st.mtimeMs < cutoff) await fs.promises.rm(full, { recursive: true, force: true }).catch(() => {});
+					}),
+			),
+		)
+		.catch(() => {});
+}
+
+function cleanupSessionShareTemps(): void {
+	for (const dir of shareTempDirs) {
+		try {
+			fs.rmSync(dir, { recursive: true, force: true });
+		} catch {
+			// best-effort on quit
+		}
+	}
+	shareTempDirs.clear();
 }
 
 /** A dot for the taskbar button on Windows, drawn here: 16 pixels, in the theme's color for what is wrong or waits. */
@@ -2271,7 +2531,10 @@ else {
 		session.defaultSession.setPermissionRequestHandler((wc, permission, done, details) => done(permits(wc, permission, details)));
 		wire();
 		setInterval(() => void refreshEmbeddedHost(), 30_000).unref();
-		powerMonitor.on("resume", () => void refreshEmbeddedHost());
+		powerMonitor.on("resume", () => {
+			void refreshEmbeddedHost();
+			void wakeRemotes();
+		});
 		ipcMain.on("pine:term-focus", (e, focused) => {
 			const w = windowFromEvent(e);
 			if (w) w.terminalFocused = focused === true;
@@ -2307,6 +2570,7 @@ else {
 		}
 		buildMenu();
 		tray.sync(prefs.keepRunning);
+		sweepStaleShareTemps();
 		// Restore every saved window from the previous quit or last close; otherwise open one window seeded from /ui/tabs.
 		reopenSavedWindows();
 		appStarted = true;
@@ -2340,6 +2604,7 @@ else {
 		terminals.closeAll();
 		browsers.close();
 		announcer.stop();
+		cleanupSessionShareTemps();
 		for (const entry of streams.values()) entry.abort.abort();
 		streams.clear();
 		// The connections to other machines end with the app, and a pine one started there with it.

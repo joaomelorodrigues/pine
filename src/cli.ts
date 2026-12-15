@@ -68,6 +68,18 @@ Talking to a running daemon
   pine tasks [--agent id] [--status s]    recent tasks
   pine task <id>                  one task in full
   pine cancel <id>                stop a task
+
+Peers
+  pine peer [list | status]       paired Pine instances, online status, and remote agents
+  pine peer add <name> --ssh <host> [--trust owner|untrusted] [--agents a,b]
+                                  pair a Pine over SSH (runs "pine peer stdio" on the remote host)
+  pine peer invite <name> [--trust untrusted|owner] [--agents a,b] [--auto|--ask] [--rate N] [--files]
+                                  create a single-use P2P invite link (pine://peer#..., 10 min TTL)
+  pine peer join <link> [--name <alias>] [--trust untrusted|owner] [--agents a,b]
+                                  accept a peer invite link (exposes no local agents by default)
+  pine peer update <name> [--rename <new>] [--trust ...] [--agents ...] [--auto|--ask] [--rate N] [--files|--no-files]
+  pine peer remove <name>         revoke a peer immediately
+  pine peer stdio                 bridge stdin/stdout to the local daemon peer channel (used over SSH)
   pine state [key-pattern]        shared state
   pine approvals                  open approval requests
   pine approve <id> [--always] [--persist] | pine deny <id>
@@ -1114,7 +1126,7 @@ async function main(): Promise<void> {
 			if (sub) throw new Error("usage: pine storage [tidy | review | clear <agent> caches|temp|trash|designs | fold <folder> | discard <folder>]");
 			const st = (await api.get("/storage")) as import("./agents.ts").Storage;
 			out(`pine's home holds ${mb(st.total)}.`);
-			out(`  pine itself  database ${mb(st.pine.database)} · log ${mb(st.pine.log)} · tool pictures ${mb(st.pine.media)} · folder states for undo ${mb(st.pine.snapshots)} · files sources received ${mb(st.pine.sources)}`);
+			out(`  pine itself  database ${mb(st.pine.database)} · log ${mb(st.pine.log)} · tool pictures ${mb(st.pine.media)} · folder states for undo ${mb(st.pine.snapshots)} · files sources received ${mb(st.pine.sources)} · peers ${mb(st.pine.peers)}`);
 			for (const a of st.agents) {
 				const c = a.cleanup;
 				const own = (k: string) => (a.own.includes(k) ? "*" : "");
@@ -1122,7 +1134,7 @@ async function main(): Promise<void> {
 				const trash = c.trashDays > 0 ? `after ${c.trashDays}${own("trashDays")} days` : `at once${own("trashDays")}`;
 				const idle = c.idleDays > 0 ? `nothing used for ${c.idleDays}${own("idleDays")} days` : `with no wait${own("idleDays")}`;
 				out(`  ${a.id}  ${mb(a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home)}\n    conversations ${mb(a.conversations)} · sub-agent runs ${mb(a.runs)} · workspace ${mb(a.workspace)} · designs ${mb(a.designs)} · trash ${mb(a.trash)} · temp ${mb(a.scratch)} · caches ${mb(a.caches)} · rest of its home ${mb(a.home)}`);
-				out(`    removed by itself: conversations ${after(c.conversationDays, "conversationDays")} · ephemeral sessions ${after(c.ephemeralDays, "ephemeralDays")} · runs ${after(c.runDays, "runDays")} · temp ${after(c.scratchDays, "scratchDays")} · caches ${c.cacheMb > 0 ? `above ${c.cacheMb}${own("cacheMb")} MB` : `no cap${own("cacheMb")}`} · trash ${trash} · designs ${after(c.designDays, "designDays")}${Object.keys(c.folders).length ? ` · folders: ${Object.entries(c.folders).map(([f, d]) => `${f} (${d}d)`).join(", ")}` : ""} · received files ${after(c.receivedDays, "receivedDays")}${c.protect.length ? ` · protected: ${c.protect.join(", ")}` : ""}`);
+				out(`    removed by itself: conversations ${after(c.conversationDays, "conversationDays")} · archived ${after(c.archiveDays, "archiveDays")} · ephemeral sessions ${after(c.ephemeralDays, "ephemeralDays")} · runs ${after(c.runDays, "runDays")} · temp ${after(c.scratchDays, "scratchDays")} · caches ${c.cacheMb > 0 ? `above ${c.cacheMb}${own("cacheMb")} MB` : `no cap${own("cacheMb")}`} · trash ${trash} · designs ${after(c.designDays, "designDays")}${Object.keys(c.folders).length ? ` · folders: ${Object.entries(c.folders).map(([f, d]) => `${f} (${d}d)`).join(", ")}` : ""} · received files ${after(c.receivedDays, "receivedDays")}${c.protect.length ? ` · protected: ${c.protect.join(", ")}` : ""}`);
 				out(`    its workspace is tidied: ${c.tidy === "off" ? "never (off)" : c.tidy === "ask" ? "with your yes to each list" : `without a question, what it released and ${idle}`}${own("tidy")}`);
 			}
 			if (st.agents.some((a) => a.own.length)) out("  (* the agent's own setting)");
@@ -1131,6 +1143,108 @@ async function main(): Promise<void> {
 				for (const o of st.orphans) out(`  ${o.branch}  ${mb(o.bytes)}  ${o.path}\n    pine storage fold "${o.path}" (commit what is open on its branch, remove the folder) or pine storage discard "${o.path}"`);
 			}
 			return;
+		}
+		case "peer": {
+			const sub = rest[0] ?? "list";
+			const parseAgents = (v: unknown) =>
+				typeof v === "string"
+					? v.trim() === "" || v.trim() === "none"
+						? []
+						: v.split(",").map((s) => s.trim()).filter(Boolean)
+					: undefined;
+			const commonOpts = () => {
+				if (flags.auto && flags.ask) throw new Error("give --auto or --ask, not both");
+				if (flags.files && flags["no-files"]) throw new Error("give --files or --no-files, not both");
+				return {
+					...(typeof flags.trust === "string" ? { trust: flags.trust } : {}),
+					...(flags.agents !== undefined ? { agents: parseAgents(flags.agents) } : {}),
+					...(flags.auto ? { approval: "auto" } : flags.ask ? { approval: "ask" } : {}),
+					...(typeof flags.rate === "string" ? { rateLimit: Number(flags.rate) } : {}),
+					...(flags.files ? { files: true } : flags["no-files"] ? { files: false } : {}),
+				};
+			};
+			if (sub === "stdio") {
+				const { default: WebSocket, createWebSocketStream } = await import("ws");
+				const wsUrl = `${api.base.replace(/^http/, "ws")}/peers/stdio`;
+				const ws = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${api.token}` } });
+				await new Promise<void>((resolve, reject) => {
+					ws.once("open", () => resolve());
+					ws.once("error", reject);
+				});
+				const stream = createWebSocketStream(ws);
+				process.stdin.pipe(stream);
+				stream.pipe(process.stdout);
+				await new Promise<void>((resolve) => {
+					const done = () => {
+						process.stdin.unpipe(stream);
+						stream.unpipe(process.stdout);
+						try {
+							ws.close();
+						} catch {}
+						resolve();
+					};
+					ws.once("close", done);
+					ws.once("error", done);
+					process.stdin.once("end", () => stream.end());
+				});
+				return;
+			}
+			if (sub === "status") {
+				const st = await api.get("/peers");
+				return out(st);
+			}
+			if (sub === "list") {
+				const st = (await api.get("/peers")) as any;
+				if (flags.json) return out(st);
+				out(`This Pine: ${st.shortId} (${st.enabled ? (st.hostOnline ? "P2P online" : "P2P connecting") : "P2P off"}${st.visible ? ", visible on LAN" : ""})`);
+				if (!st.peers?.length) return out("No paired peers.");
+				for (const p of st.peers) {
+					const remote = p.remoteAgents?.length ? p.remoteAgents.map((a: any) => `${a.id}@${p.name}`).join(", ") : "none cached";
+					const exposed = p.agents?.length ? p.agents.join(", ") : "none";
+					const quota = p.rateLimit > 0 ? ` · quota ${p.usage}/${p.rateLimit}/h` : "";
+					out(`  ${p.name} [${p.online ? "online" : "offline"}, ${p.transport}${p.sshHost ? ` ${p.sshHost}` : ""}]  trust ${p.trust} · approval ${p.approval}${quota} · files ${p.files ? "on" : "off"}\n    local exposed: ${exposed}\n    remote agents: ${remote}`);
+				}
+				return;
+			}
+			if (sub === "add") {
+				const name = rest[1];
+				const sshHost = typeof flags.ssh === "string" ? flags.ssh : "";
+				if (!name || !sshHost) throw new Error("usage: pine peer add <name> --ssh <host> [--trust owner|untrusted] [--agents a,b]");
+				const r = (await api.post("/peers/add", { name, sshHost, ...commonOpts() })) as any;
+				return out(`Paired peer "${r.peer.name}" via SSH (${r.peer.sshHost}), trust: ${r.peer.trust}, remote agents: ${r.peer.remoteAgents.map((a: any) => `${a.id}@${r.peer.name}`).join(", ") || "none"}.`);
+			}
+			if (sub === "invite") {
+				const name = rest[1];
+				if (!name) throw new Error("usage: pine peer invite <name> [--trust untrusted|owner] [--agents a,b] [--auto|--ask] [--rate N] [--files]");
+				const r = (await api.post("/peers/invite", { name, ...commonOpts() })) as any;
+				out(`Single-use invite for "${r.invite.name}" (expires in 10 min, trust: ${r.invite.trust}, exposes: ${r.invite.agents.join(", ") || "none"}):`);
+				return out(r.invite.link);
+			}
+			if (sub === "join") {
+				const link = rest[1];
+				if (!link) throw new Error("usage: pine peer join <link> [--name <alias>] [--trust untrusted|owner] [--agents a,b]");
+				const r = (await api.post("/peers/join", { link, ...(typeof flags.name === "string" ? { name: flags.name } : {}), ...commonOpts() })) as any;
+				return out(`Joined peer "${r.peer.name}" (trust: ${r.peer.trust}, local exposed: ${r.peer.agents.join(", ") || "none"}, remote agents: ${r.peer.remoteAgents.map((a: any) => `${a.id}@${r.peer.name}`).join(", ") || "none"}).`);
+			}
+			if (sub === "update") {
+				const name = rest[1];
+				if (!name) throw new Error("usage: pine peer update <name> [--rename <new>] [--trust owner|untrusted] [--agents a,b] [--auto|--ask] [--rate N] [--files|--no-files]");
+				const r = (await api.post("/peers/update", { name, ...(typeof flags.rename === "string" ? { rename: flags.rename } : {}), ...commonOpts() })) as any;
+				return out(`Updated peer "${r.peer.name}" (trust: ${r.peer.trust}, approval: ${r.peer.approval}, rate: ${r.peer.rateLimit}/h, files: ${r.peer.files ? "on" : "off"}, exposes: ${r.peer.agents.join(", ") || "none"}).`);
+			}
+			if (sub === "remove") {
+				const name = rest[1];
+				if (!name) throw new Error("usage: pine peer remove <name>");
+				const r = (await api.post("/peers/remove", { name })) as any;
+				return out(r.removed ? `Removed peer "${name}".` : `Peer "${name}" not found.`);
+			}
+			if (sub === "refresh") {
+				const name = rest[1];
+				if (!name) throw new Error("usage: pine peer refresh <name>");
+				const r = (await api.post("/peers/refresh", { name })) as any;
+				return out(`Remote agents on "${name}": ${(r.agents ?? []).map((a: any) => `${a.id}@${name}`).join(", ") || "none"}.`);
+			}
+			throw new Error("usage: pine peer [list | status | add | invite | join | update | remove | refresh | stdio]");
 		}
 		case "reset":
 			if (!rest[0]) throw new Error("usage: pine reset <agent> [session]");

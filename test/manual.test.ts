@@ -83,6 +83,8 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["iphone android pairing qr", /^mobile($|#)/],
 		["skill slash command", /^(desktop|tui|agents)($|#)/],
 		["mute disable agent notifications", /^(configuration|setup|desktop|tui)($|#)/],
+		["pair another pine p2p invite link", /^peers($|#)/],
+		["delegate remote agent ssh bonjour peer", /^peers($|#)/],
 	];
 	const missed = landmarks.filter(([q, want]) => !top(q).some((id) => want.test(id))).map(([q]) => `${q} → ${top(q).join(", ")}`);
 	assert.deepEqual(missed, []);

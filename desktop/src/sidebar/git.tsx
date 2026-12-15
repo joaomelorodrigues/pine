@@ -140,7 +140,7 @@ export function FolderGitChip({ git, className }: { git: GitBrief; className?: s
 			data-slot="project-branch"
 			className={cn(
 				hasSignal ? "inline-flex" : "hidden @[240px]/row:inline-flex",
-				"shrink-0 items-center justify-start gap-1 overflow-hidden text-xs font-medium whitespace-nowrap text-muted-foreground @[240px]/row:min-w-0 @[240px]/row:max-w-[65%] @[240px]/row:shrink [&>svg]:size-3",
+				"shrink-0 items-center justify-start gap-1 overflow-hidden text-xs font-medium whitespace-nowrap text-sidebar-section @[240px]/row:min-w-0 @[240px]/row:max-w-[65%] @[240px]/row:shrink [&>svg]:size-3",
 				className,
 			)}
 		>

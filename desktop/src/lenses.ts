@@ -1,4 +1,4 @@
-import type { BoardBrief, Conversation, GoalInfo, GroupList, Route, Schedule, SourceInfo, SwarmInfo, TodoEntry, WorkLists } from "./api.ts";
+import type { BoardBrief, Conversation, GoalInfo, Route, Schedule, SourceInfo, SwarmInfo, TodoEntry, WorkLists } from "./api.ts";
 import { type Standing, STANDING_WEIGHT } from "./standing.ts";
 import { DEFAULT_LENS, isLens, LENSES, type Lens } from "../electron/window-layout.ts";
 
@@ -178,8 +178,8 @@ export function defaultGroupBy(lens: Lens, scope: string[] = []): GroupBy {
 	return GROUP_BY[lens][0];
 }
 
-/** Automations has no Agent sections for one agent alone: it draws by kind then, and keeps the choice for a wider scope. */
-const agentOffered = (lens: Lens, scope: string[]) => lens === "all" || scope.length !== 1;
+/** Single-agent scope has no Agent sections: every lens drops `"agent"` when narrowed to one agent. */
+const agentOffered = (scope: string[]) => scope.length !== 1;
 
 /** Whether two group-by lists carry the exact same levels in the same order. */
 export function sameGroupBy(a: readonly GroupBy[], b: readonly GroupBy[]): boolean {
@@ -236,8 +236,8 @@ export function reorderGroupByIn<G extends string>(current: readonly G[], from: 
 export function groupBysOf(lens: Lens, scope: string[], group?: GroupBy | readonly GroupBy[]): GroupBy[] {
 	const raw = Array.isArray(group) ? group : group ? [group] : [];
 	const chosen = raw.length ? normalizeGroupBy(lens, raw) : [defaultGroupBy(lens, scope)];
-	const filtered = chosen.filter((g) => g !== "agent" || agentOffered(lens, scope));
-	return filtered.length ? filtered : [GROUP_BY[lens][0]];
+	const filtered = chosen.filter((g) => g !== "agent" || agentOffered(scope));
+	return filtered.length ? filtered : [defaultGroupBy(lens, scope)];
 }
 
 /** The primary (outermost) group-by a lens draws with. */
@@ -247,14 +247,13 @@ export function groupByOf(lens: Lens, scope: string[], group?: GroupBy | readonl
 
 /**
  * The grouping levels the view menu offers as checkboxes (excluding `none`, since unchecking all levels shows an
- * ungrouped list), the default first. With one agent shown there are no agents to group by: by folder is then the
- * default, and the agent mode is that agent's own list in the groups it keeps its conversations in, called Groups.
+ * ungrouped list), the default first. With one agent shown there are no agents to group by, so Folder is default.
  */
 export function groupByOptions(lens: Lens, scope: string[]): Array<{ value: Exclude<GroupBy, "none">; label: string }> {
 	const single = lens === "all" && scope.length === 1;
-	const list = GROUP_BY[lens].filter((g): g is Exclude<GroupBy, "none"> => g !== "none" && (g !== "agent" || agentOffered(lens, scope)));
+	const list = GROUP_BY[lens].filter((g): g is Exclude<GroupBy, "none"> => g !== "none" && (g !== "agent" || agentOffered(scope)));
 	const ordered = single ? ["folder" as const, ...list.filter((g) => g !== "folder")] : list;
-	return ordered.map((g) => ({ value: g, label: g === "agent" && single ? "Groups" : GROUP_BY_LABEL[g] }));
+	return ordered.map((g) => ({ value: g, label: GROUP_BY_LABEL[g] }));
 }
 
 // ---- activity -------------------------------------------------------------------------------------------
@@ -439,68 +438,46 @@ export function threaded(rows: Conversation[]): Threaded[] {
 }
 
 /**
- * One agent's list as its section draws it: its own conversation with that one's branches (`head`), its groups,
- * then the conversations in no group (`rest`). A conversation branched from the main one stays with it, in no group.
+ * One agent's list as its section draws it: its conversations (`rest`) and trailing ephemeral sessions (`ephemeral`).
  */
 export interface AgentBody {
 	head: Threaded[];
-	groups: Array<{ name: string; rows: Threaded[] }>;
 	rest: Threaded[];
 	ephemeral: Threaded[];
 }
 
 /**
- * An agent's body from all its conversations. Groups are listed even when empty, as they are kept so; with `keep`
- * (filters on) only the conversations it keeps are, and a group left empty is not. `sort` is the side bar's order,
- * for the conversations and for the groups; without it, the order the agent keeps (`grouping.order`).
- * Ephemeral sessions (`_t...`) are always separated into `ephemeral` so they group last underneath all other sessions.
+ * An agent's body from all its conversations. With `keep` (filters on) only matching conversations stay.
+ * Ephemeral sessions (`_t...`) are always separated into `ephemeral` so they sit last underneath all other sessions.
  */
 export function agentBody(
 	rows: Conversation[],
-	grouping: GroupList,
 	titleOf: (session: string) => string,
 	keep?: (c: Conversation) => boolean,
-	sort: Sort = { by: [grouping.order === "name" ? "name" : "last"], up: grouping.order === "name" },
+	sort: Sort = DEFAULT_SORT,
 	standing?: (c: Conversation) => Standing | undefined,
 ): AgentBody {
-	const names = grouping.groups.map((g) => g.name);
-	const nameSet = new Set(names);
-	const byGroup = new Map<string, Conversation[]>();
-	const latestByGroup = new Map<string, number>();
-	for (const name of names) {
-		byGroup.set(name, []);
-		latestByGroup.set(name, -1);
-	}
 	const looseRows: Conversation[] = [];
 	const ephemeralRows: Conversation[] = [];
 	for (const c of rows) {
 		if (keep && !keep(c)) continue;
-		if (isEphemeral(c)) {
-			ephemeralRows.push(c);
-		} else if (c.group && nameSet.has(c.group)) {
-			byGroup.get(c.group)!.push(c);
-			if (c.last > (latestByGroup.get(c.group) ?? -1)) latestByGroup.set(c.group, c.last);
-		} else {
-			looseRows.push(c);
-		}
+		if (isEphemeral(c)) ephemeralRows.push(c);
+		else looseRows.push(c);
 	}
 	const inOrder = compareBy<Conversation>(sort, (c) => c.last, (c) => titleOf(c.session), standing ? (c) => standingWeight(standing(c)) : undefined);
 	// In every list what is pinned first, then the order.
 	const ordered = (cs: Conversation[]) => [...cs].sort((x, y) => Number(y.pinned) - Number(x.pinned) || inOrder(x, y));
-	const order = [...names].sort(compareBy<string>(sort, (name) => latestByGroup.get(name) ?? -1, (name) => name, standing ? (name) => standingWeight(mostStanding(byGroup.get(name)!.map(standing))) : undefined));
-	const groups = order.map((name) => ({ name, rows: threaded(ordered(byGroup.get(name)!)) })).filter((g) => !keep || g.rows.length);
 	const loose = threaded(ordered(looseRows));
 	const ephemeral = threaded(ordered(ephemeralRows));
-	return { head: [], groups, rest: loose, ephemeral };
+	return { head: [], rest: loose, ephemeral };
 }
 
-export const isEmptyBody = (body: AgentBody) => !body.head.length && !body.groups.length && !body.rest.length && !body.ephemeral.length;
+export const isEmptyBody = (body: AgentBody) => !body.head.length && !body.rest.length && !body.ephemeral.length;
 
 /** A node in the unified conversation grouping tree (1, 2, or 3 levels, or flat `"none"`). */
 export type ConversationNode =
 	| { kind: "none"; key: string; entries: Entry[]; children?: ConversationNode[] }
 	| { kind: "agent"; key: string; agent: string; entries: Entry[]; children?: ConversationNode[] }
-	| { kind: "group"; key: string; agent: string; group?: string; entries: Entry[]; children?: ConversationNode[] }
 	| { kind: "folder"; key: string; project?: Project; entries: Entry[]; children?: ConversationNode[] }
 	| { kind: "time"; key: string; day: Day; label: string; entries: Entry[]; children?: ConversationNode[] }
 	| { kind: "ephemeral"; key: string; agent?: string; entries: Entry[]; children?: ConversationNode[] };
@@ -509,9 +486,8 @@ const nestKey = (prefix: string, part: string) => (prefix ? `${prefix}/${part}` 
 
 /**
  * Recursively partitions `entries` according to an ordered list of group-by levels (`agent`, `folder`, `time`, `none`).
- * One path for single-level and multi-level groupings alike. When `sole` is set (single-agent scope), `"agent"`
- * partitions by that agent's manual conversation groups (`Groups`). Ephemeral sessions (`_t...`) stay with their
- * agent when multi-agent grouping starts by agent, and otherwise collect into a trailing `"ephemeral"` section.
+ * One path for single-level and multi-level groupings alike. Ephemeral sessions (`_t...`) stay with their agent when
+ * multi-agent grouping starts by agent, and otherwise collect into a trailing `"ephemeral"` section.
  */
 export function conversationTree(
 	levels: readonly GroupBy[],
@@ -521,13 +497,16 @@ export function conversationTree(
 		order: string[];
 		sole?: string;
 		filtered?: boolean;
-		groupsOf?: (agent: string) => GroupList;
 		pins: ReadonlySet<string>;
 		sort?: Sort;
 		standing?: (e: Entry) => Standing | undefined;
 		titleOf?: (e: Entry) => string;
 		nameOf?: (folder: string) => string;
 		entryOrder?: EntryOrder;
+		/** Optional root section-key prefix (e.g. a zone's section key) so nested fold keys stay isolated from the main list. */
+		prefix?: string;
+		/** Whether empty agents can appear at the root level (defaults to `!filtered`). */
+		keepEmpty?: boolean;
 	},
 ): ConversationNode[] {
 	const sort = input.sort ?? DEFAULT_SORT;
@@ -535,11 +514,13 @@ export function conversationTree(
 	const nameOf = input.nameOf ?? ((folder: string) => folder);
 	const standing = input.standing;
 	const entryOrder = input.entryOrder ?? compareBy<Entry>(sort, (e) => e.c.last, titleOf, standing ? (e) => standingWeight(standing(e)) : undefined);
+	const rootPrefix = input.prefix ?? "";
+	const allowEmptyRoot = input.keepEmpty ?? !input.filtered;
 	const split = (remaining: readonly GroupBy[], items: Entry[], prefix: string): ConversationNode[] => {
 		const [head, ...rest] = remaining;
 		if (!head) return [];
 		if (head === "agent" && !input.sole) {
-			const keepEmpty = !input.filtered && !rest.length && !prefix;
+			const keepEmpty = allowEmptyRoot && !rest.length && prefix === rootPrefix;
 			const out: ConversationNode[] = [];
 			const byAgent = new Map<string, Entry[]>();
 			for (const e of items) {
@@ -549,7 +530,7 @@ export function conversationTree(
 			}
 			for (const agent of input.order) {
 				const bucket = (byAgent.get(agent) ?? []).sort(entryOrder);
-				if (!bucket.length && !(keepEmpty && (input.groupsOf?.(agent).groups.length ?? 0) > 0)) continue;
+				if (!bucket.length) continue;
 				const key = nestKey(prefix, `agent:${agent}`);
 				out.push({ kind: "agent", key, agent, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });
 			}
@@ -574,35 +555,7 @@ export function conversationTree(
 			return appendEphemeral(out);
 		}
 		if (head === "agent") {
-			const sole = input.sole!;
-			const grouping = input.groupsOf?.(sole) ?? { order: "recent", groups: [] };
-			const names = grouping.groups.map((g) => g.name);
-			const nameSet = new Set(names);
-			const byGroup = new Map<string, Entry[]>(names.map((n) => [n, []]));
-			const latestByGroup = new Map<string, number>(names.map((n) => [n, -1]));
-			const loose: Entry[] = [];
-			for (const e of normal) {
-				if (e.c.group && nameSet.has(e.c.group)) {
-					byGroup.get(e.c.group)!.push(e);
-					if (e.c.last > (latestByGroup.get(e.c.group) ?? -1)) latestByGroup.set(e.c.group, e.c.last);
-				} else {
-					loose.push(e);
-				}
-			}
-			const orderedNames = [...names].sort(compareBy<string>(sort, (n) => latestByGroup.get(n) ?? -1, (n) => n, standing ? (n) => standingWeight(mostStanding(byGroup.get(n)!.map(standing))) : undefined));
-			const keepEmpty = !input.filtered && !rest.length && !prefix;
-			const out: ConversationNode[] = [];
-			for (const name of orderedNames) {
-				const bucket = [...byGroup.get(name)!].sort(entryOrder);
-				if (!bucket.length && !keepEmpty) continue;
-				const key = nestKey(prefix, `group:${name}`);
-				out.push({ kind: "group", key, agent: sole, group: name, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });
-			}
-			if (loose.length) {
-				const bucket = [...loose].sort(entryOrder);
-				const key = nestKey(prefix, "ungrouped");
-				out.push({ kind: "group", key, agent: sole, group: undefined, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });
-			}
+			const out: ConversationNode[] = normal.length ? [{ kind: "none", key: prefix || "all", entries: [...normal].sort(entryOrder) }] : [];
 			return appendEphemeral(out);
 		}
 		if (!items.length) return [];
@@ -628,7 +581,7 @@ export function conversationTree(
 		}
 		return [];
 	};
-	return split(levels, entries, "");
+	return split(levels, entries, rootPrefix);
 }
 
 /** Section keys along a conversation's path in `conversationTree`, from outermost to innermost. */
@@ -647,9 +600,7 @@ export function revealSectionKeys(groups: readonly GroupBy[], agent: string, c: 
 		const part =
 			g === "agent"
 				? sole
-					? c?.group
-						? `group:${c.group}`
-						: "ungrouped"
+					? ""
 					: `agent:${agent}`
 				: g === "folder"
 					? folder

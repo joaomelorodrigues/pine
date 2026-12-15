@@ -3,10 +3,13 @@
 // Works across ANY creative parameter (look, device, brand, formFactor, theme, polarity,
 // mode, camera, lighting, surface, backdrop, or any custom key recorded in history).
 //
-// Studio backdrop parameters (look, surface, lighting, backdrop) are scoped PER RELEASE
+// Studio backdrop parameters (palette, look, surface, lighting, backdrop) are scoped PER RELEASE
 // when --release <vX.Y.Z> (or candidate.release) is provided:
-//   - Within the same release: all reels MUST reuse the same studio backdrop for visual homogeneity.
-//   - Across releases: the backdrop MUST change between releases, with cooldown measured in releases.
+//   - Within the same release: all reels MUST reuse the same studio backdrop & chromatic palette
+//     for visual homogeneity.
+//   - Across releases: the studio backdrop AND chromatic palette family MUST rotate between
+//     releases, with cooldown measured in releases (so two consecutive releases never land in the
+//     same hue wedge such as warm ochre followed by warm travertine).
 //
 // Usage:
 //   node check-variety.mjs --history <state-or-perf.json> [--history <file2>] [--release v0.90.0] --show
@@ -53,13 +56,59 @@ const META_KEYS = new Set([
 ]);
 
 // Parameters locked within a release and rotated/cooled down per release (when --release is set).
-const DEFAULT_RELEASE_SCOPED_PARAMS = new Set(["look", "surface", "lighting", "backdrop"]);
+const DEFAULT_RELEASE_SCOPED_PARAMS = new Set(["palette", "look", "surface", "lighting", "backdrop"]);
+
+// Canonical architectural studio chromatic families (spaced across the color wheel).
+export const CANONICAL_PALETTES = [
+	"warm-ochre",
+	"nordic-blue",
+	"sage-mineral",
+	"dusty-rose",
+	"teal-ceramic",
+	"lavender-stone",
+	"olive-brass",
+	"cool-concrete",
+];
+
+// Keyword-based palette inference for historical or unlabeled looks/backdrops (ordered specific -> broad).
+const PALETTE_PATTERNS = [
+	["lavender-stone", /\b(lavender|lilac|violet|amethyst|wisteria|periwinkle|plum|mauve)\b/i],
+	["dusty-rose", /\b(dusty-rose|rosewood|rose|blush|burgundy|oxblood|coral|clay-pink)\b/i],
+	["teal-ceramic", /\b(teal|verdigris|patina|seafoam|lagoon|turquoise|cyan|celadon)\b/i],
+	["nordic-blue", /\b(nordic-blue|fjord|glacier|denim|cerulean|cobalt|indigo|mineral-blue|steel-blue|slate-blue)\b/i],
+	["sage-mineral", /\b(sage|eucalyptus|moss|fern|jade|mint)\b/i],
+	["olive-brass", /\b(olive|pistachio|lichen|chartreuse|khaki)\b/i],
+	["cool-concrete", /\b(concrete|cement|basalt|graphite|pewter|stone-grey|cool-concrete)\b/i],
+	[
+		"warm-ochre",
+		/\b(warm-ochre|ochre|travertine|terracotta|sandstone|sand|limestone|limewash|maple|oak|birch|ash|amber|honey|linen|cream|beige|espresso|walnut)\b/i,
+	],
+];
+
+/** Infers a canonical chromatic palette family from explicit `palette` or studio look/backdrop/lighting slugs. */
+export function inferPalette(raw) {
+	if (!raw || typeof raw !== "object") return null;
+	if (raw.palette && String(raw.palette).trim()) {
+		const explicit = norm(raw.palette);
+		if (explicit !== "none" && explicit !== "n/a") return explicit;
+	}
+	const primaryText = [raw.look, raw.backdrop, raw.lighting].filter(Boolean).join(" ");
+	for (const [family, re] of PALETTE_PATTERNS) {
+		if (re.test(primaryText)) return family;
+	}
+	const fallbackText = [raw.surface].filter(Boolean).join(" ");
+	for (const [family, re] of PALETTE_PATTERNS) {
+		if (re.test(fallbackText)) return family;
+	}
+	return null;
+}
 
 // Default cooldown windows:
 // - For release-scoped studio keys (when --release is set): measured in number of prior RELEASES.
 // - For per-reel keys (device, theme, brand, formFactor, cameraMove, etc.): measured in prior REELS.
 const DEFAULT_COOLDOWN = 3;
 const DEFAULT_COOLDOWNS = {
+	palette: 4,
 	look: 6,
 	surface: 3,
 	lighting: 3,
@@ -141,6 +190,11 @@ export function extractParams(raw) {
 	// Derive light/dark polarity from theme name when not explicitly stored.
 	if (params.theme && !params.polarity) {
 		params.polarity = LIGHT_THEME_RE.test(params.theme) ? "light" : "dark";
+	}
+	// Derive chromatic studio palette family from explicit `palette` or studio look/backdrop/lighting slugs.
+	if (!params.palette && (params.look || params.backdrop || params.lighting)) {
+		const inferred = inferPalette(params);
+		if (inferred) params.palette = inferred;
 	}
 	const rel = src.release ?? raw.release;
 	if (rel) attachRelease(params, rel);
@@ -283,6 +337,20 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 
 	const violations = [];
 	if (candidate) {
+		// Require a chromatic palette family whenever a release-scoped studio candidate is checked.
+		if (
+			targetRelease &&
+			releaseScoped.has("palette") &&
+			(candidate.look || candidate.backdrop) &&
+			!candidate.palette
+		) {
+			violations.push({
+				param: "palette",
+				value: null,
+				rule: "required for release-scoped studio",
+				reason: `missing chromatic palette family for release ${targetRelease}; set "palette" to a canonical family off cooldown (${CANONICAL_PALETTES.join(", ")})`,
+			});
+		}
 		for (const [key, val] of Object.entries(candidate)) {
 			const nVal = norm(val);
 
@@ -362,12 +430,18 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 		}
 	}
 
+	const blockedPalettes = new Set((blockedByParam.palette ?? []).map(norm));
+	const availablePalettes = lockedByRelease.palette
+		? [lockedByRelease.palette]
+		: CANONICAL_PALETTES.filter((p) => !blockedPalettes.has(norm(p)));
+
 	return {
 		ok: violations.length === 0,
 		historyCount: history.length,
 		targetRelease,
 		defaultCooldown,
 		lockedByRelease,
+		availablePalettes,
 		blockedByParam,
 		blockedByReleaseParam,
 		streakByParam,
@@ -405,7 +479,7 @@ function parseCli(argv) {
 					"  node check-variety.mjs --history <file.json> [--history <file2.json>] [--release v0.90.0] --show\n" +
 					"  node check-variety.mjs --history <file.json> --release v0.90.0 --candidate '<json>'\n" +
 					"  node check-variety.mjs --history <file.json> --candidate-file <brief.json>\n" +
-					"Optional: --cooldowns '{\"look\":6,\"camera\":3}' --default-cooldown 3 --release-params look,surface,lighting,backdrop",
+					"Optional: --cooldowns '{\"palette\":4,\"look\":6,\"camera\":3}' --default-cooldown 3 --release-params palette,look,surface,lighting,backdrop",
 			);
 			process.exit(0);
 		}

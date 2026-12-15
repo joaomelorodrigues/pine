@@ -77,7 +77,7 @@ const SYNONYMS: string[][] = [
 	// Thread-to-thread communication: what somebody asks who has not read "ask_conversation" or "start_conversation".
 	["ask_conversation", "start_conversation", "communicate", "collaborate", "coordinate", "sync"],
 	["quote", "quotes", "quoting", "quoted", "cite", "excerpt", "passage", "sentence", "selection", "select", "selected", "highlight"],
-	["group", "groups", "folders", "organise", "organize", "categorise", "categorize", "categories", "sort", "tidy", "order", "arrange"],
+	["zone", "zones", "archive", "archived", "pin", "pinned", "folders", "organise", "organize", "categorise", "categorize", "categories", "sort", "tidy", "order", "arrange"],
 	["theme", "colour", "color", "colorscheme", "appearance", "skin", "dark", "light"],
 	// An agent's `scroll`: what somebody says who saw the conversation move when they sent a message.
 	["scroll", "scrolls", "scrolling", "scrolled", "jump", "jumps", "jumping", "glide", "glides"],
@@ -107,6 +107,8 @@ const SYNONYMS: string[][] = [
 	["vpn", "tailscale", "tailnet", "funnel", "zerotier", "wireguard", "tunnel", "reachable"],
 	// Browser access: what an owner calls pairing a device by the QR code the Pine app shows.
 	["pair", "pairing", "paired", "qr", "qrcode", "barcode", "scan"],
+	// Pine-to-Pine peers: connecting two pines over WebRTC P2P, Bonjour LAN, or SSH.
+	["peer", "peers", "p2p", "webrtc", "bonjour", "mdns", "nearby", "invite", "join", "remote-agent", "federation", "machine", "machines"],
 	// What an owner calls taking a paired device away: Forget on the phone, Remove in the Pine app.
 	["forget", "unpair", "unpaired", "unlink", "revoke", "revoked"],
 	// How a scanned link opens the mobile app: App Links on Android, the `pine:` scheme on iOS.

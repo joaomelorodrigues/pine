@@ -1,5 +1,6 @@
 import type { Level } from "./config.ts";
 import type { CallTiming } from "./util.ts";
+import type { DesignTouch, SentDesignChip } from "./design.ts";
 import type { SentQuote } from "./quotes.ts";
 import type { SentReference } from "./references.ts";
 /** Where a handler's answer should go: an event on `topic` whose payload is `payload` plus `text`. */
@@ -75,6 +76,8 @@ export interface TaskMeta {
 	handed?: string[];
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
+	designTouches?: DesignTouch[];
 	/**
 	 * What a UI shows of the message instead of `prompt`: with `quotes`, what was typed after them; without,
 	 * the owner's own words where pine wrote its own around them (the first message of a goal or a swarm),
@@ -97,6 +100,8 @@ export interface TaskMeta {
 	thinking?: string;
 	/** Who sent a thread-to-thread message (`kind: "thread"`), so the target tab shows where it came from. */
 	from?: { agent: string; session: string; label?: string };
+	/** Name of the remote peer when this task arrived via Pine-to-Pine `delegate`. */
+	peerFrom?: string;
 	label?: string;
 	/** Source key used to coalesce bursts of background events from the same source regardless of topic/label variation. */
 	sourceKey?: string;

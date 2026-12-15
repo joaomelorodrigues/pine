@@ -32,12 +32,12 @@ const lastRawSaid = (h: Harness) => {
 test("references: pure validation, URL parsing, and pine-note formatting", () => {
 	// readReferences accepts valid items, strips unknown properties, deduplicates (agent, session).
 	const ok = readReferences([
-		{ agent: "dev", session: "abc", title: "My chat", group: "Pine", last: 1234, extra: "dropped" },
+		{ agent: "dev", session: "abc", title: "My chat", last: 1234, extra: "dropped" },
 		{ agent: "dev", session: "abc", title: "Duplicate" },
 		{ agent: "main", session: "main" },
 	]);
 	assert.deepEqual(ok, [
-		{ agent: "dev", session: "abc", title: "My chat", group: "Pine", last: 1234 },
+		{ agent: "dev", session: "abc", title: "My chat", last: 1234 },
 		{ agent: "main", session: "main" },
 	]);
 	assert.equal(typeof readReferences("nope"), "string");
@@ -72,7 +72,7 @@ test("references: pure validation, URL parsing, and pine-note formatting", () =>
 
 	// Pine note format & strip round-trip.
 	const note = formatReferencesNote([
-		{ agent: "dev", session: "s1", title: "Fix auth", group: "Pine" },
+		{ agent: "dev", session: "s1", title: "Fix auth" },
 		{ agent: "finance", session: "main" },
 	]);
 	assert.match(note, /^\[your owner references 2 other conversations:/);

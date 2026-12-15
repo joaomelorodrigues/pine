@@ -26,6 +26,7 @@ type InMsg =
 	  }
 	| PatchDomMsg
 	| { type: "select"; nodeId?: string; scroll?: boolean }
+	| { type: "select-selector"; selector: string; scroll?: boolean }
 	| { type: "mode"; mode: ToolMode }
 	| { type: "hover"; x: number; y: number }
 	| { type: "hover-clear" }
@@ -931,6 +932,28 @@ function handleMessage(m: InMsg) {
 		const el = findEl(selectedId);
 		if (el && m.scroll) el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
 		tell({ type: "selected", selection: el ? describeElement(el) : null, silent: true, pulse: Boolean(m.scroll) });
+		return;
+	}
+	if (m.type === "select-selector") {
+		const raw = typeof m.selector === "string" ? m.selector.trim() : "";
+		const css = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1).trim() : raw;
+		let el: HTMLElement | SVGElement | undefined;
+		if (css) {
+			try {
+				const found = document.querySelector(css);
+				if (found instanceof HTMLElement || found instanceof SVGElement) el = found;
+			} catch {
+				// Invalid CSS selector; ignore cleanly.
+			}
+		}
+		if (el) {
+			const info = describeElement(el);
+			selectedId = info.nodeId;
+			if (m.scroll) el.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+			tell({ type: "selected", selection: info, silent: true, pulse: Boolean(m.scroll) });
+		} else {
+			tell({ type: "selected", selection: null, silent: true, pulse: Boolean(m.scroll) });
+		}
 		return;
 	}
 	if (m.type === "mode") {

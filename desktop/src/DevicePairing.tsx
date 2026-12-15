@@ -81,7 +81,11 @@ export function AddDeviceDialog({ opened, stale, now, testService, onClose, onNe
 						</ScrollArea>
 					) : null}
 					<DialogFooter className="shrink-0">
-						{opened && !stale ? <Button variant="outline" data-action="copy" onClick={onCopy}><CopyIcon data-icon="inline-start" />Copy link</Button> : <Button data-action="new-code" onClick={onNew}><RotateCwIcon data-icon="inline-start" />New code</Button>}
+						{opened && !stale ? (
+							<Button variant="outline" data-action="copy" onClick={onCopy}><CopyIcon data-icon="inline-start" />Copy link</Button>
+						) : (
+							<Button data-action="new-code" onClick={onNew}><RotateCwIcon data-icon="inline-start" />New code</Button>
+						)}
 					</DialogFooter>
 				</div>
 			</DialogContent>

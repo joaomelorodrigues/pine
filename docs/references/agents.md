@@ -111,13 +111,8 @@ Each family takes a selector key and that action's arguments. Most families use 
 | `pine_agents` | `action` | Main agent only: `create_agent`, `update_agent`, `rename_agent`, `remove_agent`, `workspace_files`, `clean_workspace`. |
 | `pine_settings` | `action` | All agents: `add_route`, `remove_route` (own routes). Main agent also gets `set_setting`, `add_decision_model`, `remove_decision_model`, `add_model_server`, `remove_model_server`, `add_model`, `configure_model`, `remove_model`, `sign_in`, `sign_out`. |
 | `pine_board` | `action` | `board_read`, `board_post`, `board_claim`, `board_done`, `board_answer`, `board_remove` ([boards.md](boards.md)). |
-<<<<<<< HEAD
-| `pine_other` | `action` | `request_access`, `give_files`, `cleanup`, `release_files`, `set_notifications`, `stop_program`, `remove_worktree`, `state_get`, `state_set`. |
-| `pine_conversations` | `action` | All agents: `read_conversation`, `ask_conversation`. Main agent also gets `set_conversation`, `remove_conversation`, `rename_group`, `remove_group`. |
-=======
-| `pine_other` | `action` | `request_access`, `give_files`, `cleanup`, `release_files`, `stop_program`, `remove_worktree`, `state_get`, `state_set`. |
-| `pine_conversations` | `action` | All agents: `read_conversation`, `start_conversation`, `ask_conversation`. Main agent also gets `set_conversation`, `remove_conversation`, `rename_group`, `remove_group`. |
->>>>>>> 00cf9069 (feat(conversations): let any agent start a new persistent conversation with start_conversation)
+| `pine_other` | `action` | `request_access`, `give_files`, `cleanup`, `release_files`, `set_notifications`, `stop_program`, `remove_worktree`, `state_get`, `state_set`, `events`. |
+| `pine_conversations` | `action` | All agents: `read_conversation`, `start_conversation`, `ask_conversation`. Main agent also gets `set_conversation`, `remove_conversation`. |
 | `browser` (and other MCP servers) | `tool` / `action` | One family per MCP server, named after the server (`mcp_<name>` if reserved). `browser` uses `tool` (e.g. `tool: "browser_navigate"`). |
 
 This manual refers to actions by their own names: `add_source` means `pine_sources` with `action: "add_source"`; `sources` means `pine_list` with `what: ["sources"]`; `mcp__browser__browser_navigate` means `browser` with `tool: "browser_navigate"`.
@@ -153,7 +148,7 @@ Display names (`/rename` or Rename in the app) accept arbitrary UTF-8 ("Login fi
 `pine reset <agent> [session]` (or `/reset`) archives the session directory as `.reset-<timestamp>` (kept for `cleanup.eventDays`, default `30`), drops finished tasks from `pine tasks`, runs any queued tasks fresh, and ends conversation-scoped subscriptions.
 
 **Automatic expiry.** Named conversations (yours, delegation threads, route sessions) are removed after `cleanup.conversationDays` (default `7`; override per agent, `0` disables) of inactivity, **unless** the conversation is:
-- `main`, pinned (`/pin`), open in a UI tab, or in a group;
+- `main`, pinned (`/pin`), open in a UI tab, or in a custom zone;
 - subscribed to a source, attached to its own schedule, or targeted by a route's `session`;
 - running a goal (`active` or `paused`) or a swarm (`active`, `waiting`, or `paused`).
 
@@ -189,16 +184,20 @@ In the Pine app, steered messages display "not read yet" or "read HH:MM". Until 
 
 You answer with your next normal message (which settles all open questions in that conversation), by picking an option in the app, or individually via `POST /questions/<id>/answer` and `POST /questions/<id>/cancel` ([api.md](api.md#questions)). Open questions stay open across turns started by schedules, events, or other conversations until you settle them. A turn that calls `question` blocks a goal and puts a swarm into `waiting`.
 
-## Groups of conversations
+## Zones
 
-Groups organize an agent's conversations one level deep. Branches inherit their parent's group, and grouped conversations never expire from inactivity. **Removing a group permanently deletes every conversation in it** (and its conversation-scoped setup); removal is refused while any member is working.
+Zones organize conversations across agents into collapsible wells at the top of the sidebar. Pine ships with two built-in zones and supports custom zones:
+
+- **Pinned** (`pinned`): hidden at rest when empty, revealed as a drop target during drags. Pinned conversations never expire from inactivity. By default they stay in the main list too; enable **Only Show Here** in its menu to hide them below.
+- **Archive** (`archive`): hidden at rest when empty, revealed in soft red as **Drop here to archive** during drags. Populated Archive appears as a subdued gray well with a red X icon; its conversations stay hidden from the main list and are deleted automatically after `cleanup.archiveDays` (default `7`; `0` keeps them forever, configurable globally or per agent in **Settings > Storage > Cleanup rules**).
+- **Custom zones**: cross-agent, mutually exclusive with Pinned and Archive, and never expire from inactivity while in a zone. Default to **Only Show Here** (configurable per zone), support optional section colors, and can be renamed inline on double-click or from their menu. **Removing a zone leaves its conversations intact.**
+
+Zones default to a flat, flush list (Group by None, Layout Flush) and adhere to sidebar search. Open any zone's `⋯` menu (or right-click its header) for per-zone **Group by**, **Sort by**, **Show**, **Layout**, and **Global defaults** (checking **Global defaults** greys out those four options and mirrors the sidebar's global view, rails, and alignment), alongside **Only Show Here**, rename, color, remove, or empty Archive. Reorder zones (including Pinned and Archive) by dragging their headers or pressing `Alt+↑`/`Alt+↓`.
 
 | Interface | Operations |
 |---|---|
-| Pine app | Drag onto a group or **Move to Group…**; **New Group…** in the agent menu; **Rename…** / **Remove Group…** in the group menu ([desktop.md](desktop.md)) |
-| Terminal UI | `/group <name>` (creates if new), `/group -` removes from group ([tui.md](tui.md)) |
-| Main agent | `set_conversation` (`group`), `rename_group`, `remove_group` ([setup.md](setup.md#conversations-and-tabs)) |
-| Control API | `GET /agents/<id>/groups`, `POST /agents/<id>/group`, `POST /agents/<id>/groups` ([api.md](api.md)) |
+| Pine app | Drag onto Pinned, Archive, a custom zone, or `+ New zone` (creates a new zone on drop); right-click **Move to Zone**; reorder headers by drag or `Alt+↑`/`Alt+↓`; double-click to rename, or open `⋯` / right-click for per-zone **Group by**, **Sort by**, **Show**, **Layout**, **Global defaults**, **Only Show Here**, rename, color, remove, or empty Archive ([desktop.md](desktop.md)) |
+| Control API | `GET /zones`, `POST /zones`, `POST /agents/<id>/pin` ([api.md](api.md)) |
 
 ## Branching a conversation
 
@@ -212,7 +211,7 @@ Fork a conversation from any of your completed messages (or the end) to explore 
 
 Unnamed branches become `<session>-branch`, `<session>-branch-2`, etc. With `worktree`, the branch runs on git branch `pine/<name>` in its own worktree ([coding.md](coding.md)).
 
-- **Copied:** history up to `at`, task records and tool media, outside-content mark (`taint`) and own-file write allowance (`keep`) as of that turn, frozen instruction prefix, opened folder, per-conversation `model`, `thinking` and persisted `mode`, `group`, remapped bookmarks, and branch back-reference.
+- **Copied:** history up to `at`, task records and tool media, outside-content mark (`taint`) and own-file write allowance (`keep`) as of that turn, frozen instruction prefix, opened folder, per-conversation `model`, `thinking` and persisted `mode`, remapped bookmarks, and branch back-reference.
 - **Not copied:** tool/path/network grants, ephemeral modes (`bypass`/`plan`), conversation-scoped setup (sources, MCP servers, skills, schedules), goal, swarm, pin, or `/undo` file snapshots (`/undo` only covers the branch's own turns).
 - **Refused on:** working conversations, pending/running messages, `~u` sessions, or stricter-mode (`~`) threads.
 
@@ -228,7 +227,7 @@ Hand an existing conversation to another agent; owner-only (no agent tool).
 Moving copies the conversation to the target agent and removes the original. Moving `main` generates a fresh key (`s<timestamp>`); colliding keys get `-2`, `-3`, etc.
 
 - **Copied:** full history (including tool outputs), task records and tool media, outside-content mark, opened folder (if the target agent may work there; otherwise target's workspace), per-conversation `model` and `thinking` (when different from target defaults), remapped bookmarks, display name, and pin.
-- **Not copied:** per-conversation `mode`, grants and own-file allowance (`keep`), frozen instruction prefix (target loads its own instructions), `group`, conversation-scoped setup (sources, MCP servers, skills, schedules — removed with the original), goal, swarm, or `/undo` history.
+- **Not copied:** per-conversation `mode`, grants and own-file allowance (`keep`), frozen instruction prefix (target loads its own instructions), conversation-scoped setup (sources, MCP servers, skills, schedules — removed with the original), goal, swarm, or `/undo` history.
 - **Refused on:** working or pending conversations, conversations in a worktree (merge or discard first), `~u` sessions, or stricter-mode (`~`) threads.
 
 ## Handing work to another agent
@@ -262,7 +261,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
 
 | Tool | Family | Purpose |
 |---|---|---|
-| `conversations` | `pine_list` | List reachable conversations with name, key, tab/pin/group/working status, folder or worktree, expiry, and groups. |
+| `conversations` | `pine_list` | List reachable conversations with name, key, tab/pin/zone/archived/working status, folder or worktree, and expiry. |
 | `read_conversation` | `pine_conversations` | Read messages and answers without waking the target (`last`: default `10`, max `30`; `before`: paginate backwards). Shows tool names/subjects, not tool outputs. Reading a tainted conversation taints the caller. |
 | `start_conversation` | `pine_conversations` | `start_conversation(name, message, agent?, wait?, files?)` — starts a new, persistent conversation with its first message and returns its reply. Runs in that agent's default workspace, stays in its conversation list (reachable later via `ask_conversation` and `read_conversation`), and does not open a UI tab. Refuses names that already exist. |
 | `ask_conversation` | `pine_conversations` | `ask_conversation(name, message, agent?, wait?, files?)` — sends a self-contained message into an existing conversation. Runs with that conversation's history, folder/worktree, model, grants and tools; queues behind active work instead of interrupting. Refuses names that do not exist. |
@@ -273,7 +272,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
   - `start_conversation`: start a **new** persistent conversation (yours or a delegate's) with an opening message — stays in the conversation list, does not open a UI tab, and refuses existing names.
   - `ask_conversation`: send a message to an **existing** thread holding its own history, folder/worktree, model, and grants — refuses missing names.
   - `read_conversation`: peek at an existing conversation without waking it.
-  - `set_conversation` (`main` agent only): manage UI tabs on the owner's screen (including opening an empty tab for the owner to write in), pins, renames, and groups ([setup.md](setup.md#conversations-and-tabs)).
+  - `set_conversation` (`main` agent only): manage UI tabs on the owner's screen (including opening an empty tab for the owner to write in), pins, and renames ([setup.md](setup.md#conversations-and-tabs)).
   - `subagent`: throwaway parallel copies of yourself in the same workspace (no conversation kept in the list).
   - `delegate`: a fresh one-off task for another agent, or a mode-clamped private `thread-` inheriting your folder and board.
   - `pine_board`: multi-worker task queues with dependencies ([boards.md](boards.md)).
@@ -406,7 +405,7 @@ CLI monitoring: `pine status`, `pine tasks --agent <id>`, `pine task <id>`, `pin
 
 | Symptom | Cause / Fix |
 |---|---|
-| Named conversation disappeared | Expired after `cleanup.conversationDays`. Pin or group conversations you keep ([cleanup.md](cleanup.md)). |
+| Named conversation disappeared | Expired after `cleanup.conversationDays` (or `cleanup.archiveDays` in Archive). Pin or place conversations in a custom zone to keep them ([cleanup.md](cleanup.md)). |
 | `delegate` rejects target agent | Not in `delegates`, target is `main` (excluded by `*`), or already waiting in the call chain. |
 | Agent cannot access another agent's files | By design. Pass copies via `files` on `delegate` / `ask_conversation` and return copies via `give_files`. |
 | `add_skill` refused | Name already exists in another scope or skill folder; pick a new name. |

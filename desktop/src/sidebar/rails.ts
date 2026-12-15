@@ -17,7 +17,7 @@ export const AGENT_RAIL = `ml-[19.5px] ${RAIL_STRAIGHT}`;
 export const AGENT_RAIL_CURVED = `ml-[19.5px] ${RAIL_CURVED}`;
 export const AGENT_RAIL_CURVED_SM = `ml-[19.5px] ${RAIL_CURVED_SM}`;
 
-/** Rail classes for a 16px-icon parent (`ProjectLine`, `ConversationGroup`); `always` keeps level-2 nesting visible in `flush` mode, `straight` keeps multi-section containers on a straight vertical guide. */
+/** Rail classes for a 16px-icon parent (`ProjectLine`); `always` keeps level-2 nesting visible in `flush` mode, `straight` keeps multi-section containers on a straight vertical guide. */
 export const treeRail = (layout: SidebarLayout, always = false, straight = false): string | undefined => {
 	if (layout === "tree") return TREE_RAIL;
 	const active = layout === "curved" || always;

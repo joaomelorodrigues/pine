@@ -17,8 +17,13 @@ export interface CallResult {
 	data: any;
 }
 
+/** Control API calls have a fixed deadline so a half-open SSH tunnel fails cleanly instead of hanging. */
+export const CALL_TIMEOUT_MS = 30_000;
+/** Event stream silence limit: the daemon sends `: ping` every 20 s, so 45 s of silence means a dead socket. */
+export const STREAM_IDLE_MS = 45_000;
+
 /** One call of the control API in the owner's name. The page never holds the token. */
-export async function callDaemon(daemon: Daemon | undefined, method: string, url: string, body?: unknown): Promise<CallResult> {
+export async function callDaemon(daemon: Daemon | undefined, method: string, url: string, body?: unknown, timeoutMs = CALL_TIMEOUT_MS): Promise<CallResult> {
 	if (!daemon) return { ok: false, status: 503, data: { error: "pine is not running yet" } };
 	if ((method !== "GET" && method !== "POST") || typeof url !== "string" || !url.startsWith("/") || url.startsWith("//")) return { ok: false, status: 400, data: { error: "not a call of the control API" } };
 	try {
@@ -26,6 +31,7 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 			method,
 			headers: { authorization: `Bearer ${daemon.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
 			body: body !== undefined ? JSON.stringify(body) : undefined,
+			...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
 		});
 		const type = res.headers.get("content-type") ?? "";
 		if (type.startsWith("application/json")) return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
@@ -255,7 +261,7 @@ export interface EventHandlers {
  * writes fast sends a hundred events a second, and each as a message of its own would keep the
  * page busy with the post office. A lost stream is opened again a second later.
  */
-export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandlers): void {
+export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandlers, idleMs = STREAM_IDLE_MS): void {
 	let batch: unknown[] = [];
 	let timer: NodeJS.Timeout | undefined;
 	const flush = () => {
@@ -266,17 +272,28 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
 	const loop = async () => {
 		let down = 0;
 		while (!signal.aborted) {
+			const attempt = new AbortController();
+			const onOuterAbort = () => attempt.abort();
+			signal.addEventListener("abort", onOuterAbort, { once: true });
+			let idle: NodeJS.Timeout | undefined;
+			const armIdle = () => {
+				if (idle) clearTimeout(idle);
+				if (idleMs > 0) idle = setTimeout(() => attempt.abort(), idleMs);
+			};
 			try {
-				const res = await fetch(`${daemon.base}/events/stream?topic=%23`, { headers: { authorization: `Bearer ${daemon.token}` }, signal });
+				armIdle();
+				const res = await fetch(`${daemon.base}/events/stream?topic=%23`, { headers: { authorization: `Bearer ${daemon.token}` }, signal: attempt.signal });
 				if (!res.ok || !res.body) {
 					void res.body?.cancel().catch(() => {});
 					throw new Error(`HTTP ${res.status}`);
 				}
 				down = 0;
 				on.connection(true);
+				armIdle();
 				let buf = "";
 				const decoder = new TextDecoder();
 				for await (const chunk of res.body as any) {
+					armIdle();
 					// Only the last newline could start a delimiter across two chunks.
 					const start = Math.max(0, buf.length - 1);
 					buf += decoder.decode(chunk, { stream: true });
@@ -294,6 +311,9 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
 				}
 			} catch {
 				// fall through to the retry
+			} finally {
+				if (idle) clearTimeout(idle);
+				signal.removeEventListener("abort", onOuterAbort);
 			}
 			if (signal.aborted) return;
 			on.connection(false);
@@ -311,16 +331,17 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: EventHandl
  * page may connect (a development server's socket for reloading); `script` adds to where scripts
  * come from (the nonce of the scripts a development server writes into the page).
  */
-export function pageCsp(opts: { media?: string[]; connect?: string[]; script?: string[]; frame?: string[] } = {}): string {
+export function pageCsp(opts: { media?: string[]; connect?: string[]; script?: string[]; style?: string[]; frame?: string[] } = {}): string {
 	const media = (opts.media ?? ["pine-media:"]).map((s) => ` ${s}`).join("");
 	const frame = opts.frame?.length ? opts.frame.join(" ") : "'none'";
 	const connect = (opts.connect ?? []).map((s) => ` ${s}`).join("");
 	const script = (opts.script ?? []).map((s) => ` ${s}`).join("");
+	const style = (opts.style ?? []).map((s) => ` ${s}`).join("");
 	return [
 		"default-src 'none'",
 		`script-src 'self'${script}`,
 		// The editor writes its styles into the page as it goes.
-		"style-src 'self' 'unsafe-inline'",
+		`style-src 'self' 'unsafe-inline'${style}`,
 		// No address on the web: a picture an answer points at is fetched by the daemon, on a click.
 		`img-src 'self' data: blob:${media}`,
 		`media-src 'self' blob:${media}`,

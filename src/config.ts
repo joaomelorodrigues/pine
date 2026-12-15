@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import { type AskConfig, askProblem } from "./ask.ts";
+import { resolveMeetService } from "./peer-pairing.ts";
 import { loadPermissions, type PermissionRule } from "./permissions.ts";
 import type { ReplyTarget } from "./types.ts";
 import { expandHome, matchesAny, parseDuration, patternWithin, resolvePath, validateWhen, type LogLevel } from "./util.ts";
@@ -367,8 +368,10 @@ export interface UntrustedProfile {
  * agent's own `cleanup` in its agent.json says what is different for it.
  */
 export interface Cleanup {
-	/** A conversation that is not pinned, not in a group, not open in a tab, not subscribed to anything and without a schedule of its own is removed after this many days without a message. */
+	/** A conversation that is not pinned, not in a zone, not open in a tab, not subscribed to anything and without a schedule of its own is removed after this many days without a message. */
 	conversationDays: number;
+	/** A conversation placed in the Archive zone is removed after this many days. 0: keep archived conversations forever. */
+	archiveDays: number;
 	/** A finished ephemeral session (`_t<id>` from `fresh: true` subscriptions, `session: "new"` schedules/routes, etc.) moves to pine's trash after this many days, where it stays for `trashDays` before permanent deletion. 0: never move to trash automatically. */
 	ephemeralDays: number;
 	/** What a sub-agent or a task handed to another agent did, step by step (sessions/_tasks/<task>), is kept this many days after it ended. */
@@ -395,8 +398,8 @@ export interface Cleanup {
 export type Tidy = "auto" | "ask" | "off";
 export const TIDY: Tidy[] = ["auto", "ask", "off"];
 /** The numbers among them: days and megabytes. */
-export const CLEANUP_KEYS = ["conversationDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "trashDays", "idleDays", "receivedDays", "designDays"] as const;
-export const CLEANUP_DEFAULTS: Cleanup = { conversationDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 1024, trashDays: 7, tidy: "auto", idleDays: 14, receivedDays: 7, designDays: 30 };
+export const CLEANUP_KEYS = ["conversationDays", "archiveDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "trashDays", "idleDays", "receivedDays", "designDays"] as const;
+export const CLEANUP_DEFAULTS: Cleanup = { conversationDays: 7, archiveDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 1024, trashDays: 7, tidy: "auto", idleDays: 14, receivedDays: 7, designDays: 30 };
 /** What is pine's own to say, for all agents at once. */
 const CLEANUP_OWN = ["eventDays", "logMb", "worktreeDays", "reviewDays"] as const;
 /** The folder in pine's home where tidied workspace files wait (`Cleanup.trashDays`), under `<agent>/...`. */
@@ -610,9 +613,11 @@ export interface PineConfig {
 	};
 	/** Ordered global persistent permission rules ("allow" | "ask" | "deny"); agent rules run after these. */
 	permissions: PermissionRule[];
+	/** Pine-to-Pine peers (src/peers.ts): P2P WebRTC listener, LAN Bonjour visibility, and signaling service URL. */
+	peers: { enabled: boolean; visible: boolean; service: string };
 	/** How pine's UIs look: `theme` names a file in <home>/themes (src/themes.ts). Not set: pmndre. `view` names a
 	 *  view in <home>/views for the Pine app's panel (src/views.ts), or "off"; not set: the first view there is. */
-	ui: { theme?: string; view?: string; toolCalls: ToolCalls };
+	ui: { theme?: string; view?: string; toolCalls: ToolCalls; rememberLastFolder: boolean };
 	/** Model provider display preferences: `hidden` lists provider ids kept out of pickers and model lists, even when signed in. */
 	providers: { hidden: string[] };
 	/** Values that must never leave the daemon in events or messages. */
@@ -1110,7 +1115,12 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			unattendedApproval: UNATTENDED_APPROVALS.includes(raw.security?.unattendedApproval) ? (raw.security.unattendedApproval as UnattendedApproval) : "deny",
 		},
 		permissions: loadPermissions(raw.permissions, "pine.json: permissions", problems),
-		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard" },
+		peers: {
+			enabled: raw.peers?.enabled !== false,
+			visible: raw.peers?.visible !== false,
+			service: resolveMeetService(raw.peers?.service, process.env.PINE_PEER_SERVICE),
+		},
+		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard", rememberLastFolder: raw.ui?.rememberLastFolder !== false },
 		providers: { hidden: hiddenProviders(raw.providers, problems) },
 		secrets: Object.values(fileEnv).filter((v) => v.length >= 8),
 		search: { ...(fileEnv.BRAVE_API_KEY ? { brave: fileEnv.BRAVE_API_KEY } : {}), ...(fileEnv.KEENABLE_API_KEY ? { keenable: fileEnv.KEENABLE_API_KEY } : {}) },
@@ -1135,6 +1145,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 	if (raw.ui?.theme !== undefined && !(typeof raw.ui.theme === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw.ui.theme))) problems.push('pine.json: ui.theme names a theme by the file name in the themes folder, without .json, for example "pmndre"');
 	if (raw.ui?.view !== undefined && !(typeof raw.ui.view === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw.ui.view))) problems.push('pine.json: ui.view names a view by the file name in the views folder, without .ts, for example "house", or is "off"');
 	if (raw.ui?.toolCalls !== undefined && !TOOL_CALLS.includes(raw.ui.toolCalls)) problems.push(`pine.json: ui.toolCalls is one of ${TOOL_CALLS.join(", ")}`);
+	if (raw.ui?.rememberLastFolder !== undefined && typeof raw.ui.rememberLastFolder !== "boolean") problems.push("pine.json: ui.rememberLastFolder is true or false");
 	if (raw.security?.unattendedApproval !== undefined && !UNATTENDED_APPROVALS.includes(raw.security.unattendedApproval)) problems.push(`pine.json: security.unattendedApproval is one of ${UNATTENDED_APPROVALS.join(", ")}`);
 	if (d.mode !== undefined && !MODES.includes(d.mode)) problems.push(`pine.json: defaults.mode must be one of ${MODES.join(", ")}`);
 	if (d.subagentWait !== undefined && !SUBAGENT_WAITS.includes(d.subagentWait)) problems.push(`pine.json: defaults.subagentWait is one of ${SUBAGENT_WAITS.join(", ")}`);
@@ -1174,7 +1185,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		if (!a.modeSet) a.mode = plain;
 		a.level = a.mode === "plan" || !MODES.includes(a.mode) ? plain : a.mode;
 		if (!MODES.includes(a.mode)) problems.push(`agents/${a.id}/agent.json: mode must be one of ${MODES.join(", ")} (got "${a.mode}")`);
-		for (const t of a.delegates) if (t !== "*" && !cfg.agents[t]) problems.push(`agents/${a.id}/agent.json: delegates names unknown agent "${t}"`);
+		for (const t of a.delegates) if (t !== "*" && !cfg.agents[t] && !isRemoteDelegatePattern(t)) problems.push(`agents/${a.id}/agent.json: delegates names unknown agent "${t}"`);
 		if (Array.isArray(a.globalMcp)) for (const n of a.globalMcp) if (!Object.hasOwn(cfg.mcp, n)) problems.push(`agents/${a.id}/agent.json: globalMcp names unknown server "${n}"`);
 		for (const p of [...a.extensions, ...a.skills, ...a.context]) if (!fs.existsSync(p)) problems.push(`agents/${a.id}/agent.json: ${p} does not exist`);
 		for (const sub of a.subscribe) if (!sourceFor(cfg, a.id, sub.source)) problems.push(`agents/${a.id}/agent.json: subscribe names "${sub.source}", which is not a source this agent can use`);
@@ -1319,9 +1330,31 @@ const BUNDLED: Record<string, { file: string; taints: boolean }> = {
 	computer: { file: `mcp/computer${EXT}`, taints: false },
 };
 
+/**
+ * On ACP sessions, pine's MCP bridge advertises `listChanged: false` and only refreshes `tools/list`
+ * when idle, so mid-turn `tool_search` activation cannot expose `deferred` tools in the same turn.
+ * Treat `deferred` exposure as `direct` so pi registers the tools into pine's family routers directly.
+ */
+function normalizeAcpMcpExposure<T extends Record<string, unknown>>(rest: T): T {
+	const out: Record<string, unknown> = { ...rest };
+	if (out.exposure === "deferred") out.exposure = "direct";
+	if (out.toolExposure && typeof out.toolExposure === "object" && !Array.isArray(out.toolExposure)) {
+		out.toolExposure = Object.fromEntries(
+			Object.entries(out.toolExposure as Record<string, string>).map(([k, v]) => [k, v === "deferred" ? "direct" : v]),
+		);
+	}
+	return out as T;
+}
+
 /** Turn a pine MCP entry into what pi's registerMcpServer() accepts. */
-export function toPiMcp(name: string, server: McpServerConfig, extraOptions: Record<string, unknown> = {}): Record<string, unknown> {
-	const { agents: _a, pine, options, taints: _t, approve: _ap, session: _s, sandboxed: _sb, ...rest } = server;
+export function toPiMcp(
+	name: string,
+	server: McpServerConfig,
+	extraOptions: Record<string, unknown> = {},
+	opts?: { acp?: boolean },
+): Record<string, unknown> {
+	const { agents: _a, pine, options, taints: _t, approve: _ap, session: _s, sandboxed: _sb, ...raw } = server;
+	const rest = opts?.acp ? normalizeAcpMcpExposure(raw) : raw;
 	if (!pine) return { exposure: "direct", ...rest };
 	const bundled = Object.hasOwn(BUNDLED, pine) ? BUNDLED[pine] : undefined;
 	if (!bundled) throw new Error(`mcp.${name}: unknown bundled server "${pine}" (have: ${Object.keys(BUNDLED).join(", ")})`);
@@ -1476,4 +1509,58 @@ export function delegateTargets(cfg: PineConfig, from: AgentConfig): AgentConfig
 	const all = from.delegates.includes("*");
 	const main = mainAgentId(cfg);
 	return Object.values(cfg.agents).filter((a) => a.id !== from.id && (from.delegates.includes(a.id) || (all && a.id !== main)));
+}
+
+/** Valid peer alias: lowercase alphanumeric + hyphens, 1–32 chars, starting with alphanumeric. */
+export const PEER_NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const REMOTE_AGENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+export function validPeerName(name: string): boolean {
+	return typeof name === "string" && PEER_NAME_RE.test(name);
+}
+
+/** Parse a remote delegate target `"<agent>@<peer>"`, or undefined for local agent IDs or invalid syntax. */
+export function parsePeerTarget(target: string): { agent: string; peer: string } | undefined {
+	if (typeof target !== "string") return undefined;
+	const at = target.indexOf("@");
+	if (at <= 0 || at !== target.lastIndexOf("@")) return undefined;
+	const agent = target.slice(0, at);
+	const peer = target.slice(at + 1);
+	if (!REMOTE_AGENT_RE.test(agent) || !PEER_NAME_RE.test(peer)) return undefined;
+	return { agent, peer };
+}
+
+/** Whether a `delegates` entry is a valid remote pattern: `"<agent>@<peer>"`, `"*@<peer>"`, or `"*@*"`. */
+export function isRemoteDelegatePattern(pattern: string): boolean {
+	if (typeof pattern !== "string") return false;
+	const at = pattern.indexOf("@");
+	if (at <= 0 || at !== pattern.lastIndexOf("@")) return false;
+	const left = pattern.slice(0, at);
+	const right = pattern.slice(at + 1);
+	const leftOk = left === "*" || REMOTE_AGENT_RE.test(left);
+	const rightOk = right === "*" || PEER_NAME_RE.test(right);
+	return leftOk && rightOk;
+}
+
+/**
+ * Whether `patterns` (an agent's `delegates` list) permits delegating to `<agentId>@<peerName>`.
+ * Security invariant (Rule 19): bare `"*"` is strictly local-only for non-main agents.
+ * The main agent sees all paired remote targets by default in owner turns (`isMain && patterns.includes("*")`);
+ * untrusted runs must ALWAYS match an explicit remote pattern (`"<agent>@<peer>"`, `"*@<peer>"`, or `"*@*"`).
+ */
+export function matchRemoteDelegate(
+	patterns: string[],
+	agentId: string,
+	peerName: string,
+	opts?: { isMain?: boolean; trust?: "owner" | "untrusted" },
+): boolean {
+	if (!REMOTE_AGENT_RE.test(agentId) || !PEER_NAME_RE.test(peerName)) return false;
+	if (opts?.isMain && opts?.trust !== "untrusted" && patterns.includes("*")) return true;
+	for (const p of patterns) {
+		if (p === "*@*") return true;
+		if (p === `*@${peerName}`) return true;
+		if (p === `${agentId}@*`) return true;
+		if (p === `${agentId}@${peerName}`) return true;
+	}
+	return false;
 }

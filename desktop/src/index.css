@@ -126,9 +126,10 @@
 /* Room for the Mac's window buttons at the start of a bar along the top (`pl-window-buttons`). The window says
    where they end (main.ts sets titleBarOverlay, which gives the page Chromium's titlebar-area variables), so the
    room follows the buttons themselves: none in full screen, none in an ordinary browser or on another system,
-   where the bar keeps the scale's 2 of its own. */
+   where the bar keeps the scale's 2 of its own. Subtracting 8px trims macOS's extra trailing margin so icon
+   buttons sit visually balanced beside the green traffic light while staying clear of its hit target. */
 @theme inline {
-	--spacing-window-buttons: max(env(titlebar-area-x, 0px), calc(var(--spacing) * 2));
+	--spacing-window-buttons: max(calc(env(titlebar-area-x, 0px) - var(--spacing) * 2), calc(var(--spacing) * 2));
 }
 
 /* Room for the system's window controls at the end of a bar along the top (`pr-window-controls`): on Windows and
@@ -148,6 +149,7 @@
 	--color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
 	--color-sidebar-primary: var(--sidebar-primary);
 	--color-sidebar-foreground: var(--sidebar-foreground);
+	--color-sidebar-section: var(--sidebar-section);
 	--color-sidebar: var(--sidebar);
 	--color-chart-5: var(--chart-5);
 	--color-chart-4: var(--chart-4);
@@ -238,6 +240,7 @@
 	--radius: 0.625rem;
 	--sidebar: var(--side);
 	--sidebar-foreground: var(--text-muted);
+	--sidebar-section: color-mix(in srgb, var(--sidebar-foreground) 50%, transparent);
 	--sidebar-primary: var(--brand);
 	--sidebar-primary-foreground: var(--on-accent);
 	--sidebar-accent: var(--press);
@@ -264,8 +267,8 @@ html[data-translucent="true"] [data-slot="message-scroller-button"] {
 	background-color: var(--popover);
 }
 
-/* Keep overlapping avatars and their +N counter opaque over the circles behind them when --muted is thinned. */
-html[data-translucent="true"] [data-slot="avatar-group"] {
+/* Keep overlapping avatars, their +N counter, and the floating sticky user bubble opaque over content behind them when --muted is thinned. */
+html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky-user-bubble"]) {
 	--muted: var(--sunk);
 }
 
@@ -997,7 +1000,7 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	}
 }
 
-/* Colored sidebar collapsibles (folders, conversation groups, agent sections): no box, border, or
+/* Colored sidebar collapsibles (folders, zones, agent sections): no box, border, or
    extra padding, so colored and uncolored sections stay flush on the same grid. The color tints the
    existing structure — header icon, label, tree rail (`--sidebar-border`), and a quiet wash on
    hovered/active rows (`--sidebar-accent`) — while keeping semantic running/status colors intact.
@@ -1018,7 +1021,9 @@ button.group\/tile:enabled:active > [data-slot="card"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-name"],
 [data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > svg,
 [data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > [data-slot="row-slot"] > svg,
-[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg {
+[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg,
+[data-slot="pinned-zone"][data-section-tinted] :is([data-slot="pinned-label"], [data-slot="zone-label"]),
+[data-slot="pinned-zone"][data-section-tinted] [data-slot="sidebar-group-label"] > [data-slot="row-slot"] > svg:not(.text-warn):not([data-slot="archive-icon"]) {
 	color: var(--section-ink);
 }
 
@@ -1179,51 +1184,46 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	position: relative;
 	border-radius: var(--radius-lg);
 	background-color: color-mix(in srgb, var(--foreground) 4%, var(--sunk));
-	box-shadow:
-		inset 0 1px 4px color-mix(in srgb, var(--foreground) 8%, transparent),
-		inset 0 0 0 1px var(--line-soft);
+	box-shadow: var(--inset-shadow-sm);
 	transition: background-color 150ms ease, box-shadow 150ms ease;
 }
-[data-slot="pinned-zone"] [data-slot="sidebar-group-label"] {
+[data-slot="pinned-zone"]:not([data-section-tinted]) [data-slot="sidebar-group-label"] {
 	--sidebar-accent: var(--muted);
 }
 .dark [data-slot="pinned-zone"] {
 	background-color: color-mix(in srgb, black 34%, var(--sunk));
-	box-shadow:
-		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
-		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 4%, transparent);
+	box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.25);
 }
 /* Near-black dark sidebars (e.g. GitHub Dark #010409) cannot recess darker than `--sunk`;
-   step the well gently above `--sunk` with a subtle hairline and lift header hover above it. */
+   step the well gently above `--sunk` and lift header hover above it. */
 html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"] {
 	background-color: color-mix(in srgb, var(--foreground) 4.5%, var(--sunk));
-	box-shadow:
-		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
-		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 11%, var(--sunk));
+	box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.25);
 }
-html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"] [data-slot="sidebar-group-label"] {
+html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"]:not([data-section-tinted]) [data-slot="sidebar-group-label"] {
 	--sidebar-accent: var(--press);
 }
 html[data-translucent="true"] [data-slot="pinned-zone"] {
 	background-color: color-mix(in srgb, var(--sunk) 55%, transparent);
 }
-html.dark[data-sunk-floor="true"][data-translucent="true"] [data-slot="pinned-zone"] {
-	box-shadow:
-		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
-		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent);
-}
-html[data-translucent="true"] [data-slot="pinned-zone"] [data-slot="sidebar-group-label"] {
+html[data-translucent="true"] [data-slot="pinned-zone"]:not([data-section-tinted]) [data-slot="sidebar-group-label"] {
 	--sidebar-accent: var(--sidebar);
 }
-[data-slot="pinned-zone"][data-pin-drag] {
-	box-shadow: inset 0 1px 4px color-mix(in srgb, var(--foreground) 7%, transparent);
+[data-slot="pinned-zone"][data-section-tinted] {
+	background-color: color-mix(in srgb, var(--section-tint) 6%, color-mix(in srgb, var(--foreground) 4%, var(--sunk)));
 }
-.dark [data-slot="pinned-zone"][data-pin-drag],
-html.dark[data-sunk-floor="true"] [data-slot="pinned-zone"][data-pin-drag] {
-	box-shadow: inset 0 1.5px 5px rgb(0 0 0 / 0.48);
+.dark [data-slot="pinned-zone"][data-section-tinted] {
+	background-color: color-mix(in srgb, var(--section-tint) 7%, color-mix(in srgb, black 34%, var(--sunk)));
+}
+html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"][data-section-tinted] {
+	background-color: color-mix(in srgb, var(--section-tint) 8%, color-mix(in srgb, var(--foreground) 4.5%, var(--sunk)));
+}
+html[data-translucent="true"] [data-slot="pinned-zone"][data-section-tinted] {
+	background-color: color-mix(in srgb, var(--section-tint) 8%, color-mix(in srgb, var(--sunk) 55%, transparent));
 }
 [data-slot="pinned-zone"][data-drop] {
 	background-color: color-mix(in srgb, var(--press) 45%, var(--sunk));
+	box-shadow: inset 0 0 0 2px var(--sidebar-ring);
 }
 .dark [data-slot="pinned-zone"][data-drop] {
 	background-color: color-mix(in srgb, var(--foreground) 3.5%, var(--sunk));
@@ -1232,38 +1232,101 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	background-color: color-mix(in srgb, var(--foreground) 8%, var(--sunk));
 }
 
-@keyframes pinned-dash-march {
-	from {
-		stroke-dashoffset: 0;
-	}
-	to {
-		stroke-dashoffset: -18;
-	}
+/* Ephemeral "Drop here to archive" slot during conversation drags: soft theme red surface. */
+[data-slot="archive-drop"] {
+	color: var(--danger-ink);
+	background-color: color-mix(in srgb, var(--destructive) 10%, var(--muted));
 }
-[data-slot="pinned-dash"] {
-	position: absolute;
-	inset: 0.5px;
-	width: calc(100% - 1px);
-	height: calc(100% - 1px);
+[data-slot="archive-drop"][data-drop] {
+	background-color: color-mix(in srgb, var(--destructive) 18%, var(--muted));
+	box-shadow: inset 0 0 0 2px var(--destructive);
+}
+
+/* Populated Archive zone: calm subdued gray well with a red X icon; red drop target highlight on drag-over. */
+[data-slot="pinned-zone"][data-zone-kind="archive"] [data-slot="archive-icon"] {
+	color: var(--danger-ink);
+}
+[data-slot="pinned-zone"][data-zone-kind="archive"][data-drop] {
+	background-color: color-mix(in srgb, var(--destructive) 14%, var(--sunk));
+	box-shadow: inset 0 0 0 2px var(--destructive);
+}
+
+/* Sticky last owner message: GPU-only `opacity` dock cross-fade driven by
+   `IntersectionObserver` in `sticky-user-turn.tsx`; `[data-sticky-docked]` fades the anchor
+   without altering `ChatScrollViewport` layout height or shifting 1-line bubbles vertically. */
+[data-last-user-anchor] {
+	transition: opacity 150ms ease-out;
+}
+[data-last-user-anchor][data-sticky-docked] {
+	opacity: 0;
 	pointer-events: none;
-	overflow: visible;
 }
-[data-slot="pinned-dash"] rect {
-	fill: none;
-	stroke: var(--faint);
-	stroke-width: 1;
-	stroke-dasharray: 4 5;
-	opacity: 0.48;
-	animation: pinned-dash-march 1.8s linear infinite;
+[data-slot="sticky-user-turn"] [data-slot="sticky-user-turn-control"] {
+	opacity: 0;
+	visibility: hidden;
+	pointer-events: none;
 }
-[data-slot="pinned-zone"][data-drop] [data-slot="pinned-dash"] rect {
-	stroke: var(--muted-foreground);
-	stroke-dasharray: 4.5 4.5;
-	opacity: 0.62;
-	animation-duration: 1.2s;
+[data-slot="sticky-user-turn"][data-armed] [data-slot="sticky-user-turn-control"] {
+	transition:
+		opacity 150ms ease-out,
+		visibility 0s 150ms;
+}
+[data-slot="sticky-user-turn"]:is([data-docked], [data-always-visible]) [data-slot="sticky-user-turn-control"] {
+	opacity: 1;
+	visibility: visible;
+	pointer-events: auto;
+	transition-delay: 0s, 0s;
+}
+[data-slot="message-scroller"][data-pending-scroll] [data-slot="sticky-user-turn-control"] {
+	opacity: 0;
+	visibility: hidden;
+	pointer-events: none;
+	transition: none;
+}
+[data-sticky-scroll] {
+	height: calc(1lh + 1rem);
+}
+[data-slot="sticky-user-turn-control"]:is([data-expanded], [data-animating]) [data-sticky-scroll] {
+	height: auto;
+}
+[data-slot="sticky-user-text"][data-clamped] {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 1;
+	overflow: hidden;
+}
+[data-slot="sticky-user-turn-control"]:is([data-expanded], [data-animating]) [data-slot="sticky-user-text"][data-clamped] {
+	-webkit-line-clamp: unset;
+}
+[data-slot="sticky-user-turn-control"][data-expanded]:not([data-animating]) [data-slot="sticky-user-compact"] {
+	display: none;
+}
+[data-slot="sticky-user-turn-control"]:not([data-expanded]):not([data-animating]) [data-slot="sticky-user-expanded"] {
+	display: none;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="sticky-user-compact"] {
+	position: absolute;
+	top: 0;
+	right: 0;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="sticky-user-bubble"] {
+	will-change: clip-path;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="sticky-user-chrome"] {
+	will-change: transform;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="scroll-area-scrollbar"] {
+	opacity: 0;
+	pointer-events: none;
+}
+[data-slot="sticky-user-turn-control"]:not([data-expanded]):not([data-animating]) [data-slot="scroll-area-viewport"] {
+	mask-image: none;
 }
 @media (prefers-reduced-motion: reduce) {
-	[data-slot="pinned-dash"] rect,
+	[data-last-user-anchor],
+	[data-slot="sticky-user-turn-control"] {
+		transition: none;
+	}
 	[data-slot="pulse"], [data-slot="avatar-badge"][data-standing="working"],
 	[data-slot="spinner"], [data-slot="toast-icon"] .animate-spin,
 	[data-base-ui-portal] .data-open\:animate-in {

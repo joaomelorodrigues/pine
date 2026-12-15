@@ -52,11 +52,9 @@ is not the owner's word: the agent's task at the start is a schedule with `start
 before it was added.
 The main agent is pine's administrator: besides `create_agent` it has `agents`,
 `update_agent`, `rename_agent`, `remove_agent`, `settings`, `set_setting`, `routes`, `add_route` and
-`remove_route` (`src/admin.ts`), and for managing the owner's tabs, pins, names, groups and
-removals across every agent `set_conversation`, `remove_conversation`, `rename_group` and
-`remove_group`. Those go through the functions the
-control API has for the owner's own hand (`pinSession`, `renameSession`, `removeSession`,
-`setGroup`, `renameGroup`, `removeGroup`), never a second road. Every agent (in owner
+`remove_route` (`src/admin.ts`), and for managing the owner's tabs, pins, names and
+removals across every agent `set_conversation` and `remove_conversation`. Those go through the functions the
+control API has for the owner's own hand (`pinSession`, `renameSession`, `removeSession`), never a second road. Every agent (in owner
 conversations, not sub-agents) has `conversations`, `read_conversation`, `start_conversation` and
 `ask_conversation` scoped to itself and its `delegates` (`whoseVisible`; all agents for `main`).
 `start_conversation` creates a new persistent conversation with its first message without opening
@@ -573,7 +571,7 @@ owner's press on "Trust this key", for the fingerprint shown), and for pairing (
 `canPair` in `state()`, `pair`, `stopPairing`, `onPairLink`, `onShare`, `readSharedFile`,
 `clearShare`, `setShareTargets` and `names` in the stored
 preferences. Those hand text and staged share bytes and nothing more: `onPairLink` passes on a link the system
-opened the app with and starts nothing, `onShare` delivers validated share metadata (`IncomingShare`) from an Android `ACTION_SEND`/`ACTION_SEND_MULTIPLE` intent or iOS `PineShare` App Group handoff (`pine://share?id=...`) without auto-sending, `readSharedFile`/`clearShare` accept only safe ids under the app-private share cache (20 MB cap, 10 files max), `setShareTargets` publishes only short labels/ids for Android Direct Share, `pair` is called only after the owner confirmed the
+opened the app with and starts nothing, `onShare` delivers validated share metadata (`IncomingShare`) from an Android `ACTION_SEND`/`ACTION_SEND_MULTIPLE` intent or iOS `PineShare` App Group handoff (`pine://share?id=...`) without auto-sending, `readSharedFile`/`clearShare` accept only safe ids under the app-private share cache (20 MB cap, 10 files max), `setShareTargets` publishes only short labels/ids for Android Direct Share, outbound `share` (macOS Electron `ShareMenu`, iOS `UIActivityViewController`, Android `FileProvider` `ACTION_SEND`/`ACTION_SEND_MULTIPLE`, and Web Share API in the top document) validates payloads with `validateSharePayload` (`http(s)` URLs only, sanitized filenames, at most 10 files and 50 MB total, allowlisted daemon download paths only, never `filePaths` on mobile/web, and secret files excluded), `pair` is called only after the owner confirmed the
 link in the page and the plugin reads it again before it uses the code, `stopPairing` ends
 the pairing that is open, and `names` are the names paired computers gave, for the page to
 show. The token and the phone's key never reach the page on any of them. A host key is
@@ -847,7 +845,7 @@ folder the owner opened where `folderProblem` lets the other agent work there, t
 name, bookmarks, and model or thinking overrides). What does not go along is whatever belonged
 to the first agent or was granted to it there: conversation permissions and grants
 (`AgentManager.grants`/`.allowed`), its frozen instruction files (`prefix:`: the other agent
-begins with its own), its group, and what was set up for the conversation alone, which
+begins with its own), and what was set up for the conversation alone, which
 `removeSession` removes. The other agent then reads what the first one's tools returned: that
 is the owner's decision, and every UI says so in the question before it moves anything. A
 conversation of an outside run (`~u`), a stricter-mode delegated thread (`~`), one that is
@@ -963,3 +961,28 @@ that pine did not cause is reported in the answer, and any file access stays con
 harness's sandboxed home. Its sign-in stays in its home and pine never reads it. The bridge's
 door is on the loopback, answers only the word of a session, and refuses a request that names
 an `Origin`. `test/acp.test.ts` fails without each of these.
+
+## Rule 19: Pine-to-Pine peers are mutually authenticated by Ed25519 and never elevate trust
+
+A peer connection (`src/peer-protocol.ts`, `src/peer-pairing.ts`, `src/peer-transport.ts`,
+`src/peers.ts`) identifies each pine by a persistent Ed25519 keypair in `data/peers/identity.json`
+(mode `600`) whose `peerId` is the base64url SHA-256 of its RFC 8709 `ssh-ed25519` public key.
+Daemon bearer tokens never cross a peer channel; every stream completes a mutual Ed25519
+challenge-response bound to both nonces before any RPC frame is accepted. Pairing, permission
+updates, and revocation are owner-only (`pine peer`, `/peers/*`, **Settings > Peers**; no agent
+tool). Single-use invite URIs (`pine://peer#<service>.<peerId>.<secret>`) keep their 128-bit secret
+in the `#` fragment, expire after TTL, and consume atomically on first constant-time match. Bonjour
+LAN discovery advertises only `Pine <shortId>` (no hostname, username, or agent names — ADR 0005),
+verifies a 4-digit SAS derived from both peer IDs and nonces, keeps **Allow** inert for 1 s, and
+pauses after 3 refusals for 10 min. Direct SSH transport validates hostnames through `sshHost()` and
+bridges `pine peer stdio` to a loopback bearer-authenticated `/peers/stdio` WebSocket.
+
+Incoming peer calls enforce `peer.agents` allowlists, rolling hourly `rateLimit`, and `approval:
+"ask"` before waking any local agent; revoking a peer closes live channels and rejects pending work
+immediately. An `untrusted` peer always runs in `~u` under `agent.untrusted` (Rule 3 & Rule 4) and
+cannot register `give_files` unless `peer.files` is `true`; file transfers always go through
+sandboxed `handover.ts` (`inbox/from-.../` with instruction filenames renamed, Rule 15). Outgoing
+`delegate("<agent>@<peer>")` never lets local `delegates: ["*"]` reach remote peers for non-main
+agents, classifies as `send` for `untrusted` peers (`tell` for `owner`), and marks the caller with
+outside content when an `untrusted` peer answers. `test/peers-security.test.ts` fails without each
+of these.

@@ -135,9 +135,9 @@ class Remote internal constructor(
 		}
 		return SSHClient(config).apply {
 			connectTimeout = connectMs
-			// A link that died is noticed in under a minute, as ServerAliveInterval=15 and ServerAliveCountMax=3 do.
+			// A link that died is noticed in ~15 seconds, as ServerAliveInterval=5 and ServerAliveCountMax=3 do.
 			(connection.keepAlive as? KeepAliveRunner)?.maxAliveCount = 3
-			connection.keepAlive.keepAliveInterval = 15
+			connection.keepAlive.keepAliveInterval = 5
 		}
 	}
 
@@ -167,12 +167,14 @@ class Remote internal constructor(
 				ssh.connect(named.host, named.port)
 			} catch (e: IOException) {
 				refusedKey?.let { throw it }
-				throw RemoteError("ssh", "Could not connect to $given over SSH (${e.message ?: e.javaClass.simpleName}). Check that this phone reaches that machine (the same Wi-Fi, or a VPN such as Tailscale on both), that SSH runs there, and that the port is right.")
+				throw RemoteError("ssh", "Could not connect to $given over SSH (${e.message ?: e.javaClass.simpleName}). Check that this phone reaches that machine (the same Wi-Fi, or a VPN such as Tailscale on both), that SSH runs there, and that the port is right.", passing = true)
 			}
 			try {
 				ssh.authPublickey(user, key.provider())
 			} catch (e: UserAuthException) {
 				throw RemoteError("ssh", "Could not connect to $given over SSH: it did not take this phone's key for $user. Add the app's public key to ~/.ssh/authorized_keys of $user there, then try again.")
+			} catch (e: IOException) {
+				throw RemoteError("ssh", "Could not connect to $given over SSH (${e.message ?: e.javaClass.simpleName}). Check that this phone reaches that machine (the same Wi-Fi, or a VPN such as Tailscale on both), that SSH runs there, and that the port is right.", passing = true)
 			}
 			return serve(ssh, given, named.label, null)
 		} catch (e: Exception) {
@@ -278,8 +280,10 @@ class Remote internal constructor(
 			reader.join(if (ended) 2_000 else 200)
 			val stderr = synchronized(err) { err.toString() }
 			if (transport != null && !transport.isOpen) throw RemoteError("ssh", PairedWords(label).lost, passing = true)
+			if (transport == null && !ssh.isConnected) throw RemoteError("ssh", "The connection to $shown was lost while pine there was asked to start.", passing = true)
 			if (Regex("unknown command \"service\"").containsMatchIn(stderr)) throw RemoteError("ssh", "The pine on $shown is too old to be reached this way: it has no \"service\" command. Update it there with \"pine update\", then try again.")
-			throw RemoteError("ssh", trouble(shown, if (ended) "exit" else "timeout", command.exitStatus?.toString() ?: "", stderr))
+			val passing = !ended || (command.exitStatus != null && command.exitStatus != 127)
+			throw RemoteError("ssh", trouble(shown, if (ended) "exit" else "timeout", command.exitStatus?.toString() ?: "", stderr), passing = passing)
 		}
 		val answer = try {
 			JSONObject(said)

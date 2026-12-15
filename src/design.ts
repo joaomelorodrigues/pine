@@ -116,6 +116,49 @@ export interface DesignWorkspaceInfo {
 	frameMtimes?: Record<string, number>;
 }
 
+export type DesignTouchKind = "created" | "updated" | "exported" | "shared";
+
+/** A Design workspace frame, zone, shared asset, or export touched by the agent during a turn. */
+export interface DesignTouch {
+	workspace: string;
+	workspaceName?: string;
+	/** Relative POSIX path inside the workspace (e.g. "hero.html", "exports/hero.png", "tokens.css"). */
+	file?: string;
+	/** Human display name (artboard label, filename, or workspace name). */
+	label?: string;
+	frameKind?: DesignFrameKind;
+	kind: DesignTouchKind;
+	/** Readable target selector for an HTML edit (e.g. "#hero-cta", ".pricing-grid"). */
+	selector?: string;
+	lines?: { start: number; end: number };
+	nodeId?: string;
+	/** Optional compact qualifier (e.g. "2×", "PDF", "2 frames"). */
+	detail?: string;
+	at: number;
+}
+
+export type SentDesignChipKind = "selection" | "pin" | "frame";
+
+/** A Design reference, selection, or pinned annotation attached to an owner's message and persisted on the task. */
+export interface SentDesignChip {
+	kind: SentDesignChipKind;
+	workspace?: string;
+	workspaceName?: string;
+	file: string;
+	label?: string;
+	frameKind?: DesignFrameKind;
+	selector?: string;
+	tag?: string;
+	lines?: { start: number; end: number };
+	nodeId?: string;
+	pinId?: string;
+	note?: string;
+	source?: "canvas" | "browser";
+}
+
+export const MAX_DESIGN_CHIPS = 10;
+export const MAX_DESIGN_TOUCHES = 20;
+
 export interface DesignState {
 	open: boolean;
 	/** Active workspace slug inside `agents/<agent>/designs/<workspace>/`. */
@@ -134,6 +177,8 @@ export interface DesignToken {
 	valueStart: number;
 	valueEnd: number;
 	line: number;
+	/** Relative path of the linked CSS stylesheet when the token comes from an external `.css` file. */
+	file?: string;
 }
 
 export interface DesignArtboardMeta {
@@ -181,7 +226,7 @@ export type DesignPatchOp =
 	| { op: "setText"; nodeId: string; text: string }
 	| { op: "setStyle"; nodeId: string; styles: Record<string, string | null> }
 	| { op: "setAttr"; nodeId: string; name: string; value: string | null }
-	| { op: "setToken"; name: string; value: string }
+	| { op: "setToken"; name: string; value: string; file?: string }
 	| { op: "delete"; nodeId: string }
 	| { op: "duplicate"; nodeId: string }
 	| { op: "move"; nodeId: string; direction: "up" | "down" };
@@ -748,6 +793,56 @@ export function selectorOf(node: HtmlNode, byId: Map<string, HtmlNode>): string 
 	return parts.join(" > ");
 }
 
+/** Extracts `:root` / `html` CSS custom properties (`--name: value;`) from a CSS stylesheet string. */
+export function extractCssTokens(css: string, file?: string): DesignToken[] {
+	const lineStarts = buildLineIndex(css);
+	const tokens: DesignToken[] = [];
+	const seen = new Set<string>();
+	const blockRe = /(?::root|html)\s*\{([^}]*)\}/gi;
+	let bm: RegExpExecArray | null;
+	while ((bm = blockRe.exec(css))) {
+		const bodyOffset = bm.index + bm[0].indexOf("{") + 1;
+		const body = bm[1];
+		const propRe = /(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]+);/g;
+		let pm: RegExpExecArray | null;
+		while ((pm = propRe.exec(body))) {
+			const name = pm[1].trim();
+			if (seen.has(name)) continue;
+			seen.add(name);
+			const valRaw = pm[2];
+			const leading = valRaw.length - valRaw.trimStart().length;
+			const trimmed = valRaw.trim();
+			const colonPos = pm[0].indexOf(":");
+			const afterColon = bodyOffset + pm.index + colonPos + 1;
+			const spaceAfterColon = pm[0].slice(colonPos + 1).indexOf(valRaw);
+			const valueStart = afterColon + Math.max(0, spaceAfterColon) + leading;
+			const valueEnd = valueStart + trimmed.length;
+			tokens.push({ name, value: trimmed, valueStart, valueEnd, line: lineAt(lineStarts, valueStart), ...(file ? { file } : {}) });
+		}
+	}
+	return tokens;
+}
+
+function replaceTokenValue(
+	source: string,
+	tokens: ReadonlyArray<DesignToken>,
+	name: string,
+	value: string,
+): { text: string; changed: boolean } {
+	if (!/^--[A-Za-z0-9_-]+$/.test(name)) return { text: source, changed: false };
+	const cleanVal = value.replace(/[;{}<>]/g, "").trim();
+	if (!cleanVal) return { text: source, changed: false };
+	const token = tokens.find((t) => t.name === name);
+	if (!token || token.value === cleanVal) return { text: source, changed: false };
+	return { text: source.slice(0, token.valueStart) + cleanVal + source.slice(token.valueEnd), changed: true };
+}
+
+/** Surgically updates a single `:root` / `html` custom property inside a standalone CSS stylesheet. */
+export function patchCssToken(css: string, name: string, value: string): { css: string; changed: boolean } {
+	const res = replaceTokenValue(css, extractCssTokens(css), name, value);
+	return { css: res.text, changed: res.changed };
+}
+
 /** Extracts `:root` / `html` CSS custom properties (`--name: value;`) from `<style>` blocks. */
 export function extractTokens(html: string, preParsed?: ParsedHtml): DesignToken[] {
 	const parsed = preParsed ?? parseHtmlSource(html);
@@ -758,27 +853,12 @@ export function extractTokens(html: string, preParsed?: ParsedHtml): DesignToken
 		if (node.tag !== "style" || node.closeStart === undefined) continue;
 		const cssStart = node.openEnd;
 		const css = html.slice(cssStart, node.closeStart);
-		const blockRe = /(?::root|html)\s*\{([^}]*)\}/gi;
-		let bm: RegExpExecArray | null;
-		while ((bm = blockRe.exec(css))) {
-			const bodyOffset = cssStart + bm.index + bm[0].indexOf("{") + 1;
-			const body = bm[1];
-			const propRe = /(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]+);/g;
-			let pm: RegExpExecArray | null;
-			while ((pm = propRe.exec(body))) {
-				const name = pm[1].trim();
-				if (seen.has(name)) continue;
-				seen.add(name);
-				const valRaw = pm[2];
-				const leading = valRaw.length - valRaw.trimStart().length;
-				const trimmed = valRaw.trim();
-				const colonPos = pm[0].indexOf(":");
-				const afterColon = bodyOffset + pm.index + colonPos + 1;
-				const spaceAfterColon = pm[0].slice(colonPos + 1).indexOf(valRaw);
-				const valueStart = afterColon + Math.max(0, spaceAfterColon) + leading;
-				const valueEnd = valueStart + trimmed.length;
-				tokens.push({ name, value: trimmed, valueStart, valueEnd, line: lineAt(lineStarts, valueStart) });
-			}
+		for (const tok of extractCssTokens(css)) {
+			if (seen.has(tok.name)) continue;
+			seen.add(tok.name);
+			const valueStart = cssStart + tok.valueStart;
+			const valueEnd = cssStart + tok.valueEnd;
+			tokens.push({ ...tok, valueStart, valueEnd, line: lineAt(lineStarts, valueStart) });
 		}
 	}
 	return tokens;
@@ -1027,12 +1107,8 @@ const SAFE_CSS_PROP = /^(?:--[A-Za-z0-9_-]+|[a-z]+(?:-[a-z0-9]+)*)$/;
  */
 export function patchHtml(html: string, op: DesignPatchOp): { html: string; changed: boolean } {
 	if (op.op === "setToken") {
-		if (!/^--[A-Za-z0-9_-]+$/.test(op.name)) return { html, changed: false };
-		const cleanVal = op.value.replace(/[;{}<>]/g, "").trim();
-		if (!cleanVal) return { html, changed: false };
-		const token = extractTokens(html).find((t) => t.name === op.name);
-		if (!token || token.value === cleanVal) return { html, changed: false };
-		return { html: html.slice(0, token.valueStart) + cleanVal + html.slice(token.valueEnd), changed: true };
+		const res = replaceTokenValue(html, extractTokens(html), op.name, op.value);
+		return { html: res.text, changed: res.changed };
 	}
 
 	const parsed = parseHtmlSource(html);
@@ -1139,6 +1215,265 @@ export function patchHtml(html: string, op: DesignPatchOp): { html: string; chan
 	}
 
 	return { html, changed: false };
+}
+
+// ---- Conversation Chips & Zone Detection -------------------------------------------------------
+
+const UTILITY_CLASS_RE =
+	/^(?:flex|inline-flex|grid|inline-grid|block|inline-block|inline|hidden|contents|table|relative|absolute|fixed|sticky|static|w-|h-|size-|min-|max-|p[xytrbl]?-|m[xytrbl]?-|gap-|space-|text-|font-|leading-|tracking-|bg-|from-|via-|to-|border|divide-|rounded|shadow|opacity-|z-|top-|right-|bottom-|left-|inset-|items-|justify-|content-|self-|place-|col-|row-|overflow-|cursor-|select-|transition|duration-|ease-|delay-|scale-|translate-|rotate-|ring-|outline-|fill-|stroke-|sr-only|truncate|antialiased|pointer-events-|shrink|grow|basis-|order-|aspect-|object-|backdrop-|blur-|whitespace-|break-|align-|appearance-|accent-|caret-|scroll-|snap-|touch-|will-change-)/;
+
+const NON_VISUAL_TAGS = new Set(["html", "head", "body", "style", "script", "meta", "link", "title", "noscript", "template"]);
+const INLINE_WEAK_TAGS = new Set(["span", "strong", "em", "b", "i", "u", "s", "small", "sub", "sup", "mark", "code", "br", "wbr", "svg", "path", "g", "circle", "rect", "line", "polyline", "polygon", "defs", "use"]);
+
+const isSemanticClass = (cls: string): boolean =>
+	Boolean(cls) && !/[:/[\]!]/.test(cls) && !UTILITY_CLASS_RE.test(cls);
+
+/** Picks a short, readable selector for a Design chip (`#hero-cta`, `.pricing-grid`, or `<button>`). */
+export function shortDesignSelector(selector?: string, tag?: string, id?: string, classes?: ReadonlyArray<string>): string {
+	const cleanId = id?.trim().replace(/^#/, "");
+	if (cleanId) return `#${cleanId}`;
+	if (classes?.length) {
+		const hit = classes.find((c) => isSemanticClass(c.trim()));
+		if (hit) return `.${hit.trim()}`;
+	}
+	const raw = selector?.trim() ?? "";
+	if (raw) {
+		const last = raw.split(/\s*>\s*|\s+/).filter(Boolean).pop() ?? raw;
+		const idMatch = last.match(/#([A-Za-z_][\w-]*)/);
+		if (idMatch) return `#${idMatch[1]}`;
+		const classMatches = [...last.matchAll(/\.([A-Za-z_][\w-]*)/g)].map((m) => m[1]);
+		const hit = classMatches.find((c) => isSemanticClass(c));
+		if (hit) return `.${hit}`;
+		const tagMatch = last.match(/^([a-z][a-z0-9-]*)/i);
+		if (tagMatch) return `<${tagMatch[1].toLowerCase()}>`;
+		if (last.length <= 40) return last;
+	}
+	const cleanTag = tag?.trim().toLowerCase();
+	return cleanTag ? `<${cleanTag}>` : "";
+}
+
+const nodeAttr = (node: HtmlNode, name: string): string | undefined =>
+	node.attrs.find((a) => a.name.toLowerCase() === name)?.value;
+
+const nodeClasses = (node: HtmlNode): string[] =>
+	(nodeAttr(node, "class") ?? "").split(/\s+/).map((c) => c.trim()).filter(Boolean);
+
+/**
+ * Resolves the narrowest meaningful HTML element enclosing an edited text snippet so a Design chip
+ * can deep-link straight to the updated zone (`selector`, `lines`, `nodeId`).
+ * Also resolves CSS-rule edits inside `<style>` when the rule targets an element's `#id` or `.class`.
+ */
+export function findEditedHtmlZone(
+	html: string,
+	snippet: string,
+): { selector?: string; lines?: { start: number; end: number }; nodeId?: string } | undefined {
+	if (!html || !snippet) return undefined;
+	const needle = snippet.trim();
+	if (!needle) return undefined;
+	let pos = html.indexOf(snippet);
+	let len = snippet.length;
+	if (pos < 0) {
+		pos = html.indexOf(needle);
+		len = needle.length;
+	}
+	if (pos < 0) {
+		const firstLine = needle.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length >= 4);
+		if (!firstLine) return undefined;
+		pos = html.indexOf(firstLine);
+		len = firstLine.length;
+	}
+	if (pos < 0) return undefined;
+	const endPos = pos + len;
+	const parsed = parseHtmlSource(html);
+	if (!parsed.nodes.length) return undefined;
+
+	// Check whether the edit landed inside a <style> block; if so, map the CSS rule selector to a matching DOM node.
+	const inStyle = parsed.nodes.find((n) => n.tag === "style" && n.start <= pos && pos < n.end);
+	if (inStyle) {
+		const before = html.slice(inStyle.openEnd, pos);
+		const lastOpenBrace = before.lastIndexOf("{");
+		const lastCloseBrace = before.lastIndexOf("}");
+		const ruleHeader = lastOpenBrace > lastCloseBrace
+			? before.slice(lastCloseBrace + 1, lastOpenBrace)
+			: snippet.split("{")[0] ?? "";
+		const idHit = ruleHeader.match(/#([A-Za-z_][\w-]*)/)?.[1];
+		if (idHit) {
+			const match = parsed.nodes.find((n) => !NON_VISUAL_TAGS.has(n.tag) && nodeAttr(n, "id") === idHit);
+			if (match) return { selector: `#${idHit}`, lines: { start: match.lineStart, end: match.lineEnd }, nodeId: match.nodeId };
+		}
+		const classHits = [...ruleHeader.matchAll(/\.([A-Za-z_][\w-]*)/g)].map((m) => m[1]).filter(isSemanticClass);
+		for (const cls of classHits) {
+			const match = parsed.nodes.find((n) => !NON_VISUAL_TAGS.has(n.tag) && nodeClasses(n).includes(cls));
+			if (match) return { selector: `.${cls}`, lines: { start: match.lineStart, end: match.lineEnd }, nodeId: match.nodeId };
+		}
+		return undefined;
+	}
+
+	// Find deepest visual element containing the edit span (or its start offset if the edit spans siblings).
+	let best: HtmlNode | undefined;
+	for (const node of parsed.nodes) {
+		if (NON_VISUAL_TAGS.has(node.tag)) continue;
+		if (node.start <= pos && node.end >= endPos) {
+			if (!best || (node.end - node.start) <= (best.end - best.start)) best = node;
+		}
+	}
+	if (!best) {
+		for (const node of parsed.nodes) {
+			if (NON_VISUAL_TAGS.has(node.tag)) continue;
+			if (node.start <= pos && pos < node.end) {
+				if (!best || (node.end - node.start) <= (best.end - best.start)) best = node;
+			}
+		}
+	}
+	if (!best) return undefined;
+
+	// Climb out of unlabelled inline/SVG leaves to the nearest semantic container.
+	let target: HtmlNode = best;
+	while (INLINE_WEAK_TAGS.has(target.tag)) {
+		const hasIdentity = Boolean(nodeAttr(target, "id")) || nodeClasses(target).some(isSemanticClass);
+		if (hasIdentity || !target.parentId) break;
+		const parent = parsed.byId.get(target.parentId);
+		if (!parent || NON_VISUAL_TAGS.has(parent.tag)) break;
+		target = parent;
+	}
+
+	const id = nodeAttr(target, "id")?.trim();
+	const classes = nodeClasses(target);
+	const selector = shortDesignSelector(undefined, target.tag, id, classes);
+	return {
+		...(selector ? { selector } : {}),
+		lines: { start: target.lineStart, end: target.lineEnd },
+		nodeId: target.nodeId,
+	};
+}
+
+/** Deduplicates a DesignTouch into a turn's touch list (preserving "created" over later "updated"). */
+export function mergeDesignTouches(list: ReadonlyArray<DesignTouch>, incoming: DesignTouch): DesignTouch[] {
+	const keyOf = (t: DesignTouch) => `${t.workspace}\0${t.file ?? ""}\0${t.kind === "exported" ? "export" : "file"}`;
+	const targetKey = keyOf(incoming);
+	const idx = list.findIndex((t) => keyOf(t) === targetKey);
+	if (idx < 0) {
+		if (list.length >= MAX_DESIGN_TOUCHES) return [...list];
+		return [...list, incoming];
+	}
+	const prev = list[idx];
+	const nextKind: DesignTouchKind =
+		prev.kind === "created" && incoming.kind === "updated" ? "created" : incoming.kind;
+	const hasIncomingZone = Boolean(incoming.selector || incoming.lines || incoming.nodeId);
+	const zone = hasIncomingZone
+		? { selector: incoming.selector, lines: incoming.lines, nodeId: incoming.nodeId }
+		: incoming.kind === "created"
+			? { selector: undefined, lines: undefined, nodeId: undefined }
+			: { selector: prev.selector, lines: prev.lines, nodeId: prev.nodeId };
+	const merged: DesignTouch = {
+		workspace: incoming.workspace,
+		workspaceName: incoming.workspaceName ?? prev.workspaceName,
+		file: incoming.file ?? prev.file,
+		label: incoming.label ?? prev.label,
+		frameKind: incoming.frameKind ?? prev.frameKind,
+		kind: nextKind,
+		...zone,
+		detail: incoming.detail ?? prev.detail,
+		at: Math.max(prev.at, incoming.at),
+	};
+	const out = [...list];
+	out[idx] = merged;
+	return out;
+}
+
+/** Validates and normalizes `designChips` attached to an owner prompt request. */
+export function readDesignChips(raw: unknown): SentDesignChip[] | string {
+	if (!Array.isArray(raw)) return "designChips must be a list of design chip objects";
+	if (raw.length > MAX_DESIGN_CHIPS) return `at most ${MAX_DESIGN_CHIPS} design chips`;
+	const out: SentDesignChip[] = [];
+	const seen = new Set<string>();
+	for (const item of raw) {
+		if (!item || typeof item !== "object") return "each design chip must be an object";
+		const r = item as Record<string, unknown>;
+		const kind = r.kind === "selection" || r.kind === "pin" || r.kind === "frame" ? r.kind : undefined;
+		if (!kind) return 'each design chip needs kind "selection", "pin", or "frame"';
+		const source = r.source === "browser" ? "browser" : "canvas";
+		const workspace = r.workspace !== undefined ? cleanWorkspaceSlug(r.workspace) : undefined;
+		if (r.workspace !== undefined && !workspace) return "each design chip workspace must be a valid slug";
+		if (kind === "frame" && !workspace) return "frame design chips require a workspace";
+		const workspaceName = cleanLine(r.workspaceName, 120) || undefined;
+		const rawFile = typeof r.file === "string" ? r.file.trim() : "";
+		const file = rawFile ? cleanTarget(rawFile, source) : (kind === "frame" ? "" : undefined);
+		if (file === undefined) return "each design chip needs a valid file path or workspace";
+		const label = cleanLine(r.label, 120) || undefined;
+		const frameKind: DesignFrameKind | undefined =
+			r.frameKind === "html" || r.frameKind === "image" ? r.frameKind : (file ? designFrameKind(file) : undefined);
+		const selector = cleanLine(r.selector, 300) || undefined;
+		const tag = cleanLine(r.tag, 40).toLowerCase() || undefined;
+		const lines = cleanLines(r.lines);
+		const nodeId = typeof r.nodeId === "string" && /^(?:n|dyn)\d{1,6}$/.test(r.nodeId) ? r.nodeId : undefined;
+		const pinId = cleanLine(r.pinId, 64) || undefined;
+		const note = cleanBlock(r.note, 2000) || undefined;
+		const key = `${kind}\0${workspace ?? ""}\0${file}\0${pinId ?? ""}\0${selector ?? ""}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push({
+			kind,
+			...(workspace ? { workspace } : {}),
+			...(workspaceName ? { workspaceName } : {}),
+			file,
+			...(label ? { label } : {}),
+			...(frameKind ? { frameKind } : {}),
+			...(selector ? { selector } : {}),
+			...(tag ? { tag } : {}),
+			...(lines ? { lines } : {}),
+			...(nodeId ? { nodeId } : {}),
+			...(pinId ? { pinId } : {}),
+			...(note ? { note } : {}),
+			...(source === "browser" ? { source } : {}),
+		});
+	}
+	return out;
+}
+
+/** Formats Design chips (`frame` references and `pin` annotations) into a bracketed prompt suffix for the agent. */
+export function formatDesignRefsNote(chips: ReadonlyArray<SentDesignChip>): string {
+	const blocks: string[] = [];
+	const pins = chips.filter((c) => c.kind === "pin");
+	if (pins.length) {
+		blocks.push(
+			[
+				"[Design annotations]",
+				...pins.map((p, i) => {
+					const loc = p.lines ? `:${p.lines.start}-${p.lines.end}` : "";
+					const ws = p.workspace ? `${p.workspace}/` : "";
+					const sel = p.selector ? ` \`${p.selector}\`` : "";
+					const tag = p.tag ? ` (<${p.tag}>)` : "";
+					return `${i + 1}. ${ws}${p.file}${loc}${sel}${tag}\n   Note: ${p.note ?? ""}`;
+				}),
+			].join("\n"),
+		);
+	}
+	const frames = chips.filter((c) => c.kind === "frame" && c.workspace);
+	if (frames.length) {
+		const lineOf = (c: SentDesignChip) => {
+			const name = c.label || c.file || c.workspaceName || c.workspace!;
+			const loc = c.file ? `workspace "${c.workspace}", file "${c.file}"` : `workspace "${c.workspace}"`;
+			return `"${name}" (${loc})`;
+		};
+		if (frames.length === 1) {
+			const c = frames[0];
+			const target = c.file ? `designs/${c.workspace}/${c.file}` : `designs/${c.workspace}/`;
+			blocks.push(`[your owner references a Design artboard: ${lineOf(c)}. Inspect it in ${target} or with the design tool.]`);
+		} else {
+			const lines = frames.map((c) => `- ${lineOf(c)}`).join("\n");
+			blocks.push(`[your owner references ${frames.length} Design artboards:\n${lines}\nInspect them in your designs folder or with the design tool.]`);
+		}
+	}
+	return blocks.join("\n\n");
+}
+
+const DESIGN_PINS_NOTE_RE = /(?:\n\n)?\[Design annotations\]\n[\s\S]*$/;
+const DESIGN_REFS_NOTE_RE = /(?:\n\n)?\[your owner references (?:a Design artboard|\d+ Design artboards):[\s\S]*?or with the design tool\.\]$/;
+
+/** Removes the Design references / annotations suffix appended to an owner's prompt. */
+export function stripDesignRefsNote(text: string): string {
+	return text.replace(DESIGN_REFS_NOTE_RE, "").replace(DESIGN_PINS_NOTE_RE, "");
 }
 
 // ---- Context & Prompt Formatters ---------------------------------------------------------------

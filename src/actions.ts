@@ -20,11 +20,11 @@ import { isGitRunPath, isInside, ownFileOf, realish, type Roots, tilde } from ".
 export type ActionClass = "look" | "local" | "reach" | "send" | "tell" | "own" | "critical" | "setup";
 
 /** Tools that only look. */
-export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "stop_program", "question", "todo", "design", "open_file", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
+export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "peers", "stop_program", "question", "todo", "design", "open_file", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
 /** The tools that write on a board (src/boards.ts). */
 const BOARD_WRITES = ["board_post", "board_claim", "board_done", "board_answer"];
 /** Tools that change pine's setup or ask for access. Each asks the owner where it matters, so the gate does not ask again. */
-export const SETUP_TOOLS = ["request_access", "add_mcp_server", "remove_mcp_server", "add_source", "remove_source", "add_source_type", "remove_source_type", "add_extension", "update_extension", "remove_extension", "add_skill", "remove_skill", "add_schedule", "remove_schedule", "create_agent", "update_agent", "rename_agent", "remove_agent", "set_setting", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "set_conversation", "remove_conversation", "rename_group", "remove_group", "clean_workspace", "cleanup", "set_notifications"];
+export const SETUP_TOOLS = ["request_access", "add_mcp_server", "remove_mcp_server", "add_source", "remove_source", "add_source_type", "remove_source_type", "add_extension", "update_extension", "remove_extension", "add_skill", "remove_skill", "add_schedule", "remove_schedule", "create_agent", "update_agent", "rename_agent", "remove_agent", "set_setting", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "set_conversation", "remove_conversation", "clean_workspace", "cleanup", "set_notifications"];
 
 /**
  * Files and folders in the owner's home that make other programs run, or that are the keys to
@@ -349,6 +349,8 @@ export interface ActionContext {
 	sends: boolean;
 	/** For the send tool: whether the source it names reaches the owner and nobody else (`toOwner` of its type). */
 	toOwner?: boolean;
+	/** For the delegate tool targeting `<agent>@<peer>`: the peer's configured trust ("owner" or "untrusted"). */
+	peerTrust?: "owner" | "untrusted";
 	/** Whether this conversation has handled outside content. */
 	tainted?: boolean;
 	/** Whether an address is one the agent can read anyway. */
@@ -379,7 +381,7 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 		const mutates =
 			input &&
 			typeof input === "object" &&
-			["conversationDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "idleDays", "trashDays", "receivedDays", "designDays", "tidy", "sweep", "unsweep", "protect", "unprotect", "now", "remove", "review"].some(
+			["conversationDays", "archiveDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "idleDays", "trashDays", "receivedDays", "designDays", "tidy", "sweep", "unsweep", "protect", "unprotect", "now", "remove", "review"].some(
 				(k) => input[k] !== undefined && input[k] !== "",
 			);
 		return { cls: mutates ? "setup" : "look" };
@@ -425,8 +427,13 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 		const mine = [ctx.roots.workspace, ctx.roots.sandboxHome, ...(ctx.roots.folder ? [ctx.roots.folder] : [])];
 		return { cls: mine.some((r) => isInside(r, p)) ? "local" : "reach" };
 	}
-	// Delegating to another agent or messaging/starting another conversation stays inside pine's own trust boundary.
-	if (tool === "delegate") return { cls: "local", note: "hands a task to another agent" };
+	// Delegating to a local agent stays inside pine's trust boundary; delegating to a remote peer
+	// is classified by that peer's trust ("owner" -> tell, "untrusted" -> send).
+	if (tool === "delegate") {
+		if (ctx.peerTrust === "untrusted") return { cls: "send", note: "hands a task to an agent on a sandboxed peer" };
+		if (ctx.peerTrust === "owner") return { cls: "tell", note: "hands a task to an agent on an owner-trusted peer" };
+		return { cls: "local", note: "hands a task to another agent" };
+	}
 	if (tool === "ask_conversation") return { cls: "local", note: "messages another conversation" };
 	if (tool === "start_conversation") return { cls: "local", note: "starts a new conversation and sends it a message" };
 	if (tool === "send") return ctx.toOwner ? { cls: "tell", note: "a message to the owner, through a source that reaches nobody else" } : { cls: "send", note: "sends a message through an event source" };

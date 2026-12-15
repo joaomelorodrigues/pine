@@ -561,6 +561,15 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 	for (const key of store.kv.keys("source:")) if (key.slice("source:".length).split(":")[0].endsWith(`@${id}`)) store.kv.forget(key);
 	const pinned = store.kv.get<string[]>("conversations:pinned");
 	if (Array.isArray(pinned) && pinned.some((x) => x.startsWith(`${id}:`))) store.kv.set("conversations:pinned", pinned.filter((x) => !x.startsWith(`${id}:`)));
+	const zones = store.kv.get<Array<{ id: string; name: string; onlyHere: boolean; members: string[] }>>("conversations:zones");
+	if (Array.isArray(zones) && zones.some((z) => Array.isArray(z?.members) && z.members.some((x) => x.startsWith(`${id}:`)))) {
+		store.kv.set("conversations:zones", zones.map((z) => (Array.isArray(z?.members) ? { ...z, members: z.members.filter((x) => !x.startsWith(`${id}:`)) } : z)));
+	}
+	const archived = store.kv.get<Record<string, number>>("conversations:archived");
+	if (archived && typeof archived === "object" && Object.keys(archived).some((k) => k.startsWith(`${id}:`))) {
+		const kept = Object.fromEntries(Object.entries(archived).filter(([k]) => !k.startsWith(`${id}:`)));
+		store.kv.set("conversations:archived", Object.keys(kept).length ? kept : null);
+	}
 	const ui = store.kv.get<{ tabs?: Array<{ agent: string }> }>("ui:tabs");
 	if (ui && Array.isArray(ui.tabs) && ui.tabs.some((t) => t.agent === id)) store.kv.set("ui:tabs", { ...ui, tabs: ui.tabs.filter((t) => t.agent !== id) });
 	store.tasks.forgetAgent(id);
@@ -616,8 +625,8 @@ export function checkAgentId(cfg: PineConfig, id: string): void {
 }
 
 /** The prefixes of what pine stores per conversation as "<prefix>:<agent>:<conversation>". */
-const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "group", "worktree", "nudge", "nudge-dismiss", "todos", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "bookmarks", "name", "model", "thinking", "mode", "chrome", "refgrant"];
-const AGENT_KEYS = [introducedKey, (id: string) => `groups:${id}`, (id: string) => `verdict:${id}`];
+const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "worktree", "nudge", "nudge-dismiss", "todos", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "bookmarks", "name", "model", "thinking", "mode", "chrome", "refgrant"];
+const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`, (id: string) => `last-folder:${id}`];
 
 /** The offline CLI has no live slot book. Apply the same eviction rules to the saved one. */
 function forgetSlots(kv: Kv, id: string): void {
@@ -757,6 +766,14 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	forgetSlots(kv, from);
 	const pinned = kv.get<string[]>("conversations:pinned");
 	if (Array.isArray(pinned) && pinned.some((x) => x.startsWith(`${from}:`))) kv.set("conversations:pinned", pinned.map((x) => (x.startsWith(`${from}:`) ? `${to}${x.slice(from.length)}` : x)));
+	const zones = kv.get<Array<{ id: string; name: string; onlyHere: boolean; members: string[] }>>("conversations:zones");
+	if (Array.isArray(zones) && zones.some((z) => Array.isArray(z?.members) && z.members.some((x) => x.startsWith(`${from}:`)))) {
+		kv.set("conversations:zones", zones.map((z) => (Array.isArray(z?.members) ? { ...z, members: z.members.map((x) => (x.startsWith(`${from}:`) ? `${to}${x.slice(from.length)}` : x)) } : z)));
+	}
+	const archived = kv.get<Record<string, number>>("conversations:archived");
+	if (archived && typeof archived === "object" && Object.keys(archived).some((k) => k.startsWith(`${from}:`))) {
+		kv.set("conversations:archived", Object.fromEntries(Object.entries(archived).map(([k, v]) => [k.startsWith(`${from}:`) ? `${to}${k.slice(from.length)}` : k, v])));
+	}
 	const ui = kv.get<{ tabs?: Array<{ agent: string }> }>("ui:tabs");
 	if (ui && Array.isArray(ui.tabs) && ui.tabs.some((t) => t.agent === from)) kv.set("ui:tabs", { ...ui, tabs: ui.tabs.map((t) => (t.agent === from ? { ...t, agent: to } : t)) });
 	store.tasks.renameAgent(from, to);
@@ -1168,6 +1185,7 @@ interface Setting {
 /** What each of an agent's cleanup settings is called, in the settings list and in a change to an agent. */
 export const CLEANUP_TITLES: Record<(typeof CLEANUP_KEYS)[number], string> = {
 	conversationDays: "Delete unused conversations",
+	archiveDays: "Delete archived conversations",
 	ephemeralDays: "Trash ephemeral sessions after",
 	runDays: "Keep sub-agent history",
 	scratchDays: "Delete temp files",
@@ -1180,14 +1198,14 @@ export const CLEANUP_TITLES: Record<(typeof CLEANUP_KEYS)[number], string> = {
 /** How a value of each reads, with its unit, and what 0 means. */
 export const cleanupValue = (k: (typeof CLEANUP_KEYS)[number], v: number): string =>
 	v === 0
-		? ({ conversationDays: "0 (keep forever)", ephemeralDays: "0 (never move to trash)", runDays: "0 (keep as long as the conversation)", scratchDays: "0 (keep forever)", cacheMb: "0 (no limit)", trashDays: "0 (delete immediately)", idleDays: "0 (no wait)", receivedDays: "0 (keep forever)", designDays: "0 (keep forever)" } as const)[k]
+		? ({ conversationDays: "0 (keep forever)", archiveDays: "0 (keep forever)", ephemeralDays: "0 (never move to trash)", runDays: "0 (keep as long as the conversation)", scratchDays: "0 (keep forever)", cacheMb: "0 (no limit)", trashDays: "0 (delete immediately)", idleDays: "0 (no wait)", receivedDays: "0 (keep forever)", designDays: "0 (keep forever)" } as const)[k]
 		: k === "cacheMb"
 			? `${v} MB`
 			: `${v} ${v === 1 ? "day" : "days"}`;
 /** What each way of tidying a workspace means, in a few words. */
 export const TIDY_TEXT: Record<Tidy, string> = { auto: "automatic (no confirmation; only files the agent released and nothing used for a while)", ask: "ask first (each list needs confirmation)", off: "off (workspace files are never removed)" };
 /** The largest value each takes. */
-export const CLEANUP_MOST: Record<(typeof CLEANUP_KEYS)[number], number> = { conversationDays: 3650, ephemeralDays: 3650, runDays: 3650, scratchDays: 3650, cacheMb: 1_000_000, trashDays: 365, idleDays: 3650, receivedDays: 3650, designDays: 3650 };
+export const CLEANUP_MOST: Record<(typeof CLEANUP_KEYS)[number], number> = { conversationDays: 3650, archiveDays: 3650, ephemeralDays: 3650, runDays: 3650, scratchDays: 3650, cacheMb: 1_000_000, trashDays: 365, idleDays: 3650, receivedDays: 3650, designDays: 3650 };
 
 const ms = (n: number) => (n % 60_000 === 0 ? `${n / 60_000}m` : n % 1000 === 0 ? `${n / 1000}s` : `${n}ms`);
 
@@ -1255,7 +1273,8 @@ export const SETTINGS: Record<string, Setting> = {
 	"limits.maxSubagents": { title: "Sub-agents at a time", about: "Maximum helper sub-agents one conversation can run at the same time, unless an agent sets its own limit. Extra tasks wait for a free slot, and active helpers also count toward the overall concurrent-agents limit.", kind: { from: 1, to: RUN_LIMITS.maxSubagents }, now: (c) => String(c.limits.maxSubagents), live: true },
 	"limits.maxPoolTasks": { title: "Largest batch of sub-agent tasks", about: "Maximum tasks an agent can put into a single batch when splitting up a big job (like checking many files). Sub-agents work through the batch a few tasks at a time.", kind: { from: 1, to: RUN_LIMITS.maxPoolTasks }, now: (c) => String(c.limits.maxPoolTasks), live: true },
 	"limits.maxDownloadMb": { title: "Largest download", about: "Maximum file size an agent is allowed to download, in megabytes.", kind: { from: 1, to: 100_000 }, now: (c) => String(c.limits.maxDownloadMb), live: true },
-	"cleanup.conversationDays": { title: CLEANUP_TITLES.conversationDays, about: "How many days an inactive conversation stays before Pine deletes it. Main conversations, plus any that are pinned, grouped, open in a tab, subscribed to a source, or scheduled, are never deleted automatically. Set to 0 to keep conversations forever. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.conversationDays }, now: (c) => String(c.cleanup.conversationDays), live: true },
+	"cleanup.conversationDays": { title: CLEANUP_TITLES.conversationDays, about: "How many days an inactive conversation stays before Pine deletes it. Main conversations, plus any that are pinned, in a zone, open in a tab, subscribed to a source, or scheduled, are never deleted automatically. Set to 0 to keep conversations forever. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.conversationDays }, now: (c) => String(c.cleanup.conversationDays), live: true },
+	"cleanup.archiveDays": { title: CLEANUP_TITLES.archiveDays, about: "How many days a conversation stays in the Archive zone before Pine deletes it automatically. Set to 0 to keep archived conversations forever. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.archiveDays }, now: (c) => String(c.cleanup.archiveDays), live: true },
 	"cleanup.ephemeralDays": { title: CLEANUP_TITLES.ephemeralDays, about: "How many days finished ephemeral sessions (_t... one-off runs from fresh event subscriptions, schedules, or routes) stay before moving to Pine's trash. They wait in trash until Empty trash after expires, and can be inspected or put back in Settings > Storage until then. Set to 0 to leave them until the event log expires. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.ephemeralDays }, now: (c) => String(c.cleanup.ephemeralDays), live: true },
 	"cleanup.runDays": { title: CLEANUP_TITLES.runDays, about: "How many days to keep the step-by-step log of a finished sub-agent or delegated task. The final answer always stays in your conversation. Set to 0 to keep the log for as long as the conversation exists. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.runDays }, now: (c) => String(c.cleanup.runDays), live: true },
 	"cleanup.scratchDays": { title: CLEANUP_TITLES.scratchDays, about: "How many days after a file in an agent's temporary folder was last changed before Pine deletes it. Output files from background commands that are still running are kept. Set to 0 to keep temporary files forever. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.scratchDays }, now: (c) => String(c.cleanup.scratchDays), live: true },
@@ -1304,6 +1323,13 @@ export const SETTINGS: Record<string, Setting> = {
 		about: "How much tool activity you see while an agent is working (in the Pine app, terminal, and web client). Once the turn finishes, all tool calls fold into one summary line.\ncompact: shows only the single summary line.\nstandard: shows the summary line plus the last six tool calls.\nextended: shows the summary line plus every tool call.",
 		kind: { one: TOOL_CALLS },
 		now: (c) => c.ui.toolCalls,
+		live: true,
+	},
+	"ui.rememberLastFolder": {
+		title: "Remember last folder per agent",
+		about: "When on (the default), a new conversation with an agent starts in the last folder (or workspace) and checkout mode used with that agent.",
+		kind: "boolean",
+		now: (c) => String(c.ui.rememberLastFolder),
 		live: true,
 	},
 	"providers.hidden": {

@@ -13,6 +13,7 @@ import {
 	FoldedQuestionBar,
 	QuestionCard,
 	QuestionsCard,
+	useHostedCard,
 } from "@/components/question-card";
 import { ScrollContent } from "@/components/scroll-content";
 import { Badge } from "@/components/ui/badge";
@@ -23,7 +24,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Approval, AskedQuestion } from "./api.ts";
-import { ApprovalInlineContent, type ApprovalDecisionHandler, keyboardFree } from "./ApprovalDialog.tsx";
+import { APPROVAL_HOSTED, ApprovalInlineContent, type ApprovalDecisionHandler, keyboardFree } from "./ApprovalDialog.tsx";
 import { approvalHeadline, resolveApprovalDetails } from "./approval-view.ts";
 import { type ComposerDockItem, type Tab, store, useModel } from "./model.ts";
 import { questionAnswerSummary, questionNumbers } from "./questions.ts";
@@ -165,6 +166,8 @@ export function ComposerRailView({
 	onSendQuestions?: (text: string) => void;
 }) {
 	const list = useRef<HTMLDivElement>(null);
+	const hasBlockingApproval = items.some((i) => i.kind === "approval" || i.kind === "token");
+	useHostedCard(hasBlockingApproval && (folded || (items.length > 1 && !expandedId)) ? APPROVAL_HOSTED : undefined);
 	// Reveal a newly expanded request without moving the transcript or taking focus from its fields.
 	useLayoutEffect(() => {
 		const rail = list.current?.closest<HTMLElement>("[data-slot=scroll-area-viewport]");
@@ -328,7 +331,7 @@ export function ComposerRailView({
 						<FoldButton label={isToken ? "Hide secret input" : "Hide approval"} onClick={() => onFold(true)} />
 					</div>
 					<Separator />
-					<ApprovalInlineContent key={req.id} req={req} shortcuts={isActive} onDecide={onDecide} />
+					<ApprovalInlineContent key={req.id} req={req} autoFocus={isActive} onDecide={onDecide} />
 				</Card>
 			);
 		}
@@ -476,7 +479,7 @@ export function ComposerRailView({
 											</ScrollContent>
 										</ScrollArea>
 									) : req ? (
-										<ApprovalInlineContent key={req.id} req={req} shortcuts={isActive} onDecide={onDecide} />
+										<ApprovalInlineContent key={req.id} req={req} autoFocus={isActive} onDecide={onDecide} />
 									) : null}
 								</>
 							) : null}

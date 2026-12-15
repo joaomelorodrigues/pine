@@ -43,7 +43,7 @@ export const DECLARED_SERVERS = ["web"];
  * was two calls of one tool, and a model sends two calls of one tool in two answers about half the
  * time; as two tools it sends them in one, as it does when every tool is declared by itself.
  */
-const LISTS = ["sources", "schedules", "mcp_servers", "skills", "models", "agents", "settings", "routes", "conversations", "boards", "extensions", "storage"];
+const LISTS = ["sources", "schedules", "mcp_servers", "skills", "models", "agents", "peers", "settings", "routes", "conversations", "boards", "extensions", "storage"];
 
 const GROUPS: Array<[id: string, name: string, about: string, tools: string[]]> = [
 	["lists", "pine_list", "What there is: the lists of what you have and of what pine has. Use it when your owner asks what you are watching, what is scheduled, which servers, skills, models, agents or conversations there are, how pine is set up, or how much disk space it uses", LISTS],
@@ -74,8 +74,8 @@ const GROUPS: Array<[id: string, name: string, about: string, tools: string[]]> 
 	[
 		"conversations",
 		"pine_conversations",
-		"Other conversations — yours and those of agents you may hand work to (for the main agent, all agents): read what was said, start a new persistent conversation with its first message, send a message to an existing conversation and get its answer back, or (main agent) manage tabs, pins, renames, groups and removals. Which there are, pine_list says (conversations).",
-		["read_conversation", "start_conversation", "ask_conversation", "set_conversation", "remove_conversation", "rename_group", "remove_group"],
+		"Other conversations — yours and those of agents you may hand work to (for the main agent, all agents): read what was said, start a new persistent conversation with its first message, send a message to an existing conversation and get its answer back, or (main agent) manage tabs, pins, renames and removals. Which there are, pine_list says (conversations).",
+		["read_conversation", "start_conversation", "ask_conversation", "set_conversation", "remove_conversation"],
 	],
 ];
 
@@ -120,13 +120,14 @@ const BRIEF: Record<string, string> = {
 	add_skill: 'with "name", "description" and "instructions": write down how something is done, so that you can do it again without being told ("remember how to do this"); the same name replaces it. pine keeps it and it stays exactly as written: right for most skills. Or with "folder" alone: make a folder in your workspace a skill folder, where every SKILL.md is a skill that you edit yourself as a file; for knowledge that grows and is corrected, only as safe as your workspace, and your owner confirms. A fact belongs into MEMORY.md instead',
 	remove_skill: 'with "name": remove a skill that pine keeps (to change one: add it again under the same name). With "folder": stop using a skill folder; its files stay',
 	agents: "pine's agents: what each is for, the model, mode, reach and what each has; with \"id\", one agent in full with the instructions",
+	peers: "paired Pine instances (peers): online status, trust level, transport, exposed local agents, and remote agents reachable as <agent>@<peer>",
 	create_agent: "create a new agent when your owner asks for one: it has a separate job, workspace and instructions, and exists at once. Never for sub-agents: those are copies of an agent for one task, started with subagent, and are not created. The job goes into the agent's instructions and belongs to that agent from then on: do not start on it yourself",
 	update_agent: "change an agent when your owner asks: color, scroll, notifications (notify), instructions (the first paragraph is what the agent is for), model, reasoning, mode, tools, whom it may hand work to, reach, whether it waits for its sub-agents. Give only what changes. What pine deletes for an agent is cleanup with \"agent\"",
 	rename_agent: "give an agent another id when your owner asks; everything that names it follows",
 	remove_agent: "remove an agent for good, with everything it has and the agent's folders",
 	workspace_files: 'what lies in an agent\'s workspace, by name, with sizes, ages and what pine knows of each: the first step of tidying one. With "ask": true the agent itself first says what it still needs and what can go. Its result counts as outside content',
 	clean_workspace: "take files out of an agent's workspace: names exactly as workspace_files lists them, and only what the agent said can go. By your owner's setting for that agent nobody is asked (then only what the agent released and nothing used for a while goes), or your owner confirms. They wait in pine's trash before they are deleted. dry only shows what would go",
-	cleanup: 'your cleanup: with nothing, what holds; days (conversationDays, ephemeralDays, runDays, scratchDays, cacheMb, idleDays, trashDays, receivedDays, designDays; 0 = never) or "default" for changes; "protect" paths never removed; "now" to clean now; "remove" to trash own workspace files. Keeping longer applies at once; shortening asks your owner. Main agent: "agent" for another agent, "review" for all workspaces ("dry", "days")',
+	cleanup: 'your cleanup: with nothing, what holds; days (conversationDays, archiveDays, ephemeralDays, runDays, scratchDays, cacheMb, idleDays, trashDays, receivedDays, designDays; 0 = never) or "default" for changes; "protect" paths never removed; "now" to clean now; "remove" to trash own workspace files. Keeping longer applies at once; shortening asks your owner. Main agent: "agent" for another agent, "review" for all workspaces ("dry", "days")',
 	release_files: 'say which files in your own workspace you no longer need ("remove") and which you rely on ("keep"), when you are asked to go through your files. It deletes nothing: pine notes it, and tidies a released file away later',
 	set_notifications: "check or toggle your own Pine background/unfocused notifications (OS alerts and terminal bell when you finish, fail, or need input). Omit enabled to check; set false if you are an autonomous/background agent with your own notification channel (Telegram, Slack, email, webhook) or silent event/schedule work; keep true (default) for interactive chats. Does not silence unread dots, dialogs, or external channels",
 	storage: "how much disk space pine uses and where, per agent, with what pine removes by itself and after how long; and worktrees nobody works in",
@@ -158,13 +159,11 @@ const BRIEF: Record<string, string> = {
 	state_get: "read shared state (facts agents and devices keep)",
 	state_set: "store a fact in shared state",
 	events: "read recent events from pine's event log (optional topic wildcard, after id, trace id, limit up to 200); untrusted events mark your conversation as having read outside content",
-	conversations: "the conversations you can reach (yours and agents you may hand work to; for main, every agent): which are pinned, in a group, open in a tab or working, their folder/worktree, and when each was last used; and each agent's groups",
+	conversations: "the conversations you can reach (yours and agents you may hand work to; for main, every agent): which are pinned, in a zone, archived, open in a tab or working, their folder/worktree, and when each was last used",
 	read_conversation: "what was said in a conversation, the newest last; of tools only which were used, not what they returned. One that has read outside content marks yours too",
 	start_conversation: "start a new persistent conversation (yours or an agent you may hand work to) with its first message and get its answer back; fails if that name already exists (use ask_conversation for existing ones, subagent for throwaway copies, delegate for one-off tasks to another agent). Does not open a tab",
 	ask_conversation: "send a message to an existing conversation (another of yours or of an agent you may hand work to) so it runs there with its own history and folder and brings its answer back; use start_conversation to start a new one, read_conversation to only peek, delegate for a fresh one-off task to another agent",
-	set_conversation: "pin a conversation or take the pin off, open or close the tab on your owner's screen, rename it, put it into a group or take it out; give only what changes. A new name with tab: true opens an empty tab for your owner (use start_conversation to start a conversation with a message)",
-	rename_group: "give a group of conversations another name; the conversations stay in it",
-	remove_group: "remove a group and every conversation in it for good; your owner confirms. A main conversation in it stays",
+	set_conversation: "pin a conversation or take the pin off, open or close the tab on your owner's screen, or rename it; give only what changes. A new name with tab: true opens an empty tab for your owner (use start_conversation to start a conversation with a message)",
 	remove_conversation: "remove a conversation for good, with its conversation-scoped setup; your owner confirms outside bypass. Cannot remove the conversation you are currently in",
 };
 
@@ -300,11 +299,6 @@ const ARG_HINT: Record<string, string> = {
 	"read_conversation.last": "how many, from the end; default 10",
 	"read_conversation.before": "a number: what stands before it",
 	"set_conversation.tab": "true opens it, false closes it",
-	"set_conversation.group": "a group's name, made if new; \"\" takes it out",
-	"rename_group.name": "the group's name",
-	"rename_group.agent": "whose it is; leave out for your own",
-	"remove_group.name": "the group's name",
-	"remove_group.agent": "whose it is; leave out for your own",
 	"board_read.board": "a board's name; leave out for this conversation's",
 	"board_post.board": "a board's name; leave out for this conversation's",
 	"board_claim.board": "a board's name; leave out for this conversation's",

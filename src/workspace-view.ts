@@ -226,7 +226,7 @@ export async function branchBase(dir: string, base: string, from: string): Promi
 	let ref = "HEAD";
 	const named =
 		base && !base.startsWith("-") && !base.includes("..") && !base.includes("@{")
-			? [`refs/heads/${base}`, `${base}@{upstream}`, `refs/remotes/origin/${base}`]
+			? [`refs/heads/${base}`, `${base}@{upstream}`, `refs/remotes/origin/${base}`, `refs/remotes/${base}`]
 			: [];
 	const heads = await git(dir, ["for-each-ref", "--format=%(refname)", "refs/remotes/*/HEAD"]);
 	const defaults = heads.code === 0 ? heads.out.split("\n").filter((line) => /^refs\/remotes\/[^/]+\/HEAD$/.test(line)) : [];

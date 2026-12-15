@@ -2,7 +2,7 @@
 // the web bridge at the top by message (protocol.ts), which holds the SSH connection and the
 // daemon's token; the page holds neither. What only the desktop app can do refuses or does
 // nothing here, as the preview's stand-in does (desktop/src/preview-bridge.ts), without asking.
-import type { AppState, PageBridge } from "../../desktop/src/bridge.ts";
+import type { AppState, OutgoingShare, PageBridge, ShareOutcome } from "../../desktop/src/bridge.ts";
 import type { Ask, BridgeEvent, MessageSource, Method, Target } from "./protocol.ts";
 
 /** Where the page's media addresses start: they are never loaded as they are, but handed to `media` (page-media.ts). */
@@ -95,6 +95,7 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 		openApp: () => ask("openApp"),
 		saveText: (name: string, text: string) => ask("saveText", name, text),
 		download: (url: string, body: unknown, suggestedName?: string) => ask("download", url, body, suggestedName),
+		share: (item: OutgoingShare) => ask<ShareOutcome>("share", item),
 		// What only the desktop app has, refused or done nothing.
 		reveal: async () => {},
 		notify: async () => {},

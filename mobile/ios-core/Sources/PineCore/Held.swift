@@ -114,10 +114,8 @@ public final class HeldRemote: @unchecked Sendable {
 			throw RemoteError("failed", "The connection to \(host) was closed.")
 		}
 		let f = followEvents(s, Relay(on) { [weak self] times in
-			// An SSH connection that broke does not come back by waiting: it is made again.
-			// A data channel that ended took its session with it: nothing comes back by waiting there
-			// (that path has no TCP keepalive to say so later), so it is made again at the first loss.
-			guard times == 5 || (s.paired && !s.isOpen) else { return false }
+			// An SSH connection or data channel that broke does not come back by waiting: it is made again.
+			guard times == 5 || !s.isOpen else { return false }
 			Task.detached { await self?.again(s) }
 			return true
 		}, retry: retry, batch: batch)

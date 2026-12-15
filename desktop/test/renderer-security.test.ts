@@ -10,6 +10,7 @@ import path from "node:path";
 import { test } from "node:test";
 import rehypeSanitize from "rehype-sanitize";
 import { DESIGN_CSP, pageCsp, pagePermits, VIEW_CSP } from "../electron/daemon.ts";
+import { cleanShareFileName, isShareUrl, MAX_SHARE_FILE_BYTES, MAX_SHARE_FILES, validateSharePayload } from "../electron/share.ts";
 import { MERMAID_SECURITY_CONFIG, prepareMermaidSource, sanitizeMermaidSvg } from "../src/lib/mermaid-safe.ts";
 import { CLEAN } from "../src/markdown-clean.ts";
 
@@ -105,6 +106,18 @@ test("CSP and Electron webPreferences isolate renderer and sandbox view frames",
 	assert.match(design, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "design iframe must be sandboxed with allow-scripts only");
 	assert.doesNotMatch(design, /sandbox="[^"]*allow-same-origin/, "design iframe must never allow-same-origin");
 	assert.doesNotMatch(design, /<iframe[\s\S]*?src="design\.html"[\s\S]*?allow=/, "design iframe must not delegate browser features");
+
+	const designChip = fs.readFileSync(path.join(root, "src/components/design-chip.tsx"), "utf8");
+	assert.match(designChip, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "design chip preview iframe must be sandboxed with allow-scripts only");
+	assert.doesNotMatch(designChip, /sandbox="[^"]*allow-same-origin/, "design chip preview iframe must never allow-same-origin");
+	assert.doesNotMatch(designChip, /<iframe[\s\S]*?src="design\.html"[\s\S]*?allow=/, "design chip preview iframe must not delegate browser features");
+
+	const viteConfig = fs.readFileSync(path.join(root, "vite.config.ts"), "utf8");
+	assert.match(viteConfig, /<meta http-equiv="Content-Security-Policy" content="\$\{DESIGN_CSP\}"/, "built design.html embeds DESIGN_CSP");
+	const mobileVite = fs.readFileSync(path.join(root, "../mobile/vite.config.ts"), "utf8");
+	assert.match(mobileVite, /frame:\s*\[\`\$\{ORIGINS\[platform\]\.app\}\/design\.html\`\]/, "mobile CSP allows only its own origin's design.html");
+	const webVite = fs.readFileSync(path.join(root, "../web/vite.config.ts"), "utf8");
+	assert.match(webVite, /pageCsp\(\{\s*media:\s*\[\],\s*frame:\s*\["'self'"\]\s*\}\)/, "web CSP restricts frames to 'self'");
 });
 
 test("pagePermits allows only clipboard-sanitized-write and user-initiated fullscreen for the app main frame", () => {
@@ -146,4 +159,43 @@ test("MermaidBlock renders sanitized inert SVG images with strict Mermaid config
 	const cleanSvg = sanitizeMermaidSvg('<svg viewBox="0 0 10 10"><script>alert(1)</script><a href="https://evil.example"><text onclick="x()">ok</text></a></svg>');
 	assert.ok(cleanSvg);
 	assert.doesNotMatch(cleanSvg, /<script|evil\.example|onclick/i);
+});
+
+test("outbound share payload validation enforces http(s) URLs, safe filenames, and file/size caps", () => {
+	assert.equal(isShareUrl("https://example.com/path?q=1"), true);
+	assert.equal(isShareUrl("http://example.com"), true);
+	for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi", "ftp://example.com/a", "not a url"]) {
+		assert.equal(isShareUrl(bad), false, `must refuse non-http(s) share URL: ${bad}`);
+	}
+
+	assert.equal(cleanShareFileName("../../etc/passwd"), "passwd");
+	assert.equal(cleanShareFileName("a/b\\c\0?.png"), "c_.png");
+	assert.equal(cleanShareFileName("..."), "shared-file");
+
+	assert.throws(() => validateSharePayload({}), /Nothing to share/);
+	assert.throws(() => validateSharePayload({ url: "javascript:alert(1)" }), /Only http or https/);
+	assert.throws(() => validateSharePayload({ filePaths: ["/tmp/a"] }, { allowFilePaths: false }), /cannot be shared/);
+	assert.throws(() => validateSharePayload({ filePaths: ["bad\0path"] }, { allowFilePaths: true }), /Invalid file path/);
+	assert.throws(
+		() => validateSharePayload({ files: Array.from({ length: MAX_SHARE_FILES + 1 }, (_, i) => ({ name: `f${i}.txt`, mime: "text/plain", data: new Uint8Array([1]) })) }),
+		/At most/,
+	);
+	assert.throws(
+		() => validateSharePayload({ files: [{ name: "big.bin", mime: "application/octet-stream", data: new Uint8Array(MAX_SHARE_FILE_BYTES + 1) }] }),
+		/limit/,
+	);
+	assert.throws(
+		() => validateSharePayload({ download: { url: "/agents/main/message", name: "x.txt" } }),
+		/Not an allowed download endpoint/,
+	);
+
+	const clean = validateSharePayload({
+		title: "  Note  ",
+		text: "Hello",
+		url: "https://example.com",
+		files: [{ name: "../dir/shot.png", mime: "", data: new Uint8Array([1, 2, 3]) }],
+	});
+	assert.equal(clean.title, "Note");
+	assert.equal(clean.files?.[0]?.name, "shot.png");
+	assert.equal(clean.files?.[0]?.mime, "image/png");
 });

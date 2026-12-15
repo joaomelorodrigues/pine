@@ -7,8 +7,9 @@ import { api } from "./api.ts";
 import { bridge, MEDIA_BASE } from "./bridge.ts";
 import { attach } from "./Composer.tsx";
 import { SHOW_IN } from "./FileActions.tsx";
-import { copyImagePng, imageToPng, mediaPathOf } from "./image-copy.ts";
+import { copyImagePng, copyPngBlob, imageToPng, mediaPathOf } from "./image-copy.ts";
 import { store, type Tab } from "./model.ts";
+import { canShareFiles, shareBlob, shareBlobs, shareMedia } from "./share.ts";
 
 export type MediaMenuKind = "image" | "video" | "audio";
 
@@ -18,6 +19,7 @@ export async function mediaMenu(kind: MediaMenuKind, src: string, element?: HTML
 	const items: MenuEntry[] = [];
 	if (kind === "image") items.push({ id: "copy", label: "Copy Image" });
 	else if (file && bridge.copyFile) items.push({ id: "copy-file", label: kind === "video" ? "Copy Video" : "Copy Audio" });
+	if (canShareFiles()) items.push({ id: "share", label: "Share…" });
 	if (file) items.push({ id: "reveal", label: SHOW_IN[store.platform] ?? SHOW_IN.darwin });
 	if (!items.length) return;
 	const picked = await contextMenu(items);
@@ -40,6 +42,8 @@ export async function mediaMenu(kind: MediaMenuKind, src: string, element?: HTML
 		} catch {
 			store.flash(kind === "video" ? "Could not copy the video." : "Could not copy the audio.", "warn");
 		}
+	} else if (picked === "share") {
+		await shareMedia(kind, src);
 	} else if (picked === "reveal" && file) {
 		void bridge.reveal(file);
 	}
@@ -49,7 +53,7 @@ export const onMediaContextMenu =
 	(kind: MediaMenuKind, src: string) =>
 	(e: React.MouseEvent<HTMLElement>) => {
 		const canReveal = store.local && !store.remote && Boolean(mediaPathOf(src, MEDIA_BASE));
-		if (kind !== "image" && !canReveal) return;
+		if (kind !== "image" && !canReveal && !canShareFiles()) return;
 		e.preventDefault();
 		e.stopPropagation();
 		void mediaMenu(kind, src, e.currentTarget instanceof HTMLImageElement ? e.currentTarget : undefined);
@@ -75,19 +79,23 @@ export function lightboxActions(src: string, where?: { agent: string; session?: 
 			: undefined,
 		onCopy: async (blob: Blob) => {
 			try {
-				if (bridge.copyImage) {
-					await bridge.copyImage(new Uint8Array(await blob.arrayBuffer()));
-				} else if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-					await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-				} else {
-					throw new Error("clipboard image write is not supported");
-				}
+				await copyPngBlob(blob, bridge.copyImage);
 				store.flash("Copied the image.");
 			} catch {
 				store.flash("Could not copy the image.", "warn");
 				throw new Error("copy failed");
 			}
 		},
+		onShare: canShareFiles()
+			? async (blob: Blob, name: string, anchor?: { x: number; y: number; width: number; height: number }) => {
+					await shareBlob(blob, name, { anchor });
+				}
+			: undefined,
+		onShareMany: canShareFiles()
+			? async (files: Array<{ blob: Blob; name: string }>, anchor?: { x: number; y: number; width: number; height: number }) => {
+					await shareBlobs(files, { anchor });
+				}
+			: undefined,
 		onAttach: target
 			? async (file: File) => {
 					const tab = chatTabFor(where) ?? target;

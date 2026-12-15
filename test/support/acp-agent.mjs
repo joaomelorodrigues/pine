@@ -127,9 +127,11 @@ async function turn(sess, params) {
 					// What Antigravity does before it calls a tool of an MCP server: asks, under "<server>_<tool>" (1.5.2) or the
 					// title it gives (`asks: "Run mcp_pine_manual"`, 1.5.25).
 					const named = typeof c.asks === "string" ? c.asks : `pine_${c.call}`;
-					update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: c.asks ? named : `mcp ${c.call}`, kind: "other", status: "pending" });
+					const kind = c.kind ?? "other";
+					const extra = { ...(c.name ? { name: c.name } : {}), ...(c.rawInput !== undefined ? { rawInput: c.rawInput } : {}) };
+					update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: c.asks ? named : `mcp ${c.call}`, kind, status: "pending", ...extra });
 					if (c.asks) {
-						const answer = await request("session/request_permission", { sessionId: sess.id, toolCall: { toolCallId: callId, title: named, kind: "other" }, options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }] });
+						const answer = await request("session/request_permission", { sessionId: sess.id, toolCall: { toolCallId: callId, title: named, kind, ...extra }, options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }] });
 						record({ kind: "permission", outcome: answer });
 						if (answer?.outcome?.optionId !== "yes") {
 							update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "failed" });
@@ -151,15 +153,17 @@ async function turn(sess, params) {
 		}
 		if (step.native) {
 			const callId = step.native.id ?? `native-${next++}`;
-			update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: step.native.title, kind: step.native.kind, status: step.native.startStatus ?? "in_progress" });
+			const extra = { ...(step.native.name ? { name: step.native.name } : {}), ...(step.native.rawInput !== undefined ? { rawInput: step.native.rawInput } : {}) };
+			update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: step.native.title, kind: step.native.kind, status: step.native.startStatus ?? "in_progress", ...extra });
 			update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: step.native.status ?? "completed" });
 		}
 		if (step.ask) {
 			const callId = step.ask.id ?? `ask-${next++}`;
-			if (step.ask.fail || step.ask.complete || step.ask.announce) update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: step.ask.title, kind: step.ask.kind, status: "pending" });
+			const extra = { ...(step.ask.name ? { name: step.ask.name } : {}), ...(step.ask.rawInput !== undefined ? { rawInput: step.ask.rawInput } : {}) };
+			if (step.ask.fail || step.ask.complete || step.ask.announce) update(sess.id, { sessionUpdate: "tool_call", toolCallId: callId, title: step.ask.title, kind: step.ask.kind, status: "pending", ...extra });
 			const outcome = await request("session/request_permission", {
 				sessionId: sess.id,
-				toolCall: { toolCallId: callId, title: step.ask.title, kind: step.ask.kind },
+				toolCall: { toolCallId: callId, title: step.ask.title, kind: step.ask.kind, ...extra },
 				options: [
 					{ optionId: "yes", name: "Allow", kind: "allow_once" },
 					{ optionId: "always", name: "Always", kind: "allow_always" },
@@ -236,7 +240,8 @@ async function handle(msg) {
 			if (http && p.mcpServers?.[0]?.url) {
 				try {
 					const r = await mcp(sessions.get(id), "tools/list", {});
-					record({ kind: "early", ok: true, names: r.tools.map((t) => t.name) });
+					const eager = r.tools.filter((t) => t._meta?.["antigravity/alwaysLoad"] === true);
+					record({ kind: "early", ok: true, names: r.tools.map((t) => t.name), eager: eager.map((t) => t.name), eagerBytes: eager.reduce((n, t) => n + Buffer.byteLength(JSON.stringify(t), "utf8"), 0) });
 				} catch (e) {
 					record({ kind: "early", ok: false, error: e.message });
 				}
@@ -255,7 +260,8 @@ async function handle(msg) {
 			if (http && p.mcpServers?.[0]?.url) {
 				try {
 					const r = await mcp(sessions.get(p.sessionId), "tools/list", {});
-					record({ kind: "early", phase: "resume", ok: true, names: r.tools.map((t) => t.name) });
+					const eager = r.tools.filter((t) => t._meta?.["antigravity/alwaysLoad"] === true);
+					record({ kind: "early", phase: "resume", ok: true, names: r.tools.map((t) => t.name), eager: eager.map((t) => t.name), eagerBytes: eager.reduce((n, t) => n + Buffer.byteLength(JSON.stringify(t), "utf8"), 0) });
 				} catch (e) {
 					record({ kind: "early", phase: "resume", ok: false, error: e.message });
 				}

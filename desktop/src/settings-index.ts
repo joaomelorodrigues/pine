@@ -51,15 +51,14 @@ export const LABELS: Record<string, string> = {
 	general: "General",
 	safety: "Safety & Limits",
 	storage: "Storage",
-	environments: "Environments",
-	access: "Browser access",
+	pair: "Pair",
 };
 
 /** The sidebar navigation, grouped from everyday essentials to system/connection settings. */
 export const NAV_GROUPS: Array<{ id: string; label: string; sections: Array<keyof typeof LABELS> }> = [
 	{ id: "core", label: "Core", sections: ["models", "agents"] },
 	{ id: "capabilities", label: "Capabilities", sections: ["mcp", "skills", "extensions", "events"] },
-	{ id: "system", label: "System", sections: ["general", "safety", "storage", "environments", "access"] },
+	{ id: "system", label: "System", sections: ["general", "safety", "storage", "pair"] },
 ];
 
 /** Where each backend setting key lives in the redesigned Settings. */
@@ -75,6 +74,7 @@ export interface SettingPlacement {
 /** Show the same short labels on the page and in search. Keep the daemon's titles as search terms. */
 const SHORT_TITLES: Record<string, string> = {
 	"ui.toolCalls": "Tool calls",
+	"ui.rememberLastFolder": "Remember last folder per agent",
 	"defaults.replySuggestions": "Suggest replies",
 	"defaults.search": "Default search engine",
 	"defaults.browser": "Default browser",
@@ -85,7 +85,7 @@ export function settingTitle(s: Setting): string {
 
 /** Map a backend setting key to the page, sub-tab and card heading that shows it (undefined = handled specially or hidden). */
 export function settingPlace(key: string): SettingPlacement | undefined {
-	if (key === "ui.toolCalls" || key === "defaults.replySuggestions") return { section: "general", tab: "appearance", group: "Appearance" };
+	if (key === "ui.toolCalls" || key === "ui.rememberLastFolder" || key === "defaults.replySuggestions") return { section: "general", tab: "appearance", group: "Appearance" };
 	if ((GENERAL_DEFAULT_KEYS as readonly string[]).includes(key)) return { section: "general", tab: "defaults", group: "Agent defaults" };
 	if (key === "defaults.search") return { section: "mcp", group: "Web search" };
 	if (key === "defaults.browser") return { section: "mcp", group: "Browser" };
@@ -173,14 +173,15 @@ export const PLACES: Static[] = [
 	{ id: "storage-trash", section: "storage", tab: "trash", title: "Trash", about: "Inspect files tidied out of agents' workspaces, put them back, or delete them permanently.", words: "trash bin restore put back delete empty file viewer preview", find: at("storage-trash") },
 	{ id: "storage-cleanup", section: "storage", tab: "cleanup", title: "Automatic cleanup rules", about: "Rules for what old files, designs, logs, and chats pine deletes automatically.", words: "cleanup tidy retention days cache trash temp logs events worktree designs", find: at("storage-cleanup") },
 
-	// Environments & Browser access
-	{ id: "add-machine", section: "environments", title: "Add a machine", about: "Connect to pine running on another computer over SSH (secure remote login).", words: "ssh remote server host computer", find: at("add-machine") },
-	{ id: "machine-needs", section: "environments", title: "Machine requirements", about: "What a remote computer needs set up before you can connect over SSH.", words: "ssh key authorized_keys setup", find: at("machine-needs") },
-	{ id: "access-computer", section: "access", title: "Browser access on this computer", about: "Let a paired browser or phone reach pine on this computer directly.", words: "remote phone mobile web pair qr", find: at("access-computer"), when: (s) => s.access },
-	{ id: "access-devices", section: "access", title: "Paired devices", about: "Browsers and phones paired with this computer, plus options to add or remove them.", words: "phone browser pair qr code remove", find: at("access-devices"), when: (s) => s.access },
-	{ id: "access-service", section: "access", path: ["Advanced"], title: "Service address", about: "The web address browsers use to find this computer when connecting.", words: "meeting service worker url web client", find: "[data-setting=access-service]", when: (s) => s.access },
-	{ id: "access-relay", section: "access", path: ["Advanced"], title: "Relay server (TURN)", about: "A TURN relay server that passes traffic through when a direct connection is blocked.", words: "turn stun nat network mobile", find: "[data-setting=access-relay]", when: (s) => s.access },
-	{ id: "access-test-services", section: "access", path: ["Advanced"], title: "Test services", about: "Allow preview builds of the web client to pair with this computer while testing.", words: "preview pr test sensitive", find: "[data-setting=access-test-services]", when: (s) => s.access },
+	// Pair (single Devices screen + collapsed Advanced)
+	{ id: "peers-list", section: "pair", title: "Devices", about: "Paired computers, phones, browsers, and nearby devices on this network.", words: "peer pair device computer phone browser nearby trust sandbox owner qr code ssh", find: at("peers-list"), when: (s) => s.local },
+	{ id: "peers-this", section: "pair", title: "Visible on this network", about: "Let your other devices find this computer on the same Wi-Fi without a link.", words: "visible network bonjour lan discoverable", find: "[data-setting=peers-this]", when: (s) => s.local },
+	{ id: "access-computer", section: "pair", path: ["Advanced"], title: "Phones & browsers access", about: "Turn remote access for paired phones and browsers on or off, or open Pine at login.", words: "browser access remote phone mobile web pair qr open at login startup", find: "[data-setting=access]", when: (s) => s.access },
+	{ id: "peers-service", section: "pair", path: ["Advanced"], title: "Signaling service", about: "WebRTC meeting service used to connect computers, phones, and browsers.", words: "peers meet signaling webrtc browser access worker url", find: "[data-setting=peers-service]", when: (s) => s.local },
+	{ id: "access-relay", section: "pair", path: ["Advanced"], title: "Relay server (TURN)", about: "A TURN relay server that passes traffic through when a direct connection is blocked.", words: "turn stun nat network mobile browser access", find: "[data-setting=access-relay]", when: (s) => s.access },
+	{ id: "access-test-services", section: "pair", path: ["Advanced"], title: "Test services", about: "Allow preview builds of the web client to pair with this computer while testing.", words: "preview pr test sensitive browser access", find: "[data-setting=access-test-services]", when: (s) => s.access },
+	{ id: "add-machine", section: "pair", path: ["Advanced"], title: "Local Pine home folder", about: "Add a separate Pine home folder on this computer.", words: "environments local home folder machine", find: at("add-machine") },
+	{ id: "machine-needs", section: "pair", path: ["Advanced"], title: "SSH requirements", about: "What a remote computer needs set up before you can connect over SSH.", words: "environments ssh key authorized_keys setup", find: at("machine-needs") },
 ];
 
 /** The fields of an agent's page, found for each agent, with the tab they live on. */
@@ -223,7 +224,7 @@ export interface Lists {
 	sources?: SourceInfo[];
 	schedules?: Schedule[];
 	routes?: Route[];
-	/** The machines of Settings > Environments, with the names this app gives them. */
+	/** The machines of Settings > Pair, with the names this app gives them. */
 	machines?: Array<{ host: string; name: string }>;
 }
 
@@ -248,7 +249,9 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 					? " chrome brave edge built-in browser"
 					: x.key === "defaults.replySuggestions"
 						? " ghost placeholder autocomplete suggestion follow-up tab composer reply"
-						: "";
+						: x.key === "ui.rememberLastFolder"
+							? " folder workspace worktree repo checkout agent default new conversation last"
+							: "";
 		add({
 			id: `setting:${x.key}`,
 			title: settingTitle(x),
@@ -295,7 +298,7 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 	for (const x of lists.sources ?? []) add({ id: `source:${x.scope}:${x.name}`, title: x.name, about: x.description ?? x.type, words: `${x.type} source`, ...home(own(x.scope), "events", "Sources", `source:${x.scope}:${x.name}`, "sources") });
 	for (const x of lists.schedules ?? []) add({ id: `schedule:${x.scope}:${x.name}`, title: x.name, about: x.when, words: `schedule ${x.task ?? ""}`, ...home(own(x.scope), "events", "Schedules", `schedule:${x.scope}:${x.name}`, "schedules") });
 	for (const r of lists.routes ?? []) add({ id: `route:${r.name}`, title: r.name, words: `route ${r.on.join(" ")}`, ...home(r.of, "events", "Routes", `route:${r.name}`, "routes") });
-	for (const m of lists.machines ?? []) add({ id: `machine:${m.host}`, title: m.name, path: [LABELS.environments], about: m.name === m.host ? undefined : m.host, words: `${m.host} machine ssh`, place: { section: "environments", find: attr("environment", m.host) } });
+	for (const m of lists.machines ?? []) add({ id: `machine:${m.host}`, title: m.name, path: [LABELS.pair], about: m.name === m.host ? undefined : m.host, words: `${m.host} machine ssh environment`, place: { section: "pair", find: attr("environment", m.host) } });
 	return out;
 }
 

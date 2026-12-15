@@ -2,11 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, PINE_ROOT, purposeOf, RESERVED_TOPICS, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
+import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, parsePeerTarget, PINE_ROOT, purposeOf, RESERVED_TOPICS, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
 import { checkNewAgent, createAgent } from "./agent-admin.ts";
 import { addRoute, AGENT_TOOLS, type AgentChange, applyAgentChange, applySetting, checkAgentChange, checkAgentId, checkRoute, checkSetting, CLEANUP_TITLES, cleanupValue, clearBrokenMainModel, dropRoute, namedBy, planModelAdd, planModelChange, planModelRemove, routesText, SETTINGS, settingsText, settleModel } from "./admin.ts";
 import { type AgentManager, type Live, parseSessionKey, type Profile, type ReviewEntry, reviewTask, subtaskReport, THINKING_LEVELS } from "./agents.ts";
-import { HAND_BYTES, HAND_FILES, HAND_TOTAL, handedText, handList, placeFiles } from "./handover.ts";
+import { HAND_BYTES, HAND_FILES, HAND_TOTAL, type HandedFile, handedText, handList, placeFiles } from "./handover.ts";
 import { taskState, type Worktree, worktreeName } from "./worktrees.ts";
 import { NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, SUBAGENTS_LATER, serverTool } from "./catalogue.ts";
 import { type Board, type BoardItem, boardName, type BoardScope, MAX_FAILED_FINALS, MAX_REWORK, verdictOf, type Who, JOB_NOTE_CHARS, TASK_CHARS } from "./boards.ts";
@@ -235,11 +235,10 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				}
 			}),
 		);
-	/** Copy files of this agent's into another agent's workspace (src/handover.ts): read as this session reads, written inside the other's sandbox. */
-	const handFiles = async (to: AgentConfig | undefined, given: unknown, signal: AbortSignal | undefined) => {
-		if (!to) throw new Error("there is no such agent to give files to");
+	/** Read files of this agent's inside its sandbox with handover size/count bounds. */
+	const readHandFiles = async (given: unknown, signal: AbortSignal | undefined): Promise<HandedFile[]> => {
 		const paths = handList(given);
-		const files: Array<{ from: string; data: Buffer }> = [];
+		const files: HandedFile[] = [];
 		let total = 0;
 		for (const p of paths) {
 			const data = await live.readFile(p, HAND_BYTES, signal);
@@ -247,6 +246,12 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			if (total > HAND_TOTAL) throw new Error(`these files are more than ${HAND_TOTAL / 1024 / 1024} MB together. Hand them over in several calls, or make them smaller first`);
 			files.push({ from: p, data });
 		}
+		return files;
+	};
+	/** Copy files of this agent's into another agent's workspace (src/handover.ts): read as this session reads, written inside the other's sandbox. */
+	const handFiles = async (to: AgentConfig | undefined, given: unknown, signal: AbortSignal | undefined) => {
+		if (!to) throw new Error("there is no such agent to give files to");
+		const files = await readHandFiles(given, signal);
 		return placeFiles(cfg, to, agent.id, files, signal);
 	};
 	const absorb = (from: string, res: TaskResult) => {
@@ -691,7 +696,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 	// exists yet: the main agent that makes its first agent in a turn can hand that agent work in
 	// the same turn. Other agents cannot create agents, so an empty roster gets no delegate tool.
 	const mayDelegate = isMain && live.trust === "owner" && !profile.leaf && agent.delegates.length > 0;
-	if (profile.delegates.length || mayDelegate) {
+	const hasRemoteDelegates = !profile.leaf && (manager.peers?.hasConfiguredRemoteDelegates(agent, live.trust) ?? false);
+	if (profile.delegates.length || mayDelegate || hasRemoteDelegates) {
 		const roster = profile.delegates.map((id) => `${id} (${purposeOf(cfg.agents[id]) || "no purpose given"})`).join("; ") || "none yet";
 		tools.push(
 			defineTool({
@@ -708,6 +714,60 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				}),
 				execute: async (_id, p: any, signal) => {
 					const r = run();
+					// Remote peer delegation (`<agent>@<peer>`): runs on the paired Pine over its authenticated PeerChannel.
+					const remote = parsePeerTarget(String(p.agent ?? ""));
+					if (remote) {
+						const peers = manager.peers;
+						if (!peers || !peers.canDelegateRemote(agent, live.trust, remote.agent, remote.peer)) {
+							const localTargets = manager.delegatesOf(agent, live.trust);
+							const remoteTargets = peers?.remoteAgentsFor(agent, live.trust).map((x) => x.target) ?? [];
+							const all = [...localTargets, ...remoteTargets];
+							throw new Error(all.length ? `cannot delegate to "${p.agent}". Available: ${all.join(", ")}` : `cannot delegate to "${p.agent}": there is no agent you may hand work to`);
+						}
+						if (p.worktree !== undefined) throw new Error('"worktree" is for local agents only; remote peer agents run in their own workspace');
+						if (p.files !== undefined && live.trust !== "owner") throw new Error('files do not go along with a task from this run: it was started by an event from outside, not by your owner. Hand the task on without "files", and say in it what the agent needs to know.');
+						const peerRec = peers.get(remote.peer);
+						const files = p.files !== undefined ? await readHandFiles(p.files, signal) : undefined;
+						const thread = typeof p.thread === "string" ? cleanName(p.thread) || undefined : undefined;
+						if (p.wait === false) {
+							r.handedOff = true;
+							const targetLabel = `${remote.agent}@${remote.peer}`;
+							const sessionForNotify = r.task.session;
+							void (async () => {
+								try {
+									const res = await peers.delegateToPeer(remote.peer, { agent: remote.agent, task: String(p.task), thread, files });
+									const placed = res.files.length ? await placeFiles(cfg, agent, `peer-${remote.peer}-${remote.agent}`, res.files) : undefined;
+									const body = `[${targetLabel}] ${res.answer || "(empty answer)"}${placed ? `\n\n${handedText(targetLabel, placed.files, "answer")}` : ""}`;
+									manager.submit({
+										agent: agent.id,
+										session: sessionForNotify,
+										kind: "notify",
+										trust: "owner",
+										tainted: peerRec?.trust === "untrusted" ? `a result from ${targetLabel}` : undefined,
+										prompt: body,
+										shown: body,
+										label: `answer from ${targetLabel}`,
+									});
+								} catch (err) {
+									const body = `[${targetLabel}] failed: ${errText(err)}`;
+									manager.submit({
+										agent: agent.id,
+										session: sessionForNotify,
+										kind: "notify",
+										trust: "owner",
+										prompt: body,
+										shown: body,
+										label: `failed: ${targetLabel}`,
+									});
+								}
+							})();
+							return ok(`Task handed to ${p.agent}${files?.length ? `, with ${files.length} file${files.length === 1 ? "" : "s"}` : ""}. The answer will arrive as a separate message later; do not wait for it now.`);
+						}
+						const res = await peers.delegateToPeer(remote.peer, { agent: remote.agent, task: String(p.task), thread, files }, signal);
+						if (peerRec?.trust === "untrusted") live.taint(`a result from ${p.agent}`);
+						const placed = res.files.length ? await placeFiles(cfg, agent, `peer-${remote.peer}-${remote.agent}`, res.files, signal) : undefined;
+						return ok(`[${p.agent}] ${res.answer || "(empty answer)"}${placed ? `\n\n${handedText(p.agent, placed.files, "answer")}` : ""}`);
+					}
 					// The list as it is now, not as it was when the session began: an agent made in this turn is on it.
 					const targets = manager.delegatesOf(agent, live.trust);
 					if (!targets.includes(p.agent)) {
@@ -797,7 +857,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				label: "Cleanup",
 				description: `Your cleanup: what pine deletes by itself for you and after how long, what it never touches, and cleaning up now. Without anything it shows what holds. Give only what changes. A number of days (or MB for cacheMb); 0 is never (for trashDays: at once; for idleDays: no waiting); "default" takes your owner's setting for all agents again. Keeping things longer, or protecting them, holds at once. Deleting sooner is put to your owner. "protect": paths in your workspace that are never removed by anything. "now": clean up now by your settings. "remove": take files of your own workspace into its trash now.${agent.id === mainAgentId(cfg) ? ' "review": go through all agents\' workspaces now, with the agents themselves, the tidying pine runs every week; with "dry" it only shows what would go.' : ""}`,
 				parameters: Type.Object({
-					conversationDays: num, ephemeralDays: num, runDays: num, scratchDays: num, cacheMb: num, idleDays: num, trashDays: num, receivedDays: num, designDays: num,
+					conversationDays: num, archiveDays: num, ephemeralDays: num, runDays: num, scratchDays: num, cacheMb: num, idleDays: num, trashDays: num, receivedDays: num, designDays: num,
 					tidy: Type.Optional(Type.String({ description: `How your workspace is tidied: ${TIDY.join(", ")}, or default` })),
 					sweep: Type.Optional(Type.String({ description: 'Folders of your workspace whose files are deleted by age, with days, added or changed: "audio: 3, exports: 14"' })),
 					unsweep: Type.Optional(Type.Array(Type.String(), { description: "Folders to stop emptying by age" })),
@@ -998,7 +1058,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			}),
 		);
 	}
-	if (live.trust === "owner" && !profile.leaf) {
+	const peerAllowsFiles = Boolean(manager.peers?.list().some((p) => p.files && live.key.startsWith(`peer-${p.name}`)));
+	if ((live.trust === "owner" || peerAllowsFiles) && !profile.leaf) {
 		tools.push(
 			defineTool({
 				name: "give_files",
@@ -1007,6 +1068,13 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				parameters: Type.Object({ files: Type.Array(Type.String(), { description: "The files, as paths, each one by itself (not a folder)" }) }),
 				execute: async (_id, p, signal) => {
 					const r = run();
+					if (r.task.meta.peerFrom) {
+						const peer = manager.peers?.get(r.task.meta.peerFrom);
+						if (!peer || !peer.files) throw new Error(`file handoff is disabled for peer "${r.task.meta.peerFrom}"`);
+						const files = await readHandFiles(p.files, signal);
+						manager.collectPeerFiles(r.task.id, files);
+						return ok(`Given to peer ${peer.name}: ${files.length} file${files.length === 1 ? "" : "s"} (${files.map((f) => path.basename(f.from)).join(", ")}). They will be sent back with your answer.`);
+					}
 					const asker = r.task.kind === "delegate" || r.task.kind === "thread" ? (r.task.meta.chain ?? []).at(-1) : undefined;
 					const to = asker && asker !== agent.id ? cfg.agents[asker] : undefined;
 					if (!to) throw new Error(`there is nobody to give files to: this is not a task another agent handed to you. Your owner and your own conversations read the files in your workspace as they are; to send files along with a task you hand to another agent, use "files" of delegate or ask_conversation.`);
@@ -1031,6 +1099,29 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 		if (byId.length === 1) return byId[0];
 		throw new Error(byId.length ? `"${wanted}" is the name of ${byId.length} models: ${byId.join(", ")}. Give one of them in full.` : `there is no model "${wanted}". Models: ${all.slice(0, 40).join(", ")}`);
 	};
+	if (live.trust === "owner") {
+		tools.push(
+			defineTool({
+				name: "peers",
+				label: "Peers",
+				description: "List paired Pine instances (peers), their status, trust level, transport, exposed local agents, and remote agents you can delegate to as <agent>@<peer>. Pairing and permissions are managed by your owner in Settings > Peers or with `pine peer`.",
+				parameters: Type.Object({}),
+				execute: async () => {
+					const peers = manager.peers;
+					if (!peers) return ok("No paired peers.");
+					const st = peers.status();
+					if (!st.peers.length) return ok(`No paired peers. This Pine's id is ${st.shortId} (${st.enabled ? "P2P enabled" : "P2P off"}). Pair in Settings > Peers or with \`pine peer\`.`);
+					const lines = st.peers.map((p) => {
+						const remote = p.remoteAgents.length ? p.remoteAgents.map((a) => `${a.id}@${p.name}`).join(", ") : "none cached";
+						const exposed = p.agents.length ? p.agents.join(", ") : "none";
+						const quota = p.rateLimit > 0 ? `, quota ${p.usage}/${p.rateLimit}/h` : "";
+						return `- ${p.name} [${p.online ? "online" : "offline"}, ${p.transport}${p.sshHost ? ` ${p.sshHost}` : ""}]: trust ${p.trust === "owner" ? "owner" : "untrusted (~u)"}, approval ${p.approval}${quota}, files ${p.files ? "on" : "off"} · exposes local: ${exposed} · remote agents: ${remote}`;
+					});
+					return ok(`${st.peers.length} paired peer${st.peers.length === 1 ? "" : "s"} (this Pine: ${st.shortId}):\n${lines.join("\n")}`);
+				},
+			}),
+		);
+	}
 	if (live.trust === "owner") {
 		tools.push(
 			defineTool({
@@ -1386,6 +1477,16 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						});
 						if (!rendered) throw new Error(`HTML design file not found: ${targetFile}`);
 						const saved = await saveWorkspaceExport(designsRoot, ws.slug, targetFile, p.format, rendered.bytes);
+						manager.recordDesignTouch(live.current?.task, {
+							workspace: ws.slug,
+							workspaceName: ws.name,
+							file: saved.relativePath,
+							label: saved.name,
+							...(p.format === "png" ? { frameKind: "image" as const } : {}),
+							kind: "exported",
+							detail: p.format === "png" ? `${typeof p.scale === "number" ? p.scale : 2}×` : "PDF",
+							at: Date.now(),
+						});
 						return ok(`Exported ${targetFile} as ${p.format.toUpperCase()} (${rendered.bytes.length} bytes) to ${saved.path}`);
 					}
 					// action === "open"
@@ -1448,6 +1549,21 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					const framesDesc = synced.frames.length
 						? `Frames on canvas (${synced.frames.length}): ${synced.frames.map((f) => `${f.file} [${f.kind} ${f.width}×${f.height}]`).join(", ")}.`
 						: `Workspace folder is empty — write HTML or image files into ${wsDir} and call design open again.`;
+					// Enrich or register explicitly opened frames on the current turn's Design chips.
+					const toRecord = wantedFiles.length ? wantedFiles : (activeFile ? [activeFile] : []);
+					for (const rel of toRecord) {
+						const frame = synced.frames.find((f) => f.file === rel);
+						if (!frame) continue;
+						manager.recordDesignTouch(live.current?.task, {
+							workspace: synced.slug,
+							workspaceName: synced.name,
+							file: frame.file,
+							label: frame.label ?? path.posix.basename(frame.file),
+							frameKind: frame.kind,
+							kind: "updated",
+							at: Date.now(),
+						});
+					}
 					const warn = missing.length ? `\nNote: not found on disk yet in ${wsDir}: ${missing.join(", ")}` : "";
 					return ok(`Opened Design workspace "${synced.name}" (${synced.slug}) at ${wsDir}${next.activeFile ? `, focused on ${next.activeFile}` : ""}.\n${framesDesc}${warn}`);
 				},
@@ -3127,14 +3243,14 @@ ${found.description}`,
 							const folders = Object.entries(r.folders).map(([f, d]) => `${f} (${d} ${d === 1 ? "day" : "days"})`).join(", ");
 							const protect = r.protect.length ? ` · protected: ${r.protect.join(", ")}` : "";
 							const after = (n: number, k: string) => `${n ? `after ${n} ${n === 1 ? "day" : "days"}` : "never"}${own(k)}`;
-							return `removed by itself: unused conversations ${after(r.conversationDays, "conversationDays")} · ephemeral sessions to trash ${after(r.ephemeralDays, "ephemeralDays")} · sub-agent records ${after(r.runDays, "runDays")} · temp files ${after(r.scratchDays, "scratchDays")} · caches ${r.cacheMb ? `above ${r.cacheMb} MB` : "never"}${own("cacheMb")} · trash ${r.trashDays ? after(r.trashDays, "trashDays") : `at once${own("trashDays")}`} · designs ${after(r.designDays, "designDays")}${folders ? ` · files in the workspace folders ${folders}` : ""} · received files ${after(r.receivedDays, "receivedDays")}${protect}\n    its workspace is tidied: ${r.tidy === "off" ? "never (off)" : r.tidy === "ask" ? "with your owner's yes to each list" : `without a question, what it released and nothing used for ${r.idleDays} days`}${own("tidy")}`;
+							return `removed by itself: unused conversations ${after(r.conversationDays, "conversationDays")} · archived conversations ${after(r.archiveDays, "archiveDays")} · ephemeral sessions to trash ${after(r.ephemeralDays, "ephemeralDays")} · sub-agent records ${after(r.runDays, "runDays")} · temp files ${after(r.scratchDays, "scratchDays")} · caches ${r.cacheMb ? `above ${r.cacheMb} MB` : "never"}${own("cacheMb")} · trash ${r.trashDays ? after(r.trashDays, "trashDays") : `at once${own("trashDays")}`} · designs ${after(r.designDays, "designDays")}${folders ? ` · files in the workspace folders ${folders}` : ""} · received files ${after(r.receivedDays, "receivedDays")}${protect}\n    its workspace is tidied: ${r.tidy === "off" ? "never (off)" : r.tidy === "ask" ? "with your owner's yes to each list" : `without a question, what it released and nothing used for ${r.idleDays} days`}${own("tidy")}`;
 						};
 						const agentsText = st.agents
 							.map((a) => `- ${a.id}: ${sizeText(a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home)}. conversations ${sizeText(a.conversations)} · sub-agent runs ${sizeText(a.runs)} · workspace ${sizeText(a.workspace)} · designs ${sizeText(a.designs)} · trash ${sizeText(a.trash)} · temp files ${sizeText(a.scratch)} · caches ${sizeText(a.caches)} · rest of its private home ${sizeText(a.home)}\n    ${rules(a)}`)
 							.join("\n");
 						const orphans = st.orphans.length ? `\n\nWorktrees no conversation works in any more (their work is not merged; pine removes one once it is, and folds it after cleanup.worktreeDays = ${cfg.cleanup.worktreeDays}${cfg.cleanup.worktreeDays ? "" : ", which is never"}):\n${st.orphans.map((o) => `- ${o.branch} in ${o.repo}: ${sizeText(o.bytes)}${o.left ? `, left ${agoText(o.left)}` : ", not one this pine made a note of: it stays until your owner settles it"}`).join("\n")}\nYour owner folds or discards one in Settings > Storage, or with: pine storage fold <folder>, pine storage discard <folder>.` : "";
 						return ok(
-							`pine's home holds ${sizeText(st.total)}.\npine itself: database ${sizeText(st.pine.database)} (events kept ${cfg.cleanup.eventDays} days) · log ${sizeText(st.pine.log)} (at most ${cfg.cleanup.logMb} MB) · pictures tools returned ${sizeText(st.pine.media)} · folder states kept for undo ${sizeText(st.pine.snapshots)} · files event sources received ${sizeText(st.pine.sources)}\n${agentsText}${orphans}\n\nWhat is removed by itself is a setting: set_setting (cleanup.conversationDays and the others) for all agents, cleanup (with "agent" for another agent) for one agent's own settings, what it protects and cleaning up now. What lies in a workspace no rule removes by age, apart from the folders named for it: to tidy one, workspace_files with "ask": true (the agent says what it no longer needs), then clean_workspace; cleanup with "review" starts all of it now. pine sets that off by itself every cleanup.reviewDays = ${cfg.cleanup.reviewDays} days${cfg.cleanup.reviewDays ? "" : ", which is never"}.`,
+							`pine's home holds ${sizeText(st.total)}.\npine itself: database ${sizeText(st.pine.database)} (events kept ${cfg.cleanup.eventDays} days) · log ${sizeText(st.pine.log)} (at most ${cfg.cleanup.logMb} MB) · pictures tools returned ${sizeText(st.pine.media)} · folder states kept for undo ${sizeText(st.pine.snapshots)} · files event sources received ${sizeText(st.pine.sources)} · peers ${sizeText(st.pine.peers)}\n${agentsText}${orphans}\n\nWhat is removed by itself is a setting: set_setting (cleanup.conversationDays and the others) for all agents, cleanup (with "agent" for another agent) for one agent's own settings, what it protects and cleaning up now. What lies in a workspace no rule removes by age, apart from the folders named for it: to tidy one, workspace_files with "ask": true (the agent says what it no longer needs), then clean_workspace; cleanup with "review" starts all of it now. pine sets that off by itself every cleanup.reviewDays = ${cfg.cleanup.reviewDays} days${cfg.cleanup.reviewDays ? "" : ", which is never"}.`,
 						);
 					},
 				}),
@@ -3391,32 +3507,27 @@ ${found.description}`,
 			return sec < 90 ? "just now" : sec < 5400 ? `${Math.round(sec / 60)} min ago` : sec < 172_800 ? `${Math.round(sec / 3600)} h ago` : `${Math.round(sec / 86_400)} days ago`;
 		};
 		const messages = (n: number) => `${n} message${n === 1 ? "" : "s"}`;
-		/** A group of an agent's, as it is written, whatever the letters it was asked for in. */
-		const groupCalled = (a: AgentConfig, v: unknown): string => {
-			const want = typeof v === "string" ? v.trim().toLowerCase() : "";
-			const { names } = manager.groups(a.id);
-			const found = names.find((n) => n.toLowerCase() === want);
-			if (!found) throw new Error(`${a.id === agent.id ? "you have" : `${a.id} has`} no group called "${typeof v === "string" ? v.trim() : ""}". ${names.length ? `Groups: ${names.join(", ")}` : "There are no groups"}.`);
-			return found;
-		};
 		tools.push(
 			defineTool({
 				name: "conversations",
 				label: "Conversations",
-				description: 'List the conversations you can reach — your own, and those of agents you may hand work to (for the main agent, all agents): for each whether it is pinned, in a group, open in a tab on your owner\'s screen or working, its folder or worktree if any, how much was said in it, when it was last used and when it is removed by itself; and each agent\'s groups. With "agent": only that agent\'s. Use it when your owner asks which conversations, chats, sessions, tabs or groups there are, and before you read, ask, change or remove one.',
+				description: 'List the conversations you can reach — your own, and those of agents you may hand work to (for the main agent, all agents): for each whether it is pinned, in a zone, archived, open in a tab on your owner\'s screen or working, its folder or worktree if any, how much was said in it, when it was last used and when it is removed by itself. With "agent": only that agent\'s. Use it when your owner asks which conversations, chats, sessions or tabs there are, and before you read, ask, change or remove one.',
 				parameters: Type.Object({ agent: Type.Optional(Type.String({ description: "Only this agent's conversations. Leave out for all agents you can reach" })) }),
 				execute: async (_id, p) => {
 					const mine = here();
 					const which = typeof p.agent === "string" && p.agent.trim() ? [whoseVisible(p.agent)] : reachableAgents();
+					const zoneNames = new Map(manager.zones().map((z) => [z.id, z.name]));
 					let count = 0;
 					const blocks = which.map((a) => {
 						const list = manager.conversations(a.id);
 						const rows = list.map((c) => {
 							const main = c.session === "main";
+							const zoneName = c.zone ? zoneNames.get(c.zone) : undefined;
 							const bits = [
 								main ? "the agent's own, always kept" : c.session.endsWith("~u") ? `what outside content started in "${c.session.slice(0, -2)}"` : "",
 								c.pinned ? "pinned" : "",
-								c.group ? `in the group ${c.group}` : "",
+								zoneName ? `in the zone ${zoneName}` : "",
+								c.archived !== undefined ? "archived" : "",
 								c.open ? "open in a tab" : "",
 								c.working ? "working now" : "",
 								c.worktree ? `worktree ${c.worktree.branch} (${c.worktree.path})` : c.folder ? `folder ${c.folder}` : "",
@@ -3436,9 +3547,7 @@ ${found.description}`,
 							if (!sessions.has(key)) rows.push(`- ${key}: open in a tab · nothing said in it yet`);
 						}
 						count += rows.length;
-						const groups = manager.groupList(a.id).groups;
-						const grouped = groups.length ? `\n  groups: ${groups.map((g) => `${g.name} (${g.conversations})`).join(", ")}` : "";
-						return `${a.id}${a.id === agent.id ? " (you)" : ""}:\n${rows.join("\n") || "- none"}${grouped}`;
+						return `${a.id}${a.id === agent.id ? " (you)" : ""}:\n${rows.join("\n") || "- none"}`;
 					});
 					return ok(`${count} conversation${count === 1 ? "" : "s"}.\n${blocks.join("\n")}`);
 				},
@@ -3563,14 +3672,13 @@ ${found.description}`,
 				defineTool({
 					name: "set_conversation",
 					label: "Change conversation",
-					description: 'Change a conversation, yours or another agent\'s, when your owner asks for it. "pinned": true keeps it however long it is not used, false takes the pin off. "tab": true opens a tab on it on your owner\'s screen, behind the one they are in; false closes its tab, which also ends what that conversation was subscribed to on its own, and the conversation stays in the list. "rename": its new name. "group": the name of a group of that agent\'s conversations to put it into (made if there is none), "" to take it out of the group; its branches go with it. Give only what changes. With a name that is new and "tab": true, a new, empty tab is opened for your owner to write in; to start a new conversation and send it a message (without opening a tab), use start_conversation instead. The folder a conversation works in and its goal are your owner\'s to set, not yours.',
+					description: 'Change a conversation, yours or another agent\'s, when your owner asks for it. "pinned": true keeps it however long it is not used, false takes the pin off. "tab": true opens a tab on it on your owner\'s screen, behind the one they are in; false closes its tab, which also ends what that conversation was subscribed to on its own, and the conversation stays in the list. "rename": its new name. Give only what changes. With a name that is new and "tab": true, a new, empty tab is opened for your owner to write in; to start a new conversation and send it a message (without opening a tab), use start_conversation instead. The folder a conversation works in and its goal are your owner\'s to set, not yours.',
 					parameters: Type.Object({
 						name: Type.String({ description: "The conversation's name, as the conversations list has it" }),
 						agent: Type.Optional(Type.String({ description: "The agent whose conversation it is. Leave out for your own" })),
 						pinned: Type.Optional(Type.Boolean({ description: "true: keep it however long it is not used. false: take the pin off" })),
 						tab: Type.Optional(Type.Boolean({ description: "true: open a tab on it on your owner's screen. false: close the tab" })),
 						rename: Type.Optional(Type.String({ description: "The new name" })),
-						group: Type.Optional(Type.String({ description: 'The group to put it into, made if there is none. "" takes it out of the group' })),
 					}),
 					execute: async (_id, p, signal) => {
 						run();
@@ -3578,21 +3686,18 @@ ${found.description}`,
 						const a = whose(p.agent);
 						let key = named(p.name, a);
 						const rename = typeof p.rename === "string" && p.rename.trim() ? p.rename.trim() : undefined;
-						const group = typeof p.group === "string" ? p.group.trim() : undefined;
-						if (typeof p.pinned !== "boolean" && typeof p.tab !== "boolean" && !rename && group === undefined) throw new Error('nothing to change: give "pinned" (true or false), "tab" (true or false), "rename" (the new name) or "group" (a group\'s name, "" for none)');
+						if (typeof p.pinned !== "boolean" && typeof p.tab !== "boolean" && !rename) throw new Error('nothing to change: give "pinned" (true or false), "tab" (true or false) or "rename" (the new name)');
 						const inIt = a.id === agent.id && key === here();
 						// Everything that stands in the way is said before anything is changed.
 						if (p.tab !== true) lookUp(a, key);
 						// A run held to a stricter mode ("~safe") is looked at, its tab closed, or removed; nothing else is done to it by name.
-						if (key.includes("~") && !key.endsWith("~u") && (p.tab === true || rename || group !== undefined || typeof p.pinned === "boolean")) throw new Error(`"${key}" is a thread held to a stricter mode: read it, close its tab (tab: false) or remove it; it is not renamed, pinned, grouped or opened by name.`);
+						if (key.includes("~") && !key.endsWith("~u") && (p.tab === true || rename || typeof p.pinned === "boolean")) throw new Error(`"${key}" is a thread held to a stricter mode: read it, close its tab (tab: false) or remove it; it is not renamed, pinned or opened by name.`);
 						if (p.tab === true && key.endsWith("~u")) throw new Error(`"${key}" holds what outside content started. It is read, not opened as a tab: read_conversation shows what is in it.`);
 						if (p.tab === false && inIt) throw new Error("This is the conversation you are in, and the tab is your owner's to close (/close).");
-						const from = group !== undefined ? manager.conversations(a.id).find((c) => c.session === key)?.branch?.from : undefined;
-						if (from) throw new Error(`"${key}" is a branch of "${from}" and is in the group that one is in: put "${from}" into the group instead, and the conversations branched from it go along.`);
 						if (rename && inIt) throw new Error("This is the conversation you are in, and it cannot get another name while you work in it. Your owner renames it with /rename.");
 						const ends = p.tab === false && key !== "main" && tabOn(a, key) ? [...new Set(a.subscribe.filter((x) => x.session === key).map((x) => x.source))] : [];
 						if (routineAsks() && (ends.length || live.mode() === "manual")) {
-							const lines = [...(rename ? [`new name: ${rename}`] : []), ...(group !== undefined ? [group ? `into the group ${group}` : "out of the group"] : []), ...(typeof p.pinned === "boolean" ? [p.pinned ? "pin it" : "take the pin off"] : []), ...(typeof p.tab === "boolean" ? [p.tab ? "open a tab on it" : "close the tab"] : [])];
+							const lines = [...(rename ? [`new name: ${rename}`] : []), ...(typeof p.pinned === "boolean" ? [p.pinned ? "pin it" : "take the pin off"] : []), ...(typeof p.tab === "boolean" ? [p.tab ? "open a tab on it" : "close the tab"] : [])];
 							const decision = await confirm("set_conversation", `change the conversation "${key}" of ${a.id}\n${lines.join("\n")}`, ends.length ? `closing the tab ends what only this conversation is subscribed to: ${ends.join(", ")}` : "manual mode: actions wait for your go-ahead", signal);
 							if (!decision.allow) throw new Error(`not changed (${decision.by}). Do not retry; tell your owner what you proposed.`);
 						}
@@ -3611,11 +3716,6 @@ ${found.description}`,
 							const r = await manager.showTab(a.id, key, p.tab);
 							if (p.tab) done.push(r.changed ? "a tab is open on it on your owner's screen, behind the one they are in" : "a tab is open on it already");
 							else done.push(r.changed ? `the tab is closed${r.unsubscribed.length ? `, and the subscription${r.unsubscribed.length === 1 ? "" : "s"} to ${r.unsubscribed.join(", ")} ended with it` : ""}; the conversation stays in the list` : "it has no tab open");
-						}
-						if (group !== undefined) {
-							const r = manager.setGroup(a.id, key, group);
-							const along = r.moved.length > 1 ? `, with the conversation${r.moved.length === 2 ? "" : "s"} branched from it: ${r.moved.slice(1).join(", ")}` : "";
-							done.push(r.group ? `it is in the group ${r.group}${along}` : `it is in no group${along}`);
 						}
 						return ok(`The conversation "${key}" ${of(a)}: ${done.join("; ")}.`);
 					},
@@ -3649,59 +3749,6 @@ ${found.description}`,
 						const gone = await manager.removeSession(a.id, key);
 						const went = [...(gone.sources.length ? [`event source${gone.sources.length === 1 ? "" : "s"} ${gone.sources.join(", ")}`] : gone.unsubscribed.length ? [`subscription${gone.unsubscribed.length === 1 ? "" : "s"} to ${gone.unsubscribed.join(", ")}`] : []), ...(gone.servers.length ? [`MCP server${gone.servers.length === 1 ? "" : "s"} ${gone.servers.join(", ")}`] : [])];
 						return ok(`${asked ? "Your owner confirmed it. " : ""}The conversation "${key}" ${of(a)} is removed${went.length ? `, with ${went.join(" and ")}` : ""}.`);
-					},
-				}),
-				// Groups of an agent's conversations, as the owner keeps them in a UI's list (src/agents.ts).
-				// A conversation is put into one with set_conversation; renamed and removed through the
-				// functions the control API has for the owner's own hand.
-				defineTool({
-					name: "rename_group",
-					label: "Rename group",
-					description: 'Give a group of conversations another name, yours or another agent\'s, when your owner asks for it. The conversations in it stay in it. To put a conversation into a group or take it out, use set_conversation with "group".',
-					parameters: Type.Object({
-						name: Type.String({ description: "The group's name, as the conversations list has it" }),
-						to: Type.String({ description: "The new name" }),
-						agent: Type.Optional(Type.String({ description: "The agent whose group it is. Leave out for your own" })),
-					}),
-					execute: async (_id, p, signal) => {
-						run();
-						notHere("renaming a group");
-						const a = whose(p.agent);
-						const was = groupCalled(a, p.name);
-						await confirmIf(live.mode() === "manual", "rename_group", `rename the group "${was}" of ${a.id} to "${String(p.to ?? "").trim()}"`, "manual mode: actions wait for your go-ahead", signal, (by) => `not renamed (${by}). Do not retry; tell your owner what you proposed.`);
-						const r = manager.renameGroup(a.id, was, String(p.to ?? ""));
-						return ok(r.group === was ? `The group is called "${was}" already.` : `The group "${was}" ${of(a)} is now called "${r.group}"; the conversations are in it as before.`);
-					},
-				}),
-				defineTool({
-					name: "remove_group",
-					label: "Remove group",
-					description: 'Remove a group of conversations, yours or another agent\'s, when your owner asks for it: every conversation in it is removed for good, as remove_conversation removes one, and then the group. Your owner sees what goes and confirms it. To keep a conversation, take it out of the group first (set_conversation with "group": "").',
-					parameters: Type.Object({
-						name: Type.String({ description: "The group's name, as the conversations list has it" }),
-						agent: Type.Optional(Type.String({ description: "The agent whose group it is. Leave out for your own" })),
-					}),
-					execute: async (_id, p, signal) => {
-						run();
-						notHere("removing a group");
-						const a = whose(p.agent);
-						const name = groupCalled(a, p.name);
-						const members = manager.groupMembers(a.id, name);
-						if (a.id === agent.id && members.includes(here())) throw new Error(`The group "${name}" holds the conversation you are in, which cannot be removed while you work in it. Your owner removes the group in the side bar, or takes this conversation out of it first.`);
-						const lines = members.map((m) => {
-							const with_ = [
-								...(m !== "main" ? [...new Set(a.subscribe.filter((x) => x.session === m).map((x) => x.source))].map((x) => `the subscription to ${x}`) : []),
-								...(manager.sources?.boundTo(a.id, m) ?? []).map((x) => `the event source ${x}`),
-								...Object.entries(a.mcp).filter(([, sv]) => sv.session === m).map(([x]) => `the MCP server ${x}`),
-								...a.schedules.filter((x) => x.session === m).map((x) => `the schedule ${x.name}`),
-							];
-							return `- ${m}${with_.length ? `, with ${with_.join(", ")}` : ""}`;
-						});
-						const what = members.length ? ` and ${members.length === 1 ? "the conversation" : `the ${members.length} conversations`} in it for good:\n${lines.join("\n")}\nWhat was said in ${members.length === 1 ? "it" : "them"} is deleted and cannot be brought back.` : ": there is no conversation in it to remove";
-						const summary = `remove the group "${name}" of ${a.id}${what}`;
-						const asked = await confirmIf(routineAsks(), "remove_group", summary, members.length ? "this deletes conversations" : "this removes a group", signal, (by) => `not removed (${by}). Do not retry; tell your owner.`);
-						const gone = await manager.removeGroup(a.id, name);
-						return ok(`${asked ? "Your owner confirmed it. " : ""}The group "${name}" ${of(a)} is removed${gone.removed.length ? `, with the conversation${gone.removed.length === 1 ? "" : "s"} ${gone.removed.join(", ")}` : ""}.`);
 					},
 				}),
 			);

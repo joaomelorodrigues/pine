@@ -7,7 +7,6 @@ export interface AttentionProvenance {
 	agent: string;
 	/** Agent id used for avatar/color lookup (for event-source approvals, falls back to `of`). */
 	avatarAgent: string;
-	group?: string;
 	folder?: string;
 	folderLabel?: string;
 	branch?: string;
@@ -39,7 +38,6 @@ export interface AttentionAgentSummary {
 	tokenCount: number;
 	questionCount: number;
 	folders: string[];
-	groups: string[];
 	/** Oldest waiting item for this agent, used for hover preview and quick jump. */
 	sample: AttentionItem;
 }
@@ -130,7 +128,6 @@ export function summarizeAttention(items: AttentionItem[]): AttentionSummary {
 				tokenCount: 0,
 				questionCount: 0,
 				folders: [],
-				groups: [],
 				sample: item,
 			};
 			agents.set(item.agent, entry);
@@ -140,7 +137,6 @@ export function summarizeAttention(items: AttentionItem[]): AttentionSummary {
 		else if (item.kind === "token") entry.tokenCount++;
 		else entry.questionCount++;
 		if (item.folderLabel && !entry.folders.includes(item.folderLabel)) entry.folders.push(item.folderLabel);
-		if (item.group && !entry.groups.includes(item.group)) entry.groups.push(item.group);
 	}
 
 	return {

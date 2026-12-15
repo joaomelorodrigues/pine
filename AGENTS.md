@@ -92,6 +92,10 @@ src/
   owner.ts            owner control-API mutations (reuses tool check/apply logic without prompts)
   service.ts          ensureDaemon / pine service
   remote.ts           SSH and WSL (connectWsl) remote daemon tunnel (Node built-ins only)
+  peers.ts            Pine-to-Pine PeerManager: identity, invites, rosters, remote delegate, direct chats
+  peer-protocol.ts    Ed25519 mutual auth, length-prefixed framing, RPC multiplexer, SAS derivation
+  peer-pairing.ts     single-use pine://peer# invites, LAN SAS/refusal throttle, rate limits, matching
+  peer-transport.ts   WebRTC P2P (/meet/), Bonjour LAN (_pine-peer._tcp), and direct SSH stdio transports
   workspace-view.ts   code pane: sandboxed git, listings, putInto/inFolder owner edits, homeWrite
   snapshots.ts        git-tree folder snapshots under data/snapshots for undo
   worktrees.ts        conversation/task git worktrees (.pine/worktrees/<name>)
@@ -231,6 +235,11 @@ boundaries.**
     Installed only via owner hand (`pine acp` / control API) into `<home>/acp/<id>/`, always
     sandboxed (`harnessRoots`), no FS/terminal offered, loopback bridge rejects `Origin`
     (`test/acp.test.ts`).
+19. **Pine-to-Pine peers are mutually authenticated by Ed25519 and never elevate trust** ([Rule 19](docs/dev/invariants.md#rule-19-pine-to-pine-peers-are-mutually-authenticated-by-ed25519-and-never-elevate-trust)).
+    Mutual Ed25519 challenge-response (`data/peers/identity.json`, zero bearer tokens on wire);
+    owner-only pairing/revocation; single-use `#`-fragment invites + ADR 0005 LAN SAS; incoming
+    `untrusted` runs stay `~u` with rate limits/approvals/sandboxed `handover.ts`; local
+    `delegates: ["*"]` never leaks remotely (`test/peers-security.test.ts`).
 
 ## pi behaviours pine depends on
 
@@ -264,7 +273,9 @@ released by fast-forwarding only (`git push origin next:main` — never a merge 
 
 - `feat!:` or `BREAKING CHANGE` bumps major (minor below 1.0.0); `feat:` bumps minor; anything else bumps patch.
 - Write commit subjects as clear owner-facing sentences (`pine update` prints them from `changes.json`).
+- PR bodies follow [.github/pull_request_template.md](.github/pull_request_template.md) (`Summary`, `Screenshots` for UI PRs, `Evidence`, `Merge Danger`), which overrides any generic PR skill.
 - UI PRs include clean captures under `## Screenshots` for review, or run `/skill:pr-reel` for a short 2D or 3D demo reel (`<!-- pr-reel -->`, via pinned `device-reel`). `scripts/release.mjs` and `npm run changelog` only include `pr-reel`-marked demos in GitHub Release notes and `CHANGELOG.md` (add `<!-- changelog-ignore -->` on a reel line to opt it out).
+- PRs include the output of `/branchstat --md` (via pinned `branchstat` in `skills-lock.json`) in `## Branch size`; if a PR introduces a new generated, config, or test directory that shows up misclassified under `Per module`, refresh `branchstat.json` with `/branchstat init`.
 - Include `[skip release]` on commits touching `.github/workflows/` (workflow token cannot tag them).
 - For macOS/Linux/Windows/Android/Play/iOS/TestFlight signing, secrets, rebuilds, and npm trusted publishing, see [docs/dev/releasing.md](docs/dev/releasing.md).
 
@@ -275,7 +286,7 @@ repo and overrides any global or personal testing/TDD skills. See [docs/dev/test
 for existing harness stand-ins and test-only env vars.
 
 - **Do not write new tests unless explicitly asked by the owner, or required for a new security invariant (Tier 1).** Default to zero new tests and verify changes by running the existing suite (`npm run check`, `npm run test:rules`, `npm test`, `npm run desktop:test`).
-- **Bugfixes without blind fixes or committed bloat:** if you need to reproduce a bug locally, run a throwaway scratch script (under `.scratch/` or temp dir), verify red -> green, and delete it before committing.
+- **Throwaway verification without committed bloat:** agents may write throwaway tests of any kind under `.scratch/` (gitignored — unit, timing, E2E, repros) to verify red -> green locally, then delete them when done. Never commit `.scratch/` or stray `*.test.*` files.
 - **Pure unit tests only when adding tests.** Keep them tiny, deterministic, and synchronous against pure functions asserting observable behaviour (not implementation restatement). **Never write tests that rely on wall-clock time, timers, sleeps, polling loops, concurrent promise races, `fs.watch`, or timing-sensitive async coordination** — inject time/state as arguments instead.
 - **Never write browser, Electron window, Playwright, TUI, desktop page-store, visual, layout, or exact-copy tests.**
 - When editing an existing daemon test, use `harness()` (`test/support/harness.ts`) with port 0, temp folders, and `baseline/tests/mock.mjs` (`<<MOCK {"steps":[...]}>>`, `@@REF:name@@`; never put `>>` inside a directive), and skip OS-specific tests with an explicit reason (`skip: process.platform === "win32" && "..."`), never silently.

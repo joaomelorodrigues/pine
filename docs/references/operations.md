@@ -19,7 +19,7 @@ Or install the Pine desktop app (macOS, Linux `.AppImage`/`.deb`, Windows instal
 
 ### On Windows
 
-- **WSL (recommended for `safe` mode):** run `wsl --install` as administrator, restart, and add a distribution in Pine app Settings > Environments. Enable the sandbox once:
+- **WSL (recommended for `safe` mode):** run `wsl --install` as administrator, restart, and add a distribution in Pine app Settings > Pair. Enable the sandbox once:
   ```powershell
   wsl --distribution Ubuntu --exec ~/.local/share/pine-app/bin/pine init
   ```

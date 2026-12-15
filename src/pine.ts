@@ -9,8 +9,10 @@ import { seedBundledMcp } from "./mcp-config.ts";
 import { modelOrigins } from "./models.ts";
 import { HttpServer } from "./http.ts";
 import { settleModel } from "./owner.ts";
+import { PeerManager } from "./peers.ts";
 import type { CompleteOptions } from "./router.ts";
 import { Router } from "./router.ts";
+import { pineVersion } from "./service.ts";
 import { SourceHost } from "./sources.ts";
 import { Approvals, audit, findTools, Redactor } from "./security.ts";
 import { Bus, compact, Kv, openDb, State, TaskStore } from "./store.ts";
@@ -31,6 +33,7 @@ export interface Pine {
 	approvals: Approvals;
 	sources: SourceHost;
 	schedules: Scheduler;
+	peers: PeerManager;
 	/** What pine has to tell or ask its owner at a start. */
 	notices: Notices;
 	http?: HttpServer;
@@ -168,8 +171,10 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		boards.scrub(secret);
 	};
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
+	const peers = new PeerManager({ cfg, bus, log: log.child("peers") });
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents") });
 	startup.defer(() => agents.stop());
+	startup.defer(() => peers.stop());
 	approvals.setContext((req) => agents.approvalContext(req));
 	const stopping = new AbortController();
 	const complete = async (o: CompleteOptions): Promise<string> => {
@@ -199,6 +204,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	agents.sources = sources;
 	agents.notices = notices;
 	agents.router = router;
+	agents.peers = peers;
+	peers.setDelegateExecutor((call) => agents.runPeerDelegate(call));
 	let http: HttpServer | undefined;
 	startup.defer(async () => http?.stop());
 	startup.defer(() => router.stop());
@@ -209,6 +216,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	agents.schedules = timers;
 	startup.defer(() => timers.stop());
 	timers.start();
+	peers.start();
 	// The tidying, at the start and every few hours (src/cleanup.ts): the event log and the log file keep to
 	// their window, and then what conversations and agents left behind goes by the owner's settings.
 	const runTidy = async () => {
@@ -249,8 +257,11 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	startup.defer(() => stopping.abort());
 
 	if (cfg.http && opts.http !== false) {
-		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, log: log.child("http"), token, notices, tidy: runTidy });
+		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, log: log.child("http"), token, notices, tidy: runTidy });
 		await http.start();
+		const loopbackHost = cfg.http.host === "0.0.0.0" || cfg.http.host === "::" ? "127.0.0.1" : cfg.http.host;
+		peers.setControlTarget({ base: `http://${loopbackHost}:${cfg.http.port}`, token, home: cfg.home, version: pineVersion() });
+		startup.defer(() => peers.setControlTarget(undefined));
 	}
 
 	// A home whose model cannot answer while another one can (a sign-in with `pine login`, or a new home with no model yet):
@@ -270,7 +281,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const running = startup.move();
 	let stopped: Promise<void> | undefined;
 	return {
-		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, notices, http, token, warnings, complete,
+		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, notices, http, token, warnings, complete,
 		stop: () => (stopped ??= running.disposeAsync()),
 	};
 }

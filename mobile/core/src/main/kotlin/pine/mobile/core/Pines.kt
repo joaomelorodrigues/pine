@@ -243,7 +243,33 @@ class Pines(
 	}
 
 	/** Connect again to the machine in use. */
-	fun retry() = start(use)
+	fun retry() {
+		val (host, inPlace, mine) = synchronized(lock) {
+			val host = use ?: return start(null)
+			val status = state.optString("status")
+			val inPlace = (status == "ready" || (status == "error" && state.optBoolean("passing", false))) && shown == host
+			if (!inPlace) return start(host)
+			val open = pairing.also { pairing = null }
+			open?.cancel()
+			val next = ++round
+			if (status == "ready") {
+				streams[host] = false
+				val was = connected
+				connected = false
+				if (was) page.connection(false)
+			}
+			Triple(host, true, next)
+		}
+		thread(isDaemon = true, name = "pine-connect") {
+			held[host]?.let { h ->
+				val s = h.service
+				if (s != null && (!s.isOpen || !answers(s))) {
+					synchronized(lock) { held.remove(host)?.stop() }
+				}
+			}
+			connect(host, mine, tries = 0, quiet = inPlace)
+		}
+	}
 
 	/**
 	 * The owner's yes to the host key a connection stopped at: only the one the machine showed, never
@@ -288,12 +314,14 @@ class Pines(
 	 */
 	fun check() {
 		var wasReady = false
+		var wasPassing = false
 		val (host, mine, service) = synchronized(lock) {
 			if (closed) return
 			paused = false
 			val host = shown ?: return
 			val status = state.optString("status")
 			wasReady = status == "ready"
+			wasPassing = status == "error" && state.optBoolean("passing", false) && host == use
 			val again = status == "error" && host == use && state.optString("kind") in listOf("ssh", "failed") && !state.has("fingerprint") && host !in stuck
 			if (!wasReady && !again) return
 			Triple(host, round, if (wasReady) held[host]?.service else null)
@@ -307,12 +335,12 @@ class Pines(
 				val was = connected
 				connected = false
 				if (was) page.connection(false)
-			} else {
+			} else if (!wasPassing) {
 				show(next, starting(host), host)
 			}
 			next
 		}
-		connect(host, again, quiet = wasReady)
+		connect(host, again, quiet = wasReady || wasPassing)
 	}
 
 	private fun start(host: String?) {
@@ -345,27 +373,27 @@ class Pines(
 	private fun fault(host: String, mine: Int, e: Exception, tries: Int, quiet: Boolean) {
 		val paired = host.startsWith(PAIRED)
 		val passing = e is RemoteError && e.passing
-		val finalSecurity = e is HostKeyError || (paired && !passing)
+		val finalSecurity = e is HostKeyError || !passing
 		synchronized(lock) {
 			if (closed || round != mine) return
 			if (paired) {
 				if (passing) stuck.remove(host) else stuck.add(host)
 			}
 			if (paused && state.optString("status") == "ready" && !finalSecurity) return
-			val keepQuiet = quiet && paired && passing && tries + 1 < QUIET_TRIES
+			val keepQuiet = quiet && passing && state.optString("status") == "ready" && tries + 1 < QUIET_TRIES
 			if (!keepQuiet) show(mine, failure(host, e), host)
 		}
 		later(host, mine, tries, quiet, e)
 	}
 
 	/**
-	 * A paired computer that could not be reached for a reason that may pass is tried again after a
-	 * growing wait, for as long as that connection is the latest asked for: the web client's
-	 * `reconnect`. One that only the owner can fix (the phone is no longer known there, its host key
-	 * is not its machine id) is not. A machine reached over SSH is not tried again by itself, as before.
+	 * A machine (paired or SSH) that could not be reached for a reason that may pass is tried again
+	 * after a growing wait, for as long as that connection is the latest asked for: the web client's
+	 * `reconnect`. One that only the owner can fix (host key unknown/changed, key refused, pine missing)
+	 * is not.
 	 */
 	private fun later(host: String, mine: Int, tries: Int, quiet: Boolean, e: Exception) {
-		if (!host.startsWith(PAIRED) || !(e is RemoteError && e.passing)) return
+		if (!(e is RemoteError && e.passing)) return
 		thread(isDaemon = true, name = "pine-reconnect") {
 			if (shutdown.await(backoffMs(tries), TimeUnit.MILLISECONDS)) return@thread
 			if (synchronized(lock) { round == mine && !closed && !paused && shown == host }) connect(host, mine, tries + 1, quiet)
@@ -422,7 +450,10 @@ class Pines(
 					else "This phone does not know $host yet. Its host key's fingerprint is ${e.fingerprint}. If that is what the machine shows (ssh-keygen -lf on its /etc/ssh/ssh_host_*_key.pub), press Trust this key to connect.",
 				)
 			}
-			is RemoteError -> out.put("kind", e.kind).put("message", e.message ?: "")
+			is RemoteError -> {
+				out.put("kind", e.kind).put("message", e.message ?: "")
+				if (e.passing) out.put("passing", true)
+			}
 			else -> out.put("kind", "failed").put("message", e.message ?: e.javaClass.simpleName)
 		}
 		return out

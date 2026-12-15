@@ -1001,10 +1001,18 @@ export const DesignInspector = memo(function DesignInspector({
 								const colorTokens = activeTokens.filter((t) => isHexColor(t.value));
 								const otherTokens = activeTokens.filter((t) => !isHexColor(t.value));
 								const showGroupLabels = colorTokens.length > 0 && otherTokens.length > 0;
+								const sourceFiles = [...new Set(activeTokens.map((t) => t.file ?? activeFile))];
 								return (
 									<div className="flex flex-col gap-3">
 										<p className="text-xs wrap-anywhere text-muted-foreground">
-											Theme variables in <code className="font-mono">:root</code> of <code className="font-mono">{activeFile}</code>.
+											Theme variables in <code className="font-mono">:root</code> of{" "}
+											{sourceFiles.map((f, i) => (
+												<span key={f}>
+													{i > 0 ? ", " : null}
+													<code className="font-mono">{f}</code>
+												</span>
+											))}
+											.
 										</p>
 										{colorTokens.length ? (
 											<div className="flex flex-col gap-1.5">
@@ -1014,10 +1022,18 @@ export const DesignInspector = memo(function DesignInspector({
 												<div className="grid grid-cols-1 gap-2 @[250px]/inspector:grid-cols-2 @md/inspector:grid-cols-3 @2xl/inspector:grid-cols-4">
 													{colorTokens.map((tok) => (
 														<ColorInput
-															key={tok.name}
+															key={`${tok.file ?? ""}:${tok.name}`}
 															label={tok.name}
 															value={tok.value}
-															onCommit={(v) => v && onApplyPatch(activeFile, { op: "setToken", name: tok.name, value: v })}
+															onCommit={(v) =>
+																v &&
+																onApplyPatch(activeFile, {
+																	op: "setToken",
+																	name: tok.name,
+																	value: v,
+																	...(tok.file ? { file: tok.file } : {}),
+																})
+															}
 														/>
 													))}
 												</div>
@@ -1031,10 +1047,18 @@ export const DesignInspector = memo(function DesignInspector({
 												<div className="grid grid-cols-1 gap-2 @sm/inspector:grid-cols-2 @xl/inspector:grid-cols-3">
 													{otherTokens.map((tok) => (
 														<PropInput
-															key={tok.name}
+															key={`${tok.file ?? ""}:${tok.name}`}
 															label={tok.name}
 															value={tok.value}
-															onCommit={(v) => v && onApplyPatch(activeFile, { op: "setToken", name: tok.name, value: v })}
+															onCommit={(v) =>
+																v &&
+																onApplyPatch(activeFile, {
+																	op: "setToken",
+																	name: tok.name,
+																	value: v,
+																	...(tok.file ? { file: tok.file } : {}),
+																})
+															}
 														/>
 													))}
 												</div>

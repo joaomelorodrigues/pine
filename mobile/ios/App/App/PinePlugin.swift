@@ -75,13 +75,17 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		if let pines { Task { await pines.close() } }
 	}
 
-	// The page stays the page; an address of the web opens in Safari, anything else nowhere. Runs
+	// The page stays the page; subframes only load the sandboxed design artboard; an address of the web opens in Safari, anything else nowhere. Runs
 	// before Capacitor's own policy, which would open any scheme in whatever app takes it.
 	override public func shouldOverrideLoad(_ action: WKNavigationAction) -> NSNumber? {
 		let url = action.request.url?.absoluteString ?? ""
-		if stays(url) { return nil }
-		if outside(url), action.targetFrame?.isMainFrame ?? true, let address = action.request.url { openOutside(address) }
-		return true
+		let isMainFrame = action.targetFrame?.isMainFrame ?? true
+		if isMainFrame {
+			if stays(url) { return nil }
+			if outside(url), let address = action.request.url { openOutside(address) }
+			return true
+		}
+		return url == "\(appOrigin)/design.html" ? nil : true
 	}
 
 	func openOutside(_ url: URL) {
@@ -242,14 +246,120 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	}
 
 	@objc func share(_ call: CAPPluginCall) {
-		let text = call.getString("text") ?? ""
+		let text = call.getString("text").flatMap { $0.isEmpty ? nil : $0 }
+		let urlString = call.getString("url").flatMap { $0.isEmpty ? nil : $0 }
+		var shareURL: URL?
+		if let urlString {
+			guard outside(urlString), let parsed = URL(string: urlString) else {
+				return call.reject("Only an address of the web (http or https) can be shared as a link.")
+			}
+			shareURL = parsed
+		}
+		let rawFiles = (call.options["files"] as? [[String: Any]]) ?? []
+		if rawFiles.count > 10 {
+			return call.reject("At most 10 files can be shared at once.")
+		}
+		let anchorObj = call.options["anchor"] as? [String: Any]
+		let anchorRect: CGRect? = {
+			guard let a = anchorObj,
+			      let x = (a["x"] as? NSNumber)?.doubleValue,
+			      let y = (a["y"] as? NSNumber)?.doubleValue,
+			      let w = (a["width"] as? NSNumber)?.doubleValue,
+			      let h = (a["height"] as? NSNumber)?.doubleValue,
+			      x.isFinite, y.isFinite, w.isFinite, h.isFinite else { return nil }
+			return CGRect(x: x, y: y, width: max(0, w), height: max(0, h))
+		}()
+
+		var tempDir: URL?
+		var fileURLs: [URL] = []
+		if !rawFiles.isEmpty {
+			let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pine-share-\(UUID().uuidString)", isDirectory: true)
+			do {
+				try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+				tempDir = dir
+				var usedNames = Set<String>()
+				var totalBytes = 0
+				for item in rawFiles {
+					guard let b64 = item["base64"] as? String, let data = Data(base64Encoded: b64) else {
+						throw NSError(domain: "PineShare", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid shared file."])
+					}
+					totalBytes += data.count
+					if totalBytes > 50 * 1024 * 1024 {
+						throw NSError(domain: "PineShare", code: 2, userInfo: [NSLocalizedDescriptionKey: "Shared files exceed the 50 MB limit."])
+					}
+					let rawName = (item["name"] as? String) ?? ""
+					let fileName = Self.uniqueShareName(Self.cleanShareName(rawName), used: &usedNames)
+					let fileURL = dir.appendingPathComponent(fileName)
+					try data.write(to: fileURL, options: .atomic)
+					fileURLs.append(fileURL)
+				}
+			} catch {
+				if let dir = tempDir { try? FileManager.default.removeItem(at: dir) }
+				return call.reject(error.localizedDescription)
+			}
+		}
+
+		var items: [Any] = []
+		if let text { items.append(text) }
+		if let shareURL { items.append(shareURL) }
+		items.append(contentsOf: fileURLs)
+		guard !items.isEmpty else {
+			if let dir = tempDir { try? FileManager.default.removeItem(at: dir) }
+			return call.reject("Nothing to share.")
+		}
+
 		DispatchQueue.main.async {
-			guard let presenter = self.bridge?.viewController else { return call.reject("Nothing to show the share sheet over.") }
-			let sheet = UIActivityViewController(activityItems: [text], applicationActivities: nil)
-			// On an iPad the sheet is a popover, and a popover needs a place to point at.
-			sheet.popoverPresentationController?.sourceView = presenter.view
-			sheet.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0)
-			presenter.present(sheet, animated: true) { call.resolve() }
+			guard let presenter = self.bridge?.viewController else {
+				if let dir = tempDir { try? FileManager.default.removeItem(at: dir) }
+				return call.reject("Nothing to show the share sheet over.")
+			}
+			let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+			// On an iPad the sheet is a popover: anchor to the triggering control when known, else centre.
+			if let popover = sheet.popoverPresentationController {
+				popover.sourceView = presenter.view
+				if let rect = anchorRect, let webView = self.bridge?.webView {
+					let converted = webView.convert(rect, to: presenter.view)
+					let clamped = converted.intersection(presenter.view.bounds)
+					popover.sourceRect = clamped.isNull || clamped.isEmpty
+						? CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0)
+						: clamped
+				} else {
+					popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0)
+				}
+			}
+			let dirToClean = tempDir
+			var settled = false
+			sheet.completionWithItemsHandler = { _, completed, _, _ in
+				if let dirToClean { try? FileManager.default.removeItem(at: dirToClean) }
+				if !settled {
+					settled = true
+					call.resolve(["completed": completed])
+				}
+			}
+			presenter.present(sheet, animated: true) {
+				// Fallback resolve only if completion handler never runs; normally completionWithItemsHandler settles it.
+			}
+		}
+	}
+
+	private static func cleanShareName(_ raw: String) -> String {
+		let cleaned = raw.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7f }.map(String.init).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+		let last = cleaned.split { $0 == "/" || $0 == "\\" }.last.map(String.init) ?? ""
+		let safe = last.replacingOccurrences(of: #"[:<>"|?*]"#, with: "_", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+		if safe.isEmpty || safe == "." || safe == ".." { return "shared-file" }
+		return String(safe.prefix(200))
+	}
+
+	private static func uniqueShareName(_ base: String, used: inout Set<String>) -> String {
+		if used.insert(base).inserted { return base }
+		let ns = base as NSString
+		let ext = ns.pathExtension
+		let stem = ext.isEmpty ? base : ns.deletingPathExtension
+		var n = 2
+		while true {
+			let candidate = ext.isEmpty ? "\(stem)-\(n)" : "\(stem)-\(n).\(ext)"
+			if used.insert(candidate).inserted { return candidate }
+			n += 1
 		}
 	}
 

@@ -19,7 +19,7 @@ import {
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
-import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverLine } from "./catalogue.ts";
@@ -30,10 +30,22 @@ import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, cou
 import { createAgent, type NewAgent } from "./agent-admin.ts";
 import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
-import { formatReferencesNote, isUntrustedSession, readReferences, type SentReference, stripReferencesNote } from "./references.ts";
+import { formatReferencesNote, isUntrustedSession, readReferences, type SentReference } from "./references.ts";
 import { Refusal } from "./owner.ts";
-import { type DesignState, EMPTY_DESIGN, formatDesignNote, sanitizeDesignState } from "./design.ts";
-import { pruneOldDesigns, resolveWorkspaceDir } from "./design-store.ts";
+import {
+	designFrameKind,
+	type DesignState,
+	type DesignTouch,
+	EMPTY_DESIGN,
+	findEditedHtmlZone,
+	formatDesignNote,
+	formatDesignRefsNote,
+	mergeDesignTouches,
+	readDesignChips,
+	sanitizeDesignState,
+	type SentDesignChip,
+} from "./design.ts";
+import { pruneOldDesigns, readDesignWorkspace, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
@@ -43,7 +55,9 @@ import { fetchToFile, hostMatches, localTarget, normalizeHost } from "./net.ts";
 import { matchPermission, type PermissionRule, type PersistOffer, samePermissionRule, suggestBashTarget } from "./permissions.ts";
 import { APP_LOOK, appTarget, computerSession } from "./computer.ts";
 import { sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
-import { handedText } from "./handover.ts";
+import { type HandedFile, handedText, placeFiles } from "./handover.ts";
+import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
+import { PeerError } from "./peer-protocol.ts";
 import { webOptions as searchOptions } from "./search.ts";
 import type { SourceHost } from "./sources.ts";
 import { describeOptions } from "./sources.ts";
@@ -71,7 +85,7 @@ import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOL
 import { type Quota, Quotas } from "./quota.ts";
 import { Type } from "typebox";
 import type { AskedQuestion, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
-import { AUTO_SESSION, callTiming, cleanName, conversationTitle, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, truncate } from "./util.ts";
+import { AUTO_SESSION, callTiming, cleanName, conversationTitle, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, stripPromptSuffixes, truncate } from "./util.ts";
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
@@ -251,8 +265,13 @@ const WHOLE_DISK = /(?:^|[\s;&|(])find\s+\/(?=\s|$)(?![^;&|\n]*-maxdepth\s+[012]
 /** How often a board's task is given out again after such a failure, and how long pine waits before the first time (the second wait is twice that). */
 const MAX_RETRIES = 2;
 
-/** How an agent's conversations are sorted in a UI's list: by when they were last used, or by name. */
-export type GroupOrder = "recent" | "name";
+/** A cross-agent sidebar zone (generalizing Pinned): conversations held in a dedicated well at the top of the list. */
+export type Zone = {
+	id: string;
+	name: string;
+	onlyHere: boolean;
+	members: string[];
+};
 /** What a list of conversations says of a worktree. */
 /** A worktree no conversation works in any more, with whose it was and since when. */
 interface Orphan {
@@ -415,8 +434,8 @@ export interface CleanPlan {
 /** What pine's home holds, by what it is: for the owner's storage page and `pine storage`. */
 export interface Storage {
 	total: number;
-	/** What is pine's own: its database, its log, what it keeps of tool pictures, of folders for undo, of files its sources received. */
-	pine: { database: number; log: number; media: number; snapshots: number; sources: number };
+	/** What is pine's own: its database, its log, what it keeps of tool pictures, of folders for undo, of files its sources received, and peer metadata/direct chats. */
+	pine: { database: number; log: number; media: number; snapshots: number; sources: number; peers: number };
 	agents: Array<{
 		id: string;
 		/** What was said in its conversations, and the copies kept of reset ones. */
@@ -478,6 +497,7 @@ export interface SubmitOptions {
 	mentions?: string[];
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
 	/**
 	 * What a UI shows of the message, where `prompt` holds words of pine's for the agent: the owner's
 	 * own words in the first message of a goal or a swarm, and of a note of pine's (`notify`) what it
@@ -501,6 +521,8 @@ export interface SubmitOptions {
 	copyOf?: string;
 	/** See TaskMeta.from: for thread-to-thread messages (`kind: "thread"`). */
 	from?: { agent: string; session: string; label?: string };
+	/** See TaskMeta.peerFrom: remote peer name when delegated from a peer. */
+	peerFrom?: string;
 	label?: string;
 	/** The folder of the conversation that hands this task on (delegation). */
 	folder?: string;
@@ -580,15 +602,10 @@ export interface Withdrawn {
 	prompt: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
 	body?: string;
 	steered?: number;
 }
-
-/** Remove the notes pine appended to an owner's prompt (references, mentions, attachments) so editing restores what was typed. */
-const stripPineSuffix = (s: string) =>
-	stripReferencesNote(s)
-		.replace(/\n\n\[your owner points at [^\]]*\]$/, "")
-		.replace(/(?:\n\n)?\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
 
 /** A message given to running work (see `whenBusy: "steer"`), and its task (`meta.steered`). */
 interface Steering {
@@ -765,6 +782,10 @@ export class AgentManager {
 	router?: Router;
 	/** Set by the daemon once the scheduler exists. */
 	schedules?: Scheduler;
+	/** Set by the daemon once PeerManager exists. */
+	peers?: PeerManager;
+	/** Outgoing files collected via `give_files` during an incoming peer delegate task, keyed by task id. */
+	private peerOutgoingFiles = new Map<number, HandedFile[]>();
 	private modelRuntime!: ModelRuntime;
 	private modelsStamp = "";
 	private modelsReload?: Promise<void>;
@@ -1762,13 +1783,11 @@ export class AgentManager {
 				if (seenRefs.has(dedupeKey)) continue;
 				seenRefs.add(dedupeKey);
 				const title = found ? conversationTitle(found, (s) => all.find((c) => c.session === s)) : (ref.title || key);
-				const group = found?.group ?? ref.group;
 				const last = found?.last ?? ref.last;
 				resolved.push({
 					agent: targetAgent.id,
 					session: key,
 					...(title ? { title } : {}),
-					...(group ? { group } : {}),
 					...(last !== undefined ? { last } : {}),
 				});
 			}
@@ -1776,6 +1795,34 @@ export class AgentManager {
 				references = resolved;
 				prompt += `${prompt ? "\n\n" : ""}${formatReferencesNote(references)}`;
 				if (!ephemeral) this.grantReferences(`${agent.id}:${session}`, references);
+			}
+		}
+		let designChips: SentDesignChip[] | undefined;
+		if (o.designChips?.length) {
+			if (trust !== "owner") throw new Refusal(400, "only the owner can attach design chips");
+			const parsed = readDesignChips(o.designChips);
+			if (typeof parsed === "string") throw new Refusal(400, parsed);
+			if (parsed.length) {
+				const designsRoot = agentDesignsDir(agent);
+				const wsCache = new Map<string, ReturnType<typeof readDesignWorkspace>>();
+				designChips = parsed.map((chip) => {
+					if (!chip.workspace) return chip;
+					let ws = wsCache.get(chip.workspace);
+					if (ws === undefined && !wsCache.has(chip.workspace)) {
+						ws = readDesignWorkspace(designsRoot, chip.workspace);
+						wsCache.set(chip.workspace, ws);
+					}
+					if (!ws) return chip;
+					const frame = chip.file ? ws.frames.find((f) => f.file === chip.file) : undefined;
+					return {
+						...chip,
+						...(chip.workspaceName ? {} : { workspaceName: ws.name }),
+						...(chip.label ? {} : frame?.label ? { label: frame.label } : {}),
+						...(chip.frameKind ? {} : frame?.kind ? { frameKind: frame.kind } : {}),
+					};
+				});
+				const note = formatDesignRefsNote(designChips);
+				if (note) prompt += `${prompt ? "\n\n" : ""}${note}`;
 			}
 		}
 		// A message of the owner's own answers what is open in the conversation (`TaskStore.questions`): every client is told.
@@ -1788,7 +1835,7 @@ export class AgentManager {
 			? (beforeRefs.startsWith(head) ? beforeRefs.slice(head.length).replace(/^\n\n/, "") : "")
 			: (trust === "owner" || o.kind === "notify") && typeof o.shown === "string"
 				? truncate(o.shown, limit)
-				: references?.length
+				: (references?.length || designChips?.length)
 					? beforeRefs
 					: undefined;
 
@@ -1808,7 +1855,7 @@ export class AgentManager {
 			if (live?.current && live.session.isStreaming && !this.stopping && sameReply && !steerCapped && !(isBackgroundSteer && activeCtx?.errored)) {
 				const into = live.current.task;
 				const label = o.label ?? `steered into #${into.id}`;
-				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, ...(sourceKey ? { sourceKey } : {}), quotes, references, body, tainted: o.tainted, answers: o.answers } });
+				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, ...(sourceKey ? { sourceKey } : {}), quotes, references, designChips, body, tainted: o.tainted, answers: o.answers } });
 				this.tasks.update(steered.id, { finished: Date.now(), result: `steered into task #${into.id}` });
 				// What a source that is not the owner's reports marks the conversation that reads it, steered in as
 				// when it starts a turn (execute): before the work reads it, so that what it sends next is asked about.
@@ -1838,7 +1885,7 @@ export class AgentManager {
 				live.steering.push(entry);
 				if (pruned) this.resyncSteering(live);
 				else this.queueSteer(live, entry);
-				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, label: o.label, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), references, body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
+				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, label: o.label, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), references, designChips, body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
 				told(steered.id);
 				return steered;
 			}
@@ -1881,6 +1928,10 @@ export class AgentManager {
 		const isOwnerPrompt = trust === "owner" && kind === "prompt";
 		const queueUsed = isOwnerPrompt ? pendingList.filter((t) => t.kind === "prompt" && t.meta.trust === "owner").length : pendingList.length;
 		if (queueUsed >= this.cfg.limits.maxQueuedPerAgent) throw new Error(`agent ${agent.id} has too many queued tasks`);
+		// Starting a brand-new owner conversation in the agent's own workspace updates its remembered folder to workspace.
+		if (isOwnerPrompt && !ephemeral && !o.parent && !o.unattended && !session.includes("~") && !this.folderOf(agent.id, session) && this.tasks.list({ agent: agent.id, session, limit: 1 }).length === 0) {
+			this.rememberLastFolder(agent.id, { folder: null });
+		}
 
 		const task = this.tasks.insert({
 			agent: agent.id,
@@ -1905,6 +1956,7 @@ export class AgentManager {
 				model: o.leaf ? o.model : undefined,
 				thinking: o.leaf ? o.thinking : undefined,
 				...(o.from ? { from: o.from } : {}),
+				...(o.peerFrom ? { peerFrom: o.peerFrom } : {}),
 				label: o.label,
 				...(sourceKey ? { sourceKey } : {}),
 				...(o.unattended ? { unattended: true } : {}),
@@ -1918,6 +1970,7 @@ export class AgentManager {
 				via: trust === "owner" && o.via === "app" ? "app" : undefined,
 				quotes,
 				references,
+				designChips,
 				body,
 				trust,
 				tainted: o.tainted,
@@ -2112,10 +2165,11 @@ export class AgentManager {
 		if (!t || t.kind !== "prompt" || t.meta.trust !== "owner" || t.parent !== undefined || t.session.startsWith("_t") || t.session.endsWith("~u")) return undefined;
 		const words = (): Withdrawn => ({
 			task: t.id,
-			prompt: stripPineSuffix(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
+			prompt: stripPromptSuffixes(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
 			...(t.meta.quotes?.length ? { quotes: t.meta.quotes } : {}),
 			...(t.meta.references?.length ? { references: t.meta.references } : {}),
-			...(t.meta.quotes?.length || t.meta.references?.length ? { body: stripPineSuffix(t.meta.body ?? "") } : {}),
+			...(t.meta.designChips?.length ? { designChips: t.meta.designChips } : {}),
+			...(t.meta.quotes?.length || t.meta.references?.length || t.meta.designChips?.length ? { body: stripPromptSuffixes(t.meta.body ?? "") } : {}),
 			...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
 		});
 		if (t.meta.steered !== undefined) {
@@ -2337,11 +2391,13 @@ export class AgentManager {
 		const agent = this.cfg.agents[agentId];
 		if (!agent || !file || file.includes("\0")) return undefined;
 		const workspace = realish(agent.workspace);
+		const designs = realish(agentDesignsDir(agent));
 		// In a conversation with a folder, a relative path is tried there first, then in the workspace
-		// (where prompts tell agents to put pictures); absolute and `~/` paths work in either.
+		// (where prompts tell agents to put pictures) and finally `designs/...` in the agent's designs
+		// folder; absolute and `~/` paths work in any of those three roots.
 		const rawFolder = session ? this.folderOf(agentId, session) : undefined;
 		const folder = rawFolder ? realish(rawFolder) : undefined;
-		const allowed = (target: string) => isInside(workspace, target) || Boolean(folder && isInside(folder, target));
+		const allowed = (target: string) => isInside(workspace, target) || isInside(designs, target) || Boolean(folder && isInside(folder, target));
 		const expanded = /^~(?:\/|\\)/.test(file) ? path.join(os.homedir(), file.slice(2)) : file;
 		if (path.isAbsolute(expanded)) {
 			const target = realish(expanded);
@@ -2358,13 +2414,24 @@ export class AgentManager {
 			}
 		}
 		const inWorkspace = realish(path.join(workspace, expanded));
+		if (allowed(inWorkspace)) {
+			try {
+				if (fs.statSync(inWorkspace).isFile()) return inWorkspace;
+			} catch {
+				// Not in the agent's workspace: fall back to `designs/...` in the agent's designs folder.
+			}
+		}
+		if (/^designs(?:\/|\\)/.test(expanded)) {
+			const inDesigns = realish(path.join(designs, expanded.slice("designs/".length)));
+			if (isInside(designs, inDesigns)) return inDesigns;
+		}
 		return allowed(inWorkspace) ? inWorkspace : undefined;
 	}
 
 	/**
-	 * A picture, video or sound in an agent's workspace, which the agent refers to in an answer. Only real
-	 * image, video and sound files inside the workspace are served: the path comes from model output, and this endpoint
-	 * must not become a way to read other files.
+	 * A picture, video or sound in an agent's workspace, designs folder, or conversation folder, which
+	 * the agent refers to in an answer. Only real image, video and sound files inside those roots are
+	 * served: the path comes from model output, and this endpoint must not become a way to read other files.
 	 */
 	workspaceImage(agentId: string, file: string, session?: string): Picture | undefined {
 		const target = this.workspaceImageFile(agentId, file, session);
@@ -2760,6 +2827,32 @@ export class AgentManager {
 		return typeof folder === "string" && folder && fs.existsSync(folder) ? folder : undefined;
 	}
 
+	/** Last folder (or `null` for agent workspace) and Git checkout choice remembered for an agent's new conversations. */
+	lastFolderOf(agentId: string): { folder: string | null; worktree?: boolean; base?: string } | undefined {
+		const raw = this.kv.get<{ folder?: unknown; worktree?: unknown; base?: unknown }>(`last-folder:${agentId}`);
+		if (!raw || typeof raw !== "object") return undefined;
+		if (raw.folder === null) return { folder: null };
+		if (typeof raw.folder !== "string" || !raw.folder || !fs.existsSync(raw.folder)) return undefined;
+		const worktree = typeof raw.worktree === "boolean" ? raw.worktree : undefined;
+		const base = worktree !== false && typeof raw.base === "string" && raw.base ? raw.base : undefined;
+		return { folder: raw.folder, ...(worktree !== undefined ? { worktree } : {}), ...(base ? { base } : {}) };
+	}
+
+	/** Record an agent's last folder/workspace and checkout mode in daemon kv and notify connected UIs. */
+	private rememberLastFolder(agentId: string, entry: { folder: string | null; worktree?: boolean; base?: string }): void {
+		const next: { folder: string | null; worktree?: boolean; base?: string } = entry.folder
+			? {
+					folder: entry.folder,
+					...(entry.worktree !== undefined ? { worktree: Boolean(entry.worktree) } : {}),
+					...(entry.worktree && entry.base ? { base: entry.base } : {}),
+				}
+			: { folder: null };
+		const prev = this.kv.get<{ folder?: unknown; worktree?: unknown; base?: unknown }>(`last-folder:${agentId}`);
+		if (prev && prev.folder === next.folder && prev.worktree === next.worktree && prev.base === next.base) return;
+		this.kv.set(`last-folder:${agentId}`, next);
+		this.bus.publish("pine/last-folder", { agent: agentId, lastFolder: next }, { persist: false, source: "pine" });
+	}
+
 	/**
 	 * Every conversation of an agent that has a folder, also one nothing was said in yet. With `of`,
 	 * only those that work in that folder: said here, where a path can be resolved, and not by a UI
@@ -2798,7 +2891,7 @@ export class AgentManager {
 	}
 
 	/** Open a folder for a conversation, or with `null` go back to the agent's own workspace. Takes effect with its next message. */
-	async setFolder(agentId: string, session: string, wanted: string | null): Promise<{ folder?: string }> {
+	async setFolder(agentId: string, session: string, wanted: string | null, opts?: { remember?: boolean }): Promise<{ folder?: string }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const key = sessionKey(session);
@@ -2812,8 +2905,9 @@ export class AgentManager {
 		const tree = this.worktreeOf(agentId, key);
 		if (tree && !(folder && isInside(tree.path, folder))) throw new Error(`the conversation ${session} works in the worktree ${tree.branch}. Merge it or discard it first (/worktree), or branch the conversation to work elsewhere`);
 		// Selecting a linked git worktree adopts it automatically so PR chips, diffs, and the Code panel work seamlessly.
+		let adopted: worktrees.Worktree | undefined;
 		if (folder && !tree) {
-			const adopted = await worktrees.adoptPath(folder).catch(() => undefined);
+			adopted = await worktrees.adoptPath(folder).catch(() => undefined);
 			if (adopted) {
 				this.kv.set(`worktree:${agentId}:${key}`, adopted);
 				this.kv.set(treeKey("orphan", adopted.path), null);
@@ -2823,6 +2917,17 @@ export class AgentManager {
 		const prev = this.kv.get<string>(`folder:${agentId}:${key}`) ?? undefined;
 		this.kv.set(`folder:${agentId}:${key}`, folder ?? null);
 		if (folder) this.kv.set(`nudge:${agentId}:${key}`, null);
+		if (opts?.remember !== false) {
+			const activeTree = tree ?? adopted;
+			if (activeTree) {
+				const target = activeTree.sub && fs.existsSync(path.join(activeTree.repo, activeTree.sub)) ? path.join(activeTree.repo, activeTree.sub) : activeTree.repo;
+				this.rememberLastFolder(agentId, { folder: target, worktree: true, ...(activeTree.base ? { base: activeTree.base } : {}) });
+			} else if (folder) {
+				this.rememberLastFolder(agentId, { folder, worktree: false });
+			} else {
+				this.rememberLastFolder(agentId, { folder: null });
+			}
+		}
 		// Another folder can carry its own AGENTS.md and cwd: drop any cached HTTP head so steady() takes it anew,
 		// while keeping `files` so an open ACP session can report added/removed folder instructions in its note.
 		if (prev !== folder) {
@@ -3264,7 +3369,7 @@ export class AgentManager {
 		if (!shared) await worktrees.remove(tree, o);
 		this.kv.set(`worktree:${agentId}:${key}`, null);
 		const back = tree.sub && fs.existsSync(path.join(tree.repo, tree.sub)) ? path.join(tree.repo, tree.sub) : tree.repo;
-		const r = await this.setFolder(agentId, key, fs.existsSync(back) ? back : null);
+		const r = await this.setFolder(agentId, key, fs.existsSync(back) ? back : null, { remember: false });
 		this.log.info(`the worktree ${tree.branch} of the conversation ${key} of ${agentId} was ${shared ? "detached (still shared by another conversation)" : `discarded${o.keepBranch ? "; the branch stays" : ""}`}`);
 		return r;
 	}
@@ -3653,7 +3758,7 @@ export class AgentManager {
 		return [key, `${key}~u`];
 	}
 
-	private pinned(): string[] {
+	pinned(): string[] {
 		return this.kv.get<string[]>("conversations:pinned") ?? [];
 	}
 
@@ -3703,13 +3808,17 @@ export class AgentManager {
 	 * An agent's conversations: pinned ones first, then the most recently used. `expires` is when
 	 * one is removed by itself if nothing more is said in it; one without it stays.
 	 */
-	conversations(agentId: string, opts?: { ephemeral?: boolean }): Array<{ session: string; name?: string; topic?: string; tasks: number; last: number; pinned: boolean; open: boolean; working: boolean; outside?: string; expires?: number; folder?: string; repo?: boolean; model?: string; thinking?: string; mode?: Mode; group?: string; branch?: { from: string; at?: number }; worktree?: { branch: string; base: string; path: string; repo: string } }> {
+	conversations(agentId: string, opts?: { ephemeral?: boolean }): Array<{ session: string; name?: string; topic?: string; tasks: number; last: number; pinned: boolean; zone?: string; archived?: number; open: boolean; working: boolean; outside?: string; expires?: number; folder?: string; repo?: boolean; model?: string; thinking?: string; mode?: Mode; branch?: { from: string; at?: number }; worktree?: { branch: string; base: string; path: string; repo: string } }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const pinned = new Set(this.pinned());
+		const zoneByKey = new Map<string, string>();
+		for (const z of this.zones()) for (const m of z.members) if (!zoneByKey.has(m)) zoneByKey.set(m, z.id);
+		const archivedMap = this.archived();
 		const open = new Set(this.uiTabs().tabs.filter((t) => t.agent === agentId).map((t) => t.session));
-		const days = cleanupOf(this.cfg, agent).conversationDays;
-		const validGroups = new Set(this.groups(agentId).names);
+		const rules = cleanupOf(this.cfg, agent);
+		const days = rules.conversationDays;
+		const archiveDays = rules.archiveDays;
 		const routedSessions = new Set(this.cfg.routes.filter((r) => (r.agent ?? (r.prompt ? r.of : undefined)) === agentId && r.session).map((r) => r.session!));
 		const subSessions = new Set(agent.subscribe.map((x) => x.session).filter(Boolean));
 		const schedSessions = new Set(agent.schedules.map((x) => x.session).filter(Boolean));
@@ -3729,7 +3838,6 @@ export class AgentManager {
 		const modesMap = loadMap<string>("mode");
 		const foldersMap = loadMap<string>("folder");
 		const worktreesMap = loadMap<worktrees.Worktree>("worktree");
-		const groupsMap = loadMap<string>("group");
 		const taintsMap = loadMap<string>("taint");
 		const branchesMap = loadMap<{ from: string; at?: number }>("branch");
 		const goalsMap = loadMap<{ status?: string }>("goal");
@@ -3752,10 +3860,6 @@ export class AgentManager {
 		const folderFor = (baseKey: string) => {
 			const f = foldersMap.get(baseKey);
 			return typeof f === "string" && f && dirExists(f) ? f : undefined;
-		};
-		const groupFor = (baseKey: string) => {
-			const g = groupsMap.get(baseKey);
-			return typeof g === "string" && validGroups.has(g) ? g : undefined;
 		};
 		const nameFor = (baseKey: string) => {
 			const n = namesMap.get(baseKey);
@@ -3788,14 +3892,18 @@ export class AgentManager {
 			const untrusted = s.session.endsWith("~u");
 			const base = untrusted ? s.session.slice(0, -2) : s.session;
 			const baseKey = sessionKey(base);
-			const group = groupFor(baseKey);
 			const goalStatus = untrusted ? undefined : goalsMap.get(baseKey)?.status;
 			const swarmStatus = untrusted ? undefined : swarmsMap.get(baseKey)?.status;
 			const hasGoal = goalStatus === "active" || goalStatus === "paused";
 			const hasSwarm = swarmStatus === "active" || swarmStatus === "waiting" || swarmStatus === "paused";
 			const isPinned = pinned.has(`${agentId}:${s.session}`);
+			const zone = zoneByKey.get(`${agentId}:${s.session}`);
+			const archivedAt = archivedMap[`${agentId}:${s.session}`];
 			const isOpen = open.has(s.session);
-			const stays = base === "main" || isPinned || isOpen || group !== undefined || routedSessions.has(base) || hasGoal || hasSwarm || subSessions.has(base) || schedSessions.has(base) || !(days > 0);
+			const stays = archivedAt !== undefined
+				? !(archiveDays > 0)
+				: base === "main" || isPinned || zone !== undefined || isOpen || routedSessions.has(base) || hasGoal || hasSwarm || subSessions.has(base) || schedSessions.has(base) || !(days > 0);
+			const expires = stays ? undefined : archivedAt !== undefined ? Math.max(archivedAt, s.last) + archiveDays * 86_400_000 : s.last + days * 86_400_000;
 			const working = workingSessions.has(s.session);
 			const name = untrusted ? undefined : nameFor(baseKey);
 			const topic = untrusted ? undefined : s.topic;
@@ -3806,46 +3914,53 @@ export class AgentManager {
 			const worktree = untrusted ? undefined : worktreeBrief(worktreesMap.get(baseKey) ?? undefined);
 			const repo = !untrusted && (Boolean(worktree) || isRepo(folder));
 			const branch = untrusted ? undefined : (branchesMap.get(baseKey) ?? undefined);
-			return { session: s.session, tasks: s.tasks, last: s.last, ...(name ? { name } : {}), ...(topic ? { topic } : {}), pinned: isPinned, open: isOpen, working, outside: outsideFor(s.session), expires: stays ? undefined : s.last + days * 86_400_000, folder, ...(repo ? { repo: true } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(mode ? { mode } : {}), ...(group ? { group } : {}), branch, worktree };
+			return { session: s.session, tasks: s.tasks, last: s.last, ...(name ? { name } : {}), ...(topic ? { topic } : {}), pinned: isPinned, ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: isOpen, working, outside: outsideFor(s.session), expires, folder, ...(repo ? { repo: true } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(mode ? { mode } : {}), branch, worktree };
 		});
-		// An untouched "main" conversation with a user-set name, pin, model, reasoning or mode still appears so UIs keep that state across reloads.
+		// An untouched "main" conversation with a user-set name, pin, zone, archive, model, reasoning or mode still appears so UIs keep that state across reloads.
 		if (!list.some((s) => s.session === "main")) {
 			const name = nameFor("main");
 			const isPinned = pinned.has(`${agentId}:main`);
+			const zone = zoneByKey.get(`${agentId}:main`);
+			const archivedAt = archivedMap[`${agentId}:main`];
 			const model = modelFor("main");
 			const thinking = thinkingFor("main");
 			const mode = modeFor("main");
-			if (name || isPinned || model || thinking || mode) {
-				const group = groupFor("main");
+			if (name || isPinned || zone || archivedAt !== undefined || model || thinking || mode) {
 				const folder = folderFor("main");
 				const worktree = worktreeBrief(worktreesMap.get("main") ?? undefined);
 				const repo = Boolean(worktree) || isRepo(folder);
-				list.push({ session: "main", tasks: 0, last: 0, ...(name ? { name } : {}), pinned: isPinned, open: open.has("main"), working: workingSessions.has("main"), outside: outsideFor("main"), expires: undefined, folder, ...(repo ? { repo: true } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(mode ? { mode } : {}), ...(group ? { group } : {}), branch: undefined, worktree });
+				const expires = archivedAt !== undefined && archiveDays > 0 ? archivedAt + archiveDays * 86_400_000 : undefined;
+				list.push({ session: "main", tasks: 0, last: 0, ...(name ? { name } : {}), pinned: isPinned, ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: open.has("main"), working: workingSessions.has("main"), outside: outsideFor("main"), expires, folder, ...(repo ? { repo: true } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(mode ? { mode } : {}), branch: undefined, worktree });
 			}
 		}
 		// A branch whose conversation is gone is a conversation like any other.
 		const names = new Set(list.map((s) => s.session));
 		for (const s of list) if (s.branch && !names.has(s.branch.from)) s.branch = undefined;
 		if (opts?.ephemeral) {
-			const ephDays = cleanupOf(this.cfg, agent).ephemeralDays;
-			const pinnedEphemeral = new Set(
-				[...pinned].filter((k) => k.startsWith(`${agentId}:_t`)).map((k) => k.slice(agentId.length + 1)),
+			const ephDays = rules.ephemeralDays;
+			const keptEphemeral = new Set(
+				[...pinned, ...zoneByKey.keys(), ...Object.keys(archivedMap)].filter((k) => k.startsWith(`${agentId}:_t`)).map((k) => k.slice(agentId.length + 1)),
 			);
-			for (const s of this.tasks.ephemeralSessions(agentId, pinnedEphemeral)) {
+			for (const s of this.tasks.ephemeralSessions(agentId, keptEphemeral)) {
 				const isPinned = pinned.has(`${agentId}:${s.session}`);
+				const zone = zoneByKey.get(`${agentId}:${s.session}`);
+				const archivedAt = archivedMap[`${agentId}:${s.session}`];
 				const isOpen = open.has(s.session);
 				const working = workingSessions.has(s.session);
-				const stays = isPinned || !(ephDays > 0);
+				const stays = archivedAt !== undefined ? !(archiveDays > 0) : isPinned || zone !== undefined || !(ephDays > 0);
+				const expires = stays ? undefined : archivedAt !== undefined ? Math.max(archivedAt, s.finished) + archiveDays * 86_400_000 : s.finished + ephDays * 86_400_000;
 				list.push({
 					session: s.session,
 					tasks: s.tasks,
 					last: s.last,
 					...(s.topic ? { topic: s.topic } : {}),
 					pinned: isPinned,
+					...(zone ? { zone } : {}),
+					...(archivedAt !== undefined ? { archived: archivedAt } : {}),
 					open: isOpen,
 					working,
 					outside: outsideFor(s.session),
-					expires: stays ? undefined : s.finished + ephDays * 86_400_000,
+					expires,
 					folder: undefined,
 					branch: undefined,
 					worktree: undefined,
@@ -3882,167 +3997,319 @@ export class AgentManager {
 		return true;
 	}
 
+	private isPeerAgentTarget(agentId: string): boolean {
+		return /^[^:@~\s]+@[^:@~\s]+$/.test(agentId);
+	}
+
 	/** Pin a conversation, so that it stays however long it is not used, or take the pin off. */
 	pinSession(agentId: string, session: string, on: boolean): boolean {
-		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		if (!this.cfg.agents[agentId] && !this.isPeerAgentTarget(agentId)) throw new Error(`unknown agent "${agentId}"`);
 		if (session.includes("~") && !session.endsWith("~u")) throw new Error("this thread is held to a stricter mode and cannot be pinned");
 		const key = `${agentId}:${session}`;
 		const was = this.pinned();
 		this.kv.set("conversations:pinned", [...was.filter((x) => x !== key), ...(on ? [key] : [])]);
+		// Pinning, custom zones, and Archive are mutually exclusive: pinning a zoned or archived conversation moves it out.
+		let leftZone = false;
+		if (on) {
+			const zones = this.zones();
+			if (zones.some((z) => z.members.includes(key))) {
+				this.saveZones(zones.map((z) => ({ ...z, members: z.members.filter((m) => m !== key) })));
+				leftZone = true;
+			}
+			if (this.unarchiveKeys(new Set([key]))) leftZone = true;
+		}
 		// Every UI that is running follows, whichever hand it was (the owner's in one of them, the main agent's).
 		if (was.includes(key) !== on) this.conversationChanged("pin", agentId, session);
+		if (leftZone) this.conversationChanged("zone", agentId, session);
 		return on;
 	}
 
-	// ---- groups ----------------------------------------------------------------------------------
-	// An agent's conversations can be put into named groups, one level deep, for the owner's lists.
-	// What is kept: the group of each conversation (`group:<agent>:<session>`, for a conversation and
-	// every branch of it, since a branch is shown under the one it was made from and moves with it),
-	// and the agent's groups with how its list is sorted (`groups:<agent>`), so that an empty group
-	// stays. A conversation in a group is kept however long it is not used. Removing a group removes
-	// the conversations in it, but not the main conversation, which is the agent itself.
+	// ---- custom zones ----------------------------------------------------------------------------
+	// Cross-agent sidebar zones generalizing Pinned. Each zone has a stable opaque id (so renaming
+	// keeps UI state such as fold state and section color), a display name, an `onlyHere` flag
+	// (default true, hiding its members from the main list below), and its member keys ("agent:session").
+	// A conversation sits in at most one zone (or Pinned); removing a zone removes only the container,
+	// never the conversations inside it.
 
-	/** An agent's groups, in the order they were made, and how its list is sorted. */
-	groups(agentId: string): { names: string[]; order: GroupOrder } {
-		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
-		const saved = this.kv.get<any>(`groups:${agentId}`);
-		return { names: Array.isArray(saved?.names) ? saved.names.filter((n: unknown) => typeof n === "string") : [], order: saved?.order === "name" ? "name" : "recent" };
-	}
-
-	/** The groups with how many conversations each holds, for a UI and the main agent's list. */
-	groupList(agentId: string): { order: GroupOrder; groups: Array<{ name: string; conversations: number }> } {
-		const g = this.groups(agentId);
-		const counts = new Map<string, number>();
-		for (const [k, v] of this.kv.entries<string>(`group:${agentId}:`)) {
-			if (!k.endsWith("~u") && typeof v === "string") counts.set(v, (counts.get(v) ?? 0) + 1);
+	zones(): Zone[] {
+		const saved = this.kv.get<unknown>("conversations:zones");
+		if (!Array.isArray(saved)) return [];
+		const out: Zone[] = [];
+		const seenIds = new Set<string>();
+		for (const item of saved) {
+			if (!item || typeof item !== "object") continue;
+			const raw = item as Record<string, unknown>;
+			const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : "";
+			const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "";
+			if (!id || !name || seenIds.has(id)) continue;
+			seenIds.add(id);
+			const onlyHere = typeof raw.onlyHere === "boolean" ? raw.onlyHere : true;
+			const members = Array.isArray(raw.members)
+				? [...new Set(raw.members.filter((m): m is string => typeof m === "string" && m.includes(":")))]
+				: [];
+			out.push({ id, name, onlyHere, members });
 		}
-		return { order: g.order, groups: g.names.map((name) => ({ name, conversations: counts.get(name) ?? 0 })) };
-	}
-
-	/** The group a conversation is in, if any. The one outside content started is where its conversation is. */
-	groupOf(agentId: string, session: string): string | undefined {
-		const name = this.kv.get<string>(`group:${agentId}:${sessionKey(session.replace(/~u$/, ""))}`);
-		return typeof name === "string" && this.groups(agentId).names.includes(name) ? name : undefined;
-	}
-
-	private saveGroups(agentId: string, g: { names: string[]; order: GroupOrder }): void {
-		this.kv.set(`groups:${agentId}`, g);
-	}
-
-	/** A new name for a group, checked. `except` is the group being renamed, which may keep its name in other letters. */
-	private groupName(agentId: string, wanted: unknown, except?: string): string {
-		const name = typeof wanted === "string" ? wanted.trim().replace(/\s+/g, " ") : "";
-		if (!name) throw new Error("a group needs a name");
-		if (name.length > 40) throw new Error("a group's name has at most 40 characters");
-		if (/\p{Cc}/u.test(name)) throw new Error("a group's name is one line of plain text");
-		const { names } = this.groups(agentId);
-		const same = names.find((n) => n.toLowerCase() === name.toLowerCase() && n !== except);
-		if (same) throw new Error(`${agentId} already has a group called ${same}`);
-		if (except === undefined && names.length >= 50) throw new Error(`${agentId} has 50 groups, as many as an agent can have; remove one first`);
-		return name;
-	}
-
-	/** The group of that name as it is written, or an error that says which groups there are. */
-	private groupNamed(agentId: string, wanted: unknown): string {
-		const name = typeof wanted === "string" ? wanted.trim() : "";
-		const { names } = this.groups(agentId);
-		const found = names.find((n) => n.toLowerCase() === name.toLowerCase());
-		if (!found) throw new Error(`${agentId} has no group called "${name}". ${names.length ? `Groups of ${agentId}: ${names.join(", ")}` : "It has no groups"}`);
-		return found;
-	}
-
-	/** Make an empty group, for conversations to be put into. */
-	addGroup(agentId: string, wanted: string): { group: string } {
-		const name = this.groupName(agentId, wanted);
-		const g = this.groups(agentId);
-		this.saveGroups(agentId, { ...g, names: [...g.names, name] });
-		this.conversationChanged("group", agentId, "");
-		return { group: name };
-	}
-
-	/**
-	 * Put a conversation into a group (made if there is none of that name), or without a name take it
-	 * out of the group. Its branches go with it; a branch alone is not moved, its conversation is.
-	 */
-	setGroup(agentId: string, session: string, wanted: string | null | undefined): { session: string; group?: string; moved: string[] } {
-		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
-		if (session.endsWith("~u")) throw new Error("this conversation holds what came from outside and is where the conversation it belongs to is; move that one");
-		if (session.includes("~")) throw new Error("this thread is held to a stricter mode and cannot be put into a group");
-		const key = sessionKey(session.trim());
-		const list = this.conversations(agentId);
-		const known = key === "main" || list.some((c) => c.session === key) || this.uiTabs().tabs.some((t) => t.agent === agentId && sessionKey(t.session) === key);
-		if (!known) throw new Error(`${agentId} has no conversation called "${key}"`);
-		const fromOf = new Map(list.filter((c) => c.branch).map((c) => [c.session, c.branch!.from]));
-		if (fromOf.has(key)) {
-			let root = fromOf.get(key)!;
-			for (let i = 0; i < 50 && fromOf.has(root); i++) root = fromOf.get(root)!;
-			throw new Error(`"${key}" is a branch of "${root}" and is where that one is; move "${root}" and the conversations branched from it go along`);
-		}
-		// It, every branch of it, and the branches of those.
-		const moved = [key];
-		for (let i = 0; i < moved.length; i++) for (const [b, from] of fromOf) if (from === moved[i] && !moved.includes(b)) moved.push(b);
-		let name: string | undefined;
-		if (typeof wanted === "string" && wanted.trim()) {
-			const same = this.groups(agentId).names.find((n) => n.toLowerCase() === wanted.trim().toLowerCase());
-			name = same ?? this.addGroup(agentId, wanted).group;
-		}
-		for (const s of moved) this.kv.set(`group:${agentId}:${s}`, name ?? null);
-		this.conversationChanged("group", agentId, key);
-		return { session: key, ...(name ? { group: name } : {}), moved };
-	}
-
-	/** Give a group another name; its conversations stay in it. */
-	renameGroup(agentId: string, from: string, to: string): { group: string } {
-		const was = this.groupNamed(agentId, from);
-		const name = this.groupName(agentId, to, was);
-		const g = this.groups(agentId);
-		this.saveGroups(agentId, { ...g, names: g.names.map((n) => (n === was ? name : n)) });
-		for (const k of this.kv.keys(`group:${agentId}:`)) if (this.kv.get(k) === was) this.kv.set(k, name);
-		this.conversationChanged("group", agentId, "");
-		return { group: name };
-	}
-
-	/** The conversations a group holds, by their own names. */
-	groupMembers(agentId: string, wanted: string): string[] {
-		const name = this.groupNamed(agentId, wanted);
-		const prefix = `group:${agentId}:`;
-		return this.kv
-			.keys(prefix)
-			.filter((k) => !k.endsWith("~u") && this.kv.get(k) === name)
-			.map((k) => k.slice(prefix.length));
-	}
-
-	/**
-	 * Remove a group and every conversation in it, each the way it is removed by itself
-	 * (removeSession). All or nothing: while one of them works, nothing is removed.
-	 */
-	async removeGroup(agentId: string, wanted: string): Promise<{ group: string; removed: string[]; kept: string[]; unsubscribed: string[]; sources: string[]; servers: string[]; worktrees: string[] }> {
-		const name = this.groupNamed(agentId, wanted);
-		const members = this.groupMembers(agentId, name);
-		const busy = members.filter((m) => this.keysOf(agentId, m).some((k) => this.lives.get(`${agentId}:${k}`)?.current));
-		if (busy.length) throw new Error(`${busy.join(", ")} ${busy.length === 1 ? "is" : "are"} working; stop ${busy.length === 1 ? "it" : "them"} first, then remove the group`);
-		const out = { group: name, removed: [] as string[], kept: [] as string[], unsubscribed: [] as string[], sources: [] as string[], servers: [] as string[], worktrees: [] as string[] };
-		for (const m of members) {
-			const gone = await this.removeSession(agentId, m);
-			out.removed.push(m);
-			out.unsubscribed.push(...gone.unsubscribed);
-			out.sources.push(...gone.sources);
-			out.servers.push(...gone.servers);
-			if (gone.worktree) out.worktrees.push(gone.worktree);
-		}
-		const g = this.groups(agentId);
-		this.saveGroups(agentId, { ...g, names: g.names.filter((n) => n !== name) });
-		this.conversationChanged("group", agentId, "");
-		this.log.info(`removed the group ${name} of ${agentId}${out.removed.length ? `, with the conversation${out.removed.length === 1 ? "" : "s"} ${out.removed.join(", ")}` : ""}`);
 		return out;
 	}
 
-	/** How an agent's list is sorted in the UIs: by when a conversation was last used, or by name. */
-	setGroupOrder(agentId: string, order: unknown): { order: GroupOrder } {
-		if (order !== "recent" && order !== "name") throw new Error('order: "recent" (the last used first) or "name"');
-		this.saveGroups(agentId, { ...this.groups(agentId), order });
-		this.conversationChanged("group", agentId, "");
-		return { order };
+	private saveZones(list: Zone[]): void {
+		this.kv.set("conversations:zones", list);
+	}
+
+	zoneOf(agentId: string, session: string): string | undefined {
+		const key = `${agentId}:${session}`;
+		return this.zones().find((z) => z.members.includes(key))?.id;
+	}
+
+	archived(): Record<string, number> {
+		const saved = this.kv.get<unknown>("conversations:archived");
+		if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
+		const out: Record<string, number> = {};
+		for (const [k, v] of Object.entries(saved as Record<string, unknown>)) {
+			if (k.includes(":") && typeof v === "number" && Number.isFinite(v) && v > 0) out[k] = v;
+		}
+		return out;
+	}
+
+	private saveArchived(map: Record<string, number>): void {
+		this.kv.set("conversations:archived", Object.keys(map).length ? map : null);
+	}
+
+	private unarchiveKeys(keys: Set<string>): boolean {
+		if (!keys.size) return false;
+		const before = this.archived();
+		let changed = false;
+		const next: Record<string, number> = {};
+		for (const [k, v] of Object.entries(before)) {
+			if (keys.has(k)) changed = true;
+			else next[k] = v;
+		}
+		if (changed) this.saveArchived(next);
+		return changed;
+	}
+
+	/** Move one or more conversations into the built-in Archive zone (or out of it when `on` is false). */
+	archiveSessions(items: Array<{ agent: string; session: string }>, on: boolean): { archived: Record<string, number>; zones: Zone[] } {
+		const keys = this.checkZoneMembers(items);
+		const cur = this.archived();
+		const zones = this.zones();
+		if (!keys.length) return { archived: cur, zones };
+		const keySet = new Set(keys);
+		let nextZones = zones;
+		let unpinned = false;
+		const next: Record<string, number> = { ...cur };
+		const now = Date.now();
+		if (on) {
+			for (const k of keys) next[k] = cur[k] ?? now;
+			if (zones.some((z) => z.members.some((m) => keySet.has(m)))) {
+				nextZones = zones.map((z) => ({ ...z, members: z.members.filter((m) => !keySet.has(m)) }));
+				this.saveZones(nextZones);
+			}
+			unpinned = this.unpinKeys(keySet);
+		} else {
+			for (const k of keys) delete next[k];
+		}
+		this.saveArchived(next);
+		const single = items.length === 1;
+		this.conversationChanged("zone", single ? items[0].agent : "", single ? items[0].session : "");
+		if (unpinned) this.conversationChanged("pin", single ? items[0].agent : "", single ? items[0].session : "");
+		return { archived: next, zones: nextZones };
+	}
+
+	private zoneName(wanted: unknown, exceptId?: string): string {
+		const name = typeof wanted === "string" ? wanted.trim().replace(/\s+/g, " ") : "";
+		if (!name) throw new Error("a zone needs a name");
+		if (name.length > 40) throw new Error("a zone's name has at most 40 characters");
+		if (/\p{Cc}/u.test(name)) throw new Error("a zone's name is one line of plain text");
+		if (name.toLowerCase() === "pinned") throw new Error('"Pinned" is a built-in zone; pick another name');
+		if (name.toLowerCase() === "archive") throw new Error('"Archive" is a built-in zone; pick another name');
+		const list = this.zones();
+		const same = list.find((z) => z.name.toLowerCase() === name.toLowerCase() && z.id !== exceptId);
+		if (same) throw new Error(`there is already a zone called ${same.name}`);
+		return name;
+	}
+
+	private unpinKeys(keys: Set<string>): boolean {
+		if (!keys.size) return false;
+		const before = this.pinned();
+		const after = before.filter((x) => !keys.has(x));
+		if (after.length === before.length) return false;
+		this.kv.set("conversations:pinned", after);
+		return true;
+	}
+
+	private nextDefaultZoneName(list: Zone[]): string {
+		const taken = new Set(list.map((z) => z.name.toLowerCase()));
+		for (let n = 1; n <= 999; n++) {
+			const candidate = `Zone ${n}`;
+			if (!taken.has(candidate.toLowerCase())) return candidate;
+		}
+		return `Zone ${Date.now()}`;
+	}
+
+	private checkZoneMembers(items: Array<{ agent: string; session: string }>): string[] {
+		const keys: string[] = [];
+		const seen = new Set<string>();
+		for (const item of items) {
+			if (!this.cfg.agents[item.agent] && !this.isPeerAgentTarget(item.agent)) throw new Error(`unknown agent "${item.agent}"`);
+			if (!item.session) throw new Error("session: the conversation's name");
+			if (item.session.includes("~") && !item.session.endsWith("~u")) throw new Error("this thread is held to a stricter mode and cannot be placed in a zone");
+			const key = `${item.agent}:${item.session}`;
+			if (!seen.has(key)) {
+				seen.add(key);
+				keys.push(key);
+			}
+		}
+		return keys;
+	}
+
+	/** Make a new zone (optionally auto-named `Zone N` and pre-populated with conversations). */
+	addZone(wanted?: string, opts?: { onlyHere?: boolean; members?: Array<{ agent: string; session: string }> }): { zone: Zone; zones: Zone[]; order: string[]; archived: Record<string, number> } {
+		const list = this.zones();
+		if (list.length >= 50) throw new Error("there are already 50 zones; remove one first");
+		const hasWanted = typeof wanted === "string" && wanted.trim().length > 0;
+		const name = hasWanted ? this.zoneName(wanted) : this.nextDefaultZoneName(list);
+		const keys = opts?.members?.length ? this.checkZoneMembers(opts.members) : [];
+		const keySet = new Set(keys);
+		const takenIds = new Set(list.map((z) => z.id));
+		let id = randomUUID().slice(0, 8);
+		while (takenIds.has(id)) id = randomUUID().slice(0, 8);
+		const created: Zone = {
+			id,
+			name,
+			onlyHere: typeof opts?.onlyHere === "boolean" ? opts.onlyHere : true,
+			members: keys,
+		};
+		const next = [...list.map((z) => (keySet.size ? { ...z, members: z.members.filter((m) => !keySet.has(m)) } : z)), created];
+		const unpinned = this.unpinKeys(keySet);
+		this.unarchiveKeys(keySet);
+		const curOrder = this.zoneOrder(list);
+		const archiveIdx = curOrder.indexOf("archive");
+		const nextOrder = [...curOrder];
+		nextOrder.splice(archiveIdx >= 0 ? archiveIdx : nextOrder.length, 0, id);
+		this.saveZones(next);
+		this.saveZoneOrder(nextOrder);
+		this.conversationChanged("zone", "", "");
+		if (unpinned) this.conversationChanged("pin", "", "");
+		return { zone: created, zones: next, order: nextOrder, archived: this.archived() };
+	}
+
+	/** Move one or more conversations into a zone, or with `zoneId === null` out of any custom zone. */
+	setZone(items: Array<{ agent: string; session: string }>, zoneId: string | null): { zones: Zone[]; archived: Record<string, number> } {
+		const list = this.zones();
+		if (zoneId !== null && !list.some((z) => z.id === zoneId)) throw new Error(`no such zone "${zoneId}"`);
+		const keys = this.checkZoneMembers(items);
+		if (!keys.length) return { zones: list, archived: this.archived() };
+		const keySet = new Set(keys);
+		const next = list.map((z) => {
+			const stripped = z.members.filter((m) => !keySet.has(m));
+			return z.id === zoneId ? { ...z, members: [...stripped, ...keys] } : { ...z, members: stripped };
+		});
+		const unpinned = zoneId !== null && this.unpinKeys(keySet);
+		if (zoneId !== null) this.unarchiveKeys(keySet);
+		this.saveZones(next);
+		this.conversationChanged("zone", items.length === 1 ? items[0].agent : "", items.length === 1 ? items[0].session : "");
+		if (unpinned) this.conversationChanged("pin", items.length === 1 ? items[0].agent : "", items.length === 1 ? items[0].session : "");
+		return { zones: next, archived: this.archived() };
+	}
+
+	renameZone(id: string, wanted: string): { zone: Zone; zones: Zone[] } {
+		const list = this.zones();
+		const at = list.findIndex((z) => z.id === id);
+		if (at < 0) throw new Error(`no such zone "${id}"`);
+		const name = this.zoneName(wanted, id);
+		const updated: Zone = { ...list[at], name };
+		const next = list.map((z, i) => (i === at ? updated : z));
+		this.saveZones(next);
+		this.conversationChanged("zone", "", "");
+		return { zone: updated, zones: next };
+	}
+
+	setZoneOnlyHere(id: string, onlyHere: boolean): { zone: Zone; zones: Zone[] } {
+		const list = this.zones();
+		const at = list.findIndex((z) => z.id === id);
+		if (at < 0) throw new Error(`no such zone "${id}"`);
+		const updated: Zone = { ...list[at], onlyHere: Boolean(onlyHere) };
+		const next = list.map((z, i) => (i === at ? updated : z));
+		this.saveZones(next);
+		this.conversationChanged("zone", "", "");
+		return { zone: updated, zones: next };
+	}
+
+	/** Position of the built-in Pinned well among custom zones (0 = top). */
+	pinnedAt(count = this.zones().length): number {
+		const raw = this.kv.get<number>("conversations:pinned-index");
+		if (typeof raw !== "number" || !Number.isFinite(raw)) return 0;
+		return Math.max(0, Math.min(count, Math.floor(raw)));
+	}
+
+	/** Unified order of built-in wells (`"pinned"`, `"archive"`) and all custom zone ids. */
+	zoneOrder(list = this.zones()): string[] {
+		const customIds = new Set(list.map((z) => z.id));
+		const valid = new Set<string>(["pinned", "archive", ...customIds]);
+		const saved = this.kv.get<unknown>("conversations:zone-order");
+		if (Array.isArray(saved)) {
+			const seen = new Set<string>();
+			const out: string[] = [];
+			for (const item of saved) {
+				if (typeof item === "string" && valid.has(item) && !seen.has(item)) {
+					seen.add(item);
+					out.push(item);
+				}
+			}
+			if (!seen.has("pinned")) out.unshift("pinned");
+			for (const z of list) if (!seen.has(z.id)) out.push(z.id);
+			if (!seen.has("archive")) out.push("archive");
+			return out;
+		}
+		const out = list.map((z) => z.id);
+		out.splice(this.pinnedAt(list.length), 0, "pinned");
+		out.push("archive");
+		return out;
+	}
+
+	private saveZoneOrder(order: string[]): void {
+		this.kv.set("conversations:zone-order", order);
+		const withoutArchive = order.filter((k) => k !== "archive");
+		const pinnedIdx = withoutArchive.indexOf("pinned");
+		if (pinnedIdx >= 0) this.kv.set("conversations:pinned-index", pinnedIdx);
+	}
+
+	/** Combined zones state returned by `GET /zones`. */
+	zonesState(): { zones: Zone[]; pinnedAt: number; order: string[]; archived: Record<string, number> } {
+		const zones = this.zones();
+		return { zones, pinnedAt: this.pinnedAt(zones.length), order: this.zoneOrder(zones), archived: this.archived() };
+	}
+
+	moveZone(id: string, to: number): { zones: Zone[]; pinnedAt: number; order: string[] } {
+		const list = this.zones();
+		const order = this.zoneOrder(list);
+		const at = order.indexOf(id);
+		if (at < 0) throw new Error(`no such zone "${id}"`);
+		const dest = Math.max(0, Math.min(order.length - 1, Math.floor(to)));
+		if (dest === at) return { zones: list, pinnedAt: this.pinnedAt(list.length), order };
+		const nextOrder = [...order];
+		const [item] = nextOrder.splice(at, 1);
+		nextOrder.splice(dest, 0, item);
+		const byId = new Map(list.map((z) => [z.id, z]));
+		const nextZones = nextOrder.filter((k) => k !== "pinned" && k !== "archive").map((k) => byId.get(k)!);
+		this.saveZones(nextZones);
+		this.saveZoneOrder(nextOrder);
+		this.conversationChanged("zone", "", "");
+		return { zones: nextZones, pinnedAt: this.pinnedAt(nextZones.length), order: nextOrder };
+	}
+
+	/** Remove a zone container. Conversations inside it are kept untouched. */
+	removeZone(id: string): { removed: boolean; zones: Zone[]; pinnedAt: number; order: string[] } {
+		const list = this.zones();
+		const at = list.findIndex((z) => z.id === id);
+		if (at < 0) throw new Error(`no such zone "${id}"`);
+		const nextOrder = this.zoneOrder(list).filter((k) => k !== id);
+		const next = list.filter((z) => z.id !== id);
+		this.saveZones(next);
+		this.saveZoneOrder(nextOrder);
+		this.conversationChanged("zone", "", "");
+		return { removed: true, zones: next, pinnedAt: this.pinnedAt(next.length), order: nextOrder };
 	}
 
 	/**
@@ -4087,21 +4354,19 @@ export class AgentManager {
 		return typeof name === "string" && name ? name : undefined;
 	}
 
-	/** Conversation provenance for an approval request (session, group, folder, branch, title), resolved from its task or delegation root. */
-	approvalContext(req: { task: number; root?: number; agent: string; of?: string }): { session?: string; group?: string; folder?: string; branch?: string; title?: string } | undefined {
+	/** Conversation provenance for an approval request (session, folder, branch, title), resolved from its task or delegation root. */
+	approvalContext(req: { task: number; root?: number; agent: string; of?: string }): { session?: string; folder?: string; branch?: string; title?: string } | undefined {
 		const own = req.task > 0 ? this.tasks.get(req.task) : undefined;
 		const root = req.root !== undefined && req.root > 0 ? this.tasks.get(req.root) : undefined;
 		const pick = own && !own.session.startsWith("_t") ? own : root && !root.session.startsWith("_t") ? root : undefined;
 		if (!pick) return undefined;
 		const plain = pick.session.replace(/~u$/, "");
-		const group = this.groupOf(pick.agent, plain);
 		const tree = this.worktreeOf(pick.agent, plain);
 		const folder = tree?.repo ?? this.folderOf(pick.agent, plain);
 		const branch = tree?.branch;
 		const title = this.nameOf(pick.agent, plain);
 		return {
 			session: plain,
-			...(group ? { group } : {}),
 			...(folder ? { folder } : {}),
 			...(branch ? { branch } : {}),
 			...(title ? { title } : {}),
@@ -4249,7 +4514,7 @@ export class AgentManager {
 	 * works now, a UI asks. Nothing is kept of it: what is kept is the list of tabs, which a UI
 	 * that starts later opens.
 	 */
-	conversationChanged(change: "open" | "close" | "rename" | "remove" | "pin" | "folder" | "group" | "model" | "thinking" | "mode" | "taint" | "nudge", agentId: string, session: string, to?: string): void {
+	conversationChanged(change: "open" | "close" | "rename" | "remove" | "pin" | "zone" | "folder" | "model" | "thinking" | "mode" | "taint" | "nudge", agentId: string, session: string, to?: string): void {
 		this.bus.publish("pine/conversation", { change, agent: agentId, session, ...(to ? { to } : {}) }, { persist: false, source: "pine" });
 	}
 
@@ -4267,6 +4532,7 @@ export class AgentManager {
 	/** Tell running UIs that an agent's configuration changed so they refresh their agent list immediately. */
 	agentsChanged(agentId?: string): void {
 		this.bus.publish("pine/agents", agentId ? { id: agentId } : {}, { persist: false, source: "pine" });
+		this.peers?.notifyLocalAgentsChanged();
 	}
 
 	/**
@@ -4327,7 +4593,7 @@ export class AgentManager {
 				fs.rmSync(path.join(root, name), { recursive: true, force: true });
 				removed = true;
 			}
-			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "group", "name", "refgrant", "nudge", "nudge-dismiss"])) removed = true;
+			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss"])) removed = true;
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
 		}
 		// Revoke reference grants pointing to the removed conversation so a later session with the same key never inherits access.
@@ -4360,11 +4626,18 @@ export class AgentManager {
 		}
 		// What its sub-agents did, step by step, goes with their tasks.
 		this.tidyRuns(agent);
-		// (Its pin goes with it, without a word of its own: that it is gone is said below.)
+		// (Its pin and zone membership go with it, without a word of their own: that it is gone is said below.)
+		const fullKey = `${agentId}:${session}`;
 		const pinnedBefore = this.pinned();
-		const pinnedAfter = pinnedBefore.filter((x) => x !== `${agentId}:${session}`);
+		const pinnedAfter = pinnedBefore.filter((x) => x !== fullKey);
 		if (pinnedAfter.length !== pinnedBefore.length) removed = true;
 		this.kv.set("conversations:pinned", pinnedAfter);
+		const zonesBefore = this.zones();
+		if (zonesBefore.some((z) => z.members.includes(fullKey))) {
+			this.saveZones(zonesBefore.map((z) => ({ ...z, members: z.members.filter((m) => m !== fullKey) })));
+			removed = true;
+		}
+		if (this.unarchiveKeys(new Set([fullKey]))) removed = true;
 		const ui = this.uiTabs();
 		this.saveUiTabs(ui.tabs.filter((t) => !(t.agent === agentId && t.session === session)), ui.active);
 		if (removed) this.log.info(`removed the conversation ${session} of ${agentId}${sources.length ? `, with the sources ${sources.join(", ")}` : ""}${servers.length ? `, with the MCP servers ${servers.join(", ")}` : ""}`);
@@ -4473,6 +4746,7 @@ export class AgentManager {
 		if (gone.problem) this.log.error(`after removing the agent ${agentId} the configuration does not load: ${gone.problem}. The agent's folder is kept at ${gone.kept}`);
 		this.sources?.agentsChanged();
 		this.schedules?.agentsChanged();
+		this.peers?.notifyLocalAgentsChanged();
 		await this.refreshSessions();
 		this.log.info(`removed the agent ${agentId}${gone.routes.length ? `, with the route${gone.routes.length === 1 ? "" : "s"} ${gone.routes.join(", ")}` : ""}${gone.kept ? `; the agent's folder is kept at ${gone.kept}` : ", with the agent's folder"}`);
 		return { unsubscribed: [...new Set(unsubscribed)], ...gone };
@@ -4533,6 +4807,7 @@ export class AgentManager {
 		}
 		await this.sources?.attach(to);
 		this.schedules?.agentRenamed();
+		this.peers?.notifyLocalAgentsChanged();
 		await this.refreshSessions();
 		if (done.problem) this.log.error(`after renaming the agent ${from} to ${to} the configuration does not load: ${done.problem}`);
 		this.log.info(`renamed the agent ${from} to ${to}`);
@@ -4649,7 +4924,7 @@ export class AgentManager {
 			this.turns.rename(agentId, `${a}${end}`, `${b}${end}`);
 		}
 		// Per-conversation overrides and worktree keep their values under the new session key.
-		for (const mark of ["folder", "model", "thinking", "mode", "group", "worktree", "chrome"]) {
+		for (const mark of ["folder", "model", "thinking", "mode", "worktree", "chrome"]) {
 			const v = mark === "worktree" ? this.worktreeOf(agentId, a) : this.kv.get(`${mark}:${agentId}:${a}`);
 			this.kv.set(`${mark}:${agentId}:${a}`, null);
 			if (v) this.kv.set(`${mark}:${agentId}:${b}`, v);
@@ -4682,7 +4957,25 @@ export class AgentManager {
 			}
 			if (dirty) this.kv.set(`verdict:${agentId}`, verdict);
 		}
-		this.kv.set("conversations:pinned", this.pinned().map((x) => (x === `${agentId}:${from}` ? `${agentId}:${b}` : x)));
+		const fromKey = `${agentId}:${from}`;
+		const toKey = `${agentId}:${b}`;
+		const fromKeys = new Set([fromKey, `${agentId}:${a}`]);
+		this.kv.set("conversations:pinned", this.pinned().map((x) => (fromKeys.has(x) ? toKey : x)));
+		const zones = this.zones();
+		let zoneChanged = false;
+		if (zones.some((z) => z.members.some((m) => fromKeys.has(m)))) {
+			this.saveZones(zones.map((z) => ({ ...z, members: z.members.map((m) => (fromKeys.has(m) ? toKey : m)) })));
+			zoneChanged = true;
+		}
+		const archivedMap = this.archived();
+		const archivedAt = archivedMap[fromKey] ?? archivedMap[`${agentId}:${a}`];
+		if (archivedAt !== undefined) {
+			delete archivedMap[fromKey];
+			delete archivedMap[`${agentId}:${a}`];
+			archivedMap[toKey] = archivedAt;
+			this.saveArchived(archivedMap);
+			zoneChanged = true;
+		}
 		const ui = this.uiTabs();
 		this.saveUiTabs(ui.tabs.map((t) => (t.agent === agentId && t.session === from ? { agent: agentId, session: b } : t)), ui.active);
 		await this.sources?.renameSession(agentId, a, b);
@@ -4705,6 +4998,7 @@ export class AgentManager {
 		this.log.info(`the conversation ${from} of ${agentId} is now called ${b}`);
 		// A tab that shows it, in whichever UI, goes on under the new name.
 		this.conversationChanged("rename", agentId, from, b);
+		if (zoneChanged) this.conversationChanged("zone", agentId, b);
 		return named();
 	}
 
@@ -4771,9 +5065,6 @@ export class AgentManager {
 		if (thinking) this.kv.set(`thinking:${agentId}:${to}`, thinking);
 		const mode = this.kv.get<string>(`mode:${agentId}:${from}`);
 		if (mode) this.kv.set(`mode:${agentId}:${to}`, mode);
-		// It is shown under the original, so it is in the original's group.
-		const group = this.kv.get<string>(`group:${agentId}:${from}`);
-		if (group) this.kv.set(`group:${agentId}:${to}`, group);
 		const bookmarks = remapBookmarks(this.bookmarksOf(agentId, from), ids);
 		if (bookmarks.length) this.kv.set(`bookmarks:${agentId}:${to}`, bookmarks);
 		this.kv.set(`branch:${agentId}:${to}`, { from, at: msg.id });
@@ -4802,7 +5093,7 @@ export class AgentManager {
 	 * owner opened for it (where the other agent may work there) and the outside-content mark,
 	 * never less, with its pin and its name. What does not go along is everything that was the first agent's or
 	 * given to it there: what the owner allowed in the conversation (asked again when needed), the
-	 * yes to change that agent's own instructions, its group, and what was set up for the
+	 * yes to change that agent's own instructions, and what was set up for the
 	 * conversation alone (event sources, MCP servers, skills, schedules, its goal), which is
 	 * removed with the original as a removal removes it. The other agent begins it with its own
 	 * instructions.
@@ -4854,6 +5145,8 @@ export class AgentManager {
 		const name = this.nameOf(agentId, from);
 		if (name) this.nameSession(toAgent, to, name);
 		const pinned = this.pinned().includes(`${agentId}:${from}`);
+		const zoneId = this.zoneOf(agentId, from);
+		const archivedAt = this.archived()[`${agentId}:${from}`];
 		let gone: Awaited<ReturnType<AgentManager["removeSession"]>>;
 		try {
 			gone = await this.removeSession(agentId, from);
@@ -4863,6 +5156,13 @@ export class AgentManager {
 			throw e;
 		}
 		if (pinned) this.pinSession(toAgent, to, true);
+		else if (zoneId) this.setZone([{ agent: toAgent, session: to }], zoneId);
+		else if (archivedAt !== undefined) {
+			const next = this.archived();
+			next[`${toAgent}:${to}`] = archivedAt;
+			this.saveArchived(next);
+			this.conversationChanged("zone", toAgent, to);
+		}
 		this.log.info(`the conversation ${from} of ${agentId} was moved to ${toAgent} as ${to}${outside ? " (it holds outside content)" : ""}`);
 		return { agent: toAgent, session: to, tasks: ids.size, outside, unsubscribed: gone.unsubscribed, sources: gone.sources, servers: gone.servers };
 	}
@@ -4885,8 +5185,10 @@ export class AgentManager {
 				const at = /\.reset-(\d+)$/.exec(name)?.[1];
 				if (at && Date.now() - Number(at) > this.cfg.cleanup.eventDays * 86_400_000) fs.rmSync(path.join(root, name), { recursive: true, force: true });
 			}
-			for (const conv of this.conversations(agent.id)) {
+			for (const conv of this.conversations(agent.id, { ephemeral: true })) {
 				if (conv.expires === undefined || conv.expires > Date.now()) continue;
+				// Non-archived ephemeral sessions go to pine's trash via trashEphemeral(); archived ones clean up here.
+				if (conv.session.startsWith("_t") && conv.archived === undefined) continue;
 				try {
 					if ((await this.removeSession(agent.id, conv.session)).removed) gone++;
 				} catch {
@@ -4916,8 +5218,10 @@ export class AgentManager {
 		const days = cleanupOf(this.cfg, agent).ephemeralDays;
 		if (!(days > 0)) return 0;
 		const waitingIds = new Set(this.kv.keys(`undone:${agent.id}:`).flatMap((k) => (this.kv.get<Array<{ rows?: Task[] }>>(k) ?? []).flatMap((u) => (u.rows ?? []).map((r) => r.id))));
-		const pinnedSessions = new Set(this.pinned().filter((k) => k.startsWith(`${agent.id}:`)).map((k) => k.slice(agent.id.length + 1)));
-		const expired = this.tasks.expiredEphemeral(agent.id, days * 86_400_000, waitingIds, pinnedSessions);
+		const keptSessions = new Set(
+			[...this.pinned(), ...this.zones().flatMap((z) => z.members), ...Object.keys(this.archived())].filter((k) => k.startsWith(`${agent.id}:`)).map((k) => k.slice(agent.id.length + 1)),
+		);
+		const expired = this.tasks.expiredEphemeral(agent.id, days * 86_400_000, waitingIds, keptSessions);
 		if (!expired.length) return 0;
 		const runningTaskIds = new Set([...this.running.values()].map((r) => r.task.id));
 		const runningSessions = new Set([...this.running.values()].filter((r) => r.task.agent === agent.id).map((r) => r.task.session));
@@ -5219,6 +5523,33 @@ export class AgentManager {
 				} catch (e) {
 					this.log.warn(`could not tidy files received by event sources: ${errText(e)}`);
 				}
+				try {
+					const days = this.cfg.cleanup.conversationDays;
+					if (days > 0) this.peers?.pruneChats(days * 86_400_000);
+					const archiveDays = this.cfg.cleanup.archiveDays;
+					if (archiveDays > 0 && this.peers) {
+						const archivedMap = this.archived();
+						const now = Date.now();
+						const expiredKeys = new Set<string>();
+						for (const chat of this.peers.listDirectChats()) {
+							const key = `${chat.target}:${chat.session}`;
+							const at = archivedMap[key];
+							if (at === undefined) continue;
+							if (Math.max(at, chat.updatedAt) + archiveDays * 86_400_000 > now) continue;
+							const idx = chat.target.indexOf("@");
+							if (idx > 0 && this.peers.deleteDirectChat(chat.target.slice(idx + 1), chat.target.slice(0, idx), chat.session)) {
+								expiredKeys.add(key);
+								out.conversations++;
+							}
+						}
+						if (expiredKeys.size) {
+							this.unarchiveKeys(expiredKeys);
+							this.conversationChanged("zone", "", "");
+						}
+					}
+				} catch (e) {
+					this.log.warn(`could not tidy direct peer chats: ${errText(e)}`);
+				}
 			}
 			if (!this.stopping) {
 				try {
@@ -5239,7 +5570,7 @@ export class AgentManager {
 		const data = this.cfg.dataDir;
 		const of = async (p: string) => (await sizeOf(p)).bytes;
 		const database = (await Promise.all(["pine.db", "pine.db-wal", "pine.db-shm"].map((f) => of(path.join(data, f))))).reduce((a, b) => a + b, 0);
-		const pine = { database, log: await of(path.join(data, "pine.log")), media: await of(path.join(data, "media")), snapshots: await of(path.join(data, "snapshots")), sources: await of(path.join(data, "sources")) };
+		const pine = { database, log: await of(path.join(data, "pine.log")), media: await of(path.join(data, "media")), snapshots: await of(path.join(data, "snapshots")), sources: await of(path.join(data, "sources")), peers: await of(path.join(data, "peers")) };
 		const agents: Storage["agents"] = [];
 		for (const agent of Object.values(this.cfg.agents)) {
 			const home = path.join(this.cfg.home, "sandbox", agent.id);
@@ -6075,7 +6406,7 @@ export class AgentManager {
 		// written or an event that cannot go out would keep the place and leave the task running for good.
 		try {
 			this.tasks.update(task.id, { status: "running", started });
-			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
+			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, designChips: task.meta.designChips, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
 		} catch (e) {
 			slot.release();
 			releaseBg();
@@ -6158,6 +6489,7 @@ export class AgentManager {
 			const routed = new Set<string>();
 			/** The addresses of browser_navigate calls that have not ended, by call. */
 			const going = new Map<string, unknown>();
+			const designWrites = new Map<string, { target: { workspace: string; rel: string; exists: boolean }; args: any; tool: string }>();
 			/**
 			 * Semantic progress watchdog for HTTP model streams: undici's bodyTimeout resets on raw
 			 * TCP bytes (including SSE `ping` and `: keepalive` comments that pi-ai discards), so a
@@ -6291,6 +6623,11 @@ export class AgentManager {
 					stats.tools.push(e.toolName);
 					// Where the agent sends its browser, in the owner's conversation: kept once the page came (below).
 					if (live!.trust === "owner" && this.browserTool(agent, live!, String(e.toolName)) === "browser_navigate") going.set(String(e.toolCallId), e.args?.url);
+					// Detect writes/edits targeting this agent's Design workspaces so we can emit clickable Design chips.
+					if (live!.trust === "owner" && (e.toolName === "write" || e.toolName === "edit") && typeof e.args?.path === "string") {
+						const target = resolveDesignFileTarget(agentDesignsDir(agent), e.args.path, live!.folder ?? agent.workspace);
+						if (target) designWrites.set(String(e.toolCallId), { target, args: e.args, tool: e.toolName });
+					}
 					// A question is said when it was asked, not when the model began the call (which may never run: its
 					// arguments cut off, or refused): its start goes out with its end, below, carrying what was asked.
 					if (e.toolName !== "question") this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "start", tool: e.toolName, subject: truncate(toolSubject(e.toolName, e.args), 300) }, live_);
@@ -6310,6 +6647,45 @@ export class AgentManager {
 					// An address it opened is offered to the owner again where the browser has no page (GET /agents/<id>/browser).
 					if (shown === "browser_navigate" && going.has(String(e.toolCallId))) this.visit(live!.perm, going.get(String(e.toolCallId)));
 					going.delete(String(e.toolCallId));
+					const pendingDesign = designWrites.get(String(e.toolCallId));
+					designWrites.delete(String(e.toolCallId));
+					if (pendingDesign && !e.isError) {
+						try {
+							const designsRoot = agentDesignsDir(agent);
+							const ws = readDesignWorkspace(designsRoot, pendingDesign.target.workspace);
+							const frame = ws?.frames.find((f) => f.file === pendingDesign.target.rel);
+							const frameKind = frame?.kind ?? designFrameKind(pendingDesign.target.rel);
+							const isShared = !frameKind;
+							let zone: { selector?: string; lines?: { start: number; end: number }; nodeId?: string } | undefined;
+							if (frameKind === "html" && pendingDesign.tool === "edit") {
+								const rawEdits = Array.isArray(pendingDesign.args?.edits) ? pendingDesign.args.edits : undefined;
+								const snippet = rawEdits?.length
+									? String(rawEdits[rawEdits.length - 1]?.newText ?? "")
+									: typeof pendingDesign.args?.newText === "string"
+										? pendingDesign.args.newText
+										: "";
+								if (snippet) {
+									const html = readWorkspaceTextFile(designsRoot, pendingDesign.target.workspace, pendingDesign.target.rel);
+									if (html) zone = findEditedHtmlZone(html, snippet);
+								}
+							}
+							this.recordDesignTouch(task, {
+								workspace: pendingDesign.target.workspace,
+								...(ws?.name ? { workspaceName: ws.name } : {}),
+								file: pendingDesign.target.rel,
+								label: frame?.label ?? path.posix.basename(pendingDesign.target.rel),
+								...(frameKind ? { frameKind } : {}),
+								kind: isShared ? "shared" : pendingDesign.target.exists ? "updated" : "created",
+								...(zone?.selector ? { selector: zone.selector } : {}),
+								...(zone?.lines ? { lines: zone.lines } : {}),
+								...(zone?.nodeId ? { nodeId: zone.nodeId } : {}),
+								...(isShared && ws && ws.frames.length > 1 ? { detail: `${ws.frames.length} frames` } : {}),
+								at: Date.now(),
+							});
+						} catch {
+							// Best-effort UI enrichment; never fail tool handling.
+						}
+					}
 					const images = this.keepToolImages(task.id, String(e.toolCallId), e.result?.content);
 					this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "end", tool: e.toolName, ok: !e.isError, ms: e.durationMs, preview: truncate(out, 400), ...(images.length ? { images } : {}) }, live_);
 				}
@@ -6828,7 +7204,7 @@ export class AgentManager {
 		}
 		this.log.info(`task #${task.id} ${task.agent}/${task.session} ${status}${error ? `: ${error}` : ""}${stats ? ` (${stats.ms} ms, ${stats.turns} turns, ${stats.tools.length} tool calls, ${stats.input} tokens read${stats.cached ? ` + ${stats.cached} from cache` : ""}${speedText(speedOf(stats.timing)) ? `, ${speedText(speedOf(stats.timing))}` : ""})` : ""}`);
 		this.liveTurns.delete(task.id);
-		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}) }, { source, cause, hop: true });
+		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}), ...(task.meta.designTouches?.length ? { designTouches: task.meta.designTouches } : {}) }, { source, cause, hop: true });
 		if (task.depth > 0) this.recordLive(task, ev);
 		if (task.reply && status !== "cancelled" && !(status === "done" && silent(text))) {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
@@ -7152,6 +7528,80 @@ export class AgentManager {
 
 	// ---- sessions ------------------------------------------------------------------------------
 
+	/** Collect files handed back via `give_files` during an incoming remote peer task. */
+	collectPeerFiles(taskId: number, files: HandedFile[]): void {
+		const prev = this.peerOutgoingFiles.get(taskId) ?? [];
+		this.peerOutgoingFiles.set(taskId, [...prev, ...files]);
+	}
+
+	/**
+	 * Execute a validated incoming `delegate` RPC from a paired peer.
+	 * Enforces `peer.approval` ("ask" vs "auto"), `checked.trust` ("untrusted" -> `~u` sandbox),
+	 * sandboxed file handover via `placeFiles` (Rule 15), and collects any `give_files` returned.
+	 */
+	async runPeerDelegate(call: IncomingDelegateCall): Promise<{ answer: string; files?: HandedFile[] }> {
+		const { peer, checked, signal } = call;
+		const targetAgent = this.cfg.agents[checked.agent];
+		if (!targetAgent) throw new PeerError("forbidden", `agent "${checked.agent}" is not available`);
+
+		const cleanThread = checked.thread ? cleanName(checked.thread) : "";
+		const baseKey = cleanThread ? this.keyForName(targetAgent.id, `${peer.name} · ${cleanThread}`, `peer-${peer.name}-`) : sessionKey(`peer-${peer.name}`);
+		const title = cleanThread ? `${peer.name} · ${cleanThread}` : peer.name;
+
+		if (peer.approval === "ask") {
+			const usage = this.peers?.usageOf(peer.name) ?? 0;
+			const quotaNote = peer.rateLimit > 0 ? `, ${usage}/${peer.rateLimit} req/h` : "";
+			const decision = await this.approvals.request(
+				{
+					agent: targetAgent.id,
+					task: 0,
+					session: baseKey,
+					title,
+					tool: "peer_delegate",
+					summary: `${peer.name} -> ${targetAgent.id}: ${truncate(checked.task, 240)}`,
+					why: `Peer "${peer.name}" (${peer.trust === "owner" ? "owner" : "sandboxed ~u"}${quotaNote}) wants to run a task on ${targetAgent.id}.`,
+					persist: { action: "peer", target: peer.name, label: `always allow peer ${peer.name}` },
+					tainted: checked.trust === "untrusted",
+				},
+				signal,
+			);
+			if (!decision.allow) throw new PeerError("denied", `peer request denied (${decision.by})`);
+			if (decision.persist || decision.always) {
+				try {
+					this.peers?.updatePeer(peer.name, { approval: "auto" });
+				} catch {}
+			}
+		}
+
+		let handedNote = "";
+		if (checked.files.length) {
+			const placed = await placeFiles(this.cfg, targetAgent, `peer-${peer.name}`, checked.files, signal);
+			handedNote = `\n\n${handedText(`peer ${peer.name}`, placed.files, "task")}`;
+		}
+
+		this.nameSession(targetAgent.id, baseKey, title);
+		const task = this.submit({
+			agent: targetAgent.id,
+			prompt: `[task from peer ${peer.name}]\n${checked.task}${handedNote}`,
+			shown: checked.task,
+			session: baseKey,
+			kind: "delegate",
+			trust: checked.trust,
+			tainted: checked.trust === "untrusted" ? `peer ${peer.name}` : undefined,
+			peerFrom: peer.name,
+			label: truncate(`${peer.name}: ${checked.task}`, 80),
+		});
+
+		try {
+			const res = await this.wait(task.id);
+			const outFiles = peer.files ? (this.peerOutgoingFiles.get(task.id) ?? []) : [];
+			if (res.status !== "done") throw new PeerError("internal", res.error ?? `task ended with status ${res.status}`);
+			return { answer: res.text || "(empty answer)", ...(outFiles.length ? { files: outFiles } : {}) };
+		} finally {
+			this.peerOutgoingFiles.delete(task.id);
+		}
+	}
+
 	/**
 	 * Whom a run of this trust may hand work to, as the configuration says now. The delegate tool asks
 	 * again at every call, so that an agent made or a list changed during a turn counts at once.
@@ -7310,11 +7760,13 @@ export class AgentManager {
 		}
 		const runtimeUsed = this.modelRuntime;
 		const model = this.modelOf(agent, live);
-		const core = this.coreExtension(agent, live, profile, roots);
+		const acpModel = String(model?.provider ?? "").startsWith(ACP_PREFIX);
+		const core = this.coreExtension(agent, live, profile, roots, acpModel);
 		const hasMcp = Object.keys(profile.mcp).length > 0;
 		// Families (src/catalogue.ts): one declared tool per group of tools.
 		const fam = short(live.trust) ? families({ servers: Object.entries(profile.mcp).map(([name, server]) => ({ name, namespace: mcpNamespace(name), kind: server.pine, about: server.description })), leaf: profile.leaf }) : undefined;
-		const extensionFactories: any[] = [...(fam ? [fam.extension] : []), ...(hasMcp ? [createCodemodeExtension(), createToolSearchExtension(), createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }), openUrl: () => {} } as any)] : []), core];
+		// ACP sessions normalize `deferred` MCP servers to `direct` family routers (bridge advertises `listChanged: false`), so omit `tool_search` there.
+		const extensionFactories: any[] = [...(fam ? [fam.extension] : []), ...(hasMcp ? [createCodemodeExtension(), ...(acpModel ? [] : [createToolSearchExtension()]), createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }), openUrl: () => {} } as any)] : []), core];
 		const excludeTools = BUILTIN_TOOLS.filter((t) => !profile.tools.includes(t));
 		const own = pineTools(this, agent, live, profile);
 		// A sub-agent is declared what its conversation is declared (steady()), so that the model server
@@ -7843,6 +8295,15 @@ export class AgentManager {
 		return agent ? agentDesignsDir(agent) : undefined;
 	}
 
+	/** Records a Design file/zone/export touched during an active task and publishes a live update. */
+	recordDesignTouch(task: Task | undefined, touch: DesignTouch): void {
+		if (!task || task.meta.trust !== "owner") return;
+		const next = mergeDesignTouches(task.meta.designTouches ?? [], touch);
+		task.meta.designTouches = next;
+		const ids = { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth };
+		this.publishLive(task, `agent/${task.agent}/design_touch`, { ...ids, touches: next }, { persist: false, source: `agent:${task.agent}` });
+	}
+
 	/** Updates a conversation's Design pane state and notifies UIs on `pine/design`. */
 	setDesign(agentId: string, session: string, patch: unknown, source: "owner" | "agent"): DesignState {
 		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
@@ -7934,7 +8395,7 @@ export class AgentManager {
 		return run.slot.suspend(() => this.approvals.request(req, signal));
 	}
 
-	private coreExtension(agent: AgentConfig, live: Live, profile: Profile, roots: Roots) {
+	private coreExtension(agent: AgentConfig, live: Live, profile: Profile, roots: Roots, acp = false) {
 		const { cfg } = this;
 		const sandboxed = sandboxAvailable();
 		// The sandbox of a session: made anew for each command, because access granted to the session
@@ -8314,14 +8775,14 @@ export class AgentManager {
 					// what the agent's shell would not have (names only: values never go on a command line).
 					const unset = Object.keys(process.env).filter((k) => !(k in env) && /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)).flatMap((k) => ["-u", k]);
 					const argv = [bin("env"), ...unset, ...prefix, server.command, ...(server.args ?? [])];
-					pi.registerMcpServer(name, { ...toPiMcp(name, server), command: argv[0], args: argv.slice(1), env, cwd: roots.workspace });
+					pi.registerMcpServer(name, { ...toPiMcp(name, server, {}, { acp }), command: argv[0], args: argv.slice(1), env, cwd: roots.workspace });
 					continue;
 				}
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
 				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser")) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
-				pi.registerMcpServer(name, toPiMcp(name, server, extra));
+				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
 			if (profile.tools.includes("bash")) {
@@ -8567,6 +9028,7 @@ export class AgentManager {
 				// asked for. Decided by what the call is (classify), before any question below.
 				if (live.mode() === "plan") {
 					const s = serverOf(tool);
+					const plannedPeer = tool === "delegate" ? parsePeerTarget(String(input?.agent ?? "")) : undefined;
 					const planned = classify(tool, input, {
 						roots,
 						cwd: roots.cwd,
@@ -8575,6 +9037,7 @@ export class AgentManager {
 						mcp: s !== undefined ? { readOnly: pi.getAllTools().find((x: any) => x.name === tool)?.annotations?.readOnlyHint === true, watched: false } : undefined,
 						app: appTool !== undefined ? { look: APP_LOOK.includes(appTool) } : undefined,
 						sends: false,
+						peerTrust: plannedPeer ? this.peers?.get(plannedPeer.peer)?.trust : undefined,
 						reachable: () => false,
 					});
 					if (planned.cls !== "look") return { block: true, reason: PLAN_REFUSAL };
@@ -8801,6 +9264,7 @@ export class AgentManager {
 				}
 
 				// What the action is. Everything below decides by persistent permission rules, Hard Red Lines, and mode.
+				const delegatePeer = tool === "delegate" ? parsePeerTarget(String(input?.agent ?? "")) : undefined;
 				const action = classify(tool, input, {
 					roots,
 					cwd: roots.cwd,
@@ -8811,6 +9275,7 @@ export class AgentManager {
 					app: appTool !== undefined ? { look: APP_LOOK.includes(appTool) } : undefined,
 					sends: false,
 					toOwner: tool === "send" && (this.sources?.tellsOwner(agent.id, String(input?.source ?? ""), conversationOf(agent.id, live.perm)) ?? false),
+					peerTrust: delegatePeer ? this.peers?.get(delegatePeer.peer)?.trust : undefined,
 					reachable: (url) => reachable(url) || !live.network(),
 				});
 				// Compute permission rule coordinates (action, target) and a reusable persist offer.
@@ -8945,7 +9410,12 @@ export class AgentManager {
 			if (live.leaf) lines.push("You are a sub-agent of a conversation: do the task you are given and answer. Starting sub-agents, handing work to other agents and setting things up are not yours to do. Your owner is not asked anything on your behalf: where something needs their yes, say so in your answer.");
 			// Which agents there are changes; the instructions do not. So it is said here.
 			const to = this.profileFor(agent, live.trust).delegates;
-			if (to.length) lines.push(`Agents you can hand tasks to: ${[...to].sort().map((id) => `${id} (${(this.cfg.agents[id] ? purposeOf(this.cfg.agents[id]) : "") || "no purpose given"})`).join("; ")}`);
+			const remoteTo = live.leaf ? [] : (this.peers?.remoteAgentsFor(agent, live.trust) ?? []);
+			const rosterEntries = [
+				...[...to].sort().map((id) => `${id} (${(this.cfg.agents[id] ? purposeOf(this.cfg.agents[id]) : "") || "no purpose given"})`),
+				...remoteTo.map((r) => `${r.target} (${r.description || "remote agent"}${r.online ? "" : ", offline"})`),
+			];
+			if (rosterEntries.length) lines.push(`Agents you can hand tasks to: ${rosterEntries.join("; ")}`);
 			// What there is to subscribe to, and which kinds of source this installation has of its own: that changes, so it is said here.
 			const subscribable = live.trust === "owner" && !live.leaf ? (this.sources?.available(agent.id, live.key) ?? []) : [];
 			if (subscribable.length) lines.push(`Event sources you can subscribe to: ${subscribable.map((x) => `${x.name} (${x.type}${x.description ? `: ${x.description}` : ""})`).join("; ")}`);

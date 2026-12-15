@@ -10,7 +10,7 @@ import path from "node:path";
 import { defineConfig, mergeConfig, type Plugin } from "vite";
 import { pageCsp } from "../desktop/electron/daemon.ts";
 import desktop from "../desktop/vite.config.ts";
-import { MEDIA_SOURCE, type Platform } from "./src/plugin.ts";
+import { MEDIA_SOURCE, ORIGINS, type Platform } from "./src/plugin.ts";
 
 const here = import.meta.dirname;
 const page = path.resolve(here, "../desktop");
@@ -83,7 +83,7 @@ const csp = (platform: Platform): Plugin => ({
 		order: "post",
 		handler: (html) => {
 			if (!html.includes(charset)) throw new Error(`mobile/index.html has no ${charset}: the content security policy goes after it.`);
-			return html.replace(charset, `${charset}\n\t\t<meta http-equiv="Content-Security-Policy" content="${pageCsp({ media: [MEDIA_SOURCE[platform]] })}" />`);
+			return html.replace(charset, `${charset}\n\t\t<meta http-equiv="Content-Security-Policy" content="${pageCsp({ media: [MEDIA_SOURCE[platform]], frame: [`${ORIGINS[platform].app}/design.html`] })}" />`);
 		},
 	},
 });

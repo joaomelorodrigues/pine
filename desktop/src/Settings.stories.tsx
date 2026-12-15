@@ -30,6 +30,7 @@ const settings: Setting[] = [
 	{ key: "defaults.mode", title: "Mode", about: "How much an agent asks, and how far it reaches.\nsafe and manual work in the sandbox; auto and bypass without one.", kind: { one: ["manual", "safe", "auto", "bypass"] }, now: "safe", live: true },
 	{ key: "defaults.thinking", title: "Reasoning", about: "How long the model thinks before answering.", kind: { one: ["off", "minimal", "low", "medium", "high", "xhigh"] }, now: "medium", live: true },
 	{ key: "ui.toolCalls", title: "Tool calls in conversations", about: "How tool calls are shown while an agent works.", kind: { one: ["compact", "standard", "extended"] }, now: "standard", live: true },
+	{ key: "ui.rememberLastFolder", title: "Remember last folder per agent", about: "When on (the default), a new conversation with an agent starts in the last folder (or workspace) and checkout mode used with that agent.", kind: "boolean", now: "true", live: true },
 	{ key: "defaults.replySuggestions", title: "Ghost reply suggestions", about: "When on (the default), agents suggest a short follow-up reply at the end of their answer with no extra turn, shown as Tab-acceptable ghost text in the composer.", kind: "boolean", now: "true", live: true },
 	{ key: "defaults.search", title: "Web search", about: "Agents use this search engine by default. They can pick a different one for a single search.", kind: { one: ["brave", "keenable", "duckduckgo"] }, now: "keenable", live: true },
 	{ key: "defaults.browser", title: "Browser", about: "Which web browser agents use in your conversations.", kind: { one: ["pine", "chrome"] }, now: "pine", live: true },
@@ -304,7 +305,7 @@ export const SearchFindsNothing: Story = {
 
 /** This computer and two machines added over SSH, the app on one of them: in use there, Use and Forget on the others. */
 export const Environments: Story = {
-	args: { section: "environments" },
+	args: { section: "pair" },
 	render: (args) => {
 		store.prefs = { ...store.prefs, hosts: ["me@build-box", "studio"], use: "me@build-box" };
 		store.service = { status: "ready", mode: "on build-box", started: false, home: "build-box:~/.pine", version: "0.23.0", from: "ssh me@build-box", host: "me@build-box", label: "build-box" };
@@ -314,9 +315,9 @@ export const Environments: Story = {
 	},
 };
 
-/** Multi-window Environments: studio is open in another window (badge shown), every row offers Open in new window, and Forget asks before closing that window. */
+/** Multi-window Pair: studio is open in another window (badge shown), every row offers Open in new window, and Forget asks before closing that window. */
 export const EnvironmentsMultiWindow: Story = {
-	args: { section: "environments" },
+	args: { section: "pair" },
 	render: (args) => {
 		store.prefs = { ...store.prefs, hosts: ["me@build-box", "studio"], use: "me@build-box" };
 		store.service = { status: "ready", mode: "on build-box", started: false, home: "build-box:~/.pine", version: "0.23.0", from: "ssh me@build-box", host: "me@build-box", label: "build-box" };
@@ -429,7 +430,7 @@ window.pine.deviceKey = async () => ({ key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAA
 
 /** A bridge with no local machine (a phone's, a browser's): only the machines added, no row for this computer, nothing about a port of it or its terminal, and the client's key to copy or share. */
 export const EnvironmentsWithoutLocal: Story = {
-	args: { section: "environments", local: false },
+	args: { section: "pair", local: false },
 	render: Environments.render,
 	play: async ({ canvasElement, canvas }) => {
 		await canvas.findByText("This device's key");
@@ -442,7 +443,7 @@ const PAIRED_HOST = "paired:q1w2e3r4t5y6u7i8o9p0a1s2d3f4g5h6j7k8l9z0x-_";
 
 /** A browser connected to a paired computer: once open (`opened: true`), Settings > Environments keeps `<PairHowTo />` and the SSH link visible alongside the connected row. */
 export const EnvironmentsPaired: Story = {
-	args: { section: "environments", local: false },
+	args: { section: "pair", local: false },
 	render: (args) => {
 		store.prefs = { ...store.prefs, hosts: [PAIRED_HOST], use: PAIRED_HOST, names: { [PAIRED_HOST]: "Studio Mac" } };
 		store.service = { status: "ready", mode: "on Studio Mac", started: false, home: "Studio Mac:~/.pine", version: "0.38.0", from: "paired Studio Mac", host: PAIRED_HOST, label: "Studio Mac" };
@@ -466,7 +467,7 @@ const trusted = fn();
 
 /** A machine met for the first time, under a bridge that keeps host keys of its own: its row shows the host key's fingerprint and Trust this key, the owner's yes to exactly that one. */
 export const EnvironmentsHostKeyToConfirm: Story = {
-	args: { section: "environments", local: false },
+	args: { section: "pair", local: false },
 	render: (args) => {
 		store.prefs = { ...store.prefs, hosts: ["me@build-box", "studio"], use: "me@build-box" };
 		store.service = { status: "error", kind: "ssh", host: "me@build-box", fingerprint, changed: false, message: `This device does not know me@build-box yet. Its host key's fingerprint is ${fingerprint}. If that is what the machine shows, trust it and connect.` };
@@ -523,46 +524,49 @@ export const Theme: Story = {
 /** The entries of the settings' navigation, by their label. */
 const entries = (root: HTMLElement) => [...root.querySelectorAll("[data-slot=sidebar-menu-button][data-section]")].map((b) => b.textContent);
 
-/** The page drawn for a section that is not offered: General, marked as the entry in use, never a page with no entry lit. */
-async function generalInstead(root: HTMLElement) {
-	await expect(entries(root)).not.toContain("Browser access");
-	await expect(root.querySelector('[data-section="general"]')).toHaveAttribute("aria-current", "page");
+/** Pair is always the final entry in the navigation, and Browser access controls appear only when offered. */
+async function accessHiddenInPair(root: HTMLElement) {
+	await expect(entries(root).slice(-1)).toEqual(["Pair"]);
+	await expect(root.querySelector('[data-section="pair"]')).toHaveAttribute("aria-current", "page");
+	await expect(root.querySelector('[data-setting="access"]')).toBeNull();
 }
 
-/** The local app lists Browser access after Environments. The switch is off. */
+/** The local app lists Pair at the end of System and includes Browser access controls inside it. */
 export const AccessOffered: Story = {
-	args: { section: "access" },
+	args: { section: "pair" },
 	beforeEach: () => {
 		const access = window.pine.access;
 		window.pine.access = async () => ({ enabled: false, visible: true, service: "https://pine.example.workers.dev", openAtLogin: false, status: "off", devices: [] });
 		return () => void (window.pine.access = access);
 	},
-	play: async ({ canvasElement }) => {
-		await expect(entries(canvasElement).slice(-2)).toEqual(["Environments", "Browser access"]);
+	play: async ({ canvasElement, userEvent }) => {
+		await expect(entries(canvasElement).slice(-2)).toEqual(["Storage", "Pair"]);
+		await userEvent.click(await within(canvasElement).findByRole("button", { name: /Advanced/i }));
+		await expect(within(canvasElement).findByText("Phones & browsers")).resolves.toBeVisible();
 	},
 };
 
-/** A bridge with no local machine (the web client, a phone): no Browser access in the navigation, and the section once chosen opens General. */
+/** A bridge with no local machine (the web client, a phone): legacy "access" redirects to Pair without Browser access controls. */
 export const AccessNotOfferedWithoutLocal: Story = {
 	args: { section: "access", local: false },
-	play: async ({ canvasElement }) => await generalInstead(canvasElement),
+	play: async ({ canvasElement }) => await accessHiddenInPair(canvasElement),
 };
 
-/** The desktop app on another machine's pine: Browser access is this computer's door, so it is not offered there. */
+/** The desktop app on another machine's pine: Browser access is this computer's door, so it is hidden inside Pair. */
 export const AccessNotOfferedOnAnotherMachine: Story = {
 	args: { section: "access" },
 	render: Environments.render,
-	play: async ({ canvasElement }) => await generalInstead(canvasElement),
+	play: async ({ canvasElement }) => await accessHiddenInPair(canvasElement),
 };
 
-/** A bridge that has no calls for Browser access (Storybook's stand-in answers every name, so the story takes it away). */
+/** A bridge that has no calls for Browser access: Pair stays active without Browser access controls. */
 export const AccessNotOfferedWithoutBridgeCalls: Story = {
 	args: { section: "access" },
 	beforeEach: () => {
 		(window.pine as unknown as Record<string, unknown>).access = false;
 		return () => void delete (window.pine as Partial<typeof window.pine>).access;
 	},
-	play: async ({ canvasElement }) => await generalInstead(canvasElement),
+	play: async ({ canvasElement }) => await accessHiddenInPair(canvasElement),
 };
 
 /** The outline row of the Settings lists: a title with its badges, lines below it, and actions. */

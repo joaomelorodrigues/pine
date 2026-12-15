@@ -13,10 +13,16 @@ export async function pickFolder(agent?: string): Promise<void> {
  * row in the agent picker, and the picker itself while it shows that agent alone.
  */
 export function agentItems(a: AgentInfo, inline = false): MenuEntry[] {
+	if (store.isPeerTarget(a.id)) {
+		return [
+			{ id: "new", label: inline ? "New conversation" : `New Conversation with ${a.id}` },
+			{ id: "sep-own", label: "", separator: true },
+			{ id: "peers", label: "Manage in Pair…" },
+		];
+	}
 	const items: MenuEntry[] = [
 		{ id: "new", label: inline ? "New conversation" : `New Conversation with ${a.id}` },
 		{ id: "folder", label: inline ? "Open a folder…" : `Open a Folder with ${a.id}…` },
-		{ id: "group", label: inline ? "New group…" : "New Group…" },
 	];
 	if (a.subscriptions) {
 		const action = a.subscriptionsPaused ? "Resume" : "Pause";
@@ -41,11 +47,11 @@ export async function agentPicked(a: AgentInfo, picked: string | undefined | nul
 	const s = store;
 	if (picked === "new") await s.openDraft({ agent: a.id, folder });
 	if (picked === "folder") await pickFolder(a.id);
-	if (picked === "group") await s.newGroup(a.id);
 	if (picked === "subscriptions") await s.setSubscriptionsPaused(a.id, !a.subscriptionsPaused);
 	if (picked === "rename" || picked === "color") edit(picked);
 	if (picked === "notify") await s.notifyAgent(a.id, a.notify === false);
 	if (picked === "settings") s.openSettings("agents", a.id);
+	if (picked === "peers") s.openSettings("pair");
 	if (picked === "remove") await s.removeAgent(a.id);
 }
 

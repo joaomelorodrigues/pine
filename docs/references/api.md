@@ -61,16 +61,15 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /agents/<id>/sessions` | Conversation list: `session`, `name?`, task count, last use, `pinned`, `tab`, `folder`, `model`/`thinking`/`mode` overrides, removal date, `branch`, `worktree`, `group` |
+| `GET /agents/<id>/sessions` | Conversation list: `session`, `name?`, task count, last use, `pinned`, `zone?`, `archived?`, `tab`, `folder`, `model`/`thinking`/`mode` overrides, removal date, `branch`, `worktree` |
 | `GET /agents/<id>/open?session=` | Combined snapshot for opening a conversation in a UI (history, state, overrides, folder, worktree, bookmarks, design, etc.) |
 | `GET /agents/<id>/live?session=` | In-flight live events for an active turn in that conversation |
-| `POST /agents/<id>/pin` | `{ session, pinned? }`: pin (`pinned !== false`) or unpin |
+| `POST /agents/<id>/pin` | `{ session, pinned? }`: pin (`pinned !== false`) or unpin (pinning removes from any custom zone or Archive) |
+| `GET /zones` | Cross-agent sidebar zones, unified order, and archived timestamps: `{ zones: [{ id, name, onlyHere, members }], pinnedAt, order, archived }` |
+| `POST /zones` | `{ action: "add" \| "rename" \| "only-here" \| "move" \| "remove" \| "set" \| "archive", ... }`: manage custom zones, reorder zones (including `"pinned"` and `"archive"`), archive/unarchive conversations, and move conversations between zones (removing a zone leaves conversations untouched) |
 | `POST /agents/<id>/rename` | `{ session, to }`: rename conversation (works while busy); returns `{ session, name }` |
 | `POST /agents/<id>/remove` | `{ session }`: permanently delete (refuses `main` or busy, `409`) |
 | `POST /agents/<id>/close` | `{ session }`: UI closed tab; ends conversation-only subscriptions |
-| `GET /agents/<id>/groups` | `{ groups: [{ name, conversations }], order: "recent" \| "name" }` |
-| `POST /agents/<id>/group` | `{ session, group }`: assign conversation and its branches to a group (`null` removes; `409` on a branch alone) |
-| `POST /agents/<id>/groups` | `{ action: "add" \| "rename" \| "remove" \| "order", name?, to? }` (`409` while removing a group with busy conversations) |
 | `POST /agents/<id>/move` | `{ session, to }`: copy conversation to agent `to` and remove original (not `main`, busy, or worktree) |
 | `POST /agents/<id>/branch` | `{ session?, at?, to?, worktree? }`: branch after owner task `at` (default all) into `to` (`409` while busy) |
 | `POST /agents/<id>/compact` | `{ session? }`: queue compaction (`202 { task }`) |
@@ -118,7 +117,7 @@ An agent's `question` stays open until you answer or cancel it: your next messag
 | `whenBusy` | `"steer"` injects into running work instead of queueing; response carries `steered` |
 | `mentions` | `@`-referenced file paths (e.g. `"src/a.ts#20-45"`) |
 | `quotes` | Up to 20 `{ text, source?, reply? }` (≤ 10,000 chars each); `source` is `{ task, part: "prompt" \| "answer" }`, `"letter"`, or `"welcome"`. Allows empty `prompt` |
-| `references` | Up to 10 `{ agent, session, title?, group?, last? }` conversation references (owner only; rejects `~u`, unknown, or self). Grants target- and caller-scoped `read_conversation` access without widening `ask_conversation`. Allows empty `prompt` |
+| `references` | Up to 10 `{ agent, session, title?, last? }` conversation references (owner only; rejects `~u`, unknown, or self). Grants target- and caller-scoped `read_conversation` access without widening `ask_conversation`. Allows empty `prompt` |
 | `attachments` | Up to 10 `{ name, data }` base64 files (≤ 20 MB each), saved under workspace `inbox/` |
 | `via` | `"app"` marks Pine app formatting (adds Run buttons on bash blocks) |
 | `cancelOnDisconnect` | `true` cancels the task if the HTTP client disconnects before completion |
@@ -259,3 +258,19 @@ Owner-only administration routes (`src/owner.ts`) reuse the same validators as m
 | `POST /models/providers/hidden` | Hide or unhide one provider `{ provider, hidden }` in `providers.hidden` |
 | `POST /models/login`, `GET /models/login/<id>`, `POST /models/login/<id>`, `POST /models/logout` | Interactive provider sign-in (`{ provider, type?: "api_key" \| "oauth" }` → `{ id }`; poll state; post `{ answer }` or `{ cancel: true }`; up to 4 concurrent sign-ins) and logout `{ provider }` |
 | `GET /mcp/states`, `POST /mcp/login` | Live MCP connection states; run remote MCP OAuth sign-in `{ name, agent? }` (`{ code, out }`) |
+
+## Pine-to-Pine peers
+
+Owner-only endpoints for pairing, permissions, LAN discovery, and direct peer chat ([peers.md](peers.md)).
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /peers`, `GET /peers/nearby` | Peer status (`peerId`, settings, active invites, paired peers with live state and remote rosters) and discovered Bonjour LAN peers |
+| `POST /peers/settings` | Toggle `{ enabled?, visible?, service? }` in `pine.json` |
+| `POST /peers/add` | Pair a peer over direct SSH `{ name, sshHost, trust?, agents?, approval?, rateLimit?, files? }` |
+| `POST /peers/invite`, `POST /peers/invite/revoke` | Create a single-use 10-minute `pine://peer#...` invite (`{ name, trust?, agents?, approval?, rateLimit?, files? }`) or revoke `{ id }` |
+| `POST /peers/join` | Accept a single-use invite URI `{ link, name?, trust?, agents?, approval?, rateLimit?, files? }` and connect over WebRTC P2P |
+| `POST /peers/update`, `POST /peers/remove`, `POST /peers/refresh` | Update a peer's permission sheet `{ name, rename?, ... }`, revoke `{ name }` immediately, or refresh remote rosters `{ name }` |
+| `POST /peers/nearby/pair`, `POST /peers/nearby/answer` | Initiate a Bonjour LAN pairing `{ peerId, name?, trust?, agents? }` (returns 4-digit SAS) or answer an incoming request `{ id, allow, name?, trust?, agents? }` |
+| `GET /peers/chats`, `GET /peers/chat?peer=&agent=&session=`, `POST /peers/chat`, `POST /peers/chat/delete` | List, read, send a direct owner message (`{ peer, agent, session?, text, title?, attachments? }`, zero local model turns), or delete a persisted peer chat transcript |
+| `GET /peers/stdio` (WebSocket) | Loopback bearer-authenticated stream upgrade used by `pine peer stdio` over SSH |

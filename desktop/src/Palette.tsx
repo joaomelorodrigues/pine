@@ -7,11 +7,12 @@ import { COMMANDS } from "./commands.ts";
 import { projects } from "./lenses.ts";
 import { bridge } from "./bridge.ts";
 import { SHOW_IN } from "./FileActions.tsx";
-import { computerWord, isLocalHome, localHomeOf } from "./machines.ts";
+import { computerWord, isLocalHome, localHomeOf, peerHostOf } from "./machines.ts";
 import { useNamedLine } from "./lists.tsx";
 import { store, useModel } from "./model.ts";
 import { ago, fuzzy, plural, shortcut, tilde } from "./text.ts";
-import { offersAccess, useSettingsIndex } from "./Settings.tsx";
+import { navShortcut } from "./nav-history.ts";
+import { useSettingsIndex } from "./Settings.tsx";
 import { goTo } from "./things.ts";
 import { LABELS, NAV_GROUPS, search } from "./settings-index.ts";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -50,7 +51,7 @@ export function Palette() {
 			rows.push({ id: `j:${p.folder}`, group: "Projects", label: name, about: tilde(p.folder), run: () => s.showProject(p.folder) });
 			for (const w of p.worktrees) rows.push({ id: `w:${w.path}`, group: "Projects", label: `${name} · ${w.branch}`, about: plural(w.entries.length, "conversation"), run: () => void s.openTab(w.entries[0].agent, w.entries[0].c.session) });
 		}
-		for (const c of COMMANDS) if (!c.chat || chat) rows.push({ id: `c:${c.name}`, group: "Commands", label: c.title, about: c.about, keys: c.keys, run: () => void c.run("", s.active) });
+		for (const c of COMMANDS) if ((!c.chat || chat) && (!c.available || c.available())) rows.push({ id: `c:${c.name}`, group: "Commands", label: c.title, about: c.about, keys: c.keys, run: () => void c.run("", s.active) });
 		if (chat && s.active) {
 			const dir = s.active.worktree?.path ?? s.active.folder ?? s.active.workspace;
 			const branch = s.branchOf(s.active);
@@ -58,11 +59,18 @@ export function Palette() {
 			if (dir) rows.push({ id: "c:copy-path", group: "Commands", label: "Copy folder path", about: tilde(dir), run: () => void s.copyText(dir, "Copied the path.") });
 			if (!s.remote && dir) rows.push({ id: "c:reveal-folder", group: "Commands", label: SHOW_IN[s.platform] ?? SHOW_IN.darwin, about: tilde(dir), run: () => void bridge.reveal(dir) });
 		}
+		if (s.canGoBack) rows.push({ id: "c:nav-back", group: "Commands", label: "Go back", about: "Return to the previous tab or view", keys: navShortcut("back", s.platform), run: () => void s.goBack() });
+		if (s.canGoForward) rows.push({ id: "c:nav-forward", group: "Commands", label: "Go forward", about: "Step forward to the next tab or view", keys: navShortcut("forward", s.platform), run: () => void s.goForward() });
 		if (typeof bridge.newWindow === "function") rows.push({ id: "c:new-window", group: "Commands", label: "New window", about: "Open another Pine window", keys: "⌘N", run: () => void bridge.newWindow?.() });
 		for (const a of s.agents) rows.push({ id: `a:${a.id}`, group: "Agents", label: `New conversation with ${a.id}`, about: a.description, run: () => void s.newConversation(a.id) });
-		for (const id of NAV_GROUPS.flatMap((g) => g.sections)) if (id !== "access" || offersAccess(s)) rows.push({ id: `p:${id}`, group: "Settings", label: `Settings: ${LABELS[id]}`, run: () => void s.command(`settings:${id}`) });
-		// The environments whose pine the app can use (Settings > Environments + running local daemons), except the one it uses.
-		const envHosts = [...(s.local ? [undefined] : []), ...s.prefs.hosts, ...(s.local ? s.runningLocalDaemons.map((d) => d.host) : [])];
+		for (const id of NAV_GROUPS.flatMap((g) => g.sections)) rows.push({ id: `p:${id}`, group: "Settings", label: `Settings: ${LABELS[id]}`, run: () => void s.command(`settings:${id}`) });
+		// The machines whose pine the app can use (Settings > Pair + owner peers + running local daemons), except the one it uses.
+		const peerHosts = s.local
+			? (s.peersStatus?.peers ?? [])
+					.filter((p) => p.trust === "owner" && !(p.sshHost && s.prefs.hosts.includes(p.sshHost)))
+					.map((p) => peerHostOf(p.name))
+			: [];
+		const envHosts = [...(s.local ? [undefined] : []), ...s.prefs.hosts, ...peerHosts, ...(s.local ? s.runningLocalDaemons.map((d) => d.host) : [])];
 		for (const host of envHosts)
 			if (host !== s.service.host)
 				rows.push({
@@ -74,7 +82,7 @@ export function Palette() {
 				});
 		return rows;
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [s.active, s.tabs.length, s.agents, s.titles, s.titled, s.localDaemons, s.prefs.hosts, s.service.host, [...s.conversations.values()].reduce((n, c) => n + c.length, s.conversations.size)]);
+	}, [s.active, s.tabs.length, s.canGoBack, s.canGoForward, s.agents, s.titles, s.titled, s.localDaemons, s.prefs.hosts, s.peersStatus?.peers, s.service.host, [...s.conversations.values()].reduce((n, c) => n + c.length, s.conversations.size)]);
 	// Wait for both conversations and the manual before showing “No matches.”
 	const loading = !s.titled || s.agents.some((a) => !s.conversations.has(a.id)) || manual.loading;
 	// What fits by its name comes first; then the conversations in which the words were said; then

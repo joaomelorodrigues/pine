@@ -13,6 +13,8 @@ const ASSETS = {
 			"/": ["text/html", "<!doctype html><title>bridge</title>"],
 			"/bridge.js": ["text/javascript", "1"],
 			"/page/": ["text/html", "<!doctype html><title>page</title>"],
+			"/page/design.html": ["text/html", "<!doctype html><title>design</title>"],
+			"/page/design": ["text/html", "<!doctype html><title>design</title>"],
 			"/page/assets/index.js": ["text/javascript", "2"],
 			"/page/assets/index.css": ["text/css", "3"],
 		};
@@ -45,6 +47,14 @@ test("the page's files are fetched by an opaque origin: allowed to any origin, f
 	const page = await get("/page/");
 	assert.match(page.headers.get("content-security-policy") ?? "", /frame-ancestors 'self'/);
 	assert.equal(page.headers.get("access-control-allow-origin"), "*");
+	// The sandboxed design artboard is framed by /page/ (opaque origin), so it omits frame-ancestors
+	// both at /page/design.html and at /page/design (Cloudflare auto-trailing-slash).
+	for (const path of ["/page/design.html", "/page/design"]) {
+		const frame = await get(path);
+		assert.equal(frame.headers.get("content-security-policy"), null, path);
+		assert.equal(frame.headers.get("access-control-allow-origin"), "*", path);
+		assert.equal(frame.headers.get("x-content-type-options"), "nosniff", path);
+	}
 	// The bridge's own script is not handed to other origins.
 	assert.equal((await get("/bridge.js")).headers.get("access-control-allow-origin"), null);
 });

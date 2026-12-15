@@ -2,6 +2,7 @@
 // in the terminal UI. One list, so that the three never differ.
 import { api } from "./api.ts";
 import { isPick, store, type Tab } from "./model.ts";
+import { canShareText, shareConversation } from "./share.ts";
 import { ago, errText, MODES, oneLine, plural, REASONING, short } from "./text.ts";
 
 export interface Command {
@@ -13,6 +14,8 @@ export interface Command {
 	keys?: string;
 	/** Needs a conversation in front. */
 	chat?: boolean;
+	/** Optional runtime availability check (hidden from palette/completions when false). */
+	available?: () => boolean;
 	run(args: string, tab: Tab | undefined): void | Promise<void>;
 }
 
@@ -50,17 +53,6 @@ export const COMMANDS: Command[] = [
 	{ name: "close-all", title: "Close all tabs", about: "Close all tabs, including the agent's main conversation. A tab waiting for your answer stays open", run: (_a, tab) => store.closeTabs("all", tab) },
 	{ name: "rename", title: "Rename conversation", about: "Give this conversation a new name", hint: "<name>", chat: true, run: (args, tab) => (chat(tab) ? (args.trim() ? store.rename(tab!.agent, tab!.session, args.trim()) : store.askRename(tab!)) : undefined) },
 	{ name: "pin", title: "Pin conversation", about: "Keep this conversation even when it goes unused", chat: true, run: (_a, tab) => (chat(tab) ? store.pin(tab!, true) : undefined) },
-	{
-		name: "group", title: "Move conversation to group", about: "Put this conversation, with the conversations branched from it, into a group of the agent's conversations, or take it out of one", hint: "[name | -]", chat: true,
-		run: (args, tab) => {
-			const t = chat(tab);
-			if (!t) return;
-			const name = args.trim();
-			const now = t.draftSetup ? t.draftSetup.group : store.conversations.get(t.agent)?.find((c) => c.session === t.session)?.group;
-			if (!name) return store.askMoveToGroup(t.agent, t.session, now);
-			return store.moveToGroup(t.agent, t.session, name === "-" ? null : name);
-		},
-	},
 	{ name: "unpin", title: "Unpin conversation", about: "Let pine remove this conversation after it goes unused for a while", chat: true, run: (_a, tab) => (chat(tab) ? store.pin(tab!, false) : undefined) },
 	{ name: "reset", title: "Start over", about: "Forget this conversation and start fresh", chat: true, run: menu("reset") },
 	{
@@ -284,6 +276,16 @@ export const COMMANDS: Command[] = [
 			if (!/\bcopy\b/.test(args)) return store.exportConversation(t, full);
 			const text = await store.attempt(() => store.markdownOf(t, full));
 			if (text) (await navigator.clipboard.writeText(text), store.flash("Copied the conversation as Markdown."));
+		},
+	},
+	{
+		name: "share", title: "Share conversation", about: "Share this conversation through your device's share sheet", hint: "[full]", chat: true,
+		available: () => canShareText(),
+		run: async (args, tab) => {
+			const t = chat(tab);
+			if (!t) return;
+			if (!canShareText()) return store.flash("Native share is not available on this device. Use /export instead.");
+			await shareConversation(t.agent, t.session, /\bfull\b/.test(args));
 		},
 	},
 	{
