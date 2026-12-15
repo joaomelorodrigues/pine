@@ -140,14 +140,16 @@ function shownOrder(row: Element): string[] {
 function zoneEntries(currentZoneId?: string, allPinned = false, allArchived = false): MenuEntry[] {
 	const others = store.zones.filter((z) => z.id !== currentZoneId);
 	const current = currentZoneId ? store.zones.find((z) => z.id === currentZoneId) : undefined;
-	const targets: MenuEntry[] = [
-		...(!allPinned ? [{ id: "zone:pin", label: "Pinned" }] : []),
-		...others.map((z) => ({ id: `zone:in:${z.id}`, label: z.name })),
-		...(!allArchived ? [{ id: "zone:archive", label: "Archive", danger: true }] : []),
+	const custom: MenuEntry[] = others.map((z) => ({ id: `zone:in:${z.id}`, label: z.name }));
+	const builtin: MenuEntry[] = [
+		...(!allPinned ? [{ id: "zone:pin", label: "Pinned", warn: true }] : []),
+		...(!allArchived ? [{ id: "zone:archive", label: "Archive", positive: true }] : []),
 	];
 	return [
-		...targets,
-		...(targets.length ? [{ id: "sep-zones", label: "", separator: true }] : []),
+		...custom,
+		...(custom.length && builtin.length ? [{ id: "sep-builtin-zones", label: "", separator: true }] : []),
+		...builtin,
+		...(custom.length || builtin.length ? [{ id: "sep-zones", label: "", separator: true }] : []),
 		{ id: "zone:new", label: "New Zone…" },
 		...(current ? [{ id: "zone:out", label: `Out of ${current.name}` }] : []),
 		...(allArchived ? [{ id: "zone:unarchive", label: "Out of Archive" }] : []),
@@ -215,6 +217,7 @@ export function selectionItems(loaded?: LoadedWorktree[] | null): MenuEntry[] {
 		otherAgents(agent).length && entries.some((e) => !e.c.session.endsWith("~u")) ? { id: "to-agent", label: `Move ${n} to Agent`, items: otherAgents(agent) } : { id: "to-agent", label: `Move ${n} to Agent`, enabled: false },
 		{ id: "clear", label: "Clear Selection" },
 		{ id: "sep", label: "", separator: true },
+		{ id: "archive", label: allArchived ? `Unarchive ${n} Conversations` : `Archive ${n} Conversations`, positive: !allArchived },
 		{ id: "remove", label: `Remove ${n} Conversations…`, danger: true },
 	];
 }
@@ -242,6 +245,12 @@ export async function selectionPicked(picked: string | undefined | null, loaded?
 	}
 	if (picked?.startsWith("agent:")) await s.moveToAgent(s.selectedEntries().map((e) => ({ agent: e.agent, session: e.c.session })), picked.slice("agent:".length));
 	if (picked === "clear") s.clearSelection();
+	if (picked === "archive") {
+		const entries = s.selectedEntries();
+		const allArchived = entries.length > 0 && entries.every((e) => s.isArchived(e.agent, e.c.session));
+		await s.archiveMany(entries.map((e) => ({ agent: e.agent, session: e.c.session })), !allArchived);
+		s.clearSelection();
+	}
 	if (picked === "remove") await s.removeSelected();
 }
 
@@ -270,6 +279,7 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 			{ id: "zone", label: "Move to Zone", items: zoneEntries(zoneId, c.pinned, archived) },
 			...(store.selectable(c.session) ? [{ id: "select", label: "Select" }] : []),
 			{ id: "sep", label: "", separator: true },
+			{ id: "archive", label: archived ? "Unarchive" : "Archive", positive: !archived },
 			{ id: "remove", label: "Remove…", danger: true },
 		];
 	}
@@ -304,6 +314,7 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		...(agent && !c.session.endsWith("~u") && otherAgents(agent).length ? [{ id: "to-agent", label: "Move to Agent", items: otherAgents(agent) }] : []),
 		...(store.selectable(c.session) ? [{ id: "select", label: "Select" }] : []),
 		{ id: "sep", label: "", separator: true },
+		...(agent ? [{ id: "archive", label: archived ? "Unarchive" : "Archive", positive: !archived }] : []),
 		{ id: "remove", label: "Remove…", danger: true },
 	];
 }
@@ -340,6 +351,7 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 		const to = await s.pick({ title: `Rename ${s.titleOf(agent, c.session)}`, items: [], free: true, placeholder: "New name" });
 		if (to?.trim()) await s.rename(agent, c.session, to.trim());
 	}
+	if (picked === "archive") await s.archiveMany([{ agent, session: c.session }], !s.isArchived(agent, c.session));
 	if (picked === "remove") {
 		const sure = await s.pick({ title: `Remove the conversation ${s.titleOf(agent, c.session)} with ${agent}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });
 		if (sure === "yes") await s.removeConversation(agent, c.session);

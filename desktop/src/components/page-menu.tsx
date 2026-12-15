@@ -6,7 +6,7 @@ import { shortcut } from "../text.ts";
  * One entry of a menu. `keys` is its shortcut, shown beside it, written as `shortcut()` takes it ("⌥⌘C"); the menu does
  * not press it. With `items` it opens a submenu of them (one level), and what is picked there is what the menu answers.
  */
-export type MenuEntry = { id: string; label: string; enabled?: boolean; separator?: boolean; danger?: boolean; checked?: boolean; keys?: string; items?: MenuEntry[] };
+export type MenuEntry = { id: string; label: string; enabled?: boolean; separator?: boolean; danger?: boolean; positive?: boolean; warn?: boolean; checked?: boolean; keys?: string; items?: MenuEntry[] };
 
 type Request = { items: MenuEntry[]; at: { x: number; y: number }; anchored: boolean; done: (id?: string) => void };
 
@@ -94,7 +94,7 @@ export function PageMenu({ items, at, sideOffset = 4, onDone, onGone }: { items:
 				{label(i)}
 			</DropdownMenuCheckboxItem>
 		) : (
-			<DropdownMenuItem key={i.id} variant={i.danger ? "destructive" : "default"} disabled={i.enabled === false} onClick={() => end(i.id)}>
+			<DropdownMenuItem key={i.id} variant={i.danger ? "destructive" : "default"} data-positive={i.positive ? "" : undefined} data-warn={i.warn ? "" : undefined} disabled={i.enabled === false} onClick={() => end(i.id)}>
 				{label(i)}
 			</DropdownMenuItem>
 		);
