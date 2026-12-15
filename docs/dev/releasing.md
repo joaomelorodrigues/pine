@@ -43,8 +43,8 @@ there would stand in for all the commits it brought.
 A release from `main` also gets the Pine app, attached to its GitHub release as a disk image
 for each kind of Mac, with what the app updates itself from: the app zipped after notarisation
 (`Pine-<version>-<arch>.zip`) and its Squirrel.Mac feed (`Pine-<arch>.json`, made by
-`desktop/scripts/update-feed.ts`, tested in `desktop/test/update-feed.test.ts`). The job `app` in
-`release.yml`: `desktop/scripts/pack.mjs --dmg`, then Apple's own check of the signed app, then the upload. The job does not start the app:
+`desktop/scripts/update-feed.ts`, tested in `desktop/test/update-feed.test.ts`). The jobs `app-arm64` and `app-x64` in
+`release.yml` (calling `release-mac.yml`, with `app-x64` waiting for `app-arm64` so Apple Silicon builds and uploads first): `desktop/scripts/pack.mjs --dmg`, then Apple's own check of the signed app, then the upload. The job does not start the app:
 `smoke.mjs` drives its window, and a test that drives the window does not belong in a release,
 where a renamed part of the page holds back the disk images of an app that runs. Run it on a
 Mac of your own before a release that changed how the app is packed or its page is built
@@ -54,7 +54,7 @@ them the job builds nothing and says so. An app that is not signed and notarised
 uploaded. npm does not wait for the app: a release has no disk images for the minutes Apple
 takes. The app of a release can be built again by hand, without publishing anything
 (`gh workflow run release.yml -f version=0.38.0`, from `main`): from that release's tag, with
-the workflow as it is on `main` now, which is the way to repair a release whose `app` job
+the workflow as it is on `main` now, which is the way to repair a release whose macOS app job
 failed. Such a run adds only what the release is missing and replaces nothing: a file that is
 there already keeps its bytes, which Homebrew, winget, Scoop and the AUR pin by their hash, and
 the log names each one it kept. `-f replace=true` replaces them, for when that is meant; to

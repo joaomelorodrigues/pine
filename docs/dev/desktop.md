@@ -114,7 +114,7 @@ The Mac app is always signed with the hardened runtime. Whom for is set in the e
 | `APPLE_API_KEY` | An App Store Connect API key (`.p8`). With `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` the app is notarised, which a downloaded app needs to open |
 | `PINE_VERSION` | The version of the app and its pine. Default: `package.json`'s |
 
-The Release workflow (`.github/workflows/release.yml`, job `app`) does this for every release from
+The Release workflow (`.github/workflows/release.yml`, jobs `app-arm64` then `app-x64` via `release-mac.yml`) does this for every release from
 `main`, takes the five values from the environment `release` (without them it builds nothing and
 says so), and attaches disk images, zips and feeds. To rebuild a release's app:
 `gh workflow run release.yml -f version=<version>` from `main`. The helpers need the macOS 26 SDK.
