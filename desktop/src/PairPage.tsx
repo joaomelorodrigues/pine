@@ -112,9 +112,13 @@ export function PairPage({
 		setScanning(true);
 		if (!quiet) setError(undefined);
 		try {
-			const res = await api.peersNearby();
+			const [res] = await Promise.all([api.peersNearby(), s.refreshPeers()]);
 			setPolledNearby(res.peers);
-			await s.refreshPeers();
+			const offline = (store.peersStatus?.peers ?? []).filter((p) => !p.online);
+			if (offline.length) {
+				await Promise.allSettled(offline.map((p) => api.peersRefresh(p.name)));
+				await s.refreshPeers();
+			}
 		} catch (e) {
 			if (!quiet) setError(errText(e));
 		} finally {

@@ -210,6 +210,9 @@ export class PeerManager {
 	private controlTarget?: ControlTarget;
 	private clientSseByChannel = new WeakMap<PeerChannel, Map<string, { onChunk: (data: string) => void; onEnd: () => void }>>();
 	private activeDirectChats = new Map<string, { peer: string; ac: AbortController; startedAt: number }>();
+	private dialing = new Map<string, Promise<{ peer: PeerRecord; channel: PeerChannel }>>();
+	private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private stopped = false;
 
 	constructor(opts: { cfg: PineConfig; bus: Bus; log: Logger; now?: () => number }) {
 		this.cfg = opts.cfg;
@@ -232,6 +235,7 @@ export class PeerManager {
 	}
 
 	start(): void {
+		this.stopped = false;
 		const hasRtcPeer = [...this.peers.values()].some((p) => p.transport === "webrtc");
 		if (this.cfg.peers.enabled || hasRtcPeer) {
 			this.cfg.peers.enabled = true;
@@ -242,15 +246,21 @@ export class PeerManager {
 			this.lan.setVisible(true);
 			this.lan.startBrowse();
 		}
-		// Warm catalogs for already-paired WebRTC peers lazily in the background without blocking startup.
-		if (this.cfg.peers.enabled && webrtcAvailable()) {
-			for (const peer of this.peers.values()) {
-				if (peer.transport === "webrtc") void this.refreshCatalog(peer.name).catch(() => {});
+		// Warm catalogs for already-paired SSH and WebRTC peers lazily in the background without blocking startup.
+		for (const peer of this.peers.values()) {
+			if (peer.transport === "ssh" && peer.sshHost) {
+				void this.refreshCatalog(peer.name).catch(() => this.scheduleReconnect(peer.name));
+			} else if (peer.transport === "webrtc" && this.cfg.peers.enabled && webrtcAvailable()) {
+				void this.refreshCatalog(peer.name).catch(() => this.scheduleReconnect(peer.name));
 			}
 		}
 	}
 
 	stop(): void {
+		this.stopped = true;
+		for (const t of this.reconnectTimers.values()) clearTimeout(t);
+		this.reconnectTimers.clear();
+		this.dialing.clear();
 		this.host?.stop();
 		this.host = undefined;
 		this.lan?.stop();
@@ -736,6 +746,7 @@ export class PeerManager {
 		if (!rec) return false;
 		this.peers.delete(name);
 		if (rec.peerId) this.byPeerId.delete(rec.peerId);
+		this.clearReconnect(name);
 		for (const [key, active] of this.activeDirectChats) {
 			if (active.peer === name) {
 				active.ac.abort();
@@ -1240,11 +1251,13 @@ export class PeerManager {
 		});
 
 		if (this.peers.has(peer.name)) {
+			this.clearReconnect(peer.name);
 			this.channels.set(peer.name, channel);
 			channel.onClose(() => {
 				if (this.channels.get(peer.name) === channel) {
 					this.channels.delete(peer.name);
 					this.emitChanged();
+					if (!this.stopped && this.peers.has(peer.name)) this.scheduleReconnect(peer.name);
 				}
 			});
 			this.pushCatalogToChannel(peer, channel);
@@ -1259,33 +1272,72 @@ export class PeerManager {
 		return channel;
 	}
 
+	private clearReconnect(peerName: string): void {
+		const timer = this.reconnectTimers.get(peerName);
+		if (timer) {
+			clearTimeout(timer);
+			this.reconnectTimers.delete(peerName);
+		}
+	}
+
+	private scheduleReconnect(peerName: string, attempt = 0): void {
+		if (this.stopped || this.reconnectTimers.has(peerName)) return;
+		const peer = this.peers.get(peerName);
+		if (!peer) return;
+		if (peer.transport === "ssh" && !peer.sshHost) return;
+		if (peer.transport === "webrtc" && (!this.cfg.peers.enabled || !webrtcAvailable())) return;
+		const delayMs = Math.min(60_000, 10_000 * 2 ** Math.min(attempt, 3));
+		const timer = setTimeout(() => {
+			this.reconnectTimers.delete(peerName);
+			if (this.stopped || !this.peers.has(peerName) || this.isOnline(peerName)) return;
+			void this.refreshCatalog(peerName).catch(() => this.scheduleReconnect(peerName, attempt + 1));
+		}, delayMs);
+		timer.unref();
+		this.reconnectTimers.set(peerName, timer);
+	}
+
 	/** Ensure an open authenticated channel to `peerName`, or fail immediately with `offline` (Q7). */
 	private async ensureChannel(peerName: string): Promise<{ peer: PeerRecord; channel: PeerChannel }> {
 		const peer = this.peers.get(peerName);
 		if (!peer) throw new PeerError("bad_request", `unknown peer "${peerName}"`);
 		const open = this.channels.get(peerName);
 		if (open && !open.isClosed) return { peer, channel: open };
+		const pending = this.dialing.get(peerName);
+		if (pending) return pending;
 
-		let stream: Duplex;
-		if (peer.transport === "ssh") {
-			if (!peer.sshHost) throw new PeerError("offline", `peer "${peerName}" has no SSH host configured`);
-			stream = dialSshPeer(peer.sshHost, peerName);
-		} else {
-			stream = await dialWebRtcPeer(peer.service || this.cfg.peers.service, peer.peerId, peerName);
-		}
+		const work = (async () => {
+			let stream: Duplex;
+			if (peer.transport === "ssh") {
+				if (!peer.sshHost) throw new PeerError("offline", `peer "${peerName}" has no SSH host configured`);
+				stream = dialSshPeer(peer.sshHost, peerName);
+			} else {
+				stream = await dialWebRtcPeer(peer.service || this.cfg.peers.service, peer.peerId, peerName);
+			}
 
+			try {
+				const auth = await authenticateChannel(stream, this.identity, (remote) => {
+					if (peer.publicKey && remote.publicKey !== peer.publicKey) return undefined;
+					if (peer.peerId && remote.peerId !== peer.peerId) return undefined;
+					return peer;
+				});
+				if (this.stopped || !this.peers.has(peerName)) {
+					stream.destroy();
+					throw new PeerError("offline", `peer "${peerName}" is no longer active`);
+				}
+				const channel = this.attachChannel(peer, stream, auth.reader);
+				return { peer, channel };
+			} catch (err) {
+				stream.destroy();
+				if (err instanceof PeerError) throw err;
+				throw new PeerError("offline", `peer "${peerName}" is offline (${errText(err)})`);
+			}
+		})();
+
+		this.dialing.set(peerName, work);
 		try {
-			const auth = await authenticateChannel(stream, this.identity, (remote) => {
-				if (peer.publicKey && remote.publicKey !== peer.publicKey) return undefined;
-				if (peer.peerId && remote.peerId !== peer.peerId) return undefined;
-				return peer;
-			});
-			const channel = this.attachChannel(peer, stream, auth.reader);
-			return { peer, channel };
-		} catch (err) {
-			stream.destroy();
-			if (err instanceof PeerError) throw err;
-			throw new PeerError("offline", `peer "${peerName}" is offline (${errText(err)})`);
+			return await work;
+		} finally {
+			if (this.dialing.get(peerName) === work) this.dialing.delete(peerName);
 		}
 	}
 

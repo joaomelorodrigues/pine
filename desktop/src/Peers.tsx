@@ -202,12 +202,13 @@ export function PeerDetailView({
 	};
 
 	const refresh = async () => {
+		const wasOffline = !peer.online;
 		setRefreshing(true);
 		setError(undefined);
 		try {
 			await api.peersRefresh(peer.name);
 			onChanged();
-			toast.add({ title: "Agents refreshed" });
+			toast.add({ title: wasOffline ? `Connected to ${peer.name}` : "Agents refreshed" });
 		} catch (e) {
 			setError(errText(e));
 		} finally {
@@ -263,6 +264,12 @@ export function PeerDetailView({
 				</span>
 			}
 			lead={`${peer.online ? "Online" : "Offline"} · ${transportLine}${agentLine} · ID ${peer.shortId}`}
+			actions={
+				<Button variant="outline" size="sm" disabled={refreshing} onClick={() => void refresh()}>
+					<RefreshCwIcon data-icon="inline-start" className={refreshing ? "animate-spin" : undefined} />
+					{peer.online ? "Refresh" : "Reconnect"}
+				</Button>
+			}
 		>
 			{error ? <Failed error={error} /> : null}
 
@@ -401,11 +408,7 @@ export function PeerDetailView({
 						</FieldSet>
 					</div>
 
-					<div className="flex flex-wrap items-center justify-between gap-2">
-						<Button variant="outline" size="sm" disabled={refreshing} onClick={() => void refresh()}>
-							<RefreshCwIcon data-icon="inline-start" className={refreshing ? "animate-spin" : undefined} />
-							Refresh agents
-						</Button>
+					<div className="flex flex-wrap items-center justify-end gap-2">
 						<Button size="sm" disabled={saving || !dirty} onClick={() => void save()}>
 							Save changes
 						</Button>
