@@ -626,7 +626,7 @@ export function checkAgentId(cfg: PineConfig, id: string): void {
 
 /** The prefixes of what pine stores per conversation as "<prefix>:<agent>:<conversation>". */
 const BY_CONVERSATION = ["taint", "keep", "allowed", "folder", "worktree", "nudge", "nudge-dismiss", "todos", "design", "turns", "undone", "prefix", "note", "timedOut", "branch", "visited", "goal", "swarm", "bookmarks", "name", "model", "thinking", "mode", "chrome", "refgrant"];
-const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`];
+const AGENT_KEYS = [introducedKey, (id: string) => `verdict:${id}`, (id: string) => `last-folder:${id}`];
 
 /** The offline CLI has no live slot book. Apply the same eviction rules to the saved one. */
 function forgetSlots(kv: Kv, id: string): void {
@@ -1323,6 +1323,13 @@ export const SETTINGS: Record<string, Setting> = {
 		about: "How much tool activity you see while an agent is working (in the Pine app, terminal, and web client). Once the turn finishes, all tool calls fold into one summary line.\ncompact: shows only the single summary line.\nstandard: shows the summary line plus the last six tool calls.\nextended: shows the summary line plus every tool call.",
 		kind: { one: TOOL_CALLS },
 		now: (c) => c.ui.toolCalls,
+		live: true,
+	},
+	"ui.rememberLastFolder": {
+		title: "Remember last folder per agent",
+		about: "When on (the default), a new conversation with an agent starts in the last folder (or workspace) and checkout mode used with that agent.",
+		kind: "boolean",
+		now: (c) => String(c.ui.rememberLastFolder),
 		live: true,
 	},
 	"providers.hidden": {

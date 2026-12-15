@@ -231,8 +231,9 @@ export async function branches(folder: string): Promise<RepoBranches> {
 	}
 	const localRes = await git(top, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"]);
 	const remoteRes = await git(top, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/remotes"]);
+	const upstreamRes = head ? await git(top, ["rev-parse", "--abbrev-ref", "--quiet", `${head}@{upstream}`]) : undefined;
+	const upstream = upstreamRes?.code === 0 ? upstreamRes.out.trim() : undefined;
 	const locals = localRes.code === 0 ? localRes.out.split("\n").map((s) => s.trim()).filter((s) => s && (!s.startsWith("pine/") || s === head)) : [];
-	const localSet = new Set(locals);
 	const remotes = remoteRes.code === 0
 		? remoteRes.out
 				.split("\n")
@@ -242,8 +243,7 @@ export async function branches(folder: string): Promise<RepoBranches> {
 					const slash = s.indexOf("/");
 					if (slash === -1) return false;
 					const short = s.slice(slash + 1);
-					if (!short || short === "HEAD" || short.startsWith("pine/")) return false;
-					return !localSet.has(short);
+					return Boolean(short && short !== "HEAD" && !short.startsWith("pine/"));
 				})
 		: [];
 	const ordered: string[] = [];
@@ -254,6 +254,7 @@ export async function branches(folder: string): Promise<RepoBranches> {
 		ordered.push(name);
 	};
 	add(head);
+	if (upstream && remotes.includes(upstream)) add(upstream);
 	for (const b of locals) add(b);
 	for (const b of remotes) add(b);
 	return { repo: true, root: top, ...(head ? { head } : {}), ...(detached ? { detached: true } : {}), branches: ordered };
@@ -434,7 +435,7 @@ export interface Status {
  */
 function baseRefs(base: string): string[] {
 	if (!base || base.startsWith("-") || base.includes("..") || base.includes("@{")) return [];
-	return [`refs/heads/${base}`, `${base}@{upstream}`, `refs/remotes/origin/${base}`];
+	return [`refs/heads/${base}`, `${base}@{upstream}`, `refs/remotes/origin/${base}`, `refs/remotes/${base}`];
 }
 
 type Upstream = false | "ancestor" | "content";
@@ -537,6 +538,8 @@ async function landedByContent(repo: string, base: string, tip: string): Promise
 async function baseCommit(w: Worktree): Promise<{ commit?: string; branch: boolean }> {
 	const ref = await git(w.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${w.base}^{commit}`]);
 	if (ref.code === 0) return { commit: ref.out.trim(), branch: true };
+	const remote = await git(w.repo, ["rev-parse", "--verify", "--quiet", `refs/remotes/${w.base}^{commit}`]);
+	if (remote.code === 0) return { commit: remote.out.trim(), branch: false };
 	const c = await git(w.repo, ["rev-parse", "--verify", "--quiet", `${w.base}^{commit}`]);
 	return { commit: c.code === 0 ? c.out.trim() : undefined, branch: false };
 }
