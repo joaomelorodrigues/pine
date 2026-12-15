@@ -45,6 +45,7 @@ import type { Router } from "./router.ts";
 import type { SourceHost } from "./sources.ts";
 import type { PeerManager } from "./peers.ts";
 import { PeerError } from "./peer-protocol.ts";
+import type { PushService } from "./push.ts";
 import { pineVersion } from "./service.ts";
 import { readQuotes } from "./quotes.ts";
 import { readReferences } from "./references.ts";
@@ -139,14 +140,16 @@ export class HttpServer {
 
 	private sources?: SourceHost;
 	private peers?: PeerManager;
+	private push?: PushService;
 	private notices?: Notices;
 	/** What the owner changes about pine's setup with their own hand (src/owner.ts). */
 	private owner: OwnerApi;
 
-	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
+	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
 		this.notices = deps.notices;
 		this.sources = deps.sources;
 		this.peers = deps.peers;
+		this.push = deps.push;
 		this.owner = new OwnerApi({ cfg: deps.cfg, manager: deps.manager, sources: deps.sources, schedules: deps.schedules, router: deps.router, log: deps.log, loginRunner: deps.loginRunner, tidy: deps.tidy });
 		this.cfg = deps.cfg;
 		this.bus = deps.bus;
@@ -429,6 +432,10 @@ export class HttpServer {
 				if (url.pathname === "/mcp") return send(200, listServers(this.cfg));
 				if (url.pathname === "/sources") return send(200, this.sources?.list() ?? []);
 				if (url.pathname === "/ui/tabs") return send(200, this.manager.uiTabs());
+				if (url.pathname === "/ui/push/info") {
+					if (!this.push) throw new HttpError(404, "push unavailable");
+					return send(200, this.push.info());
+				}
 				if (url.pathname === "/zones") return send(200, this.manager.zonesState());
 				if (url.pathname === "/boards") return send(200, this.manager.boardList());
 				if (url.pathname === "/work") return send(200, this.manager.workList());
@@ -873,6 +880,56 @@ export class HttpServer {
 			}
 			// The tabs a UI has open, kept so that it opens with the same ones next time.
 			if (url.pathname === "/ui/tabs") return send(200, (this.manager.saveUiTabs(body.tabs, body.active, body.code, body.notify), { ok: true }));
+			// Mobile push notification registration, focus heartbeats, host binding, and E2E inline actions.
+			if (parts[0] === "ui" && parts[1] === "push" && parts.length === 3) {
+				if (!this.push) throw new HttpError(404, "push unavailable");
+				try {
+					if (parts[2] === "device") {
+						const info = this.push.registerDevice({
+							deviceId: body.deviceId,
+							platform: body.platform,
+							token: body.token,
+							pushKey: body.pushKey,
+							apnsEnv: body.apnsEnv,
+							liveActivities: body.liveActivities,
+							liveStartToken: body.liveStartToken,
+							service: body.service,
+							name: body.name,
+						});
+						return send(200, { ok: true, ...info });
+					}
+					if (parts[2] === "live-token") {
+						const updated = this.push.setLiveToken(String(body.deviceId ?? ""), String(body.conversation ?? ""), body.token === null || body.token === undefined ? null : String(body.token));
+						return send(200, { ok: true, updated });
+					}
+					if (parts[2] === "remove") {
+						const removed = this.push.removeDevice(String(body.deviceId ?? ""));
+						return send(200, { ok: true, removed });
+					}
+					if (parts[2] === "focus") {
+						this.push.setFocus(typeof body.clientId === "string" ? body.clientId : "desktop", body.focused === true);
+						return send(200, { ok: true });
+					}
+					if (parts[2] === "host") {
+						this.push.setHost({ machineId: typeof body.machineId === "string" ? body.machineId : undefined, service: typeof body.service === "string" ? body.service : undefined });
+						return send(200, { ok: true, ...this.push.info() });
+					}
+					if (parts[2] === "action") {
+						const result = this.push.executeAction({
+							deviceId: String(body.deviceId ?? ""),
+							sealed: String(body.sealed ?? ""),
+							machineId: typeof body.machineId === "string" ? body.machineId : undefined,
+						});
+						return send(result.status, result);
+					}
+					if (parts[2] === "test") {
+						const result = await this.push.sendTest(typeof body.deviceId === "string" && body.deviceId ? body.deviceId : undefined);
+						return send(200, { ok: true, ...result });
+					}
+				} catch (e) {
+					throw new HttpError(400, errText(e));
+				}
+			}
 			// Custom cross-agent sidebar zones (generalizing Pinned): owner's hand only.
 			if (url.pathname === "/zones") {
 				const text = (v: unknown, what: string) => {

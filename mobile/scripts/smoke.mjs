@@ -185,10 +185,19 @@ try {
 		const dump = execFileSync(path.join(sdk, "build-tools", buildTools, "aapt2"), ["dump", "permissions", apk], { env }).toString();
 		const asked = dump.split("\n").filter((l) => l && !l.startsWith("package: ")).sort();
 		const own = `${APP}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`;
-		const wanted = [`permission: ${own}`, `uses-permission: name='${own}'`, "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'", "uses-permission: name='android.permission.INTERNET'"].sort();
+		const wanted = [
+			`permission: ${own}`,
+			`uses-permission: name='${own}'`,
+			"uses-permission: name='android.permission.ACCESS_NETWORK_STATE'",
+			"uses-permission: name='android.permission.INTERNET'",
+			"uses-permission: name='android.permission.POST_NOTIFICATIONS'",
+			"uses-permission: name='android.permission.POST_PROMOTED_NOTIFICATIONS'",
+			"uses-permission: name='android.permission.WAKE_LOCK'",
+			"uses-permission: name='com.google.android.c2dm.permission.RECEIVE'",
+		].sort();
 		const ok = JSON.stringify(asked) === JSON.stringify(wanted);
-		console.log(`  ${ok ? "ok" : "NOT OK"}  permissions: the APK asks for INTERNET and ACCESS_NETWORK_STATE and nothing else${ok ? "" : ` (asked: ${asked.join(" | ")})`}`);
-		if (!ok) throw new Error("the APK asks for other permissions than INTERNET and ACCESS_NETWORK_STATE: find what brought them in (app/build/intermediates/merged_manifests)");
+		console.log(`  ${ok ? "ok" : "NOT OK"}  permissions: the APK asks only for the expected network and push permissions${ok ? "" : ` (asked: ${asked.join(" | ")})`}`);
+		if (!ok) throw new Error("the APK asks for unexpected permissions: find what brought them in (app/build/intermediates/merged_manifests)");
 	}
 
 	// ---- the emulator -----------------------------------------------------------------------------

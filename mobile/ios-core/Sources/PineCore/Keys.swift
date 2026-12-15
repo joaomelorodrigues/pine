@@ -68,12 +68,31 @@ public final class DeviceKey: @unchecked Sendable {
 		return try Curve25519.Signing.PrivateKey(rawRepresentation: seed!)
 	}
 
-	/** The public key as a line of authorized_keys. */
-	public func publicKey() throws -> String {
+	/** The wire OpenSSH public key blob (`string("ssh-ed25519") || string(pub32)`). */
+	public func publicKeyBlob() throws -> Data {
 		var blob = Data()
 		blob.appendSSHString(Data("ssh-ed25519".utf8))
 		blob.appendSSHString(try signing().publicKey.rawRepresentation)
-		return "ssh-ed25519 \(blob.base64EncodedString()) pine-ios"
+		return blob
+	}
+
+	/** The public key as a line of authorized_keys. */
+	public func publicKey() throws -> String {
+		"ssh-ed25519 \(try publicKeyBlob().base64EncodedString()) pine-ios"
+	}
+
+	/** Stable device identifier: SHA-256 base64url of the OpenSSH public key blob (matches AccessStore.keyId). */
+	public func deviceId() throws -> String {
+		let digest = Data(SHA256.hash(data: try publicKeyBlob()))
+		return digest.base64EncodedString()
+			.replacingOccurrences(of: "+", with: "-")
+			.replacingOccurrences(of: "/", with: "_")
+			.replacingOccurrences(of: "=", with: "")
+	}
+
+	/** Raw 64-byte Ed25519 signature over `message` (used for signed background push actions). */
+	public func signEd25519(_ message: Data) throws -> Data {
+		try signing().signature(for: message)
 	}
 
 	/** The key SSH signs in with. */

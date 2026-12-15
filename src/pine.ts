@@ -10,6 +10,7 @@ import { modelOrigins } from "./models.ts";
 import { HttpServer } from "./http.ts";
 import { settleModel } from "./owner.ts";
 import { PeerManager } from "./peers.ts";
+import { PushService } from "./push.ts";
 import type { CompleteOptions } from "./router.ts";
 import { Router } from "./router.ts";
 import { pineVersion } from "./service.ts";
@@ -34,6 +35,7 @@ export interface Pine {
 	sources: SourceHost;
 	schedules: Scheduler;
 	peers: PeerManager;
+	push: PushService;
 	/** What pine has to tell or ask its owner at a start. */
 	notices: Notices;
 	http?: HttpServer;
@@ -173,8 +175,10 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const approvals = new Approvals(bus, log.child("approvals"), cfg.security.approvalTimeoutMs);
 	const peers = new PeerManager({ cfg, bus, log: log.child("peers") });
 	const agents = new AgentManager({ cfg, bus, state, kv, tasks, boards, approvals, log: log.child("agents") });
+	const push = new PushService({ cfg, bus, approvals, agents, log: log.child("push") });
 	startup.defer(() => agents.stop());
 	startup.defer(() => peers.stop());
+	startup.defer(() => push.stop());
 	approvals.setContext((req) => agents.approvalContext(req));
 	const stopping = new AbortController();
 	const complete = async (o: CompleteOptions): Promise<string> => {
@@ -217,6 +221,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	startup.defer(() => timers.stop());
 	timers.start();
 	peers.start();
+	push.start();
 	// The tidying, at the start and every few hours (src/cleanup.ts): the event log and the log file keep to
 	// their window, and then what conversations and agents left behind goes by the owner's settings.
 	const runTidy = async () => {
@@ -230,6 +235,8 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		const t = await agents.tidy();
 		const oneOff = agents.pruneOneOff(window);
 		if (oneOff) log.info(`removed ${oneOff} one-off task record${oneOff === 1 ? "" : "s"} older than ${cfg.cleanup.eventDays} days`);
+		const stalePush = push.tidy();
+		if (stalePush) log.info(`removed ${stalePush} stale push device${stalePush === 1 ? "" : "s"}`);
 		const compacted = compact(db);
 		if (compacted) log.info("the database was compacted");
 		const said = [
@@ -257,7 +264,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	startup.defer(() => stopping.abort());
 
 	if (cfg.http && opts.http !== false) {
-		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, log: log.child("http"), token, notices, tidy: runTidy });
+		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, log: log.child("http"), token, notices, tidy: runTidy });
 		await http.start();
 		const loopbackHost = cfg.http.host === "0.0.0.0" || cfg.http.host === "::" ? "127.0.0.1" : cfg.http.host;
 		peers.setControlTarget({ base: `http://${loopbackHost}:${cfg.http.port}`, token, home: cfg.home, version: pineVersion() });
@@ -281,7 +288,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const running = startup.move();
 	let stopped: Promise<void> | undefined;
 	return {
-		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, notices, http, token, warnings, complete,
+		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, notices, http, token, warnings, complete,
 		stop: () => (stopped ??= running.disposeAsync()),
 	};
 }

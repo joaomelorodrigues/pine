@@ -1,0 +1,1161 @@
+// Daemon-owned mobile push notification service (FCM HTTP v1 + APNs HTTP/2 via stateless relay).
+//
+// Owns:
+// - Host push keypair (<dataDir>/push-host.json, mode 0600): X25519 for sealing phone->host actions
+//   and Ed25519 for authenticating daemon->relay POST /push requests.
+// - Registered mobile devices (<dataDir>/push-devices.json, mode 0600): push tokens + X25519 pubkeys
+//   registered only over the authenticated control API.
+// - Smart focus suppression: silences `done` while Desktop is focused, delays approvals/questions by
+//   a short grace period (8 s) while focused, and sends silent `dismiss` pushes once resolved.
+// - Live Activities (iOS minimal non-sensitive telemetry) & Live Updates (Android 16 E2E ProgressStyle).
+// - E2E-sealed inline action execution (`approval`, `question`, `reply`) with replay & security guards.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type { AgentManager } from "./agents.ts";
+import type { PineConfig } from "./config.ts";
+import {
+	cleanText,
+	formatApprovalNotification,
+	formatDoneNotification,
+	formatQuestionNotification,
+	questionQuickChoices,
+	type ApprovalNotificationInput,
+	type QuestionNotificationInput,
+} from "./notifications.ts";
+import {
+	decodeRawKey,
+	generatePushKeyPair,
+	generateSigningKeyPair,
+	openPushPayload,
+	sealPushPayload,
+	signPushRelayRequest,
+	type IosLiveActivityState,
+	type PushActionEnvelope,
+	type PushAlertPayload,
+	type PushDismissPayload,
+	type PushLivePayload,
+} from "./push-crypto.ts";
+import type { Approvals } from "./security.ts";
+import { silent } from "./silent.ts";
+import type { Bus } from "./store.ts";
+import type { PineEvent } from "./types.ts";
+import { errText, type Logger } from "./util.ts";
+
+export const DEFAULT_PUSH_SERVICE = "https://pine-main.drcmda.workers.dev";
+export const MAX_PUSH_DEVICES = 32;
+export const PUSH_DEVICE_TTL_DAYS = 90;
+const FOCUS_TTL_MS = 60_000;
+const DEFAULT_GRACE_MS = 8_000;
+const DEFAULT_LIVE_START_DELAY_MS = 2_000;
+const DEFAULT_LIVE_THROTTLE_MS = 3_000;
+const MAX_ACTION_EXP_AHEAD_MS = 5 * 60_000;
+const MAX_NONCE_CACHE = 500;
+const MAX_SENT_ALERTS = 500;
+const MAX_LIVE_TOKENS_PER_DEVICE = 16;
+
+export type PushPlatform = "android" | "ios";
+
+/** One mobile device registered with this daemon for push notifications. */
+export interface PushDevice {
+	deviceId: string;
+	platform: PushPlatform;
+	token: string;
+	/** Raw 32-byte X25519 public key (base64url) used to E2E-seal push payloads for this device. */
+	pushKey: string;
+	/** APNs environment for iOS devices ("production" | "sandbox", default "production"). */
+	apnsEnv?: "production" | "sandbox";
+	/** Whether to send Live Activities (iOS) / Live Updates (Android 16) to this device. */
+	liveActivities?: boolean;
+	/** iOS 17.2+ ActivityKit push-to-start token (hex) for remotely starting Live Activities. */
+	liveStartToken?: string;
+	/** Per-conversation iOS ActivityKit update tokens keyed by `<agent>:<session>`. */
+	liveTokens?: Record<string, { token: string; updatedAt: number }>;
+	/** Optional custom push relay origin for self-hosted deployments. */
+	service?: string;
+	name?: string;
+	updatedAt: number;
+}
+
+/** Public metadata returned by `GET /ui/push/info` (never exposes push tokens). */
+export interface PushDeviceSummary {
+	deviceId: string;
+	platform: PushPlatform;
+	liveActivities: boolean;
+	hasLiveStartToken: boolean;
+	name?: string;
+	updatedAt: number;
+}
+
+/** Host keys kept in `<dataDir>/push-host.json` (mode 0600, daemon-only). */
+interface PushHostKeys {
+	x25519Private: string;
+	x25519Public: string;
+	ed25519Private: string;
+	ed25519Public: string;
+}
+
+/** Wire body sent from daemon to Worker `POST /push`. */
+export interface RelayPushRequest {
+	platform: PushPlatform;
+	token: string;
+	/** "alert" | "dismiss" | "live" (FCM data or APNs alert/background/liveactivity). */
+	kind: "alert" | "dismiss" | "live";
+	/** High-priority wake for approvals/questions, normal for done/dismiss/live. */
+	priority: "high" | "normal";
+	/** Optional collapse/dedupe key (APNs apns-collapse-id / FCM collapseKey). */
+	collapseId?: string;
+	/** Optional APNs environment override ("production" | "sandbox"). */
+	apnsEnv?: "production" | "sandbox";
+	/** E2E-encrypted `pine-push-v1` envelope (present for alert, dismiss, and Android live). */
+	sealed?: string;
+	/** Recipient id bound as AAD in `sealed` (so NSE/Android knows which AAD to pass). */
+	deviceId: string;
+	/** iOS ActivityKit `liveactivity` push fields (minimal non-sensitive telemetry ONLY). */
+	liveActivity?: {
+		event: "start" | "update" | "end";
+		timestamp: number;
+		dismissalDate?: number;
+		conversationKey: string;
+		state: IosLiveActivityState;
+	};
+}
+
+export interface PushActionResult {
+	ok: boolean;
+	status: number;
+	error?: string;
+	task?: number;
+}
+
+export interface PushServiceOptions {
+	cfg: PineConfig;
+	bus: Bus;
+	approvals: Approvals;
+	agents: AgentManager;
+	log: Logger;
+	fetch?: typeof globalThis.fetch;
+	now?: () => number;
+	graceMs?: number;
+	liveStartDelayMs?: number;
+	liveThrottleMs?: number;
+	service?: string;
+}
+
+interface ActiveRun {
+	key: string;
+	agent: string;
+	session: string;
+	startedAt: number;
+	status: IosLiveActivityState["status"];
+	phase?: "goal" | "swarm";
+	step?: number;
+	total?: number;
+	detail?: string;
+	published: boolean;
+	lastSentAt: number;
+	startTimer?: ReturnType<typeof setTimeout>;
+	throttleTimer?: ReturnType<typeof setTimeout>;
+}
+
+/** Validates a relay service origin (`https://`, or `http://127.0.0.1` / `localhost` for local dev & tests). */
+export function normalizePushService(raw: string | undefined): string | undefined {
+	if (typeof raw !== "string" || !raw.trim()) return undefined;
+	let u: URL;
+	try {
+		u = new URL(raw.trim());
+	} catch {
+		return undefined;
+	}
+	const isLocal = u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "[::1]";
+	if (u.protocol !== "https:" && !(u.protocol === "http:" && isLocal)) return undefined;
+	if (!u.hostname || u.username || u.password) return undefined;
+	return u.origin;
+}
+
+/**
+ * Builds the ONLY data ever sent in an unencrypted iOS `liveactivity` push.
+ * Apple delivers `liveactivity` directly to SpringBoard (bypassing NSE), so this helper enforces
+ * the privacy invariant by allowing strictly minimal non-sensitive telemetry fields.
+ */
+export function buildIosLiveActivityState(input: {
+	agent: string;
+	agentInitials?: string;
+	accentHex?: string;
+	status: IosLiveActivityState["status"];
+	phase?: "goal" | "swarm";
+	step?: number;
+	total?: number;
+	startedAt: number;
+}): IosLiveActivityState {
+	const out: IosLiveActivityState = {
+		agent: cleanText(input.agent, 32) || "Pine",
+		status: input.status,
+		startedAt: Math.floor(input.startedAt),
+	};
+	if (input.agentInitials) {
+		const initials = cleanText(input.agentInitials, 4);
+		if (initials) out.agentInitials = initials;
+	}
+	if (input.accentHex && /^#[0-9a-f]{6}$/i.test(input.accentHex)) out.accentHex = input.accentHex.toLowerCase();
+	if (input.phase === "goal" || input.phase === "swarm") out.phase = input.phase;
+	if (typeof input.step === "number" && Number.isFinite(input.step) && input.step >= 0) out.step = Math.floor(input.step);
+	if (typeof input.total === "number" && Number.isFinite(input.total) && input.total > 0) out.total = Math.floor(input.total);
+	return out;
+}
+
+function ownerSession(session: unknown): session is string {
+	return typeof session === "string" && session.length > 0 && !session.endsWith("~u") && !session.startsWith("_t");
+}
+
+function atomicWrite(file: string, content: string): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+	const tmp = `${file}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+	try {
+		fs.writeFileSync(tmp, content, { mode: 0o600 });
+		fs.renameSync(tmp, file);
+	} catch (e) {
+		fs.rmSync(tmp, { force: true });
+		throw e;
+	}
+}
+
+export class PushService {
+	private cfg: PineConfig;
+	private bus: Bus;
+	private approvals: Approvals;
+	private agents: AgentManager;
+	private log: Logger;
+	private fetchImpl: typeof globalThis.fetch;
+	private now: () => number;
+	private graceMs: number;
+	private liveStartDelayMs: number;
+	private liveThrottleMs: number;
+
+	private hostFile: string;
+	private devicesFile: string;
+	private hostKeys: PushHostKeys;
+	private devices = new Map<string, PushDevice>();
+	private machineId?: string;
+	private serviceOrigin: string;
+
+	/** Desktop UI client focus timestamps (clientId -> { focused, at }). */
+	private focusClients = new Map<string, { focused: boolean; at: number }>();
+	/** Pending grace timers for approvals/questions while Desktop is focused (alertId -> timer). */
+	private graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	/** Alert ids that were actually dispatched to mobile devices (so we only send silent dismiss for those). */
+	private sentAlerts = new Map<string, number>();
+	/** Active top-level runs tracked for Live Activities / Android 16 Live Updates. */
+	private activeRuns = new Map<string, ActiveRun>();
+	/** Single-use nonce replay cache for `POST /push/action` (nonce -> expiryMs). */
+	private usedNonces = new Map<string, number>();
+	private unsub?: () => void;
+	private stopped = false;
+
+	constructor(opts: PushServiceOptions) {
+		this.cfg = opts.cfg;
+		this.bus = opts.bus;
+		this.approvals = opts.approvals;
+		this.agents = opts.agents;
+		this.log = opts.log;
+		this.fetchImpl = opts.fetch ?? globalThis.fetch.bind(globalThis);
+		this.now = opts.now ?? Date.now;
+		this.graceMs = opts.graceMs ?? DEFAULT_GRACE_MS;
+		this.liveStartDelayMs = opts.liveStartDelayMs ?? DEFAULT_LIVE_START_DELAY_MS;
+		this.liveThrottleMs = opts.liveThrottleMs ?? DEFAULT_LIVE_THROTTLE_MS;
+		this.serviceOrigin =
+			normalizePushService(opts.service) ??
+			normalizePushService(process.env.PINE_PUSH_SERVICE) ??
+			DEFAULT_PUSH_SERVICE;
+		this.hostFile = path.join(this.cfg.dataDir, "push-host.json");
+		this.devicesFile = path.join(this.cfg.dataDir, "push-devices.json");
+		this.hostKeys = this.loadOrCreateHostKeys();
+		this.loadDevices();
+	}
+
+	/** Starts listening to daemon Bus events for alerts, dismissals, and live progress. */
+	start(): void {
+		if (this.unsub) return;
+		this.stopped = false;
+		this.unsub = this.bus.subscribe(
+			["approval/+", "question/+", "agent/+/started", "agent/+/done", "agent/+/failed", "agent/+/todos", "agent/+/goal", "agent/+/swarm"],
+			(event) => this.onEvent(event),
+			"push",
+		);
+	}
+
+	/** Stops listening and clears pending timers. */
+	stop(): void {
+		this.stopped = true;
+		this.unsub?.();
+		this.unsub = undefined;
+		for (const timer of this.graceTimers.values()) clearTimeout(timer);
+		this.graceTimers.clear();
+		for (const run of this.activeRuns.values()) {
+			if (run.startTimer) clearTimeout(run.startTimer);
+			if (run.throttleTimer) clearTimeout(run.throttleTimer);
+		}
+		this.activeRuns.clear();
+	}
+
+	/** Public info handed to mobile devices during registration and to Settings UI. */
+	info(): { machineId?: string; hostPushKey: string; service: string; devices: PushDeviceSummary[] } {
+		const devices: PushDeviceSummary[] = [...this.devices.values()]
+			.sort((a, b) => b.updatedAt - a.updatedAt)
+			.map((d) => ({
+				deviceId: d.deviceId,
+				platform: d.platform,
+				liveActivities: d.liveActivities !== false,
+				hasLiveStartToken: Boolean(d.liveStartToken),
+				...(d.name ? { name: d.name } : {}),
+				updatedAt: d.updatedAt,
+			}));
+		return {
+			...(this.machineId ? { machineId: this.machineId } : {}),
+			hostPushKey: this.hostKeys.x25519Public,
+			service: this.serviceOrigin,
+			devices,
+		};
+	}
+
+	/** Called by Desktop AccessHost when it starts or switches meeting service. */
+	setHost(info: { machineId?: string; service?: string }): void {
+		if (typeof info.machineId === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(info.machineId)) {
+			this.machineId = info.machineId;
+		}
+		const svc = normalizePushService(info.service);
+		if (svc) this.serviceOrigin = svc;
+	}
+
+	/** Records Desktop UI focus state (heartbeats expire after FOCUS_TTL_MS if Desktop crashes). */
+	setFocus(clientId: string, focused: boolean): void {
+		const id = cleanText(clientId, 64) || "desktop";
+		this.focusClients.set(id, { focused: Boolean(focused), at: this.now() });
+		if (this.focusClients.size > 32) {
+			const cutoff = this.now() - FOCUS_TTL_MS;
+			for (const [k, v] of this.focusClients) if (v.at < cutoff) this.focusClients.delete(k);
+		}
+	}
+
+	/** True when at least one Desktop window reported focus within the TTL window. */
+	isDesktopFocused(): boolean {
+		const cutoff = this.now() - FOCUS_TTL_MS;
+		for (const [k, v] of this.focusClients) {
+			if (v.at < cutoff) {
+				this.focusClients.delete(k);
+				continue;
+			}
+			if (v.focused) return true;
+		}
+		return false;
+	}
+
+	/** Registers or updates a mobile device for push notifications. */
+	registerDevice(input: {
+		deviceId: string;
+		platform: PushPlatform;
+		token: string;
+		pushKey: string;
+		apnsEnv?: "production" | "sandbox";
+		liveActivities?: boolean;
+		liveStartToken?: string;
+		service?: string;
+		name?: string;
+	}): { machineId?: string; hostPushKey: string; service: string } {
+		const deviceId = typeof input.deviceId === "string" ? input.deviceId.trim() : "";
+		if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(deviceId)) throw new Error("invalid deviceId");
+		if (input.platform !== "android" && input.platform !== "ios") throw new Error('platform must be "android" or "ios"');
+		const token = typeof input.token === "string" ? input.token.trim() : "";
+		if (!token || token.length > 512) throw new Error("invalid push token");
+		// Validate X25519 public key strictly (32 bytes base64url).
+		decodeRawKey(input.pushKey, 32);
+		const prev = this.devices.get(deviceId);
+		const svc = normalizePushService(input.service);
+		const liveStartToken =
+			typeof input.liveStartToken === "string" && /^[0-9a-fA-F]{32,512}$/.test(input.liveStartToken.trim())
+				? input.liveStartToken.trim()
+				: prev?.liveStartToken;
+		const rec: PushDevice = {
+			deviceId,
+			platform: input.platform,
+			token,
+			pushKey: input.pushKey,
+			...(input.apnsEnv === "sandbox" || input.apnsEnv === "production" ? { apnsEnv: input.apnsEnv } : prev?.apnsEnv ? { apnsEnv: prev.apnsEnv } : {}),
+			liveActivities: input.liveActivities !== undefined ? Boolean(input.liveActivities) : prev?.liveActivities ?? true,
+			...(liveStartToken ? { liveStartToken } : {}),
+			...(prev?.liveTokens ? { liveTokens: prev.liveTokens } : {}),
+			...(svc ? { service: svc } : prev?.service ? { service: prev.service } : {}),
+			...(typeof input.name === "string" && cleanText(input.name, 60) ? { name: cleanText(input.name, 60) } : prev?.name ? { name: prev.name } : {}),
+			updatedAt: this.now(),
+		};
+		this.devices.set(deviceId, rec);
+		this.trimDevices();
+		this.saveDevices();
+		return {
+			...(this.machineId ? { machineId: this.machineId } : {}),
+			hostPushKey: this.hostKeys.x25519Public,
+			service: rec.service ?? this.serviceOrigin,
+		};
+	}
+
+	/** Updates or clears an iOS per-conversation ActivityKit push token. */
+	setLiveToken(deviceId: string, conversationKey: string, token: string | null): boolean {
+		const dev = this.devices.get(deviceId);
+		if (!dev) return false;
+		const key = cleanText(conversationKey, 128);
+		if (!key) return false;
+		const map = { ...(dev.liveTokens ?? {}) };
+		if (!token) {
+			delete map[key];
+		} else {
+			const clean = token.trim();
+			if (!/^[0-9a-fA-F]{32,512}$/.test(clean)) throw new Error("invalid live activity token");
+			map[key] = { token: clean, updatedAt: this.now() };
+			// Keep live token map bounded per device.
+			const entries = Object.entries(map).sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+			if (entries.length > MAX_LIVE_TOKENS_PER_DEVICE) {
+				for (const [oldKey] of entries.slice(MAX_LIVE_TOKENS_PER_DEVICE)) delete map[oldKey];
+			}
+		}
+		dev.liveTokens = Object.keys(map).length ? map : undefined;
+		dev.updatedAt = this.now();
+		this.saveDevices();
+		return true;
+	}
+
+	/** Unregisters a mobile device (on logout, toggle off, or device removal). */
+	removeDevice(deviceId: string): boolean {
+		const existed = this.devices.delete(deviceId);
+		if (existed) this.saveDevices();
+		return existed;
+	}
+
+	/** Removes stale devices older than `maxAgeDays` (called by daemon cleanup). */
+	tidy(maxAgeDays = PUSH_DEVICE_TTL_DAYS): number {
+		if (maxAgeDays <= 0) return 0;
+		const cutoff = this.now() - maxAgeDays * 86_400_000;
+		let removed = 0;
+		for (const [id, dev] of this.devices) {
+			if (dev.updatedAt < cutoff) {
+				this.devices.delete(id);
+				removed++;
+			}
+		}
+		if (removed) this.saveDevices();
+		return removed;
+	}
+
+	/** Sends a test push notification to one registered device (or all devices if omitted). */
+	async sendTest(deviceId?: string): Promise<{ sent: number; failed: number }> {
+		const targets = deviceId ? (this.devices.get(deviceId) ? [this.devices.get(deviceId)!] : []) : [...this.devices.values()];
+		if (!targets.length) return { sent: 0, failed: 0 };
+		const payload: PushAlertPayload = {
+			v: 1,
+			kind: "alert",
+			category: "test",
+			id: `test:${this.now()}`,
+			groupId: "pine:test",
+			agent: "Pine",
+			agentInitials: "P",
+			session: "main",
+			title: "Pine notifications active",
+			body: "End-to-end encrypted push notifications are working on this device.",
+			badge: this.attentionBadge(),
+			...(this.machineId ? { machineId: this.machineId } : {}),
+			ts: this.now(),
+		};
+		let sent = 0;
+		let failed = 0;
+		await Promise.all(
+			targets.map(async (dev) => {
+				const ok = await this.deliverSealed(dev, payload, "alert", "high", payload.id);
+				if (ok) sent++;
+				else failed++;
+			}),
+		);
+		return { sent, failed };
+	}
+
+	/**
+	 * Opens and executes a phone-to-daemon E2E-sealed inline action (`approval`, `question`, or `reply`).
+	 * Assumes the transport caller (AccessHost via authenticated control API) already verified the
+	 * paired device's Ed25519 signature against `deviceId`.
+	 */
+	executeAction(input: { deviceId: string; sealed: string; machineId?: string }): PushActionResult {
+		const expectedMachineId = input.machineId ?? this.machineId;
+		if (!expectedMachineId) return { ok: false, status: 503, error: "host machineId not ready" };
+		if (typeof input.deviceId !== "string" || !input.deviceId || typeof input.sealed !== "string" || !input.sealed) {
+			return { ok: false, status: 400, error: "deviceId and sealed required" };
+		}
+		let envelope: PushActionEnvelope;
+		try {
+			const plain = openPushPayload(this.hostKeys.x25519Private, expectedMachineId, input.sealed);
+			envelope = JSON.parse(plain.toString("utf8")) as PushActionEnvelope;
+		} catch {
+			return { ok: false, status: 403, error: "invalid or tampered action envelope" };
+		}
+		if (!envelope || typeof envelope !== "object" || envelope.v !== 1) {
+			return { ok: false, status: 400, error: "unsupported action envelope" };
+		}
+		if (envelope.machineId !== expectedMachineId || envelope.deviceId !== input.deviceId) {
+			return { ok: false, status: 403, error: "envelope identity mismatch" };
+		}
+		const now = this.now();
+		if (typeof envelope.exp !== "number" || !Number.isFinite(envelope.exp) || envelope.exp <= now || envelope.exp > now + MAX_ACTION_EXP_AHEAD_MS) {
+			return { ok: false, status: 403, error: "action expired" };
+		}
+		if (typeof envelope.nonce !== "string" || envelope.nonce.length < 12 || envelope.nonce.length > 128) {
+			return { ok: false, status: 400, error: "invalid nonce" };
+		}
+		// Replay protection: prune expired nonces and reject duplicates.
+		for (const [k, exp] of this.usedNonces) if (exp <= now) this.usedNonces.delete(k);
+		if (this.usedNonces.has(envelope.nonce)) return { ok: false, status: 409, error: "replayed action" };
+		if (this.usedNonces.size >= MAX_NONCE_CACHE) {
+			const oldest = this.usedNonces.keys().next().value;
+			if (oldest !== undefined) this.usedNonces.delete(oldest);
+		}
+		this.usedNonces.set(envelope.nonce, envelope.exp);
+
+		const act = envelope.action;
+		if (!act || typeof act !== "object") return { ok: false, status: 400, error: "missing action" };
+		const by = `push:${input.deviceId.slice(0, 12)}`;
+
+		if (act.kind === "approval") {
+			if (typeof act.id !== "string" || !act.id || typeof act.allow !== "boolean") {
+				return { ok: false, status: 400, error: "invalid approval action" };
+			}
+			const pending = this.approvals.pending().find((r) => r.id === act.id);
+			if (!pending) return { ok: false, status: 409, error: "approval already resolved" };
+			// Security guard: approvals requiring secrets/inputs, sign_in, or choices must be answered in Pine.
+			if (pending.inputs?.length || pending.tool === "sign_in" || pending.choices?.length) {
+				return { ok: false, status: 400, error: "open Pine to answer this approval" };
+			}
+			// Security guard: never honor "Always here" on critical or tainted approvals.
+			const allowAlways = act.allow && act.always === true && Boolean(pending.remember) && !pending.critical && !pending.tainted;
+			const ok = this.approvals.decide(act.id, act.allow, by, allowAlways);
+			return ok ? { ok: true, status: 200 } : { ok: false, status: 409, error: "approval already resolved" };
+		}
+
+		if (act.kind === "question") {
+			if (typeof act.id !== "number" || !Number.isInteger(act.id) || typeof act.answer !== "string" || !act.answer.trim()) {
+				return { ok: false, status: 400, error: "invalid question answer" };
+			}
+			const answer = act.answer.trim().slice(0, 4000);
+			try {
+				const res = this.agents.settleQuestion(act.id, answer, by);
+				if (!res) return { ok: false, status: 404, error: "question not found" };
+				if (!res.decided) return { ok: false, status: 409, error: "question already answered" };
+				return { ok: true, status: 200, ...(res.task !== undefined ? { task: res.task } : {}) };
+			} catch (e) {
+				return { ok: false, status: 400, error: errText(e) };
+			}
+		}
+
+		if (act.kind === "reply") {
+			if (typeof act.agent !== "string" || !this.cfg.agents[act.agent] || !ownerSession(act.session)) {
+				return { ok: false, status: 404, error: "unknown conversation" };
+			}
+			const text = typeof act.text === "string" ? act.text.trim().slice(0, 4000) : "";
+			if (!text) return { ok: false, status: 400, error: "empty reply" };
+			const task = this.agents.submit({
+				agent: act.agent,
+				session: act.session,
+				prompt: text,
+				trust: "owner",
+				kind: "prompt",
+				priority: 10,
+				whenBusy: "steer",
+			});
+			return { ok: true, status: 200, task: task.id };
+		}
+
+		return { ok: false, status: 400, error: "unknown action kind" };
+	}
+
+	// ---- Bus event handling ------------------------------------------------------------------
+
+	private onEvent(event: PineEvent): void {
+		if (this.stopped || !this.devices.size) return;
+		const p = event.payload && typeof event.payload === "object" ? (event.payload as Record<string, unknown>) : undefined;
+		if (!p) return;
+
+		if (event.topic === "approval/requested") {
+			this.onApprovalRequested(p as unknown as ApprovalNotificationInput & { session?: string; title?: string; of?: string });
+			return;
+		}
+		if (event.topic === "approval/decided") {
+			const id = typeof p.id === "string" ? p.id : "";
+			if (id) this.onAlertResolved(`approval:${id}`, typeof p.agent === "string" ? p.agent : undefined);
+			return;
+		}
+		if (event.topic === "question/asked") {
+			this.onQuestionAsked(p);
+			return;
+		}
+		if (event.topic === "question/answered" || event.topic === "question/cancelled") {
+			const id = typeof p.id === "number" ? p.id : undefined;
+			if (id !== undefined) this.onAlertResolved(`question:${id}`, typeof p.agent === "string" ? p.agent : undefined);
+			return;
+		}
+
+		const parts = event.topic.split("/");
+		if (parts[0] === "agent" && parts.length === 3) {
+			const agentId = parts[1];
+			const kind = parts[2];
+			if (kind === "started") this.onAgentStarted(agentId, p);
+			else if (kind === "done" || kind === "failed") this.onAgentEnded(agentId, kind, p);
+			else if (kind === "todos") this.onAgentTodos(agentId, p);
+			else if (kind === "goal" || kind === "swarm") this.onLoopUpdate(agentId, kind, p);
+		}
+	}
+
+	private agentNotifyEnabled(agentId: string): boolean {
+		const a = this.cfg.agents[agentId];
+		return a ? a.notify !== false : true;
+	}
+
+	private agentVisuals(agentId: string): { agentInitials?: string; agentColor?: string } {
+		const a = this.cfg.agents[agentId];
+		return {
+			...(a?.initials ? { agentInitials: a.initials } : {}),
+			...(a?.color ? { agentColor: a.color } : {}),
+		};
+	}
+
+	private attentionBadge(): number {
+		const pendingApprovals = this.approvals.pending().length;
+		const openQuestions = this.agents.openQuestions().reduce((sum, turn) => sum + turn.asked.length, 0);
+		return pendingApprovals + openQuestions;
+	}
+
+	private onApprovalRequested(req: ApprovalNotificationInput & { session?: string; title?: string; of?: string }): void {
+		const notifyAgent = req.of ?? req.agent;
+		if (!this.agentNotifyEnabled(notifyAgent)) return;
+		const session = typeof req.session === "string" && req.session ? req.session : "main";
+		const ctx = req.title || (session !== "main" ? session : undefined);
+		const formatted = formatApprovalNotification(req, ctx);
+		const alertId = `approval:${req.id}`;
+		const payload: PushAlertPayload = {
+			v: 1,
+			kind: "alert",
+			category: "approval",
+			id: alertId,
+			groupId: `${req.agent}:${session}`,
+			agent: req.agent,
+			...this.agentVisuals(req.agent),
+			session,
+			title: formatted.title,
+			...(formatted.options.subtitle ? { subtitle: formatted.options.subtitle } : {}),
+			body: formatted.body,
+			...(formatted.options.warning ? { warning: formatted.options.warning } : {}),
+			...(req.critical ? { critical: true } : {}),
+			...(req.tainted ? { tainted: true } : {}),
+			approvalId: req.id,
+			...(formatted.options.actions?.length ? { actions: formatted.options.actions } : {}),
+			badge: this.attentionBadge(),
+			...(this.machineId ? { machineId: this.machineId } : {}),
+			ts: this.now(),
+		};
+
+		// Update active live run status if one is tracked for this conversation.
+		this.updateLiveRunStatus(`${req.agent}:${session}`, "approval", formatted.body);
+
+		this.scheduleOrSendAlert(alertId, payload, "high", () => this.approvals.pending().some((r) => r.id === req.id));
+	}
+
+	private onQuestionAsked(p: Record<string, unknown>): void {
+		if (p.at !== 0) return;
+		const agent = typeof p.agent === "string" ? p.agent : "";
+		const session = typeof p.session === "string" ? p.session : "main";
+		const qId = typeof p.id === "number" ? p.id : undefined;
+		if (!agent || qId === undefined || !this.agentNotifyEnabled(agent)) return;
+		const qInput: QuestionNotificationInput = {
+			header: typeof p.header === "string" ? p.header : undefined,
+			question: typeof p.question === "string" ? p.question : undefined,
+			options: Array.isArray(p.options) ? (p.options as QuestionNotificationInput["options"]) : undefined,
+			multiSelect: p.multiSelect === true,
+		};
+		const ctx = session !== "main" ? session : undefined;
+		const formatted = formatQuestionNotification(agent, qInput, ctx);
+		const choices = questionQuickChoices(qInput);
+		const alertId = `question:${qId}`;
+		const payload: PushAlertPayload = {
+			v: 1,
+			kind: "alert",
+			category: "question",
+			id: alertId,
+			groupId: `${agent}:${session}`,
+			agent,
+			...this.agentVisuals(agent),
+			session,
+			title: formatted.title,
+			...(formatted.options.subtitle ? { subtitle: formatted.options.subtitle } : {}),
+			body: formatted.body,
+			questionId: qId,
+			...(choices ? { choices } : {}),
+			quickReply: true,
+			badge: this.attentionBadge(),
+			...(this.machineId ? { machineId: this.machineId } : {}),
+			ts: this.now(),
+		};
+
+		this.updateLiveRunStatus(`${agent}:${session}`, "question", formatted.body);
+
+		this.scheduleOrSendAlert(alertId, payload, "high", () =>
+			this.agents.openQuestions(agent, session).some((turn) => turn.asked.some((q) => q.id === qId)),
+		);
+	}
+
+	private onAlertResolved(alertId: string, agent?: string): void {
+		// Cancel any pending focus grace timer before it ever pushes.
+		const timer = this.graceTimers.get(alertId);
+		if (timer) {
+			clearTimeout(timer);
+			this.graceTimers.delete(alertId);
+		}
+		// Restore any active live run waiting on this approval/question back to "running".
+		if (agent) {
+			for (const run of this.activeRuns.values()) {
+				if (run.agent === agent && (run.status === "approval" || run.status === "question")) {
+					run.status = "running";
+					this.dispatchLiveRun(run, "update", false);
+				}
+			}
+		}
+		// Only send a silent dismiss if we actually dispatched this alert to mobile.
+		if (!this.sentAlerts.delete(alertId)) return;
+		const dismiss: PushDismissPayload = {
+			v: 1,
+			kind: "dismiss",
+			id: alertId,
+			badge: this.attentionBadge(),
+			...(this.machineId ? { machineId: this.machineId } : {}),
+			ts: this.now(),
+		};
+		for (const dev of this.devices.values()) {
+			void this.deliverSealed(dev, dismiss, "dismiss", "normal", `dismiss:${alertId}`);
+		}
+	}
+
+	private onAgentStarted(agentId: string, p: Record<string, unknown>): void {
+		if (Number(p.depth ?? 0) !== 0) return;
+		if (!ownerSession(p.session)) return;
+		if (!this.agentNotifyEnabled(agentId)) return;
+		const session = p.session;
+		const key = `${agentId}:${session}`;
+		const existing = this.activeRuns.get(key);
+		if (existing) {
+			existing.status = "running";
+			return;
+		}
+		const run: ActiveRun = {
+			key,
+			agent: agentId,
+			session,
+			startedAt: this.now(),
+			status: "running",
+			published: false,
+			lastSentAt: 0,
+		};
+		this.activeRuns.set(key, run);
+		if (this.liveStartDelayMs <= 0) {
+			this.dispatchLiveRun(run, "start", true);
+		} else {
+			run.startTimer = setTimeout(() => {
+				run.startTimer = undefined;
+				if (this.activeRuns.get(key) === run && !this.stopped) {
+					this.dispatchLiveRun(run, "start", true);
+				}
+			}, this.liveStartDelayMs);
+			run.startTimer.unref?.();
+		}
+	}
+
+	private onAgentTodos(agentId: string, p: Record<string, unknown>): void {
+		if (!ownerSession(p.session)) return;
+		const key = `${agentId}:${p.session}`;
+		const run = this.activeRuns.get(key);
+		if (!run) return;
+		const items = Array.isArray(p.items) ? (p.items as Array<{ text?: string; status?: string }>) : [];
+		if (!items.length) return;
+		const total = items.length;
+		const done = items.filter((i) => i?.status === "done").length;
+		const active = items.find((i) => i?.status === "in_progress");
+		run.step = Math.min(total, done + (active ? 1 : 0));
+		run.total = total;
+		run.detail = active?.text ? cleanText(active.text, 80) : undefined;
+		if (run.published) this.dispatchLiveRun(run, "update", false);
+	}
+
+	private onLoopUpdate(agentId: string, phase: "goal" | "swarm", p: Record<string, unknown>): void {
+		if (!ownerSession(p.session)) return;
+		if (!this.agentNotifyEnabled(agentId)) return;
+		const key = `${agentId}:${p.session}`;
+		const status = String(p.status ?? "");
+		let run = this.activeRuns.get(key);
+		if (status === "active") {
+			if (!run) {
+				run = {
+					key,
+					agent: agentId,
+					session: p.session,
+					startedAt: this.now(),
+					status: "running",
+					phase,
+					published: false,
+					lastSentAt: 0,
+				};
+				this.activeRuns.set(key, run);
+			}
+			run.phase = phase;
+			if (typeof p.round === "number") run.step = p.round;
+			if (typeof p.until === "number" && p.until > 0) run.total = p.until;
+			if (typeof p.note === "string") run.detail = cleanText(p.note, 80);
+			// Goals and swarms start their Live Activity immediately (no 2 s delay).
+			if (run.startTimer) {
+				clearTimeout(run.startTimer);
+				run.startTimer = undefined;
+			}
+			this.dispatchLiveRun(run, run.published ? "update" : "start", true);
+		} else if (run && run.phase === phase) {
+			run.status = status === "failed" ? "error" : "done";
+			if (run.published) this.dispatchLiveRun(run, "end", true);
+			this.clearLiveRun(key);
+		}
+	}
+
+	private onAgentEnded(agentId: string, kind: "done" | "failed", p: Record<string, unknown>): void {
+		if (Number(p.depth ?? 0) !== 0) return;
+		if (!ownerSession(p.session)) return;
+		const session = p.session;
+		const key = `${agentId}:${session}`;
+		const status = String(p.status ?? kind);
+
+		// End Live Activity / Android Live Update if one was published (keep alive while an active goal/swarm continues).
+		const run = this.activeRuns.get(key);
+		if (run && !run.phase) {
+			run.status = status === "done" ? "done" : "error";
+			if (run.published) this.dispatchLiveRun(run, "end", true);
+			this.clearLiveRun(key);
+		}
+
+		// Standard done/error alert rules (matching Desktop model.ts).
+		if (!this.agentNotifyEnabled(agentId)) return;
+		if (p.kind === "thread" || status === "cancelled") return;
+		const rawText = typeof p.text === "string" ? p.text : "";
+		if (status === "done" && silent(rawText)) return;
+		// Smart suppression: silence `done` / `error` pushes while Desktop is focused.
+		if (this.isDesktopFocused()) return;
+
+		const ctx = session !== "main" ? session : undefined;
+		const formatted = formatDoneNotification(agentId, status, rawText, typeof p.error === "string" ? p.error : undefined, ctx);
+		const taskId = typeof p.task === "number" ? p.task : this.now();
+		const alertId = `done:${agentId}:${session}:${taskId}`;
+		const payload: PushAlertPayload = {
+			v: 1,
+			kind: "alert",
+			category: status === "done" ? "done" : "error",
+			id: alertId,
+			groupId: key,
+			agent: agentId,
+			...this.agentVisuals(agentId),
+			session,
+			title: formatted.title,
+			...(formatted.options.subtitle ? { subtitle: formatted.options.subtitle } : {}),
+			body: formatted.body,
+			quickReply: true,
+			badge: this.attentionBadge(),
+			...(this.machineId ? { machineId: this.machineId } : {}),
+			ts: this.now(),
+		};
+		this.sendAlertNow(alertId, payload, "normal");
+	}
+
+	private updateLiveRunStatus(key: string, status: "approval" | "question", detail?: string): void {
+		const run = this.activeRuns.get(key);
+		if (!run) return;
+		run.status = status;
+		if (detail) run.detail = cleanText(detail, 80);
+		if (run.published) this.dispatchLiveRun(run, "update", true);
+	}
+
+	private clearLiveRun(key: string): void {
+		const run = this.activeRuns.get(key);
+		if (!run) return;
+		if (run.startTimer) clearTimeout(run.startTimer);
+		if (run.throttleTimer) clearTimeout(run.throttleTimer);
+		this.activeRuns.delete(key);
+	}
+
+	private dispatchLiveRun(run: ActiveRun, event: "start" | "update" | "end", immediate: boolean): void {
+		if (this.stopped) return;
+		const now = this.now();
+		if (!immediate && this.liveThrottleMs > 0 && now - run.lastSentAt < this.liveThrottleMs) {
+			if (!run.throttleTimer) {
+				const wait = this.liveThrottleMs - (now - run.lastSentAt);
+				run.throttleTimer = setTimeout(() => {
+					run.throttleTimer = undefined;
+					if (this.activeRuns.get(run.key) === run && !this.stopped) {
+						this.dispatchLiveRun(run, "update", true);
+					}
+				}, wait);
+				run.throttleTimer.unref?.();
+			}
+			return;
+		}
+		if (run.throttleTimer) {
+			clearTimeout(run.throttleTimer);
+			run.throttleTimer = undefined;
+		}
+		run.published = true;
+		run.lastSentAt = now;
+
+		const visuals = this.agentVisuals(run.agent);
+		const liveDevices = [...this.devices.values()].filter((d) => d.liveActivities !== false);
+		if (!liveDevices.length) return;
+
+		for (const dev of liveDevices) {
+			if (dev.platform === "android") {
+				const payload: PushLivePayload = {
+					v: 1,
+					kind: "live",
+					id: `live:${run.key}`,
+					groupId: run.key,
+					agent: run.agent,
+					...visuals,
+					session: run.session,
+					status: run.status,
+					...(run.phase ? { phase: run.phase } : {}),
+					...(run.step !== undefined ? { step: run.step } : {}),
+					...(run.total !== undefined ? { total: run.total } : {}),
+					...(run.detail ? { detail: run.detail } : {}),
+					startedAt: run.startedAt,
+					...(this.machineId ? { machineId: this.machineId } : {}),
+					ts: now,
+				};
+				void this.deliverSealed(dev, payload, "live", "normal", `live:${run.key}`);
+			} else if (dev.platform === "ios") {
+				// iOS Live Activity: strictly minimal non-sensitive telemetry ONLY.
+				const state = buildIosLiveActivityState({
+					agent: run.agent,
+					agentInitials: visuals.agentInitials,
+					accentHex: visuals.agentColor,
+					status: run.status,
+					phase: run.phase,
+					step: run.step,
+					total: run.total,
+					startedAt: run.startedAt,
+				});
+				const activeToken = dev.liveTokens?.[run.key]?.token;
+				const targetToken = event === "start" ? (activeToken ?? dev.liveStartToken) : activeToken;
+				if (!targetToken) continue;
+				const apnsEvent: "start" | "update" | "end" = event === "start" && !activeToken ? "start" : event;
+				const req: RelayPushRequest = {
+					platform: "ios",
+					token: targetToken,
+					kind: "live",
+					priority: "normal",
+					collapseId: `live:${run.key}`,
+					...(dev.apnsEnv ? { apnsEnv: dev.apnsEnv } : {}),
+					deviceId: dev.deviceId,
+					liveActivity: {
+						event: apnsEvent,
+						timestamp: Math.floor(now / 1000),
+						...(apnsEvent === "end" ? { dismissalDate: Math.floor(now / 1000) + 120 } : {}),
+						conversationKey: run.key,
+						state,
+					},
+				};
+				void this.postRelay(dev, req, apnsEvent === "start" ? "liveStart" : `live:${run.key}`);
+			}
+		}
+	}
+
+	private scheduleOrSendAlert(alertId: string, payload: PushAlertPayload, priority: "high" | "normal", stillOpen: () => boolean): void {
+		const prev = this.graceTimers.get(alertId);
+		if (prev) {
+			clearTimeout(prev);
+			this.graceTimers.delete(alertId);
+		}
+		if (!this.isDesktopFocused() || this.graceMs <= 0) {
+			this.sendAlertNow(alertId, payload, priority);
+			return;
+		}
+		const timer = setTimeout(() => {
+			this.graceTimers.delete(alertId);
+			if (this.stopped || !stillOpen()) return;
+			payload.badge = this.attentionBadge();
+			payload.ts = this.now();
+			this.sendAlertNow(alertId, payload, priority);
+		}, this.graceMs);
+		timer.unref?.();
+		this.graceTimers.set(alertId, timer);
+	}
+
+	private sendAlertNow(alertId: string, payload: PushAlertPayload, priority: "high" | "normal"): void {
+		this.sentAlerts.set(alertId, this.now());
+		if (this.sentAlerts.size > MAX_SENT_ALERTS) {
+			const oldest = this.sentAlerts.keys().next().value;
+			if (oldest !== undefined) this.sentAlerts.delete(oldest);
+		}
+		for (const dev of this.devices.values()) {
+			void this.deliverSealed(dev, payload, "alert", priority, alertId);
+		}
+	}
+
+	private async deliverSealed(
+		dev: PushDevice,
+		payload: PushAlertPayload | PushDismissPayload | PushLivePayload,
+		kind: "alert" | "dismiss" | "live",
+		priority: "high" | "normal",
+		collapseId?: string,
+	): Promise<boolean> {
+		let sealed: string;
+		try {
+			sealed = sealPushPayload(dev.pushKey, dev.deviceId, JSON.stringify(payload));
+		} catch (e) {
+			this.log.warn(`push seal failed for device ${dev.deviceId}: ${errText(e)}`);
+			return false;
+		}
+		const req: RelayPushRequest = {
+			platform: dev.platform,
+			token: dev.token,
+			kind,
+			priority,
+			...(collapseId ? { collapseId } : {}),
+			...(dev.apnsEnv ? { apnsEnv: dev.apnsEnv } : {}),
+			deviceId: dev.deviceId,
+			sealed,
+		};
+		return await this.postRelay(dev, req, "device");
+	}
+
+	private async postRelay(dev: PushDevice, body: RelayPushRequest, tokenSlot: "device" | "liveStart" | `live:${string}`): Promise<boolean> {
+		const origin = dev.service ?? this.serviceOrigin;
+		const url = `${origin}/push`;
+		const raw = JSON.stringify(body);
+		const ts = this.now();
+		const sig = signPushRelayRequest(this.hostKeys.ed25519Private, ts, raw);
+		try {
+			const res = await this.fetchImpl(url, {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					"X-Pine-Pub": this.hostKeys.ed25519Public,
+					"X-Pine-Ts": String(ts),
+					"X-Pine-Sig": sig,
+				},
+				body: raw,
+				signal: AbortSignal.timeout(10_000),
+			});
+			const data = (await res.json().catch(() => ({}))) as { ok?: boolean; unregistered?: boolean; error?: string };
+			if (res.ok && data.ok !== false) return true;
+			if (data.unregistered || res.status === 410) {
+				this.handleUnregistered(dev.deviceId, tokenSlot);
+			} else {
+				this.log.warn(`push relay returned ${res.status} for ${dev.platform} device ${dev.deviceId}: ${data.error ?? "failed"}`);
+			}
+			return false;
+		} catch (e) {
+			this.log.warn(`push relay unreachable for ${dev.deviceId}: ${errText(e)}`);
+			return false;
+		}
+	}
+
+	private handleUnregistered(deviceId: string, slot: "device" | "liveStart" | `live:${string}`): void {
+		const dev = this.devices.get(deviceId);
+		if (!dev) return;
+		if (slot === "device") {
+			this.devices.delete(deviceId);
+			this.saveDevices();
+			this.log.info(`removed unregistered push device ${deviceId}`);
+		} else if (slot === "liveStart") {
+			delete dev.liveStartToken;
+			this.saveDevices();
+		} else if (slot.startsWith("live:")) {
+			const key = slot.slice("live:".length);
+			if (dev.liveTokens?.[key]) {
+				delete dev.liveTokens[key];
+				if (!Object.keys(dev.liveTokens).length) delete dev.liveTokens;
+				this.saveDevices();
+			}
+		}
+	}
+
+	// ---- Storage -----------------------------------------------------------------------------
+
+	private loadOrCreateHostKeys(): PushHostKeys {
+		try {
+			if (fs.existsSync(this.hostFile)) {
+				const parsed = JSON.parse(fs.readFileSync(this.hostFile, "utf8")) as Partial<PushHostKeys>;
+				if (parsed.x25519Private && parsed.x25519Public && parsed.ed25519Private && parsed.ed25519Public) {
+					decodeRawKey(parsed.x25519Private, 32);
+					decodeRawKey(parsed.x25519Public, 32);
+					decodeRawKey(parsed.ed25519Private, 32);
+					decodeRawKey(parsed.ed25519Public, 32);
+					return parsed as PushHostKeys;
+				}
+			}
+		} catch (e) {
+			this.log.warn(`push host keys unreadable, regenerating: ${errText(e)}`);
+		}
+		const x = generatePushKeyPair();
+		const ed = generateSigningKeyPair();
+		const keys: PushHostKeys = {
+			x25519Private: x.privateKey,
+			x25519Public: x.publicKey,
+			ed25519Private: ed.privateKey,
+			ed25519Public: ed.publicKey,
+		};
+		try {
+			atomicWrite(this.hostFile, `${JSON.stringify(keys, null, 2)}\n`);
+		} catch (e) {
+			this.log.warn(`could not persist push host keys: ${errText(e)}`);
+		}
+		return keys;
+	}
+
+	private loadDevices(): void {
+		try {
+			if (!fs.existsSync(this.devicesFile)) return;
+			const parsed = JSON.parse(fs.readFileSync(this.devicesFile, "utf8")) as unknown;
+			if (!Array.isArray(parsed)) return;
+			for (const item of parsed) {
+				if (!item || typeof item !== "object") continue;
+				const rec = item as Partial<PushDevice>;
+				if (!rec.deviceId || (rec.platform !== "android" && rec.platform !== "ios") || !rec.token || !rec.pushKey) continue;
+				this.devices.set(rec.deviceId, {
+					deviceId: rec.deviceId,
+					platform: rec.platform,
+					token: rec.token,
+					pushKey: rec.pushKey,
+					...(rec.apnsEnv ? { apnsEnv: rec.apnsEnv } : {}),
+					liveActivities: rec.liveActivities !== false,
+					...(rec.liveStartToken ? { liveStartToken: rec.liveStartToken } : {}),
+					...(rec.liveTokens ? { liveTokens: rec.liveTokens } : {}),
+					...(rec.service ? { service: rec.service } : {}),
+					...(rec.name ? { name: rec.name } : {}),
+					updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : this.now(),
+				});
+			}
+		} catch (e) {
+			this.log.warn(`could not read push devices: ${errText(e)}`);
+		}
+	}
+
+	private saveDevices(): void {
+		try {
+			atomicWrite(this.devicesFile, `${JSON.stringify([...this.devices.values()], null, 2)}\n`);
+		} catch (e) {
+			this.log.warn(`could not persist push devices: ${errText(e)}`);
+		}
+	}
+
+	private trimDevices(): void {
+		if (this.devices.size <= MAX_PUSH_DEVICES) return;
+		const sorted = [...this.devices.values()].sort((a, b) => a.updatedAt - b.updatedAt);
+		for (const old of sorted.slice(0, this.devices.size - MAX_PUSH_DEVICES)) {
+			this.devices.delete(old.deviceId);
+		}
+	}
+}

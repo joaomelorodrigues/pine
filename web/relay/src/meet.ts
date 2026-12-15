@@ -173,6 +173,16 @@ export function meeting(room: Room, options: Options = {}) {
 		clearTimeout(timers.get(k));
 		timers.delete(k);
 	};
+	// Pending inline push actions awaiting a `push_action_ack` frame from the proven host socket.
+	const pendingActions = new Map<string, { resolve: (res: { status: number; body: Record<string, unknown> }) => void; timer: ReturnType<typeof setTimeout> }>();
+	const MAX_PENDING_ACTIONS = 32;
+	const failPendingActions = (status: number, error: string) => {
+		for (const [id, entry] of pendingActions) {
+			clearTimeout(entry.timer);
+			pendingActions.delete(id);
+			entry.resolve({ status, body: { ok: false, error } });
+		}
+	};
 	const leave = (peer: Peer, code: number, reason: string) => {
 		const note = peer.note();
 		if (note) {
@@ -188,6 +198,7 @@ export function meeting(room: Room, options: Options = {}) {
 	const departed = (note: Note) => {
 		if (note.role === "join") waiting()?.send(JSON.stringify({ t: "close", s: note.s }));
 		else if (note.proven) {
+			failPendingActions(503, "offline");
 			for (const { peer, note: other } of live()) if (other.role === "join") leave(peer, CLOSE.absent, "The computer left.");
 		}
 	};
@@ -255,6 +266,16 @@ export function meeting(room: Room, options: Options = {}) {
 			}
 			peer.keep({ ...note, proven: true });
 			peer.send(JSON.stringify({ t: "waiting" }));
+			return;
+		}
+		if (message?.t === "push_action_ack" && typeof message.r === "string") {
+			const entry = pendingActions.get(message.r);
+			if (!entry) return;
+			clearTimeout(entry.timer);
+			pendingActions.delete(message.r);
+			const rawStatus = typeof message.status === "number" && Number.isInteger(message.status) && message.status >= 200 && message.status <= 599 ? message.status : 500;
+			const rawBody = message.body && typeof message.body === "object" && !Array.isArray(message.body) ? (message.body as Record<string, unknown>) : { ok: rawStatus >= 200 && rawStatus < 300 };
+			entry.resolve({ status: rawStatus, body: rawBody });
 			return;
 		}
 		if (!message || typeof message.s !== "string" || (message.t !== "signal" && message.t !== "close")) return end(peer, CLOSE.bad, "Not a message of the meeting.");
@@ -345,6 +366,28 @@ export function meeting(room: Room, options: Options = {}) {
 			if (size > max) return end(peer, note.role === "host" && !note.proven ? CLOSE.proof : CLOSE.limits, "A message was too big.");
 			if (note.role === "host") return fromMac(peer, note, data, size);
 			return fromBrowser(peer, data, size);
+		},
+		/**
+		 * Forwards a signed, E2E-sealed mobile inline notification action to the proven host socket
+		 * and waits briefly for its ack. Zero storage; returns 503 immediately if host is offline.
+		 */
+		pushAction(action: { deviceId: string; sealed: string; sig: string }, timeoutMs = 8_000): Promise<{ status: number; body: Record<string, unknown> }> {
+			sweep();
+			const host = waiting();
+			if (!host) return Promise.resolve({ status: 503, body: { ok: false, error: "offline" } });
+			if (pendingActions.size >= MAX_PENDING_ACTIONS) {
+				return Promise.resolve({ status: 429, body: { ok: false, error: "too many pending actions" } });
+			}
+			const r = random(12);
+			return new Promise((resolve) => {
+				const timer = setTimeout(() => {
+					pendingActions.delete(r);
+					resolve({ status: 504, body: { ok: false, error: "timeout" } });
+				}, timeoutMs);
+				timer.unref?.();
+				pendingActions.set(r, { resolve, timer });
+				host.send(JSON.stringify({ t: "push_action", r, d: action.deviceId, s: action.sealed, g: action.sig }));
+			});
 		},
 		/** A socket that closed. */
 		closed(peer: Peer) {

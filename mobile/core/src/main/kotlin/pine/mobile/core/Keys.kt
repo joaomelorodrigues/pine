@@ -6,6 +6,7 @@ import net.schmizz.sshj.common.Ed25519KeyFactory
 import net.schmizz.sshj.userauth.keyprovider.KeyPairWrapper
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+import org.bouncycastle.crypto.signers.Ed25519Signer
 import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.SecureRandom
@@ -38,12 +39,25 @@ class DeviceKey(private val vault: Vault) {
 	}
 	private val public: ByteArray by lazy { Ed25519PrivateKeyParameters(seed, 0).generatePublicKey().encoded }
 
+	/** The raw OpenSSH `ssh-ed25519` public key blob. */
+	val publicKeyBlob: ByteArray
+		get() = Buffer.PlainBuffer().putString("ssh-ed25519").putBytes(public).compactData
+
+	/** The device id: SHA-256 of the SSH public key blob in base64url without padding (matches AccessStore.keyId). */
+	val deviceId: String
+		get() = Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(publicKeyBlob))
+
 	/** The public key as a line of authorized_keys. */
 	val publicKey: String
-		get() {
-			val blob = Buffer.PlainBuffer().putString("ssh-ed25519").putBytes(public).compactData
-			return "ssh-ed25519 ${Base64.getEncoder().encodeToString(blob)} pine-android"
-		}
+		get() = "ssh-ed25519 ${Base64.getEncoder().encodeToString(publicKeyBlob)} pine-android"
+
+	/** Signs `message` with this phone's Ed25519 private key (64-byte raw signature). */
+	fun signEd25519(message: ByteArray): ByteArray {
+		val signer = Ed25519Signer()
+		signer.init(true, Ed25519PrivateKeyParameters(seed, 0))
+		signer.update(message, 0, message.size)
+		return signer.generateSignature()
+	}
 
 	internal fun provider(): KeyProvider = KeyPairWrapper(Ed25519KeyFactory.getPublicKey(public), Ed25519KeyFactory.getPrivateKey(seed))
 

@@ -69,8 +69,21 @@ export class Meeting {
 	}
 
 	async fetch(request: Request): Promise<Response> {
-		if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("A WebSocket upgrade is needed.\n", { status: 426 });
 		const url = new URL(request.url);
+		if (request.method === "POST" && url.pathname === "/meet/action") {
+			let body: Record<string, unknown>;
+			try {
+				body = (await request.json()) as Record<string, unknown>;
+			} catch {
+				return new Response(JSON.stringify({ ok: false, error: "invalid JSON" }), { status: 400, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+			}
+			if (typeof body.deviceId !== "string" || typeof body.sealed !== "string" || typeof body.sig !== "string") {
+				return new Response(JSON.stringify({ ok: false, error: "deviceId, sealed, and sig required" }), { status: 400, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+			}
+			const res = await this.#meet.pushAction({ deviceId: body.deviceId, sealed: body.sealed, sig: body.sig });
+			return new Response(JSON.stringify(res.body), { status: res.status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+		}
+		if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("A WebSocket upgrade is needed.\n", { status: 426 });
 		const where = route(url);
 		if (!where) return new Response("Name a machine id: /meet/host?id=<id> or /meet/join?id=<id>.\n", { status: 400 });
 		const { socket, response } = this.#upgrade();

@@ -93,7 +93,7 @@ export default defineConfig({
 	// The one file from outside this folder that the page is made of: the bars of a sound are measured by
 	// pine's own code. A build takes it as it is; `vite dev` serves nothing from outside unless it is named.
 	// The views' module (src/view-kit.ts) too: the frame gives it to the view it runs.
-	server: { fs: { allow: [import.meta.dirname, path.resolve(import.meta.dirname, "../src/tui/levels.ts"), path.resolve(import.meta.dirname, "../src/view-kit.ts"), path.resolve(import.meta.dirname, "../src/design.ts"), path.resolve(import.meta.dirname, "../src/quotes.ts"), path.resolve(import.meta.dirname, "../src/skill-suggest.ts")] } },
+	server: { fs: { allow: [import.meta.dirname, path.resolve(import.meta.dirname, "../src/tui/levels.ts"), path.resolve(import.meta.dirname, "../src/view-kit.ts"), path.resolve(import.meta.dirname, "../src/design.ts"), path.resolve(import.meta.dirname, "../src/quotes.ts"), path.resolve(import.meta.dirname, "../src/skill-suggest.ts"), path.resolve(import.meta.dirname, "../src/notifications.ts")] } },
 	// PINE_DESKTOP_DEBUG=1: a build that can be read, for an error that only says where it is in the bundle.
 	build: { outDir: "dist", emptyOutDir: true, target: "chrome140", chunkSizeWarningLimit: 4000, minify: !process.env.PINE_DESKTOP_DEBUG, cssMinify: process.env.PINE_DESKTOP_DEBUG ? false : "esbuild" },
 });

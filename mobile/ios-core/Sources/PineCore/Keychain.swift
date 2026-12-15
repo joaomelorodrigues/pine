@@ -8,18 +8,22 @@ import Security
 
 public struct KeychainSecretStore: SecretStore {
 	public let service: String
+	public let accessGroup: String?
 
-	public init(service: String = "dev.pmndre.pine") {
+	public init(service: String = "dev.pmndre.pine", accessGroup: String? = nil) {
 		self.service = service
+		self.accessGroup = accessGroup
 	}
 
 	private func query(_ name: String) -> [String: Any] {
-		[
+		var q: [String: Any] = [
 			kSecClass as String: kSecClassGenericPassword,
 			kSecAttrService as String: service,
 			kSecAttrAccount as String: name,
 			kSecUseDataProtectionKeychain as String: true,
 		]
+		if let accessGroup { q[kSecAttrAccessGroup as String] = accessGroup }
+		return q
 	}
 
 	public func read(_ name: String) throws -> Data? {

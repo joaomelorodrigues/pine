@@ -93,8 +93,13 @@ dependencies {
     implementation project(':capacitor-android')
     // The plugin's core, from ../core (settings.gradle includes that build).
     implementation 'pine.mobile:pine-mobile-core'
-    // The full BouncyCastle the core's SSH needs, put in place of Android's cut-down one (PinePlugin.load).
+    // The full BouncyCastle the core's SSH and E2E push crypto need, put in place of Android's cut-down one.
     implementation 'org.bouncycastle:bcprov-jdk18on:1.84'
+    // Minimal Firebase Cloud Messaging only (no Analytics, no Crashlytics; auto-init disabled in manifest
+    // and google-services plugin applied only when google-services.json is present).
+    implementation 'com.google.firebase:firebase-messaging:24.1.2'
+    // OkHttp for fast background POST /push/action from inline notification buttons & Quick Reply.
+    implementation 'com.squareup.okhttp3:okhttp:5.3.2'
     // The WebRTC library under a paired computer's data channel (LibWebRtc.kt, handed to the core):
     // Google's libwebrtc as LiveKit builds it without video codecs (BSD-3-Clause), its classes under
     // livekit.org.webrtc. Published stripped, its 64-bit natives aligned for 16 KB pages; its
