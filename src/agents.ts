@@ -2391,11 +2391,13 @@ export class AgentManager {
 		const agent = this.cfg.agents[agentId];
 		if (!agent || !file || file.includes("\0")) return undefined;
 		const workspace = realish(agent.workspace);
+		const designs = realish(agentDesignsDir(agent));
 		// In a conversation with a folder, a relative path is tried there first, then in the workspace
-		// (where prompts tell agents to put pictures); absolute and `~/` paths work in either.
+		// (where prompts tell agents to put pictures) and finally `designs/...` in the agent's designs
+		// folder; absolute and `~/` paths work in any of those three roots.
 		const rawFolder = session ? this.folderOf(agentId, session) : undefined;
 		const folder = rawFolder ? realish(rawFolder) : undefined;
-		const allowed = (target: string) => isInside(workspace, target) || Boolean(folder && isInside(folder, target));
+		const allowed = (target: string) => isInside(workspace, target) || isInside(designs, target) || Boolean(folder && isInside(folder, target));
 		const expanded = /^~(?:\/|\\)/.test(file) ? path.join(os.homedir(), file.slice(2)) : file;
 		if (path.isAbsolute(expanded)) {
 			const target = realish(expanded);
@@ -2412,13 +2414,24 @@ export class AgentManager {
 			}
 		}
 		const inWorkspace = realish(path.join(workspace, expanded));
+		if (allowed(inWorkspace)) {
+			try {
+				if (fs.statSync(inWorkspace).isFile()) return inWorkspace;
+			} catch {
+				// Not in the agent's workspace: fall back to `designs/...` in the agent's designs folder.
+			}
+		}
+		if (/^designs(?:\/|\\)/.test(expanded)) {
+			const inDesigns = realish(path.join(designs, expanded.slice("designs/".length)));
+			if (isInside(designs, inDesigns)) return inDesigns;
+		}
 		return allowed(inWorkspace) ? inWorkspace : undefined;
 	}
 
 	/**
-	 * A picture, video or sound in an agent's workspace, which the agent refers to in an answer. Only real
-	 * image, video and sound files inside the workspace are served: the path comes from model output, and this endpoint
-	 * must not become a way to read other files.
+	 * A picture, video or sound in an agent's workspace, designs folder, or conversation folder, which
+	 * the agent refers to in an answer. Only real image, video and sound files inside those roots are
+	 * served: the path comes from model output, and this endpoint must not become a way to read other files.
 	 */
 	workspaceImage(agentId: string, file: string, session?: string): Picture | undefined {
 		const target = this.workspaceImageFile(agentId, file, session);
