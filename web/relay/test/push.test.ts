@@ -157,7 +157,7 @@ describe("meeting push_action relay", () => {
 		assert.equal(offline.status, 503);
 
 		// Add a proven host peer.
-		let hostNote: Note = { k: "h1", role: "host", at: Date.now(), nonce: "n", origin: "https://relay.test", id: "A".repeat(43), proven: true };
+		let hostNote: Note = { k: "h1", role: "host", at: 1_700_000_000_000, nonce: "n", origin: "https://relay.test", id: "A".repeat(43), proven: true };
 		const sentToHost: string[] = [];
 		const hostPeer: Peer = {
 			send: (t) => sentToHost.push(t),

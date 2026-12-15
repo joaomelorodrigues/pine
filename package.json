@@ -23,7 +23,7 @@
     "start": "node src/cli.ts start",
     "check": "tsc --noEmit",
     "test": "node scripts/test.mjs --test-force-exit \"test/*.test.ts\"",
-    "test:rules": "node scripts/test.mjs --test-force-exit test/security.test.ts test/sandbox-linux.test.ts test/sandbox-setup.test.ts test/modes.test.ts test/access.test.ts test/catalogue.test.ts test/net.test.ts test/server-limits.test.ts test/owner.test.ts test/worktrees.test.ts test/undo.test.ts test/peers-security.test.ts",
+    "test:rules": "node scripts/test.mjs --test-force-exit test/security.test.ts test/sandbox-linux.test.ts test/sandbox-setup.test.ts test/modes.test.ts test/access.test.ts test/catalogue.test.ts test/net.test.ts test/server-limits.test.ts test/owner.test.ts test/worktrees.test.ts test/undo.test.ts test/peers-security.test.ts test/push-security.test.ts",
     "test:live": "node scripts/live.mjs",
     "baseline": "node baseline/run-all.mjs",
     "build": "node scripts/build.mjs",

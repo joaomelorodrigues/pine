@@ -189,7 +189,7 @@ describe("PushService inline action security guards", () => {
 			});
 			assert.equal(badReply.status, 404);
 		} finally {
-			fs.rmSync(dataDir, { recursive: true, force: true });
+			fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 		}
 	});
 });

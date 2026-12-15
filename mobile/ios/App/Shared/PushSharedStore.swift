@@ -149,12 +149,9 @@ enum PushSharedStore {
 		do {
 			let ephPub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: ephPubRaw)
 			let shared = try priv.sharedSecretFromKeyAgreement(with: ephPub)
-			var salt = Data(capacity: 64)
-			salt.append(ephPubRaw)
-			salt.append(priv.publicKey.rawRepresentation)
 			let symKey = shared.hkdfDerivedSymmetricKey(
 				using: SHA256.self,
-				salt: salt,
+				salt: ephPubRaw,
 				sharedInfo: envelopeInfo,
 				outputByteCount: 32
 			)

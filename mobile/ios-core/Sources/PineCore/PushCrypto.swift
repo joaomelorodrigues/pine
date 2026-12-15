@@ -2,7 +2,7 @@
 // inline action requests (`pine-push-action-v1`). Wire-compatible with `src/push-crypto.ts` and
 // `mobile/core/.../PushCrypto.kt`:
 //   - Key exchange: X25519 ephemeral-static ECDH (`Curve25519.KeyAgreement`)
-//   - KDF: HKDF-SHA256, salt = ephPub(32) || recipientPub(32), info = "pine-push-v1"
+//   - KDF: HKDF-SHA256, salt = ephPub(32), info = "pine-push-v1"
 //   - AEAD: AES-256-GCM, nonce = 12B, AAD = utf8(recipientId)
 //   - Envelope: base64url(0x01 || ephPub(32) || nonce(12) || ciphertext || tag(16))
 import Crypto
@@ -102,12 +102,9 @@ public enum PushEnvelope {
 		let ephPubRaw = ephemeral.publicKey.rawRepresentation
 
 		let shared = try ephemeral.sharedSecretFromKeyAgreement(with: recipientPub)
-		var salt = Data(capacity: 64)
-		salt.append(ephPubRaw)
-		salt.append(recipientRaw)
 		let symKey = shared.hkdfDerivedSymmetricKey(
 			using: SHA256.self,
-			salt: salt,
+			salt: ephPubRaw,
 			sharedInfo: info,
 			outputByteCount: 32
 		)
@@ -144,12 +141,9 @@ public enum PushEnvelope {
 
 		let ephPub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: ephPubRaw)
 		let shared = try privateKey.sharedSecretFromKeyAgreement(with: ephPub)
-		var salt = Data(capacity: 64)
-		salt.append(ephPubRaw)
-		salt.append(privateKey.publicKey.rawRepresentation)
 		let symKey = shared.hkdfDerivedSymmetricKey(
 			using: SHA256.self,
-			salt: salt,
+			salt: ephPubRaw,
 			sharedInfo: info,
 			outputByteCount: 32
 		)
@@ -167,31 +161,40 @@ public enum PushEnvelope {
 	public static func signAction(
 		device: DeviceKey,
 		machineId: String,
-		deviceId: String,
-		tsSec: Int64,
 		sealed: String
 	) throws -> String {
 		let hash = SHA256.hash(data: Data(sealed.utf8)).map { String(format: "%02x", $0) }.joined()
-		let message = "pine-push-action-v1\n\(machineId)\n\(deviceId)\n\(tsSec)\n\(hash)"
+		let message = "pine-push-action-v1\n\(machineId)\n\(hash)"
 		let sig = try device.signEd25519(Data(message.utf8))
 		return PushBase64Url.encode(sig)
 	}
 
-	/** Builds the JSON body for `POST <service>/push/action` (E2E-sealed + Ed25519-signed). */
+	/** Builds the JSON body for `POST <service>/push/action` (E2E-sealed `PushActionEnvelope` + Ed25519-signed). */
 	public static func buildSignedActionRequest(
 		device: DeviceKey,
 		machineId: String,
 		hostPushKey: String,
-		actionPayload: Data,
-		nowSec: Int64 = Int64(Date().timeIntervalSince1970)
+		action: [String: Any],
+		nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
 	) throws -> Data {
 		let deviceId = try device.deviceId()
-		let sealed = try seal(recipientPublicKeyB64: hostPushKey, recipientId: machineId, plaintext: actionPayload)
-		let sig = try signAction(device: device, machineId: machineId, deviceId: deviceId, tsSec: nowSec, sealed: sealed)
+		var nonceBytes = [UInt8](repeating: 0, count: 16)
+		for i in 0..<nonceBytes.count { nonceBytes[i] = UInt8.random(in: 0...255) }
+		let nonceHex = nonceBytes.map { String(format: "%02x", $0) }.joined()
+		let envelope: [String: Any] = [
+			"v": 1,
+			"machineId": machineId,
+			"deviceId": deviceId,
+			"nonce": nonceHex,
+			"exp": nowMs + 120_000,
+			"action": action,
+		]
+		let plaintext = try JSONSerialization.data(withJSONObject: envelope)
+		let sealed = try seal(recipientPublicKeyB64: hostPushKey, recipientId: machineId, plaintext: plaintext)
+		let sig = try signAction(device: device, machineId: machineId, sealed: sealed)
 		let obj: [String: Any] = [
 			"machineId": machineId,
 			"deviceId": deviceId,
-			"ts": nowSec,
 			"sealed": sealed,
 			"sig": sig,
 		]

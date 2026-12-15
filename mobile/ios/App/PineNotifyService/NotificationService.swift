@@ -43,14 +43,14 @@ final class NotificationService: UNNotificationServiceExtension {
 		let groupId = (payload["groupId"] as? String) ?? agent
 		let badge = (payload["badge"] as? Int) ?? 0
 		let initials = (payload["agentInitials"] as? String) ?? String(agent.prefix(2)).uppercased()
-		let accentHex = (payload["accentHex"] as? String) ?? "#2f9e66"
-		let actions = (payload["actions"] as? [String]) ?? []
-		let quickChoices = (payload["quickChoices"] as? [[String: Any]]) ?? []
+		let accentHex = (payload["agentColor"] as? String) ?? (payload["accentHex"] as? String) ?? "#2f9e66"
+		let actions = (payload["actions"] as? [[String: Any]]) ?? []
+		let choices = (payload["choices"] as? [String]) ?? []
+		let quickReply = (payload["quickReply"] as? Bool) ?? false
 
-		if category == "question", !quickChoices.isEmpty {
-			let summary = quickChoices.compactMap { item -> String? in
-				guard let idx = item["index"] as? Int, let label = item["label"] as? String else { return nil }
-				return "\(idx + 1). \(label)"
+		if category == "question", !choices.isEmpty {
+			let summary = choices.prefix(3).enumerated().map { idx, label in
+				"\(idx + 1). \(label)"
 			}.joined(separator: " · ")
 			if !summary.isEmpty {
 				body = body.isEmpty ? summary : "\(body)\n\(summary)"
@@ -80,13 +80,15 @@ final class NotificationService: UNNotificationServiceExtension {
 		let machineId = (payload["machineId"] as? String) ?? ""
 		let canRunInline = !machineId.isEmpty && PushSharedStore.hostRoute(machineId: machineId) != nil
 		if canRunInline {
-			if category == "approval" && actions.contains("allow") {
-				best.categoryIdentifier = actions.contains("always") ? "PINE_APPROVAL_3" : "PINE_APPROVAL_2"
-			} else if category == "question" && quickChoices.count == 2 {
+			let hasAllow = actions.contains { ($0["allow"] as? Bool) == true }
+			let hasAlways = actions.contains { ($0["always"] as? Bool) == true }
+			if category == "approval" && hasAllow {
+				best.categoryIdentifier = hasAlways ? "PINE_APPROVAL_3" : "PINE_APPROVAL_2"
+			} else if category == "question" && choices.count == 2 {
 				best.categoryIdentifier = "PINE_CHOICES_2"
-			} else if category == "question" && quickChoices.count == 3 {
+			} else if category == "question" && choices.count >= 3 {
 				best.categoryIdentifier = "PINE_CHOICES_3"
-			} else if actions.contains("reply") {
+			} else if quickReply {
 				best.categoryIdentifier = "PINE_REPLY"
 			}
 		}
@@ -101,7 +103,7 @@ final class NotificationService: UNNotificationServiceExtension {
 		]
 		if let apId = payload["approvalId"] as? String { pineMeta["approvalId"] = apId }
 		if let qId = payload["questionId"] as? Int { pineMeta["questionId"] = qId }
-		if !quickChoices.isEmpty { pineMeta["quickChoices"] = quickChoices }
+		if !choices.isEmpty { pineMeta["choices"] = Array(choices.prefix(3)) }
 		var nextInfo = best.userInfo
 		nextInfo["pine"] = pineMeta
 		best.userInfo = nextInfo

@@ -80,9 +80,16 @@ final class PinePushManager: NSObject, UNUserNotificationCenterDelegate, @unchec
 		}
 		if (payload["kind"] as? String) == "dismiss", let id = payload["id"] as? String, !id.isEmpty {
 			let center = UNUserNotificationCenter.current()
-			center.removeDeliveredNotifications(withIdentifiers: [id])
 			center.getDeliveredNotifications { list in
-				let remaining = list.filter { $0.request.identifier != id }.count
+				let matchingIds = list.filter { notif in
+					if notif.request.identifier == id { return true }
+					let meta = notif.request.content.userInfo["pine"] as? [String: Any]
+					return (meta?["id"] as? String) == id
+				}.map { $0.request.identifier }
+				let toRemove = Array(Set(matchingIds + [id]))
+				center.removeDeliveredNotifications(withIdentifiers: toRemove)
+				let removeSet = Set(toRemove)
+				let remaining = list.filter { !removeSet.contains($0.request.identifier) }.count
 				center.setBadgeCount(remaining) { _ in
 					completion(.newData)
 				}
@@ -148,28 +155,27 @@ final class PinePushManager: NSObject, UNUserNotificationCenterDelegate, @unchec
 			return
 		}
 
-		// Build inner action JSON matching daemon `POST /ui/push/action`.
+		// Build inner action JSON matching daemon `PushInlineAction` (`src/push-crypto.ts`).
 		var actionBody: [String: Any]?
 		switch actionId {
 		case "PINE_ALLOW":
-			if let approvalId { actionBody = ["kind": "approval", "id": approvalId, "decision": "allow"] }
+			if let approvalId { actionBody = ["kind": "approval", "id": approvalId, "allow": true, "always": false] }
 		case "PINE_ALWAYS":
-			if let approvalId { actionBody = ["kind": "approval", "id": approvalId, "decision": "always"] }
+			if let approvalId { actionBody = ["kind": "approval", "id": approvalId, "allow": true, "always": true] }
 		case "PINE_DENY":
-			if let approvalId { actionBody = ["kind": "approval", "id": approvalId, "decision": "deny"] }
+			if let approvalId { actionBody = ["kind": "approval", "id": approvalId, "allow": false, "always": false] }
 		case "PINE_CHOICE_0", "PINE_CHOICE_1", "PINE_CHOICE_2":
 			if let questionId, let idx = Int(actionId.replacingOccurrences(of: "PINE_CHOICE_", with: "")) {
-				let choices = (meta["quickChoices"] as? [[String: Any]]) ?? []
-				let label = choices.first(where: { ($0["index"] as? Int) == idx })?["label"] as? String
-				var body: [String: Any] = ["kind": "question", "id": questionId, "choiceIndex": idx]
-				if let label { body["text"] = label }
-				actionBody = body
+				let choices = (meta["choices"] as? [String]) ?? []
+				if idx >= 0, idx < choices.count, !choices[idx].isEmpty {
+					actionBody = ["kind": "question", "id": questionId, "answer": choices[idx]]
+				}
 			}
 		case "PINE_QUICK_REPLY":
 			let text = (response as? UNTextInputNotificationResponse)?.userText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 			if !text.isEmpty {
 				if let questionId {
-					actionBody = ["kind": "question", "id": questionId, "text": text]
+					actionBody = ["kind": "question", "id": questionId, "answer": text]
 				} else if !agent.isEmpty {
 					actionBody = ["kind": "reply", "agent": agent, "session": session.isEmpty ? "main" : session, "text": text]
 				}
@@ -179,18 +185,20 @@ final class PinePushManager: NSObject, UNUserNotificationCenterDelegate, @unchec
 		}
 
 		guard let payload = actionBody,
-		      let route = PushSharedStore.hostRoute(machineId: machineId),
-		      let actionData = try? JSONSerialization.data(withJSONObject: payload) else {
+		      let route = PushSharedStore.hostRoute(machineId: machineId) else {
 			recordTap(tap)
 			completionHandler()
 			return
 		}
 
 		Task {
-			let ok = await self.sendSignedAction(route: route, actionData: actionData)
+			let ok = await self.sendSignedAction(route: route, action: payload)
 			if ok {
-				center.removeDeliveredNotifications(withIdentifiers: [alertId])
-				let remaining = await center.deliveredNotifications().filter { $0.request.identifier != alertId }.count
+				let reqId = response.notification.request.identifier
+				center.removeDeliveredNotifications(withIdentifiers: Array(Set([alertId, reqId])))
+				let remaining = await center.deliveredNotifications().filter {
+					$0.request.identifier != alertId && $0.request.identifier != reqId
+				}.count
 				try? await center.setBadgeCount(remaining)
 			} else {
 				// Mac offline or unreachable: queue tap so opening Pine lands straight on the item.
@@ -200,13 +208,13 @@ final class PinePushManager: NSObject, UNUserNotificationCenterDelegate, @unchec
 		}
 	}
 
-	private func sendSignedAction(route: PushHostRoute, actionData: Data) async -> Bool {
+	private func sendSignedAction(route: PushHostRoute, action: [String: Any]) async -> Bool {
 		let device = DeviceKey(KeychainSecretStore())
 		guard let body = try? PushEnvelope.buildSignedActionRequest(
 			device: device,
 			machineId: route.machineId,
 			hostPushKey: route.hostPushKey,
-			actionPayload: actionData
+			action: action
 		) else {
 			return false
 		}

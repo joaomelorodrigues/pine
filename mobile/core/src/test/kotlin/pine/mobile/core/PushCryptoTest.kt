@@ -28,6 +28,15 @@ class PushCryptoTest {
 		val opened = keys.open("device-abc", sealed)
 		assertEquals(String(plaintext, Charsets.UTF_8), String(opened, Charsets.UTF_8))
 
+		// Cross-platform vector sealed by Node `src/push-crypto.ts` (guards HKDF salt & wire format parity).
+		val nodePriv = Base64.getUrlDecoder().decode("CNutVuVRAm6ueqBWtHNa2u7P0Ps4xmsOS8ot1o5yOGw")
+		val nodeOpened = PushEnvelope.open(
+			nodePriv,
+			"device-interop-1",
+			"AatvcH_H34hJjbmz-vls8MO8qXLgXK6aDX7oMBspyQM9N-nI0_uaVLsGGF8E1hHpwEsopuSBOw9jshuQhOXty9B5H-0uGGBoknVtibqmskIV",
+		)
+		assertEquals("""{"hello":"pine-ios"}""", String(nodeOpened, Charsets.UTF_8))
+
 		// Wrong AAD must fail GCM verification.
 		assertThrows(Exception::class.java) { keys.open("device-wrong", sealed) }
 		// Wrong recipient key must fail.
