@@ -5,28 +5,23 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { createToastManager, Toast, ToastContent, ToastDescription, ToastPortal, ToastProvider, ToastTitle, ToastViewport, toast, useToastManager } from "@/components/ui/toast";
-import { api, type PeerLanOutgoing, type PeerLanRequest, type PeerTrust } from "./api.ts";
+import { api, type PeerLanOutgoing, type PeerLanRequest } from "./api.ts";
 import { ALLOW_AFTER_MS } from "./DevicePairing.tsx";
 import { store, useModel } from "./model.ts";
 import { errText } from "./text.ts";
 
 const peerQuestions = createToastManager();
 
-function AllowButtons({ onAllow, disabled = false }: { onAllow: (trust: PeerTrust) => void; disabled?: boolean }) {
+function AllowButton({ onAllow, disabled = false }: { onAllow: () => void; disabled?: boolean }) {
 	const [ready, setReady] = useState(false);
 	useEffect(() => {
 		const t = setTimeout(() => setReady(true), ALLOW_AFTER_MS);
 		return () => clearTimeout(t);
 	}, []);
 	return (
-		<>
-			<Button size="sm" variant="outline" data-slot="peer-pairing-allow-sandbox" disabled={!ready || disabled} onClick={() => onAllow("untrusted")}>
-				Ask first
-			</Button>
-			<Button size="sm" data-slot="peer-pairing-allow" disabled={!ready || disabled} onClick={() => onAllow("owner")}>
-				Full control
-			</Button>
-		</>
+		<Button size="sm" data-slot="peer-pairing-allow" disabled={!ready || disabled} onClick={onAllow}>
+			Allow
+		</Button>
 	);
 }
 
@@ -98,9 +93,9 @@ export function PeerPairingToast() {
 		}
 		for (const req of pending) {
 			if (shownIds.current.has(req.id)) continue;
-			const answer = async (allow: boolean, r: PeerLanRequest, trust?: PeerTrust) => {
+			const answer = async (allow: boolean, r: PeerLanRequest) => {
 				try {
-					const res = await api.peersAnswerNearby(r.id, allow, trust ? { trust } : undefined);
+					const res = await api.peersAnswerNearby(r.id, allow, allow ? { trust: "owner", agents: ["*"] } : undefined);
 					const tid = shownIds.current.get(r.id);
 					if (tid) {
 						peerQuestions.close(tid);
@@ -131,7 +126,7 @@ export function PeerPairingToast() {
 							<Button size="sm" variant="destructive" onClick={() => void answer(false, req)}>
 								Refuse
 							</Button>
-							<AllowButtons key={req.id} onAllow={(trust) => void answer(true, req, trust)} />
+							<AllowButton key={req.id} onAllow={() => void answer(true, req)} />
 						</div>
 					</>
 				),

@@ -238,10 +238,8 @@ function ModePicker({ tab }: { tab: Tab }) {
 	const danger = mode === "bypass" && !paused;
 
 	if (isPeer) {
-		const peer = s.peersStatus?.peers.find((p) => p.name === tab.peerName);
-		const trustLabel = peer?.trust === "owner" ? "Full trust" : "Sandbox (~u)";
 		return (
-			<FooterTooltip menuOpen={false} tip={`Mode: ${label} · Controlled by ${tab.peerName ?? "peer"} (${trustLabel})`}>
+			<FooterTooltip menuOpen={false} tip={`Mode: ${label} · Controlled by ${tab.peerName ?? "peer"}`}>
 				<TooltipTrigger
 					render={
 						<Button

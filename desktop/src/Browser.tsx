@@ -59,7 +59,8 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	const [inspectBusy, setInspectBusy] = useState(false);
 	/** What was done and is not sent yet: typing and the wheel come in bursts, and go as one. */
 	const pending = useRef<{ ops: Op[]; timer?: number; recheck?: number; sending: boolean }>({ ops: [], sending: false });
-	const { agent, session } = tab;
+	const { agent } = tab;
+	const session = tab.viewSession;
 	const host = store.service.host;
 	const home = store.home;
 	const inspectSeq = useRef(0);
@@ -73,7 +74,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	/** The app could not lay its own browser over the panel (another machine's pine, or another window owns the tab): pictures, then. */
 	const [noPage, setNoPage] = useState<false | "preempted" | "waiting">(false);
 	/** The browser is the app's own, and this bridge lays its page over the panel: the page itself is there, not pictures. */
-	const inApp = state?.open && state.room && bridge?.browserShow && !noPage && !inspecting ? state.room : undefined;
+	const inApp = tab.kind !== "peer-chat" && state?.open && state.room && bridge?.browserShow && !noPage && !inspecting ? state.room : undefined;
 	const hosted = Boolean(state?.room);
 
 	const front = state?.tabs[state.current];

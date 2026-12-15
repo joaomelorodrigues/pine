@@ -439,9 +439,9 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 		</div>
 	);
 	const runningLocal = s.local ? s.runningLocalDaemons : [];
-	// Paired owner computers reached over P2P (excluding ones already listed via their SSH host).
+	// Paired computers reached over P2P (excluding ones already listed via their SSH host).
 	const ownerPeers = s.local
-		? (s.peersStatus?.peers ?? []).filter((p) => p.trust === "owner" && !(p.sshHost && s.prefs.hosts.includes(p.sshHost)))
+		? (s.peersStatus?.peers ?? []).filter((p) => !(p.sshHost && s.prefs.hosts.includes(p.sshHost)))
 		: [];
 	// Keep the currently selected unsaved local home or peer visible even while offline/reconnecting.
 	const activeUnsavedLocal = isLocalHome(state.host) && !s.prefs.hosts.includes(state.host!) && !runningLocal.some((d) => d.host === state.host) ? state.host : undefined;

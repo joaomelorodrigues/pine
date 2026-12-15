@@ -479,9 +479,15 @@ export class Tab extends Model {
 	/** Direct peer chat fields when `kind === "peer-chat"`. */
 	peerName?: string;
 	peerAgent?: string;
+	peerRemoteSession?: string;
 	peerCanceled?: boolean;
 	peerPendingSend?: boolean;
 	peerMessageIds = new Set<string>();
+
+	/** Session key used by Code Panel views (maps direct peer chats to their remote session or `main`). */
+	get viewSession(): string {
+		return this.kind === "peer-chat" ? (this.peerRemoteSession ?? "main") : this.session;
+	}
 	/** For a tab on one task. */
 	task?: number;
 	/** For a tab on one task: the task that started it, if one did. */
@@ -2923,9 +2929,7 @@ export class Store extends Model {
 		const at = target.indexOf("@");
 		const peerName = target.slice(at + 1);
 		const remote = this.peerAgents.find((p) => p.target === target);
-		const peer = this.peersStatus?.peers.find((p) => p.name === peerName);
-		const trust = peer?.trust ?? remote?.trust ?? "untrusted";
-		const mode = (trust === "owner" ? (remote?.mode as AgentInfo["mode"] | undefined) : "safe") ?? "safe";
+		const mode = (remote?.mode as AgentInfo["mode"] | undefined) ?? "auto";
 		return {
 			id: target,
 			main: false,
@@ -2943,12 +2947,9 @@ export class Store extends Model {
 		return this.peerAgents.find((p) => p.target === target);
 	}
 
-	/** Whether file transfer is enabled for a direct peer chat tab (`peer.files`). */
-	peerCanAttach(tab: Tab): boolean {
-		if (tab.kind !== "peer-chat") return true;
-		const peer = this.peersStatus?.peers.find((p) => p.name === tab.peerName);
-		const remote = this.peerAgents.find((p) => p.target === tab.agent);
-		return Boolean(peer?.files ?? remote?.files);
+	/** Paired computers always allow file attachments. */
+	peerCanAttach(_tab: Tab): boolean {
+		return true;
 	}
 
 	/** Convert persisted `DirectPeerMessage` turns into standard transcript `Item`s shared with `Conversation.tsx`. */
@@ -2967,6 +2968,19 @@ export class Store extends Model {
 		return out;
 	}
 
+	private async loadPeerFolder(tab: Tab): Promise<void> {
+		if (tab.kind !== "peer-chat") return;
+		const info = await api.folder(tab.agent, tab.viewSession).catch(() => undefined);
+		if (!info || !this.tabs.includes(tab)) return;
+		const changed = tab.folder !== info.folder || tab.workspace !== info.workspace;
+		tab.folder = info.folder;
+		tab.workspace = info.workspace;
+		if (changed) {
+			tab.codeTick++;
+			tab.touch();
+		}
+	}
+
 	private async syncPeerChat(tab: Tab): Promise<void> {
 		if (tab.kind !== "peer-chat" || !tab.peerName || !tab.peerAgent) return;
 		const data = await api.peersChat(tab.peerName, tab.peerAgent, tab.session).catch(() => undefined);
@@ -2976,6 +2990,7 @@ export class Store extends Model {
 			tab.peerMessageIds.clear();
 			for (const m of messages) if (m.id) tab.peerMessageIds.add(m.id);
 			tab.items = this.peerMessagesToItems(tab.agent, messages);
+			if (data.meta?.remoteSession) tab.peerRemoteSession = data.meta.remoteSession;
 			const key = `${tab.agent}:${tab.session}`;
 			if (data.running) {
 				tab.running.add(-1);
@@ -2988,6 +3003,7 @@ export class Store extends Model {
 		tab.loaded = true;
 		tab.touch();
 		this.touch();
+		void this.loadPeerFolder(tab);
 	}
 
 	/** Any agent shown in the sidebar: a local agent or a remote `<agent>@<peer>` target. */
@@ -3060,6 +3076,8 @@ export class Store extends Model {
 		this.activate(tab, { skipLiveFetch: true });
 		if (session) {
 			await this.syncPeerChat(tab);
+		} else {
+			void this.loadPeerFolder(tab);
 		}
 	}
 
@@ -3076,10 +3094,6 @@ export class Store extends Model {
 		const typed = raw.trim();
 		const quotes = tab.quotes.slice();
 		const attachments = tab.attachments.slice();
-		if (attachments.length && !this.peerCanAttach(tab)) {
-			this.flash(`File transfer is disabled for ${tab.peerName}. Enable it in Settings > Pair.`, "warn", 5000);
-			return;
-		}
 		const text = quotes.length ? withQuotes(quotes, typed) : typed;
 		if (!text && !attachments.length) return;
 		if (typed) tab.inputs.push(typed);
@@ -5149,7 +5163,7 @@ export class Store extends Model {
 		// The side bar follows the tab in front, unless the side bar itself brought it there (its row is where the owner is)
 		// or closing/removing a tab had to fall back outside the current agent scope.
 		if (tab.kind === "chat" && this.opened && !this.fromSidebar && options?.reveal !== false) this.revealConversation(tab.agent, tab.session, true);
-		if (tab.kind === "chat") ((this.chatLast = tab), this.ended.delete(`${tab.agent}:${tab.session}`));
+		if (tab.kind === "chat" || tab.kind === "peer-chat") ((this.chatLast = tab), this.ended.delete(`${tab.agent}:${tab.session}`));
 		this.placeNoModelNotice(tab);
 		this.closeAttentionToastsForTab(tab);
 		this.place(tab);
@@ -5958,8 +5972,8 @@ export class Store extends Model {
 	/** The conversation the side panel shows: the one last in front, else one that is in front of a group, else any. */
 	get codeTab(): Tab | undefined {
 		if (this.chatLast && this.tabs.includes(this.chatLast)) return this.chatLast;
-		const fronts = dock.groupsOf(this.dock).map((g) => this.tabOf(g.front)).filter((t) => t?.kind === "chat");
-		return fronts[0] ?? this.tabs.find((t) => t.kind === "chat");
+		const fronts = dock.groupsOf(this.dock).map((g) => this.tabOf(g.front)).filter((t) => t?.kind === "chat" || t?.kind === "peer-chat");
+		return fronts[0] ?? this.tabs.find((t) => t.kind === "chat" || t.kind === "peer-chat");
 	}
 
 	private hasPane(which: Beside): boolean {
@@ -10915,6 +10929,7 @@ export class Store extends Model {
 					this.busySince.delete(key);
 					if (open) {
 						open.running.delete(-1);
+						if (typeof p.remoteSession === "string" && p.remoteSession) open.peerRemoteSession = p.remoteSession;
 						const reply = p.reply as DirectPeerMessage | undefined;
 						if (reply && !open.peerCanceled && (!reply.id || !open.peerMessageIds.has(reply.id))) {
 							if (reply.id) open.peerMessageIds.add(reply.id);
@@ -10925,6 +10940,10 @@ export class Store extends Model {
 								open.items.push({ id: uid(), v: 1, t: "answer", task: 0, agent: open.agent, text: replyText, live: false, at: reply.ts });
 							}
 							if (this.active !== open && p.status === "done") open.unread = true;
+						}
+						if (p.status === "done") {
+							open.codeTick++;
+							void this.loadPeerFolder(open);
 						}
 						open.touch();
 					}

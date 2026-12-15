@@ -70,7 +70,6 @@ function isSshHost(h: string | undefined): h is string {
 function peerSubtitle(p: PeerSummary): string {
 	const parts: string[] = [];
 	parts.push(p.online ? "Online" : "Offline");
-	parts.push(p.trust === "owner" ? "Full control" : "Ask first");
 	if (p.remoteAgents.length > 0) {
 		parts.push(`${p.remoteAgents.length} agent${p.remoteAgents.length === 1 ? "" : "s"}`);
 	}
@@ -599,7 +598,7 @@ export function PairPage({
 	return (
 		<Page
 			title="Pair"
-			lead="Connect other devices, or invite someone else. Switch computers from the bottom of the sidebar."
+			lead="Connect your other computers, phones, and browsers. Switch computers from the bottom of the sidebar."
 			actions={pairAction}
 		>
 			{error ? <Failed error={error} /> : null}

@@ -62,6 +62,7 @@ export interface DelegateRequest {
 export interface DelegateResponse {
 	answer: string;
 	files?: WireFile[];
+	session?: string;
 }
 
 export type PeerRpcErrorCode = "forbidden" | "rate_limited" | "denied" | "offline" | "bad_request" | "internal";

@@ -255,7 +255,6 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const typed = useRef("");
 	const text = tab.draft;
 	const isPeer = tab.kind === "peer-chat";
-	const canAttach = !isPeer || store.peerCanAttach(tab);
 	const questionChips = store.questionAnswerChips(tab);
 
 	const imageSignature = tab.attachments
@@ -1317,10 +1316,9 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 										<InputGroupButton
 											size="icon-sm"
 											variant="outline"
-											className="rounded-full @max-sm/bar:size-7 aria-disabled:opacity-50"
-											aria-disabled={!canAttach || undefined}
-											onClick={() => canAttach && picker.current?.click()}
-											aria-label={canAttach ? "Attach files (or drop them here)" : `File transfer disabled for ${tab.peerName ?? "peer"}`}
+											className="rounded-full @max-sm/bar:size-7"
+											onClick={() => picker.current?.click()}
+											aria-label="Attach files (or drop them here)"
 										/>
 									}
 								>
@@ -1328,7 +1326,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								</TooltipTrigger>
 								{/* Keep the hint between the controls, clear of both the draft and the footer. */}
 								<TooltipContent side="right" sideOffset={() => trustMark.current ? trustMark.current.offsetWidth + 12 : 4}>
-									{!canAttach ? `File transfer disabled for ${tab.peerName ?? "peer"} (enable in Settings > Pair)` : tainted ? "Attach" : "Attach or drop files"}
+									{tainted ? "Attach" : "Attach or drop files"}
 								</TooltipContent>
 							</HoverTooltip>
 							{tainted ? (

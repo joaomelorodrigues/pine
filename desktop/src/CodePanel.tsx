@@ -16,7 +16,7 @@ import { useMediaQuery } from "usehooks-ts";
 import { DiffBlock } from "@/components/diff-block";
 import { Printed } from "@/components/printed";
 import { SideSheet } from "@/components/side-sheet";
-import { api, type Change, type GitBrief, type GitPrBrief, media } from "./api.ts";
+import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
@@ -407,15 +407,17 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 
 /** What differs from the last commit, from where a worktree's branch left its base, or from before the owner's last message. */
 function Changes({ tab, range, openFile, onSinceBase }: { tab: Tab; range: ChangesRange; openFile: (file: string) => void; onSinceBase: () => void }) {
+	const isPeer = tab.kind === "peer-chat";
+	const session = tab.viewSession;
 	const turn = range === "turn";
 	const base = range === "base" ? ("base" as const) : undefined;
-	const list = useLoad(async () => (turn ? { ...(await api.turn(tab.agent, tab.session)), repo: true, branch: undefined as string | undefined, worktree: undefined, since: undefined } : { ...(await api.changes(tab.agent, tab.session, base)), note: undefined as string | undefined, prompt: undefined as string | undefined }), [tab.key, tab.codeTick, range]);
+	const list = useLoad(async () => (turn ? { ...(await api.turn(tab.agent, session)), repo: true, branch: undefined as string | undefined, worktree: undefined, since: undefined } : { ...(await api.changes(tab.agent, session, base)), note: undefined as string | undefined, prompt: undefined as string | undefined }), [tab.key, session, tab.codeTick, range]);
 	const [file, setFile] = useState<string>();
-	const diff = useLoad(async () => (file ? (turn ? api.turnDiff(tab.agent, tab.session, file) : api.diff(tab.agent, tab.session, file, base)) : undefined), [tab.key, file, tab.codeTick, range]);
+	const diff = useLoad(async () => (file ? (turn ? api.turnDiff(tab.agent, session, file) : api.diff(tab.agent, session, file, base)) : undefined), [tab.key, session, file, tab.codeTick, range]);
 	useEffect(() => setFile(undefined), [tab.key, range]);
 	const data = list.data;
 	const top = (data as { top?: string } | undefined)?.top;
-	const git = !turn ? (tab.worktree ? store.worktreeGit(tab.agent, tab.session) : (tab.folder ? store.folderGit(tab.folder) : undefined) ?? (top ? store.folderGit(top) : undefined)) : undefined;
+	const git = !turn && !isPeer ? (tab.worktree ? store.worktreeGit(tab.agent, tab.session) : (tab.folder ? store.folderGit(tab.folder) : undefined) ?? (top ? store.folderGit(top) : undefined)) : undefined;
 	const repo = tab.worktree?.repo ?? top ?? tab.folder;
 	// A change is named from the top of its repository; a file is opened by its path in the folder.
 	const inFolder = (p: string) => {
@@ -440,7 +442,7 @@ function Changes({ tab, range, openFile, onSinceBase }: { tab: Tab; range: Chang
 	return (
 		<>
 			<div className={SUB} data-slot="changes-head" data-range={range} data-ahead={turn ? undefined : data.worktree?.ahead}>
-				{turn ? <><Undo2Icon className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.prompt ? `Since “${short(oneLine(data.prompt), 60)}”` : "Since your last message"}</span>{data.files.length ? <Button variant="outline" size="xs" onClick={() => void store.undo(tab, false)}>Undo</Button> : null}</> : <><GitBranchIcon className="size-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.branch || "no branch"}{data.since ? ` · since ${shortBase(data.since.base)} (${data.since.sha.slice(0, 7)})` : data.worktree ? ` · ${data.worktree.ahead} ahead of ${data.worktree.base}${data.worktree.behind ? `, ${data.worktree.behind} behind` : ""}` : ""} · {data.files.length ? plural(data.files.length, "changed file") : "clean"}</span>{data.worktree ? <Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.worktreeMenu(tab)}>{data.worktree.ahead && !data.worktree.dirty ? "Merge…" : "Worktree…"}</Button> : tab.folder && !tab.session.endsWith("~u") ? <HoverTooltip><TooltipTrigger render={<Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.makeWorktree(tab)}>Worktree</Button>} /><TooltipContent>Move this conversation into a git worktree</TooltipContent></HoverTooltip> : null}</>}
+				{turn ? <><Undo2Icon className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.prompt ? `Since “${short(oneLine(data.prompt), 60)}”` : "Since your last message"}</span>{!isPeer && data.files.length ? <Button variant="outline" size="xs" onClick={() => void store.undo(tab, false)}>Undo</Button> : null}</> : <><GitBranchIcon className="size-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.branch || "no branch"}{data.since ? ` · since ${shortBase(data.since.base)} (${data.since.sha.slice(0, 7)})` : data.worktree ? ` · ${data.worktree.ahead} ahead of ${data.worktree.base}${data.worktree.behind ? `, ${data.worktree.behind} behind` : ""}` : ""} · {data.files.length ? plural(data.files.length, "changed file") : "clean"}</span>{!isPeer && data.worktree ? <Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.worktreeMenu(tab)}>{data.worktree.ahead && !data.worktree.dirty ? "Merge…" : "Worktree…"}</Button> : !isPeer && tab.folder && !tab.session.endsWith("~u") ? <HoverTooltip><TooltipTrigger render={<Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.makeWorktree(tab)}>Worktree</Button>} /><TooltipContent>Move this conversation into a git worktree</TooltipContent></HoverTooltip> : null}</>}
 				<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={list.reload} data-action="refresh" aria-label="Refresh"><RotateCwIcon /></Button>} /><TooltipContent>Refresh</TooltipContent></HoverTooltip>
 			</div>
 			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
@@ -535,7 +537,8 @@ function FileTree({ tab, tick, rows, select, isDir, redraw }: { tab: Tab; tick: 
 /** A folder's rows in the tree, read when it opens; `onLoad` redraws the tree around once they are read. */
 function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; depth: number; tick: number; onLoad: () => void; rows: Rows }) {
 	const state = treeOf(tab);
-	const read = useLoad(() => api.tree(tab.agent, tab.session, dir), [tab.key, dir, tick]);
+	const session = tab.viewSession;
+	const read = useLoad(() => api.tree(tab.agent, session, dir), [tab.key, session, dir, tick]);
 	useEffect(() => {
 		if (read.loading) return;
 		if (read.data) state.dirs.set(dir, read.data.entries), state.failed.delete(dir);
@@ -603,20 +606,23 @@ const LOCKED = {
 };
 
 /** A conversation's folder as the place of a file view. */
-const conversationFiles = (tab: Tab): FileSource => ({
-	edits: treeOf(tab).edits,
-	read: (file) => api.file(tab.agent, tab.session, file),
-	write: (file, text) => api.writeFile(tab.agent, tab.session, file, text),
-	media: (file) => media.workspace(tab.agent, file, tab.session),
-	where: { agent: tab.agent, session: tab.session },
-	root: tab.folder ?? tab.workspace,
-	download: (file) => downloadFromView(`/agents/${encodeURIComponent(tab.agent)}/view/download`, { session: tab.session, paths: [file] }, file.slice(file.lastIndexOf("/") + 1)),
-	share: async (file, anchor) => {
-		await shareWorkspacePaths(tab, [file], () => false, tab.folder ?? tab.workspace, anchor);
-	},
-	tick: tab.codeTick,
-	saved: () => (tab.codeTick++, tab.touch()),
-});
+const conversationFiles = (tab: Tab): FileSource => {
+	const session = tab.viewSession;
+	return {
+		edits: treeOf(tab).edits,
+		read: (file) => api.file(tab.agent, session, file),
+		write: (file, text) => api.writeFile(tab.agent, session, file, text),
+		media: (file) => media.workspace(tab.agent, file, session),
+		where: { agent: tab.agent, session },
+		root: tab.folder ?? tab.workspace,
+		download: (file) => downloadFromView(`${agentBasePath(tab.agent)}/view/download`, { session, paths: [file] }, file.slice(file.lastIndexOf("/") + 1)),
+		share: async (file, anchor) => {
+			await shareWorkspacePaths(tab, [file], () => false, tab.folder ?? tab.workspace, anchor);
+		},
+		tick: tab.codeTick,
+		saved: () => (tab.codeTick++, tab.touch()),
+	};
+};
 
 type MarkdownMode = "preview" | "edit";
 
@@ -807,8 +813,9 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 		return () => clearTimeout(id);
 	}, [query]);
 	const q = query.trim();
+	const session = tab.viewSession;
 	// What git says of the folder's files, for the color of their icons; nothing where it is no repository.
-	const git = useLoad(async () => file ? undefined : api.changes(tab.agent, tab.session).catch(() => undefined), [tab.key, tick, Boolean(file)]);
+	const git = useLoad(async () => file ? undefined : api.changes(tab.agent, session).catch(() => undefined), [tab.key, session, tick, Boolean(file)]);
 	const tone = useMemo(() => gitTones(git.data), [git.data]);
 	const coarse = useMediaQuery("(pointer: coarse)");
 	const root = tab.folder ?? tab.workspace;
@@ -896,7 +903,7 @@ function FileMatches({ tab, tick, query, rows, select }: { tab: Tab; tick: numbe
 	const { contents, selected } = treeOf(tab);
 	const found = useLoad(async () => {
 		// Names first. A file found both ways shows its matching line.
-		const [names, texts] = await Promise.all([api.find(tab.agent, tab.session, query), contents ? api.grep(tab.agent, tab.session, query) : undefined]);
+		const [names, texts] = await Promise.all([api.find(tab.agent, tab.viewSession, query), contents ? api.grep(tab.agent, tab.viewSession, query) : undefined]);
 		const matches = new Map(names.files.map((path) => [path, { path, line: 0, text: "" }]));
 		for (const t of texts?.files ?? []) matches.set(t.path, t);
 		return [...matches.values()];
@@ -994,7 +1001,9 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	useModel(tab);
 	useModel(store);
 	const [, redraw] = useState(0);
-	const view = store.codeView;
+	const isPeer = tab.kind === "peer-chat";
+	const rawView = store.codeView;
+	const view: CodeView = isPeer && (rawView === "design" || rawView === "running" || rawView === "board") ? "files" : rawView;
 	const setView = (v: CodeView) => store.setCodeView(v);
 	const range = changesRange(view, tab);
 	const strip = useFileTabStrip(view, true);
@@ -1005,6 +1014,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 	// In a window narrower than that there is no room beside the conversation: the panel is a stock sheet over it,
 	// from the right, and putting it away is closing the panel. The owner's choice (open or not) is the same either way.
 	const sheet = !useMediaQuery(ROOM);
+	const remoteHost = store.remote ?? (isPeer ? tab.peerName : undefined);
 	return (
 		<SideSheet
 			slot="code-panel"
@@ -1026,22 +1036,24 @@ export function CodePanel({ tab }: { tab: Tab }) {
 							<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
 							<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
 							{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
-							{store.remote ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
+							{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
 							<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
-							<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
-								Design
-								{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
-							</TabsTrigger>
+							{isPeer ? null : (
+								<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
+									Design
+									{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
+								</TabsTrigger>
+							)}
 							<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
 							{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
-							{tab.programs.length || view === "running" ? (
+							{!isPeer && (tab.programs.length || view === "running") ? (
 								<TabsTrigger value="running" data-view="running" data-count={tab.programs.length}>
 									Running
 									{tab.programs.length ? <Badge variant="secondary">{tab.programs.length}</Badge> : null}
 								</TabsTrigger>
 							) : null}
 							{/* Only while the conversation has a board, or the owner asked for the tab: most conversations have none. */}
-							{tab.boards.length || view === "board" ? (
+							{!isPeer && (tab.boards.length || view === "board") ? (
 								<TabsTrigger value="board" data-view="board" data-count={unsettled}>
 									Board
 									{unsettled ? <Badge variant="secondary">{unsettled}</Badge> : null}
@@ -1079,7 +1091,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 			) : view === "design" ? (
 				<DesignPanel key={panelKey(tab)} tab={tab} />
 			) : view === "terminal" ? (
-				store.remote ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No terminal here</EmptyTitle><EmptyDescription>The terminal is a shell on this computer, but this conversation works on {store.remote}. Open a terminal there with ssh.</EmptyDescription></EmptyHeader></Empty> : <TerminalView tab={tab} />
+				remoteHost ? <Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>No terminal here</EmptyTitle><EmptyDescription>The terminal is a shell on this computer, but this conversation works on {remoteHost}. Open a terminal there with ssh.</EmptyDescription></EmptyHeader></Empty> : <TerminalView tab={tab} />
 			) : (
 				<Running tab={tab} />
 			)}

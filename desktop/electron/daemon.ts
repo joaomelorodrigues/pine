@@ -42,11 +42,24 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 	}
 }
 
+const AGENT_PATH = String.raw`(?:\/peers\/proxy\/[^/]+)?\/agents\/[^/]+`;
+
 /** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
-export const MEDIA = [/^\/media\/tool\/[^/]+$/, /^\/tasks\/\d+\/images\/\d+$/, /^\/agents\/[^/]+\/image$/, /^\/agents\/[^/]+\/browser\/frame$/, /^\/agents\/[^/]+\/design\/asset$/, /^\/home\/media$/];
+export const MEDIA = [
+	/^\/media\/tool\/[^/]+$/,
+	/^\/tasks\/\d+\/images\/\d+$/,
+	new RegExp(`^${AGENT_PATH}\\/image$`),
+	new RegExp(`^${AGENT_PATH}\\/browser\\/frame$`),
+	new RegExp(`^${AGENT_PATH}\\/design\\/asset$`),
+	/^\/home\/media$/,
+];
 
 /** What the page may download as raw bytes or a ZIP archive from the daemon. Nothing else is downloaded this way. */
-export const DOWNLOAD = [/^\/agents\/[^/]+\/view\/download$/, /^\/agents\/[^/]+\/design\/export$/, /^\/home\/download$/];
+export const DOWNLOAD = [
+	new RegExp(`^${AGENT_PATH}\\/view\\/download$`),
+	new RegExp(`^${AGENT_PATH}\\/design\\/export$`),
+	/^\/home\/download$/,
+];
 
 /** Whether a path is an allowed daemon download endpoint (no traversal, query, or control characters). */
 export const isDownloadPath = (url: unknown): url is string =>

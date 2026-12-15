@@ -105,19 +105,23 @@ function AgentDetails({ tab }: { tab: Tab }) {
 	useModel(DISK);
 	useModel(LISTS);
 	const s = useModel(store);
-	const info = s.agent(tab.agent);
+	const isPeer = tab.kind === "peer-chat";
+	const info = s.sidebarAgent(tab.agent);
 	const id = tab.agent;
+	const remoteId = tab.peerAgent ?? tab.agent;
+	const peer = tab.peerName;
+	const session = tab.viewSession;
 	// Each list is asked for by itself, so that one that fails says so in its own part and the others still
 	// show; and again when a dialog or Settings changed one (LISTS).
 	const again = [tab.codeTick, LISTS.v];
 	// Read again when the agent may have written its files: what is typed here and not saved stays (`texts`).
 	const detail = useLoad(() => api.agentDetail(id), [id, ...again, s.diskTick]);
-	const sources = useLoad(() => api.agentSources(id, tab.session), [tab.key, ...again]);
-	const schedules = useLoad(() => api.schedules(), [id, ...again]);
-	const routes = useLoad(() => api.routes(), [id, ...again]);
-	const skills = useLoad(() => api.skills(), [id, ...again]);
-	const extensions = useLoad(() => api.extensions(), [id, ...again]);
-	const servers = useLoad(() => api.mcp(), [id, ...again]);
+	const sources = useLoad(() => api.agentSources(id, session), [tab.key, session, ...again]);
+	const schedules = useLoad(() => api.schedules(peer), [id, peer, ...again]);
+	const routes = useLoad(() => api.routes(peer), [id, peer, ...again]);
+	const skills = useLoad(() => api.skills(peer), [id, peer, ...again]);
+	const extensions = useLoad(() => api.extensions(peer), [id, peer, ...again]);
+	const servers = useLoad(() => api.mcp(peer), [id, peer, ...again]);
 	const [texts, setTexts, saved, refreshing] = usePendingEdits<string>(detail.data);
 	const [writing, setWriting] = useState(false);
 	const busy = writing || refreshing;
@@ -125,16 +129,18 @@ function AgentDetails({ tab }: { tab: Tab }) {
 	// What this conversation has: the agent's own, what is for all agents, and what is for this conversation alone.
 	const listens = (sources.data ?? []).filter((x) => x.local || x.agent || x.global);
 	const could = (sources.data ?? []).length - listens.length;
-	const timed = (schedules.data ?? []).filter((x) => x.scope === id || (x.scope === "global" && x.task));
-	const ruled = (routes.data ?? []).filter((r) => routeOf(r, id));
-	const knows = (skills.data ?? []).filter((x) => x.scope === "global" || (x.agent === id && (x.scope === "agent" || x.session === tab.session)));
-	const loads = (extensions.data ?? []).filter((x) => x.scope === "global" || x.agent === id);
-	const tools = (servers.data ?? []).filter((x) => x.enabled && x.agents.includes(id) && (!x.session || x.session === tab.session));
+	const timed = (schedules.data ?? []).filter((x) => x.scope === remoteId || (x.scope === "global" && x.task));
+	const ruled = (routes.data ?? []).filter((r) => routeOf(r, remoteId));
+	const knows = (skills.data ?? []).filter((x) => x.scope === "global" || (x.agent === remoteId && (x.scope === "agent" || x.session === session)));
+	const loads = (extensions.data ?? []).filter((x) => x.scope === "global" || x.agent === remoteId);
+	const tools = (servers.data ?? []).filter((x) => x.enabled && x.agents.includes(remoteId) && (!x.session || x.session === session));
 	const helpers = [...tab.children].reverse().slice(0, 8);
-	const bg = s.workingBackgrounds(id, tab.session);
+	const bg = isPeer ? [] : s.workingBackgrounds(id, tab.session);
 	const elsewhereSet = new Set<string>();
-	for (const [key, tasks] of s.busy) if (tasks.size && key.startsWith(`${id}:`) && key !== tab.key) elsewhereSet.add(key.slice(id.length + 1));
-	for (const key of s.backgrounds.keys()) if (key.startsWith(`${id}:`) && key !== tab.key && s.hasWorkingBackground(id, key.slice(id.length + 1))) elsewhereSet.add(key.slice(id.length + 1));
+	if (!isPeer) {
+		for (const [key, tasks] of s.busy) if (tasks.size && key.startsWith(`${id}:`) && key !== tab.key) elsewhereSet.add(key.slice(id.length + 1));
+		for (const key of s.backgrounds.keys()) if (key.startsWith(`${id}:`) && key !== tab.key && s.hasWorkingBackground(id, key.slice(id.length + 1))) elsewhereSet.add(key.slice(id.length + 1));
+	}
 	const elsewhere = [...elsewhereSet];
 	// What was typed into the agent's files and not saved yet. It is kept while the lists are asked again
 	// (after each turn), and dropped with the agent.
@@ -150,9 +156,9 @@ function AgentDetails({ tab }: { tab: Tab }) {
 		detail.reload();
 	};
 	// Where a part's things are kept: its part of the agent's page in Settings.
-	const manage = (part: string) => () => goTo({ section: "agents", agent: id, tab: part === "instructions" ? "instructions" : "capabilities", find: `[data-find="agent-${part}"]` });
+	const manage = (part: string) => (isPeer ? undefined : () => goTo({ section: "agents", agent: id, tab: part === "instructions" ? "instructions" : "capabilities", find: `[data-find="agent-${part}"]` }));
 	// Whom a thing is for, said only when it is not this agent as a whole.
-	const forWhom = (scope: string, session?: string) => (scope === "global" ? "all agents" : session && session !== "main" ? (session === tab.session ? "this conversation" : `in “${session}”`) : undefined);
+	const forWhom = (scope: string, sess?: string) => (scope === "global" ? "all agents" : sess && sess !== "main" ? (sess === session ? "this conversation" : `in “${sess}”`) : undefined);
 	return (
 		<ScrollArea className="flex min-h-0 min-w-0 flex-1 cursor-auto flex-col select-text *:data-[slot=scroll-area-viewport]:scroll-fade">
 			<ScrollContent className="flex flex-col gap-4 p-1.5 pb-4">
@@ -165,12 +171,14 @@ function AgentDetails({ tab }: { tab: Tab }) {
 							<ItemTitle>{id}</ItemTitle>
 							<ItemDescription>{info.description || "no description"}</ItemDescription>
 						</ItemContent>
-						<ItemActions>
-							<Button variant="outline" size="xs" onClick={() => s.openSettings("agents", id)}><SettingsIcon data-icon="inline-start" />Settings</Button>
-						</ItemActions>
+						{isPeer ? null : (
+							<ItemActions>
+								<Button variant="outline" size="xs" onClick={() => s.openSettings("agents", id)}><SettingsIcon data-icon="inline-start" />Settings</Button>
+							</ItemActions>
+						)}
 					</Item>
 					<div className={cn("flex flex-wrap gap-1.5", INSET)}>
-						<AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={{ model: () => void s.pickModel(tab), reasoning: () => void s.pickReasoning(tab), mode: () => void s.pickMode(tab) }} />
+						<AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={isPeer ? undefined : { model: () => void s.pickModel(tab), reasoning: () => void s.pickReasoning(tab), mode: () => void s.pickMode(tab) }} />
 					</div>
 				</header>
 

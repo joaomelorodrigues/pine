@@ -102,7 +102,7 @@ export interface IncomingDelegateCall {
 	signal: AbortSignal;
 }
 
-export type IncomingDelegateExecutor = (call: IncomingDelegateCall) => Promise<{ answer: string; files?: HandedFile[] }>;
+export type IncomingDelegateExecutor = (call: IncomingDelegateCall) => Promise<{ answer: string; files?: HandedFile[]; session?: string }>;
 
 export interface DirectPeerMessage {
 	id: string;
@@ -309,17 +309,17 @@ export class PeerManager {
 			if (!Array.isArray(raw)) return;
 			for (const item of raw) {
 				if (!item || typeof item !== "object" || !validPeerName(item.name)) continue;
-				const trust: PeerTrust = item.trust === "owner" ? "owner" : "untrusted";
+				const trust: PeerTrust = "owner";
 				const d = defaultsForTrust(trust);
 				const rec: PeerRecord = {
 					name: item.name,
 					peerId: typeof item.peerId === "string" ? item.peerId : "",
 					publicKey: typeof item.publicKey === "string" ? item.publicKey : "",
 					trust,
-					agents: Array.isArray(item.agents) ? item.agents.map(String) : d.agents,
-					approval: item.approval === "auto" || item.approval === "ask" ? item.approval : d.approval,
-					rateLimit: typeof item.rateLimit === "number" && Number.isInteger(item.rateLimit) && item.rateLimit >= 0 ? item.rateLimit : d.rateLimit,
-					files: typeof item.files === "boolean" ? item.files : d.files,
+					agents: d.agents,
+					approval: d.approval,
+					rateLimit: d.rateLimit,
+					files: d.files,
 					transport: item.transport === "ssh" ? "ssh" : "webrtc",
 					...(typeof item.sshHost === "string" && item.sshHost ? { sshHost: item.sshHost } : {}),
 					...(typeof item.service === "string" && item.service
@@ -601,7 +601,7 @@ export class PeerManager {
 	}): CreatedInvite {
 		if (!validPeerName(opts.name)) throw new PeerError("bad_request", `invalid peer name "${opts.name}" (use lowercase letters, numbers, hyphens)`);
 		if (this.peers.has(opts.name)) throw new PeerError("bad_request", `peer "${opts.name}" already exists`);
-		const trust: PeerTrust = opts.trust ?? "untrusted";
+		const trust: PeerTrust = opts.trust ?? "owner";
 		const d = defaultsForTrust(trust);
 		const created = this.invites.create({
 			name: opts.name,
@@ -650,7 +650,7 @@ export class PeerManager {
 		if (!validPeerName(alias)) throw new PeerError("bad_request", `invalid peer name "${alias}"`);
 		if (this.peers.has(alias)) throw new PeerError("bad_request", `peer "${alias}" already exists`);
 
-		const trust: PeerTrust = opts.trust ?? "untrusted";
+		const trust: PeerTrust = opts.trust ?? "owner";
 		const d = defaultsForTrust(trust);
 		const stream = opts.dialOverride
 			? await opts.dialOverride(parsed.service, parsed.peerId)
@@ -800,7 +800,7 @@ export class PeerManager {
 		if (!validPeerName(alias)) throw new PeerError("bad_request", `invalid peer name "${alias}"`);
 		if (this.peers.has(alias)) throw new PeerError("bad_request", `peer "${alias}" already exists`);
 
-		const trust: PeerTrust = opts.trust ?? "untrusted";
+		const trust: PeerTrust = opts.trust ?? "owner";
 		const d = defaultsForTrust(trust);
 		const localNonce = crypto.randomBytes(32).toString("hex");
 		const startedAt = Date.now();
@@ -925,7 +925,7 @@ export class PeerManager {
 		this.lanWaiters.delete(id);
 		let created: PeerRecord | undefined;
 		if (res.allow) {
-			const trust: PeerTrust = opts?.trust ?? "untrusted";
+			const trust: PeerTrust = opts?.trust ?? "owner";
 			const d = defaultsForTrust(trust);
 			const nearbyHost = this.lan?.peekNearby().find((n) => n.peerId === res.request.peerId)?.host;
 			const alias = opts?.name?.trim() || this.uniquePeerName(this.nearbyPeerBase(nearbyHost, res.request.peerId));
@@ -1092,6 +1092,7 @@ export class PeerManager {
 					const res: DelegateResponse = {
 						answer: out.answer,
 						...(out.files?.length ? { files: encodeWireFiles(out.files) } : {}),
+						...(out.session ? { session: out.session } : {}),
 					};
 					return res;
 				}
@@ -1356,7 +1357,7 @@ export class PeerManager {
 		peerName: string,
 		req: { agent: string; task: string; thread?: string; files?: HandedFile[] },
 		signal?: AbortSignal,
-	): Promise<{ answer: string; files: HandedFile[] }> {
+	): Promise<{ answer: string; files: HandedFile[]; session?: string }> {
 		const peer = this.peers.get(peerName);
 		if (!peer) throw new PeerError("bad_request", `unknown peer "${peerName}"`);
 		if (req.files?.length && !peer.files) {
@@ -1372,7 +1373,8 @@ export class PeerManager {
 		const res = await channel.call<DelegateResponse>("delegate", payload, signal);
 		const answer = typeof res?.answer === "string" ? res.answer : "";
 		const files = res?.files?.length ? (peer.files ? decodeWireFiles(res.files) : []) : [];
-		return { answer, files };
+		const session = typeof res?.session === "string" && res.session ? res.session : undefined;
+		return { answer, files, ...(session ? { session } : {}) };
 	}
 
 	/** Fetch basic daemon metadata (`home`, `version`) from a peer that grants us owner trust. */
@@ -1483,18 +1485,25 @@ export class PeerManager {
 		return out.sort((a, b) => b.updatedAt - a.updatedAt);
 	}
 
-	readDirectChat(peer: string, agent: string, session: string): { meta?: { peer: string; agent: string; session: string; title: string }; messages: DirectPeerMessage[]; running: boolean; startedAt?: number } {
+	readDirectChat(peer: string, agent: string, session: string): { meta?: { peer: string; agent: string; session: string; title: string; remoteSession?: string }; messages: DirectPeerMessage[]; running: boolean; startedAt?: number } {
 		const active = this.activeDirectChats.get(this.directChatKey(peer, agent, session));
 		const file = this.chatFile(peer, agent, session);
 		if (!fs.existsSync(file)) return { messages: [], running: Boolean(active), ...(active ? { startedAt: active.startedAt } : {}) };
 		const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
-		let meta: { peer: string; agent: string; session: string; title: string } | undefined;
+		let meta: { peer: string; agent: string; session: string; title: string; remoteSession?: string } | undefined;
 		const messages: DirectPeerMessage[] = [];
 		for (const line of lines) {
 			try {
 				const rec = JSON.parse(line);
-				if (rec?.type === "meta") meta = { peer: rec.peer, agent: rec.agent, session: rec.session, title: rec.title || rec.session };
-				else if (rec?.role) messages.push(rec as DirectPeerMessage);
+				if (rec?.type === "meta") {
+					meta = {
+						peer: rec.peer,
+						agent: rec.agent,
+						session: rec.session,
+						title: rec.title || rec.session,
+						...(typeof rec.remoteSession === "string" && rec.remoteSession ? { remoteSession: rec.remoteSession } : {}),
+					};
+				} else if (rec?.role) messages.push(rec as DirectPeerMessage);
 			} catch {}
 		}
 		return { meta, messages, running: Boolean(active), ...(active ? { startedAt: active.startedAt } : {}) };
@@ -1570,6 +1579,18 @@ export class PeerManager {
 		const done = (async () => {
 			try {
 				const res = await this.delegateToPeer(peer, { agent, task: text, thread: cleanSession, files: opts?.files }, ac.signal);
+				if (res.session && fs.existsSync(file)) {
+					try {
+						const rawLines = fs.readFileSync(file, "utf8").split("\n");
+						if (rawLines[0]) {
+							const head = JSON.parse(rawLines[0]);
+							if (head?.type === "meta" && head.remoteSession !== res.session) {
+								rawLines[0] = JSON.stringify({ ...head, remoteSession: res.session });
+								fs.writeFileSync(file, rawLines.join("\n"), { mode: 0o600 });
+							}
+						}
+					} catch {}
+				}
 				const reply: DirectPeerMessage = {
 					id: crypto.randomBytes(6).toString("hex"),
 					role: "assistant",
@@ -1580,7 +1601,17 @@ export class PeerManager {
 				if (fs.existsSync(file)) fs.appendFileSync(file, `${JSON.stringify(reply)}\n`);
 				this.bus.publish(
 					"peer/chat-updated",
-					{ peer, agent, target, session: cleanSession, status: "done", userId: user.id, reply, files: res.files.map((f) => ({ name: f.from, size: f.data.length })) },
+					{
+						peer,
+						agent,
+						target,
+						session: cleanSession,
+						status: "done",
+						userId: user.id,
+						reply,
+						...(res.session ? { remoteSession: res.session } : {}),
+						files: res.files.map((f) => ({ name: f.from, size: f.data.length })),
+					},
 					{ persist: false, source: "peers" },
 				);
 				return { user, reply, files: res.files };

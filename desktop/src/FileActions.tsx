@@ -7,7 +7,7 @@ import { useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent } fr
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { suggestedDownloadName } from "../electron/daemon.ts";
-import { api, type FileChange } from "./api.ts";
+import { agentBasePath, api, type FileChange } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { store, type Tab } from "./model.ts";
 import { canShareFiles, shareWorkspacePaths } from "./share.ts";
@@ -99,7 +99,9 @@ export interface FileHost {
 export function useFileActions(host: FileHost) {
 	const { tab, root, isDir, open, selected, select, changed } = host;
 	const [deleting, setDeleting] = useState<string[]>();
-	const local = store.local && !store.remote;
+	const isPeer = tab.kind === "peer-chat";
+	const session = tab.viewSession;
+	const local = store.local && !store.remote && !isPeer;
 	const canDownload = !local && typeof bridge.download === "function";
 	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
 	const abs = (p: string) => (p ? `${root}/${p}` : root!);
@@ -109,10 +111,10 @@ export function useFileActions(host: FileHost) {
 	const keptSaid = (kept: string[], what: string) => kept.length && store.flash(`${kept.join(", ")} ${kept.length === 1 ? "stays" : "stay"} where ${kept.length === 1 ? "it is" : "they are"}. The agent's own files can be edited but not ${what}.`, "warn", 6000);
 	/** Where a new name or a paste goes: into a folder, or beside a file; the top for nothing. */
 	const dirFor = (paths: string[]) => (paths.length === 1 ? (isDir(paths[0]) ? paths[0] : parentOf(paths[0])) : "");
-	const clipRoot = root && `${store.service.host ?? ""}\0${store.home ?? ""}\0${root}`;
+	const clipRoot = root && `${store.service.host ?? ""}\0${tab.peerName ?? ""}\0${store.home ?? ""}\0${root}`;
 	const canPaste = (paths: string[]) => Boolean(clip && clip.root === clipRoot && paths.length <= 1);
 	const change = async (c: FileChange) => {
-		const done = await store.attempt(() => api.changeFiles(tab.agent, tab.session, c));
+		const done = await store.attempt(() => api.changeFiles(tab.agent, session, c));
 		tab.codeTick++;
 		tab.touch();
 		return done;
@@ -163,7 +165,7 @@ export function useFileActions(host: FileHost) {
 				return;
 			case "download":
 				if (canDownload && paths.length) {
-					void downloadFromView(`/agents/${encodeURIComponent(tab.agent)}/view/download`, { session: tab.session, paths }, suggestedDownloadName(paths, isDir, root));
+					void downloadFromView(`${agentBasePath(tab.agent)}/view/download`, { session, paths }, suggestedDownloadName(paths, isDir, root));
 				}
 				return;
 			case "share":

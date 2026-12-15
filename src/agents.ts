@@ -7556,7 +7556,7 @@ export class AgentManager {
 	 * Enforces `peer.approval` ("ask" vs "auto"), `checked.trust` ("untrusted" -> `~u` sandbox),
 	 * sandboxed file handover via `placeFiles` (Rule 15), and collects any `give_files` returned.
 	 */
-	async runPeerDelegate(call: IncomingDelegateCall): Promise<{ answer: string; files?: HandedFile[] }> {
+	async runPeerDelegate(call: IncomingDelegateCall): Promise<{ answer: string; files?: HandedFile[]; session?: string }> {
 		const { peer, checked, signal } = call;
 		const targetAgent = this.cfg.agents[checked.agent];
 		if (!targetAgent) throw new PeerError("forbidden", `agent "${checked.agent}" is not available`);
@@ -7618,7 +7618,7 @@ export class AgentManager {
 			const res = await this.wait(task.id);
 			const outFiles = peer.files ? (this.peerOutgoingFiles.get(task.id) ?? []) : [];
 			if (res.status !== "done") throw new PeerError(res.status === "cancelled" ? "denied" : "internal", res.error ?? `task ended with status ${res.status}`);
-			return { answer: res.text || "(empty answer)", ...(outFiles.length ? { files: outFiles } : {}) };
+			return { answer: res.text || "(empty answer)", ...(outFiles.length ? { files: outFiles } : {}), session: baseKey };
 		} finally {
 			signal.removeEventListener("abort", onAbort);
 			this.peerOutgoingFiles.delete(task.id);

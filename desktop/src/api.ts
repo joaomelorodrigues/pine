@@ -1018,7 +1018,16 @@ export interface Status {
 
 // ---- the calls -----------------------------------------------------------------------------------
 
-const a = (agent: string) => `/agents/${e(agent)}`;
+/** Control API path prefix for an agent — routes `<agent>@<peer>` through the peer proxy. */
+export const agentBasePath = (agent: string) => {
+	const at = agent.indexOf("@");
+	if (at > 0 && at < agent.length - 1) {
+		return `/peers/proxy/${e(agent.slice(at + 1))}/agents/${e(agent.slice(0, at))}`;
+	}
+	return `/agents/${e(agent)}`;
+};
+const a = agentBasePath;
+const peerRoot = (peer?: string) => (peer ? `/peers/proxy/${e(peer)}` : "");
 const s = (session: string) => `?session=${e(session)}`;
 
 // ---- pine's manual (src/manual.ts: chapters, lookUp) --------------------------------------------------
@@ -1354,10 +1363,10 @@ export const api = {
 	unsubscribe: (agent: string, source: string, session?: string) => post<{ unsubscribed: boolean; sessions: string[] }>(`${a(agent)}/unsubscribe`, { source, session }),
 	subscribeAll: (source: string, details: Record<string, unknown> = {}) => post<any>("/subscribe", { source, ...details }),
 	unsubscribeAll: (source: string) => post<{ unsubscribed: boolean }>("/unsubscribe", { source }),
-	schedules: () => get<Schedule[]>("/schedules"),
+	schedules: (peer?: string) => get<Schedule[]>(`${peerRoot(peer)}/schedules`),
 	addSchedule: (body: { name: string; task: string; cron?: string; every?: string; at?: string; start?: boolean; agent?: string; session?: string; replace?: string }) => post<Schedule>("/schedules", body),
 	removeSchedule: (name: string, agent?: string) => post<{ removed: boolean }>("/schedules/remove", { name, agent }),
-	routes: () => get<Route[]>("/routes"),
+	routes: (peer?: string) => get<Route[]>(`${peerRoot(peer)}/routes`),
 	addRoute: (body: Record<string, string | undefined>) => post<{ name: string; lines: string[]; wider?: string }>("/routes", body),
 	removeRoute: (name: string) => post<{ removed: boolean }>("/routes/remove", { name }),
 
@@ -1397,20 +1406,20 @@ export const api = {
 	eraseAgent: (agent: string, keepFiles: boolean) => post<{ kept?: string; problem?: string }>(`${a(agent)}/erase`, { agent, keepFiles }),
 	shared: () => get<Array<{ name: string; about: string; text: string }>>("/shared"),
 	setShared: (name: string, text: string) => post<{ ok: boolean }>("/shared", { name, text }),
-	extensions: () => get<Extension[]>("/extensions"),
+	extensions: (peer?: string) => get<Extension[]>(`${peerRoot(peer)}/extensions`),
 	piExtensions: () => get<PiExtension[]>("/extensions/pi"),
 	proposeExtension: (source: string) => post<ExtensionProposal>("/extensions/propose", { source }),
 	installExtension: (body: { source: string; agent?: string; scripts?: boolean }) => post<Extension>("/extensions", body),
 	removeExtension: (source: string, agent?: string) => post<{ removed: boolean }>("/extensions/remove", { source, agent }),
 	updateExtension: (source: string, agent?: string, check?: boolean) => post<{ from: string | null; to: string | null; source: string | null; updated: boolean }>("/extensions/update", { source, agent, check }),
-	skills: () => get<Skill[]>("/skills"),
+	skills: (peer?: string) => get<Skill[]>(`${peerRoot(peer)}/skills`),
 	addSkill: (body: { name: string; description: string; instructions: string; agent?: string }) => post<{ name: string; dir: string; replaced: boolean }>("/skills", body),
 	removeSkill: (name: string, agent?: string, session?: string) => post<{ removed: boolean }>("/skills/remove", { name, agent, session }),
 	/** The skill folders agents keep themselves. An older pine has no such call. */
 	skillFolders: () => get<SkillFolder[]>("/skills/folders"),
 	addSkillFolder: (agent: string, folder: string) => post<{ agent: string; dir: string; skills: string[]; unread: number }>("/skills/folder", { agent, folder }),
 	removeSkillFolder: (agent: string, folder: string) => post<{ removed: boolean; skills: string[] }>("/skills/folder/remove", { agent, folder }),
-	mcp: () => get<McpServer[]>("/mcp"),
+	mcp: (peer?: string) => get<McpServer[]>(`${peerRoot(peer)}/mcp`),
 	mcpStates: () => get<Record<string, string>>("/mcp/states"),
 	addMcp: (name: string, server: Record<string, unknown>, agent?: string) => post<{ ok: boolean }>("/mcp", { name, server, agent }),
 	updateMcp: (name: string, patch: { approve?: "never" | "tainted" | "always"; taints?: boolean; allowTools?: string[] }, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, update: true, ...patch }),
@@ -1463,7 +1472,7 @@ export const api = {
 	peersCancelNearby: (peerId: string) => post<{ cancelled: boolean }>("/peers/nearby/cancel", { peerId }),
 	peersAnswerNearby: (id: string, allow: boolean, opts?: { name?: string; trust?: PeerTrust; agents?: string[] }) => post<{ ok: boolean; peer?: PeerSummary; pausedUntil?: number }>("/peers/nearby/answer", { id, allow, ...opts }),
 	peersChats: () => get<{ chats: DirectPeerChatSummary[] }>("/peers/chats"),
-	peersChat: (peer: string, agent: string, session: string) => get<{ meta?: { peer: string; agent: string; session: string; title: string }; messages: DirectPeerMessage[]; running?: boolean; startedAt?: number }>(`/peers/chat?peer=${e(peer)}&agent=${e(agent)}&session=${e(session)}`),
+	peersChat: (peer: string, agent: string, session: string) => get<{ meta?: { peer: string; agent: string; session: string; title: string; remoteSession?: string }; messages: DirectPeerMessage[]; running?: boolean; startedAt?: number }>(`/peers/chat?peer=${e(peer)}&agent=${e(agent)}&session=${e(session)}`),
 	peersSendChat: (body: { peer: string; agent: string; session?: string; text: string; title?: string; attachments?: Array<{ name: string; data: string }>; wait?: boolean }) => post<{ session?: string; user: DirectPeerMessage; status?: "running"; reply?: DirectPeerMessage; files?: Array<{ name: string; size: number }> }>("/peers/chat", body),
 	peersCancelChat: (peer: string, agent: string, session: string) => post<{ cancelled: boolean }>("/peers/chat/cancel", { peer, agent, session }),
 	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),

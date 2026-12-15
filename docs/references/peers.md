@@ -1,31 +1,30 @@
 # Pine-to-Pine peers
 
-Connect two or more pine instances — your own machines on the LAN, a remote server over SSH, or
-someone else's pine over the internet — so you can chat directly with remote agents and let local
-agents delegate tasks across pines.
+Connect your own pine machines — on the LAN, over SSH, or over the internet — so you can switch
+between them, chat with remote agents, inspect their workspace in the code panel, and let local
+agents delegate tasks across machines.
 
-Every paired pine uses one unified peer record with the same permission sheet. There is no separate
-"machine" vs "person" mode: you tune `trust`, exposed `agents`, `approval`, `rateLimit`, and `files`
-per peer.
+Every paired computer belongs to you with full access: all agents, automatic approval, unlimited
+requests, and file transfers enabled. There is no guest mode or per-peer permission sheet to
+configure.
 
 ## Pairing a peer
 
-Pairing, updating permissions, and revoking peers are owner-only actions via **Settings > Pair**,
+Pairing, renaming, and unpairing computers are owner-only actions via **Settings > Pair**,
 `pine peer`, or the control API. No agent has a tool to add, change, or remove peers.
 
-| Method | How it works | Default permissions |
-|---|---|---|
-| Single-use invite link | Host creates a 10-minute `pine://peer#<service>.<peerId>.<secret>` link/QR (secret stays in the URL fragment, consumed on first use). Joining pine pastes the link and connects over WebRTC P2P via the meeting relay. | `trust: "untrusted"` by default (`Someone else`), or `trust: "owner"` (`My computer`) when explicitly chosen |
-| Nearby (Bonjour LAN) | Enable **Visible on this network** (`peers.visible: true`). Pines advertise `_pine-peer._tcp` as `Pine <shortId>` only (no hostname, username, or agent list). Both sides compare a 4-digit SAS code; confirmation buttons stay inert for 1 s, and 3 refusals pause LAN pairing for 10 min. | Owner picks **My computer** (`owner`) or **Someone else** (`untrusted`) on confirmation |
-| Direct SSH | `pine peer add <name> --ssh <host>` (or **Pair > Computer > Connect over SSH** in **Settings > Pair**). Adding an SSH computer in the app saves it for switching and pairs it as an `owner` peer over `ssh <host> pine peer stdio`. | `trust: "owner"`, `agents: ["*"]`, `approval: "auto"`, `rateLimit: 0`, `files: true` |
+| Method | How it works |
+|---|---|
+| Single-use invite link | Host creates a 10-minute `pine://peer#<service>.<peerId>.<secret>` link/QR (secret stays in the URL fragment, consumed on first use). Joining pine pastes the link and connects over WebRTC P2P via the meeting relay. |
+| Nearby (Bonjour LAN) | Enable **Visible on this network** (`peers.visible: true`). Pines advertise `_pine-peer._tcp` as `Pine <shortId>` only (no hostname, username, or agent list). Both sides compare a 4-digit SAS code; the Allow button stays inert for 1 s, and 3 refusals pause LAN pairing for 10 min. |
+| Direct SSH | `pine peer add <name> --ssh <host>` (or **Pair > Computer** in **Settings > Pair**). Adding an SSH computer in the app saves it for switching and pairs it over `ssh <host> pine peer stdio`. |
 
 ## Switching to a paired computer
 
-Any computer paired with `trust: "owner"` (**My computer**) can be switched to directly in the Pine
-desktop app (via **Switch** in **Settings > Pair**, the sidebar machine switcher, or the command
-palette) without requiring SSH. The local daemon proxies authenticated Control API calls and
-`/events/stream` SSE events over the mutual-Ed25519 `PeerChannel` (`/peers/proxy/<name>/...`).
-Peers with `trust: "untrusted"` are strictly rejected (`403 forbidden`) from the Control API proxy.
+Any paired computer can be switched to directly in the Pine desktop app (via the sidebar machine
+switcher or the command palette) without requiring SSH. The local daemon proxies authenticated
+Control API calls and `/events/stream` SSE events over the mutual-Ed25519 `PeerChannel`
+(`/peers/proxy/<name>/...`).
 
 ## Peer settings (`pine.json` & `data/peers/peers.json`)
 
@@ -65,10 +64,12 @@ Call `delegate` with `<agent>@<peer>`, e.g. `delegate(agent: "dev@mm", task: "..
 ## Direct chat from the Pine app
 
 Pick any remote `<agent>@<peer>` from the **Peers** group in the sidebar or new-chat **AgentPicker**.
-Direct peer chats send messages straight to the remote peer (`POST /peers/chat`) without invoking a
-local model, support file attachments when `files: true`, and appear alongside your normal
-conversations in the sidebar. Transcripts are saved under `data/peers/chats/` and pruned after
-`cleanup.conversationDays`.
+Direct peer chats send messages straight to the remote peer (`POST /peers/chat` with `wait: false`,
+streaming replies on `peer/chat-updated`) without invoking a local model, support file attachments,
+and appear alongside your normal conversations in the sidebar. The code panel reflects the remote
+agent's workspace (Files, Changes, Browser, and Agent details) over `/peers/proxy/<peer>/...`, while
+keeping the local folder/worktree picker disabled. Transcripts are saved under `data/peers/chats/`
+and pruned after `cleanup.conversationDays`.
 
 ## CLI (`pine peer`)
 

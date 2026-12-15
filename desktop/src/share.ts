@@ -11,7 +11,7 @@ import {
 } from "../electron/share.ts";
 
 export { MAX_SHARE_FILES };
-import { api } from "./api.ts";
+import { agentBasePath, api } from "./api.ts";
 import { bridge, MEDIA_BASE, type OutgoingShare, type ShareAnchor, type ShareOutcome } from "./bridge.ts";
 import { mediaPathOf } from "./image-copy.ts";
 import { store, type Tab } from "./model.ts";
@@ -181,7 +181,7 @@ export async function shareWorkspacePaths(
 	anchor?: ShareAnchor,
 ): Promise<ShareOutcome | undefined> {
 	if (!canShareFiles() || !paths.length) return undefined;
-	if (canShareLocalPath() && root) {
+	if (canShareLocalPath() && root && tab.kind !== "peer-chat") {
 		const filePaths = paths.map((p) => (p ? `${root}/${p}` : root));
 		return runShare({ filePaths, ...(anchor ? { anchor } : {}) });
 	}
@@ -189,8 +189,8 @@ export async function shareWorkspacePaths(
 	return runShare({
 		title: name,
 		download: {
-			url: `/agents/${encodeURIComponent(tab.agent)}/view/download`,
-			body: { session: tab.session, paths },
+			url: `${agentBasePath(tab.agent)}/view/download`,
+			body: { session: tab.viewSession, paths },
 			name,
 			mime: mimeFromFileName(name),
 		},
