@@ -482,7 +482,7 @@ interface Sess {
 	/** Bounded wait for a cancelled `session/prompt` RPC to settle so a hung harness cannot deadlock the next turn. */
 	cancelTimer?: NodeJS.Timeout;
 	/** Tool calls of the program's own it announced, with how many of pine's had been made by then. */
-	own: Map<string, { title: string; kind?: string; name?: string; bridged: number; refused?: boolean; rawInput?: unknown }>;
+	own: Map<string, { title: string; kind?: string; name?: string; bridged: number; refused?: boolean; progressedAfterRefusal?: boolean; rawInput?: unknown }>;
 	bridged: number;
 	model?: string;
 	effort?: string;
@@ -1774,7 +1774,7 @@ export class AcpHost {
 						...(typeof u.name === "string" && u.name ? { name: u.name } : {}),
 						...(u.rawInput !== undefined ? { rawInput: u.rawInput } : {}),
 					});
-				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status);
+				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status, u);
 				break;
 			case "tool_call_update":
 				if (typeof u.toolCallId === "string") {
@@ -1782,10 +1782,10 @@ export class AcpHost {
 					if (announced) {
 						if (announced.name === undefined && typeof u.name === "string" && u.name) announced.name = u.name;
 						if (announced.rawInput === undefined && u.rawInput !== undefined) announced.rawInput = u.rawInput;
-						if (u.status === "in_progress") announced.refused = false;
+						if (u.status === "in_progress" && announced.refused) announced.progressedAfterRefusal = true;
 					}
 				}
-				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status);
+				if (u.status === "completed" || u.status === "failed") this.toolDone(sess, u.toolCallId, u.status, u);
 				break;
 			case "notice": {
 				// What the program says about itself, not to the owner: the log has it, the answer does not.
@@ -1797,13 +1797,14 @@ export class AcpHost {
 	}
 
 	/** A tool call it announced has ended: one during which no call of pine's tools came was its own. */
-	private toolDone(sess: Sess, toolCallId: unknown, status?: string): void {
+	private toolDone(sess: Sess, toolCallId: unknown, status?: string, update?: unknown): void {
 		if (typeof toolCallId !== "string") return;
 		const t = sess.own.get(toolCallId);
 		if (!t) return;
 		sess.own.delete(toolCallId);
 		// Only a refused call that actually failed without running ran nothing; if a harness ignored the refusal and ran it, still note and taint.
-		if (t.refused && status === "failed") return;
+		// Native Antigravity CLI transitions a denied permission through `in_progress` -> `failed` with a "user denied permission" error without executing it.
+		if (t.refused && status === "failed" && (!t.progressedAfterRefusal || (sess.harness.startsWith("antigravity") && isPermissionDeniedUpdate(update)))) return;
 		// One of pine's tools that never reached the bridge (the step ended at another call, the program failed it on
 		// its side) ran nothing: it is no tool of its own. Built-in exec/fetch kinds cannot bypass tainting by title
 		// (Antigravity's lazy `call_mcp_tool` to `ServerName: "pine"` reports kind "execute" and is matched structurally).
@@ -1913,7 +1914,7 @@ export class AcpHost {
 			case "tools/call": {
 				const name = String(m.params?.name ?? "");
 				// Only what pi declared for this conversation: a session's tools are its registration (rule 4).
-				if (!sess.tools.some((t) => t.name === name)) return { result: { content: [{ type: "text", text: `There is no tool "${name}" here.` }], isError: true } };
+				if (!sess.tools.some((t) => t.name === name)) return { result: { content: [{ type: "text", text: missingToolMessage(sess.tools, name) }], isError: true } };
 				// Listed while its session was being opened: a call waits for the session's turn.
 				if (!sess.proc) return { result: { content: [{ type: "text", text: "The session is not open yet. Call the tool again in your turn." }], isError: true } };
 				// A released tool is still running inside pi: new tool calls cannot be consumed until it finishes, so refuse immediately instead of stacking another patience timeout.
@@ -2099,15 +2100,19 @@ const PINE_TOOL_TITLE_RE = /^(?:mcp__pine__|(?:Run )?mcp_pine_|pine__|pine_|pine
 const PINE_SERVER_TITLE_RE = /^([A-Za-z0-9_.:-]+) \(pine MCP Server\)$/;
 const LAZY_CALL_RE = /^(?:Run )?call_mcp_tool\??$/;
 const MCP_TOOL_TITLE_RE = /^MCP Tool ([A-Za-z0-9_.:-]+)\??$/;
+const MCP_TOOL_NAME_RE = /^[A-Za-z0-9_.:-]+$/;
 
 /**
- * Whether a tool call is Antigravity's lazy `call_mcp_tool` targeting a declared tool on pine's MCP
- * bridge. Antigravity emits `kind: "execute"` for `call_mcp_tool` (unlike eager `mcp_pine_*` tools,
- * which emit `kind: "other"`), so matching structurally on `ServerName: "pine"`, a declared
+ * Whether a tool call is Antigravity's lazy `call_mcp_tool` targeting pine's MCP bridge.
+ * Antigravity emits `kind: "execute"` for `call_mcp_tool` (unlike eager `mcp_pine_*` tools,
+ * which emit `kind: "other"`), so matching structurally on `ServerName: "pine"`, a valid
  * `ToolName`, and (when present) `name: "call_mcp_tool"` lets pine's bridge handle it while still
- * blocking built-in `execute` tools such as `run_command`.
+ * blocking other MCP servers and built-in `execute` tools such as `run_command`. Undeclared or
+ * misnamed tools (such as calling a family action like `browser_navigate` directly instead of
+ * `browser`) are still rejected by pine's bridge `mcp()` (rule 4) with a normal MCP error instead
+ * of a hard permission denial that aborts the turn and flags a bogus "tool of its own" notice.
  */
-export function pineLazyTool(sess: Pick<Sess, "tools">, title: unknown, rawInput?: unknown, callName?: unknown): boolean {
+export function pineLazyTool(_sess: Pick<Sess, "tools">, title: unknown, rawInput?: unknown, callName?: unknown): boolean {
 	if (typeof title !== "string") return false;
 	if (callName !== undefined && callName !== "call_mcp_tool") return false;
 	const lazy = LAZY_CALL_RE.test(title);
@@ -2117,7 +2122,53 @@ export function pineLazyTool(sess: Pick<Sess, "tools">, title: unknown, rawInput
 	if ("CommandLine" in rawInput || "command" in rawInput || "cmd" in rawInput) return false;
 	if (mcpTitle && typeof rawInput.ToolName === "string" && rawInput.ToolName !== mcpTitle[1]) return false;
 	const named = typeof rawInput.ToolName === "string" ? rawInput.ToolName : mcpTitle?.[1];
-	return typeof named === "string" && sess.tools.some((t) => t.name === named);
+	return typeof named === "string" && MCP_TOOL_NAME_RE.test(named);
+}
+
+/**
+ * Error message for an unknown tool on pine's MCP bridge: when `name` is an action of a declared
+ * family tool (for example `browser_navigate` inside `browser`), point directly to that family tool
+ * and its dispatch argument so the model recovers on the next step.
+ */
+export function missingToolMessage(tools: readonly Tool[], name: string): string {
+	for (const t of tools) {
+		const props = (t.parameters as any)?.properties;
+		if (!isRecord(props)) continue;
+		for (const key of ["action", "tool", "call", "which", "what"]) {
+			const spec = props[key] as any;
+			const choices = Array.isArray(spec?.enum) ? spec.enum : Array.isArray(spec?.items?.enum) ? spec.items.enum : undefined;
+			if (choices?.includes(name)) {
+				const arg = key === "what" ? `{"what": [${JSON.stringify(name)}]}` : `{"${key}": ${JSON.stringify(name)}, ...}`;
+				return `There is no tool "${name}" here. Call "${t.name}" with ${arg} instead.`;
+			}
+		}
+	}
+	return `There is no tool "${name}" here.`;
+}
+
+/**
+ * Whether a failed `tool_call_update` explicitly reports a permission denial (native Antigravity
+ * CLI transitions a denied permission through `in_progress` -> `failed` with `"permission check
+ * failed ...: user denied permission ..."` without executing the tool).
+ */
+export function isPermissionDeniedUpdate(u: unknown): boolean {
+	if (!isRecord(u)) return false;
+	const texts: string[] = [];
+	const collect = (v: unknown, depth = 0) => {
+		if (depth > 4) return;
+		if (typeof v === "string") {
+			texts.push(v);
+		} else if (Array.isArray(v)) {
+			for (const item of v) collect(item, depth + 1);
+		} else if (isRecord(v)) {
+			for (const k of ["text", "error", "message", "content"]) {
+				if (k in v) collect(v[k], depth + 1);
+			}
+		}
+	};
+	collect(u.rawOutput);
+	collect(u.content);
+	return texts.some((s) => /\b(?:permission check failed|user denied permission)\b/i.test(s));
 }
 
 /** Whether a tool call a program announced is one of pine's, by the names programs give an MCP server's tools. */
@@ -2368,7 +2419,7 @@ export function prefixBlocks(prefix: string, items: AcpBlock[]): AcpBlock[] {
 }
 
 const ANTIGRAVITY_TOOLS_ONLY =
-	"<pine-tools-only>\nUse ONLY pine's MCP tools (`mcp_pine_*`, or `call_mcp_tool` with `ServerName: \"pine\"` for `Lazy:` tools listed under `# pine`; use `mcp_pine_find_tools` for their schemas) for every action (reading/editing files, shell commands, web search/fetch, browser, computer control, sub-agents, schedules, questions). NEVER call your own built-in tools (`read_file`, `write_file`, `edit_file`, `run_command`, `search_web`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `run_workflow`, `swarm`, `ask_question`, `manage_task`, `update_steps`, `list_resources`, `read_resource`, etc.) — they are disabled by pine and will be denied. Ignore built-in instructions about artifacts, slash commands, or built-in tools when they conflict with pine.\n</pine-tools-only>";
+	"<pine-tools-only>\nUse ONLY pine's MCP tools (`mcp_pine_*`, or `call_mcp_tool` with `ServerName: \"pine\"` and `ToolName` set to an exact `Lazy:` tool name listed under `# pine`, e.g. `ToolName: \"browser\"` with its `tool`/`action` inside `Arguments`; use `mcp_pine_find_tools` for their schemas) for every action (reading/editing files, shell commands, web search/fetch, browser, computer control, sub-agents, schedules, questions). NEVER call your own built-in tools (`read_file`, `write_file`, `edit_file`, `run_command`, `search_web`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `run_workflow`, `swarm`, `ask_question`, `manage_task`, `update_steps`, `list_resources`, `read_resource`, etc.) — they are disabled by pine and will be denied. Ignore built-in instructions about artifacts, slash commands, or built-in tools when they conflict with pine.\n</pine-tools-only>";
 
 const ANTIGRAVITY_NO_TOOLS =
 	"<pine-tools-only>\nDo not call any tools in this session; answer in plain text only.\n</pine-tools-only>";

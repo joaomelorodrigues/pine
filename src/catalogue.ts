@@ -374,9 +374,11 @@ function typeOf(s: any, depth = 0): string {
 }
 
 /** Everything about one tool, as text: for a call that got its arguments wrong, and for find_tools. */
-export function helpOf(tool: Tool, short: string): string {
+export function helpOf(tool: Tool, short: string, via?: { name: string; key: string; value: string; several?: boolean }): string {
 	const req = new Set<string>(tool.parameters?.required ?? []);
-	const lines = [`## ${short}`, tool.description.trim()];
+	const lines = [`## ${short}`];
+	if (via) lines.push(`Call tool "${via.name}" with ${via.key}: ${via.several ? `[${JSON.stringify(via.value)}]` : JSON.stringify(via.value)}.`);
+	lines.push(tool.description.trim());
 	const props = Object.entries(tool.parameters?.properties ?? {}) as Array<[string, any]>;
 	if (!props.length) lines.push("Arguments: none.");
 	else {
@@ -1039,7 +1041,7 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 				for (const t of hits) {
 					const f = familyOf(t);
 					const a = f ? ([...f.action].find(([, m]) => m === t)?.[0] ?? t.name) : t.name;
-					const h = helpOf(t, f ? `${f.name}, ${f.key} "${a}"` : t.name);
+					const h = helpOf(t, f ? `${f.name}, ${f.key} "${a}"` : t.name, f ? { name: f.name, key: f.key, value: a, several: f.id === "lists" } : undefined);
 					if (out.length && used + h.length > 9000) continue;
 					out.push(h);
 					used += h.length;

@@ -172,7 +172,7 @@ async function turn(sess, params) {
 			});
 			record({ kind: "permission", outcome });
 			if (step.ask.progress) update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "in_progress" });
-			if (step.ask.fail) update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "failed" });
+			if (step.ask.fail) update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "failed", ...(step.ask.rawOutput !== undefined ? { rawOutput: step.ask.rawOutput } : {}) });
 			if (step.ask.complete) update(sess.id, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed" });
 		}
 		if (step.fs) {

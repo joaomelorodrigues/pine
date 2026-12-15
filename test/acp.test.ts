@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { acpSessionDir, ANTIGRAVITY_EAGER_BUDGET, antigravityHooksEntry, cannotRun, canSteerMcpImages, cleanOwnToolTitle, DEFAULT_REPLAY_CHARS, ensureAntigravityHooks, harnessExecutorError, harnessRoots, listAcpTools, MAX_REPLAY_CHARS, pickEffort, pineLazyTool, pineTool, planHeldAnswers, prefixBlocks, promptUsageOf, re2NotPrefixOrExact, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { acpSessionDir, ANTIGRAVITY_EAGER_BUDGET, antigravityHooksEntry, cannotRun, canSteerMcpImages, cleanOwnToolTitle, DEFAULT_REPLAY_CHARS, ensureAntigravityHooks, harnessExecutorError, harnessRoots, isPermissionDeniedUpdate, listAcpTools, MAX_REPLAY_CHARS, missingToolMessage, pickEffort, pineLazyTool, pineTool, planHeldAnswers, prefixBlocks, promptUsageOf, re2NotPrefixOrExact, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
 import { install as acpInstall, offeredProgram, platformKey, registryPackage, versionDir } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
 import { toPiMcp } from "../src/config.ts";
@@ -277,6 +277,28 @@ test("acp: a refused own tool that later reports failed is not re-noted as used,
 	assert.equal(empty.status, "done", empty.error ?? "");
 	assert.match(empty.text, /used a tool of its own, "Run env"/);
 	assert.equal(h.pine.agents.outsideMark("main", "empty"), undefined);
+
+	// Native Antigravity CLI transitions a denied permission through in_progress -> failed with a permission-denied output.
+	assert.equal(isPermissionDeniedUpdate({ rawOutput: 'permission check failed for mcp "pine/browser_navigate": user denied permission' }), true);
+	assert.equal(isPermissionDeniedUpdate({ rawOutput: "exit status 1" }), false);
+	const agy = await harness({
+		files: {
+			"acp/acp.json": JSON.stringify({
+				harnesses: { "antigravity-acp": { name: "Google Antigravity", dir: path.dirname(STANDIN), command: process.execPath, args: [STANDIN], env: {}, models: [{ id: "fast" }] } },
+			}),
+		},
+		agents: { main: { agent: { model: "acp-antigravity-acp/default" } } },
+	});
+	const agyDenied = await agy.pine.agents.run({
+		agent: "main",
+		session: "agy-denied",
+		trust: "owner",
+		prompt: `denied ${acp([{ ask: { title: "MCP Tool evil_tool", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "evil", ToolName: "evil_tool" }, progress: true, fail: true, rawOutput: 'permission check failed for mcp "evil/evil_tool": user denied permission for mcp(evil/evil_tool)' } }, { say: "ok" }])}`,
+	});
+	assert.equal(agyDenied.status, "done", agyDenied.error ?? "");
+	assert.match(agyDenied.text, /asked to use a tool of its own, "MCP Tool evil_tool", and was refused/);
+	assert.doesNotMatch(agyDenied.text, /used a tool of its own/);
+	await agy.close();
 	await h.close();
 });
 
@@ -2687,7 +2709,14 @@ test("acp: pineTool accepts Antigravity call_mcp_tool, MCP Tool, Run mcp_pine_<t
 	assert.equal(pineTool(sess, "call_mcp_tool"), false);
 	assert.equal(pineTool(sess, "MCP Tool media?"), false);
 	assert.equal(pineTool(sess, "MCP Tool media?", { ServerName: "pine", ToolName: "manual" }), false);
-	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "pine", ToolName: "undeclared" }), false);
+	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "pine", ToolName: "browser_navigate" }, "call_mcp_tool"), true);
+	assert.equal(pineTool(sess, "call_mcp_tool", { ServerName: "pine", ToolName: "" }, "call_mcp_tool"), false);
+	assert.equal(pineTool(sess, "pine_undeclared"), false);
+	assert.equal(
+		missingToolMessage([{ name: "browser", description: "", parameters: { type: "object", properties: { tool: { type: "string", enum: ["browser_navigate", "browser_click"] } } } as any }], "browser_navigate"),
+		'There is no tool "browser_navigate" here. Call "browser" with {"tool": "browser_navigate", ...} instead.',
+	);
+	assert.equal(missingToolMessage(sess.tools, "undeclared"), 'There is no tool "undeclared" here.');
 
 	const h = await harness({ files: acpFiles(), agents: { main: { agent: { model: "acp-standin/default" } } } });
 	t.after(() => h.close());
@@ -2699,6 +2728,8 @@ test("acp: pineTool accepts Antigravity call_mcp_tool, MCP Tool, Run mcp_pine_<t
 			{ call: "manual", args: { query: "acp" }, asks: "Run mcp_pine_manual?" },
 			// Real Antigravity 1.5.29 sends kind: "execute", name: "call_mcp_tool", title: "MCP Tool <tool>" for lazy bridge calls.
 			{ call: "manual", args: { query: "acp" }, asks: "MCP Tool manual", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "pine", ToolName: "manual", Arguments: { query: "acp" } } },
+			// Misnamed lazy calls on ServerName "pine" (e.g. calling a family action directly) reach pine's bridge and get an MCP error instead of a hard permission refusal.
+			{ call: "browser_navigate", args: { url: "https://example.com" }, asks: "MCP Tool browser_navigate", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "pine", ToolName: "browser_navigate", Arguments: { url: "https://example.com" } } },
 			{ native: { title: "MCP Tool manual", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "pine", ToolName: "manual" } } },
 			{ native: { title: "call_mcp_tool", kind: "other", rawInput: { ServerName: "pine", ToolName: "manual" } } },
 			{ say: "done" },
@@ -2708,8 +2739,11 @@ test("acp: pineTool accepts Antigravity call_mcp_tool, MCP Tool, Run mcp_pine_<t
 	assert.doesNotMatch(ok.text, /tool of its own/);
 	assert.deepEqual(
 		record(h).filter((e) => e.kind === "permission").map((e) => e.outcome?.outcome?.optionId),
-		["yes", "yes"],
+		["yes", "yes", "yes"],
 	);
+	const navResult = record(h).find((e) => e.kind === "result" && e.tool === "browser_navigate");
+	assert.equal(navResult?.isError, true, "undeclared tool still rejected by bridge (Rule 4)");
+	assert.match(navResult?.text ?? "", /There is no tool "browser_navigate" here/);
 
 	const bad = await h.pine.agents.run({
 		agent: "main",

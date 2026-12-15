@@ -140,19 +140,24 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
 - It asks `session/request_permission` before calling a tool of an MCP server, titled `<server>_<tool>`
   (`pine_manual`), `Run mcp_<server>_<tool>?` (`Run mcp_pine_manual?`), or for lazy tools `call_mcp_tool` /
   `Run call_mcp_tool?` / `MCP Tool <tool>` (with `name: "call_mcp_tool"`, `kind: "execute"`, and
-  `rawInput: { ServerName: "pine", ToolName, Arguments }`). `pineTool()` / `pineLazyTool()` let those through
-  only for declared pine tools (including extension names with `.` or `:`), allowing `kind: "execute"` strictly
-  for structural `call_mcp_tool` calls to server `"pine"` without shell fields while rejecting other servers,
-  built-in `run_command` calls, or missing `ServerName`; the call then comes to the bridge, where pine's gate
-  decides it. Every other permission is refused.
+  `rawInput: { ServerName: "pine", ToolName, Arguments }`). `pineTool()` lets eager pine titles through only
+  for declared pine tools (including extension names with `.` or `:`), and `pineLazyTool()` allows `kind: "execute"`
+  strictly for structural `call_mcp_tool` calls to server `"pine"` with a valid `ToolName` and no shell fields
+  (rejecting other servers, built-in `run_command` calls, mismatched titles, or missing `ServerName`). The call then
+  goes to pine's bridge `mcp()`, which enforces Rule 4 (`sess.tools`) and returns a helpful family-tool hint when the
+  model called a member action (such as `browser_navigate`) directly instead of its family tool (`browser`). Every
+  other permission is refused.
 - It ends a turn with stop reason `refusal` when its quota is used up (its `QUOTA_EXHAUSTED`), and for nothing
   else: `REFUSAL_MEANS` in `src/acp.ts` says so in the error, with "quota exceeded", which pi does not retry.
 - It announces a call of one of pine's tools (`pine_bash`, or lazy `call_mcp_tool` with `ServerName: "pine"`) that may
   never reach the bridge (a call beside the one that ended the step). `toolDone` checks `pineTool()` with the
   announced `rawInput` so those are not mistaken for tools of its own.
 - After pine refuses `session/request_permission` for one of its own tools, it sends `tool_call_update` with
-  `status: "failed"` for the same `toolCallId`. `toolDone` skips an announced call marked `refused` (unless it
-  later entered `in_progress` or `completed`) so the refused call is not re-noted as used or tainted.
+  `status: "failed"` for the same `toolCallId` (native Antigravity CLI transitions `in_progress` -> `failed`
+  with a `"permission check failed ... user denied permission"` output without running the tool). `toolDone` skips
+  an announced call marked `refused` when it ends `failed` without entering `in_progress`, or on `antigravity*`
+  harnesses when the post-`in_progress` failure carries Antigravity's permission-denied output, so a refused call
+  is not re-noted as used or tainted while an ignored refusal that actually ran still is.
 - Its Go toolbox builder validates every MCP tool's JSON Schema with RE2 and rejects the entire toolbox if any tool
   advertises an ECMAScript-only regex `pattern` or `patternProperties`, or nullable JSON Schema 2020-12 shapes it
   doesn't support. `sanitizeAcpSchema()` strips `pattern` and `patternProperties`, collapses `type: ["<T>", "null"]`
