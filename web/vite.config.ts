@@ -19,8 +19,9 @@ const sources: Plugin = {
 };
 
 // The desktop page's policy, written into the page (a static deployment sends no header of
-// pine's): it loads nothing from the web, and pictures, video and sound only from blob: and data:
-// addresses it makes itself, since under an opaque origin it fetches nothing.
+// pine's): it loads nothing from the web, pictures/video/sound only from blob: and data:
+// addresses it makes itself (under an opaque origin it fetches nothing), and frames only the
+// same-origin sandboxed design artboard (web/relay/src/site.ts blocks framing / and /page/).
 const charset = '<meta charset="utf-8" />';
 const csp: Plugin = {
 	name: "pine-web-csp",
@@ -28,7 +29,7 @@ const csp: Plugin = {
 		order: "post",
 		handler: (html) => {
 			if (!html.includes(charset)) throw new Error(`web/page/index.html has no ${charset}: the content security policy goes after it.`);
-			return html.replace(charset, `${charset}\n\t\t<meta http-equiv="Content-Security-Policy" content="${pageCsp({ media: [] })}" />`);
+			return html.replace(charset, `${charset}\n\t\t<meta http-equiv="Content-Security-Policy" content="${pageCsp({ media: [], frame: ["'self'"] })}" />`);
 		},
 	},
 };

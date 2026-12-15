@@ -5,6 +5,7 @@
 		{ "name": "a task's image", "method": "GET", "path": "/tasks/3/images/0", "search": "", "expect": true },
 		{ "name": "an agent's image, with its path", "method": "GET", "path": "/agents/main/image", "search": "?path=x.png", "expect": true },
 		{ "name": "a frame of an agent's browser", "method": "GET", "path": "/agents/main/browser/frame", "search": "", "expect": true },
+		{ "name": "an image asset of an agent's design workspace", "method": "GET", "path": "/agents/main/design/asset", "search": "?workspace=landing&file=ref.png", "expect": true },
 		{ "name": "a picture in pine's home, with its path", "method": "GET", "path": "/home/media", "search": "?path=themes/shot.png", "expect": true },
 		{ "name": "a file of pine's home as text is no media", "method": "GET", "path": "/home/file", "search": "?path=pine.json", "expect": false },
 		{ "name": "POST", "method": "POST", "path": "/media/tool/pic", "search": "", "expect": false },

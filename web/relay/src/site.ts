@@ -87,8 +87,14 @@ export function site(deps: SiteDeps) {
 		response.headers.set("X-Content-Type-Options", "nosniff");
 		response.headers.set("Referrer-Policy", "no-referrer");
 		const page = url.pathname.startsWith(PAGE);
+		// The sandboxed artboard frame (/page/design.html, or /page/design under Cloudflare's
+		// default auto-trailing-slash html_handling) is embedded by /page/ whose origin is opaque
+		// ("null"), so `frame-ancestors 'self'` would reject it in Chromium and WebKit. design.html
+		// carries its own strict <meta> DESIGN_CSP (connect-src 'none', frame-src 'none').
+		const lowerPath = url.pathname.toLowerCase();
+		const designFrame = lowerPath === `${PAGE}design.html` || lowerPath === `${PAGE}design`;
 		if (page) response.headers.set("Access-Control-Allow-Origin", "*");
-		if ((response.headers.get("content-type") ?? "").startsWith("text/html")) response.headers.set("Content-Security-Policy", page ? "frame-ancestors 'self'" : "frame-ancestors 'none'");
+		if ((response.headers.get("content-type") ?? "").startsWith("text/html") && !designFrame) response.headers.set("Content-Security-Policy", page ? "frame-ancestors 'self'" : "frame-ancestors 'none'");
 		return response;
 	};
 }

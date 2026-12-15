@@ -111,6 +111,13 @@ test("CSP and Electron webPreferences isolate renderer and sandbox view frames",
 	assert.match(designChip, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "design chip preview iframe must be sandboxed with allow-scripts only");
 	assert.doesNotMatch(designChip, /sandbox="[^"]*allow-same-origin/, "design chip preview iframe must never allow-same-origin");
 	assert.doesNotMatch(designChip, /<iframe[\s\S]*?src="design\.html"[\s\S]*?allow=/, "design chip preview iframe must not delegate browser features");
+
+	const viteConfig = fs.readFileSync(path.join(root, "vite.config.ts"), "utf8");
+	assert.match(viteConfig, /<meta http-equiv="Content-Security-Policy" content="\$\{DESIGN_CSP\}"/, "built design.html embeds DESIGN_CSP");
+	const mobileVite = fs.readFileSync(path.join(root, "../mobile/vite.config.ts"), "utf8");
+	assert.match(mobileVite, /frame:\s*\[\`\$\{ORIGINS\[platform\]\.app\}\/design\.html\`\]/, "mobile CSP allows only its own origin's design.html");
+	const webVite = fs.readFileSync(path.join(root, "../web/vite.config.ts"), "utf8");
+	assert.match(webVite, /pageCsp\(\{\s*media:\s*\[\],\s*frame:\s*\["'self'"\]\s*\}\)/, "web CSP restricts frames to 'self'");
 });
 
 test("pagePermits allows only clipboard-sanitized-write and user-initiated fullscreen for the app main frame", () => {

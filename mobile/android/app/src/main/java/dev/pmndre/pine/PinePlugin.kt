@@ -42,6 +42,7 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.json.JSONArray
 import org.json.JSONObject
+import pine.mobile.core.APP_ORIGIN
 import pine.mobile.core.DeviceKey
 import pine.mobile.core.KnownHosts
 import pine.mobile.core.Page
@@ -176,12 +177,15 @@ class PinePlugin : Plugin() {
 			return WebResourceResponse(type.substringBefore(';').trim(), charset, answer.status, reason, headers, body)
 		}
 
-		// The page stays the page; an address of the web opens in the phone's browser, anything else nowhere.
+		// The page stays the page; subframes only load the sandboxed design artboard; an address of the web opens in the phone's browser, anything else nowhere.
 		override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
 			val url = request.url.toString()
-			if (stays(url)) return false
-			if (request.isForMainFrame && request.hasGesture() && outside(url)) openOutside(url)
-			return true
+			if (request.isForMainFrame) {
+				if (stays(url)) return false
+				if (request.hasGesture() && outside(url)) openOutside(url)
+				return true
+			}
+			return url != "$APP_ORIGIN/design.html"
 		}
 	}
 

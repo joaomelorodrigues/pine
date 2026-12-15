@@ -5,7 +5,7 @@
 import Foundation
 
 /** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
-public let MEDIA = [#"/media/tool/[^/]+"#, #"/tasks/\d+/images/\d+"#, #"/agents/[^/]+/image"#, #"/agents/[^/]+/browser/frame"#, #"/home/media"#]
+public let MEDIA = [#"/media/tool/[^/]+"#, #"/tasks/\d+/images/\d+"#, #"/agents/[^/]+/image"#, #"/agents/[^/]+/browser/frame"#, #"/agents/[^/]+/design/asset"#, #"/home/media"#]
 
 /** Whether a request of the page is asked of the daemon at all; any other is answered 404 "not found" without leaving the phone. */
 public func mediaAsked(method: String, path: String, search: String) -> Bool {
