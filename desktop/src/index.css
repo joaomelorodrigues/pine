@@ -102,7 +102,7 @@
    between its lines. */
 @theme {
 	--text-read: 0.9375rem;
-	--text-read--line-height: 1.625;
+	--text-read--line-height: 1.65;
 }
 
 /* The waves of SwirlMarker (src/components/swirl-marker.tsx) flowing in to where they rest, once: each rule says
@@ -295,9 +295,11 @@ html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky
 	html {
 		@apply font-sans;
 	}
-	/* The page is an app's window: it never scrolls as a whole, and its text is not picked up like a document's. */
+	/* The page is an app's window: it never scrolls as a whole, and its text is not picked up like a document's.
+	   Apply grayscale smoothing only in dark mode (counters light-on-dark halation) while keeping native subpixel
+	   smoothing in light mode so stems stay crisp on both HiDPI and 1x displays. */
 	body {
-		@apply overflow-hidden bg-background text-foreground antialiased select-none cursor-default;
+		@apply overflow-hidden bg-background text-foreground dark:antialiased select-none cursor-default;
 	}
 	/* When a native backdrop material is active, the window's material shows through the page. */
 	html[data-translucent="true"] body {
@@ -532,6 +534,20 @@ html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky
 :not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-thumb:hover,
 :not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-thumb:active {
 	background-color: var(--faint);
+}
+
+/* Reading comfort for Markdown prose: cap running text at ~65 characters per line while letting
+   code blocks, diffs, diagrams, and tables span the full transcript column. Add subtle dark-mode
+   tracking to counter light-on-dark halation and prefer orphan-free wrapping on paragraphs and lists. */
+[data-slot="markdown"] {
+	font-kerning: normal;
+}
+.dark [data-slot="markdown"] :is(p, li, blockquote) {
+	letter-spacing: 0.005em;
+}
+[data-slot="markdown"] :is(p, ul, ol, blockquote):not(:has(img, video)) {
+	max-width: 65ch;
+	text-wrap: pretty;
 }
 
 /* Diff lines: stock CodeBlockLine marks added/highlighted with neutral bg-muted and places the

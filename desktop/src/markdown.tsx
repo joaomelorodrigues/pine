@@ -26,13 +26,13 @@
 import { createCodePlugin } from "@streamdown/code";
 import type { HighlightResult } from "@streamdown/code";
 import { ArrowRightIcon, ChevronRightIcon, FileCodeIcon, PlayIcon } from "lucide-react";
-import { Children, createContext, createElement, Fragment, isValidElement, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Children, createContext, Fragment, isValidElement, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import type { GrammarState } from "shiki/core";
 import { CLEAN } from "./markdown-clean.ts";
 export { CLEAN };
-import { Block, type BlockProps, defaultComponents, Streamdown, useIsCodeFenceIncomplete, type Components, type ControlsConfig, type ExtraProps } from "streamdown";
+import { Block, type BlockProps, Streamdown, useIsCodeFenceIncomplete, type Components, type ControlsConfig, type ExtraProps } from "streamdown";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
 import { ImageLightboxAttachment, ImageLightboxTrigger } from "@/components/image-lightbox";
 import { DiffBlock } from "@/components/diff-block";
@@ -174,7 +174,7 @@ function linkHandlers(url: string, where: Where | undefined) {
 	};
 }
 const FOCUS = "rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring";
-const LINK_CLASS = cn("cursor-pointer text-primary underline decoration-primary/40 underline-offset-2", FOCUS);
+const LINK_CLASS = cn("cursor-pointer text-primary underline decoration-primary/40 underline-offset-2 wrap-anywhere", FOCUS);
 
 async function linkMenu(url: string, where: Where | undefined): Promise<void> {
 	const local = localAddress(url);
@@ -400,11 +400,18 @@ function Summary({ children, node }: React.ComponentProps<"summary"> & ExtraProp
 	);
 }
 
-const DefaultCode = defaultComponents.code as React.ComponentType<React.ComponentProps<"code"> & ExtraProps>;
-
-/** Inline code is Streamdown's own; a block is the stock Code Block (AnswerCode). */
+/** Inline code is scaled to match the surrounding sans x-height; a block is the stock Code Block (AnswerCode). */
 function Code(props: React.ComponentProps<"code"> & ExtraProps) {
-	if (!("data-block" in props)) return createElement(DefaultCode, props);
+	if (!("data-block" in props)) {
+		const { node: _, className, ...rest } = props;
+		return (
+			<code
+				data-streamdown="inline-code"
+				className={cn("rounded border border-border/60 bg-muted px-1.5 py-0.5 font-mono text-[0.86em] tracking-normal wrap-anywhere", className)}
+				{...rest}
+			/>
+		);
+	}
 	const language = /(?:^|\s)language-(\S+)/.exec(props.className ?? "")?.[1]?.toLowerCase() ?? "";
 	const meta = (props as { metastring?: unknown }).metastring;
 	const title = typeof meta === "string" ? /\btitle=(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(meta) : null;
@@ -664,7 +671,7 @@ function AnswerTable({ node: _, className, ...props }: React.ComponentProps<"tab
 	return (
 		<ScrollArea className="*:data-[slot=scroll-area-viewport]:scroll-fade-x **:data-[slot=table-container]:overflow-visible">
 			<ScrollContent className="min-w-fit">
-				<Table className={cn("wrap-break-word [&_:is(a,code)]:wrap-anywhere", className)} {...props} />
+				<Table className={cn("tabular-nums wrap-break-word [&_:is(a,code)]:wrap-anywhere", className)} {...props} />
 			</ScrollContent>
 			<ScrollBar orientation="horizontal" />
 		</ScrollArea>
@@ -706,10 +713,10 @@ function ListItem({ node: _, className, children, ...props }: React.ComponentPro
 	);
 }
 
-// A quote as shadcn's typography draws one: a thin rule and italics, in the text's own color, so that
-// it reads as well as the rest of the answer.
+// A quote stays upright with slightly softer ink so long quoted passages remain comfortable to read
+// in system sans without oblique fatigue.
 function Quote({ node: _, className, ...props }: React.ComponentProps<"blockquote"> & ExtraProps) {
-	return <blockquote className={cn("flex flex-col gap-2 border-s-2 ps-6 italic", className)} {...props} />;
+	return <blockquote className={cn("flex flex-col gap-2 border-s-2 ps-6 text-foreground/85", className)} {...props} />;
 }
 
 // Headings as shadcn's typography sets them, on the answer's own scale: the reading part is at the
@@ -791,7 +798,7 @@ const LINK_SAFETY = { enabled: false } as const;
 
 // Streamdown draws every element with its own look, and a folded part written as raw HTML is
 // Details above. `data-slot="markdown"` and `data-live` are what the tests look for.
-const LOOK = "cursor-auto select-text wrap-anywhere [--code-comment:var(--muted-foreground)]";
+const LOOK = "cursor-auto select-text wrap-break-word [--code-comment:var(--muted-foreground)]";
 
 /**
  * Memoized block renderer for Streamdown that fast-paths standalone fenced code blocks and plain
