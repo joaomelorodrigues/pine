@@ -480,6 +480,8 @@ export class Tab extends Model {
 	peerName?: string;
 	peerAgent?: string;
 	peerCanceled?: boolean;
+	peerPendingSend?: boolean;
+	peerMessageIds = new Set<string>();
 	/** For a tab on one task. */
 	task?: number;
 	/** For a tab on one task: the task that started it, if one did. */
@@ -1404,8 +1406,12 @@ export class Store extends Model {
 			if (back && this.agents.length) void this.dropAnswered(resumed && this.opened);
 			if (resumed && this.opened) {
 				this.clearPreviews();
-				const tasks: Array<Promise<unknown>> = [this.refreshConversations(), this.refreshTaints()];
+				const tasks: Array<Promise<unknown>> = [this.refreshConversations(), this.refreshTaints(), this.refreshPeers()];
 				for (const tab of this.tabs) {
+					if (tab.kind === "peer-chat" && tab.peerName && tab.peerAgent) {
+						tasks.push(this.syncPeerChat(tab));
+						continue;
+					}
 					if (tab.kind !== "chat") continue;
 					if (tab.loadFailed) {
 						tab.held = [];
@@ -2961,6 +2967,29 @@ export class Store extends Model {
 		return out;
 	}
 
+	private async syncPeerChat(tab: Tab): Promise<void> {
+		if (tab.kind !== "peer-chat" || !tab.peerName || !tab.peerAgent) return;
+		const data = await api.peersChat(tab.peerName, tab.peerAgent, tab.session).catch(() => undefined);
+		if (!this.tabs.includes(tab)) return;
+		if (data) {
+			const messages = data.messages ?? [];
+			tab.peerMessageIds.clear();
+			for (const m of messages) if (m.id) tab.peerMessageIds.add(m.id);
+			tab.items = this.peerMessagesToItems(tab.agent, messages);
+			const key = `${tab.agent}:${tab.session}`;
+			if (data.running) {
+				tab.running.add(-1);
+				if (typeof data.startedAt === "number") this.busySince.set(key, data.startedAt);
+			} else if (!tab.peerPendingSend) {
+				tab.running.delete(-1);
+				this.busySince.delete(key);
+			}
+		}
+		tab.loaded = true;
+		tab.touch();
+		this.touch();
+	}
+
 	/** Any agent shown in the sidebar: a local agent or a remote `<agent>@<peer>` target. */
 	sidebarAgent(id: string): AgentInfo | undefined {
 		return this.agent(id) ?? this.peerAgentInfo(id);
@@ -2987,12 +3016,25 @@ export class Store extends Model {
 		}
 		if (chats) {
 			this.peerChats = chats.chats ?? [];
+			const runningKeys = new Set<string>();
 			for (const key of [...this.pins]) {
 				const sep = key.indexOf(":");
 				if (sep > 0 && this.isPeerTarget(key.slice(0, sep))) this.pins.delete(key);
 			}
 			for (const c of this.peerChats) {
-				if (c.pinned) this.pins.add(`${c.target}:${c.session}`);
+				const key = `${c.target}:${c.session}`;
+				if (c.pinned) this.pins.add(key);
+				if (c.running) {
+					runningKeys.add(key);
+					if (typeof c.startedAt === "number" && !this.busySince.has(key)) this.busySince.set(key, c.startedAt);
+				}
+			}
+			for (const key of [...this.busySince.keys()]) {
+				const sep = key.indexOf(":");
+				if (sep > 0 && this.isPeerTarget(key.slice(0, sep)) && !runningKeys.has(key)) {
+					const open = this.tabs.find((t) => t.kind === "peer-chat" && `${t.agent}:${t.session}` === key);
+					if (!open?.busy) this.busySince.delete(key);
+				}
 			}
 		}
 		if (status || chats) this.touch();
@@ -3017,12 +3059,7 @@ export class Store extends Model {
 		this.tabs.push(tab);
 		this.activate(tab, { skipLiveFetch: true });
 		if (session) {
-			const data = await api.peersChat(peerName, peerAgent, session).catch(() => undefined);
-			if (this.tabs.includes(tab)) {
-				tab.items = this.peerMessagesToItems(target, data?.messages ?? []);
-				tab.loaded = true;
-				tab.touch();
-			}
+			await this.syncPeerChat(tab);
 		}
 	}
 
@@ -3051,6 +3088,7 @@ export class Store extends Model {
 		tab.attachments = [];
 		tab.touchDraft();
 		const now = Date.now();
+		const key = `${tab.agent}:${tab.session}`;
 		const userItem: Item = {
 			id: uid(),
 			v: 1,
@@ -3062,7 +3100,9 @@ export class Store extends Model {
 		};
 		tab.items.push(userItem);
 		tab.peerCanceled = false;
+		tab.peerPendingSend = true;
 		tab.running.add(-1);
+		this.busySince.set(key, now);
 		tab.touch();
 		this.touch();
 		try {
@@ -3072,17 +3112,27 @@ export class Store extends Model {
 				session: tab.session,
 				text: text || attachments.map((f) => f.name).join(", "),
 				attachments: attachments.length ? attachments.map((f) => ({ name: f.name, data: f.data })) : undefined,
+				wait: false,
 			});
-			if (!tab.peerCanceled) {
-				const replyText = res.reply.files?.length ? `${res.reply.text}\n\n${res.reply.files.map((f) => `\`${f}\``).join(" · ")}` : res.reply.text;
-				tab.items.push({ id: uid(), v: 1, t: "answer", task: 0, agent: tab.agent, text: replyText, live: false, at: res.reply.ts });
+			if (res.user?.id) tab.peerMessageIds.add(res.user.id);
+			// Legacy daemons without `wait: false` return the full reply synchronously.
+			if (res.reply) {
+				tab.running.delete(-1);
+				this.busySince.delete(key);
+				if (!tab.peerCanceled && (!res.reply.id || !tab.peerMessageIds.has(res.reply.id))) {
+					if (res.reply.id) tab.peerMessageIds.add(res.reply.id);
+					const replyText = res.reply.files?.length ? `${res.reply.text}\n\n${res.reply.files.map((f) => `\`${f}\``).join(" · ")}` : res.reply.text;
+					tab.items.push({ id: uid(), v: 1, t: "answer", task: 0, agent: tab.agent, text: replyText, live: false, at: res.reply.ts });
+				}
 			}
 		} catch (e) {
+			tab.running.delete(-1);
+			this.busySince.delete(key);
 			if (!tab.peerCanceled) {
 				tab.items.push({ id: uid(), v: 1, t: "note", tone: "bad", text: errText(e) });
 			}
 		} finally {
-			tab.running.delete(-1);
+			tab.peerPendingSend = false;
 			tab.touch();
 			this.touch();
 			void this.refreshPeers();
@@ -3565,7 +3615,16 @@ export class Store extends Model {
 			if (!key.includes(":")) continue;
 			raiseSession(key, kind === "failed" ? "failed" : "unread");
 		}
+		for (const c of this.peerChats) {
+			if (c.running) raiseSession(`${c.target}:${c.session}`, "working");
+		}
 		for (const t of this.tabs) {
+			if (t.kind === "peer-chat") {
+				const key = `${t.agent}:${t.session}`;
+				if (t.busy) raiseSession(key, "working");
+				if (t.unread) raiseSession(key, "unread");
+				continue;
+			}
 			if (t.kind !== "chat") continue;
 			const key = `${t.agent}:${t.session}`;
 			if (this.openQuestions(t)) raiseSession(key, "waits");
@@ -8715,8 +8774,10 @@ export class Store extends Model {
 		if (tab.kind === "peer-chat") {
 			tab.peerCanceled = true;
 			tab.running.clear();
+			this.busySince.delete(`${tab.agent}:${tab.session}`);
 			tab.touch();
 			this.touch();
+			if (tab.peerName && tab.peerAgent) void api.peersCancelChat(tab.peerName, tab.peerAgent, tab.session).catch(() => {});
 			return;
 		}
 		if (!tab.busy) {
@@ -10828,6 +10889,48 @@ export class Store extends Model {
 				this.peerLanOutgoing = [...this.peerLanOutgoing.filter((o) => o.peerId !== out.peerId), out];
 				if (this.peersStatus) this.peersStatus = { ...this.peersStatus, lanOutgoing: this.peerLanOutgoing };
 				this.dirty.add(this);
+				return;
+			}
+			if (e.topic === "peer/chat-updated" && typeof p?.target === "string" && typeof p?.session === "string") {
+				const key = `${p.target}:${p.session}`;
+				const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === p.target && t.session === p.session);
+				if (p.deleted) {
+					this.busySince.delete(key);
+					if (open) this.closeTab(open);
+				} else if (p.status === "running") {
+					if (typeof p.startedAt === "number") this.busySince.set(key, p.startedAt);
+					else if (!this.busySince.has(key)) this.busySince.set(key, Date.now());
+					if (open) {
+						open.peerCanceled = false;
+						open.running.add(-1);
+						const u = p.user as DirectPeerMessage | undefined;
+						if (u && !open.peerPendingSend && (!u.id || !open.peerMessageIds.has(u.id))) {
+							if (u.id) open.peerMessageIds.add(u.id);
+							open.items.push({ id: uid(), v: 1, t: "user", text: u.text, ...(u.files?.length ? { files: u.files } : {}), at: u.ts });
+						}
+						open.touch();
+					}
+					this.dirty.add(this);
+				} else if (p.status === "done" || p.status === "error" || p.status === "cancelled") {
+					this.busySince.delete(key);
+					if (open) {
+						open.running.delete(-1);
+						const reply = p.reply as DirectPeerMessage | undefined;
+						if (reply && !open.peerCanceled && (!reply.id || !open.peerMessageIds.has(reply.id))) {
+							if (reply.id) open.peerMessageIds.add(reply.id);
+							if (reply.role === "error") {
+								open.items.push({ id: uid(), v: 1, t: "note", tone: "bad", text: reply.text });
+							} else {
+								const replyText = reply.files?.length ? `${reply.text}\n\n${reply.files.map((f) => `\`${f}\``).join(" · ")}` : reply.text;
+								open.items.push({ id: uid(), v: 1, t: "answer", task: 0, agent: open.agent, text: replyText, live: false, at: reply.ts });
+							}
+							if (this.active !== open && p.status === "done") open.unread = true;
+						}
+						open.touch();
+					}
+					this.dirty.add(this);
+				}
+				void this.refreshPeers();
 				return;
 			}
 			void this.refreshPeers();

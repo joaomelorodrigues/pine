@@ -121,6 +121,8 @@ export interface DirectPeerChatSummary {
 	title: string;
 	updatedAt: number;
 	count: number;
+	running?: boolean;
+	startedAt?: number;
 }
 
 export interface OutgoingLanPairing {
@@ -207,6 +209,7 @@ export class PeerManager {
 	private executor?: IncomingDelegateExecutor;
 	private controlTarget?: ControlTarget;
 	private clientSseByChannel = new WeakMap<PeerChannel, Map<string, { onChunk: (data: string) => void; onEnd: () => void }>>();
+	private activeDirectChats = new Map<string, { peer: string; ac: AbortController; startedAt: number }>();
 
 	constructor(opts: { cfg: PineConfig; bus: Bus; log: Logger; now?: () => number }) {
 		this.cfg = opts.cfg;
@@ -257,6 +260,8 @@ export class PeerManager {
 		for (const cancel of this.lanOutgoingCancel.values()) cancel();
 		this.lanOutgoingCancel.clear();
 		this.lanOutgoing.clear();
+		for (const active of this.activeDirectChats.values()) active.ac.abort();
+		this.activeDirectChats.clear();
 		for (const ch of this.channels.values()) ch.close();
 		this.channels.clear();
 		for (const ch of this.ephemeralChannels.keys()) ch.close();
@@ -731,6 +736,12 @@ export class PeerManager {
 		if (!rec) return false;
 		this.peers.delete(name);
 		if (rec.peerId) this.byPeerId.delete(rec.peerId);
+		for (const [key, active] of this.activeDirectChats) {
+			if (active.peer === name) {
+				active.ac.abort();
+				this.activeDirectChats.delete(key);
+			}
+		}
 		const ch = this.channels.get(name);
 		if (ch) {
 			this.channels.delete(name);
@@ -1387,6 +1398,10 @@ export class PeerManager {
 		return path.join(this.chatsDir, `${safe(peer)}__${safe(agent)}__${safe(session)}.jsonl`);
 	}
 
+	private directChatKey(peer: string, agent: string, session: string): string {
+		return `${peer}\0${agent}\0${session}`;
+	}
+
 	listDirectChats(): DirectPeerChatSummary[] {
 		if (!fs.existsSync(this.chatsDir)) return [];
 		const out: DirectPeerChatSummary[] = [];
@@ -1399,6 +1414,7 @@ export class PeerManager {
 				const head = JSON.parse(lines[0]);
 				if (head?.type !== "meta") continue;
 				const last = lines.length > 1 ? JSON.parse(lines[lines.length - 1]) : head;
+				const active = this.activeDirectChats.get(this.directChatKey(head.peer, head.agent, head.session));
 				out.push({
 					id: `${head.agent}@${head.peer}:${head.session}`,
 					peer: head.peer,
@@ -1408,15 +1424,17 @@ export class PeerManager {
 					title: head.title || head.session,
 					updatedAt: typeof last?.ts === "number" ? last.ts : head.ts || 0,
 					count: Math.max(0, lines.length - 1),
+					...(active ? { running: true, startedAt: active.startedAt } : {}),
 				});
 			} catch {}
 		}
 		return out.sort((a, b) => b.updatedAt - a.updatedAt);
 	}
 
-	readDirectChat(peer: string, agent: string, session: string): { meta?: { peer: string; agent: string; session: string; title: string }; messages: DirectPeerMessage[] } {
+	readDirectChat(peer: string, agent: string, session: string): { meta?: { peer: string; agent: string; session: string; title: string }; messages: DirectPeerMessage[]; running: boolean; startedAt?: number } {
+		const active = this.activeDirectChats.get(this.directChatKey(peer, agent, session));
 		const file = this.chatFile(peer, agent, session);
-		if (!fs.existsSync(file)) return { messages: [] };
+		if (!fs.existsSync(file)) return { messages: [], running: Boolean(active), ...(active ? { startedAt: active.startedAt } : {}) };
 		const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
 		let meta: { peer: string; agent: string; session: string; title: string } | undefined;
 		const messages: DirectPeerMessage[] = [];
@@ -1427,29 +1445,49 @@ export class PeerManager {
 				else if (rec?.role) messages.push(rec as DirectPeerMessage);
 			} catch {}
 		}
-		return { meta, messages };
+		return { meta, messages, running: Boolean(active), ...(active ? { startedAt: active.startedAt } : {}) };
+	}
+
+	/** Cancel an in-flight direct peer chat turn, propagating cancel to the remote peer. */
+	cancelDirectChat(peer: string, agent: string, session: string): boolean {
+		const key = this.directChatKey(peer, agent, session);
+		const active = this.activeDirectChats.get(key);
+		if (!active) return false;
+		active.ac.abort();
+		return true;
 	}
 
 	deleteDirectChat(peer: string, agent: string, session: string): boolean {
+		this.cancelDirectChat(peer, agent, session);
 		const file = this.chatFile(peer, agent, session);
 		if (!fs.existsSync(file)) return false;
 		fs.unlinkSync(file);
-		this.bus.publish("peer/chat-updated", { target: `${agent}@${peer}`, session, deleted: true }, { source: "peers" });
+		this.bus.publish("peer/chat-updated", { peer, agent, target: `${agent}@${peer}`, session, deleted: true }, { persist: false, source: "peers" });
 		return true;
 	}
 
 	/**
-	 * Send a direct owner message to `<agent>@<peer>` without running any local LLM.
-	 * Persists user message + remote answer locally and forwards straight over `delegate` RPC (`thread: session`).
+	 * Start a direct owner message to `<agent>@<peer>` without running any local LLM.
+	 * Persists the user message immediately, tracks the in-flight RPC for cancellation,
+	 * and delivers the remote answer (or error) over `peer/chat-updated` as well as `done`.
 	 */
-	async sendDirectChat(
+	startDirectChat(
 		peer: string,
 		agent: string,
 		session: string,
 		text: string,
 		opts?: { title?: string; files?: HandedFile[]; signal?: AbortSignal },
-	): Promise<{ user: DirectPeerMessage; reply: DirectPeerMessage; files: HandedFile[] }> {
+	): { session: string; user: DirectPeerMessage; done: Promise<{ user: DirectPeerMessage; reply: DirectPeerMessage; files: HandedFile[] }> } {
+		const peerRec = this.peers.get(peer);
+		if (!peerRec) throw new PeerError("bad_request", `unknown peer "${peer}"`);
+		if (opts?.files?.length && !peerRec.files) {
+			throw new PeerError("forbidden", `file transfer is disabled for peer "${peer}". Enable it in Settings > Peers.`);
+		}
 		const cleanSession = session.trim() || crypto.randomBytes(6).toString("hex");
+		const key = this.directChatKey(peer, agent, cleanSession);
+		if (this.activeDirectChats.has(key)) {
+			throw new PeerError("bad_request", "a message is already running in this conversation");
+		}
 		const file = this.chatFile(peer, agent, cleanSession);
 		fs.mkdirSync(this.chatsDir, { recursive: true, mode: 0o700 });
 		if (!fs.existsSync(file)) {
@@ -1464,30 +1502,69 @@ export class PeerManager {
 			ts: Date.now(),
 		};
 		fs.appendFileSync(file, `${JSON.stringify(user)}\n`);
-		this.bus.publish("peer/chat-updated", { target: `${agent}@${peer}`, session: cleanSession, status: "running" }, { source: "peers" });
 
-		try {
-			const res = await this.delegateToPeer(peer, { agent, task: text, thread: cleanSession, files: opts?.files }, opts?.signal);
-			const reply: DirectPeerMessage = {
-				id: crypto.randomBytes(6).toString("hex"),
-				role: "assistant",
-				text: res.answer,
-				...(res.files.length ? { files: res.files.map((f) => f.from) } : {}),
-				ts: Date.now(),
-			};
-			fs.appendFileSync(file, `${JSON.stringify(reply)}\n`);
-			this.bus.publish("peer/chat-updated", { target: `${agent}@${peer}`, session: cleanSession, status: "done" }, { source: "peers" });
-			return { user, reply, files: res.files };
-		} catch (err) {
-			const reply: DirectPeerMessage = {
-				id: crypto.randomBytes(6).toString("hex"),
-				role: "error",
-				text: errText(err),
-				ts: Date.now(),
-			};
-			fs.appendFileSync(file, `${JSON.stringify(reply)}\n`);
-			this.bus.publish("peer/chat-updated", { target: `${agent}@${peer}`, session: cleanSession, status: "error" }, { source: "peers" });
-			throw err;
+		const ac = new AbortController();
+		const startedAt = Date.now();
+		this.activeDirectChats.set(key, { peer, ac, startedAt });
+		const onOuterAbort = () => ac.abort();
+		if (opts?.signal) {
+			if (opts.signal.aborted) ac.abort();
+			else opts.signal.addEventListener("abort", onOuterAbort, { once: true });
 		}
+
+		const target = `${agent}@${peer}`;
+		this.bus.publish("peer/chat-updated", { peer, agent, target, session: cleanSession, status: "running", startedAt, user }, { persist: false, source: "peers" });
+
+		const done = (async () => {
+			try {
+				const res = await this.delegateToPeer(peer, { agent, task: text, thread: cleanSession, files: opts?.files }, ac.signal);
+				const reply: DirectPeerMessage = {
+					id: crypto.randomBytes(6).toString("hex"),
+					role: "assistant",
+					text: res.answer,
+					...(res.files.length ? { files: res.files.map((f) => f.from) } : {}),
+					ts: Date.now(),
+				};
+				if (fs.existsSync(file)) fs.appendFileSync(file, `${JSON.stringify(reply)}\n`);
+				this.bus.publish(
+					"peer/chat-updated",
+					{ peer, agent, target, session: cleanSession, status: "done", userId: user.id, reply, files: res.files.map((f) => ({ name: f.from, size: f.data.length })) },
+					{ persist: false, source: "peers" },
+				);
+				return { user, reply, files: res.files };
+			} catch (err) {
+				if (ac.signal.aborted) {
+					this.bus.publish("peer/chat-updated", { peer, agent, target, session: cleanSession, status: "cancelled", userId: user.id }, { persist: false, source: "peers" });
+					throw err;
+				}
+				const reply: DirectPeerMessage = {
+					id: crypto.randomBytes(6).toString("hex"),
+					role: "error",
+					text: errText(err),
+					ts: Date.now(),
+				};
+				if (fs.existsSync(file)) fs.appendFileSync(file, `${JSON.stringify(reply)}\n`);
+				this.bus.publish("peer/chat-updated", { peer, agent, target, session: cleanSession, status: "error", userId: user.id, reply }, { persist: false, source: "peers" });
+				throw err;
+			} finally {
+				opts?.signal?.removeEventListener("abort", onOuterAbort);
+				if (this.activeDirectChats.get(key)?.ac === ac) this.activeDirectChats.delete(key);
+			}
+		})();
+
+		return { session: cleanSession, user, done };
+	}
+
+	/**
+	 * Send a direct owner message to `<agent>@<peer>` without running any local LLM and wait for the answer.
+	 */
+	async sendDirectChat(
+		peer: string,
+		agent: string,
+		session: string,
+		text: string,
+		opts?: { title?: string; files?: HandedFile[]; signal?: AbortSignal },
+	): Promise<{ user: DirectPeerMessage; reply: DirectPeerMessage; files: HandedFile[] }> {
+		return this.startDirectChat(peer, agent, session, text, opts).done;
 	}
 }

@@ -1404,15 +1404,29 @@ export class HttpServer {
 					const peerRec = this.peers.get(body.peer);
 					if (rawFiles.length && (!peerRec || !peerRec.files)) throw new HttpError(403, `file handoff is disabled for peer "${body.peer}"`);
 					const files = rawFiles.map((f: any) => ({ from: String(f?.name ?? "file"), data: Buffer.from(String(f?.data ?? ""), "base64") }));
+					const session = typeof body.session === "string" ? body.session : "";
+					const title = typeof body.title === "string" ? body.title : undefined;
+					if (body.wait === false) {
+						const started = this.peers.startDirectChat(body.peer, body.agent, session, text, {
+							title,
+							files: files.length ? files : undefined,
+						});
+						started.done.catch(() => {});
+						return send(202, { session: started.session, user: started.user, status: "running" });
+					}
 					res.setTimeout(0);
 					const gone = new AbortController();
 					res.once("close", () => !res.writableEnded && gone.abort());
-					const out = await this.peers.sendDirectChat(body.peer, body.agent, typeof body.session === "string" ? body.session : "", text, {
-						title: typeof body.title === "string" ? body.title : undefined,
+					const out = await this.peers.sendDirectChat(body.peer, body.agent, session, text, {
+						title,
 						files: files.length ? files : undefined,
 						signal: gone.signal,
 					});
 					return send(200, { user: out.user, reply: out.reply, files: out.files.map((f) => ({ name: f.from, size: f.data.length })) });
+				}
+				if (url.pathname === "/peers/chat/cancel") {
+					if (typeof body.peer !== "string" || typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "peer, agent, and session required");
+					return send(200, { cancelled: this.peers.cancelDirectChat(body.peer, body.agent, body.session) });
 				}
 				if (url.pathname === "/peers/chat/delete") {
 					if (typeof body.peer !== "string" || typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "peer, agent, and session required");

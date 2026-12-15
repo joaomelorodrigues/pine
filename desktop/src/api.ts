@@ -1463,8 +1463,9 @@ export const api = {
 	peersCancelNearby: (peerId: string) => post<{ cancelled: boolean }>("/peers/nearby/cancel", { peerId }),
 	peersAnswerNearby: (id: string, allow: boolean, opts?: { name?: string; trust?: PeerTrust; agents?: string[] }) => post<{ ok: boolean; peer?: PeerSummary; pausedUntil?: number }>("/peers/nearby/answer", { id, allow, ...opts }),
 	peersChats: () => get<{ chats: DirectPeerChatSummary[] }>("/peers/chats"),
-	peersChat: (peer: string, agent: string, session: string) => get<{ meta?: { peer: string; agent: string; session: string; title: string }; messages: DirectPeerMessage[] }>(`/peers/chat?peer=${e(peer)}&agent=${e(agent)}&session=${e(session)}`),
-	peersSendChat: (body: { peer: string; agent: string; session?: string; text: string; title?: string; attachments?: Array<{ name: string; data: string }> }) => post<{ user: DirectPeerMessage; reply: DirectPeerMessage; files: Array<{ name: string; size: number }> }>("/peers/chat", body),
+	peersChat: (peer: string, agent: string, session: string) => get<{ meta?: { peer: string; agent: string; session: string; title: string }; messages: DirectPeerMessage[]; running?: boolean; startedAt?: number }>(`/peers/chat?peer=${e(peer)}&agent=${e(agent)}&session=${e(session)}`),
+	peersSendChat: (body: { peer: string; agent: string; session?: string; text: string; title?: string; attachments?: Array<{ name: string; data: string }>; wait?: boolean }) => post<{ session?: string; user: DirectPeerMessage; status?: "running"; reply?: DirectPeerMessage; files?: Array<{ name: string; size: number }> }>("/peers/chat", body),
+	peersCancelChat: (peer: string, agent: string, session: string) => post<{ cancelled: boolean }>("/peers/chat/cancel", { peer, agent, session }),
 	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),
 };
 
@@ -1582,6 +1583,8 @@ export interface DirectPeerChatSummary {
 	title: string;
 	updatedAt: number;
 	count: number;
+	running?: boolean;
+	startedAt?: number;
 	pinned?: boolean;
 	zone?: string;
 	archived?: number;

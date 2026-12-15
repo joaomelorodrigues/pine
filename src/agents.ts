@@ -7596,6 +7596,7 @@ export class AgentManager {
 			handedNote = `\n\n${handedText(`peer ${peer.name}`, placed.files, "task")}`;
 		}
 
+		if (signal.aborted) throw new PeerError("denied", "request aborted");
 		this.nameSession(targetAgent.id, baseKey, title);
 		const task = this.submit({
 			agent: targetAgent.id,
@@ -7609,12 +7610,17 @@ export class AgentManager {
 			label: truncate(`${peer.name}: ${checked.task}`, 80),
 		});
 
+		const onAbort = () => {
+			this.cancel(task.id);
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
 		try {
 			const res = await this.wait(task.id);
 			const outFiles = peer.files ? (this.peerOutgoingFiles.get(task.id) ?? []) : [];
-			if (res.status !== "done") throw new PeerError("internal", res.error ?? `task ended with status ${res.status}`);
+			if (res.status !== "done") throw new PeerError(res.status === "cancelled" ? "denied" : "internal", res.error ?? `task ended with status ${res.status}`);
 			return { answer: res.text || "(empty answer)", ...(outFiles.length ? { files: outFiles } : {}) };
 		} finally {
+			signal.removeEventListener("abort", onAbort);
 			this.peerOutgoingFiles.delete(task.id);
 		}
 	}
