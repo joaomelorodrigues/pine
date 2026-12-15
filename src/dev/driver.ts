@@ -1,13 +1,16 @@
 // Dev-only MCP server (`pine-driver`) that lets one Pine instance (or any MCP client)
-// spawn, drive, and inspect an isolated target Pine instance ("Pine B") over its Control API
-// and SSE event stream, without touching ~/.pine or widening the production daemon surface.
+// spawn, drive, and inspect an isolated target Pine instance ("Pine B") over its Control API,
+// SSE event stream, and headless preview UI (Playwright), without touching ~/.pine or widening
+// the production daemon surface.
 import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import type { Browser, Locator, Page } from "playwright-core";
 import { startMock, textOf as rawTextOf } from "../../baseline/tests/mock.mjs";
-import { type McpTool, onLines, serve } from "../../mcp/lib.ts";
+import { type McpContent, type McpTool, onLines, serve } from "../../mcp/lib.ts";
 import { PINE_ROOT } from "../config.ts";
 import { sandboxAvailable } from "../security.ts";
 import { matchesAny } from "../util.ts";
@@ -15,9 +18,13 @@ import { matchesAny } from "../util.ts";
 const NOTE = /<pine-note>[\s\S]*?<\/pine-note>\s*/g;
 const MAX_EVENTS = 2_000;
 const MAX_STDERR_LINES = 200;
+const MAX_UI_ERRORS = 100;
 const STARTUP_TIMEOUT_MS = 25_000;
+const UI_STARTUP_TIMEOUT_MS = 35_000;
 const DEFAULT_WAIT_MS = 0;
 const MAX_WAIT_MS = 30_000;
+const DEFAULT_ACTION_TIMEOUT_MS = 10_000;
+const DEFAULT_VIEWPORT = { width: 1280, height: 800 };
 
 interface BufferedEvent {
 	seq: number;
@@ -36,6 +43,18 @@ interface EventWaiter {
 	timer: ReturnType<typeof setTimeout>;
 }
 
+interface UiSession {
+	mode: "preview";
+	url: string;
+	port: number;
+	child: ChildProcess;
+	browser: Browser;
+	page: Page;
+	stderr: string[];
+	consoleErrors: string[];
+	pageErrors: string[];
+}
+
 interface Target {
 	base: string;
 	token: string;
@@ -49,6 +68,7 @@ interface Target {
 	mock?: Awaited<ReturnType<typeof startMock>>;
 	sseReq?: http.ClientRequest;
 	sseReconnect?: ReturnType<typeof setTimeout>;
+	ui?: UiSession;
 	closing: boolean;
 	seq: number;
 	events: BufferedEvent[];
@@ -76,9 +96,33 @@ const writeFile = (file: string, content: string): void => {
 
 const jsonText = (v: unknown): string => JSON.stringify(v, null, 2);
 
+const pushCapped = (arr: string[], item: string, max: number): void => {
+	arr.push(item);
+	if (arr.length > max) arr.splice(0, arr.length - max);
+};
+
+function findFreePort(host = "127.0.0.1"): Promise<number> {
+	return new Promise((resolve, reject) => {
+		const srv = net.createServer();
+		srv.unref();
+		srv.once("error", reject);
+		srv.listen(0, host, () => {
+			const addr = srv.address();
+			const port = typeof addr === "object" && addr ? addr.port : 0;
+			srv.close((err) => (err ? reject(err) : resolve(port)));
+		});
+	});
+}
+
 function requireActive(): Target {
 	if (!active) throw new Error("No target Pine instance is running. Call start first.");
 	return active;
+}
+
+function requireUi(): { target: Target; ui: UiSession } {
+	const target = requireActive();
+	if (!target.ui) throw new Error("Target UI is not open. Call ui_open first (or pass ui: \"preview\" to start).");
+	return { target, ui: target.ui };
 }
 
 function assertNotProdHome(home: string): string {
@@ -90,7 +134,7 @@ function assertNotProdHome(home: string): string {
 	return resolved;
 }
 
-function createThrowawayHome(mockBaseUrl: string, agentsArg?: Record<string, AgentSeed>, pineOverrides?: Record<string, unknown>): string {
+async function createThrowawayHome(mockBaseUrl: string, agentsArg?: Record<string, AgentSeed>, pineOverrides?: Record<string, unknown>): Promise<string> {
 	const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-driver-")));
 	writeFile(
 		path.join(home, "models.json"),
@@ -132,10 +176,13 @@ function createThrowawayHome(mockBaseUrl: string, agentsArg?: Record<string, Age
 		enabled: false,
 		...((pineOverrides?.peers as Record<string, unknown> | undefined) ?? {}),
 	};
+	const existingHttp = (pineOverrides?.http as Record<string, unknown> | undefined) ?? {};
+	// Pick a concrete free port (rather than 0) so preview.ts / Electron can attach to this exact daemon via ensureDaemon().
+	const concretePort = typeof existingHttp.port === "number" && existingHttp.port > 0 ? existingHttp.port : await findFreePort();
 	const httpCfg = {
 		host: "127.0.0.1",
-		port: 0,
-		...((pineOverrides?.http as Record<string, unknown> | undefined) ?? {}),
+		...existingHttp,
+		port: concretePort,
 	};
 
 	const pineJson: Record<string, unknown> = {
@@ -224,10 +271,7 @@ function spawnService(cwd: string, home: string, stderrBuf: string[], envExtra?:
 			reject(err);
 		};
 
-		onLines(child.stderr!, (line) => {
-			stderrBuf.push(line);
-			if (stderrBuf.length > MAX_STDERR_LINES) stderrBuf.splice(0, stderrBuf.length - MAX_STDERR_LINES);
-		});
+		onLines(child.stderr!, (line) => pushCapped(stderrBuf, line, MAX_STDERR_LINES));
 
 		onLines(child.stdout!, (line) => {
 			if (settled || !line.trim()) return;
@@ -264,6 +308,184 @@ function spawnService(cwd: string, home: string, stderrBuf: string[], envExtra?:
 			}
 		});
 	});
+}
+
+async function killChild(child: ChildProcess, graceMs = 4_000): Promise<void> {
+	if (child.exitCode !== null || child.killed) return;
+	await new Promise<void>((resolve) => {
+		let done = false;
+		const finish = () => {
+			if (done) return;
+			done = true;
+			clearTimeout(killTimer);
+			resolve();
+		};
+		const killTimer = setTimeout(() => {
+			try {
+				child.kill("SIGKILL");
+			} catch {
+				// already dead
+			}
+			finish();
+		}, graceMs);
+		child.once("exit", finish);
+		try {
+			child.stdin?.end();
+			child.kill("SIGTERM");
+		} catch {
+			finish();
+		}
+	});
+}
+
+function spawnPreviewServer(cwd: string, home: string, port: number, stderrBuf: string[]): Promise<{ child: ChildProcess; url: string }> {
+	const desktopDir = path.join(cwd, "desktop");
+	const script = path.join(desktopDir, "scripts", "preview.ts");
+	if (!fs.existsSync(script)) throw new Error(`No desktop preview script found at ${script}`);
+	if (!fs.existsSync(path.join(desktopDir, "node_modules"))) {
+		throw new Error(`desktop/node_modules is missing in ${desktopDir}. Run "npm install" in desktop/ first.`);
+	}
+
+	return new Promise((resolve, reject) => {
+		const env: NodeJS.ProcessEnv = {
+			...process.env,
+			PORT: String(port),
+		};
+		delete env.PINE_HOME;
+
+		const child = spawn(process.execPath, [script, "--home", home], {
+			cwd: desktopDir,
+			env,
+			stdio: ["pipe", "pipe", "pipe"],
+			windowsHide: true,
+		});
+
+		let settled = false;
+		const timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			try {
+				child.kill("SIGKILL");
+			} catch {
+				// already dead
+			}
+			reject(new Error(`Timed out waiting for desktop preview server (${UI_STARTUP_TIMEOUT_MS}ms). Stderr:\n${stderrBuf.slice(-20).join("\n")}`));
+		}, UI_STARTUP_TIMEOUT_MS);
+
+		const fail = (err: Error) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			reject(err);
+		};
+
+		onLines(child.stderr!, (line) => pushCapped(stderrBuf, line, MAX_STDERR_LINES));
+		onLines(child.stdout!, (line) => {
+			if (settled) return;
+			const m = /^preview\s+(https?:\/\/\S+)/.exec(line.trim());
+			if (m) {
+				settled = true;
+				clearTimeout(timer);
+				resolve({ child, url: m[1] });
+			}
+		});
+
+		child.once("error", (err) => fail(new Error(`Failed to spawn desktop preview: ${err.message}`)));
+		child.once("exit", (code, signal) => {
+			if (!settled) {
+				fail(new Error(`Desktop preview exited before ready (code=${code}, signal=${signal}). Stderr:\n${stderrBuf.slice(-20).join("\n")}`));
+			}
+		});
+	});
+}
+
+async function openUi(t: Target, opts: { width?: number; height?: number; scale?: number } = {}): Promise<UiSession> {
+	if (t.ui) return t.ui;
+	const port = await findFreePort("localhost");
+	const stderr: string[] = [];
+	const { child, url } = await spawnPreviewServer(t.cwd, t.home, port, stderr);
+
+	let browser: Browser | undefined;
+	try {
+		const { chromium } = await import("playwright-core");
+		// Headless Chrome for Testing with mock keychain so macOS never prompts or steals window focus.
+		browser = await chromium.launch({
+			channel: "chromium",
+			headless: true,
+			args: [
+				"--use-mock-keychain",
+				"--password-store=basic",
+				"--no-first-run",
+				"--no-default-browser-check",
+			],
+		});
+		const width = typeof opts.width === "number" && opts.width >= 320 ? Math.floor(opts.width) : DEFAULT_VIEWPORT.width;
+		const height = typeof opts.height === "number" && opts.height >= 320 ? Math.floor(opts.height) : DEFAULT_VIEWPORT.height;
+		const scale = typeof opts.scale === "number" && opts.scale >= 1 && opts.scale <= 3 ? opts.scale : 1;
+
+		const context = await browser.newContext({
+			viewport: { width, height },
+			deviceScaleFactor: scale,
+		});
+		const page = await context.newPage();
+		const consoleErrors: string[] = [];
+		const pageErrors: string[] = [];
+		page.on("console", (msg) => {
+			if (msg.type() === "error") pushCapped(consoleErrors, msg.text(), MAX_UI_ERRORS);
+		});
+		page.on("pageerror", (err) => pushCapped(pageErrors, err.message, MAX_UI_ERRORS));
+
+		await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
+		// Wait for the React app to mount its root content and connect to the preview bridge.
+		await page.waitForFunction(() => (document.getElementById("root")?.childElementCount ?? 0) > 0, { timeout: 20_000 });
+		// Give the initial /__pine/state + /agents fetch a brief settle window so the shell is interactive.
+		await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
+
+		const ui: UiSession = {
+			mode: "preview",
+			url,
+			port,
+			child,
+			browser,
+			page,
+			stderr,
+			consoleErrors,
+			pageErrors,
+		};
+		t.ui = ui;
+		return ui;
+	} catch (e) {
+		await browser?.close().catch(() => {});
+		await killChild(child).catch(() => {});
+		throw e;
+	}
+}
+
+async function closeUi(t: Target): Promise<boolean> {
+	const ui = t.ui;
+	if (!ui) return false;
+	t.ui = undefined;
+	await ui.browser.close().catch(() => {});
+	await killChild(ui.child).catch(() => {});
+	return true;
+}
+
+function resolveLocator(page: Page, args: Record<string, any>): Locator | undefined {
+	let loc: Locator | undefined;
+	if (typeof args.selector === "string" && args.selector.trim()) {
+		loc = page.locator(args.selector.trim());
+	} else if (typeof args.role === "string" && args.role.trim()) {
+		const roleOpts: Record<string, unknown> = {};
+		if (typeof args.name === "string" && args.name.length > 0) roleOpts.name = args.name;
+		if (args.exact === true) roleOpts.exact = true;
+		loc = page.getByRole(args.role.trim() as Parameters<Page["getByRole"]>[0], roleOpts);
+	} else if (typeof args.text === "string" && args.text.length > 0) {
+		loc = page.getByText(args.text, { exact: args.exact === true });
+	}
+	if (loc && typeof args.nth === "number" && Number.isInteger(args.nth)) {
+		loc = loc.nth(args.nth);
+	}
+	return loc;
 }
 
 function recordEvent(t: Target, raw: Record<string, unknown>): void {
@@ -358,11 +580,13 @@ async function apiCall(t: Target, method: "GET" | "POST", apiPath: string, body?
 	return { status: res.status, ok: res.ok, body: parsed };
 }
 
-async function stopActive(): Promise<{ stopped: boolean; home?: string; removedTempHome?: boolean }> {
+async function stopActive(): Promise<{ stopped: boolean; home?: string; removedTempHome?: boolean; closedUi?: boolean }> {
 	const t = active;
 	if (!t) return { stopped: false };
 	active = undefined;
 	t.closing = true;
+
+	const closedUi = await closeUi(t);
 
 	if (t.sseReconnect) clearTimeout(t.sseReconnect);
 	try {
@@ -376,32 +600,8 @@ async function stopActive(): Promise<{ stopped: boolean; home?: string; removedT
 	}
 	t.waiters.clear();
 
-	if (t.child && t.started && t.child.exitCode === null && !t.child.killed) {
-		await new Promise<void>((resolve) => {
-			let done = false;
-			const finish = () => {
-				if (done) return;
-				done = true;
-				clearTimeout(killTimer);
-				resolve();
-			};
-			const killTimer = setTimeout(() => {
-				try {
-					t.child?.kill("SIGKILL");
-				} catch {
-					// already dead
-				}
-				finish();
-			}, 4_000);
-			t.child!.once("exit", finish);
-			try {
-				// Closing stdin triggers pine service's clean shutdown path; SIGTERM as backup.
-				t.child!.stdin?.end();
-				t.child!.kill("SIGTERM");
-			} catch {
-				finish();
-			}
-		});
+	if (t.child && t.started) {
+		await killChild(t.child);
 	}
 
 	if (t.mock) {
@@ -417,7 +617,7 @@ async function stopActive(): Promise<{ stopped: boolean; home?: string; removedT
 			// best effort
 		}
 	}
-	return { stopped: true, home: t.home, removedTempHome };
+	return { stopped: true, home: t.home, removedTempHome, closedUi };
 }
 
 // Synchronous best-effort cleanup if stdin closes and mcp/lib calls process.exit(0).
@@ -429,6 +629,13 @@ process.on("exit", () => {
 		t.sseReq?.destroy();
 	} catch {
 		// ignore
+	}
+	if (t.ui?.child && t.ui.child.exitCode === null) {
+		try {
+			t.ui.child.kill("SIGKILL");
+		} catch {
+			// ignore
+		}
 	}
 	if (t.child && t.started && t.child.exitCode === null) {
 		try {
@@ -452,7 +659,7 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
 	});
 }
 
-function readLogTail(t: Target, lines: number): { logFile: string[]; stderr: string[] } {
+function readLogTail(t: Target, lines: number): { logFile: string[]; stderr: string[]; uiStderr?: string[] } {
 	const logPath = path.join(t.home, "data", "pine.log");
 	let logFile: string[] = [];
 	try {
@@ -461,7 +668,11 @@ function readLogTail(t: Target, lines: number): { logFile: string[]; stderr: str
 	} catch {
 		// log file may not exist yet
 	}
-	return { logFile, stderr: t.stderr.slice(-lines) };
+	return {
+		logFile,
+		stderr: t.stderr.slice(-lines),
+		...(t.ui ? { uiStderr: t.ui.stderr.slice(-lines) } : {}),
+	};
 }
 
 function summarizeMockRequest(req: any): Record<string, unknown> {
@@ -484,12 +695,12 @@ function summarizeMockRequest(req: any): Record<string, unknown> {
 const tools: McpTool[] = [
 	{
 		name: "start",
-		description: "Start an isolated target Pine instance (throwaway temp home with scripted mock model by default, or an explicit non-~/.pine home) and attach to its Control API + SSE event stream.",
+		description: "Start an isolated target Pine instance (throwaway temp home with scripted mock model by default, or an explicit non-~/.pine home), attach to its Control API + SSE stream, and optionally open its headless preview UI.",
 		inputSchema: {
 			type: "object",
 			properties: {
 				home: { type: "string", description: "Existing dedicated test Pine home directory to start/attach to (refuses ~/.pine). Omit to create a fresh throwaway home." },
-				cwd: { type: "string", description: "Pine checkout directory whose src/cli.ts to run (default: this checkout)." },
+				cwd: { type: "string", description: "Pine checkout directory whose src/cli.ts (and desktop/) to run (default: this checkout)." },
 				agents: {
 					type: "object",
 					description: "For throwaway homes: map of agent id -> { persona?, mode?, approve?, model?, tools?, delegates?, color?, files? }. Default: { main }.",
@@ -497,6 +708,16 @@ const tools: McpTool[] = [
 				pine: {
 					type: "object",
 					description: "For throwaway homes: extra pine.json overrides (defaults, security, routes, peers, etc.).",
+				},
+				ui: { type: "string", enum: ["none", "preview"], description: "Optionally open the headless UI right away (\"preview\" launches desktop/scripts/preview.ts + headless Chrome for Testing; default: \"none\")." },
+				viewport: {
+					type: "object",
+					description: "Initial UI viewport when ui is \"preview\": { width?, height?, scale? } (default 1280x800).",
+					properties: {
+						width: { type: "number" },
+						height: { type: "number" },
+						scale: { type: "number" },
+					},
 				},
 				restart: { type: "boolean", description: "If true and a target is already running, stop it first and start a fresh one." },
 			},
@@ -515,7 +736,7 @@ const tools: McpTool[] = [
 			if (throwaway) {
 				mock = await startMock({ strip: NOTE });
 				try {
-					home = createThrowawayHome(mock.baseUrl, args.agents as Record<string, AgentSeed> | undefined, args.pine as Record<string, unknown> | undefined);
+					home = await createThrowawayHome(mock.baseUrl, args.agents as Record<string, AgentSeed> | undefined, args.pine as Record<string, unknown> | undefined);
 				} catch (e) {
 					await mock.close().catch(() => {});
 					throw e;
@@ -547,6 +768,14 @@ const tools: McpTool[] = [
 				active = target;
 				connectSse(target);
 				const st = await apiCall(target, "GET", "/status");
+
+				let uiInfo: Record<string, unknown> | undefined;
+				if (args.ui === "preview") {
+					const vp = (args.viewport && typeof args.viewport === "object" ? args.viewport : {}) as { width?: number; height?: number; scale?: number };
+					const ui = await openUi(target, vp);
+					uiInfo = { mode: ui.mode, url: ui.url, viewport: ui.page.viewportSize() };
+				}
+
 				return jsonText({
 					base: target.base,
 					home: target.home,
@@ -555,24 +784,28 @@ const tools: McpTool[] = [
 					started: target.started,
 					throwaway: target.throwaway,
 					...(mock ? { mockBaseUrl: mock.baseUrl } : {}),
+					...(uiInfo ? { ui: uiInfo } : {}),
 					status: st.body,
 				});
 			} catch (e) {
-				if (mock) await mock.close().catch(() => {});
-				if (throwaway) fs.rmSync(home, { recursive: true, force: true });
+				if (active?.home === home) await stopActive().catch(() => {});
+				else {
+					if (mock) await mock.close().catch(() => {});
+					if (throwaway) fs.rmSync(home, { recursive: true, force: true });
+				}
 				throw e;
 			}
 		},
 	},
 	{
 		name: "stop",
-		description: "Stop the target Pine instance, close its SSE stream and mock model server, and delete its throwaway temp home.",
+		description: "Stop the target Pine instance, close its UI browser/preview server, SSE stream, and mock model server, and delete its throwaway temp home.",
 		inputSchema: { type: "object", properties: {} },
 		handler: async () => jsonText(await stopActive()),
 	},
 	{
 		name: "status",
-		description: "Inspect the target Pine instance: connection info, daemon /status, pending approvals, open questions, and event buffer cursor.",
+		description: "Inspect the target Pine instance: connection info, UI status, daemon /status, pending approvals, open questions, and event buffer cursor.",
 		annotations: { readOnlyHint: true },
 		inputSchema: { type: "object", properties: {} },
 		handler: async () => {
@@ -591,6 +824,16 @@ const tools: McpTool[] = [
 				version: t.version,
 				started: t.started,
 				throwaway: t.throwaway,
+				ui: t.ui
+					? {
+						open: true,
+						mode: t.ui.mode,
+						url: t.ui.url,
+						viewport: t.ui.page.viewportSize(),
+						consoleErrors: t.ui.consoleErrors.length,
+						pageErrors: t.ui.pageErrors.length,
+					}
+					: { open: false },
 				eventCursor: t.seq,
 				bufferedEvents: t.events.length,
 				daemon: st.body,
@@ -635,7 +878,7 @@ const tools: McpTool[] = [
 		inputSchema: {
 			type: "object",
 			properties: {
-				topic: { type: "string", description: "Topic filter pattern, e.g. \"#\", \"agent/+/done\", \"agent/+/tool\", \"approval/#\", \"question/#\" (default: \"#\")." },
+				topic: { type: "string", description: "Topic filter pattern, e.g. \"#\", \"agent/+/done\", \"agent/+/tool\", \"approval/#\", \"question/#\", \"peers/#\" (default: \"#\")." },
 				after: { type: "number", description: "Only return events with seq > after (default: 0)." },
 				waitMs: { type: "number", description: "If no matching event exists after cursor yet, wait up to waitMs ms (0–30000, default: 0)." },
 				limit: { type: "number", description: "Max events to return (default: 50, max: 200)." },
@@ -722,7 +965,7 @@ const tools: McpTool[] = [
 	},
 	{
 		name: "call",
-		description: "Make an authenticated GET or POST request to any Control API endpoint on the target Pine (e.g. /agents, /tasks, /worktrees, /state, /agents/main/mode, /agents/main/undo).",
+		description: "Make an authenticated GET or POST request to any Control API endpoint on the target Pine (e.g. /agents, /tasks, /worktrees, /state, /peers, /peers/nearby, /peers/chat).",
 		inputSchema: {
 			type: "object",
 			required: ["path"],
@@ -764,7 +1007,7 @@ const tools: McpTool[] = [
 	},
 	{
 		name: "logs",
-		description: "Read recent lines from the target Pine's data/pine.log and process stderr.",
+		description: "Read recent lines from the target Pine's data/pine.log, daemon stderr, and (if open) preview UI stderr.",
 		annotations: { readOnlyHint: true },
 		inputSchema: {
 			type: "object",
@@ -778,13 +1021,258 @@ const tools: McpTool[] = [
 			return jsonText(readLogTail(t, lines));
 		},
 	},
+	// ---- UI tools (V2: headless preview via Playwright) ---------------------------------------
+	{
+		name: "ui_open",
+		description: "Open the target Pine's desktop UI in headless Chrome for Testing via desktop/scripts/preview.ts (attaches to the running target daemon).",
+		inputSchema: {
+			type: "object",
+			properties: {
+				width: { type: "number", description: "Viewport width in CSS px (default: 1280)." },
+				height: { type: "number", description: "Viewport height in CSS px (default: 800)." },
+				scale: { type: "number", description: "Device scale factor 1–3 (default: 1)." },
+			},
+		},
+		handler: async (args) => {
+			const t = requireActive();
+			const ui = await openUi(t, {
+				width: typeof args.width === "number" ? args.width : undefined,
+				height: typeof args.height === "number" ? args.height : undefined,
+				scale: typeof args.scale === "number" ? args.scale : undefined,
+			});
+			return jsonText({
+				mode: ui.mode,
+				url: ui.url,
+				title: await ui.page.title(),
+				viewport: ui.page.viewportSize(),
+				consoleErrors: ui.consoleErrors.slice(-10),
+				pageErrors: ui.pageErrors.slice(-10),
+			});
+		},
+	},
+	{
+		name: "ui_close",
+		description: "Close the target Pine's headless browser and preview server (leaves the target daemon running).",
+		inputSchema: { type: "object", properties: {} },
+		handler: async () => {
+			const t = requireActive();
+			return jsonText({ closed: await closeUi(t) });
+		},
+	},
+	{
+		name: "ui_snapshot",
+		description: "Inspect the target Pine UI: returns the Playwright ARIA accessibility snapshot (compact YAML tree of roles, names, states), URL, viewport, and recent console/page errors.",
+		annotations: { readOnlyHint: true },
+		inputSchema: {
+			type: "object",
+			properties: {
+				selector: { type: "string", description: "Optional CSS/Playwright selector to scope the snapshot (default: \"body\")." },
+				maxChars: { type: "number", description: "Maximum characters of ARIA YAML to return (default: 24000)." },
+			},
+		},
+		handler: async (args) => {
+			const { ui } = requireUi();
+			const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : "body";
+			const maxChars = Math.max(1_000, Math.min(100_000, typeof args.maxChars === "number" && Number.isFinite(args.maxChars) ? Math.floor(args.maxChars) : 24_000));
+			const aria = await ui.page.locator(selector).first().ariaSnapshot({ timeout: DEFAULT_ACTION_TIMEOUT_MS });
+			const truncated = aria.length > maxChars;
+			return jsonText({
+				url: ui.page.url(),
+				title: await ui.page.title(),
+				viewport: ui.page.viewportSize(),
+				consoleErrors: ui.consoleErrors.slice(-20),
+				pageErrors: ui.pageErrors.slice(-20),
+				truncated,
+				aria: truncated ? `${aria.slice(0, maxChars)}\n... (truncated)` : aria,
+			});
+		},
+	},
+	{
+		name: "ui_act",
+		description: "Perform an interaction in the target Pine UI (click, dblclick, hover, focus, fill, type, press, select, wait_for, scroll, reload, resize). Target elements by selector, role (+ name), or text.",
+		inputSchema: {
+			type: "object",
+			required: ["action"],
+			properties: {
+				action: {
+					type: "string",
+					enum: ["click", "dblclick", "hover", "focus", "fill", "type", "press", "select", "wait_for", "scroll", "reload", "resize"],
+				},
+				selector: { type: "string", description: "CSS or Playwright selector." },
+				role: { type: "string", description: "ARIA role (e.g. \"button\", \"textbox\", \"link\", \"tab\", \"menuitem\")." },
+				name: { type: "string", description: "Accessible name to pair with role." },
+				text: { type: "string", description: "Visible text to match via getByText." },
+				exact: { type: "boolean", description: "Require exact match for name/text." },
+				nth: { type: "number", description: "0-based index when multiple elements match." },
+				value: { type: "string", description: "Text for fill/type, or option value for select." },
+				key: { type: "string", description: "Key or shortcut for press (e.g. \"Enter\", \"Escape\", \"Meta+k\")." },
+				x: { type: "number", description: "Optional viewport X for coordinate click/hover." },
+				y: { type: "number", description: "Optional viewport Y for coordinate click/hover." },
+				deltaY: { type: "number", description: "Vertical wheel delta for scroll when no element is given." },
+				state: { type: "string", enum: ["visible", "hidden", "attached", "detached"], description: "Target state for wait_for (default: \"visible\")." },
+				width: { type: "number", description: "New viewport width for resize." },
+				height: { type: "number", description: "New viewport height for resize." },
+				timeoutMs: { type: "number", description: "Action timeout in ms (default: 10000)." },
+				waitMs: { type: "number", description: "Optional pause after action (or bare wait for wait_for), max 15000ms." },
+			},
+		},
+		handler: async (args) => {
+			const { ui } = requireUi();
+			const page = ui.page;
+			const action = String(args.action ?? "");
+			const timeout = Math.max(500, Math.min(30_000, typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? args.timeoutMs : DEFAULT_ACTION_TIMEOUT_MS));
+			const loc = resolveLocator(page, args);
+			const requireLoc = () => {
+				if (!loc) throw new Error(`action "${action}" requires selector, role, or text`);
+				return loc;
+			};
+
+			switch (action) {
+				case "click":
+					if (loc) await loc.click({ timeout });
+					else if (typeof args.x === "number" && typeof args.y === "number") await page.mouse.click(args.x, args.y);
+					else throw new Error('click requires selector, role, text, or x/y coordinates');
+					break;
+				case "dblclick":
+					await requireLoc().dblclick({ timeout });
+					break;
+				case "hover":
+					if (loc) await loc.hover({ timeout });
+					else if (typeof args.x === "number" && typeof args.y === "number") await page.mouse.move(args.x, args.y);
+					else throw new Error('hover requires selector, role, text, or x/y coordinates');
+					break;
+				case "focus":
+					await requireLoc().focus({ timeout });
+					break;
+				case "fill":
+					await requireLoc().fill(String(args.value ?? ""), { timeout });
+					break;
+				case "type": {
+					const text = String(args.value ?? "");
+					if (loc) {
+						await loc.click({ timeout });
+						await loc.pressSequentially(text, { delay: 10 });
+					} else {
+						await page.keyboard.type(text, { delay: 10 });
+					}
+					break;
+				}
+				case "press": {
+					const key = String(args.key ?? "");
+					if (!key) throw new Error('press requires "key" (e.g. "Enter", "Meta+k")');
+					if (loc) await loc.press(key, { timeout });
+					else await page.keyboard.press(key);
+					break;
+				}
+				case "select":
+					await requireLoc().selectOption(String(args.value ?? ""), { timeout });
+					break;
+				case "wait_for":
+					if (loc) {
+						const state = (args.state === "hidden" || args.state === "attached" || args.state === "detached") ? args.state : "visible";
+						await loc.waitFor({ state, timeout });
+					} else if (typeof args.waitMs === "number" && args.waitMs > 0) {
+						await page.waitForTimeout(Math.min(15_000, args.waitMs));
+					} else {
+						throw new Error("wait_for requires selector/role/text or waitMs");
+					}
+					break;
+				case "scroll":
+					if (loc) await loc.scrollIntoViewIfNeeded({ timeout });
+					else await page.mouse.wheel(0, typeof args.deltaY === "number" ? args.deltaY : 400);
+					break;
+				case "reload":
+					await page.reload({ waitUntil: "domcontentloaded", timeout });
+					break;
+				case "resize": {
+					const cur = page.viewportSize() ?? DEFAULT_VIEWPORT;
+					const width = typeof args.width === "number" && args.width >= 320 ? Math.floor(args.width) : cur.width;
+					const height = typeof args.height === "number" && args.height >= 320 ? Math.floor(args.height) : cur.height;
+					await page.setViewportSize({ width, height });
+					break;
+				}
+				default:
+					throw new Error(`Unsupported ui_act action: ${action}`);
+			}
+
+			if (action !== "wait_for" && typeof args.waitMs === "number" && args.waitMs > 0) {
+				await page.waitForTimeout(Math.min(15_000, args.waitMs));
+			}
+
+			return jsonText({
+				ok: true,
+				action,
+				url: page.url(),
+				viewport: page.viewportSize(),
+				consoleErrors: ui.consoleErrors.slice(-5),
+				pageErrors: ui.pageErrors.slice(-5),
+			});
+		},
+	},
+	{
+		name: "ui_eval",
+		description: "Evaluate a JavaScript expression or arrow function inside the target Pine UI page (useful for measuring DOM geometry, styles, or reading state).",
+		inputSchema: {
+			type: "object",
+			required: ["expression"],
+			properties: {
+				expression: { type: "string", description: "JS expression (e.g. \"document.querySelectorAll('button').length\") or function body returning JSON-serializable data." },
+			},
+		},
+		handler: async (args) => {
+			const { ui } = requireUi();
+			const expr = String(args.expression ?? "");
+			const result = await ui.page.evaluate((code) => {
+				// Evaluate expression directly; if caller passed an arrow/function, invoke it.
+				const val = (0, eval)(`(${code})`);
+				return typeof val === "function" ? val() : val;
+			}, expr);
+			return jsonText({ result });
+		},
+	},
+	{
+		name: "ui_screenshot",
+		description: "Capture a PNG screenshot of the target Pine UI (whole viewport, fullPage, or a specific selector). Returns the image inline and optionally saves to path.",
+		annotations: { readOnlyHint: true },
+		inputSchema: {
+			type: "object",
+			properties: {
+				path: { type: "string", description: "Optional file path to save the PNG." },
+				selector: { type: "string", description: "Optional CSS/Playwright selector to capture only that element." },
+				fullPage: { type: "boolean", description: "Capture the full scrollable page (ignored when selector is set)." },
+			},
+		},
+		handler: async (args): Promise<McpContent[]> => {
+			const { ui } = requireUi();
+			const buf = typeof args.selector === "string" && args.selector.trim()
+				? await ui.page.locator(args.selector.trim()).first().screenshot({ type: "png", timeout: DEFAULT_ACTION_TIMEOUT_MS })
+				: await ui.page.screenshot({ type: "png", fullPage: args.fullPage === true, timeout: DEFAULT_ACTION_TIMEOUT_MS });
+			let savedTo: string | undefined;
+			if (typeof args.path === "string" && args.path.trim()) {
+				savedTo = path.resolve(args.path.trim());
+				fs.mkdirSync(path.dirname(savedTo), { recursive: true });
+				fs.writeFileSync(savedTo, buf);
+			}
+			return [
+				{
+					type: "text",
+					text: jsonText({
+						bytes: buf.length,
+						viewport: ui.page.viewportSize(),
+						...(savedTo ? { savedTo } : {}),
+					}),
+				},
+				{ type: "image", data: buf.toString("base64"), mimeType: "image/png" },
+			];
+		},
+	},
 ];
 
 serve(
 	{
 		name: "pine-driver",
-		version: "0.1.0",
-		instructions: "Drives an isolated target Pine instance (Pine B) over its Control API and SSE event stream for self-testing. Call start first, then send/events/approve/answer/call/status/mock_requests/logs, and stop when done.",
+		version: "0.2.0",
+		instructions: "Drives an isolated target Pine instance (Pine B) over its Control API, SSE stream, and headless desktop preview UI. Call start (optionally with ui: \"preview\") or ui_open, drive daemon & UI, and call stop when done.",
 	},
 	tools,
 );
