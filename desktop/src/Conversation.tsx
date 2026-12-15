@@ -215,13 +215,18 @@ function Child({ part }: { part: Extract<Part, { p: "child" }> }) {
 	);
 }
 
-function PartLine({ part, live }: { part: Part; live: boolean }) {
+function PartLine({ part, live, where }: { part: Part; live: boolean; where?: Where }) {
 	if (part.p === "thought") {
 		const running = live && !part.done;
 		const time = running ? `${Math.round((Date.now() - part.startedAt) / 1000)}s` : part.done ? took(part.ms) : "";
 		return <Thought text={part.text} live={running} title={running ? "Thinking" : "Thought"} description={[time, part.speed].filter(Boolean).join(" · ")} />;
 	}
-	if (part.p === "words") return <p className="whitespace-pre-wrap select-text" data-part="words">{part.text}</p>;
+	if (part.p === "words")
+		return (
+			<div className="min-w-0 select-text" data-part="words">
+				<Markdown text={part.text} where={where} />
+			</div>
+		);
 	if (part.p === "child") return <Child part={part} />;
 	return <Call tool={part.tool} subject={part.subject} status={part.status} ms={part.ms} depth={part.depth} error={part.status === "fail" ? part.preview : undefined} />;
 }
@@ -248,17 +253,18 @@ function workHead(parts: Part[], done: boolean): string {
 }
 
 /** The work of a turn (Task): a summary line that opens into its steps as they are taken. */
-function Work({ item }: { item: Extract<Item, { t: "work" }> }) {
+function Work({ item, tab }: { item: Extract<Item, { t: "work" }>; tab: Tab }) {
 	const mode = useSyncExternalStore(store.subscribe, () => store.toolCalls);
 	// What is opened or folded by hand is kept on the item; the state only draws it again.
 	const [, setOpen] = useState(item.open);
 	const parts = item.parts;
+	const where: Where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined };
 	const { open, shown } = workShown(item, mode);
 	// A turn with a single call or thought is that call or thought itself, with no line above it.
 	if (parts.length === 1 && item.done)
 		return (
 			<Trace data-item="work">
-				<PartLine part={parts[0]} live={false} />
+				<PartLine part={parts[0]} live={false} where={where} />
 			</Trace>
 		);
 	const head = workHead(parts, item.done) || "working";
@@ -277,11 +283,11 @@ function Work({ item }: { item: Extract<Item, { t: "work" }> }) {
 				{/* One Trace per run of steps: what the agent said on the way ends a run (Trace's rule). */}
 				{runs(parts, parts.length - shown.length).map((run) =>
 					run.words ? (
-						<PartLine key={run.key} part={run.words} live={!item.done} />
+						<PartLine key={run.key} part={run.words} live={!item.done} where={where} />
 					) : (
 						<Trace key={run.key}>
 							{run.steps.map(({ part, at }) => (
-								<PartLine key={at} part={part} live={!item.done} />
+								<PartLine key={at} part={part} live={!item.done} where={where} />
 							))}
 						</Trace>
 					),
@@ -989,7 +995,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			);
 		}
 		case "work":
-			return <Work item={item} />;
+			return <Work item={item} tab={tab} />;
 		case "compact":
 			return <CompactionRow item={item} tab={tab} />;
 		case "note": {
