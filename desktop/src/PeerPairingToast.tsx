@@ -21,10 +21,10 @@ function AllowButtons({ onAllow, disabled = false }: { onAllow: (trust: PeerTrus
 	return (
 		<>
 			<Button size="sm" variant="outline" data-slot="peer-pairing-allow-sandbox" disabled={!ready || disabled} onClick={() => onAllow("untrusted")}>
-				Someone else
+				Limited access
 			</Button>
 			<Button size="sm" data-slot="peer-pairing-allow" disabled={!ready || disabled} onClick={() => onAllow("owner")}>
-				My computer
+				Full access
 			</Button>
 		</>
 	);

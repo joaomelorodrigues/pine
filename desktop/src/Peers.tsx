@@ -444,7 +444,7 @@ export function PeerDetailView({
 				files: nextFiles,
 				agents: nextAgents,
 			});
-			toast.add({ title: next === "owner" ? `Set ${peer.name} as your computer` : `Set ${peer.name} as sandboxed` });
+			toast.add({ title: next === "owner" ? `Set ${peer.name} to full access` : `Set ${peer.name} to limited access` });
 			onChanged(res.peer.name);
 		} catch (e) {
 			setError(errText(e));
@@ -541,7 +541,10 @@ export function PeerDetailView({
 		>
 			{error ? <Failed error={error} /> : null}
 
-			<Section title="Access">
+			<section className="flex min-w-0 flex-col gap-2">
+				<header>
+					<h2 className="font-semibold">Access</h2>
+				</header>
 				<div className="grid grid-cols-1 gap-3 @md/settings:grid-cols-2">
 					<button
 						type="button"
@@ -549,16 +552,16 @@ export function PeerDetailView({
 						data-slot="trust-owner"
 						aria-pressed={trust === "owner"}
 						onClick={() => void applyPreset("owner")}
-						className={`flex flex-col items-start gap-1 rounded-lg border p-3.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
-							trust === "owner" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
+						className={`flex flex-col items-start gap-1 rounded-xl border p-3.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
+							trust === "owner" ? "border-primary bg-primary/5" : "border-border bg-card hover:bg-muted/50"
 						}`}
 					>
 						<div className="flex w-full items-center justify-between gap-2">
-							<span className="font-medium">My computer</span>
+							<span className="font-medium">Full access</span>
 							{trust === "owner" ? <Badge variant="secondary">Selected</Badge> : null}
 						</div>
-						<p className="text-xs text-muted-foreground">
-							Switch to this computer, use all agents, and send files without asking.
+						<p className="text-xs leading-relaxed text-muted-foreground">
+							Your own computer. Switch to it from the sidebar, use all agents, and send files automatically.
 						</p>
 					</button>
 					<button
@@ -567,20 +570,20 @@ export function PeerDetailView({
 						data-slot="trust-untrusted"
 						aria-pressed={trust === "untrusted"}
 						onClick={() => void applyPreset("untrusted")}
-						className={`flex flex-col items-start gap-1 rounded-lg border p-3.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
-							trust === "untrusted" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
+						className={`flex flex-col items-start gap-1 rounded-xl border p-3.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
+							trust === "untrusted" ? "border-primary bg-primary/5" : "border-border bg-card hover:bg-muted/50"
 						}`}
 					>
 						<div className="flex w-full items-center justify-between gap-2">
-							<span className="font-medium">Someone else</span>
+							<span className="font-medium">Limited access</span>
 							{trust === "untrusted" ? <Badge variant="secondary">Selected</Badge> : null}
 						</div>
-						<p className="text-xs text-muted-foreground">
-							Runs incoming tasks in your sandbox, asks before acting, and limits shared agents.
+						<p className="text-xs leading-relaxed text-muted-foreground">
+							Someone else&apos;s computer. Asks your approval first, blocks file transfers, and shares only selected agents.
 						</p>
 					</button>
 				</div>
-			</Section>
+			</section>
 
 			<Disclosure
 				title="Advanced"
@@ -1306,9 +1309,9 @@ export function PairDialog({
 									onCheckedChange={(v) => setMyComputer(v === true)}
 								/>
 								<FieldContent>
-									<FieldLabel htmlFor={`${field}-owner`}>This is my computer</FieldLabel>
+									<FieldLabel htmlFor={`${field}-owner`}>Full access (my computer)</FieldLabel>
 									<FieldDescription>
-										Allow switching to it and sharing all agents. Leave unchecked for someone else.
+										Switch to it from the sidebar and share all agents. Leave unchecked for someone else&apos;s computer.
 									</FieldDescription>
 								</FieldContent>
 							</Field>
@@ -1363,7 +1366,7 @@ export function PairDialog({
 										/>
 									</Field>
 									<FieldSet>
-										<FieldLegend variant="label">Who is this for?</FieldLegend>
+										<FieldLegend variant="label">Access</FieldLegend>
 										<div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
 											<button
 												type="button"
@@ -1373,8 +1376,8 @@ export function PairDialog({
 													inviteTrust === "owner" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
 												}`}
 											>
-												<span className="font-medium">My computer</span>
-												<span className="text-xs text-muted-foreground">Full trust · switch &amp; all agents</span>
+												<span className="font-medium">Full access</span>
+												<span className="text-xs text-muted-foreground">Your own computer · switch &amp; all agents</span>
 											</button>
 											<button
 												type="button"
@@ -1384,8 +1387,8 @@ export function PairDialog({
 													inviteTrust === "untrusted" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
 												}`}
 											>
-												<span className="font-medium">Someone else</span>
-												<span className="text-xs text-muted-foreground">Sandboxed · asks first</span>
+												<span className="font-medium">Limited access</span>
+												<span className="text-xs text-muted-foreground">Someone else&apos;s computer · asks first</span>
 											</button>
 										</div>
 									</FieldSet>

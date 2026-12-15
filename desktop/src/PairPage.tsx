@@ -66,7 +66,7 @@ function isSshHost(h: string | undefined): h is string {
 function peerSubtitle(p: PeerSummary): string {
 	const parts: string[] = [];
 	parts.push(p.online ? "Online" : "Offline");
-	parts.push(p.trust === "owner" ? "My computer" : "Sandboxed");
+	parts.push(p.trust === "owner" ? "Full access" : "Limited access");
 	if (p.remoteAgents.length > 0) {
 		parts.push(`${p.remoteAgents.length} agent${p.remoteAgents.length === 1 ? "" : "s"}`);
 	}
