@@ -19,8 +19,9 @@ Use it for local E2E verification instead of adding browser/Electron tests to `t
 ## 2. Standard workflow
 
 1. **Start Pine B**:
-   - `start({ cwd?, agents?, pine?, ui?: "none" | "preview" | "electron", headless?: true, viewport?: { width, height, scale } })`
-   - Omit `home` to get a fresh temp home with `baseline/tests/mock.mjs` (`mock/m`). Passing `~/.pine` is refused.
+   - `start({ cwd?, agents?, pine?, mock?, ui?: "none" | "preview" | "electron", headless?: true, viewport?: { width, height, scale } })`
+   - Omit `home` to get a fresh temp home with `baseline/tests/mock.mjs` (`mock/m` by default). Passing `~/.pine` is refused.
+   - Pass `mock` (`{ model?: { provider?, providerName?, id?, name? }, replies?: [{ match?, flags?, text?, steps? }], defaultReply?, titles?: [{ match?, flags?, text }], defaultTitle? }`) when seeding clean UI demos/reels without `<<MOCK ...>>` directives or `SUMMARY-OK` titles appearing in the UI.
    - Pass `cwd` to point Pine B at another checkout or worktree (read-only) without leaving your current folder.
    - Pass `pine` overrides as needed (e.g. `{ peers: { enabled: true, service: "http://127.0.0.1:8787" } }`).
 2. **Drive the daemon**:
@@ -32,7 +33,9 @@ Use it for local E2E verification instead of adding browser/Electron tests to `t
    - **`preview`**: Vite preview + headless Chrome for Testing (~95% of UI, fastest; `bridge.open` calls `window.open`, easy to spy via `ui_eval`).
    - **`electron`**: compiles `dist-electron/` in a temp stage dir, launches Vite + real Electron with `PINE_DESKTOP_HEADLESS=1`, isolated `PINE_DESKTOP_DATA`, `--use-mock-keychain`, and `--remote-debugging-port` (real preload IPC, `node-pty`, `WebContentsView`, multi-window).
    - **`ui_snapshot`**: ARIA YAML tree + `pages` list + recent `consoleErrors`/`pageErrors`.
-   - **`ui_act`**: `click` / `dblclick` (with optional `button: "left" | "right" | "middle"` and `modifiers: ["Alt" | "Control" | "Meta" | "Shift"]`), `hover`, `focus`, `fill`, `type`, `press`, `select`, `drag` (pointer steps by default, or `html5: true`), `upload` (`files: [...]`), `wait_for`, `scroll`, `reload`, `resize`. Pass `page` (0-based index from `status.ui.pages`) to target secondary Electron windows or `WebContentsView`.
+   - **`ui_act`**: `click` / `dblclick` (with optional `button: "left" | "right" | "middle"`, `modifiers: ["Alt" | "Control" | "Meta" | "Shift"]`, and `steps` for smooth pointer motion), `hover`, `focus`, `fill`, `type` (optional `delayMs` per character), `press`, `select`, `drag` (pointer steps by default, or `html5: true`), `upload` (`files: [...]`), `wait_for`, `scroll` (optional `deltaX`/`deltaY`/`steps`), `reload`, `resize`. Pass `page` (0-based index from `status.ui.pages`) to target secondary Electron windows or `WebContentsView`.
+   - **`ui_record_start` / `ui_record_stop`**: record the active UI page over CDP `Page.startScreencast` (works in both `preview` and `electron` modes, honoring `scale` for HiDPI 2× capture). Finalizes a constant-fps H.264 MP4 (`fps: 30` default via `ffmpeg`) at `path` and/or a numbered CFR frame sequence (`0001.png`...) at `framesDir` (ready for `device-reel` `shots/<name>/edit/`), with optional `trimStartMs`/`trimEndMs` or `discard: true`.
+   - **`ui_script`**: execute a deterministic sequence of beats in one call with zero LLM round-trip latency (`steps` supporting every `ui_act` action plus `hold`/`sleep`/`wait`, `eval`, `wait_fn`, `send`, `call`, `approve`, `answer`, `screenshot`, `record_start`/`record_stop`). Pass optional `label` per step to get per-beat timings, and optional `record: { path?, framesDir?, fps?, ... }` to record the entire script cleanly from first beat to last.
    - **`ui_eval`**: measure real DOM geometry/styles (`getBoundingClientRect`, `getComputedStyle`), spy on `window.open` / `navigator.clipboard.writeText`, or exercise `window.pine.*` IPC.
    - **`ui_screenshot`**: inline PNG capture (optional `selector`, `fullPage`, `path`).
 4. **Always clean up**:

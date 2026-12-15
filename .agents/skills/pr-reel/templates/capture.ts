@@ -1,9 +1,10 @@
-// Template capture harness for Pine PR demo reels.
+// Template capture harness for Pine PR demo reels, driven by `src/dev/driver.ts` (`pine-driver`).
 //
 // Copy into `<repo>/reel/<slug>/capture.ts`, customize the seeded threads and `recordShot` beats
 // for your feature, then run from the repo root:
 //   node reel/<slug>/capture.ts --film-dir reel/<slug> --theme tokyo-night
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+//   node reel/<slug>/capture.ts --film-dir reel/<slug> --ui electron   # for node-pty / WebContentsView / multi-window
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,92 +19,99 @@ const flag = (name: string, fallback: string) => {
 const REPO = path.resolve(flag("repo", process.cwd()));
 const FILM_DIR = path.resolve(flag("film-dir", path.join(REPO, "reel", "demo")));
 const THEME = flag("theme", "tokyo-night");
-const PREVIEW_PORT = Number(flag("preview-port", "6035"));
-const CDP_PORT = Number(flag("cdp-port", "9241"));
+const UI_MODE = flag("ui", "preview") === "electron" ? "electron" : "preview";
+const WIDTH = Number(flag("width", "1280"));
+const HEIGHT = Number(flag("height", "820"));
+const SCALE = Number(flag("scale", "2"));
+const FPS = Number(flag("fps", "30"));
+const HEADED = args.includes("--headed") || process.env.PINE_REEL_HEADED === "1";
 
-const { startMock } = await import(pathToFileURL(path.join(REPO, "baseline", "tests", "mock.mjs")).href);
-const { callDaemon } = await import(pathToFileURL(path.join(REPO, "desktop", "electron", "daemon.ts")).href);
-const { connect } = await import(pathToFileURL(path.join(REPO, "desktop", "electron", "service.ts")).href);
+const { onLines } = await import(pathToFileURL(path.join(REPO, "mcp", "lib.ts")).href);
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const write = (file: string, content: string) => {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	fs.writeFileSync(file, content);
 };
 
-/** Resolves a macOS `.app` bundle path to its inner Chrome for Testing executable. */
-function resolveChromeBinary(p: string): string {
-	if (process.platform === "darwin" && p.endsWith(".app")) {
-		const inner = path.join(p, "Contents", "MacOS", "Google Chrome for Testing");
-		if (fs.existsSync(inner)) return inner;
-	}
-	return p;
+interface DriverClient {
+	call<T = any>(name: string, params?: Record<string, unknown>): Promise<T>;
+	close(): Promise<void>;
 }
 
-/** Locates Chrome for Testing executable (PINE_REEL_CHROME env var or Playwright Chromium cache). */
-function findChromeForTesting(): string {
-	if (process.env.PINE_REEL_CHROME && fs.existsSync(process.env.PINE_REEL_CHROME)) {
-		return resolveChromeBinary(process.env.PINE_REEL_CHROME);
-	}
-	const cacheBase =
-		process.platform === "darwin"
-			? path.join(os.homedir(), "Library", "Caches", "ms-playwright")
-			: path.join(os.homedir(), ".cache", "ms-playwright");
-	if (fs.existsSync(cacheBase)) {
-		const dirs = fs
-			.readdirSync(cacheBase)
-			.filter((d) => d.startsWith("chromium-"))
-			.sort()
-			.reverse();
-		for (const d of dirs) {
-			const candidates =
-				process.platform === "darwin"
-					? [
-							path.join(cacheBase, d, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
-							path.join(cacheBase, d, "chrome-mac-x64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
-						]
-					: [path.join(cacheBase, d, "chrome-linux", "chrome")];
-			for (const c of candidates) {
-				if (fs.existsSync(c)) return c;
+/** Spawns `src/dev/driver.ts` over stdio JSON-RPC so capture scripts share the exact `pine-driver` MCP runtime. */
+async function connectDriver(repo: string): Promise<DriverClient> {
+	const child = spawn(process.execPath, [path.join(repo, "src", "dev", "driver.ts")], {
+		cwd: repo,
+		stdio: ["pipe", "pipe", "inherit"],
+		windowsHide: true,
+	});
+	let seq = 0;
+	const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+
+	onLines(
+		child.stdout!,
+		(line) => {
+			if (!line.trim()) return;
+			let msg: any;
+			try {
+				msg = JSON.parse(line);
+			} catch {
+				return;
 			}
-		}
-	}
-	throw new Error("Chrome for Testing not found. Set PINE_REEL_CHROME or install Playwright Chromium.");
+			const p = pending.get(msg.id);
+			if (!p) return;
+			pending.delete(msg.id);
+			if (msg.error) p.reject(new Error(msg.error.message ?? JSON.stringify(msg.error)));
+			else p.resolve(msg.result);
+		},
+		() => {
+			for (const p of pending.values()) p.reject(new Error("pine-driver exited unexpectedly"));
+			pending.clear();
+		},
+	);
+
+	const rpc = (method: string, params: Record<string, unknown> = {}) =>
+		new Promise<any>((resolve, reject) => {
+			const id = ++seq;
+			pending.set(id, { resolve, reject });
+			child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+		});
+
+	await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "pr-reel", version: "1.0.0" } });
+
+	return {
+		async call<T = any>(name: string, params: Record<string, unknown> = {}): Promise<T> {
+			const res = await rpc("tools/call", { name, arguments: params });
+			const text = Array.isArray(res?.content) ? res.content.find((c: any) => c.type === "text")?.text ?? "" : "";
+			if (res?.isError) throw new Error(`${name}: ${text || "tool call failed"}`);
+			try {
+				return JSON.parse(text) as T;
+			} catch {
+				return text as T;
+			}
+		},
+		async close() {
+			try {
+				child.stdin?.end();
+			} catch {}
+			await new Promise<void>((resolve) => {
+				if (child.exitCode !== null) return resolve();
+				const t = setTimeout(() => {
+					try {
+						child.kill("SIGKILL");
+					} catch {}
+					resolve();
+				}, 4_000);
+				child.once("exit", () => {
+					clearTimeout(t);
+					resolve();
+				});
+			});
+		},
+	};
 }
 
-const REPLIES: Array<{ match: RegExp; text: string }> = [
-	{
-		match: /staging TLS certs/i,
-		text: "All 4 staging certificates on `eu-west-edge` are valid through July; ACME renewal cron is healthy.",
-	},
-	{
-		match: /full test suite/i,
-		text: "All unit and desktop tests pass — stabilized the reconnect timer flake in `test/sse.test.ts`.",
-	},
-	{
-		match: /SSE reconnect/i,
-		text: "Added jittered exponential backoff (`250ms` -> `8s`) on EventSource reconnect.",
-	},
-];
-
-const mock = await startMock({
-	strip: /<pine-note>[\s\S]*?<\/pine-note>\s*/g,
-	pick({ user }: { user: string }) {
-		for (const r of REPLIES) {
-			if (r.match.test(user)) return [{ text: r.text }];
-		}
-		return [{ text: "Done — workspace checks are green." }];
-	},
-	withoutTools({ user }: { user: string }) {
-		if (/TLS/i.test(user)) return "Release checklist";
-		if (/SSE/i.test(user)) return "SSE reconnect backoff";
-		return "Release checklist";
-	},
-});
-
-const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-reel-home-")));
-const projectsDir = `${home}-projects`;
-const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-reel-cft-"));
+const projectsDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-reel-projects-")));
 
 const makeRepo = (name: string) => {
 	const dir = path.join(projectsDir, name);
@@ -123,80 +131,61 @@ const makeRepo = (name: string) => {
 const apiRepo = makeRepo("acme-api");
 const pineRepo = makeRepo("pine");
 
-write(
-	path.join(home, "models.json"),
-	JSON.stringify({
-		providers: {
-			anthropic: {
-				name: "Anthropic",
-				baseUrl: mock.baseUrl,
-				api: "openai-completions",
-				apiKey: "sk-reel",
-				models: [
-					{
-						id: "claude-sonnet-4-6",
-						name: "Claude Sonnet 4.6",
-						contextWindow: 200000,
-						maxTokens: 8192,
-						input: ["text", "image"],
-						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-					},
-				],
-			},
-		},
-	}),
-);
-
-write(
-	path.join(home, "pine.json"),
-	JSON.stringify(
-		{
-			http: { host: "127.0.0.1", port: 0 },
-			main: "main",
-			defaults: { model: "anthropic/claude-sonnet-4-6", mode: "auto", introduce: false },
-			ui: { theme: THEME },
-			security: { askAccess: false },
-		},
-		null,
-		2,
-	),
-);
-
-for (const a of [
-	{ id: "main", color: "#7aa2f7", purpose: "Coordinates coding, reviews, and releases." },
-	{ id: "dev", color: "#9ece6a", purpose: "Implements features, writes tests, and opens PRs." },
-	{ id: "ops", color: "#e0af68", purpose: "Manages deployments, certificates, and observability." },
-]) {
-	write(path.join(home, "agents", a.id, "agent.json"), JSON.stringify({ color: a.color }));
-	write(path.join(home, "agents", a.id, "workspace", "AGENTS.md"), `${a.purpose}\n`);
-}
-
-let service: any;
-let previewProc: ReturnType<typeof spawn> | undefined;
-let browserProc: ReturnType<typeof spawn> | undefined;
-let ws: WebSocket | undefined;
+const driver = await connectDriver(REPO);
 
 try {
-	service = await connect(
-		{ argv: [process.execPath, path.join(REPO, "bin", "pine.js")], env: { ...process.env }, from: "pr-reel" },
-		{ home, keep: false },
-	);
+	await driver.call("start", {
+		cwd: REPO,
+		agents: {
+			main: { color: "#7aa2f7", persona: "Coordinates coding, reviews, and releases.\n" },
+			dev: { color: "#9ece6a", persona: "Implements features, writes tests, and opens PRs.\n" },
+			ops: { color: "#e0af68", persona: "Manages deployments, certificates, and observability.\n" },
+		},
+		pine: {
+			defaults: { mode: "auto", introduce: false },
+			ui: { theme: THEME },
+		},
+		mock: {
+			model: {
+				provider: "anthropic",
+				providerName: "Anthropic",
+				id: "claude-sonnet-4-6",
+				name: "Claude Sonnet 4.6",
+			},
+			replies: [
+				{
+					match: "staging TLS certs",
+					text: "All 4 staging certificates on `eu-west-edge` are valid through July; ACME renewal cron is healthy.",
+				},
+				{
+					match: "full test suite",
+					text: "All unit and desktop tests pass — stabilized the reconnect timer flake in `test/sse.test.ts`.",
+				},
+				{
+					match: "SSE reconnect",
+					text: "Added jittered exponential backoff (`250ms` -> `8s`) on EventSource reconnect.",
+				},
+			],
+			defaultReply: "Done — workspace checks are green.",
+			titles: [
+				{ match: "TLS", text: "Release checklist" },
+				{ match: "SSE", text: "SSE reconnect backoff" },
+			],
+			defaultTitle: "Release checklist",
+		},
+	});
 
-	const call = async (url: string, body: unknown) => {
-		const res = await callDaemon(service, "POST", url, body);
-		if (!res.ok) throw new Error(`${url}: ${JSON.stringify(res.data)}`);
-		return res.data;
+	const post = async (apiPath: string, body: Record<string, unknown>) => {
+		const res = await driver.call("call", { method: "POST", path: apiPath, body });
+		if (!res?.ok) throw new Error(`${apiPath}: ${JSON.stringify(res)}`);
+		return res.body;
 	};
 
-	for (const group of ["Acme API", "Pine"]) {
-		await call("/agents/main/groups", { action: "add", name: group });
-	}
-
 	const convs = [
-		{ session: "sse-reconnect", group: "Pine", folder: pineRepo, prompts: ["Fix SSE reconnect backoff after sleep"] },
+		{ session: "sse-reconnect", zone: "Pine", folder: pineRepo, prompts: ["Fix SSE reconnect backoff after sleep"] },
 		{
 			session: "release-check",
-			group: "Acme API",
+			zone: "Acme API",
 			folder: apiRepo,
 			pinned: true,
 			prompts: ["Check staging TLS certs before Friday", "Run the full test suite and fix any flaky specs"],
@@ -204,160 +193,66 @@ try {
 	];
 
 	for (const c of convs) {
-		await call("/agents/main/folder", { session: c.session, folder: c.folder });
+		await post("/agents/main/folder", { session: c.session, folder: c.folder });
 		for (const prompt of c.prompts) {
-			await call("/agents/main/prompt", { session: c.session, prompt, wait: true });
+			await driver.call("send", { agent: "main", session: c.session, prompt, wait: true });
 		}
-		await call("/agents/main/group", { session: c.session, group: c.group });
-		if (c.pinned) await call("/agents/main/pin", { session: c.session, pinned: true });
+		if (c.pinned) await post("/agents/main/pin", { session: c.session, pinned: true });
 	}
 
-	previewProc = spawn(process.execPath, [path.join(REPO, "desktop", "scripts", "preview.ts"), "--home", home], {
-		cwd: path.join(REPO, "desktop"),
-		env: { ...process.env, PORT: String(PREVIEW_PORT) },
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	await new Promise<void>((resolve, reject) => {
-		const timer = setTimeout(() => reject(new Error("preview start timeout")), 20000);
-		previewProc!.stdout?.on("data", (d) => {
-			if (String(d).includes(`localhost:${PREVIEW_PORT}`)) {
-				clearTimeout(timer);
-				resolve();
-			}
-		});
-		previewProc!.stderr?.on("data", (d) => process.stderr.write(d));
-		previewProc!.once("exit", (code) => {
-			clearTimeout(timer);
-			reject(new Error(`preview exited early with code ${code}`));
-		});
-	});
-
-	const chrome = findChromeForTesting();
-	const headed = process.env.PINE_REEL_HEADED === "1";
-	const chromeArgs = [
-		// `--headless=new` runs the full Blink/Skia engine without opening a macOS window or stealing focus.
-		...(headed ? [] : ["--headless=new"]),
-		"--use-mock-keychain",
-		"--password-store=basic",
-		"--no-first-run",
-		"--no-default-browser-check",
-		"--remote-allow-origins=*",
-		`--user-data-dir=${profileDir}`,
-		`--remote-debugging-port=${CDP_PORT}`,
-		"--window-size=1280,860",
-		`http://localhost:${PREVIEW_PORT}/`,
-	];
-	browserProc = spawn(chrome, chromeArgs, { stdio: "ignore" });
-
-	let target: any;
-	for (let i = 0; i < 60; i++) {
-		try {
-			const list: any[] = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
-			target = list.find((t) => t.type === "page" && t.url.includes(`localhost:${PREVIEW_PORT}`)) ?? list.find((t) => t.type === "page");
-			if (target) break;
-		} catch {}
-		await sleep(250);
+	for (const zoneName of ["Acme API", "Pine"]) {
+		const items = convs.filter((c) => c.zone === zoneName).map((c) => ({ agent: "main", session: c.session }));
+		await post("/zones", { action: "add", name: zoneName, items });
 	}
-	if (!target) throw new Error("Chrome for Testing CDP target not ready");
 
-	ws = new WebSocket(target.webSocketDebuggerUrl);
-	await new Promise((res, rej) => {
-		ws!.addEventListener("open", res);
-		ws!.addEventListener("error", rej);
+	await driver.call("ui_open", {
+		mode: UI_MODE,
+		width: WIDTH,
+		height: HEIGHT,
+		scale: SCALE,
+		headless: !HEADED,
 	});
-	let seq = 0;
-	const pending = new Map<number, { res: (v: any) => void; rej: (e: Error) => void }>();
-	ws.addEventListener("message", (ev) => {
-		const msg = JSON.parse(String(ev.data));
-		if (msg.id && pending.has(msg.id)) {
-			const p = pending.get(msg.id)!;
-			pending.delete(msg.id);
-			if (msg.error) p.rej(new Error(msg.error.message));
-			else p.res(msg.result);
-		}
+
+	// Wait for the composer and seeded thread to mount, and dismiss any startup notice banner ("Not now").
+	await driver.call("ui_script", {
+		steps: [
+			{
+				label: "wait-ready",
+				action: "wait_fn",
+				expression: `Boolean(document.querySelector('[data-slot="composer"] textarea')) && document.body.innerText.includes('release-check')`,
+				timeoutMs: 15_000,
+			},
+			{ label: "settle", action: "hold", ms: 400 },
+			{
+				label: "dismiss-notice",
+				action: "eval",
+				expression: `(() => { for (const b of document.querySelectorAll('button')) { if (/^not now$/i.test(b.textContent?.trim() || '')) b.click(); } })()`,
+			},
+			{ label: "post-dismiss", action: "hold", ms: 200 },
+		],
 	});
-	const cdp = (method: string, params: Record<string, unknown> = {}) =>
-		new Promise<any>((res, rej) => {
-			const id = ++seq;
-			pending.set(id, { res, rej });
-			ws!.send(JSON.stringify({ id, method, params }));
+
+	const recordShot = async (name: string, steps: Array<Record<string, unknown>>) => {
+		const shotDir = path.join(FILM_DIR, "shots", name);
+		const outMp4 = path.join(shotDir, `${name}.mp4`);
+		const framesDir = path.join(shotDir, "edit");
+		const res = await driver.call("ui_script", {
+			steps,
+			record: { path: outMp4, framesDir, fps: FPS },
 		});
-
-	await cdp("Page.enable");
-	await cdp("Emulation.setDeviceMetricsOverride", { width: 1280, height: 820, deviceScaleFactor: 2, mobile: false });
-
-	for (let i = 0; i < 60; i++) {
-		const r = await cdp("Runtime.evaluate", {
-			expression: `Boolean(document.querySelector('[data-slot="composer"] textarea')) && document.body.innerText.includes('release-check')`,
-			returnByValue: true,
-		});
-		if (r.result?.value) break;
-		await sleep(250);
-	}
-	await sleep(400);
-
-	// Dismiss any startup notice banner ("Not now").
-	await cdp("Runtime.evaluate", {
-		expression: `(() => { for (const b of document.querySelectorAll('button')) { if (/^not now$/i.test(b.textContent?.trim() || '')) b.click(); } })()`,
-	});
-	await sleep(200);
-
-	const capturePng = async () => {
-		const { data } = await cdp("Page.captureScreenshot", { format: "png" });
-		return Buffer.from(data, "base64");
-	};
-	const typeChar = async (ch: string) => {
-		await cdp("Input.insertText", { text: ch });
-	};
-
-	const recordShot = async (
-		name: string,
-		totalFrames: number,
-		script: (ctx: { hold: (n: number) => Promise<void>; type: (s: string, fpc?: number) => Promise<void> }) => Promise<void>,
-	) => {
-		const outDir = path.join(FILM_DIR, "shots", name, "edit");
-		fs.rmSync(outDir, { recursive: true, force: true });
-		fs.mkdirSync(outDir, { recursive: true });
-		let frame = 0;
-		const hold = async (n: number) => {
-			const png = await capturePng();
-			for (let i = 0; i < n && frame < totalFrames; i++) {
-				frame++;
-				fs.writeFileSync(path.join(outDir, `${String(frame).padStart(4, "0")}.png`), png);
-			}
-		};
-		const type = async (str: string, framesPerChar = 2) => {
-			for (const ch of str) {
-				await typeChar(ch);
-				await sleep(35);
-				await hold(framesPerChar);
-			}
-		};
-		await script({ hold, type });
-		if (frame < totalFrames) await hold(totalFrames - frame);
-		console.log(`shot ${name}: ${frame} frames`);
+		const rec = res.recording ?? {};
+		console.log(`shot ${name} (${UI_MODE}): ${rec.outputFrames ?? 0} frames @ ${rec.fps ?? FPS}fps (${rec.durationMs ?? res.totalMs}ms) -> ${outMp4}`);
+		return res;
 	};
 
 	// --- Replace with the shots from your brief ---
-	await recordShot("demo", 90, async ({ hold, type }) => {
-		await hold(10);
-		await type("run the full test suite", 2);
-		await hold(30);
-	});
+	await recordShot("demo", [
+		{ label: "opening-hold", action: "hold", ms: 350 },
+		{ label: "type-prompt", action: "type", selector: '[data-slot="composer"] textarea', value: "run the full test suite", delayMs: 55 },
+		{ label: "closing-hold", action: "hold", ms: 1000 },
+	]);
 } finally {
-	try {
-		ws?.close();
-	} catch {}
-	try {
-		browserProc?.kill("SIGTERM");
-	} catch {}
-	spawnSync("pkill", ["-f", profileDir]);
-	try {
-		previewProc?.kill("SIGTERM");
-	} catch {}
-	await service?.stop?.().catch(() => {});
-	await mock.close?.().catch(() => {});
-	for (const d of [profileDir, home, projectsDir]) {
-		fs.rmSync(d, { recursive: true, force: true });
-	}
+	await driver.call("stop", {}).catch(() => {});
+	await driver.close().catch(() => {});
+	fs.rmSync(projectsDir, { recursive: true, force: true });
 }

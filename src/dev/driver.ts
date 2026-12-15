@@ -10,7 +10,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Browser, Locator, Page } from "playwright-core";
+import type { Browser, CDPSession, Locator, Page } from "playwright-core";
 import { startMock, textOf as rawTextOf } from "../../baseline/tests/mock.mjs";
 import { type McpContent, type McpTool, onLines, serve } from "../../mcp/lib.ts";
 import { PINE_ROOT } from "../config.ts";
@@ -27,6 +27,9 @@ const DEFAULT_WAIT_MS = 0;
 const MAX_WAIT_MS = 30_000;
 const DEFAULT_ACTION_TIMEOUT_MS = 10_000;
 const DEFAULT_VIEWPORT = { width: 1280, height: 800 };
+const DEFAULT_RECORD_FPS = 30;
+const MAX_RECORD_FPS = 60;
+const DEFAULT_RECORD_QUALITY = 92;
 
 interface BufferedEvent {
 	seq: number;
@@ -47,6 +50,32 @@ interface EventWaiter {
 
 type UiMode = "preview" | "electron";
 
+interface RecordedFrame {
+	atMs: number;
+	file: string;
+	width?: number;
+	height?: number;
+}
+
+interface UiRecording {
+	cdp: CDPSession;
+	page: Page;
+	pageIndex: number;
+	tempDir: string;
+	format: "png" | "jpeg";
+	ext: "png" | "jpg";
+	quality: number;
+	fps: number;
+	outPath?: string;
+	framesDir?: string;
+	startedAt: number;
+	frames: RecordedFrame[];
+	frameCount: number;
+	inFlight: Set<Promise<void>>;
+	stopped: boolean;
+	listener: (ev: { data: string; metadata?: { timestamp?: number; deviceWidth?: number; deviceHeight?: number }; sessionId: number }) => void;
+}
+
 interface UiSession {
 	mode: UiMode;
 	url: string;
@@ -57,6 +86,7 @@ interface UiSession {
 	stageDir?: string;
 	browser: Browser;
 	page: Page;
+	recording?: UiRecording;
 	stderr: string[];
 	consoleErrors: string[];
 	pageErrors: string[];
@@ -92,6 +122,34 @@ interface AgentSeed {
 	delegates?: string[];
 	color?: string;
 	files?: Record<string, string>;
+}
+
+interface MockReplyRule {
+	match?: string;
+	flags?: string;
+	text?: string;
+	steps?: Array<Record<string, unknown>>;
+}
+
+interface MockTitleRule {
+	match?: string;
+	flags?: string;
+	text: string;
+}
+
+interface MockModelSpec {
+	provider?: string;
+	providerName?: string;
+	id?: string;
+	name?: string;
+}
+
+interface MockSeed {
+	model?: MockModelSpec;
+	replies?: MockReplyRule[];
+	defaultReply?: string | Array<Record<string, unknown>>;
+	titles?: MockTitleRule[];
+	defaultTitle?: string;
 }
 
 let active: Target | undefined;
@@ -173,21 +231,78 @@ function assertNotProdHome(home: string): string {
 	return resolved;
 }
 
-async function createThrowawayHome(mockBaseUrl: string, agentsArg?: Record<string, AgentSeed>, pineOverrides?: Record<string, unknown>): Promise<string> {
+function compileMockRegex(pattern?: string, flags?: string): RegExp | undefined {
+	if (typeof pattern !== "string" || !pattern) return undefined;
+	return new RegExp(pattern, typeof flags === "string" ? flags : "i");
+}
+
+function buildMockOptions(seed?: MockSeed): Record<string, unknown> {
+	const opts: Record<string, unknown> = { strip: NOTE };
+	if (!seed) return opts;
+
+	const replyRules = Array.isArray(seed.replies)
+		? seed.replies.map((r) => ({
+			re: compileMockRegex(r.match, r.flags),
+			steps: Array.isArray(r.steps) && r.steps.length > 0 ? r.steps : [{ text: String(r.text ?? "") }],
+		}))
+		: [];
+	const defaultReply =
+		typeof seed.defaultReply === "string"
+			? [{ text: seed.defaultReply }]
+			: Array.isArray(seed.defaultReply) && seed.defaultReply.length > 0
+				? seed.defaultReply
+				: undefined;
+
+	if (replyRules.length > 0 || defaultReply) {
+		opts.pick = ({ user }: { user: string }) => {
+			for (const rule of replyRules) {
+				if (!rule.re || rule.re.test(user)) return rule.steps;
+			}
+			return defaultReply;
+		};
+	}
+
+	const titleRules = Array.isArray(seed.titles)
+		? seed.titles.map((r) => ({ re: compileMockRegex(r.match, r.flags), text: String(r.text ?? "") }))
+		: [];
+	const defaultTitle = typeof seed.defaultTitle === "string" ? seed.defaultTitle : undefined;
+	if (titleRules.length > 0 || defaultTitle !== undefined) {
+		opts.withoutTools = ({ user }: { user: string }) => {
+			for (const rule of titleRules) {
+				if (!rule.re || rule.re.test(user)) return rule.text;
+			}
+			return defaultTitle ?? "Conversation";
+		};
+	}
+
+	return opts;
+}
+
+async function createThrowawayHome(
+	mockBaseUrl: string,
+	agentsArg?: Record<string, AgentSeed>,
+	pineOverrides?: Record<string, unknown>,
+	mockModel?: MockModelSpec,
+): Promise<string> {
 	const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-driver-")));
+	const providerId = typeof mockModel?.provider === "string" && mockModel.provider.trim() ? mockModel.provider.trim() : "mock";
+	const providerName = typeof mockModel?.providerName === "string" && mockModel.providerName.trim() ? mockModel.providerName.trim() : "Mock";
+	const modelId = typeof mockModel?.id === "string" && mockModel.id.trim() ? mockModel.id.trim() : "m";
+	const modelName = typeof mockModel?.name === "string" && mockModel.name.trim() ? mockModel.name.trim() : "Mock";
+
 	writeFile(
 		path.join(home, "models.json"),
 		JSON.stringify({
 			providers: {
-				mock: {
-					name: "Mock",
+				[providerId]: {
+					name: providerName,
 					baseUrl: mockBaseUrl,
 					api: "openai-completions",
 					apiKey: "sk-mock",
 					models: [
 						{
-							id: "m",
-							name: "Mock",
+							id: modelId,
+							name: modelName,
 							contextWindow: 128000,
 							maxTokens: 4096,
 							input: ["text", "image"],
@@ -201,7 +316,7 @@ async function createThrowawayHome(mockBaseUrl: string, agentsArg?: Record<strin
 
 	const defaultMode = process.platform === "win32" && !sandboxAvailable() ? "auto" : "safe";
 	const defaults = {
-		model: "mock/m",
+		model: `${providerId}/${modelId}`,
 		mode: defaultMode,
 		introduce: false,
 		thinking: "off",
@@ -529,6 +644,7 @@ async function openPreviewUi(t: Target, opts: { width: number; height: number; s
 				"--password-store=basic",
 				"--no-first-run",
 				"--no-default-browser-check",
+				...(opts.scale !== 1 ? [`--force-device-scale-factor=${opts.scale}`] : []),
 			],
 		});
 
@@ -753,9 +869,296 @@ async function openUi(t: Target, opts: { mode?: UiMode; width?: number; height?:
 		: openPreviewUi(t, { width, height, scale });
 }
 
+async function abortRecording(ui: UiSession): Promise<void> {
+	const rec = ui.recording;
+	if (!rec) return;
+	ui.recording = undefined;
+	rec.stopped = true;
+	rec.cdp.off("Page.screencastFrame", rec.listener);
+	await rec.cdp.send("Page.stopScreencast").catch(() => {});
+	await rec.cdp.detach().catch(() => {});
+	await Promise.allSettled([...rec.inFlight]);
+	try {
+		fs.rmSync(rec.tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+		pendingCleanupDirs.delete(rec.tempDir);
+	} catch {
+		// best effort
+	}
+}
+
+function escapeConcatPath(filePath: string): string {
+	return filePath.replace(/'/g, "'\\''");
+}
+
+function runFfmpeg(args: string[]): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const child = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+		const stderr: string[] = [];
+		onLines(child.stderr!, (line) => pushCapped(stderr, line, 40));
+		child.once("error", (err: NodeJS.ErrnoException) => {
+			if (err.code === "ENOENT") {
+				reject(new Error('ffmpeg not found on PATH. Install ffmpeg (e.g. "brew install ffmpeg") or record to framesDir without an MP4 path.'));
+			} else {
+				reject(new Error(`Failed to spawn ffmpeg: ${err.message}`));
+			}
+		});
+		child.once("exit", (code, signal) => {
+			if (code === 0) resolve();
+			else reject(new Error(`ffmpeg exited with code=${code} signal=${signal}: ${stderr.join("\n")}`));
+		});
+	});
+}
+
+async function startUiRecording(ui: UiSession, args: Record<string, any> = {}): Promise<Record<string, unknown>> {
+	if (ui.recording) {
+		throw new Error("A UI recording is already active. Call ui_record_stop before starting another.");
+	}
+	const pages = allUiPages(ui);
+	const page = resolveUiPage(ui, args.page);
+	const pageIndex = Math.max(0, pages.indexOf(page));
+	const fps = typeof args.fps === "number" && Number.isFinite(args.fps) ? Math.max(1, Math.min(MAX_RECORD_FPS, Math.round(args.fps))) : DEFAULT_RECORD_FPS;
+	const format: "png" | "jpeg" = args.format === "jpeg" ? "jpeg" : "png";
+	const ext: "png" | "jpg" = format === "jpeg" ? "jpg" : "png";
+	const quality = typeof args.quality === "number" && Number.isFinite(args.quality)
+		? Math.max(1, Math.min(100, Math.round(args.quality)))
+		: DEFAULT_RECORD_QUALITY;
+	const maxWidth = typeof args.maxWidth === "number" && Number.isFinite(args.maxWidth) && args.maxWidth >= 64 ? Math.floor(args.maxWidth) : undefined;
+	const maxHeight = typeof args.maxHeight === "number" && Number.isFinite(args.maxHeight) && args.maxHeight >= 64 ? Math.floor(args.maxHeight) : undefined;
+	const outPath = typeof args.path === "string" && args.path.trim() ? path.resolve(args.path.trim()) : undefined;
+	const framesDir = typeof args.framesDir === "string" && args.framesDir.trim() ? path.resolve(args.framesDir.trim()) : undefined;
+
+	const tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-driver-rec-")));
+	pendingCleanupDirs.add(tempDir);
+
+	let cdp: CDPSession | undefined;
+	try {
+		cdp = await page.context().newCDPSession(page);
+		const rec: UiRecording = {
+			cdp,
+			page,
+			pageIndex,
+			tempDir,
+			format,
+			ext,
+			quality,
+			fps,
+			outPath,
+			framesDir,
+			startedAt: performance.now(),
+			frames: [],
+			frameCount: 0,
+			inFlight: new Set(),
+			stopped: false,
+			listener: () => {},
+		};
+
+		rec.listener = (ev) => {
+			// Always ack immediately so Chromium continues streaming compositor frames.
+			void rec.cdp.send("Page.screencastFrameAck", { sessionId: ev.sessionId }).catch(() => {});
+			if (rec.stopped) return;
+			const atMs = Math.max(0, performance.now() - rec.startedAt);
+			const idx = ++rec.frameCount;
+			const file = path.join(rec.tempDir, `raw-${String(idx).padStart(6, "0")}.${rec.ext}`);
+			const buf = Buffer.from(ev.data, "base64");
+			rec.frames.push({
+				atMs,
+				file,
+				width: ev.metadata?.deviceWidth,
+				height: ev.metadata?.deviceHeight,
+			});
+			const p = fs.promises.writeFile(file, buf).catch(() => {});
+			rec.inFlight.add(p);
+			void p.finally(() => rec.inFlight.delete(p));
+		};
+
+		cdp.on("Page.screencastFrame", rec.listener);
+		let effMaxWidth = maxWidth;
+		let effMaxHeight = maxHeight;
+		if (!effMaxWidth && !effMaxHeight) {
+			const phys = await page
+				.evaluate(() => ({
+					w: Math.round(window.innerWidth * (window.devicePixelRatio || 1)),
+					h: Math.round(window.innerHeight * (window.devicePixelRatio || 1)),
+				}))
+				.catch(() => undefined);
+			if (phys && phys.w >= 64 && phys.h >= 64) {
+				effMaxWidth = phys.w;
+				effMaxHeight = phys.h;
+			}
+		}
+		await cdp.send("Page.startScreencast", {
+			format,
+			...(format === "jpeg" ? { quality } : {}),
+			everyNthFrame: 1,
+			...(effMaxWidth ? { maxWidth: effMaxWidth } : {}),
+			...(effMaxHeight ? { maxHeight: effMaxHeight } : {}),
+		});
+
+		// Nudge one animation frame and wait briefly for the initial compositor frame so t=0 is never blank.
+		await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => r()))).catch(() => {});
+		const waitDeadline = performance.now() + 200;
+		while (rec.frames.length === 0 && performance.now() < waitDeadline) {
+			await new Promise((r) => setTimeout(r, 20));
+		}
+		if (rec.frames.length === 0) {
+			const shot = await cdp.send("Page.captureScreenshot", {
+				format,
+				...(format === "jpeg" ? { quality } : {}),
+			});
+			const idx = ++rec.frameCount;
+			const file = path.join(rec.tempDir, `raw-${String(idx).padStart(6, "0")}.${rec.ext}`);
+			fs.writeFileSync(file, Buffer.from(shot.data, "base64"));
+			rec.frames.push({ atMs: 0, file });
+		}
+		// Reset timeline origin once the baseline frame is latched so subsequent beats align with t=0.
+		rec.startedAt = performance.now();
+		for (const f of rec.frames) f.atMs = 0;
+
+		ui.recording = rec;
+		return {
+			recording: true,
+			fps: rec.fps,
+			format: rec.format,
+			page: rec.pageIndex,
+			...(rec.outPath ? { path: rec.outPath } : {}),
+			...(rec.framesDir ? { framesDir: rec.framesDir } : {}),
+		};
+	} catch (e) {
+		await cdp?.send("Page.stopScreencast").catch(() => {});
+		await cdp?.detach().catch(() => {});
+		try {
+			fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+			pendingCleanupDirs.delete(tempDir);
+		} catch {
+			// best effort
+		}
+		throw e;
+	}
+}
+
+async function stopUiRecording(ui: UiSession, args: Record<string, any> = {}): Promise<Record<string, unknown>> {
+	const rec = ui.recording;
+	if (!rec) throw new Error("No UI recording is active. Call ui_record_start first.");
+	const discard = args.discard === true;
+
+	const outPath = typeof args.path === "string" && args.path.trim() ? path.resolve(args.path.trim()) : rec.outPath;
+	const framesDir = typeof args.framesDir === "string" && args.framesDir.trim() ? path.resolve(args.framesDir.trim()) : rec.framesDir;
+	if (!discard && !outPath && !framesDir) {
+		throw new Error('ui_record_stop requires "path" (.mp4) and/or "framesDir" (pass here or in ui_record_start, or pass discard: true).');
+	}
+
+	ui.recording = undefined;
+	if (!discard) {
+		// Allow one frame interval for any trailing compositor update to land before stopping screencast.
+		await new Promise((r) => setTimeout(r, Math.ceil(1000 / rec.fps) + 5));
+	}
+	const totalMs = Math.max(1000 / rec.fps, performance.now() - rec.startedAt);
+	rec.stopped = true;
+	rec.cdp.off("Page.screencastFrame", rec.listener);
+	await rec.cdp.send("Page.stopScreencast").catch(() => {});
+	await rec.cdp.detach().catch(() => {});
+	await Promise.allSettled([...rec.inFlight]);
+
+	try {
+		if (discard) {
+			return { ok: true, discarded: true, capturedFrames: rec.frames.length, durationMs: Math.round(totalMs) };
+		}
+		const frames = [...rec.frames].sort((a, b) => a.atMs - b.atMs);
+		if (frames.length === 0) throw new Error("Recording captured zero frames.");
+
+		const trimStartMs = typeof args.trimStartMs === "number" && Number.isFinite(args.trimStartMs) && args.trimStartMs > 0 ? args.trimStartMs : 0;
+		const trimEndMs = typeof args.trimEndMs === "number" && Number.isFinite(args.trimEndMs) && args.trimEndMs > 0 ? args.trimEndMs : 0;
+		const startMs = Math.min(trimStartMs, Math.max(0, totalMs - 1000 / rec.fps));
+		const endMs = Math.max(startMs + 1000 / rec.fps, totalMs - trimEndMs);
+		const durationMs = endMs - startMs;
+		const outputFrames = Math.max(1, Math.round((durationMs / 1000) * rec.fps));
+
+		// Pick slices covering [startMs, endMs] starting with the last frame active at startMs.
+		let firstIdx = 0;
+		while (firstIdx + 1 < frames.length && frames[firstIdx + 1].atMs <= startMs) firstIdx++;
+		const slices: Array<{ file: string; atMs: number }> = [{ file: frames[firstIdx].file, atMs: startMs }];
+		for (let i = firstIdx + 1; i < frames.length; i++) {
+			if (frames[i].atMs >= endMs) break;
+			slices.push({ file: frames[i].file, atMs: frames[i].atMs });
+		}
+
+		if (framesDir) {
+			fs.rmSync(framesDir, { recursive: true, force: true });
+			fs.mkdirSync(framesDir, { recursive: true });
+			let j = 0;
+			for (let k = 0; k < outputFrames; k++) {
+				const t = startMs + (k / rec.fps) * 1000;
+				while (j + 1 < slices.length && slices[j + 1].atMs <= t) j++;
+				const dst = path.join(framesDir, `${String(k + 1).padStart(4, "0")}.${rec.ext}`);
+				try {
+					fs.linkSync(slices[j].file, dst);
+				} catch {
+					fs.copyFileSync(slices[j].file, dst);
+				}
+			}
+		}
+
+		let bytes: number | undefined;
+		if (outPath) {
+			fs.mkdirSync(path.dirname(outPath), { recursive: true });
+			const concatLines = ["ffconcat version 1.0"];
+			for (let i = 0; i < slices.length; i++) {
+				const nextAt = i + 1 < slices.length ? slices[i + 1].atMs : endMs;
+				const durSec = Math.max(0.001, (nextAt - slices[i].atMs) / 1000);
+				concatLines.push(`file '${escapeConcatPath(slices[i].file)}'`);
+				concatLines.push(`duration ${durSec.toFixed(6)}`);
+			}
+			// Repeat the last entry without duration so ffmpeg concat demuxer honors the final frame's hold time.
+			concatLines.push(`file '${escapeConcatPath(slices[slices.length - 1].file)}'`);
+			const concatFile = path.join(rec.tempDir, "frames.ffconcat");
+			fs.writeFileSync(concatFile, `${concatLines.join("\n")}\n`);
+
+			await runFfmpeg([
+				"-y",
+				"-v", "error",
+				"-f", "concat",
+				"-safe", "0",
+				"-i", concatFile,
+				"-vf", `fps=${rec.fps},scale=trunc(iw/2)*2:trunc(ih/2)*2`,
+				"-r", String(rec.fps),
+				"-frames:v", String(outputFrames),
+				"-c:v", "libx264",
+				"-pix_fmt", "yuv420p",
+				"-crf", "16",
+				"-preset", "fast",
+				"-movflags", "+faststart",
+				"-an",
+				outPath,
+			]);
+			bytes = fs.statSync(outPath).size;
+		}
+
+		const lastMeta = frames[frames.length - 1];
+		return {
+			ok: true,
+			fps: rec.fps,
+			format: rec.format,
+			durationMs: Math.round(durationMs),
+			capturedFrames: frames.length,
+			outputFrames,
+			...(lastMeta.width && lastMeta.height ? { deviceWidth: lastMeta.width, deviceHeight: lastMeta.height } : {}),
+			...(outPath ? { path: outPath, bytes } : {}),
+			...(framesDir ? { framesDir } : {}),
+		};
+	} finally {
+		try {
+			fs.rmSync(rec.tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+			pendingCleanupDirs.delete(rec.tempDir);
+		} catch {
+			// best effort
+		}
+	}
+}
+
 async function closeUi(t: Target): Promise<boolean> {
 	const ui = t.ui;
 	if (!ui) return false;
+	await abortRecording(ui).catch(() => {});
 	t.ui = undefined;
 	for (const child of ui.children) pendingCleanupChildren.add(child);
 	if (ui.stageDir) pendingCleanupDirs.add(ui.stageDir);
@@ -1008,6 +1411,283 @@ function summarizeMockRequest(req: any): Record<string, unknown> {
 	};
 }
 
+async function executeUiAction(ui: UiSession, args: Record<string, any>, defaultPageIndex?: number): Promise<{ page: Page; action: string }> {
+	const page = resolveUiPage(ui, args.page ?? defaultPageIndex);
+	const action = String(args.action ?? "");
+	const timeout = Math.max(500, Math.min(30_000, typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? args.timeoutMs : DEFAULT_ACTION_TIMEOUT_MS));
+	const loc = resolveLocator(page, args);
+	const requireLoc = () => {
+		if (!loc) throw new Error(`action "${action}" requires selector, role, or text`);
+		return loc;
+	};
+	const mouseButton = args.button === "right" || args.button === "middle" ? args.button : "left";
+	const validMods = new Set(["Alt", "Control", "Meta", "Shift"]);
+	const modifiers = Array.isArray(args.modifiers)
+		? (args.modifiers.filter((m): m is "Alt" | "Control" | "Meta" | "Shift" => typeof m === "string" && validMods.has(m)))
+		: undefined;
+	const moveSteps = typeof args.steps === "number" && Number.isFinite(args.steps) && args.steps > 1 ? Math.min(60, Math.floor(args.steps)) : undefined;
+
+	switch (action) {
+		case "click":
+			if (loc) {
+				if (moveSteps) {
+					await loc.scrollIntoViewIfNeeded({ timeout });
+					const box = await loc.boundingBox({ timeout });
+					if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: moveSteps });
+				}
+				await loc.click({ timeout, button: mouseButton, ...(modifiers?.length ? { modifiers } : {}) });
+			} else if (typeof args.x === "number" && typeof args.y === "number") {
+				if (moveSteps) await page.mouse.move(args.x, args.y, { steps: moveSteps });
+				if (modifiers?.length) for (const mod of modifiers) await page.keyboard.down(mod);
+				try {
+					await page.mouse.click(args.x, args.y, { button: mouseButton });
+				} finally {
+					if (modifiers?.length) for (const mod of [...modifiers].reverse()) await page.keyboard.up(mod);
+				}
+			} else throw new Error("click requires selector, role, text, or x/y coordinates");
+			break;
+		case "dblclick":
+			await requireLoc().dblclick({ timeout, button: mouseButton, ...(modifiers?.length ? { modifiers } : {}) });
+			break;
+		case "hover":
+			if (loc) {
+				if (moveSteps) {
+					await loc.scrollIntoViewIfNeeded({ timeout });
+					const box = await loc.boundingBox({ timeout });
+					if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: moveSteps });
+				}
+				await loc.hover({ timeout });
+			} else if (typeof args.x === "number" && typeof args.y === "number") {
+				await page.mouse.move(args.x, args.y, moveSteps ? { steps: moveSteps } : undefined);
+			} else throw new Error("hover requires selector, role, text, or x/y coordinates");
+			break;
+		case "focus":
+			await requireLoc().focus({ timeout });
+			break;
+		case "fill":
+			await requireLoc().fill(String(args.value ?? ""), { timeout });
+			break;
+		case "type": {
+			const text = String(args.value ?? "");
+			const delay = typeof args.delayMs === "number" && Number.isFinite(args.delayMs) ? Math.max(0, Math.min(500, args.delayMs)) : 10;
+			if (loc) {
+				await loc.click({ timeout });
+				await loc.pressSequentially(text, { delay });
+			} else {
+				await page.keyboard.type(text, { delay });
+			}
+			break;
+		}
+		case "press": {
+			const key = String(args.key ?? "");
+			if (!key) throw new Error('press requires "key" (e.g. "Enter", "Meta+k")');
+			if (loc) await loc.press(key, { timeout });
+			else await page.keyboard.press(key);
+			break;
+		}
+		case "select":
+			await requireLoc().selectOption(String(args.value ?? ""), { timeout });
+			break;
+		case "drag": {
+			const targetLoc = resolveLocator(page, {
+				selector: args.targetSelector,
+				role: args.targetRole,
+				name: args.targetName,
+				text: args.targetText,
+				exact: args.targetExact,
+				nth: args.targetNth,
+			});
+			if (args.html5 === true && loc && targetLoc) {
+				await loc.dragTo(targetLoc, { timeout });
+				break;
+			}
+			let sx: number;
+			let sy: number;
+			if (loc) {
+				await loc.scrollIntoViewIfNeeded({ timeout });
+				const box = await loc.boundingBox({ timeout });
+				if (!box) throw new Error("drag source element has no bounding box");
+				sx = box.x + box.width / 2;
+				sy = box.y + box.height / 2;
+			} else if (typeof args.x === "number" && typeof args.y === "number") {
+				sx = args.x;
+				sy = args.y;
+			} else {
+				throw new Error("drag requires source selector/role/text or x/y coordinates");
+			}
+			let tx: number;
+			let ty: number;
+			if (targetLoc) {
+				await targetLoc.scrollIntoViewIfNeeded({ timeout });
+				const box = await targetLoc.boundingBox({ timeout });
+				if (!box) throw new Error("drag destination element has no bounding box");
+				tx = box.x + box.width / 2;
+				ty = box.y + box.height / 2;
+			} else if (typeof args.toX === "number" && typeof args.toY === "number") {
+				tx = args.toX;
+				ty = args.toY;
+			} else {
+				throw new Error("drag requires targetSelector/targetRole/targetText or toX/toY coordinates");
+			}
+			const steps = typeof args.steps === "number" && Number.isFinite(args.steps) ? Math.max(1, Math.min(60, Math.floor(args.steps))) : 10;
+			await page.mouse.move(sx, sy);
+			await page.mouse.down();
+			await page.mouse.move(tx, ty, { steps });
+			await page.mouse.up();
+			break;
+		}
+		case "upload": {
+			if (!Array.isArray(args.files)) throw new Error('upload requires "files" (array of local file paths)');
+			const paths = args.files.map((f) => path.resolve(String(f)));
+			await requireLoc().setInputFiles(paths, { timeout });
+			break;
+		}
+		case "wait_for":
+			if (loc) {
+				const state = (args.state === "hidden" || args.state === "attached" || args.state === "detached") ? args.state : "visible";
+				await loc.waitFor({ state, timeout });
+			} else if (typeof args.waitMs === "number" && args.waitMs > 0) {
+				await page.waitForTimeout(Math.min(15_000, args.waitMs));
+			} else {
+				throw new Error("wait_for requires selector/role/text or waitMs");
+			}
+			break;
+		case "scroll": {
+			if (loc && typeof args.deltaY !== "number" && typeof args.deltaX !== "number") {
+				await loc.scrollIntoViewIfNeeded({ timeout });
+			} else {
+				if (loc) {
+					const box = await loc.boundingBox({ timeout });
+					if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+				}
+				const dx = typeof args.deltaX === "number" && Number.isFinite(args.deltaX) ? args.deltaX : 0;
+				const dy = typeof args.deltaY === "number" && Number.isFinite(args.deltaY) ? args.deltaY : 400;
+				const scrollSteps = moveSteps ?? 1;
+				for (let i = 0; i < scrollSteps; i++) {
+					await page.mouse.wheel(dx / scrollSteps, dy / scrollSteps);
+					if (scrollSteps > 1) await page.waitForTimeout(16);
+				}
+			}
+			break;
+		}
+		case "reload":
+			await page.reload({ waitUntil: "domcontentloaded", timeout });
+			break;
+		case "resize": {
+			const cur = (await pageViewport(page)) ?? DEFAULT_VIEWPORT;
+			const width = typeof args.width === "number" && args.width >= 320 ? Math.floor(args.width) : cur.width;
+			const height = typeof args.height === "number" && args.height >= 320 ? Math.floor(args.height) : cur.height;
+			await page.setViewportSize({ width, height });
+			break;
+		}
+		default:
+			throw new Error(`Unsupported ui_act action: ${action}`);
+	}
+
+	if (action !== "wait_for" && typeof args.waitMs === "number" && args.waitMs > 0) {
+		await page.waitForTimeout(Math.min(15_000, args.waitMs));
+	}
+	return { page, action };
+}
+
+async function evalInPage(page: Page, expression: string): Promise<unknown> {
+	return page.evaluate((code) => {
+		const val = (0, eval)(`(${code})`);
+		return typeof val === "function" ? val() : val;
+	}, expression);
+}
+
+async function executeScriptStep(target: Target, ui: UiSession, step: Record<string, any>, defaultPageIndex?: number): Promise<unknown> {
+	const action = String(step.action ?? "");
+	const page = resolveUiPage(ui, step.page ?? defaultPageIndex);
+	const timeout = Math.max(500, Math.min(30_000, typeof step.timeoutMs === "number" && Number.isFinite(step.timeoutMs) ? step.timeoutMs : DEFAULT_ACTION_TIMEOUT_MS));
+
+	switch (action) {
+		case "hold":
+		case "sleep":
+		case "wait": {
+			const ms = typeof step.ms === "number" && Number.isFinite(step.ms)
+				? step.ms
+				: typeof step.waitMs === "number" && Number.isFinite(step.waitMs)
+					? step.waitMs
+					: 0;
+			if (ms > 0) await page.waitForTimeout(Math.min(30_000, ms));
+			return undefined;
+		}
+		case "eval":
+			return evalInPage(page, String(step.expression ?? ""));
+		case "wait_fn": {
+			const expr = String(step.expression ?? "");
+			if (!expr.trim()) throw new Error('wait_fn requires "expression"');
+			await page.waitForFunction(
+				(code) => {
+					const val = (0, eval)(`(${code})`);
+					return Boolean(typeof val === "function" ? val() : val);
+				},
+				expr,
+				{ timeout },
+			);
+			return undefined;
+		}
+		case "send": {
+			const agent = typeof step.agent === "string" && step.agent.trim() ? step.agent.trim() : "main";
+			const body: Record<string, unknown> = {
+				prompt: String(step.prompt ?? ""),
+				session: typeof step.session === "string" && step.session.trim() ? step.session.trim() : "main",
+				wait: step.wait !== false,
+			};
+			if (step.whenBusy === "steer") body.whenBusy = "steer";
+			if (step.via === "app") body.via = "app";
+			const res = await apiCall(target, "POST", `/agents/${encodeURIComponent(agent)}/prompt`, body);
+			if (!res.ok) throw new Error(`send failed (${res.status}): ${JSON.stringify(res.body)}`);
+			return res.body;
+		}
+		case "call": {
+			const method = step.method === "POST" ? "POST" : "GET";
+			const res = await apiCall(target, method, String(step.path ?? ""), step.body);
+			if (!res.ok) throw new Error(`call ${method} ${step.path} failed (${res.status}): ${JSON.stringify(res.body)}`);
+			return res.body;
+		}
+		case "approve": {
+			if (typeof step.id !== "string" || !step.id.trim()) throw new Error('approve step requires "id"');
+			const body: Record<string, unknown> = {
+				allow: step.allow !== false,
+				always: step.always === true,
+				persist: step.persist === true,
+			};
+			if (step.values && typeof step.values === "object" && !Array.isArray(step.values)) body.values = step.values;
+			const res = await apiCall(target, "POST", `/approvals/${encodeURIComponent(step.id.trim())}`, body);
+			if (!res.ok) throw new Error(`approve failed (${res.status}): ${JSON.stringify(res.body)}`);
+			return res.body;
+		}
+		case "answer": {
+			if (typeof step.id !== "number" || !Number.isInteger(step.id)) throw new Error('answer step requires integer "id"');
+			const res = step.cancel === true
+				? await apiCall(target, "POST", `/questions/${step.id}/cancel`, {})
+				: await apiCall(target, "POST", `/questions/${step.id}/answer`, { answer: String(step.answer ?? "") });
+			if (!res.ok) throw new Error(`answer failed (${res.status}): ${JSON.stringify(res.body)}`);
+			return res.body;
+		}
+		case "screenshot": {
+			const outPath = typeof step.path === "string" && step.path.trim() ? path.resolve(step.path.trim()) : undefined;
+			if (!outPath) throw new Error('screenshot step requires "path"');
+			const buf = typeof step.selector === "string" && step.selector.trim()
+				? await page.locator(step.selector.trim()).first().screenshot({ type: "png", timeout })
+				: await page.screenshot({ type: "png", fullPage: step.fullPage === true, timeout });
+			fs.mkdirSync(path.dirname(outPath), { recursive: true });
+			fs.writeFileSync(outPath, buf);
+			return { savedTo: outPath, bytes: buf.length };
+		}
+		case "record_start":
+			return startUiRecording(ui, { ...step, page: step.page ?? defaultPageIndex });
+		case "record_stop":
+			return stopUiRecording(ui, step);
+		default:
+			await executeUiAction(ui, step, defaultPageIndex);
+			return undefined;
+	}
+}
+
 const tools: McpTool[] = [
 	{
 		name: "start",
@@ -1024,6 +1704,10 @@ const tools: McpTool[] = [
 				pine: {
 					type: "object",
 					description: "For throwaway homes: extra pine.json overrides (defaults, security, routes, peers, etc.).",
+				},
+				mock: {
+					type: "object",
+					description: "For throwaway homes: scripted mock model rules and display metadata ({ model?: { provider?, providerName?, id?, name? }, replies?: [{ match?, flags?, text?, steps? }], defaultReply?, titles?: [{ match?, flags?, text }], defaultTitle? }).",
 				},
 				ui: { type: "string", enum: ["none", "preview", "electron"], description: 'Optionally open the UI right away ("preview" = Vite preview + headless Chrome for Testing; "electron" = real Electron app attached over CDP; default: "none").' },
 				headless: { type: "boolean", description: 'When ui is "electron", keep Electron hidden with PINE_DESKTOP_HEADLESS=1 (default: true). Set false only to show a real window.' },
@@ -1050,10 +1734,11 @@ const tools: McpTool[] = [
 			let home: string;
 			let mock: Awaited<ReturnType<typeof startMock>> | undefined;
 
+			const mockSeed = args.mock && typeof args.mock === "object" && !Array.isArray(args.mock) ? (args.mock as MockSeed) : undefined;
 			if (throwaway) {
-				mock = await startMock({ strip: NOTE });
+				mock = await startMock(buildMockOptions(mockSeed));
 				try {
-					home = await createThrowawayHome(mock.baseUrl, args.agents as Record<string, AgentSeed> | undefined, args.pine as Record<string, unknown> | undefined);
+					home = await createThrowawayHome(mock.baseUrl, args.agents as Record<string, AgentSeed> | undefined, args.pine as Record<string, unknown> | undefined, mockSeed?.model);
 				} catch (e) {
 					await mock.close().catch(() => {});
 					throw e;
@@ -1163,6 +1848,16 @@ const tools: McpTool[] = [
 						...(t.ui.cdpPort ? { cdpPort: t.ui.cdpPort } : {}),
 						viewport: await pageViewport(t.ui.page),
 						pages: allUiPages(t.ui).map((p, i) => ({ index: i, url: p.url() })),
+						recording: t.ui.recording
+							? {
+								active: true,
+								fps: t.ui.recording.fps,
+								format: t.ui.recording.format,
+								page: t.ui.recording.pageIndex,
+								capturedFrames: t.ui.recording.frames.length,
+								elapsedMs: Math.round(performance.now() - t.ui.recording.startedAt),
+							}
+							: { active: false },
 						consoleErrors: t.ui.consoleErrors.length,
 						pageErrors: t.ui.pageErrors.length,
 					}
@@ -1471,10 +2166,12 @@ const tools: McpTool[] = [
 					description: "Local file paths to attach via setInputFiles() for action \"upload\" (empty array clears the file input).",
 				},
 				value: { type: "string", description: "Text for fill/type, or option value for select." },
+				delayMs: { type: "number", description: "Per-character typing delay in ms for action \"type\" (default: 10, max: 500)." },
 				key: { type: "string", description: "Key or shortcut for press (e.g. \"Enter\", \"Escape\", \"Meta+k\")." },
 				x: { type: "number", description: "Optional viewport X for coordinate click/hover/drag start." },
 				y: { type: "number", description: "Optional viewport Y for coordinate click/hover/drag start." },
-				deltaY: { type: "number", description: "Vertical wheel delta for scroll when no element is given." },
+				deltaX: { type: "number", description: "Horizontal wheel delta for scroll." },
+				deltaY: { type: "number", description: "Vertical wheel delta for scroll when no element is given (or over a matched element)." },
 				state: { type: "string", enum: ["visible", "hidden", "attached", "detached"], description: "Target state for wait_for (default: \"visible\")." },
 				width: { type: "number", description: "New viewport width for resize." },
 				height: { type: "number", description: "New viewport height for resize." },
@@ -1484,152 +2181,7 @@ const tools: McpTool[] = [
 		},
 		handler: async (args) => {
 			const { ui } = requireUi();
-			const page = resolveUiPage(ui, args.page);
-			const action = String(args.action ?? "");
-			const timeout = Math.max(500, Math.min(30_000, typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? args.timeoutMs : DEFAULT_ACTION_TIMEOUT_MS));
-			const loc = resolveLocator(page, args);
-			const requireLoc = () => {
-				if (!loc) throw new Error(`action "${action}" requires selector, role, or text`);
-				return loc;
-			};
-			const mouseButton = args.button === "right" || args.button === "middle" ? args.button : "left";
-			const validMods = new Set(["Alt", "Control", "Meta", "Shift"]);
-			const modifiers = Array.isArray(args.modifiers)
-				? (args.modifiers.filter((m): m is "Alt" | "Control" | "Meta" | "Shift" => typeof m === "string" && validMods.has(m)))
-				: undefined;
-
-			switch (action) {
-				case "click":
-					if (loc) await loc.click({ timeout, button: mouseButton, ...(modifiers?.length ? { modifiers } : {}) });
-					else if (typeof args.x === "number" && typeof args.y === "number") {
-						if (modifiers?.length) for (const mod of modifiers) await page.keyboard.down(mod);
-						try {
-							await page.mouse.click(args.x, args.y, { button: mouseButton });
-						} finally {
-							if (modifiers?.length) for (const mod of [...modifiers].reverse()) await page.keyboard.up(mod);
-						}
-					} else throw new Error("click requires selector, role, text, or x/y coordinates");
-					break;
-				case "dblclick":
-					await requireLoc().dblclick({ timeout, button: mouseButton, ...(modifiers?.length ? { modifiers } : {}) });
-					break;
-				case "hover":
-					if (loc) await loc.hover({ timeout });
-					else if (typeof args.x === "number" && typeof args.y === "number") await page.mouse.move(args.x, args.y);
-					else throw new Error("hover requires selector, role, text, or x/y coordinates");
-					break;
-				case "focus":
-					await requireLoc().focus({ timeout });
-					break;
-				case "fill":
-					await requireLoc().fill(String(args.value ?? ""), { timeout });
-					break;
-				case "type": {
-					const text = String(args.value ?? "");
-					if (loc) {
-						await loc.click({ timeout });
-						await loc.pressSequentially(text, { delay: 10 });
-					} else {
-						await page.keyboard.type(text, { delay: 10 });
-					}
-					break;
-				}
-				case "press": {
-					const key = String(args.key ?? "");
-					if (!key) throw new Error('press requires "key" (e.g. "Enter", "Meta+k")');
-					if (loc) await loc.press(key, { timeout });
-					else await page.keyboard.press(key);
-					break;
-				}
-				case "select":
-					await requireLoc().selectOption(String(args.value ?? ""), { timeout });
-					break;
-				case "drag": {
-					const targetLoc = resolveLocator(page, {
-						selector: args.targetSelector,
-						role: args.targetRole,
-						name: args.targetName,
-						text: args.targetText,
-						exact: args.targetExact,
-						nth: args.targetNth,
-					});
-					if (args.html5 === true && loc && targetLoc) {
-						await loc.dragTo(targetLoc, { timeout });
-						break;
-					}
-					let sx: number;
-					let sy: number;
-					if (loc) {
-						await loc.scrollIntoViewIfNeeded({ timeout });
-						const box = await loc.boundingBox({ timeout });
-						if (!box) throw new Error("drag source element has no bounding box");
-						sx = box.x + box.width / 2;
-						sy = box.y + box.height / 2;
-					} else if (typeof args.x === "number" && typeof args.y === "number") {
-						sx = args.x;
-						sy = args.y;
-					} else {
-						throw new Error("drag requires source selector/role/text or x/y coordinates");
-					}
-					let tx: number;
-					let ty: number;
-					if (targetLoc) {
-						await targetLoc.scrollIntoViewIfNeeded({ timeout });
-						const box = await targetLoc.boundingBox({ timeout });
-						if (!box) throw new Error("drag destination element has no bounding box");
-						tx = box.x + box.width / 2;
-						ty = box.y + box.height / 2;
-					} else if (typeof args.toX === "number" && typeof args.toY === "number") {
-						tx = args.toX;
-						ty = args.toY;
-					} else {
-						throw new Error("drag requires targetSelector/targetRole/targetText or toX/toY coordinates");
-					}
-					const steps = typeof args.steps === "number" && Number.isFinite(args.steps) ? Math.max(1, Math.min(60, Math.floor(args.steps))) : 10;
-					await page.mouse.move(sx, sy);
-					await page.mouse.down();
-					await page.mouse.move(tx, ty, { steps });
-					await page.mouse.up();
-					break;
-				}
-				case "upload": {
-					if (!Array.isArray(args.files)) throw new Error('upload requires "files" (array of local file paths)');
-					const paths = args.files.map((f) => path.resolve(String(f)));
-					await requireLoc().setInputFiles(paths, { timeout });
-					break;
-				}
-				case "wait_for":
-					if (loc) {
-						const state = (args.state === "hidden" || args.state === "attached" || args.state === "detached") ? args.state : "visible";
-						await loc.waitFor({ state, timeout });
-					} else if (typeof args.waitMs === "number" && args.waitMs > 0) {
-						await page.waitForTimeout(Math.min(15_000, args.waitMs));
-					} else {
-						throw new Error("wait_for requires selector/role/text or waitMs");
-					}
-					break;
-				case "scroll":
-					if (loc) await loc.scrollIntoViewIfNeeded({ timeout });
-					else await page.mouse.wheel(0, typeof args.deltaY === "number" ? args.deltaY : 400);
-					break;
-				case "reload":
-					await page.reload({ waitUntil: "domcontentloaded", timeout });
-					break;
-				case "resize": {
-					const cur = (await pageViewport(page)) ?? DEFAULT_VIEWPORT;
-					const width = typeof args.width === "number" && args.width >= 320 ? Math.floor(args.width) : cur.width;
-					const height = typeof args.height === "number" && args.height >= 320 ? Math.floor(args.height) : cur.height;
-					await page.setViewportSize({ width, height });
-					break;
-				}
-				default:
-					throw new Error(`Unsupported ui_act action: ${action}`);
-			}
-
-			if (action !== "wait_for" && typeof args.waitMs === "number" && args.waitMs > 0) {
-				await page.waitForTimeout(Math.min(15_000, args.waitMs));
-			}
-
+			const { page, action } = await executeUiAction(ui, args);
 			return jsonText({
 				ok: true,
 				action,
@@ -1654,12 +2206,7 @@ const tools: McpTool[] = [
 		handler: async (args) => {
 			const { ui } = requireUi();
 			const page = resolveUiPage(ui, args.page);
-			const expr = String(args.expression ?? "");
-			const result = await page.evaluate((code) => {
-				// Evaluate expression directly; if caller passed an arrow/function, invoke it.
-				const val = (0, eval)(`(${code})`);
-				return typeof val === "function" ? val() : val;
-			}, expr);
+			const result = await evalInPage(page, String(args.expression ?? ""));
 			return jsonText({ result });
 		},
 	},
@@ -1701,13 +2248,188 @@ const tools: McpTool[] = [
 			];
 		},
 	},
+	{
+		name: "ui_record_start",
+		description: "Start recording the target Pine UI via CDP Page.startScreencast (works in both preview and Electron modes). Call ui_record_stop to finalize a constant-fps MP4 (default 30 fps via ffmpeg) and/or a CFR frame sequence directory (0001.png...) for device-reel.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				path: { type: "string", description: "Optional output .mp4 path (can also be provided in ui_record_stop)." },
+				framesDir: { type: "string", description: "Optional output directory for CFR numbered frames (0001.png...) suitable for device-reel shots/<name>/edit/." },
+				fps: { type: "number", description: "Output frame rate 1–60 (default: 30)." },
+				format: { type: "string", enum: ["png", "jpeg"], description: 'CDP screencast frame format (default: "png" for sharp UI text).' },
+				quality: { type: "number", description: "JPEG quality 1–100 when format is \"jpeg\" (default: 92)." },
+				maxWidth: { type: "number", description: "Optional CDP maxWidth cap in pixels." },
+				maxHeight: { type: "number", description: "Optional CDP maxHeight cap in pixels." },
+				page: { type: "number", description: "Optional 0-based page index from status.ui.pages (default: 0)." },
+			},
+		},
+		handler: async (args) => {
+			const { ui } = requireUi();
+			return jsonText(await startUiRecording(ui, args));
+		},
+	},
+	{
+		name: "ui_record_stop",
+		description: "Stop the active CDP screencast recording and encode a constant-fps H.264 MP4 (via ffmpeg) and/or write the CFR frame sequence directory, or discard it cleanly.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				path: { type: "string", description: "Output .mp4 path (overrides or supplies the path from ui_record_start)." },
+				framesDir: { type: "string", description: "Output directory for CFR numbered frames (overrides or supplies framesDir from ui_record_start)." },
+				trimStartMs: { type: "number", description: "Optional milliseconds to trim from the start of the recording." },
+				trimEndMs: { type: "number", description: "Optional milliseconds to trim from the end of the recording." },
+				discard: { type: "boolean", description: "If true, stop recording and delete temporary frames without encoding." },
+			},
+		},
+		handler: async (args) => {
+			const { ui } = requireUi();
+			return jsonText(await stopUiRecording(ui, args));
+		},
+	},
+	{
+		name: "ui_script",
+		description: "Run a deterministic sequence of UI/daemon beats in a single call with zero LLM round-trip latency. Supports all ui_act actions plus hold/sleep/wait, eval, wait_fn, send, call, approve, answer, screenshot, record_start, and record_stop. Optionally wraps the entire script in a CDP screencast recording via \"record\".",
+		inputSchema: {
+			type: "object",
+			required: ["steps"],
+			properties: {
+				steps: {
+					type: "array",
+					description: "Ordered list of beat objects ({ action, label?, page?, ...actionArgs }).",
+					items: {
+						type: "object",
+						required: ["action"],
+						properties: {
+							action: {
+								type: "string",
+								enum: [
+									"click", "dblclick", "hover", "focus", "fill", "type", "press", "select", "drag", "upload",
+									"wait_for", "scroll", "reload", "resize",
+									"hold", "sleep", "wait", "eval", "wait_fn", "send", "call", "approve", "answer", "screenshot",
+									"record_start", "record_stop",
+								],
+							},
+							label: { type: "string", description: "Optional human-readable beat label returned in the timeline." },
+						},
+					},
+				},
+				page: { type: "number", description: "Optional default 0-based page index for all steps (overridable per step)." },
+				record: {
+					type: "object",
+					description: "Optional recording options ({ path?, framesDir?, fps?, format?, quality?, maxWidth?, maxHeight?, page?, trimStartMs?, trimEndMs? }) to record the full script from first step to last.",
+					properties: {
+						path: { type: "string" },
+						framesDir: { type: "string" },
+						fps: { type: "number" },
+						format: { type: "string", enum: ["png", "jpeg"] },
+						quality: { type: "number" },
+						maxWidth: { type: "number" },
+						maxHeight: { type: "number" },
+						page: { type: "number" },
+						trimStartMs: { type: "number" },
+						trimEndMs: { type: "number" },
+					},
+				},
+				stopOnError: { type: "boolean", description: "Stop immediately if a step throws (default: true)." },
+			},
+		},
+		handler: async (args) => {
+			const { target, ui } = requireUi();
+			if (!Array.isArray(args.steps)) throw new Error('ui_script requires "steps" (array of beat objects)');
+			const defaultPage = typeof args.page === "number" && Number.isInteger(args.page) ? args.page : undefined;
+			const stopOnError = args.stopOnError !== false;
+			const recCfg = args.record && typeof args.record === "object" && !Array.isArray(args.record)
+				? (args.record as Record<string, any>)
+				: undefined;
+
+			let startedWrapperRecording = false;
+			if (recCfg) {
+				await startUiRecording(ui, { ...recCfg, page: recCfg.page ?? defaultPage });
+				startedWrapperRecording = true;
+			}
+
+			const scriptStart = performance.now();
+			const timeline: Array<Record<string, unknown>> = [];
+			let failedError: string | undefined;
+
+			try {
+				for (let i = 0; i < args.steps.length; i++) {
+					const rawStep = args.steps[i];
+					if (!rawStep || typeof rawStep !== "object") {
+						throw new Error(`ui_script step ${i} must be an object`);
+					}
+					const step = rawStep as Record<string, any>;
+					const startMs = Math.round(performance.now() - scriptStart);
+					try {
+						const result = await executeScriptStep(target, ui, step, defaultPage);
+						const endMs = Math.round(performance.now() - scriptStart);
+						timeline.push({
+							index: i,
+							...(typeof step.label === "string" ? { label: step.label } : {}),
+							action: String(step.action ?? ""),
+							startMs,
+							endMs,
+							durationMs: endMs - startMs,
+							ok: true,
+							...(result !== undefined ? { result } : {}),
+						});
+					} catch (e) {
+						const endMs = Math.round(performance.now() - scriptStart);
+						const msg = e instanceof Error ? e.message : String(e);
+						timeline.push({
+							index: i,
+							...(typeof step.label === "string" ? { label: step.label } : {}),
+							action: String(step.action ?? ""),
+							startMs,
+							endMs,
+							durationMs: endMs - startMs,
+							ok: false,
+							error: msg,
+						});
+						failedError = `ui_script step ${i} (${step.label ?? step.action}) failed: ${msg}`;
+						if (stopOnError) break;
+					}
+				}
+			} catch (e) {
+				if (startedWrapperRecording && ui.recording) {
+					await stopUiRecording(ui, { discard: true }).catch(() => {});
+				}
+				throw e;
+			}
+
+			const totalMs = Math.round(performance.now() - scriptStart);
+			let recordingResult: Record<string, unknown> | undefined;
+			if (startedWrapperRecording && ui.recording) {
+				if (failedError) {
+					await stopUiRecording(ui, { discard: true }).catch(() => {});
+				} else {
+					recordingResult = await stopUiRecording(ui, recCfg);
+				}
+			}
+
+			const payload = {
+				ok: !failedError,
+				...(failedError ? { error: failedError } : {}),
+				totalMs,
+				steps: timeline,
+				...(recordingResult ? { recording: recordingResult } : {}),
+				consoleErrors: ui.consoleErrors.slice(-10),
+				pageErrors: ui.pageErrors.slice(-10),
+			};
+			if (failedError && stopOnError) {
+				throw new Error(jsonText(payload));
+			}
+			return jsonText(payload);
+		},
+	},
 ];
 
 serve(
 	{
 		name: "pine-driver",
-		version: "0.3.0",
-		instructions: 'Drives an isolated target Pine instance (Pine B) over its Control API, SSE stream, and Desktop UI (headless "preview" or real "electron" over CDP). Call start (optionally with ui: "preview" or "electron") or ui_open, drive daemon & UI, and call stop when done.',
+		version: "0.4.0",
+		instructions: 'Drives an isolated target Pine instance (Pine B) over its Control API, SSE stream, and Desktop UI (headless "preview" or real "electron" over CDP). Call start (optionally with ui: "preview" or "electron" and mock rules) or ui_open, drive daemon & UI (ui_act, ui_script, ui_record_start/ui_record_stop, ui_screenshot, ui_eval), and call stop when done.',
 	},
 	tools,
 );
