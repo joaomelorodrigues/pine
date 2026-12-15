@@ -1,13 +1,15 @@
 // Dev-only MCP server (`pine-driver`) that lets one Pine instance (or any MCP client)
 // spawn, drive, and inspect an isolated target Pine instance ("Pine B") over its Control API,
-// SSE event stream, and headless preview UI (Playwright), without touching ~/.pine or widening
-// the production daemon surface.
+// SSE event stream, and Desktop UI (headless preview or real Electron via CDP), without touching
+// ~/.pine or widening the production daemon surface.
 import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { Browser, Locator, Page } from "playwright-core";
 import { startMock, textOf as rawTextOf } from "../../baseline/tests/mock.mjs";
 import { type McpContent, type McpTool, onLines, serve } from "../../mcp/lib.ts";
@@ -20,7 +22,7 @@ const MAX_EVENTS = 2_000;
 const MAX_STDERR_LINES = 200;
 const MAX_UI_ERRORS = 100;
 const STARTUP_TIMEOUT_MS = 25_000;
-const UI_STARTUP_TIMEOUT_MS = 35_000;
+const UI_STARTUP_TIMEOUT_MS = 45_000;
 const DEFAULT_WAIT_MS = 0;
 const MAX_WAIT_MS = 30_000;
 const DEFAULT_ACTION_TIMEOUT_MS = 10_000;
@@ -43,11 +45,16 @@ interface EventWaiter {
 	timer: ReturnType<typeof setTimeout>;
 }
 
+type UiMode = "preview" | "electron";
+
 interface UiSession {
-	mode: "preview";
+	mode: UiMode;
 	url: string;
 	port: number;
-	child: ChildProcess;
+	cdpPort?: number;
+	headless: boolean;
+	children: ChildProcess[];
+	stageDir?: string;
 	browser: Browser;
 	page: Page;
 	stderr: string[];
@@ -88,6 +95,9 @@ interface AgentSeed {
 }
 
 let active: Target | undefined;
+let stopping: Target | undefined;
+const pendingCleanupDirs = new Set<string>();
+const pendingCleanupChildren = new Set<ChildProcess>();
 
 const writeFile = (file: string, content: string): void => {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -121,8 +131,37 @@ function requireActive(): Target {
 
 function requireUi(): { target: Target; ui: UiSession } {
 	const target = requireActive();
-	if (!target.ui) throw new Error("Target UI is not open. Call ui_open first (or pass ui: \"preview\" to start).");
+	if (!target.ui) throw new Error('Target UI is not open. Call ui_open first (or pass ui: "preview" or "electron" to start).');
 	return { target, ui: target.ui };
+}
+
+function allUiPages(ui: UiSession): Page[] {
+	const pages: Page[] = [];
+	if (!ui.page.isClosed()) pages.push(ui.page);
+	for (const ctx of ui.browser.contexts()) {
+		for (const p of ctx.pages()) {
+			if (!p.isClosed() && p !== ui.page) pages.push(p);
+		}
+	}
+	return pages;
+}
+
+function resolveUiPage(ui: UiSession, pageArg: unknown): Page {
+	const pages = allUiPages(ui);
+	if (pages.length === 0) throw new Error("No open UI pages remain.");
+	if (typeof pageArg === "number" && Number.isInteger(pageArg)) {
+		if (pageArg < 0 || pageArg >= pages.length) {
+			throw new Error(`Invalid page index ${pageArg}. Open pages: ${pages.map((p, i) => `${i}: ${p.url()}`).join(", ")}`);
+		}
+		return pages[pageArg];
+	}
+	return pages[0];
+}
+
+async function pageViewport(page: Page): Promise<{ width: number; height: number } | null> {
+	const vp = page.viewportSize();
+	if (vp) return vp;
+	return page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })).catch(() => null);
 }
 
 function assertNotProdHome(home: string): string {
@@ -399,8 +438,81 @@ function spawnPreviewServer(cwd: string, home: string, port: number, stderrBuf: 
 	});
 }
 
-async function openUi(t: Target, opts: { width?: number; height?: number; scale?: number } = {}): Promise<UiSession> {
-	if (t.ui) return t.ui;
+async function waitForHttp(url: string, timeoutMs: number, isDead: () => string | undefined): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		const dead = isDead();
+		if (dead) throw new Error(dead);
+		try {
+			const res = await fetch(url, { signal: AbortSignal.timeout(1_500) });
+			await res.body?.cancel();
+			if (res.ok) return;
+		} catch {
+			// not ready yet
+		}
+		await new Promise((r) => setTimeout(r, 100));
+	}
+	throw new Error(`Timed out waiting for ${url} (${timeoutMs}ms)`);
+}
+
+function buildElectronMain(desktopDir: string, appDir: string, stderrBuf: string[]): Promise<void> {
+	const buildScript = path.join(desktopDir, "scripts", "build.mjs");
+	if (!fs.existsSync(buildScript)) throw new Error(`No desktop build script found at ${buildScript}`);
+	const buildUrl = pathToFileURL(buildScript).href;
+	// Run in a child process with piped stdio so esbuild warnings never touch MCP stdout.
+	const code = `import { buildMain } from ${JSON.stringify(buildUrl)}; await buildMain(process.argv[1]);`;
+	return new Promise((resolve, reject) => {
+		const child = spawn(process.execPath, ["--input-type=module", "-e", code, appDir], {
+			cwd: desktopDir,
+			stdio: ["ignore", "pipe", "pipe"],
+			windowsHide: true,
+		});
+		const out: string[] = [];
+		onLines(child.stdout!, (line) => pushCapped(stderrBuf, `[build] ${line}`, MAX_STDERR_LINES));
+		onLines(child.stderr!, (line) => {
+			pushCapped(stderrBuf, `[build] ${line}`, MAX_STDERR_LINES);
+			out.push(line);
+		});
+		child.once("error", (err) => reject(new Error(`Failed to build Electron main: ${err.message}`)));
+		child.once("exit", (code, signal) => {
+			if (code === 0) resolve();
+			else reject(new Error(`Electron main build failed (code=${code}, signal=${signal}): ${out.slice(-15).join("\n")}`));
+		});
+	});
+}
+
+async function spawnViteServer(desktopDir: string, port: number, stderrBuf: string[]): Promise<{ child: ChildProcess; url: string }> {
+	const viteBin = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
+	if (!fs.existsSync(viteBin)) throw new Error(`Vite binary not found at ${viteBin}. Run "npm install" in desktop/ first.`);
+	const url = `http://127.0.0.1:${port}/`;
+	const child = spawn(
+		process.execPath,
+		[viteBin, "--host", "127.0.0.1", "--port", String(port), "--strictPort", "--clearScreen", "false"],
+		{
+			cwd: desktopDir,
+			stdio: ["ignore", "pipe", "pipe"],
+			windowsHide: true,
+		},
+	);
+	let exitInfo: string | undefined;
+	onLines(child.stdout!, (line) => pushCapped(stderrBuf, `[vite] ${line}`, MAX_STDERR_LINES));
+	onLines(child.stderr!, (line) => pushCapped(stderrBuf, `[vite] ${line}`, MAX_STDERR_LINES));
+	child.once("error", (err) => {
+		exitInfo = `Vite failed to spawn: ${err.message}`;
+	});
+	child.once("exit", (code, signal) => {
+		exitInfo = `Vite exited before ready (code=${code}, signal=${signal}). Logs:\n${stderrBuf.slice(-15).join("\n")}`;
+	});
+	try {
+		await waitForHttp(url, 25_000, () => exitInfo);
+		return { child, url };
+	} catch (e) {
+		await killChild(child).catch(() => {});
+		throw e;
+	}
+}
+
+async function openPreviewUi(t: Target, opts: { width: number; height: number; scale: number }): Promise<UiSession> {
 	const port = await findFreePort("localhost");
 	const stderr: string[] = [];
 	const { child, url } = await spawnPreviewServer(t.cwd, t.home, port, stderr);
@@ -419,13 +531,10 @@ async function openUi(t: Target, opts: { width?: number; height?: number; scale?
 				"--no-default-browser-check",
 			],
 		});
-		const width = typeof opts.width === "number" && opts.width >= 320 ? Math.floor(opts.width) : DEFAULT_VIEWPORT.width;
-		const height = typeof opts.height === "number" && opts.height >= 320 ? Math.floor(opts.height) : DEFAULT_VIEWPORT.height;
-		const scale = typeof opts.scale === "number" && opts.scale >= 1 && opts.scale <= 3 ? opts.scale : 1;
 
 		const context = await browser.newContext({
-			viewport: { width, height },
-			deviceScaleFactor: scale,
+			viewport: { width: opts.width, height: opts.height },
+			deviceScaleFactor: opts.scale,
 		});
 		const page = await context.newPage();
 		const consoleErrors: string[] = [];
@@ -445,7 +554,8 @@ async function openUi(t: Target, opts: { width?: number; height?: number; scale?
 			mode: "preview",
 			url,
 			port,
-			child,
+			headless: true,
+			children: [child],
 			browser,
 			page,
 			stderr,
@@ -461,12 +571,207 @@ async function openUi(t: Target, opts: { width?: number; height?: number; scale?
 	}
 }
 
+async function openElectronUi(t: Target, opts: { width: number; height: number; scale: number; headless: boolean }): Promise<UiSession> {
+	const desktopDir = path.join(t.cwd, "desktop");
+	const desktopPkg = path.join(desktopDir, "package.json");
+	if (!fs.existsSync(desktopPkg) || !fs.existsSync(path.join(desktopDir, "node_modules"))) {
+		throw new Error(`desktop/node_modules is missing in ${desktopDir}. Run "npm install" in desktop/ first.`);
+	}
+	const desktopRequire = createRequire(desktopPkg);
+	const electronBin = desktopRequire("electron") as string;
+	if (!electronBin || !fs.existsSync(electronBin)) {
+		throw new Error(`Electron binary not found (${electronBin}). Run "npm install" in desktop/ first.`);
+	}
+
+	const stderr: string[] = [];
+	const stageDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-driver-electron-")));
+	const appDir = path.join(stageDir, "desktop");
+	const userDataDir = path.join(stageDir, "user-data");
+
+	let viteChild: ChildProcess | undefined;
+	let electronChild: ChildProcess | undefined;
+	let browser: Browser | undefined;
+
+	try {
+		fs.mkdirSync(appDir, { recursive: true });
+		await buildElectronMain(desktopDir, appDir, stderr);
+		fs.copyFileSync(desktopPkg, path.join(appDir, "package.json"));
+		for (const name of ["node_modules", "assets"]) {
+			const src = path.join(desktopDir, name);
+			if (fs.existsSync(src)) fs.symlinkSync(src, path.join(appDir, name));
+		}
+		for (const name of ["bin", "src"]) {
+			const src = path.join(t.cwd, name);
+			if (fs.existsSync(src)) fs.symlinkSync(src, path.join(stageDir, name));
+		}
+		writeFile(
+			path.join(userDataDir, "prefs.json"),
+			JSON.stringify({
+				notify: false,
+				updates: false,
+				autoUpdate: false,
+				bounds: { width: opts.width, height: opts.height },
+			}, null, 2),
+		);
+
+		const vitePort = await findFreePort("127.0.0.1");
+		const cdpPort = await findFreePort("127.0.0.1");
+		const vite = await spawnViteServer(desktopDir, vitePort, stderr);
+		viteChild = vite.child;
+
+		const env: NodeJS.ProcessEnv = {
+			...process.env,
+			PINE_HOME: t.home,
+			PINE_CLI: path.join(t.cwd, "src", "cli.ts"),
+			PINE_NODE: process.execPath,
+			PINE_DESKTOP_DATA: userDataDir,
+			PINE_DESKTOP_DEV_URL: vite.url,
+			PINE_DESKTOP_RELEASES: "",
+			...(opts.headless ? { PINE_DESKTOP_HEADLESS: "1" } : {}),
+		};
+		delete env.ELECTRON_RUN_AS_NODE;
+
+		electronChild = spawn(
+			electronBin,
+			[
+				appDir,
+				`--remote-debugging-port=${cdpPort}`,
+				"--use-mock-keychain",
+				"--password-store=basic",
+				"--no-first-run",
+			],
+			{
+				cwd: desktopDir,
+				env,
+				stdio: ["ignore", "pipe", "pipe"],
+				windowsHide: true,
+			},
+		);
+		let electronExit: string | undefined;
+		onLines(electronChild.stdout!, (line) => pushCapped(stderr, `[electron] ${line}`, MAX_STDERR_LINES));
+		onLines(electronChild.stderr!, (line) => pushCapped(stderr, `[electron] ${line}`, MAX_STDERR_LINES));
+		electronChild.once("error", (err) => {
+			electronExit = `Electron failed to spawn: ${err.message}`;
+		});
+		electronChild.once("exit", (code, signal) => {
+			electronExit = `Electron exited before ready (code=${code}, signal=${signal}). Logs:\n${stderr.slice(-20).join("\n")}`;
+		});
+
+		const cdpBase = `http://127.0.0.1:${cdpPort}`;
+		await waitForHttp(`${cdpBase}/json/version`, UI_STARTUP_TIMEOUT_MS, () => electronExit);
+
+		const { chromium } = await import("playwright-core");
+		browser = await chromium.connectOverCDP(cdpBase);
+
+		const expectedOrigin = new URL(vite.url).origin;
+		let page: Page | undefined;
+		const pageDeadline = Date.now() + 20_000;
+		while (Date.now() < pageDeadline) {
+			if (electronExit) throw new Error(electronExit);
+			const candidates = browser.contexts().flatMap((c) => c.pages()).filter((p) => !p.isClosed());
+			page = candidates.find((p) => p.url().startsWith(expectedOrigin)) ?? candidates.find((p) => p.url().startsWith("app://pine"));
+			if (page) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		if (!page) {
+			throw new Error(`Timed out waiting for Electron Pine window at ${expectedOrigin}. Logs:\n${stderr.slice(-20).join("\n")}`);
+		}
+
+		const consoleErrors: string[] = [];
+		const pageErrors: string[] = [];
+		const watchPage = (p: Page) => {
+			p.on("console", (msg) => {
+				if (msg.type() === "error") pushCapped(consoleErrors, msg.text(), MAX_UI_ERRORS);
+			});
+			p.on("pageerror", (err) => pushCapped(pageErrors, err.message, MAX_UI_ERRORS));
+		};
+		watchPage(page);
+		for (const ctx of browser.contexts()) {
+			ctx.on("page", watchPage);
+		}
+
+		if (opts.scale !== 1) {
+			const cdp = await page.context().newCDPSession(page);
+			await cdp.send("Emulation.setDeviceMetricsOverride", {
+				width: opts.width,
+				height: opts.height,
+				deviceScaleFactor: opts.scale,
+				mobile: false,
+			});
+		}
+
+		await page.waitForFunction(() => (document.getElementById("root")?.childElementCount ?? 0) > 0, { timeout: 25_000 });
+		// Wait briefly for Electron main process to finish attaching to the target daemon via IPC.
+		await page.waitForFunction(() => {
+			const text = document.body?.innerText ?? "";
+			return text.length > 0 && !text.includes("Starting pine") && !text.includes("Looking for a running pine");
+		}, { timeout: 15_000 }).catch(() => {});
+
+		const ui: UiSession = {
+			mode: "electron",
+			url: vite.url,
+			port: vitePort,
+			cdpPort,
+			headless: opts.headless,
+			children: [electronChild, viteChild],
+			stageDir,
+			browser,
+			page,
+			stderr,
+			consoleErrors,
+			pageErrors,
+		};
+		t.ui = ui;
+		return ui;
+	} catch (e) {
+		await browser?.close().catch(() => {});
+		if (electronChild) await killChild(electronChild).catch(() => {});
+		if (viteChild) await killChild(viteChild).catch(() => {});
+		try {
+			fs.rmSync(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+		} catch {
+			// best effort
+		}
+		throw e;
+	}
+}
+
+async function openUi(t: Target, opts: { mode?: UiMode; width?: number; height?: number; scale?: number; headless?: boolean } = {}): Promise<UiSession> {
+	const mode: UiMode = opts.mode === "electron" ? "electron" : "preview";
+	if (t.ui) {
+		if (t.ui.mode !== mode) {
+			throw new Error(`Target UI is already open in "${t.ui.mode}" mode. Call ui_close first before opening "${mode}".`);
+		}
+		return t.ui;
+	}
+	const width = typeof opts.width === "number" && opts.width >= 320 ? Math.floor(opts.width) : DEFAULT_VIEWPORT.width;
+	const height = typeof opts.height === "number" && opts.height >= 320 ? Math.floor(opts.height) : DEFAULT_VIEWPORT.height;
+	const scale = typeof opts.scale === "number" && opts.scale >= 1 && opts.scale <= 3 ? opts.scale : 1;
+	const headless = opts.headless !== false;
+	return mode === "electron"
+		? openElectronUi(t, { width, height, scale, headless })
+		: openPreviewUi(t, { width, height, scale });
+}
+
 async function closeUi(t: Target): Promise<boolean> {
 	const ui = t.ui;
 	if (!ui) return false;
 	t.ui = undefined;
+	for (const child of ui.children) pendingCleanupChildren.add(child);
+	if (ui.stageDir) pendingCleanupDirs.add(ui.stageDir);
 	await ui.browser.close().catch(() => {});
-	await killChild(ui.child).catch(() => {});
+	for (const child of ui.children) {
+		await killChild(child).catch(() => {});
+		pendingCleanupChildren.delete(child);
+	}
+	if (ui.stageDir) {
+		try {
+			fs.rmSync(ui.stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+			pendingCleanupDirs.delete(ui.stageDir);
+		} catch {
+			// best effort
+		}
+	}
 	return true;
 }
 
@@ -584,69 +889,80 @@ async function stopActive(): Promise<{ stopped: boolean; home?: string; removedT
 	const t = active;
 	if (!t) return { stopped: false };
 	active = undefined;
+	stopping = t;
 	t.closing = true;
+	if (t.throwaway) pendingCleanupDirs.add(t.home);
+	if (t.child && t.started) pendingCleanupChildren.add(t.child);
 
-	const closedUi = await closeUi(t);
-
-	if (t.sseReconnect) clearTimeout(t.sseReconnect);
 	try {
-		t.sseReq?.destroy();
-	} catch {
-		// ignore
-	}
-	for (const w of t.waiters) {
-		clearTimeout(w.timer);
-		w.resolve(undefined);
-	}
-	t.waiters.clear();
+		const closedUi = await closeUi(t);
 
-	if (t.child && t.started) {
-		await killChild(t.child);
-	}
-
-	if (t.mock) {
-		await t.mock.close().catch(() => {});
-	}
-
-	let removedTempHome = false;
-	if (t.throwaway) {
+		if (t.sseReconnect) clearTimeout(t.sseReconnect);
 		try {
-			fs.rmSync(t.home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-			removedTempHome = true;
+			t.sseReq?.destroy();
 		} catch {
-			// best effort
+			// ignore
 		}
+		for (const w of t.waiters) {
+			clearTimeout(w.timer);
+			w.resolve(undefined);
+		}
+		t.waiters.clear();
+
+		if (t.child && t.started) {
+			await killChild(t.child);
+			pendingCleanupChildren.delete(t.child);
+		}
+
+		if (t.mock) {
+			await t.mock.close().catch(() => {});
+		}
+
+		let removedTempHome = false;
+		if (t.throwaway) {
+			try {
+				fs.rmSync(t.home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+				removedTempHome = true;
+				pendingCleanupDirs.delete(t.home);
+			} catch {
+				// best effort
+			}
+		}
+		return { stopped: true, home: t.home, removedTempHome, closedUi };
+	} finally {
+		if (stopping === t) stopping = undefined;
 	}
-	return { stopped: true, home: t.home, removedTempHome, closedUi };
 }
 
 // Synchronous best-effort cleanup if stdin closes and mcp/lib calls process.exit(0).
 process.on("exit", () => {
-	const t = active;
-	if (!t) return;
-	t.closing = true;
-	try {
-		t.sseReq?.destroy();
-	} catch {
-		// ignore
-	}
-	if (t.ui?.child && t.ui.child.exitCode === null) {
+	const t = active ?? stopping;
+	if (t) {
+		t.closing = true;
 		try {
-			t.ui.child.kill("SIGKILL");
+			t.sseReq?.destroy();
 		} catch {
 			// ignore
 		}
+		if (t.ui) {
+			for (const child of t.ui.children) pendingCleanupChildren.add(child);
+			if (t.ui.stageDir) pendingCleanupDirs.add(t.ui.stageDir);
+		}
+		if (t.child && t.started) pendingCleanupChildren.add(t.child);
+		if (t.throwaway) pendingCleanupDirs.add(t.home);
 	}
-	if (t.child && t.started && t.child.exitCode === null) {
-		try {
-			t.child.kill("SIGKILL");
-		} catch {
-			// ignore
+	for (const child of pendingCleanupChildren) {
+		if (child.exitCode === null) {
+			try {
+				child.kill("SIGKILL");
+			} catch {
+				// ignore
+			}
 		}
 	}
-	if (t.throwaway) {
+	for (const dir of pendingCleanupDirs) {
 		try {
-			fs.rmSync(t.home, { recursive: true, force: true });
+			fs.rmSync(dir, { recursive: true, force: true });
 		} catch {
 			// ignore
 		}
@@ -695,7 +1011,7 @@ function summarizeMockRequest(req: any): Record<string, unknown> {
 const tools: McpTool[] = [
 	{
 		name: "start",
-		description: "Start an isolated target Pine instance (throwaway temp home with scripted mock model by default, or an explicit non-~/.pine home), attach to its Control API + SSE stream, and optionally open its headless preview UI.",
+		description: "Start an isolated target Pine instance (throwaway temp home with scripted mock model by default, or an explicit non-~/.pine home), attach to its Control API + SSE stream, and optionally open its Desktop UI (headless preview or real Electron via CDP).",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -709,10 +1025,11 @@ const tools: McpTool[] = [
 					type: "object",
 					description: "For throwaway homes: extra pine.json overrides (defaults, security, routes, peers, etc.).",
 				},
-				ui: { type: "string", enum: ["none", "preview"], description: "Optionally open the headless UI right away (\"preview\" launches desktop/scripts/preview.ts + headless Chrome for Testing; default: \"none\")." },
+				ui: { type: "string", enum: ["none", "preview", "electron"], description: 'Optionally open the UI right away ("preview" = Vite preview + headless Chrome for Testing; "electron" = real Electron app attached over CDP; default: "none").' },
+				headless: { type: "boolean", description: 'When ui is "electron", keep Electron hidden with PINE_DESKTOP_HEADLESS=1 (default: true). Set false only to show a real window.' },
 				viewport: {
 					type: "object",
-					description: "Initial UI viewport when ui is \"preview\": { width?, height?, scale? } (default 1280x800).",
+					description: "Initial UI viewport/window size when ui is enabled: { width?, height?, scale? } (default 1280x800).",
 					properties: {
 						width: { type: "number" },
 						height: { type: "number" },
@@ -770,10 +1087,23 @@ const tools: McpTool[] = [
 				const st = await apiCall(target, "GET", "/status");
 
 				let uiInfo: Record<string, unknown> | undefined;
-				if (args.ui === "preview") {
+				if (args.ui === "preview" || args.ui === "electron") {
 					const vp = (args.viewport && typeof args.viewport === "object" ? args.viewport : {}) as { width?: number; height?: number; scale?: number };
-					const ui = await openUi(target, vp);
-					uiInfo = { mode: ui.mode, url: ui.url, viewport: ui.page.viewportSize() };
+					const ui = await openUi(target, {
+						mode: args.ui,
+						width: vp.width,
+						height: vp.height,
+						scale: vp.scale,
+						headless: args.headless !== false,
+					});
+					uiInfo = {
+						mode: ui.mode,
+						url: ui.url,
+						headless: ui.headless,
+						...(ui.cdpPort ? { cdpPort: ui.cdpPort } : {}),
+						viewport: await pageViewport(ui.page),
+						pages: allUiPages(ui).map((p, i) => ({ index: i, url: p.url() })),
+					};
 				}
 
 				return jsonText({
@@ -829,7 +1159,10 @@ const tools: McpTool[] = [
 						open: true,
 						mode: t.ui.mode,
 						url: t.ui.url,
-						viewport: t.ui.page.viewportSize(),
+						headless: t.ui.headless,
+						...(t.ui.cdpPort ? { cdpPort: t.ui.cdpPort } : {}),
+						viewport: await pageViewport(t.ui.page),
+						pages: allUiPages(t.ui).map((p, i) => ({ index: i, url: p.url() })),
 						consoleErrors: t.ui.consoleErrors.length,
 						pageErrors: t.ui.pageErrors.length,
 					}
@@ -1007,7 +1340,7 @@ const tools: McpTool[] = [
 	},
 	{
 		name: "logs",
-		description: "Read recent lines from the target Pine's data/pine.log, daemon stderr, and (if open) preview UI stderr.",
+		description: "Read recent lines from the target Pine's data/pine.log, daemon stderr, and (if open) UI/Electron stderr.",
 		annotations: { readOnlyHint: true },
 		inputSchema: {
 			type: "object",
@@ -1021,21 +1354,25 @@ const tools: McpTool[] = [
 			return jsonText(readLogTail(t, lines));
 		},
 	},
-	// ---- UI tools (V2: headless preview via Playwright) ---------------------------------------
+	// ---- UI tools (V2: preview / V3: real Electron over CDP) ----------------------------------
 	{
 		name: "ui_open",
-		description: "Open the target Pine's desktop UI in headless Chrome for Testing via desktop/scripts/preview.ts (attaches to the running target daemon).",
+		description: 'Open the target Pine desktop UI attached to the running target daemon. Use mode: "preview" (headless Chrome for Testing via desktop/scripts/preview.ts, fast) or mode: "electron" (real Electron app with PTY, WebContentsView, and native IPC connected over CDP).',
 		inputSchema: {
 			type: "object",
 			properties: {
-				width: { type: "number", description: "Viewport width in CSS px (default: 1280)." },
-				height: { type: "number", description: "Viewport height in CSS px (default: 800)." },
+				mode: { type: "string", enum: ["preview", "electron"], description: 'UI host mode (default: "preview").' },
+				headless: { type: "boolean", description: 'When mode is "electron", run with PINE_DESKTOP_HEADLESS=1 so no window steals focus (default: true).' },
+				width: { type: "number", description: "Viewport/window width in CSS px (default: 1280)." },
+				height: { type: "number", description: "Viewport/window height in CSS px (default: 800)." },
 				scale: { type: "number", description: "Device scale factor 1–3 (default: 1)." },
 			},
 		},
 		handler: async (args) => {
 			const t = requireActive();
 			const ui = await openUi(t, {
+				mode: args.mode === "electron" ? "electron" : "preview",
+				headless: args.headless !== false,
 				width: typeof args.width === "number" ? args.width : undefined,
 				height: typeof args.height === "number" ? args.height : undefined,
 				scale: typeof args.scale === "number" ? args.scale : undefined,
@@ -1043,8 +1380,11 @@ const tools: McpTool[] = [
 			return jsonText({
 				mode: ui.mode,
 				url: ui.url,
+				headless: ui.headless,
+				...(ui.cdpPort ? { cdpPort: ui.cdpPort } : {}),
 				title: await ui.page.title(),
-				viewport: ui.page.viewportSize(),
+				viewport: await pageViewport(ui.page),
+				pages: allUiPages(ui).map((p, i) => ({ index: i, url: p.url() })),
 				consoleErrors: ui.consoleErrors.slice(-10),
 				pageErrors: ui.pageErrors.slice(-10),
 			});
@@ -1052,7 +1392,7 @@ const tools: McpTool[] = [
 	},
 	{
 		name: "ui_close",
-		description: "Close the target Pine's headless browser and preview server (leaves the target daemon running).",
+		description: "Close the target Pine's UI (browser/preview server or Electron app + Vite server) while leaving the target daemon running.",
 		inputSchema: { type: "object", properties: {} },
 		handler: async () => {
 			const t = requireActive();
@@ -1061,25 +1401,29 @@ const tools: McpTool[] = [
 	},
 	{
 		name: "ui_snapshot",
-		description: "Inspect the target Pine UI: returns the Playwright ARIA accessibility snapshot (compact YAML tree of roles, names, states), URL, viewport, and recent console/page errors.",
+		description: "Inspect the target Pine UI: returns the Playwright ARIA accessibility snapshot (compact YAML tree of roles, names, states), URL, viewport, open pages (useful in Electron with WebContentsView or multiple windows), and recent console/page errors.",
 		annotations: { readOnlyHint: true },
 		inputSchema: {
 			type: "object",
 			properties: {
-				selector: { type: "string", description: "Optional CSS/Playwright selector to scope the snapshot (default: \"body\")." },
+				selector: { type: "string", description: 'Optional CSS/Playwright selector to scope the snapshot (default: "body").' },
+				page: { type: "number", description: "Optional 0-based page index from status.ui.pages (default: 0, main Pine window)." },
 				maxChars: { type: "number", description: "Maximum characters of ARIA YAML to return (default: 24000)." },
 			},
 		},
 		handler: async (args) => {
 			const { ui } = requireUi();
+			const page = resolveUiPage(ui, args.page);
 			const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : "body";
 			const maxChars = Math.max(1_000, Math.min(100_000, typeof args.maxChars === "number" && Number.isFinite(args.maxChars) ? Math.floor(args.maxChars) : 24_000));
-			const aria = await ui.page.locator(selector).first().ariaSnapshot({ timeout: DEFAULT_ACTION_TIMEOUT_MS });
+			const aria = await page.locator(selector).first().ariaSnapshot({ timeout: DEFAULT_ACTION_TIMEOUT_MS });
 			const truncated = aria.length > maxChars;
 			return jsonText({
-				url: ui.page.url(),
-				title: await ui.page.title(),
-				viewport: ui.page.viewportSize(),
+				mode: ui.mode,
+				url: page.url(),
+				title: await page.title(),
+				viewport: await pageViewport(page),
+				pages: allUiPages(ui).map((p, i) => ({ index: i, url: p.url() })),
 				consoleErrors: ui.consoleErrors.slice(-20),
 				pageErrors: ui.pageErrors.slice(-20),
 				truncated,
@@ -1098,6 +1442,7 @@ const tools: McpTool[] = [
 					type: "string",
 					enum: ["click", "dblclick", "hover", "focus", "fill", "type", "press", "select", "wait_for", "scroll", "reload", "resize"],
 				},
+				page: { type: "number", description: "Optional 0-based page index from status.ui.pages (default: 0, main Pine window)." },
 				selector: { type: "string", description: "CSS or Playwright selector." },
 				role: { type: "string", description: "ARIA role (e.g. \"button\", \"textbox\", \"link\", \"tab\", \"menuitem\")." },
 				name: { type: "string", description: "Accessible name to pair with role." },
@@ -1118,7 +1463,7 @@ const tools: McpTool[] = [
 		},
 		handler: async (args) => {
 			const { ui } = requireUi();
-			const page = ui.page;
+			const page = resolveUiPage(ui, args.page);
 			const action = String(args.action ?? "");
 			const timeout = Math.max(500, Math.min(30_000, typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) ? args.timeoutMs : DEFAULT_ACTION_TIMEOUT_MS));
 			const loc = resolveLocator(page, args);
@@ -1185,7 +1530,7 @@ const tools: McpTool[] = [
 					await page.reload({ waitUntil: "domcontentloaded", timeout });
 					break;
 				case "resize": {
-					const cur = page.viewportSize() ?? DEFAULT_VIEWPORT;
+					const cur = (await pageViewport(page)) ?? DEFAULT_VIEWPORT;
 					const width = typeof args.width === "number" && args.width >= 320 ? Math.floor(args.width) : cur.width;
 					const height = typeof args.height === "number" && args.height >= 320 ? Math.floor(args.height) : cur.height;
 					await page.setViewportSize({ width, height });
@@ -1203,7 +1548,7 @@ const tools: McpTool[] = [
 				ok: true,
 				action,
 				url: page.url(),
-				viewport: page.viewportSize(),
+				viewport: await pageViewport(page),
 				consoleErrors: ui.consoleErrors.slice(-5),
 				pageErrors: ui.pageErrors.slice(-5),
 			});
@@ -1217,12 +1562,14 @@ const tools: McpTool[] = [
 			required: ["expression"],
 			properties: {
 				expression: { type: "string", description: "JS expression (e.g. \"document.querySelectorAll('button').length\") or function body returning JSON-serializable data." },
+				page: { type: "number", description: "Optional 0-based page index from status.ui.pages (default: 0, main Pine window)." },
 			},
 		},
 		handler: async (args) => {
 			const { ui } = requireUi();
+			const page = resolveUiPage(ui, args.page);
 			const expr = String(args.expression ?? "");
-			const result = await ui.page.evaluate((code) => {
+			const result = await page.evaluate((code) => {
 				// Evaluate expression directly; if caller passed an arrow/function, invoke it.
 				const val = (0, eval)(`(${code})`);
 				return typeof val === "function" ? val() : val;
@@ -1240,13 +1587,15 @@ const tools: McpTool[] = [
 				path: { type: "string", description: "Optional file path to save the PNG." },
 				selector: { type: "string", description: "Optional CSS/Playwright selector to capture only that element." },
 				fullPage: { type: "boolean", description: "Capture the full scrollable page (ignored when selector is set)." },
+				page: { type: "number", description: "Optional 0-based page index from status.ui.pages (default: 0, main Pine window)." },
 			},
 		},
 		handler: async (args): Promise<McpContent[]> => {
 			const { ui } = requireUi();
+			const page = resolveUiPage(ui, args.page);
 			const buf = typeof args.selector === "string" && args.selector.trim()
-				? await ui.page.locator(args.selector.trim()).first().screenshot({ type: "png", timeout: DEFAULT_ACTION_TIMEOUT_MS })
-				: await ui.page.screenshot({ type: "png", fullPage: args.fullPage === true, timeout: DEFAULT_ACTION_TIMEOUT_MS });
+				? await page.locator(args.selector.trim()).first().screenshot({ type: "png", timeout: DEFAULT_ACTION_TIMEOUT_MS })
+				: await page.screenshot({ type: "png", fullPage: args.fullPage === true, timeout: DEFAULT_ACTION_TIMEOUT_MS });
 			let savedTo: string | undefined;
 			if (typeof args.path === "string" && args.path.trim()) {
 				savedTo = path.resolve(args.path.trim());
@@ -1258,7 +1607,7 @@ const tools: McpTool[] = [
 					type: "text",
 					text: jsonText({
 						bytes: buf.length,
-						viewport: ui.page.viewportSize(),
+						viewport: await pageViewport(page),
 						...(savedTo ? { savedTo } : {}),
 					}),
 				},
@@ -1271,8 +1620,8 @@ const tools: McpTool[] = [
 serve(
 	{
 		name: "pine-driver",
-		version: "0.2.0",
-		instructions: "Drives an isolated target Pine instance (Pine B) over its Control API, SSE stream, and headless desktop preview UI. Call start (optionally with ui: \"preview\") or ui_open, drive daemon & UI, and call stop when done.",
+		version: "0.3.0",
+		instructions: 'Drives an isolated target Pine instance (Pine B) over its Control API, SSE stream, and Desktop UI (headless "preview" or real "electron" over CDP). Call start (optionally with ui: "preview" or "electron") or ui_open, drive daemon & UI, and call stop when done.',
 	},
 	tools,
 );
