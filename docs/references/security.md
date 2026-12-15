@@ -71,7 +71,7 @@ Protected paths trigger only on actual writes. Reading `~/.ssh/config` or mentio
 
 ### Routine setup vs high-risk confirms
 
-In `auto` mode, routine setup and administration run without pausing: `create_agent`, `rename_agent`, routine `update_agent` and `set_setting` edits, `add_schedule`/`remove_schedule`, `add_skill`/`remove_skill`, `subscribe`/`unsubscribe`, remote `add_mcp_server` without secrets, `add_source` without secrets or `own: true`, `add_route` without `run_command` or `trust: "owner"`, `add_model_server`/`add_model`/`configure_model`/`remove_model`, `add_decision_model` (no key), `remove_decision_model`, `remove_route`, `remove_source`, `remove_mcp_server`, `set_conversation`/`remove_conversation`/`rename_group`/`remove_group`, and `cleanup` `now`/`remove` when `trashDays > 0`. In `safe` and `manual`, non-local or agent-wide setup still confirms.
+In `auto` mode, routine setup and administration run without pausing: `create_agent`, `rename_agent`, routine `update_agent` and `set_setting` edits, `add_schedule`/`remove_schedule`, `add_skill`/`remove_skill`, `subscribe`/`unsubscribe`, remote `add_mcp_server` without secrets, `add_source` without secrets or `own: true`, `add_route` without `run_command` or `trust: "owner"`, `add_model_server`/`add_model`/`configure_model`/`remove_model`, `add_decision_model` (no key), `remove_decision_model`, `remove_route`, `remove_source`, `remove_mcp_server`, `set_conversation`/`remove_conversation`, and `cleanup` `now`/`remove` when `trashDays > 0`. In `safe` and `manual`, non-local or agent-wide setup still confirms.
 
 High-risk setup and admin actions split into two tiers:
 

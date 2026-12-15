@@ -8,12 +8,12 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type SwarmInfo, type GroupList, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type SwarmInfo, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
-import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
+import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type ZoneViewSaved } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
@@ -23,7 +23,7 @@ import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
-import { agentSectionKey, clampSectionColor, groupSectionKey, zoneSectionKey } from "./section-colors.ts";
+import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
 import { isWorkingBackground, STANDING_WEIGHT, type Standing } from "./standing.ts";
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
@@ -249,7 +249,6 @@ export interface ReferenceCandidate {
 	agent: string;
 	session: string;
 	title: string;
-	group?: string;
 	last: number;
 	untrusted: boolean;
 }
@@ -421,8 +420,6 @@ export interface DraftSetup {
 	worktree: boolean;
 	/** Selected base branch/ref to branch the worktree from (defaults to `head`). */
 	base?: string;
-	/** Group to assign the conversation to on first prompt. */
-	group?: string;
 	/** Optional Work mode (`"goal"`, `"swarm"`, or `"board-task"`), shown as an attached strip above the composer. */
 	loop?: DraftLoop;
 }
@@ -432,7 +429,6 @@ export interface DraftOptions {
 	folder?: string;
 	worktree?: boolean;
 	base?: string;
-	group?: string;
 	loop?: DraftLoop;
 	/** Reuse an identical untouched blank draft when true (default true). */
 	reuse?: boolean;
@@ -964,10 +960,6 @@ export class Store extends Model {
 	tabs: Tab[] = [];
 	active?: Tab;
 	conversations = new Map<string, Conversation[]>();
-	/** Each agent's groups of conversations and how its list is sorted, as the daemon keeps them. */
-	groups = new Map<string, GroupList>();
-	/** The group a new conversation was started in, until the daemon lists it (after its first message). */
-	placed = new Map<string, string>();
 	taints = new Map<string, string>();
 	sessionModes = new Map<string, string>();
 	bypassWhenTainted = false;
@@ -975,6 +967,9 @@ export class Store extends Model {
 	/** Cross-agent custom sidebar zones (generalizing Pinned), as kept by the daemon. */
 	zones: Zone[] = [];
 	pinnedAt = 0;
+	zoneOrderRaw: string[] = [];
+	/** Conversations placed in the built-in Archive zone ("agent:session" -> archivedAt ms). */
+	archived = new Map<string, number>();
 
 	/** The page the settings tab shows, and the agent whose page is open there. */
 	section = "models";
@@ -996,6 +991,19 @@ export class Store extends Model {
 	lensPins = new Set<string>(localJson("pine.lensPins", [] as string[], isStringArray));
 	/** When true, pinned conversations are shown only in the Pinned zone and hidden from the list below. */
 	pinnedOnlyHere = localStorage.getItem("pine.pinnedOnlyHere") === "true";
+	/** Per-zone view settings ("pinned", "archive", or custom zone ids); absent defaults to flat (`none`) + `flush` with Global defaults off. */
+	zoneViews = new Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>(
+		Object.entries(localJson("pine.zoneViews", {} as Record<string, ZoneViewSaved>, (v): v is Record<string, ZoneViewSaved> => Boolean(v && typeof v === "object" && !Array.isArray(v)))).flatMap(([id, raw]) => {
+			if (!raw || typeof raw !== "object") return [];
+			const global = raw.global === true ? true : undefined;
+			const group = parseGroupBy("all", raw.group) ?? (["none"] as GroupBy[]);
+			const sort = parseSort(raw.sort) ?? DEFAULT_SORT;
+			const allowed = FILTERS.all as readonly Filter[];
+			const filters = Array.isArray(raw.filters) ? raw.filters.filter((f): f is Filter => typeof f === "string" && allowed.includes(f as Filter)) : [];
+			const layout: SidebarLayout = raw.layout === "flush" || raw.layout === "tree" || raw.layout === "curved" ? raw.layout : "flush";
+			return [[id, { ...(global ? { global } : {}), group, sort, filters, layout }] as const];
+		}),
+	);
 	/** The names the owner gave folders in the side bar, by folder; a folder without one goes by its own name (`projectName`). */
 	projectNames = new Map<string, string>(Object.entries(localJson("pine.projectNames", {} as Record<string, string>, isStringRecord)));
 	/** The colors the owner gave sidebar collapsible sections (folders and groups), by section key (`#rrggbb`, clamped for readability). */
@@ -1232,7 +1240,40 @@ export class Store extends Model {
 		}
 	}
 
+	private savedZoneViews(): Record<string, ZoneViewSaved> | undefined {
+		if (!this.zoneViews.size) return undefined;
+		return Object.fromEntries(
+			[...this.zoneViews.entries()].map(([id, v]) => [
+				id,
+				{
+					...(v.global ? { global: true } : {}),
+					group: formatGroupBy(v.group),
+					sort: formatSort(v.sort),
+					...(v.filters.length ? { filters: [...v.filters] } : {}),
+					layout: v.layout,
+				},
+			]),
+		);
+	}
+
+	private loadZoneViews(raw?: Record<string, ZoneViewSaved>): Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }> {
+		const out = new Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>();
+		if (!raw) return out;
+		const allowed = FILTERS.all as readonly Filter[];
+		for (const [id, entry] of Object.entries(raw)) {
+			if (!entry || typeof entry !== "object") continue;
+			const global = entry.global === true ? true : undefined;
+			const group = parseGroupBy("all", entry.group) ?? (["none"] as GroupBy[]);
+			const sort = parseSort(entry.sort) ?? DEFAULT_SORT;
+			const filters = Array.isArray(entry.filters) ? entry.filters.filter((f): f is Filter => typeof f === "string" && allowed.includes(f as Filter)) : [];
+			const layout: SidebarLayout = entry.layout === "flush" || entry.layout === "tree" || entry.layout === "curved" ? entry.layout : "flush";
+			out.set(id, { ...(global ? { global } : {}), group, sort, filters, layout });
+		}
+		return out;
+	}
+
 	private captureSidebar(): EnvSidebar {
+		const zoneViews = this.savedZoneViews();
 		return {
 			lens: this.lens,
 			folded: [...this.folded],
@@ -1240,6 +1281,7 @@ export class Store extends Model {
 			...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
 			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
+			...(zoneViews ? { zoneViews } : {}),
 			...this.sideView(),
 		};
 	}
@@ -1257,6 +1299,7 @@ export class Store extends Model {
 				.filter((entry): entry is [string, string] => Boolean(entry[1])),
 		);
 		this.pinnedOnlyHere = saved?.pinnedOnlyHere === true;
+		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
 	}
 
 	private syncFlatSidebarStorage(): void {
@@ -1268,6 +1311,7 @@ export class Store extends Model {
 			localStorage.setItem("pine.projectNames", JSON.stringify(Object.fromEntries(this.projectNames)));
 			localStorage.setItem("pine.sectionColors", JSON.stringify(Object.fromEntries(this.sectionColors)));
 			localStorage.setItem("pine.pinnedOnlyHere", this.pinnedOnlyHere ? "true" : "false");
+			localStorage.setItem("pine.zoneViews", JSON.stringify(this.savedZoneViews() ?? {}));
 		} catch {
 			// No writable storage here (e.g. private browsing).
 		}
@@ -1562,7 +1606,6 @@ export class Store extends Model {
 		const drafts = this.envDrafts();
 		for (const key of [...drafts.keys()]) if (key.startsWith(`${id}:`)) drafts.delete(key);
 		this.sectionColors.delete(agentSectionKey(id));
-		for (const key of [...this.sectionColors.keys()]) if (key.startsWith(`${id}:group:`)) this.sectionColors.delete(key);
 		this.scope = this.scope.filter((x) => x !== id);
 		this.dropAgentViews((agent) => agent === id);
 		this.keepSidebar(false);
@@ -1585,7 +1628,7 @@ export class Store extends Model {
 		if (!done) return false;
 		const moved = (key: string) => (key === from ? to : key.startsWith(`${from}:`) ? `${to}${key.slice(from.length)}` : /^section:[a-z]+:agent:/.test(key) && key.endsWith(`:agent:${from}`) ? `${key.slice(0, -from.length)}${to}` : key);
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === from) ((t.agent = to), t.touch());
-		for (const map of [this.conversations, this.groups, this.placed, this.taints, this.sessionModes, this.busy, this.busySince, this.ended, this.titles, this.codeFiles, this.pendingCodeViews, this.envDrafts()] as Array<Map<string, unknown>>) {
+		for (const map of [this.conversations, this.taints, this.sessionModes, this.busy, this.busySince, this.ended, this.titles, this.codeFiles, this.pendingCodeViews, this.envDrafts()] as Array<Map<string, unknown>>) {
 			for (const [key, value] of [...map]) {
 				if (moved(key) === key) continue;
 				map.delete(key);
@@ -2227,13 +2270,13 @@ export class Store extends Model {
 		if (typeof bridge.windowLayout !== "function") this.syncFlatSidebarStorage();
 		this.pendingProjectReveal = undefined;
 		this.conversations = new Map();
-		this.groups = new Map();
-		this.placed = new Map();
 		this.taints = new Map();
 		this.sessionModes = new Map();
 		this.pins = new Set();
 		this.zones = [];
 		this.pinnedAt = 0;
+		this.zoneOrderRaw = [];
+		this.archived = new Map();
 		this.busy = new Map();
 		this.busySince = new Map();
 		this.queued = new Map();
@@ -2758,7 +2801,6 @@ export class Store extends Model {
 
 	private forgetAgentLists(id: string): void {
 		this.conversations.delete(id);
-		this.groups.delete(id);
 		this.convAgain.delete(id);
 		this.briefDetails.delete(id);
 		this.clearPreviews(id);
@@ -2994,8 +3036,9 @@ export class Store extends Model {
 		const key = `${target}:${session}`;
 		this.pins.delete(key);
 		this.selected.delete(conversationKey(target, session));
-		if (this.zones.some((z) => z.members.includes(key))) {
+		if (this.zones.some((z) => z.members.includes(key)) || this.archived.has(key)) {
 			this.zones = this.zones.map((z) => ({ ...z, members: z.members.filter((m) => m !== key) }));
+			this.archived.delete(key);
 			void this.refreshZones();
 		}
 		const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === target && t.session === session);
@@ -3188,6 +3231,155 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Whether a zone (`"pinned"`, `"archive"`, or a custom zone id) follows global sidebar view settings (default false: flat + flush). */
+	zoneUsesGlobal(id: string): boolean {
+		return Boolean(this.zoneViews.get(id)?.global);
+	}
+
+	private isDefaultZoneView(v: { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }): boolean {
+		return (
+			!v.global &&
+			v.group.length === 1 &&
+			v.group[0] === "none" &&
+			formatSort(v.sort) === formatSort(DEFAULT_SORT) &&
+			v.filters.length === 0 &&
+			v.layout === "flush"
+		);
+	}
+
+	/** Switch a zone between following global sidebar settings (`true`) and its own independent settings (`false`, defaulting to flat + flush). */
+	setZoneGlobalDefaults(id: string, useGlobal: boolean): void {
+		const cur = this.zoneViews.get(id);
+		if (useGlobal) {
+			if (cur?.global) return;
+			this.zoneViews.set(id, {
+				group: cur?.group ?? ["none"],
+				sort: cur?.sort ?? { by: [...DEFAULT_SORT.by], up: DEFAULT_SORT.up },
+				filters: cur?.filters ?? [],
+				layout: cur?.layout ?? "flush",
+				global: true,
+			});
+		} else {
+			if (!cur?.global) return;
+			const next = { group: cur.group, sort: cur.sort, filters: cur.filters, layout: cur.layout };
+			if (this.isDefaultZoneView(next)) this.zoneViews.delete(id);
+			else this.zoneViews.set(id, next);
+		}
+		this.keepSidebar();
+		this.touch();
+	}
+
+	private patchZoneView(id: string, patch: Partial<{ group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>): void {
+		const cur = this.zoneViews.get(id);
+		if (cur?.global) return;
+		const next = {
+			group: cur?.group ?? (["none"] as GroupBy[]),
+			sort: cur?.sort ?? { by: [...DEFAULT_SORT.by], up: DEFAULT_SORT.up },
+			filters: cur?.filters ?? [],
+			layout: cur?.layout ?? ("flush" as SidebarLayout),
+			...patch,
+		};
+		if (this.isDefaultZoneView(next)) this.zoneViews.delete(id);
+		else this.zoneViews.set(id, next);
+		this.keepSidebar();
+		this.touch();
+	}
+
+	/** Effective group-by levels for a zone (global when Global defaults is checked, else its own setting defaulting to flat `["none"]`). */
+	zoneGroupBys(id: string): GroupBy[] {
+		const cur = this.zoneViews.get(id);
+		if (cur?.global) return this.groupBys("all");
+		return groupBysOf("all", this.scope, cur?.group ?? ["none"]);
+	}
+
+	/** Effective sort for a zone (global when Global defaults is checked, else its own setting defaulting to last used). */
+	zoneSort(id: string): Sort {
+		const cur = this.zoneViews.get(id);
+		if (cur?.global) return this.sort();
+		return cur?.sort ?? DEFAULT_SORT;
+	}
+
+	/** Effective filters for a zone (global when Global defaults is checked, else its own setting defaulting to none). */
+	zoneFilters(id: string): Filter[] {
+		const cur = this.zoneViews.get(id);
+		if (cur?.global) return this.lensView("all").filters;
+		return cur?.filters ?? [];
+	}
+
+	/** Effective layout (`curved` / `tree` / `flush`) for a zone (global when Global defaults is checked, else its own setting defaulting to `flush`). */
+	zoneLayout(id: string): SidebarLayout {
+		const cur = this.zoneViews.get(id);
+		if (cur?.global) return this.sidebarLayout;
+		return cur?.layout ?? "flush";
+	}
+
+	toggleZoneGroupBy(id: string, g: GroupBy): void {
+		const allowed = GROUP_BY.all.filter((x) => x !== "agent" || this.scope.length !== 1);
+		this.patchZoneView(id, { group: toggleGroupByIn(this.zoneGroupBys(id), g, allowed) });
+	}
+
+	setZoneGroupBy(id: string, next: readonly GroupBy[]): void {
+		const normalized = normalizeGroupBy("all", next);
+		this.patchZoneView(id, { group: normalized.length ? normalized : ["none"] });
+	}
+
+	toggleZoneSortBy(id: string, by: SortBy): void {
+		const cur = this.zoneSort(id);
+		this.patchZoneView(id, { sort: { ...cur, by: toggleSortByIn(cur.by, by) } });
+	}
+
+	setZoneSortBy(id: string, next: readonly SortBy[]): void {
+		const cur = this.zoneSort(id);
+		this.patchZoneView(id, { sort: { ...cur, by: normalizeSortBy(next) } });
+	}
+
+	setZoneSortUp(id: string, up: boolean): void {
+		const cur = this.zoneSort(id);
+		this.patchZoneView(id, { sort: { ...cur, up } });
+	}
+
+	toggleZoneFilter(id: string, f: Filter): void {
+		const cur = this.zoneFilters(id);
+		this.patchZoneView(id, { filters: cur.includes(f) ? cur.filter((x) => x !== f) : [...cur, f] });
+	}
+
+	setZoneLayout(id: string, layout: SidebarLayout): void {
+		this.patchZoneView(id, { layout });
+	}
+
+	/** Filter match counts scoped to the conversations inside a single zone (`"pinned"`, `"archive"`, or custom zone id). */
+	zoneFilterCounts(id: string): Partial<Record<Filter, number>> {
+		const standing = this.entryStandings();
+		const q = this.searchQuery.trim().toLowerCase();
+		const matches = this.conversationMatcher(q);
+		const raw = this.zoneRawEntries(id).filter((e) => matches(e.agent, e.c));
+		const byFolder = this.zoneGroupBys(id).includes("folder");
+		const out: Partial<Record<Filter, number>> = {};
+		for (const f of FILTERS.all) {
+			out[f] = raw.filter((e) => {
+				const folder = e.c.worktree?.repo ?? e.c.folder;
+				const pinned = id === "pinned" || e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
+				return passes([f], pinned, standing(e));
+			}).length;
+		}
+		return out;
+	}
+
+	/** Raw scoped entries belonging to a zone before filters/search (used to keep customized zones accessible and count filters). */
+	zoneRawEntries(id: string): Entry[] {
+		if (id === "pinned") return this.scopedEntries().filter((e) => isPinned(e.c));
+		if (id === "archive") return this.archived.size ? this.scopedEntries().filter((e) => this.archived.has(`${e.agent}:${e.c.session}`)) : [];
+		const zone = this.zones.find((z) => z.id === id);
+		if (!zone || !zone.members.length) return [];
+		const memberSet = new Set(zone.members);
+		return this.scopedEntries().filter((e) => memberSet.has(`${e.agent}:${e.c.session}`));
+	}
+
+	/** Whether a conversation is currently in the built-in Archive zone. */
+	isArchived(agent: string, session: string): boolean {
+		return this.archived.has(`${agent}:${session}`);
+	}
+
 	/**
 	 * Every conversation of every agent: the same ones in every grouping of the side bar. An agent's own conversation
 	 * is among them from the start, before anything was said in it, so that no agent is ever without one.
@@ -3199,6 +3391,8 @@ export class Store extends Model {
 		tabsV: number;
 		agentsRef: AgentInfo[];
 		zonesRef: Zone[];
+		archivedRef: Map<string, number>;
+		archivedSize: number;
 		convsSize: number;
 		convRefs: Array<[string, Conversation[], number]>;
 		endedSize: number;
@@ -3211,7 +3405,9 @@ export class Store extends Model {
 		allEntries?: Entry[];
 		scopedEntries?: Entry[];
 		pinnedEntries?: Entry[];
+		archiveEntries?: Entry[];
 		zoneEntries?: Map<string, Entry[]>;
+		zoneTrees?: Map<string, { minute: number; list: ConversationNode[] }>;
 		zoneByKey?: Map<string, string>;
 		hiddenInMain?: Set<string>;
 		folderView?: FolderView;
@@ -3234,6 +3430,8 @@ export class Store extends Model {
 			m.tabsV === tabsV &&
 			m.agentsRef === this.agents &&
 			m.zonesRef === this.zones &&
+			m.archivedRef === this.archived &&
+			m.archivedSize === this.archived.size &&
 			m.convsSize === this.conversations.size &&
 			m.endedSize === this.ended.size &&
 			m.busySize === this.busy.size &&
@@ -3255,6 +3453,8 @@ export class Store extends Model {
 			tabsV,
 			agentsRef: this.agents,
 			zonesRef: this.zones,
+			archivedRef: this.archived,
+			archivedSize: this.archived.size,
 			convsSize: this.conversations.size,
 			convRefs,
 			endedSize: this.ended.size,
@@ -3529,9 +3729,9 @@ export class Store extends Model {
 	}
 
 	/** The side bar's order for conversations across agents, by active standing, when each was last used, or title. */
-	private entryOrder(standing: (e: Entry) => Standing | undefined): (x: Entry, y: Entry) => number {
+	private entryOrder(standing: (e: Entry) => Standing | undefined, sort: Sort = this.sort()): (x: Entry, y: Entry) => number {
 		return compareBy<Entry>(
-			this.sort(),
+			sort,
 			(e) => e.c.last,
 			(e) => this.titleOf(e.agent, e.c.session),
 			(e) => standingWeight(standing(e)),
@@ -3724,6 +3924,7 @@ export class Store extends Model {
 				if (c.target !== id) continue;
 				const key = `${id}:${c.session}`;
 				const zone = this.zoneOf(id, c.session, memo);
+				const archivedAt = c.archived ?? this.archived.get(key);
 				const open = this.tabs.some((t) => t.kind === "peer-chat" && t.agent === id && t.session === c.session);
 				rows.set(c.session, {
 					session: c.session,
@@ -3732,6 +3933,7 @@ export class Store extends Model {
 					last: c.updatedAt,
 					pinned: Boolean(c.pinned) || this.pins.has(key),
 					...(zone ? { zone } : {}),
+					...(archivedAt !== undefined ? { archived: archivedAt } : {}),
 					open,
 				});
 			}
@@ -3739,6 +3941,7 @@ export class Store extends Model {
 				if (t.kind !== "peer-chat" || t.agent !== id || rows.has(t.session)) continue;
 				const key = `${id}:${t.session}`;
 				const zone = this.zoneOf(id, t.session, memo);
+				const archivedAt = this.archived.get(key);
 				const first = t.items.find((it): it is Of<"user"> => it.t === "user")?.text.trim();
 				const lastItem = t.items[t.items.length - 1];
 				const lastAt = lastItem && "at" in lastItem && typeof lastItem.at === "number" ? lastItem.at : t.createdAt;
@@ -3749,24 +3952,30 @@ export class Store extends Model {
 					last: lastAt,
 					pinned: this.pins.has(key),
 					...(zone ? { zone } : {}),
+					...(archivedAt !== undefined ? { archived: archivedAt } : {}),
 					open: true,
 				});
 			}
 			(memo.rows ??= new Map()).set(id, rows);
 			return rows;
 		}
-		for (const c of this.conversations.get(id) ?? []) rows.set(c.session, c);
+		for (const c of this.conversations.get(id) ?? []) {
+			const archivedAt = c.archived ?? this.archived.get(`${id}:${c.session}`);
+			rows.set(c.session, archivedAt !== undefined && c.archived === undefined ? { ...c, archived: archivedAt } : c);
+		}
 		for (const t of this.tabs) {
 			if (t.kind !== "chat" || t.agent !== id) continue;
 			const c = rows.get(t.session);
 			if (c?.tasks) continue;
 			// An empty conversation is as new as its tab, even if the daemon hasn't listed it yet.
 			const eph = !c && t.session.startsWith("_t") ? this.ephemeralMeta.get(t.key) : undefined;
+			const archivedAt = c?.archived ?? this.archived.get(t.key);
 			rows.set(t.session, {
-				...(c ?? { session: t.session, tasks: eph?.tasks ?? 0, group: this.placed.get(t.key) }),
+				...(c ?? { session: t.session, tasks: eph?.tasks ?? 0 }),
 				last: c?.last || (eph?.last ?? (t.session === "main" ? 0 : t.createdAt)),
 				pinned: c?.pinned || this.pins.has(t.key),
 				zone: this.zoneOf(id, t.session),
+				...(archivedAt !== undefined ? { archived: archivedAt } : {}),
 				open: true,
 				...(!c?.folder && t.folder ? { folder: t.folder } : {}),
 				...(!c?.repo && t.repo ? { repo: true } : {}),
@@ -3785,23 +3994,24 @@ export class Store extends Model {
 			const eph = session.startsWith("_t") ? this.ephemeralMeta.get(key) : undefined;
 			const last = eph?.last || this.busySince.get(key) || this.queuedOf(id, session)?.since || 0;
 			const zone = this.zoneOf(id, session);
-			rows.set(session, { session, tasks: eph?.tasks ?? (last ? 1 : 0), last, pinned: this.pins.has(key), ...(zone ? { zone } : {}), open: false, group: this.placed.get(key) });
+			const archivedAt = this.archived.get(key);
+			rows.set(session, { session, tasks: eph?.tasks ?? (last ? 1 : 0), last, pinned: this.pins.has(key), ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: false });
 		}
-		if (!rows.size && !this.groups.get(id)?.groups.length) rows.set("main", { session: "main", tasks: 0, last: 0, pinned: false, open: false });
+		if (!rows.size) rows.set("main", { session: "main", tasks: 0, last: 0, pinned: false, open: false });
 		(memo.rows ??= new Map()).set(id, rows);
 		return rows;
 	}
 
 	/**
-	 * The one conversation of an agent that has no other, no group, and no title/messages/pin/folder yet. In the list
-	 * by agent such an agent is one line, which is that conversation, with nothing to fold. Once anything is said in it
-	 * (or it is renamed, pinned, or given a folder), the conversation shows on its own row under the agent.
+	 * The one conversation of an agent that has no other and no title/messages/pin/folder yet. In the list by agent
+	 * such an agent is one line, which is that conversation, with nothing to fold. Once anything is said in it (or it
+	 * is renamed, pinned, or given a folder), the conversation shows on its own row under the agent.
 	 */
 	soleConversation(id: string): Conversation | undefined {
 		if (this.isPeerTarget(id)) return undefined;
 		const rows = this.agentRows(id);
 		const only = rows.get("main");
-		return rows.size === 1 && only && !only.tasks && !only.name && !only.topic && !only.folder && !only.pinned && !this.zoneOf(id, "main") && !this.titles.has(`${id}:main`) && !(this.groups.get(id)?.groups.length) ? only : undefined;
+		return rows.size === 1 && only && !only.tasks && !only.name && !only.topic && !only.folder && !only.pinned && !this.zoneOf(id, "main") && !this.isArchived(id, "main") && !this.titles.has(`${id}:main`) ? only : undefined;
 	}
 
 	/** The custom zone id a conversation belongs to, if any (O(1) via sidebar memo). */
@@ -3818,6 +4028,7 @@ export class Store extends Model {
 		if (m.hiddenInMain) return m.hiddenInMain;
 		const keys = new Set<string>();
 		for (const z of this.zones) if (z.onlyHere) for (const member of z.members) keys.add(member);
+		for (const key of this.archived.keys()) keys.add(key);
 		return (m.hiddenInMain = keys);
 	}
 
@@ -3839,7 +4050,7 @@ export class Store extends Model {
 		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
 		const keep = filters.length || q ? (c: Conversation) => passes(filters, c.pinned, standing(c)) && matches(id, c) : undefined;
-		const body = agentBody(rows, this.groups.get(id) ?? { order: "recent", groups: [] }, (session) => this.titleOf(id, session), keep, this.sort(), standing);
+		const body = agentBody(rows, (session) => this.titleOf(id, session), keep, this.sort(), standing);
 		m.agentBodies.set(id, body);
 		return body;
 	}
@@ -3866,7 +4077,6 @@ export class Store extends Model {
 				order: [...this.scopedAgents().map((a) => a.id), ...this.peerChatTargets().filter((id) => inScope(this.scope, id))],
 				sole: this.soleAgent()?.id,
 				filtered: filters.length > 0 || Boolean(q),
-				groupsOf: (id) => this.groups.get(id) ?? { order: "recent", groups: [] },
 				pins: this.lensPins,
 				sort: this.sort(),
 				standing,
@@ -3895,14 +4105,15 @@ export class Store extends Model {
 	pinnedEntries(): Entry[] {
 		const m = this.sideState();
 		if (m.pinnedEntries) return m.pinnedEntries;
-		const filters = this.lensView("all").filters;
+		const filters = this.zoneFilters("pinned");
+		const sort = this.zoneSort("pinned");
 		const standing = this.entryStandings();
 		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
-		m.pinnedEntries = this.scopedEntries().filter((e) => isPinned(e.c) && passes(filters, true, standing(e)) && matches(e.agent, e.c)).sort(this.entryOrder(standing));
+		m.pinnedEntries = this.scopedEntries().filter((e) => isPinned(e.c) && passes(filters, true, standing(e)) && matches(e.agent, e.c)).sort(this.entryOrder(standing, sort));
 		return m.pinnedEntries;
 	}
 
-	/** The conversations belonging to a custom zone that are in scope and pass current filters/search. */
+	/** The conversations belonging to a custom zone that are in scope and pass that zone's effective filters/search. */
 	zoneEntries(zoneId: string): Entry[] {
 		const m = this.sideState();
 		if (!m.zoneEntries) m.zoneEntries = new Map();
@@ -3914,20 +4125,88 @@ export class Store extends Model {
 			return [];
 		}
 		const memberSet = new Set(zone.members);
-		const filters = this.lensView("all").filters;
+		const filters = this.zoneFilters(zoneId);
+		const sort = this.zoneSort(zoneId);
+		const byFolder = this.zoneGroupBys(zoneId).includes("folder");
 		const standing = this.entryStandings();
 		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
 		const list = this.scopedEntries()
-			.filter((e) => memberSet.has(`${e.agent}:${e.c.session}`) && passes(filters, e.c.pinned, standing(e)) && matches(e.agent, e.c))
-			.sort(this.entryOrder(standing));
+			.filter((e) => {
+				if (!memberSet.has(`${e.agent}:${e.c.session}`)) return false;
+				const folder = e.c.worktree?.repo ?? e.c.folder;
+				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
+				return passes(filters, pinned, standing(e)) && matches(e.agent, e.c);
+			})
+			.sort(this.entryOrder(standing, sort));
 		m.zoneEntries.set(zoneId, list);
 		return list;
 	}
 
-	/** Custom zones currently shown above the list: all of them at rest, only matching ones while searching/filtering. */
+	/** The archived conversations in scope that pass Archive's effective filters/search, ordered by Archive's sort. */
+	archiveEntries(): Entry[] {
+		const m = this.sideState();
+		if (m.archiveEntries) return m.archiveEntries;
+		if (!this.archived.size) return (m.archiveEntries = []);
+		const filters = this.zoneFilters("archive");
+		const sort = this.zoneSort("archive");
+		const byFolder = this.zoneGroupBys("archive").includes("folder");
+		const standing = this.entryStandings();
+		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
+		m.archiveEntries = this.scopedEntries()
+			.filter((e) => {
+				if (!this.archived.has(`${e.agent}:${e.c.session}`)) return false;
+				const folder = e.c.worktree?.repo ?? e.c.folder;
+				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
+				return passes(filters, pinned, standing(e)) && matches(e.agent, e.c);
+			})
+			.sort(this.entryOrder(standing, sort));
+		return m.archiveEntries;
+	}
+
+	/** Grouped tree for a zone's entries following that zone's effective group-by and sort-by, with isolated fold keys. */
+	zoneTree(zoneId: string, prefix: string, entries: Entry[], now?: number): ConversationNode[] {
+		const build = (ts: number) => {
+			if (!entries.length) return [];
+			const levels = this.zoneGroupBys(zoneId);
+			const sort = this.zoneSort(zoneId);
+			const standing = this.entryStandings();
+			return conversationTree(levels, entries, {
+				now: ts,
+				order: [...this.scopedAgents().map((a) => a.id), ...this.peerChatTargets().filter((id) => inScope(this.scope, id))],
+				sole: this.soleAgent()?.id,
+				filtered: true,
+				keepEmpty: false,
+				prefix,
+				pins: this.lensPins,
+				sort,
+				standing,
+				titleOf: (e) => this.titleOf(e.agent, e.c.session),
+				nameOf: (folder) => this.projectName(folder),
+				entryOrder: this.entryOrder(standing, sort),
+			});
+		};
+		if (now === undefined) {
+			const m = this.sideState();
+			const minute = Math.floor(Date.now() / 60_000);
+			const cached = m.zoneTrees?.get(prefix);
+			if (cached && cached.minute === minute) return cached.list;
+			const list = build(Date.now());
+			(m.zoneTrees ??= new Map()).set(prefix, { minute, list });
+			return list;
+		}
+		return build(now);
+	}
+
+	/** Custom zones currently shown above the list: all at rest, matching ones when searching/filtering (or customized zones with raw members so their filter stays reachable). */
 	visibleZones(): Zone[] {
-		const filtering = this.isSearching() || this.lensView("all").filters.length > 0;
-		return filtering ? this.zones.filter((z) => this.zoneEntries(z.id).length > 0) : this.zones;
+		const searching = this.isSearching();
+		const globalFiltering = this.lensView("all").filters.length > 0;
+		return this.zones.filter((z) => {
+			if (searching) return this.zoneEntries(z.id).length > 0;
+			if (!this.zoneUsesGlobal(z.id)) return true;
+			if (globalFiltering) return this.zoneEntries(z.id).length > 0;
+			return true;
+		});
 	}
 
 	/** What a folder is called in the side bar: the name the owner gave it, else its own. */
@@ -3982,7 +4261,7 @@ export class Store extends Model {
 		if (m.lensEmpty) return m.lensEmpty;
 		if (this.agents.length > 0 && this.conversations.size === 0) return (m.lensEmpty = { empty: true, unfilteredEmpty: true });
 		const hasZoneMatch = this.zones.some((z) => this.zoneEntries(z.id).length > 0);
-		const empty = this.pinnedEntries().length === 0 && !hasZoneMatch && this.conversationTree().length === 0;
+		const empty = this.pinnedEntries().length === 0 && !hasZoneMatch && this.archiveEntries().length === 0 && this.conversationTree().length === 0;
 		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.isSearching() ? empty : this.scopedEntries().length === 0;
 		return (m.lensEmpty = { empty, unfilteredEmpty });
 	}
@@ -4895,14 +5174,14 @@ export class Store extends Model {
 	 * What a drag of a row takes along: the selection when the row is part of it, else the row alone. Only what can be
 	 * moved: not one of an outside run, and not a branch that stands under its original (it goes where that goes).
 	 */
-	dragged(agent: string, session: string): Array<{ agent: string; session: string; group?: string; pinned: boolean; zone?: string }> {
+	dragged(agent: string, session: string): Array<{ agent: string; session: string; pinned: boolean; zone?: string; archived: boolean }> {
 		const memo = this.sideState();
 		const c = this.agentRows(agent, memo).get(session);
 		const entries = this.selected.has(conversationKey(agent, session)) ? this.selectedEntries() : c ? [{ agent, c }] : [];
 		const under = (e: Entry) => Boolean(e.c.branch && e.c.branch.from !== e.c.session && this.agentRows(e.agent, memo).has(e.c.branch.from));
 		return entries
 			.filter((e) => !e.c.session.endsWith("~u") && (e.c.session === session || !under(e)))
-			.map((e) => ({ agent: e.agent, session: e.c.session, group: e.c.group, pinned: e.c.pinned, zone: this.zoneOf(e.agent, e.c.session, memo) }));
+			.map((e) => ({ agent: e.agent, session: e.c.session, pinned: e.c.pinned, zone: this.zoneOf(e.agent, e.c.session, memo), archived: this.isArchived(e.agent, e.c.session) }));
 	}
 
 	/** Removes the selected conversations for good, after one yes for all of them. */
@@ -4953,10 +5232,9 @@ export class Store extends Model {
 	/**
 	 * Hands conversations to another agent (a drop on that agent, Move to Agent in a menu), after one yes for all of
 	 * them: the other agent will read everything that was said, and what was the first agent's does not go along. One
-	 * that is with that agent already stays. With `group`, they go into that group of the agent's. A tab that showed
-	 * one goes on with it under the other agent.
+	 * that is with that agent already stays. A tab that showed one goes on with it under the other agent.
 	 */
-	async moveToAgent(items: Array<{ agent: string; session: string }>, to: string, group?: string): Promise<void> {
+	async moveToAgent(items: Array<{ agent: string; session: string }>, to: string): Promise<void> {
 		const moving = items.filter((i) => i.agent !== to && !i.session.endsWith("~u"));
 		if (!moving.length || !this.agent(to)) return;
 		const from = [...new Set(moving.map((i) => i.agent))];
@@ -4991,9 +5269,9 @@ export class Store extends Model {
 		this.clearSelection();
 		if (arrived.length) this.flash(`Moved ${plural(arrived.length, "conversation")} to ${to}.`, "muted", 4000);
 		for (const agent of new Set([...from, to])) await this.refreshConversations(agent);
+		if (arrived.length) await this.refreshZones();
 		// What was said is the other agent's now: read again, so that each is called by how it began there too.
 		if (arrived.length) await this.refreshSaid(true);
-		if (group && arrived.length) await this.moveManyToGroup(to, arrived, group);
 	}
 
 	/** Pins the selected conversations, or unpins them when every one is pinned. */
@@ -5015,8 +5293,10 @@ export class Store extends Model {
 			if (pinned) this.pins.add(key);
 			else this.pins.delete(key);
 		}
-		if (pinned && keys.size && this.zones.some((z) => z.members.some((m) => keys.has(m)))) {
+		if (pinned && keys.size && (this.zones.some((z) => z.members.some((m) => keys.has(m))) || [...keys].some((k) => this.archived.has(k)))) {
 			this.zones = this.zones.map((z) => ({ ...z, members: z.members.filter((m) => !keys.has(m)) }));
+			for (const k of keys) this.archived.delete(k);
+			this.archived = new Map(this.archived);
 			unzoned = true;
 		}
 		this.touch();
@@ -5029,6 +5309,8 @@ export class Store extends Model {
 		const res = await this.attempt(() => api.addZone({ ...(name?.trim() ? { name: name.trim() } : {}), ...(items.length ? { items } : {}) }));
 		if (!res) return undefined;
 		this.zones = res.zones;
+		if (res.order) this.zoneOrderRaw = res.order;
+		if (res.archived) this.archived = new Map(Object.entries(res.archived));
 		for (const { agent, session } of items) this.pins.delete(`${agent}:${session}`);
 		this.touch();
 		for (const agent of new Set(items.map((i) => i.agent))) void this.refreshConversations(agent);
@@ -5041,11 +5323,72 @@ export class Store extends Model {
 		const res = await this.attempt(() => api.setZone(items, zoneId));
 		if (!res) return;
 		this.zones = res.zones;
+		if (res.archived) this.archived = new Map(Object.entries(res.archived));
 		if (zoneId !== null) {
 			for (const { agent, session } of items) this.pins.delete(`${agent}:${session}`);
 		}
 		this.touch();
 		for (const agent of new Set(items.map((i) => i.agent))) void this.refreshConversations(agent);
+	}
+
+	/** Moves one or more conversations into the built-in Archive zone, or out of it when `archived` is false. */
+	async archiveMany(items: Array<{ agent: string; session: string }>, archived: boolean): Promise<void> {
+		if (!items.length) return;
+		const res = await this.attempt(() => api.archiveSessions(items, archived));
+		if (!res) return;
+		this.zones = res.zones;
+		this.archived = new Map(Object.entries(res.archived));
+		if (archived) {
+			for (const { agent, session } of items) this.pins.delete(`${agent}:${session}`);
+		}
+		this.touch();
+		for (const agent of new Set(items.map((i) => i.agent))) void this.refreshConversations(agent);
+	}
+
+	/** Permanently deletes all conversations currently in the Archive zone after owner confirmation. */
+	async emptyArchive(): Promise<void> {
+		const entries = this.allEntries().filter((e) => this.archived.has(`${e.agent}:${e.c.session}`));
+		if (!entries.length) return;
+		const sure = await this.pick({
+			title: `Empty Archive (${plural(entries.length, "conversation")})?`,
+			items: [
+				{ value: "yes", label: `Remove ${plural(entries.length, "conversation")} permanently`, about: "This deletes the archived messages, permissions, subscriptions, and conversation-scoped setup. This cannot be undone.", tone: "bad" },
+				{ value: "no", label: "Cancel" },
+			],
+		});
+		if (sure !== "yes") return;
+		let gone = 0;
+		const localAgents = new Set<string>();
+		let touchedPeers = false;
+		for (const { agent, c } of entries) {
+			if (this.isPeerTarget(agent)) {
+				const at = agent.indexOf("@");
+				await api.peersDeleteChat(agent.slice(at + 1), agent.slice(0, at), c.session).catch(() => {});
+				const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === agent && t.session === c.session);
+				if (open) this.closeTab(open);
+				this.archived.delete(`${agent}:${c.session}`);
+				touchedPeers = true;
+				gone++;
+				continue;
+			}
+			const unmark = this.markRemove(agent, c.session);
+			if (!(await this.attempt(() => api.removeSession(agent, c.session)))) {
+				unmark();
+				continue;
+			}
+			this.archived.delete(`${agent}:${c.session}`);
+			this.dropTabs(agent, c.session);
+			localAgents.add(agent);
+			gone++;
+		}
+		this.archived = new Map(this.archived);
+		this.touch();
+		await Promise.all([
+			...[...localAgents].map((agent) => this.refreshConversations(agent)),
+			...(touchedPeers ? [this.refreshPeers()] : []),
+			this.refreshZones(),
+		]);
+		if (gone) this.flash(`Removed ${plural(gone, "archived conversation")}.`);
 	}
 
 	async renameZone(id: string, to: string): Promise<boolean> {
@@ -5063,19 +5406,53 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Unified order of the built-in Pinned well and all custom zone ids. */
+	/** Unified order of the built-in Pinned and Archive wells and all custom zone ids. */
 	zoneOrder(): string[] {
+		const customIds = new Set(this.zones.map((z) => z.id));
+		const valid = new Set<string>(["pinned", "archive", ...customIds]);
+		if (this.zoneOrderRaw.length) {
+			const seen = new Set<string>();
+			const out: string[] = [];
+			for (const id of this.zoneOrderRaw) {
+				if (valid.has(id) && !seen.has(id)) {
+					seen.add(id);
+					out.push(id);
+				}
+			}
+			if (!seen.has("pinned")) out.unshift("pinned");
+			for (const z of this.zones) if (!seen.has(z.id)) out.push(z.id);
+			if (!seen.has("archive")) out.push("archive");
+			return out;
+		}
 		const ids = this.zones.map((z) => z.id);
 		const at = Math.max(0, Math.min(ids.length, this.pinnedAt));
 		ids.splice(at, 0, "pinned");
+		ids.push("archive");
 		return ids;
 	}
 
 	async moveZone(id: string, to: number): Promise<void> {
-		const res = await this.attempt(() => api.moveZone(id, to));
-		if (!res) return;
+		const curOrder = this.zoneOrder();
+		const from = curOrder.indexOf(id);
+		const dest = Math.max(0, Math.min(curOrder.length - 1, Math.floor(to)));
+		if (from < 0 || from === dest) return;
+		// Optimistic reorder so pointer-drag drop settles immediately without snapping back.
+		const nextOrder = [...curOrder];
+		const [moved] = nextOrder.splice(from, 1);
+		nextOrder.splice(dest, 0, moved);
+		const byId = new Map(this.zones.map((z) => [z.id, z]));
+		this.zoneOrderRaw = nextOrder;
+		this.zones = nextOrder.filter((k) => k !== "pinned" && k !== "archive").map((k) => byId.get(k)!);
+		this.pinnedAt = Math.max(0, nextOrder.filter((k) => k !== "archive").indexOf("pinned"));
+		this.touch();
+		const res = await this.attempt(() => api.moveZone(id, dest));
+		if (!res) {
+			void this.refreshZones();
+			return;
+		}
 		this.zones = res.zones;
 		this.pinnedAt = res.pinnedAt;
+		if (res.order) this.zoneOrderRaw = res.order;
 		this.touch();
 	}
 
@@ -5085,32 +5462,15 @@ export class Store extends Model {
 		if (!res) return;
 		this.zones = res.zones;
 		this.pinnedAt = res.pinnedAt;
+		if (res.order) this.zoneOrderRaw = res.order;
 		const colorKey = zoneSectionKey(id);
 		const foldKey = sectionFold("all", `zone:${id}`);
 		let sidebarDirty = false;
 		if (this.sectionColors.delete(colorKey)) sidebarDirty = true;
 		if (this.folded.delete(foldKey)) sidebarDirty = true;
+		if (this.zoneViews.delete(id)) sidebarDirty = true;
 		if (sidebarDirty) this.keepSidebar();
 		this.touch();
-	}
-
-	/** Moves several conversations of one agent into one of its groups, or with null out of theirs (a drop, the selection's Move to Group…). */
-	async moveManyToGroup(agent: string, sessions: string[], group: string | null): Promise<void> {
-		let any = false;
-		for (const session of sessions) {
-			const done = await this.attempt(() => api.setGroup(agent, session, group));
-			if (!done) continue;
-			any = true;
-			if (group) this.placed.set(`${agent}:${session}`, done.group ?? group);
-			else this.placed.delete(`${agent}:${session}`);
-		}
-		if (any) await this.refreshConversations(agent);
-	}
-
-	/** The agent every selected conversation is with, when it is one: only then can they go into one group. */
-	selectedAgent(): string | undefined {
-		const agents = new Set(this.selectedEntries().map((e) => e.agent));
-		return agents.size === 1 ? [...agents][0] : undefined;
 	}
 
 	/** While a row of the side bar opens its conversation: the list is not moved under the owner's hand. */
@@ -5145,18 +5505,13 @@ export class Store extends Model {
 			this.keepSideView();
 		}
 		const c = this.agentRows(agent).get(session);
-		const groups = this.groupBys("all");
-		const keys = revealSectionKeys(groups, agent, c, Boolean(this.soleAgent()), Date.now());
+		const sole = Boolean(this.soleAgent());
+		const now = Date.now();
 		let changed = false;
-		const zoneId = this.zoneOf(agent, session);
-		const zone = zoneId ? this.zones.find((z) => z.id === zoneId) : undefined;
-		if (this.pinnedOnlyHere && c && isPinned(c)) {
-			changed = this.folded.delete(sectionFold("all", "pinned"));
-		} else if (zone?.onlyHere) {
-			changed = this.folded.delete(sectionFold("all", `zone:${zone.id}`));
-		} else {
-			for (const key of keys) {
-				const foldKey = sectionFold("all", key);
+		const unfoldFor = (levels: readonly GroupBy[], prefix?: string) => {
+			for (const key of revealSectionKeys(levels, agent, c, sole, now)) {
+				const full = prefix ? `${prefix}/${key}` : key;
+				const foldKey = sectionFold("all", full);
 				if (isEphemeralSection(key)) {
 					if (!this.folded.has(foldKey)) {
 						this.folded.add(foldKey);
@@ -5166,9 +5521,21 @@ export class Store extends Model {
 					changed = true;
 				}
 			}
-			if (c?.group && groups.includes("agent") && this.folded.delete(`${agent}:group:${c.group}`)) {
-				changed = true;
-			}
+		};
+		const zoneId = this.zoneOf(agent, session);
+		const zone = zoneId ? this.zones.find((z) => z.id === zoneId) : undefined;
+		if (this.isArchived(agent, session)) {
+			if (this.folded.delete(sectionFold("all", "archive"))) changed = true;
+			unfoldFor(this.zoneGroupBys("archive"), "archive");
+		} else if (this.pinnedOnlyHere && c && isPinned(c)) {
+			if (this.folded.delete(sectionFold("all", "pinned"))) changed = true;
+			unfoldFor(this.zoneGroupBys("pinned"), "pinned");
+		} else if (zone?.onlyHere) {
+			const zKey = `zone:${zone.id}`;
+			if (this.folded.delete(sectionFold("all", zKey))) changed = true;
+			unfoldFor(this.zoneGroupBys(zone.id), zKey);
+		} else {
+			unfoldFor(this.groupBys("all"));
 		}
 		if (changed) {
 			this.keepSidebar();
@@ -5418,6 +5785,7 @@ export class Store extends Model {
 				...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
 				...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 				...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
+				...(this.savedZoneViews() ? { zoneViews: this.savedZoneViews() } : {}),
 				...this.sideView(),
 			};
 			this.tabsSaved = bridge.windowLayout(snapshot).catch(() => {});
@@ -6409,22 +6777,20 @@ export class Store extends Model {
 		this.endDrag();
 	}
 
-	/** Enrich a conversation reference with known title, group, and last activity, then attach it to `tab`. */
-	addReference(tab: Tab, ref: { agent: string; session: string; title?: string; group?: string; last?: number }): boolean {
+	/** Enrich a conversation reference with known title and last activity, then attach it to `tab`. */
+	addReference(tab: Tab, ref: { agent: string; session: string; title?: string; last?: number }): boolean {
 		const conv = this.convOf(ref.agent, ref.session);
 		const title = ref.title?.trim() || (conv ? this.titleOf(ref.agent, ref.session) : ref.session);
-		const group = ref.group?.trim() || conv?.group;
 		const last = ref.last ?? conv?.last;
 		return tab.addReference({
 			agent: ref.agent,
 			session: ref.session,
 			...(title ? { title } : {}),
-			...(group ? { group } : {}),
 			...(last !== undefined ? { last } : {}),
 		});
 	}
 
-	addReferences(tab: Tab, refs: ReadonlyArray<{ agent: string; session: string; title?: string; group?: string; last?: number }>): number {
+	addReferences(tab: Tab, refs: ReadonlyArray<{ agent: string; session: string; title?: string; last?: number }>): number {
 		let added = 0;
 		for (const r of refs) if (this.addReference(tab, r)) added++;
 		return added;
@@ -6470,15 +6836,13 @@ export class Store extends Model {
 					const hit =
 						title.toLowerCase().includes(q) ||
 						c.session.toLowerCase().includes(q) ||
-						agent.toLowerCase().includes(q) ||
-						(c.group?.toLowerCase().includes(q) ?? false);
+						agent.toLowerCase().includes(q);
 					if (!hit) continue;
 				}
 				out.push({
 					agent,
 					session: c.session,
 					title,
-					...(c.group ? { group: c.group } : {}),
 					last: c.last,
 					untrusted: isUntrustedSession(c.session),
 				});
@@ -6778,7 +7142,6 @@ export class Store extends Model {
 			if (tab.kind !== "chat") continue;
 			if (!detach) {
 				if (tab.draftSetup) {
-					this.placed.delete(tab.key);
 					this.navHistory.removeSession(tab.agent, tab.session);
 					continue;
 				}
@@ -6894,14 +7257,12 @@ export class Store extends Model {
 			return undefined;
 		}
 		const folder = opts.folder || undefined;
-		const group = opts.group || undefined;
 		const loop = opts.loop;
 		if (opts.reuse !== false) {
 			const matches = (t: Tab): boolean => {
 				if (t.kind !== "chat" || !t.draftSetup || t.starting || t.drafted || t.items.length > 0 || t.busy) return false;
 				if (t.agent !== id) return false;
 				if ((t.draftSetup.folder ?? undefined) !== folder) return false;
-				if ((t.draftSetup.group ?? undefined) !== group) return false;
 				if ((t.draftSetup.loop ?? undefined) !== loop) return false;
 				if (opts.worktree !== undefined && t.draftSetup.worktree !== opts.worktree) return false;
 				if (opts.base !== undefined && t.draftSetup.base !== opts.base) return false;
@@ -6915,18 +7276,13 @@ export class Store extends Model {
 			}
 		}
 		const session = this.freshSessionFor(id);
-		if (group) this.placed.set(`${id}:${session}`, group);
 		await this.openTab(id, session, true, true, folder ? { folder } : undefined, true);
 		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === id && t.session === session);
-		if (!tab) {
-			if (group) this.placed.delete(`${id}:${session}`);
-			return undefined;
-		}
+		if (!tab) return undefined;
 		tab.draftSetup = {
 			branches: [],
 			worktree: opts.worktree ?? false,
 			...(opts.base ? { base: opts.base } : {}),
-			...(group ? { group } : {}),
 			...(loop ? { loop } : {}),
 		};
 		if (folder) {
@@ -6945,11 +7301,6 @@ export class Store extends Model {
 		if (!info || tab.agent === agentId) return;
 		const oldAgent = tab.agent;
 		const oldSession = tab.session;
-		const oldKey = tab.key;
-		if (tab.draftSetup.group) {
-			this.placed.delete(oldKey);
-			tab.draftSetup.group = undefined;
-		}
 		tab.agent = agentId;
 		tab.workspace = info.workspace;
 		tab.model = undefined;
@@ -7070,103 +7421,6 @@ export class Store extends Model {
 
 	// ---- groups of conversations -----------------------------------------------------------------
 	// The daemon keeps them (an agent's groups, which group each conversation is in, how the list is
-	// sorted); the side bar draws them and changes them through the control API. A conversation moves
-	// with its branches, and a branch is never moved by itself.
-
-	/** A new conversation with an agent, placed into a group lazily on first prompt. */
-	async newConversationIn(agent: string, group: string, folder?: string): Promise<void> {
-		await this.openDraft({ agent, group, ...(folder ? { folder } : {}) });
-	}
-
-	/** Put a conversation into a group (made if there is none of that name), or with null take it out. */
-	async moveToGroup(agent: string, session: string, group: string | null): Promise<void> {
-		const draft = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session && t.draftSetup);
-		if (draft?.draftSetup) {
-			if (draft.starting) return;
-			draft.draftSetup.group = group || undefined;
-			if (group) this.placed.set(`${agent}:${session}`, group);
-			else this.placed.delete(`${agent}:${session}`);
-			draft.touch();
-			this.touch();
-			return;
-		}
-		const done = await this.attempt(() => api.setGroup(agent, session, group));
-		if (!done) return;
-		if (group) this.placed.set(`${agent}:${session}`, done.group ?? group);
-		else this.placed.delete(`${agent}:${session}`);
-		await this.refreshConversations(agent);
-	}
-
-	/** Where a conversation goes: one of the agent's groups, a new one, or out of the one it is in. */
-	async askMoveToGroup(agent: string, session: string, now?: string): Promise<void> {
-		const names = (this.groups.get(agent)?.groups ?? []).map((g) => g.name).filter((n) => n !== now);
-		const items = [...names.map((n) => ({ value: `in:${n}`, label: n })), { value: "new", label: "New group…" }, ...(now ? [{ value: "out", label: `Out of ${now}`, about: "Out of any group" }] : [])];
-		const picked = await this.pick({ title: `Move ${this.titleOf(agent, session)} to`, items, placeholder: "A group" });
-		if (!picked) return;
-		if (picked === "out") return this.moveToGroup(agent, session, null);
-		const name = picked === "new" ? await this.pick({ title: "A new group", items: [], free: true, placeholder: "Group name" }) : picked.slice(3);
-		if (name?.trim()) await this.moveToGroup(agent, session, name.trim());
-	}
-
-	/** Make an empty group under an agent, for conversations to be dragged into. */
-	async newGroup(agent: string): Promise<void> {
-		const name = await this.pick({ title: `A new group for ${agent}'s conversations`, items: [], free: true, placeholder: "Group name" });
-		if (!name?.trim()) return;
-		if (await this.attempt(() => api.addGroup(agent, name.trim()))) await this.refreshConversations(agent);
-	}
-
-	async renameGroup(agent: string, name: string): Promise<void> {
-		const to = await this.pick({ title: `Rename the group ${name}`, items: [], free: true, placeholder: "New name" });
-		if (!to?.trim() || to.trim() === name) return;
-		const done = await this.attempt(() => api.renameGroup(agent, name, to.trim()));
-		if (!done) return;
-		const folded = groupSectionKey(agent, name);
-		const movedKey = groupSectionKey(agent, done.group);
-		let sidebarChanged = false;
-		if (this.folded.delete(folded)) {
-			this.folded.add(movedKey);
-			sidebarChanged = true;
-		}
-		const prevColor = this.sectionColors.get(folded);
-		if (prevColor) {
-			this.sectionColors.delete(folded);
-			this.sectionColors.set(movedKey, prevColor);
-			sidebarChanged = true;
-		}
-		if (sidebarChanged) this.keepSidebar();
-		for (const [key, value] of this.placed) if (key.startsWith(`${agent}:`) && value === name) this.placed.set(key, done.group);
-		await this.refreshConversations(agent);
-	}
-
-	/** Remove a group and every conversation in it, after the owner's yes. */
-	async removeGroup(agent: string, name: string): Promise<void> {
-		const inIt = (this.conversations.get(agent) ?? []).filter((c) => c.group === name && !c.session.endsWith("~u"));
-		const goes = inIt.map((c) => this.titleOf(agent, c.session));
-		const about = goes.length ? `${goes.join(", ")}: the messages and anything set up only for ${goes.length === 1 ? "this conversation" : "these conversations"} are deleted. This cannot be undone.` : "The group has no conversations.";
-		const sure = await this.pick({ title: goes.length ? `Remove the group ${name} and the ${plural(goes.length, "conversation")} in it permanently?` : `Remove the group ${name}?`, items: [{ value: "yes", label: goes.length ? "Remove permanently" : "Remove the group", about, tone: goes.length ? "bad" : undefined }, { value: "no", label: "Cancel" }] });
-		if (sure !== "yes") return;
-		const unmarks = inIt.map((c) => this.markRemove(agent, c.session));
-		const gone = await this.attempt(() => api.removeGroup(agent, name));
-		if (!gone) {
-			for (const u of unmarks) u();
-			return;
-		}
-		for (const session of gone.removed) this.dropTabs(agent, session);
-		const groupKey = groupSectionKey(agent, name);
-		const droppedFold = this.folded.delete(groupKey);
-		const droppedColor = this.sectionColors.delete(groupKey);
-		if (droppedFold || droppedColor) {
-			this.keepSidebar();
-		}
-		this.flash(`Removed the group ${name}${gone.removed.length ? ` with ${plural(gone.removed.length, "conversation")}` : ""}.`, "muted", 4000);
-		await this.refreshConversations(agent);
-	}
-
-	/** Fold or unfold a group in the side bar; kept in this window's storage. */
-	toggleGroupFold(agent: string, name: string): void {
-		this.toggleFold(`${agent}:group:${name}`);
-	}
-
 	/** Count of self-initiated `folder` SSE echoes expected from `openFolder`, consumed 1-for-1 so external changes are never suppressed. */
 	private ownFolderEvents = new Map<string, number>();
 
@@ -7569,13 +7823,11 @@ export class Store extends Model {
 		const epoch = this.loadEpoch;
 		const run = (async () => {
 			try {
-				const [list, groups] = await Promise.all([api.sessions(id).catch(() => undefined), api.groups(id).catch(() => undefined)]);
+				const list = await api.sessions(id).catch(() => undefined);
 				if (epoch !== this.loadEpoch || !this.agent(id)) return;
-				// Not read: the agent shows its real group (its main line) rather than a skeleton forever, unless it was read before.
+				// Not read: the agent shows its main line rather than a skeleton forever, unless it was read before.
 				if (!this.conversations.has(id) || list) this.conversations.set(id, list ?? []);
-				if (!this.groups.has(id) || groups) this.groups.set(id, groups ?? { order: "recent", groups: [] });
 				if (list) {
-					for (const c of list) this.placed.delete(`${id}:${c.session}`);
 					// A conversation with nothing said yet is not in the list: its pin, kept by the daemon, stays as it was.
 					for (const c of list) {
 						if (c.pinned) this.pins.add(`${id}:${c.session}`);
@@ -7600,6 +7852,8 @@ export class Store extends Model {
 		if (epoch !== this.loadEpoch || !state) return;
 		this.zones = state.zones;
 		this.pinnedAt = state.pinnedAt;
+		this.zoneOrderRaw = state.order ?? [];
+		this.archived = new Map(Object.entries(state.archived ?? {}));
 		this.touch();
 	}
 
@@ -8004,7 +8258,7 @@ export class Store extends Model {
 	}
 
 	/**
-	 * Atomically persists an unsent draft's configuration (folder, worktree, group, model, reasoning,
+	 * Atomically persists an unsent draft's configuration (folder, worktree, model, reasoning,
 	 * mode) right before the first prompt. Returns a `rollback` handler so a later Goal/Swarm start
 	 * failure can undo every materialized change too.
 	 */
@@ -8015,7 +8269,6 @@ export class Store extends Model {
 		let attachedFolder = false;
 		let createdWorktree = false;
 		let createdWorktreeNote: Of<"note"> | undefined;
-		let attachedGroup = false;
 		let attachedModel = false;
 		let attachedReasoning = false;
 		let attachedMode = false;
@@ -8023,10 +8276,6 @@ export class Store extends Model {
 		const rollback = async () => {
 			if (attachedReasoning) await api.setThinking(tab.agent, null, tab.session).catch(() => {});
 			if (attachedModel) await api.setModel(tab.agent, null, tab.session).catch(() => {});
-			if (attachedGroup) {
-				this.placed.delete(key);
-				await api.setGroup(tab.agent, tab.session, null).catch(() => {});
-			}
 			if (createdWorktree) {
 				this.bumpOwnFolder(key, 1);
 				await api.discardWorktree(tab.agent, tab.session, false).catch(() => this.bumpOwnFolder(key, -1));
@@ -8088,11 +8337,6 @@ export class Store extends Model {
 						throw e;
 					}
 				}
-			}
-			if (setup.group) {
-				const res = await api.setGroup(tab.agent, tab.session, setup.group);
-				attachedGroup = true;
-				this.placed.set(key, res.group ?? setup.group);
 			}
 			if (tab.model) {
 				const gen = this.propState("model", tab.agent, tab.session);
@@ -8846,12 +9090,29 @@ export class Store extends Model {
 		const key = `${tab.agent}:${tab.session}`;
 		if (pinned) this.pins.add(key);
 		else this.pins.delete(key);
-		if (pinned && this.zones.some((z) => z.members.includes(key))) {
+		if (pinned && (this.zones.some((z) => z.members.includes(key)) || this.archived.has(key))) {
 			this.zones = this.zones.map((z) => ({ ...z, members: z.members.filter((m) => m !== key) }));
+			if (this.archived.delete(key)) this.archived = new Map(this.archived);
 			void this.refreshZones();
 		}
 		this.touch();
 		void this.refreshConversations(tab.agent);
+	}
+
+	/** Keeps client-side pin, custom zone, archive, and selection keys aligned when a conversation session key changes (rename). */
+	private remapConversationKey(fromKey: string, toKey: string): void {
+		if (fromKey === toKey) return;
+		if (this.pins.delete(fromKey)) this.pins.add(toKey);
+		if (this.zones.some((z) => z.members.includes(fromKey))) {
+			this.zones = this.zones.map((z) => (z.members.includes(fromKey) ? { ...z, members: z.members.map((m) => (m === fromKey ? toKey : m)) } : z));
+		}
+		const archivedAt = this.archived.get(fromKey);
+		if (archivedAt !== undefined) {
+			this.archived.delete(fromKey);
+			this.archived.set(toKey, archivedAt);
+			this.archived = new Map(this.archived);
+		}
+		if (this.selected.delete(fromKey)) this.selected.add(toKey);
 	}
 
 	async rename(agent: string, session: string, to: string): Promise<string | undefined> {
@@ -8861,10 +9122,12 @@ export class Store extends Model {
 		this.navHistory.renameSession(agent, session, done.session);
 		const list = this.conversations.get(agent);
 		if (list) this.conversations.set(agent, list.map((c) => c.session === session ? { ...c, session: done.session, name: done.name } : c));
+		this.remapConversationKey(`${agent}:${session}`, `${agent}:${done.session}`);
 		if (this.conversationPreviews.delete(`${agent}:${session}`)) PREVIEWS.touch();
 		this.saveTabs();
 		this.touch();
 		void this.refreshConversations(agent);
+		void this.refreshZones();
 		void this.refreshTaints();
 		return done.session;
 	}
@@ -8923,7 +9186,6 @@ export class Store extends Model {
 			this.pins.delete(key);
 			this.taints.delete(key);
 			this.sessionModes.delete(key);
-			this.placed.delete(key);
 			this.envDrafts().delete(key);
 			this.codeFiles.delete(key);
 			this.scrolls.delete(`chat:${key}`);
@@ -9612,7 +9874,7 @@ export class Store extends Model {
 	}
 
 	/**
-	 * Resolves full provenance (agent, conversation group, folder/worktree branch, session title) for
+	 * Resolves full provenance (agent, folder/worktree branch, session title) for
 	 * an approval or open question, combining daemon-supplied fields with the store's conversation list.
 	 */
 	private attentionProvenance(agent: string, session?: string, req?: Approval): AttentionProvenance {
@@ -9622,7 +9884,6 @@ export class Store extends Model {
 			(req ? this.tabFor(req) : undefined) ??
 			(plain ? this.tabs.find((t) => t.kind === "chat" && t.agent === avatarAgent && t.session === plain) : undefined);
 		const conv = plain ? this.convOf(avatarAgent, plain) : undefined;
-		const group = req?.group ?? conv?.group;
 		const folder = req?.folder ?? tab?.worktree?.repo ?? conv?.worktree?.repo ?? tab?.folder ?? conv?.folder;
 		const branch = req?.branch ?? tab?.worktree?.branch ?? conv?.worktree?.branch;
 		const resolvedSession = plain ?? (tab?.kind === "chat" ? tab.session : undefined);
@@ -9633,7 +9894,6 @@ export class Store extends Model {
 		return {
 			agent,
 			avatarAgent,
-			group,
 			folder,
 			folderLabel: folderLabelOf(folder),
 			branch,
@@ -10741,6 +11001,7 @@ export class Store extends Model {
 		} else if (p.change === "close") {
 			for (const t of showing) this.closeTab(t);
 		} else if (p.change === "rename" && typeof p.to === "string") {
+			this.remapConversationKey(`${agent}:${session}`, `${agent}:${p.to}`);
 			if (this.conversationPreviews.delete(`${agent}:${session}`)) PREVIEWS.touch();
 			for (const t of showing) ((t.session = p.to), t.touch());
 			if (showing.length) this.saveTabs();
@@ -10771,6 +11032,7 @@ export class Store extends Model {
 				this.backgrounds.set(`${agent}:${p.to}`, bg.map((j) => ({ ...j, session: p.to })));
 				this.backgroundsV++;
 			}
+			void this.refreshZones();
 			void this.refreshTaints();
 		} else if (p.change === "remove") {
 			const key = `${agent}:${session}`;

@@ -391,7 +391,7 @@ export function buildPreviewMetadata({
 			}
 		: undefined;
 	const model = conv?.model && conv.model !== defaultModel ? shortModelName(conv.model) : undefined;
-	const contextLabel = hideContextLabel || branch ? undefined : conv?.group?.trim() || (conv?.folder ? baseName(conv.folder) : undefined);
+	const contextLabel = hideContextLabel || branch ? undefined : conv?.folder ? baseName(conv.folder) : undefined;
 	return {
 		...(branch ? { branch } : {}),
 		...(base ? { base } : {}),

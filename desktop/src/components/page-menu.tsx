@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { shortcut } from "../text.ts";
 
 /**
@@ -67,12 +67,9 @@ export function PageMenu({ items, at, sideOffset = 4, onDone, onGone }: { items:
 		onDone(id);
 	};
 	const runs = items.reduce<MenuEntry[][]>((all, i) => (i.separator ? all.push([]) : all[all.length - 1].push(i), all), [[]]).filter((run) => run.length);
-	const renderRun = (run: MenuEntry[], nested: boolean) =>
-		run.some((i) => typeof i.checked === "boolean") ? (
-			<DropdownMenuRadioGroup value={run.find((i) => i.checked)?.id ?? ""}>{run.map((i) => entry(i, nested))}</DropdownMenuRadioGroup>
-		) : (
-			<DropdownMenuGroup>{run.map((i) => entry(i, nested))}</DropdownMenuGroup>
-		);
+	const renderRun = (run: MenuEntry[], nested: boolean) => (
+		<DropdownMenuGroup>{run.map((i) => entry(i, nested))}</DropdownMenuGroup>
+	);
 	const label = (i: MenuEntry) => (
 		<>
 			<span className="min-w-0 wrap-anywhere">{i.label}</span>
@@ -93,9 +90,9 @@ export function PageMenu({ items, at, sideOffset = 4, onDone, onGone }: { items:
 				</DropdownMenuSubContent>
 			</DropdownMenuSub>
 		) : typeof i.checked === "boolean" ? (
-			<DropdownMenuRadioItem key={i.id} value={i.id} closeOnClick disabled={i.enabled === false} onClick={() => end(i.id)}>
+			<DropdownMenuCheckboxItem key={i.id} checked={i.checked} closeOnClick disabled={i.enabled === false} onClick={() => end(i.id)}>
 				{label(i)}
-			</DropdownMenuRadioItem>
+			</DropdownMenuCheckboxItem>
 		) : (
 			<DropdownMenuItem key={i.id} variant={i.danger ? "destructive" : "default"} disabled={i.enabled === false} onClick={() => end(i.id)}>
 				{label(i)}

@@ -24,7 +24,7 @@ export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", 
 /** The tools that write on a board (src/boards.ts). */
 const BOARD_WRITES = ["board_post", "board_claim", "board_done", "board_answer"];
 /** Tools that change pine's setup or ask for access. Each asks the owner where it matters, so the gate does not ask again. */
-export const SETUP_TOOLS = ["request_access", "add_mcp_server", "remove_mcp_server", "add_source", "remove_source", "add_source_type", "remove_source_type", "add_extension", "update_extension", "remove_extension", "add_skill", "remove_skill", "add_schedule", "remove_schedule", "create_agent", "update_agent", "rename_agent", "remove_agent", "set_setting", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "set_conversation", "remove_conversation", "rename_group", "remove_group", "clean_workspace", "cleanup", "set_notifications"];
+export const SETUP_TOOLS = ["request_access", "add_mcp_server", "remove_mcp_server", "add_source", "remove_source", "add_source_type", "remove_source_type", "add_extension", "update_extension", "remove_extension", "add_skill", "remove_skill", "add_schedule", "remove_schedule", "create_agent", "update_agent", "rename_agent", "remove_agent", "set_setting", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "set_conversation", "remove_conversation", "clean_workspace", "cleanup", "set_notifications"];
 
 /**
  * Files and folders in the owner's home that make other programs run, or that are the keys to
@@ -381,7 +381,7 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 		const mutates =
 			input &&
 			typeof input === "object" &&
-			["conversationDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "idleDays", "trashDays", "receivedDays", "designDays", "tidy", "sweep", "unsweep", "protect", "unprotect", "now", "remove", "review"].some(
+			["conversationDays", "archiveDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "idleDays", "trashDays", "receivedDays", "designDays", "tidy", "sweep", "unsweep", "protect", "unprotect", "now", "remove", "review"].some(
 				(k) => input[k] !== undefined && input[k] !== "",
 			);
 		return { cls: mutates ? "setup" : "look" };

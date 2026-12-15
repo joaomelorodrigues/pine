@@ -96,7 +96,7 @@ test("conversations: main lists, reads without tool output, pins, renames and ma
 	await h.pine.agents.run({ agent: "helper", session: "tools", prompt: "hello", ...owner });
 	const theirs = h.toolsOffered(h.mock.state.requests.at(-1));
 	for (const name of ["conversations", "read_conversation", "start_conversation", "ask_conversation"]) assert.deepEqual([mine.includes(name), theirs.includes(name)], [true, true], name);
-	for (const name of ["set_conversation", "remove_conversation", "rename_group", "remove_group"]) assert.deepEqual([mine.includes(name), theirs.includes(name)], [true, false], name);
+	for (const name of ["set_conversation", "remove_conversation"]) assert.deepEqual([mine.includes(name), theirs.includes(name)], [true, false], name);
 	// helper cannot read main's conversations (main is excluded from default delegates).
 	out = await as("helper")(call("read_conversation", { agent: "main", name: "main" }));
 	assert.match(out[0], /cannot reach main/i);
@@ -191,91 +191,14 @@ test("conversations: pine_conversations family and pine_list route to the same b
 	await h.pine.agents.run({ agent: "main", session: "tools", prompt: "hello", ...owner });
 	const declared = h.mock.state.requests.at(-1).body.tools.map((x: any) => x.function);
 	const family = declared.find((f: any) => f.name === "pine_conversations");
-	assert.deepEqual(family.parameters.properties.action.enum, ["read_conversation", "start_conversation", "ask_conversation", "set_conversation", "remove_conversation", "rename_group", "remove_group"]);
-	assert.deepEqual(Object.keys(family.parameters.properties).sort(), ["action", "agent", "before", "files", "group", "last", "message", "name", "pinned", "rename", "tab", "to", "wait"]);
+	assert.deepEqual(family.parameters.properties.action.enum, ["read_conversation", "start_conversation", "ask_conversation", "set_conversation", "remove_conversation"]);
+	assert.deepEqual(Object.keys(family.parameters.properties).sort(), ["action", "agent", "before", "files", "last", "message", "name", "pinned", "rename", "tab", "wait"]);
 	assert.equal(declared.at(-1).name, "pine_conversations");
 	assert.ok(declared.find((f: any) => f.name === "pine_list").parameters.properties.what.items.enum.includes("conversations"));
 
 	const out = await main(call("pine_list", { what: ["conversations"] }), call("pine_conversations", { action: "set_conversation", agent: "helper", name: "notes", pinned: true }), call("pine_conversations", { action: "read_conversation", agent: "helper", name: "notes", last: "1" }));
 	assert.ok(out[0].includes("notes") && out[2].includes("[2]"));
 	assert.equal(conv("helper", "notes").pinned, true);
-	await h.close();
-});
-
-test("groups: API and main tools manage groups, branch affinity, expiry protection and mode-aware removal confirmation", async () => {
-	let yes = false;
-	const { h, asked, told, main, conv } = await pine(() => yes, { http: { port: 0 } });
-	const m = h.pine.agents;
-	const api = new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token);
-	for (const s of ["okapi-api", "okapi-web", "llama"]) await m.run({ agent: "helper", session: s, prompt: `work on ${s}`, ...owner });
-	const branch = (await m.branchSession("helper", "okapi-api")).session;
-
-	// Move into group carries branches; branch cannot be moved alone; grouped conversations resist expiry.
-	assert.deepEqual(await api.setGroup("helper", "okapi-api", "Okapi"), { session: "okapi-api", group: "Okapi", moved: ["okapi-api", branch] });
-	assert.equal(conv("helper", branch).group, "Okapi");
-	await assert.rejects(api.setGroup("helper", branch, "Other"));
-	await assert.rejects(api.setGroup("helper", "nothing", "Okapi"));
-	assert.equal((await api.setGroup("helper", "okapi-web", "okapi")).group, "Okapi");
-	assert.equal((await api.setGroup("helper", "main", "Okapi")).group, "Okapi");
-	const later = (await m.branchSession("helper", "okapi-web", undefined, "web-try")).session;
-	assert.equal(conv("helper", later).group, "Okapi");
-
-	assert.deepEqual([conv("helper", "okapi-web").expires, typeof conv("helper", "llama").expires], [undefined, "number"]);
-	(h.pine.tasks as any).db.prepare("UPDATE tasks SET created = ?").run(Date.now() - 30 * 86_400_000);
-	assert.equal(await m.pruneConversations(), 1);
-	assert.deepEqual(m.conversations("helper").map((c: any) => c.session).sort(), ["okapi-api", "okapi-api-branch", "okapi-web", "web-try"]);
-
-	// Validation, empty groups, ordering, renaming, ungrouping, removal.
-	await assert.rejects(api.post("/agents/helper/groups", { action: "add", name: "OKAPI" }));
-	await assert.rejects(api.post("/agents/helper/groups", { action: "add", name: "x".repeat(41) }));
-	await assert.rejects(api.post("/agents/helper/groups", { action: "add", name: "a\u0007b" }));
-	await assert.rejects(api.post("/agents/helper/groups", { action: "order", to: "size" }));
-	await api.post("/agents/helper/groups", { action: "add", name: "  Later   on " });
-	await api.post("/agents/helper/groups", { action: "order", to: "name" });
-	assert.deepEqual(await api.groups("helper"), { order: "name", groups: [{ name: "Okapi", conversations: 5 }, { name: "Later on", conversations: 0 }] });
-
-	await api.post("/agents/helper/groups", { action: "rename", name: "okapi", to: "Okapi 2026" });
-	await m.renameSession("helper", "okapi-web", "okapi-site");
-	assert.deepEqual([conv("helper", "okapi-site").group, m.groupOf("helper", "main")], ["Okapi 2026", "Okapi 2026"]);
-	assert.equal(m.kv.get("group:helper:okapi-web"), null);
-
-	assert.deepEqual(await api.setGroup("helper", "okapi-site", null), { session: "okapi-site", moved: ["okapi-site", "web-try"] });
-	assert.deepEqual([conv("helper", "okapi-site").group, conv("helper", "web-try").group, typeof conv("helper", "okapi-site").expires], [undefined, undefined, "number"]);
-	await api.setGroup("helper", "okapi-site", "Okapi 2026");
-
-	told.length = 0;
-	const gone = await api.post<any>("/agents/helper/groups", { action: "remove", name: "Okapi 2026" });
-	assert.deepEqual([gone.removed.sort(), gone.kept], [["main", "okapi-api", "okapi-api-branch", "okapi-site", "web-try"], []]);
-	assert.deepEqual([m.conversations("helper"), m.groupOf("helper", "main")], [[], undefined]);
-	assert.ok(!fs.existsSync(path.join(h.home, "agents", "helper", "sessions", "okapi-api")));
-	assert.deepEqual(told.map((x) => x.change).sort(), ["group", "remove", "remove", "remove", "remove", "remove"]);
-	await assert.rejects(api.post("/agents/helper/groups", { action: "remove", name: "Okapi 2026" }));
-
-	// Main agent group tools: assign, rename, remove (requires owner yes), blocked when tainted.
-	await m.run({ agent: "helper", session: "okapi", prompt: "hi", ...owner });
-	await m.run({ agent: "helper", session: "zebra", prompt: "hi", ...owner });
-	let out = await main(call("set_conversation", { agent: "helper", name: "okapi", group: "Animals" }), call("set_conversation", { agent: "helper", name: "zebra", group: "animals" }), call("rename_group", { agent: "helper", name: "ANIMALS", to: "Zoo" }), call("rename_group", { agent: "helper", name: "Plants", to: "Garden" }));
-	assert.equal(asked.length, 0);
-	assert.equal(conv("helper", "okapi").group, "Zoo");
-	assert.match(out[3], /Plants/);
-
-	out = await main(call("remove_group", { agent: "helper", name: "zoo" }));
-	assert.match(out[0], /test/);
-	assert.ok(asked.at(-1).summary.includes("Zoo") && asked.at(-1).summary.includes("okapi") && asked.at(-1).summary.includes("zebra"));
-	assert.ok(conv("helper", "okapi") && conv("helper", "zebra"));
-	yes = true;
-	await main(call("remove_group", { agent: "helper", name: "zoo" }));
-	assert.deepEqual([conv("helper", "okapi"), conv("helper", "zebra")], [undefined, undefined]);
-
-	// In auto mode, routine group removal runs silently without prompting.
-	await m.run({ agent: "helper", session: "kept", prompt: "hi", ...owner });
-	m.setGroup("helper", "kept", "Box");
-	m.setMode("main", "auto");
-	asked.length = 0;
-	await main(call("rename_group", { agent: "helper", name: "Box", to: "Bin" }));
-	await main(call("remove_group", { agent: "helper", name: "Bin" }));
-	assert.equal(asked.length, 0);
-	assert.equal(conv("helper", "kept"), undefined);
 	await h.close();
 });
 
@@ -612,16 +535,15 @@ test("conversations: a ~safe thread is read, closed and removed by its key; othe
 	// What else is asked of it by name is refused, not done to a "thread-okapi_safe" that is not there.
 	out = await main(call("ask_conversation", { agent: "helper", name: key, message: "hello" }));
 	assert.match(out[0], /stricter/);
-	out = await main(call("set_conversation", { agent: "helper", name: key, rename: "Okapi talk" }), call("set_conversation", { agent: "helper", name: key, pinned: true }), call("set_conversation", { agent: "helper", name: key, group: "zoo" }), call("set_conversation", { agent: "helper", name: key, tab: true }));
+	out = await main(call("set_conversation", { agent: "helper", name: key, rename: "Okapi talk" }), call("set_conversation", { agent: "helper", name: key, pinned: true }), call("set_conversation", { agent: "helper", name: key, tab: true }));
 	for (const o of out) assert.match(o, /stricter/);
 	// Direct AgentManager calls (used by the control API / UIs) refuse too and leave state untouched.
 	await assert.rejects(h.pine.agents.renameSession("helper", key, "Okapi talk"), /stricter/);
 	assert.throws(() => h.pine.agents.pinSession("helper", key, true), /stricter/);
-	assert.throws(() => h.pine.agents.setGroup("helper", key, "zoo"), /stricter/);
 	await assert.rejects(h.pine.agents.branchSession("helper", key), /stricter/);
 	await assert.rejects(h.pine.agents.showTab("helper", key, true), /stricter/);
 	await assert.rejects(h.pine.agents.moveSession("helper", key, "main"), /stricter/);
-	assert.deepEqual(h.pine.agents.conversations("helper").map((c: any) => [c.session, c.name, c.pinned, c.group]), [[key, undefined, false, undefined]], "nothing changed");
+	assert.deepEqual(h.pine.agents.conversations("helper").map((c: any) => [c.session, c.name, c.pinned]), [[key, undefined, false]], "nothing changed");
 	assert.deepEqual(list(), [key], "and nothing new beside it");
 
 	// Closing a tab with the sanitized "_safe" name does not close the "~safe" tab.

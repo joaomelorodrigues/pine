@@ -1,28 +1,30 @@
-import { ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, SquareDashedIcon, StarIcon } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, SquareDashedIcon, StarIcon, XIcon } from "lucide-react";
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuBadge, SidebarMenuButton } from "@/components/ui/sidebar";
+import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton } from "@/components/ui/sidebar";
 import { Kbd } from "@/components/ui/kbd";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { contextMenu } from "@/components/page-menu";
 import { SectionColorPicker } from "@/components/section-color-picker";
 import { StatusMark } from "@/components/status-mark";
+import { ViewMenuItems } from "@/components/view-menu";
 import type { Zone } from "../api.ts";
-import { type ConversationNode, sectionStanding, threaded } from "../lenses.ts";
+import { type ConversationNode, type Entry, FILTER_LABEL, FILTERS, type GroupBy, groupByOptions, sectionStanding, SORT_BY, SORT_LABEL, threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { sectionTintStyle, zoneSectionKey } from "../section-colors.ts";
 import { shortcut } from "../text.ts";
 import { oneAgent } from "./add-menu.tsx";
-import { AgentSection, ConversationGroup, EphemeralGroup } from "./agents.tsx";
-import { DROP_TARGET, endZoneDrag, startZoneDrag, useAnyZoneDragActive, useDragScroll, useDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDrop, useZoneReorderStack } from "./drag.ts";
+import { AgentSection } from "./agents.tsx";
+import { useAnyZoneDragActive, useArchiveDragActive, useArchiveDrop, useDragScroll, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDrop, useZoneReorderStack, type ZoneReorderItem } from "./drag.ts";
+import { SIDEBAR_LAYOUTS } from "./header.tsx";
 import { ProjectLine } from "./projects.tsx";
-import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, RowMore, rowSlot, rowsPick, UNDER_ACTIONS, WideSlot } from "./rows.tsx";
+import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, REVEAL_ACTION, ROW_ACTION, rowSlot, rowsPick, UNDER_ACTIONS, WideSlot, ZoneAppearance, ZoneLayout } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 /** Like the empty state, start a draft whose agent can still be changed before sending. */
@@ -86,7 +88,7 @@ export function AllBody() {
 				</LensEmpty>
 			) : (
 				<>
-					<ZonesStack wide={nodes[0]?.kind === "agent"} />
+					<ZonesStack />
 					<ConversationNodes nodes={nodes} depth={0} />
 				</>
 			)}
@@ -135,15 +137,123 @@ function useRevealed(list: RefObject<HTMLDivElement | null>) {
 	}, [n]);
 }
 
-/** Shared well class for Pinned and custom zones, including drag opacity and reorder insertion bar. */
-const zoneWellClass = (reorderDragging: boolean, reorderPlace: "before" | "after" | false, first: boolean) =>
+/** Shared well class for Pinned, Archive, and custom zones during pointer-based reordering (matches ViewMenu). */
+const zoneWellClass = (reorder: ZoneReorderItem) =>
 	cn(
 		"p-0.5",
-		reorderDragging && "opacity-50",
-		reorderPlace && "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0.5 before:rounded-full before:bg-primary",
-		reorderPlace === "before" && (first ? "before:-top-0.5" : "before:-top-1"),
-		reorderPlace === "after" && "before:-bottom-1",
+		reorder.isDragging && "z-10 shadow-sm ring-1 ring-border",
+		reorder.stackDragging && !reorder.isDragging && "pointer-events-none motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-out",
 	);
+
+const zoneHeaderClass = (canReorder: boolean, reorder: ZoneReorderItem) =>
+	cn(
+		"group/menu-item relative flex items-center",
+		canReorder && "cursor-grab touch-none",
+		(reorder.isHolding || reorder.isDragging) && "cursor-grabbing",
+	);
+
+/** Zone `⋯` menu: combines per-zone Group by / Sort by / Show / Layout + Global defaults with the zone's own actions. */
+function ZoneMoreMenu({
+	zoneId,
+	title,
+	tip,
+	open,
+	onOpenChange,
+	actionAttr,
+	children,
+}: {
+	zoneId: string;
+	title: string;
+	tip: string;
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	actionAttr: { "data-pinned-action"?: string; "data-archive-action"?: string; "data-zone-action"?: string };
+	children: ReactNode;
+}) {
+	const s = store;
+	const sort = s.zoneSort(zoneId);
+	return (
+		<DropdownMenu open={open} onOpenChange={onOpenChange}>
+			<HoverTooltip>
+				<TooltipTrigger
+					render={
+						<DropdownMenuTrigger
+							render={
+								<SidebarMenuAction
+									{...actionAttr}
+									showOnHover
+									className={cn(ROW_ACTION, REVEAL_ACTION, open && "pointer-events-auto! opacity-100!")}
+									aria-label={`More for ${title}`}
+									onPointerDown={(e) => e.stopPropagation()}
+									onKeyDown={(e) => e.stopPropagation()}
+								/>
+							}
+						/>
+					}
+				>
+					<EllipsisIcon />
+				</TooltipTrigger>
+				<TooltipContent>{tip}</TooltipContent>
+			</HoverTooltip>
+			<DropdownMenuContent align="end" className="w-fit min-w-56">
+				<ViewMenuItems
+					groups={groupByOptions("all", s.scope)}
+					group={s.zoneGroupBys(zoneId).filter((g): g is Exclude<GroupBy, "none"> => g !== "none")}
+					onToggleGroup={(g) => s.toggleZoneGroupBy(zoneId, g)}
+					onReorderGroup={(next) => s.setZoneGroupBy(zoneId, next)}
+					sort={{
+						options: SORT_BY.map((by) => ({ value: by, label: SORT_LABEL[by] })),
+						by: sort.by,
+						up: sort.up,
+						onToggleBy: (by) => s.toggleZoneSortBy(zoneId, by),
+						onReorderBy: (next) => s.setZoneSortBy(zoneId, next),
+						onUp: (up) => s.setZoneSortUp(zoneId, up),
+					}}
+					filters={FILTERS.all.map((f) => ({ value: f, label: FILTER_LABEL[f] }))}
+					active={s.zoneFilters(zoneId)}
+					count={() => s.zoneFilterCounts(zoneId)}
+					onToggle={(f) => s.toggleZoneFilter(zoneId, f)}
+					layout={{
+						options: SIDEBAR_LAYOUTS,
+						value: s.zoneLayout(zoneId),
+						onChange: (next) => s.setZoneLayout(zoneId, next),
+					}}
+					globalDefaults={{
+						checked: s.zoneUsesGlobal(zoneId),
+						onChange: (checked) => s.setZoneGlobalDefaults(zoneId, checked),
+					}}
+				/>
+				<DropdownMenuSeparator />
+				{children}
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+}
+
+/** Renders a zone's conversations using that zone's own view settings (default flat + flush, or global when Global defaults is on). */
+function ZoneBody({
+	zoneId,
+	sectionKey,
+	kind,
+	entries,
+}: {
+	zoneId: string;
+	sectionKey: string;
+	kind: "pinned" | "custom" | "archive";
+	entries: Entry[];
+}) {
+	const s = store;
+	const nodes = s.zoneTree(zoneId, sectionKey, entries);
+	return (
+		<ZoneAppearance.Provider value={kind}>
+			<ZoneLayout.Provider value={s.zoneLayout(zoneId)}>
+				<WideSlot value={false}>
+					<ConversationNodes nodes={nodes} depth={0} inZone />
+				</WideSlot>
+			</ZoneLayout.Provider>
+		</ZoneAppearance.Provider>
+	);
+}
 
 /**
  * What is pinned, above the list in every grouping: a recessed collapsible drop well holding the pinned conversations
@@ -151,14 +261,17 @@ const zoneWellClass = (reorderDragging: boolean, reorderPlace: "before" | "after
  * Here" in its menu hides them from the list below. When nothing is pinned yet, the well stays hidden at rest and
  * appears during a drag of an unpinned conversation so it can be dropped straight in.
  */
-function Pinned({ wide = false, canReorder = false, first = false, reorderDragging = false, reorderPlace = false }: { wide?: boolean; canReorder?: boolean; first?: boolean; reorderDragging?: boolean; reorderPlace?: "before" | "after" | false }) {
+function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder: ZoneReorderItem }) {
 	const s = store;
 	const entries = s.pinnedEntries();
+	const searching = s.isSearching();
+	const keepEmpty = !entries.length && !s.zoneUsesGlobal("pinned") && s.zoneFilters("pinned").length > 0 && !searching && s.zoneRawEntries("pinned").length > 0;
 	const drop = usePinDrop();
 	const pinDrag = usePinDragActive();
 	const color = s.sectionColor("pinned");
+	const [menuOpen, setMenuOpen] = useState(false);
 	const [coloring, setColoring] = useState(false);
-	if (!entries.length) {
+	if (!entries.length && !keepEmpty) {
 		if (!pinDrag) return null;
 		return (
 			<div
@@ -171,119 +284,245 @@ function Pinned({ wide = false, canReorder = false, first = false, reorderDraggi
 			</div>
 		);
 	}
-	const searching = s.isSearching();
-	const open = searching || s.sectionOpen("pinned");
-	const showAgent = !s.soleAgent();
+	const empty = entries.length === 0;
+	const wide = s.zoneGroupBys("pinned")[0] === "agent" && !s.soleAgent();
+	const open = !empty && (searching || s.sectionOpen("pinned"));
 	const mark = sectionStanding(s.entriesStanding(entries), open);
-	const menu = async (where?: { x: number; y: number }) => {
-		const picked = await contextMenu(
-			[
-				{ id: "only-here", label: "Only Show Here", checked: s.pinnedOnlyHere },
-				{ id: "color", label: "Color…" },
-			],
-			where,
-		);
-		if (picked === "only-here") s.setPinnedOnlyHere(!s.pinnedOnlyHere);
-		if (picked === "color") setColoring(true);
+	const wellProps = {
+		ref: reorder.ref,
+		"data-slot": "pinned-zone",
+		"data-section": "pinned",
+		"data-zone-reorder": "pinned",
+		"data-sidebar-layout": s.zoneLayout("pinned"),
+		"data-section-tinted": color ? "" : undefined,
+		"data-dragging": reorder.isDragging ? "" : undefined,
+		style: { ...sectionTintStyle(color), ...reorder.wellStyle },
+		...drop,
+		className: zoneWellClass(reorder),
 	};
-	const container = (
-		<SidebarGroup
-			data-slot="pinned-zone"
-			data-section="pinned"
-			data-zone-reorder="pinned"
-			data-state={open ? "open" : "closed"}
-			data-section-tinted={color ? "" : undefined}
-			data-reorder={reorderPlace || undefined}
-			style={sectionTintStyle(color)}
-			{...drop}
-			className={zoneWellClass(reorderDragging, reorderPlace, first)}
-		/>
+	const header = (
+		<div
+			className={zoneHeaderClass(canReorder, reorder)}
+			{...reorder.headerProps}
+			onContextMenu={(e) => {
+				e.preventDefault();
+				setMenuOpen(true);
+			}}
+		>
+			<SectionColorPicker
+				label="Pinned"
+				color={color}
+				open={coloring}
+				onOpenChange={setColoring}
+				onChange={(next) => s.setSectionColor("pinned", next)}
+				trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />}
+			/>
+			<SidebarGroupLabel
+				render={searching || empty ? undefined : <CollapsibleTrigger />}
+				className={cn(
+					"w-full gap-2 px-2 pr-8 text-left text-sidebar-section",
+					!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+				)}
+			>
+				<span data-slot="row-slot" className={rowSlot(wide)}><StarIcon className="size-3! fill-current stroke-none text-warn" /></span>
+				<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
+					<span data-slot="pinned-label" className="truncate">Pinned</span>
+					{!searching && !empty && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
+					{open && mark ? <StatusMark standing={mark} /> : null}
+				</span>
+			</SidebarGroupLabel>
+			{!open ? (
+				<SidebarMenuBadge className={cn("top-1.5 right-1.5 gap-1.5 text-faint", UNDER_ACTIONS, menuOpen && "invisible")}>
+					{mark ? <StatusMark standing={mark} /> : null}
+					<span>{entries.length}</span>
+				</SidebarMenuBadge>
+			) : null}
+			<ZoneMoreMenu
+				zoneId="pinned"
+				title="Pinned"
+				tip="Display options, only show here, or color Pinned"
+				open={menuOpen}
+				onOpenChange={setMenuOpen}
+				actionAttr={{ "data-pinned-action": "more" }}
+			>
+				<DropdownMenuGroup>
+					<DropdownMenuCheckboxItem checked={s.pinnedOnlyHere} onCheckedChange={() => s.setPinnedOnlyHere(!s.pinnedOnlyHere)}>
+						Only Show Here
+					</DropdownMenuCheckboxItem>
+					<DropdownMenuItem onClick={() => (setMenuOpen(false), requestAnimationFrame(() => setColoring(true)))}>
+						Color…
+					</DropdownMenuItem>
+				</DropdownMenuGroup>
+			</ZoneMoreMenu>
+		</div>
 	);
+	if (empty) {
+		return (
+			<SidebarGroup {...wellProps} data-empty="">
+				{header}
+			</SidebarGroup>
+		);
+	}
+	const container = <SidebarGroup {...wellProps} data-state={open ? "open" : "closed"} />;
 	return (
 		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection("pinned")} render={container}>
-			<div
-				className="group/menu-item relative flex items-center"
-				draggable={canReorder}
-				onDragStart={canReorder ? (e) => startZoneDrag(e, "pinned", "Pinned") : undefined}
-				onDragEnd={endZoneDrag}
-				onContextMenu={(e) => {
-					e.preventDefault();
-					void menu();
-				}}
-			>
-				<SectionColorPicker
-					label="Pinned"
-					color={color}
-					open={coloring}
-					onOpenChange={setColoring}
-					onChange={(next) => s.setSectionColor("pinned", next)}
-					trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />}
-				/>
-				<SidebarGroupLabel
-					render={searching ? undefined : <CollapsibleTrigger />}
-					className={cn("w-full gap-2 px-1.5 pr-8 text-left text-sidebar-section", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground")}
-				>
-					<span data-slot="row-slot" className={rowSlot(wide)}><StarIcon className="size-3! fill-current stroke-none text-warn" /></span>
-					<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
-						<span data-slot="pinned-label" className="truncate">Pinned</span>
-						{!searching && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
-						{open && mark ? <StatusMark standing={mark} /> : null}
-					</span>
-				</SidebarGroupLabel>
-				{!open ? (
-					<SidebarMenuBadge className={cn("top-1.5 right-1 gap-1.5 text-faint", UNDER_ACTIONS)}>
-						{mark ? <StatusMark standing={mark} /> : null}
-						<span>{entries.length}</span>
-					</SidebarMenuBadge>
-				) : null}
-				<RowMore title="Pinned" tip="Only show here or color Pinned" data-pinned-action="more" className="right-0.5" onMenu={menu} />
-			</div>
+			{header}
 			<CollapsibleContent>
 				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
-					<WideSlot value={wide}>
-						<EntryRows label="Pinned conversations" entries={entries} showAgent={showAgent} inPinned />
-					</WideSlot>
+					<ZoneBody zoneId="pinned" sectionKey="pinned" kind="pinned" entries={entries} />
 				</SidebarGroupContent>
 			</CollapsibleContent>
 		</Collapsible>
 	);
 }
 
-/** Built-in Pinned well, user-created custom zones (all reorderable together), and the ephemeral "+ New zone" drop target during drags. */
-function ZonesStack({ wide = false }: { wide?: boolean }) {
+/**
+ * Built-in Archive zone: hidden at rest when empty, revealed in soft red ("Drop here to archive") during drags of
+ * unarchived conversations. Once populated, sits as a calm subdued gray collapsible well with a red X icon; its
+ * conversations are hidden from the main list and auto-cleaned after `cleanup.archiveDays` (default 7 days).
+ */
+function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorder: ZoneReorderItem }) {
+	const s = store;
+	const entries = s.archiveEntries();
+	const searching = s.isSearching();
+	const keepEmpty = !entries.length && !s.zoneUsesGlobal("archive") && s.zoneFilters("archive").length > 0 && !searching && s.zoneRawEntries("archive").length > 0;
+	const drop = useArchiveDrop();
+	const archiveDrag = useArchiveDragActive();
+	const [menuOpen, setMenuOpen] = useState(false);
+	if (!entries.length && !keepEmpty) {
+		if (!archiveDrag) return null;
+		return (
+			<div
+				data-slot="archive-drop"
+				data-section="archive"
+				{...drop}
+				className="flex items-center justify-center gap-1.5 rounded-lg px-3 py-2.5 text-xs font-medium transition-colors"
+			>
+				<XIcon className="size-3.5! shrink-0" />
+				<span>Drop here to archive</span>
+			</div>
+		);
+	}
+	const empty = entries.length === 0;
+	const wide = s.zoneGroupBys("archive")[0] === "agent" && !s.soleAgent();
+	const open = !empty && (searching || s.sectionOpen("archive"));
+	const mark = sectionStanding(s.entriesStanding(entries), open);
+	const wellProps = {
+		ref: reorder.ref,
+		"data-slot": "pinned-zone",
+		"data-zone-kind": "archive",
+		"data-section": "archive",
+		"data-zone-reorder": "archive",
+		"data-sidebar-layout": s.zoneLayout("archive"),
+		"data-dragging": reorder.isDragging ? "" : undefined,
+		style: reorder.wellStyle,
+		...drop,
+		className: zoneWellClass(reorder),
+	};
+	const header = (
+		<div
+			className={zoneHeaderClass(canReorder, reorder)}
+			{...reorder.headerProps}
+			onContextMenu={(e) => {
+				e.preventDefault();
+				setMenuOpen(true);
+			}}
+		>
+			<SidebarGroupLabel
+				render={searching || empty ? undefined : <CollapsibleTrigger />}
+				className={cn(
+					"w-full gap-2 px-2 pr-8 text-left text-faint",
+					!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+				)}
+			>
+				<span data-slot="row-slot" className={rowSlot(wide)}><XIcon data-slot="archive-icon" className="size-3.5!" /></span>
+				<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
+					<span data-slot="archive-label" className="truncate">Archive</span>
+					{!searching && !empty && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
+					{open && mark ? <StatusMark standing={mark} /> : null}
+				</span>
+			</SidebarGroupLabel>
+			{!open ? (
+				<SidebarMenuBadge className={cn("top-1.5 right-1.5 gap-1.5 text-faint", UNDER_ACTIONS, menuOpen && "invisible")}>
+					{mark ? <StatusMark standing={mark} /> : null}
+					<span>{entries.length}</span>
+				</SidebarMenuBadge>
+			) : null}
+			<ZoneMoreMenu
+				zoneId="archive"
+				title="Archive"
+				tip="Archive display options or empty Archive"
+				open={menuOpen}
+				onOpenChange={setMenuOpen}
+				actionAttr={{ "data-archive-action": "more" }}
+			>
+				<DropdownMenuGroup>
+					<DropdownMenuItem variant="destructive" onClick={() => void s.emptyArchive()}>
+						Empty Archive…
+					</DropdownMenuItem>
+				</DropdownMenuGroup>
+			</ZoneMoreMenu>
+		</div>
+	);
+	if (empty) {
+		return (
+			<SidebarGroup {...wellProps} data-empty="">
+				{header}
+			</SidebarGroup>
+		);
+	}
+	const container = <SidebarGroup {...wellProps} data-state={open ? "open" : "closed"} />;
+	return (
+		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection("archive")} render={container}>
+			{header}
+			<CollapsibleContent>
+				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
+					<ZoneBody zoneId="archive" sectionKey="archive" kind="archive" entries={entries} />
+				</SidebarGroupContent>
+			</CollapsibleContent>
+		</Collapsible>
+	);
+}
+
+/** Built-in Pinned and Archive wells, user-created custom zones (all pointer-reorderable together), and the ephemeral "+ New zone" drop target during drags. */
+function ZonesStack() {
 	const s = store;
 	const stackRef = useRef<HTMLDivElement>(null);
-	const reorder = useZoneReorderStack(stackRef);
+	const prevHeight = useRef(0);
+	const activeDrag = useAnyZoneDragActive();
 	const pinDrag = usePinDragActive();
-	const pinnedVisible = s.pinnedEntries().length > 0;
+	const archiveDrag = useArchiveDragActive();
+	const searching = s.isSearching();
+	const pinnedVisible = s.pinnedEntries().length > 0 || (!s.zoneUsesGlobal("pinned") && s.zoneFilters("pinned").length > 0 && !searching && s.zoneRawEntries("pinned").length > 0);
+	const archiveVisible = s.archiveEntries().length > 0 || (!s.zoneUsesGlobal("archive") && s.zoneFilters("archive").length > 0 && !searching && s.zoneRawEntries("archive").length > 0);
 	const visible = s.visibleZones();
 	const byId = new Map(visible.map((z) => [z.id, z]));
 	const order = s.zoneOrder();
-	const shown = order.filter((id) => (id === "pinned" ? pinnedVisible || pinDrag : byId.has(id)));
-	const reorderableCount = (pinnedVisible ? 1 : 0) + visible.length;
-	const canReorder = reorderableCount > 1;
+	const shown = order.filter((id) => (id === "pinned" ? pinnedVisible || pinDrag : id === "archive" ? archiveVisible || archiveDrag : byId.has(id)));
+	const reorderableIds = order.filter((id) => (id === "pinned" ? pinnedVisible : id === "archive" ? archiveVisible : byId.has(id)));
+	const reorderFor = useZoneReorderStack(reorderableIds);
+	const canReorder = reorderableIds.length > 1;
+	// Keep scrolled rows anchored in place when drag-only drop targets mount/unmount above them.
+	useLayoutEffect(() => {
+		const el = stackRef.current;
+		if (!el) return;
+		const next = el.offsetHeight;
+		const prev = prevHeight.current;
+		prevHeight.current = next;
+		const delta = next - prev;
+		if (!delta) return;
+		const view = el.closest<HTMLElement>("[data-slot=scroll-area-viewport]");
+		if (view && view.scrollTop > 0) view.scrollTop += delta;
+	}, [activeDrag, pinDrag, archiveDrag, shown.length]);
 	return (
-		<div ref={stackRef} data-slot="zones-stack" className="flex flex-col gap-1.5 px-2 pt-0.5 pb-2 empty:hidden">
-			{shown.map((id, i) =>
+		<div ref={stackRef} data-slot="zones-stack" className="flex flex-col gap-1.5 px-1.5 pt-0.5 pb-2 empty:hidden">
+			{shown.map((id) =>
 				id === "pinned" ? (
-					<Pinned
-						key="pinned"
-						wide={wide}
-						canReorder={canReorder}
-						first={i === 0}
-						reorderDragging={reorder.dragging === "pinned"}
-						reorderPlace={reorder.target?.id === "pinned" ? reorder.target.place : false}
-					/>
+					<Pinned key="pinned" canReorder={canReorder} reorder={reorderFor("pinned")} />
+				) : id === "archive" ? (
+					<Archive key="archive" canReorder={canReorder} reorder={reorderFor("archive")} />
 				) : (
-					<CustomZone
-						key={id}
-						zone={byId.get(id)!}
-						wide={wide}
-						canReorder={canReorder}
-						first={i === 0}
-						reorderDragging={reorder.dragging === id}
-						reorderPlace={reorder.target?.id === id ? reorder.target.place : false}
-					/>
+					<CustomZone key={id} zone={byId.get(id)!} canReorder={canReorder} reorderFor={reorderFor} />
 				),
 			)}
 			<NewZoneDropSlot />
@@ -328,58 +567,43 @@ function ZoneNameInput({ name, onDone }: { name: string; onDone: (to: string | u
  * A user-created cross-agent zone generalizing Pinned: same recessed drop well, defaulting to `onlyHere: true` so
  * folding it parks its conversations out of the main list below.
  */
-function CustomZone({ zone, canReorder = false, first = false, wide = false, reorderDragging = false, reorderPlace = false }: { zone: Zone; canReorder?: boolean; first?: boolean; wide?: boolean; reorderDragging?: boolean; reorderPlace?: "before" | "after" | false }) {
+function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canReorder?: boolean; reorderFor: (id: string, opts?: { disabled?: boolean }) => ZoneReorderItem }) {
 	const s = store;
 	const entries = s.zoneEntries(zone.id);
 	const empty = entries.length === 0;
 	const searching = s.isSearching();
+	const wide = s.zoneGroupBys(zone.id)[0] === "agent" && !s.soleAgent();
 	const open = !empty && (searching || s.sectionOpen(`zone:${zone.id}`));
 	const colorKey = zoneSectionKey(zone.id);
 	const color = s.sectionColor(colorKey);
+	const [menuOpen, setMenuOpen] = useState(false);
 	const [renaming, setRenaming] = useState(false);
 	const [coloring, setColoring] = useState(false);
 	const drop = useZoneDrop(zone.id);
-	const showAgent = !s.soleAgent();
 	const mark = sectionStanding(s.entriesStanding(entries), open);
-
-	const menu = async (where?: { x: number; y: number }) => {
-		const picked = await contextMenu(
-			[
-				{ id: "rename", label: "Rename…" },
-				{ id: "only-here", label: "Only Show Here", checked: zone.onlyHere },
-				{ id: "color", label: "Color…" },
-				{ id: "sep", label: "", separator: true },
-				{ id: "remove", label: "Remove Zone", danger: true },
-			],
-			where,
-		);
-		if (picked === "rename") setRenaming(true);
-		if (picked === "only-here") void s.setZoneOnlyHere(zone.id, !zone.onlyHere);
-		if (picked === "color") setColoring(true);
-		if (picked === "remove") void s.removeZone(zone.id);
-	};
+	const reorder = reorderFor(zone.id, { disabled: renaming });
 
 	const wellProps = {
+		ref: reorder.ref,
 		"data-slot": "pinned-zone",
 		"data-section": `zone:${zone.id}`,
 		"data-zone-id": zone.id,
 		"data-zone-reorder": zone.id,
+		"data-sidebar-layout": s.zoneLayout(zone.id),
 		"data-section-tinted": color ? "" : undefined,
-		"data-reorder": reorderPlace || undefined,
-		style: sectionTintStyle(color),
+		"data-dragging": reorder.isDragging ? "" : undefined,
+		style: { ...sectionTintStyle(color), ...reorder.wellStyle },
 		...drop,
-		className: zoneWellClass(reorderDragging, reorderPlace, first),
+		className: zoneWellClass(reorder),
 	};
 
 	const header = (
 		<div
-			className="group/menu-item relative flex items-center"
-			draggable={!renaming && canReorder}
-			onDragStart={!renaming && canReorder ? (e) => startZoneDrag(e, zone.id, zone.name) : undefined}
-			onDragEnd={endZoneDrag}
+			className={zoneHeaderClass(!renaming && canReorder, reorder)}
+			{...reorder.headerProps}
 			onContextMenu={(e) => {
 				e.preventDefault();
-				void menu();
+				setMenuOpen(true);
 			}}
 		>
 			<SectionColorPicker
@@ -391,7 +615,7 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false, reo
 				trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />}
 			/>
 			{renaming ? (
-				<div className="flex h-8 w-full items-center gap-2 px-1.5">
+				<div className="flex h-8 w-full items-center gap-2 px-2">
 					<span data-slot="row-slot" className={rowSlot(wide)}><SquareDashedIcon className="size-3.5! text-faint" /></span>
 					<ZoneNameInput
 						name={zone.name}
@@ -410,7 +634,7 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false, reo
 							setRenaming(true);
 						}}
 						className={cn(
-							"w-full gap-2 px-1.5 pr-8 text-left text-sidebar-section",
+							"w-full gap-2 px-2 pr-8 text-left text-sidebar-section",
 							!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
 						)}
 					>
@@ -422,12 +646,37 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false, reo
 						</span>
 					</SidebarGroupLabel>
 					{!open ? (
-						<SidebarMenuBadge className={cn("top-1.5 right-1 gap-1.5 text-faint", UNDER_ACTIONS)}>
+						<SidebarMenuBadge className={cn("top-1.5 right-1.5 gap-1.5 text-faint", UNDER_ACTIONS, menuOpen && "invisible")}>
 							{mark ? <StatusMark standing={mark} /> : null}
 							<span>{entries.length}</span>
 						</SidebarMenuBadge>
 					) : null}
-					<RowMore title={zone.name} tip={`Rename, color or remove ${zone.name}`} data-zone-action="more" className="right-0.5" onMenu={menu} />
+					<ZoneMoreMenu
+						zoneId={zone.id}
+						title={zone.name}
+						tip={`Display options, rename, color or remove ${zone.name}`}
+						open={menuOpen}
+						onOpenChange={setMenuOpen}
+						actionAttr={{ "data-zone-action": "more" }}
+					>
+						<DropdownMenuGroup>
+							<DropdownMenuCheckboxItem checked={zone.onlyHere} onCheckedChange={() => void s.setZoneOnlyHere(zone.id, !zone.onlyHere)}>
+								Only Show Here
+							</DropdownMenuCheckboxItem>
+							<DropdownMenuItem onClick={() => (setMenuOpen(false), requestAnimationFrame(() => setRenaming(true)))}>
+								Rename…
+							</DropdownMenuItem>
+							<DropdownMenuItem onClick={() => (setMenuOpen(false), requestAnimationFrame(() => setColoring(true)))}>
+								Color…
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
+						<DropdownMenuSeparator />
+						<DropdownMenuGroup>
+							<DropdownMenuItem variant="destructive" onClick={() => void s.removeZone(zone.id)}>
+								Remove Zone
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
+					</ZoneMoreMenu>
 				</>
 			)}
 		</div>
@@ -448,9 +697,7 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false, reo
 			{header}
 			<CollapsibleContent>
 				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
-					<WideSlot value={wide}>
-						<EntryRows label={`Conversations in ${zone.name}`} entries={entries} showAgent={showAgent} inPinned />
-					</WideSlot>
+					<ZoneBody zoneId={zone.id} sectionKey={`zone:${zone.id}`} kind="custom" entries={entries} />
 				</SidebarGroupContent>
 			</CollapsibleContent>
 		</Collapsible>
@@ -474,109 +721,80 @@ function NewZoneDropSlot() {
 	);
 }
 
-/** Loose (ungrouped) conversations for single-agent `Groups` mode: drop target to remove a conversation from its group. */
-function LooseGroupRows({ agent, entries }: { agent: string; entries: ConversationNode["entries"] }) {
-	const drop = useDrop(agent, null);
+/** Threaded conversation rows for a single agent inside a zone's `AgentSection`. */
+function AgentEntryRows({ agent, entries }: { agent: string; entries: Entry[] }) {
 	const rows = threaded(entries.map((e) => e.c));
 	return (
-		<div data-slot="loose-conversations" {...drop} className={DROP_TARGET}>
-			<Listbox aria-label={`Conversations with ${agent}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
-				{rows.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} last={isLastAtDepth(rows, i)} hasChild={(rows[i + 1]?.depth ?? 0) > depth} />)}
-			</Listbox>
-		</div>
+		<Listbox aria-label={`Conversations with ${agent}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
+			{rows.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} last={isLastAtDepth(rows, i)} hasChild={(rows[i + 1]?.depth ?? 0) > depth} />)}
+		</Listbox>
 	);
 }
 
 interface NodeContext {
 	agent?: string;
 	folder?: string;
-	group?: string;
 }
 
-/** Unified recursive renderer for every conversation grouping level (single or combined). */
-function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode[]; depth: number; ctx?: NodeContext }) {
+/** Unified recursive renderer for every conversation grouping level (single or combined), shared verbatim by the main list and zones. */
+function ConversationNodes({ nodes, depth, ctx = {}, inZone = false }: { nodes: ConversationNode[]; depth: number; ctx?: NodeContext; inZone?: boolean }) {
 	const s = store;
 	const filtered = s.lensView("all").filters.length > 0;
 	const searching = s.isSearching();
 	const nested = depth > 0;
+	const zoneRoot = inZone && depth === 0;
 	const hasProjects = nodes.some((n) => n.kind === "folder" && Boolean(n.project));
-	const hasNamedGroups = nodes.some((n) => n.kind === "group" && Boolean(n.group));
 	const childNodes = (node: ConversationNode, next: NodeContext = ctx) =>
-		node.children?.length ? <ConversationNodes nodes={node.children} depth={depth + 1} ctx={next} /> : undefined;
+		node.children?.length ? <ConversationNodes nodes={node.children} depth={depth + 1} ctx={next} inZone={inZone} /> : undefined;
 	const bodyOf = (node: ConversationNode, ariaLabel: string, next: NodeContext = ctx) =>
-		childNodes(node, next) ?? <EntryRows label={ariaLabel} entries={node.entries} />;
+		childNodes(node, next) ?? <EntryRows label={ariaLabel} entries={node.entries} showAgent={!s.soleAgent() && !next.agent} />;
 
 	if (!nodes.length) return null;
 
-	// Top-level agent, folder, and single-agent group lists share stock SidebarGroup containers.
+	// Top-level agent and folder lists reuse the exact same AgentSection and ProjectLine (with rails) in both the main list and zones.
 	if (!nested && nodes[0].kind === "agent") {
-		return (
-			<SidebarGroup className="gap-2 pt-0">
-				{nodes.map((node) => {
-					if (node.kind !== "agent") return null;
-					const a = s.sidebarAgent(node.agent);
-					if (!a) return null;
-					return (
-						<AgentSection key={node.key} a={a} sessions={filtered || searching ? node.entries.map((e) => e.c.session) : undefined}>
-							{childNodes(node, { ...ctx, agent: node.agent })}
-						</AgentSection>
-					);
-				})}
-			</SidebarGroup>
-		);
+		const content = nodes.map((node) => {
+			if (node.kind !== "agent") return null;
+			const a = s.sidebarAgent(node.agent);
+			if (!a) return null;
+			const children = childNodes(node, { ...ctx, agent: node.agent }) ?? (inZone ? <AgentEntryRows agent={node.agent} entries={node.entries} /> : undefined);
+			return (
+				<AgentSection key={node.key} sectionKey={inZone ? node.key : undefined} inZone={inZone} a={a} sessions={inZone || filtered || searching ? node.entries.map((e) => e.c.session) : undefined}>
+					{children}
+				</AgentSection>
+			);
+		});
+		return inZone ? <div className="flex flex-col gap-2">{content}</div> : <SidebarGroup className="gap-2 pt-0">{content}</SidebarGroup>;
 	}
 	if (!nested && nodes[0].kind === "folder") {
 		const projects = nodes.filter((n): n is Extract<ConversationNode, { kind: "folder" }> => n.kind === "folder" && Boolean(n.project));
 		const loose = nodes.find((n): n is Extract<ConversationNode, { kind: "folder" }> => n.kind === "folder" && !n.project);
 		const ephemeral = nodes.find((n): n is Extract<ConversationNode, { kind: "ephemeral" }> => n.kind === "ephemeral");
+		const projectItems = projects.map((node) => (
+			<ProjectLine key={node.key} project={node.project!} sectionKey={node.key} agent={ctx.agent}>
+				{childNodes(node, { ...ctx, folder: node.project!.folder })}
+			</ProjectLine>
+		));
 		return (
 			<div className="flex flex-col">
 				{projects.length ? (
-					<SidebarGroup data-slot="lens-section" data-section="folders" className="gap-2 pt-0">
-						{projects.map((node) => (
-							<ProjectLine key={node.key} project={node.project!} sectionKey={node.key} agent={ctx.agent} group={ctx.group}>
-								{childNodes(node, { ...ctx, folder: node.project!.folder })}
-							</ProjectLine>
-						))}
-					</SidebarGroup>
+					inZone ? (
+						<div data-slot="lens-section" data-section="folders" className="flex flex-col gap-2">{projectItems}</div>
+					) : (
+						<SidebarGroup data-slot="lens-section" data-section="folders" className="gap-2 pt-0">{projectItems}</SidebarGroup>
+					)
 				) : null}
 				{loose ? (
-					<LensSection name={loose.key} label={projects.length ? "No folder" : undefined} standing={s.entriesStanding(loose.entries)}>
+					<LensSection inZone={zoneRoot} name={loose.key} label={projects.length ? "No folder" : undefined} standing={s.entriesStanding(loose.entries)}>
 						{bodyOf(loose, projects.length ? "Conversations that work in no folder" : "Conversations")}
 					</LensSection>
 				) : null}
 				{ephemeral ? (
-					<LensSection name={ephemeral.key} label="Ephemeral" standing={s.entriesStanding(ephemeral.entries)}>
+					<LensSection inZone={zoneRoot} name={ephemeral.key} label="Ephemeral" standing={s.entriesStanding(ephemeral.entries)}>
 						<EntryRows label="Ephemeral conversations" entries={ephemeral.entries} showAgent={!s.soleAgent() && !ctx.agent} />
 					</LensSection>
 				) : null}
 			</div>
-		);
-	}
-	if (!nested && nodes[0].kind === "group") {
-		return (
-			<LensSection name={`agent:${nodes[0].agent}`}>
-				{nodes.map((node) => {
-					if (node.kind === "ephemeral") {
-						return <EphemeralGroup key={node.key} agent={node.agent!} rows={threaded(node.entries.map((e) => e.c))} sectionKey={node.key} />;
-					}
-					if (node.kind !== "group") return null;
-					if (node.group) {
-						return (
-							<ConversationGroup key={node.key} agent={node.agent} name={node.group} folder={ctx.folder} rows={threaded(node.entries.map((e) => e.c))}>
-								{childNodes(node, { ...ctx, agent: node.agent, group: node.group })}
-							</ConversationGroup>
-						);
-					}
-					return node.children?.length ? (
-						<LensSection key={node.key} nested name={node.key} label={hasNamedGroups ? "Ungrouped" : undefined} standing={s.entriesStanding(node.entries)}>
-							{childNodes(node, { ...ctx, agent: node.agent })}
-						</LensSection>
-					) : (
-						<LooseGroupRows key={node.key} agent={node.agent} entries={node.entries} />
-					);
-				})}
-			</LensSection>
 		);
 	}
 
@@ -584,15 +802,16 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 		<div className={nested ? "flex flex-col gap-1" : "flex flex-col"}>
 			{nodes.map((node) => {
 				if (node.kind === "none") {
+					if (zoneRoot) return <EntryRows key={node.key} label="Conversations" entries={node.entries} showAgent={!s.soleAgent() && !ctx.agent} />;
 					return (
 						<LensSection key={node.key} name={node.key}>
-							<EntryRows label="Conversations" entries={node.entries} />
+							<EntryRows label="Conversations" entries={node.entries} showAgent={!s.soleAgent() && !ctx.agent} />
 						</LensSection>
 					);
 				}
 				if (node.kind === "ephemeral") {
 					return (
-						<LensSection key={node.key} nested={nested} name={node.key} label="Ephemeral" standing={s.entriesStanding(node.entries)}>
+						<LensSection key={node.key} nested={nested} inZone={zoneRoot} name={node.key} label="Ephemeral" standing={s.entriesStanding(node.entries)}>
 							<EntryRows label="Ephemeral conversations" entries={node.entries} showAgent={!s.soleAgent() && !ctx.agent} />
 						</LensSection>
 					);
@@ -600,40 +819,29 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 				if (node.kind === "folder") {
 					if (node.project) {
 						return (
-							<ProjectLine key={node.key} project={node.project} sectionKey={node.key} agent={ctx.agent} group={ctx.group}>
+							<ProjectLine key={node.key} project={node.project} sectionKey={node.key} agent={ctx.agent}>
 								{childNodes(node, { ...ctx, folder: node.project.folder })}
 							</ProjectLine>
 						);
 					}
+					if (zoneRoot && !hasProjects) {
+						return <div key={node.key}>{bodyOf(node, "Conversations", ctx)}</div>;
+					}
 					return (
-						<LensSection key={node.key} nested={nested} name={node.key} label={hasProjects ? "No folder" : undefined} standing={s.entriesStanding(node.entries)}>
+						<LensSection key={node.key} nested={nested} inZone={zoneRoot} name={node.key} label={hasProjects ? "No folder" : undefined} standing={s.entriesStanding(node.entries)}>
 							{bodyOf(node, hasProjects ? "Conversations that work in no folder" : "Conversations")}
 						</LensSection>
 					);
 				}
 				if (node.kind === "agent") {
 					return (
-						<LensSection key={node.key} nested={nested} name={node.key} agent={node.agent} folder={ctx.folder} label={<AgentLabel id={node.agent} />} standing={s.entriesStanding(node.entries)}>
+						<LensSection key={node.key} nested={nested} inZone={zoneRoot} name={node.key} agent={node.agent} folder={ctx.folder} label={<AgentLabel id={node.agent} />} standing={s.entriesStanding(node.entries)}>
 							{bodyOf(node, `Conversations with ${node.agent}`, { ...ctx, agent: node.agent })}
 						</LensSection>
 					);
 				}
-				if (node.kind === "group") {
-					if (node.group) {
-						return (
-							<ConversationGroup key={node.key} agent={node.agent} name={node.group} folder={ctx.folder} rows={threaded(node.entries.map((e) => e.c))} sectionKey={node.key}>
-								{childNodes(node, { ...ctx, agent: node.agent, group: node.group })}
-							</ConversationGroup>
-						);
-					}
-					return (
-						<LensSection key={node.key} nested={nested} name={node.key} label={hasNamedGroups ? "Ungrouped" : undefined} standing={s.entriesStanding(node.entries)}>
-							{bodyOf(node, "Conversations", { ...ctx, agent: node.agent })}
-						</LensSection>
-					);
-				}
 				return (
-					<LensSection key={node.key} nested={nested} name={node.key} label={node.label} standing={s.entriesStanding(node.entries)}>
+					<LensSection key={node.key} nested={nested} inZone={zoneRoot} name={node.key} label={node.label} standing={s.entriesStanding(node.entries)}>
 						{bodyOf(node, `Conversations, ${node.label.toLowerCase()}`)}
 					</LensSection>
 				);

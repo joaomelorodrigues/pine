@@ -46,7 +46,6 @@ function ComposerReferenceChip({ reference, onOpen, onRemove }: { reference: Sen
 		<ConversationChip
 			reference={reference}
 			title={liveConv ? store.titleOf(reference.agent, reference.session) : reference.title}
-			group={liveConv?.group ?? reference.group}
 			last={liveConv?.last ?? reference.last}
 			preview={store.conversationPreview(reference.agent, reference.session)}
 			attention={store.previewAttention(reference.agent, reference.session)}
@@ -490,10 +489,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			const convs: Suggestion[] = store.referenceCandidates(tab, query).slice(0, 8).map((c) => ({
 				value: `conv:${c.agent}:${c.session}`,
 				label: c.title,
-				about: c.untrusted ? "incognito · can't be shared" : c.group ? `${c.agent} · ${c.group}` : c.agent,
+				about: c.untrusted ? "incognito · can't be shared" : c.agent,
 				group: "conversation",
 				disabled: c.untrusted,
-				ref: c.untrusted ? undefined : { agent: c.agent, session: c.session, title: c.title, ...(c.group ? { group: c.group } : {}), last: c.last },
+				ref: c.untrusted ? undefined : { agent: c.agent, session: c.session, title: c.title, last: c.last },
 			}));
 			const seen = new Set<string>();
 			const attached: Suggestion[] = [];

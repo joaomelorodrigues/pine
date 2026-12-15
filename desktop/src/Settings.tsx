@@ -1686,7 +1686,7 @@ function StoragePage() {
 	const byKey = new Map(cleanupList.map((x) => [x.key, x]));
 	const pick = (keys: string[]) => keys.map((k) => byKey.get(k)).filter((x): x is Setting => Boolean(x));
 	const workspaceKeys = ["cleanup.tidy", "cleanup.idleDays", "cleanup.designDays", "cleanup.trashDays", "cleanup.reviewDays"];
-	const historyKeys = ["cleanup.conversationDays", "cleanup.ephemeralDays", "cleanup.runDays", "cleanup.worktreeDays"];
+	const historyKeys = ["cleanup.conversationDays", "cleanup.archiveDays", "cleanup.ephemeralDays", "cleanup.runDays", "cleanup.worktreeDays"];
 	const seen = new Set([...workspaceKeys, ...historyKeys]);
 	const workspaceCleanup = pick(workspaceKeys);
 	const historyCleanup = pick(historyKeys);

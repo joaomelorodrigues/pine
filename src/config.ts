@@ -368,8 +368,10 @@ export interface UntrustedProfile {
  * agent's own `cleanup` in its agent.json says what is different for it.
  */
 export interface Cleanup {
-	/** A conversation that is not pinned, not in a group, not open in a tab, not subscribed to anything and without a schedule of its own is removed after this many days without a message. */
+	/** A conversation that is not pinned, not in a zone, not open in a tab, not subscribed to anything and without a schedule of its own is removed after this many days without a message. */
 	conversationDays: number;
+	/** A conversation placed in the Archive zone is removed after this many days. 0: keep archived conversations forever. */
+	archiveDays: number;
 	/** A finished ephemeral session (`_t<id>` from `fresh: true` subscriptions, `session: "new"` schedules/routes, etc.) moves to pine's trash after this many days, where it stays for `trashDays` before permanent deletion. 0: never move to trash automatically. */
 	ephemeralDays: number;
 	/** What a sub-agent or a task handed to another agent did, step by step (sessions/_tasks/<task>), is kept this many days after it ended. */
@@ -396,8 +398,8 @@ export interface Cleanup {
 export type Tidy = "auto" | "ask" | "off";
 export const TIDY: Tidy[] = ["auto", "ask", "off"];
 /** The numbers among them: days and megabytes. */
-export const CLEANUP_KEYS = ["conversationDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "trashDays", "idleDays", "receivedDays", "designDays"] as const;
-export const CLEANUP_DEFAULTS: Cleanup = { conversationDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 1024, trashDays: 7, tidy: "auto", idleDays: 14, receivedDays: 7, designDays: 30 };
+export const CLEANUP_KEYS = ["conversationDays", "archiveDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "trashDays", "idleDays", "receivedDays", "designDays"] as const;
+export const CLEANUP_DEFAULTS: Cleanup = { conversationDays: 7, archiveDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 1024, trashDays: 7, tidy: "auto", idleDays: 14, receivedDays: 7, designDays: 30 };
 /** What is pine's own to say, for all agents at once. */
 const CLEANUP_OWN = ["eventDays", "logMb", "worktreeDays", "reviewDays"] as const;
 /** The folder in pine's home where tidied workspace files wait (`Cleanup.trashDays`), under `<agent>/...`. */

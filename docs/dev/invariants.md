@@ -52,11 +52,9 @@ is not the owner's word: the agent's task at the start is a schedule with `start
 before it was added.
 The main agent is pine's administrator: besides `create_agent` it has `agents`,
 `update_agent`, `rename_agent`, `remove_agent`, `settings`, `set_setting`, `routes`, `add_route` and
-`remove_route` (`src/admin.ts`), and for managing the owner's tabs, pins, names, groups and
-removals across every agent `set_conversation`, `remove_conversation`, `rename_group` and
-`remove_group`. Those go through the functions the
-control API has for the owner's own hand (`pinSession`, `renameSession`, `removeSession`,
-`setGroup`, `renameGroup`, `removeGroup`), never a second road. Every agent (in owner
+`remove_route` (`src/admin.ts`), and for managing the owner's tabs, pins, names and
+removals across every agent `set_conversation` and `remove_conversation`. Those go through the functions the
+control API has for the owner's own hand (`pinSession`, `renameSession`, `removeSession`), never a second road. Every agent (in owner
 conversations, not sub-agents) has `conversations`, `read_conversation`, `start_conversation` and
 `ask_conversation` scoped to itself and its `delegates` (`whoseVisible`; all agents for `main`).
 `start_conversation` creates a new persistent conversation with its first message without opening
@@ -847,7 +845,7 @@ folder the owner opened where `folderProblem` lets the other agent work there, t
 name, bookmarks, and model or thinking overrides). What does not go along is whatever belonged
 to the first agent or was granted to it there: conversation permissions and grants
 (`AgentManager.grants`/`.allowed`), its frozen instruction files (`prefix:`: the other agent
-begins with its own), its group, and what was set up for the conversation alone, which
+begins with its own), and what was set up for the conversation alone, which
 `removeSession` removes. The other agent then reads what the first one's tools returned: that
 is the owner's decision, and every UI says so in the question before it moves anything. A
 conversation of an outside run (`~u`), a stricter-mode delegated thread (`~`), one that is

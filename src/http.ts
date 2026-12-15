@@ -465,7 +465,6 @@ export class HttpServer {
 					if (parts.length === 3) {
 						if (sub === "sources") return send(200, this.sources?.available(needAgent(), session) ?? []);
 						if (sub === "sessions") return send(200, this.manager.conversations(needAgent(), { ephemeral: q.get("ephemeral") === "1" }));
-						if (sub === "groups") return send(200, this.manager.groupList(needAgent()));
 						if (sub === "open") return send(200, await this.manager.openConversation(needAgent(), session));
 						if (sub === "folder") {
 							const folder = this.manager.folderOf(needAgent(), session);
@@ -581,10 +580,12 @@ export class HttpServer {
 					const pinned = new Set(this.manager.pinned());
 					const zoneByKey = new Map<string, string>();
 					for (const z of this.manager.zones()) for (const m of z.members) if (!zoneByKey.has(m)) zoneByKey.set(m, z.id);
+					const archivedMap = this.manager.archived();
 					const chats = this.peers.listDirectChats().map((c) => {
 						const key = `${c.target}:${c.session}`;
 						const zone = zoneByKey.get(key);
-						return { ...c, pinned: pinned.has(key), ...(zone ? { zone } : {}) };
+						const archived = archivedMap[key];
+						return { ...c, pinned: pinned.has(key), ...(zone ? { zone } : {}), ...(archived !== undefined ? { archived } : {}) };
 					});
 					return send(200, { chats });
 				}
@@ -902,10 +903,14 @@ export class HttpServer {
 						const zoneId = typeof body.zone === "string" && body.zone.trim() ? body.zone.trim() : null;
 						return send(200, this.manager.setZone(items, zoneId));
 					}
+					if (body.action === "archive") {
+						const items = parseMembers(body.items);
+						return send(200, this.manager.archiveSessions(items, body.archived !== false));
+					}
 				} catch (e) {
 					throw e instanceof HttpError ? e : new HttpError(409, errText(e));
 				}
-				throw new HttpError(400, 'action: "add", "rename", "only-here", "move", "remove" or "set"');
+				throw new HttpError(400, 'action: "add", "rename", "only-here", "move", "remove", "set" or "archive"');
 			}
 			if (parts[0] === "agents" && parts[2] === "folder" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
@@ -915,27 +920,6 @@ export class HttpServer {
 				} catch (e) {
 					throw new HttpError(409, errText(e));
 				}
-			}
-			// Groups of conversations: a conversation put into one or out of it, and a group made, renamed,
-			// removed (with the conversations in it) or the list sorted. The owner's hand, like a pin.
-			if (parts[0] === "agents" && (parts[2] === "group" || parts[2] === "groups") && parts.length === 3) {
-				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
-				const m = this.manager;
-				const id = parts[1];
-				const text = (v: unknown, what: string) => {
-					if (typeof v !== "string" || !v.trim()) throw new HttpError(400, what);
-					return v;
-				};
-				try {
-					if (parts[2] === "group") return send(200, m.setGroup(id, text(body.session, "session: the conversation's name"), typeof body.group === "string" ? body.group : null));
-					if (body.action === "add") return send(200, m.addGroup(id, text(body.name, "name: the group's name")));
-					if (body.action === "rename") return send(200, m.renameGroup(id, text(body.name, "name: the group's name"), text(body.to, "to: the group's new name")));
-					if (body.action === "remove") return send(200, await m.removeGroup(id, text(body.name, "name: the group's name")));
-					if (body.action === "order") return send(200, m.setGroupOrder(id, body.to));
-				} catch (e) {
-					throw e instanceof HttpError ? e : new HttpError(409, errText(e));
-				}
-				throw new HttpError(400, 'action: "add", "rename", "remove" or "order"');
 			}
 			if (parts[0] === "agents" && parts[2] === "bookmarks" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
@@ -1379,6 +1363,7 @@ export class HttpServer {
 						const target = `${body.agent}@${body.peer}`;
 						this.manager.pinSession(target, body.session, false);
 						this.manager.setZone([{ agent: target, session: body.session }], null);
+						this.manager.archiveSessions([{ agent: target, session: body.session }], false);
 					}
 					return send(200, { deleted });
 				}

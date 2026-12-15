@@ -15,10 +15,9 @@ const makeAgent = (id: string, color: string): AgentInfo => ({
 	delegates: [],
 });
 
-const makeConv = (session: string, name: string, group: string, folder: string, branch?: string): Conversation => ({
+const makeConv = (session: string, name: string, folder: string, branch?: string): Conversation => ({
 	session,
 	name,
-	group,
 	folder,
 	tasks: 3,
 	last: Date.now() - 30_000,
@@ -39,7 +38,6 @@ const sampleApprovals: Approval[] = [
 		remember: "bash",
 		persist: { action: "bash", target: "npm test *", label: "npm test *" },
 		session: "sess-ui",
-		group: "pine-v2",
 		folder: "/Users/dev/dev/pine",
 		branch: "feat/attention",
 		title: "Notification drawer",
@@ -53,7 +51,6 @@ const sampleApprovals: Approval[] = [
 		why: "write is on your approve list.",
 		remember: "write",
 		session: "sess-ui",
-		group: "pine-v2",
 		folder: "/Users/dev/dev/pine",
 		branch: "feat/attention",
 		title: "Notification drawer",
@@ -67,7 +64,6 @@ const sampleApprovals: Approval[] = [
 		why: "this is a critical action: it deletes a folder and all in it",
 		critical: true,
 		session: "sess-rel",
-		group: "release",
 		folder: "/Users/dev/dev/pine",
 		branch: "next",
 		title: "Release cut",
@@ -81,7 +77,6 @@ const sampleApprovals: Approval[] = [
 		why: "it needs a token.",
 		inputs: [{ name: "TELEGRAM_TOKEN", label: "TELEGRAM_TOKEN: the bot's token from @BotFather" }],
 		session: "sess-bot",
-		group: "ops",
 		folder: "/Users/dev/dev/ops",
 		title: "Telegram watcher",
 	},
@@ -114,10 +109,10 @@ function seed(open: boolean, empty: boolean) {
 		makeAgent("design", "#8b5cf6"),
 	];
 	store.conversations = new Map([
-		["dev", [makeConv("sess-ui", "Notification drawer", "pine-v2", "/Users/dev/dev/pine", "feat/attention")]],
-		["deploy", [makeConv("sess-rel", "Release cut", "release", "/Users/dev/dev/pine", "next")]],
-		["scout", [makeConv("sess-bot", "Telegram watcher", "ops", "/Users/dev/dev/ops")]],
-		["design", [makeConv("sess-copy", "Attention copy", "pine-v2", "/Users/dev/dev/pine")]],
+		["dev", [makeConv("sess-ui", "Notification drawer", "/Users/dev/dev/pine", "feat/attention")]],
+		["deploy", [makeConv("sess-rel", "Release cut", "/Users/dev/dev/pine", "next")]],
+		["scout", [makeConv("sess-bot", "Telegram watcher", "/Users/dev/dev/ops")]],
+		["design", [makeConv("sess-copy", "Attention copy", "/Users/dev/dev/pine")]],
 	]);
 	store.allApprovals = empty ? new Map() : new Map(sampleApprovals.map((req, i) => [req.id, { req, at: now - (sampleApprovals.length - i) * 5_000 }]));
 	store.allQuestions = empty ? new Map() : new Map(sampleQuestions.map((q) => [q.id, q]));

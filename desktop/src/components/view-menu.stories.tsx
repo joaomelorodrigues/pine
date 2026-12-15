@@ -71,7 +71,7 @@ function Held(args: Args) {
 						onToggle={(v) => (args.onToggle(v), setActive(active.includes(v) ? active.filter((x) => x !== v) : [...active, v]))}
 						layout={{ options: LAYOUTS, value: layout, onChange: setLayout }}
 						atDefault={group.length === 1 && group[0] === "agent" && by.length === 1 && by[0] === "last" && !up && active.length === 0}
-						onReset={() => (args.onReset(), setGroup(["agent"]), setBy(["last"]), setUp(false), setActive([]))}
+						onReset={() => (args.onReset?.(), setGroup(["agent"]), setBy(["last"]), setUp(false), setActive([]))}
 					/>
 				</SidebarMenuItem>
 			</SidebarMenu>

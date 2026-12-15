@@ -192,8 +192,8 @@ test("cleanup: pine.json and an agent's own file say what goes; the old names ar
 	const cfg = h.pine.cfg;
 	assert.deepEqual([cfg.cleanup.conversationDays, cfg.cleanup.eventDays, cfg.cleanup.cacheMb, cfg.cleanup.runDays, cfg.cleanup.worktreeDays], [3, 9, 50, 7, 7]);
 	assert.deepEqual([cfg.cleanup.reviewDays, cfg.cleanup.tidy, cfg.cleanup.idleDays, cfg.cleanup.receivedDays], [7, "auto", 14, 7]);
-	assert.deepEqual(cleanupOf(cfg, cfg.agents.main), { conversationDays: 3, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 50, trashDays: 7, idleDays: 14, receivedDays: 7, designDays: 30, tidy: "auto", folders: {}, protect: [] });
-	assert.deepEqual(cleanupOf(cfg, cfg.agents.voice), { conversationDays: 1, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 50, trashDays: 7, idleDays: 30, receivedDays: 7, designDays: 30, tidy: "ask", folders: { audio: 2 }, protect: [] });
+	assert.deepEqual(cleanupOf(cfg, cfg.agents.main), { conversationDays: 3, archiveDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 50, trashDays: 7, idleDays: 14, receivedDays: 7, designDays: 30, tidy: "auto", folders: {}, protect: [] });
+	assert.deepEqual(cleanupOf(cfg, cfg.agents.voice), { conversationDays: 1, archiveDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 50, trashDays: 7, idleDays: 30, receivedDays: 7, designDays: 30, tidy: "ask", folders: { audio: 2 }, protect: [] });
 	assert.deepEqual([sweepFolder("out/sound"), sweepFolder("../x"), sweepFolder("/etc"), sweepFolder("."), sweepFolder("")], ["out/sound", undefined, undefined, undefined, undefined]);
 
 	const file = path.join(h.home, "pine.json");
@@ -756,7 +756,7 @@ test("cleanup: the control API says what pine's home holds, tidies now, empties 
 	// An agent's own numbers, as its page sends them, and what its page reads back.
 	assert.equal((await call("POST", "/agents/voice/update", { cleanup: { conversationDays: 2, folders: { audio: 1 } } })).status, 200);
 	const detail = (await call("GET", "/agents/voice/detail")).body;
-	assert.deepEqual([detail.cleanup, detail.defaultCleanup], [{ conversationDays: 2, folders: { audio: 1 }, protect: [] }, { conversationDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 1024, trashDays: 7, idleDays: 14, receivedDays: 7, designDays: 30, tidy: "auto" }]);
+	assert.deepEqual([detail.cleanup, detail.defaultCleanup], [{ conversationDays: 2, folders: { audio: 1 }, protect: [] }, { conversationDays: 7, archiveDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 1024, trashDays: 7, idleDays: 14, receivedDays: 7, designDays: 30, tidy: "auto" }]);
 	assert.equal((await call("POST", "/agents/voice/update", { cleanup: { folders: { "../x": 1 } } })).status, 400);
 	// And pine's own, among its settings.
 	assert.equal((await call("POST", "/settings", { key: "cleanup.worktreeDays", value: "30" })).body.now, "30");

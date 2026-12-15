@@ -45,8 +45,10 @@ type LensSectionProps = {
 	folder?: string;
 	/** What the section's rows call for; shown when folded, or when one waits. */
 	standing?: Standing;
-	/** True when rendered inside another grouping section: drops the outer `SidebarGroup` padding so edges stay aligned. */
+	/** True when rendered inside another grouping section: drops outer `SidebarGroup` padding and indents body rows. */
 	nested?: boolean;
+	/** True when rendered at root depth inside a sidebar zone well: drops outer `SidebarGroup` padding while keeping body rows flush with the zone's inner edge. */
+	inZone?: boolean;
 	/** Section body rows. */
 	children: ReactNode;
 } & ComponentProps<"div">;
@@ -58,10 +60,11 @@ type LensSectionProps = {
  * rows call for (`standing`); open, only that one waits, since its rows show the rest. Without a label (one list, one
  * agent's own) it is the group alone, which nothing folds.
  */
-export function LensSection({ name, label, agent, folder, standing, nested = false, children, className, ...props }: LensSectionProps) {
+export function LensSection({ name, label, agent, folder, standing, nested = false, inZone = false, children, className, ...props }: LensSectionProps) {
 	const s = store;
+	const bare = nested || inZone;
 	if (!label) {
-		if (nested) return <div data-slot="lens-section" data-section={name} className={cn("flex flex-col gap-1", className)} {...props}>{children}</div>;
+		if (bare) return <div data-slot="lens-section" data-section={name} className={cn("flex flex-col gap-1", className)} {...props}>{children}</div>;
 		return <SidebarGroup data-slot="lens-section" data-section={name} className={cn("gap-1 pt-0", className)} {...props}>{children}</SidebarGroup>;
 	}
 	const searching = s.isSearching();
@@ -75,7 +78,7 @@ export function LensSection({ name, label, agent, folder, standing, nested = fal
 			{mark ? <StatusMark standing={mark} className="ml-auto" /> : null}
 		</SidebarGroupLabel>
 	);
-	const container = nested
+	const container = bare
 		? <div data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("flex flex-col py-0 data-[state=open]:pb-1", className)} {...props} />
 		: <SidebarGroup data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("py-0 data-[state=open]:pb-3", className)} {...props} />;
 	return (

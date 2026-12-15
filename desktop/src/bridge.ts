@@ -91,7 +91,7 @@ export type { NotifyAction, NotifyOptions } from "../electron/notifications.ts";
 export type { OutgoingShare, OutgoingShareDownload, OutgoingShareFile, ShareAnchor, ShareOutcome, ShareSupport } from "../electron/share.ts";
 export type { Update, UpdaterState } from "../electron/updates.ts";
 export type { WindowAppearance, WindowAppearanceSupport, WindowMaterial } from "../electron/window-appearance.ts";
-export type { ChromeLayout, EnvSidebar, NewWindowOptions, WindowAttachment, WindowDraft, WindowLayout, WindowQuote, WindowTabRef, WindowWidths } from "../electron/window-layout.ts";
+export type { ChromeLayout, EnvSidebar, NewWindowOptions, WindowAttachment, WindowDraft, WindowLayout, WindowQuote, WindowTabRef, WindowWidths, ZoneViewSaved } from "../electron/window-layout.ts";
 import type { ShareSupport } from "../electron/share.ts";
 import type { WindowAppearance, WindowAppearanceSupport } from "../electron/window-appearance.ts";
 import type { ChromeLayout, EnvSidebar, WindowDraft, WindowLayout, WindowTabRef } from "../electron/window-layout.ts";

@@ -324,7 +324,6 @@ function SentReferenceChip({ reference, onOpen }: { reference: SentReference; on
 		<ConversationChip
 			reference={reference}
 			title={liveConv ? store.titleOf(reference.agent, reference.session) : reference.title}
-			group={liveConv?.group ?? reference.group}
 			last={liveConv?.last ?? reference.last}
 			preview={store.conversationPreview(reference.agent, reference.session)}
 			attention={store.previewAttention(reference.agent, reference.session)}
@@ -1721,9 +1720,9 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 }
 
 /**
- * What a conversation is, in one line at its top, as a path from general to specific: its group (if
- * any), what it branched from, and which conversation or task it is; plus steps, bookmarks, and
- * context usage on the right. Whose it is, its tab says; where it works, the composer footer bar says.
+ * What a conversation is, in one line at its top, as a path from general to specific: what it
+ * branched from and which conversation or task it is; plus steps, bookmarks, and context usage on
+ * the right. Whose it is, its tab says; where it works, the composer footer bar says.
  */
 function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPrompt?: Extract<Item, { t: "user" }>; onJumpToFirstPrompt?: () => void }) {
 	useModel(store);
@@ -1733,7 +1732,6 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 	const peerEntry = peer ? store.peersStatus?.peers.find((p) => p.name === tab.peerName) : undefined;
 	const peerTarget = peer ? store.peerAgentEntry(tab.agent) : undefined;
 	const conv = tab.kind === "chat" ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
-	const group = conv?.group;
 	const ancestors = above(tab);
 	const titleKnown = !chat || peer || store.titleKnown(tab.agent, tab.session);
 	const firstLine = firstPrompt?.text.split(/\r?\n/).find((l) => l.trim())?.trim();
@@ -1744,11 +1742,11 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 			: chat
 				? store.titleOf(tab.agent, tab.session)
 				: `task #${tab.task}`;
-	const leadButton = Boolean(!group && !ancestors.length && chat && titleKnown && firstPrompt);
+	const leadButton = Boolean(!ancestors.length && chat && titleKnown && firstPrompt);
 	const pinned = chat && store.pins.has(tab.key);
 	const stepItems = tab.steps?.items;
 	// Size the path by the room left after the actions, not the window or even the whole pane.
-	const depth = ancestors.length + Number(Boolean(group));
+	const depth = ancestors.length;
 	const trail = depth === 1 ? "@max-xs/trail:hidden" : depth === 2 ? "@max-lg/trail:hidden" : "hidden";
 	const collapsed = depth === 1 ? "@xs/trail:hidden" : depth === 2 ? "@lg/trail:hidden" : undefined;
 	return (
@@ -1760,20 +1758,11 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 							<Popover>
 								<PopoverTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Conversation path" />}><MoreHorizontalIcon /></PopoverTrigger>
 								<PopoverContent align="start" className="max-h-(--available-height) max-w-(--available-width) overflow-y-auto wrap-anywhere">
-									{group ? <span className="text-muted-foreground">{group}</span> : null}
 									{ancestors.map((c) => <BreadcrumbLink key={c.key} render={<button type="button" data-action-row />} className="min-h-6 rounded-md text-left" title={c.title} onClick={c.open}>{c.label}</BreadcrumbLink>)}
 									<span aria-current="page">{title}</span>
 								</PopoverContent>
 							</Popover>
 						</BreadcrumbItem>
-					) : null}
-					{group ? (
-						<>
-							<BreadcrumbItem className={cn("max-w-40 shrink-0", trail)}>
-								<span data-slot="conversation-group" className="truncate" title={group}>{group}</span>
-							</BreadcrumbItem>
-							<BreadcrumbSeparator className={cn("shrink-0", trail)} />
-						</>
 					) : null}
 					{ancestors.map((c) => (
 						<Fragment key={c.key}>

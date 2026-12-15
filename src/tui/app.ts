@@ -41,7 +41,7 @@ import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlas
 import { silent } from "../silent.ts";
 import { conversationTitle, errText, expandHome, formatCost, openInSystem, promptTopic, safeName, type Speed, speedOf, speedText, unfolded } from "../util.ts";
 import { Listening, type VoiceTools, voiceTools } from "./voice.ts";
-import type { AgentInfo, Client, Conversation, GoalInfo, GroupList, SwarmInfo } from "./client.ts";
+import type { AgentInfo, Client, Conversation, GoalInfo, SwarmInfo } from "./client.ts";
 import { CodePane, PANE_VIEWS, type PaneView } from "./code-pane.ts";
 import { redoText, undoText } from "./undo.ts";
 import { isAudioFile, isImageFile, isVideoFile, mimeOf, Picture, picturesAsText, picturesIn, prepare, prepareSound, prepareVideo, Slot, Sound, type SoundPlayer, soundPlayer, stopSounds, stopVideos, Video } from "./picture.ts";
@@ -1024,7 +1024,7 @@ class ConversationList implements Component {
 
 	private shown(): Conversation[] {
 		const f = this.filter.toLowerCase();
-		return f ? this.items.filter((x) => x.session.toLowerCase().includes(f) || (x.name ?? "").toLowerCase().includes(f) || (x.topic ?? "").toLowerCase().includes(f) || this.labelOf(x).toLowerCase().includes(f) || (x.group ?? "").toLowerCase().includes(f)) : this.items;
+		return f ? this.items.filter((x) => x.session.toLowerCase().includes(f) || (x.name ?? "").toLowerCase().includes(f) || (x.topic ?? "").toLowerCase().includes(f) || this.labelOf(x).toLowerCase().includes(f)) : this.items;
 	}
 
 	private get conv(): Conversation | undefined {
@@ -1101,13 +1101,12 @@ class ConversationList implements Component {
 				continue;
 			}
 			const conv = shown[i - 1];
-			const state = conv.pinned ? "pinned" : conv.group ? "kept in a group" : conv.open ? "open in a tab" : conv.expires ? until(conv.expires) : "kept";
+			const state = conv.pinned ? "pinned" : conv.open ? "open in a tab" : conv.expires ? until(conv.expires) : "kept";
 			const mark = conv.pinned ? c.accent("★") : " ";
 			const label = short(this.labelOf(conv), name - 1);
 			const padded = label + " ".repeat(Math.max(0, name - visibleWidth(label)));
 			const tree = conv.worktree ? ` · ⎇ ${conv.worktree.branch}` : "";
-			const group = conv.group ? `${c.accent(`▸ ${conv.group}`)} ` : "";
-			const left = `${mark} ${on ? c.accent(padded) : padded} ${group}${c.gray(`${conv.tasks} message${conv.tasks === 1 ? "" : "s"} · ${since(conv.last)} · ${state}${tree}`)}`;
+			const left = `${mark} ${on ? c.accent(padded) : padded} ${c.gray(`${conv.tasks} message${conv.tasks === 1 ? "" : "s"} · ${since(conv.last)} · ${state}${tree}`)}`;
 			// At the end of the row, the two things that can be done to it, as words to click.
 			const pin = conv.pinned ? "unpin" : "pin";
 			const x = this.asked === conv.session ? "remove? ×" : "×";
@@ -1153,20 +1152,6 @@ const MODE_ITEMS: SelectItem[] = [
 ];
 
 const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-
-/**
- * An agent's conversations in the order of the side bar: those in no group first, then each group's,
- * the groups by name or in the order they were made; in each, pinned ones first, then by the agent's
- * order (the last used first, or by name).
- */
-export function grouped(list: Conversation[], groups: GroupList): Conversation[] {
-	const byName = groups.order === "name";
-	const names = groups.groups.map((g) => g.name);
-	if (byName) names.sort((a, b) => a.localeCompare(b));
-	const rank = (x: Conversation) => (x.group && names.includes(x.group) ? names.indexOf(x.group) + 1 : 0);
-	const lookup = (s: string) => list.find((c) => c.session === s);
-	return [...list].sort((x, y) => rank(x) - rank(y) || Number(y.pinned) - Number(x.pinned) || (byName ? conversationTitle(x, lookup).localeCompare(conversationTitle(y, lookup)) : y.last - x.last));
-}
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 
 type ApprovalAnswer = "allow" | "always" | "persist" | "deny" | "later";
@@ -3041,9 +3026,9 @@ export class PineTui {
 		if (this.dialog) return;
 		const agent = t.agent;
 		const isOpen = (session: string) => this.tabs.some((x) => x.kind === "chat" && x.agent === agent && x.session === session);
-		const [found, groups] = await Promise.all([this.client.sessions(agent).catch(() => [] as Conversation[]), this.client.groups(agent).catch((): GroupList => ({ order: "recent", groups: [] }))]);
+		const found = await this.client.sessions(agent).catch(() => [] as Conversation[]);
 		const rows = found.length ? found : [{ session: "main", tasks: 0, last: 0, pinned: false, open: isOpen("main") }];
-		const list = grouped(rows.map((s) => ({ ...s, open: isOpen(s.session) })), groups);
+		const list = rows.map((s) => ({ ...s, open: isOpen(s.session) })).sort((x, y) => Number(y.pinned) - Number(x.pinned) || y.last - x.last);
 		const close = () => this.closeDialog();
 		const view = new ConversationList(`Conversations of ${agent}`, list, t.session, {
 			open: (session) => (close(), void this.openTab(agent, session)),
@@ -3407,26 +3392,6 @@ export class PineTui {
 					await this.client.pinSession(t.agent, t.session, false);
 					this.pins.delete(`${t.agent}:${t.session}`);
 					this.say(t, c.gray("not pinned any more: it is removed by itself once it is neither open nor used for some days"));
-				},
-			},
-			{
-				name: "group", description: "Put this conversation into a group of the agent's conversations (made if new); /group - takes it out, /group alone says which", argumentHint: "[name | -]",
-				getArgumentCompletions: async (prefix) => {
-					const t = this.active;
-					if (t.kind !== "chat") return null;
-					return (await this.client.groups(t.agent).catch((): GroupList => ({ order: "recent", groups: [] }))).groups.filter((g) => g.name.toLowerCase().startsWith(prefix.toLowerCase())).map((g) => ({ value: g.name, label: g.name, description: `${g.conversations} conversation${g.conversations === 1 ? "" : "s"}` }));
-				},
-				run: async (args) => {
-					const t = chat();
-					if (!t) return;
-					const name = args.trim();
-					if (!name) {
-						const now = (await this.client.sessions(t.agent)).find((s) => s.session === t.session)?.group;
-						return void this.say(t, c.gray(now ? `this conversation is in the group ${c.bold(now)} · /group - takes it out` : "this conversation is in no group · /group <name> puts it into one"));
-					}
-					const r = await this.client.setGroup(t.agent, t.session, name === "-" ? null : name);
-					const along = r.moved.length > 1 ? `, with the conversation${r.moved.length === 2 ? "" : "s"} branched from it: ${r.moved.slice(1).join(", ")}` : "";
-					this.say(t, c.gray(r.group ? `this conversation is in the group ${c.bold(r.group)}${along}: it is kept however long it is not used` : `this conversation is in no group now${along}`));
 				},
 			},
 			{

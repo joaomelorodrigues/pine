@@ -35,7 +35,6 @@ const makeApprovalItem = (req: Approval, created = 1000): AttentionItem => ({
 	avatarAgent: req.of ?? req.agent,
 	session: req.session,
 	sessionTitle: req.title,
-	group: req.group,
 	folder: req.folder,
 	folderLabel: folderLabelOf(req.folder),
 	branch: req.branch,
@@ -130,10 +129,10 @@ test("matchesAttentionFilter buckets choices with questions and isolates permiss
 
 test("summarizeAttention computes type counts, safe vs guarded permission ids, and per-agent provenance summaries", () => {
 	const items: AttentionItem[] = [
-		makeApprovalItem(baseApproval({ id: "a1", agent: "dev", group: "pine-v2", folder: "/repo/pine", branch: "next" }), 100),
-		makeApprovalItem(baseApproval({ id: "a2", agent: "dev", group: "pine-v2", folder: "/repo/pine", branch: "next", critical: true }), 200),
-		makeApprovalItem(baseApproval({ id: "a3", agent: "scout", group: "ops", folder: "/repo/ops", inputs: [{ name: "TOK", label: "TOK" }] }), 300),
-		makeQuestionItem({ id: 7, agent: "design", session: "s1", created: 400 }, { folder: undefined, group: undefined }),
+		makeApprovalItem(baseApproval({ id: "a1", agent: "dev", folder: "/repo/pine", branch: "next" }), 100),
+		makeApprovalItem(baseApproval({ id: "a2", agent: "dev", folder: "/repo/pine", branch: "next", critical: true }), 200),
+		makeApprovalItem(baseApproval({ id: "a3", agent: "scout", folder: "/repo/ops", inputs: [{ name: "TOK", label: "TOK" }] }), 300),
+		makeQuestionItem({ id: 7, agent: "design", session: "s1", created: 400 }, { folder: undefined }),
 	];
 
 	const summary = summarizeAttention(items);
@@ -146,7 +145,6 @@ test("summarizeAttention computes type counts, safe vs guarded permission ids, a
 	assert.deepEqual(summary.allPermIds, ["a1", "a2"]);
 	assert.deepEqual(summary.byAgent.map((a) => [a.agent, a.count]), [["dev", 2], ["scout", 1], ["design", 1]]);
 	assert.deepEqual(summary.byAgent[0].folders, ["pine"]);
-	assert.deepEqual(summary.byAgent[0].groups, ["pine-v2"]);
 	assert.equal(summary.byAgent[0].sample.key, "a:a1");
 });
 
@@ -167,14 +165,12 @@ test("multi-agent Attention daemon bridge: provenance, grouped yes/no bulk decis
 	t.after(() => fs.rmSync(repoDir, { recursive: true, force: true }));
 	const realRepo = fs.realpathSync(repoDir);
 
-	// Seed named, grouped, foldered conversations for dev and design.
+	// Seed named, foldered conversations for dev and design.
 	await h.pine.agents.run({ agent: "dev", session: "bg-work", prompt: mockMsg([{ text: "ready" }]), trust: "owner" });
-	h.pine.agents.setGroup("dev", "bg-work", "release");
 	await h.pine.agents.setFolder("dev", "bg-work", repoDir);
 	h.pine.agents.nameSession("dev", "bg-work", "Build pipeline");
 
 	await h.pine.agents.run({ agent: "design", session: "draft-q", prompt: mockMsg([{ text: "ready" }]), trust: "owner" });
-	h.pine.agents.setGroup("design", "draft-q", "ux");
 	h.pine.agents.nameSession("design", "draft-q", "Button label");
 
 	// Trigger concurrent approvals across 3 agents: 2 yes/no permissions + 1 secret token input.
@@ -223,7 +219,6 @@ test("multi-agent Attention daemon bridge: provenance, grouped yes/no bulk decis
 
 	// Verify full provenance & persist offer on dev's background approval.
 	assert.equal(devReq.session, "bg-work");
-	assert.equal(devReq.group, "release");
 	assert.equal(devReq.folder, realRepo);
 	assert.equal(devReq.title, "Build pipeline");
 	assert.ok(devReq.persist, "bash approval carries persist rule offer");

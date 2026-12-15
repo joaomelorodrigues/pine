@@ -34,11 +34,11 @@ const meta = {
 	parameters: { layout: "padded" },
 	// What a story sets on the store is put back after it: the next story starts from the store as it was.
 	beforeEach: () => {
-		const { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, stateRead, stayInGate, loadError } = store;
+		const { local, service, prefs, connected, agents, conversations, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, stateRead, stayInGate, loadError } = store;
 		store.navHistory.clear();
 		return () => {
 			store.navHistory.clear();
-			Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, stateRead, stayInGate, loadError });
+			Object.assign(store, { local, service, prefs, connected, agents, conversations, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchOpen, searchFocusSeq, tabs, active, dock, focus, stateRead, stayInGate, loadError });
 		};
 	},
 	// Opened, so that the snapshot shows the list of machines.
@@ -312,9 +312,8 @@ function Opened() {
 }
 
 /** The side bar on a lens; `view` sets the side bar's scope (one agent, main, by default) and that lens's group-by and filters, `folded` its folded sections ("<lens>:<key>"). */
-function Side({ conversations, groups, recent = [], working = [], lens = "all", view = { scope: ["main"], filters: [] }, folded = [], editing, width }: {
+function Side({ conversations, recent = [], working = [], lens = "all", view = { scope: ["main"], filters: [] }, folded = [], editing, width }: {
 	conversations: Record<string, Conversation[]>;
-	groups?: typeof store.groups;
 	recent?: typeof store.said;
 	working?: string[];
 	lens?: Lens;
@@ -331,7 +330,6 @@ function Side({ conversations, groups, recent = [], working = [], lens = "all", 
 	// Every agent's conversations are loaded, and what was said: no skeleton here.
 	store.conversations = new Map(AGENTS.map((a) => [a.id, conversations[a.id] ?? []]));
 	store.titled = true;
-	store.groups = groups ?? new Map([["books", { order: "recent", groups: conversations.books?.some((c) => c.group) ? [{ name: "Taxes", conversations: 2 }] : [] }]]);
 	store.busy = new Map(working.map((key) => [key, new Set([1])]));
 	store.folded = new Set(folded.map((key) => `section:${key}`));
 	store.scope = scope;
@@ -370,27 +368,6 @@ export const OneAgentShown: Story = {
 	},
 };
 
-/** An agent with a group of conversations and others in none, one of them at work: only that agent's conversations are listed. */
-export const AgentWithGroups: Story = {
-	...side,
-	render: () => (
-		<Side
-			view={{ scope: ["books"], group: ["agent"], filters: [] }}
-			conversations={{
-				main: [said("main", 2), said("release notes", 5), said("the okapi invoice", 30, { pinned: true })],
-				scout: [said("main", 1)],
-				books: [said("main", 50), said("vat 2026", 3, { group: "Taxes" }), said("receipts", 26, { group: "Taxes" }), said("payroll", 8)],
-			}}
-			working={["books:vat 2026"]}
-		/>
-	),
-	play: async () => {
-		await waitFor(() => expect(document.querySelector("[data-slot=agent-picker]")).toHaveAttribute("data-scope", "books"));
-		await expect(document.querySelectorAll("[data-slot=conversation-group]")).toHaveLength(1);
-		await expect(document.querySelectorAll("[data-slot=sidebar-menu-button][data-agent]:not([data-agent=books])")).toHaveLength(0);
-	},
-};
-
 /** The picker open: All agents, then every agent with what it calls for, the shown one's actions, and New agent. */
 export const PickerOpen: Story = {
 	...side,
@@ -400,7 +377,6 @@ export const PickerOpen: Story = {
 		await waitFor(() => expect(document.querySelectorAll("[data-slot=agent-option]")).toHaveLength(4));
 		await expect(document.querySelector("[data-slot=agent-option][data-agent=scout]")).toHaveAttribute("data-standing", "working");
 		await expect(document.querySelector("[data-agent-action=rename]")).not.toBeNull();
-		await expect(document.querySelector("[data-agent-action=group]")).not.toBeNull();
 		await expect(document.querySelector("[data-agent-action=remove]")).toBeNull();
 	},
 };
@@ -408,7 +384,7 @@ export const PickerOpen: Story = {
 const MANY = {
 	main: [said("main", 2), said("release notes", 5, { folder: "/home/me/dev/pine", repo: true }), said("lens switcher", 1, { folder: "/home/me/dev/pine", worktree: tree("lens-proto", "/home/me/dev/pine") }), said("the okapi invoice", 30, { pinned: true })],
 	scout: [said("main", 1), said("manifest v3 perms", 28, { folder: "/home/me/dev/zen-ext", worktree: tree("mv3-perms", "/home/me/dev/zen-ext") }), said("tauri spike", 400, { folder: "/home/me/dev/pine", worktree: tree("tauri-spike", "/home/me/dev/pine") })],
-	books: [said("main", 50), said("vat 2026", 3, { group: "Taxes" }), said("receipts", 26, { group: "Taxes" }), said("payroll", 8, { folder: "/home/me/Documents/finance" })],
+	books: [said("main", 50), said("vat 2026", 3), said("receipts", 26), said("payroll", 8, { folder: "/home/me/Documents/finance" })],
 };
 
 /** Pinned shows each conversation’s agent. Rows under an agent don’t repeat its avatar. */
@@ -419,7 +395,6 @@ export const LensAll: Story = {
 		await waitFor(() => expect([...document.querySelectorAll("[data-slot=agent-section]")].map((s) => s.getAttribute("data-agent"))).toEqual(["main", "books", "scout"]));
 		await expect(document.querySelectorAll("[data-slot=agent-section] [data-agent-action=new]")).toHaveLength(3);
 		await expect(document.querySelectorAll("[data-section=pinned] [data-slot=sidebar-menu-item][data-session]")).toHaveLength(1);
-		await expect(document.querySelectorAll("[data-slot=conversation-group]")).toHaveLength(1);
 		await expect(document.querySelectorAll("[data-slot=agent-section] [data-slot=sidebar-menu-badge] [data-agent]")).toHaveLength(0);
 		await expect(document.querySelector("[data-slot=agent-picker]")).toHaveAttribute("data-scope", "");
 	},
@@ -592,11 +567,9 @@ export const AddAutomations: Story = {
 /** When nothing was said yet: icon, foreground title, description, direct actions, and the view menu disabled. */
 export const LensAllEmpty: Story = {
 	...side,
-	// The saved Taxes group is empty, so books has no placeholder in the folder view.
 	render: () => (
 		<Side
 			conversations={{}}
-			groups={new Map([["books", { order: "recent", groups: [{ name: "Taxes", conversations: 0 }] }]])}
 			view={{ scope: ["books"], filters: [] }}
 		/>
 	),

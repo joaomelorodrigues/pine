@@ -857,7 +857,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				label: "Cleanup",
 				description: `Your cleanup: what pine deletes by itself for you and after how long, what it never touches, and cleaning up now. Without anything it shows what holds. Give only what changes. A number of days (or MB for cacheMb); 0 is never (for trashDays: at once; for idleDays: no waiting); "default" takes your owner's setting for all agents again. Keeping things longer, or protecting them, holds at once. Deleting sooner is put to your owner. "protect": paths in your workspace that are never removed by anything. "now": clean up now by your settings. "remove": take files of your own workspace into its trash now.${agent.id === mainAgentId(cfg) ? ' "review": go through all agents\' workspaces now, with the agents themselves, the tidying pine runs every week; with "dry" it only shows what would go.' : ""}`,
 				parameters: Type.Object({
-					conversationDays: num, ephemeralDays: num, runDays: num, scratchDays: num, cacheMb: num, idleDays: num, trashDays: num, receivedDays: num, designDays: num,
+					conversationDays: num, archiveDays: num, ephemeralDays: num, runDays: num, scratchDays: num, cacheMb: num, idleDays: num, trashDays: num, receivedDays: num, designDays: num,
 					tidy: Type.Optional(Type.String({ description: `How your workspace is tidied: ${TIDY.join(", ")}, or default` })),
 					sweep: Type.Optional(Type.String({ description: 'Folders of your workspace whose files are deleted by age, with days, added or changed: "audio: 3, exports: 14"' })),
 					unsweep: Type.Optional(Type.Array(Type.String(), { description: "Folders to stop emptying by age" })),
@@ -3243,7 +3243,7 @@ ${found.description}`,
 							const folders = Object.entries(r.folders).map(([f, d]) => `${f} (${d} ${d === 1 ? "day" : "days"})`).join(", ");
 							const protect = r.protect.length ? ` · protected: ${r.protect.join(", ")}` : "";
 							const after = (n: number, k: string) => `${n ? `after ${n} ${n === 1 ? "day" : "days"}` : "never"}${own(k)}`;
-							return `removed by itself: unused conversations ${after(r.conversationDays, "conversationDays")} · ephemeral sessions to trash ${after(r.ephemeralDays, "ephemeralDays")} · sub-agent records ${after(r.runDays, "runDays")} · temp files ${after(r.scratchDays, "scratchDays")} · caches ${r.cacheMb ? `above ${r.cacheMb} MB` : "never"}${own("cacheMb")} · trash ${r.trashDays ? after(r.trashDays, "trashDays") : `at once${own("trashDays")}`} · designs ${after(r.designDays, "designDays")}${folders ? ` · files in the workspace folders ${folders}` : ""} · received files ${after(r.receivedDays, "receivedDays")}${protect}\n    its workspace is tidied: ${r.tidy === "off" ? "never (off)" : r.tidy === "ask" ? "with your owner's yes to each list" : `without a question, what it released and nothing used for ${r.idleDays} days`}${own("tidy")}`;
+							return `removed by itself: unused conversations ${after(r.conversationDays, "conversationDays")} · archived conversations ${after(r.archiveDays, "archiveDays")} · ephemeral sessions to trash ${after(r.ephemeralDays, "ephemeralDays")} · sub-agent records ${after(r.runDays, "runDays")} · temp files ${after(r.scratchDays, "scratchDays")} · caches ${r.cacheMb ? `above ${r.cacheMb} MB` : "never"}${own("cacheMb")} · trash ${r.trashDays ? after(r.trashDays, "trashDays") : `at once${own("trashDays")}`} · designs ${after(r.designDays, "designDays")}${folders ? ` · files in the workspace folders ${folders}` : ""} · received files ${after(r.receivedDays, "receivedDays")}${protect}\n    its workspace is tidied: ${r.tidy === "off" ? "never (off)" : r.tidy === "ask" ? "with your owner's yes to each list" : `without a question, what it released and nothing used for ${r.idleDays} days`}${own("tidy")}`;
 						};
 						const agentsText = st.agents
 							.map((a) => `- ${a.id}: ${sizeText(a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home)}. conversations ${sizeText(a.conversations)} · sub-agent runs ${sizeText(a.runs)} · workspace ${sizeText(a.workspace)} · designs ${sizeText(a.designs)} · trash ${sizeText(a.trash)} · temp files ${sizeText(a.scratch)} · caches ${sizeText(a.caches)} · rest of its private home ${sizeText(a.home)}\n    ${rules(a)}`)
@@ -3507,32 +3507,27 @@ ${found.description}`,
 			return sec < 90 ? "just now" : sec < 5400 ? `${Math.round(sec / 60)} min ago` : sec < 172_800 ? `${Math.round(sec / 3600)} h ago` : `${Math.round(sec / 86_400)} days ago`;
 		};
 		const messages = (n: number) => `${n} message${n === 1 ? "" : "s"}`;
-		/** A group of an agent's, as it is written, whatever the letters it was asked for in. */
-		const groupCalled = (a: AgentConfig, v: unknown): string => {
-			const want = typeof v === "string" ? v.trim().toLowerCase() : "";
-			const { names } = manager.groups(a.id);
-			const found = names.find((n) => n.toLowerCase() === want);
-			if (!found) throw new Error(`${a.id === agent.id ? "you have" : `${a.id} has`} no group called "${typeof v === "string" ? v.trim() : ""}". ${names.length ? `Groups: ${names.join(", ")}` : "There are no groups"}.`);
-			return found;
-		};
 		tools.push(
 			defineTool({
 				name: "conversations",
 				label: "Conversations",
-				description: 'List the conversations you can reach — your own, and those of agents you may hand work to (for the main agent, all agents): for each whether it is pinned, in a group, open in a tab on your owner\'s screen or working, its folder or worktree if any, how much was said in it, when it was last used and when it is removed by itself; and each agent\'s groups. With "agent": only that agent\'s. Use it when your owner asks which conversations, chats, sessions, tabs or groups there are, and before you read, ask, change or remove one.',
+				description: 'List the conversations you can reach — your own, and those of agents you may hand work to (for the main agent, all agents): for each whether it is pinned, in a zone, archived, open in a tab on your owner\'s screen or working, its folder or worktree if any, how much was said in it, when it was last used and when it is removed by itself. With "agent": only that agent\'s. Use it when your owner asks which conversations, chats, sessions or tabs there are, and before you read, ask, change or remove one.',
 				parameters: Type.Object({ agent: Type.Optional(Type.String({ description: "Only this agent's conversations. Leave out for all agents you can reach" })) }),
 				execute: async (_id, p) => {
 					const mine = here();
 					const which = typeof p.agent === "string" && p.agent.trim() ? [whoseVisible(p.agent)] : reachableAgents();
+					const zoneNames = new Map(manager.zones().map((z) => [z.id, z.name]));
 					let count = 0;
 					const blocks = which.map((a) => {
 						const list = manager.conversations(a.id);
 						const rows = list.map((c) => {
 							const main = c.session === "main";
+							const zoneName = c.zone ? zoneNames.get(c.zone) : undefined;
 							const bits = [
 								main ? "the agent's own, always kept" : c.session.endsWith("~u") ? `what outside content started in "${c.session.slice(0, -2)}"` : "",
 								c.pinned ? "pinned" : "",
-								c.group ? `in the group ${c.group}` : "",
+								zoneName ? `in the zone ${zoneName}` : "",
+								c.archived !== undefined ? "archived" : "",
 								c.open ? "open in a tab" : "",
 								c.working ? "working now" : "",
 								c.worktree ? `worktree ${c.worktree.branch} (${c.worktree.path})` : c.folder ? `folder ${c.folder}` : "",
@@ -3552,9 +3547,7 @@ ${found.description}`,
 							if (!sessions.has(key)) rows.push(`- ${key}: open in a tab · nothing said in it yet`);
 						}
 						count += rows.length;
-						const groups = manager.groupList(a.id).groups;
-						const grouped = groups.length ? `\n  groups: ${groups.map((g) => `${g.name} (${g.conversations})`).join(", ")}` : "";
-						return `${a.id}${a.id === agent.id ? " (you)" : ""}:\n${rows.join("\n") || "- none"}${grouped}`;
+						return `${a.id}${a.id === agent.id ? " (you)" : ""}:\n${rows.join("\n") || "- none"}`;
 					});
 					return ok(`${count} conversation${count === 1 ? "" : "s"}.\n${blocks.join("\n")}`);
 				},
@@ -3679,14 +3672,13 @@ ${found.description}`,
 				defineTool({
 					name: "set_conversation",
 					label: "Change conversation",
-					description: 'Change a conversation, yours or another agent\'s, when your owner asks for it. "pinned": true keeps it however long it is not used, false takes the pin off. "tab": true opens a tab on it on your owner\'s screen, behind the one they are in; false closes its tab, which also ends what that conversation was subscribed to on its own, and the conversation stays in the list. "rename": its new name. "group": the name of a group of that agent\'s conversations to put it into (made if there is none), "" to take it out of the group; its branches go with it. Give only what changes. With a name that is new and "tab": true, a new, empty tab is opened for your owner to write in; to start a new conversation and send it a message (without opening a tab), use start_conversation instead. The folder a conversation works in and its goal are your owner\'s to set, not yours.',
+					description: 'Change a conversation, yours or another agent\'s, when your owner asks for it. "pinned": true keeps it however long it is not used, false takes the pin off. "tab": true opens a tab on it on your owner\'s screen, behind the one they are in; false closes its tab, which also ends what that conversation was subscribed to on its own, and the conversation stays in the list. "rename": its new name. Give only what changes. With a name that is new and "tab": true, a new, empty tab is opened for your owner to write in; to start a new conversation and send it a message (without opening a tab), use start_conversation instead. The folder a conversation works in and its goal are your owner\'s to set, not yours.',
 					parameters: Type.Object({
 						name: Type.String({ description: "The conversation's name, as the conversations list has it" }),
 						agent: Type.Optional(Type.String({ description: "The agent whose conversation it is. Leave out for your own" })),
 						pinned: Type.Optional(Type.Boolean({ description: "true: keep it however long it is not used. false: take the pin off" })),
 						tab: Type.Optional(Type.Boolean({ description: "true: open a tab on it on your owner's screen. false: close the tab" })),
 						rename: Type.Optional(Type.String({ description: "The new name" })),
-						group: Type.Optional(Type.String({ description: 'The group to put it into, made if there is none. "" takes it out of the group' })),
 					}),
 					execute: async (_id, p, signal) => {
 						run();
@@ -3694,21 +3686,18 @@ ${found.description}`,
 						const a = whose(p.agent);
 						let key = named(p.name, a);
 						const rename = typeof p.rename === "string" && p.rename.trim() ? p.rename.trim() : undefined;
-						const group = typeof p.group === "string" ? p.group.trim() : undefined;
-						if (typeof p.pinned !== "boolean" && typeof p.tab !== "boolean" && !rename && group === undefined) throw new Error('nothing to change: give "pinned" (true or false), "tab" (true or false), "rename" (the new name) or "group" (a group\'s name, "" for none)');
+						if (typeof p.pinned !== "boolean" && typeof p.tab !== "boolean" && !rename) throw new Error('nothing to change: give "pinned" (true or false), "tab" (true or false) or "rename" (the new name)');
 						const inIt = a.id === agent.id && key === here();
 						// Everything that stands in the way is said before anything is changed.
 						if (p.tab !== true) lookUp(a, key);
 						// A run held to a stricter mode ("~safe") is looked at, its tab closed, or removed; nothing else is done to it by name.
-						if (key.includes("~") && !key.endsWith("~u") && (p.tab === true || rename || group !== undefined || typeof p.pinned === "boolean")) throw new Error(`"${key}" is a thread held to a stricter mode: read it, close its tab (tab: false) or remove it; it is not renamed, pinned, grouped or opened by name.`);
+						if (key.includes("~") && !key.endsWith("~u") && (p.tab === true || rename || typeof p.pinned === "boolean")) throw new Error(`"${key}" is a thread held to a stricter mode: read it, close its tab (tab: false) or remove it; it is not renamed, pinned or opened by name.`);
 						if (p.tab === true && key.endsWith("~u")) throw new Error(`"${key}" holds what outside content started. It is read, not opened as a tab: read_conversation shows what is in it.`);
 						if (p.tab === false && inIt) throw new Error("This is the conversation you are in, and the tab is your owner's to close (/close).");
-						const from = group !== undefined ? manager.conversations(a.id).find((c) => c.session === key)?.branch?.from : undefined;
-						if (from) throw new Error(`"${key}" is a branch of "${from}" and is in the group that one is in: put "${from}" into the group instead, and the conversations branched from it go along.`);
 						if (rename && inIt) throw new Error("This is the conversation you are in, and it cannot get another name while you work in it. Your owner renames it with /rename.");
 						const ends = p.tab === false && key !== "main" && tabOn(a, key) ? [...new Set(a.subscribe.filter((x) => x.session === key).map((x) => x.source))] : [];
 						if (routineAsks() && (ends.length || live.mode() === "manual")) {
-							const lines = [...(rename ? [`new name: ${rename}`] : []), ...(group !== undefined ? [group ? `into the group ${group}` : "out of the group"] : []), ...(typeof p.pinned === "boolean" ? [p.pinned ? "pin it" : "take the pin off"] : []), ...(typeof p.tab === "boolean" ? [p.tab ? "open a tab on it" : "close the tab"] : [])];
+							const lines = [...(rename ? [`new name: ${rename}`] : []), ...(typeof p.pinned === "boolean" ? [p.pinned ? "pin it" : "take the pin off"] : []), ...(typeof p.tab === "boolean" ? [p.tab ? "open a tab on it" : "close the tab"] : [])];
 							const decision = await confirm("set_conversation", `change the conversation "${key}" of ${a.id}\n${lines.join("\n")}`, ends.length ? `closing the tab ends what only this conversation is subscribed to: ${ends.join(", ")}` : "manual mode: actions wait for your go-ahead", signal);
 							if (!decision.allow) throw new Error(`not changed (${decision.by}). Do not retry; tell your owner what you proposed.`);
 						}
@@ -3727,11 +3716,6 @@ ${found.description}`,
 							const r = await manager.showTab(a.id, key, p.tab);
 							if (p.tab) done.push(r.changed ? "a tab is open on it on your owner's screen, behind the one they are in" : "a tab is open on it already");
 							else done.push(r.changed ? `the tab is closed${r.unsubscribed.length ? `, and the subscription${r.unsubscribed.length === 1 ? "" : "s"} to ${r.unsubscribed.join(", ")} ended with it` : ""}; the conversation stays in the list` : "it has no tab open");
-						}
-						if (group !== undefined) {
-							const r = manager.setGroup(a.id, key, group);
-							const along = r.moved.length > 1 ? `, with the conversation${r.moved.length === 2 ? "" : "s"} branched from it: ${r.moved.slice(1).join(", ")}` : "";
-							done.push(r.group ? `it is in the group ${r.group}${along}` : `it is in no group${along}`);
 						}
 						return ok(`The conversation "${key}" ${of(a)}: ${done.join("; ")}.`);
 					},
@@ -3765,59 +3749,6 @@ ${found.description}`,
 						const gone = await manager.removeSession(a.id, key);
 						const went = [...(gone.sources.length ? [`event source${gone.sources.length === 1 ? "" : "s"} ${gone.sources.join(", ")}`] : gone.unsubscribed.length ? [`subscription${gone.unsubscribed.length === 1 ? "" : "s"} to ${gone.unsubscribed.join(", ")}`] : []), ...(gone.servers.length ? [`MCP server${gone.servers.length === 1 ? "" : "s"} ${gone.servers.join(", ")}`] : [])];
 						return ok(`${asked ? "Your owner confirmed it. " : ""}The conversation "${key}" ${of(a)} is removed${went.length ? `, with ${went.join(" and ")}` : ""}.`);
-					},
-				}),
-				// Groups of an agent's conversations, as the owner keeps them in a UI's list (src/agents.ts).
-				// A conversation is put into one with set_conversation; renamed and removed through the
-				// functions the control API has for the owner's own hand.
-				defineTool({
-					name: "rename_group",
-					label: "Rename group",
-					description: 'Give a group of conversations another name, yours or another agent\'s, when your owner asks for it. The conversations in it stay in it. To put a conversation into a group or take it out, use set_conversation with "group".',
-					parameters: Type.Object({
-						name: Type.String({ description: "The group's name, as the conversations list has it" }),
-						to: Type.String({ description: "The new name" }),
-						agent: Type.Optional(Type.String({ description: "The agent whose group it is. Leave out for your own" })),
-					}),
-					execute: async (_id, p, signal) => {
-						run();
-						notHere("renaming a group");
-						const a = whose(p.agent);
-						const was = groupCalled(a, p.name);
-						await confirmIf(live.mode() === "manual", "rename_group", `rename the group "${was}" of ${a.id} to "${String(p.to ?? "").trim()}"`, "manual mode: actions wait for your go-ahead", signal, (by) => `not renamed (${by}). Do not retry; tell your owner what you proposed.`);
-						const r = manager.renameGroup(a.id, was, String(p.to ?? ""));
-						return ok(r.group === was ? `The group is called "${was}" already.` : `The group "${was}" ${of(a)} is now called "${r.group}"; the conversations are in it as before.`);
-					},
-				}),
-				defineTool({
-					name: "remove_group",
-					label: "Remove group",
-					description: 'Remove a group of conversations, yours or another agent\'s, when your owner asks for it: every conversation in it is removed for good, as remove_conversation removes one, and then the group. Your owner sees what goes and confirms it. To keep a conversation, take it out of the group first (set_conversation with "group": "").',
-					parameters: Type.Object({
-						name: Type.String({ description: "The group's name, as the conversations list has it" }),
-						agent: Type.Optional(Type.String({ description: "The agent whose group it is. Leave out for your own" })),
-					}),
-					execute: async (_id, p, signal) => {
-						run();
-						notHere("removing a group");
-						const a = whose(p.agent);
-						const name = groupCalled(a, p.name);
-						const members = manager.groupMembers(a.id, name);
-						if (a.id === agent.id && members.includes(here())) throw new Error(`The group "${name}" holds the conversation you are in, which cannot be removed while you work in it. Your owner removes the group in the side bar, or takes this conversation out of it first.`);
-						const lines = members.map((m) => {
-							const with_ = [
-								...(m !== "main" ? [...new Set(a.subscribe.filter((x) => x.session === m).map((x) => x.source))].map((x) => `the subscription to ${x}`) : []),
-								...(manager.sources?.boundTo(a.id, m) ?? []).map((x) => `the event source ${x}`),
-								...Object.entries(a.mcp).filter(([, sv]) => sv.session === m).map(([x]) => `the MCP server ${x}`),
-								...a.schedules.filter((x) => x.session === m).map((x) => `the schedule ${x.name}`),
-							];
-							return `- ${m}${with_.length ? `, with ${with_.join(", ")}` : ""}`;
-						});
-						const what = members.length ? ` and ${members.length === 1 ? "the conversation" : `the ${members.length} conversations`} in it for good:\n${lines.join("\n")}\nWhat was said in ${members.length === 1 ? "it" : "them"} is deleted and cannot be brought back.` : ": there is no conversation in it to remove";
-						const summary = `remove the group "${name}" of ${a.id}${what}`;
-						const asked = await confirmIf(routineAsks(), "remove_group", summary, members.length ? "this deletes conversations" : "this removes a group", signal, (by) => `not removed (${by}). Do not retry; tell your owner.`);
-						const gone = await manager.removeGroup(a.id, name);
-						return ok(`${asked ? "Your owner confirmed it. " : ""}The group "${name}" ${of(a)} is removed${gone.removed.length ? `, with the conversation${gone.removed.length === 1 ? "" : "s"} ${gone.removed.join(", ")}` : ""}.`);
 					},
 				}),
 			);

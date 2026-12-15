@@ -6,7 +6,7 @@ const meta = { title: "Components/ConversationChip", component: ConversationChip
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const ref = { agent: "dev", session: "4f2a91", title: "Stripe checkout", group: "covrflow", last: Date.now() - 2 * 86_400_000 };
+const ref = { agent: "dev", session: "4f2a91", title: "Stripe checkout", last: Date.now() - 2 * 86_400_000 };
 
 const samplePreview = {
 	totalMessages: 1,
@@ -38,8 +38,8 @@ export const Sent: Story = {
 	},
 };
 
-/** Without a group: shows agent id alone. */
-export const NoGroup: Story = {
+/** Without a timestamp: shows agent id alone. */
+export const Minimal: Story = {
 	args: {
 		reference: { agent: "finance", session: "main", title: "Q4 tax planning" },
 		onOpen: fn(),

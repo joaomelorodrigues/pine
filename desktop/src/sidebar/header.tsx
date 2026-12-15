@@ -1,4 +1,4 @@
-import { BellIcon, BellOffIcon, FolderOpenIcon, FolderPlusIcon, GitBranchIcon, type LucideIcon, MessageSquarePlusIcon, PaletteIcon, PauseIcon, PencilLineIcon, PlayIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, FolderOpenIcon, GitBranchIcon, type LucideIcon, MessageSquarePlusIcon, PaletteIcon, PauseIcon, PencilLineIcon, PlayIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
 import { cn } from "cn";
@@ -25,7 +25,7 @@ import { LENS_VIEW } from "./index.tsx";
 import { type MenuPoint, openSelectedWorktreeMenu } from "./rows.tsx";
 import { SidebarSearchField, SidebarSearchTrigger } from "./search.tsx";
 
-const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
+export const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
 	{ value: "curved", label: "Curved rail" },
 	{ value: "tree", label: "Straight rail" },
 	{ value: "flush", label: "Flush" },
@@ -214,7 +214,7 @@ function LensToolbar() {
 /** The one agent shown, in the picker's list: what its menu has that the toolbar does not. */
 function AgentActions({ a, close, onEdit }: { a: AgentInfo; close: () => void; onEdit: (what: AgentEdit) => void }) {
 	const icons: Record<string, LucideIcon> = {
-		new: MessageSquarePlusIcon, folder: FolderOpenIcon, group: FolderPlusIcon,
+		new: MessageSquarePlusIcon, folder: FolderOpenIcon,
 		subscriptions: a.subscriptionsPaused ? PlayIcon : PauseIcon,
 		rename: PencilLineIcon, color: PaletteIcon, notify: a.notify === false ? BellIcon : BellOffIcon,
 		settings: SettingsIcon, peers: SettingsIcon, remove: Trash2Icon,
@@ -241,7 +241,7 @@ function AgentActions({ a, close, onEdit }: { a: AgentInfo; close: () => void; o
 /**
  * While conversations are selected (a click with ⌘ or Shift, or Select in a row's menu), the toolbar's place says how
  * many and has what is done to all of them: pin, remove, and the way out (also Escape). Moving them is a drag, or
- * Move to Group in the menu of any selected row.
+ * Move to Zone in the menu of any selected row.
  */
 function SelectionBar() {
 	const s = store;

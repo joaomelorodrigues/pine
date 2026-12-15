@@ -61,18 +61,15 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /agents/<id>/sessions` | Conversation list: `session`, `name?`, task count, last use, `pinned`, `zone?`, `tab`, `folder`, `model`/`thinking`/`mode` overrides, removal date, `branch`, `worktree`, `group` |
+| `GET /agents/<id>/sessions` | Conversation list: `session`, `name?`, task count, last use, `pinned`, `zone?`, `archived?`, `tab`, `folder`, `model`/`thinking`/`mode` overrides, removal date, `branch`, `worktree` |
 | `GET /agents/<id>/open?session=` | Combined snapshot for opening a conversation in a UI (history, state, overrides, folder, worktree, bookmarks, design, etc.) |
 | `GET /agents/<id>/live?session=` | In-flight live events for an active turn in that conversation |
-| `POST /agents/<id>/pin` | `{ session, pinned? }`: pin (`pinned !== false`) or unpin (pinning removes from any custom zone) |
-| `GET /zones` | Custom cross-agent sidebar zones and Pinned position: `{ zones: [{ id, name, onlyHere, members }], pinnedAt }` |
-| `POST /zones` | `{ action: "add" \| "rename" \| "only-here" \| "move" \| "remove" \| "set", ... }`: manage custom zones, reorder zones (including `"pinned"`), and move conversations between them (removing a zone leaves conversations untouched) |
+| `POST /agents/<id>/pin` | `{ session, pinned? }`: pin (`pinned !== false`) or unpin (pinning removes from any custom zone or Archive) |
+| `GET /zones` | Cross-agent sidebar zones, unified order, and archived timestamps: `{ zones: [{ id, name, onlyHere, members }], pinnedAt, order, archived }` |
+| `POST /zones` | `{ action: "add" \| "rename" \| "only-here" \| "move" \| "remove" \| "set" \| "archive", ... }`: manage custom zones, reorder zones (including `"pinned"` and `"archive"`), archive/unarchive conversations, and move conversations between zones (removing a zone leaves conversations untouched) |
 | `POST /agents/<id>/rename` | `{ session, to }`: rename conversation (works while busy); returns `{ session, name }` |
 | `POST /agents/<id>/remove` | `{ session }`: permanently delete (refuses `main` or busy, `409`) |
 | `POST /agents/<id>/close` | `{ session }`: UI closed tab; ends conversation-only subscriptions |
-| `GET /agents/<id>/groups` | `{ groups: [{ name, conversations }], order: "recent" \| "name" }` |
-| `POST /agents/<id>/group` | `{ session, group }`: assign conversation and its branches to a group (`null` removes; `409` on a branch alone) |
-| `POST /agents/<id>/groups` | `{ action: "add" \| "rename" \| "remove" \| "order", name?, to? }` (`409` while removing a group with busy conversations) |
 | `POST /agents/<id>/move` | `{ session, to }`: copy conversation to agent `to` and remove original (not `main`, busy, or worktree) |
 | `POST /agents/<id>/branch` | `{ session?, at?, to?, worktree? }`: branch after owner task `at` (default all) into `to` (`409` while busy) |
 | `POST /agents/<id>/compact` | `{ session? }`: queue compaction (`202 { task }`) |
@@ -120,7 +117,7 @@ An agent's `question` stays open until you answer or cancel it: your next messag
 | `whenBusy` | `"steer"` injects into running work instead of queueing; response carries `steered` |
 | `mentions` | `@`-referenced file paths (e.g. `"src/a.ts#20-45"`) |
 | `quotes` | Up to 20 `{ text, source?, reply? }` (≤ 10,000 chars each); `source` is `{ task, part: "prompt" \| "answer" }`, `"letter"`, or `"welcome"`. Allows empty `prompt` |
-| `references` | Up to 10 `{ agent, session, title?, group?, last? }` conversation references (owner only; rejects `~u`, unknown, or self). Grants target- and caller-scoped `read_conversation` access without widening `ask_conversation`. Allows empty `prompt` |
+| `references` | Up to 10 `{ agent, session, title?, last? }` conversation references (owner only; rejects `~u`, unknown, or self). Grants target- and caller-scoped `read_conversation` access without widening `ask_conversation`. Allows empty `prompt` |
 | `attachments` | Up to 10 `{ name, data }` base64 files (≤ 20 MB each), saved under workspace `inbox/` |
 | `via` | `"app"` marks Pine app formatting (adds Run buttons on bash blocks) |
 | `cancelOnDisconnect` | `true` cancels the task if the HTTP client disconnects before completion |

@@ -120,44 +120,44 @@ function leaveWorktree(dir: string, state: WorktreeSeed): void {
 }
 
 /**
- * The conversations of the throwaway pine, by agent: unevenly many, in groups or not, a few pinned.
+ * The conversations of the throwaway pine, by agent: unevenly many, a few pinned.
  * Each is the owner's messages in it; the first is its title, as for a conversation the owner starts
  * in the app. `name` gives one a name of its own instead, as a renamed one has.
  */
 type WorktreeSeed = "dirty" | "ahead" | "gone";
-type Seeded = { said: string[]; group?: string; pinned?: boolean; name?: string; project?: string; worktree?: { branch: string; left: WorktreeSeed } };
+type Seeded = { said: string[]; pinned?: boolean; name?: string; project?: string; worktree?: { branch: string; left: WorktreeSeed } };
 const CONVERSATIONS: Record<string, Seeded[]> = {
 	main: [
 		{ name: "main", said: ["Good morning: what is on today?"] },
 		{ said: ["Plan the week with everyone", "Put the dentist on Thursday"], pinned: true },
 		{ said: ["Weekly summary of what all agents did"] },
-		{ said: ["Set up the Telegram bot for alerts", "Only for things that need me today"], group: "setup" },
-		{ said: ["Connect my Google calendar"], group: "setup" },
-		{ said: ["Add the Mac mini as a model server"], group: "setup" },
-		{ said: ["Give coder the pine repository as its folder"], group: "admin" },
-		{ said: ["Why did scout's schedule not run last night?"], group: "admin" },
+		{ said: ["Set up the Telegram bot for alerts", "Only for things that need me today"] },
+		{ said: ["Connect my Google calendar"] },
+		{ said: ["Add the Mac mini as a model server"] },
+		{ said: ["Give coder the pine repository as its folder"] },
+		{ said: ["Why did scout's schedule not run last night?"] },
 	],
 	coder: [
-		{ said: ["Fix the flaky login test on CI", "It fails on Windows only, look at the timeout"], group: "pine", pinned: true },
-		{ said: ["Review PR #133: undo to any message"], group: "pine" },
+		{ said: ["Fix the flaky login test on CI", "It fails on Windows only, look at the timeout"], pinned: true },
+		{ said: ["Review PR #133: undo to any message"] },
 		{ said: ["Sync the agent skills with the team's"], project: "dotagents" },
 		{ said: ["A lint rule for skills without a description"], project: "dotagents", worktree: { branch: "skill-lint", left: "ahead" } },
-		{ said: ["Why does the side bar draw again on every event?", "Measure it first"], group: "pine" },
-		{ said: ["Build the Swift helpers with Xcode 27"], group: "pine" },
-		{ name: "nightly-bench", said: [], group: "pine" },
-		{ said: ["Move the docs site to Vite 7"], group: "website", project: "pine-site" },
-		{ said: ["The dark mode toggle flickers on load", "Only in Safari"], group: "website", project: "pine-site", worktree: { branch: "dark-mode", left: "dirty" } },
-		{ said: ["Write the changelog page"], group: "website", project: "pine-site", worktree: { branch: "changelog", left: "ahead" } },
-		{ said: ["Try WebGPU for the office view"], group: "experiments", project: "office-view", worktree: { branch: "webgpu", left: "dirty" } },
+		{ said: ["Why does the side bar draw again on every event?", "Measure it first"] },
+		{ said: ["Build the Swift helpers with Xcode 27"] },
+		{ name: "nightly-bench", said: [] },
+		{ said: ["Move the docs site to Vite 7"], project: "pine-site" },
+		{ said: ["The dark mode toggle flickers on load", "Only in Safari"], project: "pine-site", worktree: { branch: "dark-mode", left: "dirty" } },
+		{ said: ["Write the changelog page"], project: "pine-site", worktree: { branch: "changelog", left: "ahead" } },
+		{ said: ["Try WebGPU for the office view"], project: "office-view", worktree: { branch: "webgpu", left: "dirty" } },
 		{ said: ["Draw the office view's desks with instancing"], project: "office-view", worktree: { branch: "instancing", left: "gone" } },
-		{ said: ["Bench llama.cpp slots against Ollama"], group: "experiments" },
+		{ said: ["Bench llama.cpp slots against Ollama"] },
 		{ said: ["Clean up the old branches in dotagents"] },
 		{ said: ["A good name for the --keep flag?"] },
 	],
 	scout: [
 		{ said: ["The best mechanical keyboards under 150 EUR", "Quiet ones, for an open office"] },
-		{ said: ["Flights from Lyon to Lisbon in March"], group: "travel" },
-		{ said: ["Where to stay in Lisbon for a week"], group: "travel" },
+		{ said: ["Flights from Lyon to Lisbon in March"] },
+		{ said: ["Where to stay in Lisbon for a week"] },
 		{ said: ["What changed in Node 24?"] },
 		{ said: ["Summarize the latest react-three-fiber release"] },
 	],
@@ -175,10 +175,10 @@ const CONVERSATIONS: Record<string, Seeded[]> = {
 	finance: [
 		{ said: ["Sort the October expenses into categories"] },
 		{ said: ["How much did subscriptions cost me this year?", "Which ones did I not use?"] },
-		{ said: ["What do I need for the tax return?"], group: "taxes" },
+		{ said: ["What do I need for the tax return?"] },
 	],
 	writer: [
-		{ said: ["Blog post: a year with an agent daemon at home", "Shorter intro, and no jargon"], group: "blog", project: "pine-site" },
+		{ said: ["Blog post: a year with an agent daemon at home", "Shorter intro, and no jargon"], project: "pine-site" },
 		{ said: ["Proofread the docs' first page"], project: "pine-site", worktree: { branch: "proofread", left: "ahead" } },
 		{ said: ["Tighten the opening of the meetup talk"] },
 	],
@@ -199,8 +199,8 @@ const SCHEDULES: Array<{ name: string; task: string; cron?: string; every?: stri
 
 /**
  * Fills the throwaway pine through the control API, as the owner's own hand would in the app: the
- * messages are sent, the conversations grouped and pinned, so that what the page draws is what a
- * real pine holds (session files, titles, groups) and not a mock of it. The scripted model server
+ * messages are sent and conversations pinned, so that what the page draws is what a
+ * real pine holds (session files, titles, pins) and not a mock of it. The scripted model server
  * echoes each message. One conversation stays working for ten minutes (its answer streams slowly),
  * so that a working conversation can be looked at too. Says what it made, for the terminal.
  */
@@ -244,20 +244,13 @@ async function seedThrowaway(daemon: Service, model: { state: { scripts: Record<
 		await call("/agents/legal/prompt", { prompt: "Read the lease before Friday", session: "lease", wait: false });
 		await new Promise((r) => setTimeout(r, 2000));
 		await call("/agents/travel/prompt", { prompt: "Trains to Lyon on Saturday morning", session: "lyon", wait: false });
-		// Groups in the order the side bar should show them, then the conversations into them.
-		const groups = [...new Set(named.filter((c) => c.group).map((c) => `${c.agent}\n${c.group}`))];
-		for (const g of groups) {
-			const [agent, name] = g.split("\n");
-			await call(`/agents/${agent}/groups`, { action: "add", name });
-		}
 		for (const c of named) {
-			if (c.group) await call(`/agents/${c.agent}/group`, { session: c.session, group: c.group });
 			if (c.pinned) await call(`/agents/${c.agent}/pin`, { session: c.session, pinned: true });
 		}
 		for (const w of worktrees) leaveWorktree(w.path, w.state);
 		for (const x of SOURCES) await call("/sources", { ...x, options: "dir" in x.options ? { ...x.options, dir: path.join(projects, x.options.dir) } : x.options }).then(() => call(`/agents/${x.agent}/subscribe`, { source: x.name })).then(() => automations.sources++);
 		for (const x of SCHEDULES) await call("/schedules", x).then(() => automations.schedules++);
-		return `${named.length} conversations of ${Object.keys(CONVERSATIONS).length} agents, ${groups.length} groups, ${PROJECTS.length} repositories with ${worktrees.length} worktrees, ${automations.sources} sources, ${automations.schedules} schedules`;
+		return `${named.length} conversations of ${Object.keys(CONVERSATIONS).length} agents, ${PROJECTS.length} repositories with ${worktrees.length} worktrees, ${automations.sources} sources, ${automations.schedules} schedules`;
 	} catch (e) {
 		// A preview without its conversations is still a preview.
 		return `only in part: ${e instanceof Error ? e.message : e}`;

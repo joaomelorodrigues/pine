@@ -15,7 +15,7 @@ export const Conversation: Story = {
 			{ id: "branch", label: "Branch" },
 			{ id: "pin", label: "Pin" },
 			{ id: "rename", label: "Rename…" },
-			{ id: "move", label: "Move to Group", items: [{ id: "g:work", label: "Work" }, { id: "g:personal", label: "Personal" }] },
+			{ id: "zone", label: "Move to Zone", items: [{ id: "z:work", label: "Work" }, { id: "z:personal", label: "Personal" }] },
 			{ id: "sep", label: "", separator: true },
 			{ id: "remove", label: "Remove…", danger: true },
 		],
@@ -30,7 +30,7 @@ export const LongNames: Story = {
 		onDone: fn(),
 		items: [
 			{ id: "copy", label: `Copy path to ${folder}`, keys: "⌥⌘C" },
-			{ id: "move", label: "Move to Group", items: [{ id: "g:work", label: "Work", checked: false }, { id: "g:archive", label: folder, checked: true }] },
+			{ id: "zone", label: "Move to Zone", items: [{ id: "z:work", label: "Work", checked: false }, { id: "z:archive", label: folder, checked: true }] },
 		],
 	},
 };
@@ -41,7 +41,7 @@ export const Choices: Story = {
 		onDone: fn(),
 		items: [
 			{ id: "new", label: "New conversation with scout" },
-			{ id: "group", label: "New Group…" },
+			{ id: "folder", label: "Open a Folder…" },
 			{ id: "sep0", label: "", separator: true },
 			{ id: "recent", label: "Sort by Last Used", checked: true },
 			{ id: "name", label: "Sort by Name", checked: false },

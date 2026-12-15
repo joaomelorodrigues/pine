@@ -14,7 +14,7 @@ import { sectionTintStyle } from "../section-colors.ts";
 import { baseName, plural, tilde } from "../text.ts";
 import { agentEntries, oneAgent, StartWith } from "./add-menu.tsx";
 import { FolderGitChip, gitTitle } from "./git.tsx";
-import { agentRail, EntryRows, PAIR_ROOM, ROW_ACTION, RowMore, rowSlot, treeRail, WideSlot } from "./rows.tsx";
+import { agentRail, EntryRows, PAIR_ROOM, ROW_ACTION, RowMore, rowSlot, treeRail, useSidebarLayout, WideSlot } from "./rows.tsx";
 import { FoldLine, LensSection } from "./section.tsx";
 
 /**
@@ -24,8 +24,9 @@ import { FoldLine, LensSection } from "./section.tsx";
  * conversation in it — with an "As worktree" option for git repositories — and More). Its right click and More are
  * the folder's menu.
  */
-export function ProjectLine({ project, sectionKey, agent, group, children }: { project: Project; sectionKey?: string; agent?: string; group?: string; children?: ReactNode }) {
+export function ProjectLine({ project, sectionKey, agent, children }: { project: Project; sectionKey?: string; agent?: string; children?: ReactNode }) {
 	const s = store;
+	const layout = useSidebarLayout();
 	const wide = useContext(WideSlot);
 	const pinKey = projectKey(project.folder);
 	const key = sectionKey ?? pinKey;
@@ -49,9 +50,9 @@ export function ProjectLine({ project, sectionKey, agent, group, children }: { p
 		: `${PAIR_ROOM} @[190px]/row:group-has-data-[sidebar=menu-action]/menu-item:pr-10`;
 	const [coloring, setColoring] = useState(false);
 	const color = s.sectionColor(pinKey);
-	const fresh = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: false, ...(group ? { group } : {}) });
-	const inWorktree = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: true, ...(group ? { group } : {}) });
-	const start = (who: string) => s.openDraft({ agent: who, folder: project.folder, ...(group ? { group } : {}) });
+	const fresh = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: false });
+	const inWorktree = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: true });
+	const start = (who: string) => s.openDraft({ agent: who, folder: project.folder });
 	const menu = async (where?: { x: number; y: number }) => {
 		const who = agent ?? oneAgent()?.id;
 		const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
@@ -135,7 +136,7 @@ export function ProjectLine({ project, sectionKey, agent, group, children }: { p
 					</StartWith>
 				</SidebarMenuItem>
 			</SidebarMenu>
-			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col", wide ? agentRail(s.sidebarLayout, false, false, Boolean(children)) : treeRail(s.sidebarLayout, false, Boolean(children)))}>
+			<CollapsibleContent data-rail={layout !== "flush" || undefined} className={cn("flex flex-col", wide ? agentRail(layout, false, false, Boolean(children)) : treeRail(layout, false, Boolean(children)))}>
 				{children ?? (project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} /> : null)}
 			</CollapsibleContent>
 		</Collapsible>

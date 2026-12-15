@@ -130,7 +130,7 @@ Other agents direct the owner to the main agent for these:
 | `add_decision_model`, `remove_decision_model` | Configure typed-question decision models for routes | [events.md](references/events.md) |
 | `extensions`, `add_extension`, `update_extension`, `remove_extension` | Install, update, or remove pi extensions/packages (npm, git, or workspace path) | [extensions.md](references/extensions.md) |
 | `add_source_type`, `remove_source_type` | Add or remove custom event source types | [sources.md](references/sources.md) |
-| `set_conversation`, `remove_conversation`, `rename_group`, `remove_group` | Pin, open/close tabs, rename, group, or delete any agent's conversations | [agents.md](references/agents.md) |
+| `set_conversation`, `remove_conversation` | Pin, open/close tabs, rename, or delete any agent's conversations | [agents.md](references/agents.md) |
 | `storage`, `workspace_files`, `clean_workspace` | Check disk usage and tidy an agent's workspace together with that agent | [cleanup.md](references/cleanup.md) |
 
 ## The shortest working setup

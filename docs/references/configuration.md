@@ -119,7 +119,8 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 
 | Key | Default | Meaning |
 |---|---|---|
-| `cleanup.conversationDays` | `7` | Days before deleting inactive conversations (excludes main, pinned, grouped, open-tab, subscribed, scheduled). `0` = forever. |
+| `cleanup.conversationDays` | `7` | Days before deleting inactive conversations (excludes main, pinned, zoned, open-tab, subscribed, scheduled). `0` = forever. |
+| `cleanup.archiveDays` | `7` | Days before deleting conversations in the Archive zone. `0` = forever. |
 | `cleanup.runDays` | `7` | Days to keep finished sub-agent and delegated run logs (`sessions/_tasks/`). `0` = keep with conversation. |
 | `cleanup.scratchDays` | `7` | Days before deleting untouched files in sandbox `tmp/`. `0` = forever. |
 | `cleanup.cacheMb` | `1024` | Max MB for an agent's private home caches (npm, pip, browser); oldest evicted first. `0` = unlimited. |

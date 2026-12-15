@@ -38,8 +38,8 @@ function Box({ draft = "", files = false, images = false, quotes = false, refere
 	}
 	if (references)
 		tab.references.push(
-			{ agent: "dev", session: "image-only-message", title: "image-only-message", group: "Pine" },
-			{ agent: "dev", session: "stripe-checkout", title: "Stripe checkout", group: "covrflow" },
+			{ agent: "dev", session: "image-only-message", title: "image-only-message" },
+			{ agent: "dev", session: "stripe-checkout", title: "Stripe checkout" },
 		);
 	if (stashed)
 		tab.stashes.push(

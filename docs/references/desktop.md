@@ -137,10 +137,10 @@ filters persist per window separately for All agents and each single agent):
 - **Agent picker**: Selects All agents, a single agent, or a subset (`⌘`-click / checkbox / `⌘↩`
   toggles without closing), with inline search and **New agent…**.
 - **Color menus & row actions**: Hovering or focusing a section row shows `+` (opens a lazy draft
-  for that agent, group, or folder) and `⋯`. Right-click or `⋯` on an **agent** offers New
-  Conversation, Open a Folder…, New Group…, Rename…, **Avatar…** (avatar color & 1–2 char initials),
-  **Mute / Turn On Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New Worktree, Rename…,
-  **Color…** (tints the folder section), Pin/Unpin.
+  for that agent or folder) and `⋯`. Right-click or `⋯` on an **agent** offers New Conversation,
+  Open a Folder…, Rename…, **Avatar…** (avatar color & 1–2 char initials), **Mute / Turn On
+  Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New
+  Worktree, Rename…, **Color…** (tints the folder section), Pin/Unpin.
 - **Rename in place**: Double-click a conversation row to edit its name where it stands; `Enter`
   or clicking away confirms, `Esc` keeps the old name.
 - **Active sub-agents**: Running sub-tasks (sub-agents and one-off delegated runs) nest directly
@@ -154,14 +154,20 @@ filters persist per window separately for All agents and each single agent):
 - **Status marks**: `!` (needs approval/question), pulsing dot (working), queued badge (waiting for
   a free model slot, showing spot in line and busy slots), red cross (failed since last viewed), dot
   (new unread answer). Folded sections bubble up inner marks.
-- **Multi-select & drag-and-drop**: `⌘`-click toggles and `⇧`-click selects ranges for batch
-  Worktree actions, Pin, Move to Zone, Move to Group, Move to Agent, or Remove. Drag conversations,
-  selections, or groups onto groups, agents (confirms transfer), Pinned, any custom zone, or the
-  ephemeral `+ New zone` slot (creates an auto-named zone immediately, renameable inline on
-  double-click or from its menu). Custom zones are cross-agent, mutually exclusive with Pinned,
-  default to **Only Show Here** (configurable in each zone's menu, including Pinned), can be
-  reordered by dragging their headers (including Pinned), support optional section colors, and keep
-  conversations intact when removed.
+- **Multi-select, drag-and-drop & zones**: `⌘`-click toggles and `⇧`-click selects ranges for batch
+  Worktree actions, Pin, Move to Zone, Move to Agent, or Remove. Drag conversations or selections
+  onto agents (confirms transfer, or unzones/unarchives the agent's own threads), Pinned, Archive
+  (shown in soft red as `Drop here to archive` while dragging, then kept subdued gray with a red X
+  icon and auto-cleaned after `cleanup.archiveDays`), any custom zone, or the ephemeral `+ New zone`
+  slot (creates an auto-named zone immediately, renameable inline on double-click or from its menu).
+  Zones default to a flat, flush list (**Group by: None**, **Layout: Flush**) and adhere to sidebar
+  search. Open any zone's `⋯` menu (or right-click its header) for per-zone **Group by**, **Sort
+  by**, **Show**, **Layout**, and **Global defaults** (checking **Global defaults** greys out those
+  four options and mirrors the sidebar's global view, rails, and alignment). Custom
+  zones are cross-agent, mutually exclusive with Pinned and Archive, default to **Only Show Here**
+  (configurable in each zone's menu, including Pinned), support optional section colors, and keep
+  conversations intact when removed. Reorder zones (including Pinned and Archive) by dragging their
+  headers or pressing `Alt+↑`/`Alt+↓`.
 
 ### Tabs, windows, and responsive layout
 
@@ -183,7 +189,7 @@ filters persist per window separately for All agents and each single agent):
 
 ### Header, scrolling, and transcript
 
-- **Breadcrumb header**: Displays a clickable path (`group › parent branch › title`), bookmark
+- **Breadcrumb header**: Displays a clickable path (`parent branch › title`), bookmark
   count, and context usage. Where a conversation works (folder, branch, and worktree actions) lives
   in the permanent footer bar below the composer.
 - **First-prompt hover card**: Hovering or focusing the conversation title opens a HoverCard with

@@ -964,7 +964,7 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	}
 }
 
-/* Colored sidebar collapsibles (folders, conversation groups, agent sections): no box, border, or
+/* Colored sidebar collapsibles (folders, zones, agent sections): no box, border, or
    extra padding, so colored and uncolored sections stay flush on the same grid. The color tints the
    existing structure — header icon, label, tree rail (`--sidebar-border`), and a quiet wash on
    hovered/active rows (`--sidebar-accent`) — while keeping semantic running/status colors intact.
@@ -987,7 +987,7 @@ button.group\/tile:enabled:active > [data-slot="card"],
 [data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > [data-slot="row-slot"] > svg,
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg,
 [data-slot="pinned-zone"][data-section-tinted] :is([data-slot="pinned-label"], [data-slot="zone-label"]),
-[data-slot="pinned-zone"][data-section-tinted] [data-slot="sidebar-group-label"] > [data-slot="row-slot"] > svg:not(.text-warn) {
+[data-slot="pinned-zone"][data-section-tinted] [data-slot="sidebar-group-label"] > [data-slot="row-slot"] > svg:not(.text-warn):not([data-slot="archive-icon"]) {
 	color: var(--section-ink);
 }
 
@@ -1194,6 +1194,25 @@ html[data-translucent="true"] [data-slot="pinned-zone"][data-section-tinted] {
 }
 html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"][data-drop] {
 	background-color: color-mix(in srgb, var(--foreground) 8%, var(--sunk));
+}
+
+/* Ephemeral "Drop here to archive" slot during conversation drags: soft theme red surface. */
+[data-slot="archive-drop"] {
+	color: var(--danger-ink);
+	background-color: color-mix(in srgb, var(--destructive) 10%, var(--muted));
+}
+[data-slot="archive-drop"][data-drop] {
+	background-color: color-mix(in srgb, var(--destructive) 18%, var(--muted));
+	box-shadow: inset 0 0 0 2px var(--destructive);
+}
+
+/* Populated Archive zone: calm subdued gray well with a red X icon; red drop target highlight on drag-over. */
+[data-slot="pinned-zone"][data-zone-kind="archive"] [data-slot="archive-icon"] {
+	color: var(--danger-ink);
+}
+[data-slot="pinned-zone"][data-zone-kind="archive"][data-drop] {
+	background-color: color-mix(in srgb, var(--destructive) 14%, var(--sunk));
+	box-shadow: inset 0 0 0 2px var(--destructive);
 }
 
 /* Sticky last owner message: GPU-only `opacity` dock cross-fade driven by

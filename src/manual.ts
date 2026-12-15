@@ -77,7 +77,7 @@ const SYNONYMS: string[][] = [
 	// Thread-to-thread communication: what somebody asks who has not read "ask_conversation" or "start_conversation".
 	["ask_conversation", "start_conversation", "communicate", "collaborate", "coordinate", "sync"],
 	["quote", "quotes", "quoting", "quoted", "cite", "excerpt", "passage", "sentence", "selection", "select", "selected", "highlight"],
-	["group", "groups", "folders", "organise", "organize", "categorise", "categorize", "categories", "sort", "tidy", "order", "arrange"],
+	["zone", "zones", "archive", "archived", "pin", "pinned", "folders", "organise", "organize", "categorise", "categorize", "categories", "sort", "tidy", "order", "arrange"],
 	["theme", "colour", "color", "colorscheme", "appearance", "skin", "dark", "light"],
 	// An agent's `scroll`: what somebody says who saw the conversation move when they sent a message.
 	["scroll", "scrolls", "scrolling", "scrolled", "jump", "jumps", "jumping", "glide", "glides"],

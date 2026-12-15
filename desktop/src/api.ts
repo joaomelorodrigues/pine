@@ -266,10 +266,10 @@ export interface Conversation {
 	branch?: { from: string; at?: number };
 	/** The worktree it works in: a checkout of its own of its folder's repository, on a branch pine/<name>. */
 	worktree?: { branch: string; base: string; path: string; repo: string };
-	/** The group of the agent's conversations it is in. A branch is in its original's. */
-	group?: string;
 	/** The custom sidebar zone this conversation belongs to, if any. */
 	zone?: string;
+	/** Epoch ms when this conversation was placed in the Archive zone, if archived. */
+	archived?: number;
 }
 
 /** A cross-agent sidebar zone generalizing Pinned. */
@@ -278,23 +278,6 @@ export interface Zone {
 	name: string;
 	onlyHere: boolean;
 	members: string[];
-}
-
-/** An agent's groups of conversations, empty ones too, and how its list is sorted. */
-export interface GroupList {
-	order: "recent" | "name";
-	groups: Array<{ name: string; conversations: number }>;
-}
-
-/** What removing a group took with it: its conversations (the main one stays) and what was set up for them. */
-export interface GroupRemoved {
-	group: string;
-	removed: string[];
-	kept: string[];
-	unsubscribed: string[];
-	sources: string[];
-	servers: string[];
-	worktrees: string[];
 }
 
 /** A conversation's worktree and where it stands against what it was made from. */
@@ -401,7 +384,6 @@ export interface Approval {
 	root?: number;
 	/** Owning conversation provenance resolved by the daemon. */
 	session?: string;
-	group?: string;
 	folder?: string;
 	branch?: string;
 	title?: string;
@@ -631,9 +613,9 @@ export interface AgentDetail {
 	read: string[];
 	write: string[];
 	/** What pine removes by itself that this agent sets differently, and the folders of its workspace swept by age. */
-	cleanup?: { conversationDays?: number; ephemeralDays?: number; runDays?: number; scratchDays?: number; cacheMb?: number; trashDays?: number; idleDays?: number; receivedDays?: number; designDays?: number; tidy?: Tidy; folders: Record<string, number>; protect?: string[] };
+	cleanup?: { conversationDays?: number; archiveDays?: number; ephemeralDays?: number; runDays?: number; scratchDays?: number; cacheMb?: number; trashDays?: number; idleDays?: number; receivedDays?: number; designDays?: number; tidy?: Tidy; folders: Record<string, number>; protect?: string[] };
 	/** The settings for all agents, which hold where it sets nothing. */
-	defaultCleanup?: { conversationDays: number; ephemeralDays: number; runDays: number; scratchDays: number; cacheMb: number; trashDays: number; idleDays: number; receivedDays: number; designDays: number; tidy: Tidy };
+	defaultCleanup?: { conversationDays: number; archiveDays: number; ephemeralDays: number; runDays: number; scratchDays: number; cacheMb: number; trashDays: number; idleDays: number; receivedDays: number; designDays: number; tidy: Tidy };
 	holdings: { conversations: string[]; sources: string[]; servers: string[]; schedules: string[]; skills: string[]; designs?: string[]; routes: string[]; files: number; outside: boolean };
 	files: { instructions?: string; soul?: string; tooling?: string; memory?: string; rules?: string };
 }
@@ -1096,15 +1078,23 @@ export const api = {
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
 	pinSession: (agent: string, session: string, pinned: boolean) => post<{ pinned: boolean }>(`${a(agent)}/pin`, { session, pinned }),
 	// Cross-agent sidebar zones. A pine older than zones has none: an empty list.
-	zones: () => get<{ zones: Zone[]; pinnedAt: number }>("/zones").catch(() => ({ zones: [] as Zone[], pinnedAt: 0 })),
+	zones: () =>
+		get<{ zones: Zone[]; pinnedAt: number; order?: string[]; archived?: Record<string, number> }>("/zones").catch(() => ({
+			zones: [] as Zone[],
+			pinnedAt: 0,
+			order: undefined as string[] | undefined,
+			archived: {} as Record<string, number>,
+		})),
 	addZone: (opts?: { name?: string; onlyHere?: boolean; items?: Array<{ agent: string; session: string }> }) =>
-		post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "add", ...(opts ?? {}) }),
+		post<{ zone: Zone; zones: Zone[]; order?: string[]; archived?: Record<string, number> }>("/zones", { action: "add", ...(opts ?? {}) }),
 	renameZone: (id: string, to: string) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "rename", id, to }),
 	setZoneOnlyHere: (id: string, onlyHere: boolean) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "only-here", id, onlyHere }),
-	moveZone: (id: string, to: number) => post<{ zones: Zone[]; pinnedAt: number }>("/zones", { action: "move", id, to }),
-	removeZone: (id: string) => post<{ removed: boolean; zones: Zone[]; pinnedAt: number }>("/zones", { action: "remove", id }),
+	moveZone: (id: string, to: number) => post<{ zones: Zone[]; pinnedAt: number; order?: string[] }>("/zones", { action: "move", id, to }),
+	removeZone: (id: string) => post<{ removed: boolean; zones: Zone[]; pinnedAt: number; order?: string[] }>("/zones", { action: "remove", id }),
 	setZone: (items: Array<{ agent: string; session: string }>, zone: string | null) =>
-		post<{ zones: Zone[] }>("/zones", { action: "set", items, zone }),
+		post<{ zones: Zone[]; archived?: Record<string, number> }>("/zones", { action: "set", items, zone }),
+	archiveSessions: (items: Array<{ agent: string; session: string }>, archived: boolean) =>
+		post<{ archived: Record<string, number>; zones: Zone[] }>("/zones", { action: "archive", items, archived }),
 	bookmarks: async (agent: string, session: string): Promise<Bookmark[]> => {
 		try {
 			return await get<Bookmark[]>(`${a(agent)}/bookmarks${s(session)}`);
@@ -1115,12 +1105,6 @@ export const api = {
 	},
 	addBookmark: (agent: string, session: string, mark: NewBookmark) => post<Bookmark>(`${a(agent)}/bookmarks`, { session, action: "add", ...mark }),
 	removeBookmark: (agent: string, session: string, id: string) => post<{ removed: boolean }>(`${a(agent)}/bookmarks`, { session, action: "remove", id }),
-	// Groups of an agent's conversations. A pine older than groups has none: an empty list.
-	groups: (agent: string) => get<GroupList>(`${a(agent)}/groups`).catch((): GroupList => ({ order: "recent", groups: [] })),
-	setGroup: (agent: string, session: string, group: string | null) => post<{ session: string; group?: string; moved: string[] }>(`${a(agent)}/group`, { session, group }),
-	addGroup: (agent: string, name: string) => post<{ group: string }>(`${a(agent)}/groups`, { action: "add", name }),
-	renameGroup: (agent: string, name: string, to: string) => post<{ group: string }>(`${a(agent)}/groups`, { action: "rename", name, to }),
-	removeGroup: (agent: string, name: string) => post<GroupRemoved>(`${a(agent)}/groups`, { action: "remove", name }),
 	/** Hands a conversation to another agent: a copy for that agent, and the original removed. Not an agent's own one. */
 	moveSession: (agent: string, session: string, to: string) => post<{ agent: string; session: string; tasks: number; outside?: string; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/move`, { session, to }),
 	closeSession: (agent: string, session: string) => post<{ unsubscribed: string[] }>(`${a(agent)}/close`, { session }),
@@ -1589,6 +1573,7 @@ export interface DirectPeerChatSummary {
 	count: number;
 	pinned?: boolean;
 	zone?: string;
+	archived?: number;
 }
 
 /** Addresses of pictures, videos and sounds the daemon serves. The main process adds the token. */

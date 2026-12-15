@@ -8,7 +8,8 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 
 | Category | Path / scope | Removal rule | Setting |
 |---|---|---|---|
-| Idle conversations | `agents/<id>/sessions/` | Days without a message. Never removes `main`, pinned, grouped, open-tab, subscribed, scheduled, route-named, or goal/swarm conversations | `cleanup.conversationDays` |
+| Idle conversations | `agents/<id>/sessions/` | Days without a message. Never removes `main`, pinned, zoned, open-tab, subscribed, scheduled, route-named, or goal/swarm conversations | `cleanup.conversationDays` |
+| Archived conversations | `agents/<id>/sessions/`, `data/peers/chats/` | Days after placing a conversation in the Archive zone before permanent removal (`0`: keep forever) | `cleanup.archiveDays` |
 | Ephemeral sessions | `data/pine.db`, `agents/<id>/sessions/_tasks/` -> `trash/<agent>/sessions/` | Days after finishing before moving standalone `_t...` runs (from `fresh: true` subscriptions, `session: "new"` schedules/routes, etc.) to Pine's trash, where they wait for `trashDays` before permanent deletion | `cleanup.ephemeralDays` |
 | Sub-agent & delegate logs | `agents/<id>/sessions/_tasks/` | Days after completion (or with parent conversation); final answer stays in thread | `cleanup.runDays` |
 | Agent temp files | `sandbox/<id>/tmp/` (`$TMPDIR`) | Days since last write; active background-command outputs stay | `cleanup.scratchDays` |
@@ -32,6 +33,7 @@ Numeric values are whole days or megabytes. `0` means **never** (except `trashDa
 | Key | Default | Scope | Meaning |
 |---|---|---|---|
 | `cleanup.conversationDays` | `7` | Global + agent | Days inactive before removing eligible conversations (legacy alias: `limits.conversationDays`). |
+| `cleanup.archiveDays` | `7` | Global + agent | Days conversations stay in the Archive zone before automatic deletion (`0`: keep forever). |
 | `cleanup.ephemeralDays` | `1` | Global + agent | Days after finishing before moving standalone ephemeral (`_t...`) sessions to Pine's trash, where they wait for `cleanup.trashDays` before permanent deletion (`0`: keep until `cleanup.eventDays`). |
 | `cleanup.runDays` | `7` | Global + agent | Days to keep sub-agent/delegated step logs after completion. |
 | `cleanup.scratchDays` | `7` | Global + agent | Days before deleting temp files in `sandbox/<id>/tmp`. |
@@ -158,7 +160,7 @@ Renaming an agent moves its trash folder and metadata; removing an agent deletes
 
 | Symptom | Fix |
 |---|---|
-| Conversation vanished | Exceeded `cleanup.conversationDays`. Pin/group important threads or raise the limit. |
+| Conversation vanished | Exceeded `cleanup.conversationDays` (or `cleanup.archiveDays` in Archive). Pin or place important threads in a custom zone, or raise the limit. |
 | Packages re-download repeatedly | Agent caches exceed `cleanup.cacheMb`; raise it for that agent. |
 | Needed workspace file was trashed | Restore via **Settings > Storage > Trash > Put back** (marks `keep` automatically). If moved manually from `~/.pine/trash/<agent>/`, call `release_files` with `keep` or note it in `MEMORY.md`. |
 | Nothing gets tidied from a workspace | Agent has not released files, or `cleanup.tidy` is `ask`/`off`. Ask main agent to run a review to see why each file stayed. |

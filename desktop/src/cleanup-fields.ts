@@ -3,7 +3,7 @@
 // draws with it and `test/cleanup-fields.test.ts` checks it.
 import type { AgentDetail, Tidy } from "./api.ts";
 
-export type CleanupKey = "conversationDays" | "ephemeralDays" | "runDays" | "scratchDays" | "cacheMb" | "trashDays" | "idleDays" | "receivedDays" | "designDays";
+export type CleanupKey = "conversationDays" | "archiveDays" | "ephemeralDays" | "runDays" | "scratchDays" | "cacheMb" | "trashDays" | "idleDays" | "receivedDays" | "designDays";
 
 /** How a workspace is tidied, as the page offers it. */
 export const TIDY: Array<{ value: Tidy; label: string; about: string }> = [
@@ -14,7 +14,8 @@ export const TIDY: Array<{ value: Tidy; label: string; about: string }> = [
 
 /** An agent's own numbers, in the order the page lists them. `zero` says what 0 does. */
 export const CLEANUP_FIELDS: Array<{ key: CleanupKey; label: string; about: string; zero: string }> = [
-	{ key: "conversationDays", label: "Delete unused conversations after (days)", about: "Counts from the last message in a conversation. Your main conversation, open tabs, and any conversations that are pinned, in a group, on a schedule, or watching a source are always kept.", zero: "Set to 0 to keep them forever." },
+	{ key: "conversationDays", label: "Delete unused conversations after (days)", about: "Counts from the last message in a conversation. Your main conversation, open tabs, and any conversations that are pinned, in a zone, on a schedule, or watching a source are always kept.", zero: "Set to 0 to keep them forever." },
+	{ key: "archiveDays", label: "Delete archived conversations after (days)", about: "Deletes conversations placed in the Archive zone after this many days.", zero: "Set to 0 to keep archived conversations forever." },
 	{ key: "ephemeralDays", label: "Trash ephemeral sessions after (days)", about: "Moves finished ephemeral sessions (_t... runs from fresh event subscriptions, schedules, or routes) into Pine's trash after this many days. They stay in trash until Empty trash after expires.", zero: "Set to 0 to leave them until the event log expires." },
 	{ key: "runDays", label: "Keep sub-agent history for (days)", about: "How long to keep the step-by-step logs of helper tasks (sub-agents and handed-off work). Their final answers always stay in the conversation.", zero: "Set to 0 to keep these logs as long as the conversation exists." },
 	{ key: "scratchDays", label: "Delete temp files after (days)", about: "Deletes files in the agent's temporary folder this many days after they were last changed. Output from a background command that's still running is never deleted.", zero: "Set to 0 to keep temp files forever." },
@@ -26,7 +27,7 @@ export const CLEANUP_FIELDS: Array<{ key: CleanupKey; label: string; about: stri
 ];
 
 /** The most each takes, as pine checks it. */
-const MOST: Record<CleanupKey, number> = { conversationDays: 3650, ephemeralDays: 3650, runDays: 3650, scratchDays: 3650, cacheMb: 1_000_000, trashDays: 365, idleDays: 3650, receivedDays: 3650, designDays: 3650 };
+const MOST: Record<CleanupKey, number> = { conversationDays: 3650, archiveDays: 3650, ephemeralDays: 3650, runDays: 3650, scratchDays: 3650, cacheMb: 1_000_000, trashDays: 365, idleDays: 3650, receivedDays: 3650, designDays: 3650 };
 
 export type Cleanup = NonNullable<AgentDetail["cleanup"]>;
 

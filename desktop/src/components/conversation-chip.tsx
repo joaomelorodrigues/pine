@@ -14,8 +14,6 @@ export interface ConversationChipProps {
 	reference: SentReference;
 	/** Resolved live title when known (falls back to `reference.title` or `reference.session`). */
 	title?: string;
-	/** Resolved live group when known (falls back to `reference.group`). */
-	group?: string;
 	/** Resolved live last-activity timestamp when known (falls back to `reference.last`). */
 	last?: number;
 	/** Cached or live conversation preview data for the unified `<ConversationPreview />`. */
@@ -38,12 +36,11 @@ export interface ConversationChipProps {
 /**
  * A referenced Pine conversation chip composed from stock shadcn `Attachment` + `HoverCard` + unified
  * `<ConversationPreview />`. Shows a subtle sky (`--info`) conversation icon, truncated title,
- * `<agent> · <group>` metadata, an optional remove button in the composer, and a lazy hover preview card.
+ * agent metadata, an optional remove button in the composer, and a lazy hover preview card.
  */
 export function ConversationChip({
 	reference,
 	title,
-	group,
 	last,
 	preview,
 	attention,
@@ -56,10 +53,9 @@ export function ConversationChip({
 }: ConversationChipProps) {
 	const canHover = useCanHover();
 	const label = title?.trim() || reference.title?.trim() || reference.session;
-	const resolvedGroup = group?.trim() || reference.group?.trim();
-	const meta = resolvedGroup ? `${reference.agent} · ${resolvedGroup}` : reference.agent;
+	const meta = reference.agent;
 	const activityAt = preview?.last ?? last ?? reference.last;
-	const metaLine = [reference.agent, resolvedGroup, activityAt ? `Last message ${ago(activityAt)}` : undefined].filter(Boolean).join(" · ");
+	const metaLine = [reference.agent, activityAt ? `Last message ${ago(activityAt)}` : undefined].filter(Boolean).join(" · ");
 
 	const trigger = (
 		<AttachmentTrigger

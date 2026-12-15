@@ -989,7 +989,6 @@ export interface ApprovalRequest {
 	root?: number;
 	/** Provenance resolved by the daemon from the owning conversation (so multi-agent UIs can show and group requests). */
 	session?: string;
-	group?: string;
 	folder?: string;
 	branch?: string;
 	title?: string;
@@ -1039,7 +1038,7 @@ export interface ApprovalDecision {
 }
 
 /** Provenance fields attached to an approval request from its owning conversation. */
-export type ApprovalContext = Partial<Pick<ApprovalRequest, "session" | "group" | "folder" | "branch" | "title">>;
+export type ApprovalContext = Partial<Pick<ApprovalRequest, "session" | "folder" | "branch" | "title">>;
 
 /** Human-in-the-loop gate. Requests are events; anything that can reach the owner may answer them. */
 export class Approvals {
@@ -1055,7 +1054,7 @@ export class Approvals {
 		this.timeoutMs = timeoutMs;
 	}
 
-	/** Supplies conversation provenance (session, group, folder, branch, title) for every incoming request. */
+	/** Supplies conversation provenance (session, folder, branch, title) for every incoming request. */
 	setContext(fn: (req: ApprovalRequest) => ApprovalContext | undefined): void {
 		this.contextFor = fn;
 	}
@@ -1072,7 +1071,6 @@ export class Approvals {
 		const ctx = this.contextFor?.(req);
 		if (ctx) {
 			if (ctx.session && !req.session) req.session = ctx.session;
-			if (ctx.group && !req.group) req.group = ctx.group;
 			if (ctx.folder && !req.folder) req.folder = ctx.folder;
 			if (ctx.branch && !req.branch) req.branch = ctx.branch;
 			if (ctx.title && !req.title) req.title = ctx.title;
