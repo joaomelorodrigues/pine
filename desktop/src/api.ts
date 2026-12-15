@@ -1092,7 +1092,7 @@ export const api = {
 	post,
 	agents: () => get<AgentInfo[]>("/agents"),
 	status: () => get<Status>("/status"),
-	models: (opts?: { all?: boolean }) => get<string[]>(opts?.all ? "/models?all=1" : "/models"),
+	models: (opts?: { all?: boolean }, peer?: string) => get<string[]>(`${peerRoot(peer)}/models${opts?.all ? "?all=1" : ""}`),
 	sessions: (agent: string) => get<Conversation[]>(`${a(agent)}/sessions?ephemeral=1`),
 	removeSession: (agent: string, session: string) => post<{ removed: boolean; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/remove`, { session }),
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
@@ -1434,7 +1434,7 @@ export const api = {
 	/** How many runs a model takes at a time: a number, or `null` for pine's own limit. */
 	limitModel: (name: string, model: string, limit: number | null) => post<{ name: string; model: string; limit?: number; runs: number }>("/models/servers/limit", { name, model, limit }),
 	removeModelServer: (name: string) => post<{ removed: boolean }>("/models/servers/remove", { name }),
-	providers: () => get<Provider[]>("/models/providers"),
+	providers: (peer?: string) => get<Provider[]>(`${peerRoot(peer)}/models/providers`),
 	setProviderHidden: (provider: string, hidden: boolean) => post<{ provider: string; hidden: boolean; providers: string[] }>("/models/providers/hidden", { provider, hidden }),
 	/** The programs of the Agent Client Protocol that are installed. */
 	acp: () => get<AcpPrograms>("/acp"),
@@ -1472,8 +1472,8 @@ export const api = {
 	peersCancelNearby: (peerId: string) => post<{ cancelled: boolean }>("/peers/nearby/cancel", { peerId }),
 	peersAnswerNearby: (id: string, allow: boolean, opts?: { name?: string; trust?: PeerTrust; agents?: string[] }) => post<{ ok: boolean; peer?: PeerSummary; pausedUntil?: number }>("/peers/nearby/answer", { id, allow, ...opts }),
 	peersChats: () => get<{ chats: DirectPeerChatSummary[] }>("/peers/chats"),
-	peersChat: (peer: string, agent: string, session: string) => get<{ meta?: { peer: string; agent: string; session: string; title: string; remoteSession?: string }; messages: DirectPeerMessage[]; running?: boolean; startedAt?: number }>(`/peers/chat?peer=${e(peer)}&agent=${e(agent)}&session=${e(session)}`),
-	peersSendChat: (body: { peer: string; agent: string; session?: string; text: string; title?: string; attachments?: Array<{ name: string; data: string }>; wait?: boolean }) => post<{ session?: string; user: DirectPeerMessage; status?: "running"; reply?: DirectPeerMessage; files?: Array<{ name: string; size: number }> }>("/peers/chat", body),
+	peersChat: (peer: string, agent: string, session: string) => get<{ meta?: { peer: string; agent: string; session: string; title: string; remoteSession?: string; model?: string; thinking?: string; mode?: string }; messages: DirectPeerMessage[]; running?: boolean; startedAt?: number }>(`/peers/chat?peer=${e(peer)}&agent=${e(agent)}&session=${e(session)}`),
+	peersSendChat: (body: { peer: string; agent: string; session?: string; text: string; title?: string; attachments?: Array<{ name: string; data: string }>; wait?: boolean; model?: string; thinking?: string; mode?: string }) => post<{ session?: string; user: DirectPeerMessage; status?: "running"; reply?: DirectPeerMessage; files?: Array<{ name: string; size: number }> }>("/peers/chat", body),
 	peersCancelChat: (peer: string, agent: string, session: string) => post<{ cancelled: boolean }>("/peers/chat/cancel", { peer, agent, session }),
 	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),
 };

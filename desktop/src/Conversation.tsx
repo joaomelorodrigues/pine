@@ -1368,7 +1368,7 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 			</EmptyHeader>
 			<EmptyContent className="max-w-2xl">
 				<div className="flex w-full min-w-0 flex-wrap justify-center gap-1.5">
-					{info ? <AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={peer ? undefined : { model: () => void store.pickModel(tab), reasoning: () => void store.pickReasoning(tab), mode: () => void store.pickMode(tab) }} /> : null}
+					{info ? <AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={{ model: () => void store.pickModel(tab), reasoning: () => void store.pickReasoning(tab), mode: () => void store.pickMode(tab) }} /> : null}
 					{peer ? (
 						<Badge variant="outline">
 							<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-add" : "bg-muted-foreground/50")} />

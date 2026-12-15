@@ -57,6 +57,9 @@ export interface DelegateRequest {
 	task: string;
 	thread?: string;
 	files?: WireFile[];
+	model?: string;
+	thinking?: string;
+	mode?: string;
 }
 
 export interface DelegateResponse {
@@ -576,6 +579,9 @@ export interface CheckedIncomingDelegate {
 	trust: PeerTrust;
 	files: HandedFile[];
 	usage: { used: number; limit: number };
+	model?: string;
+	thinking?: string;
+	mode?: string;
 }
 
 /**
@@ -617,7 +623,20 @@ export function enforceIncomingDelegate(
 
 	// Never read `req.trust` or any privilege field from the remote payload.
 	const trust: PeerTrust = peer.trust === "owner" ? "owner" : "untrusted";
-	return { agent, task, thread, trust, files, usage: { used: quota.used, limit: quota.limit } };
+	const model = trust === "owner" && typeof req.model === "string" && req.model.trim() ? req.model.trim() : undefined;
+	const thinking = trust === "owner" && typeof req.thinking === "string" && req.thinking.trim() ? req.thinking.trim() : undefined;
+	const mode = trust === "owner" && typeof req.mode === "string" && req.mode.trim() ? req.mode.trim() : undefined;
+	return {
+		agent,
+		task,
+		thread,
+		trust,
+		files,
+		usage: { used: quota.used, limit: quota.limit },
+		...(model ? { model } : {}),
+		...(thinking ? { thinking } : {}),
+		...(mode ? { mode } : {}),
+	};
 }
 
 /** Control API HTTP request tunneled over an owner-trusted PeerChannel (no bearer token on wire). */

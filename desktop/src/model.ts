@@ -2970,14 +2970,36 @@ export class Store extends Model {
 
 	private async loadPeerFolder(tab: Tab): Promise<void> {
 		if (tab.kind !== "peer-chat") return;
-		const info = await api.folder(tab.agent, tab.viewSession).catch(() => undefined);
-		if (!info || !this.tabs.includes(tab)) return;
-		const changed = tab.folder !== info.folder || tab.workspace !== info.workspace;
-		tab.folder = info.folder;
-		tab.workspace = info.workspace;
-		if (changed) {
+		const session = tab.viewSession;
+		const [info, modelRes, thinkingRes, modeRes] = await Promise.all([
+			api.folder(tab.agent, session).catch(() => undefined),
+			tab.peerRemoteSession ? api.sessionModel(tab.agent, tab.peerRemoteSession).catch(() => undefined) : Promise.resolve(undefined),
+			tab.peerRemoteSession ? api.sessionThinking(tab.agent, tab.peerRemoteSession).catch(() => undefined) : Promise.resolve(undefined),
+			tab.peerRemoteSession ? api.sessionMode(tab.agent, tab.peerRemoteSession).catch(() => undefined) : Promise.resolve(undefined),
+		]);
+		if (!this.tabs.includes(tab)) return;
+		let dirty = false;
+		if (info && (tab.folder !== info.folder || tab.workspace !== info.workspace)) {
+			tab.folder = info.folder;
+			tab.workspace = info.workspace;
 			tab.codeTick++;
+			dirty = true;
+		}
+		if (modelRes && modelRes.override !== tab.model) {
+			tab.model = modelRes.override;
+			dirty = true;
+		}
+		if (thinkingRes && thinkingRes.override !== tab.reasoning) {
+			tab.reasoning = thinkingRes.override;
+			dirty = true;
+		}
+		if (modeRes && modeRes.override !== tab.mode) {
+			tab.mode = modeRes.override;
+			dirty = true;
+		}
+		if (dirty) {
 			tab.touch();
+			this.touch();
 		}
 	}
 
@@ -2991,6 +3013,9 @@ export class Store extends Model {
 			for (const m of messages) if (m.id) tab.peerMessageIds.add(m.id);
 			tab.items = this.peerMessagesToItems(tab.agent, messages);
 			if (data.meta?.remoteSession) tab.peerRemoteSession = data.meta.remoteSession;
+			if (data.meta?.model) tab.model = data.meta.model;
+			if (data.meta?.thinking) tab.reasoning = data.meta.thinking;
+			if (data.meta?.mode && MODES.some((m) => m.value === data.meta?.mode)) tab.mode = data.meta.mode as Tab["mode"];
 			const key = `${tab.agent}:${tab.session}`;
 			if (data.running) {
 				tab.running.add(-1);
@@ -3127,6 +3152,9 @@ export class Store extends Model {
 				text: text || attachments.map((f) => f.name).join(", "),
 				attachments: attachments.length ? attachments.map((f) => ({ name: f.name, data: f.data })) : undefined,
 				wait: false,
+				...(tab.model ? { model: tab.model } : {}),
+				...(tab.reasoning ? { thinking: tab.reasoning } : {}),
+				...(tab.mode ? { mode: tab.mode } : {}),
 			});
 			if (res.user?.id) tab.peerMessageIds.add(res.user.id);
 			// Legacy daemons without `wait: false` return the full reply synchronously.
@@ -9031,9 +9059,9 @@ export class Store extends Model {
 
 	/** Switch one conversation to another model, or with `null` back to its agent's default. */
 	async setSessionModel(tab: Tab, model: string | null, opts?: { quiet?: boolean }): Promise<boolean> {
-		const info = this.agent(tab.agent);
+		const info = this.sidebarAgent(tab.agent);
 		if (!info) return false;
-		if (tab.draftSetup) {
+		if (tab.draftSetup || (tab.kind === "peer-chat" && !tab.peerRemoteSession)) {
 			if (tab.starting) return false;
 			tab.model = model && model !== info.model ? model : undefined;
 			tab.modelProblem = undefined;
@@ -9041,9 +9069,10 @@ export class Store extends Model {
 			this.touch();
 			return true;
 		}
+		const targetSession = tab.kind === "peer-chat" ? tab.peerRemoteSession! : tab.session;
 		const gen = this.propState("model", tab.agent, tab.session);
 		const write = ++gen.write;
-		const res = await this.attempt(() => api.setModel(tab.agent, model, tab.session));
+		const res = await this.attempt(() => api.setModel(tab.agent, model, targetSession));
 		if (!res) return false;
 		if (gen.write === write) {
 			gen.follow++;
@@ -9057,12 +9086,12 @@ export class Store extends Model {
 	}
 
 	async pickModel(tab: Tab): Promise<void> {
-		const info = this.agent(tab.agent);
+		const info = this.sidebarAgent(tab.agent);
 		if (!info) return;
-		const models = await this.loadPick(`Model for ${tab.agent} · ${tab.session}`, () => api.models());
+		const models = await this.loadPick(`Model for ${tab.agent} · ${tab.session}`, () => api.models(undefined, tab.peerName));
 		if (!models) return;
 		const current = this.modelOf(tab);
-		if (!models.length && !current) return void (await this.connectModel());
+		if (!models.length && !current) return void (tab.kind === "peer-chat" ? undefined : await this.connectModel());
 		const problem = this.modelProblemOf(tab);
 		const items = [
 			...(tab.model && info.model ? [{ value: "default", label: `${tab.agent}'s default`, about: info.model }] : []),
@@ -9077,7 +9106,7 @@ export class Store extends Model {
 	}
 
 	async pickReasoning(tab: Tab): Promise<void> {
-		const info = this.agent(tab.agent);
+		const info = this.sidebarAgent(tab.agent);
 		if (!info) return;
 		const current = this.thinkingOf(tab);
 		const items = [
@@ -9089,20 +9118,21 @@ export class Store extends Model {
 	}
 
 	async setReasoning(tab: Tab, level: string | null, opts?: { quiet?: boolean }): Promise<void> {
-		const info = this.agent(tab.agent);
+		const info = this.sidebarAgent(tab.agent);
 		if (!info) return;
 		const next = level === "default" ? null : level;
 		if (next === null ? !tab.reasoning : next === this.thinkingOf(tab)) return;
-		if (tab.draftSetup) {
+		if (tab.draftSetup || (tab.kind === "peer-chat" && !tab.peerRemoteSession)) {
 			if (tab.starting) return;
 			tab.reasoning = next && next !== info.thinking ? next : undefined;
 			tab.touch();
 			this.touch();
 			return;
 		}
+		const targetSession = tab.kind === "peer-chat" ? tab.peerRemoteSession! : tab.session;
 		const gen = this.propState("thinking", tab.agent, tab.session);
 		const write = ++gen.write;
-		const res = await this.attempt(() => api.setThinking(tab.agent, next, tab.session));
+		const res = await this.attempt(() => api.setThinking(tab.agent, next, targetSession));
 		if (!res) return;
 		if (gen.write === write) {
 			gen.follow++;
@@ -9115,7 +9145,7 @@ export class Store extends Model {
 	}
 
 	async pickMode(tab: Tab): Promise<void> {
-		const info = this.agent(tab.agent);
+		const info = this.sidebarAgent(tab.agent);
 		if (!info) return;
 		const items = [
 			...(tab.mode ? [{ value: "default", label: `${tab.agent}'s default`, about: info.mode }] : []),
@@ -9126,11 +9156,11 @@ export class Store extends Model {
 	}
 
 	async setMode(t: Tab, mode: string | null): Promise<void> {
-		const info = this.agent(t.agent);
+		const info = this.sidebarAgent(t.agent);
 		if (!info) return;
 		const nextMode = mode === "default" ? null : mode;
 		if (nextMode === null && !t.mode) return;
-		if (t.draftSetup) {
+		if (t.draftSetup || (t.kind === "peer-chat" && !t.peerRemoteSession)) {
 			if (t.starting) return;
 			const valid = nextMode && MODES.some((m) => m.value === nextMode) ? (nextMode as Tab["mode"]) : undefined;
 			t.mode = valid && valid !== info.mode ? valid : undefined;
@@ -9139,9 +9169,10 @@ export class Store extends Model {
 			this.touch();
 			return;
 		}
+		const targetSession = t.kind === "peer-chat" ? t.peerRemoteSession! : t.session;
 		const gen = this.propState("mode", t.agent, t.session);
 		const write = ++gen.write;
-		const res = await this.attempt(() => api.setMode(t.agent, nextMode, t.session, false));
+		const res = await this.attempt(() => api.setMode(t.agent, nextMode, targetSession, false));
 		if (!res) return;
 		if (gen.write === write) {
 			gen.follow++;

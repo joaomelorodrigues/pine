@@ -1406,10 +1406,16 @@ export class HttpServer {
 					const files = rawFiles.map((f: any) => ({ from: String(f?.name ?? "file"), data: Buffer.from(String(f?.data ?? ""), "base64") }));
 					const session = typeof body.session === "string" ? body.session : "";
 					const title = typeof body.title === "string" ? body.title : undefined;
+					const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined;
+					const thinking = typeof body.thinking === "string" && body.thinking.trim() ? body.thinking.trim() : undefined;
+					const mode = typeof body.mode === "string" && body.mode.trim() ? body.mode.trim() : undefined;
 					if (body.wait === false) {
 						const started = this.peers.startDirectChat(body.peer, body.agent, session, text, {
 							title,
 							files: files.length ? files : undefined,
+							model,
+							thinking,
+							mode,
 						});
 						started.done.catch(() => {});
 						return send(202, { session: started.session, user: started.user, status: "running" });
@@ -1421,6 +1427,9 @@ export class HttpServer {
 						title,
 						files: files.length ? files : undefined,
 						signal: gone.signal,
+						model,
+						thinking,
+						mode,
 					});
 					return send(200, { user: out.user, reply: out.reply, files: out.files.map((f) => ({ name: f.from, size: f.data.length })) });
 				}

@@ -178,7 +178,7 @@ function AgentDetails({ tab }: { tab: Tab }) {
 						)}
 					</Item>
 					<div className={cn("flex flex-wrap gap-1.5", INSET)}>
-						<AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={isPeer ? undefined : { model: () => void s.pickModel(tab), reasoning: () => void s.pickReasoning(tab), mode: () => void s.pickMode(tab) }} />
+						<AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={{ model: () => void s.pickModel(tab), reasoning: () => void s.pickReasoning(tab), mode: () => void s.pickMode(tab) }} />
 					</div>
 				</header>
 

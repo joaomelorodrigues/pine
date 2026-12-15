@@ -7598,6 +7598,15 @@ export class AgentManager {
 
 		if (signal.aborted) throw new PeerError("denied", "request aborted");
 		this.nameSession(targetAgent.id, baseKey, title);
+		if (checked.trust === "owner") {
+			try {
+				if (checked.model) await this.setSessionModel(targetAgent.id, baseKey, checked.model);
+				if (checked.thinking) this.setSessionThinking(targetAgent.id, baseKey, checked.thinking);
+				if (checked.mode) this.setSessionMode(targetAgent.id, baseKey, checked.mode as Mode, false);
+			} catch (err) {
+				throw new PeerError("bad_request", errText(err));
+			}
+		}
 		const task = this.submit({
 			agent: targetAgent.id,
 			prompt: `[task from peer ${peer.name}]\n${checked.task}${handedNote}`,

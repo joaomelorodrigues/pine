@@ -1355,7 +1355,7 @@ export class PeerManager {
 	/** Execute an outgoing `delegate` RPC to `<req.agent>@<peerName>`, returning answer and any received files. */
 	async delegateToPeer(
 		peerName: string,
-		req: { agent: string; task: string; thread?: string; files?: HandedFile[] },
+		req: { agent: string; task: string; thread?: string; files?: HandedFile[]; model?: string; thinking?: string; mode?: string },
 		signal?: AbortSignal,
 	): Promise<{ answer: string; files: HandedFile[]; session?: string }> {
 		const peer = this.peers.get(peerName);
@@ -1369,6 +1369,9 @@ export class PeerManager {
 			task: req.task,
 			...(req.thread ? { thread: req.thread } : {}),
 			...(req.files?.length ? { files: encodeWireFiles(req.files) } : {}),
+			...(req.model ? { model: req.model } : {}),
+			...(req.thinking ? { thinking: req.thinking } : {}),
+			...(req.mode ? { mode: req.mode } : {}),
 		};
 		const res = await channel.call<DelegateResponse>("delegate", payload, signal);
 		const answer = typeof res?.answer === "string" ? res.answer : "";
@@ -1485,12 +1488,12 @@ export class PeerManager {
 		return out.sort((a, b) => b.updatedAt - a.updatedAt);
 	}
 
-	readDirectChat(peer: string, agent: string, session: string): { meta?: { peer: string; agent: string; session: string; title: string; remoteSession?: string }; messages: DirectPeerMessage[]; running: boolean; startedAt?: number } {
+	readDirectChat(peer: string, agent: string, session: string): { meta?: { peer: string; agent: string; session: string; title: string; remoteSession?: string; model?: string; thinking?: string; mode?: string }; messages: DirectPeerMessage[]; running: boolean; startedAt?: number } {
 		const active = this.activeDirectChats.get(this.directChatKey(peer, agent, session));
 		const file = this.chatFile(peer, agent, session);
 		if (!fs.existsSync(file)) return { messages: [], running: Boolean(active), ...(active ? { startedAt: active.startedAt } : {}) };
 		const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
-		let meta: { peer: string; agent: string; session: string; title: string; remoteSession?: string } | undefined;
+		let meta: { peer: string; agent: string; session: string; title: string; remoteSession?: string; model?: string; thinking?: string; mode?: string } | undefined;
 		const messages: DirectPeerMessage[] = [];
 		for (const line of lines) {
 			try {
@@ -1502,6 +1505,9 @@ export class PeerManager {
 						session: rec.session,
 						title: rec.title || rec.session,
 						...(typeof rec.remoteSession === "string" && rec.remoteSession ? { remoteSession: rec.remoteSession } : {}),
+						...(typeof rec.model === "string" && rec.model ? { model: rec.model } : {}),
+						...(typeof rec.thinking === "string" && rec.thinking ? { thinking: rec.thinking } : {}),
+						...(typeof rec.mode === "string" && rec.mode ? { mode: rec.mode } : {}),
 					};
 				} else if (rec?.role) messages.push(rec as DirectPeerMessage);
 			} catch {}
@@ -1537,7 +1543,7 @@ export class PeerManager {
 		agent: string,
 		session: string,
 		text: string,
-		opts?: { title?: string; files?: HandedFile[]; signal?: AbortSignal },
+		opts?: { title?: string; files?: HandedFile[]; signal?: AbortSignal; model?: string; thinking?: string; mode?: string },
 	): { session: string; user: DirectPeerMessage; done: Promise<{ user: DirectPeerMessage; reply: DirectPeerMessage; files: HandedFile[] }> } {
 		const peerRec = this.peers.get(peer);
 		if (!peerRec) throw new PeerError("bad_request", `unknown peer "${peer}"`);
@@ -1552,8 +1558,35 @@ export class PeerManager {
 		const file = this.chatFile(peer, agent, cleanSession);
 		fs.mkdirSync(this.chatsDir, { recursive: true, mode: 0o700 });
 		if (!fs.existsSync(file)) {
-			const meta = { type: "meta", peer, agent, session: cleanSession, title: opts?.title || text.trim().slice(0, 60) || cleanSession, ts: Date.now() };
+			const meta = {
+				type: "meta",
+				peer,
+				agent,
+				session: cleanSession,
+				title: opts?.title || text.trim().slice(0, 60) || cleanSession,
+				...(opts?.model ? { model: opts.model } : {}),
+				...(opts?.thinking ? { thinking: opts.thinking } : {}),
+				...(opts?.mode ? { mode: opts.mode } : {}),
+				ts: Date.now(),
+			};
 			fs.writeFileSync(file, `${JSON.stringify(meta)}\n`, { mode: 0o600 });
+		} else if (opts?.model !== undefined || opts?.thinking !== undefined || opts?.mode !== undefined) {
+			try {
+				const rawLines = fs.readFileSync(file, "utf8").split("\n");
+				if (rawLines[0]) {
+					const head = JSON.parse(rawLines[0]);
+					if (head?.type === "meta") {
+						if (opts.model) head.model = opts.model;
+						else if (opts.model === "") delete head.model;
+						if (opts.thinking) head.thinking = opts.thinking;
+						else if (opts.thinking === "") delete head.thinking;
+						if (opts.mode) head.mode = opts.mode;
+						else if (opts.mode === "") delete head.mode;
+						rawLines[0] = JSON.stringify(head);
+						fs.writeFileSync(file, rawLines.join("\n"), { mode: 0o600 });
+					}
+				}
+			} catch {}
 		}
 		const user: DirectPeerMessage = {
 			id: crypto.randomBytes(6).toString("hex"),
@@ -1578,7 +1611,19 @@ export class PeerManager {
 
 		const done = (async () => {
 			try {
-				const res = await this.delegateToPeer(peer, { agent, task: text, thread: cleanSession, files: opts?.files }, ac.signal);
+				const res = await this.delegateToPeer(
+					peer,
+					{
+						agent,
+						task: text,
+						thread: cleanSession,
+						files: opts?.files,
+						...(opts?.model ? { model: opts.model } : {}),
+						...(opts?.thinking ? { thinking: opts.thinking } : {}),
+						...(opts?.mode ? { mode: opts.mode } : {}),
+					},
+					ac.signal,
+				);
 				if (res.session && fs.existsSync(file)) {
 					try {
 						const rawLines = fs.readFileSync(file, "utf8").split("\n");
@@ -1646,7 +1691,7 @@ export class PeerManager {
 		agent: string,
 		session: string,
 		text: string,
-		opts?: { title?: string; files?: HandedFile[]; signal?: AbortSignal },
+		opts?: { title?: string; files?: HandedFile[]; signal?: AbortSignal; model?: string; thinking?: string; mode?: string },
 	): Promise<{ user: DirectPeerMessage; reply: DirectPeerMessage; files: HandedFile[] }> {
 		return this.startDirectChat(peer, agent, session, text, opts).done;
 	}

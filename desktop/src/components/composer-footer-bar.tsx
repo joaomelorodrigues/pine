@@ -167,17 +167,15 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 					thinking={s.thinkingOf(tab)}
 					defaultThinking={info?.thinking}
 					thinkingOverride={Boolean(tab.reasoning)}
-					disabled={isPeer}
-					disabledTip={isPeer ? `Model: ${s.modelOf(tab) ?? "remote"} · Reasoning: ${s.thinkingOf(tab)} · Controlled by ${tab.peerName ?? "peer"}` : undefined}
-					loadModels={() => s.attempt(() => api.models())}
+					loadModels={() => s.attempt(() => api.models(undefined, tab.peerName))}
 					loadAllModels={() => s.attempt(async () => {
-						const [models, providers] = await Promise.all([api.models({ all: true }), api.providers()]);
+						const [models, providers] = await Promise.all([api.models({ all: true }, tab.peerName), api.providers(tab.peerName)]);
 						return { models, providers };
 					})}
 					onPickModel={(next) => void s.setSessionModel(tab, next, { quiet: true })}
 					onPickThinking={(level) => void s.setReasoning(tab, level, { quiet: true })}
-					onConnectModel={() => void s.connectModel()}
-					onManageProvider={(provider) => s.openProviderSettings(provider)}
+					onConnectModel={isPeer ? undefined : () => void s.connectModel()}
+					onManageProvider={isPeer ? undefined : (provider) => s.openProviderSettings(provider)}
 					align="end"
 				/>
 				<ModePicker tab={tab} />
@@ -228,7 +226,6 @@ function FooterTrigger({
 function ModePicker({ tab }: { tab: Tab }) {
 	const s = store;
 	const [open, setOpen] = useState(false);
-	const isPeer = tab.kind === "peer-chat";
 	const mode = s.modeOf(tab);
 	const defaultMode = s.sidebarAgent(tab.agent)?.mode ?? "auto";
 	const paused = s.bypassPaused(tab);
@@ -236,29 +233,6 @@ function ModePicker({ tab }: { tab: Tab }) {
 	const untrusted = tab.session.endsWith("~u");
 	const label = MODES.find((m) => m.value === mode)?.label ?? mode;
 	const danger = mode === "bypass" && !paused;
-
-	if (isPeer) {
-		return (
-			<FooterTooltip menuOpen={false} tip={`Mode: ${label} · Controlled by ${tab.peerName ?? "peer"}`}>
-				<TooltipTrigger
-					render={
-						<Button
-							variant="ghost"
-							size="xs"
-							disabled
-							data-control="mode"
-							data-value={mode}
-							className="shrink-0 text-muted-foreground hover:bg-transparent! hover:text-muted-foreground! disabled:pointer-events-auto disabled:cursor-default @max-md/footer:size-6 @max-md/footer:px-0!"
-							aria-label={`Mode: ${mode} (read-only)`}
-						/>
-					}
-				>
-					<ShieldIcon data-icon="inline-start" />
-					<span className="min-w-0 truncate @max-md/footer:hidden">{label}</span>
-				</TooltipTrigger>
-			</FooterTooltip>
-		);
-	}
 
 	return (
 		<DropdownMenu open={open} onOpenChange={setOpen}>
