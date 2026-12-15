@@ -284,7 +284,7 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 								data-agent={only ? a.id : undefined}
 								data-session={only ? only.session : undefined}
 								className={cn(
-									"peer/menu-button group/menu-button relative flex h-8 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md p-2 text-left text-sm transition-[width,height,padding] group-has-data-[sidebar=menu-action]/menu-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground",
+									"peer/menu-button group/menu-button relative flex h-8 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md p-2 text-left text-sm transition-colors group-has-data-[sidebar=menu-action]/menu-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground",
 									PAIR_ROOM,
 								)}
 							>

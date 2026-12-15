@@ -953,7 +953,7 @@ export function ChatScrollItem({
 			ref={itemRef}
 			data-slot="message-scroller-item"
 			data-message-id={messageId}
-			className={cn("min-w-0 shrink-0 [contain:layout_style]", className)}
+			className={cn("min-w-0 shrink-0 [contain:layout_style] [contain-intrinsic-size:auto_10rem] [content-visibility:auto]", className)}
 			{...props}
 		/>
 	);

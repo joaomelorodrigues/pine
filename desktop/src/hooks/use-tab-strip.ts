@@ -51,11 +51,22 @@ export function useTabStrip(value: string | number | undefined, faded = false) {
 			keyboard = target;
 			reveal();
 		}, { signal });
+		const schedule = () => {
+			if (frame !== undefined) return;
+			frame = requestAnimationFrame(() => {
+				frame = undefined;
+				reveal();
+			});
+		};
 		revealSelection.current = selected;
 		const resize = new ResizeObserver((entries) => {
-			if (entries.some((entry) => entry.target === view)) selected();
-			// If a badge grows, keep the current target in sight unless the user scrolled away.
-			else if (view.scrollLeft === lastScroll) reveal();
+			if (entries.some((entry) => entry.target === view)) {
+				keyboard = undefined;
+				schedule();
+			} else if (view.scrollLeft === lastScroll) {
+				// If a badge grows, keep the current target in sight unless the user scrolled away.
+				schedule();
+			}
 		});
 		resize.observe(view);
 		if (list !== view) resize.observe(list);

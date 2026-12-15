@@ -308,6 +308,116 @@ export interface Sides {
 	bottom: boolean;
 }
 
+export interface CssRect {
+	left: string;
+	top: string;
+	width: string;
+	height: string;
+}
+
+export interface CssHandle {
+	split: string;
+	index: number;
+	dir: Split["dir"];
+	rect: CssRect;
+	sizes: number[];
+}
+
+const cssNum = (n: number, digits = 2) => (Math.abs(n) < 1e-4 ? "0" : String(+n.toFixed(digits)));
+const cssCalc = (expr: string) => `calc(${expr})`;
+const cssAdd = (a: string, b: string) => (a === "0px" ? b : b === "0px" ? a : `(${a} + ${b})`);
+const cssSub = (a: string, b: string) => (b === "0px" ? a : `(${a} - ${b})`);
+
+/** Wraps a raw CSS `<calc-sum>` expression in `calc(...)` (adding an optional `rem` offset). */
+export function cssLength(expr: string, remOffset = 0): string {
+	const shifted = Math.abs(remOffset) < 1e-4
+		? expr
+		: remOffset > 0
+			? cssAdd(expr, `${cssNum(remOffset, 4)}rem`)
+			: cssSub(expr, `${cssNum(-remOffset, 4)}rem`);
+	if (shifted === "0px" || /^-?\d+(?:\.\d+)?(?:px|%|rem)$/.test(shifted) || shifted.startsWith("clamp(")) return shifted;
+	return cssCalc(shifted);
+}
+
+/**
+ * Whether `cssLayout()` reproduces `layout()` for `node` inside `rect` without per-pixel JS recomputation.
+ * Holds for every single group, every binary split with enough room for its children's `least` floors
+ * (using CSS `clamp()` even when one side hits its floor), and every unclamped multi-child split.
+ */
+export function cssSupported(node: Node, rect: Rect, gap: number, least: Least): boolean {
+	if (node.kind === "group") return true;
+	const row = node.dir === "row";
+	const length = (row ? rect.width : rect.height) - gap * (node.children.length - 1);
+	if (length <= 0) return false;
+	const mins = node.children.map((c) => leastOf(c, node.dir, least, gap));
+	const need = mins.reduce((a, b) => a + b, 0);
+	if (length < need) return false;
+	const shares = normal(node.sizes);
+	if (node.children.length > 2 && node.children.some((_, i) => length * shares[i] < mins[i])) return false;
+	const parts = spans(shares, length, mins);
+	return node.children.every((c, i) => {
+		const part: Rect = row ? { x: 0, y: 0, width: parts[i], height: rect.height } : { x: 0, y: 0, width: rect.width, height: parts[i] };
+		return cssSupported(c, part, gap, least);
+	});
+}
+
+/**
+ * Pure-CSS layout of `node` inside a container inset by `inset` pixels. Produces the exact same geometry
+ * as `layout()` whenever `cssSupported()` holds — including binary splits where one pane is clamped at its
+ * `least` floor — letting the browser resize the dock in a single layout pass with zero React commits.
+ */
+export function cssLayout(node: Node, inset: { left: number; right: number; bottom: number }, gap: number, least: Least): { groups: Map<string, CssRect>; handles: CssHandle[]; sides: Map<string, Sides> } {
+	const groups = new Map<string, CssRect>();
+	const sides = new Map<string, Sides>();
+	const handles: CssHandle[] = [];
+	const root: CssRect = {
+		left: `${cssNum(inset.left)}px`,
+		top: "0px",
+		width: cssSub("100%", `${cssNum(inset.left + inset.right)}px`),
+		height: cssSub("100%", `${cssNum(inset.bottom)}px`),
+	};
+	const walk = (n: Node, r: CssRect, s: Sides) => {
+		if (n.kind === "group") return void (groups.set(n.id, r), sides.set(n.id, s));
+		const row = n.dir === "row";
+		const shares = normal(n.sizes);
+		const gaps = gap * (n.children.length - 1);
+		const avail = cssSub(row ? r.width : r.height, `${cssNum(gaps)}px`);
+		let childSpans: string[];
+		if (n.children.length === 2) {
+			const l0 = leastOf(n.children[0], n.dir, least, gap);
+			const l1 = leastOf(n.children[1], n.dir, least, gap);
+			const s0 = `clamp(${cssNum(l0)}px, ${avail} * ${cssNum(shares[0], 6)}, ${cssSub(avail, `${cssNum(l1)}px`)})`;
+			childSpans = [s0, cssSub(avail, s0)];
+		} else {
+			childSpans = shares.map((share) => `(${avail} * ${cssNum(share, 6)})`);
+		}
+		let at = row ? r.left : r.top;
+		n.children.forEach((c, i) => {
+			const childSpan = childSpans[i];
+			const part: CssRect = row
+				? { left: at, top: r.top, width: childSpan, height: r.height }
+				: { left: r.left, top: at, width: r.width, height: childSpan };
+			const last = i === n.children.length - 1;
+			walk(c, part, row ? { ...s, left: s.left && i === 0, right: s.right && last } : { ...s, top: s.top && i === 0, bottom: s.bottom && last });
+			at = cssAdd(at, childSpan);
+			if (!last) {
+				handles.push({
+					split: n.id,
+					index: i,
+					dir: n.dir,
+					rect: row
+						? { left: at, top: r.top, width: `${cssNum(gap)}px`, height: r.height }
+						: { left: r.left, top: at, width: r.width, height: `${cssNum(gap)}px` },
+					sizes: shares,
+				});
+				at = cssAdd(at, `${cssNum(gap)}px`);
+			}
+		});
+	};
+	walk(node, root, { top: true, left: true, right: true, bottom: true });
+	return { groups, handles, sides };
+}
+
 /**
  * Where everything lies in `rect`: each group's rect, the edges between neighbours (`gap` wide), and which sides of
  * the window each group touches. No group is drawn under `least` where the room allows it (`spans`), whatever shares

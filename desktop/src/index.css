@@ -394,7 +394,8 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
    engine feature check Base UI uses). Outside any layer so it wins over stock utilities in
    `components/ui/message-scroller.tsx` without modifying `ui/`. */
 @supports (not (overflow-anchor: auto)) or (-webkit-backdrop-filter: none) {
-	[data-slot="message-scroller-item"] {
+	[data-slot="message-scroller-item"],
+	#sidebar-panel [data-slot="sidebar-content"] [data-slot="sidebar-menu-item"] {
 		content-visibility: visible;
 		contain-intrinsic-size: none;
 	}
@@ -451,6 +452,20 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	animation: none;
 	-webkit-mask-image: none;
 	mask-image: none;
+}
+
+/* Stock SidebarMenuButton applies `transition-[width,height,padding]`, which starts 150ms width
+   transitions on every row in the sidebar on every pixel of sidebar resize. Keep color transitions
+   only without modifying `ui/`. */
+[data-slot="sidebar-menu-button"] {
+	transition-property: color, background-color, border-color;
+}
+
+/* Skip off-screen layout and paint for long agent/conversation lists during sidebar resize. */
+#sidebar-panel [data-slot="sidebar-content"] [data-slot="sidebar-menu-item"] {
+	content-visibility: auto;
+	contain-intrinsic-size: auto 32px;
+	overflow-clip-margin: 4px;
 }
 
 /* Base UI reports pointer entry on the scroll area. Reveal the thumb there: waiting for
