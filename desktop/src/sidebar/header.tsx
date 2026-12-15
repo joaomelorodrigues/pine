@@ -1,6 +1,5 @@
 import { BellIcon, BellOffIcon, FolderOpenIcon, FolderPlusIcon, GitBranchIcon, type LucideIcon, MessageSquarePlusIcon, PaletteIcon, PauseIcon, PencilLineIcon, PlayIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
-import { useResizeObserver } from "usehooks-ts";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { CommandGroup, CommandItem } from "@/components/ui/command";
@@ -18,7 +17,7 @@ import { SubscriptionPill } from "@/components/subscription-pill";
 import { ViewMenu } from "@/components/view-menu";
 import type { AgentInfo } from "../api.ts";
 import type { SidebarLayout } from "../bridge.ts";
-import { FILTER_LABEL, FILTERS, type GroupBy, groupByOptions, SORT_BY, SORT_LABEL } from "../lenses.ts";
+import { activityLayout, FILTER_LABEL, FILTERS, type GroupBy, groupByOptions, SORT_BY, SORT_LABEL } from "../lenses.ts";
 import { store } from "../model.ts";
 import { type AgentEdit, agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { LENS_VIEW } from "./index.tsx";
@@ -54,10 +53,48 @@ export function SidebarActivity({
 }) {
 	const s = store;
 	const box = useRef<HTMLDivElement>(null);
-	const { width } = useResizeObserver({ ref: box as RefObject<HTMLDivElement> });
+	const count = calling.length;
+	const [width, setWidth] = useState<number>();
+	const liveWidth = useRef<number>(undefined);
+	const renderedWidth = useRef<number>(undefined);
+	renderedWidth.current = width;
+
+	useEffect(() => {
+		const el = box.current;
+		if (!el || count === 0) return;
+		const sync = (next: number, forceSingle: boolean) => {
+			liveWidth.current = next;
+			if (count === 1) {
+				if (forceSingle && next !== renderedWidth.current) setWidth(next);
+				return;
+			}
+			const prev = activityLayout(count, renderedWidth.current);
+			const after = activityLayout(count, next);
+			if (prev.mode !== after.mode || prev.visible !== after.visible || prev.overflow !== after.overflow) {
+				setWidth(next);
+			}
+		};
+		const initial = el.getBoundingClientRect().width;
+		if (initial > 0) sync(initial, true);
+		const observer = new ResizeObserver(([entry]) => sync(entry.contentRect.width, false));
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, [count]);
+
+	const syncHoverWidth = count === 1 ? () => {
+		const next = liveWidth.current;
+		if (next !== undefined && next !== renderedWidth.current) setWidth(next);
+	} : undefined;
+
 	const waiting = s.waitingForDaemon;
 	return (
-		<div ref={box} className={cn("flex min-w-0 flex-1 items-center justify-end", waiting && "pointer-events-none opacity-50")} inert={waiting || undefined}>
+		<div
+			ref={box}
+			onPointerEnter={syncHoverWidth}
+			onFocus={syncHoverWidth}
+			className={cn("flex min-w-0 flex-1 items-center justify-end", waiting && "pointer-events-none opacity-50")}
+			inert={waiting || undefined}
+		>
 			<ActivityRow sidebarHint={hintRight ? "outside" : "below"} calling={calling} onOpen={onOpenCalling} onClearUnread={onClearUnread} availableWidth={width} noDrag={noDrag} />
 		</div>
 	);

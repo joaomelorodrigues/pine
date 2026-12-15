@@ -7,9 +7,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Field, FieldGroup } from "@/components/ui/field";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { type Layout, usePanelRef } from "react-resizable-panels";
-import { Component, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -980,11 +978,11 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
  * window's title bar there too: it moves the window, the one at the left carries the side bar's button (or makes room
  * for a Mac's window buttons), the one at the right the window's controls.
  */
-function GroupBar({ g, sides, column, drawer, ref }: { g: dock.Group; sides: dock.Sides; column: boolean; drawer: boolean; ref?: React.Ref<HTMLElement> }) {
+const GroupBar = memo(function GroupBar({ g, top, left, right, column, drawer, ref }: { g: dock.Group; top: boolean; left: boolean; right: boolean; column: boolean; drawer: boolean; ref?: React.Ref<HTMLElement> }) {
 	const s = useModel(store);
 	const items = g.items.filter((i) => !paneOf(i) || (paneOf(i) === "view" ? s.hasView : true));
-	const lead = sides.top && sides.left && !column;
-	const tail = sides.top && sides.right;
+	const lead = top && left && !column;
+	const tail = top && right;
 	// The tab list's button and the new conversation's go together, side by side without the bar's gap, on a row that
 	// holds a conversation: a row of the panes alone (two tabs at most) has neither, an empty row only the new conversation's.
 	const talks = items.some((i) => !paneOf(i));
@@ -995,16 +993,16 @@ function GroupBar({ g, sides, column, drawer, ref }: { g: dock.Group; sides: doc
 			ref={ref}
 			data-slot="group-bar"
 			data-group={g.id}
-			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
+			className={cn("@container/title flex flex-none items-center gap-1 text-sm", top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
 		>
 			{lead ? <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip> : null}
 			{lead ? <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag /> : null}
 			{lead && s.connecting ? <ConnectingPill /> : null}
-			<TabRow items={items} group={g.id} front={g.front} noDrag={sides.top} />
+			<TabRow items={items} group={g.id} front={g.front} noDrag={top} />
 			{talks || !items.length ? (
 				<div className="flex shrink-0 items-center">
-					{talks && items.length > 1 ? <TabListButton items={items} front={g.front} noDrag={sides.top} /> : null}
-					<NewConversationButton group={g.id} disabled={s.loadingWorkspace} noDrag={sides.top} />
+					{talks && items.length > 1 ? <TabListButton items={items} front={g.front} noDrag={top} /> : null}
+					<NewConversationButton group={g.id} disabled={s.loadingWorkspace} noDrag={top} />
 				</div>
 			) : null}
 			{/* Fill remaining top-row bar space as a drag handle without reserving a fixed gap when tabs overflow. */}
@@ -1014,12 +1012,12 @@ function GroupBar({ g, sides, column, drawer, ref }: { g: dock.Group; sides: doc
 					<AttentionTrigger noDrag />
 					<WindowControls />
 				</>
-			) : sides.top ? (
+			) : top ? (
 				<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
 			) : null}
 		</header>
 	);
-}
+});
 
 /** A narrow window's one row: the side bar's button, every tab of the window, and the window's controls. */
 export function TitleBar({ ref }: { ref?: React.Ref<HTMLElement> }) {
@@ -1087,7 +1085,7 @@ class TabBoundary extends Component<{ what: string; close: () => void; children:
 }
 
 /** What a tab or a pane shows, in its group's body or alone in a narrow window. */
-function Body({ item }: { item: string }) {
+const Body = memo(function Body({ item }: { item: string }) {
 	const s = useModel(store);
 	const pane = paneOf(item);
 	if (pane === "code") return s.codeTab ? <TabBoundary key={`code:${s.codeTab.id}`} what="code panel" close={() => (s.close("code"), s.touch())}><CodePanel tab={s.codeTab} /></TabBoundary> : <PaneFrame><Empty><EmptyHeader><EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia><EmptyTitle>No conversation is open</EmptyTitle><EmptyDescription>The code panel shows the files, changes, terminal, browser and design canvas for the most recent conversation. Open a conversation to use it.</EmptyDescription></EmptyHeader></Empty></PaneFrame>;
@@ -1099,7 +1097,7 @@ function Body({ item }: { item: string }) {
 			{tab.kind === "settings" ? <Settings /> : tab.kind === "manual" ? <Manual /> : tab.kind === "files" ? <HomeFiles /> : tab.kind === "events" ? <Events tab={tab} /> : <Conversation key={tab.id} tab={tab} />}
 		</TabBoundary>
 	);
-}
+});
 
 /** The frame of a pane in a group: the card every tab's content is drawn on. */
 function PaneFrame({ children }: { children: React.ReactNode }) {
@@ -1241,11 +1239,24 @@ function DockArea({ column }: { column: boolean }) {
 	// Drawn again when the window crosses the width where the groups give way to one tab at a time and the panes to sheets (`store.sheets`).
 	useMediaQuery(ROOM);
 	const [room, setRoom] = useState<{ width: number; height: number }>();
+	const roomRef = useRef<{ width: number; height: number }>(undefined);
+	const roomGate = useRef({ needPixels: false, drawerWidth: 0, needed: 0, overlay: true });
 	// A ref of a callback that stays the same, so that the room is observed once, from when it is there.
 	// Seeding from `getBoundingClientRect` keeps `room` ready even if the window starts narrow and widens before ResizeObserver fires.
 	const measure = useCallback((el: HTMLDivElement | null) => {
 		if (!el) return;
-		const update = (width: number, height: number) => setRoom((was) => (was && was.width === width && was.height === height ? was : { width, height }));
+		const update = (width: number, height: number) => {
+			const prev = roomRef.current;
+			if (prev && prev.width === width && prev.height === height) return;
+			roomRef.current = { width, height };
+			const g = roomGate.current;
+			const nextOverlay = width - g.drawerWidth < g.needed;
+			// Single-group mode positions its bar and body with CSS insets, so skip per-pixel React re-renders
+			// unless a split/drag needs pixel rects or the Attention drawer crosses its sheet/column threshold.
+			if (g.needPixels || !prev || nextOverlay !== g.overlay) {
+				setRoom({ width, height });
+			}
+		};
 		const rect = el.getBoundingClientRect();
 		if (rect.width || rect.height) update(rect.width, rect.height);
 		const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width, entry.contentRect.height));
@@ -1265,6 +1276,7 @@ function DockArea({ column }: { column: boolean }) {
 	}, []);
 	// Measure before Attention takes its share. Measuring the smaller dock instead would make the
 	// drawer alternate between sheet and column. Never rewrite the saved tree for a smaller window.
+	const liveRoom = roomRef.current ?? room;
 	const tree = s.tabs.length ? s.dock : NONE;
 	const groups = dock.groupsOf(tree);
 	const gutter = column ? GAP : GAP * 2;
@@ -1273,10 +1285,14 @@ function DockArea({ column }: { column: boolean }) {
 	const compact = { row: 22 * unit, column: 18 * unit + barHeight(true) };
 	const needed = dock.leastOf(tree, "row", compact, GAP) + gutter;
 	const drawerWidth = Math.min(28 * unit, window.innerWidth * 0.44);
-	const single = s.sheets || Boolean(room && tree.kind === "split" && (room.width < needed || room.height - GAP < dock.leastOf(tree, "column", compact, GAP)));
-	const overlay = single || !room || room.width - drawerWidth < needed;
+	const single = s.sheets || Boolean(liveRoom && tree.kind === "split" && (liveRoom.width < needed || liveRoom.height - GAP < dock.leastOf(tree, "column", compact, GAP)));
+	const overlay = single || !liveRoom || liveRoom.width - drawerWidth < needed;
 	const drawer = s.attentionOpen && !overlay ? drawerWidth : 0;
-	const area = !single && room ? { x: column ? 0 : GAP, y: 0, width: room.width - gutter - drawer, height: room.height - GAP } : undefined;
+	const dragging = !single && (s.dragging !== undefined || s.tabDragIn);
+	// Pure CSS positioning for a single unsplit group avoids per-pixel React commits and double layout.
+	const cssSingle = !single && tree.kind === "group" && !dragging;
+	roomGate.current = { needPixels: !cssSingle && !single, drawerWidth, needed, overlay };
+	const area = !single && !cssSingle && liveRoom ? { x: column ? 0 : GAP, y: 0, width: liveRoom.width - gutter - drawer, height: liveRoom.height - GAP } : undefined;
 	const at = area ? dock.layout(tree, area, GAP, { row: (PANE_MIN / 16) * unit, column: compact.column }) : undefined;
 	// The last bar also needs the window commands, drag space and (for chats) the picker and Plus.
 	const sheets = single || Boolean(at && !drawer && tree.kind === "split" && groups.some((g) => {
@@ -1285,7 +1301,7 @@ function DockArea({ column }: { column: boolean }) {
 		const talks = g.items.some((item) => !paneOf(item));
 		return at.groups.get(g.id)!.width - caption < (talks ? 18 : 15) * unit;
 	}));
-	const dragging = !sheets && (s.dragging !== undefined || s.tabDragIn);
+	const activeDrag = !sheets && dragging;
 	/** Where a group's body lies: under its bar. */
 	const bodyOf = (id: string): dock.Rect | undefined => {
 		const r = at?.groups.get(id);
@@ -1298,28 +1314,37 @@ function DockArea({ column }: { column: boolean }) {
 	const byId = [...groups].sort((a, b) => a.id.localeCompare(b.id));
 	const tab = s.active;
 	// Always one array at the same child position so React reconciles the active body's wrapper div and `<Body>` by key across `sheets` toggles.
-	const bodies: Array<{ key: string; item?: string; g?: dock.Group; rect?: dock.Rect }> = sheets
+	const bodies: Array<{ key: string; item?: string; g?: dock.Group; rect?: dock.Rect; css?: boolean }> = sheets
 		? [{ key: tab?.item ?? NONE.id, item: tab?.item }]
-		: at
-			? shown.map(({ g, item }) => ({ key: item ?? g.id, item, g, rect: bodyOf(g.id)! }))
-			: [];
+		: cssSingle
+			? shown.map(({ g, item }) => ({ key: item ?? g.id, item, g, css: true }))
+			: at
+				? shown.map(({ g, item }) => ({ key: item ?? g.id, item, g, rect: bodyOf(g.id)! }))
+				: [];
 	const panes = sheets ? (Object.keys(PANE) as Beside[]).filter((which) => s.shown(which)) : [];
 	const pane = panes.find((which) => dock.groupHolding(tree, PANE[which])?.id === s.focus) ?? panes[0];
+	const leftInset = column ? 0 : GAP;
 	const content = (
 		<div
 			data-slot={sheets ? undefined : "dock"}
-			data-dropping={dragging || undefined}
+			data-dropping={activeDrag || undefined}
 			className={sheets ? "flex min-h-0 min-w-0 flex-1 flex-col" : "relative min-h-0 min-w-0 flex-1"}
 		>
 			{sheets ? (
 				<TitleBar ref={measureBar} />
+			) : cssSingle ? (
+				byId.map((g) => (
+					<div key={g.id} className="absolute flex flex-col" style={{ left: leftInset, right: GAP, top: 0 }}>
+						<GroupBar g={g} top left right column={column} drawer={drawer > 0} ref={!drawer ? measureBar : undefined} />
+					</div>
+				))
 			) : at ? (
 				byId.map((g) => {
 					const r = at.groups.get(g.id)!;
 					const sides = at.sides.get(g.id)!;
 					return (
 						<div key={g.id} className="absolute flex flex-col" style={{ left: r.x, top: r.y, width: r.width }}>
-							<GroupBar g={g} sides={sides} column={column} drawer={drawer > 0} ref={sides.top && sides.right && !drawer ? measureBar : undefined} />
+							<GroupBar g={g} top={sides.top} left={sides.left} right={sides.right} column={column} drawer={drawer > 0} ref={sides.top && sides.right && !drawer ? measureBar : undefined} />
 						</div>
 					);
 				})
@@ -1331,11 +1356,11 @@ function DockArea({ column }: { column: boolean }) {
 					data-slot={sheets ? "room" : "group-body"}
 					data-group={b.g?.id}
 					data-index={b.g ? groups.indexOf(b.g) : undefined}
-					data-edges={b.g && at ? (["top", "left", "right", "bottom"] as const).filter((e) => at.sides.get(b.g!.id)?.[e]).join(" ") : undefined}
+					data-edges={b.css ? "top left right bottom" : b.g && at ? (["top", "left", "right", "bottom"] as const).filter((e) => at.sides.get(b.g!.id)?.[e]).join(" ") : undefined}
 					data-focus={(b.g && s.focus === b.g.id) || undefined}
 					// Clipped in dock mode: in a window too small for every group's least, a group's content is cut at its edge and never drawn over its neighbour.
 					className={sheets ? cn("flex min-h-0 flex-1 pr-1.5 pb-1.5", !column && "pl-1.5") : "absolute flex overflow-hidden"}
-					style={b.rect ? { left: b.rect.x, top: b.rect.y, width: b.rect.width, height: b.rect.height } : undefined}
+					style={b.css ? { left: leftInset, right: GAP, top: "3rem", bottom: GAP } : b.rect ? { left: b.rect.x, top: b.rect.y, width: b.rect.width, height: b.rect.height } : undefined}
 					// A click into a group brings its tab to the front of the window. Not a focus: a conversation that comes
 					// into view focuses its input by itself, which would take the window from the tab just moved.
 					onPointerDownCapture={b.g ? () => s.focus !== b.g!.id && s.focusGroup(b.g!.id) : undefined}
@@ -1358,7 +1383,7 @@ function DockArea({ column }: { column: boolean }) {
 						const panes = after?.kind === "split" ? dock.itemsOf(after.children[h.index + 1]).map(paneOf).filter(Boolean).join(" ") : "";
 						return <Edge key={`${h.split}:${h.index}`} h={h} next={panes || undefined} />;
 					})}
-					{dragging ? byId.map((g) => <DropZones key={g.id} group={g.id} rect={bodyOf(g.id)!} sides={at.sides.get(g.id)!} area={area!} />) : null}
+					{activeDrag ? byId.map((g) => <DropZones key={g.id} group={g.id} rect={bodyOf(g.id)!} sides={at.sides.get(g.id)!} area={area!} />) : null}
 				</>
 			) : null}
 		</div>
@@ -1604,20 +1629,116 @@ const SIDE_MAX = 460;
 // Keeps the main conversation/dock column at least as wide as one pane's floor when dragging the sidebar wider (`SIDE_MIN + MAIN_MIN <= 768`).
 export const MAIN_MIN = PANE_MIN;
 
-const PANEL_WIDTH_KEYS = { "sidebar-panel": "sidebar" } as const;
+const clampSideWidth = (px: number, limit = SIDE_MAX) => Math.min(limit, Math.max(SIDE_MIN, Math.round(px)));
 
-/** Remembers how wide a panel is, in pixels, for the next start. Only what the owner did is kept: a narrow window squeezes a panel without changing what it is set to. */
-const keepWidth = (layout: Layout, panel: keyof typeof PANEL_WIDTH_KEYS, key: string) => {
-	// The layout is in shares of the room the panels have together, and is told before the panels are
-	// drawn at their new widths (after a key): the room is the same before and after.
-	const group = document.getElementById(panel)?.parentElement;
-	const share = layout[panel];
-	if (!group || share === undefined) return;
-	const room = [...group.children].filter((el) => el.hasAttribute("data-panel")).reduce((sum, el) => sum + el.getBoundingClientRect().width, 0);
-	const px = Math.round((share * room) / 100);
-	store.setPanelWidth(PANEL_WIDTH_KEYS[panel], px);
-	if (typeof bridge.windowLayout !== "function") localStorage.setItem(key, String(px));
-};
+/**
+ * Sidebar column + drag handle beside the dock. Mutates `#sidebar-panel`'s width directly via pointer capture (like
+ * `Edge` between dock groups) instead of `react-resizable-panels`, which injects a universal `*, *:hover` cursor
+ * stylesheet on pointer transitions and triggers a full-DOM style recalc across long transcripts.
+ */
+function SidebarSplit({ column, children }: { column: boolean; children: ReactNode }) {
+	const stored = store.widthOf("sidebar");
+	const [width, setWidth] = useState(() => clampSideWidth(stored ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)));
+	const groupRef = useRef<HTMLDivElement>(null);
+	const panelRef = useRef<HTMLDivElement>(null);
+	const drag = useRef<{ pointer: number; startX: number; startWidth: number; limit: number; width: number }>(undefined);
+
+	useEffect(() => {
+		if (stored !== undefined && !drag.current) setWidth(clampSideWidth(stored));
+	}, [stored]);
+
+	const maxAllowed = () => {
+		const groupWidth = groupRef.current?.getBoundingClientRect().width;
+		return groupWidth ? Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.floor(groupWidth - MAIN_MIN - 1))) : SIDE_MAX;
+	};
+
+	const commit = (px: number) => {
+		const next = clampSideWidth(px, maxAllowed());
+		setWidth(next);
+		if (panelRef.current) panelRef.current.style.width = `${next}px`;
+		store.setPanelWidth("sidebar", next);
+		if (typeof bridge.windowLayout !== "function") localStorage.setItem(SIDE_KEY, String(next));
+	};
+
+	const resize = (e: React.PointerEvent<HTMLDivElement>) => {
+		const held = drag.current;
+		if (!held || held.pointer !== e.pointerId) return;
+		if (e.type === "pointermove" || e.type === "pointerup") {
+			const next = clampSideWidth(held.startWidth + e.clientX - held.startX, held.limit);
+			if (next !== held.width) {
+				held.width = next;
+				if (panelRef.current) panelRef.current.style.width = `${next}px`;
+				e.currentTarget.setAttribute("aria-valuenow", String(next));
+			}
+		}
+		if (e.type !== "pointermove") {
+			drag.current = undefined;
+			delete e.currentTarget.dataset.dragging;
+			commit(held.width);
+		}
+	};
+
+	return (
+		<div ref={groupRef} className="flex h-full w-full min-w-0">
+			{column ? (
+				<>
+					<div
+						id="sidebar-panel"
+						ref={panelRef}
+						className="flex shrink-0"
+						style={{ width, maxWidth: `max(${SIDE_MIN}px, calc(100% - ${MAIN_MIN}px - 1px))` }}
+					>
+						<Sidebar />
+					</div>
+					<div
+						data-slot="sidebar-edge"
+						role="separator"
+						tabIndex={0}
+						aria-orientation="vertical"
+						aria-label="Resize sidebar"
+						aria-valuemin={SIDE_MIN}
+						aria-valuemax={SIDE_MAX}
+						aria-valuenow={width}
+						title="Drag to resize the sidebar"
+						className="relative z-10 flex w-px shrink-0 cursor-col-resize touch-none items-center justify-center bg-transparent ring-offset-background before:absolute before:inset-y-2 before:right-0 before:w-0.5 before:rounded-full before:transition-colors after:absolute after:inset-y-0 after:left-1/2 after:w-2.5 after:-translate-x-1/2 hover:before:bg-ring/50 active:before:bg-ring data-[dragging=true]:before:bg-ring focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden"
+						onPointerDown={(e) => {
+							if (e.button !== 0 || drag.current || !panelRef.current) return;
+							e.preventDefault();
+							e.currentTarget.setPointerCapture(e.pointerId);
+							const startWidth = Math.round(panelRef.current.getBoundingClientRect().width);
+							drag.current = { pointer: e.pointerId, startX: e.clientX, startWidth, limit: maxAllowed(), width: startWidth };
+							e.currentTarget.dataset.dragging = "true";
+						}}
+						onPointerMove={resize}
+						onPointerUp={resize}
+						onPointerCancel={resize}
+						onLostPointerCapture={resize}
+						onDoubleClick={() => commit(SIDE_WIDTH)}
+						onKeyDown={(e) => {
+							const step = e.shiftKey ? 100 : 20;
+							if (e.key === "ArrowLeft") {
+								e.preventDefault();
+								commit(width - step);
+							} else if (e.key === "ArrowRight") {
+								e.preventDefault();
+								commit(width + step);
+							} else if (e.key === "Home") {
+								e.preventDefault();
+								commit(SIDE_MIN);
+							} else if (e.key === "End") {
+								e.preventDefault();
+								commit(SIDE_MAX);
+							}
+						}}
+					/>
+				</>
+			) : null}
+			<div id="main" className="flex min-w-0 flex-1">
+				{children}
+			</div>
+		</div>
+	);
+}
 
 /** Connects `ShareDialog` to the live store's agents, conversations, and active chat tab. */
 function ShareTargetHost() {
@@ -1724,7 +1845,6 @@ export function App() {
 	useEffect(() => {
 		document.title = windowTitle;
 	}, [windowTitle]);
-	const side = usePanelRef();
 	// Narrower than stock's breakpoint (Tailwind's `md`), the side bar lies over the page instead of beside it, as stock's
 	// own sheet. (The panel beside a conversation does the same below `lg`: CodePanel.tsx.)
 	const narrow = useIsMobile();
@@ -1741,20 +1861,10 @@ export function App() {
 				// min-h-svh: on a phone the page ends above the home indicator and the keyboard, short of the screen.
 				<SidebarProvider className="min-h-0" open={s.sidebar} onOpenChange={(open) => s.showSidebar(open)}>
 					{narrow ? <Sidebar /> : null}
-					<ResizablePanelGroup orientation="horizontal" onLayoutChanged={(layout, meta) => meta.isUserInteraction && keepWidth(layout, "sidebar-panel", SIDE_KEY)}>
-						{column ? (
-							<>
-								<ResizablePanel id="sidebar-panel" className="flex" panelRef={side} defaultSize={Math.min(SIDE_MAX, Math.max(SIDE_MIN, store.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)))} minSize={SIDE_MIN} maxSize={SIDE_MAX} groupResizeBehavior="preserve-pixel-size">
-									<Sidebar />
-								</ResizablePanel>
-								<ResizableHandle className="bg-transparent before:absolute before:inset-y-2 before:right-0 before:w-0.5 before:rounded-full before:transition-colors data-[separator=hover]:before:bg-ring/50 data-[separator=active]:before:bg-ring" disableDoubleClick onDoubleClick={() => (side.current?.resize(SIDE_WIDTH), store.setPanelWidth("sidebar", SIDE_WIDTH), typeof bridge.windowLayout !== "function" && localStorage.setItem(SIDE_KEY, String(SIDE_WIDTH)))} title="Drag to resize the sidebar" />
-							</>
-						) : null}
-						<ResizablePanel id="main" className="flex" minSize={MAIN_MIN}>
-							<SidebarSignals />
-							<DockArea column={column} />
-						</ResizablePanel>
-					</ResizablePanelGroup>
+					<SidebarSplit column={column}>
+						<SidebarSignals />
+						<DockArea column={column} />
+					</SidebarSplit>
 				</SidebarProvider>
 			)}
 			{s.notice ? <StartNotice key={s.notice.id} notice={s.notice} /> : null}
