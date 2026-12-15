@@ -96,7 +96,7 @@ export function Section({ title, about, actions, footer, flush, children, classN
 /** Divide actual fields rather than React children: a conditional row may render nothing. */
 export function SettingsRows({ children, className }: { children: ReactNode; className?: string }) {
 	return (
-		<FieldGroup data-settings-rows="" className={cn("gap-0 divide-y *:min-h-11 *:py-1.5", className)}>
+		<FieldGroup data-settings-rows="" className={cn("gap-0 divide-y *:min-h-11 *:py-2.5", className)}>
 			{children}
 		</FieldGroup>
 	);

@@ -21,10 +21,10 @@ function AllowButtons({ onAllow, disabled = false }: { onAllow: (trust: PeerTrus
 	return (
 		<>
 			<Button size="sm" variant="outline" data-slot="peer-pairing-allow-sandbox" disabled={!ready || disabled} onClick={() => onAllow("untrusted")}>
-				Limited access
+				Ask first
 			</Button>
 			<Button size="sm" data-slot="peer-pairing-allow" disabled={!ready || disabled} onClick={() => onAllow("owner")}>
-				Full access
+				Full control
 			</Button>
 		</>
 	);
@@ -53,7 +53,7 @@ function PeerQuestionToasts() {
 	);
 }
 
-function outgoingPairingDescription(o: PeerLanOutgoing) {
+function outgoingPairingDescription(o: PeerLanOutgoing, onCancel: () => void) {
 	return (
 		<>
 			<div className="flex items-start gap-3">
@@ -62,7 +62,7 @@ function outgoingPairingDescription(o: PeerLanOutgoing) {
 					<ToastTitle className="wrap-anywhere">Pairing with Pine {o.shortId}</ToastTitle>
 					<ToastDescription>
 						{o.code
-							? "Press Allow on the other Pine only if it shows these four digits:"
+							? "Confirm on the other Pine only if it shows these four digits:"
 							: "Connecting on this network…"}
 					</ToastDescription>
 				</div>
@@ -72,6 +72,11 @@ function outgoingPairingDescription(o: PeerLanOutgoing) {
 					{o.code}
 				</p>
 			) : null}
+			<div className="flex justify-end">
+				<Button size="sm" variant="outline" data-slot="peer-pairing-cancel" onClick={onCancel}>
+					Cancel
+				</Button>
+			</div>
 		</>
 	);
 }
@@ -143,22 +148,35 @@ export function PeerPairingToast() {
 				shownOutgoing.current.delete(peerId);
 			}
 		}
+		const cancel = async (peerId: string) => {
+			try {
+				await api.peersCancelNearby(peerId);
+				const entry = shownOutgoing.current.get(peerId);
+				if (entry) {
+					peerQuestions.close(entry.toastId);
+					shownOutgoing.current.delete(peerId);
+				}
+				await s.refreshPeers();
+			} catch (e) {
+				toast.add({ title: errText(e), type: "error" });
+			}
+		};
 		for (const o of outgoing) {
 			const existing = shownOutgoing.current.get(o.peerId);
 			if (!existing) {
 				const toastId = peerQuestions.add({
 					timeout: 0,
-					description: outgoingPairingDescription(o),
+					description: outgoingPairingDescription(o, () => void cancel(o.peerId)),
 				});
 				shownOutgoing.current.set(o.peerId, { toastId, code: o.code });
 			} else if (existing.code !== o.code) {
 				peerQuestions.update(existing.toastId, {
-					description: outgoingPairingDescription(o),
+					description: outgoingPairingDescription(o, () => void cancel(o.peerId)),
 				});
 				shownOutgoing.current.set(o.peerId, { toastId: existing.toastId, code: o.code });
 			}
 		}
-	}, [outgoing]);
+	}, [outgoing, s]);
 
 	return (
 		<ToastProvider toastManager={peerQuestions}>

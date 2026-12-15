@@ -5067,7 +5067,7 @@ function PairHowTo() {
 				// The button and what it does, as one stock Field: the button as wide as the column, its line under it.
 				<Field data-slot="open-app">
 					<Button data-slot="open-pine-here" onClick={() => void store.attempt(() => bridge.openApp!())}><ExternalLinkIcon data-icon="inline-start" />Open Pine on this computer</Button>
-					<FieldDescription>If the Pine app is open on this computer with Phones &amp; browsers turned on in Settings &gt; Pair, this starts pairing and sends the link straight to your browser.</FieldDescription>
+					<FieldDescription>If the Pine app is open on this computer with Phones &amp; browsers turned on in Settings &gt; Pair &gt; Advanced, this starts pairing and sends the link straight to your browser.</FieldDescription>
 					{/* A preview of the web client: the app pairs here only with Test services on, which the page cannot know. */}
 					{isTestServiceHost(s.serviceHost) ? (
 						<FieldDescription data-slot="open-app-preview">

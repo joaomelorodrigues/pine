@@ -17,7 +17,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/confirm-dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
@@ -25,6 +25,7 @@ import { ItemGroup, ItemSeparator } from "@/components/ui/item";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
+import { cn } from "cn";
 import { api, type NearbyPeer, type PeerSummary, type PeerTrust } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import type { AccessChange } from "./bridge.ts";
@@ -52,7 +53,10 @@ function DeviceIcon({ icon, online }: { icon: ReactNode; online?: boolean }) {
 			{online !== undefined ? (
 				<span
 					aria-label={online ? "Online" : "Offline"}
-					className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${online ? "bg-good" : "bg-muted-foreground/40"}`}
+					className={cn(
+						"absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-card",
+						online ? "bg-add" : "bg-muted-foreground/40",
+					)}
 				/>
 			) : null}
 		</span>
@@ -66,7 +70,7 @@ function isSshHost(h: string | undefined): h is string {
 function peerSubtitle(p: PeerSummary): string {
 	const parts: string[] = [];
 	parts.push(p.online ? "Online" : "Offline");
-	parts.push(p.trust === "owner" ? "Full access" : "Limited access");
+	parts.push(p.trust === "owner" ? "Full control" : "Ask first");
 	if (p.remoteAgents.length > 0) {
 		parts.push(`${p.remoteAgents.length} agent${p.remoteAgents.length === 1 ? "" : "s"}`);
 	}
@@ -207,6 +211,7 @@ export function PairPage({
 				peer={activePeer}
 				localAgents={s.agents.map((a) => a.id)}
 				backLabel="Pair"
+				computer={computer}
 				switchHost={targetHost}
 				isActive={isActive}
 				onBack={() => setSelected(undefined)}
@@ -287,7 +292,8 @@ export function PairPage({
 			await s.refreshPeers();
 			setPolledNearby((prev) => prev.filter((x) => x.peerId !== n.peerId));
 		} catch (e) {
-			setError(errText(e));
+			const msg = errText(e);
+			if (msg !== "pairing cancelled") setError(msg);
 		} finally {
 			setPairingId(undefined);
 		}
@@ -354,11 +360,9 @@ export function PairPage({
 		access.actions.add();
 	};
 
-	const nearbyById = new Map<string, NearbyPeer>();
-	for (const n of status?.nearby ?? []) nearbyById.set(n.peerId, n);
-	for (const n of polledNearby) nearbyById.set(n.peerId, n);
 	const pairedIds = new Set((status?.peers ?? []).map((p) => p.peerId));
-	const nearby = [...nearbyById.values()].filter((n) => !pairedIds.has(n.peerId));
+	const nearbySource = Array.isArray(status?.nearby) ? status.nearby : polledNearby;
+	const nearby = nearbySource.filter((n) => !pairedIds.has(n.peerId));
 
 	const peers = status?.peers ?? [];
 	const unpairedSshHosts = sshHosts.filter((h) => !peers.some((p) => p.transport === "ssh" && p.sshHost === h));
@@ -391,9 +395,9 @@ export function PairPage({
 			node: (
 				<SettingsItem
 					variant="default"
+					render={<button type="button" />}
 					data-peer={p.name}
 					data-environment={p.sshHost ?? switchHost}
-					className="cursor-pointer hover:bg-muted/50"
 					onClick={() => setSelected(p.name)}
 					media={<DeviceIcon icon={<LaptopIcon />} online={p.online} />}
 					title={
@@ -403,19 +407,7 @@ export function PairPage({
 						</>
 					}
 					description={peerSubtitle(p)}
-					actions={
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							aria-label={`Open ${p.name} details`}
-							onClick={(e) => {
-								e.stopPropagation();
-								setSelected(p.name);
-							}}
-						>
-							<ChevronRightIcon />
-						</Button>
-					}
+					actions={<ChevronRightIcon className="size-4 text-muted-foreground" />}
 				/>
 			),
 		});
@@ -556,7 +548,7 @@ export function PairPage({
 					data-nearby={n.peerId}
 					media={<DeviceIcon icon={<WifiIcon />} />}
 					title={`Pine ${n.shortId}`}
-					description="Nearby on this network"
+					description={n.host ? `${n.host} · Nearby on this network` : "Nearby on this network"}
 					actions={
 						<Button
 							variant="outline"
@@ -581,14 +573,16 @@ export function PairPage({
 				<ChevronDownIcon data-icon="inline-end" />
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end" className="min-w-52">
-				<DropdownMenuItem onClick={() => void pairPhoneDirect()}>
-					<SmartphoneIcon />
-					Phone or browser
-				</DropdownMenuItem>
-				<DropdownMenuItem onClick={() => setPairOpen(true)}>
-					<LaptopIcon />
-					Computer (link or SSH)
-				</DropdownMenuItem>
+				<DropdownMenuGroup>
+					<DropdownMenuItem onClick={() => void pairPhoneDirect()}>
+						<SmartphoneIcon />
+						Phone or browser
+					</DropdownMenuItem>
+					<DropdownMenuItem onClick={() => setPairOpen(true)}>
+						<LaptopIcon />
+						Computer (link or SSH)
+					</DropdownMenuItem>
+				</DropdownMenuGroup>
 			</DropdownMenuContent>
 		</DropdownMenu>
 	) : (
@@ -671,6 +665,7 @@ export function PairPage({
 						<FieldLabel htmlFor={`${field}-visible`}>Visible on this network</FieldLabel>
 						<FieldDescription>
 							Let your other devices find this {computer} on the same Wi-Fi without a link.
+							{status && visibleChecked ? <> Shown to other devices as <span className="font-mono text-xs">Pine {status.shortId}</span>.</> : null}
 						</FieldDescription>
 					</FieldContent>
 					<Switch
@@ -684,6 +679,13 @@ export function PairPage({
 			<Disclosure
 				title="Advanced"
 				about="Startup, connection switches, signaling service, TURN relay, local folders, and SSH requirements."
+				badge={
+					accessState?.testServices ? (
+						<Badge variant="destructive" className="h-4">test services on</Badge>
+					) : accessState?.relay?.address ? (
+						<Badge variant="secondary" className="h-4">relay set</Badge>
+					) : undefined
+				}
 				openWhen={advancedOpen}
 			>
 				<SettingsRows>
@@ -709,7 +711,6 @@ export function PairPage({
 							<FieldLabel htmlFor={`${field}-p2p-enabled`}>Computer-to-computer (P2P)</FieldLabel>
 							<FieldDescription>
 								Allow paired computers to connect directly to this {computer}.
-								{status ? <> ID <span className="font-mono text-xs">{status.shortId}</span>.</> : null}
 							</FieldDescription>
 						</FieldContent>
 						<Switch
@@ -808,7 +809,7 @@ export function PairPage({
 
 					<Field data-find="machine-needs">
 						<FieldLabel>SSH requirements</FieldLabel>
-						<div className="pt-1 text-sm">{machineNeeds}</div>
+						{machineNeeds}
 					</Field>
 				</SettingsRows>
 			</Disclosure>
@@ -816,6 +817,7 @@ export function PairPage({
 			<PairDialog
 				open={pairOpen}
 				onOpenChange={setPairOpen}
+				computer={computer}
 				localAgents={s.agents.map((a) => a.id)}
 				onAddSsh={addSshAndPair}
 				onPaired={() => void s.refreshPeers()}

@@ -1340,6 +1340,10 @@ export class HttpServer {
 					});
 					return send(200, resPair);
 				}
+				if (url.pathname === "/peers/nearby/cancel") {
+					if (typeof body.peerId !== "string") throw new HttpError(400, "peerId required");
+					return send(200, { cancelled: this.peers.cancelNearby(body.peerId) });
+				}
 				if (url.pathname === "/peers/nearby/answer") {
 					if (typeof body.id !== "string" || typeof body.allow !== "boolean") throw new HttpError(400, "id and allow required");
 					const ans = this.peers.answerNearby(body.id, body.allow, {

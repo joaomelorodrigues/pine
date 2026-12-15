@@ -189,50 +189,54 @@ export function AccessAdvancedFields({
 				</Field>
 			) : null}
 
-			<FieldSet data-setting="access-relay">
-				<FieldLegend variant="label">Relay server (TURN)</FieldLegend>
-				<FieldDescription>A backup server (TURN relay) that passes your encrypted connection along when strict Wi-Fi or mobile networks block a direct link. Leave this blank if you don't have one.</FieldDescription>
-				<FieldGroup className="gap-3">
-					<Field data-invalid={relayError ? true : undefined}>
-						<FieldLabel htmlFor={`${field}-relay`}>Address</FieldLabel>
-						<Input id={`${field}-relay`} data-slot="relay-address" className="font-mono" placeholder="turn:relay.example.com:3478" autoComplete="off" spellCheck={false} value={relay.address} aria-invalid={relayError ? true : undefined} onChange={(e) => setRelay({ ...relay, address: e.target.value })} />
-					</Field>
-					<div className="grid grid-cols-1 gap-3 @lg/settings:grid-cols-2">
-						<Field>
-							<FieldLabel htmlFor={`${field}-relay-user`}>User name</FieldLabel>
-							<Input id={`${field}-relay-user`} data-slot="relay-username" autoComplete="off" spellCheck={false} value={relay.username} onChange={(e) => setRelay({ ...relay, username: e.target.value })} />
+			{/* Wrap FieldSet so SettingsRows' divide-y border-top + padding apply above <legend>, not behind it. */}
+			<div data-setting="access-relay">
+				<FieldSet>
+					<FieldLegend variant="label">Relay server (TURN)</FieldLegend>
+					<FieldDescription>A backup server (TURN relay) that passes your encrypted connection along when strict Wi-Fi or mobile networks block a direct link. Leave this blank if you don't have one.</FieldDescription>
+					<FieldGroup className="gap-3">
+						<Field data-invalid={relayError ? true : undefined}>
+							<FieldLabel htmlFor={`${field}-relay`}>Address</FieldLabel>
+							<Input id={`${field}-relay`} data-slot="relay-address" className="font-mono" placeholder="turn:relay.example.com:3478" autoComplete="off" spellCheck={false} value={relay.address} aria-invalid={relayError ? true : undefined} onChange={(e) => setRelay({ ...relay, address: e.target.value })} />
 						</Field>
-						<Field>
-							<FieldLabel htmlFor={`${field}-relay-password`}>Password</FieldLabel>
-							<Input id={`${field}-relay-password`} data-slot="relay-password" data-kept={!state.relay?.password ? "no" : needsPassword ? "other" : "yes"} type="password" autoComplete="new-password" placeholder={state.relay?.password && !needsPassword ? "Saved. Type a new one to change it" : undefined} aria-describedby={needsPassword ? `${field}-relay-hint` : undefined} value={relay.password} onChange={(e) => setRelay({ ...relay, password: e.target.value })} onKeyDown={(e) => e.key === "Enter" && relayChanged && void saveRelay()} />
-							{needsPassword ? <FieldDescription id={`${field}-relay-hint`}>The saved password was for another address or user name. Enter it again.</FieldDescription> : null}
+						<div className="grid grid-cols-1 gap-3 @lg/settings:grid-cols-2">
+							<Field>
+								<FieldLabel htmlFor={`${field}-relay-user`}>User name</FieldLabel>
+								<Input id={`${field}-relay-user`} data-slot="relay-username" autoComplete="off" spellCheck={false} value={relay.username} onChange={(e) => setRelay({ ...relay, username: e.target.value })} />
+							</Field>
+							<Field>
+								<FieldLabel htmlFor={`${field}-relay-password`}>Password</FieldLabel>
+								<Input id={`${field}-relay-password`} data-slot="relay-password" data-kept={!state.relay?.password ? "no" : needsPassword ? "other" : "yes"} type="password" autoComplete="new-password" placeholder={state.relay?.password && !needsPassword ? "Saved. Type a new one to change it" : undefined} aria-describedby={needsPassword ? `${field}-relay-hint` : undefined} value={relay.password} onChange={(e) => setRelay({ ...relay, password: e.target.value })} onKeyDown={(e) => e.key === "Enter" && relayChanged && void saveRelay()} />
+								{needsPassword ? <FieldDescription id={`${field}-relay-hint`}>The saved password was for another address or user name. Enter it again.</FieldDescription> : null}
+							</Field>
+						</div>
+						{/* Save, and beside it how the relay was tried: a failed try is said as an error, like a refused save. */}
+						<Field orientation="horizontal" className="wrap-anywhere">
+							<Button variant="outline" data-action="save" disabled={!relayChanged} onClick={() => void saveRelay()}>Save</Button>
+							{relayError ? <FieldError>{relayError}</FieldError> : check?.result === "failed" ? <FieldError data-slot="relay-check" data-result={check.result} data-why={check.why}>{savedRelay}{check.message}</FieldError> : check ? <FieldDescription data-slot="relay-check" data-result={check.result}>{savedRelay}{check.message}</FieldDescription> : null}
 						</Field>
-					</div>
-					{/* Save, and beside it how the relay was tried: a failed try is said as an error, like a refused save. */}
-					<Field orientation="horizontal" className="wrap-anywhere">
-						<Button variant="outline" data-action="save" disabled={!relayChanged} onClick={() => void saveRelay()}>Save</Button>
-						{relayError ? <FieldError>{relayError}</FieldError> : check?.result === "failed" ? <FieldError data-slot="relay-check" data-result={check.result} data-why={check.why}>{savedRelay}{check.message}</FieldError> : check ? <FieldDescription data-slot="relay-check" data-result={check.result}>{savedRelay}{check.message}</FieldDescription> : null}
-					</Field>
-				</FieldGroup>
-			</FieldSet>
+					</FieldGroup>
+				</FieldSet>
+			</div>
 
 			{/*
-			  Last, as a stock choice card (a FieldLabel around its Field): what opens this computer to more than the
-			  owner's own service. Marked as the mode where nothing asks is (a destructive badge); the card's own
-			  checked state shows it on.
+			  Last, as a stock choice card (a FieldLabel around its Field): wrapped in a row div so SettingsRows'
+			  divide-y hairline and vertical inset surround the card instead of colliding with its own border.
 			*/}
-			<FieldLabel htmlFor={`${field}-test`}>
-				<Field orientation="horizontal" data-setting="access-test-services">
-					<FieldContent>
-						<FieldTitle>
-							Test services
-							<Badge variant="destructive" className="h-4">sensitive</Badge>
-						</FieldTitle>
-						<FieldDescription>Lets unreleased preview builds of Pine's web app pair through their own test servers instead of your normal service. Anyone who submits a code change can publish a preview, so turn this on only while testing.</FieldDescription>
-					</FieldContent>
-					<Switch id={`${field}-test`} data-slot="access-test-services" checked={state.testServices === true} onCheckedChange={(testServices) => change({ testServices })} />
-				</Field>
-			</FieldLabel>
+			<div>
+				<FieldLabel htmlFor={`${field}-test`}>
+					<Field orientation="horizontal" data-setting="access-test-services">
+						<FieldContent>
+							<FieldTitle>
+								Test services
+								<Badge variant="destructive" className="h-4">sensitive</Badge>
+							</FieldTitle>
+							<FieldDescription>Lets unreleased preview builds of Pine's web app pair through their own test servers instead of your normal service. Anyone who submits a code change can publish a preview, so turn this on only while testing.</FieldDescription>
+						</FieldContent>
+						<Switch id={`${field}-test`} data-slot="access-test-services" checked={state.testServices === true} onCheckedChange={(testServices) => change({ testServices })} />
+					</Field>
+				</FieldLabel>
+			</div>
 		</>
 	);
 }

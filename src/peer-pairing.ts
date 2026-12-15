@@ -287,6 +287,10 @@ export class LanPairingGate {
 		return { ok: true, request: req, allow: false };
 	}
 
+	cancel(id: string): boolean {
+		return this.pending.delete(id);
+	}
+
 	resetPause(): void {
 		this.pausedUntil = 0;
 		this.refusals = 0;

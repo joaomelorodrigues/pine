@@ -200,6 +200,7 @@ export class PeerManager {
 	private lanGate: LanPairingGate;
 	private lanWaiters = new Map<string, ActiveLanWaiter>();
 	private lanOutgoing = new Map<string, OutgoingLanPairing>();
+	private lanOutgoingCancel = new Map<string, () => void>();
 	private limiter: RateLimiter;
 	private host?: MeetHost;
 	private lan?: LanPeerDiscovery;
@@ -253,6 +254,8 @@ export class PeerManager {
 		this.lan = undefined;
 		for (const w of this.lanWaiters.values()) w.resolve({ allow: false });
 		this.lanWaiters.clear();
+		for (const cancel of this.lanOutgoingCancel.values()) cancel();
+		this.lanOutgoingCancel.clear();
 		this.lanOutgoing.clear();
 		for (const ch of this.channels.values()) ch.close();
 		this.channels.clear();
@@ -504,10 +507,9 @@ export class PeerManager {
 			this.host = undefined;
 		}
 		this.lan?.setService(next.service);
-		const discover = next.enabled && next.visible;
-		this.lan?.setVisible(discover);
-		if (discover) this.lan?.startBrowse();
-		else this.lan?.stopBrowse();
+		this.lan?.setVisible(next.enabled && next.visible);
+		if (!next.enabled) this.lan?.stopBrowse();
+		else if (next.visible) this.lan?.startBrowse();
 		this.emitChanged();
 	}
 
@@ -519,6 +521,11 @@ export class PeerManager {
 			if (!this.peers.has(candidate)) return candidate;
 		}
 		return `${clean}-${crypto.randomBytes(2).toString("hex")}`;
+	}
+
+	private nearbyPeerBase(host: string | undefined, peerId: string): string {
+		const stripped = host?.trim().replace(/\.local\.?$/i, "").replace(/\.+$/, "");
+		return stripped || `pine-${peerId.slice(0, 6)}`;
 	}
 
 	/** Add a peer reached directly via SSH (`ssh <host> pine peer stdio`). */
@@ -767,7 +774,7 @@ export class PeerManager {
 		const lanNonce = opts.nonce || found?.nonce;
 		if (!service || !lanNonce) throw new PeerError("offline", "nearby peer is no longer visible on this network");
 
-		const alias = opts.name?.trim() || this.uniquePeerName(`pine-${opts.peerId.slice(0, 6)}`);
+		const alias = opts.name?.trim() || this.uniquePeerName(this.nearbyPeerBase(found?.host, opts.peerId));
 		if (!validPeerName(alias)) throw new PeerError("bad_request", `invalid peer name "${alias}"`);
 		if (this.peers.has(alias)) throw new PeerError("bad_request", `peer "${alias}" already exists`);
 
@@ -781,20 +788,49 @@ export class PeerManager {
 			name: alias,
 			startedAt,
 		};
+		this.lanOutgoingCancel.get(opts.peerId)?.();
 		this.lanOutgoing.set(opts.peerId, outgoing);
 		this.bus.publish("peer/nearby-outgoing", { ...outgoing }, { persist: false, source: "peers" });
 		this.emitChanged();
 
+		let cancelled = false;
+		let activeStream: Duplex | undefined;
+		let rejectCancel: ((err: Error) => void) | undefined;
+		const cancelPromise = new Promise<never>((_res, rej) => {
+			rejectCancel = rej;
+		});
+		cancelPromise.catch(() => {});
+		const cancel = () => {
+			if (cancelled) return;
+			cancelled = true;
+			activeStream?.destroy();
+			rejectCancel?.(new PeerError("denied", "pairing cancelled"));
+			if (this.lanOutgoing.delete(opts.peerId)) this.emitChanged();
+		};
+		this.lanOutgoingCancel.set(opts.peerId, cancel);
+
 		try {
-			const stream = opts.dialOverride
-				? await opts.dialOverride(service, opts.peerId)
-				: await dialWebRtcPeer(service, opts.peerId, alias);
+			const dialPromise = opts.dialOverride
+				? opts.dialOverride(service, opts.peerId)
+				: dialWebRtcPeer(service, opts.peerId, alias);
+			dialPromise.then(
+				(s) => {
+					if (cancelled) s.destroy();
+				},
+				() => {},
+			);
+			const stream = await Promise.race([dialPromise, cancelPromise]);
+			if (cancelled) {
+				stream.destroy();
+				throw new PeerError("denied", "pairing cancelled");
+			}
+			activeStream = stream;
 			let sasCode = "";
 			const auth = await authenticateChannel(
 				stream,
 				this.identity,
 				(remote) => {
-					if (remote.peerId !== opts.peerId) return undefined;
+					if (cancelled || remote.peerId !== opts.peerId) return undefined;
 					sasCode = deriveSasCode(this.identity.peerId, localNonce, remote.peerId, lanNonce);
 					const withCode: OutgoingLanPairing = { ...outgoing, code: sasCode };
 					this.lanOutgoing.set(opts.peerId, withCode);
@@ -804,6 +840,10 @@ export class PeerManager {
 				},
 				{ lanNonce, nonce: localNonce },
 			);
+			if (cancelled) {
+				stream.destroy();
+				throw new PeerError("denied", "pairing cancelled");
+			}
 
 			const rec: PeerRecord = {
 				name: alias,
@@ -826,11 +866,29 @@ export class PeerManager {
 			await this.refreshCatalog(rec.name);
 			this.emitChanged();
 			return { peer: this.list().find((p) => p.name === rec.name)!, code: sasCode };
+		} catch (err) {
+			if (cancelled) throw new PeerError("denied", "pairing cancelled");
+			throw err;
 		} finally {
+			if (this.lanOutgoingCancel.get(opts.peerId) === cancel) this.lanOutgoingCancel.delete(opts.peerId);
 			if (this.lanOutgoing.delete(opts.peerId)) {
 				this.emitChanged();
 			}
 		}
+	}
+
+	/** Cancel an in-flight outgoing ADR 0005 LAN pairing request and drop its stream. */
+	cancelNearby(peerId: string): boolean {
+		const cancel = this.lanOutgoingCancel.get(peerId);
+		if (cancel) {
+			cancel();
+			return true;
+		}
+		if (this.lanOutgoing.delete(peerId)) {
+			this.emitChanged();
+			return true;
+		}
+		return false;
 	}
 
 	/** Owner answers a pending ADR 0005 LAN pairing toast on the target Pine. */
@@ -847,7 +905,8 @@ export class PeerManager {
 		if (res.allow) {
 			const trust: PeerTrust = opts?.trust ?? "untrusted";
 			const d = defaultsForTrust(trust);
-			const alias = opts?.name?.trim() || this.uniquePeerName(`pine-${res.request.peerId.slice(0, 6)}`);
+			const nearbyHost = this.lan?.peekNearby().find((n) => n.peerId === res.request.peerId)?.host;
+			const alias = opts?.name?.trim() || this.uniquePeerName(this.nearbyPeerBase(nearbyHost, res.request.peerId));
 			created = {
 				name: alias,
 				peerId: res.request.peerId,
@@ -921,15 +980,28 @@ export class PeerManager {
 					);
 					this.emitChanged();
 					const decision = await new Promise<{ allow: boolean; peer?: PeerRecord }>((resolve) => {
-						this.lanWaiters.set(gated.id, { req: gated, resolve });
+						const finish = (res: { allow: boolean; peer?: PeerRecord }) => {
+							clearTimeout(timer);
+							stream.off("close", onClose);
+							this.lanWaiters.delete(gated.id);
+							resolve(res);
+						};
+						const onClose = () => {
+							if (!this.lanWaiters.has(gated.id)) return;
+							this.lanGate.cancel(gated.id);
+							this.emitChanged();
+							finish({ allow: false });
+						};
 						const timer = setTimeout(() => {
-							if (this.lanWaiters.has(gated.id)) {
-								this.lanWaiters.delete(gated.id);
-								this.lanGate.answer(gated.id, false);
-								resolve({ allow: false });
-							}
+							if (!this.lanWaiters.has(gated.id)) return;
+							this.lanGate.answer(gated.id, false);
+							this.emitChanged();
+							finish({ allow: false });
 						}, 90_000);
 						timer.unref?.();
+						this.lanWaiters.set(gated.id, { req: gated, resolve: finish });
+						stream.once("close", onClose);
+						if (stream.destroyed) onClose();
 					});
 					return decision.allow ? decision.peer : undefined;
 				}

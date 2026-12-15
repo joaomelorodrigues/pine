@@ -1366,7 +1366,7 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 					{peer ? (
 						<>
 							<Badge variant="outline">
-								<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-good" : "bg-muted-foreground/50")} />
+								<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-add" : "bg-muted-foreground/50")} />
 								{peerTarget?.online ? "Online" : "Offline"}
 							</Badge>
 							{peerEntry ? <Badge variant="outline">{peerEntry.files ? "Files enabled" : "Files disabled"}</Badge> : null}
@@ -1807,7 +1807,7 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} /> : null}
 				{peer ? (
 					<Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => store.openSettings("pair")} title="Manage in Settings > Pair">
-						<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-good" : "bg-muted-foreground/50")} />
+						<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-add" : "bg-muted-foreground/50")} />
 						<span>{peerTarget?.online ? "Online" : "Offline"}</span>
 						{peerEntry ? <span className="text-muted-foreground">· {peerEntry.trust === "owner" ? "Full trust" : "Sandbox (~u)"}</span> : null}
 					</Button>

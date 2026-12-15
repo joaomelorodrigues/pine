@@ -1465,6 +1465,7 @@ export const api = {
 	peersRefresh: (name: string) => post<{ agents: PeerRemoteAgent[] }>("/peers/refresh", { name }),
 	peersNearby: () => get<{ peers: NearbyPeer[] }>("/peers/nearby"),
 	peersPairNearby: (body: { peerId: string; name?: string; trust?: PeerTrust; agents?: string[]; service?: string; nonce?: string }) => post<{ peer: PeerSummary; code: string }>("/peers/nearby/pair", body),
+	peersCancelNearby: (peerId: string) => post<{ cancelled: boolean }>("/peers/nearby/cancel", { peerId }),
 	peersAnswerNearby: (id: string, allow: boolean, opts?: { name?: string; trust?: PeerTrust; agents?: string[] }) => post<{ ok: boolean; peer?: PeerSummary; pausedUntil?: number }>("/peers/nearby/answer", { id, allow, ...opts }),
 	peersChats: () => get<{ chats: DirectPeerChatSummary[] }>("/peers/chats"),
 	peersChat: (peer: string, agent: string, session: string) => get<{ meta?: { peer: string; agent: string; session: string; title: string }; messages: DirectPeerMessage[] }>(`/peers/chat?peer=${e(peer)}&agent=${e(agent)}&session=${e(session)}`),
@@ -1544,6 +1545,7 @@ export interface PeerLanOutgoing {
 export interface NearbyPeer {
 	peerId: string;
 	shortId: string;
+	host?: string;
 	service: string;
 	nonce: string;
 	seenAt: number;

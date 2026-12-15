@@ -105,7 +105,7 @@ export function NearbyComputers({ found, device, onPick }: { found: NearbyFound;
 				<Empty data-slot="pair-nearby-empty" className="border">
 					<EmptyHeader>
 						<EmptyMedia><Spinner /></EmptyMedia>
-						<EmptyDescription>No computer found on this network yet. Pine must be open there, with Phones &amp; browsers turned on in Settings &gt; Pair.</EmptyDescription>
+						<EmptyDescription>No computer found on this network yet. Pine must be open there, with Visible on this network turned on in Settings &gt; Pair.</EmptyDescription>
 					</EmptyHeader>
 				</Empty>
 			)}

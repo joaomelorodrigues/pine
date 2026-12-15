@@ -585,9 +585,26 @@ export function dialSshPeer(hostInput: string, peerLabel: string, overrideCmd?: 
 export interface NearbyPeer {
 	peerId: string;
 	shortId: string;
+	host?: string;
 	service: string;
 	nonce: string;
 	seenAt: number;
+}
+
+function cleanNearbyHost(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	// Strip control chars, trailing DNS root dot, and cap length (mDNS SRV target is untrusted LAN input).
+	const s = raw.replace(/[\u0000-\u001f\u007f]+/g, "").trim().replace(/\.+$/, "").slice(0, 64);
+	return s || undefined;
+}
+
+function nearbyMapsEqual(a: Map<string, NearbyPeer>, b: Map<string, NearbyPeer>): boolean {
+	if (a.size !== b.size) return false;
+	for (const [id, x] of a) {
+		const y = b.get(id);
+		if (!y || x.service !== y.service || x.nonce !== y.nonce || x.host !== y.host) return false;
+	}
+	return true;
 }
 
 /**
@@ -604,6 +621,7 @@ export class LanPeerDiscovery {
 	private published?: ReturnType<Bonjour["publish"]>;
 	private browser?: { stop: () => void; update?: () => void; expire?: () => void };
 	private browseRetry?: ReturnType<typeof setTimeout>;
+	private browseGen = 0;
 	private nonce = crypto.randomBytes(12).toString("base64url");
 	private found = new Map<string, NearbyPeer>();
 	private visible = false;
@@ -634,16 +652,17 @@ export class LanPeerDiscovery {
 		else this.unpublish();
 	}
 
-	private upsert(svc: any): void {
+	private upsertInto(map: Map<string, NearbyPeer>, svc: any, notify: boolean): void {
 		const txt = svc?.txt ?? {};
 		const id = typeof txt.id === "string" ? txt.id : "";
 		const service = typeof txt.service === "string" ? txt.service : "";
 		const nonce = typeof txt.nonce === "string" ? txt.nonce : "";
 		if (!id || id === this.peerId || !service || !nonce) return;
-		const prev = this.found.get(id);
-		const changed = !prev || prev.service !== service || prev.nonce !== nonce;
-		this.found.set(id, { peerId: id, shortId: id.slice(0, 8), service, nonce, seenAt: Date.now() });
-		if (changed) this.onChange?.();
+		const host = cleanNearbyHost(svc?.host);
+		const prev = map.get(id);
+		const changed = !prev || prev.service !== service || prev.nonce !== nonce || prev.host !== host;
+		map.set(id, { peerId: id, shortId: id.slice(0, 8), ...(host ? { host } : {}), service, nonce, seenAt: Date.now() });
+		if (changed && notify) this.onChange?.();
 	}
 
 	private ensureBonjour(): Bonjour {
@@ -659,8 +678,9 @@ export class LanPeerDiscovery {
 		if (this.browser) return;
 		try {
 			const bonjour = this.ensureBonjour();
-			const b = bonjour.find({ type: BONJOUR_PEER_TYPE, protocol: "tcp" }, (svc: any) => this.upsert(svc));
-			b.on("txt-update", (svc: any) => this.upsert(svc));
+			const b = bonjour.find({ type: BONJOUR_PEER_TYPE, protocol: "tcp" }, (svc: any) => this.upsertInto(this.found, svc, true));
+			b.on("txt-update", (svc: any) => this.upsertInto(this.found, svc, true));
+			b.on("srv-update", (svc: any) => this.upsertInto(this.found, svc, true));
 			b.on("down", (svc: any) => {
 				const id = typeof svc?.txt?.id === "string" ? svc.txt.id : "";
 				if (id && this.found.delete(id)) this.onChange?.();
@@ -681,6 +701,7 @@ export class LanPeerDiscovery {
 	}
 
 	stopBrowse(): void {
+		this.browseGen++;
 		if (this.browseRetry) {
 			clearTimeout(this.browseRetry);
 			this.browseRetry = undefined;
@@ -709,41 +730,80 @@ export class LanPeerDiscovery {
 	}
 
 	/**
-	 * Actively re-query `_pine-peer._tcp` over mDNS with a short two-burst probe so Wi-Fi
-	 * multicast packet loss does not hide reachable peers, and expire stale records first.
+	 * Actively probe `_pine-peer._tcp` over mDNS with a fresh browser so peers that exited
+	 * without a goodbye packet (bonjour-service PTR TTL is 8h) are pruned, while keeping the
+	 * previous cache visible until the probe settles to avoid UI flicker.
 	 */
 	async scan(waitMs = 800): Promise<NearbyPeer[]> {
-		const already = Boolean(this.browser);
-		if (!already) this.startBrowse();
-		const b = this.browser;
-		if (!b) return this.peekNearby();
-		try {
-			b.expire?.();
-			if (already) b.update?.();
-		} catch {}
 		const wait = Math.max(0, Math.min(3000, waitMs));
-		if (wait > 0) {
-			const secondAt = Math.min(350, Math.floor(wait / 2));
-			await new Promise<void>((resolve) => {
-				const t2 = secondAt > 0
-					? setTimeout(() => {
-							try {
-								this.browser?.update?.();
-							} catch {}
-						}, secondAt)
-					: undefined;
-				const tEnd = setTimeout(() => {
-					if (t2) clearTimeout(t2);
-					resolve();
-				}, wait);
-				t2?.unref?.();
-				tEnd.unref?.();
+		if (wait === 0) return this.listNearby();
+
+		const gen = ++this.browseGen;
+		const fresh = new Map<string, NearbyPeer>();
+		let committed = false;
+		let probe: { stop: () => void; update?: () => void; expire?: () => void };
+
+		try {
+			const bonjour = this.ensureBonjour();
+			const onUp = (svc: any) => this.upsertInto(committed ? this.found : fresh, svc, committed);
+			const b = bonjour.find({ type: BONJOUR_PEER_TYPE, protocol: "tcp" }, onUp);
+			b.on("txt-update", onUp);
+			b.on("srv-update", onUp);
+			b.on("down", (svc: any) => {
+				const id = typeof svc?.txt?.id === "string" ? svc.txt.id : "";
+				if (!id) return;
+				const map = committed ? this.found : fresh;
+				if (map.delete(id) && committed) this.onChange?.();
 			});
+			probe = b;
+		} catch (err) {
+			this.log.debug(`LAN peer scan unavailable: ${errText(err)}`);
+			return this.peekNearby();
 		}
+
+		const secondAt = Math.min(350, Math.floor(wait / 2));
+		await new Promise<void>((resolve) => {
+			const t2 = secondAt > 0
+				? setTimeout(() => {
+						if (this.browseGen !== gen) return;
+						try {
+							probe.update?.();
+						} catch {}
+					}, secondAt)
+				: undefined;
+			const tEnd = setTimeout(() => {
+				if (t2) clearTimeout(t2);
+				resolve();
+			}, wait);
+			t2?.unref?.();
+			tEnd.unref?.();
+		});
+
+		if (this.browseGen !== gen) {
+			try {
+				probe.stop();
+			} catch {}
+			return this.peekNearby();
+		}
+
+		const changed = !nearbyMapsEqual(this.found, fresh);
+		if (this.browseRetry) {
+			clearTimeout(this.browseRetry);
+			this.browseRetry = undefined;
+		}
+		const prevBrowser = this.browser;
+		committed = true;
+		this.found = fresh;
+		this.browser = probe;
+		try {
+			prevBrowser?.stop();
+		} catch {}
+		if (changed) this.onChange?.();
 		return this.peekNearby();
 	}
 
 	stop(): void {
+		this.browseGen++;
 		this.visible = false;
 		if (this.browseRetry) {
 			clearTimeout(this.browseRetry);

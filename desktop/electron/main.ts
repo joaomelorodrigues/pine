@@ -635,7 +635,7 @@ async function hold(host: string | undefined): Promise<Service> {
 				if (!res.ok) {
 					const msg =
 						res.status === 403
-							? `${peerName} only allows chat, not switching. On ${peerName}, open Settings > Pair and set it to "My computer".`
+							? `${peerName} only allows chat, not switching. On ${peerName}, open Settings > Pair and set it to "Full control (my computer)".`
 							: data.error || `Could not reach ${peerName} (HTTP ${res.status}).`;
 					throw new ServiceError("ssh", msg, res.status === 503 || res.status === 502);
 				}
