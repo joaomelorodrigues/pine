@@ -289,18 +289,27 @@ func node(_ el: AXUIElement, depth: Int, walk: inout Walk) -> [String: Any]? {
 // ---- input ---------------------------------------------------------------------------------------
 
 let source = CGEventSource(stateID: .hidSystemState)
+// The reader sees EOF even when Node only half-closes a socket and poll reports no hangup.
+let disconnected = DispatchGroup()
 
-func mouse(_ type: CGEventType, _ at: CGPoint, _ button: CGMouseButton = .left, clicks: Int64 = 1) {
-	guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: button) else { return }
-	e.setIntegerValueField(.mouseEventClickState, value: clicks)
-	e.post(tap: .cghidEventTap)
-}
+let modifiers: [String: (Int, CGEventFlags)] = [
+	"cmd": (kVK_Command, .maskCommand), "shift": (kVK_Shift, .maskShift), "ctrl": (kVK_Control, .maskControl),
+	"alt": (kVK_Option, .maskAlternate), "fn": (kVK_Function, .maskSecondaryFn),
+	"rightalt": (kVK_RightOption, .maskAlternate), "rightctrl": (kVK_RightControl, .maskControl),
+	"rightshift": (kVK_RightShift, .maskShift), "rightcmd": (kVK_RightCommand, .maskCommand),
+]
+let buttons: [String: CGMouseButton] = ["left": .left, "right": .right, "middle": .center, "back": CGMouseButton(rawValue: 3)!, "forward": CGMouseButton(rawValue: 4)!]
 
 let NAMED_KEYS: [String: Int] = [
 	"return": kVK_Return, "enter": kVK_Return, "tab": kVK_Tab, "space": kVK_Space, "delete": kVK_Delete, "backspace": kVK_Delete,
 	"forwarddelete": kVK_ForwardDelete, "escape": kVK_Escape, "esc": kVK_Escape, "left": kVK_LeftArrow, "right": kVK_RightArrow,
 	"down": kVK_DownArrow, "up": kVK_UpArrow, "home": kVK_Home, "end": kVK_End, "pageup": kVK_PageUp, "pagedown": kVK_PageDown,
 	"f1": kVK_F1, "f2": kVK_F2, "f3": kVK_F3, "f4": kVK_F4, "f5": kVK_F5, "f6": kVK_F6, "f7": kVK_F7, "f8": kVK_F8, "f9": kVK_F9, "f10": kVK_F10, "f11": kVK_F11, "f12": kVK_F12,
+	"f13": kVK_F13, "f14": kVK_F14, "f15": kVK_F15, "f16": kVK_F16, "f17": kVK_F17, "f18": kVK_F18, "f19": kVK_F19, "f20": kVK_F20,
+	"numpad0": kVK_ANSI_Keypad0, "numpad1": kVK_ANSI_Keypad1, "numpad2": kVK_ANSI_Keypad2, "numpad3": kVK_ANSI_Keypad3, "numpad4": kVK_ANSI_Keypad4,
+	"numpad5": kVK_ANSI_Keypad5, "numpad6": kVK_ANSI_Keypad6, "numpad7": kVK_ANSI_Keypad7, "numpad8": kVK_ANSI_Keypad8, "numpad9": kVK_ANSI_Keypad9,
+	"numpadadd": kVK_ANSI_KeypadPlus, "numpadsubtract": kVK_ANSI_KeypadMinus, "numpadmultiply": kVK_ANSI_KeypadMultiply, "numpaddivide": kVK_ANSI_KeypadDivide,
+	"numpaddecimal": kVK_ANSI_KeypadDecimal, "numpadequal": kVK_ANSI_KeypadEquals, "numpadenter": kVK_ANSI_KeypadEnter, "numpadclear": kVK_ANSI_KeypadClear, "insert": kVK_Help,
 ]
 /** Where the characters are on an American keyboard: used when the layout in use cannot be read. */
 let ANSI_KEYS: [String: Int] = [
@@ -321,7 +330,8 @@ func layoutKeys() -> [String: (Int, Bool)] {
 		data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
 			guard let layout = buf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return }
 			for shift in [false, true] {
-				for code in 0..<128 {
+				// A keypad digit or operator is not a shortcut on the main keyboard.
+				for code in 0..<128 where !NAMED_KEYS.values.contains(code) {
 					var dead: UInt32 = 0
 					var chars = [UniChar](repeating: 0, count: 4)
 					var length = 0
@@ -338,69 +348,311 @@ func layoutKeys() -> [String: (Int, Bool)] {
 	return map
 }
 
-func flags(_ mods: [String]) -> CGEventFlags {
-	var f = CGEventFlags()
-	for m in mods {
-		switch m {
-		case "cmd": f.insert(.maskCommand)
-		case "shift": f.insert(.maskShift)
-		case "alt": f.insert(.maskAlternate)
-		case "ctrl": f.insert(.maskControl)
-		case "fn": f.insert(.maskSecondaryFn)
-		default: break
+/** AppKit can use flags on a single event, but Blender and other custom editors track modifier
+ * transitions themselves. Post real flagsChanged events and keep the flags on *every* event.
+ * The state belongs to one command, never to the conversation or to the user's keyboard. */
+final class Playback {
+	let pid: pid_t
+	let layout: [String: (Int, Bool)]
+	var held: [String] = []
+	var pressed: [CGMouseButton] = []
+	var counts: [CGMouseButton: Int] = [:]
+	var last: CGPoint?
+	let moved = Fail(code: "moved", message: "")
+	let failed = Fail(code: "failed", message: "macOS could not create an input event")
+
+	init(_ pid: pid_t, keyboard: Bool) throws {
+		try needInput()
+		if buttons.values.contains(where: { CGEventSource.buttonState(.combinedSessionState, button: $0) }) {
+			throw Fail(code: "failed", message: "a mouse button is already down. Wait until it's released and try again")
+		}
+		self.pid = pid
+		layout = keyboard ? layoutKeys() : [:]
+	}
+
+	func check(_ point: CGPoint? = nil, finishing: Bool = false) throws {
+		if !finishing && disconnected.wait(timeout: .now()) == .success { throw Fail(code: "ended", message: "input cancelled") }
+		guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { throw moved }
+		if let p = point {
+			// AX hit-testing skips click-through overlays (including the system screenshot HUD).
+			// Window bounds alone can report an overlay covering the entire display.
+			var hit: AXUIElement?
+			var owner: pid_t = 0
+			let system = AXUIElementCreateSystemWide()
+			AXUIElementSetMessagingTimeout(system, 0.25)
+			if AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &hit) == .success, let el = hit, AXUIElementGetPid(el, &owner) == .success {
+				guard owner == pid else { throw moved }
+			} else if windowOwner(at: p) != pid { throw moved }
 		}
 	}
-	return f
-}
 
-/**
- * Key events go to the app they are meant for, not to whatever is in front: an owner who clicks
- * into another window while an agent types does not get the rest of the text typed into it.
- */
-func post(_ e: CGEvent, to pid: pid_t) {
-	if pid > 0 { e.postToPid(pid) } else { e.post(tap: .cghidEventTap) }
-}
-
-func pressKey(_ code: Int, _ f: CGEventFlags, to pid: pid_t) {
-	for down in [true, false] {
-		guard let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down) else { continue }
-		e.flags = f
-		post(e, to: pid)
-		usleep(10_000)
+	func delay(_ ms: Int) throws {
+		// Pump the app loop: NSWorkspace needs it to notice a focus change during a hold.
+		let end = ProcessInfo.processInfo.systemUptime + Double(ms) / 1000
+		while true {
+			let left = end - ProcessInfo.processInfo.systemUptime
+			if left <= 0 { break }
+			wait(min(left, 0.04))
+			try check()
+		}
 	}
-}
 
-func typeText(_ text: String, to pid: pid_t) {
-	// A line break is the return key and a tab the tab key: as text they are not always taken for that.
-	var run: [UniChar] = []
-	func flush() {
-		var i = 0
-		while i < run.count {
-			let part = Array(run[i..<min(i + 16, run.count)])
+	var flags: CGEventFlags {
+		var result: CGEventFlags = []
+		for key in held {
+			if let (_, flag) = modifiers[key] { result.insert(flag) }
+			if layout[key]?.1 == true { result.insert(.maskShift) }
+		}
+		return result
+	}
+
+	func code(_ key: String) throws -> Int {
+		if let value = modifiers[key]?.0 ?? NAMED_KEYS[key] ?? layout[key]?.0 ?? ANSI_KEYS[key] { return value }
+		throw Fail(code: "unknown_key", message: "there is no key \"\(key)\" on this keyboard")
+	}
+
+	func keyEvent(_ key: String, down: Bool, repeating: Bool = false) throws {
+		let vk = try code(key)
+		guard let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(vk), keyDown: down) else { throw failed }
+		let before = flags
+		// AppKit drops PID-targeted events marked as hardware autorepeat. Post another
+		// down with the same keycode and flags, but keep a single outstanding release.
+		if !repeating {
+			if down { held.append(key) } else { held.removeAll { $0 == key } }
+		}
+		let after = flags
+		if modifiers[key] != nil { e.type = .flagsChanged }
+		// A symbol such as '+' can itself need Shift on this layout. Keep Shift down
+		// through key-up, without releasing a separate Shift the caller is holding.
+		let needsShift = layout[key]?.1 == true && before.contains(.maskShift) != after.contains(.maskShift)
+		if needsShift && down { try shiftTransition(true, after) }
+		e.flags = needsShift && !down ? before : after
+		if key.hasPrefix("numpad") { e.flags.insert(.maskNumericPad) }
+		e.postToPid(pid)
+		if needsShift && !down { try shiftTransition(false, after) }
+	}
+
+	func shiftTransition(_ down: Bool, _ state: CGEventFlags) throws {
+		guard let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Shift), keyDown: down) else { throw failed }
+		e.type = .flagsChanged
+		e.flags = state
+		e.postToPid(pid)
+	}
+
+	func typeText(_ text: String, delayMs: Int) throws {
+		// Blender takes only the first Unicode scalar of each event. Even one Swift
+		// Character can contain several, e.g. an accent or a joined emoji. Keep each
+		// scalar's UTF-16 pair together and treat a Windows line break as one Return.
+		for (index, ch) in text.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars.enumerated() {
+			if index > 0 { try delay(10 + delayMs) }
+			try check()
+			let s = String(ch)
+			let special = ch == "\t" ? kVK_Tab : ch == "\n" || ch == "\r" ? kVK_Return : nil
+			let vk = special ?? (ch == " " ? kVK_Space : layout[s]?.0 ?? kVK_ANSI_A)
+			let units = Array(s.utf16)
 			for down in [true, false] {
-				guard let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
-				part.withUnsafeBufferPointer { e.keyboardSetUnicodeString(stringLength: part.count, unicodeString: $0.baseAddress) }
-				// Without this the event carries the modifier keys the owner happens to hold.
-				e.flags = []
-				post(e, to: pid)
-				usleep(10_000)
+				guard let e = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(vk), keyDown: down) else { throw failed }
+				e.flags = layout[s]?.1 == true ? .maskShift : []
+				if special == nil { units.withUnsafeBufferPointer { e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) } }
+				e.postToPid(pid)
 			}
-			i += 16
-		}
-		run = []
-	}
-	for unit in text.replacingOccurrences(of: "\r\n", with: "\n").utf16 {
-		if unit == 10 || unit == 13 {
-			flush()
-			pressKey(kVK_Return, [], to: pid)
-		} else if unit == 9 {
-			flush()
-			pressKey(kVK_Tab, [], to: pid)
-		} else {
-			run.append(unit)
 		}
 	}
-	flush()
+
+	func mouse(_ type: CGEventType, _ at: CGPoint, _ button: CGMouseButton, count: Int = 0, pen: [String: Double]? = nil) throws {
+		guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: button) else { throw failed }
+		e.flags = flags
+		e.setIntegerValueField(.mouseEventButtonNumber, value: Int64(button.rawValue))
+		e.setIntegerValueField(.mouseEventClickState, value: Int64(count))
+		if let tip = pen {
+			e.setIntegerValueField(.mouseEventSubtype, value: Int64(CGEventMouseSubtype.tabletPoint.rawValue))
+			e.setIntegerValueField(.tabletEventPointButtons, value: type == .leftMouseUp ? 0 : 1)
+			e.setDoubleValueField(.mouseEventPressure, value: tip["pressure"] ?? 0)
+			e.setDoubleValueField(.tabletEventPointPressure, value: tip["pressure"] ?? 0)
+			e.setDoubleValueField(.tabletEventTiltX, value: tip["tiltX"] ?? 0)
+			e.setDoubleValueField(.tabletEventTiltY, value: tip["tiltY"] ?? 0)
+		}
+		if let p = last {
+			e.setIntegerValueField(.mouseEventDeltaX, value: Int64(at.x.rounded() - p.x.rounded()))
+			e.setIntegerValueField(.mouseEventDeltaY, value: Int64(at.y.rounded() - p.y.rounded()))
+		}
+		e.post(tap: .cghidEventTap)
+		last = at
+	}
+
+	func button(_ b: CGMouseButton, _ down: Bool, _ p: CGPoint, _ count: Int, pen: [String: Double]? = nil) throws {
+		let type: CGEventType
+		switch b {
+		case .left: type = down ? .leftMouseDown : .leftMouseUp
+		case .right: type = down ? .rightMouseDown : .rightMouseUp
+		default: type = down ? .otherMouseDown : .otherMouseUp
+		}
+		try mouse(type, p, b, count: count, pen: pen)
+		if down { pressed.append(b); counts[b] = count }
+		else { pressed.removeAll { $0 == b }; counts[b] = nil }
+	}
+
+	// AppKit routes trackpad gestures to the view under the system pointer, not just the
+	// event's location. Don't send them after a physical move, even within the same app.
+	func checkCursor(_ p: CGPoint, starting: Bool = false, finishing: Bool = false) throws {
+		// The window server processes a posted move asynchronously. Allow it a few frames
+		// before the first sample, but never chase a displaced cursor mid-gesture.
+		for i in 0...5 {
+			try check(p, finishing: finishing)
+			if let cursor = CGEvent(source: nil)?.location, abs(cursor.x - p.x) <= 1.5, abs(cursor.y - p.y) <= 1.5 { return }
+			if !starting || i == 5 { throw moved }
+			try delay(8)
+		}
+	}
+
+	// Quartz has no named Swift fields for these AppKit gestures. Check the resulting
+	// NSEvent before posting: never substitute a wheel or a system-wide shortcut.
+	func gesture(_ step: [String: Any], at p: CGPoint) throws {
+		let kind = step["type"] as? String ?? ""
+		let hid: Int64, expected: NSEvent.EventType
+		switch kind {
+		case "pinch": hid = 8; expected = .magnify
+		case "rotate": hid = 5; expected = .rotate
+		case "swipe": hid = 16; expected = .swipe
+		case "smartZoom": hid = 22; expected = .smartMagnify
+		default: throw failed
+		}
+		let directions: [String: Int64] = ["up": 1, "down": 2, "left": 4, "right": 8]
+		func post(_ phase: CGGesturePhase, _ value: Double = 0) throws {
+			guard let e = CGEvent(source: source) else { throw failed }
+			e.type = CGEventType(rawValue: UInt32(NSEvent.EventType.gesture.rawValue))!
+			e.location = p
+			e.flags = flags
+			e.setIntegerValueField(CGEventField(rawValue: 110)!, value: hid)
+			e.setIntegerValueField(CGEventField(rawValue: 132)!, value: Int64(phase.rawValue))
+			if expected == .magnify { e.setDoubleValueField(CGEventField(rawValue: 113)!, value: value) }
+			if expected == .rotate { e.setDoubleValueField(CGEventField(rawValue: 114)!, value: value) }
+			if expected == .swipe && phase == .began {
+				guard let dir = directions[step["direction"] as? String ?? ""] else { throw failed }
+				e.setIntegerValueField(CGEventField(rawValue: 115)!, value: dir)
+			}
+			guard NSEvent(cgEvent: e)?.type == expected else { throw Fail(code: "failed", message: "this version of macOS doesn't recognize the gesture") }
+			try checkCursor(p, starting: phase == .began || phase == .none, finishing: phase == .cancelled)
+			e.post(tap: .cghidEventTap)
+		}
+		if expected == .smartMagnify { return try post(.none) }
+		try post(.began)
+		do {
+			if expected != .swipe {
+				let ms = step["ms"] as? Int ?? 240, n = max(1, (ms + 14) / 15)
+				let sample = try num(step, "delta") / Double(n)
+				for i in 1...n {
+					try delay(i * ms / n - (i - 1) * ms / n)
+					try post(.changed, sample)
+				}
+			}
+			try post(.ended)
+		} catch {
+			try? post(.cancelled)
+			throw error
+		}
+	}
+
+	func scroll(_ event: [String: Any], at p: CGPoint) throws {
+		let unit = event["unit"] as? String
+		let pan = event["type"] as? String == "pan"
+		let pixels = pan || unit == "pixel"
+		let step: Int32 = pixels ? 12 : unit == "tick" ? 1 : 3
+		var dx = Int32(event["dx"] as? Int ?? 0), dy = Int32(event["dy"] as? Int ?? 0)
+		var scrolling = false
+		func turn(_ x: Int32, _ y: Int32, _ phase: CGScrollPhase) throws {
+			try checkCursor(p, starting: phase == .began, finishing: phase == .cancelled)
+			guard let e = CGEvent(scrollWheelEvent2Source: source, units: pixels ? .pixel : .line, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0) else { throw failed }
+			e.flags = flags
+			e.location = p
+			if pixels {
+				e.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+				scrolling = phase == .began || phase == .changed
+			}
+			e.post(tap: .cghidEventTap)
+		}
+		defer { if scrolling { try? turn(0, 0, .cancelled) } }
+		if pan {
+			let ms = event["ms"] as? Int ?? 240
+			let n = max(1, min((ms + 14) / 15, max(abs(Int(dx)), abs(Int(dy)))))
+			for i in 1...n {
+				func part(_ d: Int32) -> Int32 { Int32(Int(d) * i / n - Int(d) * (i - 1) / n) }
+				try turn(part(-dx), part(-dy), i == 1 ? .began : .changed)
+				try delay(ms * i / n - ms * (i - 1) / n)
+			}
+			return try turn(0, 0, .ended)
+		}
+		var phase = CGScrollPhase.began
+		while dx != 0 || dy != 0 {
+			let sx = max(-step, min(step, dx)), sy = max(-step, min(step, dy))
+			try turn(sx, sy, phase)
+			phase = .changed
+			dx -= sx; dy -= sy
+			try delay(15)
+		}
+		if pixels { try turn(0, 0, .ended) }
+	}
+
+	func validate(_ events: [[String: Any]]) throws {
+		for event in events {
+			if let key = event["key"] as? String { _ = try code(key) }
+		}
+	}
+
+	func play(_ events: [[String: Any]], capture: () throws -> Void) throws {
+		defer {
+			if let p = last { for b in pressed.reversed() { try? button(b, false, p, 1) } }
+			for k in held.reversed() { try? keyEvent(k, down: false) }
+		}
+		// A key posted directly to the app can overtake a move sent through the window
+		// server. Let the hover reach the editor first, and don't press a shortcut if
+		// the pointer has since moved away. Dragging tools may warp the cursor themselves.
+		var hover: TimeInterval?
+		for event in events {
+			let type = event["type"] as? String ?? ""
+			if let since = hover, let p = last, type == "keyDown" || type == "keyRepeat" || type == "text" {
+				let remaining = 0.03 - (ProcessInfo.processInfo.systemUptime - since)
+				if remaining > 0 { try delay(Int(ceil(remaining * 1000))) }
+				try checkCursor(p)
+				hover = nil
+			}
+			switch type {
+			case "wait": try delay(event["ms"] as? Int ?? 0)
+			case "capture":
+				try check()
+				try capture()
+				try check()
+			case "text":
+				guard let text = event["text"] as? String else { throw failed }
+				try typeText(text, delayMs: event["delayMs"] as? Int ?? 0)
+			case "pinch", "rotate", "swipe", "smartZoom", "pan":
+				let p = CGPoint(x: try num(event, "x"), y: try num(event, "y"))
+				if type == "pan" { try scroll(event, at: p) } else { try gesture(event, at: p) }
+				hover = ProcessInfo.processInfo.systemUptime
+			case "keyDown", "keyUp", "keyRepeat":
+				try check()
+				try keyEvent(event["key"] as? String ?? "", down: type != "keyUp", repeating: type == "keyRepeat")
+			case "move", "down", "up", "scroll":
+				let p = CGPoint(x: try num(event, "x"), y: try num(event, "y"))
+				let pen = event["pen"] as? [String: Double]
+				hover = nil
+				if type == "scroll" {
+					try scroll(event, at: p)
+				} else if type == "move" {
+					try check(p)
+					let b = pressed.last
+					let motion: CGEventType = b == nil ? .mouseMoved : b == .left ? .leftMouseDragged : b == .right ? .rightMouseDragged : .otherMouseDragged
+					try mouse(motion, p, b ?? .left, count: b.flatMap { counts[$0] } ?? 0, pen: pen)
+					if b == nil { hover = ProcessInfo.processInfo.systemUptime }
+				} else {
+					try check(p)
+					guard let b = buttons[event["button"] as? String ?? ""] else { throw failed }
+					try button(b, type == "down", p, event["count"] as? Int ?? 1, pen: pen)
+				}
+			default: throw failed
+			}
+		}
+	}
 }
 
 // ---- pictures ------------------------------------------------------------------------------------
@@ -508,9 +760,21 @@ func displays() -> [[String: Any]] {
 	}
 }
 
-/** Writes a picture no larger than asked for, as JPEG: a model is sent every picture again with every turn. */
-func shrink(_ from: URL, to: URL, edge: Double, area: Double, keep: [CGRect] = []) throws -> (Int, Int) {
-	guard let src = CGImageSourceCreateWithURL(from as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw Fail(code: "failed", message: "the picture could not be read") }
+/** Crop in original pixels, before scaling. Return the actual pixel-aligned region to the server. */
+func shrink(_ from: URL, to: URL, edge: Double, area: Double, keep: [CGRect], crop: [String: Any]?, sample: Bool) throws -> (Int, Int, [String: Double]?) {
+	guard let src = CGImageSourceCreateWithURL(from as CFURL, nil), var image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw Fail(code: "failed", message: "the picture could not be read") }
+	var keep = keep
+	var region: [String: Double]?
+	if let c = crop {
+		let width = Double(image.width), height = Double(image.height)
+		let raw = CGRect(x: try num(c, "x") * width, y: try num(c, "y") * height, width: try num(c, "w") * width, height: try num(c, "h") * height)
+		let rect = raw.integral.intersection(CGRect(x: 0, y: 0, width: width, height: height))
+		guard !rect.isEmpty, let piece = image.cropping(to: rect) else { throw Fail(code: "failed", message: "the crop is outside the picture") }
+		image = piece
+		region = ["x": rect.minX / width, "y": rect.minY / height, "w": rect.width / width, "h": rect.height / height]
+		// Preserve the mask around attached menus, even if the entire crop is in a gap.
+		keep = keep.map { CGRect(x: ($0.minX * width - rect.minX) / rect.width, y: ($0.minY * height - rect.minY) / rect.height, width: $0.width * width / rect.width, height: $0.height * height / rect.height) }
+	}
 	let W = Double(image.width)
 	let H = Double(image.height)
 	let scale = min(1, edge / max(W, H), (area / (W * H)).squareRoot())
@@ -524,10 +788,20 @@ func shrink(_ from: URL, to: URL, edge: Double, area: Double, keep: [CGRect] = [
 	if !keep.isEmpty { ctx.clip(to: keep.map { CGRect(x: $0.minX * Double(w), y: (1 - $0.maxY) * Double(h), width: $0.width * Double(w), height: $0.height * Double(h)) }) }
 	ctx.interpolationQuality = .high
 	ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-	guard let small = ctx.makeImage(), let dest = CGImageDestinationCreateWithURL(to as CFURL, "public.jpeg" as CFString, 1, nil) else { throw Fail(code: "failed", message: "the picture could not be written") }
+	if sample {
+		guard let pixels = ctx.data?.assumingMemoryBound(to: UInt8.self) else { throw Fail(code: "failed", message: "could not sample the window") }
+		var rgb = Data(capacity: w * h * 3)
+		for y in 0..<h {
+			let row = pixels.advanced(by: y * ctx.bytesPerRow)
+			for x in 0..<w { rgb.append(row.advanced(by: 4 * x), count: 3) }
+		}
+		try rgb.write(to: to)
+		return (w, h, region)
+	}
+	guard let small = ctx.makeImage(), let dest = CGImageDestinationCreateWithURL(to as CFURL, (crop == nil ? "public.jpeg" : "public.png") as CFString, 1, nil) else { throw Fail(code: "failed", message: "the picture could not be written") }
 	CGImageDestinationAddImage(dest, small, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
 	guard CGImageDestinationFinalize(dest) else { throw Fail(code: "failed", message: "the picture could not be written") }
-	return (w, h)
+	return (w, h, region)
 }
 
 // ---- full-display steering glow ------------------------------------------------------------------
@@ -876,6 +1150,15 @@ func num(_ p: [String: Any], _ key: String) throws -> Double {
 	return n.doubleValue
 }
 
+// A sequence must never bring a window back to the front after a visual check.
+func checkWindow(_ p: [String: Any], _ pid: pid_t) throws {
+	let w = try element(p)
+	var owner: pid_t = 0
+	guard AXUIElementGetPid(w, &owner) == .success, owner == pid,
+		NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+		let focused = copy(appElement(pid), "AXFocusedWindow"), CFEqual(focused, w) else { throw Fail(code: "moved", message: "") }
+}
+
 func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 	switch cmd {
 	case "status":
@@ -940,28 +1223,42 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 		let el = appElement(pid)
 		// Bringing an app forward works without the owner's grant; its windows are only reached with it.
 		let trusted = AXIsProcessTrusted()
+		var target: AXUIElement?
 		if trusted {
 			let all = windowsOf(el)
 			// Windows that were all put away into the Dock: the first one comes back.
 			if !all.isEmpty && all.allSatisfy({ (copy($0, "AXMinimized") as? Bool) == true }) { AXUIElementSetAttributeValue(all[0], "AXMinimized" as CFString, kCFBooleanFalse) }
-			if p["ref"] != nil, let w = try? element(p) {
+			if p["ref"] != nil {
+				let w = try element(p)
+				var owner: pid_t = 0
+				guard AXUIElementGetPid(w, &owner) == .success, owner == pid else { throw Fail(code: "gone", message: "the window is gone") }
+				target = w
+				if wasFront && (copy(w, "AXMain") as? Bool) == true { return ["front": true] }
 				if (copy(w, "AXMinimized") as? Bool) == true { AXUIElementSetAttributeValue(w, "AXMinimized" as CFString, kCFBooleanFalse) }
 				AXUIElementPerformAction(w, "AXRaise" as CFString)
 				AXUIElementSetAttributeValue(w, "AXMain" as CFString, kCFBooleanTrue)
 			}
 		}
-		// 3: all windows, and in front of the app that is active now.
-		a.activate(options: NSApplication.ActivationOptions(rawValue: 3))
-		if trusted { AXUIElementSetAttributeValue(el, "AXFrontmost" as CFString, kCFBooleanTrue) }
+		// Reactivating the current app can close a transient menu between moves.
+		if !wasFront {
+			a.activate(options: NSApplication.ActivationOptions(rawValue: 3))
+			if trusted { AXUIElementSetAttributeValue(el, "AXFrontmost" as CFString, kCFBooleanTrue) }
+		}
+		func inFront() -> Bool {
+			guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+			guard let w = target else { return true }
+			if let f = copy(el, "AXFocusedWindow"), CFEqual(f, w) { return true }
+			return (copy(w, "AXMain") as? Bool) != false
+		}
 		for _ in 0..<30 {
-			if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+			if inFront() {
 				// An app that has just come forward drops the keys and clicks of its first moment.
 				if !wasFront { wait(0.35) }
-				return ["front": true]
+				return ["front": inFront()]
 			}
 			wait(0.05)
 		}
-		return ["front": trusted && (copy(el, "AXFrontmost") as? Bool) == true]
+		return ["front": false]
 
 	case "windows":
 		let a = try running(p)
@@ -1098,78 +1395,23 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 		}
 		return r
 
-	case "click":
-		try needInput()
-		let at = CGPoint(x: try num(p, "x"), y: try num(p, "y"))
-		let right = (p["button"] as? String) == "right"
-		let count = max(1, min(3, (p["count"] as? Int) ?? 1))
-		mouse(.mouseMoved, at)
-		usleep(30_000)
-		for i in 1...count {
-			mouse(right ? .rightMouseDown : .leftMouseDown, at, right ? .right : .left, clicks: Int64(i))
-			usleep(20_000)
-			mouse(right ? .rightMouseUp : .leftMouseUp, at, right ? .right : .left, clicks: Int64(i))
-			usleep(40_000)
+	case "input", "validate":
+		guard let events = p["events"] as? [[String: Any]] else { throw Fail(code: "failed", message: "events are missing") }
+		let input = try Playback(running(p).processIdentifier, keyboard: events.contains { $0["key"] != nil || $0["text"] != nil })
+		try input.validate(events)
+		if cmd == "validate" { return [:] }
+		if p["ref"] != nil { try checkWindow(p, input.pid) }
+		var frames: [[String: Any]] = []
+		try input.play(events) {
+			try checkWindow(p, input.pid)
+			frames.append(try handle("shot", p))
+			try checkWindow(p, input.pid)
 		}
-		return [:]
-
-	case "drag":
-		try needInput()
-		let from = CGPoint(x: try num(p, "x"), y: try num(p, "y"))
-		let to = CGPoint(x: try num(p, "x2"), y: try num(p, "y2"))
-		mouse(.mouseMoved, from)
-		usleep(30_000)
-		mouse(.leftMouseDown, from)
-		usleep(80_000)
-		// In steps: an app only takes a drag for one when the pointer travels.
-		for i in 1...12 {
-			let t = CGFloat(i) / 12
-			mouse(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t))
-			usleep(15_000)
-		}
-		usleep(60_000)
-		mouse(.leftMouseUp, to)
-		return [:]
-
-	case "scroll":
-		try needInput()
-		let at = CGPoint(x: try num(p, "x"), y: try num(p, "y"))
-		var dx = Int32((p["dx"] as? Int) ?? 0)
-		var dy = Int32((p["dy"] as? Int) ?? 0)
-		mouse(.mouseMoved, at)
-		usleep(30_000)
-		// A few lines at a time, as a wheel does.
-		while dx != 0 || dy != 0 {
-			let sx = max(-3, min(3, dx))
-			let sy = max(-3, min(3, dy))
-			if let e = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: sy, wheel2: sx, wheel3: 0) { e.post(tap: .cghidEventTap) }
-			dx -= sx
-			dy -= sy
-			usleep(15_000)
-		}
-		return [:]
+		return ["frames": frames]
 
 	case "type":
-		try needInput()
 		guard let text = p["text"] as? String else { throw Fail(code: "failed", message: "text is missing") }
-		typeText(text, to: pid_t((p["pid"] as? Int) ?? 0))
-		return [:]
-
-	case "key":
-		try needInput()
-		guard let key = (p["key"] as? String)?.lowercased(), !key.isEmpty else { throw Fail(code: "failed", message: "key is missing") }
-		var f = flags((p["mods"] as? [String]) ?? [])
-		let to = pid_t((p["pid"] as? Int) ?? 0)
-		if let code = NAMED_KEYS[key] {
-			pressKey(code, f, to: to)
-		} else if let (code, shift) = layoutKeys()[key] {
-			if shift { f.insert(.maskShift) }
-			pressKey(code, f, to: to)
-		} else if let code = ANSI_KEYS[key] {
-			pressKey(code, f, to: to)
-		} else {
-			throw Fail(code: "unknown_key", message: "there is no key \"\(key)\" on this keyboard")
-		}
+		try Playback(running(p).processIdentifier, keyboard: true).typeText(text, delayMs: p["delayMs"] as? Int ?? 0)
 		return [:]
 
 	case "shot":
@@ -1177,7 +1419,7 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 		guard let dir = p["dir"] as? String else { throw Fail(code: "failed", message: "dir is missing") }
 		let name = "shot-\(getpid())-\(Int(Date().timeIntervalSince1970 * 1000))"
 		let raw = URL(fileURLWithPath: dir).appendingPathComponent(name + ".png")
-		let small = URL(fileURLWithPath: dir).appendingPathComponent(name + ".jpg")
+		let small = URL(fileURLWithPath: dir).appendingPathComponent(name + (p["crop"] == nil ? ".jpg" : "-crop.png"))
 		defer { try? FileManager.default.removeItem(at: raw) }
 		let base = ["-x", "-t", "png"]
 		var args = base
@@ -1192,7 +1434,7 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 			guard let f = frame(w), f.width > 1, f.height > 1 else { throw Fail(code: "gone", message: "this window does not exist any more") }
 			if (copy(w, "AXMinimized") as? Bool) == true { throw Fail(code: "minimized", message: "") }
 			var pid: pid_t = 0
-			AXUIElementGetPid(w, &pid)
+			guard AXUIElementGetPid(w, &pid) == .success, Int(pid) == p["pid"] as? Int else { throw Fail(code: "gone", message: "the window is gone") }
 			area = f
 			r["wx"] = Double(f.minX)
 			r["wy"] = Double(f.minY)
@@ -1241,7 +1483,11 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 			}
 		}
 		guard status == 0, FileManager.default.fileExists(atPath: raw.path) else { throw Fail(code: "failed", message: "the picture could not be taken\(err.isEmpty ? "" : ": " + err.trimmingCharacters(in: .whitespacesAndNewlines))") }
-		let (w, h) = try shrink(raw, to: small, edge: (p["edge"] as? NSNumber)?.doubleValue ?? 1280, area: (p["area"] as? NSNumber)?.doubleValue ?? 1_150_000, keep: keep)
+		let sample = p["sample"] as? Bool == true
+		if sample { try checkWindow(p, running(p).processIdentifier) }
+		let (w, h, cropped) = try shrink(raw, to: small, edge: (p["edge"] as? NSNumber)?.doubleValue ?? 1280, area: (p["area"] as? NSNumber)?.doubleValue ?? 1_150_000, keep: keep, crop: p["crop"] as? [String: Any], sample: sample)
+		if let region = cropped { r["crop"] = region }
+		if let cursor = CGEvent(source: nil)?.location { r["cursorX"] = cursor.x; r["cursorY"] = cursor.y }
 		r["file"] = small.path
 		r["width"] = w
 		r["height"] = h
@@ -1276,6 +1522,7 @@ if CommandLine.arguments.contains("--demo") {
 	demo!.open()
 }
 
+disconnected.enter()
 Thread.detachNewThread {
 	while let line = readLine(strippingNewline: true) {
 		guard let data = line.data(using: .utf8), let msg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let cmd = msg["cmd"] as? String else { continue }
@@ -1294,7 +1541,8 @@ Thread.detachNewThread {
 			}
 		}
 	}
-	// pine closed the pipe: nothing is left to do.
-	exit(0)
+	// Signal running input now. Let its defer release everything before leaving the main queue.
+	disconnected.leave()
+	DispatchQueue.main.async { exit(0) }
 }
 app.run()

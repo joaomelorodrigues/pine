@@ -1,8 +1,8 @@
 # The helper of pine's bundled MCP server "computer" (mcp/computer.ts), for Linux with X11.
 #
 # It does what Node cannot do (read an app's accessibility tree over AT-SPI, find windows and
-# where they are on the X server, move the pointer and press keys with xdotool, take a picture
-# of the screen with ImageMagick's import) and decides nothing. Which app may be operated, what
+# where they are on the X server, send input with XTEST, activate windows with xdotool,
+# take a picture with ImageMagick's import) and decides nothing. Which app may be operated, what
 # a result says and how a picture's coordinates become a point on the screen is all in
 # computer.ts, where it is tested. It speaks the protocol of computer.swift: one JSON request per
 # line on stdin ({"id", "cmd", ...}), one answer per line on stdout ({"id", "ok", ...} or
@@ -19,13 +19,15 @@
 # Started with --demo it opens a small GTK window of its own ("Pine Demo") and does nothing
 # else, for the tests.
 import atexit
+import ctypes
 import json
 import math
 import os
 import re
+import select
+import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import warnings
@@ -218,8 +220,10 @@ import gi  # noqa: E402
 
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, GLib  # noqa: E402
-from Xlib import X, Xatom, display  # noqa: E402
-from Xlib.error import XError  # noqa: E402
+from Xlib import X, XK, Xatom, display  # noqa: E402
+from Xlib.error import CatchError, XError  # noqa: E402
+from Xlib.ext import xtest  # noqa: E402
+from Xlib.keysymdef.xkb import XK_ISO_Level3_Shift  # noqa: E402
 
 # ---- the X server ---------------------------------------------------------------------------------
 
@@ -246,9 +250,43 @@ def window(wid):
 	return d.create_resource_object("window", int(wid))
 
 
+def supports_client_ids():
+	if not d.has_extension("X-Resource"):
+		return False
+	try:
+		v = d.res_query_version()
+		return (v.server_major, v.server_minor) >= (1, 2)
+	except XError:
+		return False
+
+
+CLIENT_IDS = supports_client_ids()
+
+
 def wm_pid(w):
+	# XRes identifies the client that owns the XID, even for apps and popups that
+	# don't set _NET_WM_PID. The property is only a fallback on older servers.
+	if CLIENT_IDS:
+		from Xlib.ext.res import LocalClientPIDMask
+		try:
+			ids = d.res_query_client_ids([{"client": w.id, "mask": LocalClientPIDMask}]).ids
+			return next((int(i.value[0]) for i in ids if i.value), 0)
+		except XError:
+			return 0
 	v = prop(w, "_NET_WM_PID", Xatom.CARDINAL)
 	return int(v[0]) if v is not None and len(v) else 0
+
+
+def owner_pid(w):
+	# Without XRes an app usually puts the PID on its top-level window only.
+	for _ in range(32):
+		if not hasattr(w, "id") or w.id == root.id:
+			return 0
+		pid = wm_pid(w)
+		if pid or CLIENT_IDS:
+			return pid
+		w = w.query_tree().parent
+	return 0
 
 
 def title(w):
@@ -283,7 +321,8 @@ def clients():
 	out = []
 	for w in root.query_tree().children:
 		try:
-			if w.get_attributes().map_state == X.IsViewable and wm_pid(w):
+			a = w.get_attributes()
+			if a.map_state == X.IsViewable and not a.override_redirect and wm_pid(w):
 				out.append(w)
 		except XError:
 			pass
@@ -304,13 +343,6 @@ def minimized(w):
 		return True
 	s = prop(w, "WM_STATE")
 	return s is not None and len(s) and int(s[0]) == 3
-
-
-def viewable(w):
-	try:
-		return w.get_attributes().map_state == X.IsViewable
-	except XError:
-		return False
 
 
 def rect(w):
@@ -338,7 +370,7 @@ def screen_rect():
 def displays():
 	out = []
 	try:
-		mons = d.xrandr_get_monitors(root).monitors
+		mons = root.xrandr_get_monitors().monitors
 		for i, m in enumerate(sorted(mons, key=lambda m: 0 if m.primary else 1)):
 			out.append({"index": i + 1, "x": m.x, "y": m.y, "w": m.width_in_pixels, "h": m.height_in_pixels, "main": bool(m.primary) or i == 0})
 	except Exception:
@@ -385,16 +417,18 @@ def front_pid():
 
 
 def window_at(x, y):
-	"""The app window on top at a point."""
-	for w in reversed(clients()):
-		try:
-			if not viewable(w) or minimized(w):
-				continue
-			wx, wy, ww, wh = rect(w)
-		except XError:
-			continue
-		if wx <= x < wx + ww and wy <= y < wy + wh:
-			return w
+	# Let X hit-test the actual window tree, not just the rectangles in the WM's
+	# client list. That list misses override-redirect menus and other overlays.
+	# A window may extend off screen, but X would clamp the pointer to the edge.
+	_, _, width, height = screen_rect()
+	if not (0 <= x < width and 0 <= y < height):
+		return None
+	w = root
+	for _ in range(32):
+		child = w.translate_coords(root, x, y).child
+		if not child:
+			return w if w.id != root.id else None
+		w = child
 	return None
 
 
@@ -447,6 +481,8 @@ def atspi_apps():
 	out = {}
 	try:
 		desk = Atspi.get_desktop(0)
+		if desk is None:
+			return out
 		for i in range(desk.get_child_count()):
 			a = desk.get_child_at_index(i)
 			if a is None:
@@ -531,8 +567,8 @@ def look_up(query):
 
 
 def running(p):
-	pid = int(p.get("pid") or 0)
-	if not alive(pid):
+	pid = p.get("pid")
+	if type(pid) is not int or not alive(pid):
 		raise Fail("not_running", "the app is not running any more")
 	return pid
 
@@ -578,6 +614,13 @@ def win_of(p):
 		w.get_geometry()
 	except XError:
 		raise Fail("gone", "this window does not exist any more")
+	return w
+
+
+def app_window(p, pid):
+	w = win_of(p)
+	if w is None or wm_pid(w) != pid:
+		raise Fail("gone", "this window no longer belongs to the app")
 	return w
 
 
@@ -875,67 +918,323 @@ def xdo(*args, timeout=10):
 	return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
 
 
-def must(*args, timeout=10):
-	code, out, err = xdo(*args, timeout=timeout)
-	if code != 0:
-		raise Fail("failed", "xdotool: " + (err.strip().splitlines() or ["it failed"])[-1])
-	return out
+def focused(pid, w=None):
+	# The WM's active window can lag behind X's actual keyboard focus.
+	f = active()
+	return f is not None and (w is None or f.id == w.id) and wm_pid(f) == pid and owner_pid(d.get_input_focus().focus) == pid
+
+
+# The MCP server closes stdin on cancellation. Stop even in the middle of a hold.
+connection = select.poll()
+connection.register(sys.stdin, select.POLLHUP | select.POLLERR | select.POLLRDHUP)
 
 
 def in_front(pid):
-	"""Keys go to the window in front: before each piece of them, the app that was named has to be there."""
-	if pid and front_pid() != pid:
-		raise Fail("moved", "")
+	if connection.poll(0):
+		raise Fail("ended", "input cancelled")
+	if not alive(pid) or not focused(pid):
+		raise Fail("moved")
 
 
-def under(pid, x, y):
-	if not pid:
-		return
-	w = window_at(x, y)
-	if w is None or wm_pid(w) != pid:
-		raise Fail("moved", "")
-	in_front(pid)
+def idle_input():
+	# Don't take over a drag or release a key the owner was holding.
+	if any(d.query_keymap()) or root.query_pointer().mask & (X.Button1Mask | X.Button2Mask | X.Button3Mask | X.Button4Mask | X.Button5Mask):
+		raise Fail("failed", "a key or mouse button is already down. Wait until it's released and try again")
 
 
+def point(e):
+	# computer.ts sends pixel centres. Rounding up can put the last pixel outside the window.
+	return math.floor(num(e, "x")), math.floor(num(e, "y"))
+
+
+def check_pointer(pid, expected=None):
+	pos = root.query_pointer()
+	at = (pos.root_x, pos.root_y)
+	if not pos.same_screen or (expected is not None and at != expected) or owner_pid(window_at(*at)) != pid:
+		raise Fail("moved")
+
+
+BUTTONS = {"left": 1, "middle": 2, "right": 3, "back": 8, "forward": 9}
 NAMED = {
-	"return": "Return", "enter": "Return", "tab": "Tab", "space": "space", "delete": "BackSpace", "backspace": "BackSpace", "forwarddelete": "Delete",
-	"escape": "Escape", "esc": "Escape", "left": "Left", "right": "Right", "up": "Up", "down": "Down", "home": "Home", "end": "End",
-	"pageup": "Prior", "pagedown": "Next",
+	"return": "Return", "tab": "Tab", "space": "space", "delete": "BackSpace", "forwarddelete": "Delete",
+	"escape": "Escape", "left": "Left", "right": "Right", "up": "Up", "down": "Down", "home": "Home", "end": "End",
+	"pageup": "Prior", "pagedown": "Next", "insert": "Insert", "menu": "Menu", "pause": "Pause", "printscreen": "Print",
+	"scrolllock": "Scroll_Lock", "numlock": "Num_Lock", "capslock": "Caps_Lock",
+	"ctrl": "Control_L Control_R", "shift": "Shift_L Shift_R", "alt": "Alt_L Alt_R",
+	"rightctrl": "Control_R", "rightshift": "Shift_R", "rightalt": "Alt_R ISO_Level3_Shift",
+	"numpadadd": "KP_Add", "numpadsubtract": "KP_Subtract", "numpadmultiply": "KP_Multiply", "numpaddivide": "KP_Divide",
+	"numpaddecimal": "KP_Decimal KP_Separator", "numpadenter": "KP_Enter", "numpadequal": "KP_Equal", "numpadclear": "Clear",
+	**{"f%d" % i: "F%d" % i for i in range(1, 25)},
+	**{"numpad%d" % i: "KP_%d" % i for i in range(10)},
 }
-for _n in range(1, 13):
-	NAMED["f%d" % _n] = "F%d" % _n
-MODKEYS = {"ctrl": "ctrl", "alt": "alt", "shift": "shift"}
 
 
-def keysym(key):
-	if key in NAMED:
-		return NAMED[key]
+class XkbState(ctypes.Structure):
+	_fields_ = [("group", ctypes.c_ubyte), ("locked_group", ctypes.c_ubyte), ("base_group", ctypes.c_ushort),
+		("latched_group", ctypes.c_ushort), ("modifiers", ctypes.c_ubyte * 9), ("ptr_buttons", ctypes.c_ushort)]
+
+
+def keyboard(typing=False):
+	# python-xlib's core keymap conflates alternate layouts with AltGr levels.
+	# Ask XKB (in xdotool's libX11) what each key actually produces in this group.
+	x = ctypes.CDLL("libX11.so.6")
+	x.XOpenDisplay.restype = ctypes.c_void_p
+	conn = ctypes.c_void_p(x.XOpenDisplay(None))
+	if not conn:
+		raise Fail("failed", "X11 can't read the current keyboard layout")
+	try:
+		state = XkbState()
+		if x.XkbGetState(conn, 0x100, ctypes.byref(state)) != 0:  # XkbUseCoreKbd
+			raise Fail("failed", "X11 can't read the current keyboard layout")
+		# Find the physical keypad digits even with Num Lock off. Never toggle it here.
+		# Text, unlike a shortcut, must account for Caps Lock as it stands (locked_mods).
+		base = (state.group << 13) | (state.modifiers[3] if typing else x.XkbKeysymToModifiers(conn, ctypes.c_ulong(XK.XK_Num_Lock)))
+		level3 = x.XkbKeysymToModifiers(conn, ctypes.c_ulong(XK_ISO_Level3_Shift))
+		keys = {}
+		used, sym = ctypes.c_uint(), ctypes.c_ulong()
+		for mask in dict.fromkeys((0, X.ShiftMask, level3, level3 | X.ShiftMask)):
+			mods = ()
+			if mask & X.ShiftMask:
+				mods = keys.get(XK.XK_Shift_L) or keys.get(XK.XK_Shift_R)
+				if not mods:
+					continue
+			if mask & level3:
+				if XK_ISO_Level3_Shift not in keys:
+					continue
+				mods += keys[XK_ISO_Level3_Shift]
+			for code in range(d.display.info.min_keycode, d.display.info.max_keycode + 1):
+				if x.XkbLookupKeySym(conn, code, base | mask, ctypes.byref(used), ctypes.byref(sym)) and sym.value:
+					keys.setdefault(sym.value, mods + (code,))
+		return keys
+	finally:
+		x.XCloseDisplay(conn)
+
+
+def key_codes(key, keys):
 	if len(key) == 1:
-		if key.isalnum() and key.isascii():
-			return key
-		# Any other character by its Unicode keysym: xdotool finds the key for it on the layout in use.
-		return "U%04X" % ord(key)
-	raise Fail("unknown_key", 'there is no key "%s" on this keyboard' % key)
+		n = ord(key)
+		syms = [n if n <= 255 else 0x01000000 | n]
+		if n > 255 and syms[0] not in keys:
+			# Some layouts (e.g. Greek) still use pre-Unicode X keysyms.
+			try:
+				syms.append(ctypes.CDLL("libxkbcommon.so.0").xkb_utf32_to_keysym(n))
+			except (OSError, AttributeError):
+				pass
+	else:
+		syms = [XK.string_to_keysym(s) for s in NAMED.get(key, "").split()]
+	for sym in syms:
+		if sym in keys:
+			return keys[sym]
+	raise Fail("unknown_key", 'the current keyboard layout has no key for "%s"' % key)
 
 
-def type_text(text, pid):
-	run = []
+def inject(kind, code=0, x=0, y=0):
+	# xtest_fake_input normally only logs an asynchronous X error. Catch it on
+	# this request so a rejected event stops the sequence before the next one.
+	err = CatchError()
+	xtest.FakeInput(display=d.display, opcode=d.display.get_extension_major(xtest.extname), onerror=err,
+		event_type=kind, detail=code, time=X.CurrentTime, root=root if kind == X.MotionNotify else X.NONE, x=x, y=y)
+	d.sync()
+	if err.get_error():
+		raise Fail("failed", "the X server rejected this input. Check the app before trying again")
 
-	def flush():
-		while run:
-			part = "".join(run[:16])
-			del run[:16]
-			in_front(pid)
-			must("type", "--clearmodifiers", "--delay", "12", "--", part, timeout=30)
 
-	for ch in text.replace("\r\n", "\n"):
-		if ch in "\n\r\t":
-			flush()
-			in_front(pid)
-			must("key", "--clearmodifiers", "Return" if ch != "\t" else "Tab")
+def input_events(pid, events, request, validate_only):
+	if not d.has_extension(xtest.extname):
+		raise Fail("failed", "this X server doesn't support simulated input (XTEST)")
+	# Resolve the whole sequence before moving the pointer or pressing any keys.
+	names = {e["key"] for e in events if e["type"] in ("keyDown", "keyUp")}
+	keys = keyboard() if names else {}
+	codes = {name: key_codes(name, keys) for name in names}
+	# Resolve missing characters before the first edit, even across visual checkpoints.
+	batches = 0
+	for e in events:
+		if e["type"] == "text":
+			batches += sum(bool(extra) for _, extra in text_batches(e["text"]))
+	if batches > MAX_KEYMAP_BATCHES:
+		raise Fail("failed", "split the text into shorter calls for this keyboard layout")
+	if validate_only:
+		return []
+	if "ref" in request and not focused(pid, app_window(request, pid)):
+		raise Fail("moved")
+	frames = []
+	idle_input()
+	held = {}
+
+	def guard(at=None):
+		in_front(pid)
+		if at is not None or any(release == X.ButtonRelease for release, _ in held):
+			check_pointer(pid, at)
+
+	def send(down, release, code, at=None):
+		guard(at)
+		# A symbol and an explicit chord can both need the same Shift key.
+		item = (release, code)
+		if down:
+			held[item] = held.get(item, 0) + 1
+			if held[item] == 1:
+				inject(X.ButtonPress if at is not None else X.KeyPress, code)
+		elif held[item] > 1:
+			held[item] -= 1
 		else:
-			run.append(ch)
-	flush()
+			inject(release, code)
+			del held[item]
+
+	try:
+		for e in events:
+			kind = e["type"]
+			if kind == "move":
+				x, y = point(e)
+				guard()
+				if owner_pid(window_at(x, y)) != pid:
+					raise Fail("moved")
+				inject(X.MotionNotify, x=x, y=y)
+			elif kind in ("down", "up"):
+				# X clients count clicks by timing the individual press/release pairs.
+				send(kind == "down", X.ButtonRelease, BUTTONS[e["button"]], point(e))
+			elif kind == "scroll":
+				at = point(e)
+				for amount, positive, negative in ((e["dy"], 4, 5), (e["dx"], 6, 7)):
+					if not amount:
+						continue
+					button = positive if amount > 0 else negative
+					ticks = abs(amount) if e["unit"] == "tick" else max(1, round(abs(amount) / 3))
+					for i in range(ticks):
+						if i:
+							time.sleep(0.02)
+						send(True, X.ButtonRelease, button, at)
+						send(False, X.ButtonRelease, button, at)
+			elif kind == "capture":
+				guard()
+				frames.append(handle("shot", request))
+				guard()
+			elif kind == "text":
+				type_text(e["text"], pid, e["delayMs"])
+			elif kind in ("keyDown", "keyUp"):
+				combo = codes[e["key"]]
+				down = kind == "keyDown"
+				for code in combo if down else reversed(combo):
+					send(down, X.KeyRelease, code)
+			elif kind == "wait":
+				# A held key may auto-repeat while we wait. Stop promptly on focus loss.
+				end = time.monotonic() + e["ms"] / 1000
+				while True:
+					guard()
+					left = end - time.monotonic()
+					if left <= 0:
+						break
+					time.sleep(min(left, 0.05))
+			else:
+				raise Fail("failed", "unknown input event: %s" % kind)
+		return frames
+	finally:
+		# XTEST is global. On focus loss release only what we pressed, never send Escape.
+		for release, code in reversed(held):
+			try:
+				inject(release, code)
+			except Exception:  # still try to release the rest
+				pass
+
+
+# Reserve less than five seconds of the native request timeout for XKB map changes.
+MAX_KEYMAP_BATCHES = 10
+
+
+def text_batches(text):
+	# XTEST names a keycode, not a character. Like xdotool, use unbound codes for
+	# missing characters. Unlike xdotool, keep each mapping until the app has read
+	# the events: Blender may translate an entire frame's worth of keycodes at once.
+	keys = keyboard(typing=True)
+	lo = d.display.info.min_keycode
+	mapping = d.get_keyboard_mapping(lo, d.display.info.max_keycode - lo + 1)
+	mods = {code for group in d.get_modifier_mapping() for code in group}
+	spare = [code for code, row in enumerate(mapping, lo) if not any(row) and code not in mods]
+	caps = root.query_pointer().mask & X.LockMask
+	batch, extra = [], {}
+	for ch in text.replace("\r\n", "\n"):
+		try:
+			combo = key_codes({"\r": "return", "\n": "return", "\t": "tab"}.get(ch, ch), keys)
+		except Fail:
+			if not spare:
+				raise Fail("failed", "the keyboard has no unused key for a character outside this layout")
+			if ch not in extra:
+				if len(extra) == len(spare):
+					yield batch, extra
+					batch, extra = [], {}
+				extra[ch] = spare[len(extra)]
+			shift = caps and ch.islower() and len(ch.upper()) == 1
+			combo = (key_codes("shift", keys) if shift else ()) + (extra[ch],)
+		batch.append(combo)
+	if batch:
+		yield batch, extra
+
+
+def type_text(text, pid, delay_ms):
+	if not d.has_extension(xtest.extname):
+		raise Fail("failed", "this X server doesn't support simulated input (XTEST)")
+	idle_input()
+	in_front(pid)
+	batches = list(text_batches(text))
+	if len(batches) > MAX_KEYMAP_BATCHES:
+		raise Fail("failed", "split the text into shorter calls for this keyboard layout")
+
+	def pause(ms):
+		end = time.monotonic() + ms / 1000
+		while True:
+			in_front(pid)
+			left = end - time.monotonic()
+			if left <= 0:
+				return
+			time.sleep(min(left, 0.04))
+
+	# XKB handles Caps Lock for Latin-1 keysyms but not their Unicode aliases.
+	def symbol(c):
+		return ord(c) if 0xa0 <= ord(c) <= 0xff else 0x01000000 | ord(c)
+
+	first = True
+	for batch, extra in batches:
+		assigned = {}
+		try:
+			for ch, code in extra.items():
+				old = d.get_keyboard_mapping(code, 1)[0]
+				if any(old):
+					raise Fail("moved")
+				# Set both levels explicitly or XKB can lowercase a capital letter.
+				upper = ch.upper()
+				pair = (symbol(ch), symbol(upper) if len(upper) == 1 else symbol(ch))
+				assigned[code] = (old, pair)
+				d.change_keyboard_mapping(code, [pair])
+			if assigned:
+				d.sync()
+				for code, (_, pair) in assigned.items():
+					if tuple(d.get_keyboard_mapping(code, 1)[0][:2]) != pair:
+						raise Fail("failed", "X11 couldn't map a character on this keyboard layout")
+				pause(65)
+			for combo in batch:
+				if not first:
+					pause(10 + delay_ms)
+				first = False
+				down = []
+				try:
+					for code in combo:
+						in_front(pid)
+						inject(X.KeyPress, code)
+						down.append(code)
+				finally:
+					for code in reversed(down):
+						inject(X.KeyRelease, code)
+			if assigned:
+				# XSync acknowledges the server, not the editor's event loop. A software-
+				# rendered Blender frame under load can take well over 100 ms.
+				pause(400)
+		finally:
+			# Don't overwrite another client's mapping if the layout changed under us.
+			for code, (old, pair) in assigned.items():
+				row = d.get_keyboard_mapping(code, 1)[0]
+				if tuple(row[:2]) == pair and all(sym == 0 or sym == pair[i % 2] for i, sym in enumerate(row)):
+					d.change_keyboard_mapping(code, [old])
+			if assigned:
+				d.sync()
 
 
 # ---- pictures -------------------------------------------------------------------------------------
@@ -950,14 +1249,15 @@ def clip(r):
 	return (x0, y0, x1 - x0, y1 - y0)
 
 
-def picture(area, directory, edge, most):
+def picture(area, directory, edge, most, png, sample):
 	x, y, w, h = area
 	scale = min(1.0, edge / max(w, h), (most / (w * h)) ** 0.5)
 	pw, ph = max(1, round(w * scale)), max(1, round(h * scale))
-	name = os.path.join(directory, "shot-%d-%d.jpg" % (os.getpid(), int(time.time() * 1000)))
+	fmt = "rgb" if sample else "png" if png else "jpg"
+	name = os.path.join(directory, "shot-%d-%d.%s" % (os.getpid(), int(time.time() * 1000), fmt))
 	screen_glow.mask(True)
 	try:
-		p = subprocess.run([IMPORT, "-silent", "-window", "root", "-crop", "%dx%d+%d+%d" % (w, h, x, y), "+repage", "-resize", "%dx%d!" % (pw, ph), "-quality", "80", "jpg:" + name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20)
+		p = subprocess.run([IMPORT, "-silent", "-window", "root", "-crop", "%dx%d+%d+%d" % (w, h, x, y), "+repage", "-resize", "%dx%d!" % (pw, ph), "-depth", "8", "-quality", "80", fmt + ":" + name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20)
 	except subprocess.TimeoutExpired:
 		raise Fail("failed", "the picture could not be taken: import did not finish")
 	finally:
@@ -1037,7 +1337,7 @@ class ScreenGlow:
 					win.change_property(opacity_atom, cardinal, 32, [int(alpha * 0xFFFFFFFF)])
 				if xshape is not None:
 					try:
-						win.shape_rectangles(xshape.SO.Set, xshape.SK.Input, 0, 0, [])
+						win.shape_rectangles(xshape.SO.Set, xshape.SK.Input, X.Unsorted, 0, 0, [])
 					except Exception:  # noqa: BLE001
 						pass
 				self._wins.append(win)
@@ -1191,9 +1491,9 @@ def bounded(fn, seconds=3.0):
 
 def handle(cmd, p):
 	if cmd == "status":
-		ok = True
 		try:
-			Atspi.get_desktop(0).get_child_count()
+			desk = Atspi.get_desktop(0)
+			ok = desk is not None and desk.get_child_count() >= 0
 		except GLib.Error:
 			ok = False
 		r = {"accessibility": ok, "screen": True, "pid": os.getpid(), "system": "linux"}
@@ -1242,25 +1542,27 @@ def handle(cmd, p):
 
 	if cmd == "activate":
 		pid = running(p)
-		w = win_of(p) if p.get("ref") else None
-		ws = windows_by_pid().get(pid) or []
+		target = app_window(p, pid) if "ref" in p else None
+		if focused(pid, target):
+			return {"front": True}
+		w = target
 		if w is None:
-			shown = [x for x in ws if not minimized(x)]
-			w = shown[0] if shown else (ws[0] if ws else None)
-		was = front_pid() == pid
-		if w is None:
-			return {"front": was}
-		if not was or p.get("ref"):
-			code, _, _ = xdo("windowactivate", "--sync", w.id, timeout=4)
-			if code != 0:
-				# Without a window manager that speaks EWMH: raised and given the keyboard.
-				xdo("windowmap", w.id, "windowraise", w.id, "windowfocus", "--sync", w.id, timeout=4)
+			ws = windows_by_pid().get(pid) or []
+			if not ws:
+				return {"front": False}
+			w = next((x for x in ws if not minimized(x)), ws[0])
+		if wm_pid(w) != pid:
+			raise Fail("gone", "this window no longer belongs to the app")
+		if has_wm():
+			xdo("windowactivate", "--sync", w.id, timeout=4)
+		else:
+			# Without a window manager that speaks EWMH: raised and given the keyboard.
+			xdo("windowmap", w.id, "windowraise", w.id, "windowfocus", "--sync", w.id, timeout=4)
 		for _ in range(30):
-			if front_pid() == pid:
-				if not was:
-					# An app that has just come forward drops the keys of its first moment.
-					time.sleep(0.2)
-				return {"front": True}
+			if focused(pid, target):
+				# An app that has just come forward drops the keys of its first moment.
+				time.sleep(0.2)
+				return {"front": focused(pid, target)}
 			time.sleep(0.05)
 		return {"front": False}
 
@@ -1349,6 +1651,8 @@ def handle(cmd, p):
 				done, unsure = bounded(lambda: Atspi.Action.do_action(acc, i))
 				if unsure:
 					return {"done": True, "unsure": True}
+				if not done:
+					raise Fail("failed", "this control cannot be pressed")
 				return {"done": True}
 		# A row or a tab is selected by what holds it.
 		try:
@@ -1391,18 +1695,23 @@ def handle(cmd, p):
 		return {"done": False, "x": e[0] + e[2] / 2, "y": e[1] + e[3] / 2}
 
 	if cmd == "at":
-		x, y = num(p, "x"), num(p, "y")
-		r = {}
+		x, y = point(p)
 		w = window_at(x, y)
-		if w is None:
-			return r
-		wpid = wm_pid(w)
-		r["wpid"] = wpid
-		r["wname"] = name_of(wpid)
+		wpid = owner_pid(w)
+		if not alive(wpid):
+			return {}
+		# X alone identifies e.g. a Blender viewport. AT-SPI can add a control
+		# description, but a missing accessibility tree must not hide its owner.
+		r = {"wpid": wpid, "wname": name_of(wpid)}
 		try:
-			acc = frame_for(wpid, w)
-			r["pid"] = acc.get_process_id()
-			r["name"] = name_of(r["pid"])
+			top = toplevel(w)
+			if top is None or wm_pid(top) != wpid:
+				return r
+			acc = frame_for(wpid, top)
+			pid = acc.get_process_id()
+			if pid > 0:
+				r["pid"] = pid
+				r["name"] = r["wname"] if pid == wpid else name_of(pid)
 			for _ in range(60):
 				kid = Atspi.Component.get_accessible_at_point(acc, int(x), int(y), Atspi.CoordType.SCREEN) if "Component" in interfaces(acc) else None
 				if kid is None:
@@ -1419,64 +1728,18 @@ def handle(cmd, p):
 			pass
 		return r
 
-	if cmd == "click":
-		x, y = round(num(p, "x")), round(num(p, "y"))
-		pid = int(p.get("pid") or 0)
-		count = max(1, min(3, int(p.get("count") or 1)))
-		button = 3 if p.get("button") == "right" else 1
-		under(pid, x, y)
-		must("mousemove", "--sync", x, y)
-		under(pid, x, y)
-		must("click", "--repeat", count, "--delay", 80, button)
-		return {}
-
-	if cmd == "drag":
-		x, y = round(num(p, "x")), round(num(p, "y"))
-		x2, y2 = round(num(p, "x2")), round(num(p, "y2"))
-		pid = int(p.get("pid") or 0)
-		under(pid, x, y)
-		under(pid, x2, y2)
-		steps = []
-		# In steps: an app only takes a drag for one when the pointer travels.
-		for i in range(1, 13):
-			steps += ["mousemove", round(x + (x2 - x) * i / 12), round(y + (y2 - y) * i / 12), "sleep", "0.015"]
-		must("mousemove", "--sync", x, y, "mousedown", 1, "sleep", "0.08", *steps, "sleep", "0.06")
-		if pid and (not in_front(pid) or owner_at(x2, y2) != pid):
-			must("key", "Escape", "mouseup", 1)
-			raise RuntimeError("focus left the approved app during drag")
-		must("mouseup", 1)
-		return {}
-
-	if cmd == "scroll":
-		x, y = round(num(p, "x")), round(num(p, "y"))
-		pid = int(p.get("pid") or 0)
-		dx, dy = int(p.get("dx") or 0), int(p.get("dy") or 0)
-		under(pid, x, y)
-		must("mousemove", "--sync", x, y)
-		# One turn of a wheel is about three lines.
-		for amount, back, forth in ((dy, 4, 5), (dx, 6, 7)):
-			if amount:
-				must("click", "--repeat", max(1, round(abs(amount) / 3)), "--delay", 20, back if amount > 0 else forth)
-		return {}
+	if cmd in ("input", "validate"):
+		pid = running(p)
+		events = p.get("events")
+		if not isinstance(events, list) or not events:
+			raise Fail("failed", "the input sequence is missing")
+		return {"frames": input_events(pid, events, p, cmd == "validate")}
 
 	if cmd == "type":
 		text = p.get("text")
 		if not isinstance(text, str):
 			raise Fail("failed", "text is missing")
-		type_text(text, int(p.get("pid") or 0))
-		return {}
-
-	if cmd == "key":
-		key = str(p.get("key") or "").lower()
-		if not key:
-			raise Fail("failed", "key is missing")
-		mods = [str(m) for m in (p.get("mods") or [])]
-		for m in mods:
-			if m not in MODKEYS:
-				raise Fail("unknown_key", 'the modifier key "%s" is not pressed here: shortcuts use ctrl, alt and shift' % m)
-		combo = "+".join([MODKEYS[m] for m in mods] + [keysym(key)])
-		in_front(int(p.get("pid") or 0))
-		must("key", "--clearmodifiers", combo)
+		type_text(text, running(p), p.get("delayMs", 0))
 		return {}
 
 	if cmd == "shot":
@@ -1486,16 +1749,14 @@ def handle(cmd, p):
 		edge = float(p.get("edge") or 1280)
 		most = float(p.get("area") or 1150000)
 		r = {}
-		if p.get("ref"):
-			w = win_of(p)
-			if w is None:
-				raise Fail("gone", "this window does not exist any more")
+		window_shot = "ref" in p or "pid" in p
+		if window_shot:
+			pid = running(p)
+			w = app_window(p, pid)
 			if minimized(w):
 				raise Fail("minimized", "")
-			pid = wm_pid(w)
 			# A picture of the screen shows the window only while it is in front.
-			f = active()
-			if f is None or f.id != w.id or front_pid() != pid:
+			if not focused(pid, w):
 				raise Fail("behind", "this window is behind another one")
 			whole = rect(w)
 			area = clip(whole)
@@ -1511,7 +1772,29 @@ def handle(cmd, p):
 			area = (s["x"], s["y"], s["w"], s["h"])
 			r["display"] = n
 			r["displays"] = len(all_)
-		name, pw, ph = picture(area, directory, edge, most)
+		try:
+			pos = root.query_pointer()
+			if pos.same_screen:
+				r.update({"cursorX": pos.root_x, "cursorY": pos.root_y})
+		except XError:
+			pass
+		capture = area
+		if "crop" in p:
+			c = p["crop"]
+			ax, ay, width, height = area
+			x, y = math.floor(c["x"] * width), math.floor(c["y"] * height)
+			cw = min(width, math.ceil((c["x"] + c["w"]) * width)) - x
+			ch = min(height, math.ceil((c["y"] + c["h"]) * height)) - y
+			capture = (ax + x, ay + y, cw, ch)
+			r["crop"] = {"x": x / width, "y": y / height, "w": cw / width, "h": ch / height}
+		name, pw, ph = picture(capture, directory, edge, most, "crop" in p, p.get("sample", False))
+		if window_shot:
+			try:
+				if not focused(pid, w) or rect(w) != whole:
+					raise Fail("moved")
+			except (Fail, XError):
+				os.remove(name)
+				raise
 		r.update({"file": name, "width": pw, "height": ph, "x": area[0], "y": area[1], "w": area[2], "h": area[3]})
 		return r
 
@@ -1574,6 +1857,8 @@ def open_app(query):
 
 
 def main():
+	# Unwind input_events even if a SIGTERM interrupts a hold.
+	signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 	Atspi.init()
 	# An app that hangs must not hang pine with it.
 	try:
