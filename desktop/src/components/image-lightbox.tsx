@@ -11,6 +11,7 @@ import {
 	PencilIcon,
 	SquareIcon,
 	Trash2Icon,
+	TypeIcon,
 	Undo2Icon,
 	XIcon,
 	ZoomInIcon,
@@ -49,19 +50,31 @@ import {
 	type Annotation,
 	type AnnotationTool,
 	annotatedFilename,
+	annotationBounds,
 	arrowHeadPoints,
 	clampPointToImage,
 	clampSlideIndex,
+	clampTextAnchor,
 	drawAnnotationsToContext,
+	fontSizeForImage,
+	hitTestAnnotation,
 	isMeaningfulAnnotation,
 	type LightboxSlide,
 	lightboxZoomBounds,
 	normalizeRect,
+	type ResizeHandle,
+	resizeAnnotation,
 	resolveSwipeDirection,
 	slideGroupBreaks,
 	stepSlideIndex,
 	strokeWidthForImage,
+	TEXT_FONT_FAMILY,
+	TEXT_LINE_HEIGHT,
+	TEXT_OUTLINE_COLOR,
+	textLineBaselineY,
+	textStrokeWidth,
 	toggleRelZoom,
+	translateAnnotation,
 	uniqueAnnotatedFilename,
 	uniqueSlideFilename,
 	ZOOM_STEPS,
@@ -73,6 +86,7 @@ import {
 	fitCameraToRect,
 	panCamera,
 	type Point,
+	type Rect,
 	resolveWheelGesture,
 	type Size,
 	stepZoom,
@@ -145,6 +159,188 @@ function slideKeyOf(slide: LightboxSlideEntry, idx: number): string {
 	return slide.key ?? `${idx}:${slide.src}`;
 }
 
+interface PendingText {
+	x: number;
+	y: number;
+	fontSize: number;
+	text: string;
+	color: string;
+	editingIndex?: number;
+}
+
+const MAX_UNDO_STEPS = 50;
+
+let textMeasureCtx: CanvasRenderingContext2D | null = null;
+function measureTextLine(line: string, fontSize: number): number {
+	if (!line) return 0;
+	if (!textMeasureCtx && typeof document !== "undefined") {
+		textMeasureCtx = document.createElement("canvas").getContext("2d");
+	}
+	if (!textMeasureCtx) return line.length * fontSize * 0.6;
+	textMeasureCtx.font = `600 ${fontSize}px ${TEXT_FONT_FAMILY}`;
+	return textMeasureCtx.measureText(line).width;
+}
+
+function textHaloShadow(fontSize: number): string {
+	const r = Math.max(1, Math.round(fontSize * 0.07));
+	return `${-r}px ${-r}px 0 ${TEXT_OUTLINE_COLOR}, ${r}px ${-r}px 0 ${TEXT_OUTLINE_COLOR}, ${-r}px ${r}px 0 ${TEXT_OUTLINE_COLOR}, ${r}px ${r}px 0 ${TEXT_OUTLINE_COLOR}`;
+}
+
+function AnnotationHitSvg({ ann, index, invZoom }: { ann: Annotation; index: number; invZoom: number }) {
+	if (ann.kind === "text") {
+		const b = annotationBounds(ann, measureTextLine);
+		const pad = 4 * invZoom;
+		return (
+			<rect
+				x={b.x - pad}
+				y={b.y - pad}
+				width={b.width + pad * 2}
+				height={b.height + pad * 2}
+				fill="transparent"
+				data-ann-index={index}
+				pointerEvents="all"
+				className="cursor-move"
+			/>
+		);
+	}
+	const hitStroke = Math.max(ann.strokeWidth + 8 * invZoom, 14 * invZoom);
+	if (ann.kind === "rect") {
+		return (
+			<rect
+				x={ann.x}
+				y={ann.y}
+				width={ann.width}
+				height={ann.height}
+				fill="none"
+				stroke="transparent"
+				strokeWidth={hitStroke}
+				data-ann-index={index}
+				pointerEvents="stroke"
+				className="cursor-move"
+			/>
+		);
+	}
+	if (ann.kind === "arrow") {
+		const [left, right] = arrowHeadPoints(ann.x1, ann.y1, ann.x2, ann.y2, ann.strokeWidth);
+		const d = `M ${ann.x1} ${ann.y1} L ${ann.x2} ${ann.y2} M ${left.x} ${left.y} L ${ann.x2} ${ann.y2} L ${right.x} ${right.y}`;
+		return (
+			<path
+				d={d}
+				fill="none"
+				stroke="transparent"
+				strokeWidth={hitStroke}
+				strokeLinecap="round"
+				strokeLinejoin="round"
+				data-ann-index={index}
+				pointerEvents="stroke"
+				className="cursor-move"
+			/>
+		);
+	}
+	if (ann.points.length < 2) return null;
+	const pts = ann.points.map((p) => `${p.x},${p.y}`).join(" ");
+	return (
+		<polyline
+			points={pts}
+			fill="none"
+			stroke="transparent"
+			strokeWidth={hitStroke}
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			data-ann-index={index}
+			pointerEvents="stroke"
+			className="cursor-move"
+		/>
+	);
+}
+
+const CORNER_HANDLES: ReadonlyArray<{ id: "nw" | "ne" | "sw" | "se"; cursor: string }> = [
+	{ id: "nw", cursor: "cursor-nwse-resize" },
+	{ id: "ne", cursor: "cursor-nesw-resize" },
+	{ id: "sw", cursor: "cursor-nesw-resize" },
+	{ id: "se", cursor: "cursor-nwse-resize" },
+];
+
+function SelectionOverlaySvg({ ann, invZoom }: { ann: Annotation; invZoom: number }) {
+	const strokeW = 1.5 * invZoom;
+	if (ann.kind === "arrow") {
+		const r = 5 * invZoom;
+		const hitR = 14 * invZoom;
+		const endpoints: ReadonlyArray<{ id: "start" | "end"; x: number; y: number }> = [
+			{ id: "start", x: ann.x1, y: ann.y1 },
+			{ id: "end", x: ann.x2, y: ann.y2 },
+		];
+		return (
+			<g data-slot="lightbox-selection">
+				{endpoints.map((ep) => (
+					<g key={ep.id}>
+						<circle cx={ep.x} cy={ep.y} r={r} fill="#ffffff" stroke="var(--color-selection-mark)" strokeWidth={strokeW} pointerEvents="none" />
+						<circle cx={ep.x} cy={ep.y} r={hitR} fill="transparent" data-ann-handle={ep.id} pointerEvents="all" className="cursor-grab" />
+					</g>
+				))}
+			</g>
+		);
+	}
+	const b = annotationBounds(ann, measureTextLine);
+	const pad = ann.kind === "text" ? 4 * invZoom : 0;
+	const x1 = b.x - pad;
+	const y1 = b.y - pad;
+	const x2 = b.x + b.width + pad;
+	const y2 = b.y + b.height + pad;
+	const size = 8 * invZoom;
+	const hitSize = 20 * invZoom;
+	const rx = 2 * invZoom;
+	const coords: Record<"nw" | "ne" | "sw" | "se", Point> = {
+		nw: { x: x1, y: y1 },
+		ne: { x: x2, y: y1 },
+		sw: { x: x1, y: y2 },
+		se: { x: x2, y: y2 },
+	};
+	return (
+		<g data-slot="lightbox-selection">
+			<rect
+				x={x1}
+				y={y1}
+				width={x2 - x1}
+				height={y2 - y1}
+				fill="none"
+				stroke="var(--color-selection-mark)"
+				strokeWidth={strokeW}
+				strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
+				pointerEvents="none"
+			/>
+			{CORNER_HANDLES.map((h) => {
+				const p = coords[h.id];
+				return (
+					<g key={h.id}>
+						<rect
+							x={p.x - size / 2}
+							y={p.y - size / 2}
+							width={size}
+							height={size}
+							rx={rx}
+							fill="#ffffff"
+							stroke="var(--color-selection-mark)"
+							strokeWidth={strokeW}
+							pointerEvents="none"
+						/>
+						<rect
+							x={p.x - hitSize / 2}
+							y={p.y - hitSize / 2}
+							width={hitSize}
+							height={hitSize}
+							fill="transparent"
+							data-ann-handle={h.id}
+							pointerEvents="all"
+							className={h.cursor}
+						/>
+					</g>
+				);
+			})}
+		</g>
+	);
+}
+
 function AnnotationSvg({ ann }: { ann: Annotation }) {
 	if (ann.kind === "rect") {
 		return <rect x={ann.x} y={ann.y} width={ann.width} height={ann.height} fill="none" stroke={ann.color} strokeWidth={ann.strokeWidth} strokeLinejoin="round" />;
@@ -153,6 +349,30 @@ function AnnotationSvg({ ann }: { ann: Annotation }) {
 		const [left, right] = arrowHeadPoints(ann.x1, ann.y1, ann.x2, ann.y2, ann.strokeWidth);
 		const d = `M ${ann.x1} ${ann.y1} L ${ann.x2} ${ann.y2} M ${left.x} ${left.y} L ${ann.x2} ${ann.y2} L ${right.x} ${right.y}`;
 		return <path d={d} fill="none" stroke={ann.color} strokeWidth={ann.strokeWidth} strokeLinecap="round" strokeLinejoin="round" />;
+	}
+	if (ann.kind === "text") {
+		const lines = ann.text.split("\n");
+		return (
+			<text
+				x={ann.x}
+				y={ann.y}
+				fill={ann.color}
+				stroke={TEXT_OUTLINE_COLOR}
+				strokeWidth={textStrokeWidth(ann.fontSize)}
+				strokeLinejoin="round"
+				strokeMiterlimit={2}
+				paintOrder="stroke fill"
+				fontFamily={TEXT_FONT_FAMILY}
+				fontSize={ann.fontSize}
+				fontWeight={600}
+			>
+				{lines.map((line, i) => (
+					<tspan key={i} x={ann.x} y={textLineBaselineY(ann.y, ann.fontSize, i)}>
+						{line || "\u00a0"}
+					</tspan>
+				))}
+			</text>
+		);
 	}
 	if (ann.points.length < 2) return null;
 	const pts = ann.points.map((p) => `${p.x},${p.y}`).join(" ");
@@ -300,12 +520,16 @@ export function LightboxDialog({
 	const [errorKey, setErrorKey] = useState<string | null>(null);
 	const [failedKeys, setFailedKeys] = useState<Set<string>>(() => new Set());
 	const [relZoomPct, setRelZoomPct] = useState(100);
+	const [cameraZoom, setCameraZoom] = useState(1);
 	const [canZoomOut, setCanZoomOut] = useState(true);
 	const [canZoomIn, setCanZoomIn] = useState(true);
 	const [tool, setTool] = useState<AnnotationTool>("pan");
 	const [color, setColor] = useState<string>(ANNOTATION_COLORS[0].value);
 	const [annotationsByKey, setAnnotationsByKey] = useState<Record<string, Annotation[]>>({});
+	const [undoByKey, setUndoByKey] = useState<Record<string, Annotation[][]>>({});
+	const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
 	const [draft, setDraft] = useState<Annotation | null>(null);
+	const [pendingText, setPendingText] = useState<PendingText | null>(null);
 	const [spaceHeld, setSpaceHeld] = useState(false);
 	const [panning, setPanning] = useState(false);
 	const [busy, setBusy] = useState<"copy" | "share" | "attach" | null>(null);
@@ -316,6 +540,8 @@ export function LightboxDialog({
 	const natural = naturalState?.key === activeKey && !loadError ? naturalState.size : null;
 
 	const annotations = annotationsByKey[activeKey] ?? [];
+	const undoStack = undoByKey[activeKey] ?? [];
+	const canUndo = undoStack.length > 0;
 	const setCurrentAnnotations = useCallback(
 		(updater: Annotation[] | ((prev: Annotation[]) => Annotation[])) => {
 			setAnnotationsByKey((map) => {
@@ -332,6 +558,40 @@ export function LightboxDialog({
 		[activeKey],
 	);
 
+	const pushUndoSnapshot = useCallback(
+		(snapshot: Annotation[]) => {
+			setUndoByKey((map) => {
+				const prev = map[activeKey] ?? [];
+				const next = prev.length >= MAX_UNDO_STEPS ? [...prev.slice(prev.length - MAX_UNDO_STEPS + 1), snapshot] : [...prev, snapshot];
+				return { ...map, [activeKey]: next };
+			});
+		},
+		[activeKey],
+	);
+
+	const handleUndo = useCallback(() => {
+		setUndoByKey((map) => {
+			const stack = map[activeKey];
+			if (!stack || stack.length === 0) return map;
+			const previous = stack[stack.length - 1];
+			const restStack = stack.slice(0, -1);
+			setAnnotationsByKey((annMap) => {
+				if (previous.length === 0) {
+					if (!(activeKey in annMap)) return annMap;
+					const { [activeKey]: _, ...rest } = annMap;
+					return rest;
+				}
+				return { ...annMap, [activeKey]: previous };
+			});
+			setSelectedIndex(null);
+			if (restStack.length === 0) {
+				const { [activeKey]: _, ...rest } = map;
+				return rest;
+			}
+			return { ...map, [activeKey]: restStack };
+		});
+	}, [activeKey]);
+
 	const imgRef = useRef<HTMLImageElement>(null);
 	const layerRef = useRef<HTMLDivElement>(null);
 	const thumbRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
@@ -345,15 +605,21 @@ export function LightboxDialog({
 	const spaceHeldRef = useRef(spaceHeld);
 	const loadErrorRef = useRef(loadError);
 	const activeKeyRef = useRef(activeKey);
+	const annotationsRef = useRef(annotations);
+	const selectedIndexRef = useRef(selectedIndex);
 	const prevSessionRef = useRef({ open, initialIndex, slides });
 	const activePointersRef = useRef<Set<number>>(new Set());
 	const dragRef = useRef<
 		| { kind: "pan"; pointerId: number; lastX: number; lastY: number }
 		| { kind: "swipe"; pointerId: number; startX: number; startY: number }
-		| { kind: "draw"; pointerId: number; start: Point; strokeWidth: number; tool: Exclude<AnnotationTool, "pan">; color: string }
+		| { kind: "draw"; pointerId: number; start: Point; strokeWidth: number; tool: Exclude<AnnotationTool, "pan" | "text">; color: string }
+		| { kind: "move"; pointerId: number; index: number; startPt: Point; startAnn: Annotation; beforeAnnotations: Annotation[]; moved: boolean }
+		| { kind: "resize"; pointerId: number; index: number; handle: ResizeHandle; startAnn: Annotation; startBounds: Rect; beforeAnnotations: Annotation[]; moved: boolean }
 		| null
 	>(null);
 	const draftRef = useRef<Annotation | null>(null);
+	const pendingTextRef = useRef<PendingText | null>(null);
+	const textInputRef = useRef<HTMLTextAreaElement>(null);
 	const lastTouchToggleRef = useRef(0);
 	const copiedTimerRef = useRef<number | undefined>(undefined);
 
@@ -364,7 +630,90 @@ export function LightboxDialog({
 	spaceHeldRef.current = spaceHeld;
 	loadErrorRef.current = loadError;
 	activeKeyRef.current = activeKey;
+	annotationsRef.current = annotations;
+	selectedIndexRef.current = selectedIndex;
 	draftRef.current = draft;
+	pendingTextRef.current = pendingText;
+
+	const startEditingText = useCallback((index: number) => {
+		const target = annotationsRef.current[index];
+		if (!target || target.kind !== "text") return;
+		setSelectedIndex(index);
+		setColor(target.color);
+		const nextPending: PendingText = {
+			x: target.x,
+			y: target.y,
+			fontSize: target.fontSize,
+			text: target.text,
+			color: target.color,
+			editingIndex: index,
+		};
+		pendingTextRef.current = nextPending;
+		setPendingText(nextPending);
+	}, []);
+
+	const commitPendingText = useCallback(
+		(selectCommitted = false): { annotations: Annotation[]; committed: boolean } | null => {
+			const cur = pendingTextRef.current;
+			if (!cur) return null;
+			pendingTextRef.current = null;
+			setPendingText(null);
+			const text = cur.text.replace(/\r\n?/g, "\n").trim();
+			const prevList = annotationsRef.current;
+			if (cur.editingIndex !== undefined) {
+				const idx = cur.editingIndex;
+				const prevAnn = prevList[idx];
+				if (!prevAnn || prevAnn.kind !== "text") return { annotations: prevList, committed: false };
+				if (!text) {
+					pushUndoSnapshot(prevList);
+					const nextList = prevList.filter((_, i) => i !== idx);
+					annotationsRef.current = nextList;
+					setCurrentAnnotations(nextList);
+					setSelectedIndex(null);
+					return { annotations: nextList, committed: true };
+				}
+				const unchanged = prevAnn.text === text && prevAnn.color === cur.color;
+				if (unchanged) {
+					setSelectedIndex(selectCommitted ? idx : null);
+					return { annotations: prevList, committed: false };
+				}
+				pushUndoSnapshot(prevList);
+				const updated: Annotation = { ...prevAnn, text, color: cur.color };
+				const nextList = prevList.map((a, i) => (i === idx ? updated : a));
+				annotationsRef.current = nextList;
+				setCurrentAnnotations(nextList);
+				setSelectedIndex(selectCommitted ? idx : null);
+				return { annotations: nextList, committed: true };
+			}
+			if (!text) return { annotations: prevList, committed: false };
+			const next: Annotation = {
+				kind: "text",
+				color: cur.color,
+				fontSize: cur.fontSize,
+				x: cur.x,
+				y: cur.y,
+				text,
+			};
+			if (!isMeaningfulAnnotation(next)) return { annotations: prevList, committed: false };
+			pushUndoSnapshot(prevList);
+			const nextList = [...prevList, next];
+			annotationsRef.current = nextList;
+			setCurrentAnnotations(nextList);
+			setSelectedIndex(selectCommitted ? nextList.length - 1 : null);
+			return { annotations: nextList, committed: true };
+		},
+		[pushUndoSnapshot, setCurrentAnnotations],
+	);
+
+	const pendingTextKey = pendingText ? `${pendingText.editingIndex ?? "new"}:${pendingText.x}:${pendingText.y}` : null;
+	useLayoutEffect(() => {
+		if (!pendingTextKey) return;
+		const el = textInputRef.current;
+		if (!el) return;
+		el.focus({ preventScroll: true });
+		const len = el.value.length;
+		el.setSelectionRange(len, len);
+	}, [pendingTextKey]);
 
 	const markFailed = useCallback((key: string) => {
 		setFailedKeys((prev) => {
@@ -409,6 +758,10 @@ export function LightboxDialog({
 		setNavState({ index: clampSlideIndex(initialIndex, items.length), dir: 0 });
 		setTool("pan");
 		setAnnotationsByKey({});
+		setUndoByKey({});
+		setSelectedIndex(null);
+		pendingTextRef.current = null;
+		setPendingText(null);
 		setFailedKeys(new Set());
 		setLoadedKey(null);
 		setErrorKey(null);
@@ -436,6 +789,7 @@ export function LightboxDialog({
 		const bounds = lightboxZoomBounds(fit);
 		const pct = Math.max(1, Math.round((c.zoom / fit) * 100));
 		setRelZoomPct((prev) => (prev === pct ? prev : pct));
+		setCameraZoom((prev) => (Math.abs(prev - c.zoom) < 1e-4 ? prev : c.zoom));
 		setCanZoomOut(c.zoom > bounds.min + 1e-4);
 		setCanZoomIn(c.zoom < bounds.max - 1e-4);
 	}, []);
@@ -488,6 +842,9 @@ export function LightboxDialog({
 		}
 		setRelZoomPct(100);
 		setDraft(null);
+		setSelectedIndex(null);
+		pendingTextRef.current = null;
+		setPendingText(null);
 		setPanning(false);
 		setCopied(false);
 		dragRef.current = null;
@@ -589,22 +946,70 @@ export function LightboxDialog({
 			onZoom: zoomByFactorAt,
 			onPan: panBy,
 			onDoubleTap: (focal) => {
-				if (toolRef.current !== "pan" || loadErrorRef.current) return;
+				if (loadErrorRef.current) return;
+				const nat = naturalRef.current;
+				if (nat && (toolRef.current === "pan" || toolRef.current === "text")) {
+					const world = viewportToWorld(cameraRef.current, focal);
+					const hitIdx = hitTestAnnotation(world, annotationsRef.current, 14 / Math.max(0.05, cameraRef.current.zoom), measureTextLine);
+					if (hitIdx >= 0 && annotationsRef.current[hitIdx]?.kind === "text") {
+						lastTouchToggleRef.current = Date.now();
+						startEditingText(hitIdx);
+						return;
+					}
+				}
+				if (toolRef.current !== "pan") return;
 				lastTouchToggleRef.current = Date.now();
 				const rel = cameraRef.current.zoom / (fitZoomRef.current || 1);
 				zoomToRelative(toggleRelZoom(rel), focal);
 			},
 		});
-	}, [open, viewportEl, zoomByFactorAt, panBy, zoomToRelative]);
+	}, [open, viewportEl, zoomByFactorAt, panBy, zoomToRelative, startEditingText]);
 
-	// Keyboard shortcuts (←/→/Home/End slide nav, +/-/0 zoom, Cmd/Ctrl+Z undo, Space temporary pan, V/R/A/D tools).
+	// Keyboard shortcuts (←/→/Home/End slide nav, +/-/0 zoom, Cmd/Ctrl+Z undo, Space temporary pan, V/R/A/D/T tools).
 	useEffect(() => {
 		if (!open) return;
 		const onKeyDown = (e: KeyboardEvent) => {
+			if (pendingTextRef.current && e.key === "Escape") {
+				e.preventDefault();
+				e.stopPropagation();
+				pendingTextRef.current = null;
+				setPendingText(null);
+				viewportRef.current?.focus({ preventScroll: true });
+				return;
+			}
 			if (e.altKey) return;
 			const target = e.target as HTMLElement | null;
 			if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
 				return;
+			}
+			if (selectedIndexRef.current !== null && e.key === "Escape") {
+				e.preventDefault();
+				e.stopPropagation();
+				setSelectedIndex(null);
+				return;
+			}
+			if (selectedIndexRef.current !== null && (e.key === "Backspace" || e.key === "Delete") && !e.metaKey && !e.ctrlKey) {
+				e.preventDefault();
+				e.stopPropagation();
+				const idx = selectedIndexRef.current;
+				const prevList = annotationsRef.current;
+				if (idx >= 0 && idx < prevList.length) {
+					pushUndoSnapshot(prevList);
+					const nextList = prevList.filter((_, i) => i !== idx);
+					annotationsRef.current = nextList;
+					setCurrentAnnotations(nextList);
+				}
+				setSelectedIndex(null);
+				return;
+			}
+			if (selectedIndexRef.current !== null && e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+				const idx = selectedIndexRef.current;
+				if (annotationsRef.current[idx]?.kind === "text") {
+					e.preventDefault();
+					e.stopPropagation();
+					startEditingText(idx);
+					return;
+				}
 			}
 			// This listener runs in capture, before Base UI's roving focus and native button activation.
 			if (e.code === "Space" && target?.closest("button")) return;
@@ -642,7 +1047,7 @@ export function LightboxDialog({
 			}
 			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
 				e.preventDefault();
-				setCurrentAnnotations((prev) => (prev.length ? prev.slice(0, -1) : prev));
+				handleUndo();
 				return;
 			}
 			if (e.metaKey || e.ctrlKey) return;
@@ -665,6 +1070,8 @@ export function LightboxDialog({
 				setTool("arrow");
 			} else if (e.key.toLowerCase() === "d") {
 				setTool("draw");
+			} else if (e.key.toLowerCase() === "t") {
+				setTool("text");
 			}
 		};
 		const onKeyUp = (e: KeyboardEvent) => {
@@ -679,7 +1086,7 @@ export function LightboxDialog({
 			window.removeEventListener("keyup", onKeyUp);
 			window.removeEventListener("blur", onBlur);
 		};
-	}, [open, isSlideshow, items.length, goPrev, goNext, goToSlide, setCurrentAnnotations, zoomToRelative, fitToViewport]);
+	}, [open, isSlideshow, items.length, goPrev, goNext, goToSlide, handleUndo, pushUndoSnapshot, setCurrentAnnotations, startEditingText, zoomToRelative, fitToViewport]);
 
 	const pointerToImage = (clientX: number, clientY: number): Point | null => {
 		const vp = viewportRef.current;
@@ -692,7 +1099,6 @@ export function LightboxDialog({
 
 	const onStagePointerDown: React.PointerEventHandler<HTMLDivElement> = (e) => {
 		if (e.pointerType === "mouse" && e.button !== 0) return;
-		e.currentTarget.focus({ preventScroll: true });
 		activePointersRef.current.add(e.pointerId);
 		// Second touch finger starting a pinch cancels any single-finger drag/draw/swipe cleanly.
 		if (activePointersRef.current.size > 1) {
@@ -702,6 +1108,87 @@ export function LightboxDialog({
 			return;
 		}
 		const effectiveTool = spaceHeldRef.current ? "pan" : toolRef.current;
+		const targetEl = e.target as Element | null;
+
+		// Resize handle of the currently selected annotation (available in any tool unless Space-panning).
+		if (!spaceHeldRef.current && !loadErrorRef.current && selectedIndexRef.current !== null) {
+			const handleAttr = targetEl?.closest("[data-ann-handle]")?.getAttribute("data-ann-handle") as ResizeHandle | null | undefined;
+			const idx = selectedIndexRef.current;
+			const startAnn = annotationsRef.current[idx];
+			if (handleAttr && startAnn) {
+				e.preventDefault();
+				e.currentTarget.focus({ preventScroll: true });
+				e.currentTarget.setPointerCapture(e.pointerId);
+				dragRef.current = {
+					kind: "resize",
+					pointerId: e.pointerId,
+					index: idx,
+					handle: handleAttr,
+					startAnn,
+					startBounds: annotationBounds(startAnn, measureTextLine),
+					beforeAnnotations: annotationsRef.current,
+					moved: false,
+				};
+				return;
+			}
+		}
+
+		// Selecting / dragging an existing annotation (all shapes in Pan/Select mode; matching kind in drawing tools).
+		if (!spaceHeldRef.current && !loadErrorRef.current && !pendingTextRef.current) {
+			const hitAttr = targetEl?.closest("[data-ann-index]")?.getAttribute("data-ann-index");
+			const hitIdx = hitAttr !== null && hitAttr !== undefined ? Number(hitAttr) : -1;
+			const hitAnn = hitIdx >= 0 ? annotationsRef.current[hitIdx] : undefined;
+			const canGrab = hitAnn && (effectiveTool === "pan" || hitAnn.kind === effectiveTool);
+			if (canGrab) {
+				const startPt = pointerToImage(e.clientX, e.clientY);
+				if (startPt) {
+					e.preventDefault();
+					e.currentTarget.focus({ preventScroll: true });
+					e.currentTarget.setPointerCapture(e.pointerId);
+					setSelectedIndex(hitIdx);
+					setColor(hitAnn.color);
+					dragRef.current = {
+						kind: "move",
+						pointerId: e.pointerId,
+						index: hitIdx,
+						startPt,
+						startAnn: hitAnn,
+						beforeAnnotations: annotationsRef.current,
+						moved: false,
+					};
+					return;
+				}
+			}
+		}
+
+		if (effectiveTool === "text") {
+			if (loadErrorRef.current) {
+				e.currentTarget.focus({ preventScroll: true });
+				return;
+			}
+			const nat = naturalRef.current;
+			const pt = pointerToImage(e.clientX, e.clientY);
+			if (!nat || !pt) return;
+			e.preventDefault();
+			if (pendingTextRef.current) {
+				const hadContent = Boolean(pendingTextRef.current.text.trim()) || pendingTextRef.current.editingIndex !== undefined;
+				commitPendingText(false);
+				// Clicking outside non-empty (or edited) text commits and finishes; clicking while empty moves the anchor.
+				if (hadContent) {
+					e.currentTarget.focus({ preventScroll: true });
+					return;
+				}
+			}
+			setSelectedIndex(null);
+			const fontSize = fontSizeForImage(nat, fitZoomRef.current);
+			const anchor = clampTextAnchor(pt, nat, fontSize);
+			const nextPending: PendingText = { x: anchor.x, y: anchor.y, fontSize, text: "", color: colorRef.current };
+			pendingTextRef.current = nextPending;
+			setPendingText(nextPending);
+			return;
+		}
+		if (selectedIndexRef.current !== null) setSelectedIndex(null);
+		e.currentTarget.focus({ preventScroll: true });
 		const relZoom = cameraRef.current.zoom / (fitZoomRef.current || 1);
 		// On touch at 100% fit (or on a failed slide), horizontal swipe flips slides cleanly instead of panning a fitted image.
 		if (isSlideshow && effectiveTool === "pan" && e.pointerType === "touch" && (loadErrorRef.current || relZoom <= 1.05)) {
@@ -745,8 +1232,24 @@ export function LightboxDialog({
 			panBy(dx, dy);
 			return;
 		}
+		const nat = naturalRef.current;
 		const pt = pointerToImage(e.clientX, e.clientY);
-		if (!pt) return;
+		if (!pt || !nat) return;
+		if (drag.kind === "move") {
+			const dx = pt.x - drag.startPt.x;
+			const dy = pt.y - drag.startPt.y;
+			if (!drag.moved && Math.hypot(dx, dy) < 2 / Math.max(0.05, cameraRef.current.zoom)) return;
+			drag.moved = true;
+			const movedAnn = translateAnnotation(drag.startAnn, dx, dy, nat, measureTextLine);
+			setCurrentAnnotations((prev) => prev.map((a, i) => (i === drag.index ? movedAnn : a)));
+			return;
+		}
+		if (drag.kind === "resize") {
+			drag.moved = true;
+			const resizedAnn = resizeAnnotation(drag.startAnn, drag.startBounds, drag.handle, pt, nat, measureTextLine);
+			setCurrentAnnotations((prev) => prev.map((a, i) => (i === drag.index ? resizedAnn : a)));
+			return;
+		}
 		if (drag.tool === "rect") {
 			const r = normalizeRect(drag.start, pt);
 			setDraft({ kind: "rect", color: drag.color, strokeWidth: drag.strokeWidth, ...r });
@@ -777,15 +1280,33 @@ export function LightboxDialog({
 			setPanning(false);
 			return;
 		}
+		if (drag.kind === "move" || drag.kind === "resize") {
+			if (drag.moved) pushUndoSnapshot(drag.beforeAnnotations);
+			return;
+		}
 		const finished = draftRef.current;
 		setDraft(null);
 		if (finished && isMeaningfulAnnotation(finished)) {
-			setCurrentAnnotations((prev) => [...prev, finished]);
+			pushUndoSnapshot(annotationsRef.current);
+			const nextList = [...annotationsRef.current, finished];
+			annotationsRef.current = nextList;
+			setCurrentAnnotations(nextList);
+			setSelectedIndex(nextList.length - 1);
 		}
 	};
 
 	const onStageDoubleClick: React.MouseEventHandler<HTMLDivElement> = (e) => {
-		if (toolRef.current !== "pan" || spaceHeldRef.current || loadErrorRef.current) return;
+		if (spaceHeldRef.current || loadErrorRef.current) return;
+		const pt = pointerToImage(e.clientX, e.clientY);
+		if (pt && (toolRef.current === "pan" || toolRef.current === "text")) {
+			const hitIdx = hitTestAnnotation(pt, annotationsRef.current, 12 / Math.max(0.05, cameraRef.current.zoom), measureTextLine);
+			if (hitIdx >= 0 && annotationsRef.current[hitIdx]?.kind === "text") {
+				e.preventDefault();
+				startEditingText(hitIdx);
+				return;
+			}
+		}
+		if (toolRef.current !== "pan") return;
 		if (Date.now() - lastTouchToggleRef.current < 400) return;
 		const vp = viewportRef.current;
 		if (!vp) return;
@@ -886,9 +1407,11 @@ export function LightboxDialog({
 
 	const handleCopy = async () => {
 		if (busy || loadError || !ready) return;
+		const flushed = commitPendingText();
+		const activeNotes = flushed ? flushed.annotations : annotations;
 		setBusy("copy");
 		try {
-			const blob = await renderSlidePngBlob(active, annotations, imgRef.current);
+			const blob = await renderSlidePngBlob(active, activeNotes, imgRef.current);
 			if (activeOnCopy) {
 				await activeOnCopy(blob);
 			} else if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
@@ -953,11 +1476,13 @@ export function LightboxDialog({
 
 	const handleShareCurrent = async () => {
 		if ((!activeOnShare && !activeOnShareMany) || busy || loadError || !ready) return;
+		const flushed = commitPendingText();
+		const activeNotes = flushed ? flushed.annotations : annotations;
 		setBusy("share");
 		try {
-			const blob = await renderSlidePngBlob(active, annotations, imgRef.current);
+			const blob = await renderSlidePngBlob(active, activeNotes, imgRef.current);
 			const base = (activeTitle || activeAlt || "image").trim() || "image";
-			const name = annotations.length > 0 ? annotatedFilename(base) : base.toLowerCase().endsWith(".png") ? base : `${base}.png`;
+			const name = activeNotes.length > 0 ? annotatedFilename(base) : base.toLowerCase().endsWith(".png") ? base : `${base}.png`;
 			const anchor = anchorOf(shareBtnRef.current);
 			if (activeOnShare) await activeOnShare(blob, name, anchor);
 			else if (activeOnShareMany) await activeOnShareMany([{ blob, name }], anchor);
@@ -968,9 +1493,34 @@ export function LightboxDialog({
 		}
 	};
 
+	const withFlushedSlide = <T extends { key: string; notes: readonly Annotation[] }>(
+		list: readonly T[],
+		flushed: { annotations: Annotation[] } | null,
+		makeActive: (notes: readonly Annotation[]) => T | null,
+	): readonly T[] => {
+		if (!flushed) return list;
+		const nextNotes = flushed.annotations;
+		if (nextNotes.length === 0) return list.filter((entry) => entry.key !== activeKey);
+		let replaced = false;
+		const updated = list.map((entry) => {
+			if (entry.key !== activeKey) return entry;
+			replaced = true;
+			return { ...entry, notes: nextNotes };
+		});
+		if (replaced) return updated;
+		const added = makeActive(nextNotes);
+		return added ? [...updated, added] : updated;
+	};
+
 	const handleSharePrimary = async () => {
-		if (annotatedShareSlides.length > 0) {
-			await shareSlideBatch(annotatedShareSlides);
+		const flushed = commitPendingText();
+		const batch = withFlushedSlide(annotatedShareSlides, flushed, (notes) =>
+			!failedKeys.has(activeKey) && (activeOnShareMany || activeOnShare)
+				? { slide: active, idx: safeIndex, key: activeKey, notes, shareMany: activeOnShareMany, shareOne: activeOnShare }
+				: null,
+		);
+		if (batch.length > 0) {
+			await shareSlideBatch(batch);
 			return;
 		}
 		await handleShareCurrent();
@@ -978,17 +1528,24 @@ export function LightboxDialog({
 
 	const handleAttach = async () => {
 		if (busy) return;
-		if (annotatedSlides.length > 0) {
+		const flushed = commitPendingText();
+		const activeNotes = flushed ? flushed.annotations : annotations;
+		const batch = withFlushedSlide(annotatedSlides, flushed, (notes) =>
+			!failedKeys.has(activeKey) && (activeOnAttachMany || activeOnAttach)
+				? { slide: active, idx: safeIndex, key: activeKey, notes, attachMany: activeOnAttachMany, attachOne: activeOnAttach }
+				: null,
+		);
+		if (batch.length > 0) {
 			setBusy("attach");
 			try {
 				const usedNames = new Set<string>();
 				const files: Array<{ file: File; attachOne?: (file: File) => Promise<void> }> = [];
-				for (const entry of annotatedSlides) {
+				for (const entry of batch) {
 					const blob = await renderSlidePngBlob(entry.slide, entry.notes, entry.key === activeKey ? imgRef.current : null);
 					const name = uniqueAnnotatedFilename(entry.slide.title || entry.slide.alt, usedNames);
 					files.push({ file: new File([blob], name, { type: "image/png" }), attachOne: entry.attachOne });
 				}
-				const batchAttach = annotatedSlides[0]?.attachMany;
+				const batchAttach = batch[0]?.attachMany;
 				if (batchAttach) {
 					await batchAttach(files.map((f) => f.file));
 				} else {
@@ -1005,7 +1562,7 @@ export function LightboxDialog({
 		if ((!activeOnAttach && !activeOnAttachMany) || loadError || !ready) return;
 		setBusy("attach");
 		try {
-			const blob = await renderSlidePngBlob(active, annotations, imgRef.current);
+			const blob = await renderSlidePngBlob(active, activeNotes, imgRef.current);
 			const file = new File([blob], annotatedFilename(activeTitle || activeAlt), { type: "image/png" });
 			if (activeOnAttachMany) await activeOnAttachMany([file]);
 			else if (activeOnAttach) await activeOnAttach(file);
@@ -1016,8 +1573,9 @@ export function LightboxDialog({
 	};
 
 	const heading = activeTitle ?? (activeAlt || "Picture");
-	const annotatedCount = annotatedSlides.length;
-	const annotatedShareCount = annotatedShareSlides.length;
+	const hasPendingText = Boolean(pendingText?.text.trim());
+	const annotatedCount = annotatedSlides.length + (hasPendingText && annotations.length === 0 && !failedKeys.has(activeKey) && (activeOnAttach || activeOnAttachMany) ? 1 : 0);
+	const annotatedShareCount = annotatedShareSlides.length + (hasPendingText && annotations.length === 0 && !failedKeys.has(activeKey) && (activeOnShare || activeOnShareMany) ? 1 : 0);
 	const isReplace = attachMode === "replace";
 	const hasAttachAction = isReplace ? annotatedCount > 0 : annotatedCount > 0 || Boolean(activeOnAttach || activeOnAttachMany);
 	const hasShareAction = annotatedShareCount > 0 || Boolean(activeOnShare || activeOnShareMany);
@@ -1048,7 +1606,7 @@ export function LightboxDialog({
 	const annotating = tool !== "pan" && !spaceHeld && !loadError;
 	const showPalette = !loadError && (tool !== "pan" || annotations.length > 0);
 	const relZoom = cameraRef.current.zoom / (fitZoomRef.current || 1);
-	const stageCursor = loadError ? "cursor-default" : annotating ? "cursor-crosshair" : panning ? "cursor-grabbing" : "cursor-grab";
+	const stageCursor = loadError ? "cursor-default" : annotating ? (tool === "text" ? "cursor-text" : "cursor-crosshair") : panning ? "cursor-grabbing" : "cursor-grab";
 	const stopStageEvent = (e: React.SyntheticEvent) => e.stopPropagation();
 
 	return (
@@ -1262,19 +1820,96 @@ export function LightboxDialog({
 										}}
 										className="block max-w-none rounded-md select-none"
 									/>
-									{natural && (annotations.length > 0 || draft) ? (
-										<svg
-											aria-hidden
-											viewBox={`0 0 ${natural.width} ${natural.height}`}
-											width={natural.width}
-											height={natural.height}
-											className="pointer-events-none absolute inset-0 size-full overflow-visible"
+									{natural && (annotations.length > 0 || draft) ? (() => {
+										const invZoom = 1 / Math.max(0.05, cameraZoom);
+										const selectedAnn =
+											selectedIndex !== null && pendingText?.editingIndex !== selectedIndex ? annotations[selectedIndex] : undefined;
+										const allowHits = !spaceHeld && !pendingText;
+										return (
+											<svg
+												aria-hidden
+												viewBox={`0 0 ${natural.width} ${natural.height}`}
+												width={natural.width}
+												height={natural.height}
+												className="pointer-events-none absolute inset-0 size-full overflow-visible"
+											>
+												{annotations.map((ann, idx) =>
+													pendingText?.editingIndex === idx ? null : <AnnotationSvg key={idx} ann={ann} />,
+												)}
+												{draft ? <AnnotationSvg ann={draft} /> : null}
+												{allowHits
+													? annotations.map((ann, idx) =>
+															tool === "pan" || ann.kind === tool ? (
+																<AnnotationHitSvg key={`hit-${idx}`} ann={ann} index={idx} invZoom={invZoom} />
+															) : null,
+														)
+													: null}
+												{selectedAnn && !spaceHeld ? <SelectionOverlaySvg ann={selectedAnn} invZoom={invZoom} /> : null}
+											</svg>
+										);
+									})() : null}
+									{natural && pendingText ? (
+										<div
+											data-slot="lightbox-text-editor"
+											onPointerDown={stopStageEvent}
+											onDoubleClick={stopStageEvent}
+											style={{
+												left: pendingText.x,
+												top: pendingText.y,
+												fontSize: pendingText.fontSize,
+												lineHeight: TEXT_LINE_HEIGHT,
+												fontFamily: TEXT_FONT_FAMILY,
+											}}
+											className="absolute z-10 inline-grid"
 										>
-											{annotations.map((ann, idx) => (
-												<AnnotationSvg key={idx} ann={ann} />
-											))}
-											{draft ? <AnnotationSvg ann={draft} /> : null}
-										</svg>
+											<span
+												aria-hidden
+												style={{ minWidth: pendingText.fontSize * 3 }}
+												className="invisible col-start-1 row-start-1 whitespace-pre font-semibold"
+											>
+												{pendingText.text ? `${pendingText.text}\u200b` : "Type…"}
+											</span>
+											<textarea
+												ref={textInputRef}
+												aria-label="Annotation text"
+												placeholder="Type…"
+												rows={1}
+												cols={1}
+												wrap="off"
+												spellCheck={false}
+												value={pendingText.text}
+												onChange={(e) => {
+													const text = e.target.value;
+													setPendingText((prev) => (prev ? { ...prev, text } : prev));
+												}}
+												onKeyDown={(e) => {
+													if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+														e.preventDefault();
+														e.stopPropagation();
+														commitPendingText(true);
+														viewportRef.current?.focus({ preventScroll: true });
+													}
+												}}
+												onBlur={(e) => {
+													const nextTarget = e.relatedTarget as HTMLElement | null;
+													if (nextTarget?.closest('[data-slot="lightbox-colors"]')) {
+														// Keep the inline editor open while picking an ink color swatch.
+														queueMicrotask(() => textInputRef.current?.focus({ preventScroll: true }));
+														return;
+													}
+													commitPendingText(false);
+												}}
+												style={{
+													color: pendingText.color,
+													caretColor: pendingText.color,
+													textShadow: textHaloShadow(pendingText.fontSize),
+													outlineWidth: Math.max(1, Math.round(pendingText.fontSize * 0.08)),
+													outlineOffset: Math.max(2, Math.round(pendingText.fontSize * 0.14)),
+													borderRadius: Math.max(2, Math.round(pendingText.fontSize * 0.12)),
+												}}
+												className="col-start-1 row-start-1 m-0 min-w-0 w-full resize-none overflow-hidden border-0 bg-black/25 p-0 font-semibold whitespace-pre outline-dashed outline-white/75 placeholder:text-current/55"
+											/>
+										</div>
 									) : null}
 								</div>
 							</>
@@ -1431,18 +2066,44 @@ export function LightboxDialog({
 									Freehand draw<Kbd>D</Kbd>
 								</TooltipContent>
 							</HoverTooltip>
+							<HoverTooltip>
+								<TooltipTrigger render={<ToggleGroupItem value="text" aria-label="Text" />}>
+									<TypeIcon />
+								</TooltipTrigger>
+								<TooltipContent>
+									Add text<Kbd>T</Kbd>
+								</TooltipContent>
+							</HoverTooltip>
 						</ToggleGroup>
 
 						{showPalette ? (
 							<>
 								<Separator orientation="vertical" className="my-auto hidden h-5 sm:block" />
 								<ToggleGroup
+									data-slot="lightbox-colors"
 									size="sm"
 									spacing={0.5}
 									value={[color]}
+									onPointerDown={(e) => {
+										if (pendingTextRef.current) e.preventDefault();
+									}}
 									onValueChange={(next) => {
 										const picked = next[0];
-										if (picked) setColor(picked);
+										if (!picked) return;
+										setColor(picked);
+										if (pendingTextRef.current) {
+											setPendingText((prev) => (prev ? { ...prev, color: picked } : prev));
+											return;
+										}
+										const idx = selectedIndexRef.current;
+										if (idx !== null) {
+											const prevList = annotationsRef.current;
+											const target = prevList[idx];
+											if (target && target.color !== picked) {
+												pushUndoSnapshot(prevList);
+												setCurrentAnnotations(prevList.map((a, i) => (i === idx ? { ...a, color: picked } : a)));
+											}
+										}
 									}}
 									aria-label="Annotation color"
 								>
@@ -1465,10 +2126,10 @@ export function LightboxDialog({
 					<div
 						className={cn(
 							"flex grow flex-wrap items-center gap-2 sm:justify-between",
-							annotations.length > 0 && !loadError ? "justify-between" : "justify-end",
+							(annotations.length > 0 || canUndo) && !loadError ? "justify-between" : "justify-end",
 						)}
 					>
-						{annotations.length > 0 && !loadError ? (
+						{(annotations.length > 0 || canUndo) && !loadError ? (
 							<div className="flex items-center gap-2">
 								<Separator orientation="vertical" className="my-auto hidden h-5 sm:block" />
 								<ButtonGroup>
@@ -1479,7 +2140,8 @@ export function LightboxDialog({
 													variant="ghost"
 													size="icon-xs"
 													aria-label="Undo annotation"
-													onClick={() => setCurrentAnnotations((prev) => prev.slice(0, -1))}
+													disabled={!canUndo}
+													onClick={handleUndo}
 												/>
 											}
 										>
@@ -1492,7 +2154,18 @@ export function LightboxDialog({
 									<HoverTooltip>
 										<TooltipTrigger
 											render={
-												<Button variant="ghost" size="icon-xs" aria-label="Clear annotations" onClick={() => setCurrentAnnotations([])} />
+												<Button
+													variant="ghost"
+													size="icon-xs"
+													aria-label="Clear annotations"
+													disabled={annotations.length === 0}
+													onClick={() => {
+														if (annotationsRef.current.length === 0) return;
+														pushUndoSnapshot(annotationsRef.current);
+														setSelectedIndex(null);
+														setCurrentAnnotations([]);
+													}}
+												/>
 											}
 										>
 											<Trash2Icon />
