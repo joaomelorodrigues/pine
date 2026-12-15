@@ -4204,15 +4204,13 @@ export class Store extends Model {
 		return build(now);
 	}
 
-	/** Custom zones currently shown above the list: all at rest, matching ones when searching/filtering (or customized zones with raw members so their filter stays reachable). */
+	/** Custom zones shown at rest: only populated ones (or ones whose zone-local filter hides existing members so the filter stays reachable). Empty zones appear only while dragging. */
 	visibleZones(): Zone[] {
 		const searching = this.isSearching();
-		const globalFiltering = this.lensView("all").filters.length > 0;
 		return this.zones.filter((z) => {
-			if (searching) return this.zoneEntries(z.id).length > 0;
-			if (!this.zoneUsesGlobal(z.id)) return true;
-			if (globalFiltering) return this.zoneEntries(z.id).length > 0;
-			return true;
+			if (this.zoneEntries(z.id).length > 0) return true;
+			if (!searching && !this.zoneUsesGlobal(z.id) && this.zoneFilters(z.id).length > 0 && this.zoneRawEntries(z.id).length > 0) return true;
+			return false;
 		});
 	}
 

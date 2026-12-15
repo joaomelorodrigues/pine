@@ -2,17 +2,20 @@ import { type CSSProperties, type DragEvent as ReactDragEvent, type KeyboardEven
 import { store } from "../model.ts";
 import { plural } from "../text.ts";
 
-/** A conversation held in a drag: whose it is, whether it is pinned, its custom zone if any, and whether it is archived. */
+/** A conversation held in a drag: whose it is, whether it is pinned, its custom zone if any, whether it is archived, and which zone well the drag started from (if any). */
 export interface Held {
 	agent: string;
 	session: string;
 	pinned: boolean;
 	zone?: string;
 	archived?: boolean;
+	fromZone?: "pinned" | "custom" | "archive";
 }
 
 /** The conversations being dragged in the side bar: one, or the selection. One window, one drag: nothing of it rides on the event, which other pages could read. */
 let dragging: Held[] | undefined;
+/** Innermost drop target currently hovered during a drag so nested targets (e.g. an AgentSection inside the main list) never highlight simultaneously. */
+let activeTarget: symbol | undefined;
 
 const dragListeners = new Set<() => void>();
 const subscribeDrag = (listener: () => void) => {
@@ -23,6 +26,11 @@ const subscribeDrag = (listener: () => void) => {
 };
 const emitDrag = () => {
 	for (const listener of dragListeners) listener();
+};
+const setActiveTarget = (next: symbol | undefined) => {
+	if (activeTarget === next) return;
+	activeTarget = next;
+	emitDrag();
 };
 
 export const dragActive = () => Boolean(dragging);
@@ -50,6 +58,7 @@ export function takeDrag(): Held[] | undefined {
 	const held = dragging;
 	if (!held) return undefined;
 	dragging = undefined;
+	activeTarget = undefined;
 	emitDrag();
 	store.clearSelection();
 	return held;
@@ -60,9 +69,10 @@ export function takeDrag(): Held[] | undefined {
  * `of`, the group they are dragged as: "Taxes · 3 conversations"). With nothing to hold (a group that is empty), no
  * drag starts.
  */
-export function startDrag(e: ReactDragEvent, held: Held[], title: string, of?: string): void {
+export function startDrag(e: ReactDragEvent, held: Held[], title: string, of?: string, fromZone?: "pinned" | "custom" | "archive"): void {
 	if (!held.length) return e.preventDefault();
-	dragging = held;
+	dragging = fromZone ? held.map((h) => ({ ...h, fromZone })) : held;
+	activeTarget = undefined;
 	emitDrag();
 	const said = of ? `${of} · ${plural(held.length, "conversation")}` : held.length > 1 ? plural(held.length, "conversation") : title;
 	e.dataTransfer.effectAllowed = "copyMove";
@@ -77,8 +87,9 @@ export function startDrag(e: ReactDragEvent, held: Held[], title: string, of?: s
 }
 
 export function endDrag(): void {
-	if (!dragging) return;
+	if (!dragging && !activeTarget) return;
 	dragging = undefined;
+	activeTarget = undefined;
 	emitDrag();
 }
 
@@ -359,28 +370,31 @@ export const DROP_TARGET = "rounded-md data-[drop]:bg-sidebar-accent data-[drop]
 
 /** A place a drag can be dropped on: `fits` says whether what is held can go there, `drop` puts it there. */
 function useTarget(fits: (held: Held[]) => boolean, drop: (held: Held[]) => void) {
-	const [over, setOver] = useState(false);
-	const active = useSyncExternalStore(subscribeDrag, dragActive, () => false);
+	const idRef = useRef<symbol | undefined>(undefined);
+	if (!idRef.current) idRef.current = Symbol("drop-target");
+	const id = idRef.current;
+	const over = useSyncExternalStore(subscribeDrag, () => Boolean(dragging && activeTarget === id), () => false);
 	const ok = () => Boolean(dragging && fits(dragging));
 	return {
-		"data-drop": over && active ? "" : undefined,
+		"data-drop": over ? "" : undefined,
 		onDragOver: (e: ReactDragEvent) => {
 			if (!ok()) return;
 			e.preventDefault();
 			e.stopPropagation();
 			e.dataTransfer.dropEffect = "move";
-			setOver(true);
+			setActiveTarget(id);
 		},
 		onDragLeave: (e: ReactDragEvent) => {
-			if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+			if (!e.currentTarget.contains(e.relatedTarget as Node | null) && activeTarget === id) setActiveTarget(undefined);
 		},
 		onDrop: (e: ReactDragEvent) => {
-			setOver(false);
+			if (activeTarget === id) activeTarget = undefined;
 			if (!ok()) return;
 			e.preventDefault();
 			e.stopPropagation();
 			const held = dragging!;
 			dragging = undefined;
+			activeTarget = undefined;
 			emitDrag();
 			drop(held);
 			// Dropped, the selection has done what it was made for.
@@ -391,8 +405,8 @@ function useTarget(fits: (held: Held[]) => boolean, drop: (held: Held[]) => void
 
 /**
  * An agent section drop target: another agent's conversations dropped here are handed to this agent (after the
- * owner's yes: `Store.moveToAgent`), and this agent's own zoned or archived conversations dropped here return to its
- * main list.
+ * owner's yes: `Store.moveToAgent`), and this agent's own zoned, archived, or Pinned-dragged conversations dropped
+ * here return to its main list.
  */
 export function useDrop(agent: string) {
 	const here = (h: Held) => h.agent === agent;
@@ -400,20 +414,40 @@ export function useDrop(agent: string) {
 	return useTarget(
 		(held) => {
 			if (peerTarget) {
-				// A remote peer agent section only accepts dropping its own zoned or archived conversations back.
-				return held.every((h) => here(h)) && held.some((h) => Boolean(h.zone || h.archived));
+				// A remote peer agent section only accepts dropping its own zoned, archived, or pinned conversations back.
+				return held.every((h) => here(h)) && held.some((h) => Boolean(h.zone || h.archived || (h.fromZone === "pinned" && h.pinned)));
 			}
 			if (held.some((h) => store.isPeerTarget(h.agent))) return false;
-			return held.some((h) => !here(h) || Boolean(h.zone || h.archived));
+			return held.some((h) => !here(h) || Boolean(h.zone || h.archived || (h.fromZone === "pinned" && h.pinned)));
 		},
 		(held) => {
 			const zoned = held.filter((h) => here(h) && h.zone).map(({ agent: a, session }) => ({ agent: a, session }));
 			const archived = held.filter((h) => here(h) && h.archived).map(({ agent: a, session }) => ({ agent: a, session }));
+			const unpin = held.filter((h) => here(h) && h.fromZone === "pinned" && h.pinned).map(({ agent: a, session }) => ({ agent: a, session }));
 			if (zoned.length) void store.moveManyToZone(zoned, null);
 			if (archived.length) void store.archiveMany(archived, false);
+			if (unpin.length) void store.pinMany(unpin, false);
 			if (peerTarget) return;
 			const others = held.filter((h) => !here(h));
 			if (others.length) void store.moveToAgent(others, agent);
+		},
+	);
+}
+
+/**
+ * Main list drop target below ZonesStack: accepts conversations dragged out of a custom zone, Archive, or Pinned in
+ * every grouping (Folder, Time, None, single-agent, or empty space in Agent grouping) and returns them to the main list.
+ */
+export function useMainListDrop() {
+	return useTarget(
+		(held) => held.some((h) => Boolean(h.zone || h.archived || (h.fromZone === "pinned" && h.pinned))),
+		(held) => {
+			const zoned = held.filter((h) => h.zone).map(({ agent, session }) => ({ agent, session }));
+			const archived = held.filter((h) => h.archived).map(({ agent, session }) => ({ agent, session }));
+			const unpin = held.filter((h) => h.fromZone === "pinned" && h.pinned).map(({ agent, session }) => ({ agent, session }));
+			if (zoned.length) void store.moveManyToZone(zoned, null);
+			if (archived.length) void store.archiveMany(archived, false);
+			if (unpin.length) void store.pinMany(unpin, false);
 		},
 	);
 }

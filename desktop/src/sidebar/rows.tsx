@@ -576,7 +576,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				}}
 				draggable={movable}
 				// A drag takes the row, or the whole selection when the row is part of it.
-				onDragStart={movable ? (e) => startDrag(e, s.dragged(agent, c.session), title) : undefined}
+				onDragStart={movable ? (e) => startDrag(e, s.dragged(agent, c.session), title, undefined, zoneKind || undefined) : undefined}
 				onDragEnd={endDrag}
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}

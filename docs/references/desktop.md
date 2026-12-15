@@ -164,7 +164,8 @@ filters persist per window separately for All agents and each single agent):
   search. Open any zone's `⋯` menu (or right-click its header) for per-zone **Group by**, **Sort
   by**, **Show**, **Layout**, and **Global defaults** (checking **Global defaults** greys out those
   four options and mirrors the sidebar's global view, rails, and alignment). Custom
-  zones are cross-agent, mutually exclusive with Pinned and Archive, default to **Only Show Here**
+  zones stay hidden at rest when empty (appearing during drags), are cross-agent, mutually exclusive
+  with Pinned and Archive, default to **Only Show Here**
   (configurable in each zone's menu, including Pinned), support optional section colors, and keep
   conversations intact when removed. Reorder zones (including Pinned and Archive) by dragging their
   headers or pressing `Alt+↑`/`Alt+↓`.

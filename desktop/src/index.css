@@ -972,13 +972,14 @@ button.group\/tile:enabled:active > [data-slot="card"],
    `sectionTintStyle()` (src/section-colors.ts) so every pick stays readable in light and dark themes. */
 [data-section-tinted] {
 	--section-ink: var(--section-ink-light);
-	--sidebar-border: color-mix(in srgb, var(--section-tint) 52%, var(--line));
 	--sidebar-accent: color-mix(in srgb, var(--section-tint) 11%, var(--press));
 }
 .dark [data-section-tinted] {
 	--section-ink: var(--section-ink-dark);
-	--sidebar-border: color-mix(in srgb, var(--section-tint) 52%, var(--line));
 	--sidebar-accent: color-mix(in srgb, var(--section-tint) 12%, var(--press));
+}
+[data-section-tinted]:not([data-slot="pinned-zone"]) {
+	--sidebar-border: color-mix(in srgb, var(--section-tint) 52%, var(--line));
 }
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="project-name"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="group-label"],
@@ -987,7 +988,7 @@ button.group\/tile:enabled:active > [data-slot="card"],
 [data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > [data-slot="row-slot"] > svg,
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg,
 [data-slot="pinned-zone"][data-section-tinted] :is([data-slot="pinned-label"], [data-slot="zone-label"]),
-[data-slot="pinned-zone"][data-section-tinted] [data-slot="sidebar-group-label"] > [data-slot="row-slot"] > svg:not(.text-warn):not([data-slot="archive-icon"]) {
+[data-slot="pinned-zone"][data-section-tinted] > div > [data-slot="sidebar-group-label"] > [data-slot="row-slot"] > svg:not(.text-warn):not([data-slot="archive-icon"]) {
 	color: var(--section-ink);
 }
 

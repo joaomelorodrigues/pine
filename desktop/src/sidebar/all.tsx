@@ -21,10 +21,10 @@ import { sectionTintStyle, zoneSectionKey } from "../section-colors.ts";
 import { shortcut } from "../text.ts";
 import { oneAgent } from "./add-menu.tsx";
 import { AgentSection } from "./agents.tsx";
-import { useAnyZoneDragActive, useArchiveDragActive, useArchiveDrop, useDragScroll, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDrop, useZoneReorderStack, type ZoneReorderItem } from "./drag.ts";
+import { useAnyZoneDragActive, useArchiveDragActive, useArchiveDrop, useDragScroll, useMainListDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDrop, useZoneReorderStack, type ZoneReorderItem } from "./drag.ts";
 import { SIDEBAR_LAYOUTS } from "./header.tsx";
 import { ProjectLine } from "./projects.tsx";
-import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, REVEAL_ACTION, ROW_ACTION, rowSlot, rowsPick, UNDER_ACTIONS, WideSlot, ZoneAppearance, ZoneLayout } from "./rows.tsx";
+import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, REVEAL_ACTION, ROW_ACTION, ROW_SLOT, rowsPick, UNDER_ACTIONS, WideSlot, ZoneAppearance, ZoneLayout } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 /** Like the empty state, start a draft whose agent can still be changed before sending. */
@@ -47,6 +47,7 @@ export function AllBody() {
 	useRevealed(list);
 	useProjectReveal(list);
 	useDragScroll(list);
+	const mainDrop = useMainListDrop();
 	if (s.waitingForDaemon || (s.conversations.size === 0 && s.agents.length > 0)) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
 	const groups = s.groupBys("all");
 	const sole = s.soleAgent();
@@ -58,7 +59,7 @@ export function AllBody() {
 	const { empty } = s.lensEmpty();
 	const nodes = empty ? [] : s.conversationTree();
 	return (
-		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={groups.join(",")} data-sidebar-layout={s.sidebarLayout} className="flex flex-col">
+		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={groups.join(",")} data-sidebar-layout={s.sidebarLayout} className="flex min-h-full flex-col">
 			{empty ? (
 				<LensEmpty
 					icon={searching ? SearchIcon : MessageSquareIcon}
@@ -89,7 +90,13 @@ export function AllBody() {
 			) : (
 				<>
 					<ZonesStack />
-					<ConversationNodes nodes={nodes} depth={0} />
+					<div
+						data-slot="main-list-drop"
+						{...mainDrop}
+						className="flex min-h-20 flex-1 flex-col rounded-lg transition-colors data-[drop]:bg-sidebar-accent/40 data-[drop]:ring-2 data-[drop]:ring-sidebar-ring data-[drop]:ring-inset"
+					>
+						<ConversationNodes nodes={nodes} depth={0} />
+					</div>
 				</>
 			)}
 		</div>
@@ -285,7 +292,6 @@ function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder
 		);
 	}
 	const empty = entries.length === 0;
-	const wide = s.zoneGroupBys("pinned")[0] === "agent" && !s.soleAgent();
 	const open = !empty && (searching || s.sectionOpen("pinned"));
 	const mark = sectionStanding(s.entriesStanding(entries), open);
 	const wellProps = {
@@ -324,7 +330,7 @@ function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder
 					!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
 				)}
 			>
-				<span data-slot="row-slot" className={rowSlot(wide)}><StarIcon className="size-3! fill-current stroke-none text-warn" /></span>
+				<span data-slot="row-slot" className={ROW_SLOT}><StarIcon className="size-3! fill-current stroke-none text-warn" /></span>
 				<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
 					<span data-slot="pinned-label" className="truncate">Pinned</span>
 					{!searching && !empty && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
@@ -404,7 +410,6 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 		);
 	}
 	const empty = entries.length === 0;
-	const wide = s.zoneGroupBys("archive")[0] === "agent" && !s.soleAgent();
 	const open = !empty && (searching || s.sectionOpen("archive"));
 	const mark = sectionStanding(s.entriesStanding(entries), open);
 	const wellProps = {
@@ -435,7 +440,7 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 					!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
 				)}
 			>
-				<span data-slot="row-slot" className={rowSlot(wide)}><XIcon data-slot="archive-icon" className="size-3.5!" /></span>
+				<span data-slot="row-slot" className={ROW_SLOT}><XIcon data-slot="archive-icon" className="size-3.5!" /></span>
 				<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
 					<span data-slot="archive-label" className="truncate">Archive</span>
 					{!searching && !empty && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
@@ -497,8 +502,9 @@ function ZonesStack() {
 	const archiveVisible = s.archiveEntries().length > 0 || (!s.zoneUsesGlobal("archive") && s.zoneFilters("archive").length > 0 && !searching && s.zoneRawEntries("archive").length > 0);
 	const visible = s.visibleZones();
 	const byId = new Map(visible.map((z) => [z.id, z]));
+	const allById = new Map(s.zones.map((z) => [z.id, z]));
 	const order = s.zoneOrder();
-	const shown = order.filter((id) => (id === "pinned" ? pinnedVisible || pinDrag : id === "archive" ? archiveVisible || archiveDrag : byId.has(id)));
+	const shown = order.filter((id) => (id === "pinned" ? pinnedVisible || pinDrag : id === "archive" ? archiveVisible || archiveDrag : byId.has(id) || (activeDrag && allById.has(id))));
 	const reorderableIds = order.filter((id) => (id === "pinned" ? pinnedVisible : id === "archive" ? archiveVisible : byId.has(id)));
 	const reorderFor = useZoneReorderStack(reorderableIds);
 	const canReorder = reorderableIds.length > 1;
@@ -522,7 +528,7 @@ function ZonesStack() {
 				) : id === "archive" ? (
 					<Archive key="archive" canReorder={canReorder} reorder={reorderFor("archive")} />
 				) : (
-					<CustomZone key={id} zone={byId.get(id)!} canReorder={canReorder} reorderFor={reorderFor} />
+					<CustomZone key={id} zone={allById.get(id)!} canReorder={canReorder} reorderFor={reorderFor} />
 				),
 			)}
 			<NewZoneDropSlot />
@@ -572,7 +578,8 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 	const entries = s.zoneEntries(zone.id);
 	const empty = entries.length === 0;
 	const searching = s.isSearching();
-	const wide = s.zoneGroupBys(zone.id)[0] === "agent" && !s.soleAgent();
+	const keepEmpty = empty && !s.zoneUsesGlobal(zone.id) && s.zoneFilters(zone.id).length > 0 && !searching && s.zoneRawEntries(zone.id).length > 0;
+	const activeDrag = useAnyZoneDragActive();
 	const open = !empty && (searching || s.sectionOpen(`zone:${zone.id}`));
 	const colorKey = zoneSectionKey(zone.id);
 	const color = s.sectionColor(colorKey);
@@ -582,6 +589,23 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 	const drop = useZoneDrop(zone.id);
 	const mark = sectionStanding(s.entriesStanding(entries), open);
 	const reorder = reorderFor(zone.id, { disabled: renaming });
+
+	if (empty && !keepEmpty) {
+		if (!activeDrag) return null;
+		return (
+			<div
+				data-section={`zone:${zone.id}`}
+				data-zone-id={zone.id}
+				data-section-tinted={color ? "" : undefined}
+				style={sectionTintStyle(color)}
+				{...drop}
+				className="flex items-center justify-center gap-1.5 rounded-lg bg-muted px-3 py-2.5 text-xs font-medium text-muted-foreground transition-colors data-[drop]:bg-sidebar-accent data-[drop]:text-foreground data-[drop]:ring-2 data-[drop]:ring-sidebar-ring data-[drop]:ring-inset"
+			>
+				<SquareDashedIcon className="size-3.5! shrink-0 text-faint" />
+				<span className="truncate">{zone.name}</span>
+			</div>
+		);
+	}
 
 	const wellProps = {
 		ref: reorder.ref,
@@ -616,7 +640,7 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 			/>
 			{renaming ? (
 				<div className="flex h-8 w-full items-center gap-2 px-2">
-					<span data-slot="row-slot" className={rowSlot(wide)}><SquareDashedIcon className="size-3.5! text-faint" /></span>
+					<span data-slot="row-slot" className={ROW_SLOT}><SquareDashedIcon className="size-3.5! text-faint" /></span>
 					<ZoneNameInput
 						name={zone.name}
 						onDone={(to) => {
@@ -638,7 +662,7 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 							!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
 						)}
 					>
-						<span data-slot="row-slot" className={rowSlot(wide)}><SquareDashedIcon className="size-3.5! text-faint" /></span>
+						<span data-slot="row-slot" className={ROW_SLOT}><SquareDashedIcon className="size-3.5! text-faint" /></span>
 						<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
 							<span data-slot="zone-label" className="truncate">{zone.name}</span>
 							{!searching && !empty && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
