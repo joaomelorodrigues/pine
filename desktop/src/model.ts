@@ -9271,6 +9271,8 @@ export class Store extends Model {
 		if (!item) {
 			this.endWork(tab);
 			item = tab.add({ t: "questions", task, agent: tab.agent, asked: [] });
+		} else if (tab.said?.task === task) {
+			tab.said = undefined;
 		}
 		item.asked[at] = question;
 		item.v++;
@@ -11150,14 +11152,16 @@ export class Store extends Model {
 							this.pendingCodeViews.set(tab.key, "browser");
 						}
 					}
-					tab.toolCalls++;
-					if (depth === 0) this.foldWords(tab, p.task, at);
-					// A question to the owner is not work: it stands in the thread as what was asked. What it asked comes with
-					// the call's start or its end, whichever the daemon says it on; a call that failed gets its line at its end.
+					// A question to the owner is not work: it stands in the thread as what was asked, and prose
+					// written right before it stays an answer rather than folding into work. What it asked comes
+					// with the call's start or its end, whichever the daemon says it on; a call that failed gets
+					// its line at its end.
 					if (p.tool === "question" && depth === 0) {
 						if (typeof p.asked?.question === "string") this.noteAsked(tab, p.task, p.asked);
 						break;
 					}
+					tab.toolCalls++;
+					if (depth === 0) this.foldWords(tab, p.task, at);
 					const part: Extract<Part, { p: "tool" }> = { p: "tool", key, tool: p.tool, subject: p.subject ? short(oneLine(String(p.subject)), 200) : undefined, status: "run", depth };
 					tab.tools.set(key, part);
 					this.did(tab, part, at);

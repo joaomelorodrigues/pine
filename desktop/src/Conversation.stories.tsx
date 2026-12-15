@@ -58,7 +58,7 @@ const conversation: Made[] = [
 		parts: [
 			{ p: "thought", text: "The owner wants the notes. I read the file first.", done: true, ms: 1200, startedAt: now },
 			{ p: "tool", key: "1", tool: "read", subject: "notes.md", status: "ok", ms: 40, depth: 0 },
-			{ p: "words", text: "Let me look at the notes first." },
+			{ p: "words", text: "Let me look at `notes.md` first and check **open items**." },
 			{ p: "tool", key: "2", tool: "bash", subject: "grep -n TODO notes.md", status: "fail", ms: 90, depth: 0, preview: "grep: notes.md: No such file or directory" },
 			{ p: "child", task: 12, agent: "scout", kind: "subagent", label: "look it up", status: "done", how: "answered (1.4s, 3 tool calls)", tools: 3, depth: 1 },
 		],
