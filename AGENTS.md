@@ -22,6 +22,7 @@ macOS/Windows helpers build on first use; code naming pine's own module files at
 | `npm run test:live` | End-to-end via `claude -p`, real browser, and macOS app-control/`system` helpers. Run after changing prompts, tool descriptions, `src/dev/claude-model.ts`, `mcp/browser.ts`, `mcp/computer.ts`, `mcp/computer.swift`, `extension/`, or `mcp/chrome.ts`. |
 | `npm run baseline` | 59 pi SDK checks in `baseline/`. Run after upgrading pi. |
 | `node src/cli.ts <cmd>` | Run the CLI without installing. |
+| `node src/dev/driver.ts` | Dev-only stdio MCP server (`pine-driver`) to drive an isolated target Pine (daemon + `preview` / headless `electron` UI). See `.agents/skills/pine-driver/SKILL.md`. |
 | `npm run desktop` / `npm run desktop:test` | Build & open the Electron app / run `desktop/` pure-Node unit tests. See [desktop/AGENTS.md](desktop/AGENTS.md) for `dev`, `test:unit`, `dev:preview`, `storybook`, `desktop:pack`, and headless `smoke.mjs`. |
 | `mobile/` | Bridge, Kotlin/Swift core, APK/AAB/IPA, emulator/simulator smoke, Play & TestFlight. See [mobile/AGENTS.md](mobile/AGENTS.md). |
 | `web/` & `web/relay/` | Browser client, Cloudflare Worker relay/meeting service, and `wrangler` smoke/previews. See [web/AGENTS.md](web/AGENTS.md). |
@@ -121,6 +122,7 @@ src/
   tui/                terminal UI client (app, client, run, code-pane, undo, theme, highlight, picture, levels, welcome, voice)
   types.ts, util.ts   shared types, topics, templates, filters, durations, foldsIn, logger
   dev/claude-model.ts dev-only OpenAI-compatible server backed by claude -p
+  dev/driver.ts       dev-only stdio MCP server (pine-driver) driving an isolated Pine daemon + preview/Electron UI
 mcp/                  bundled MCP servers (web, browser, commands, computer, lib) + acp-bridge, chrome host, render, computer helpers
 extension/            Manifest V3 browser extension for Chrome/Brave/Edge (plain JS, no build)
 sandbox-bin/          sandboxed open/xdg-open shims forwarding http(s) links to pine

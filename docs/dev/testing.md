@@ -208,3 +208,4 @@ For contributors. Ground rules for what to test (and what not to test) live in [
   name is the script's (`@@REF:review@@`): the name stands in the list the agent is shown. Whether a chore is due is
   asked of the scheduler directly (`choresDue`), with the time it last ran set back in the store.
 - A new security property needs a test that fails without the code that provides it.
+- For interactive or agent-driven E2E verification without adding browser/Electron tests to `test/`, `src/dev/driver.ts` (`pine-driver` stdio MCP server) spawns an isolated throwaway Pine instance (mock model, Control API, SSE stream) and drives its Desktop UI in `preview` or headless `electron` CDP mode without touching `~/.pine`. See `.agents/skills/pine-driver/SKILL.md`.
