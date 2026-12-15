@@ -215,6 +215,14 @@ const SYNONYMS: string[][] = [
 	["app", "application", "program", "desktop", "mac", "macos", "computer", "gui", "native"],
 	["tray", "systray", "appindicator", "statusnotifier", "taskbar", "indicator"],
 	["click", "press", "tap", "mouse", "pointer", "button", "control", "operate", "drive", "automate"],
+	["hover", "mousemove", "app_move"],
+	["gesture", "drag", "orbit", "pan", "app_drag", "app_input"],
+	["numpad", "keypad"],
+	["trackpad", "touchpad", "pinch", "smartzoom"],
+	["touchscreen", "multitouch", "contacts", "fingers"],
+	["stylus", "pen", "pressure", "tilt"],
+	["crop", "region", "app_screenshot"],
+	["waitforchange", "checkpoint", "settle"],
 	["type", "typing", "keystroke", "hotkey", "shortcut", "keyboard"],
 	["accessibility", "outline", "snapshot", "grant", "privacy"],
 	["code", "repository", "repo", "git", "diff", "project"],
@@ -239,6 +247,8 @@ const PHRASES: Array<[RegExp, string]> = [
 	[/\bred\s+lines?\b/gi, "redline critical"],
 	[/\balways\s+allow\b/gi, "permissions persist always allow"],
 	[/\bsaved\s+permissions?\b/gi, "permissions saved persist"],
+	[/\bcomputer[ -]+(?:use|tool)\b/gi, "computer mouse keyboard gestures"],
+	[/\b(?:move|moving) (?:the )?(?:mouse|pointer) without clicking\b/gi, "hover app_move without clicking"],
 ];
 
 const SYNONYM_MAP = new Map<string, Set<string>>();

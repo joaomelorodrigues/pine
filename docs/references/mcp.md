@@ -69,7 +69,7 @@ When a remote server returns unauthorized, sign in once via `pine mcp login <nam
 | `pine` | Bundled server: `"web"`, `"browser"`, `"commands"`, or `"computer"` (configured via `options`) |
 | `sandboxed` | Runs the local server inside the using agent's sandbox. Set by `add_mcp_server`; omitted means owner process rights |
 | `session` | Conversation key for conversation-scoped servers (removed with the conversation) |
-| `taints` | Marks results as outside content. Default `false`; `true` for bundled `web`, `browser`, `computer` |
+| `taints` | Marks a server as an outside source for [downloads](security.md#other-boundaries). Defaults to `true` for bundled `web` and `browser`, `false` for `computer`, `commands` and other servers. Reading a result doesn't change an owner conversation's trust |
 | `approve` | `"never"` (default), `"tainted"` (acting tools ask after outside content), or `"always"` (every call asks outside `bypass`) |
 | `allowTools` | Raw MCP tool names or globs allowed without prompting when `approve` is `"tainted"` (ignored when `approve` is `"always"`) |
 
@@ -210,4 +210,4 @@ Opening a local URL via `browser_navigate` prompts you once per `host:port` (no 
 
 ## Bundled: computer
 
-`"computer": { "pine": "computer" }` operates apps on the computer running pine (macOS, Windows, Linux/X11) for `auto`/`bypass` owner conversations, prompted once per app ([computer.md](computer.md)).
+`"computer": { "pine": "computer" }` operates desktop apps on macOS, Windows and Linux/X11 in owner conversations. In `auto`, Pine normally asks once per app. In `bypass`, it doesn't ask. See [computer.md](computer.md) for accessibility controls, screenshots, keyboard and pointer gestures, and `app_input` examples.

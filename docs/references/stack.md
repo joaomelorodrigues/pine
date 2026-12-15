@@ -20,7 +20,7 @@ Runtime, external system programs, OS helpers, and current test coverage. For co
 | Chromium (`@playwright/mcp`) | All | Bundled `browser` MCP, `http` source `render`, Design PDF/PNG export | Downloaded by `pine init` / `pine browser-install`; web search and plain page fetch work without it |
 | `swiftc` | macOS | Compiles native Swift helpers on first use: app control (`computer.swift`), dictation (`voice.swift`), `system` source (`system.swift`) | Run `xcode-select --install`. The Pine desktop app ships these prebuilt |
 | `csc.exe` (.NET Framework 4) | Windows | Compiles C# 5 helpers on first use (`src/csharp.ts`): app control (`computer.cs`), dictation (`voice.cs`), `system` source (`system.cs`) | Built into Windows 10/11 (enable .NET Framework 4.8 Advanced Services if missing). The Pine desktop app ships these prebuilt |
-| `python3`, `xdotool`, `import` (ImageMagick) + AT-SPI | Linux (X11) | App control helper (`computer-linux.py`) ([computer.md](computer.md)) | No app control. Not supported under Wayland |
+| `python3` with `python-xlib` and `pyatspi`, `xdotool`, `import` (ImageMagick) | Linux (X11) | App control helper (`computer-linux.py`) ([computer.md](computer.md)) | No app control. Not supported under Wayland |
 | `gdbus` | Linux | `system` source helper (`system-linux.ts`) over D-Bus (`systemd-logind`, `UPower`, `NetworkManager`/`systemd-networkd`) | `system` source reports the missing service; Linux has no `display-off`/`display-on` or `apps` events |
 | `whisper-cli` (or `whisper-cpp`) + `parecord` or `arecord` | Linux | On-device voice dictation (`voice-whisper.ts`) using an owner-supplied whisper.cpp model | No voice input in TUI or desktop app on Linux (pine downloads no model) |
 | `sips`, `ffmpeg` | macOS (`sips`), All (`ffmpeg`) | Inline image scaling/conversion and video frames in the terminal UI | Only raw PNG renders on Kitty-protocol terminals; no video frames |
@@ -32,7 +32,7 @@ Runtime, external system programs, OS helpers, and current test coverage. For co
 
 **Tested automatically**:
 - CI (`.github/workflows/test.yml`) runs `npm run check`, `npm test`, and `npm run desktop:test` on Ubuntu 24.04 (`x64` and `arm64`, with `pine init` setting up `bwrap` + AppArmor), macOS 15 (`sandbox-exec`), and Windows (native `auto` mode; sandbox tests skip with an explicit reason).
-- `npm run test:live` exercises a real model (`claude -p`), Chromium, web/render, macOS helpers (app control, voice, `system`), and — when `PINE_LIVE_URL` is set — `llama-server` KV-prefix slot reuse across turns, sub-agents, and restarts.
+- `npm run test:live` exercises a real model (`claude -p`), Chromium, web/render and the macOS voice and `system` helpers. It uses a stand-in for the [app control helper](../dev/computer.md#verification). With `PINE_LIVE_URL` set, it also checks `llama-server` KV-prefix slot reuse across turns, sub-agents and restarts.
 
 **Not verified automatically**:
 - Hosted provider OAuth flows (`pine login`) and third-party API compatibility (tested manually; no CI credentials).

@@ -73,5 +73,6 @@ Origin decides capability, never message content ([security.md](security.md)):
 | Entry point | Execution |
 |---|---|
 | Owner message (any UI, paired Telegram, `pine send`), or schedule | `owner`: full agent tools under the agent's mode |
-| Route waking an agent | `untrusted`: agent's `untrusted` profile (read-only by default) in a separate `~u` session |
-| Subscribed source event, fetched web page, `read_source`, `computer` app control, or MCP server with `taints: true` | Keeps conversation tools, marks the session tainted so outbound sends ask the owner. A source with `trust: "owner"` does not taint; `"separate": true` on a subscription isolates events in `~u` like a route |
+| Route waking an agent | Uses the event's trust unless the route overrides it. Untrusted runs use a separate `~u` session and the agent's `untrusted` profile, without app control |
+| Subscribed source event | Runs in the owner's conversation by default. With `"separate": true`, the source's trust determines whether it runs in `~u` |
+| Reading a web page, app window or tool result in an owner conversation | Doesn't change the conversation's trust or permissions |

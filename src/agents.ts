@@ -53,7 +53,7 @@ import { asksAtEnd, type Board, type BoardItem, type Boards, verdictOf } from ".
 import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
 import { fetchToFile, hostMatches, localTarget, normalizeHost } from "./net.ts";
 import { matchPermission, type PermissionRule, type PersistOffer, samePermissionRule, suggestBashTarget } from "./permissions.ts";
-import { APP_LOOK, appTarget, computerSession } from "./computer.ts";
+import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.ts";
 import { sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
 import { type HandedFile, handedText, placeFiles } from "./handover.ts";
 import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
@@ -9347,7 +9347,17 @@ export class AgentManager {
 					permTarget = suffix;
 					persistOffer = { action: `mcp:${server}`, target: "*", label: `all ${server} tools` };
 				}
-				const ruleEffect = matchPermission(allRules, permAction, permTarget);
+				let ruleEffect = matchPermission(allRules, permAction, permTarget);
+				let innerApproval = false;
+				if (mode !== "bypass" && appTool && appServer) {
+					// Combining input must not evade a rule on the individual tools.
+					for (const part of appInputTools(appTool, input)) {
+						const effect = matchPermission(allRules, permAction, part);
+						if (effect === "deny") { permTarget = part; ruleEffect = effect; break; }
+						if (effect === "ask" && ruleEffect !== "deny") ruleEffect = effect;
+						if (effect !== "allow" && matchesToolPattern(agent.approve, appServer.prefix + part, subject)) innerApproval = true;
+					}
+				}
 				if (mode !== "bypass" && ruleEffect === "deny") {
 					return { block: true, reason: `not allowed by permission rules (${permAction}: ${truncate(permTarget, 120)}). Do not retry; tell your owner.` };
 				}
@@ -9359,8 +9369,8 @@ export class AgentManager {
 				let remember: string | undefined = critical ? `what ${action.note ?? "is critical"}` : server ? `all ${server} tools` : tool;
 				let persist: PersistOffer | undefined = persistOffer;
 				if (mode === "bypass") why = undefined;
-				else if (ruleEffect === "allow") why = undefined;
-				else if (matchesToolPattern(agent.approve, tool, subject) || serverRule === "always") {
+				else if (ruleEffect === "allow" && !innerApproval) why = undefined;
+				else if (innerApproval || matchesToolPattern(agent.approve, tool, subject) || serverRule === "always") {
 					why = "this action always needs your approval";
 					remember = undefined;
 					persist = undefined;

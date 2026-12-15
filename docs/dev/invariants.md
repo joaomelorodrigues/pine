@@ -761,23 +761,31 @@ what `Guard` takes away after a command protects nothing while a command runs on
 
 ## Rule 13: App control acts in the app that was named, and the owner said yes to that app
 
-The gate checks ordered `permissions` rules for `("computer", appName)` (or `"screen"` for
-whole-screen captures) first (`deny` blocks in every mode; `allow` passes silently). Otherwise
-it asks once per app in a conversation in non-`bypass` modes, by the name in the call
+Outside `bypass`, the gate checks ordered `permissions` rules for `("computer", appName)` (or
+`"screen"` for whole-screen captures) first. A `deny` blocks the app and an `allow` skips the
+per-app prompt. Otherwise it asks once per app in a conversation, by the name in the call
 (`appTarget` in `src/computer.ts`; the yes is kept in `AgentManager.grants`, like a local
 address of the browser, and the prompt offers `persist` to save a permanent `computer` allow
 rule to `agent.json`). `mcp/computer.ts` makes the name true: a reference has to belong to that
-app, a position has to lie in one of its windows (`landsIn`), keys are sent to its process
-alone. It never clicks, types or presses in the app pine itself runs in, nor in the Pine app
+app, a position has to lie in one of its windows (`landsIn`), and it must have focus for
+keyboard input. It never clicks, types or presses in the app pine itself runs in, nor in the Pine app
 wherever it runs (`answersHere`: the helper's `host`, or the Pine app's bundle id, `PINE_APP`,
 which the copy of Electron a checkout starts carries too), where the owner answers pine's
 questions. That is pine's own place, not a list of forbidden apps: there is none, on purpose,
 and none is to be added. The helper only does what it is told; a check that decides who may do
-what belongs in `computer.ts`, where the tests reach it with a stand-in for the helper. Windows
-and Linux cannot send keys to a process: there the helper checks, right before each key, that the
-named app is in front, and before each click that the window under the point is that app's, and
-stops otherwise (`mcp/computer.cs`, `mcp/computer-linux.py`). Where there is no desktop it can
-act in (Linux under Wayland or without a display, any other system) the server is not
+what belongs in `computer.ts`, where the tests reach it with a stand-in for the helper.
+
+`app_input` has one target for the entire sequence. Steps cannot name a different app, pass
+helper commands or leave keys or buttons held between calls. The gate checks the permissions
+for the individual actions too (`appInputTools`). Windows touch requires all four pointer
+permissions. The helper checks every contact before sending a frame and cancels outstanding
+contacts if playback stops. `capture` and `waitForChange` require
+`app_screenshot` permission and a window picture for the same process. Neither can select a
+display. Only `capture` can run during a hold, inside the same native call. Helpers check
+focus and pointer ownership during playback and release held inputs if interrupted. macOS
+delivers keys to the named process, but routes pointer and trackpad events through the window
+server. Windows and X11 route all input globally. Checking before dispatch can't rule out a simultaneous focus change.
+Where there is no desktop it can act in (Linux under Wayland or without a display, any other system) the server is not
 registered, and started by hand it offers nothing and says so.
 
 ## Rule 14: Boards preserve run trust, and nothing on a board stays taken

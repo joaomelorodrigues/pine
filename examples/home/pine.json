@@ -18,7 +18,7 @@
     },
     "computer": {
       "pine": "computer",
-      "description": "Operate the apps on this computer: read their windows, click, type (asks you once per app)"
+      "description": "Operate desktop apps with window controls, screenshots, mouse and keyboard gestures. Check the result before a dependent edit."
     }
   },
   "sources": {},

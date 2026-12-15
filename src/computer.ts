@@ -8,6 +8,33 @@ import type { Level } from "./config.ts";
 /** The tools that only look. Everything else the server offers acts in an app. */
 export const APP_LOOK = ["apps", "app_snapshot", "app_screenshot"];
 
+/** A combined gesture also needs permission for the actions inside it. A button hold can
+ * become either a click or a drag, and explicit modifiers are key presses too. */
+export function appInputTools(tool: string, input: unknown): string[] {
+	const { steps, modifiers } = (input ?? {}) as { steps?: unknown; modifiers?: unknown };
+	if (tool !== "app_input") {
+		const pointer = ["app_click", "app_move", "app_drag", "app_scroll"].includes(tool);
+		return pointer && Array.isArray(modifiers) && modifiers.length ? ["app_key"] : [];
+	}
+	const tools = new Set<string>();
+	if (Array.isArray(steps)) for (const step of steps) {
+		switch (step?.type) {
+			case "touch":
+				// The app can interpret the same contacts as a tap, drag, scroll or zoom.
+				tools.add("app_move"); tools.add("app_click"); tools.add("app_drag"); tools.add("app_scroll"); break;
+			case "move": case "moveBy": tools.add("app_move"); break;
+			case "down": case "up": tools.add("app_click"); tools.add("app_drag"); break;
+			case "click": tools.add("app_click"); break;
+			case "pinch": case "rotate": case "pan": case "swipe": case "smartZoom":
+			case "scroll": tools.add("app_scroll"); break;
+			case "text": tools.add("app_type"); break;
+			case "capture": case "waitForChange": tools.add("app_screenshot"); break;
+			case "key": case "keyDown": case "keyUp": case "keyRepeat": tools.add("app_key"); break;
+		}
+	}
+	return [...tools];
+}
+
 /** What a picture shows when it was asked for without an app. */
 export const WHOLE_SCREEN = "the whole screen";
 
