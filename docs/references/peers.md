@@ -15,9 +15,17 @@ Pairing, updating permissions, and revoking peers are owner-only actions via **S
 
 | Method | How it works | Default permissions |
 |---|---|---|
-| Single-use invite link | Host creates a 10-minute `pine://peer#<service>.<peerId>.<secret>` link/QR (secret stays in the URL fragment, consumed on first use). Joining pine pastes the link and connects over WebRTC P2P via the meeting relay. | `trust: "untrusted"`, `agents: []` on joiner (explicitly chosen on host), `approval: "ask"`, `rateLimit: 20`/h, `files: false` |
-| Nearby (Bonjour LAN) | Enable **LAN discovery** (`peers.visible: true`). Pines advertise `_pine-peer._tcp` as `Pine <shortId>` only (no hostname, username, or agent list). Both sides compare a 4-digit SAS code; **Allow** stays inert for 1 s, and 3 refusals pause LAN pairing for 10 min. | Chosen on approval (`untrusted` or `owner`) |
-| Direct SSH | `pine peer add <name> --ssh <host>` (or **Add Pine > SSH**, or **Pair as peer** on a saved SSH machine in **Settings > Pair**). Runs `ssh <host> pine peer stdio`, authenticated by mutual Ed25519 handshake over the SSH pipe. | `trust: "owner"`, `agents: ["*"]`, `approval: "auto"`, `rateLimit: 0`, `files: true` |
+| Single-use invite link | Host creates a 10-minute `pine://peer#<service>.<peerId>.<secret>` link/QR (secret stays in the URL fragment, consumed on first use). Joining pine pastes the link and connects over WebRTC P2P via the meeting relay. | `trust: "untrusted"` by default (`Someone else`), or `trust: "owner"` (`My computer`) when explicitly chosen |
+| Nearby (Bonjour LAN) | Enable **Visible on this network** (`peers.visible: true`). Pines advertise `_pine-peer._tcp` as `Pine <shortId>` only (no hostname, username, or agent list). Both sides compare a 4-digit SAS code; confirmation buttons stay inert for 1 s, and 3 refusals pause LAN pairing for 10 min. | Owner picks **My computer** (`owner`) or **Someone else** (`untrusted`) on confirmation |
+| Direct SSH | `pine peer add <name> --ssh <host>` (or **Pair > Computer > Connect over SSH** in **Settings > Pair**). Adding an SSH computer in the app saves it for switching and pairs it as an `owner` peer over `ssh <host> pine peer stdio`. | `trust: "owner"`, `agents: ["*"]`, `approval: "auto"`, `rateLimit: 0`, `files: true` |
+
+## Switching to a paired computer
+
+Any computer paired with `trust: "owner"` (**My computer**) can be switched to directly in the Pine
+desktop app (via **Switch** in **Settings > Pair**, the sidebar machine switcher, or the command
+palette) without requiring SSH. The local daemon proxies authenticated Control API calls and
+`/events/stream` SSE events over the mutual-Ed25519 `PeerChannel` (`/peers/proxy/<name>/...`).
+Peers with `trust: "untrusted"` are strictly rejected (`403 forbidden`) from the Control API proxy.
 
 ## Peer settings (`pine.json` & `data/peers/peers.json`)
 

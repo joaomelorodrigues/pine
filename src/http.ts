@@ -317,6 +317,79 @@ export class HttpServer {
 			const auth = req.headers.authorization ?? "";
 			if (!auth.startsWith("Bearer ") || !timingSafeEqual(auth.slice(7), this.token)) throw new HttpError(401, "missing or wrong bearer token");
 
+			// Owner-authenticated Control API proxy over a paired peer's PeerChannel (`/peers/proxy/<name>/...`).
+			if (parts[0] === "peers" && parts[1] === "proxy" && parts.length >= 3) {
+				if (!this.peers) throw new HttpError(404, "peers unavailable");
+				if (method !== "GET" && method !== "POST" && method !== "HEAD") throw new HttpError(405, "method not allowed");
+				const peerName = parts[2];
+				const prefix = `/peers/proxy/${encodeURIComponent(peerName)}`;
+				const rawPathname = url.pathname;
+				const subPathname = rawPathname.startsWith(prefix) ? rawPathname.slice(prefix.length) || "/" : `/${parts.slice(3).map(encodeURIComponent).join("/")}`;
+				const gone = new AbortController();
+				res.once("close", () => {
+					if (!res.writableEnded) gone.abort();
+				});
+				const mapPeerErr = (err: unknown): never => {
+					if (err instanceof PeerError) {
+						const code = err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : err.code === "rate_limited" ? 429 : err.code === "bad_request" ? 400 : 502;
+						throw new HttpError(code, err.message);
+					}
+					throw err;
+				};
+				try {
+					if (method === "GET" && subPathname === "/_info") {
+						res.setTimeout(0);
+						return send(200, await this.peers.proxyControlInfo(peerName, gone.signal));
+					}
+					if (method === "GET" && subPathname === "/events/stream") {
+						res.setTimeout(0);
+						const lastEventId = typeof req.headers["last-event-id"] === "string" ? req.headers["last-event-id"] : undefined;
+						let headersSent = false;
+						await this.peers.proxyControlSse(
+							peerName,
+							subPathname + url.search,
+							lastEventId,
+							(chunk) => {
+								if (res.destroyed || res.writableEnded) return;
+								if (!headersSent) {
+									headersSent = true;
+									res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive" });
+								}
+								res.write(chunk);
+							},
+							() => {
+								if (!res.destroyed && !res.writableEnded) res.end();
+							},
+							gone.signal,
+						);
+						if (!headersSent && !res.destroyed && !res.writableEnded) {
+							headersSent = true;
+							res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive" });
+							res.write(": ok\n\n");
+						}
+						return;
+					}
+					res.setTimeout(0);
+					const body = method === "POST" ? await this.raw(req, 64 * MAX_BODY) : undefined;
+					const fwdHeaders: Record<string, string> = {};
+					for (const h of ["content-type", "range", "accept"] as const) {
+						const v = req.headers[h];
+						if (typeof v === "string") fwdHeaders[h] = v;
+					}
+					const out = await this.peers.proxyControlHttp(
+						peerName,
+						{ method, path: subPathname + url.search, headers: fwdHeaders, body },
+						gone.signal,
+					);
+					if (res.destroyed) return;
+					res.writeHead(out.status, { "cache-control": "no-store", ...out.headers });
+					res.end(method === "HEAD" ? undefined : out.body);
+					return;
+				} catch (err) {
+					mapPeerErr(err);
+				}
+			}
+
 			if (method === "GET") {
 				const q = url.searchParams;
 				const num = (k: string) => (q.has(k) ? Number(q.get(k)) : undefined);
@@ -499,7 +572,9 @@ export class HttpServer {
 				}
 				if (url.pathname === "/peers/nearby") {
 					if (!this.peers) throw new HttpError(404, "peers unavailable");
-					return send(200, { peers: this.peers.nearby() });
+					const waitParam = num("wait");
+					const waitMs = waitParam !== undefined ? Math.max(0, Math.min(3000, waitParam)) : 800;
+					return send(200, { peers: await this.peers.scanNearby(waitMs) });
 				}
 				if (url.pathname === "/peers/chats") {
 					if (!this.peers) throw new HttpError(404, "peers unavailable");

@@ -28,7 +28,7 @@ import { ViewAside } from "./View.tsx";
 import { Breakable, MachineList, NewAgent, Settings, ThingDialog } from "./Settings.tsx";
 import { HomeFiles } from "./HomeFiles.tsx";
 import { Manual } from "./Manual.tsx";
-import { computerWord, firstScreen, isLocalHome, isPaired, localHomeOf, noMachineSaid } from "./machines.ts";
+import { computerWord, firstScreen, isLocalHome, isPaired, isPeerHost, localHomeOf, noMachineSaid, peerHostOf } from "./machines.ts";
 import { AttentionDrawer, AttentionTrigger } from "./Attention.tsx";
 import { Palette } from "./Palette.tsx";
 import { PairConfirm } from "./Pairing.tsx";
@@ -439,8 +439,14 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 		</div>
 	);
 	const runningLocal = s.local ? s.runningLocalDaemons : [];
-	// Keep the currently selected unsaved local home visible even if its daemon just stopped.
+	// Paired owner computers reached over P2P (excluding ones already listed via their SSH host).
+	const ownerPeers = s.local
+		? (s.peersStatus?.peers ?? []).filter((p) => p.trust === "owner" && !(p.sshHost && s.prefs.hosts.includes(p.sshHost)))
+		: [];
+	// Keep the currently selected unsaved local home or peer visible even while offline/reconnecting.
 	const activeUnsavedLocal = isLocalHome(state.host) && !s.prefs.hosts.includes(state.host!) && !runningLocal.some((d) => d.host === state.host) ? state.host : undefined;
+	const activeExtraPeer =
+		isPeerHost(state.host) && !s.prefs.hosts.includes(state.host!) && !ownerPeers.some((p) => peerHostOf(p.name) === state.host) ? state.host : undefined;
 	const notice = s.connectionNotice;
 	const degraded = Boolean(notice) || (s.opened && (!s.connected || s.reconnectingInPlace));
 	const isOffline = notice?.phase === "offline" || s.reconnectingInPlace;
@@ -477,6 +483,8 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 				<DropdownMenuRadioGroup value={state.host ?? ""} onValueChange={onPick}>
 					{s.local ? renderRow(undefined, here) : null}
 					{s.prefs.hosts.map((host) => renderRow(host, s.nameOf(host), isLocalHome(host) ? tilde(localHomeOf(host)!) : undefined))}
+					{ownerPeers.map((p) => renderRow(peerHostOf(p.name), p.name, p.online ? "Online" : "Offline"))}
+					{activeExtraPeer ? renderRow(activeExtraPeer, s.nameOf(activeExtraPeer)) : null}
 					{activeUnsavedLocal ? renderRow(activeUnsavedLocal, s.nameOf(activeUnsavedLocal), tilde(localHomeOf(activeUnsavedLocal)!)) : null}
 				</DropdownMenuRadioGroup>
 			</DropdownMenuGroup>

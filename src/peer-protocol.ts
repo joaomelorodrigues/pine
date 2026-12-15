@@ -618,3 +618,64 @@ export function enforceIncomingDelegate(
 	const trust: PeerTrust = peer.trust === "owner" ? "owner" : "untrusted";
 	return { agent, task, thread, trust, files, usage: { used: quota.used, limit: quota.limit } };
 }
+
+/** Control API HTTP request tunneled over an owner-trusted PeerChannel (no bearer token on wire). */
+export interface ControlHttpRequest {
+	method: "GET" | "POST" | "HEAD";
+	path: string;
+	headers?: Record<string, string>;
+	bodyBase64?: string;
+}
+
+/** Control API HTTP response returned over an owner-trusted PeerChannel. */
+export interface ControlHttpResponse {
+	status: number;
+	headers: Record<string, string>;
+	bodyBase64: string;
+}
+
+/** Basic metadata returned by `control.info` for switching a desktop window to an owner peer. */
+export interface ControlInfoResponse {
+	home: string;
+	version?: string;
+	peerId: string;
+}
+
+const ALLOWED_CONTROL_REQ_HEADERS = new Set(["content-type", "range", "last-event-id", "accept"]);
+
+/**
+ * Pure security gate for owner-only Control API tunneling over a PeerChannel (Rule 10 + Rule 19).
+ * Strictly rejects any non-owner peer, disallowed HTTP methods, malformed paths, proxy recursion,
+ * and sensitive headers (bearer token is ALWAYS injected locally on loopback, never sent on wire).
+ */
+export function enforceControlAccess(
+	peer: Pick<PeerRecord, "name" | "trust">,
+	method: unknown,
+	reqPath: unknown,
+	headers?: unknown,
+): { method: "GET" | "POST" | "HEAD"; path: string; headers: Record<string, string> } {
+	if (peer.trust !== "owner") {
+		throw new PeerError("forbidden", `control API access requires owner trust (peer "${peer.name}" is untrusted)`);
+	}
+	if (method !== "GET" && method !== "POST" && method !== "HEAD") {
+		throw new PeerError("bad_request", "control proxy only allows GET, POST, or HEAD");
+	}
+	if (typeof reqPath !== "string" || !reqPath.startsWith("/") || reqPath.startsWith("//") || reqPath.length > 4096 || /[\r\n\0]/.test(reqPath)) {
+		throw new PeerError("bad_request", "invalid control API path");
+	}
+	const pathname = reqPath.split("?", 1)[0];
+	if (pathname === "/peers/proxy" || pathname.startsWith("/peers/proxy/") || pathname === "/peers/stdio") {
+		throw new PeerError("forbidden", "recursive peer proxy paths are not allowed");
+	}
+	const cleanHeaders: Record<string, string> = {};
+	if (headers && typeof headers === "object" && !Array.isArray(headers)) {
+		for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+			const lower = k.toLowerCase();
+			if (!ALLOWED_CONTROL_REQ_HEADERS.has(lower)) continue;
+			if (typeof v === "string" && !/[\r\n\0]/.test(v) && v.length <= 2048) {
+				cleanHeaders[lower] = v;
+			}
+		}
+	}
+	return { method, path: reqPath, headers: cleanHeaders };
+}

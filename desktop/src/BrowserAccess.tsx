@@ -47,7 +47,7 @@ const PATH = { lan: "same network", ipv4: "direct, IPv4", ipv6: "direct, IPv6", 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
 
 /** What a device row says under its name: the day it was paired, and its last connection or how it is connected now. */
-function deviceLine(d: AccessDevice, now: number): string {
+export function deviceLine(d: AccessDevice, now: number): string {
 	const paired = `Paired ${day(d.paired)}`;
 	if (d.connected) return d.connected.path ? `${paired} · ${PATH[d.connected.path]}` : paired;
 	return d.seen ? `${paired} · last connected ${ago(Date.parse(d.seen), now)}` : `${paired} · never connected`;
@@ -58,11 +58,13 @@ export function AccessDevicesSection({
 	now,
 	actions,
 	title = "Devices",
+	showAdd = true,
 }: {
 	state: AccessState;
 	now: number;
 	actions: AccessActions;
 	title?: string;
+	showAdd?: boolean;
 }) {
 	return (
 		<Section
@@ -70,10 +72,12 @@ export function AccessDevicesSection({
 			data-find="access-devices"
 			flush={state.devices.length > 0}
 			actions={
-				<Button variant="outline" size="sm" data-action="add-device" disabled={state.status === "off"} onClick={actions.add}>
-					<PlusIcon data-icon="inline-start" />
-					Add a device
-				</Button>
+				showAdd ? (
+					<Button variant="outline" size="sm" data-action="add-device" disabled={state.status === "off"} onClick={actions.add}>
+						<PlusIcon data-icon="inline-start" />
+						Add a device
+					</Button>
+				) : undefined
 			}
 		>
 			{state.devices.length ? (
@@ -128,11 +132,13 @@ export function AccessAdvancedFields({
 	computer,
 	actions,
 	onError,
+	hideService = false,
 }: {
 	state: AccessState;
 	computer: string;
 	actions: AccessActions;
 	onError?: (msg: string | undefined) => void;
+	hideService?: boolean;
 }) {
 	const field = useId();
 	const [service, setService] = useState(state.service);
@@ -169,17 +175,19 @@ export function AccessAdvancedFields({
 
 	return (
 		<>
-			<Field data-setting="access-service" data-invalid={serviceError ? true : undefined}>
-				<FieldLabel htmlFor={`${field}-service`}>Browser access service address</FieldLabel>
-				<InputGroup>
-					<InputGroupInput id={`${field}-service`} className="font-mono" placeholder="https://" value={service} aria-invalid={serviceError ? true : undefined} onChange={(e) => setService(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void saveService()} />
-					<InputGroupAddon align="inline-end">
-						<InputGroupButton variant="outline" data-action="save" disabled={service.trim() === state.service} onClick={() => void saveService()}>Save</InputGroupButton>
-					</InputGroupAddon>
-				</InputGroup>
-				<FieldDescription>The web address where browsers open Pine and find this {computer}. If you change it, you'll need to pair your existing devices again.</FieldDescription>
-				{serviceError ? <FieldError>{serviceError}</FieldError> : null}
-			</Field>
+			{!hideService ? (
+				<Field data-setting="access-service" data-invalid={serviceError ? true : undefined}>
+					<FieldLabel htmlFor={`${field}-service`}>Browser access service address</FieldLabel>
+					<InputGroup>
+						<InputGroupInput id={`${field}-service`} className="font-mono" placeholder="https://" value={service} aria-invalid={serviceError ? true : undefined} onChange={(e) => setService(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void saveService()} />
+						<InputGroupAddon align="inline-end">
+							<InputGroupButton variant="outline" data-action="save" disabled={service.trim() === state.service} onClick={() => void saveService()}>Save</InputGroupButton>
+						</InputGroupAddon>
+					</InputGroup>
+					<FieldDescription>The web address where browsers open Pine and find this {computer}. If you change it, you'll need to pair your existing devices again.</FieldDescription>
+					{serviceError ? <FieldError>{serviceError}</FieldError> : null}
+				</Field>
+			) : null}
 
 			<FieldSet data-setting="access-relay">
 				<FieldLegend variant="label">Relay server (TURN)</FieldLegend>

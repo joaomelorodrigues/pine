@@ -1,41 +1,77 @@
-// Settings > Pair: single home for connecting this Pine with other Pines (P2P / LAN / SSH),
-// paired phones & browsers (Browser access), and switching to another machine's Pine (Environments).
+// Settings > Pair: minimalist single-screen home for pairing other devices (computers, phones, browsers).
+// Single source of truth: switching computers lives in the sidebar footer & Cmd+K; chatting with remote agents
+// lives in the sidebar agent picker. This page manages pairing and connection permissions only.
 import {
+	ChevronDownIcon,
 	ChevronRightIcon,
-	Link2Icon,
+	FolderOpenIcon,
+	LaptopIcon,
 	PlusIcon,
 	RefreshCwIcon,
-	Share2Icon,
+	SmartphoneIcon,
 	TriangleAlertIcon,
 	WifiIcon,
 } from "lucide-react";
-import { Fragment, useEffect, useId, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmButton } from "@/components/confirm-dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { ItemGroup, ItemSeparator } from "@/components/ui/item";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
-import { api, type NearbyPeer } from "./api.ts";
+import { api, type NearbyPeer, type PeerSummary, type PeerTrust } from "./api.ts";
+import { bridge } from "./bridge.ts";
+import type { AccessChange } from "./bridge.ts";
 import {
 	ACCESS_STATUS,
 	AccessAdvancedFields,
-	AccessDevicesSection,
 	AccessTurnOnDialog,
 	BrowserAccessFailed,
+	deviceLine,
 	useBrowserAccess,
 } from "./BrowserAccess.tsx";
-import type { AccessChange } from "./bridge.ts";
-import { computerWord, OFFICIAL_SERVICE } from "./machines.ts";
+import { computerWord, isLocalHome, isPaired, isPeerHost, localHomeOf, OFFICIAL_SERVICE, peerHostOf } from "./machines.ts";
 import { store, useModel } from "./model.ts";
-import { AddPeerDialog, InvitePeerDialog, PeerDetailView, PendingInvitesList } from "./Peers.tsx";
-import { Disclosure, FLUSH_LIST, Page, Section, SettingsItem, SettingsRows } from "./settings-parts.tsx";
-import { errText } from "./text.ts";
+import { PairDialog, peerAliasFromHost, PeerDetailView, PendingInvitesList } from "./Peers.tsx";
+import { Disclosure, Failed, FLUSH_LIST, Page, Section, SettingsItem, SettingsRows } from "./settings-parts.tsx";
+import { errText, tilde } from "./text.ts";
+
+/** Session-scoped set of SSH hosts we already tried auto-pairing (or that the owner explicitly unpaired). */
+const autoTriedSsh = new Set<string>();
+
+function DeviceIcon({ icon, online }: { icon: ReactNode; online?: boolean }) {
+	return (
+		<span className="relative flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground [&_svg]:size-4">
+			{icon}
+			{online !== undefined ? (
+				<span
+					aria-label={online ? "Online" : "Offline"}
+					className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${online ? "bg-good" : "bg-muted-foreground/40"}`}
+				/>
+			) : null}
+		</span>
+	);
+}
+
+function isSshHost(h: string | undefined): h is string {
+	return Boolean(h && !isLocalHome(h) && !isPaired(h) && !isPeerHost(h) && !h.startsWith("wsl:"));
+}
+
+function peerSubtitle(p: PeerSummary): string {
+	const parts: string[] = [];
+	parts.push(p.online ? "Online" : "Offline");
+	parts.push(p.trust === "owner" ? "Full access" : "Limited access");
+	if (p.remoteAgents.length > 0) {
+		parts.push(`${p.remoteAgents.length} agent${p.remoteAgents.length === 1 ? "" : "s"}`);
+	}
+	return parts.join(" · ");
+}
 
 export function PairPage({
 	hasAccess,
@@ -53,25 +89,80 @@ export function PairPage({
 	const accessState = access.state;
 
 	const [selected, setSelected] = useState<string>();
-	const [inviteOpen, setInviteOpen] = useState(false);
-	const [addOpen, setAddOpen] = useState(false);
+	const [pairOpen, setPairOpen] = useState(false);
 	const [turningOnAccess, setTurningOnAccess] = useState(false);
 	const [error, setError] = useState<string>();
 	const [accessError, setAccessError] = useState<string>();
-	const [peerService, setPeerService] = useState(status?.service ?? OFFICIAL_SERVICE);
+	const [serviceUrl, setServiceUrl] = useState(status?.service ?? accessState?.service ?? OFFICIAL_SERVICE);
 	const [savingService, setSavingService] = useState(false);
 	const [scanning, setScanning] = useState(false);
 	const [pairingId, setPairingId] = useState<string>();
+	const [pairingSsh, setPairingSsh] = useState<string>();
 	const [polledNearby, setPolledNearby] = useState<NearbyPeer[]>([]);
+	const [localFolder, setLocalFolder] = useState("");
+	const [localFolderError, setLocalFolderError] = useState<string>();
+	const [distros, setDistros] = useState<string[]>([]);
 	const field = useId();
 
-	useEffect(() => {
-		if (s.local) void s.refreshPeers();
-	}, [s, s.local]);
+	const scanNearby = useCallback(async (quiet = false) => {
+		setScanning(true);
+		if (!quiet) setError(undefined);
+		try {
+			const res = await api.peersNearby();
+			setPolledNearby(res.peers);
+			await s.refreshPeers();
+		} catch (e) {
+			if (!quiet) setError(errText(e));
+		} finally {
+			setScanning(false);
+		}
+	}, [s]);
 
 	useEffect(() => {
-		if (status?.service) setPeerService(status.service);
-	}, [status?.service]);
+		if (!s.local) return;
+		void s.refreshPeers();
+		void scanNearby(true);
+		Promise.resolve(bridge.wslDistros?.())
+			.then((d) => setDistros(Array.isArray(d) ? d.filter((x): x is string => typeof x === "string") : []))
+			.catch(() => setDistros([]));
+	}, [s, s.local, scanNearby]);
+
+	useEffect(() => {
+		const next = status?.service ?? accessState?.service;
+		if (next) setServiceUrl(next);
+	}, [status?.service, accessState?.service]);
+
+	useEffect(() => {
+		if (s.settingsFind) setSelected(undefined);
+	}, [s.settingsFind]);
+
+	// Quietly auto-pair existing SSH hosts as owner peers once per session so switching & agents work together.
+	const sshHosts = useMemo(() => s.prefs.hosts.filter(isSshHost), [s.prefs.hosts]);
+	useEffect(() => {
+		if (!s.local || !status || !status.enabled) return;
+		const unpaired = sshHosts.filter(
+			(h) => !autoTriedSsh.has(h) && !status.peers.some((p) => p.transport === "ssh" && p.sshHost === h),
+		);
+		if (!unpaired.length) return;
+		let cancelled = false;
+		void (async () => {
+			for (const h of unpaired) {
+				if (cancelled) return;
+				autoTriedSsh.add(h);
+				try {
+					const existing = (store.peersStatus?.peers ?? []).map((p) => p.name);
+					const alias = peerAliasFromHost(h, store.nameOf(h), existing);
+					await api.peersAdd({ name: alias, sshHost: h, trust: "owner", agents: ["*"] });
+					if (!cancelled) await store.refreshPeers();
+				} catch {
+					// Remote host offline or running older Pine — leave switchable via SSH with manual retry option.
+				}
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, [s.local, status, sshHosts]);
 
 	// Mobile & web clients have no local daemon: keep the single Pair page focused on pairing/switching machines.
 	if (!s.local) {
@@ -102,23 +193,36 @@ export function PairPage({
 		);
 	}
 
+	const switchHostForPeer = (p: PeerSummary): string => {
+		if (p.sshHost && s.prefs.hosts.includes(p.sshHost)) return p.sshHost;
+		return peerHostOf(p.name);
+	};
+
 	const activePeer = selected ? status?.peers.find((p) => p.name === selected) : undefined;
 	if (activePeer) {
+		const targetHost = switchHostForPeer(activePeer);
+		const isActive = s.service.host === targetHost || (Boolean(activePeer.sshHost) && s.service.host === activePeer.sshHost);
 		return (
 			<PeerDetailView
 				peer={activePeer}
 				localAgents={s.agents.map((a) => a.id)}
 				backLabel="Pair"
+				switchHost={targetHost}
+				isActive={isActive}
 				onBack={() => setSelected(undefined)}
+				onForgetHost={async (host) => {
+					autoTriedSsh.add(host);
+					await s.forgetMachine(host);
+				}}
 				onChanged={(nextName) => {
 					if (nextName !== undefined) setSelected(nextName);
 					void s.refreshPeers();
 				}}
 				onRemoved={() => {
+					if (activePeer.sshHost) autoTriedSsh.add(activePeer.sshHost);
 					setSelected(undefined);
 					void s.refreshPeers();
 				}}
-				onOpenChat={(agentId) => void s.openPeerChat(`${agentId}@${activePeer.name}`)}
 			/>
 		);
 	}
@@ -134,7 +238,7 @@ export function PairPage({
 	};
 
 	const changeAccess = (what: AccessChange) =>
-		void access.actions.set(what).then(
+		access.actions.set(what).then(
 			() => setAccessError(undefined),
 			(e: unknown) => setAccessError(errText(e)),
 		);
@@ -143,40 +247,45 @@ export function PairPage({
 		if (!accessState) return;
 		const first = accessState.devices.length === 0 && !accessState.openAtLogin;
 		if (on && first) setTurningOnAccess(true);
-		else changeAccess({ enabled: on });
+		else void changeAccess({ enabled: on });
 	};
 
-	const savePeerService = async () => {
+	const setVisibleOnNetwork = async (visible: boolean) => {
+		await Promise.all([
+			setPeerSetting({ visible }),
+			accessState ? changeAccess({ visible }) : Promise.resolve(),
+		]);
+	};
+
+	const saveUnifiedService = async () => {
 		setSavingService(true);
+		setError(undefined);
+		setAccessError(undefined);
 		try {
-			await setPeerSetting({ service: peerService });
+			await setPeerSetting({ service: serviceUrl });
+			if (accessState && serviceUrl.trim() !== accessState.service) {
+				await changeAccess({ service: serviceUrl.trim() });
+			}
 			toast.add({ title: "Signaling service saved" });
 		} finally {
 			setSavingService(false);
 		}
 	};
 
-	const scanNearby = async () => {
-		setScanning(true);
-		try {
-			const res = await api.peersNearby();
-			setPolledNearby(res.peers);
-			await s.refreshPeers();
-		} catch {
-			// Ignore scan errors when offline
-		} finally {
-			setScanning(false);
-		}
-	};
-
-	const pairNearby = async (n: NearbyPeer) => {
+	const pairNearby = async (n: NearbyPeer, trust: PeerTrust = "owner") => {
 		setPairingId(n.peerId);
 		setError(undefined);
 		try {
-			const res = await api.peersPairNearby({ peerId: n.peerId, service: n.service, nonce: n.nonce });
-			setPolledNearby((prev) => prev.filter((p) => p.peerId !== n.peerId));
+			const res = await api.peersPairNearby({
+				peerId: n.peerId,
+				service: n.service,
+				nonce: n.nonce,
+				trust,
+				...(trust === "owner" ? { agents: ["*"] } : {}),
+			});
+			toast.add({ title: `Paired ${res.peer.name}` });
 			await s.refreshPeers();
-			toast.add({ title: `Paired Pine "${res.peer.name}"` });
+			setPolledNearby((prev) => prev.filter((x) => x.peerId !== n.peerId));
 		} catch (e) {
 			setError(errText(e));
 		} finally {
@@ -184,383 +293,545 @@ export function PairPage({
 		}
 	};
 
-	const peersEnabled = Boolean(status?.enabled);
-	const hostBadge = !peersEnabled
-		? { label: "off", variant: "secondary" as const }
-		: status?.hostOnline
-			? { label: "online", variant: "default" as const }
-			: { label: "connecting", variant: "outline" as const };
-	const peersPausedUntil = status?.lanPausedUntil && status.lanPausedUntil > Date.now() ? status.lanPausedUntil : 0;
-	const accessPausedMs = accessState?.paused ? Date.parse(accessState.paused) : 0;
-	const accessPausedUntil = Number.isFinite(accessPausedMs) && accessPausedMs > Date.now() ? accessPausedMs : 0;
-	const pausedUntil = Math.max(peersPausedUntil, accessPausedUntil);
-
-	const canBeVisible = peersEnabled || Boolean(accessState?.enabled);
-	const peersVisibleOn = peersEnabled && Boolean(status?.visible) && !peersPausedUntil;
-	const accessVisibleOn = Boolean(accessState?.enabled && accessState.visible && !accessPausedUntil);
-	const visibleChecked = peersVisibleOn || accessVisibleOn;
-
-	const setVisible = (visible: boolean) => {
-		if (peersEnabled) void setPeerSetting({ visible });
-		if (hasAccess && accessState?.enabled) changeAccess({ visible });
+	const addSshAndPair = async (rawHost: string) => {
+		const trimmed = rawHost.trim();
+		if (!trimmed) return;
+		const before = new Set(s.prefs.hosts);
+		const nextPrefs = await bridge.addHost(trimmed);
+		s.prefs = nextPrefs;
+		s.touch();
+		const addedHost = nextPrefs.hosts.find((h) => !before.has(h)) ?? trimmed;
+		autoTriedSsh.add(addedHost);
+		const existing = (store.peersStatus?.peers ?? []).map((p) => p.name);
+		const alias = peerAliasFromHost(addedHost, store.nameOf(addedHost), existing);
+		try {
+			const res = await api.peersAdd({ name: alias, sshHost: addedHost, trust: "owner", agents: ["*"] });
+			await s.refreshPeers();
+			toast.add({ title: `Paired ${res.peer.name}` });
+		} catch {
+			toast.add({
+				title: `Added ${addedHost}`,
+				description: "Switch to it from the sidebar. Update Pine on that computer to also use its agents.",
+			});
+		}
 	};
 
-	const pairedIds = new Set((status?.peers ?? []).map((p) => p.peerId).filter(Boolean));
-	const lanOutgoing = status?.lanOutgoing ?? s.peerLanOutgoing;
-	const liveNearby = status?.nearby ?? [];
-	const nearby = (liveNearby.length ? liveNearby : polledNearby).filter((n) => !pairedIds.has(n.peerId));
-	const hasPeersOrNearby = Boolean(status?.peers.length || nearby.length);
+	const pairExistingSsh = async (h: string) => {
+		setPairingSsh(h);
+		setError(undefined);
+		try {
+			const existing = (s.peersStatus?.peers ?? []).map((p) => p.name);
+			const alias = peerAliasFromHost(h, s.nameOf(h), existing);
+			const res = await api.peersAdd({ name: alias, sshHost: h, trust: "owner", agents: ["*"] });
+			await s.refreshPeers();
+			toast.add({ title: `Paired ${res.peer.name}`, description: "Its agents are now available in Pine." });
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setPairingSsh(undefined);
+		}
+	};
 
-	const accessStatus = accessState ? ACCESS_STATUS[accessState.status] : undefined;
+	const addLocalHome = async () => {
+		const dir = localFolder.trim();
+		if (!dir) return;
+		setLocalFolderError(undefined);
+		try {
+			s.prefs = await bridge.addHost(`local:${dir}`);
+			setLocalFolder("");
+			s.touch();
+			toast.add({ title: "Local home added" });
+		} catch (e) {
+			setLocalFolderError(errText(e));
+		}
+	};
+
+	const pairPhoneDirect = async () => {
+		if (!accessState) return;
+		if (accessState.status === "off") {
+			await changeAccess({ enabled: true });
+		}
+		access.actions.add();
+	};
+
+	const nearbyById = new Map<string, NearbyPeer>();
+	for (const n of status?.nearby ?? []) nearbyById.set(n.peerId, n);
+	for (const n of polledNearby) nearbyById.set(n.peerId, n);
+	const pairedIds = new Set((status?.peers ?? []).map((p) => p.peerId));
+	const nearby = [...nearbyById.values()].filter((n) => !pairedIds.has(n.peerId));
+
+	const peers = status?.peers ?? [];
+	const unpairedSshHosts = sshHosts.filter((h) => !peers.some((p) => p.transport === "ssh" && p.sshHost === h));
+	const savedLocalHosts = s.prefs.hosts.filter((h) => isLocalHome(h) || h.startsWith("wsl:"));
+	const unaddedDistros = distros.filter((d) => !s.prefs.hosts.includes(`wsl:${d}`));
+	const pairedDevices = hasAccess ? (accessState?.devices ?? []) : [];
+
+	const visibleChecked = Boolean(status?.visible ?? true);
+	const serviceChanged =
+		serviceUrl.trim() !== (status?.service ?? OFFICIAL_SERVICE) ||
+		Boolean(accessState && serviceUrl.trim() !== accessState.service);
+
 	const find = s.settingsFind?.find;
-	const openAdvanced = Boolean(
-		accessState?.relay?.address ||
-			accessState?.relay?.check ||
-			accessState?.testServices ||
-			accessState?.problem?.kind === "address" ||
-			(find && ["machine-needs", "peers-service", "access-service", "access-relay", "access-test-services"].some((n) => find.includes(n))),
+	const advancedOpen = Boolean(
+		find &&
+			(find.includes("access") ||
+				find.includes("peers-service") ||
+				find.includes("machine-needs") ||
+				find.includes("add-machine")),
+	);
+
+	// Flatten all device rows into one unified Devices list so separators stay exact with zero gaps.
+	const deviceRows: Array<{ key: string; node: ReactNode }> = [];
+
+	for (const p of peers) {
+		const switchHost = switchHostForPeer(p);
+		const isActive = s.service.host === switchHost || (Boolean(p.sshHost) && s.service.host === p.sshHost);
+		deviceRows.push({
+			key: `peer:${p.name}`,
+			node: (
+				<SettingsItem
+					variant="default"
+					data-peer={p.name}
+					data-environment={p.sshHost ?? switchHost}
+					className="cursor-pointer hover:bg-muted/50"
+					onClick={() => setSelected(p.name)}
+					media={<DeviceIcon icon={<LaptopIcon />} online={p.online} />}
+					title={
+						<>
+							<span className="min-w-0 wrap-anywhere">{p.name}</span>
+							{isActive ? <Badge variant="secondary">Active</Badge> : null}
+						</>
+					}
+					description={peerSubtitle(p)}
+					actions={
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							aria-label={`Open ${p.name} details`}
+							onClick={(e) => {
+								e.stopPropagation();
+								setSelected(p.name);
+							}}
+						>
+							<ChevronRightIcon />
+						</Button>
+					}
+				/>
+			),
+		});
+	}
+
+	for (const h of unpairedSshHosts) {
+		const isActive = s.service.host === h;
+		const busyPair = pairingSsh === h;
+		deviceRows.push({
+			key: `ssh:${h}`,
+			node: (
+				<SettingsItem
+					variant="default"
+					data-environment={h}
+					media={<DeviceIcon icon={<LaptopIcon />} />}
+					title={
+						<>
+							<span className="min-w-0 wrap-anywhere">{s.nameOf(h)}</span>
+							{isActive ? <Badge variant="secondary">Active</Badge> : null}
+						</>
+					}
+					description="SSH · Agents not paired yet"
+					actions={
+						<div className="flex items-center gap-1.5">
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={busyPair}
+								onClick={() => void pairExistingSsh(h)}
+							>
+								{busyPair ? <Spinner data-icon="inline-start" /> : null}
+								Pair agents
+							</Button>
+							<ConfirmButton
+								label="Forget"
+								action="forget"
+								title={`Forget ${s.nameOf(h)}?`}
+								description="Removes this computer from your list."
+								confirmLabel="Forget"
+								onConfirm={() => {
+									autoTriedSsh.add(h);
+									void s.forgetMachine(h);
+								}}
+							/>
+						</div>
+					}
+				/>
+			),
+		});
+	}
+
+	for (const d of pairedDevices) {
+		deviceRows.push({
+			key: `device:${d.id}`,
+			node: (
+				<SettingsItem
+					variant="default"
+					data-device={d.id}
+					media={<DeviceIcon icon={<SmartphoneIcon />} online={Boolean(d.connected)} />}
+					title={<span className="min-w-0 wrap-anywhere">{d.name}</span>}
+					description={deviceLine(d, access.now)}
+					actions={
+						<ConfirmButton
+							label="Remove"
+							action="remove"
+							title={`Remove ${d.name}?`}
+							description="It will no longer be able to connect to this computer until paired again."
+							confirmLabel="Remove"
+							onConfirm={() => void access.actions.remove(d.id)}
+						/>
+					}
+				/>
+			),
+		});
+	}
+
+	for (const h of savedLocalHosts) {
+		const isActive = s.service.host === h;
+		const dir = localHomeOf(h);
+		deviceRows.push({
+			key: `local:${h}`,
+			node: (
+				<SettingsItem
+					variant="default"
+					data-environment={h}
+					media={<DeviceIcon icon={<FolderOpenIcon />} />}
+					title={
+						<>
+							<span className="min-w-0 wrap-anywhere">{s.nameOf(h)}</span>
+							{isActive ? <Badge variant="secondary">Active</Badge> : null}
+						</>
+					}
+					description={dir ? tilde(dir) : h}
+					actions={
+						<ConfirmButton
+							label="Forget"
+							action="forget"
+							title={`Forget ${s.nameOf(h)}?`}
+							description="Removes this local home from your list."
+							confirmLabel="Forget"
+							onConfirm={() => void s.forgetMachine(h)}
+						/>
+					}
+				/>
+			),
+		});
+	}
+
+	for (const d of unaddedDistros) {
+		deviceRows.push({
+			key: `wsl:${d}`,
+			node: (
+				<SettingsItem
+					variant="default"
+					media={<DeviceIcon icon={<LaptopIcon />} />}
+					title={d}
+					description="WSL on this computer"
+					actions={
+						<Button
+							variant="outline"
+							size="sm"
+							onClick={() => void bridge.addHost(`wsl:${d}`).then((p) => { s.prefs = p; s.touch(); })}
+						>
+							Add
+						</Button>
+					}
+				/>
+			),
+		});
+	}
+
+	for (const n of nearby) {
+		deviceRows.push({
+			key: `nearby:${n.peerId}`,
+			node: (
+				<SettingsItem
+					variant="default"
+					data-nearby={n.peerId}
+					media={<DeviceIcon icon={<WifiIcon />} />}
+					title={`Pine ${n.shortId}`}
+					description="Nearby on this network"
+					actions={
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={pairingId === n.peerId}
+							onClick={() => void pairNearby(n, "owner")}
+						>
+							{pairingId === n.peerId ? <Spinner data-icon="inline-start" /> : null}
+							Pair
+						</Button>
+					}
+				/>
+			),
+		});
+	}
+
+	const pairAction = hasAccess ? (
+		<DropdownMenu>
+			<DropdownMenuTrigger render={<Button variant="outline" data-action="pair" />}>
+				<PlusIcon data-icon="inline-start" />
+				Pair
+				<ChevronDownIcon data-icon="inline-end" />
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="end" className="min-w-52">
+				<DropdownMenuItem onClick={() => void pairPhoneDirect()}>
+					<SmartphoneIcon />
+					Phone or browser
+				</DropdownMenuItem>
+				<DropdownMenuItem onClick={() => setPairOpen(true)}>
+					<LaptopIcon />
+					Computer (link or SSH)
+				</DropdownMenuItem>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	) : (
+		<Button variant="outline" data-action="pair" onClick={() => setPairOpen(true)}>
+			<PlusIcon data-icon="inline-start" />
+			Pair
+		</Button>
 	);
 
 	return (
 		<Page
 			title="Pair"
-			lead={`Connect this ${computer} with other Pines, phones, and browsers.`}
-			actions={
-				<>
-					<Button variant="outline" data-action="peers-invite" onClick={() => setInviteOpen(true)}>
-						<Share2Icon data-icon="inline-start" />
-						Invite
-					</Button>
-					<Button data-create="" data-action="peers-add" onClick={() => setAddOpen(true)}>
-						<PlusIcon data-icon="inline-start" />
-						Add Pine
-					</Button>
-				</>
-			}
+			lead="Connect other devices, or invite someone else. Switch computers from the bottom of the sidebar."
+			actions={pairAction}
 		>
-			{error ? (
-				<Alert variant="destructive">
+			{error ? <Failed error={error} /> : null}
+			{accessError ? <Failed error={accessError} /> : null}
+			{hasAccess && access.loadError ? <BrowserAccessFailed error={access.loadError} /> : null}
+
+			{accessState?.problem ? (
+				<Alert variant="destructive" data-slot="access-error">
 					<TriangleAlertIcon />
-					<AlertDescription>{error}</AlertDescription>
+					<AlertTitle>Phones &amp; browsers could not connect</AlertTitle>
+					<AlertDescription>{accessState.problem.message}</AlertDescription>
 				</Alert>
 			) : null}
 
-			{accessState?.problem || accessError ? (
-				<Alert variant="destructive" data-slot="access-problem">
-					<TriangleAlertIcon />
-					<AlertDescription>{accessError ?? accessState?.problem?.message}</AlertDescription>
-				</Alert>
+			<Section
+				title="Devices"
+				data-find="peers-list"
+				flush={deviceRows.length > 0}
+				actions={
+					<Button
+						variant="ghost"
+						size="sm"
+						disabled={scanning}
+						aria-label="Scan nearby devices"
+						onClick={() => void scanNearby(false)}
+					>
+						<RefreshCwIcon data-icon="inline-start" className={scanning ? "animate-spin" : undefined} />
+						{scanning ? "Scanning…" : "Scan"}
+					</Button>
+				}
+			>
+				{deviceRows.length > 0 ? (
+					<ItemGroup className={FLUSH_LIST}>
+						{deviceRows.map((row, idx) => (
+							<Fragment key={row.key}>
+								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+								{row.node}
+							</Fragment>
+						))}
+					</ItemGroup>
+				) : (
+					<Empty className="border-0 py-6">
+						<EmptyHeader>
+							<EmptyMedia variant="icon"><LaptopIcon /></EmptyMedia>
+							<EmptyTitle>No paired devices yet</EmptyTitle>
+							<EmptyDescription>
+								Pair a phone, browser, or another computer. Nearby Pines on the same Wi-Fi appear here automatically.
+							</EmptyDescription>
+						</EmptyHeader>
+					</Empty>
+				)}
+			</Section>
+
+			{status?.invites.length ? (
+				<PendingInvitesList
+					invites={status.invites}
+					onRevoke={async (id) => {
+						await api.peersRevokeInvite(id);
+						await s.refreshPeers();
+					}}
+				/>
 			) : null}
 
-			{status && !status.webrtcAvailable ? (
-				<Alert>
-					<TriangleAlertIcon />
-					<AlertTitle>P2P WebRTC unavailable</AlertTitle>
-					<AlertDescription>
-						{status.webrtcReason || "Optional WebRTC module is not installed. Direct SSH peers still work normally."}
-					</AlertDescription>
-				</Alert>
-			) : null}
+			<Section data-setting="peers-this">
+				<Field orientation="horizontal">
+					<FieldContent className="min-w-0">
+						<FieldLabel htmlFor={`${field}-visible`}>Visible on this network</FieldLabel>
+						<FieldDescription>
+							Let your other devices find this {computer} on the same Wi-Fi without a link.
+						</FieldDescription>
+					</FieldContent>
+					<Switch
+						id={`${field}-visible`}
+						checked={visibleChecked}
+						onCheckedChange={(v) => void setVisibleOnNetwork(v)}
+					/>
+				</Field>
+			</Section>
 
-			<Section title={`This ${computer}`} data-find="pair-this">
+			<Disclosure
+				title="Advanced"
+				about="Startup, connection switches, signaling service, TURN relay, local folders, and SSH requirements."
+				openWhen={advancedOpen}
+			>
 				<SettingsRows>
-					<Field orientation="horizontal" data-setting="peers-this">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-peers-enabled`}>
-								Other Pines (P2P)
-								<Badge variant={hostBadge.variant} className="h-4">{hostBadge.label}</Badge>
-							</FieldLabel>
-							<FieldDescription>
-								{status?.shortId ? `Identity ${status.shortId} · ` : ""}
-								Connect directly with other Pine instances over encrypted peer-to-peer WebRTC. When off, only SSH peers you dial are used.
-							</FieldDescription>
-						</FieldContent>
-						<Switch
-							id={`${field}-peers-enabled`}
-							data-slot="peers-enabled"
-							checked={peersEnabled}
-							onCheckedChange={(v) => void setPeerSetting({ enabled: v })}
-						/>
-					</Field>
-
-					{hasAccess && accessState && accessStatus ? (
-						<Field orientation="horizontal" data-setting="access">
-							<FieldContent>
-								<FieldLabel htmlFor={`${field}-access-on`}>
-									Phones &amp; browsers
-									<Badge data-slot="access-status" data-state={accessState.status} variant={accessStatus.variant} className="h-4">
-										{accessStatus.text}
-									</Badge>
-								</FieldLabel>
-								<FieldDescription>
-									{accessState.status === "unreachable"
-										? `Pine can't reach the service that helps your paired devices find this ${computer}. It'll keep trying, and everything else works as usual.`
-										: "Use your Pine chats from a paired phone or browser anywhere over a direct peer-to-peer connection."}
-								</FieldDescription>
-							</FieldContent>
-							<Switch
-								id={`${field}-access-on`}
-								data-slot="access-switch"
-								checked={accessState.enabled}
-								disabled={accessState.problem?.kind === "keychain"}
-								onCheckedChange={turnAccess}
-							/>
-						</Field>
-					) : null}
-
-					<Field orientation="horizontal" data-setting="access-visible" data-disabled={!canBeVisible ? true : undefined}>
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-visible`}>Visible on this network</FieldLabel>
-							<FieldDescription>
-								{pausedUntil
-									? `Paused until ${new Date(pausedUntil).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })} after 3 refused pairing requests. Turn back on to unpause now.`
-									: `Lets other Pines and the Pine phone app on your local network spot this ${computer} and request to pair with a 4-digit code.`}
-							</FieldDescription>
-						</FieldContent>
-						<Switch
-							id={`${field}-visible`}
-							data-slot="pair-visible"
-							checked={visibleChecked}
-							disabled={!canBeVisible}
-							onCheckedChange={setVisible}
-						/>
-					</Field>
-
-					{hasAccess && accessState ? (
-						<Field orientation="horizontal" data-setting="access-login">
-							<FieldContent>
+					{accessState ? (
+						<Field orientation="horizontal">
+							<FieldContent className="min-w-0">
 								<FieldLabel htmlFor={`${field}-login`}>Open Pine at login</FieldLabel>
 								<FieldDescription>
-									Starts Pine automatically when you sign in, so your paired devices and Pines can reach this {computer} after a restart.
+									Start Pine automatically when you sign in so this {computer} stays reachable.
 								</FieldDescription>
 							</FieldContent>
 							<Switch
 								id={`${field}-login`}
 								data-slot="access-login"
 								checked={accessState.openAtLogin}
-								onCheckedChange={(openAtLogin) => changeAccess({ openAtLogin })}
+								onCheckedChange={(openAtLogin) => void changeAccess({ openAtLogin })}
 							/>
 						</Field>
 					) : null}
-				</SettingsRows>
-			</Section>
 
-			<Section
-				title="Other Pines"
-				about="Paired Pines expose their agents directly in your sidebar and agent picker."
-				data-find="peers-list"
-				flush={hasPeersOrNearby}
-				actions={
-					peersEnabled ? (
-						<Button variant="outline" size="sm" data-action="peers-scan" disabled={scanning} onClick={() => void scanNearby()}>
-							<RefreshCwIcon data-icon="inline-start" className={scanning ? "animate-spin" : undefined} />
-							Scan nearby
-						</Button>
-					) : undefined
-				}
-			>
-				{!hasPeersOrNearby ? (
-					<Empty className="border-0 py-6">
-						<EmptyHeader>
-							<EmptyMedia variant="icon">
-								<Link2Icon />
-							</EmptyMedia>
-							<EmptyTitle>No paired Pines yet</EmptyTitle>
-							<EmptyDescription>
-								Invite another Pine with a link, wait for a nearby Pine on your network, or pair an SSH machine below.
-							</EmptyDescription>
-						</EmptyHeader>
-					</Empty>
-				) : (
-					<ItemGroup className={FLUSH_LIST}>
-						{(status?.peers ?? []).map((p, idx) => (
-							<Fragment key={p.name}>
-								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
-								<SettingsItem
-									variant="default"
-									render={<button type="button" />}
-									onClick={() => setSelected(p.name)}
-									data-peer-row={p.name}
-									media={<Link2Icon />}
-									mediaVariant="icon"
-									title={
-										<>
-											{p.name}
-											<Badge variant={p.online ? "default" : "secondary"}>{p.online ? "online" : "offline"}</Badge>
-											<Badge variant="outline">{p.transport === "ssh" ? "SSH" : "P2P"}</Badge>
-											<Badge variant="secondary">
-												{p.trust === "owner" ? "Full trust" : "Sandbox (~u)"}
-											</Badge>
-											{p.approval === "ask" ? <Badge variant="outline">Ask</Badge> : null}
-										</>
-									}
-									description={
-										<>
-											{p.remoteAgents.length
-												? `Remote: ${p.remoteAgents.map((a) => `${a.id}@${p.name}`).join(", ")}`
-												: p.transport === "ssh" && p.sshHost
-													? `SSH ${p.sshHost}`
-													: `ID ${p.shortId}`}
-											{" · "}
-											Exposes: {p.agents.length ? p.agents.join(", ") : "none"}
-										</>
-									}
-									actions={<ChevronRightIcon className="size-4 text-muted-foreground" />}
-								/>
-							</Fragment>
-						))}
+					<Field orientation="horizontal">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-p2p-enabled`}>Computer-to-computer (P2P)</FieldLabel>
+							<FieldDescription>
+								Allow paired computers to connect directly to this {computer}.
+								{status ? <> ID <span className="font-mono text-xs">{status.shortId}</span>.</> : null}
+							</FieldDescription>
+						</FieldContent>
+						<Switch
+							id={`${field}-p2p-enabled`}
+							checked={status?.enabled ?? true}
+							onCheckedChange={(enabled) => void setPeerSetting({ enabled })}
+						/>
+					</Field>
 
-						{nearby.map((n, idx) => {
-							const outgoing = lanOutgoing.find((o) => o.peerId === n.peerId);
-							const isPairing = pairingId === n.peerId || Boolean(outgoing);
-							return (
-								<Fragment key={`nearby:${n.peerId}`}>
-									{(status?.peers.length ?? 0) > 0 || idx > 0 ? <ItemSeparator className="my-0" /> : null}
-									<SettingsItem
-										variant="default"
-										data-nearby-peer={n.peerId}
-										media={<WifiIcon />}
-										mediaVariant="icon"
-										title={
-											<>
-												<span>Pine {n.shortId}</span>
-												<Badge variant="secondary">nearby</Badge>
-											</>
-										}
-										description={
-											outgoing?.code ? (
-												<>
-													Confirm code{" "}
-													<span data-slot="peer-outgoing-sas-code" className="font-mono font-semibold tracking-widest tabular-nums text-foreground select-text">
-														{outgoing.code}
-													</span>{" "}
-													on the other Pine and press Allow.
-												</>
-											) : isPairing ? (
-												`Connecting to Pine ${n.shortId}…`
-											) : (
-												"Spotted on this local network · confirm with a 4-digit code to pair."
-											)
-										}
-										actions={
-											<Button
-												size="sm"
-												variant="outline"
-												data-action="pair-nearby"
-												disabled={isPairing}
-												onClick={() => void pairNearby(n)}
-											>
-												{isPairing ? <Spinner data-icon="inline-start" /> : null}
-												{isPairing ? (outgoing?.code ? "Waiting…" : "Connecting…") : "Pair"}
-											</Button>
-										}
-									/>
-								</Fragment>
-							);
-						})}
-					</ItemGroup>
-				)}
-			</Section>
+					{accessState ? (
+						<Field orientation="horizontal" data-setting="access">
+							<FieldContent className="min-w-0">
+								<FieldLabel htmlFor={`${field}-access-enabled`} className="flex items-center gap-2">
+									<span>Phones &amp; browsers</span>
+									<Badge variant={ACCESS_STATUS[accessState.status].variant} data-slot="access-status">
+										{ACCESS_STATUS[accessState.status].text}
+									</Badge>
+								</FieldLabel>
+								<FieldDescription>
+									Keep this {computer} reachable from paired phones and browsers while Pine is open.
+								</FieldDescription>
+							</FieldContent>
+							<Switch
+								id={`${field}-access-enabled`}
+								data-slot="access-enabled"
+								checked={accessState.status !== "off"}
+								onCheckedChange={turnAccess}
+							/>
+						</Field>
+					) : null}
 
-			{status?.invites.length ? (
-				<Section title="Pending invites" flush>
-					<PendingInvitesList
-						invites={status.invites}
-						onRevoke={async (id) => {
-							await api.peersRevokeInvite(id);
-							await s.refreshPeers();
-						}}
-					/>
-				</Section>
-			) : null}
-
-			{hasAccess ? (
-				accessState ? (
-					<AccessDevicesSection title="Phones & browsers" state={accessState} now={access.now} actions={access.actions} />
-				) : access.loadError ? (
-					<BrowserAccessFailed error={access.loadError} />
-				) : (
-					<Section title="Phones & browsers" data-slot="access-skeleton">
-						<div className="flex items-center gap-4 py-2">
-							<Skeleton className="h-4 w-1/2" />
-						</div>
-					</Section>
-				)
-			) : null}
-
-			{machines}
-
-			<Disclosure
-				title="Advanced"
-				about="Signaling services, TURN relay for strict networks, preview test builds, and SSH requirements."
-				badge={
-					accessState?.testServices ? (
-						<Badge variant="destructive" className="h-4">test services on</Badge>
-					) : accessState?.relay?.address ? (
-						<Badge variant="secondary" className="h-4">relay set</Badge>
-					) : undefined
-				}
-				openWhen={openAdvanced}
-			>
-				<SettingsRows className="*:py-2.5">
 					<Field data-setting="peers-service">
-						<FieldLabel htmlFor={`${field}-peer-service`}>Peer signaling service</FieldLabel>
+						<FieldLabel htmlFor={`${field}-service`}>Signaling service</FieldLabel>
 						<InputGroup>
 							<InputGroupInput
-								id={`${field}-peer-service`}
+								id={`${field}-service`}
 								className="font-mono"
-								placeholder={OFFICIAL_SERVICE}
-								value={peerService}
-								onChange={(e) => setPeerService(e.target.value)}
-								onKeyDown={(e) => e.key === "Enter" && peerService.trim() !== (status?.service ?? "") && void savePeerService()}
+								value={serviceUrl}
+								onChange={(e) => setServiceUrl(e.target.value)}
+								onKeyDown={(e) => e.key === "Enter" && serviceChanged && void saveUnifiedService()}
 							/>
 							<InputGroupAddon align="inline-end">
 								<InputGroupButton
 									variant="outline"
-									disabled={savingService || peerService.trim() === (status?.service ?? "")}
-									onClick={() => void savePeerService()}
+									disabled={savingService || !serviceChanged}
+									onClick={() => void saveUnifiedService()}
 								>
 									Save
 								</InputGroupButton>
 							</InputGroupAddon>
 						</InputGroup>
 						<FieldDescription>
-							Used only to exchange WebRTC handshakes between Pines; all peer traffic is end-to-end encrypted and mutually authenticated with Ed25519.
+							WebRTC meeting service used to establish direct connections with other computers, phones, and browsers.
 						</FieldDescription>
 					</Field>
 
-					{hasAccess && accessState ? (
-						<AccessAdvancedFields state={accessState} computer={computer} actions={access.actions} onError={setAccessError} />
+					{accessState ? (
+						<AccessAdvancedFields
+							state={accessState}
+							computer={computer}
+							actions={access.actions}
+							onError={setAccessError}
+							hideService
+						/>
 					) : null}
 
+					<Field data-find="add-machine" data-invalid={localFolderError ? true : undefined}>
+						<FieldLabel htmlFor={`${field}-local-home`}>Local Pine home folder</FieldLabel>
+						<InputGroup>
+							<InputGroupInput
+								id={`${field}-local-home`}
+								className="font-mono"
+								placeholder="~/.pine-work"
+								value={localFolder}
+								onChange={(e) => {
+									setLocalFolder(e.target.value);
+									setLocalFolderError(undefined);
+								}}
+								onKeyDown={(e) => e.key === "Enter" && localFolder.trim() && void addLocalHome()}
+							/>
+							<InputGroupAddon align="inline-end">
+								<InputGroupButton
+									variant="outline"
+									disabled={!localFolder.trim()}
+									onClick={() => void addLocalHome()}
+								>
+									Add
+								</InputGroupButton>
+							</InputGroupAddon>
+						</InputGroup>
+						<FieldDescription>
+							Switch to a separate Pine home folder on this {computer}.
+						</FieldDescription>
+						{localFolderError ? <FieldError>{localFolderError}</FieldError> : null}
+					</Field>
+
 					<Field data-find="machine-needs">
-						<FieldLabel>SSH machine requirements</FieldLabel>
-						{machineNeeds}
+						<FieldLabel>SSH requirements</FieldLabel>
+						<div className="pt-1 text-sm">{machineNeeds}</div>
 					</Field>
 				</SettingsRows>
 			</Disclosure>
 
-			<InvitePeerDialog
-				open={inviteOpen}
-				onOpenChange={setInviteOpen}
+			<PairDialog
+				open={pairOpen}
+				onOpenChange={setPairOpen}
 				localAgents={s.agents.map((a) => a.id)}
-				onCreated={() => void s.refreshPeers()}
+				onAddSsh={addSshAndPair}
+				onPaired={() => void s.refreshPeers()}
 			/>
-			<AddPeerDialog
-				open={addOpen}
-				onOpenChange={setAddOpen}
-				localAgents={s.agents.map((a) => a.id)}
-				onAdded={(peer) => {
-					void s.refreshPeers();
-					toast.add({ title: `Paired Pine "${peer.name}"` });
-				}}
-			/>
-			<AccessTurnOnDialog
-				open={turningOnAccess}
-				onOpenChange={setTurningOnAccess}
-				computer={computer}
-				onConfirm={(openAtLogin) => changeAccess({ enabled: true, openAtLogin })}
-			/>
+
+			{accessState ? (
+				<AccessTurnOnDialog
+					open={turningOnAccess}
+					onOpenChange={setTurningOnAccess}
+					computer={computer}
+					onConfirm={(openAtLogin) => {
+						setTurningOnAccess(false);
+						void changeAccess({ enabled: true, openAtLogin });
+					}}
+				/>
+			) : null}
 		</Page>
 	);
 }

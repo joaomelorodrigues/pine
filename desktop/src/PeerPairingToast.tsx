@@ -5,23 +5,28 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { createToastManager, Toast, ToastContent, ToastDescription, ToastPortal, ToastProvider, ToastTitle, ToastViewport, toast, useToastManager } from "@/components/ui/toast";
-import { api, type PeerLanOutgoing, type PeerLanRequest } from "./api.ts";
+import { api, type PeerLanOutgoing, type PeerLanRequest, type PeerTrust } from "./api.ts";
 import { ALLOW_AFTER_MS } from "./DevicePairing.tsx";
 import { store, useModel } from "./model.ts";
 import { errText } from "./text.ts";
 
 const peerQuestions = createToastManager();
 
-function AllowButton({ onAllow, disabled = false }: { onAllow: () => void; disabled?: boolean }) {
+function AllowButtons({ onAllow, disabled = false }: { onAllow: (trust: PeerTrust) => void; disabled?: boolean }) {
 	const [ready, setReady] = useState(false);
 	useEffect(() => {
 		const t = setTimeout(() => setReady(true), ALLOW_AFTER_MS);
 		return () => clearTimeout(t);
 	}, []);
 	return (
-		<Button size="sm" data-slot="peer-pairing-allow" disabled={!ready || disabled} onClick={onAllow}>
-			Allow
-		</Button>
+		<>
+			<Button size="sm" variant="outline" data-slot="peer-pairing-allow-sandbox" disabled={!ready || disabled} onClick={() => onAllow("untrusted")}>
+				Limited access
+			</Button>
+			<Button size="sm" data-slot="peer-pairing-allow" disabled={!ready || disabled} onClick={() => onAllow("owner")}>
+				Full access
+			</Button>
+		</>
 	);
 }
 
@@ -88,16 +93,16 @@ export function PeerPairingToast() {
 		}
 		for (const req of pending) {
 			if (shownIds.current.has(req.id)) continue;
-			const answer = async (allow: boolean, r: PeerLanRequest) => {
+			const answer = async (allow: boolean, r: PeerLanRequest, trust?: PeerTrust) => {
 				try {
-					const res = await api.peersAnswerNearby(r.id, allow);
+					const res = await api.peersAnswerNearby(r.id, allow, trust ? { trust } : undefined);
 					const tid = shownIds.current.get(r.id);
 					if (tid) {
 						peerQuestions.close(tid);
 						shownIds.current.delete(r.id);
 					}
 					await s.refreshPeers();
-					if (allow && res.peer) toast.add({ title: `Paired peer "${res.peer.name}"` });
+					if (allow && res.peer) toast.add({ title: `Paired ${res.peer.name}` });
 					else if (!allow && res.pausedUntil) toast.add({ title: "Network visibility paused for 10 minutes after 3 refusals." });
 				} catch (e) {
 					toast.add({ title: errText(e), type: "error" });
@@ -111,17 +116,17 @@ export function PeerPairingToast() {
 							<Link2Icon aria-hidden="true" className="mt-0.5 shrink-0 text-muted-foreground" />
 							<div className="flex min-w-0 flex-1 flex-col gap-1">
 								<ToastTitle className="wrap-anywhere">Pine {req.shortId} wants to pair</ToastTitle>
-								<ToastDescription>Allow only if the other Pine shows these four digits (joins sandboxed by default):</ToastDescription>
+								<ToastDescription>Confirm only if the other computer shows these four digits:</ToastDescription>
 							</div>
 						</div>
 						<p data-slot="peer-sas-code" className="text-center font-mono text-3xl font-semibold tracking-widest tabular-nums select-text">
 							{req.code}
 						</p>
-						<div className="flex justify-end gap-2">
+						<div className="flex flex-wrap justify-end gap-2">
 							<Button size="sm" variant="destructive" onClick={() => void answer(false, req)}>
 								Refuse
 							</Button>
-							<AllowButton key={req.id} onAllow={() => void answer(true, req)} />
+							<AllowButtons key={req.id} onAllow={(trust) => void answer(true, req, trust)} />
 						</div>
 					</>
 				),

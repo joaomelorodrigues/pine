@@ -29,11 +29,15 @@ import {
 	authenticateChannel,
 	catalogForPeer,
 	type CheckedIncomingDelegate,
+	type ControlHttpRequest,
+	type ControlHttpResponse,
+	type ControlInfoResponse,
 	decodeWireFiles,
 	DEFAULT_PEER_RATE_LIMIT,
 	type DelegateRequest,
 	type DelegateResponse,
 	encodeWireFiles,
+	enforceControlAccess,
 	enforceIncomingDelegate,
 	generatePeerIdentity,
 	identityFromPrivateKey,
@@ -128,6 +132,25 @@ export interface OutgoingLanPairing {
 	startedAt: number;
 }
 
+export interface ControlTarget {
+	base: string;
+	token: string;
+	home: string;
+	version?: string;
+}
+
+const ALLOWED_CONTROL_RES_HEADERS = new Set([
+	"content-type",
+	"content-disposition",
+	"accept-ranges",
+	"content-range",
+	"content-length",
+	"cache-control",
+	"x-content-type-options",
+]);
+const MAX_CONTROL_BODY_BYTES = 60 * 1024 * 1024;
+const MAX_SERVER_SSE_STREAMS = 16;
+
 interface ActiveLanWaiter {
 	req: PendingLanRequest;
 	resolve: (decision: { allow: boolean; peer?: PeerRecord }) => void;
@@ -181,6 +204,8 @@ export class PeerManager {
 	private host?: MeetHost;
 	private lan?: LanPeerDiscovery;
 	private executor?: IncomingDelegateExecutor;
+	private controlTarget?: ControlTarget;
+	private clientSseByChannel = new WeakMap<PeerChannel, Map<string, { onChunk: (data: string) => void; onEnd: () => void }>>();
 
 	constructor(opts: { cfg: PineConfig; bus: Bus; log: Logger; now?: () => number }) {
 		this.cfg = opts.cfg;
@@ -711,9 +736,16 @@ export class PeerManager {
 		return true;
 	}
 
-	/** Discover nearby Pine instances advertising `_pine-peer._tcp` on the local network. */
+	/** Discover nearby Pine instances advertising `_pine-peer._tcp` on the local network (cached + non-blocking refresh). */
 	nearby(): NearbyPeer[] {
 		return (this.lan?.listNearby() ?? []).filter((n) => !this.byPeerId.has(n.peerId));
+	}
+
+	/** Actively scan the local network for nearby Pine instances (burst mDNS query + short settle window). */
+	async scanNearby(waitMs = 800): Promise<NearbyPeer[]> {
+		if (!this.lan) return [];
+		const list = await this.lan.scan(waitMs);
+		return list.filter((n) => !this.byPeerId.has(n.peerId));
 	}
 
 	/**
@@ -932,9 +964,17 @@ export class PeerManager {
 		}
 	}
 
+	/** Wire the local loopback Control API target for owner-only peer window switching. */
+	setControlTarget(target: ControlTarget | undefined): void {
+		this.controlTarget = target;
+	}
+
 	private attachChannel(peer: PeerRecord, stream: Duplex, reader: import("./peer-protocol.ts").FrameReader): PeerChannel {
 		const existing = this.channels.get(peer.name);
 		if (existing && !existing.isClosed) existing.close();
+
+		const serverSse = new Map<string, AbortController>();
+		const clientSse = new Map<string, { onChunk: (data: string) => void; onEnd: () => void }>();
 
 		const channel = new PeerChannel(
 			stream,
@@ -961,12 +1001,144 @@ export class PeerManager {
 					};
 					return res;
 				}
+				if (method === "control.info") {
+					enforceControlAccess(current, "GET", "/health");
+					const info: ControlInfoResponse = {
+						home: this.controlTarget?.home ?? this.cfg.home,
+						...(this.controlTarget?.version ? { version: this.controlTarget.version } : {}),
+						peerId: this.identity.peerId,
+					};
+					return info;
+				}
+				if (method === "control.http") {
+					const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+					const checked = enforceControlAccess(current, p.method, p.path, p.headers);
+					const target = this.controlTarget;
+					if (!target) throw new PeerError("offline", "control API is not running on this peer");
+					let body: Buffer | undefined;
+					if (typeof p.bodyBase64 === "string" && p.bodyBase64.length > 0) {
+						if (p.bodyBase64.length > Math.ceil((MAX_CONTROL_BODY_BYTES * 4) / 3) + 16) {
+							throw new PeerError("bad_request", "control request body too large");
+						}
+						body = Buffer.from(p.bodyBase64, "base64");
+						if (body.length > MAX_CONTROL_BODY_BYTES) {
+							throw new PeerError("bad_request", "control request body too large");
+						}
+					}
+					const res = await fetch(target.base + checked.path, {
+						method: checked.method,
+						headers: { ...checked.headers, authorization: `Bearer ${target.token}` },
+						...(body && checked.method === "POST" ? { body: new Uint8Array(body) } : {}),
+						signal,
+					});
+					const outHeaders: Record<string, string> = {};
+					for (const [k, v] of res.headers.entries()) {
+						const lower = k.toLowerCase();
+						if (ALLOWED_CONTROL_RES_HEADERS.has(lower)) outHeaders[lower] = v;
+					}
+					const buf = checked.method === "HEAD" ? Buffer.alloc(0) : Buffer.from(await res.arrayBuffer());
+					if (checked.method === "HEAD") void res.body?.cancel().catch(() => {});
+					if (buf.length > MAX_CONTROL_BODY_BYTES) {
+						throw new PeerError("bad_request", "control response body too large");
+					}
+					const out: ControlHttpResponse = {
+						status: res.status,
+						headers: outHeaders,
+						bodyBase64: buf.toString("base64"),
+					};
+					return out;
+				}
+				if (method === "control.sse.open") {
+					const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+					const sid = typeof p.sid === "string" ? p.sid.trim() : "";
+					if (!sid || sid.length > 64) throw new PeerError("bad_request", "invalid stream id");
+					const reqPath = typeof p.path === "string" ? p.path : "";
+					if (!reqPath.startsWith("/events/stream")) {
+						throw new PeerError("forbidden", "SSE proxy only allows /events/stream");
+					}
+					const checked = enforceControlAccess(
+						current,
+						"GET",
+						reqPath,
+						typeof p.lastEventId === "string" ? { "last-event-id": p.lastEventId } : undefined,
+					);
+					const target = this.controlTarget;
+					if (!target) throw new PeerError("offline", "control API is not running on this peer");
+					if (serverSse.size >= MAX_SERVER_SSE_STREAMS && !serverSse.has(sid)) {
+						throw new PeerError("rate_limited", "too many open event streams");
+					}
+					serverSse.get(sid)?.abort();
+					const ac = new AbortController();
+					serverSse.set(sid, ac);
+					let res: Response;
+					try {
+						res = await fetch(target.base + checked.path, {
+							headers: { ...checked.headers, authorization: `Bearer ${target.token}` },
+							signal: ac.signal,
+						});
+					} catch (err) {
+						serverSse.delete(sid);
+						throw new PeerError("offline", `event stream failed (${errText(err)})`);
+					}
+					if (!res.ok || !res.body) {
+						void res.body?.cancel().catch(() => {});
+						serverSse.delete(sid);
+						throw new PeerError("internal", `event stream returned HTTP ${res.status}`);
+					}
+					const readerStream = res.body;
+					void (async () => {
+						const decoder = new TextDecoder();
+						try {
+							for await (const chunk of readerStream as AsyncIterable<Uint8Array>) {
+								if (ac.signal.aborted || channel.isClosed) break;
+								const text = decoder.decode(chunk, { stream: true });
+								if (text) channel.notify("control.sse.chunk", { sid, data: text });
+							}
+							const tail = decoder.decode();
+							if (tail && !ac.signal.aborted && !channel.isClosed) {
+								channel.notify("control.sse.chunk", { sid, data: tail });
+							}
+						} catch {
+							// Stream closed or aborted.
+						} finally {
+							if (serverSse.get(sid) === ac) serverSse.delete(sid);
+							if (!channel.isClosed) channel.notify("control.sse.end", { sid });
+						}
+					})();
+					return { ok: true, status: res.status };
+				}
+				if (method === "control.sse.close") {
+					enforceControlAccess(current, "POST", "/events/stream");
+					const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+					const sid = typeof p.sid === "string" ? p.sid.trim() : "";
+					const ac = serverSse.get(sid);
+					if (ac) {
+						serverSse.delete(sid);
+						ac.abort();
+					}
+					return { ok: true };
+				}
 				throw new PeerError("bad_request", `unknown peer RPC method "${method}"`);
 			},
 			(method, params) => {
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
+				if (method === "control.sse.chunk") {
+					const sid = typeof p?.sid === "string" ? p.sid : "";
+					const data = typeof p?.data === "string" ? p.data : "";
+					if (sid && data) clientSse.get(sid)?.onChunk(data);
+					return;
+				}
+				if (method === "control.sse.end") {
+					const sid = typeof p?.sid === "string" ? p.sid : "";
+					const sub = sid ? clientSse.get(sid) : undefined;
+					if (sub) {
+						clientSse.delete(sid);
+						sub.onEnd();
+					}
+					return;
+				}
 				if (method !== "catalog") return;
 				if (!this.peers.has(peer.name)) return;
-				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
 				if (Array.isArray(p?.agents)) {
 					this.catalogs.set(peer.name, sanitizeCatalog(p.agents));
 					this.emitChanged();
@@ -975,6 +1147,14 @@ export class PeerManager {
 				}
 			},
 		);
+
+		this.clientSseByChannel.set(channel, clientSse);
+		channel.onClose(() => {
+			for (const ac of serverSse.values()) ac.abort();
+			serverSse.clear();
+			for (const sub of clientSse.values()) sub.onEnd();
+			clientSse.clear();
+		});
 
 		if (this.peers.has(peer.name)) {
 			this.channels.set(peer.name, channel);
@@ -1058,6 +1238,74 @@ export class PeerManager {
 		const answer = typeof res?.answer === "string" ? res.answer : "";
 		const files = res?.files?.length ? (peer.files ? decodeWireFiles(res.files) : []) : [];
 		return { answer, files };
+	}
+
+	/** Fetch basic daemon metadata (`home`, `version`) from a peer that grants us owner trust. */
+	async proxyControlInfo(peerName: string, signal?: AbortSignal): Promise<ControlInfoResponse> {
+		const { channel } = await this.ensureChannel(peerName);
+		return await channel.call<ControlInfoResponse>("control.info", {}, signal);
+	}
+
+	/** Forward one owner Control API HTTP request to a peer over its authenticated PeerChannel. */
+	async proxyControlHttp(
+		peerName: string,
+		req: { method: "GET" | "POST" | "HEAD"; path: string; headers?: Record<string, string>; body?: Buffer },
+		signal?: AbortSignal,
+	): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
+		const { channel } = await this.ensureChannel(peerName);
+		const payload: ControlHttpRequest = {
+			method: req.method,
+			path: req.path,
+			...(req.headers && Object.keys(req.headers).length ? { headers: req.headers } : {}),
+			...(req.body && req.body.length ? { bodyBase64: req.body.toString("base64") } : {}),
+		};
+		const res = await channel.call<ControlHttpResponse>("control.http", payload, signal);
+		return {
+			status: typeof res?.status === "number" ? res.status : 502,
+			headers: res?.headers && typeof res.headers === "object" ? res.headers : {},
+			body: typeof res?.bodyBase64 === "string" && res.bodyBase64 ? Buffer.from(res.bodyBase64, "base64") : Buffer.alloc(0),
+		};
+	}
+
+	/** Open a remote `/events/stream` SSE subscription over a peer's authenticated PeerChannel. */
+	async proxyControlSse(
+		peerName: string,
+		reqPath: string,
+		lastEventId: string | undefined,
+		onChunk: (data: string) => void,
+		onEnd: () => void,
+		signal?: AbortSignal,
+	): Promise<void> {
+		const { channel } = await this.ensureChannel(peerName);
+		const map = this.clientSseByChannel.get(channel);
+		if (!map) throw new PeerError("offline", `peer "${peerName}" channel unavailable`);
+		const sid = crypto.randomBytes(12).toString("base64url");
+		let closed = false;
+		const finish = () => {
+			if (closed) return;
+			closed = true;
+			map.delete(sid);
+			onEnd();
+		};
+		map.set(sid, { onChunk, onEnd: finish });
+		const onAbort = () => {
+			if (closed) return;
+			map.delete(sid);
+			closed = true;
+			if (!channel.isClosed) {
+				void channel.call("control.sse.close", { sid }).catch(() => {});
+			}
+			onEnd();
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+		try {
+			await channel.call("control.sse.open", { sid, path: reqPath, ...(lastEventId ? { lastEventId } : {}) }, signal);
+		} catch (err) {
+			signal?.removeEventListener("abort", onAbort);
+			map.delete(sid);
+			closed = true;
+			throw err;
+		}
 	}
 
 	// ---- Caller-side direct peer chat storage (AgentPicker direct remote conversations) ----

@@ -602,7 +602,8 @@ export class LanPeerDiscovery {
 	private onChange?: () => void;
 	private bonjour?: Bonjour;
 	private published?: ReturnType<Bonjour["publish"]>;
-	private browser?: { stop: () => void };
+	private browser?: { stop: () => void; update?: () => void; expire?: () => void };
+	private browseRetry?: ReturnType<typeof setTimeout>;
 	private nonce = crypto.randomBytes(12).toString("base64url");
 	private found = new Map<string, NearbyPeer>();
 	private visible = false;
@@ -633,32 +634,57 @@ export class LanPeerDiscovery {
 		else this.unpublish();
 	}
 
+	private upsert(svc: any): void {
+		const txt = svc?.txt ?? {};
+		const id = typeof txt.id === "string" ? txt.id : "";
+		const service = typeof txt.service === "string" ? txt.service : "";
+		const nonce = typeof txt.nonce === "string" ? txt.nonce : "";
+		if (!id || id === this.peerId || !service || !nonce) return;
+		const prev = this.found.get(id);
+		const changed = !prev || prev.service !== service || prev.nonce !== nonce;
+		this.found.set(id, { peerId: id, shortId: id.slice(0, 8), service, nonce, seenAt: Date.now() });
+		if (changed) this.onChange?.();
+	}
+
+	private ensureBonjour(): Bonjour {
+		if (!this.bonjour) {
+			this.bonjour = new Bonjour({}, (err: unknown) => {
+				this.log.debug(`LAN peer mDNS error: ${errText(err)}`);
+			});
+		}
+		return this.bonjour;
+	}
+
 	startBrowse(): void {
 		if (this.browser) return;
 		try {
-			this.bonjour ??= new Bonjour({}, () => {});
-			const b = this.bonjour.find({ type: BONJOUR_PEER_TYPE, protocol: "tcp" }, (svc: any) => {
-				const txt = svc?.txt ?? {};
-				const id = typeof txt.id === "string" ? txt.id : "";
-				const service = typeof txt.service === "string" ? txt.service : "";
-				const nonce = typeof txt.nonce === "string" ? txt.nonce : "";
-				if (!id || id === this.peerId || !service || !nonce) return;
-				const prev = this.found.get(id);
-				const changed = !prev || prev.service !== service || prev.nonce !== nonce;
-				this.found.set(id, { peerId: id, shortId: id.slice(0, 8), service, nonce, seenAt: Date.now() });
-				if (changed) this.onChange?.();
-			});
+			const bonjour = this.ensureBonjour();
+			const b = bonjour.find({ type: BONJOUR_PEER_TYPE, protocol: "tcp" }, (svc: any) => this.upsert(svc));
+			b.on("txt-update", (svc: any) => this.upsert(svc));
 			b.on("down", (svc: any) => {
 				const id = typeof svc?.txt?.id === "string" ? svc.txt.id : "";
 				if (id && this.found.delete(id)) this.onChange?.();
 			});
 			this.browser = b;
+			// Send one follow-up PTR query shortly after start so Wi-Fi multicast drops on boot don't hide peers.
+			if (this.browseRetry) clearTimeout(this.browseRetry);
+			this.browseRetry = setTimeout(() => {
+				this.browseRetry = undefined;
+				try {
+					this.browser?.update?.();
+				} catch {}
+			}, 400);
+			this.browseRetry.unref?.();
 		} catch (err) {
 			this.log.debug(`LAN peer browse unavailable: ${errText(err)}`);
 		}
 	}
 
 	stopBrowse(): void {
+		if (this.browseRetry) {
+			clearTimeout(this.browseRetry);
+			this.browseRetry = undefined;
+		}
 		const had = this.found.size > 0;
 		try {
 			this.browser?.stop();
@@ -674,11 +700,55 @@ export class LanPeerDiscovery {
 
 	listNearby(): NearbyPeer[] {
 		if (!this.browser) this.startBrowse();
+		else {
+			try {
+				this.browser.update?.();
+			} catch {}
+		}
+		return this.peekNearby();
+	}
+
+	/**
+	 * Actively re-query `_pine-peer._tcp` over mDNS with a short two-burst probe so Wi-Fi
+	 * multicast packet loss does not hide reachable peers, and expire stale records first.
+	 */
+	async scan(waitMs = 800): Promise<NearbyPeer[]> {
+		const already = Boolean(this.browser);
+		if (!already) this.startBrowse();
+		const b = this.browser;
+		if (!b) return this.peekNearby();
+		try {
+			b.expire?.();
+			if (already) b.update?.();
+		} catch {}
+		const wait = Math.max(0, Math.min(3000, waitMs));
+		if (wait > 0) {
+			const secondAt = Math.min(350, Math.floor(wait / 2));
+			await new Promise<void>((resolve) => {
+				const t2 = secondAt > 0
+					? setTimeout(() => {
+							try {
+								this.browser?.update?.();
+							} catch {}
+						}, secondAt)
+					: undefined;
+				const tEnd = setTimeout(() => {
+					if (t2) clearTimeout(t2);
+					resolve();
+				}, wait);
+				t2?.unref?.();
+				tEnd.unref?.();
+			});
+		}
 		return this.peekNearby();
 	}
 
 	stop(): void {
 		this.visible = false;
+		if (this.browseRetry) {
+			clearTimeout(this.browseRetry);
+			this.browseRetry = undefined;
+		}
 		this.unpublish();
 		try {
 			this.browser?.stop();
@@ -693,15 +763,23 @@ export class LanPeerDiscovery {
 
 	private publish(): void {
 		try {
-			this.bonjour ??= new Bonjour({}, () => {});
+			const bonjour = this.ensureBonjour();
 			this.nonce = crypto.randomBytes(12).toString("base64url");
-			this.published = this.bonjour.publish({
+			const svc: any = bonjour.publish({
 				name: `Pine ${this.peerId.slice(0, 8)}`,
 				type: BONJOUR_PEER_TYPE,
 				port: 9,
 				protocol: "tcp",
+				disableIPv6: true,
 				txt: { v: "1", id: this.peerId, service: this.service, nonce: this.nonce },
 			});
+			// Set RFC 6762 cache-flush bit on unique records (SRV/TXT/A) so rotated nonces replace old cache entries cleanly.
+			if (svc && typeof svc.records === "function") {
+				const origRecords = svc.records.bind(svc);
+				svc.records = () =>
+					(origRecords() as Array<{ type?: string; flush?: boolean }>).map((r) => (r.type === "PTR" ? r : { ...r, flush: true }));
+			}
+			this.published = svc;
 		} catch (err) {
 			this.log.debug(`LAN peer publish unavailable: ${errText(err)}`);
 		}

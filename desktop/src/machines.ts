@@ -29,6 +29,19 @@ export const isLocalHome = (host: string | undefined): boolean => Boolean(host?.
 /** The home folder path of a `local:<path>` environment, or undefined for anything else. */
 export const localHomeOf = (host: string | undefined): string | undefined => (isLocalHome(host) ? host!.slice(LOCAL.length) : undefined);
 
+/** A paired computer reached directly over its P2P PeerChannel (`peer:<name>`), with zero SSH required. */
+export const PEER = "peer:";
+const PEER_HOST_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/** Whether an environment host is a paired P2P peer (`peer:<name>`). */
+export const isPeerHost = (host: string | undefined): boolean => Boolean(host?.startsWith(PEER) && PEER_HOST_NAME.test(host.slice(PEER.length)));
+
+/** The peer alias of a `peer:<name>` host, or undefined for anything else. */
+export const peerNameOf = (host: string | undefined): string | undefined => (isPeerHost(host) ? host!.slice(PEER.length) : undefined);
+
+/** Canonical switch host for a paired peer alias. */
+export const peerHostOf = (name: string): string => `${PEER}${name}`;
+
 /** Short display name for a `local:<path>` home folder: its last path segment (falling back to the path itself). */
 export function localHomeLabel(host: string): string {
 	const dir = localHomeOf(host) ?? host;
@@ -199,9 +212,9 @@ export function isDesktopBrowser(userAgent: string, touchPoints = 0): boolean {
 /** What a paired computer is called while no name is known for it: before the pairing, and where none was given. */
 export const YOUR_COMPUTER = "your computer";
 
-/** The name the owner sees for a machine: the one kept for it; else for a paired computer "your computer", for a local home its folder name, for user@host the host as written. Never a machine id. */
+/** The name the owner sees for a machine: the one kept for it; else for a paired computer "your computer", for a P2P peer its alias, for a local home its folder name, for user@host the host as written. Never a machine id. */
 export function machineName(host: string, names?: Record<string, string>): string {
-	return names?.[host] ?? (isPaired(host) ? YOUR_COMPUTER : isLocalHome(host) ? localHomeLabel(host) : host);
+	return names?.[host] ?? (isPaired(host) ? YOUR_COMPUTER : isPeerHost(host) ? peerNameOf(host)! : isLocalHome(host) ? localHomeLabel(host) : host);
 }
 
 /** Where the Pine app is downloaded, for a browser that is to pair with a computer that does not have it yet. */

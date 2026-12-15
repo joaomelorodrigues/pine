@@ -12,6 +12,7 @@ import { settleModel } from "./owner.ts";
 import { PeerManager } from "./peers.ts";
 import type { CompleteOptions } from "./router.ts";
 import { Router } from "./router.ts";
+import { pineVersion } from "./service.ts";
 import { SourceHost } from "./sources.ts";
 import { Approvals, audit, findTools, Redactor } from "./security.ts";
 import { Bus, compact, Kv, openDb, State, TaskStore } from "./store.ts";
@@ -258,6 +259,9 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	if (cfg.http && opts.http !== false) {
 		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, log: log.child("http"), token, notices, tidy: runTidy });
 		await http.start();
+		const loopbackHost = cfg.http.host === "0.0.0.0" || cfg.http.host === "::" ? "127.0.0.1" : cfg.http.host;
+		peers.setControlTarget({ base: `http://${loopbackHost}:${cfg.http.port}`, token, home: cfg.home, version: pineVersion() });
+		startup.defer(() => peers.setControlTarget(undefined));
 	}
 
 	// A home whose model cannot answer while another one can (a sign-in with `pine login`, or a new home with no model yet):
