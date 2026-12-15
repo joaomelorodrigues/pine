@@ -636,6 +636,8 @@ async function openPreviewUi(t: Target, opts: { width: number; height: number; s
 	try {
 		const { chromium } = await import("playwright-core");
 		// Headless Chrome for Testing with mock keychain so macOS never prompts or steals window focus.
+		// Match --force-device-scale-factor to deviceScaleFactor so headless Chromium does not divide
+		// opaque/cross-origin OOPIF iframe viewports (e.g. <iframe sandbox="allow-scripts">) by DPR.
 		browser = await chromium.launch({
 			channel: "chromium",
 			headless: true,
@@ -747,6 +749,8 @@ async function openElectronUi(t: Target, opts: { width: number; height: number; 
 		};
 		delete env.ELECTRON_RUN_AS_NODE;
 
+		// Match --force-device-scale-factor to deviceScaleFactor so headless Chromium does not divide
+		// opaque/cross-origin OOPIF iframe viewports (e.g. <iframe sandbox="allow-scripts">) by DPR.
 		electronChild = spawn(
 			electronBin,
 			[
@@ -755,6 +759,7 @@ async function openElectronUi(t: Target, opts: { width: number; height: number; 
 				"--use-mock-keychain",
 				"--password-store=basic",
 				"--no-first-run",
+				...(opts.scale !== 1 ? [`--force-device-scale-factor=${opts.scale}`] : []),
 			],
 			{
 				cwd: desktopDir,
