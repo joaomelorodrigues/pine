@@ -21,3 +21,11 @@ to opt a reel out of release notes. Remove this section for non-visual PRs.
 
 - **Door:** <!-- Two-way (easy to revert) or One-way (hard to reverse, e.g. schema/data/protocol change) -->
 - **Blast Radius:** <!-- Low / Medium / High — one line on scope and potential impact -->
+
+## Branch size
+
+<!--
+Replace this section with the output of `/branchstat --md` (or run
+`bash .agents/skills/branchstat/branchstat.sh --md` after restoring pinned skills with
+`npx --yes skills install --frozen-lockfile -a universal -a claude-code`).
+-->

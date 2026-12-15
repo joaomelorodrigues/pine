@@ -41,7 +41,9 @@ Thumbs.db
 !desktop/.claude/skills/
 
 # Pinned external skills restored on demand from skills-lock.json (`npx skills install`)
+/.agents/skills/branchstat
 /.agents/skills/device-reel
+/.claude/skills/branchstat
 /.claude/skills/device-reel
 /.agents/skills/ui-mockup
 /.claude/skills/ui-mockup
