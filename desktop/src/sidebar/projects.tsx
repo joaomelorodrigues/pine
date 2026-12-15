@@ -119,7 +119,7 @@ export function ProjectLine({ project, sectionKey, agent, children }: { project:
 						<span className="flex min-w-0 flex-1 items-center gap-2">
 							<span data-slot="project-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground", git?.branch ? "flex-1" : "flex-initial")}>{name}</span>
 							{git?.branch ? (
-								<FolderGitChip git={git} />
+								<FolderGitChip git={git} onOpenPr={(url) => void bridge.open(url)} />
 							) : within ? (
 								<span className="min-w-0 flex-1 truncate text-xs text-sidebar-section/70">{within}</span>
 							) : null}

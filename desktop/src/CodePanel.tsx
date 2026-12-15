@@ -26,7 +26,7 @@ import { BoardTab } from "./Board.tsx";
 import { bridge } from "./bridge.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
 import { changeRanges, changesRange, type ChangesRange, type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
-import { ciDotTone, ciLabel, ciTextTone, prTone } from "./sidebar/git.tsx";
+import { ciDotTone, ciLabel, ciTextTone, prTone, safeGitHubPrUrl } from "./sidebar/git.tsx";
 import { clock, errText, oneLine, plural, short, size, tilde } from "./text.ts";
 import { ConfirmButton, ConfirmDialog } from "@/components/confirm-dialog";
 import { CODE_LINES, LISTBOX, onPick, rowClass, TREE_ITEM } from "./lists.tsx";
@@ -235,15 +235,6 @@ function prIcon(state: GitPrBrief["state"]) {
 	if (state === "draft") return GitPullRequestDraftIcon;
 	if (state === "closed") return GitPullRequestClosedIcon;
 	return GitPullRequestIcon;
-}
-
-function safeGitHubPrUrl(url: string | undefined): string | undefined {
-	if (!url || !url.startsWith("https://github.com/") || /\s/.test(url)) return undefined;
-	try {
-		return new URL(url).origin === "https://github.com" ? url : undefined;
-	} catch {
-		return undefined;
-	}
 }
 
 interface StackEntry {

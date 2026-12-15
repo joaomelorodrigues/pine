@@ -1,4 +1,5 @@
 import { GitBranchIcon } from "lucide-react";
+import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "cn";
 import type { GitBrief, GitPrBrief } from "../api.ts";
@@ -17,6 +18,51 @@ const SHOW_PAIR = "hidden @[160px]/details:inline-flex";
 const SHOW_STACK = "hidden @[160px]/details:inline";
 const SHOW_SYNC_LATE_ROW = "hidden @[212px]/details:inline-flex";
 const SHOW_DIFF_LATE = "hidden @[312px]/details:inline-flex";
+
+/** Accept only plain `https://github.com/...` PR links before handing them to the OS browser. */
+export function safeGitHubPrUrl(url: string | undefined): string | undefined {
+	if (!url || !url.startsWith("https://github.com/") || /\s/.test(url)) return undefined;
+	try {
+		return new URL(url).origin === "https://github.com" ? url : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+const CLICKABLE_BADGE = "cursor-pointer hover:border-border hover:bg-accent";
+
+function badgeAction(
+	role: "link" | "button",
+	action: "git-pr" | "git-changes",
+	label: string,
+	onActivate: () => void,
+	showTitle: boolean,
+) {
+	return {
+		role,
+		tabIndex: 0,
+		"data-action": action,
+		"aria-label": label,
+		title: showTitle ? label : undefined,
+		onPointerDown: (e: PointerEvent) => {
+			if (e.button === 0) e.stopPropagation();
+		},
+		onMouseDown: (e: MouseEvent) => {
+			if (e.button === 0) e.stopPropagation();
+		},
+		onClick: (e: MouseEvent) => {
+			e.preventDefault();
+			e.stopPropagation();
+			onActivate();
+		},
+		onKeyDown: (e: KeyboardEvent) => {
+			if (e.key !== "Enter" && (role !== "button" || e.key !== " ")) return;
+			e.preventDefault();
+			e.stopPropagation();
+			onActivate();
+		},
+	};
+}
 
 /** Semantic text color token for a pull request's state. */
 export function prTone(state: GitPrBrief["state"]): string {
@@ -95,7 +141,7 @@ export function gitTitle(git: GitBrief, kind: "folder" | "worktree"): string {
  *   hiding completely below `@[240px]/row` when the folder is clean with no sync so no orphan branch icon remains.
  * Right-aligned on the exact same vertical rail as worktree `GitCounts`.
  */
-export function FolderGitChip({ git, className }: { git: GitBrief; className?: string }) {
+export function FolderGitChip({ git, className, onOpenPr, showTitle = true }: { git: GitBrief; className?: string; onOpenPr?: (url: string) => void; showTitle?: boolean }) {
 	if (!git.branch) return null;
 	const hasPr = Boolean(git.pr);
 	const prActive = git.pr?.state === "open" || git.pr?.state === "draft";
@@ -103,12 +149,16 @@ export function FolderGitChip({ git, className }: { git: GitBrief; className?: s
 	const ciTone = ciDotTone(git.pr?.ci);
 	const collapsedSyncTone = !git.dirty && !ciTone && hasSync ? (git.behind > 0 ? "bg-warn" : "bg-add") : undefined;
 	if (hasPr && git.pr) {
+		const prUrl = onOpenPr ? safeGitHubPrUrl(git.pr.url) : undefined;
+		const action = prUrl ? badgeAction("link", "git-pr", `Open PR #${git.pr.number} on GitHub`, () => onOpenPr!(prUrl), showTitle) : undefined;
 		return (
 			<Badge
 				variant="secondary"
 				data-slot="project-branch"
+				{...action}
 				className={cn(
 					"shrink-0 justify-start @[340px]/row:min-w-0 @[340px]/row:max-w-[65%] @[340px]/row:shrink",
+					action && CLICKABLE_BADGE,
 					className,
 				)}
 			>
@@ -162,7 +212,19 @@ export function FolderGitChip({ git, className }: { git: GitBrief; className?: s
 }
 
 /** Match the folder chip. Keep CI or dirty state when the full PR or diff would crowd out the title. */
-export function GitCounts({ git, className }: { git: GitBrief; className?: string }) {
+export function GitCounts({
+	git,
+	className,
+	onOpenPr,
+	onOpenChanges,
+	showTitle = true,
+}: {
+	git: GitBrief;
+	className?: string;
+	onOpenPr?: (url: string) => void;
+	onOpenChanges?: () => void;
+	showTitle?: boolean;
+}) {
 	if (git.gone) return null;
 	// A merged PR (`#number` in text-merged) replaces the standalone merged badge so both never show together.
 	if (git.merged && !git.dirty && !git.pr && !git.stack) {
@@ -181,6 +243,12 @@ export function GitCounts({ git, className }: { git: GitBrief; className?: strin
 	const hasRemote = Boolean(git.pr || git.stack);
 	const showMerged = Boolean(git.merged && !git.dirty && git.pr?.state !== "merged");
 	if (!hasSync && !git.dirty && !hasDiff && !hasRemote && !showMerged) return null;
+	const prUrl = git.pr && onOpenPr ? safeGitHubPrUrl(git.pr.url) : undefined;
+	const action = prUrl
+		? badgeAction("link", "git-pr", `Open PR #${git.pr!.number} on GitHub`, () => onOpenPr!(prUrl), showTitle)
+		: onOpenChanges && (hasDiff || git.dirty > 0)
+			? badgeAction("button", "git-changes", "Open Changes", onOpenChanges, showTitle)
+			: undefined;
 	const ciTone = ciDotTone(git.pr?.ci);
 	const showDirty = git.dirty > 0 && (!hasPr || !ciTone);
 	// Two sync counts can fill 104px even after abbreviation. A lone, small count fits much earlier.
@@ -190,7 +258,7 @@ export function GitCounts({ git, className }: { git: GitBrief; className?: strin
 	const rowShow = showDirty || ciTone ? SHOW_ROW_GIT : hasPr ? SHOW_PR : hasSync && !both ? single : SHOW_PAIR;
 	const syncShow = cn(sync, hasDiff && !hasRemote && "@[160px]/details:hidden");
 	return (
-		<Badge variant="secondary" data-slot="row-git" className={cn(rowShow, "shrink-0 justify-start font-mono tabular-nums", className)}>
+		<Badge variant="secondary" data-slot="row-git" {...action} className={cn(rowShow, "shrink-0 justify-start font-mono tabular-nums", action && CLICKABLE_BADGE, className)}>
 			{showMerged ? <span className="text-merged">merged</span> : null}
 			{hasSync ? (
 				<span data-slot="git-sync" className={cn(syncShow, "items-center gap-1")}>
