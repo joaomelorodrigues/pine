@@ -210,13 +210,13 @@ export function selectionItems(loaded?: LoadedWorktree[] | null): MenuEntry[] {
 		{ id: "branch", label: "Branch", enabled: false },
 		...worktreeEntry,
 		...(shareable.length ? [{ id: "reference-here", label: `Reference ${shareable.length} Here` }] : []),
-		{ id: "pin", label: allPinned ? `Unpin ${n} Conversations` : `Pin ${n} Conversations` },
 		{ id: "rename", label: "Rename…", enabled: false },
 		{ id: "zone", label: `Move ${n} to Zone`, items: zoneEntries(sameZone, allPinned, allArchived) },
 		// Handed to another agent: every agent but the one all of them are with.
 		otherAgents(agent).length && entries.some((e) => !e.c.session.endsWith("~u")) ? { id: "to-agent", label: `Move ${n} to Agent`, items: otherAgents(agent) } : { id: "to-agent", label: `Move ${n} to Agent`, enabled: false },
 		{ id: "clear", label: "Clear Selection" },
 		{ id: "sep", label: "", separator: true },
+		{ id: "pin", label: allPinned ? `Unpin ${n} Conversations` : `Pin ${n} Conversations`, warn: !allPinned },
 		{ id: "archive", label: allArchived ? `Unarchive ${n} Conversations` : `Archive ${n} Conversations`, positive: !allArchived },
 		{ id: "remove", label: `Remove ${n} Conversations…`, danger: true },
 	];
@@ -275,10 +275,10 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		return [
 			{ id: "open", label: "Open" },
 			{ id: "sep-manage", label: "", separator: true },
-			{ id: "pin", label: c.pinned ? "Unpin" : "Pin" },
 			{ id: "zone", label: "Move to Zone", items: zoneEntries(zoneId, c.pinned, archived) },
 			...(store.selectable(c.session) ? [{ id: "select", label: "Select" }] : []),
 			{ id: "sep", label: "", separator: true },
+			{ id: "pin", label: c.pinned ? "Unpin" : "Pin", warn: !c.pinned },
 			{ id: "archive", label: archived ? "Unarchive" : "Archive", positive: !archived },
 			{ id: "remove", label: "Remove…", danger: true },
 		];
@@ -308,12 +308,12 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		...(canShare ? [{ id: "share", label: "Share…" }] : []),
 		...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
 		...(hasCopySection ? [{ id: "sep-manage", label: "", separator: true }] : []),
-		{ id: "pin", label: c.pinned ? "Unpin" : "Pin" },
 		{ id: "rename", label: "Rename…" },
 		...(agent ? [{ id: "zone", label: "Move to Zone", items: zoneEntries(zoneId, c.pinned, archived) }] : []),
 		...(agent && !c.session.endsWith("~u") && otherAgents(agent).length ? [{ id: "to-agent", label: "Move to Agent", items: otherAgents(agent) }] : []),
 		...(store.selectable(c.session) ? [{ id: "select", label: "Select" }] : []),
 		{ id: "sep", label: "", separator: true },
+		{ id: "pin", label: c.pinned ? "Unpin" : "Pin", warn: !c.pinned },
 		...(agent ? [{ id: "archive", label: archived ? "Unarchive" : "Archive", positive: !archived }] : []),
 		{ id: "remove", label: "Remove…", danger: true },
 	];

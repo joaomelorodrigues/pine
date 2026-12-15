@@ -13,7 +13,6 @@ export const Conversation: Story = {
 		items: [
 			{ id: "open", label: "Open" },
 			{ id: "branch", label: "Branch" },
-			{ id: "pin", label: "Pin" },
 			{ id: "rename", label: "Rename…" },
 			{
 				id: "zone",
@@ -29,6 +28,7 @@ export const Conversation: Story = {
 				],
 			},
 			{ id: "sep", label: "", separator: true },
+			{ id: "pin", label: "Pin", warn: true },
 			{ id: "archive", label: "Archive", positive: true },
 			{ id: "remove", label: "Remove…", danger: true },
 		],
