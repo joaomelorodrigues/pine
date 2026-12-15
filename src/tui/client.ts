@@ -249,7 +249,7 @@ export class Client {
 	/** What the last message changed in the conversation's folder, and one file's difference over it. */
 	turn = (agent: string, session: string) => this.get<TurnView>(`/agents/${agent}/view/turn?session=${encodeURIComponent(session)}`);
 	turnDiff = (agent: string, session: string, file: string) => this.get<{ diff: string; truncated: boolean }>(`/agents/${agent}/view/turndiff?session=${encodeURIComponent(session)}&path=${encodeURIComponent(file)}`);
-	output = (task: number) => this.get<{ task: Task; entries: TranscriptEntry[] }>(`/tasks/${task}/transcript?full=1`);
+	output = (task: number) => this.get<{ task: Task; entries: TranscriptEntry[]; model?: string; thinking?: string }>(`/tasks/${task}/transcript?full=1`);
 	/** What pine has to tell or ask at a start (src/notices.ts). An older pine has no such call. */
 	notices = () => this.get<{ notices: Array<{ id: string; kind: "needed" | "offer" | "news"; title: string; text: string; action?: { do: string }; terminal?: string; here?: boolean }> }>("/notices");
 	answerNotice = (id: string, answer: "later" | "seen") => this.post<{ notices: unknown[] }>(`/notices/${encodeURIComponent(id)}`, { answer });
@@ -260,7 +260,7 @@ export class Client {
 	/** Files of a conversation's folder whose path fits what was typed. */
 	find = (agent: string, session: string, q: string) => this.get<{ files: string[] }>(`/agents/${agent}/view/find?session=${encodeURIComponent(session)}&q=${encodeURIComponent(q)}`);
 	ask = (agent: string, prompt: string, session: string) => this.post<TaskResult>(`/agents/${agent}/prompt`, { prompt, session });
-	transcript = (task: number) => this.get<{ task: Task; entries: TranscriptEntry[] }>(`/tasks/${task}/transcript`);
+	transcript = (task: number) => this.get<{ task: Task; entries: TranscriptEntry[]; model?: string; thinking?: string }>(`/tasks/${task}/transcript`);
 	cancel = (task: number) => this.post<{ cancelled: boolean }>(`/tasks/${task}/cancel`);
 	reset = (agent: string, session: string) => this.post<{ reset: boolean }>(`/agents/${agent}/reset`, { session });
 	untaint = (agent: string, session: string) => this.post<{ untainted: boolean }>(`/agents/${agent}/untaint`, { session });

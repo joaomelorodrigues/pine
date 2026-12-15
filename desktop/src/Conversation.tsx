@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -180,6 +180,8 @@ function Child({ part }: { part: Extract<Part, { p: "child" }> }) {
 	const running = part.status === "run";
 	useTick(1000, running && Boolean(part.startedAt));
 	const title = `↳ ${part.agent} · ${childKind(part.kind)} #${part.task}${part.label ? `: ${part.label}` : ""}`;
+	const spec = [part.model, part.thinking ? `reasoning ${part.thinking}` : ""].filter(Boolean).join(" · ");
+	const tip = [title, spec].filter(Boolean).join("\n");
 	const meta = running
 		? [
 				"running",
@@ -196,7 +198,7 @@ function Child({ part }: { part: Extract<Part, { p: "child" }> }) {
 				<TraceIcon>
 					<StatusIcon status={part.status} />
 				</TraceIcon>
-				<TraceTitle className={STEPPED} title={title}>
+				<TraceTitle className={STEPPED} title={tip}>
 					{title}
 					<span className="sr-only"> (opens in a new tab)</span>
 				</TraceTitle>
@@ -1578,6 +1580,61 @@ export function StatusLine({ tab }: { tab: Tab }) {
 	return line(<Pulse className="size-1.5" />, parts.join(" · "), tab.dockFolded && approval ? <Button variant="outline" size="xs" data-action="open" onClick={() => store.ask(approval.req.id)}>Show</Button> : null, waiting.length > 0, waiting.length ? "waiting" : tab.thinking ? "thinking" : "working");
 }
 
+/** Read-only model and reasoning fact in a task tab footer, matching `ModelEffortPicker` without button affordance. */
+function TaskModelFact({ model, thinking }: { model?: string; thinking?: string }) {
+	const shortModel = model?.split("/").pop();
+	const tip = [model ? `Model: ${model}` : "", thinking ? `Reasoning: ${thinking}` : ""].filter(Boolean).join(" · ");
+	const aria = [model ? `Model: ${model}` : "", thinking ? `reasoning: ${thinking}` : ""].filter(Boolean).join(", ");
+	return (
+		<HoverTooltip>
+			<TooltipTrigger
+				render={
+					<span
+						tabIndex={0}
+						data-slot="task-model"
+						data-value={model ?? ""}
+						data-reasoning={thinking ?? ""}
+						aria-label={aria}
+						className="inline-flex h-6 min-w-0 max-w-56 items-center gap-1 rounded-[min(var(--radius-md),10px)] px-1.5 text-xs text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+					/>
+				}
+			>
+				<CpuIcon className="size-3 shrink-0" />
+				{shortModel ? <span className="min-w-0 truncate font-medium text-foreground">{shortModel}</span> : null}
+				{thinking ? <span className="shrink-0">{thinking}</span> : null}
+			</TooltipTrigger>
+			<TooltipContent side="top">{tip}</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+/** Bottom bar of a read-only task tab: live status, read-only note, model + reasoning, and Stop while active. */
+export function TaskFooter({ tab }: { tab: Tab }) {
+	const model = tab.model;
+	const thinking = tab.reasoning;
+	const active = tab.busy || tab.isQueued;
+	const hasRight = Boolean(model || thinking || active);
+	return (
+		<div className="flex flex-col gap-1">
+			<StatusLine tab={tab} />
+			<div data-slot="task-footer" className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+				<span className="min-w-44 flex-1 text-muted-foreground">This tab shows the work of one task and is read-only.</span>
+				{hasRight ? (
+					<div className="ml-auto flex min-w-0 max-w-full items-center gap-2">
+						{model || thinking ? <TaskModelFact model={model} thinking={thinking} /> : null}
+						{active ? (
+							<Button variant="destructive" size="xs" onClick={() => void store.stop(tab)}>
+								<SquareIcon data-icon="inline-start" />
+								Stop this task
+							</Button>
+						) : null}
+					</div>
+				) : null}
+			</div>
+		</div>
+	);
+}
+
 /** Whose usage windows a quota is, in the words the owner knows the subscription by. */
 const PLANS: Record<string, string> = { anthropic: "Claude", "openai-codex": "ChatGPT" };
 
@@ -2363,13 +2420,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 							<StatusLine tab={tab} />
 							<Composer tab={tab} host={slot} />
 						</div>
-					) : tab.busy || tab.isQueued ? (
-						<div className="flex flex-col gap-1">
-							<StatusLine tab={tab} />
-							<div className="flex items-center gap-2"><span className="min-w-0 flex-1 text-muted-foreground">This tab shows the work of one task and is read-only.</span><Button variant="destructive" size="xs" onClick={() => void store.stop(tab)}><SquareIcon data-icon="inline-start" />Stop this task</Button></div>
-						</div>
 					) : (
-						<StatusLine tab={tab} />
+						<TaskFooter tab={tab} />
 					)}
 				</ScrollContent>
 			</ScrollArea>

@@ -29,6 +29,8 @@ export interface Job {
 	parent?: number;
 	depth: number;
 	label: string;
+	model?: string;
+	thinking?: string;
 	from: From;
 	doing: Doing;
 	/** The tool it is in, while it is in one. */
@@ -436,7 +438,7 @@ export class World {
 	 * Recent tasks, as `/tasks` lists them, newest first: the work that was there before the view
 	 * opened. What the live events already said about a task is kept.
 	 */
-	seed(tasks: Array<{ id: number; agent: string; session: string; kind: string; prompt: string; status: string; created: number; started?: number; finished?: number; parent?: number; depth: number; error?: string; event?: number; meta: { label?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; root?: number; stats?: { tools: string[] }; asked?: Array<{ when?: number }>; steered?: number } }>): void {
+	seed(tasks: Array<{ id: number; agent: string; session: string; kind: string; prompt: string; status: string; created: number; started?: number; finished?: number; parent?: number; depth: number; error?: string; event?: number; meta: { label?: string; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; chain?: string[]; from?: { agent: string; session: string; label?: string }; root?: number; stats?: { tools: string[] }; asked?: Array<{ when?: number }>; steered?: number } }>): void {
 		for (const t of [...tasks].sort((a, b) => a.id - b.id)) {
 			if (this.jobs.has(t.id) || t.status === "pending") continue;
 			const parent = t.parent !== undefined ? this.jobs.get(t.parent) : undefined;
@@ -451,6 +453,8 @@ export class World {
 				parent: t.parent,
 				depth: t.depth,
 				label: label(t.meta.label || t.prompt.replace(/^\[(?:task from agent|message from [^\]]+) [^\]]*\]\s*/, "")),
+				model: t.meta.used?.model ?? t.meta.model,
+				thinking: t.meta.used?.thinking ?? t.meta.thinking,
 				from: this.fromOf(t.kind, t.agent, t.prompt, t.parent, t.event, t.depth, t.meta.chain, t.meta.from),
 				doing,
 				waitingOn: [],
@@ -624,6 +628,8 @@ export class World {
 				parent: p.parent,
 				depth: p.depth ?? 0,
 				label: label(p.label || String(p.prompt ?? "").replace(/^\[(task from agent|answer to task)[^\]]*\]\s*/, "")),
+				model: typeof p.model === "string" ? p.model : undefined,
+				thinking: typeof p.thinking === "string" ? p.thinking : undefined,
 				from,
 				doing: "thinking",
 				waitingOn: [],

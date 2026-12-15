@@ -863,6 +863,12 @@ function JobDetail({ j, now, pick }: { j: Job; now: number; pick: (s: Sel) => vo
 				{j.ask ? <><dt className="text-muted-foreground">Question for you</dt><dd className="flex flex-wrap items-start gap-2"><span className="min-w-0 flex-1 basis-32">{j.ask.summary}</span><Button size="xs" onClick={() => store.ask(j.ask!.id)}>Answer</Button></dd></> : null}
 				<dt className="text-muted-foreground">Mode</dt>
 				<dd>{mode ?? own ?? "?"}{mode && own && mode !== own && stricter(mode, own) ? ` (limited: ${j.agent} works in ${own} by default)` : ""}</dd>
+				{j.model || j.thinking ? (
+					<>
+						<dt className="text-muted-foreground">Model</dt>
+						<dd className="wrap-anywhere">{[j.model, j.thinking ? `reasoning ${j.thinking}` : ""].filter(Boolean).join(" · ")}</dd>
+					</>
+				) : null}
 				{outside ? <><dt className="text-muted-foreground">Outside content</dt><dd className="text-warn">{outside}: the agent asks before sending anything out</dd></> : null}
 				<dt className="text-muted-foreground">Time</dt>
 				<dd className="tabular-nums">{ago(end - j.started)}{j.tools ? ` · ${j.tools} tool call${j.tools === 1 ? "" : "s"}` : ""}</dd>

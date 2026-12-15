@@ -389,7 +389,8 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout }: { sub: Activ
 	const other = sub.agent !== sub.origin.agent;
 	const label = sub.label || `${childKind(sub.kind)} #${sub.task}`;
 	const title = other ? `${sub.agent} · ${label}` : label;
-	const tip = `${sub.agent} · ${childKind(sub.kind)} #${sub.task}${sub.label ? `: ${sub.label}` : ""}`;
+	const spec = [sub.model, sub.thinking ? `reasoning ${sub.thinking}` : ""].filter(Boolean).join(" · ");
+	const tip = [`${sub.agent} · ${childKind(sub.kind)} #${sub.task}${sub.label ? `: ${sub.label}` : ""}`, spec].filter(Boolean).join("\n");
 	return (
 		<SidebarMenuItem role="none" className={nest(depth, effectiveLayout, last, true, wide)} data-subtask={sub.task} data-origin-agent={sub.origin.agent} data-origin-session={sub.origin.session}>
 			<SidebarMenuButton

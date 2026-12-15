@@ -63,6 +63,8 @@ export interface ActiveSubtask {
 	agent: string;
 	kind: string;
 	label: string;
+	model?: string;
+	thinking?: string;
 	started: number;
 	origin: { agent: string; session: string };
 }
@@ -181,7 +183,7 @@ export type Part =
 	| { p: "tool"; key: string; tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; preview?: string; depth: number }
 	| { p: "thought"; text: string; done: boolean; ms?: number; speed?: string; startedAt: number }
 	| { p: "words"; text: string }
-	| { p: "child"; task: number; agent: string; kind: string; label: string; status: "run" | "done" | "failed" | "cancelled"; how?: string; depth: number; startedAt?: number; tools?: number; failed?: number };
+	| { p: "child"; task: number; agent: string; kind: string; label: string; model?: string; thinking?: string; status: "run" | "done" | "failed" | "cancelled"; how?: string; depth: number; startedAt?: number; tools?: number; failed?: number };
 
 interface Base {
 	id: number;
@@ -6658,8 +6660,11 @@ export class Store extends Model {
 		// The tab is in front at once, unfilled (its conversation draws a skeleton), and goes if the task cannot be read.
 		// Its agent is filled from what the tab was opened from, so that its label is not " #42" meanwhile.
 		const from = this.active;
-		const tab = new Tab("task", from?.agent ?? "", "");
+		const sub = this.subtasks.get(id);
+		const tab = new Tab("task", sub?.agent ?? from?.agent ?? "", "");
 		tab.task = id;
+		if (sub?.model) tab.model = sub.model;
+		if (sub?.thinking) tab.reasoning = sub.thinking;
 		this.tabs.push(tab);
 		this.activate(tab);
 		const data = await this.attempt(() => api.transcript(id));
@@ -6677,12 +6682,17 @@ export class Store extends Model {
 		tab.agent = task.agent;
 		tab.session = task.session;
 		tab.parent = task.parent;
+		const model = data.model ?? task.meta.used?.model ?? task.meta.model;
+		const thinking = data.thinking ?? task.meta.used?.thinking ?? task.meta.thinking;
+		if (model) tab.model = model;
+		if (thinking) tab.reasoning = thinking;
 		// What it follows live starts once the transcript is in: an event during the fetch is in the transcript already.
 		tab.baseDepth = task.depth;
 		tab.roots.add(id);
 		const who = task.kind === "subagent" ? `sub-agent of ${task.agent}` : task.kind === "delegate" ? `${task.agent}, on a task from ${task.meta.chain?.at(-1) ?? "another agent"}` : task.kind === "thread" ? `${task.agent} (${task.session}), ${threadFrom(task.meta.from, task.agent)}` : task.agent;
 		const live = task.status === "running" || task.status === "pending";
-		tab.note(`${who} · task #${id}${task.parent !== undefined ? ` · started by task #${task.parent}` : ""} · ${task.status}`, "muted", { lines: [{ text: "This tab shows the task's work and is read-only." }] });
+		const spec = [model, thinking ? `reasoning ${thinking}` : ""].filter(Boolean).join(" · ");
+		tab.note(`${who} · task #${id}${task.parent !== undefined ? ` · started by task #${task.parent}` : ""} · ${task.status}`, "muted", { lines: [...(spec ? [{ text: spec }] : []), { text: "This tab shows the task's work and is read-only." }] });
 		if (entries.length) for (const entry of entries) tab.add({ t: "entry", entry });
 		else {
 			tab.add({ t: "user", text: task.prompt, from: "task" });
@@ -8109,6 +8119,8 @@ export class Store extends Model {
 							agent: r.agent,
 							kind: r.kind,
 							label: short(oneLine(r.label ?? prev?.label ?? ""), 60) || `${childKind(r.kind)} #${r.task}`,
+							model: r.model ?? prev?.model,
+							thinking: r.thinking ?? prev?.thinking,
 							started: typeof r.started === "number" ? r.started : (prev?.started ?? Date.now()),
 							origin: { agent: r.origin.agent, session: r.origin.session },
 						});
@@ -10843,6 +10855,8 @@ export class Store extends Model {
 					agent: String(p.agent ?? ""),
 					kind: String(p.kind),
 					label: short(oneLine(String(p.label ?? p.prompt ?? "")), 60) || `${childKind(String(p.kind))} #${p.task}`,
+					model: typeof p.model === "string" ? p.model : undefined,
+					thinking: typeof p.thinking === "string" ? p.thinking : undefined,
 					started: typeof p.started === "number" ? p.started : e.ts || Date.now(),
 					origin: { agent: p.origin.agent, session: p.origin.session },
 				});
@@ -11399,6 +11413,10 @@ export class Store extends Model {
 				if (depth <= 0) {
 					tab.running.add(p.task);
 					tab.startedAt = at;
+					if (tab.kind === "task") {
+						if (typeof p.model === "string") tab.model = p.model;
+						if (typeof p.thinking === "string") tab.reasoning = p.thinking;
+					}
 					if (tab.suggestedReply !== undefined) {
 						tab.suggestedReply = undefined;
 						tab.touch();
@@ -11416,6 +11434,8 @@ export class Store extends Model {
 					agent: p.agent,
 					kind: p.kind,
 					label: short(oneLine(String(p.label ?? p.prompt ?? "")), 120),
+					model: typeof p.model === "string" ? p.model : undefined,
+					thinking: typeof p.thinking === "string" ? p.thinking : undefined,
 					status: "run",
 					depth,
 					startedAt: at,

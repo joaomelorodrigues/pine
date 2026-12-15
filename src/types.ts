@@ -98,6 +98,8 @@ export interface TaskMeta {
 	/** A sub-agent that does not run on its agent's model or at its reasoning level: what the conversation that started it chose. */
 	model?: string;
 	thinking?: string;
+	/** The resolved model ("provider/id") and reasoning level this task actually ran with, recorded when it starts. */
+	used?: { model?: string; thinking?: string };
 	/** Who sent a thread-to-thread message (`kind: "thread"`), so the target tab shows where it came from. */
 	from?: { agent: string; session: string; label?: string };
 	/** Name of the remote peer when this task arrived via Pine-to-Pine `delegate`. */

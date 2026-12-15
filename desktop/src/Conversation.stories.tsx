@@ -5,7 +5,7 @@ import { MessageScrollArea, MessageScrollContent, MessageScrollViewport } from "
 import { MessageScrollerButton, MessageScrollerItem, MessageScrollerProvider } from "@/components/ui/message-scroller";
 import type { Approval } from "./api.ts";
 import { Composer } from "./Composer.tsx";
-import { ConversationSkeleton as ConversationSkeletonView, OwnerActions, OwnerTurn, resolveQuestionAnswers, Row, StatusLine, Welcome } from "./Conversation.tsx";
+import { ConversationSkeleton as ConversationSkeletonView, OwnerActions, OwnerTurn, resolveQuestionAnswers, Row, StatusLine, TaskFooter, Welcome } from "./Conversation.tsx";
 import { type Item, store, Tab } from "./model.ts";
 
 // A conversation as the app draws it: each item is a Row, the way the transcript lists them.
@@ -470,6 +470,61 @@ export const StatusLineResponsive: Story = {
 			if (w <= 320) {
 				const workingContent = lines[0].querySelector<HTMLElement>('[data-slot="marker-content"]')!;
 				await expect(workingContent.scrollWidth).toBeGreaterThan(workingContent.clientWidth);
+			}
+		}
+	},
+};
+
+const TASK_FOOTER_WIDTHS = [768, 520, 408, 328] as const;
+
+function TaskFooterAtWidths() {
+	const runningTab = new Tab("task", "cad", "_t4521");
+	runningTab.task = 4521;
+	runningTab.model = "anthropic/claude-opus-4-6";
+	runningTab.reasoning = "high";
+	runningTab.running.add(4521);
+	runningTab.thinking = true;
+	runningTab.startedAt = Date.now() - 77_000;
+	runningTab.toolCalls = 3;
+	runningTab.tokens = { input: 31_700, output: 1_800, cached: 112_300, reasoning: 900 };
+	runningTab.speed = { read: 56, write: 75 };
+
+	const doneTab = new Tab("task", "cad", "_t4522");
+	doneTab.task = 4522;
+	doneTab.model = "openrouter/anthropic/claude-sonnet-4-5-20250929-extended";
+	doneTab.reasoning = "medium";
+
+	return (
+		<div className="flex flex-col gap-6">
+			{TASK_FOOTER_WIDTHS.map((w) => (
+				<div key={w} className="max-w-full overflow-x-auto">
+					<div data-task-footer-width={w} style={{ width: w }} className="flex flex-col gap-3">
+						<span className="font-mono text-xs text-muted-foreground">{w}px</span>
+						<TaskFooter tab={runningTab} />
+						<TaskFooter tab={doneTab} />
+					</div>
+				</div>
+			))}
+		</div>
+	);
+}
+
+/** Read-only task tab footer across widths: shows model and reasoning both while running (beside Stop) and once finished. */
+export const TaskFooterResponsive: Story = {
+	args: { items: [] },
+	render: () => <TaskFooterAtWidths />,
+	play: async () => {
+		for (const w of TASK_FOOTER_WIDTHS) {
+			const wrap = await waitFor(() => document.querySelector<HTMLElement>(`[data-task-footer-width="${w}"]`)!);
+			const footers = [...wrap.querySelectorAll<HTMLElement>('[data-slot="task-footer"]')];
+			await expect(footers.length).toBe(2);
+			for (const footer of footers) {
+				const fbox = footer.getBoundingClientRect();
+				const fact = footer.querySelector<HTMLElement>('[data-slot="task-model"]')!;
+				await expect(fact).toBeTruthy();
+				const mbox = fact.getBoundingClientRect();
+				await expect(mbox.right).toBeLessThanOrEqual(fbox.right + 0.5);
+				await expect(fact.textContent).toContain(fact.dataset.reasoning!);
 			}
 		}
 	},

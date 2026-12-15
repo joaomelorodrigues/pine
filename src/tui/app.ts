@@ -2039,8 +2039,11 @@ export class PineTui {
 		tab.roots.add(id);
 		this.activate(tab);
 		const who = task.kind === "subagent" ? `sub-agent of ${task.agent}` : task.kind === "delegate" ? `${task.agent}, on a task from ${task.meta.chain?.at(-1) ?? "another agent"}` : task.kind === "thread" ? `${task.agent} (${task.session}), ${threadFrom(task.meta.from, task.agent)}` : task.agent;
+		const model = data.model ?? task.meta.used?.model ?? task.meta.model;
+		const thinking = data.thinking ?? task.meta.used?.thinking ?? task.meta.thinking;
+		const spec = [model, thinking ? `reasoning ${thinking}` : ""].filter(Boolean).join(" · ");
 		const live = task.status === "running" || task.status === "pending";
-		this.say(tab, c.gray(`${c.bold(who)} · task #${id}${task.parent !== undefined ? ` · started by task #${task.parent}` : ""} · ${task.status}\nsession ${task.session} · this tab shows the work and takes no messages${live ? " · esc stops this task" : ""}`));
+		this.say(tab, c.gray(`${c.bold(who)} · task #${id}${task.parent !== undefined ? ` · started by task #${task.parent}` : ""} · ${task.status}${spec ? ` · ${spec}` : ""}\nsession ${task.session} · this tab shows the work and takes no messages${live ? " · esc stops this task" : ""}`));
 		if (entries.length) for (const e of entries) this.renderEntry(tab, e);
 		else {
 			// No session file (not started yet, or cleared): what the task list knows.

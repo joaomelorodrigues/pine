@@ -1553,6 +1553,12 @@ export class AgentManager {
 		return task.meta.model ?? own ?? agent.model ?? this.cfg.defaults.model;
 	}
 
+	/** The reasoning level a run of this task uses: the one a sub-agent was given, its conversation's, or its agent's. */
+	private thinkingOf(task: Task, agent: AgentConfig): string {
+		const own = task.meta.trust === "owner" ? this.sessionThinking(agent.id, this.permSession(task)) : undefined;
+		return task.meta.thinking ?? own ?? agent.thinking;
+	}
+
 	/** The model a session runs on: its conversation's or sub-agent's own model, or its agent's. */
 	private modelOf(agent: AgentConfig, live: Pick<Live, "model">): any {
 		return live.model ? this.resolveModel(live.model) : this.modelFor(agent);
@@ -2279,16 +2285,19 @@ export class AgentManager {
 	}
 
 	/** What a task did, step by step. `full` keeps each tool's whole output (for reading it), not just its start. */
-	transcript(id: number, full = false): { task: Task; entries: TranscriptEntry[] } | undefined {
+	transcript(id: number, full = false): { task: Task; entries: TranscriptEntry[]; model?: string; thinking?: string } | undefined {
 		const task = this.tasks.get(id);
 		const agent = task && this.cfg.agents[task.agent];
 		if (!task || !agent) return undefined;
+		const model = task.meta.used?.model ?? this.modelRefOf(task, agent);
+		const thinking = task.meta.used?.thinking ?? this.thinkingOf(task, agent);
+		const spec = { ...(model ? { model } : {}), ...(thinking ? { thinking } : {}) };
 		const ephemeral = task.session.startsWith("_t");
 		const dir = ephemeral ? path.join(agent.dir, "sessions", "_tasks", String(task.id)) : path.join(agent.dir, "sessions", task.session);
 		if (task.meta.compact) {
 			const summary = this.compactionSummary(task, dir);
 			const entries: TranscriptEntry[] = summary ? [{ kind: "text", text: summary }] : [];
-			return { task, entries: this.bus.redact ? this.bus.redact(entries) : entries };
+			return { task, entries: this.bus.redact ? this.bus.redact(entries) : entries, ...spec };
 		}
 		let entries: TranscriptEntry[] = [];
 		const calls = new Map<string, TranscriptEntry>();
@@ -2330,7 +2339,7 @@ export class AgentManager {
 		}
 		if (!ephemeral) entries = start >= 0 ? entries.slice(start) : [];
 		if (entries.length > 400) entries = entries.slice(-400);
-		return { task, entries: this.bus.redact ? this.bus.redact(entries) : entries };
+		return { task, entries: this.bus.redact ? this.bus.redact(entries) : entries, ...spec };
 	}
 
 	// ---- pictures for the people watching ---------------------------------------------------------
@@ -2523,6 +2532,9 @@ export class AgentManager {
 			models: Object.fromEntries(Object.keys(this.cfg.limits.models).map((ref) => [ref, this.limiterOf(ref).stats])),
 			running: [...this.running.values()].map((r) => {
 				const origin = r.task.session.startsWith("_t") ? this.parentConversation(r.task) : undefined;
+				const ag = this.cfg.agents[r.task.agent];
+				const model = r.task.meta.used?.model ?? (ag ? this.modelRefOf(r.task, ag) : undefined);
+				const thinking = r.task.meta.used?.thinking ?? (ag ? this.thinkingOf(r.task, ag) : undefined);
 				return {
 					task: r.task.id,
 					agent: r.task.agent,
@@ -2531,6 +2543,8 @@ export class AgentManager {
 					...(r.task.started !== undefined ? { started: r.task.started } : {}),
 					...(r.task.parent !== undefined ? { parent: r.task.parent } : {}),
 					...(r.task.meta.label ? { label: r.task.meta.label } : {}),
+					...(model ? { model } : {}),
+					...(thinking ? { thinking } : {}),
 					...(origin ? { origin } : {}),
 				};
 			}),
@@ -6402,11 +6416,14 @@ export class AgentManager {
 		// Fields every activity event carries, so a viewer can attach it to the conversation that caused it.
 		const origin = task.session.startsWith("_t") ? this.parentConversation(task) : undefined;
 		const ids = { task: task.id, agent: agent.id, get session() { return task.session; }, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth };
+		const usedModel = this.modelRefOf(task, agent);
+		const usedThinking = this.thinkingOf(task, agent);
+		task.meta = { ...task.meta, used: { ...(usedModel ? { model: usedModel } : {}), thinking: usedThinking } };
 		// Between taking the place at the model server and the run's own try: a store that cannot be
 		// written or an event that cannot go out would keep the place and leave the task running for good.
 		try {
-			this.tasks.update(task.id, { status: "running", started });
-			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, designChips: task.meta.designChips, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
+			this.tasks.update(task.id, { status: "running", started, meta: task.meta });
+			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), ...(usedModel ? { model: usedModel } : {}), thinking: usedThinking, prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, designChips: task.meta.designChips, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
 		} catch (e) {
 			slot.release();
 			releaseBg();

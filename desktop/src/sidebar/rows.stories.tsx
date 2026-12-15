@@ -211,8 +211,8 @@ export const WithSubtasks: Story = {
 		store.busy = new Map([["books:vat 2026", new Set([1])]]);
 		store.busySince = new Map([["books:vat 2026", Date.now() - 42_000]]);
 		store.subtasks = new Map([
-			[10, { task: 10, agent: "books", kind: "subagent", label: "reconcile Q1 receipts", started: Date.now() - 18_000, origin: { agent: "books", session: "vat 2026" } }],
-			[11, { task: 11, agent: "scout", kind: "delegate", label: "check VAT filing deadline", started: Date.now() - 9_000, origin: { agent: "books", session: "vat 2026" } }],
+			[10, { task: 10, agent: "books", kind: "subagent", label: "reconcile Q1 receipts", model: "anthropic/claude-opus-4-6", thinking: "high", started: Date.now() - 18_000, origin: { agent: "books", session: "vat 2026" } }],
+			[11, { task: 11, agent: "scout", kind: "delegate", label: "check VAT filing deadline", model: "openai/gpt-5-mini", thinking: "low", started: Date.now() - 9_000, origin: { agent: "books", session: "vat 2026" } }],
 		]);
 	},
 	play: async ({ canvasElement }) => {
@@ -223,6 +223,8 @@ export const WithSubtasks: Story = {
 		await expect(parent.nextElementSibling).toBe(sub1);
 		await expect(sub1.nextElementSibling).toBe(sub2);
 		await expect(sub2.textContent).toContain("scout · check VAT filing deadline");
+		await expect(sub1.querySelector<HTMLElement>("[role=option]")?.title).toContain("anthropic/claude-opus-4-6 · reasoning high");
+		await expect(sub2.querySelector<HTMLElement>("[role=option]")?.title).toContain("openai/gpt-5-mini · reasoning low");
 		// First subtask keeps a straight vertical rail; last subtask closes with the compact curved tail.
 		await expect(sub1.className).toContain("border-l");
 		await expect(sub1.className).not.toContain("before:rounded-bl-");
