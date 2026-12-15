@@ -44,6 +44,9 @@ import { type LoginRunner, OwnerApi, Refusal, settleModel } from "./owner.ts";
 import type { Router } from "./router.ts";
 import type { SourceHost } from "./sources.ts";
 import type { PeerManager } from "./peers.ts";
+import { resolveMeetService } from "./peer-pairing.ts";
+import { webrtcAvailable } from "./peer-transport.ts";
+import type { ShareManager } from "./shares.ts";
 import { PeerError } from "./peer-protocol.ts";
 import type { PushService } from "./push.ts";
 import { pineVersion } from "./service.ts";
@@ -141,15 +144,17 @@ export class HttpServer {
 	private sources?: SourceHost;
 	private peers?: PeerManager;
 	private push?: PushService;
+	private shares?: ShareManager;
 	private notices?: Notices;
 	/** What the owner changes about pine's setup with their own hand (src/owner.ts). */
 	private owner: OwnerApi;
 
-	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
+	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; shares?: ShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
 		this.notices = deps.notices;
 		this.sources = deps.sources;
 		this.peers = deps.peers;
 		this.push = deps.push;
+		this.shares = deps.shares;
 		this.owner = new OwnerApi({ cfg: deps.cfg, manager: deps.manager, sources: deps.sources, schedules: deps.schedules, router: deps.router, log: deps.log, loginRunner: deps.loginRunner, tidy: deps.tidy });
 		this.cfg = deps.cfg;
 		this.bus = deps.bus;
@@ -576,6 +581,17 @@ export class HttpServer {
 				if (url.pathname === "/peers") {
 					if (!this.peers) throw new HttpError(404, "peers unavailable");
 					return send(200, { ...this.peers.status(), remoteAgents: this.peers.allRemoteAgents() });
+				}
+				if (url.pathname === "/shares") {
+					if (!this.shares) throw new HttpError(404, "shares unavailable");
+					const agent = q.get("agent") || undefined;
+					const session = q.get("session") || undefined;
+					return send(200, {
+						enabled: Boolean(this.cfg.peers.enabled),
+						webrtc: webrtcAvailable(),
+						service: resolveMeetService(this.cfg.peers.service),
+						shares: this.shares.list(agent || session ? { agent, session } : undefined),
+					});
 				}
 				if (url.pathname === "/peers/nearby") {
 					if (!this.peers) throw new HttpError(404, "peers unavailable");
@@ -1292,6 +1308,35 @@ export class HttpServer {
 				if (typeof body.key !== "string") throw new HttpError(400, "key required");
 				this.state.set(body.key, body.value ?? null, { source: "api", trust: "owner" });
 				return send(200, { ok: true });
+			}
+			if (parts[0] === "shares") {
+				if (!this.shares || !this.peers) throw new HttpError(404, "shares unavailable");
+				try {
+					if (url.pathname === "/shares/invite") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "agent and session required");
+						const host = this.peers.ensureMeetHostForShares();
+						const invite = this.shares.createInvite(body.agent, body.session, host);
+						return send(200, invite);
+					}
+					if (url.pathname === "/shares/invite/revoke") {
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						return send(200, { ok: this.shares.revokeInvite(body.id) });
+					}
+					if (url.pathname === "/shares/grant/revoke") {
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						return send(200, { ok: this.shares.revokeGrant(body.id) });
+					}
+					if (url.pathname === "/shares/stop") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "agent and session required");
+						return send(200, { ok: true, ...this.shares.stopConversation(body.agent, body.session) });
+					}
+				} catch (err) {
+					if (err instanceof PeerError) {
+						const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : 500;
+						throw new HttpError(status, err.message);
+					}
+					throw err;
+				}
 			}
 			if (parts[0] === "peers") {
 				if (!this.peers) throw new HttpError(404, "peers unavailable");

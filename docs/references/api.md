@@ -274,3 +274,6 @@ Owner-only endpoints for pairing, permissions, LAN discovery, and direct peer ch
 | `POST /peers/nearby/pair`, `POST /peers/nearby/answer` | Initiate a Bonjour LAN pairing `{ peerId, name?, trust?, agents? }` (returns 4-digit SAS) or answer an incoming request `{ id, allow, name?, trust?, agents? }` |
 | `GET /peers/chats`, `GET /peers/chat?peer=&agent=&session=`, `POST /peers/chat`, `POST /peers/chat/cancel`, `POST /peers/chat/delete` | List, read, send a direct owner message (`{ peer, agent, session?, text, title?, attachments?, wait? }`, zero local model turns; `wait: false` returns `202` immediately and streams completion on `peer/chat-updated`), cancel an in-flight turn, or delete a persisted peer chat transcript |
 | `GET /peers/stdio` (WebSocket) | Loopback bearer-authenticated stream upgrade used by `pine peer stdio` over SSH |
+| `GET /shares` | List active read-only conversation shares (pending invites and paired guest browsers with live online status; optional `?agent=&session=`) |
+| `POST /shares/invite` | Create a single-use 24 h P2P read-only share link (`https://<service>/#share=<peerId>.<secret>`) for `{ agent, session }` |
+| `POST /shares/invite/revoke`, `POST /shares/grant/revoke`, `POST /shares/stop` | Cancel a pending link (`{ id }`), revoke a paired guest immediately (`{ id }`), or revoke all shares for `{ agent, session }` |

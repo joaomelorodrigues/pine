@@ -255,6 +255,28 @@ export interface AuthResult<T = unknown> {
 	reader: FrameReader;
 }
 
+export interface RemoteHello {
+	peerId: string;
+	publicKey: string;
+	nonce: string;
+	inviteSecret?: string;
+	lanNonce?: string;
+	purpose?: "share";
+	shareSecret?: string;
+	shareGrantId?: string;
+	device?: string;
+}
+
+export interface AuthOptions {
+	inviteSecret?: string;
+	lanNonce?: string;
+	purpose?: "share";
+	shareSecret?: string;
+	shareGrantId?: string;
+	device?: string;
+	nonce?: string;
+}
+
 /**
  * Perform mutual Ed25519 challenge-response authentication over any Duplex stream.
  * Both sides exchange fresh nonces and verify each other's signatures before any RPC is allowed.
@@ -263,8 +285,8 @@ export interface AuthResult<T = unknown> {
 export async function authenticateChannel<T = unknown>(
 	stream: Duplex,
 	identity: PeerIdentity,
-	authorize: (remote: { peerId: string; publicKey: string; nonce: string; inviteSecret?: string; lanNonce?: string }) => T | undefined | Promise<T | undefined>,
-	opts?: { inviteSecret?: string; lanNonce?: string; nonce?: string },
+	authorize: (remote: RemoteHello) => T | undefined | Promise<T | undefined>,
+	opts?: AuthOptions,
 ): Promise<AuthResult<T>> {
 	const reader = new FrameReader(stream);
 	const localNonce = opts?.nonce ?? crypto.randomBytes(32).toString("hex");
@@ -277,6 +299,10 @@ export async function authenticateChannel<T = unknown>(
 			nonce: localNonce,
 			...(opts?.inviteSecret ? { inviteSecret: opts.inviteSecret } : {}),
 			...(opts?.lanNonce ? { lanNonce: opts.lanNonce } : {}),
+			...(opts?.purpose ? { purpose: opts.purpose } : {}),
+			...(opts?.shareSecret ? { shareSecret: opts.shareSecret } : {}),
+			...(opts?.shareGrantId ? { shareGrantId: opts.shareGrantId } : {}),
+			...(opts?.device ? { device: opts.device } : {}),
 		}),
 	);
 
@@ -301,13 +327,28 @@ export async function authenticateChannel<T = unknown>(
 		throw new PeerError("forbidden", "cannot connect peer to itself");
 	}
 
-	const meta = await authorize({
-		peerId: hello.peerId,
-		publicKey: hello.publicKey,
-		nonce: hello.nonce,
-		inviteSecret: typeof hello.inviteSecret === "string" ? hello.inviteSecret : undefined,
-		lanNonce: typeof hello.lanNonce === "string" ? hello.lanNonce : undefined,
-	});
+	let meta: T | undefined;
+	try {
+		meta = await authorize({
+			peerId: hello.peerId,
+			publicKey: hello.publicKey,
+			nonce: hello.nonce,
+			inviteSecret: typeof hello.inviteSecret === "string" ? hello.inviteSecret : undefined,
+			lanNonce: typeof hello.lanNonce === "string" ? hello.lanNonce : undefined,
+			purpose: hello.purpose === "share" ? "share" : undefined,
+			shareSecret: typeof hello.shareSecret === "string" ? hello.shareSecret : undefined,
+			shareGrantId: typeof hello.shareGrantId === "string" ? hello.shareGrantId : undefined,
+			device: typeof hello.device === "string" ? hello.device : undefined,
+		});
+	} catch (err) {
+		const code: PeerRpcErrorCode = err instanceof PeerError ? err.code : "forbidden";
+		const error = err instanceof Error ? err.message : "peer key not authorized";
+		try {
+			stream.write(encodeFrame({ type: "reject", code, error }));
+		} catch {}
+		stream.destroy();
+		throw err instanceof PeerError ? err : new PeerError("forbidden", error);
+	}
 	if (meta === undefined) {
 		stream.write(encodeFrame({ type: "reject", code: "forbidden", error: "peer key not authorized" }));
 		stream.destroy();
@@ -320,7 +361,8 @@ export async function authenticateChannel<T = unknown>(
 	const auth = (await reader.next()) as Record<string, unknown>;
 	if (!auth || auth.type === "reject") {
 		stream.destroy();
-		throw new PeerError("forbidden", typeof auth?.error === "string" ? auth.error : "peer rejected authentication");
+		const code = isErrorCode(auth?.code) ? auth.code : "forbidden";
+		throw new PeerError(code, typeof auth?.error === "string" ? auth.error : "peer rejected authentication");
 	}
 	if (auth.type !== "auth" || typeof auth.sig !== "string") {
 		stream.destroy();

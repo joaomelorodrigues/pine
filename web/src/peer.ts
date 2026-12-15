@@ -21,6 +21,8 @@ export type PeerOptions = {
 	config(): Promise<unknown>;
 	/** How long the paired computer has to be reached, from the join to the open channel; none: 20 seconds. */
 	openMs?: number;
+	/** DataChannel label (`ssh` by default; `pine-peer` for peer/share channels). */
+	label?: string;
 };
 
 /** The servers that help a connection, as the configuration names them; anything that is not a STUN or TURN address is left out. */
@@ -153,7 +155,7 @@ export function peerStream(id: string, options: PeerOptions): OpenStream {
 						const peer = (pc = new RTCPeerConnection({ iceServers: ice }));
 						peer.onicecandidate = (c) => c.candidate && c.candidate.candidate && signal({ ice: { candidate: c.candidate.candidate, sdpMid: c.candidate.sdpMid, sdpMLineIndex: c.candidate.sdpMLineIndex } });
 						peer.onconnectionstatechange = () => peer.connectionState === "failed" && fail(new PeerClosed("no-path"));
-						const dc = peer.createDataChannel(LABEL, { ordered: true });
+						const dc = peer.createDataChannel(options.label ?? LABEL, { ordered: true });
 						dc.binaryType = "arraybuffer";
 						// Bytes the computer sends as soon as the channel opens (SSH's banner) are kept for SSH.
 						const early: Uint8Array[] = [];

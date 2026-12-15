@@ -1,5 +1,5 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
-import { EllipsisIcon, GitBranchIcon, type LucideIcon, MessageSquareIcon, StarIcon, TimerIcon } from "lucide-react";
+import { EllipsisIcon, GitBranchIcon, Link2Icon, type LucideIcon, MessageSquareIcon, StarIcon, TimerIcon } from "lucide-react";
 import { type ComponentProps, createContext, type CSSProperties, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
@@ -277,6 +277,8 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 	const branch = c.worktree?.branch ?? (c.folder ? store.folderGit(c.folder)?.branch : undefined);
 	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
 	const shareable = Boolean(agent && !isUntrustedSession(c.session));
+	const canLinkShare = Boolean(shareable && !isEphemeral(c));
+	const isShared = Boolean(agent && store.isShared(agent, c.session));
 	const activeChat = store.active?.kind === "chat" ? store.active : undefined;
 	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
 	const canShare = Boolean(agent && c.tasks && canShareText());
@@ -292,6 +294,7 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		...(dir ? [{ id: "copy-path", label: "Copy Path" }] : []),
 		...(shareable ? [{ id: "copy-reference", label: "Copy Reference" }] : []),
 		...(canRefHere ? [{ id: "reference-here", label: "Reference Here" }] : []),
+		...(canLinkShare && isShared ? [{ id: "manage-sharing", label: "Manage Sharing…" }, { id: "copy-share-link", label: "Copy New Share Link" }] : canLinkShare ? [{ id: "copy-share-link", label: "Copy Share Link" }] : []),
 		...(canShare ? [{ id: "share", label: "Share…" }] : []),
 		...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
 		...(hasCopySection ? [{ id: "sep-manage", label: "", separator: true }] : []),
@@ -316,6 +319,8 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	if (picked === "copy-path" && dir) await s.copyText(dir, "Copied the path.");
 	if (picked === "copy-reference") await s.copyReference(agent, c.session);
 	if (picked === "reference-here") s.referenceHere([{ agent, session: c.session }]);
+	if (picked === "copy-share-link") await s.createAndCopyShareLink(agent, c.session);
+	if (picked === "manage-sharing") await s.openShareManager(agent, c.session);
 	if (picked === "share") await shareConversation(agent, c.session, false);
 	if (picked === "reveal" && dir) void bridge.reveal(dir);
 	if (picked?.startsWith("zone:")) await zonePicked([{ agent, session: c.session }], picked);
@@ -513,6 +518,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
 	const showGit = hasGitCounts(git);
+	const shareSummary = s.shareOf(agent, c.session);
 	const gitSummary = git ? gitTitle(git, "worktree") : "";
 	const pad = elapsed
 		? elapsed.length > 5
@@ -589,6 +595,13 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 					{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
 					<span className="@container/details flex min-w-0 flex-1 items-center gap-2">
 						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", mutedRow && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
+						{shareSummary ? (
+							<Link2Icon
+								data-slot="row-shared"
+								aria-label={shareSummary.onlineCount > 0 ? "Shared conversation (live viewer connected)" : "Shared conversation"}
+								className={cn("size-3! shrink-0", shareSummary.onlineCount > 0 ? "text-add" : iconTone)}
+							/>
+						) : null}
 						{ephemeral ? (
 							<HoverTooltip onOpenChange={(open) => open && s.loadEphemeralOrigin(agent, c.session)}>
 								<TooltipTrigger
