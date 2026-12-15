@@ -1433,14 +1433,14 @@ const tools: McpTool[] = [
 	},
 	{
 		name: "ui_act",
-		description: "Perform an interaction in the target Pine UI (click, dblclick, hover, focus, fill, type, press, select, wait_for, scroll, reload, resize). Target elements by selector, role (+ name), or text.",
+		description: "Perform an interaction in the target Pine UI (click, dblclick, hover, focus, fill, type, press, select, drag, upload, wait_for, scroll, reload, resize). Target elements by selector, role (+ name), or text.",
 		inputSchema: {
 			type: "object",
 			required: ["action"],
 			properties: {
 				action: {
 					type: "string",
-					enum: ["click", "dblclick", "hover", "focus", "fill", "type", "press", "select", "wait_for", "scroll", "reload", "resize"],
+					enum: ["click", "dblclick", "hover", "focus", "fill", "type", "press", "select", "drag", "upload", "wait_for", "scroll", "reload", "resize"],
 				},
 				page: { type: "number", description: "Optional 0-based page index from status.ui.pages (default: 0, main Pine window)." },
 				selector: { type: "string", description: "CSS or Playwright selector." },
@@ -1449,10 +1449,31 @@ const tools: McpTool[] = [
 				text: { type: "string", description: "Visible text to match via getByText." },
 				exact: { type: "boolean", description: "Require exact match for name/text." },
 				nth: { type: "number", description: "0-based index when multiple elements match." },
+				button: { type: "string", enum: ["left", "right", "middle"], description: "Mouse button for click/dblclick (default: \"left\"). Use \"right\" for context menus." },
+				modifiers: {
+					type: "array",
+					items: { type: "string", enum: ["Alt", "Control", "Meta", "Shift"] },
+					description: "Optional modifier keys held during click/dblclick (e.g. [\"Meta\"] or [\"Shift\"] for multi-select).",
+				},
+				targetSelector: { type: "string", description: "Destination CSS/Playwright selector for drag." },
+				targetRole: { type: "string", description: "Destination ARIA role for drag." },
+				targetName: { type: "string", description: "Destination accessible name for drag." },
+				targetText: { type: "string", description: "Destination visible text for drag." },
+				targetExact: { type: "boolean", description: "Require exact match for destination targetName/targetText." },
+				targetNth: { type: "number", description: "0-based index when multiple destination elements match." },
+				toX: { type: "number", description: "Destination viewport X for coordinate drag." },
+				toY: { type: "number", description: "Destination viewport Y for coordinate drag." },
+				steps: { type: "number", description: "Intermediate pointer move steps during drag (default: 10)." },
+				html5: { type: "boolean", description: "Use HTML5 dragTo() instead of pointer mouse move steps for drag (default: false)." },
+				files: {
+					type: "array",
+					items: { type: "string" },
+					description: "Local file paths to attach via setInputFiles() for action \"upload\" (empty array clears the file input).",
+				},
 				value: { type: "string", description: "Text for fill/type, or option value for select." },
 				key: { type: "string", description: "Key or shortcut for press (e.g. \"Enter\", \"Escape\", \"Meta+k\")." },
-				x: { type: "number", description: "Optional viewport X for coordinate click/hover." },
-				y: { type: "number", description: "Optional viewport Y for coordinate click/hover." },
+				x: { type: "number", description: "Optional viewport X for coordinate click/hover/drag start." },
+				y: { type: "number", description: "Optional viewport Y for coordinate click/hover/drag start." },
 				deltaY: { type: "number", description: "Vertical wheel delta for scroll when no element is given." },
 				state: { type: "string", enum: ["visible", "hidden", "attached", "detached"], description: "Target state for wait_for (default: \"visible\")." },
 				width: { type: "number", description: "New viewport width for resize." },
@@ -1471,20 +1492,31 @@ const tools: McpTool[] = [
 				if (!loc) throw new Error(`action "${action}" requires selector, role, or text`);
 				return loc;
 			};
+			const mouseButton = args.button === "right" || args.button === "middle" ? args.button : "left";
+			const validMods = new Set(["Alt", "Control", "Meta", "Shift"]);
+			const modifiers = Array.isArray(args.modifiers)
+				? (args.modifiers.filter((m): m is "Alt" | "Control" | "Meta" | "Shift" => typeof m === "string" && validMods.has(m)))
+				: undefined;
 
 			switch (action) {
 				case "click":
-					if (loc) await loc.click({ timeout });
-					else if (typeof args.x === "number" && typeof args.y === "number") await page.mouse.click(args.x, args.y);
-					else throw new Error('click requires selector, role, text, or x/y coordinates');
+					if (loc) await loc.click({ timeout, button: mouseButton, ...(modifiers?.length ? { modifiers } : {}) });
+					else if (typeof args.x === "number" && typeof args.y === "number") {
+						if (modifiers?.length) for (const mod of modifiers) await page.keyboard.down(mod);
+						try {
+							await page.mouse.click(args.x, args.y, { button: mouseButton });
+						} finally {
+							if (modifiers?.length) for (const mod of [...modifiers].reverse()) await page.keyboard.up(mod);
+						}
+					} else throw new Error("click requires selector, role, text, or x/y coordinates");
 					break;
 				case "dblclick":
-					await requireLoc().dblclick({ timeout });
+					await requireLoc().dblclick({ timeout, button: mouseButton, ...(modifiers?.length ? { modifiers } : {}) });
 					break;
 				case "hover":
 					if (loc) await loc.hover({ timeout });
 					else if (typeof args.x === "number" && typeof args.y === "number") await page.mouse.move(args.x, args.y);
-					else throw new Error('hover requires selector, role, text, or x/y coordinates');
+					else throw new Error("hover requires selector, role, text, or x/y coordinates");
 					break;
 				case "focus":
 					await requireLoc().focus({ timeout });
@@ -1512,6 +1544,60 @@ const tools: McpTool[] = [
 				case "select":
 					await requireLoc().selectOption(String(args.value ?? ""), { timeout });
 					break;
+				case "drag": {
+					const targetLoc = resolveLocator(page, {
+						selector: args.targetSelector,
+						role: args.targetRole,
+						name: args.targetName,
+						text: args.targetText,
+						exact: args.targetExact,
+						nth: args.targetNth,
+					});
+					if (args.html5 === true && loc && targetLoc) {
+						await loc.dragTo(targetLoc, { timeout });
+						break;
+					}
+					let sx: number;
+					let sy: number;
+					if (loc) {
+						await loc.scrollIntoViewIfNeeded({ timeout });
+						const box = await loc.boundingBox({ timeout });
+						if (!box) throw new Error("drag source element has no bounding box");
+						sx = box.x + box.width / 2;
+						sy = box.y + box.height / 2;
+					} else if (typeof args.x === "number" && typeof args.y === "number") {
+						sx = args.x;
+						sy = args.y;
+					} else {
+						throw new Error("drag requires source selector/role/text or x/y coordinates");
+					}
+					let tx: number;
+					let ty: number;
+					if (targetLoc) {
+						await targetLoc.scrollIntoViewIfNeeded({ timeout });
+						const box = await targetLoc.boundingBox({ timeout });
+						if (!box) throw new Error("drag destination element has no bounding box");
+						tx = box.x + box.width / 2;
+						ty = box.y + box.height / 2;
+					} else if (typeof args.toX === "number" && typeof args.toY === "number") {
+						tx = args.toX;
+						ty = args.toY;
+					} else {
+						throw new Error("drag requires targetSelector/targetRole/targetText or toX/toY coordinates");
+					}
+					const steps = typeof args.steps === "number" && Number.isFinite(args.steps) ? Math.max(1, Math.min(60, Math.floor(args.steps))) : 10;
+					await page.mouse.move(sx, sy);
+					await page.mouse.down();
+					await page.mouse.move(tx, ty, { steps });
+					await page.mouse.up();
+					break;
+				}
+				case "upload": {
+					if (!Array.isArray(args.files)) throw new Error('upload requires "files" (array of local file paths)');
+					const paths = args.files.map((f) => path.resolve(String(f)));
+					await requireLoc().setInputFiles(paths, { timeout });
+					break;
+				}
 				case "wait_for":
 					if (loc) {
 						const state = (args.state === "hidden" || args.state === "attached" || args.state === "detached") ? args.state : "visible";
