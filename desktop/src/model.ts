@@ -5546,6 +5546,15 @@ export class Store extends Model {
 		}
 	}
 
+	/** Opens a conversation from the side bar and brings the side panel to its Changes view. */
+	async openChangesFromSidebar(agent: string, session: string): Promise<void> {
+		await this.openFromSidebar(agent, session);
+		if (this.active?.kind === "chat" && this.active.agent === agent && this.active.session === session) {
+			this.setCodeView(this.lastChangesRange);
+			this.open("code");
+		}
+	}
+
 	/**
 	 * Shows a conversation in the side bar's list: its agent is shown (in place of the one agent shown, or beside the
 	 * several), and whatever holds its row in the grouping is unfolded (its agent's line and its group, its folder and

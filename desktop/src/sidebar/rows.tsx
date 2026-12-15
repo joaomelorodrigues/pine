@@ -570,7 +570,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				}}
 				onDoubleClick={(e) => {
 					if (s.isPeerTarget(agent) || held(e) || e.shiftKey || !s.titleKnown(agent, c.session)) return;
-					if (e.target instanceof Element && e.target.closest("[data-action=more]")) return;
+					if (e.target instanceof Element && e.target.closest("[data-action]")) return;
 					focusAfterRename = undefined;
 					setRenaming(true);
 				}}
@@ -602,7 +602,14 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 								<TooltipContent>{ephemeralTooltip(s.ephemeralOriginOf(agent, c.session), c.pinned)}</TooltipContent>
 							</HoverTooltip>
 						) : null}
-						{showGit && git ? <GitCounts git={git} /> : null}
+						{showGit && git ? (
+							<GitCounts
+								git={git}
+								showTitle={!(canHover && s.hoverPreviews)}
+								onOpenPr={(url) => void bridge.open(url)}
+								onOpenChanges={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }), void s.openChangesFromSidebar(agent, c.session))}
+							/>
+						) : null}
 					</span>
 				</SidebarMenuButton>
 				{/* More and the trailing avatar share one centre across both zones and the main list (16px from list/zone edge). */}
