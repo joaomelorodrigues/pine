@@ -24,7 +24,7 @@ import { AgentSection } from "./agents.tsx";
 import { useAnyZoneDragActive, useArchiveDragActive, useArchiveDrop, useDragScroll, useMainListDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDrop, useZoneReorderStack, type ZoneReorderItem } from "./drag.ts";
 import { SIDEBAR_LAYOUTS } from "./header.tsx";
 import { ProjectLine } from "./projects.tsx";
-import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, REVEAL_ACTION, ROW_ACTION, ROW_SLOT, rowsPick, UNDER_ACTIONS, WideSlot, ZoneAppearance, ZoneLayout } from "./rows.tsx";
+import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, REVEAL_ACTION, ROW_ACTION, ROW_SLOT, rowsPick, UNDER_ACTIONS, WideSlot, ZoneAppearance, ZoneId, ZoneLayout } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 /** Like the empty state, start a draft whose agent can still be changed before sending. */
@@ -253,11 +253,13 @@ function ZoneBody({
 	const nodes = s.zoneTree(zoneId, sectionKey, entries);
 	return (
 		<ZoneAppearance.Provider value={kind}>
-			<ZoneLayout.Provider value={s.zoneLayout(zoneId)}>
-				<WideSlot value={false}>
-					<ConversationNodes nodes={nodes} depth={0} inZone />
-				</WideSlot>
-			</ZoneLayout.Provider>
+			<ZoneId.Provider value={zoneId}>
+				<ZoneLayout.Provider value={s.zoneLayout(zoneId)}>
+					<WideSlot value={false}>
+						<ConversationNodes nodes={nodes} depth={0} inZone />
+					</WideSlot>
+				</ZoneLayout.Provider>
+			</ZoneId.Provider>
 		</ZoneAppearance.Provider>
 	);
 }

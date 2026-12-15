@@ -19,7 +19,7 @@ import { plural, shortAgo } from "../text.ts";
 import { AgentLineActions, FoldLine } from "./section.tsx";
 import { agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { DROP_TARGET, useDrop } from "./drag.ts";
-import { agentRail, conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, isLastAtDepth, PAIR_ROOM, rowSlot, rowsPick, SubtaskRow, treeRail, useSidebarLayout, WideSlot } from "./rows.tsx";
+import { agentRail, conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, isLastAtDepth, PAIR_ROOM, rowSlot, rowsPick, SubtaskRow, treeRail, useSidebarLayout, WideSlot, ZoneId } from "./rows.tsx";
 
 /** An agent's ephemeral sessions (`_t...`), always placed last underneath its other conversations. */
 export function EphemeralGroup({ agent, rows, sectionKey }: { agent: string; rows: Threaded[]; sectionKey?: string }) {
@@ -120,15 +120,17 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 	const drop = useDrop(a.id);
 	const what = a.description || a.model;
 	const count = sessions ? sessions.length : isPeer ? s.peerChats.filter((c) => c.target === a.id).length : (s.conversations.get(a.id) ?? []).length;
+	const zoneId = useContext(ZoneId);
+	const draftZone = zoneId && zoneId !== "archive" ? zoneId : undefined;
 	const front = only && s.active?.kind === "chat" && s.active.agent === a.id && s.active.session === only.session;
 	const menu = async (where?: { x: number; y: number }) => {
-		if (!only) return agentMenu(a, where);
+		if (!only) return agentMenu(a, where, undefined, draftZone);
 		const own = conversationItems(only)
 			.filter((i) => !("separator" in i && i.separator) && i.id !== "remove")
 			.map((i) => ({ ...i, id: `conv:${i.id}`, label: i.id === "rename" ? "Rename Conversation…" : i.label }));
 		const picked = await contextMenu([...own, { id: "sep-conversation", label: "", separator: true }, ...agentItems(a)], where);
 		if (picked?.startsWith("conv:")) return conversationPicked(a.id, only, picked.slice("conv:".length));
-		await agentPicked(a, picked);
+		await agentPicked(a, picked, undefined, undefined, draftZone);
 	};
 	const hasSubs = Boolean(a.subscriptions);
 	const pill = hasSubs ? (

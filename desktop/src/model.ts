@@ -424,6 +424,8 @@ export interface DraftSetup {
 	loop?: DraftLoop;
 	/** True once the owner explicitly chose a folder/checkout for this draft (or opened it from a specific project), so switching agents keeps it. */
 	folderExplicit?: boolean;
+	/** Optional target zone (`"pinned"` or custom zone id) when opened from inside a zone so the draft stays in that zone and persists there on first prompt. */
+	zone?: string;
 }
 
 export interface DraftOptions {
@@ -432,6 +434,7 @@ export interface DraftOptions {
 	worktree?: boolean;
 	base?: string;
 	loop?: DraftLoop;
+	zone?: string;
 	/** Reuse an identical untouched blank draft when true (default true). */
 	reuse?: boolean;
 }
@@ -3425,9 +3428,9 @@ export class Store extends Model {
 		if (id === "pinned") return this.scopedEntries().filter((e) => isPinned(e.c));
 		if (id === "archive") return this.archived.size ? this.scopedEntries().filter((e) => this.archived.has(`${e.agent}:${e.c.session}`)) : [];
 		const zone = this.zones.find((z) => z.id === id);
-		if (!zone || !zone.members.length) return [];
-		const memberSet = new Set(zone.members);
-		return this.scopedEntries().filter((e) => memberSet.has(`${e.agent}:${e.c.session}`));
+		if (!zone) return [];
+		const m = this.sideState();
+		return this.scopedEntries().filter((e) => this.zoneOf(e.agent, e.c.session, m) === id);
 	}
 
 	/** Whether a conversation is currently in the built-in Archive zone. */
@@ -4028,8 +4031,8 @@ export class Store extends Model {
 			rows.set(t.session, {
 				...(c ?? { session: t.session, tasks: eph?.tasks ?? 0 }),
 				last: c?.last || (eph?.last ?? (t.session === "main" ? 0 : t.createdAt)),
-				pinned: c?.pinned || this.pins.has(t.key),
-				zone: this.zoneOf(id, t.session),
+				pinned: c?.pinned || this.pins.has(t.key) || t.draftSetup?.zone === "pinned",
+				zone: this.zoneOf(id, t.session, memo),
 				...(archivedAt !== undefined ? { archived: archivedAt } : {}),
 				open: true,
 				...(!c?.folder && t.folder ? { folder: t.folder } : {}),
@@ -4069,11 +4072,16 @@ export class Store extends Model {
 		return rows.size === 1 && only && !only.tasks && !only.name && !only.topic && !only.folder && !only.pinned && !this.zoneOf(id, "main") && !this.isArchived(id, "main") && !this.titles.has(`${id}:main`) ? only : undefined;
 	}
 
-	/** The custom zone id a conversation belongs to, if any (O(1) via sidebar memo). */
+	/** The custom zone id a conversation (or unsent draft) belongs to, if any (O(1) via sidebar memo). */
 	zoneOf(agent: string, session: string, m = this.sideState()): string | undefined {
 		if (!m.zoneByKey) {
 			const byKey = new Map<string, string>();
 			for (const z of this.zones) for (const member of z.members) if (!byKey.has(member)) byKey.set(member, z.id);
+			for (const t of this.tabs) {
+				if (t.kind !== "chat" || !t.draftSetup?.zone || t.draftSetup.zone === "pinned") continue;
+				const key = `${t.agent}:${t.session}`;
+				if (!byKey.has(key) && this.zones.some((z) => z.id === t.draftSetup!.zone)) byKey.set(key, t.draftSetup.zone);
+			}
 			m.zoneByKey = byKey;
 		}
 		return m.zoneByKey.get(`${agent}:${session}`);
@@ -4083,6 +4091,11 @@ export class Store extends Model {
 		if (m.hiddenInMain) return m.hiddenInMain;
 		const keys = new Set<string>();
 		for (const z of this.zones) if (z.onlyHere) for (const member of z.members) keys.add(member);
+		for (const t of this.tabs) {
+			if (t.kind !== "chat" || !t.draftSetup?.zone || t.draftSetup.zone === "pinned") continue;
+			const z = this.zones.find((x) => x.id === t.draftSetup!.zone);
+			if (z?.onlyHere) keys.add(`${t.agent}:${t.session}`);
+		}
 		for (const key of this.archived.keys()) keys.add(key);
 		return (m.hiddenInMain = keys);
 	}
@@ -4175,11 +4188,10 @@ export class Store extends Model {
 		const cached = m.zoneEntries.get(zoneId);
 		if (cached) return cached;
 		const zone = this.zones.find((z) => z.id === zoneId);
-		if (!zone || !zone.members.length) {
+		if (!zone) {
 			m.zoneEntries.set(zoneId, []);
 			return [];
 		}
-		const memberSet = new Set(zone.members);
 		const filters = this.zoneFilters(zoneId);
 		const sort = this.zoneSort(zoneId);
 		const byFolder = this.zoneGroupBys(zoneId).includes("folder");
@@ -4187,7 +4199,7 @@ export class Store extends Model {
 		const matches = this.conversationMatcher(this.searchQuery.trim().toLowerCase());
 		const list = this.scopedEntries()
 			.filter((e) => {
-				if (!memberSet.has(`${e.agent}:${e.c.session}`)) return false;
+				if (this.zoneOf(e.agent, e.c.session, m) !== zoneId) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
 				return passes(filters, pinned, standing(e)) && matches(e.agent, e.c);
@@ -5575,15 +5587,17 @@ export class Store extends Model {
 				}
 			}
 		};
+		const openTab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		const draftZone = openTab?.draftSetup?.zone;
 		const zoneId = this.zoneOf(agent, session);
 		const zone = zoneId ? this.zones.find((z) => z.id === zoneId) : undefined;
 		if (this.isArchived(agent, session)) {
 			if (this.folded.delete(sectionFold("all", "archive"))) changed = true;
 			unfoldFor(this.zoneGroupBys("archive"), "archive");
-		} else if (this.pinnedOnlyHere && c && isPinned(c)) {
+		} else if ((this.pinnedOnlyHere || draftZone === "pinned") && c && isPinned(c)) {
 			if (this.folded.delete(sectionFold("all", "pinned"))) changed = true;
 			unfoldFor(this.zoneGroupBys("pinned"), "pinned");
-		} else if (zone?.onlyHere) {
+		} else if (zone && (zone.onlyHere || draftZone === zone.id)) {
 			const zKey = `zone:${zone.id}`;
 			if (this.folded.delete(sectionFold("all", zKey))) changed = true;
 			unfoldFor(this.zoneGroupBys(zone.id), zKey);
@@ -5999,7 +6013,7 @@ export class Store extends Model {
 	}
 
 	/** Opens a tab on a conversation; `filled` false leaves what it holds to be asked for by the caller (the start). `fresh` skips empty daemon fetches for a brand-new conversation. */
-	async openTab(agent: string, session: string, front = true, filled = true, seed?: Pick<Tab, "folder" | "repo" | "worktree">, fresh = false): Promise<void> {
+	async openTab(agent: string, session: string, front = true, filled = true, seed?: Pick<Tab, "folder" | "repo" | "worktree" | "draftSetup">, fresh = false): Promise<void> {
 		if (this.isPeerTarget(agent)) {
 			await this.openPeerChat(agent, session);
 			return;
@@ -6015,11 +6029,12 @@ export class Store extends Model {
 		const info = this.agent(agent);
 		if (!info) return this.flash(`There is no agent called ${agent}.`, "bad");
 		const tab = new Tab("chat", agent, session);
-		// Seed folder/worktree before activating so the sidebar places the row under its folder immediately instead of flashing in "No folder".
+		// Seed folder/worktree/draftSetup before activating so the sidebar places the row under its zone/folder immediately instead of jumping to the main list.
 		const listed = this.convOf(agent, session);
 		tab.folder = seed?.folder ?? listed?.folder;
 		tab.repo = seed?.repo ?? listed?.repo;
 		tab.worktree = seed?.worktree ?? listed?.worktree;
+		if (seed?.draftSetup) tab.draftSetup = seed.draftSetup;
 		tab.model = listed?.model;
 		tab.reasoning = listed?.thinking;
 		tab.mode = listed?.mode;
@@ -7323,12 +7338,14 @@ export class Store extends Model {
 		const base = opts.base ?? (remembered?.folder && worktree !== false ? remembered.base : undefined);
 		const baseFromMemory = opts.base === undefined && Boolean(remembered?.folder && worktree !== false && remembered.base);
 		const loop = opts.loop;
+		const zone = opts.zone && opts.zone !== "archive" ? opts.zone : undefined;
 		if (opts.reuse !== false) {
 			const matches = (t: Tab): boolean => {
 				if (t.kind !== "chat" || !t.draftSetup || t.starting || t.drafted || t.items.length > 0 || t.busy) return false;
 				if (t.agent !== id) return false;
 				if ((t.draftSetup.folder ?? undefined) !== folder) return false;
 				if ((t.draftSetup.loop ?? undefined) !== loop) return false;
+				if ((t.draftSetup.zone ?? undefined) !== zone) return false;
 				if (opts.worktree !== undefined && t.draftSetup.worktree !== opts.worktree) return false;
 				if (opts.base !== undefined && t.draftSetup.base !== opts.base) return false;
 				return true;
@@ -7341,16 +7358,18 @@ export class Store extends Model {
 			}
 		}
 		const session = this.freshSessionFor(id);
-		await this.openTab(id, session, true, true, folder ? { folder } : undefined, true);
-		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === id && t.session === session);
-		if (!tab) return undefined;
-		tab.draftSetup = {
+		const draftSetup: DraftSetup = {
 			branches: [],
 			worktree: worktree ?? false,
 			...(base ? { base } : {}),
 			...(loop ? { loop } : {}),
 			...(explicitFolder ? { folderExplicit: true } : {}),
+			...(zone ? { zone } : {}),
 		};
+		await this.openTab(id, session, true, true, { ...(folder ? { folder } : {}), draftSetup }, true);
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === id && t.session === session);
+		if (!tab) return undefined;
+		tab.draftSetup = draftSetup;
 		if (folder) {
 			await this.setDraftFolder(tab, folder, { worktree, base, explicit: explicitFolder, baseFromMemory });
 		}
@@ -8352,8 +8371,18 @@ export class Store extends Model {
 		let attachedModel = false;
 		let attachedReasoning = false;
 		let attachedMode = false;
+		let attachedZone = false;
+		let attachedPin = false;
 
 		const rollback = async () => {
+			if (attachedPin) {
+				this.pins.delete(key);
+				await api.pinSession(tab.agent, tab.session, false).catch(() => {});
+			}
+			if (attachedZone) {
+				const res = await api.setZone([{ agent: tab.agent, session: tab.session }], null).catch(() => undefined);
+				if (res) this.zones = res.zones;
+			}
 			if (attachedReasoning) await api.setThinking(tab.agent, null, tab.session).catch(() => {});
 			if (attachedModel) await api.setModel(tab.agent, null, tab.session).catch(() => {});
 			if (createdWorktree) {
@@ -8437,6 +8466,15 @@ export class Store extends Model {
 					gen.follow++;
 					tab.reasoning = res.override;
 				}
+			}
+			if (setup.zone === "pinned") {
+				await api.pinSession(tab.agent, tab.session, true);
+				this.pins.add(key);
+				attachedPin = true;
+			} else if (setup.zone && this.zones.some((z) => z.id === setup.zone)) {
+				const res = await api.setZone([{ agent: tab.agent, session: tab.session }], setup.zone);
+				this.zones = res.zones;
+				attachedZone = true;
 			}
 		} catch (e) {
 			await rollback();

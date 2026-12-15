@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useContext } from "react";
 import { cn } from "cn";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenuAction, SidebarMenuButton } from "@/components/ui/sidebar";
@@ -12,7 +12,7 @@ import type { Standing } from "@/standing";
 import { EVERY, sectionStanding } from "../lenses.ts";
 import { store } from "../model.ts";
 import { agentMenu } from "./agent-menu.ts";
-import { type MenuPoint, PAIR_ROOM, ROW_ACTION, RowMore, WideSlot } from "./rows.tsx";
+import { type MenuPoint, PAIR_ROOM, ROW_ACTION, RowMore, WideSlot, ZoneId } from "./rows.tsx";
 
 /** Search (or an empty group) drops the fold button without changing saved folds. The heading keeps its actions, not a dead trigger. */
 export function FoldLine({ className, children, title, foldable = true, ...props }: Pick<ComponentProps<"div">, "className" | "children" | "title"> & { foldable?: boolean }) {
@@ -25,11 +25,13 @@ export function FoldLine({ className, children, title, foldable = true, ...props
 
 export function AgentLineActions({ id, folder, onMenu }: { id: string; folder?: string; onMenu: (where: MenuPoint) => void }) {
 	const label = `New conversation with ${id}`;
+	const zoneId = useContext(ZoneId);
+	const draftZone = zoneId && zoneId !== "archive" ? zoneId : undefined;
 	return (
 		<>
 			<RowMore paired data-agent-action="more" title={id} onMenu={onMenu} />
 			<HoverTooltip>
-				<TooltipTrigger render={<SidebarMenuAction className={ROW_ACTION} data-agent-action="new" aria-label={label} onClick={() => void store.openDraft({ agent: id, folder })} />}><PlusIcon /></TooltipTrigger>
+				<TooltipTrigger render={<SidebarMenuAction className={ROW_ACTION} data-agent-action="new" aria-label={label} onClick={() => void store.openDraft({ agent: id, folder, ...(draftZone ? { zone: draftZone } : {}) })} />}><PlusIcon /></TooltipTrigger>
 				<TooltipContent>{label}</TooltipContent>
 			</HoverTooltip>
 		</>
@@ -62,6 +64,8 @@ type LensSectionProps = {
  */
 export function LensSection({ name, label, agent, folder, standing, nested = false, inZone = false, children, className, ...props }: LensSectionProps) {
 	const s = store;
+	const zoneId = useContext(ZoneId);
+	const draftZone = zoneId && zoneId !== "archive" ? zoneId : undefined;
 	const bare = nested || inZone;
 	if (!label) {
 		if (bare) return <div data-slot="lens-section" data-section={name} className={cn("flex flex-col gap-1", className)} {...props}>{children}</div>;
@@ -84,9 +88,9 @@ export function LensSection({ name, label, agent, folder, standing, nested = fal
 	return (
 		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection(name)} render={container}>
 			{a ? (
-				<div className="group/menu-item relative" onContextMenu={(e) => (e.preventDefault(), void agentMenu(a, undefined, folder))}>
+				<div className="group/menu-item relative" onContextMenu={(e) => (e.preventDefault(), void agentMenu(a, undefined, folder, draftZone))}>
 					{heading}
-					<AgentLineActions id={a.id} folder={folder} onMenu={(at) => void agentMenu(a, at, folder)} />
+					<AgentLineActions id={a.id} folder={folder} onMenu={(at) => void agentMenu(a, at, folder, draftZone)} />
 				</div>
 			) : heading}
 			<CollapsibleContent>

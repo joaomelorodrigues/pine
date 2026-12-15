@@ -14,7 +14,7 @@ import { sectionTintStyle } from "../section-colors.ts";
 import { baseName, plural, tilde } from "../text.ts";
 import { agentEntries, oneAgent, StartWith } from "./add-menu.tsx";
 import { FolderGitChip, gitTitle } from "./git.tsx";
-import { agentRail, EntryRows, PAIR_ROOM, ROW_ACTION, RowMore, rowSlot, treeRail, useSidebarLayout, WideSlot } from "./rows.tsx";
+import { agentRail, EntryRows, PAIR_ROOM, ROW_ACTION, RowMore, rowSlot, treeRail, useSidebarLayout, WideSlot, ZoneId } from "./rows.tsx";
 import { FoldLine, LensSection } from "./section.tsx";
 
 /**
@@ -50,9 +50,11 @@ export function ProjectLine({ project, sectionKey, agent, children }: { project:
 		: `${PAIR_ROOM} @[190px]/row:group-has-data-[sidebar=menu-action]/menu-item:pr-10`;
 	const [coloring, setColoring] = useState(false);
 	const color = s.sectionColor(pinKey);
-	const fresh = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: false });
-	const inWorktree = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: true });
-	const start = (who: string) => s.openDraft({ agent: who, folder: project.folder });
+	const zoneId = useContext(ZoneId);
+	const draftZone = zoneId && zoneId !== "archive" ? zoneId : undefined;
+	const fresh = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: false, ...(draftZone ? { zone: draftZone } : {}) });
+	const inWorktree = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: true, ...(draftZone ? { zone: draftZone } : {}) });
+	const start = (who: string) => s.openDraft({ agent: who, folder: project.folder, ...(draftZone ? { zone: draftZone } : {}) });
 	const menu = async (where?: { x: number; y: number }) => {
 		const who = agent ?? oneAgent()?.id;
 		const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;

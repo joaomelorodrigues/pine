@@ -3,9 +3,9 @@ import type { AgentInfo } from "../api.ts";
 import { store } from "../model.ts";
 
 /** Asks for a folder and opens the unified lazy draft pre-filled with that folder and agent. */
-export async function pickFolder(agent?: string): Promise<void> {
+export async function pickFolder(agent?: string, zone?: string): Promise<void> {
 	const dir = await store.chooseFolder(agent ? `Choose a folder for a conversation with ${agent}` : "Choose a folder for a conversation");
-	if (dir) await store.openDraft({ ...(agent ? { agent } : {}), folder: dir });
+	if (dir) await store.openDraft({ ...(agent ? { agent } : {}), folder: dir, ...(zone ? { zone } : {}) });
 }
 
 /**
@@ -43,10 +43,10 @@ export function agentItems(a: AgentInfo, inline = false): MenuEntry[] {
 export type AgentEdit = "rename" | "color";
 
 /** Does what was picked from an agent's menu. Its name and avatar are changed where the side bar shows the agent (`store.editAgent`), unless `edit` says where. */
-export async function agentPicked(a: AgentInfo, picked: string | undefined | null, edit: (what: AgentEdit) => void = (what) => store.editAgent(a.id, what), folder?: string): Promise<void> {
+export async function agentPicked(a: AgentInfo, picked: string | undefined | null, edit: (what: AgentEdit) => void = (what) => store.editAgent(a.id, what), folder?: string, zone?: string): Promise<void> {
 	const s = store;
-	if (picked === "new") await s.openDraft({ agent: a.id, folder });
-	if (picked === "folder") await pickFolder(a.id);
+	if (picked === "new") await s.openDraft({ agent: a.id, folder, ...(zone ? { zone } : {}) });
+	if (picked === "folder") await pickFolder(a.id, zone);
 	if (picked === "subscriptions") await s.setSubscriptionsPaused(a.id, !a.subscriptionsPaused);
 	if (picked === "rename" || picked === "color") edit(picked);
 	if (picked === "notify") await s.notifyAgent(a.id, a.notify === false);
@@ -56,6 +56,6 @@ export async function agentPicked(a: AgentInfo, picked: string | undefined | nul
 }
 
 /** An agent's menu at the pointer, or at `where` for the More button. */
-export async function agentMenu(a: AgentInfo, where?: { x: number; y: number }, folder?: string): Promise<void> {
-	await agentPicked(a, await contextMenu(agentItems(a), where), undefined, folder);
+export async function agentMenu(a: AgentInfo, where?: { x: number; y: number }, folder?: string, zone?: string): Promise<void> {
+	await agentPicked(a, await contextMenu(agentItems(a), where), undefined, folder, zone);
 }

@@ -46,6 +46,9 @@ export const ZoneAppearance = createContext<"pinned" | "custom" | "archive" | fa
 /** Optional per-zone layout override (`curved` / `tree` / `flush`), falling back to the global sidebar layout. */
 export const ZoneLayout = createContext<SidebarLayout | undefined>(undefined);
 
+/** Active zone id (`"pinned"`, `"archive"`, or custom zone id) when rendering inside a zone well, so `+` keeps new drafts in that zone. */
+export const ZoneId = createContext<string | undefined>(undefined);
+
 /** Active sidebar layout for the current subtree (zone override when set, else global sidebar layout). */
 export const useSidebarLayout = (): SidebarLayout => useContext(ZoneLayout) ?? store.sidebarLayout;
 
