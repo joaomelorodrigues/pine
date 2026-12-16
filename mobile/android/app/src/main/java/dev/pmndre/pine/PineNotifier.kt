@@ -4,7 +4,8 @@
 // - Lock-screen privacy (`VISIBILITY_PRIVATE` + generic redacted public version)
 // - Inline actions (`Allow` / `Always here` / `Deny`, Quick Choices, `RemoteInput` Quick Reply)
 //   with `setAuthenticationRequired(true)` so device unlock is enforced
-// - Android 16 (API 36) promoted Live Updates via `Notification.ProgressStyle` (graceful fallback on API 26-35)
+// - Android 16 (API 36) promoted Live Updates via `Notification.ProgressStyle` (single run) and
+//   `Notification.BigTextStyle` (consolidated multi-run), with graceful fallback on API 26-35
 package dev.pmndre.pine
 
 import android.app.Notification
@@ -325,19 +326,32 @@ object PineNotifier {
 		}
 	}
 
+	private data class LiveRunEntry(
+		val agent: String,
+		val session: String,
+		val status: String,
+		val phase: String,
+		val step: Int,
+		val total: Int,
+		val detail: String,
+	)
+
 	/**
-	 * Renders or ends an ongoing live progress notification.
-	 * On Android 16 (API 36+) uses `Notification.ProgressStyle` + `EXTRA_REQUEST_PROMOTED_ONGOING`
-	 * (promoted Live Updates on lock screen / status chip / AOD); falls back to ongoing progress on API 26-35.
+	 * Renders or ends a consolidated ongoing live progress notification.
+	 * On Android 16 (API 36+) uses `Notification.ProgressStyle` for a single active run and
+	 * `Notification.BigTextStyle` when multiple runs are active concurrently (both qualify for
+	 * `EXTRA_REQUEST_PROMOTED_ONGOING`), avoiding stacked uncollapsible promoted cards.
 	 */
 	fun showLiveUpdate(context: Context, payload: JSONObject) {
 		ensureChannels(context)
 		val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-		val liveId = payload.optString("id", "live:main")
+		val liveId = payload.optString("id", "live:active")
 		val notifId = stableId(liveId)
 		val status = payload.optString("status", "running")
+		val runsJson = payload.optJSONArray("runs")
+		val activeCount = payload.optInt("activeCount", runsJson?.length() ?: 1).coerceAtLeast(0)
 
-		if (status == "done" || status == "error") {
+		if (status == "done" || status == "error" || activeCount == 0) {
 			nm.cancel(liveId, notifId)
 			return
 		}
@@ -353,29 +367,6 @@ object PineNotifier {
 		val accentColor = parseAccentColor(payload.optString("agentColor", ""), agent)
 		val startedAt = payload.optLong("startedAt", System.currentTimeMillis())
 
-		val title = buildString {
-			append(agent)
-			if (phase.isNotBlank()) append(" · ").append(phase)
-			when (status) {
-				"approval" -> append(" · Needs approval")
-				"question" -> append(" · Question")
-			}
-		}
-		val text = detail.ifBlank {
-			when {
-				step >= 0 && total > 0 -> "Step $step of $total"
-				status == "approval" -> "Waiting for your approval"
-				status == "question" -> "Waiting for your answer"
-				else -> "Working…"
-			}
-		}
-		val shortChip = when {
-			status == "approval" -> "Approve"
-			status == "question" -> "Question"
-			step >= 0 && total > 0 -> "$step/$total"
-			else -> agent.take(8)
-		}
-
 		val contentIntent = tapPendingIntent(
 			context = context,
 			requestCode = notifId,
@@ -386,6 +377,97 @@ object PineNotifier {
 			questionId = null,
 			alertId = liveId,
 		)
+
+		val runs = mutableListOf<LiveRunEntry>()
+		if (runsJson != null) {
+			for (i in 0 until runsJson.length()) {
+				val item = runsJson.optJSONObject(i) ?: continue
+				runs.add(
+					LiveRunEntry(
+						agent = item.optString("agent", "Pine").ifBlank { "Pine" },
+						session = item.optString("session", "main"),
+						status = item.optString("status", "running"),
+						phase = item.optString("phase", ""),
+						step = item.optInt("step", -1),
+						total = item.optInt("total", -1),
+						detail = item.optString("detail", ""),
+					),
+				)
+			}
+		}
+
+		if (activeCount > 1) {
+			val anyApproval = status == "approval" || runs.any { it.status == "approval" }
+			val anyQuestion = status == "question" || runs.any { it.status == "question" }
+			val sameAgent = runs.isNotEmpty() && runs.all { it.agent == runs[0].agent }
+			val headerBase = if (sameAgent) "${runs[0].agent} · $activeCount active" else "Pine · $activeCount active"
+			val title = when {
+				anyApproval -> "$headerBase · Approval"
+				anyQuestion -> "$headerBase · Question"
+				else -> headerBase
+			}
+			val primaryText = formatLiveRunDetail(status, phase, step, total, detail)
+			val collapsedText = "$primaryText (+${activeCount - 1} more)"
+			val bigText = buildString {
+				if (runs.isNotEmpty()) {
+					for ((idx, run) in runs.withIndex()) {
+						if (idx > 0) append('\n')
+						val label = when {
+							sameAgent && run.session.isNotBlank() && run.session != "main" -> run.session
+							sameAgent -> run.agent
+							run.session.isNotBlank() && run.session != "main" -> "${run.agent} (${run.session})"
+							else -> run.agent
+						}
+						append(label).append(" — ").append(formatLiveRunDetail(run.status, run.phase, run.step, run.total, run.detail))
+					}
+					if (activeCount > runs.size) {
+						append("\n+").append(activeCount - runs.size).append(" more")
+					}
+				} else {
+					append(collapsedText)
+				}
+			}
+			val shortChip = when {
+				anyApproval -> "Approve"
+				anyQuestion -> "Question"
+				else -> "$activeCount runs"
+			}
+			val notification = if (Build.VERSION.SDK_INT >= 36) {
+				buildApi36MultiLiveUpdate(context, title, collapsedText, bigText, shortChip, accentColor, startedAt, contentIntent)
+			} else {
+				NotificationCompat.Builder(context, CHANNEL_LIVE)
+					.setSmallIcon(R.drawable.ic_stat_pine)
+					.setColor(accentColor)
+					.setContentTitle(title)
+					.setContentText(collapsedText)
+					.setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
+					.setOngoing(true)
+					.setOnlyAlertOnce(true)
+					.setWhen(startedAt)
+					.setUsesChronometer(true)
+					.setContentIntent(contentIntent)
+					.build()
+			}
+			nm.notify(liveId, notifId, notification)
+			return
+		}
+
+		val title = buildString {
+			append(agent)
+			if (phase.isNotBlank()) append(" · ").append(phase)
+			else if (session.isNotBlank() && session != "main") append(" · ").append(session)
+			when (status) {
+				"approval" -> append(" · Needs approval")
+				"question" -> append(" · Question")
+			}
+		}
+		val text = formatLiveRunDetail(status, phase, step, total, detail)
+		val shortChip = when {
+			status == "approval" -> "Approve"
+			status == "question" -> "Question"
+			step >= 0 && total > 0 -> "$step/$total"
+			else -> agent.take(7)
+		}
 
 		val notification = if (Build.VERSION.SDK_INT >= 36) {
 			buildApi36LiveUpdate(context, title, text, shortChip, accentColor, step, total, startedAt, contentIntent)
@@ -405,6 +487,50 @@ object PineNotifier {
 				.build()
 		}
 		nm.notify(liveId, notifId, notification)
+	}
+
+	private fun formatLiveRunDetail(status: String, phase: String, step: Int, total: Int, detail: String): String {
+		return when (status) {
+			"approval" -> if (detail.isNotBlank()) "Needs approval · $detail" else "Waiting for your approval"
+			"question" -> if (detail.isNotBlank()) "Question · $detail" else "Waiting for your answer"
+			else -> when {
+				detail.isNotBlank() && step >= 0 && total > 0 -> "$detail ($step/$total)"
+				detail.isNotBlank() -> detail
+				step >= 0 && total > 0 -> "Step $step of $total"
+				phase.isNotBlank() -> phase.replaceFirstChar { it.uppercase() }
+				else -> "Working…"
+			}
+		}
+	}
+
+	@RequiresApi(36)
+	private fun buildApi36MultiLiveUpdate(
+		context: Context,
+		title: String,
+		collapsedText: String,
+		bigText: String,
+		shortChip: String,
+		accentColor: Int,
+		startedAt: Long,
+		contentIntent: PendingIntent,
+	): Notification {
+		val extras = Bundle().apply {
+			putBoolean("android.requestPromotedOngoing", true)
+		}
+		return Notification.Builder(context, CHANNEL_LIVE)
+			.setSmallIcon(R.drawable.ic_stat_pine)
+			.setColor(accentColor)
+			.setContentTitle(title)
+			.setContentText(collapsedText)
+			.setShortCriticalText(shortChip)
+			.setStyle(Notification.BigTextStyle().bigText(bigText))
+			.setOngoing(true)
+			.setOnlyAlertOnce(true)
+			.setWhen(startedAt)
+			.setUsesChronometer(true)
+			.setExtras(extras)
+			.setContentIntent(contentIntent)
+			.build()
 	}
 
 	@RequiresApi(36)

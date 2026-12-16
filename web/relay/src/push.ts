@@ -28,8 +28,10 @@ const MAX_CLOCK_SKEW_MS = 2 * 60_000;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const DEFAULT_BUNDLE_ID = "dev.pmndre.pine";
 const LIVE_STATUSES = new Set(["running", "approval", "question", "done", "error"]);
+const LIVE_RUN_STATUSES = new Set(["running", "approval", "question"]);
 const LIVE_EVENTS = new Set(["start", "update", "end"]);
-const ALLOWED_LIVE_KEYS = new Set(["agent", "agentInitials", "accentHex", "status", "phase", "step", "total", "startedAt"]);
+const ALLOWED_LIVE_RUN_KEYS = new Set(["agent", "agentInitials", "accentHex", "status", "phase", "step", "total", "startedAt"]);
+const ALLOWED_LIVE_KEYS = new Set([...ALLOWED_LIVE_RUN_KEYS, "activeCount", "runs"]);
 
 const encoder = new TextEncoder();
 
@@ -146,6 +148,23 @@ export function validatePushBody(raw: unknown): { ok: true; value: ValidatedPush
 		}
 		if (typeof st.agent !== "string" || !st.agent || st.agent.length > 40) return { ok: false, error: "invalid liveActivity.state.agent" };
 		if (typeof st.status !== "string" || !LIVE_STATUSES.has(st.status)) return { ok: false, error: "invalid liveActivity.state.status" };
+		if (st.activeCount !== undefined) {
+			if (typeof st.activeCount !== "number" || !Number.isInteger(st.activeCount) || st.activeCount < 1 || st.activeCount > 99) {
+				return { ok: false, error: "invalid liveActivity.state.activeCount" };
+			}
+		}
+		if (st.runs !== undefined) {
+			if (!Array.isArray(st.runs) || st.runs.length > 4) return { ok: false, error: "invalid liveActivity.state.runs" };
+			for (const item of st.runs) {
+				if (!item || typeof item !== "object" || Array.isArray(item)) return { ok: false, error: "invalid liveActivity.state.runs item" };
+				const r = item as Record<string, unknown>;
+				for (const key of Object.keys(r)) {
+					if (!ALLOWED_LIVE_RUN_KEYS.has(key)) return { ok: false, error: `disallowed liveActivity.state.runs key: ${key}` };
+				}
+				if (typeof r.agent !== "string" || !r.agent || r.agent.length > 40) return { ok: false, error: "invalid liveActivity.state.runs agent" };
+				if (typeof r.status !== "string" || !LIVE_RUN_STATUSES.has(r.status)) return { ok: false, error: "invalid liveActivity.state.runs status" };
+			}
+		}
 		return {
 			ok: true,
 			value: {

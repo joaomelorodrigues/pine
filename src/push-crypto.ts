@@ -62,7 +62,21 @@ export interface PushDismissPayload {
 	ts: number;
 }
 
-/** E2E-encrypted live progress payload for Android 16 ProgressStyle Live Updates (full detail allowed since E2E). */
+/** Compact summary of one active run inside an E2E-encrypted Android consolidated Live Update. */
+export interface PushLiveRunItem {
+	agent: string;
+	agentInitials?: string;
+	agentColor?: string;
+	session: string;
+	status: "running" | "approval" | "question";
+	phase?: "goal" | "swarm";
+	step?: number;
+	total?: number;
+	detail?: string;
+	startedAt: number;
+}
+
+/** E2E-encrypted live progress payload for Android 16 ProgressStyle / BigTextStyle Live Updates (full detail allowed since E2E). */
 export interface PushLivePayload {
 	v: 1;
 	kind: "live";
@@ -79,8 +93,24 @@ export interface PushLivePayload {
 	/** Short sanitized status line (e.g. "Step 2 of 5 · Running tests"). Never sent unencrypted to iOS. */
 	detail?: string;
 	startedAt: number;
+	/** Total number of concurrent active runs consolidated into this Live Update (>= 1 while active, 0 on end). */
+	activeCount?: number;
+	/** Top active runs sorted by priority (present when consolidated across concurrent runs). */
+	runs?: PushLiveRunItem[];
 	machineId?: string;
 	ts: number;
+}
+
+/** Minimal non-sensitive run summary inside an unencrypted iOS Live Activity (never prompts, sessions, or details). */
+export interface IosLiveActivityRun {
+	agent: string;
+	agentInitials?: string;
+	accentHex?: string;
+	status: "running" | "approval" | "question";
+	phase?: "goal" | "swarm";
+	step?: number;
+	total?: number;
+	startedAt: number;
 }
 
 /**
@@ -97,6 +127,10 @@ export interface IosLiveActivityState {
 	step?: number;
 	total?: number;
 	startedAt: number;
+	/** Total concurrent active runs when > 1 (omitted for single-run payloads). */
+	activeCount?: number;
+	/** Top concurrent active runs (minimal telemetry only) when activeCount > 1. */
+	runs?: IosLiveActivityRun[];
 }
 
 export type PushPayload = PushAlertPayload | PushDismissPayload | PushLivePayload;

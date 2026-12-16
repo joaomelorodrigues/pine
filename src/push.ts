@@ -30,11 +30,13 @@ import {
 	openPushPayload,
 	sealPushPayload,
 	signPushRelayRequest,
+	type IosLiveActivityRun,
 	type IosLiveActivityState,
 	type PushActionEnvelope,
 	type PushAlertPayload,
 	type PushDismissPayload,
 	type PushLivePayload,
+	type PushLiveRunItem,
 } from "./push-crypto.ts";
 import type { Approvals } from "./security.ts";
 import { silent } from "./silent.ts";
@@ -53,6 +55,8 @@ const MAX_ACTION_EXP_AHEAD_MS = 5 * 60_000;
 const MAX_NONCE_CACHE = 500;
 const MAX_SENT_ALERTS = 500;
 const MAX_LIVE_TOKENS_PER_DEVICE = 16;
+const MAX_ANDROID_LIVE_RUNS = 4;
+const MAX_IOS_LIVE_RUNS = 3;
 
 export type PushPlatform = "android" | "ios";
 
@@ -147,15 +151,35 @@ interface ActiveRun {
 	agent: string;
 	session: string;
 	startedAt: number;
-	status: IosLiveActivityState["status"];
+	status: "running" | "approval" | "question";
 	phase?: "goal" | "swarm";
 	step?: number;
 	total?: number;
 	detail?: string;
-	published: boolean;
-	lastSentAt: number;
+	/** True once past the start delay (or immediately for goals/swarms) and included in the live snapshot. */
+	ready: boolean;
 	startTimer?: ReturnType<typeof setTimeout>;
-	throttleTimer?: ReturnType<typeof setTimeout>;
+}
+
+function liveStatusRank(status: ActiveRun["status"]): number {
+	if (status === "approval") return 0;
+	if (status === "question") return 1;
+	return 2;
+}
+
+/** Sorts active runs so attention-needing, looped, progressing, and newest runs come first. */
+function sortActiveRuns(runs: ActiveRun[]): ActiveRun[] {
+	return [...runs].sort((a, b) => {
+		const statusDiff = liveStatusRank(a.status) - liveStatusRank(b.status);
+		if (statusDiff !== 0) return statusDiff;
+		const phaseDiff = (a.phase ? 0 : 1) - (b.phase ? 0 : 1);
+		if (phaseDiff !== 0) return phaseDiff;
+		const aDet = a.step !== undefined && a.total !== undefined && a.total > 0 ? 0 : 1;
+		const bDet = b.step !== undefined && b.total !== undefined && b.total > 0 ? 0 : 1;
+		if (aDet !== bDet) return aDet - bDet;
+		if (b.startedAt !== a.startedAt) return b.startedAt - a.startedAt;
+		return a.key.localeCompare(b.key);
+	});
 }
 
 /** Validates a relay service origin (`https://`, or `http://127.0.0.1` / `localhost` for local dev & tests). */
@@ -173,6 +197,32 @@ export function normalizePushService(raw: string | undefined): string | undefine
 	return u.origin;
 }
 
+function sanitizeIosLiveRun(input: {
+	agent: string;
+	agentInitials?: string;
+	accentHex?: string;
+	status: IosLiveActivityRun["status"];
+	phase?: "goal" | "swarm";
+	step?: number;
+	total?: number;
+	startedAt: number;
+}): IosLiveActivityRun {
+	const out: IosLiveActivityRun = {
+		agent: cleanText(input.agent, 32) || "Pine",
+		status: input.status,
+		startedAt: Math.floor(input.startedAt),
+	};
+	if (input.agentInitials) {
+		const initials = cleanText(input.agentInitials, 4);
+		if (initials) out.agentInitials = initials;
+	}
+	if (input.accentHex && /^#[0-9a-f]{6}$/i.test(input.accentHex)) out.accentHex = input.accentHex.toLowerCase();
+	if (input.phase === "goal" || input.phase === "swarm") out.phase = input.phase;
+	if (typeof input.step === "number" && Number.isFinite(input.step) && input.step >= 0) out.step = Math.floor(input.step);
+	if (typeof input.total === "number" && Number.isFinite(input.total) && input.total > 0) out.total = Math.floor(input.total);
+	return out;
+}
+
 /**
  * Builds the ONLY data ever sent in an unencrypted iOS `liveactivity` push.
  * Apple delivers `liveactivity` directly to SpringBoard (bypassing NSE), so this helper enforces
@@ -187,6 +237,17 @@ export function buildIosLiveActivityState(input: {
 	step?: number;
 	total?: number;
 	startedAt: number;
+	activeCount?: number;
+	runs?: Array<{
+		agent: string;
+		agentInitials?: string;
+		accentHex?: string;
+		status: IosLiveActivityRun["status"];
+		phase?: "goal" | "swarm";
+		step?: number;
+		total?: number;
+		startedAt: number;
+	}>;
 }): IosLiveActivityState {
 	const out: IosLiveActivityState = {
 		agent: cleanText(input.agent, 32) || "Pine",
@@ -201,6 +262,12 @@ export function buildIosLiveActivityState(input: {
 	if (input.phase === "goal" || input.phase === "swarm") out.phase = input.phase;
 	if (typeof input.step === "number" && Number.isFinite(input.step) && input.step >= 0) out.step = Math.floor(input.step);
 	if (typeof input.total === "number" && Number.isFinite(input.total) && input.total > 0) out.total = Math.floor(input.total);
+	if (typeof input.activeCount === "number" && Number.isFinite(input.activeCount) && input.activeCount > 1) {
+		out.activeCount = Math.min(99, Math.floor(input.activeCount));
+		if (Array.isArray(input.runs) && input.runs.length > 1) {
+			out.runs = input.runs.slice(0, MAX_IOS_LIVE_RUNS).map(sanitizeIosLiveRun);
+		}
+	}
 	return out;
 }
 
@@ -245,8 +312,11 @@ export class PushService {
 	private graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	/** Alert ids that were actually dispatched to mobile devices (so we only send silent dismiss for those). */
 	private sentAlerts = new Map<string, number>();
-	/** Active top-level runs tracked for Live Activities / Android 16 Live Updates. */
+	/** Active top-level runs consolidated into one Live Activity / Android 16 Live Update per host. */
 	private activeRuns = new Map<string, ActiveRun>();
+	private livePublished = false;
+	private liveLastSentAt = 0;
+	private liveThrottleTimer?: ReturnType<typeof setTimeout>;
 	/** Single-use nonce replay cache for `POST /push/action` (nonce -> expiryMs). */
 	private usedNonces = new Map<string, number>();
 	private unsub?: () => void;
@@ -293,9 +363,13 @@ export class PushService {
 		this.graceTimers.clear();
 		for (const run of this.activeRuns.values()) {
 			if (run.startTimer) clearTimeout(run.startTimer);
-			if (run.throttleTimer) clearTimeout(run.throttleTimer);
 		}
 		this.activeRuns.clear();
+		if (this.liveThrottleTimer) {
+			clearTimeout(this.liveThrottleTimer);
+			this.liveThrottleTimer = undefined;
+		}
+		this.livePublished = false;
 	}
 
 	/** Public info handed to mobile devices during registration and to Settings UI. */
@@ -715,12 +789,14 @@ export class PushService {
 		}
 		// Restore any active live run waiting on this approval/question back to "running".
 		if (agent) {
+			let changed = false;
 			for (const run of this.activeRuns.values()) {
 				if (run.agent === agent && (run.status === "approval" || run.status === "question")) {
 					run.status = "running";
-					this.dispatchLiveRun(run, "update", false);
+					if (run.ready) changed = true;
 				}
 			}
+			if (changed && this.livePublished) this.dispatchLiveSnapshot(false);
 		}
 		// Only send a silent dismiss if we actually dispatched this alert to mobile.
 		if (!this.sentAlerts.delete(alertId)) return;
@@ -745,7 +821,9 @@ export class PushService {
 		const key = `${agentId}:${session}`;
 		const existing = this.activeRuns.get(key);
 		if (existing) {
+			const changed = existing.status !== "running";
 			existing.status = "running";
+			if (changed && existing.ready && this.livePublished) this.dispatchLiveSnapshot(false);
 			return;
 		}
 		const run: ActiveRun = {
@@ -754,17 +832,18 @@ export class PushService {
 			session,
 			startedAt: this.now(),
 			status: "running",
-			published: false,
-			lastSentAt: 0,
+			ready: false,
 		};
 		this.activeRuns.set(key, run);
 		if (this.liveStartDelayMs <= 0) {
-			this.dispatchLiveRun(run, "start", true);
+			run.ready = true;
+			this.dispatchLiveSnapshot(!this.livePublished);
 		} else {
 			run.startTimer = setTimeout(() => {
 				run.startTimer = undefined;
 				if (this.activeRuns.get(key) === run && !this.stopped) {
-					this.dispatchLiveRun(run, "start", true);
+					run.ready = true;
+					this.dispatchLiveSnapshot(!this.livePublished);
 				}
 			}, this.liveStartDelayMs);
 			run.startTimer.unref?.();
@@ -784,7 +863,7 @@ export class PushService {
 		run.step = Math.min(total, done + (active ? 1 : 0));
 		run.total = total;
 		run.detail = active?.text ? cleanText(active.text, 80) : undefined;
-		if (run.published) this.dispatchLiveRun(run, "update", false);
+		if (run.ready && this.livePublished) this.dispatchLiveSnapshot(false);
 	}
 
 	private onLoopUpdate(agentId: string, phase: "goal" | "swarm", p: Record<string, unknown>): void {
@@ -802,12 +881,12 @@ export class PushService {
 					startedAt: this.now(),
 					status: "running",
 					phase,
-					published: false,
-					lastSentAt: 0,
+					ready: true,
 				};
 				this.activeRuns.set(key, run);
 			}
 			run.phase = phase;
+			run.ready = true;
 			if (typeof p.round === "number") run.step = p.round;
 			if (typeof p.until === "number" && p.until > 0) run.total = p.until;
 			if (typeof p.note === "string") run.detail = cleanText(p.note, 80);
@@ -816,11 +895,9 @@ export class PushService {
 				clearTimeout(run.startTimer);
 				run.startTimer = undefined;
 			}
-			this.dispatchLiveRun(run, run.published ? "update" : "start", true);
+			this.dispatchLiveSnapshot(true);
 		} else if (run && run.phase === phase) {
-			run.status = status === "failed" ? "error" : "done";
-			if (run.published) this.dispatchLiveRun(run, "end", true);
-			this.clearLiveRun(key);
+			this.finishLiveRun(key, status === "failed" ? "error" : "done");
 		}
 	}
 
@@ -831,12 +908,10 @@ export class PushService {
 		const key = `${agentId}:${session}`;
 		const status = String(p.status ?? kind);
 
-		// End Live Activity / Android Live Update if one was published (keep alive while an active goal/swarm continues).
+		// End/update Live Activity / Android Live Update (keep alive while an active goal/swarm continues).
 		const run = this.activeRuns.get(key);
 		if (run && !run.phase) {
-			run.status = status === "done" ? "done" : "error";
-			if (run.published) this.dispatchLiveRun(run, "end", true);
-			this.clearLiveRun(key);
+			this.finishLiveRun(key, status === "done" ? "done" : "error");
 		}
 
 		// Standard done/error alert rules (matching Desktop model.ts).
@@ -871,104 +946,237 @@ export class PushService {
 		this.sendAlertNow(alertId, payload, "normal");
 	}
 
+	private liveId(): string {
+		return this.machineId ? `live:${this.machineId.slice(0, 56)}` : "live:active";
+	}
+
+	private liveKey(): string {
+		return this.machineId ? `active:${this.machineId.slice(0, 56)}` : "active";
+	}
+
 	private updateLiveRunStatus(key: string, status: "approval" | "question", detail?: string): void {
 		const run = this.activeRuns.get(key);
 		if (!run) return;
 		run.status = status;
 		if (detail) run.detail = cleanText(detail, 80);
-		if (run.published) this.dispatchLiveRun(run, "update", true);
+		if (run.ready) this.dispatchLiveSnapshot(true);
 	}
 
-	private clearLiveRun(key: string): void {
+	private finishLiveRun(key: string, endStatus: "done" | "error"): void {
 		const run = this.activeRuns.get(key);
 		if (!run) return;
 		if (run.startTimer) clearTimeout(run.startTimer);
-		if (run.throttleTimer) clearTimeout(run.throttleTimer);
 		this.activeRuns.delete(key);
+		if (!run.ready || !this.livePublished) return;
+
+		const remaining = [...this.activeRuns.values()].filter((r) => r.ready);
+		if (remaining.length > 0) {
+			this.dispatchLiveSnapshot(true);
+		} else {
+			this.endLiveSnapshot(run, endStatus);
+		}
 	}
 
-	private dispatchLiveRun(run: ActiveRun, event: "start" | "update" | "end", immediate: boolean): void {
+	private dispatchLiveSnapshot(immediate: boolean): void {
 		if (this.stopped) return;
+		const readyRuns = [...this.activeRuns.values()].filter((r) => r.ready);
+		if (!readyRuns.length) return;
+
 		const now = this.now();
-		if (!immediate && this.liveThrottleMs > 0 && now - run.lastSentAt < this.liveThrottleMs) {
-			if (!run.throttleTimer) {
-				const wait = this.liveThrottleMs - (now - run.lastSentAt);
-				run.throttleTimer = setTimeout(() => {
-					run.throttleTimer = undefined;
-					if (this.activeRuns.get(run.key) === run && !this.stopped) {
-						this.dispatchLiveRun(run, "update", true);
-					}
+		if (!immediate && this.liveThrottleMs > 0 && now - this.liveLastSentAt < this.liveThrottleMs) {
+			if (!this.liveThrottleTimer) {
+				const wait = this.liveThrottleMs - (now - this.liveLastSentAt);
+				this.liveThrottleTimer = setTimeout(() => {
+					this.liveThrottleTimer = undefined;
+					if (!this.stopped) this.dispatchLiveSnapshot(true);
 				}, wait);
-				run.throttleTimer.unref?.();
+				this.liveThrottleTimer.unref?.();
 			}
 			return;
 		}
-		if (run.throttleTimer) {
-			clearTimeout(run.throttleTimer);
-			run.throttleTimer = undefined;
+		if (this.liveThrottleTimer) {
+			clearTimeout(this.liveThrottleTimer);
+			this.liveThrottleTimer = undefined;
 		}
-		run.published = true;
-		run.lastSentAt = now;
 
-		const visuals = this.agentVisuals(run.agent);
+		const event: "start" | "update" = this.livePublished ? "update" : "start";
+		this.livePublished = true;
+		this.liveLastSentAt = now;
+
+		const sorted = sortActiveRuns(readyRuns);
+		const primary = sorted[0];
+		const activeCount = sorted.length;
+		const startedAt = activeCount > 1 ? Math.min(...sorted.map((r) => r.startedAt)) : primary.startedAt;
+		const liveId = this.liveId();
+		const liveKey = this.liveKey();
+		const primaryVisuals = this.agentVisuals(primary.agent);
+
 		const liveDevices = [...this.devices.values()].filter((d) => d.liveActivities !== false);
 		if (!liveDevices.length) return;
 
 		for (const dev of liveDevices) {
 			if (dev.platform === "android") {
+				const runs: PushLiveRunItem[] = sorted.slice(0, MAX_ANDROID_LIVE_RUNS).map((r) => ({
+					agent: r.agent,
+					...this.agentVisuals(r.agent),
+					session: r.session,
+					status: r.status,
+					...(r.phase ? { phase: r.phase } : {}),
+					...(r.step !== undefined ? { step: r.step } : {}),
+					...(r.total !== undefined ? { total: r.total } : {}),
+					...(r.detail ? { detail: r.detail } : {}),
+					startedAt: r.startedAt,
+				}));
 				const payload: PushLivePayload = {
 					v: 1,
 					kind: "live",
-					id: `live:${run.key}`,
-					groupId: run.key,
-					agent: run.agent,
-					...visuals,
-					session: run.session,
-					status: run.status,
-					...(run.phase ? { phase: run.phase } : {}),
-					...(run.step !== undefined ? { step: run.step } : {}),
-					...(run.total !== undefined ? { total: run.total } : {}),
-					...(run.detail ? { detail: run.detail } : {}),
-					startedAt: run.startedAt,
+					id: liveId,
+					groupId: liveId,
+					agent: primary.agent,
+					...primaryVisuals,
+					session: primary.session,
+					status: primary.status,
+					...(primary.phase ? { phase: primary.phase } : {}),
+					...(primary.step !== undefined ? { step: primary.step } : {}),
+					...(primary.total !== undefined ? { total: primary.total } : {}),
+					...(primary.detail ? { detail: primary.detail } : {}),
+					startedAt,
+					activeCount,
+					runs,
 					...(this.machineId ? { machineId: this.machineId } : {}),
 					ts: now,
 				};
-				void this.deliverSealed(dev, payload, "live", "normal", `live:${run.key}`);
+				void this.deliverSealed(dev, payload, "live", "normal", liveId);
 			} else if (dev.platform === "ios") {
 				// iOS Live Activity: strictly minimal non-sensitive telemetry ONLY.
 				const state = buildIosLiveActivityState({
-					agent: run.agent,
-					agentInitials: visuals.agentInitials,
-					accentHex: visuals.agentColor,
-					status: run.status,
-					phase: run.phase,
-					step: run.step,
-					total: run.total,
-					startedAt: run.startedAt,
+					agent: primary.agent,
+					agentInitials: primaryVisuals.agentInitials,
+					accentHex: primaryVisuals.agentColor,
+					status: primary.status,
+					phase: primary.phase,
+					step: primary.step,
+					total: primary.total,
+					startedAt,
+					activeCount,
+					runs:
+						activeCount > 1
+							? sorted.slice(0, MAX_IOS_LIVE_RUNS).map((r) => {
+									const v = this.agentVisuals(r.agent);
+									return {
+										agent: r.agent,
+										agentInitials: v.agentInitials,
+										accentHex: v.agentColor,
+										status: r.status,
+										phase: r.phase,
+										step: r.step,
+										total: r.total,
+										startedAt: r.startedAt,
+									};
+								})
+							: undefined,
 				});
-				const activeToken = dev.liveTokens?.[run.key]?.token;
-				const targetToken = event === "start" ? (activeToken ?? dev.liveStartToken) : activeToken;
+				const activeToken = dev.liveTokens?.[liveKey]?.token;
+				const targetToken = activeToken ?? (event === "start" ? dev.liveStartToken : undefined);
 				if (!targetToken) continue;
-				const apnsEvent: "start" | "update" | "end" = event === "start" && !activeToken ? "start" : event;
+				const apnsEvent: "start" | "update" = activeToken ? "update" : "start";
 				const req: RelayPushRequest = {
 					platform: "ios",
 					token: targetToken,
 					kind: "live",
 					priority: "normal",
-					collapseId: `live:${run.key}`,
+					collapseId: liveId,
 					...(dev.apnsEnv ? { apnsEnv: dev.apnsEnv } : {}),
 					deviceId: dev.deviceId,
 					liveActivity: {
 						event: apnsEvent,
 						timestamp: Math.floor(now / 1000),
-						...(apnsEvent === "end" ? { dismissalDate: Math.floor(now / 1000) + 120 } : {}),
-						conversationKey: run.key,
+						conversationKey: liveKey,
 						state,
 					},
 				};
-				void this.postRelay(dev, req, apnsEvent === "start" ? "liveStart" : `live:${run.key}`);
+				void this.postRelay(dev, req, apnsEvent === "start" ? "liveStart" : `live:${liveKey}`);
 			}
 		}
+	}
+
+	private endLiveSnapshot(lastRun: ActiveRun, endStatus: "done" | "error"): void {
+		if (this.stopped) return;
+		if (this.liveThrottleTimer) {
+			clearTimeout(this.liveThrottleTimer);
+			this.liveThrottleTimer = undefined;
+		}
+		this.livePublished = false;
+		const now = this.now();
+		this.liveLastSentAt = now;
+
+		const liveId = this.liveId();
+		const liveKey = this.liveKey();
+		const visuals = this.agentVisuals(lastRun.agent);
+		const liveDevices = [...this.devices.values()].filter((d) => d.liveActivities !== false);
+		if (!liveDevices.length) return;
+
+		let tokensCleared = false;
+		for (const dev of liveDevices) {
+			if (dev.platform === "android") {
+				const payload: PushLivePayload = {
+					v: 1,
+					kind: "live",
+					id: liveId,
+					groupId: liveId,
+					agent: lastRun.agent,
+					...visuals,
+					session: lastRun.session,
+					status: endStatus,
+					...(lastRun.phase ? { phase: lastRun.phase } : {}),
+					...(lastRun.step !== undefined ? { step: lastRun.step } : {}),
+					...(lastRun.total !== undefined ? { total: lastRun.total } : {}),
+					startedAt: lastRun.startedAt,
+					activeCount: 0,
+					...(this.machineId ? { machineId: this.machineId } : {}),
+					ts: now,
+				};
+				void this.deliverSealed(dev, payload, "live", "normal", liveId);
+			} else if (dev.platform === "ios") {
+				const activeToken = dev.liveTokens?.[liveKey]?.token;
+				if (!activeToken) continue;
+				// ActivityKit update tokens are single-activity: clear after sending `end` so the next batch
+				// starts a fresh Live Activity via `liveStartToken`.
+				if (dev.liveTokens?.[liveKey]) {
+					delete dev.liveTokens[liveKey];
+					if (!Object.keys(dev.liveTokens).length) delete dev.liveTokens;
+					tokensCleared = true;
+				}
+				const state = buildIosLiveActivityState({
+					agent: lastRun.agent,
+					agentInitials: visuals.agentInitials,
+					accentHex: visuals.agentColor,
+					status: endStatus,
+					phase: lastRun.phase,
+					step: lastRun.step,
+					total: lastRun.total,
+					startedAt: lastRun.startedAt,
+				});
+				const req: RelayPushRequest = {
+					platform: "ios",
+					token: activeToken,
+					kind: "live",
+					priority: "normal",
+					collapseId: liveId,
+					...(dev.apnsEnv ? { apnsEnv: dev.apnsEnv } : {}),
+					deviceId: dev.deviceId,
+					liveActivity: {
+						event: "end",
+						timestamp: Math.floor(now / 1000),
+						dismissalDate: Math.floor(now / 1000) + 120,
+						conversationKey: liveKey,
+						state,
+					},
+				};
+				void this.postRelay(dev, req, `live:${liveKey}`);
+			}
+		}
+		if (tokensCleared) this.saveDevices();
 	}
 
 	private scheduleOrSendAlert(alertId: string, payload: PushAlertPayload, priority: "high" | "normal", stillOpen: () => boolean): void {

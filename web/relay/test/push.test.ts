@@ -86,11 +86,43 @@ describe("relay /push security & privacy", () => {
 			liveActivity: {
 				event: "update",
 				timestamp: 1_700_000_000,
-				conversationKey: "dev:main",
-				state: { agent: "dev", status: "running", step: 2, total: 5, startedAt: 1_700_000_000 },
+				conversationKey: "active",
+				state: {
+					agent: "dev",
+					status: "running",
+					step: 2,
+					total: 5,
+					startedAt: 1_700_000_000,
+					activeCount: 2,
+					runs: [
+						{ agent: "dev", status: "running", step: 2, total: 5, startedAt: 1_700_000_000 },
+						{ agent: "ops", status: "approval", startedAt: 1_700_000_010 },
+					],
+				},
 			},
 		});
 		assert.equal(good.ok, true);
+
+		const badRun = validatePushBody({
+			platform: "ios",
+			token: "abcd1234",
+			kind: "live",
+			priority: "normal",
+			deviceId: "device-1234",
+			liveActivity: {
+				event: "update",
+				timestamp: 1_700_000_000,
+				conversationKey: "active",
+				state: {
+					agent: "dev",
+					status: "running",
+					startedAt: 1_700_000_000,
+					activeCount: 2,
+					runs: [{ agent: "dev", status: "running", detail: "Reading .env", startedAt: 1_700_000_000 }],
+				},
+			},
+		});
+		assert.equal(badRun.ok, false);
 	});
 
 	it("forwards APNs alerts with mutable-content and maps 410 Unregistered", async () => {
