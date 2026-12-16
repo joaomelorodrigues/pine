@@ -384,7 +384,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			if (!dictating) return;
 			dictating.release();
 			await bridge.voiceStop(true).catch(() => {});
-			await new Promise<void>((r) => setTimeout(r, 120));
+			await new Promise<void>((r) => setTimeout(r, 200));
 		});
 	}, []);
 	useEffect(() => () => endVoice(true), [tab]);
@@ -1430,14 +1430,22 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									<Kbd>{shortcut("⇧⌘S")}</Kbd>
 								</TooltipContent>
 							</HoverTooltip>
-							{DICTATES.includes(store.platform) && voice === "off" && !voiceModeOn ? (
-								<HoverTooltip>
-									<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant="ghost" onClick={() => void dictate()} aria-label="Dictate the message" />}><MicIcon /></TooltipTrigger>
-									<TooltipContent side="bottom" sideOffset={toolOffset}>
-										Dictate the message
-										<Kbd>{shortcut("⌃R")}</Kbd>
-									</TooltipContent>
-								</HoverTooltip>
+							{DICTATES.includes(store.platform) ? (
+								<>
+									<HoverTooltip>
+										<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voice !== "off" ? "destructive" : "ghost"} aria-pressed={voice !== "off"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>
+										<TooltipContent side="bottom" sideOffset={toolOffset}>
+											{voice === "off" ? "Dictate the message" : "Stop listening"}
+											{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
+										</TooltipContent>
+									</HoverTooltip>
+									<HoverTooltip>
+										<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voiceModeOn ? "secondary" : "ghost"} aria-pressed={voiceModeOn} onClick={() => voiceMode.toggle(tab)} data-action="voice-mode" aria-label={voiceModeOn ? "Exit voice mode" : "Voice mode"} />}><AudioLinesIcon /></TooltipTrigger>
+										<TooltipContent side="bottom" sideOffset={toolOffset}>
+											{voiceModeOn ? "Exit voice mode" : "Voice mode"}
+										</TooltipContent>
+									</HoverTooltip>
+								</>
 							) : null}
 							{(tab.busy || tab.isQueued) && !hasMessage ? (
 								<HoverTooltip>
@@ -1445,27 +1453,6 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									<TooltipContent side="bottom" sideOffset={toolOffset}>
 										{tab.busy ? "Stop" : "Cancel queued"}
 										<Kbd>esc</Kbd>
-									</TooltipContent>
-								</HoverTooltip>
-							) : !hasMessage && !tab.starting && !sendPaused && DICTATES.includes(store.platform) && voice === "off" ? (
-								<HoverTooltip>
-									<TooltipTrigger
-										render={
-											<InputGroupButton
-												size="icon-sm"
-												variant={voiceModeOn ? "secondary" : "default"}
-												aria-pressed={voiceModeOn}
-												className={cn("rounded-full @max-sm/bar:size-7", voiceModeOn && "ring-1 ring-primary/50 text-foreground")}
-												onClick={() => voiceMode.toggle(tab)}
-												data-action="voice-mode"
-												aria-label={voiceModeOn ? "Exit voice mode" : "Voice mode"}
-											/>
-										}
-									>
-										<AudioLinesIcon />
-									</TooltipTrigger>
-									<TooltipContent side="bottom" sideOffset={toolOffset}>
-										{voiceModeOn ? "Exit voice mode" : "Voice mode"}
 									</TooltipContent>
 								</HoverTooltip>
 							) : (

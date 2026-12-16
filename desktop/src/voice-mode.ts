@@ -221,7 +221,7 @@ class VoiceModeController {
 		this.offTab?.();
 		this.offTab = undefined;
 		const stopVoice = wasListening
-			? bridge.voiceStop(true).catch(() => {}).then(() => new Promise<void>((r) => setTimeout(r, 120)))
+			? bridge.voiceStop(true).catch(() => {}).then(() => new Promise<void>((r) => setTimeout(r, 200)))
 			: Promise.resolve();
 		void bridge.speakStop().catch(() => {});
 		this.emit();
