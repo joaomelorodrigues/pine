@@ -27,6 +27,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGr
 import { AnsweredQuestions, AskedInFull, AskedLines, ComposerCardSlot, QuestionCardHost, questionNumbers, QuestionTrace } from "@/components/question-card";
 import { parseQuestionAnswer } from "./questions.ts";
 import { WorktreeNudgeBar } from "@/components/worktree-nudge";
+import { PushPrimerBar } from "@/components/push-primer";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -42,6 +43,7 @@ import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, designTouchChipProps, sentDesignChipProps } from "@/components/design-chip";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
+import { ConversationShareControl } from "@/components/share-popover";
 import { StepsCapsule } from "@/components/steps-capsule";
 import { shouldShowStickyUserTurn, type StickyUserStatus, StickyUserTurn } from "@/components/sticky-user-turn";
 import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/components/selection-toolbar";
@@ -1526,6 +1528,10 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		</Marker>
 	);
 	if (!tab.busy) {
+		if (tab.starting && tab.draftSetup?.loop !== "board-task") {
+			const label = tab.draftSetup?.repo && tab.draftSetup.worktree ? "creating worktree" : "starting";
+			return line(<Pulse className="size-1.5" />, label, undefined, false, "starting");
+		}
 		const queued = tab.firstQueued;
 		if (queued) {
 			const secs = Math.max(0, Math.round((Date.now() - queued.since) / 1000));
@@ -1858,7 +1864,10 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 						<span>{peerTarget?.online ? "Online" : "Offline"}</span>
 					</Button>
 				) : chat ? (
-					<BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} />
+					<>
+						<ConversationShareControl agent={tab.agent} session={tab.session} />
+						<BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} />
+					</>
 				) : null}
 				{tab.context !== undefined || tab.cost !== undefined ? <ContextUsage tab={tab} /> : null}
 			</div>
@@ -2145,6 +2154,20 @@ function WorktreeNudgeSlot({ tab }: { tab: Tab }) {
 	);
 }
 
+/** One-time contextual opt-in strip for mobile E2E push notifications and Live Updates / Live Activities. */
+function PushPrimerSlot() {
+	useModel(store);
+	if (!store.showPushPrimer || !store.pushStatus) return null;
+	return (
+		<PushPrimerBar
+			platform={store.pushStatus.platform}
+			busy={store.pushPrimerBusy}
+			onEnable={() => void store.enablePushFromPrimer()}
+			onDismiss={() => store.dismissPushPrimer()}
+		/>
+	);
+}
+
 /**
  * The column of the transcript, and the size of what is said in it, set once here: messages and the owner's
  * bubbles read at the reading size (text-read, with its relaxed line height), larger than the stock parts' text-sm, which the lines of
@@ -2236,7 +2259,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 	// The wavy line before the owner's last message, always shown, so that taking it back is in view without a
 	// hover; any earlier message is gone back to from its own actions.
 	const checkpointIsAnswer = owner >= 0 && absorbedInto.has(owner);
-	const checkpoint = !peer && chat && !tab.busy ? (checkpointIsAnswer && ownerAnchor < owner - 1 ? owner : ownerAnchor) : -1;
+	const checkpoint = !peer && chat && !tab.busy && !tab.starting ? (checkpointIsAnswer && ownerAnchor < owner - 1 ? owner : ownerAnchor) : -1;
 	// Only chunk massive transcripts (200+ items) when opening at the bottom; typical threads render in one pass with zero prepend shift.
 	const wantAll = hasPendingJump || savedScroll > 0;
 	const [shownCount, setShownCount] = useState(() => (wantAll || tab.items.length <= 200 ? Infinity : 120));
@@ -2320,7 +2343,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<ChatScrollArea className="@container-size min-h-24 flex-1">
 						<ChatScrollViewport ref={scroller}>
 							{/* The column of the conversation, under the head and above the input. */}
-							<ChatScrollContent className={TRANSCRIPT} aria-busy={tab.busy}>
+							<ChatScrollContent className={TRANSCRIPT} aria-busy={tab.busy || tab.starting}>
 								{/* The main agent's main conversation begins with pine's welcome, above everything said in it: under the agent while nothing was said yet. */}
 								{chat && tab.session === "main" && store.agent(tab.agent)?.main ? (
 									<>
@@ -2408,6 +2431,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<QuestionCardHost.Provider value={slot}>
 						{above === "dock" ? <ComposerDock tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
 					</QuestionCardHost.Provider>
+					{chat && !above ? <PushPrimerSlot /> : null}
 					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (
 						<div className="flex flex-col gap-1">

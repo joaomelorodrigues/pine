@@ -311,8 +311,6 @@ test("what only the desktop app has refuses or does nothing, as the preview's st
 	assert.equal(await b.init(), 1);
 	assert.equal(await b.browserInstall(), 1);
 	assert.deepEqual(await b.command("install"), { state: "unavailable", text: "" });
-	await assert.rejects(b.voiceStart("en"));
-	assert.equal(await b.voiceStop(), undefined);
 	await assert.rejects(b.termOpen("t", undefined, 80, 24));
 	assert.equal(await b.termWrite("t", "ls"), undefined);
 	assert.deepEqual(await b.termRun("t", "ls"), { reports: false });
@@ -323,8 +321,38 @@ test("what only the desktop app has refuses or does nothing, as the preview's st
 	assert.equal(await b.reveal("/x"), undefined);
 	assert.equal(await b.notify("t", "b"), undefined);
 	assert.equal(await b.badge(3), undefined);
-	for (const off of [b.onInitLine, b.onVoice, b.onTermData, b.onTermExit, b.onTermRun].map((on) => on(() => {}))) off();
+	for (const off of [b.onInitLine, b.onTermData, b.onTermExit, b.onTermRun].map((on) => on(() => {}))) off();
 	assert.deepEqual(calls, []);
+});
+
+test("voice: forwards start/stop to the native plugin and cleans control characters from voice events", async () => {
+	const { plugin, calls, emit } = fakePlugin();
+	const b = mobileBridge(plugin, "android");
+	const got: unknown[] = [];
+	const off = b.onVoice((ev: unknown) => got.push(ev));
+	await b.voiceStart(" fr-FR ");
+	await b.voiceStart("   ");
+	await b.voiceStop();
+	await b.voiceStop(true);
+	emit("voice", { type: "ready" });
+	emit("voice", { type: "partial", text: "bonjour\x00\n  pine\x1f" });
+	emit("voice", { type: "model", state: "downloading" });
+	emit("voice", { type: "done", text: "bonjour\t\x07pine", error: "" });
+	emit("voice", { type: "unknown" });
+	off();
+	assert.deepEqual(calls, [
+		["addListener", "voice"],
+		["voiceStart", { language: "fr-FR" }],
+		["voiceStart", {}],
+		["voiceStop", {}],
+		["voiceStop", { cancel: true }],
+	]);
+	assert.deepEqual(got, [
+		{ type: "ready" },
+		{ type: "partial", text: "bonjour pine" },
+		{ type: "model", state: "downloading" },
+		{ type: "done", text: "bonjour pine" },
+	]);
 });
 
 test("prefs: each value checked as the desktop's main process checks it, then stored whole", async () => {

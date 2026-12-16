@@ -477,7 +477,7 @@ test("browser: with a window the owner uses it too: the agent is moved to the pa
 test("browser: in the owner's conversation the agent puts the browser on the screen and takes it off, on the same page with the same login", async (t) => {
 	const b = await fakeBrowser(t, { window: true, tools: [...CORE_TOOLS, "login"] });
 	const names = (await b.rpc("tools/list")).result.tools.map((x: any) => x.name);
-	assert.deepEqual(names, ["browser_navigate", "browser_take_screenshot", "browser_mouse_wheel", "browser_mouse_click_xy", "browser_show", "browser_hide"], "the window tools and the pointer at a free position are offered; what reads cookies or runs code is not");
+	assert.deepEqual(names, ["browser_navigate", "browser_take_screenshot", "browser_mouse_wheel", "browser_mouse_click_xy", "browser_input", "browser_show", "browser_hide"], "the window tools and the pointer at a free position are offered; what reads cookies or runs code is not");
 
 	// Nothing open yet: showing it still opens a window, on an empty page.
 	assert.match((await b.call("browser_hide")).text, /has no window/);
@@ -504,7 +504,7 @@ test("browser: in the owner's conversation the agent puts the browser on the scr
 test("browser: no window for a run started from outside; a machine without a screen says so and carries on; a screenshot that timed out is taken again", async (t) => {
 	// What pine passes for a run that the owner did not start.
 	const outside = await fakeBrowser(t, { window: false });
-	assert.deepEqual((await outside.rpc("tools/list")).result.tools.map((x: any) => x.name), ["browser_navigate", "browser_take_screenshot", "browser_mouse_wheel", "browser_mouse_click_xy"]);
+	assert.deepEqual((await outside.rpc("tools/list")).result.tools.map((x: any) => x.name), ["browser_navigate", "browser_take_screenshot", "browser_mouse_wheel", "browser_mouse_click_xy", "browser_input"]);
 	assert.match((await outside.call("browser_show")).text, /browser_show is not available/);
 	assert.deepEqual(outside.log(), ["start hidden"], "nothing was started for it");
 	assert.ok(!toolAllowed("browser_show", {}) && !toolAllowed("browser_show", { tools: "all" }) && toolAllowed("browser_show", { window: true }) && !toolAllowed("browser_show", { window: true, block: ["browser_show"] }));

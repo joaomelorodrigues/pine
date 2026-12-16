@@ -105,6 +105,13 @@
             android:exported="false" />
     </application>
 
+    <!-- Package visibility (Android 11+) so on-device SpeechRecognizer can bind to the system speech service. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
     <!-- Permissions -->
 
     <!-- Also all that looking for a computer on the network needs (NsdManager, NearbyBrowser.kt): the
@@ -117,4 +124,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Android 16 (API 36) promoted ongoing notifications (Live Updates) for active agent runs. -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- On-device dictation, asked only when the owner taps the microphone in the composer. WebView getUserMedia stays denied. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 </manifest>

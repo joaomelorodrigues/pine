@@ -11,6 +11,7 @@ import { HttpServer } from "./http.ts";
 import { settleModel } from "./owner.ts";
 import { PeerManager } from "./peers.ts";
 import { PushService } from "./push.ts";
+import { ShareManager } from "./shares.ts";
 import type { CompleteOptions } from "./router.ts";
 import { Router } from "./router.ts";
 import { pineVersion } from "./service.ts";
@@ -36,6 +37,7 @@ export interface Pine {
 	schedules: Scheduler;
 	peers: PeerManager;
 	push: PushService;
+	shares: ShareManager;
 	/** What pine has to tell or ask its owner at a start. */
 	notices: Notices;
 	http?: HttpServer;
@@ -209,6 +211,37 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	agents.notices = notices;
 	agents.router = router;
 	agents.peers = peers;
+	const shares = new ShareManager({
+		dataDir: cfg.dataDir,
+		bus,
+		log: log.child("shares"),
+		provider: {
+			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
+			conversationInfo: (agentId, session) => {
+				if (!cfg.agents[agentId]) return undefined;
+				const conv = agents.conversations(agentId, { ephemeral: true }).find((c) => c.session === session);
+				if (!conv) return undefined;
+				return {
+					session: conv.session,
+					name: conv.name,
+					outside: conv.outside,
+					expires: conv.expires,
+					folder: conv.folder,
+					model: conv.model ?? cfg.agents[agentId]?.model ?? cfg.defaults.model,
+					branch: conv.worktree?.branch,
+				};
+			},
+			listTasks: (agentId, session, limit) => tasks.list({ agent: agentId, session, limit }),
+			transcript: (taskId) => agents.transcript(taskId),
+			liveEvents: (agentId, session) => agents.liveEvents(agentId, session),
+			taskImage: (taskId, idx) => agents.taskImage(taskId, idx),
+			toolImage: (id) => agents.toolImage(id),
+			redact: (text) => redactor.text(text),
+		},
+	});
+	startup.defer(() => shares.stop());
+	agents.shares = shares;
+	peers.setShareManager(shares);
 	peers.setDelegateExecutor((call) => agents.runPeerDelegate(call));
 	let http: HttpServer | undefined;
 	startup.defer(async () => http?.stop());
@@ -237,6 +270,10 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		if (oneOff) log.info(`removed ${oneOff} one-off task record${oneOff === 1 ? "" : "s"} older than ${cfg.cleanup.eventDays} days`);
 		const stalePush = push.tidy();
 		if (stalePush) log.info(`removed ${stalePush} stale push device${stalePush === 1 ? "" : "s"}`);
+		const prunedShares = shares.prune((agentId, session) => Boolean(cfg.agents[agentId] && agents.conversations(agentId).some((c) => c.session === session)));
+		if (prunedShares.expiredInvites || prunedShares.orphanGrants) {
+			log.info(`pruned ${prunedShares.expiredInvites} expired share link(s) and ${prunedShares.orphanGrants} orphaned share grant(s)`);
+		}
 		const compacted = compact(db);
 		if (compacted) log.info("the database was compacted");
 		const said = [
@@ -264,7 +301,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	startup.defer(() => stopping.abort());
 
 	if (cfg.http && opts.http !== false) {
-		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, log: log.child("http"), token, notices, tidy: runTidy });
+		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, shares, log: log.child("http"), token, notices, tidy: runTidy });
 		await http.start();
 		const loopbackHost = cfg.http.host === "0.0.0.0" || cfg.http.host === "::" ? "127.0.0.1" : cfg.http.host;
 		peers.setControlTarget({ base: `http://${loopbackHost}:${cfg.http.port}`, token, home: cfg.home, version: pineVersion() });
@@ -288,7 +325,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const running = startup.move();
 	let stopped: Promise<void> | undefined;
 	return {
-		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, notices, http, token, warnings, complete,
+		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, shares, notices, http, token, warnings, complete,
 		stop: () => (stopped ??= running.disposeAsync()),
 	};
 }

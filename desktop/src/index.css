@@ -102,7 +102,7 @@
    between its lines. */
 @theme {
 	--text-read: 0.9375rem;
-	--text-read--line-height: 1.625;
+	--text-read--line-height: 1.65;
 }
 
 /* The waves of SwirlMarker (src/components/swirl-marker.tsx) flowing in to where they rest, once: each rule says
@@ -214,6 +214,7 @@
 	--positive-shift: var(--foreground);
 	--danger-ink: color-mix(in srgb, var(--bad) 75%, white);
 	--on-warn: var(--bg);
+	--warn-ink: var(--warn);
 	--hunk-ink: var(--info);
 	--secondary: var(--raised);
 	--secondary-foreground: var(--text);
@@ -295,9 +296,11 @@ html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky
 	html {
 		@apply font-sans;
 	}
-	/* The page is an app's window: it never scrolls as a whole, and its text is not picked up like a document's. */
+	/* The page is an app's window: it never scrolls as a whole, and its text is not picked up like a document's.
+	   Apply grayscale smoothing only in dark mode (counters light-on-dark halation) while keeping native subpixel
+	   smoothing in light mode so stems stay crisp on both HiDPI and 1x displays. */
 	body {
-		@apply overflow-hidden bg-background text-foreground antialiased select-none cursor-default;
+		@apply overflow-hidden bg-background text-foreground dark:antialiased select-none cursor-default;
 	}
 	/* When a native backdrop material is active, the window's material shows through the page. */
 	html[data-translucent="true"] body {
@@ -532,6 +535,20 @@ html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky
 :not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-thumb:hover,
 :not(.base-ui-disable-scrollbar, .no-scrollbar, .scrollbar-none, [data-slot="scroll-area-viewport"], [data-slot="message-scroller-viewport"])::-webkit-scrollbar-thumb:active {
 	background-color: var(--faint);
+}
+
+/* Reading comfort for Markdown prose: cap running text at ~65 characters per line while letting
+   code blocks, diffs, diagrams, and tables span the full transcript column. Add subtle dark-mode
+   tracking to counter light-on-dark halation and prefer orphan-free wrapping on paragraphs and lists. */
+[data-slot="markdown"] {
+	font-kerning: normal;
+}
+.dark [data-slot="markdown"] :is(p, li, blockquote) {
+	letter-spacing: 0.005em;
+}
+[data-slot="markdown"] :is(p, ul, ol, blockquote):not(:has(img, video)) {
+	max-width: 65ch;
+	text-wrap: pretty;
 }
 
 /* Diff lines: stock CodeBlockLine marks added/highlighted with neutral bg-muted and places the
@@ -1115,7 +1132,7 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	margin-inline: 0;
 	margin-block: 0.375rem;
 }
-[cmdk-item][data-selected="true"]:not([data-variant="destructive"]) {
+[cmdk-item][data-selected="true"]:not([data-variant="destructive"], [data-positive], [data-warn]) {
 	background-color: var(--accent);
 	color: var(--accent-foreground);
 }
@@ -1123,7 +1140,7 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	color: inherit;
 }
 /* Command's aria-selected follows the cursor, not the saved choice. */
-[cmdk-item][data-checked="true"]:not([data-variant="destructive"]),
+[cmdk-item][data-checked="true"]:not([data-variant="destructive"], [data-positive], [data-warn]),
 :is([data-slot="select-item"], [data-slot="combobox-item"]):is([data-selected], [aria-selected="true"]),
 :is([role="menuitemradio"], [role="menuitemcheckbox"])[aria-checked="true"] {
 	background-color: var(--active-fill);
@@ -1141,6 +1158,32 @@ button.group\/tile:enabled:active > [data-slot="card"],
 }
 :is([cmdk-item][data-selected="true"], [role="menuitem"]:focus)[data-variant="destructive"] {
 	background-color: color-mix(in srgb, var(--destructive) 16%, transparent);
+}
+:is([cmdk-item], [role="menuitem"])[data-positive] {
+	color: var(--positive-ink);
+}
+:is([cmdk-item], [role="menuitem"])[data-positive] > svg {
+	color: inherit;
+}
+:is([cmdk-item][data-selected="true"], [role="menuitem"]:is(:focus, [data-highlighted]))[data-positive] {
+	background-color: color-mix(in srgb, var(--add) 16%, transparent);
+	color: var(--positive-ink);
+}
+:is([cmdk-item][data-selected="true"], [role="menuitem"]:is(:focus, [data-highlighted]))[data-positive] :not([data-slot="dropdown-menu-shortcut"]) {
+	color: inherit;
+}
+:is([cmdk-item], [role="menuitem"])[data-warn] {
+	color: var(--warn-ink);
+}
+:is([cmdk-item], [role="menuitem"])[data-warn] > svg {
+	color: inherit;
+}
+:is([cmdk-item][data-selected="true"], [role="menuitem"]:is(:focus, [data-highlighted]))[data-warn] {
+	background-color: color-mix(in srgb, var(--warn) 16%, transparent);
+	color: var(--warn-ink);
+}
+:is([cmdk-item][data-selected="true"], [role="menuitem"]:is(:focus, [data-highlighted]))[data-warn] :not([data-slot="dropdown-menu-shortcut"]) {
+	color: inherit;
 }
 
 /* Recessed Pinned drop well in the sidebar: pure recessed pocket at rest; flush muted animated
@@ -1197,23 +1240,33 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	background-color: color-mix(in srgb, var(--foreground) 8%, var(--sunk));
 }
 
-/* Ephemeral "Drop here to archive" slot during conversation drags: soft theme red surface. */
-[data-slot="archive-drop"] {
-	color: var(--danger-ink);
-	background-color: color-mix(in srgb, var(--destructive) 10%, var(--muted));
-}
-[data-slot="archive-drop"][data-drop] {
-	background-color: color-mix(in srgb, var(--destructive) 18%, var(--muted));
-	box-shadow: inset 0 0 0 2px var(--destructive);
-}
-
-/* Populated Archive zone: calm subdued gray well with a red X icon; red drop target highlight on drag-over. */
+/* Archive zone: calm subdued gray well with a green check icon; green drop target highlight on drag-over. */
 [data-slot="pinned-zone"][data-zone-kind="archive"] [data-slot="archive-icon"] {
-	color: var(--danger-ink);
+	color: var(--positive-ink);
 }
 [data-slot="pinned-zone"][data-zone-kind="archive"][data-drop] {
-	background-color: color-mix(in srgb, var(--destructive) 14%, var(--sunk));
-	box-shadow: inset 0 0 0 2px var(--destructive);
+	background-color: color-mix(in srgb, var(--add) 14%, var(--sunk));
+	box-shadow: inset 0 0 0 2px var(--add);
+}
+
+/* Empty zones revealed during a drag match collapsed zones verbatim, softened by opacity alone until dragged over. */
+[data-slot="pinned-zone"][data-drag-reveal] {
+	opacity: 0.55;
+	transition: background-color 150ms ease, box-shadow 150ms ease, opacity 120ms ease;
+}
+[data-slot="pinned-zone"][data-drag-reveal][data-drop] {
+	opacity: 1;
+}
+@keyframes zone-drag-reveal {
+	from {
+		opacity: 0;
+	}
+}
+@media (prefers-reduced-motion: no-preference) {
+	[data-slot="pinned-zone"][data-drag-reveal],
+	[data-section="new-zone"] {
+		animation: zone-drag-reveal 120ms ease-out;
+	}
 }
 
 /* Sticky last owner message: GPU-only `opacity` dock cross-fade driven by

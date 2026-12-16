@@ -53,6 +53,15 @@ const META_KEYS = new Set([
 	"duration",
 	"durationSec",
 	"id",
+	"retired",
+	"retiredAt",
+	"retiredBy",
+	"retiredReason",
+	"refilmedAt",
+	"refilmedBy",
+	"refilmedCommit",
+	"reconciledThroughSha",
+	"files",
 ]);
 
 // Parameters locked within a release and rotated/cooled down per release (when --release is set).
@@ -202,12 +211,21 @@ export function extractParams(raw) {
 }
 
 /** Loads history entries from state, performance DB, or plain array. */
-export function loadHistory(paths) {
+export function loadHistory(paths, { ignorePrs = [] } = {}) {
+	const ignored = new Set(Array.from(ignorePrs, (p) => String(p).trim()).filter(Boolean));
+	const retiredPrs = new Set();
 	const entries = [];
 	const seenByPr = new Map();
 	for (const file of paths) {
 		if (!fs.existsSync(file)) continue;
 		const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.processedPrs) {
+			for (const [prKey, info] of Object.entries(parsed.processedPrs)) {
+				if (info && typeof info === "object" && (norm(info.status) === "retired" || info.retired === true)) {
+					retiredPrs.add(String(prKey));
+				}
+			}
+		}
 		const list = Array.isArray(parsed)
 			? parsed
 			: Array.isArray(parsed.recentStyles)
@@ -217,21 +235,41 @@ export function loadHistory(paths) {
 					: [];
 		for (const item of list) {
 			if (!item || typeof item !== "object") continue;
-			const extracted = extractParams(item);
 			const prKey = item.pr != null ? String(item.pr) : null;
+			const isRetired = norm(item.status) === "retired" || item.retired === true;
+			if (isRetired) {
+				if (prKey) retiredPrs.add(prKey);
+				continue;
+			}
+			if (prKey && (ignored.has(prKey) || retiredPrs.has(prKey))) continue;
+			const extracted = extractParams(item);
+			if (prKey) {
+				Object.defineProperty(extracted, "_pr", {
+					value: prKey,
+					writable: true,
+					enumerable: false,
+					configurable: true,
+				});
+			}
 			if (prKey && seenByPr.has(prKey)) {
 				// Merge extra params from secondary file without duplicating the slot.
 				const idx = seenByPr.get(prKey);
 				const prevRel = entries[idx]._release;
 				entries[idx] = { ...entries[idx], ...extracted };
 				attachRelease(entries[idx], extracted._release ?? prevRel);
+				Object.defineProperty(entries[idx], "_pr", {
+					value: prKey,
+					writable: true,
+					enumerable: false,
+					configurable: true,
+				});
 			} else {
 				if (prKey) seenByPr.set(prKey, entries.length);
 				entries.push(extracted);
 			}
 		}
 	}
-	return entries;
+	return retiredPrs.size === 0 ? entries : entries.filter((e) => !e._pr || !retiredPrs.has(e._pr));
 }
 
 /** Groups prior history values of `key` by release (oldest release -> newest release). */
@@ -451,6 +489,7 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 
 function parseCli(argv) {
 	const historyPaths = [];
+	const ignorePrs = [];
 	let candidateJson = null;
 	let candidateFile = null;
 	let release = null;
@@ -462,7 +501,12 @@ function parseCli(argv) {
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
 		if (a === "--history" && argv[i + 1]) historyPaths.push(argv[++i]);
-		else if (a === "--candidate" && argv[i + 1]) candidateJson = argv[++i];
+		else if (a === "--ignore-pr" && argv[i + 1]) {
+			for (const p of argv[++i].split(",")) {
+				const clean = p.trim().replace(/^#/, "");
+				if (clean) ignorePrs.push(clean);
+			}
+		} else if (a === "--candidate" && argv[i + 1]) candidateJson = argv[++i];
 		else if (a === "--candidate-file" && argv[i + 1]) candidateFile = argv[++i];
 		else if (a === "--release" && argv[i + 1]) release = argv[++i];
 		else if (a === "--cooldowns" && argv[i + 1]) cooldowns = JSON.parse(argv[++i]);
@@ -476,15 +520,25 @@ function parseCli(argv) {
 		else if (a === "--help" || a === "-h") {
 			console.log(
 				"Usage:\n" +
-					"  node check-variety.mjs --history <file.json> [--history <file2.json>] [--release v0.90.0] --show\n" +
-					"  node check-variety.mjs --history <file.json> --release v0.90.0 --candidate '<json>'\n" +
+					"  node check-variety.mjs --history <file.json> [--history <file2.json>] [--release v0.90.0] [--ignore-pr 511] --show\n" +
+					"  node check-variety.mjs --history <file.json> --release v0.90.0 [--ignore-pr 511] --candidate '<json>'\n" +
 					"  node check-variety.mjs --history <file.json> --candidate-file <brief.json>\n" +
-					"Optional: --cooldowns '{\"palette\":4,\"look\":6,\"camera\":3}' --default-cooldown 3 --release-params palette,look,surface,lighting,backdrop",
+					"Optional: --ignore-pr <N[,M]> --cooldowns '{\"palette\":4,\"look\":6,\"camera\":3}' --default-cooldown 3 --release-params palette,look,surface,lighting,backdrop",
 			);
 			process.exit(0);
 		}
 	}
-	return { historyPaths, candidateJson, candidateFile, release, show, defaultCooldown, cooldowns, releaseScopedParams };
+	return {
+		historyPaths,
+		ignorePrs,
+		candidateJson,
+		candidateFile,
+		release,
+		show,
+		defaultCooldown,
+		cooldowns,
+		releaseScopedParams,
+	};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -493,7 +547,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 		console.error("Error: pass at least one --history <file.json>");
 		process.exit(2);
 	}
-	const history = loadHistory(opts.historyPaths);
+	const history = loadHistory(opts.historyPaths, { ignorePrs: opts.ignorePrs });
 	let candidate = null;
 	if (opts.candidateJson) {
 		candidate = extractParams(JSON.parse(opts.candidateJson));

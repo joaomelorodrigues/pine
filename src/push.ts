@@ -479,6 +479,30 @@ export class PushService {
 		this.devices.set(deviceId, rec);
 		this.trimDevices();
 		this.saveDevices();
+
+		// Push already-active runs when a device registers, rotates its token, or re-enables live updates.
+		const shouldSeedLive =
+			!this.stopped &&
+			rec.liveActivities !== false &&
+			(!prev ||
+				prev.liveActivities === false ||
+				prev.token !== rec.token ||
+				(rec.platform === "ios" && Boolean(rec.liveStartToken) && rec.liveStartToken !== prev.liveStartToken));
+		if (shouldSeedLive && this.activeRuns.size) {
+			const readyRuns = [...this.activeRuns.values()].filter((r) => r.ready);
+			if (readyRuns.length) {
+				const now = this.now();
+				this.livePublished = true;
+				this.livePromoted = readyRuns.some(isPromotableRun);
+				const res = this.dispatchLiveSnapshotToDevice(rec, readyRuns, now, {
+					androidPriority: "high",
+					iosAllowStart: true,
+					iosShouldEnd: false,
+				});
+				if (res.iosDispatched) this.iosLivePublished = true;
+			}
+		}
+
 		return {
 			...(this.machineId ? { machineId: this.machineId } : {}),
 			hostPushKey: this.hostKeys.x25519Public,
@@ -663,7 +687,7 @@ export class PushService {
 	// ---- Bus event handling ------------------------------------------------------------------
 
 	private onEvent(event: PineEvent): void {
-		if (this.stopped || !this.devices.size) return;
+		if (this.stopped) return;
 		const p = event.payload && typeof event.payload === "object" ? (event.payload as Record<string, unknown>) : undefined;
 		if (!p) return;
 
@@ -747,6 +771,7 @@ export class PushService {
 
 		// Update active live run status if one is tracked for this conversation.
 		this.updateLiveRunStatus(`${req.agent}:${session}`, "approval", formatted.body);
+		if (!this.devices.size) return;
 
 		this.scheduleOrSendAlert(alertId, payload, "high", () => this.approvals.pending().some((r) => r.id === req.id));
 	}
@@ -788,6 +813,7 @@ export class PushService {
 		};
 
 		this.updateLiveRunStatus(`${agent}:${session}`, "question", formatted.body);
+		if (!this.devices.size) return;
 
 		this.scheduleOrSendAlert(alertId, payload, "high", () =>
 			this.agents.openQuestions(agent, session).some((turn) => turn.asked.some((q) => q.id === qId)),
@@ -939,6 +965,7 @@ export class PushService {
 		}
 
 		// Standard done/error alert rules (matching Desktop model.ts).
+		if (!this.devices.size) return;
 		if (!this.agentNotifyEnabled(agentId)) return;
 		if (p.kind === "thread" || status === "cancelled") return;
 		const rawText = typeof p.text === "string" ? p.text : "";
@@ -1028,17 +1055,50 @@ export class PushService {
 			this.liveThrottleTimer = undefined;
 		}
 
-		const promotedRuns = sortActiveRuns(readyRuns.filter(isPromotableRun));
-		const quietRuns = readyRuns
-			.filter((r) => !isPromotableRun(r))
-			.sort((a, b) => b.startedAt - a.startedAt);
-		const promoted = promotedRuns.length > 0;
+		const wasPublished = this.livePublished;
+		const wasPromoted = this.livePromoted;
+		const promoted = readyRuns.some(isPromotableRun);
 		const iosShouldStart = promoted && !this.iosLivePublished;
 		const iosShouldEnd = !promoted && this.iosLivePublished;
 		this.livePublished = true;
 		this.livePromoted = promoted;
 		this.liveLastSentAt = now;
 
+		const liveDevices = [...this.devices.values()].filter((d) => d.liveActivities !== false);
+		if (!liveDevices.length) {
+			if (iosShouldEnd) this.iosLivePublished = false;
+			return;
+		}
+
+		// Wake Doze promptly when a live session starts or transitions promotion state.
+		const androidPriority: "high" | "normal" = !wasPublished || promoted !== wasPromoted ? "high" : "normal";
+		let tokensCleared = false;
+		let iosDispatched = false;
+		for (const dev of liveDevices) {
+			const res = this.dispatchLiveSnapshotToDevice(dev, readyRuns, now, {
+				androidPriority,
+				iosAllowStart: iosShouldStart,
+				iosShouldEnd,
+			});
+			if (res.tokensCleared) tokensCleared = true;
+			if (res.iosDispatched) iosDispatched = true;
+		}
+		if (iosShouldEnd) this.iosLivePublished = false;
+		else if (iosDispatched) this.iosLivePublished = true;
+		if (tokensCleared) this.saveDevices();
+	}
+
+	private dispatchLiveSnapshotToDevice(
+		dev: PushDevice,
+		readyRuns: ActiveRun[],
+		now: number,
+		opts: { androidPriority: "high" | "normal"; iosAllowStart: boolean; iosShouldEnd: boolean },
+	): { tokensCleared: boolean; iosDispatched: boolean } {
+		const promotedRuns = sortActiveRuns(readyRuns.filter(isPromotableRun));
+		const quietRuns = readyRuns
+			.filter((r) => !isPromotableRun(r))
+			.sort((a, b) => b.startedAt - a.startedAt);
+		const promoted = promotedRuns.length > 0;
 		const primary = promoted ? promotedRuns[0] : quietRuns[0];
 		const activeCount = promotedRuns.length;
 		const quietCount = quietRuns.length;
@@ -1049,12 +1109,6 @@ export class PushService {
 		const liveId = this.liveId();
 		const liveKey = this.liveKey();
 		const primaryVisuals = this.agentVisuals(primary.agent);
-
-		const liveDevices = [...this.devices.values()].filter((d) => d.liveActivities !== false);
-		if (!liveDevices.length) {
-			if (iosShouldEnd) this.iosLivePublished = false;
-			return;
-		}
 
 		const toAndroidItem = (r: ActiveRun): PushLiveRunItem => ({
 			agent: r.agent,
@@ -1068,97 +1122,93 @@ export class PushService {
 			startedAt: r.startedAt,
 		});
 
-		let tokensCleared = false;
-		let iosDispatched = false;
-		for (const dev of liveDevices) {
-			if (dev.platform === "android") {
-				const runs = promoted ? promotedRuns.slice(0, MAX_ANDROID_LIVE_RUNS).map(toAndroidItem) : undefined;
-				const quietItems = quietRuns.length ? quietRuns.slice(0, MAX_ANDROID_QUIET_RUNS).map(toAndroidItem) : undefined;
-				const payload: PushLivePayload = {
-					v: 1,
-					kind: "live",
-					id: liveId,
-					groupId: liveId,
-					agent: primary.agent,
-					...primaryVisuals,
-					session: primary.session,
-					status: primary.status,
-					...(primary.phase ? { phase: primary.phase } : {}),
-					...(primary.step !== undefined ? { step: primary.step } : {}),
-					...(primary.total !== undefined ? { total: primary.total } : {}),
-					...(primary.detail ? { detail: primary.detail } : {}),
-					startedAt,
-					activeCount,
-					promoted,
-					...(runs ? { runs } : {}),
-					quietCount,
-					...(quietItems ? { quietRuns: quietItems } : {}),
-					...(this.machineId ? { machineId: this.machineId } : {}),
-					ts: now,
-				};
-				void this.deliverSealed(dev, payload, "live", "normal", liveId);
-			} else if (dev.platform === "ios") {
-				if (iosShouldEnd) {
-					if (this.endIosLiveActivity(dev, primary, "done", now, liveId, liveKey, 0)) {
-						tokensCleared = true;
-					}
-					continue;
-				}
-				if (!promoted) continue;
-				// iOS Live Activity: strictly minimal non-sensitive telemetry ONLY (promotable runs only).
-				const state = buildIosLiveActivityState({
-					agent: primary.agent,
-					agentInitials: primaryVisuals.agentInitials,
-					accentHex: primaryVisuals.agentColor,
-					status: primary.status,
-					phase: primary.phase,
-					step: primary.step,
-					total: primary.total,
-					startedAt,
-					activeCount,
-					runs:
-						activeCount > 1
-							? promotedRuns.slice(0, MAX_IOS_LIVE_RUNS).map((r) => {
-									const v = this.agentVisuals(r.agent);
-									return {
-										agent: r.agent,
-										agentInitials: v.agentInitials,
-										accentHex: v.agentColor,
-										status: r.status,
-										phase: r.phase,
-										step: r.step,
-										total: r.total,
-										startedAt: r.startedAt,
-									};
-								})
-							: undefined,
-				});
-				const activeToken = dev.liveTokens?.[liveKey]?.token;
-				const targetToken = activeToken ?? (iosShouldStart ? dev.liveStartToken : undefined);
-				if (!targetToken) continue;
-				iosDispatched = true;
-				const apnsEvent: "start" | "update" = activeToken ? "update" : "start";
-				const req: RelayPushRequest = {
-					platform: "ios",
-					token: targetToken,
-					kind: "live",
-					priority: "normal",
-					collapseId: liveId,
-					...(dev.apnsEnv ? { apnsEnv: dev.apnsEnv } : {}),
-					deviceId: dev.deviceId,
-					liveActivity: {
-						event: apnsEvent,
-						timestamp: Math.floor(now / 1000),
-						conversationKey: liveKey,
-						state,
-					},
-				};
-				void this.postRelay(dev, req, apnsEvent === "start" ? "liveStart" : `live:${liveKey}`);
-			}
+		if (dev.platform === "android") {
+			const runs = promoted ? promotedRuns.slice(0, MAX_ANDROID_LIVE_RUNS).map(toAndroidItem) : undefined;
+			const quietItems = quietRuns.length ? quietRuns.slice(0, MAX_ANDROID_QUIET_RUNS).map(toAndroidItem) : undefined;
+			const payload: PushLivePayload = {
+				v: 1,
+				kind: "live",
+				id: liveId,
+				groupId: liveId,
+				agent: primary.agent,
+				...primaryVisuals,
+				session: primary.session,
+				status: primary.status,
+				...(primary.phase ? { phase: primary.phase } : {}),
+				...(primary.step !== undefined ? { step: primary.step } : {}),
+				...(primary.total !== undefined ? { total: primary.total } : {}),
+				...(primary.detail ? { detail: primary.detail } : {}),
+				startedAt,
+				activeCount,
+				promoted,
+				...(runs ? { runs } : {}),
+				quietCount,
+				...(quietItems ? { quietRuns: quietItems } : {}),
+				...(this.machineId ? { machineId: this.machineId } : {}),
+				ts: now,
+			};
+			void this.deliverSealed(dev, payload, "live", opts.androidPriority, liveId);
+			return { tokensCleared: false, iosDispatched: false };
 		}
-		if (iosShouldEnd) this.iosLivePublished = false;
-		else if (iosDispatched) this.iosLivePublished = true;
-		if (tokensCleared) this.saveDevices();
+
+		if (dev.platform === "ios") {
+			if (opts.iosShouldEnd) {
+				const tokensCleared = this.endIosLiveActivity(dev, primary, "done", now, liveId, liveKey, 0);
+				return { tokensCleared, iosDispatched: false };
+			}
+			if (!promoted) return { tokensCleared: false, iosDispatched: false };
+			// iOS Live Activity: strictly minimal non-sensitive telemetry ONLY (promotable runs only).
+			const state = buildIosLiveActivityState({
+				agent: primary.agent,
+				agentInitials: primaryVisuals.agentInitials,
+				accentHex: primaryVisuals.agentColor,
+				status: primary.status,
+				phase: primary.phase,
+				step: primary.step,
+				total: primary.total,
+				startedAt,
+				activeCount,
+				runs:
+					activeCount > 1
+						? promotedRuns.slice(0, MAX_IOS_LIVE_RUNS).map((r) => {
+								const v = this.agentVisuals(r.agent);
+								return {
+									agent: r.agent,
+									agentInitials: v.agentInitials,
+									accentHex: v.agentColor,
+									status: r.status,
+									phase: r.phase,
+									step: r.step,
+									total: r.total,
+									startedAt: r.startedAt,
+								};
+							})
+						: undefined,
+			});
+			const activeToken = dev.liveTokens?.[liveKey]?.token;
+			const targetToken = activeToken ?? (opts.iosAllowStart ? dev.liveStartToken : undefined);
+			if (!targetToken) return { tokensCleared: false, iosDispatched: false };
+			const apnsEvent: "start" | "update" = activeToken ? "update" : "start";
+			const req: RelayPushRequest = {
+				platform: "ios",
+				token: targetToken,
+				kind: "live",
+				priority: "normal",
+				collapseId: liveId,
+				...(dev.apnsEnv ? { apnsEnv: dev.apnsEnv } : {}),
+				deviceId: dev.deviceId,
+				liveActivity: {
+					event: apnsEvent,
+					timestamp: Math.floor(now / 1000),
+					conversationKey: liveKey,
+					state,
+				},
+			};
+			void this.postRelay(dev, req, apnsEvent === "start" ? "liveStart" : `live:${liveKey}`);
+			return { tokensCleared: false, iosDispatched: true };
+		}
+
+		return { tokensCleared: false, iosDispatched: false };
 	}
 
 	private endIosLiveActivity(
@@ -1250,7 +1300,8 @@ export class PushService {
 					...(this.machineId ? { machineId: this.machineId } : {}),
 					ts: now,
 				};
-				void this.deliverSealed(dev, payload, "live", "normal", liveId);
+				// Wake Doze promptly when all runs finish so the live card clears on time.
+				void this.deliverSealed(dev, payload, "live", "high", liveId);
 			} else if (dev.platform === "ios" && hadIosLive) {
 				if (this.endIosLiveActivity(dev, lastRun, endStatus, now, liveId, liveKey, 120)) {
 					tokensCleared = true;

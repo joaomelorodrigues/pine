@@ -1,0 +1,717 @@
+// Read-only P2P conversation share client and isolated web bridge.
+// Runs in the top-level document (never inside the sandboxed page iframe), holds the browser's
+// non-extractable Ed25519 share keypair and per-conversation grants in IndexedDB, and connects
+// over WebRTC (`label: "pine-peer"`) directly to the host daemon's isolated guest channel.
+import type {
+	AppState,
+	GuestShareSnapshot,
+	GuestShareState,
+	GuestShareStreamEvent,
+	GuestShareUpdate,
+	Prefs,
+} from "../../desktop/src/bridge.ts";
+import { applyGuestShareEvent } from "../../desktop/src/guest-share-state.ts";
+import { cleanLook, type Look } from "../../desktop/src/theme.ts";
+import { backoff, type Store } from "./host.ts";
+import { deviceName, type ShareLink } from "./pairing.ts";
+import type { BridgeEvent } from "./protocol.ts";
+import type { Served } from "./serve.ts";
+import { base64, concat, generateKey, PeerClosed, publicKeyBlob, type OpenStream, type Transport } from "./ssh.ts";
+
+const PROTOCOL_VERSION = 1;
+const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+const SHARE_KEY_NAME = "share:key";
+const SHARE_PREFS_NAME = "share:prefs";
+const grantStoreKey = (shareId: string) => `share:grant:${shareId}`;
+const SHARE_MEDIA_PREFIX = "/share/media/";
+const MEDIA_REF_RE = /^(?:task:\d+:\d+|tool:[A-Za-z0-9_-]{1,120})$/;
+
+type StoredGrant = {
+	shareId: string;
+	peerId: string;
+	hostPublicKey: string;
+	hostName?: string;
+	title?: string;
+};
+
+type SharePrefs = {
+	look?: Look;
+	storage?: Record<string, string>;
+};
+
+export type GuestShareBridgeDeps = {
+	store: Store;
+	peer(peerId: string): OpenStream;
+	shareLink?: ShareLink;
+	shareProblem?: string;
+	sharedId?: string;
+	onShareId?: (shareId: string) => void;
+	userAgent?: string;
+	serviceHost?: string;
+	version: string;
+	open?(url: string): void;
+	save?(name: string, text: string): void;
+	hidden?: () => boolean;
+	wait?(ms: number): Promise<void>;
+};
+
+class ShareAuthError extends Error {
+	kind: "invalid" | "revoked";
+	constructor(kind: "invalid" | "revoked", message: string) {
+		super(message);
+		this.name = "ShareAuthError";
+		this.kind = kind;
+	}
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+	return base64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64(input: string): Uint8Array<ArrayBuffer> {
+	const bin = atob(input);
+	const out = new Uint8Array(bin.length);
+	for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+	return out;
+}
+
+function fromBase64Url(input: string): Uint8Array<ArrayBuffer> {
+	const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
+	return fromBase64(padded);
+}
+
+function randomNonceHex(): string {
+	const bytes = new Uint8Array(32);
+	crypto.getRandomValues(bytes);
+	return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function peerIdFromRawPublicKey(publicKeyB64Url: string): Promise<string> {
+	const raw = fromBase64Url(publicKeyB64Url);
+	if (raw.length !== 32) throw new Error("Invalid Ed25519 public key length.");
+	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", publicKeyBlob(raw)));
+	return toBase64Url(digest);
+}
+
+function authTranscript(signerPeerId: string, verifierPeerId: string, signerNonce: string, verifierNonce: string): Uint8Array<ArrayBuffer> {
+	return new TextEncoder().encode(`pine-peer-v${PROTOCOL_VERSION}\n${signerPeerId}\n${verifierPeerId}\n${signerNonce}\n${verifierNonce}`);
+}
+
+function encodeFrame(msg: unknown): Uint8Array<ArrayBuffer> {
+	const body = new TextEncoder().encode(JSON.stringify(msg));
+	if (body.length > MAX_FRAME_BYTES) throw new Error("Message exceeds frame size limit.");
+	const out = new Uint8Array(4 + body.length);
+	new DataView(out.buffer).setUint32(0, body.length);
+	out.set(body, 4);
+	return out;
+}
+
+class TransportFrameReader {
+	private buf: Uint8Array<ArrayBuffer> = new Uint8Array(0);
+	private queue: unknown[] = [];
+	private waiters: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = [];
+	private ended = false;
+	private failure?: Error;
+
+	constructor(transport: Transport) {
+		transport.onData((chunk) => {
+			if (this.ended || this.failure) return;
+			this.buf = this.buf.length ? concat(this.buf, chunk) : new Uint8Array(chunk);
+			this.drain();
+		});
+		void transport.ended.then((err) => {
+			if (err) this.fail(err);
+			else this.finish();
+		});
+	}
+
+	private drain(): void {
+		while (this.buf.length >= 4) {
+			const len = new DataView(this.buf.buffer, this.buf.byteOffset, 4).getUint32(0);
+			if (len === 0 || len > MAX_FRAME_BYTES) {
+				this.fail(new Error(`Invalid frame length: ${len}`));
+				return;
+			}
+			if (this.buf.length < 4 + len) return;
+			const raw = this.buf.subarray(4, 4 + len);
+			this.buf = new Uint8Array(this.buf.subarray(4 + len));
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(new TextDecoder().decode(raw));
+			} catch {
+				this.fail(new Error("Malformed JSON frame."));
+				return;
+			}
+			const waiter = this.waiters.shift();
+			if (waiter) waiter.resolve(parsed);
+			else this.queue.push(parsed);
+		}
+	}
+
+	private fail(err: Error): void {
+		if (this.failure || this.ended) return;
+		this.failure = err;
+		while (this.waiters.length) this.waiters.shift()!.reject(err);
+	}
+
+	private finish(): void {
+		if (this.ended || this.failure) return;
+		this.ended = true;
+		const err = new Error("Connection closed.");
+		while (this.waiters.length) this.waiters.shift()!.reject(err);
+	}
+
+	next(): Promise<unknown> {
+		if (this.queue.length) return Promise.resolve(this.queue.shift()!);
+		if (this.failure) return Promise.reject(this.failure);
+		if (this.ended) return Promise.reject(new Error("Connection closed."));
+		return new Promise((resolve, reject) => {
+			this.waiters.push({ resolve, reject });
+		});
+	}
+}
+
+class GuestRpcChannel {
+	private transport: Transport;
+	private reader: TransportFrameReader;
+	private onNotify: (method: string, params: unknown) => void;
+	private nextId = 1;
+	private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+	private closed = false;
+	private closeListeners: Array<() => void> = [];
+
+	constructor(
+		transport: Transport,
+		reader: TransportFrameReader,
+		onNotify: (method: string, params: unknown) => void,
+	) {
+		this.transport = transport;
+		this.reader = reader;
+		this.onNotify = onNotify;
+		void this.loop();
+	}
+
+	get isClosed(): boolean {
+		return this.closed;
+	}
+
+	onClose(fn: () => void): void {
+		if (this.closed) fn();
+		else this.closeListeners.push(fn);
+	}
+
+	call<T = unknown>(method: string, params?: unknown): Promise<T> {
+		if (this.closed) return Promise.reject(new Error("The shared connection is closed."));
+		const id = this.nextId++;
+		return new Promise<T>((resolve, reject) => {
+			this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+			void this.transport.write(encodeFrame({ type: "req", id, method, params })).catch((err) => {
+				if (!this.pending.delete(id)) return;
+				reject(err instanceof Error ? err : new Error(String(err)));
+			});
+		});
+	}
+
+	close(): void {
+		if (this.closed) return;
+		this.closed = true;
+		this.transport.close();
+		const err = new Error("The shared connection closed.");
+		for (const p of this.pending.values()) p.reject(err);
+		this.pending.clear();
+		for (const fn of this.closeListeners.splice(0)) fn();
+	}
+
+	private async loop(): Promise<void> {
+		try {
+			while (!this.closed) {
+				const raw = (await this.reader.next()) as Record<string, unknown>;
+				if (!raw || typeof raw !== "object") continue;
+				if (raw.type === "res" && typeof raw.id === "number") {
+					const p = this.pending.get(raw.id);
+					if (!p) continue;
+					this.pending.delete(raw.id);
+					if (raw.ok) {
+						p.resolve(raw.result);
+					} else {
+						const msg = typeof raw.error === "string" ? raw.error : "Request failed.";
+						if (msg === "share_revoked") p.reject(new ShareAuthError("revoked", "Access to this conversation has been revoked."));
+						else p.reject(new Error(msg));
+					}
+				} else if (raw.type === "notify" && typeof raw.method === "string") {
+					this.onNotify(raw.method, raw.params);
+				}
+			}
+		} catch {
+			// Stream closed or errored; teardown notifies listeners.
+		} finally {
+			this.close();
+		}
+	}
+}
+
+async function ensureGuestKey(store: Store): Promise<{ keyPair: CryptoKeyPair; publicKey: string; peerId: string }> {
+	let saved = (await store.get(SHARE_KEY_NAME)) as CryptoKeyPair | undefined;
+	if (!saved?.privateKey || !saved?.publicKey) {
+		saved = await generateKey();
+		await store.set(SHARE_KEY_NAME, saved);
+	}
+	const rawPub = new Uint8Array(await crypto.subtle.exportKey("raw", saved.publicKey));
+	const publicKey = toBase64Url(rawPub);
+	const peerId = toBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", publicKeyBlob(rawPub))));
+	return { keyPair: saved, publicKey, peerId };
+}
+
+function rejectAuthMessage(code: unknown, error: unknown): ShareAuthError {
+	if (error === "share_revoked" || code === "forbidden") {
+		return new ShareAuthError("revoked", "Access to this conversation has been revoked.");
+	}
+	if (error === "share_limit") {
+		return new ShareAuthError("invalid", "This conversation has reached its viewer limit.");
+	}
+	return new ShareAuthError(
+		"invalid",
+		"Share links are single-use and expire after 24 hours. Ask the owner for a new link.",
+	);
+}
+
+async function authenticateShareTransport(
+	transport: Transport,
+	identity: { keyPair: CryptoKeyPair; publicKey: string; peerId: string },
+	opts: {
+		expectedPeerId: string;
+		expectedHostPublicKey?: string;
+		shareSecret?: string;
+		shareGrantId?: string;
+		device: string;
+	},
+): Promise<{ hostPeerId: string; hostPublicKey: string; reader: TransportFrameReader }> {
+	const reader = new TransportFrameReader(transport);
+	const localNonce = randomNonceHex();
+	await transport.write(
+		encodeFrame({
+			type: "hello",
+			v: PROTOCOL_VERSION,
+			peerId: identity.peerId,
+			publicKey: identity.publicKey,
+			nonce: localNonce,
+			purpose: "share",
+			...(opts.shareSecret ? { shareSecret: opts.shareSecret } : {}),
+			...(opts.shareGrantId ? { shareGrantId: opts.shareGrantId } : {}),
+			device: opts.device,
+		}),
+	);
+
+	const hello = (await reader.next()) as Record<string, unknown>;
+	if (hello?.type === "reject") {
+		transport.close();
+		throw rejectAuthMessage(hello.code, hello.error);
+	}
+	if (
+		!hello ||
+		hello.type !== "hello" ||
+		hello.v !== PROTOCOL_VERSION ||
+		typeof hello.peerId !== "string" ||
+		typeof hello.publicKey !== "string" ||
+		typeof hello.nonce !== "string" ||
+		hello.nonce.length < 32
+	) {
+		transport.close();
+		throw new Error("Invalid peer hello frame.");
+	}
+
+	const derivedHostId = await peerIdFromRawPublicKey(hello.publicKey);
+	if (derivedHostId !== hello.peerId || hello.peerId !== opts.expectedPeerId) {
+		try {
+			await transport.write(encodeFrame({ type: "reject", code: "forbidden", error: "host key mismatch" }));
+		} catch {}
+		transport.close();
+		throw new ShareAuthError("revoked", "Host identity does not match this share link.");
+	}
+	if (opts.expectedHostPublicKey && hello.publicKey !== opts.expectedHostPublicKey) {
+		try {
+			await transport.write(encodeFrame({ type: "reject", code: "forbidden", error: "host key mismatch" }));
+		} catch {}
+		transport.close();
+		throw new ShareAuthError("revoked", "Host key changed; ask the owner for a new share link.");
+	}
+
+	const sigBytes = new Uint8Array(
+		await crypto.subtle.sign(
+			"Ed25519",
+			identity.keyPair.privateKey,
+			authTranscript(identity.peerId, hello.peerId, localNonce, hello.nonce),
+		),
+	);
+	await transport.write(encodeFrame({ type: "auth", sig: toBase64Url(sigBytes) }));
+
+	const auth = (await reader.next()) as Record<string, unknown>;
+	if (auth?.type === "reject") {
+		transport.close();
+		throw rejectAuthMessage(auth.code, auth.error);
+	}
+	if (!auth || auth.type !== "auth" || typeof auth.sig !== "string") {
+		transport.close();
+		throw new Error("Expected peer auth frame.");
+	}
+
+	const hostKey = await crypto.subtle.importKey("raw", fromBase64Url(hello.publicKey), "Ed25519", false, ["verify"]);
+	const verified = await crypto.subtle.verify(
+		"Ed25519",
+		hostKey,
+		fromBase64Url(auth.sig),
+		authTranscript(hello.peerId, identity.peerId, hello.nonce, localNonce),
+	);
+	if (!verified) {
+		transport.close();
+		throw new ShareAuthError("revoked", "Host signature verification failed.");
+	}
+
+	return { hostPeerId: hello.peerId, hostPublicKey: hello.publicKey, reader };
+}
+
+export { applyGuestShareEvent };
+
+function webAddress(url: string): string {
+	let u: URL | undefined;
+	try {
+		u = new URL(url);
+	} catch {}
+	if (!u || (u.protocol !== "http:" && u.protocol !== "https:")) {
+		throw new Error("Only web links (http or https) can be opened here.");
+	}
+	return u.href;
+}
+
+/**
+ * Isolated guest bridge for read-only shared conversations (`#share=<peerId>.<secret>` or `?shared=<id>`).
+ * Exposes ONLY guest read-only state/media/retry/open/prefs to the sandboxed iframe; every owner/SSH method fails.
+ */
+export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake(): void; stop(): void } {
+	const listeners = new Map<BridgeEvent, Set<(value: unknown) => void>>();
+	const emit = (event: BridgeEvent, value: unknown) => {
+		listeners.get(event)?.forEach((fn) => fn(value));
+	};
+
+	const device = deviceName(deps.userAgent ?? "");
+	const sleep = deps.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+
+	let state: GuestShareState = deps.shareProblem
+		? { status: "invalid", message: deps.shareProblem }
+		: { status: "connecting", phase: "opening" };
+	let snapshot: GuestShareSnapshot | undefined;
+	let activeGrant: StoredGrant | undefined;
+	let pendingInvite: ShareLink | undefined = deps.shareLink;
+	let channel: GuestRpcChannel | undefined;
+	let prefsLoaded: SharePrefs | undefined;
+	let stopped = false;
+	let started = false;
+	let wakeResolve: (() => void) | undefined;
+
+	const emitState = (next: GuestShareState) => {
+		state = next;
+		emit("guestShare", { kind: "state", state } satisfies GuestShareUpdate);
+	};
+
+	const loadPrefs = async (): Promise<SharePrefs> => {
+		if (prefsLoaded) return prefsLoaded;
+		const raw = (await deps.store.get(SHARE_PREFS_NAME)) as SharePrefs | undefined;
+		prefsLoaded = raw && typeof raw === "object" ? { look: cleanLook(raw.look), storage: raw.storage && typeof raw.storage === "object" ? { ...raw.storage } : {} } : { storage: {} };
+		return prefsLoaded;
+	};
+
+	const appPrefs = (p: SharePrefs): Prefs => ({
+		keepRunning: false,
+		hosts: [],
+		notify: false,
+		updates: false,
+		...(p.look ? { look: p.look } : {}),
+		storage: p.storage ?? {},
+	});
+
+	const dropGrant = async (shareId: string | undefined) => {
+		if (!shareId) return;
+		await deps.store.set(grantStoreKey(shareId), undefined).catch(() => {});
+	};
+
+	const wakeLoop = () => {
+		const r = wakeResolve;
+		wakeResolve = undefined;
+		r?.();
+	};
+
+	const waitOrWake = (ms: number) =>
+		new Promise<void>((resolve) => {
+			let settled = false;
+			const done = () => {
+				if (settled) return;
+				settled = true;
+				if (wakeResolve === done) wakeResolve = undefined;
+				resolve();
+			};
+			wakeResolve = done;
+			void sleep(ms).then(done);
+		});
+
+	const waitUntilVisible = async () => {
+		while (!stopped && deps.hidden?.()) {
+			await waitOrWake(60_000);
+		}
+	};
+
+	const run = async () => {
+		if (state.status === "invalid" || state.status === "revoked") return;
+		const identity = await ensureGuestKey(deps.store);
+
+		if (!pendingInvite && deps.sharedId) {
+			const stored = (await deps.store.get(grantStoreKey(deps.sharedId))) as StoredGrant | undefined;
+			if (!stored?.peerId || !stored?.hostPublicKey) {
+				emitState({
+					status: "invalid",
+					message: "This shared conversation is no longer paired in this browser. Ask the owner for a new link.",
+				});
+				return;
+			}
+			activeGrant = stored;
+			emitState({ status: "connecting", phase: "opening", hostName: stored.hostName });
+		}
+
+		let attempt = 0;
+		while (!stopped) {
+			await waitUntilVisible();
+			if (stopped) return;
+
+			const peerId = activeGrant?.peerId ?? pendingInvite?.peerId;
+			if (!peerId) {
+				emitState({
+					status: "invalid",
+					message: "Share links are single-use and expire after 24 hours. Ask the owner for a new link.",
+				});
+				return;
+			}
+
+			emitState({
+				status: "connecting",
+				phase: snapshot ? "reconnecting" : "opening",
+				hostName: snapshot?.hostName ?? activeGrant?.hostName,
+				...(snapshot ? { snapshot } : {}),
+			});
+
+			let transport: Transport | undefined;
+			try {
+				const open = deps.peer(peerId);
+				transport = await open();
+				const auth = await authenticateShareTransport(transport, identity, {
+					expectedPeerId: peerId,
+					expectedHostPublicKey: activeGrant?.hostPublicKey,
+					shareSecret: activeGrant ? undefined : pendingInvite?.secret,
+					shareGrantId: activeGrant?.shareId,
+					device,
+				});
+
+				let revokedMidSession = false;
+				const rpc = new GuestRpcChannel(transport, auth.reader, (method, params) => {
+					if (method === "share.revoked") {
+						revokedMidSession = true;
+						const gid = activeGrant?.shareId ?? snapshot?.shareId;
+						activeGrant = undefined;
+						pendingInvite = undefined;
+						void dropGrant(gid);
+						emitState({ status: "revoked", message: "Access to this conversation has been revoked." });
+						rpc.close();
+						return;
+					}
+					if (method === "share.event" && snapshot && params && typeof params === "object") {
+						const ev = params as GuestShareStreamEvent;
+						snapshot = applyGuestShareEvent(snapshot, ev);
+						emit("guestShare", { kind: "event", event: ev } satisfies GuestShareUpdate);
+						return;
+					}
+					if (method === "share.meta" && snapshot && params && typeof params === "object") {
+						const p = params as { title?: unknown; agent?: unknown; session?: unknown };
+						const title = typeof p.title === "string" ? p.title : undefined;
+						const agent = typeof p.agent === "string" ? p.agent : undefined;
+						const session = typeof p.session === "string" ? p.session : undefined;
+						snapshot = {
+							...snapshot,
+							...(title !== undefined ? { title } : {}),
+							...(agent !== undefined ? { agent: { id: agent } } : {}),
+							...(session !== undefined ? { session } : {}),
+						};
+						if (activeGrant && title) {
+							activeGrant = { ...activeGrant, title };
+							void deps.store.set(grantStoreKey(activeGrant.shareId), activeGrant).catch(() => {});
+						}
+						emit("guestShare", { kind: "meta", title, agent, session } satisfies GuestShareUpdate);
+					}
+				});
+
+				channel = rpc;
+				const snap = await rpc.call<GuestShareSnapshot>("share.snapshot");
+				snapshot = snap;
+				attempt = 0;
+
+				// Persist paired grant and switch URL from consumed #share= to ?shared=<shareId>
+				const grant: StoredGrant = {
+					shareId: snap.shareId,
+					peerId,
+					hostPublicKey: auth.hostPublicKey,
+					hostName: snap.hostName,
+					title: snap.title,
+				};
+				activeGrant = grant;
+				const wasInvite = Boolean(pendingInvite);
+				pendingInvite = undefined;
+				await deps.store.set(grantStoreKey(grant.shareId), grant);
+				if (wasInvite) deps.onShareId?.(grant.shareId);
+
+				emitState({ status: "live", snapshot: snap });
+
+				await new Promise<void>((resolve) => rpc.onClose(resolve));
+				if (channel === rpc) channel = undefined;
+				if (revokedMidSession || stopped) return;
+
+				emitState({
+					status: "offline",
+					hostName: snapshot.hostName,
+					snapshot,
+					detail: "The host went offline. Reconnecting automatically.",
+				});
+			} catch (err) {
+				transport?.close();
+				if (channel) {
+					channel.close();
+					channel = undefined;
+				}
+				if (stopped) return;
+				if (err instanceof ShareAuthError) {
+					if (err.kind === "revoked") {
+						await dropGrant(activeGrant?.shareId ?? deps.sharedId);
+						activeGrant = undefined;
+						pendingInvite = undefined;
+						emitState({ status: "revoked", message: err.message });
+					} else {
+						pendingInvite = undefined;
+						emitState({ status: "invalid", message: err.message });
+					}
+					return;
+				}
+				const detail =
+					err instanceof PeerClosed && err.reason === "absent"
+						? "The host is currently offline. Waiting to reconnect."
+						: err instanceof PeerClosed && err.reason === "limits"
+							? "Connection service is temporarily busy. Retrying shortly."
+							: err instanceof Error
+								? err.message
+								: "Could not reach the host.";
+				emitState({
+					status: "offline",
+					hostName: snapshot?.hostName ?? activeGrant?.hostName,
+					...(snapshot ? { snapshot } : {}),
+					detail,
+				});
+			}
+
+			const delay = backoff(attempt++);
+			await waitOrWake(delay);
+		}
+	};
+
+	const deny = () => Promise.reject(new Error("Not available in read-only shared view."));
+
+	return {
+		on(event, fn) {
+			let set = listeners.get(event);
+			if (!set) listeners.set(event, (set = new Set()));
+			set.add(fn);
+		},
+		wake() {
+			wakeLoop();
+		},
+		stop() {
+			stopped = true;
+			wakeLoop();
+			channel?.close();
+			channel = undefined;
+		},
+		async state(): Promise<AppState> {
+			const prefs = await loadPrefs();
+			return {
+				guestShare: state,
+				state: { status: "starting" },
+				prefs: appPrefs(prefs),
+				platform: "web",
+				focused: true,
+				updates: false,
+				versions: { app: deps.version, electron: "" },
+				local: false,
+				serviceHost: deps.serviceHost,
+			};
+		},
+		ready() {
+			emit("guestShare", { kind: "state", state } satisfies GuestShareUpdate);
+			if (started) return;
+			started = true;
+			void run();
+		},
+		retry() {
+			if (state.status === "offline" || state.status === "connecting") {
+				wakeLoop();
+			}
+		},
+		async prefs(change: Record<string, unknown>): Promise<Prefs> {
+			const prefs = await loadPrefs();
+			if ("look" in change) prefs.look = cleanLook(change.look);
+			if (change.storage && typeof change.storage === "object" && !Array.isArray(change.storage)) {
+				const clean: Record<string, string> = {};
+				for (const [k, v] of Object.entries(change.storage as Record<string, unknown>)) {
+					if (typeof v === "string") clean[k] = v;
+				}
+				prefs.storage = clean;
+			}
+			await deps.store.set(SHARE_PREFS_NAME, prefs);
+			return appPrefs(prefs);
+		},
+		async media(target: string): Promise<{ type: string; bytes: Uint8Array<ArrayBuffer> }> {
+			if (!target.startsWith(SHARE_MEDIA_PREFIX)) {
+				throw new Error("Media path not allowed in shared view.");
+			}
+			let ref: string;
+			try {
+				ref = decodeURIComponent(target.slice(SHARE_MEDIA_PREFIX.length));
+			} catch {
+				throw new Error("Invalid media reference.");
+			}
+			if (!MEDIA_REF_RE.test(ref)) {
+				throw new Error("Invalid media reference.");
+			}
+			if (!channel || channel.isClosed) {
+				throw new Error("Shared conversation is offline.");
+			}
+			const res = await channel.call<{ mime: string; dataBase64: string }>("share.media", { ref });
+			if (!res || typeof res.mime !== "string" || typeof res.dataBase64 !== "string") {
+				throw new Error("Invalid media response.");
+			}
+			return { type: res.mime, bytes: fromBase64(res.dataBase64) };
+		},
+		open(url: string) {
+			deps.open?.(webAddress(url));
+		},
+		saveText(name: string, text: string) {
+			deps.save?.(name, text);
+		},
+		call: deny,
+		use: deny,
+		addHost: deny,
+		forgetHost: deny,
+		renameHost: deny,
+		disconnect: deny,
+		trustHostKey: deny,
+		deviceKey: deny,
+		copyKey: deny,
+		shareKey: deny,
+		openApp: deny,
+		download: deny,
+		share: deny,
+	};
+}

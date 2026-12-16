@@ -155,20 +155,26 @@ filters persist per window separately for All agents and each single agent):
   a free model slot, showing spot in line and busy slots), red cross (failed since last viewed), dot
   (new unread answer). Folded sections bubble up inner marks.
 - **Multi-select, drag-and-drop & zones**: `⌘`-click toggles and `⇧`-click selects ranges for batch
-  Worktree actions, Pin, Move to Zone, Move to Agent, or Remove. Drag conversations or selections
+  Worktree actions, Pin, Move to Zone, Move to Agent, Archive, or Remove. Drag conversations or selections
   onto agents (confirms transfer, or unzones/unarchives the agent's own threads), Pinned, Archive
-  (shown in soft red as `Drop here to archive` while dragging, then kept subdued gray with a red X
-  icon and auto-cleaned after `cleanup.archiveDays`), any custom zone, or the ephemeral `+ New zone`
-  slot (creates an auto-named zone immediately, renameable inline on double-click or from its menu).
+  (revealed as a translucent empty Archive drop well with a green check icon while dragging, then kept subdued
+  gray with a green check icon and auto-cleaned after `cleanup.archiveDays`), any custom zone, or the ephemeral `+ New zone`
+  slot (creates an auto-named zone immediately, renameable inline on double-click or from its menu;
+  set a custom zone's color and single-emoji icon via **Style…**).
   Zones default to a flat, flush list (**Group by: None**, **Layout: Flush**) and adhere to sidebar
   search. Open any zone's `⋯` menu (or right-click its header) for per-zone **Group by**, **Sort
   by**, **Show**, **Layout**, and **Global defaults** (checking **Global defaults** greys out those
   four options and mirrors the sidebar's global view, rails, and alignment). Custom
   zones stay hidden at rest when empty (appearing during drags), are cross-agent, mutually exclusive
-  with Pinned and Archive, default to **Only Show Here**
-  (configurable in each zone's menu, including Pinned), support optional section colors, and keep
+  with Pinned and Archive, default to **Only show in zone**
+  (configurable independently in each zone's menu, including Pinned, or toggled across all zones at
+  once via the tri-state **Only show in zones** master toggle in the sidebar's `≡` menu),
+  support optional section colors, and keep
   conversations intact when removed. Reorder zones (including Pinned and Archive) by dragging their
-  headers or pressing `Alt+↑`/`Alt+↓`.
+  headers or pressing `Alt+↑`/`Alt+↓`. Section colors, custom folder names, pinned folders,
+  per-zone view settings, Pinned/default **Only show in zone** flags, and group/sort preferences
+  sync across devices through the daemon (`/ui/sidebar`); ephemeral navigation state (active lens,
+  folded sections, active filters, and agent scope) stays local to each window/device.
 
 ### Tabs, windows, and responsive layout
 

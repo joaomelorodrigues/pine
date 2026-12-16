@@ -84,7 +84,7 @@ export type Method = keyof typeof METHODS;
 export const isMethod = (name: unknown): name is Method => typeof name === "string" && Object.hasOwn(METHODS, name);
 
 /** What the bridge tells the page without being asked. */
-export const EVENTS = ["service", "events", "connection", "focus"] as const;
+export const EVENTS = ["service", "events", "connection", "focus", "guestShare"] as const;
 export type BridgeEvent = (typeof EVENTS)[number];
 
 /** A window a message is posted to: the page's iframe, or its parent. */

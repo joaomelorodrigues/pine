@@ -1,32 +1,40 @@
-import { type ReactElement, type ReactNode, useId } from "react";
+import { type ReactElement, type ReactNode, useId, useState } from "react";
 import { CheckIcon } from "lucide-react";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { clampSectionColor, SECTION_COLORS } from "../section-colors.ts";
+import { clampSectionColor, isZoneIcon, SECTION_COLORS } from "../section-colors.ts";
 
 /**
- * Color picker for a sidebar collapsible section (a folder, a conversation group, or an agent):
+ * Style picker for a sidebar collapsible section (a folder, a conversation group, or a zone):
  * None clears the tint, curated presets pick a restrained tone in one click, and Other lets the
  * owner choose any color while clamping saturation and lightness so the sidebar stays readable.
+ * When `onIcon` is provided (custom zones), also offers an Icon field for a single emoji.
  */
 export function SectionColorPicker({
 	label,
 	color,
+	icon,
 	onChange,
+	onIcon,
 	trigger,
 	nativeButton = false,
 	open,
 	onOpenChange,
 	children,
 }: {
-	/** Name of the folder, group, or agent shown in the popover heading. */
+	/** Name of the folder, group, or zone shown in the popover heading. */
 	label: string;
 	/** Current `#rrggbb` tint, or undefined when uncolored. */
 	color?: string;
+	/** Current explicit single-emoji icon (custom zones only). */
+	icon?: string;
 	/** Called immediately with the clamped `#rrggbb` color, or undefined to clear. */
 	onChange: (color: string | undefined) => void;
+	/** When supplied, renders the Icon field and switches the popover heading to "Style of …". */
+	onIcon?: (icon: string | undefined) => void;
 	/** Element the popover anchors to. */
 	trigger: ReactElement;
 	nativeButton?: boolean;
@@ -44,8 +52,12 @@ export function SectionColorPicker({
 			</PopoverTrigger>
 			<PopoverContent align="start" className="w-auto max-w-(--available-width)" data-slot="section-color-picker">
 				<PopoverHeader>
-					<PopoverTitle className="wrap-anywhere">Color of {label}</PopoverTitle>
-					<PopoverDescription>Tints this section in the sidebar. Vivid picks are softened to stay readable.</PopoverDescription>
+					<PopoverTitle className="wrap-anywhere">{onIcon ? `Style of ${label}` : `Color of ${label}`}</PopoverTitle>
+					<PopoverDescription>
+						{onIcon
+							? "Sets this zone's color and icon in the sidebar. Vivid picks are softened to stay readable."
+							: "Tints this section in the sidebar. Vivid picks are softened to stay readable."}
+					</PopoverDescription>
 				</PopoverHeader>
 				<ToggleGroup
 					aria-label={`Color of ${label}`}
@@ -75,7 +87,41 @@ export function SectionColorPicker({
 						onChange={(e) => onChange(clampSectionColor(e.target.value))}
 					/>
 				</Field>
+				{onIcon ? (
+					<SectionIconField key={icon ?? ""} id={`${field}-icon`} icon={icon} onIcon={onIcon} />
+				) : null}
 			</PopoverContent>
 		</Popover>
+	);
+}
+
+/** Single-emoji icon field: validated as the daemon validates it; Enter or blur sends, None clears. */
+function SectionIconField({ id, icon, onIcon }: { id: string; icon?: string; onIcon: (icon: string | undefined) => void }) {
+	const was = icon ?? "";
+	const [value, setValue] = useState(was);
+	const text = value.trim();
+	const valid = !value || isZoneIcon(text);
+	const send = () => valid && text !== was && onIcon(text || undefined);
+	return (
+		<Field orientation="horizontal" data-invalid={!valid || undefined}>
+			<FieldLabel htmlFor={id}>Icon</FieldLabel>
+			<InputGroup className="w-32">
+				<InputGroupInput
+					id={id}
+					data-field="zone-icon"
+					aria-invalid={!valid || undefined}
+					placeholder="Emoji"
+					value={value}
+					onChange={(e) => setValue(e.target.value)}
+					onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), send())}
+					onBlur={send}
+				/>
+				{was ? (
+					<InputGroupAddon align="inline-end">
+						<InputGroupButton data-action="icon-none" onClick={() => (setValue(""), onIcon(undefined))}>None</InputGroupButton>
+					</InputGroupAddon>
+				) : null}
+			</InputGroup>
+		</Field>
 	);
 }

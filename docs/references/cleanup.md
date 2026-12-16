@@ -24,6 +24,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Abandoned worktrees | `.pine/worktrees/` | Removed once merged and clean; unmerged folded after threshold | `cleanup.worktreeDays` |
 | Undo snapshots | `data/snapshots/` | Removed when no conversation message references them | Fixed |
 | Peer chat transcripts | `data/peers/chats/` | Days without a message (pruned on periodic tidy; identity and peer config stay) | `cleanup.conversationDays` |
+| Shared conversation grants | `data/shares/shares.json` | Expired 24 h invite links and grants for deleted/moved conversations pruned on periodic tidy (caps: 10 pending links/conv, 25 grants/conv, 200 global) | Fixed |
 | ACP session map | `acp/<id>/sessions.json` | Keeps 200 most recent entries (the ACP program manages `acp/<id>/home` itself; [acp.md](acp.md)) | Fixed |
 | Mobile push devices | `data/push-devices.json` | Max 32 devices; removes devices inactive for 90 days or reporting invalid tokens (`410`) | Fixed |
 

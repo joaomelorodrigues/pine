@@ -80,6 +80,7 @@ import javax.crypto.SecretKey
 	name = "Pine",
 	permissions = [
 		Permission(alias = "notifications", strings = [Manifest.permission.POST_NOTIFICATIONS]),
+		Permission(alias = "microphone", strings = [Manifest.permission.RECORD_AUDIO]),
 	],
 )
 class PinePlugin : Plugin() {
@@ -102,6 +103,8 @@ class PinePlugin : Plugin() {
 	private val phone = deviceName(Build.MODEL)
 	/** Computers that announce themselves on this network, looked for only while the page asks (`nearby`). */
 	private lateinit var browser: NearbyBrowser
+	/** On-device dictation, started only when the owner taps the microphone in the composer. */
+	private lateinit var voice: PineVoice
 	/** Whether the page asks to look: looking stops while the app is in the back, and starts again on its return. */
 	private var looking = false
 	private var resumed = false
@@ -118,6 +121,7 @@ class PinePlugin : Plugin() {
 		device = DeviceKey(vault)
 		activeInstance = WeakReference(this)
 		PineNotifier.ensureChannels(context)
+		voice = PineVoice(context) { event -> notifyListeners("voice", event) }
 		activity.intent?.let { captureNotificationTap(it) }
 		val known = KnownHosts(vault)
 		pines = Pines(Remote(device, known, LibWebRtc(context)), known, shelf, object : Page {
@@ -642,6 +646,36 @@ class PinePlugin : Plugin() {
 	fun pushStatus(call: PluginCall) = later(call) { buildPushStatus() }
 
 	@PluginMethod
+	fun voiceStart(call: PluginCall) {
+		if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+			requestPermissionForAlias("microphone", call, "microphonePermissionCallback")
+			return
+		}
+		startVoice(call)
+	}
+
+	@PermissionCallback
+	private fun microphonePermissionCallback(call: PluginCall) {
+		if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+			call.reject("Pine may not use the microphone. Allow Microphone in Settings > Apps > Pine > Permissions, then try again.")
+			return
+		}
+		startVoice(call)
+	}
+
+	private fun startVoice(call: PluginCall) {
+		voice.start(call.getString("language")) { error ->
+			if (error != null) call.reject(error) else call.resolve()
+		}
+	}
+
+	@PluginMethod
+	fun voiceStop(call: PluginCall) {
+		voice.stop(call.getBoolean("cancel") == true)
+		call.resolve()
+	}
+
+	@PluginMethod
 	fun pushRequestPermission(call: PluginCall) {
 		PineNotifier.ensureChannels(context)
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -713,12 +747,21 @@ class PinePlugin : Plugin() {
 
 	@PluginMethod
 	fun pushOpenSettings(call: PluginCall) {
-		runCatching {
-			val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+		val section = call.getString("section")
+		val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+			.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+			.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+		val primary = if (section == "live" && Build.VERSION.SDK_INT >= 36) {
+			Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
 				.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
 				.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-			activity.startActivity(intent)
+		} else {
+			fallback
 		}
+		runCatching { activity.startActivity(primary) }
+			.onFailure {
+				if (primary !== fallback) runCatching { activity.startActivity(fallback) }
+			}
 		call.resolve()
 	}
 
@@ -844,6 +887,7 @@ class PinePlugin : Plugin() {
 		// Looking for computers costs the network's multicast and the battery: never while in the back.
 		resumed = false
 		focusRound++
+		if (::voice.isInitialized) voice.cancelFromLifecycle()
 		if (::browser.isInitialized) browser.stop()
 		if (::pines.isInitialized) pines.pause()
 		notifyListeners("focus", JSObject().put("focused", false))
@@ -853,6 +897,7 @@ class PinePlugin : Plugin() {
 		activeInstance = null
 		resumed = false
 		focusRound++
+		if (::voice.isInitialized) voice.cancelFromLifecycle()
 		networkCallback?.let { cb -> runCatching { connectivity?.unregisterNetworkCallback(cb) } }
 		networkCallback = null
 		connectivity = null

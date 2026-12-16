@@ -9,7 +9,7 @@ export interface McpTool {
 	description: string;
 	inputSchema: Record<string, unknown>;
 	annotations?: Record<string, unknown>;
-	handler(args: Record<string, any>): Promise<string | McpContent[]> | string | McpContent[];
+	handler(args: Record<string, any>, signal: AbortSignal): Promise<string | McpContent[]> | string | McpContent[];
 }
 
 /**
@@ -52,6 +52,7 @@ export function options<T = Record<string, any>>(): T {
 /** `missing`: what a call to a tool that is not offered is answered with, instead of "unknown tool". */
 export function serve(info: { name: string; version: string; instructions?: string }, tools: McpTool[], missing?: (name: string) => string): void {
 	const send = (msg: unknown) => process.stdout.write(`${JSON.stringify(msg)}\n`);
+	const calls = new Map<string | number, AbortController>();
 	onLines(process.stdin, async (line) => {
 		if (!line.trim()) return;
 		let msg: any;
@@ -60,7 +61,10 @@ export function serve(info: { name: string; version: string; instructions?: stri
 		} catch {
 			return send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
 		}
-		if (msg?.id === undefined) return; // notification
+		if (msg?.id === undefined) {
+			if (msg?.method === "notifications/cancelled") calls.get(msg.params?.requestId)?.abort();
+			return;
+		}
 		const reply = (result: unknown) => send({ jsonrpc: "2.0", id: msg.id, result });
 		switch (msg.method) {
 			case "initialize":
@@ -72,12 +76,17 @@ export function serve(info: { name: string; version: string; instructions?: stri
 			case "tools/call": {
 				const tool = tools.find((t) => t.name === msg.params?.name);
 				if (!tool) return reply({ content: [{ type: "text", text: missing?.(String(msg.params?.name)) ?? `unknown tool ${msg.params?.name}` }], isError: true });
+				const call = new AbortController();
+				calls.set(msg.id, call);
 				try {
-					const result = await tool.handler(msg.params?.arguments ?? {});
-					return reply({ content: typeof result === "string" ? [{ type: "text", text: result }] : result });
+					const result = await tool.handler(msg.params?.arguments ?? {}, call.signal);
+					if (!call.signal.aborted) return reply({ content: typeof result === "string" ? [{ type: "text", text: result }] : result });
 				} catch (e) {
-					return reply({ content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true });
+					if (!call.signal.aborted) return reply({ content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true });
+				} finally {
+					if (calls.get(msg.id) === call) calls.delete(msg.id);
 				}
+				return;
 			}
 			default:
 				return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `method not found: ${msg.method}` } });

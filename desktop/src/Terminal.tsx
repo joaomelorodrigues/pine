@@ -79,7 +79,7 @@ export function TerminalView({ tab }: { tab: Tab }) {
 	useEffect(() => {
 		const container = host.current;
 		if (!container) return;
-		const xterm = new Xterm({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono") || "monospace", fontSize: 14, lineHeight: 1.2, cursorBlink: true, allowTransparency: true, allowProposedApi: false, scrollback: 5000, theme: theme(), macOptionIsMeta: true });
+		const xterm = new Xterm({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono") || "monospace", fontSize: 14, lineHeight: 1.35, cursorBlink: true, allowTransparency: true, allowProposedApi: false, scrollback: 5000, theme: theme(), macOptionIsMeta: true });
 		const fit = new FitAddon();
 		xterm.loadAddon(fit);
 		xterm.open(container);

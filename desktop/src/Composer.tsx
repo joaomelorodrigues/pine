@@ -63,11 +63,12 @@ const NOTICE_ACTIONS = "static col-start-2 flex items-center gap-1 pt-1 @md/noti
 const MAX_FILE = 20 * 1024 * 1024;
 const MAX_FILES = 10;
 /**
- * The systems on which the app listens (src/tui/voice.ts in its main process): not a phone. Where a
- * piece is missing there (whisper.cpp on Linux, a recogniser for the language on Windows), the
- * press says in a sentence what to install, and nothing is started.
+ * The systems on which the app listens (src/tui/voice.ts on desktop, PineVoice on mobile): not the
+ * web client. Where a piece is missing there (whisper.cpp on Linux, a recogniser for the language
+ * on Windows or an offline pack on a phone), the press says in a sentence what to install, and
+ * nothing is started.
  */
-const DICTATES = ["darwin", "win32", "linux"];
+const DICTATES = ["darwin", "win32", "linux", "android", "ios"];
 // The bridge has one recogniser per window. Starting in another split replaces it without a done event.
 let dictating: { tab: Tab; release: () => void } | undefined;
 /** For a composer with no card host (a story). */
@@ -333,7 +334,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	};
 	const dictate = async () => {
 		if (dictating?.tab === tab) return endVoice(false);
-		if (!DICTATES.includes(store.platform)) return store.flash("Voice input needs macOS, Windows or Linux, which recognise speech on the computer itself.");
+		if (!DICTATES.includes(store.platform)) return store.flash("Voice input needs the Pine app on macOS, Windows, Linux, Android or iOS, which recognise speech on the device itself.");
 		dictating?.release();
 		typed.current = tab.draft;
 		setVoice("starting");
@@ -346,13 +347,13 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		const unsubscribe = bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string }) => {
 			if (dictating?.release !== release) return;
 			if (m.type === "ready") setVoice("listening");
-			else if (m.type === "model") setVoiceNote(m.state === "downloading" ? "macOS is downloading the speech model for this language (only once)" : "");
+			else if (m.type === "model") setVoiceNote(m.state === "downloading" ? "downloading the speech model for this language (only once)" : "");
 			else if (m.type === "partial") set(heard(m.text ?? ""));
 			else if (m.type === "done") {
 				release();
 				if (m.text) set(heard(m.text));
 				if (m.error) store.flash(m.error, "bad", 8000);
-				if (store.active === tab) area.current?.focus();
+				if (!touch && store.active === tab) area.current?.focus();
 			}
 		});
 		dictating = { tab, release };
@@ -921,7 +922,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 				<Alert data-notice="voice" data-state={voice} className="wrap-anywhere">
 					<MicIcon />
 					<AlertTitle>{voice === "starting" ? "getting ready to listen…" : "listening"}</AlertTitle>
-					<AlertDescription>{voice === "starting" ? "" : "speak · ↩ when you are done · esc to discard"}{voiceNote ? ` · ${voiceNote}` : ""}</AlertDescription>
+					<AlertDescription>{voice === "starting" ? "" : touch ? "speak · tap mic when you are done" : "speak · ↩ when you are done · esc to discard"}{voiceNote ? ` · ${voiceNote}` : ""}</AlertDescription>
 				</Alert>
 			) : null}
 			<DraftLoopStrip tab={tab} />

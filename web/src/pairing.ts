@@ -14,6 +14,31 @@ export const PAIRED_USER = "pine";
 export const pairUser = (code: string) => `pair.${code}`;
 
 export type PairLink = { id: string; code: string };
+export type ShareLink = { peerId: string; secret: string };
+
+const SHARED_ID = /^[A-Za-z0-9_-]{8,48}$/;
+
+/**
+ * The read-only share link in `address`'s fragment (`#share=<peerId>.<secret>`), stripped from
+ * the address immediately with `replace` so the single-use secret never stays in history,
+ * bookmarks, or reloads.
+ */
+export function takeShareLink(address: { href: string; hash: string }, replace: (url: string) => void): { link?: ShareLink; problem?: string } {
+	const { href, hash } = address;
+	if (!hash.startsWith("#share=")) return {};
+	replace(href.slice(0, href.indexOf("#")));
+	const [peerId, secret, ...more] = hash.slice("#share=".length).split(".");
+	if (more.length || !MACHINE_ID.test(peerId ?? "") || !PAIR_CODE.test(secret ?? "")) {
+		return { problem: "This share link is not valid." };
+	}
+	return { link: { peerId, secret } };
+}
+
+/** An already-paired guest conversation id in `?shared=<id>` for seamless reconnect on reload. */
+export function takeSharedId(address: { search: string }): string | undefined {
+	const raw = new URLSearchParams(address.search).get("shared");
+	return raw && SHARED_ID.test(raw) ? raw : undefined;
+}
 
 /** The host key fingerprint a machine id stands for, as OpenSSH prints it (`SHA256:` and base64). */
 export const pairedFingerprint = (id: string) => `SHA256:${id.replace(/-/g, "+").replace(/_/g, "/")}`;

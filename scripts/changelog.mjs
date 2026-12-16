@@ -75,15 +75,15 @@ export function prNumbersOf(subjects) {
  * Extracts uniform `pr-reel` embeds from a PR body — only linked thumbnail->video embeds marked
  * with `<!-- pr-reel -->` (inline, on the immediately preceding line, or wrapped in
  * `<!-- pr-reel --> ... <!-- /pr-reel -->`). Plain screenshots without the marker are ignored so
- * release galleries stay visually uniform. Respects `<!-- changelog-ignore -->` and
- * `<!-- changelog-ignore-pr -->`.
+ * release galleries stay visually uniform. Respects `<!-- changelog-ignore -->`,
+ * `<!-- changelog-ignore-pr -->`, and `<!-- pr-reel-retired ... -->`.
  * @param {string | null | undefined} body
  * @param {{ number: number; title: string; url: string }} pr
  * @returns {MediaItem[]}
  */
 export function extractMedia(body, pr) {
 	const text = body ?? "";
-	if (/<!--\s*changelog-ignore-pr\s*-->/i.test(text)) return [];
+	if (/<!--\s*(?:changelog-ignore-pr\s*|pr-reel-retired(?:\b[^>]*)?)-->/i.test(text)) return [];
 
 	const seen = new Set();
 	const items = [];

@@ -100,20 +100,21 @@ Switch machines at the bottom of the sidebar. If a connected pine has no model, 
 
 ## Push notifications
 
-Pine delivers end-to-end encrypted system notifications to Android (FCM HTTP v1) and iOS/iPadOS (APNs HTTP/2) through the stateless meeting relay. Enable them in **Settings > General > System notifications**.
+Pine delivers end-to-end encrypted system notifications to Android (FCM HTTP v1) and iOS/iPadOS (APNs HTTP/2) through the stateless meeting relay. After connecting for the first time, Pine shows a one-time opt-in banner above the composer; you can also toggle them anytime in **Settings > General > System notifications**.
 
 | Detail | Behaviour |
 |---|---|
 | End-to-end encryption | Every alert, dismissal, and Android Live Update payload is sealed by your daemon (`X25519 + HKDF-SHA256 + AES-256-GCM`) to the phone's device key and decrypted natively (`PineMessagingService` on Android, `PineNotifyService` on iOS). The relay holds zero tokens, zero keys, and logs no bodies |
 | Inline actions | **Approvals** offer `Allow`, `Always here` (omitted for Hard Red Lines / tainted sessions), and `Deny` after device unlock. **Questions** offer up to 3 quick-choice buttons plus inline text reply; **finished turns** offer inline reply. Actions travel E2E-sealed and Ed25519-signed over the paired host's relay socket (falling back to opening Pine if the Mac is offline) |
 | Smart suppression | Finished/error alerts are silenced while Pine Desktop is focused; approvals and questions wait 8 seconds before pushing to mobile. Resolving an alert on Desktop, TUI, or Telegram sends a silent `dismiss` push to clear the phone banner |
-| Live progress | **iOS Live Activities** (Lock Screen & Dynamic Island) and **Android 16 Live Updates** (`Notification.ProgressStyle` for 1 promotable run, styled `Notification.BigTextStyle` for 2+ promotable runs) consolidate promotable owner runs (`todo`, `goal`, `swarm`, `approval`, `question`) into **at most one promoted live card per host**. Plain working turns (> 5 s without steps or attention) stay excluded from promoted slots and never duplicate promoted runs (shown separately in a quiet collapsible `Silent` group on Android, one clickable child per session; omitted on iOS until `done`). Because Apple delivers Live Activity pushes directly to SpringBoard without passing through the Notification Service Extension, iOS Live Activities carry only minimal non-sensitive telemetry (agent name, initials, step count, timer — never prompts, commands, or answers) |
+| Live progress | **iOS Live Activities** (Lock Screen & Dynamic Island) and **Android 16 Live Updates** (`Notification.ProgressStyle` for 1 promotable run, styled `Notification.BigTextStyle` for 2+ promotable runs) consolidate promotable owner runs (`todo`, `goal`, `swarm`, `approval`, `question`) into **at most one promoted live card per host** (including runs already active when a phone registers). Plain working turns (> 5 s without steps or attention) stay excluded from promoted slots and never duplicate promoted runs (shown separately in a quiet collapsible `Silent` group on Android, one clickable child per session; omitted on iOS until `done`). Because Apple delivers Live Activity pushes directly to SpringBoard without passing through the Notification Service Extension, iOS Live Activities carry only minimal non-sensitive telemetry (agent name, initials, step count, timer — never prompts, commands, or answers) |
 
 ## Mobile input and limits
 
 - **Enter key:** In multiline inputs on iOS and Android, `Enter` inserts a **new line** instead of sending. Tap **Send** (or press `Cmd+Enter` on iOS/iPadOS with a hardware keyboard; `Ctrl+Enter` on Android). Hardware keyboard shortcuts use `⌘` on iOS/iPadOS and `Ctrl` on Android.
 - **Back navigation:** On Android, the system back button closes open dialogs, sheets, or menus before leaving the app. On iOS, dismiss sheets with their close button.
-- **Not included on mobile:** Local daemon ("This Mac"), daemon restart, `pine` CLI, integrated terminal / Run button, voice dictation, local folder picker, in-app updates, `~/.ssh/config`, `ssh-agent`, jump hosts, and password auth.
+- **Voice dictation:** Tap the microphone button (or run `/voice [language]`) to dictate into the composer. Speech is recognised strictly on the device (Android 12+ on-device `SpeechRecognizer`; iOS on-device `SFSpeechRecognizer`) and never sent automatically.
+- **Not included on mobile:** Local daemon ("This Mac"), daemon restart, `pine` CLI, integrated terminal / Run button, local folder picker, in-app updates, `~/.ssh/config`, `ssh-agent`, jump hosts, and password auth.
 
 ## Security and privacy
 
@@ -123,7 +124,7 @@ The page follows desktop security rules ([desktop.md](desktop.md#what-the-app-is
 |---|---|
 | Native key & token isolation | The Ed25519 key, X25519 push key, daemon token, SSH client, and WebRTC transport stay in native code (Kotlin/libwebrtc on Android, Swift/libdatachannel on iOS) — never exposed to the web view. Nothing listens on the phone for other apps. The meeting/push relay never sees keys, tokens, or plaintext alert bodies |
 | Locked-down WebView | Loads no external URLs, blocks popups, file access, camera/mic/geolocation prompts, and navigation away. `http(s)` links open in the system browser; media is served by the native layer; photos attach through the system file picker |
-| Minimal permissions | Android requests `INTERNET`, `ACCESS_NETWORK_STATE`, and (only when you enable notifications) `POST_NOTIFICATIONS` / `POST_PROMOTED_NOTIFICATIONS`. iOS requests `Local Network` when discovering/connecting to LAN machines and notification permission only when enabled |
+| Minimal permissions | Android requests `INTERNET`, `ACCESS_NETWORK_STATE`, `POST_NOTIFICATIONS` / `POST_PROMOTED_NOTIFICATIONS` (only when you enable notifications), and `RECORD_AUDIO` (only when you tap the microphone to dictate). iOS requests `Local Network` when discovering/connecting to LAN machines, notification permission only when enabled, and Microphone / Speech Recognition only when you tap the microphone to dictate |
 | Zero telemetry | No analytics, crash reports, ads, accounts, or tracking identifiers (Firebase Analytics and auto-init stay disabled). All stored state stays on the device; deleting the app removes it. Full policy: [privacy.md](../privacy.md) |
 
 Contributor build, test, and release docs: [docs/dev/mobile.md](../dev/mobile.md).
