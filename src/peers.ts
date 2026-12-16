@@ -184,6 +184,17 @@ function defaultsForTrust(trust: PeerTrust): { agents: string[]; approval: PeerA
 	return { agents: [], approval: "ask", rateLimit: DEFAULT_PEER_RATE_LIMIT, files: false };
 }
 
+function parseSshHost(raw: string): string {
+	try {
+		const parsed = sshHost(raw);
+		if (!parsed) throw new PeerError("bad_request", "missing SSH host");
+		return parsed.host;
+	} catch (e) {
+		if (e instanceof PeerError) throw e;
+		throw new PeerError("bad_request", errText(e));
+	}
+}
+
 export class PeerManager {
 	private cfg: PineConfig;
 	private bus: Bus;
@@ -575,8 +586,7 @@ export class PeerManager {
 	}): Promise<PeerSummary> {
 		if (!validPeerName(opts.name)) throw new PeerError("bad_request", `invalid peer name "${opts.name}" (use lowercase letters, numbers, hyphens)`);
 		if (this.peers.has(opts.name)) throw new PeerError("bad_request", `peer "${opts.name}" already exists`);
-		const parsed = opts.dialOverride ? { host: opts.host } : sshHost(opts.host);
-		if (!parsed) throw new PeerError("bad_request", "missing SSH host");
+		const host = opts.dialOverride ? opts.host : parseSshHost(opts.host);
 
 		const trust: PeerTrust = opts.trust ?? "owner";
 		const d = defaultsForTrust(trust);
@@ -590,12 +600,12 @@ export class PeerManager {
 			rateLimit: opts.rateLimit ?? d.rateLimit,
 			files: opts.files ?? d.files,
 			transport: "ssh",
-			sshHost: parsed.host,
+			sshHost: host,
 			addedAt: Date.now(),
 		};
 
 		// Connect immediately to verify reachability, learn remote Ed25519 identity, and fetch catalog.
-		const stream = opts.dialOverride ? opts.dialOverride() : dialSshPeer(parsed.host, opts.name);
+		const stream = opts.dialOverride ? opts.dialOverride() : dialSshPeer(host, opts.name);
 		const auth = await authenticateChannel(stream, this.identity, (remote) => remote);
 		rec.peerId = auth.peerId;
 		rec.publicKey = auth.publicKey;
@@ -705,13 +715,19 @@ export class PeerManager {
 		return this.list().find((p) => p.name === rec.name)!;
 	}
 
-	/** Modify a paired peer's permissions or alias. */
+	/** Modify a paired peer's permissions, alias, or SSH host. */
 	updatePeer(
 		name: string,
-		patch: { name?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean },
+		patch: { name?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean; sshHost?: string },
 	): PeerSummary {
 		const rec = this.peers.get(name);
 		if (!rec) throw new PeerError("bad_request", `peer "${name}" not found`);
+
+		let nextSshHost: string | undefined;
+		if (patch.sshHost !== undefined) {
+			if (rec.transport !== "ssh") throw new PeerError("bad_request", `peer "${rec.name}" does not use SSH transport`);
+			nextSshHost = parseSshHost(patch.sshHost);
+		}
 
 		if (patch.name && patch.name !== name) {
 			if (!validPeerName(patch.name)) throw new PeerError("bad_request", `invalid peer name "${patch.name}"`);
@@ -736,9 +752,22 @@ export class PeerManager {
 		if (typeof patch.rateLimit === "number" && Number.isInteger(patch.rateLimit) && patch.rateLimit >= 0) rec.rateLimit = patch.rateLimit;
 		if (typeof patch.files === "boolean") rec.files = patch.files;
 
+		const sshChanged = nextSshHost !== undefined && nextSshHost !== rec.sshHost;
+		if (sshChanged) {
+			rec.sshHost = nextSshHost;
+			this.clearReconnect(name);
+			this.clearReconnect(rec.name);
+			const old = this.channels.get(rec.name);
+			if (old) {
+				this.channels.delete(rec.name);
+				old.close();
+			}
+		}
+
 		this.savePeers();
 		const ch = this.channels.get(rec.name);
 		if (ch) this.pushCatalogToChannel(rec, ch);
+		else if (sshChanged && !this.stopped) this.scheduleReconnect(rec.name);
 		this.emitChanged();
 		return this.list().find((p) => p.name === rec.name)!;
 	}

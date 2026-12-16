@@ -77,7 +77,7 @@ Peers
                                   create a single-use P2P invite link (pine://peer#..., 10 min TTL)
   pine peer join <link> [--name <alias>] [--trust untrusted|owner] [--agents a,b]
                                   accept a peer invite link (exposes no local agents by default)
-  pine peer update <name> [--rename <new>] [--trust ...] [--agents ...] [--auto|--ask] [--rate N] [--files|--no-files]
+  pine peer update <name> [--rename <new>] [--ssh <host>] [--trust ...] [--agents ...] [--auto|--ask] [--rate N] [--files|--no-files]
   pine peer remove <name>         revoke a peer immediately
   pine peer stdio                 bridge stdin/stdout to the local daemon peer channel (used over SSH)
   pine state [key-pattern]        shared state
@@ -462,7 +462,7 @@ async function installBrowser(): Promise<number> {
 	return spawnSync(process.execPath, [cli, "install", "chromium"], { stdio: "inherit" }).status ?? 1;
 }
 
-const COMMANDS = new Set(["acp", "agent", "agents", "approvals", "approve", "browser-install", "cancel", "check", "chrome", "deny", "dev-model", "emit", "events", "extensions", "help", "init", "kill", "killall", "list", "login", "logout", "manual", "mcp", "mode", "model", "permissions", "reset", "schedules", "send", "service", "skills", "source", "sources", "start", "state", "status", "storage", "subscribe", "task", "tasks", "tui", "unsubscribe", "update", "version"]);
+const COMMANDS = new Set(["acp", "agent", "agents", "approvals", "approve", "browser-install", "cancel", "check", "chrome", "deny", "dev-model", "emit", "events", "extensions", "help", "init", "kill", "killall", "list", "login", "logout", "manual", "mcp", "mode", "model", "peer", "permissions", "reset", "schedules", "send", "service", "skills", "source", "sources", "start", "state", "status", "storage", "subscribe", "task", "tasks", "tui", "unsubscribe", "update", "version"]);
 
 /** Whether a first argument means a folder to open: something written as a path, or the name of a folder here that is not a command. */
 function folderArgument(word: string | undefined, cwd = process.cwd()): string | undefined {
@@ -512,7 +512,9 @@ async function main(): Promise<void> {
 	let cmd = rest.shift();
 	// "pine --ssh <host>": the terminal UI on another machine's pine. A folder after it is one there,
 	// so it is not looked for here, and this computer's pine home is not needed.
-	if (flags.ssh !== undefined && flags.ssh !== false) {
+	// "pine peer add|update ... --ssh <host>" uses --ssh for the peer's SSH host instead.
+	const peerSshCommand = cmd === "peer" && (rest[0] === "add" || rest[0] === "update");
+	if (flags.ssh !== undefined && flags.ssh !== false && !peerSshCommand) {
 		if (typeof flags.ssh !== "string") throw new Error("--ssh takes the machine, as you would write it after ssh: pine --ssh <host>");
 		const words = cmd === "tui" ? rest : cmd === undefined ? [] : [cmd, ...rest];
 		if (words.length > 1 || (words[0] !== undefined && COMMANDS.has(words[0]))) throw new Error(`--ssh opens the terminal UI on that machine's pine. A command is run there: ssh ${flags.ssh} pine ${words.join(" ")}`);
@@ -1208,7 +1210,7 @@ async function main(): Promise<void> {
 			}
 			if (sub === "add") {
 				const name = rest[1];
-				const sshHost = typeof flags.ssh === "string" ? flags.ssh : "";
+				const sshHost = typeof flags.ssh === "string" ? flags.ssh.trim() : "";
 				if (!name || !sshHost) throw new Error("usage: pine peer add <name> --ssh <host> [--trust owner|untrusted] [--agents a,b]");
 				const r = (await api.post("/peers/add", { name, sshHost, ...commonOpts() })) as any;
 				return out(`Paired peer "${r.peer.name}" via SSH (${r.peer.sshHost}), trust: ${r.peer.trust}, remote agents: ${r.peer.remoteAgents.map((a: any) => `${a.id}@${r.peer.name}`).join(", ") || "none"}.`);
@@ -1228,9 +1230,15 @@ async function main(): Promise<void> {
 			}
 			if (sub === "update") {
 				const name = rest[1];
-				if (!name) throw new Error("usage: pine peer update <name> [--rename <new>] [--trust owner|untrusted] [--agents a,b] [--auto|--ask] [--rate N] [--files|--no-files]");
-				const r = (await api.post("/peers/update", { name, ...(typeof flags.rename === "string" ? { rename: flags.rename } : {}), ...commonOpts() })) as any;
-				return out(`Updated peer "${r.peer.name}" (trust: ${r.peer.trust}, approval: ${r.peer.approval}, rate: ${r.peer.rateLimit}/h, files: ${r.peer.files ? "on" : "off"}, exposes: ${r.peer.agents.join(", ") || "none"}).`);
+				const badSsh = flags.ssh !== undefined && (typeof flags.ssh !== "string" || !flags.ssh.trim());
+				if (!name || badSsh) throw new Error("usage: pine peer update <name> [--rename <new>] [--ssh <host>] [--trust owner|untrusted] [--agents a,b] [--auto|--ask] [--rate N] [--files|--no-files]");
+				const r = (await api.post("/peers/update", {
+					name,
+					...(typeof flags.rename === "string" ? { rename: flags.rename } : {}),
+					...(typeof flags.ssh === "string" ? { sshHost: flags.ssh.trim() } : {}),
+					...commonOpts(),
+				})) as any;
+				return out(`Updated peer "${r.peer.name}" (trust: ${r.peer.trust}, approval: ${r.peer.approval}, rate: ${r.peer.rateLimit}/h, files: ${r.peer.files ? "on" : "off"}, exposes: ${r.peer.agents.join(", ") || "none"}${r.peer.sshHost ? `, ssh: ${r.peer.sshHost}` : ""}).`);
 			}
 			if (sub === "remove") {
 				const name = rest[1];

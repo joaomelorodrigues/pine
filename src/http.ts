@@ -1401,6 +1401,7 @@ export class HttpServer {
 						...(body.approval === "auto" || body.approval === "ask" ? { approval: body.approval } : {}),
 						...(typeof body.rateLimit === "number" ? { rateLimit: body.rateLimit } : {}),
 						...(typeof body.files === "boolean" ? { files: body.files } : {}),
+						...(typeof body.sshHost === "string" ? { sshHost: body.sshHost } : {}),
 					});
 					return send(200, { peer });
 				}
