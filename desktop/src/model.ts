@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type SwarmInfo, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type SwarmInfo, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
@@ -240,6 +240,26 @@ export interface Attachment {
 	data: string;
 	/** For a picture: an address of the page's own to show it by. */
 	preview?: string;
+}
+
+function attachmentsOf(list: RestoredAttachment[] | undefined): Attachment[] {
+	if (!list?.length) return [];
+	return list.map((f) => {
+		const item: Attachment = { name: f.name, size: f.size, data: f.data };
+		if (f.mimeType && /^image\/(png|jpeg|gif|webp)$/.test(f.mimeType) && typeof URL !== "undefined" && typeof Blob !== "undefined") {
+			try {
+				item.preview = URL.createObjectURL(new Blob([bytesOf(f.data)], { type: f.mimeType }));
+			} catch {
+				// Preview is optional; the base64 attachment still sends cleanly.
+			}
+		}
+		return item;
+	});
+}
+
+function revokeAttachments(list: Attachment[]): void {
+	if (typeof URL === "undefined") return;
+	for (const file of list) if (file.preview) URL.revokeObjectURL(file.preview);
 }
 
 /** How an attached file is named as a callout in a message: `@foo.png`, or quoted when the name holds whitespace. */
@@ -8882,7 +8902,7 @@ export class Store extends Model {
 				tab.quotes = quotes.map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
 				tab.references = references.map((ref) => ({ ...ref }));
 				tab.designRefs = frameRefsOf(designChips);
-				tab.attachments = files ? [...files] : [];
+				tab.attachments = files ? [...files] : attachmentsOf(r.attachments);
 				tab.replying = undefined;
 				this.ask_("focus-input");
 			}
@@ -8919,7 +8939,7 @@ export class Store extends Model {
 			const openNums = open ? questionNumbers(turn?.t === "questions" ? turn.asked : open.asked, openAsked) : [];
 			const parsed = openAsked.length ? parseQuestionAnswer(openAsked, rawDraft, openNums) : undefined;
 			const hasCardAnswer = Boolean(parsed?.picked.some((p) => p.length > 0) || parsed?.typed.some(Boolean));
-			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && !r.designChips?.length && this.questionCards);
+			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && !r.designChips?.length && !r.attachments?.length && this.questionCards);
 			const seedDraft = Boolean(open && parsed && this.questionCards && (hasCardAnswer || questionIndex !== undefined));
 			if (seedDraft && open && parsed) {
 				tab.folded = undefined;
@@ -8932,14 +8952,17 @@ export class Store extends Model {
 					nonce: ++questionDraftIds,
 				};
 			}
+			revokeAttachments(tab.attachments);
 			if (cardOnly) {
 				// Answer came strictly from card options: keep the composer clean and let the reopened card + chips hold the picks.
 				tab.draft = "";
+				tab.attachments = [];
 				tab.quotes = [];
 				tab.references = [];
 				tab.designRefs = [];
 			} else {
 				tab.draft = seedDraft && hasCardAnswer ? (parsed?.rest ?? "") : rawDraft;
+				tab.attachments = attachmentsOf(r.attachments);
 				tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
 				tab.references = (r.references ?? []).map((ref) => ({ ...ref }));
 				tab.designRefs = frameRefsOf(r.designChips);
@@ -8947,15 +8970,18 @@ export class Store extends Model {
 			tab.replying = undefined;
 			tab.touchDraft();
 			// Later messages that had not started went with it, and nothing brings them back: they wait as stashes, newest first as stashes are.
-			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: [], quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })), references: (w.references ?? []).map((ref) => ({ ...ref })), designRefs: frameRefsOf(w.designChips) });
+			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: attachmentsOf(w.attachments), quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })), references: (w.references ?? []).map((ref) => ({ ...ref })), designRefs: frameRefsOf(w.designChips) });
 			// Focus the composer only when the owner has text to edit there; pure card answers focus the reopened QuestionsCard instead.
 			if (!cardOnly) this.ask_("focus-input");
 		} else if (tab.draft === (r.quotes?.length ? (r.body ?? "") : r.prompt)) {
 			// The message is in the conversation again: what its undo put into the input goes, unless it was edited.
+			revokeAttachments(tab.attachments);
 			tab.draft = "";
+			tab.attachments = [];
 			tab.quotes = [];
 			tab.references = [];
 			tab.designRefs = [];
+			tab.touchDraft();
 		}
 		tab.codeTick++;
 		tab.touch();

@@ -77,14 +77,14 @@ import { caches, capCaches, clearCaches, deleteFromTrash, emptyAllTrash, emptyTr
 import type { Notices } from "./notices.ts";
 import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat, worktreeDiffStat } from "./workspace-view.ts";
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
-import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
+import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, restoreAttachments, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
 import { createReplyStreamFilter, fallbackReplySuggestion, splitReplySuggestion } from "./reply-suggest.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
 import { Type } from "typebox";
-import type { AskedQuestion, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
+import type { AskedQuestion, AttachmentRef, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, RestoredAttachment, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
 import { AUTO_SESSION, callTiming, cleanName, conversationTitle, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, stripPromptSuffixes, truncate } from "./util.ts";
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -603,6 +603,7 @@ export interface Withdrawn {
 	quotes?: SentQuote[];
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
+	attachments?: RestoredAttachment[];
 	body?: string;
 	steered?: number;
 }
@@ -1741,11 +1742,13 @@ export class AgentManager {
 		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) this.swarms.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply), o.event ? "" : String(o.shown ?? written ?? ""));
 		let prompt = truncate(written, limit);
 		let images = o.images;
+		let attachments: AttachmentRef[] | undefined;
 		if (o.attachments?.length) {
 			if (trust !== "owner") throw new Error("only the owner can attach files");
 			const saved = this.saveAttachments(agent, o.attachments);
 			const seen = saved.images.length && this.canSee(agent, trust === "owner" ? (o.parent ? this.permSession(o.parent) : session) : undefined, o.model);
 			if (seen) images = [...(images ?? []), ...saved.images];
+			if (saved.attachments.length) attachments = saved.attachments;
 			prompt += `${prompt ? "\n\n" : ""}[files attached by your owner, saved in your workspace: ${saved.files.join(", ")}${saved.images.length ? (seen ? "; the images are also shown to you" : "; your model cannot look at images, so work with the files") : ""}]`;
 		}
 
@@ -1861,7 +1864,7 @@ export class AgentManager {
 			if (live?.current && live.session.isStreaming && !this.stopping && sameReply && !steerCapped && !(isBackgroundSteer && activeCtx?.errored)) {
 				const into = live.current.task;
 				const label = o.label ?? `steered into #${into.id}`;
-				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, ...(sourceKey ? { sourceKey } : {}), quotes, references, designChips, body, tainted: o.tainted, answers: o.answers } });
+				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, ...(attachments ? { attachments } : {}), steered: into.id, label, ...(sourceKey ? { sourceKey } : {}), quotes, references, designChips, body, tainted: o.tainted, answers: o.answers } });
 				this.tasks.update(steered.id, { finished: Date.now(), result: `steered into task #${into.id}` });
 				// What a source that is not the owner's reports marks the conversation that reads it, steered in as
 				// when it starts a turn (execute): before the work reads it, so that what it sends next is asked about.
@@ -1954,6 +1957,7 @@ export class AgentManager {
 			reply: o.reply,
 			meta: {
 				images,
+				...(attachments ? { attachments } : {}),
 				notify: o.notify ? { ...o.notify, untold: true } : undefined,
 				chain: o.parent ? [...(o.parent.meta.chain ?? []), o.parent.agent] : [],
 				leaf: o.leaf || o.parent?.meta.leaf || undefined,
@@ -2000,7 +2004,7 @@ export class AgentManager {
 	}
 
 	/** Write attached files into <workspace>/inbox and say which of them are images. */
-	private saveAttachments(agent: AgentConfig, files: Array<{ name: string; data: string }>): { files: string[]; images: ImageRef[] } {
+	private saveAttachments(agent: AgentConfig, files: Array<{ name: string; data: string }>): { files: string[]; images: ImageRef[]; attachments: AttachmentRef[] } {
 		if (files.length > 10) throw new Error("at most 10 files per message");
 		const workspace = realish(agent.workspace);
 		const dir = path.join(workspace, "inbox");
@@ -2008,17 +2012,19 @@ export class AgentManager {
 		// The agent could have made inbox a link to somewhere else; the daemon must not follow it.
 		if (!isInside(workspace, realish(dir))) throw new Error("the inbox folder of this workspace points outside the workspace");
 		const types: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
-		const out = { files: [] as string[], images: [] as ImageRef[] };
+		const out = { files: [] as string[], images: [] as ImageRef[], attachments: [] as AttachmentRef[] };
 		const stamp = Date.now().toString(36);
 		for (const [i, f] of files.entries()) {
 			const buf = Buffer.from(String(f.data ?? ""), "base64");
 			if (buf.length > 20 * 1024 * 1024) throw new Error(`${f.name} is larger than 20 MB`);
 			const clean = path.basename(String(f.name ?? "file")).replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(-80) || "file";
+			const displayName = path.basename(String(f.name ?? "")).trim() || clean;
 			const target = path.join(dir, `${stamp}${i}-${clean}`);
 			fs.writeFileSync(target, buf, { flag: "wx", mode: 0o644 });
 			// With / as the agent's shell writes paths, on Windows too.
 			out.files.push(path.relative(workspace, target).split(path.sep).join("/"));
 			const mimeType = types[path.extname(clean).toLowerCase()];
+			out.attachments.push({ name: displayName, path: target, ...(mimeType ? { mimeType } : {}) });
 			if (mimeType && buf.length <= 10 * 1024 * 1024) out.images.push({ path: target, mimeType });
 		}
 		return out;
@@ -2169,15 +2175,20 @@ export class AgentManager {
 	withdraw(id: number): Withdrawn | undefined {
 		const t = this.tasks.get(id);
 		if (!t || t.kind !== "prompt" || t.meta.trust !== "owner" || t.parent !== undefined || t.session.startsWith("_t") || t.session.endsWith("~u")) return undefined;
-		const words = (): Withdrawn => ({
-			task: t.id,
-			prompt: stripPromptSuffixes(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
-			...(t.meta.quotes?.length ? { quotes: t.meta.quotes } : {}),
-			...(t.meta.references?.length ? { references: t.meta.references } : {}),
-			...(t.meta.designChips?.length ? { designChips: t.meta.designChips } : {}),
-			...(t.meta.quotes?.length || t.meta.references?.length || t.meta.designChips?.length ? { body: stripPromptSuffixes(t.meta.body ?? "") } : {}),
-			...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
-		});
+		const agent = this.cfg.agents[t.agent];
+		const words = (): Withdrawn => {
+			const attachments = agent ? restoreAttachments(agent.workspace, t.meta.attachments, t.meta.images) : undefined;
+			return {
+				task: t.id,
+				prompt: stripPromptSuffixes(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
+				...(t.meta.quotes?.length ? { quotes: t.meta.quotes } : {}),
+				...(t.meta.references?.length ? { references: t.meta.references } : {}),
+				...(t.meta.designChips?.length ? { designChips: t.meta.designChips } : {}),
+				...(attachments ? { attachments } : {}),
+				...(t.meta.quotes?.length || t.meta.references?.length || t.meta.designChips?.length ? { body: stripPromptSuffixes(t.meta.body ?? "") } : {}),
+				...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
+			};
+		};
 		if (t.meta.steered !== undefined) {
 			const active = this.running.get(t.meta.steered);
 			const live = active?.live;

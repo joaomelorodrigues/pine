@@ -56,6 +56,24 @@ export interface ImageRef {
 	mimeType: string;
 }
 
+/** An owner-attached file saved into `<workspace>/inbox/` when the message was submitted. */
+export interface AttachmentRef {
+	/** Original file name as the owner attached it. */
+	name: string;
+	/** Absolute path inside `<workspace>/inbox/`. */
+	path: string;
+	mimeType?: string;
+}
+
+/** An attachment restored to a UI composer after `/undo` or withdrawing a waiting message. */
+export interface RestoredAttachment {
+	name: string;
+	size: number;
+	/** base64 */
+	data: string;
+	mimeType?: string;
+}
+
 /** A question an agent asked its owner (`question`), as pine cleaned it: at most six options, a header of 12 characters. */
 export interface AskedQuestion {
 	question: string;
@@ -85,6 +103,7 @@ export interface TaskMeta {
 	 */
 	body?: string;
 	images?: ImageRef[];
+	attachments?: AttachmentRef[];
 	/** Deliver the result to this agent session as a new message when the task ends. `untold`: its asker was not told yet (set at the start, cleared when told; one that ended while pine stopped is told after the next start). */
 	notify?: { agent: string; session: string; untold?: boolean };
 	batch?: { ids: number[]; told?: boolean };
