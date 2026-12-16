@@ -24,6 +24,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		"openExternal", "share", "copy", "copyImage", "systemBars", "leave", "publicKey", "trustHostKey", "forgetHostKey",
 		"pair", "cancelPairing", "nearby", "pairNearby", "readSharedFile", "clearShare", "setShareTargets",
 		"pushStatus", "pushRequestPermission", "pushConfigure", "pushOpenSettings", "pushConsumeTap", "pushClearAll",
+		"voiceStart", "voiceStop",
 	].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
 	private(set) var pines: Pines?
@@ -43,6 +44,8 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	private var phone = deviceName(nil)
 	/** Computers that announce themselves on this network, looked for only while the page asks (`nearby`). */
 	private var browser: NearbyBrowser?
+	/** On-device dictation, started only when the owner taps the microphone in the composer. */
+	private var voice: PineVoice?
 
 	override public func load() {
 		phone = deviceName(UIDevice.current.model)
@@ -64,6 +67,10 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 			self?.notifyListeners("notificationTap", data: tap, retainUntilConsumed: true)
 		}
 		browser = NearbyBrowser { [weak self] event in self?.notifyListeners("nearby", data: event) }
+		Task { @MainActor [weak self] in
+			guard let self else { return }
+			self.voice = PineVoice { [weak self] event in self?.notifyListeners("voice", data: event) }
+		}
 		DispatchQueue.global(qos: .utility).async { IncomingShare.pruneStale() }
 		// Background keeps nothing on purpose: iOS may cut the link there. On the return the pine in
 		// use is checked (and connected again when it no longer answers) before the page has the focus.
@@ -71,6 +78,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		observers.append(centre.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
 			// Looking for computers stops in the back, and starts again on the return if the page still asks.
 			self?.focusCheck?.cancel()
+			self?.voice?.cancelFromLifecycle()
 			self?.browser?.pause()
 			self?.pines?.pause()
 			self?.notifyListeners("focus", data: ["focused": false])
@@ -89,6 +97,8 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	deinit {
 		observers.forEach(NotificationCenter.default.removeObserver)
 		focusCheck?.cancel()
+		let v = voice
+		Task { @MainActor in v?.cancelFromLifecycle() }
 		browser?.stop()
 		if let pines { Task { await pines.close() } }
 	}
@@ -511,6 +521,32 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 			let center = UNUserNotificationCenter.current()
 			center.removeAllDeliveredNotifications()
 			try? await center.setBadgeCount(0)
+			call.resolve()
+		}
+	}
+
+	@objc func voiceStart(_ call: CAPPluginCall) {
+		let language = call.getString("language")
+		Task { @MainActor [weak self] in
+			guard let self else { return call.reject("The app is closing.") }
+			let v = self.voice ?? {
+				let created = PineVoice { [weak self] event in self?.notifyListeners("voice", data: event) }
+				self.voice = created
+				return created
+			}()
+			do {
+				try await v.start(language: language)
+				call.resolve()
+			} catch {
+				call.reject(error.localizedDescription)
+			}
+		}
+	}
+
+	@objc func voiceStop(_ call: CAPPluginCall) {
+		let cancel = call.getBool("cancel") ?? false
+		Task { @MainActor [weak self] in
+			self?.voice?.stop(cancel: cancel)
 			call.resolve()
 		}
 	}

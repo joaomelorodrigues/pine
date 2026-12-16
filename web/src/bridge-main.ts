@@ -6,9 +6,10 @@ import type { ShareSupport } from "../../desktop/electron/share.ts";
 import { isDesktopBrowser } from "../../desktop/src/machines.ts";
 import { webBridge } from "./host.ts";
 import { idbStore } from "./idb-store.ts";
-import { takePairLink } from "./pairing.ts";
+import { takePairLink, takeSharedId, takeShareLink } from "./pairing.ts";
 import { peerStream } from "./peer.ts";
 import { serve } from "./serve.ts";
+import { guestShareBridge } from "./share-client.ts";
 import { connect, relayStream } from "./ssh.ts";
 import { unsupported } from "./supported.ts";
 
@@ -43,8 +44,10 @@ function save(name: string, blob: Blob) {
 }
 
 async function main() {
-	// Before anything else: the pairing code leaves the address, so that no history entry, bookmark or reload keeps it.
-	const { link, problem } = takePairLink(location, (url) => history.replaceState(history.state, "", url));
+	// Before anything else: strip any pairing or share secret out of the URL fragment immediately.
+	const share = takeShareLink(location, (url) => history.replaceState(history.state, "", url));
+	const sharedId = share.link || share.problem ? undefined : takeSharedId(location);
+	const { link, problem } = share.link || share.problem || sharedId ? {} : takePairLink(location, (url) => history.replaceState(history.state, "", url));
 	if (problem) console.warn(problem);
 	const said = await unsupported(crypto.subtle);
 	if (said) {
@@ -54,8 +57,9 @@ async function main() {
 		document.body.append(p);
 		return;
 	}
+	const isGuestShare = Boolean(share.link || share.problem || sharedId);
 	const shareSupport: ShareSupport | undefined =
-		typeof navigator.share === "function"
+		!isGuestShare && typeof navigator.share === "function"
 			? {
 					files: (() => {
 						try {
@@ -66,7 +70,27 @@ async function main() {
 					})(),
 				}
 			: undefined;
-	const bridge = webBridge({
+	const bridge = isGuestShare
+		? guestShareBridge({
+				store: idbStore(),
+				peer: (peerId) => peerStream(peerId, { service: location.href, config, label: "pine-peer" }),
+				shareLink: share.link,
+				shareProblem: share.problem,
+				sharedId,
+				onShareId: (id) => {
+					const u = new URL(location.href);
+					u.hash = "";
+					u.search = new URLSearchParams({ shared: id }).toString();
+					history.replaceState(history.state, "", u.toString());
+				},
+				userAgent: navigator.userAgent,
+				serviceHost: location.host,
+				version: __PINE_WEB_VERSION__,
+				open: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
+				hidden: () => document.visibilityState === "hidden",
+				save: (name, text) => save(name, new Blob([text], { type: "text/plain;charset=utf-8" })),
+			})
+		: webBridge({
 		connect,
 		store: idbStore(),
 		relay,

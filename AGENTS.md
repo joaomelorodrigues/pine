@@ -17,7 +17,8 @@ macOS/Windows helpers build on first use; code naming pine's own module files at
 |---|---|
 | `npm test` | All daemon tests against the scripted model server (~10–30 s). Run after every change. |
 | `npm run test:rules` | Tier 1 security & ground-rule tests (< 10 s). |
-| `npm run check` | Type check (`tsc --noEmit`). |
+| `npm run check` | Type check (`tsc --noEmit`) + icon/logo drift check (`npm run icons:check`). |
+| `npm run icons` | Regenerate all Desktop, Android, iOS, and extension icons/splashes from `scripts/icons.mjs` (single source of truth). |
 | `npm run build` | Build the npm package into `build/` (compiled JS + docs + examples). |
 | `npm run test:live` | End-to-end via `claude -p`, real browser, and macOS app-control/`system` helpers. Run after changing prompts, tool descriptions, `src/dev/claude-model.ts`, `mcp/browser.ts`, `mcp/computer.ts`, `mcp/computer.swift`, `extension/`, or `mcp/chrome.ts`. |
 | `npm run baseline` | 59 pi SDK checks in `baseline/`. Run after upgrading pi. |

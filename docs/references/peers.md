@@ -26,6 +26,16 @@ switcher or the command palette) without requiring SSH. The local daemon proxies
 Control API calls and `/events/stream` SSE events over the mutual-Ed25519 `PeerChannel`
 (`/peers/proxy/<name>/...`).
 
+## Read-only conversation sharing
+
+Share a single eligible conversation with any modern browser via a single-use 24 h P2P link
+(`https://<service>/#share=<peerId>.<secret>`). Right-click a conversation in the sidebar and pick
+**Copy Share Link** (or use `POST /shares/invite`). The guest browser pairs its own Ed25519 key over
+WebRTC (`pine-peer`) and receives strictly scoped read-only `share.snapshot` / `share.media` /
+`share.event` updates for that conversation alone — zero server storage, zero daemon tokens, and
+immediate revocation via the conversation's `Shared` header pill or `POST /shares/grant/revoke`.
+Untrusted (`~u`), ephemeral, and direct peer conversations cannot be shared.
+
 ## Peer settings (`pine.json` & `data/peers/peers.json`)
 
 | Key | Default | Meaning |

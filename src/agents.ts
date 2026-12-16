@@ -53,10 +53,12 @@ import { asksAtEnd, type Board, type BoardItem, type Boards, verdictOf } from ".
 import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
 import { fetchToFile, hostMatches, localTarget, normalizeHost } from "./net.ts";
 import { matchPermission, type PermissionRule, type PersistOffer, samePermissionRule, suggestBashTarget } from "./permissions.ts";
-import { APP_LOOK, appTarget, computerSession } from "./computer.ts";
+import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.ts";
+import { browserInputTools } from "./browser-input.ts";
 import { sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
 import { type HandedFile, handedText, placeFiles } from "./handover.ts";
 import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
+import type { ShareManager } from "./shares.ts";
 import { PeerError } from "./peer-protocol.ts";
 import { webOptions as searchOptions } from "./search.ts";
 import type { SourceHost } from "./sources.ts";
@@ -77,14 +79,14 @@ import { caches, capCaches, clearCaches, deleteFromTrash, emptyAllTrash, emptyTr
 import type { Notices } from "./notices.ts";
 import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat, worktreeDiffStat } from "./workspace-view.ts";
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
-import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
+import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, restoreAttachments, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
 import { createReplyStreamFilter, fallbackReplySuggestion, splitReplySuggestion } from "./reply-suggest.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
 import { Type } from "typebox";
-import type { AskedQuestion, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
+import type { AskedQuestion, AttachmentRef, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, RestoredAttachment, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
 import { AUTO_SESSION, callTiming, cleanName, conversationTitle, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, stripPromptSuffixes, truncate } from "./util.ts";
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -269,9 +271,22 @@ const MAX_RETRIES = 2;
 export type Zone = {
 	id: string;
 	name: string;
+	icon?: string;
 	onlyHere: boolean;
 	members: string[];
 };
+
+const zoneGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+// A single emoji grapheme: default emoji presentation, a pictograph paired with VS16 /
+// skin-tone modifier / ZWJ, a regional-indicator flag pair, or a keycap sequence.
+const ZONE_EMOJI = /^(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier}|\u200D)|\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3)/u;
+
+/** Whether `v` is a valid custom zone icon: one single emoji grapheme, no spaces or control characters. */
+export function isZoneIcon(v: unknown): v is string {
+	if (typeof v !== "string" || !v || v.length > 32 || /[\p{White_Space}\p{Cc}]/u.test(v)) return false;
+	const parts = [...zoneGraphemes.segment(v)].map((g) => g.segment);
+	return parts.length === 1 && !parts[0].includes("\uFE0E") && ZONE_EMOJI.test(parts[0]);
+}
 /** What a list of conversations says of a worktree. */
 /** A worktree no conversation works in any more, with whose it was and since when. */
 interface Orphan {
@@ -435,7 +450,7 @@ export interface CleanPlan {
 export interface Storage {
 	total: number;
 	/** What is pine's own: its database, its log, what it keeps of tool pictures, of folders for undo, of files its sources received, and peer metadata/direct chats. */
-	pine: { database: number; log: number; media: number; snapshots: number; sources: number; peers: number };
+	pine: { database: number; log: number; media: number; snapshots: number; sources: number; peers: number; shares: number };
 	agents: Array<{
 		id: string;
 		/** What was said in its conversations, and the copies kept of reset ones. */
@@ -603,6 +618,7 @@ export interface Withdrawn {
 	quotes?: SentQuote[];
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
+	attachments?: RestoredAttachment[];
 	body?: string;
 	steered?: number;
 }
@@ -784,6 +800,7 @@ export class AgentManager {
 	schedules?: Scheduler;
 	/** Set by the daemon once PeerManager exists. */
 	peers?: PeerManager;
+	shares?: ShareManager;
 	/** Outgoing files collected via `give_files` during an incoming peer delegate task, keyed by task id. */
 	private peerOutgoingFiles = new Map<number, HandedFile[]>();
 	private modelRuntime!: ModelRuntime;
@@ -1741,11 +1758,13 @@ export class AgentManager {
 		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) this.swarms.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply), o.event ? "" : String(o.shown ?? written ?? ""));
 		let prompt = truncate(written, limit);
 		let images = o.images;
+		let attachments: AttachmentRef[] | undefined;
 		if (o.attachments?.length) {
 			if (trust !== "owner") throw new Error("only the owner can attach files");
 			const saved = this.saveAttachments(agent, o.attachments);
 			const seen = saved.images.length && this.canSee(agent, trust === "owner" ? (o.parent ? this.permSession(o.parent) : session) : undefined, o.model);
 			if (seen) images = [...(images ?? []), ...saved.images];
+			if (saved.attachments.length) attachments = saved.attachments;
 			prompt += `${prompt ? "\n\n" : ""}[files attached by your owner, saved in your workspace: ${saved.files.join(", ")}${saved.images.length ? (seen ? "; the images are also shown to you" : "; your model cannot look at images, so work with the files") : ""}]`;
 		}
 
@@ -1861,7 +1880,7 @@ export class AgentManager {
 			if (live?.current && live.session.isStreaming && !this.stopping && sameReply && !steerCapped && !(isBackgroundSteer && activeCtx?.errored)) {
 				const into = live.current.task;
 				const label = o.label ?? `steered into #${into.id}`;
-				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, ...(sourceKey ? { sourceKey } : {}), quotes, references, designChips, body, tainted: o.tainted, answers: o.answers } });
+				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, ...(attachments ? { attachments } : {}), steered: into.id, label, ...(sourceKey ? { sourceKey } : {}), quotes, references, designChips, body, tainted: o.tainted, answers: o.answers } });
 				this.tasks.update(steered.id, { finished: Date.now(), result: `steered into task #${into.id}` });
 				// What a source that is not the owner's reports marks the conversation that reads it, steered in as
 				// when it starts a turn (execute): before the work reads it, so that what it sends next is asked about.
@@ -1954,6 +1973,7 @@ export class AgentManager {
 			reply: o.reply,
 			meta: {
 				images,
+				...(attachments ? { attachments } : {}),
 				notify: o.notify ? { ...o.notify, untold: true } : undefined,
 				chain: o.parent ? [...(o.parent.meta.chain ?? []), o.parent.agent] : [],
 				leaf: o.leaf || o.parent?.meta.leaf || undefined,
@@ -2000,7 +2020,7 @@ export class AgentManager {
 	}
 
 	/** Write attached files into <workspace>/inbox and say which of them are images. */
-	private saveAttachments(agent: AgentConfig, files: Array<{ name: string; data: string }>): { files: string[]; images: ImageRef[] } {
+	private saveAttachments(agent: AgentConfig, files: Array<{ name: string; data: string }>): { files: string[]; images: ImageRef[]; attachments: AttachmentRef[] } {
 		if (files.length > 10) throw new Error("at most 10 files per message");
 		const workspace = realish(agent.workspace);
 		const dir = path.join(workspace, "inbox");
@@ -2008,17 +2028,19 @@ export class AgentManager {
 		// The agent could have made inbox a link to somewhere else; the daemon must not follow it.
 		if (!isInside(workspace, realish(dir))) throw new Error("the inbox folder of this workspace points outside the workspace");
 		const types: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
-		const out = { files: [] as string[], images: [] as ImageRef[] };
+		const out = { files: [] as string[], images: [] as ImageRef[], attachments: [] as AttachmentRef[] };
 		const stamp = Date.now().toString(36);
 		for (const [i, f] of files.entries()) {
 			const buf = Buffer.from(String(f.data ?? ""), "base64");
 			if (buf.length > 20 * 1024 * 1024) throw new Error(`${f.name} is larger than 20 MB`);
 			const clean = path.basename(String(f.name ?? "file")).replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(-80) || "file";
+			const displayName = path.basename(String(f.name ?? "")).trim() || clean;
 			const target = path.join(dir, `${stamp}${i}-${clean}`);
 			fs.writeFileSync(target, buf, { flag: "wx", mode: 0o644 });
 			// With / as the agent's shell writes paths, on Windows too.
 			out.files.push(path.relative(workspace, target).split(path.sep).join("/"));
 			const mimeType = types[path.extname(clean).toLowerCase()];
+			out.attachments.push({ name: displayName, path: target, ...(mimeType ? { mimeType } : {}) });
 			if (mimeType && buf.length <= 10 * 1024 * 1024) out.images.push({ path: target, mimeType });
 		}
 		return out;
@@ -2169,15 +2191,20 @@ export class AgentManager {
 	withdraw(id: number): Withdrawn | undefined {
 		const t = this.tasks.get(id);
 		if (!t || t.kind !== "prompt" || t.meta.trust !== "owner" || t.parent !== undefined || t.session.startsWith("_t") || t.session.endsWith("~u")) return undefined;
-		const words = (): Withdrawn => ({
-			task: t.id,
-			prompt: stripPromptSuffixes(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
-			...(t.meta.quotes?.length ? { quotes: t.meta.quotes } : {}),
-			...(t.meta.references?.length ? { references: t.meta.references } : {}),
-			...(t.meta.designChips?.length ? { designChips: t.meta.designChips } : {}),
-			...(t.meta.quotes?.length || t.meta.references?.length || t.meta.designChips?.length ? { body: stripPromptSuffixes(t.meta.body ?? "") } : {}),
-			...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
-		});
+		const agent = this.cfg.agents[t.agent];
+		const words = (): Withdrawn => {
+			const attachments = agent ? restoreAttachments(agent.workspace, t.meta.attachments, t.meta.images) : undefined;
+			return {
+				task: t.id,
+				prompt: stripPromptSuffixes(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
+				...(t.meta.quotes?.length ? { quotes: t.meta.quotes } : {}),
+				...(t.meta.references?.length ? { references: t.meta.references } : {}),
+				...(t.meta.designChips?.length ? { designChips: t.meta.designChips } : {}),
+				...(attachments ? { attachments } : {}),
+				...(t.meta.quotes?.length || t.meta.references?.length || t.meta.designChips?.length ? { body: stripPromptSuffixes(t.meta.body ?? "") } : {}),
+				...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
+			};
+		};
 		if (t.meta.steered !== undefined) {
 			const active = this.running.get(t.meta.steered);
 			const live = active?.live;
@@ -4057,11 +4084,12 @@ export class AgentManager {
 			const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "";
 			if (!id || !name || seenIds.has(id)) continue;
 			seenIds.add(id);
+			const icon = isZoneIcon(raw.icon) ? raw.icon : undefined;
 			const onlyHere = typeof raw.onlyHere === "boolean" ? raw.onlyHere : true;
 			const members = Array.isArray(raw.members)
 				? [...new Set(raw.members.filter((m): m is string => typeof m === "string" && m.includes(":")))]
 				: [];
-			out.push({ id, name, onlyHere, members });
+			out.push({ id, name, ...(icon ? { icon } : {}), onlyHere, members });
 		}
 		return out;
 	}
@@ -4177,12 +4205,21 @@ export class AgentManager {
 		return keys;
 	}
 
+	private zoneIcon(wanted: unknown): string | undefined {
+		if (wanted === null || wanted === undefined) return undefined;
+		const text = typeof wanted === "string" ? wanted.trim() : "";
+		if (!text || text.toLowerCase() === "none") return undefined;
+		if (!isZoneIcon(text)) throw new Error(`a zone icon must be a single emoji (got ${JSON.stringify(wanted)}); empty or "none" takes it away`);
+		return text;
+	}
+
 	/** Make a new zone (optionally auto-named `Zone N` and pre-populated with conversations). */
-	addZone(wanted?: string, opts?: { onlyHere?: boolean; members?: Array<{ agent: string; session: string }> }): { zone: Zone; zones: Zone[]; order: string[]; archived: Record<string, number> } {
+	addZone(wanted?: string, opts?: { onlyHere?: boolean; icon?: string; members?: Array<{ agent: string; session: string }> }): { zone: Zone; zones: Zone[]; order: string[]; archived: Record<string, number> } {
 		const list = this.zones();
 		if (list.length >= 50) throw new Error("there are already 50 zones; remove one first");
 		const hasWanted = typeof wanted === "string" && wanted.trim().length > 0;
 		const name = hasWanted ? this.zoneName(wanted) : this.nextDefaultZoneName(list);
+		const icon = opts?.icon !== undefined ? this.zoneIcon(opts.icon) : undefined;
 		const keys = opts?.members?.length ? this.checkZoneMembers(opts.members) : [];
 		const keySet = new Set(keys);
 		const takenIds = new Set(list.map((z) => z.id));
@@ -4191,6 +4228,7 @@ export class AgentManager {
 		const created: Zone = {
 			id,
 			name,
+			...(icon ? { icon } : {}),
 			onlyHere: typeof opts?.onlyHere === "boolean" ? opts.onlyHere : true,
 			members: keys,
 		};
@@ -4233,6 +4271,19 @@ export class AgentManager {
 		if (at < 0) throw new Error(`no such zone "${id}"`);
 		const name = this.zoneName(wanted, id);
 		const updated: Zone = { ...list[at], name };
+		const next = list.map((z, i) => (i === at ? updated : z));
+		this.saveZones(next);
+		this.conversationChanged("zone", "", "");
+		return { zone: updated, zones: next };
+	}
+
+	setZoneIcon(id: string, wanted: string | null | undefined): { zone: Zone; zones: Zone[] } {
+		const list = this.zones();
+		const at = list.findIndex((z) => z.id === id);
+		if (at < 0) throw new Error(`no such zone "${id}"`);
+		const icon = this.zoneIcon(wanted);
+		const { icon: _, ...rest } = list[at];
+		const updated: Zone = icon ? { ...rest, icon } : rest;
 		const next = list.map((z, i) => (i === at ? updated : z));
 		this.saveZones(next);
 		this.conversationChanged("zone", "", "");
@@ -4609,6 +4660,7 @@ export class AgentManager {
 			}
 			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss"])) removed = true;
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
+			this.shares?.removeSession(agentId, key);
 		}
 		// Revoke reference grants pointing to the removed conversation so a later session with the same key never inherits access.
 		const removedKeys = new Set(keys);
@@ -4761,6 +4813,7 @@ export class AgentManager {
 		this.sources?.agentsChanged();
 		this.schedules?.agentsChanged();
 		this.peers?.notifyLocalAgentsChanged();
+		this.shares?.eraseAgent(agentId);
 		await this.refreshSessions();
 		this.log.info(`removed the agent ${agentId}${gone.routes.length ? `, with the route${gone.routes.length === 1 ? "" : "s"} ${gone.routes.join(", ")}` : ""}${gone.kept ? `; the agent's folder is kept at ${gone.kept}` : ", with the agent's folder"}`);
 		return { unsubscribed: [...new Set(unsubscribed)], ...gone };
@@ -4821,6 +4874,7 @@ export class AgentManager {
 		}
 		await this.sources?.attach(to);
 		this.schedules?.agentRenamed();
+		this.shares?.renameAgent(from, to);
 		this.peers?.notifyLocalAgentsChanged();
 		await this.refreshSessions();
 		if (done.problem) this.log.error(`after renaming the agent ${from} to ${to} the configuration does not load: ${done.problem}`);
@@ -4861,6 +4915,7 @@ export class AgentManager {
 				if (clash && !this.nameOf(agentId, slug)) throw new Error(`${agentId} already has a conversation called ${slug}`);
 			}
 			this.nameSession(agentId, "main", name);
+			this.shares?.renameSession(agentId, "main", "main");
 			this.conversationChanged("rename", agentId, "main", "main");
 			return { session: "main", name };
 		}
@@ -4868,6 +4923,7 @@ export class AgentManager {
 		const named = () => (this.nameSession(agentId, b, name), { session: b, ...(this.nameOf(agentId, b) ? { name } : {}) });
 		if (a === b) {
 			const done = named();
+			this.shares?.renameSession(agentId, from, b);
 			this.conversationChanged("rename", agentId, from, b);
 			return done;
 		}
@@ -4956,6 +5012,7 @@ export class AgentManager {
 		if (ephMode) this.sessionEphemeralMode.set(`${agentId}:${b}`, ephMode);
 		this.goals.rename(agentId, a, b);
 		this.swarms.rename(agentId, a, b);
+		this.shares?.renameSession(agentId, a, b);
 		const verdict = this.kv.get<Verdict>(`verdict:${agentId}`);
 		if (verdict?.released) {
 			let dirty = false;
@@ -5584,7 +5641,7 @@ export class AgentManager {
 		const data = this.cfg.dataDir;
 		const of = async (p: string) => (await sizeOf(p)).bytes;
 		const database = (await Promise.all(["pine.db", "pine.db-wal", "pine.db-shm"].map((f) => of(path.join(data, f))))).reduce((a, b) => a + b, 0);
-		const pine = { database, log: await of(path.join(data, "pine.log")), media: await of(path.join(data, "media")), snapshots: await of(path.join(data, "snapshots")), sources: await of(path.join(data, "sources")), peers: await of(path.join(data, "peers")) };
+		const pine = { database, log: await of(path.join(data, "pine.log")), media: await of(path.join(data, "media")), snapshots: await of(path.join(data, "snapshots")), sources: await of(path.join(data, "sources")), peers: await of(path.join(data, "peers")), shares: await of(path.join(data, "shares")) };
 		const agents: Storage["agents"] = [];
 		for (const agent of Object.values(this.cfg.agents)) {
 			const home = path.join(this.cfg.home, "sandbox", agent.id);
@@ -9339,7 +9396,18 @@ export class AgentManager {
 					permTarget = suffix;
 					persistOffer = { action: `mcp:${server}`, target: "*", label: `all ${server} tools` };
 				}
-				const ruleEffect = matchPermission(allRules, permAction, permTarget);
+				let ruleEffect = matchPermission(allRules, permAction, permTarget);
+				let innerApproval = false;
+				if (mode !== "bypass" && (appTool || (browser && permTarget === "browser_input"))) {
+					// Combining input must not evade a rule on the individual tools.
+					const prefix = tool.slice(0, -permTarget.length);
+					for (const part of appTool ? appInputTools(appTool, input) : browserInputTools(input)) {
+						const effect = matchPermission(allRules, permAction, part);
+						if (effect === "deny") { permTarget = part; ruleEffect = effect; break; }
+						if (effect === "ask" && ruleEffect !== "deny") ruleEffect = effect;
+						if (effect !== "allow" && matchesToolPattern(agent.approve, prefix + part, subject)) innerApproval = true;
+					}
+				}
 				if (mode !== "bypass" && ruleEffect === "deny") {
 					return { block: true, reason: `not allowed by permission rules (${permAction}: ${truncate(permTarget, 120)}). Do not retry; tell your owner.` };
 				}
@@ -9351,8 +9419,8 @@ export class AgentManager {
 				let remember: string | undefined = critical ? `what ${action.note ?? "is critical"}` : server ? `all ${server} tools` : tool;
 				let persist: PersistOffer | undefined = persistOffer;
 				if (mode === "bypass") why = undefined;
-				else if (ruleEffect === "allow") why = undefined;
-				else if (matchesToolPattern(agent.approve, tool, subject) || serverRule === "always") {
+				else if (ruleEffect === "allow" && !innerApproval) why = undefined;
+				else if (innerApproval || matchesToolPattern(agent.approve, tool, subject) || serverRule === "always") {
 					why = "this action always needs your approval";
 					remember = undefined;
 					persist = undefined;

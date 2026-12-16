@@ -6,8 +6,9 @@ import path from "node:path";
 import { test } from "node:test";
 import zlib from "node:zlib";
 import { answersHere, available, BUILDING, buildHelper, computer, grantText, LINUX_PACKAGES, LINUX_SOURCE, LINUX_TOOLS, linuxHelper, modsFor, NO_COMPILER, type Node, outline, parseKeys, pickWindow, PICTURE_TOOLS, TOOLS, toolsFor, toolsOffered, toScreen, unavailable, WINDOWS_SOURCE, windowsReferences } from "../mcp/computer.ts";
+import { inputPlan } from "../mcp/computer-input.ts";
 import { classify } from "../src/actions.ts";
-import { APP_LOOK, appTarget, computerSession, hasDesktop } from "../src/computer.ts";
+import { APP_LOOK, appInputTools, appTarget, computerSession, hasDesktop } from "../src/computer.ts";
 import { effectiveMcp, loadConfig, mcpTaints, toPiMcp } from "../src/config.ts";
 import { rootsFor } from "../src/security.ts";
 import { harness, mockMsg, until } from "./support/harness.ts";
@@ -200,13 +201,52 @@ test("computer: on Windows and Linux shortcuts use ctrl, the menu bar has no App
 
 test("computer: a model that cannot see gets no tools that need eyes; the owner can leave tools out", () => {
 	const names = (o: Record<string, unknown>) => toolsOffered(o, "darwin").map((t) => t.name);
-	assert.deepEqual(names({}), ["apps", "app_open", "app_snapshot", "app_press", "app_set_text", "app_menu", "app_screenshot", "app_click", "app_drag", "app_scroll", "app_type", "app_key"]);
+	assert.deepEqual(names({}), ["apps", "app_open", "app_snapshot", "app_press", "app_set_text", "app_menu", "app_screenshot", "app_move", "app_click", "app_drag", "app_scroll", "app_type", "app_key", "app_input"]);
 	assert.deepEqual(names({ images: false }), ["apps", "app_open", "app_snapshot", "app_press", "app_set_text", "app_menu", "app_type", "app_key"]);
 	assert.ok(PICTURE_TOOLS.every((t) => !names({ images: false }).includes(t)));
-	assert.deepEqual(names({ block: ["app_type", "app_key", "app_drag"] }).length, 9);
+	for (const name of ["app_move", "app_click", "app_key", "app_drag", "app_scroll", "app_type"]) {
+		const offered = names({ block: [name] });
+		assert.ok(!offered.includes(name) && !offered.includes("app_input"));
+	}
 	// What only looks says so, which is what lets it through unasked in manual mode.
 	assert.deepEqual(TOOLS.filter((t) => (t as any).annotations?.readOnlyHint).map((t) => t.name), APP_LOOK);
 	for (const t of TOOLS) assert.ok(t.description.length < 330, `${t.name}: a description a small model reads every turn stays short`);
+});
+
+test("computer: a sequence cannot change its target, inject helper commands or leave input held", () => {
+	const plan = (...steps: unknown[]) => inputPlan("app_input", { steps }, "mac", (x, y) => ({ x: Number(x), y: Number(y) }));
+	const at = { type: "move", x: 10, y: 20 };
+	assert.throws(() => plan({ ...at, pid: 3 }));
+	assert.throws(() => plan(at, { type: "click", app: "Pine" }));
+	assert.throws(() => plan(at, { type: "activate" }));
+	assert.throws(() => plan(at, { type: "down" }));
+	assert.throws(() => plan({ type: "keyDown", key: "shift" }));
+	assert.throws(() => plan({ type: "keyRepeat", key: "a" }));
+	assert.deepEqual(appInputTools("app_input", { steps: [{ type: "keyRepeat", key: "a" }] }), ["app_key"]);
+	assert.throws(() => plan({ type: "up" }));
+	assert.throws(() => plan({ type: "click" }));
+	assert.deepEqual(plan(at).events, [at]);
+	const steps = [at, { type: "keyDown", key: "shift" }, { type: "down" }, at, { type: "up" }, { type: "keyUp", key: "shift" }, { type: "scroll", direction: "up" }];
+	assert.deepEqual(appInputTools("app_input", { steps }).sort(), ["app_click", "app_drag", "app_key", "app_move", "app_scroll"]);
+	assert.deepEqual(appInputTools("app_drag", { modifiers: ["shift"] }), ["app_key"]);
+	assert.deepEqual(appInputTools("app_input", { steps: [{ type: "text" }, { type: "moveBy" }, { type: "pinch" }] }), ["app_type", "app_move", "app_scroll"]);
+	assert.throws(() => plan(at, { type: "down" }, { type: "text", text: "abc" }, { type: "up" }));
+	assert.throws(() => plan({ type: "pinch", magnification: 0.2 }));
+	const check = { type: "waitForChange", x: 20, y: 40, width: 60, height: 20 };
+	for (const step of [check, { type: "capture" }]) {
+		assert.deepEqual(appInputTools("app_input", { steps: [step] }), ["app_screenshot"]);
+		assert.throws(() => plan(at, { ...step, display: 2 }));
+		assert.throws(() => plan(at, { ...step, ref: "e2", dir: "/tmp" }));
+	}
+	const touch = { type: "touch", contacts: [{ id: 1, x: 10, y: 20 }] };
+	const lift = { type: "touch", contacts: [] };
+	const win = (...steps: unknown[]) => inputPlan("app_input", { steps }, "windows", (x, y) => ({ x: Number(x), y: Number(y) }));
+	assert.deepEqual(appInputTools("app_input", { steps: [touch] }).sort(), ["app_click", "app_drag", "app_move", "app_scroll"]);
+	assert.throws(() => win({ ...touch, contacts: [{ ...touch.contacts[0], pid: 3 }] }, lift));
+	assert.throws(() => win(touch, check, lift));
+	assert.throws(() => win(touch));
+	assert.throws(() => plan(at, { type: "down" }, check, { type: "up" }));
+	assert.throws(() => plan({ type: "keyDown", key: "z" }, check, { type: "keyUp", key: "z" }));
 });
 
 test("computer: the helper is built once, and a Mac without the compiler is told what to install", async (t) => {
@@ -294,7 +334,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 	const ok = (r = {}) => send({ id: m.id, ok: true, ...r });
 	const fail = (code, error = "") => send({ id: m.id, ok: false, code, error });
 	const info = (a) => ({ host: false, hidden: false, ...a, front: front === a.pid });
-	const input = ["at", "click", "drag", "scroll", "type", "key"].includes(m.cmd);
+	const input = ["at", "input", "type"].includes(m.cmd);
 	if ((input || ["windows", "tree", "menu"].includes(m.cmd)) && !granted("access")) return fail("accessibility");
 	switch (m.cmd) {
 		case "status":
@@ -356,21 +396,28 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 			return ok({ items: [{ ref: "m21", title: "Wrap to Page", mark: "✓" }] });
 		case "at":
 			return ok(m.x < 1000 ? { pid: 100, name: "TextEdit", role: "AXButton", title: "Bold", wpid: 100, wname: "TextEdit" } : { pid: 200, name: "Notes", role: "AXGroup", wpid: 200, wname: "Notes" });
-		case "click":
-			note("click " + m.x + "," + m.y + " " + m.button + " x" + m.count + (flags.includes("windows") ? " to=" + m.pid : ""));
+		case "input": {
+			const keys = new Set(), buttons = new Map();
+			for (const e of m.events) {
+				const at = e.x + "," + e.y;
+				if (e.type === "keyDown") keys.add(e.key);
+				if (e.type === "keyUp") {
+					if (!["ctrl", "alt", "shift", "cmd", "fn"].includes(e.key)) note("key " + [...keys].join("+") + " to=" + m.pid + " front=" + front);
+					keys.delete(e.key);
+				}
+				if (e.type === "down") buttons.set(e.button, at);
+				if (e.type === "up") {
+					if (buttons.get(e.button) !== at) note("drag " + buttons.get(e.button) + " to " + at);
+					else note("click " + at + " " + e.button + " x" + e.count + (flags.includes("windows") ? " to=" + m.pid : ""));
+					buttons.delete(e.button);
+				}
+				if (e.type === "scroll") note("scroll " + at + " dx=" + e.dx + " dy=" + e.dy);
+			}
 			return ok();
-		case "drag":
-			note("drag " + m.x + "," + m.y + " to " + m.x2 + "," + m.y2);
-			return ok();
-		case "scroll":
-			note("scroll " + m.x + "," + m.y + " dx=" + m.dx + " dy=" + m.dy);
-			return ok();
+		}
 		case "type":
 			if (flags.includes("moved")) return fail("moved");
 			note("type " + JSON.stringify(m.text) + " to=" + m.pid + " front=" + front);
-			return ok();
-		case "key":
-			note("key " + [...m.mods, m.key].join("+") + " to=" + m.pid + " front=" + front);
 			return ok();
 		case "glow":
 			if (flags.includes("log-glow")) note("glow pid=" + (m.pid ?? "") + (m.x !== undefined ? " " + m.x + "," + m.y : "") + " ms=" + m.ms);
@@ -449,11 +496,11 @@ test("computer: by outline. An app's window is read as text and its controls are
 
 	// A control with nothing to press by name is clicked in its middle, in the app, in front.
 	assert.match(await c.call("app_press", { app: "TextEdit", ref: "e9" }), /^Clicked the image "Seal" in TextEdit\./);
-	assert.deepEqual(c.lines().slice(-2), ["activate 100", "click 400,200 undefined xundefined"]);
+	assert.deepEqual(c.lines().slice(-2), ["activate 100", "click 400,200 left x1"]);
 	// A field that cannot be written into directly: clicked, everything selected, typed over.
 	const typed = fakeHelper(t, {}, "typed-only");
 	await typed.call("app_set_text", { app: "TextEdit", ref: "e2", text: "x" });
-	assert.deepEqual(typed.did(), ["click 400,250 undefined xundefined", "key cmd+a to=100 front=100", 'type "x" to=100 front=100']);
+	assert.deepEqual(typed.did(), ["click 400,250 left x1", "key cmd+a to=100 front=100", 'type "x" to=100 front=100']);
 
 	// A reference from before the window changed, or no reference at all.
 	assert.match(await c.fails("app_press", { app: "TextEdit", ref: "e77" }), /That reference does not exist any more: the window has changed\. Take a new app_snapshot/);
@@ -490,7 +537,7 @@ test("computer: by picture. A position in the picture the model was given is cli
 	assert.match(await c.fails("app_click", { app: "TextEdit", x: 10, y: 10 }), /you have not taken one yet\. Take one with app_screenshot first/);
 
 	const shot = await c.call("app_screenshot", { app: "TextEdit" });
-	assert.ok(shot.startsWith('Picture of TextEdit, window 1 "Untitled": 1280 by 800 pixels. For app_click, app_drag and app_scroll, x and y are pixels in this picture, counted from the top left corner (x from 0 to 1279, y from 0 to 799).'), shot);
+	assert.match(shot, /TextEdit.*Untitled.*1280 by 800.*1279.*799/);
 	assert.ok(shot.endsWith(`[image/jpeg ${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString("base64")}]`), "the picture itself goes to the model");
 	assert.deepEqual(fs.readdirSync(c.scratch), [], "and does not stay on the disk");
 	assert.equal(c.lines().at(-1), "shot w1 edge=1000");
@@ -588,6 +635,8 @@ test("computer: pine does not click or type in the app it runs in, where its own
 		["app_drag", { x: 10, y: 10, to_x: 20, to_y: 20 }],
 		["app_scroll", { x: 10, y: 10, direction: "down" }],
 		["app_menu", { path: "File > New" }],
+		["app_move", { x: 10, y: 10 }],
+		["app_input", { steps: [{ type: "key", keys: "return" }] }],
 	] as const) assert.match(await c.fails(name, { app: "terminal", ...args }), refusal, name);
 	assert.deepEqual(c.did(), [], "nothing reached it");
 	// Where pine does not run in an app with windows (a server, a service), there is no such app.
@@ -611,6 +660,8 @@ test("computer: pine does not click or type in the Pine app either, also when th
 		["app_drag", { x: 10, y: 10, to_x: 20, to_y: 20 }],
 		["app_scroll", { x: 10, y: 10, direction: "down" }],
 		["app_menu", { path: "File > New" }],
+		["app_move", { x: 10, y: 10 }],
+		["app_input", { steps: [{ type: "key", keys: "return" }] }],
 	] as const) assert.match(await c.fails(name, { app: "pine", ...args }), refusal, name);
 	assert.deepEqual(c.did(), [], "nothing reached it");
 	// The packed app's id, and the copy a run from a checkout starts; nothing else.

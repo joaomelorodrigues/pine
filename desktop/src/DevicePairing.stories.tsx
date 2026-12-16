@@ -19,19 +19,20 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Add a device: the QR code of the pairing link, Copy link, and the time left. */
+/** Add a device: the QR code of the pairing link, Cancel code, Copy link, and the time left. */
 export const AddADevice: Story = {
-	render: () => <AddDeviceDialog opened={{ link: LINK, expires: new Date(NOW + 98_000).toISOString() }} stale={false} now={NOW} onClose={fn()} onNew={fn()} onCopy={fn()} />,
+	render: () => <AddDeviceDialog opened={{ link: LINK, expires: new Date(NOW + 98_000).toISOString() }} stale={false} now={NOW} onClose={fn()} onCancel={fn()} onNew={fn()} onCopy={fn()} />,
 	play: async () => {
 		const dialog = await within(document.body).findByRole("dialog");
 		await expect(within(dialog).getByText("1:38")).toBeInTheDocument();
+		await expect(within(dialog).getByRole("button", { name: /Cancel code/ })).toBeInTheDocument();
 		await expect(within(dialog).getByRole("button", { name: /Copy link/ })).toBeInTheDocument();
 	},
 };
 
 /** The two minutes are over: the dialog says so and offers a new code. */
 export const CodeExpired: Story = {
-	render: () => <AddDeviceDialog opened={{ link: LINK, expires: new Date(NOW - 1000).toISOString() }} stale now={NOW} onClose={fn()} onNew={fn()} onCopy={fn()} />,
+	render: () => <AddDeviceDialog opened={{ link: LINK, expires: new Date(NOW - 1000).toISOString() }} stale now={NOW} onClose={fn()} onCancel={fn()} onNew={fn()} onCopy={fn()} />,
 	play: async () => {
 		const dialog = await within(document.body).findByRole("dialog");
 		await expect(within(dialog).getByRole("button", { name: /New code/ })).toBeInTheDocument();
@@ -93,7 +94,7 @@ const PREVIEW_LINK = `${PREVIEW}/#pair=x8Qk2vJp1mZl3nRt5yWb7cDf9gHs0aEu4iOq6eTr2
 
 /** Add a device through a test service (a preview's `pine://pair`, Test services on): the service is named first, as a warning. */
 export const AddADeviceTestService: Story = {
-	render: () => <AddDeviceDialog opened={{ link: PREVIEW_LINK, expires: new Date(NOW + 98_000).toISOString() }} stale={false} now={NOW} testService={PREVIEW} onClose={fn()} onNew={fn()} onCopy={fn()} />,
+	render: () => <AddDeviceDialog opened={{ link: PREVIEW_LINK, expires: new Date(NOW + 98_000).toISOString() }} stale={false} now={NOW} testService={PREVIEW} onClose={fn()} onCancel={fn()} onNew={fn()} onCopy={fn()} />,
 	play: async () => {
 		const dialog = await within(document.body).findByRole("dialog");
 		await expect(dialog.querySelector('[data-slot="pairing-test-service"]')).toHaveTextContent(PREVIEW);

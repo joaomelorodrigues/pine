@@ -287,6 +287,7 @@ export interface Conversation {
 export interface Zone {
 	id: string;
 	name: string;
+	icon?: string;
 	onlyHere: boolean;
 	members: string[];
 }
@@ -505,12 +506,20 @@ export type FileChange =
 	| { op: "copy" | "move"; paths: string[]; into: string }
 	| { op: "delete"; paths: string[] };
 
+export interface RestoredAttachment {
+	name: string;
+	size: number;
+	data: string;
+	mimeType?: string;
+}
+
 export interface UndoResult {
 	task: number;
 	prompt: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
+	attachments?: RestoredAttachment[];
 	body?: string;
 	stopped: number;
 	waiting?: boolean;
@@ -521,7 +530,7 @@ export interface UndoResult {
 	/** Going back to an earlier message (`to`): how many messages were taken back, it and every later one. */
 	taken?: number;
 	/** Later messages that still waited their turn and were withdrawn with it, oldest first: nothing brings them back but the owner. */
-	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; body?: string }>;
+	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; attachments?: RestoredAttachment[]; body?: string }>;
 }
 
 export interface WithdrawResult {
@@ -531,6 +540,7 @@ export interface WithdrawResult {
 	quotes?: SentQuote[];
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
+	attachments?: RestoredAttachment[];
 	body?: string;
 	steered?: number;
 }
@@ -637,7 +647,7 @@ export type Tidy = "auto" | "ask" | "off";
 /** What pine's home holds, in bytes, by what it is (GET /storage). */
 export interface Storage {
 	total: number;
-	pine: { database: number; log: number; media: number; snapshots: number; sources: number };
+	pine: { database: number; log: number; media: number; snapshots: number; sources: number; shares?: number };
 	agents: Array<{ id: string; conversations: number; runs: number; workspace: number; designs: number; trash: number; scratch: number; caches: number; home: number }>;
 	/** Worktrees no conversation works in any more. */
 	orphans: Array<{ path: string; branch: string; repo: string; bytes: number; left?: number }>;
@@ -1105,9 +1115,10 @@ export const api = {
 			order: undefined as string[] | undefined,
 			archived: {} as Record<string, number>,
 		})),
-	addZone: (opts?: { name?: string; onlyHere?: boolean; items?: Array<{ agent: string; session: string }> }) =>
+	addZone: (opts?: { name?: string; icon?: string; onlyHere?: boolean; items?: Array<{ agent: string; session: string }> }) =>
 		post<{ zone: Zone; zones: Zone[]; order?: string[]; archived?: Record<string, number> }>("/zones", { action: "add", ...(opts ?? {}) }),
 	renameZone: (id: string, to: string) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "rename", id, to }),
+	setZoneIcon: (id: string, icon: string | null) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "icon", id, icon }),
 	setZoneOnlyHere: (id: string, onlyHere: boolean) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "only-here", id, onlyHere }),
 	moveZone: (id: string, to: number) => post<{ zones: Zone[]; pinnedAt: number; order?: string[] }>("/zones", { action: "move", id, to }),
 	removeZone: (id: string) => post<{ removed: boolean; zones: Zone[]; pinnedAt: number; order?: string[] }>("/zones", { action: "remove", id }),
@@ -1476,6 +1487,11 @@ export const api = {
 	peersSendChat: (body: { peer: string; agent: string; session?: string; text: string; title?: string; attachments?: Array<{ name: string; data: string }>; wait?: boolean; model?: string; thinking?: string; mode?: string }) => post<{ session?: string; user: DirectPeerMessage; status?: "running"; reply?: DirectPeerMessage; files?: Array<{ name: string; size: number }> }>("/peers/chat", body),
 	peersCancelChat: (peer: string, agent: string, session: string) => post<{ cancelled: boolean }>("/peers/chat/cancel", { peer, agent, session }),
 	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),
+	shares: () => get<SharesResponse>("/shares"),
+	shareInvite: (agent: string, session: string) => post<CreatedShareInvite>("/shares/invite", { agent, session }),
+	shareRevokeInvite: (id: string) => post<{ ok: boolean }>("/shares/invite/revoke", { id }),
+	shareRevokeGrant: (id: string) => post<{ ok: boolean }>("/shares/grant/revoke", { id }),
+	shareStop: (agent: string, session: string) => post<{ ok: boolean; revokedGrants: number; revokedInvites: number }>("/shares/stop", { agent, session }),
 };
 
 export type PeerTrust = "owner" | "untrusted";
@@ -1581,6 +1597,51 @@ export interface DirectPeerMessage {
 	text: string;
 	files?: string[];
 	ts: number;
+}
+
+export interface ShareInviteSummary {
+	id: string;
+	agent: string;
+	session: string;
+	role: "viewer";
+	createdAt: number;
+	expiresAt: number;
+}
+
+export interface ShareGrantSummary {
+	id: string;
+	agent: string;
+	session: string;
+	role: "viewer";
+	guestId: string;
+	device: string;
+	createdAt: number;
+	lastSeenAt: number;
+	online: boolean;
+}
+
+export interface ConversationShareSummary {
+	agent: string;
+	session: string;
+	invites: ShareInviteSummary[];
+	grants: ShareGrantSummary[];
+	onlineCount: number;
+}
+
+export interface SharesResponse {
+	enabled: boolean;
+	webrtc: boolean;
+	shares: ConversationShareSummary[];
+}
+
+export interface CreatedShareInvite {
+	id: string;
+	agent: string;
+	session: string;
+	role: "viewer";
+	link: string;
+	createdAt: number;
+	expiresAt: number;
 }
 
 export interface DirectPeerChatSummary {

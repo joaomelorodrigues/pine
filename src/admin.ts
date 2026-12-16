@@ -1327,7 +1327,7 @@ export const SETTINGS: Record<string, Setting> = {
 	},
 	"ui.rememberLastFolder": {
 		title: "Remember last folder per agent",
-		about: "When on (the default), a new conversation with an agent starts in the last folder (or workspace) and checkout mode used with that agent.",
+		about: "When on, a new conversation with an agent starts in the last folder (or workspace) and checkout mode used with that agent. Off by default.",
 		kind: "boolean",
 		now: (c) => String(c.ui.rememberLastFolder),
 		live: true,

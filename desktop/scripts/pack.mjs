@@ -93,7 +93,7 @@ if (!prepackaged && fs.existsSync(out)) {
 
 if (!prepackaged) {
 	run(process.execPath, [path.join(root, "scripts", "build.mjs")], root);
-	if (system === "darwin" && !fs.existsSync(path.join(root, "assets", "icon.icns"))) run(path.join(root, "node_modules", ".bin", "electron"), [path.join(root, "scripts", "icon.mjs")], root);
+	if (system === "darwin" && !fs.existsSync(path.join(root, "assets", "icon.icns"))) run(process.execPath, [path.join(root, "..", "scripts", "icons.mjs")], path.join(root, ".."));
 }
 
 /** What nodejs.org calls this system, and how it hands Node out for it. */

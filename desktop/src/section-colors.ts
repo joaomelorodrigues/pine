@@ -28,6 +28,18 @@ export const agentSectionKey = (agent: string): string => `agent:${agent}`;
 /** Key for a custom sidebar zone's section color (matches its fold key). */
 export const zoneSectionKey = (id: string): string => `zone:${id}`;
 
+const zoneGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+// A single emoji grapheme: default emoji presentation, a pictograph paired with VS16 /
+// skin-tone modifier / ZWJ, a regional-indicator flag pair, or a keycap sequence.
+const EMOJI_GRAPHEME = /^(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier}|\u200D)|\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3)/u;
+
+/** Whether `v` is a valid custom zone icon: one single emoji grapheme, no spaces or control characters. */
+export function isZoneIcon(v: string): boolean {
+	if (!v || v.length > 32 || /[\p{White_Space}\p{Cc}]/u.test(v)) return false;
+	const parts = [...zoneGraphemes.segment(v)].map((g) => g.segment);
+	return parts.length === 1 && !parts[0].includes("\uFE0E") && EMOJI_GRAPHEME.test(parts[0]);
+}
+
 // OKLCH safety rails: caps saturation to avoid neon/garish tints, clamps lightness so pure black
 // or white never vanishes or blinds, and fixes dark/light ink lightness for guaranteed AA contrast.
 const NEUTRAL_CHROMA = 0.015;

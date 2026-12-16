@@ -44,6 +44,9 @@ import { type LoginRunner, OwnerApi, Refusal, settleModel } from "./owner.ts";
 import type { Router } from "./router.ts";
 import type { SourceHost } from "./sources.ts";
 import type { PeerManager } from "./peers.ts";
+import { resolveMeetService } from "./peer-pairing.ts";
+import { webrtcAvailable } from "./peer-transport.ts";
+import type { ShareManager } from "./shares.ts";
 import { PeerError } from "./peer-protocol.ts";
 import type { PushService } from "./push.ts";
 import { pineVersion } from "./service.ts";
@@ -141,15 +144,17 @@ export class HttpServer {
 	private sources?: SourceHost;
 	private peers?: PeerManager;
 	private push?: PushService;
+	private shares?: ShareManager;
 	private notices?: Notices;
 	/** What the owner changes about pine's setup with their own hand (src/owner.ts). */
 	private owner: OwnerApi;
 
-	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
+	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; shares?: ShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
 		this.notices = deps.notices;
 		this.sources = deps.sources;
 		this.peers = deps.peers;
 		this.push = deps.push;
+		this.shares = deps.shares;
 		this.owner = new OwnerApi({ cfg: deps.cfg, manager: deps.manager, sources: deps.sources, schedules: deps.schedules, router: deps.router, log: deps.log, loginRunner: deps.loginRunner, tidy: deps.tidy });
 		this.cfg = deps.cfg;
 		this.bus = deps.bus;
@@ -577,6 +582,17 @@ export class HttpServer {
 					if (!this.peers) throw new HttpError(404, "peers unavailable");
 					return send(200, { ...this.peers.status(), remoteAgents: this.peers.allRemoteAgents() });
 				}
+				if (url.pathname === "/shares") {
+					if (!this.shares) throw new HttpError(404, "shares unavailable");
+					const agent = q.get("agent") || undefined;
+					const session = q.get("session") || undefined;
+					return send(200, {
+						enabled: Boolean(this.cfg.peers.enabled),
+						webrtc: webrtcAvailable(),
+						service: resolveMeetService(this.cfg.peers.service),
+						shares: this.shares.list(agent || session ? { agent, session } : undefined),
+					});
+				}
 				if (url.pathname === "/peers/nearby") {
 					if (!this.peers) throw new HttpError(404, "peers unavailable");
 					const waitParam = num("wait");
@@ -947,9 +963,13 @@ export class HttpServer {
 				try {
 					if (body.action === "add") {
 						const members = body.items !== undefined ? parseMembers(body.items) : undefined;
-						return send(200, this.manager.addZone(typeof body.name === "string" ? body.name : undefined, { ...(typeof body.onlyHere === "boolean" ? { onlyHere: body.onlyHere } : {}), ...(members ? { members } : {}) }));
+						return send(200, this.manager.addZone(typeof body.name === "string" ? body.name : undefined, { ...(typeof body.onlyHere === "boolean" ? { onlyHere: body.onlyHere } : {}), ...(typeof body.icon === "string" ? { icon: body.icon } : {}), ...(members ? { members } : {}) }));
 					}
 					if (body.action === "rename") return send(200, this.manager.renameZone(text(body.id, "id: the zone's id"), text(body.to, "to: the zone's new name")));
+					if (body.action === "icon") {
+						if (body.icon !== null && body.icon !== undefined && typeof body.icon !== "string") throw new HttpError(400, "icon: a single emoji, or empty/null to clear");
+						return send(200, this.manager.setZoneIcon(text(body.id, "id: the zone's id"), body.icon ?? null));
+					}
 					if (body.action === "only-here") return send(200, this.manager.setZoneOnlyHere(text(body.id, "id: the zone's id"), body.onlyHere !== false));
 					if (body.action === "move") {
 						if (typeof body.to !== "number" || !Number.isFinite(body.to)) throw new HttpError(400, "to: target index");
@@ -968,7 +988,7 @@ export class HttpServer {
 				} catch (e) {
 					throw e instanceof HttpError ? e : new HttpError(409, errText(e));
 				}
-				throw new HttpError(400, 'action: "add", "rename", "only-here", "move", "remove", "set" or "archive"');
+				throw new HttpError(400, 'action: "add", "rename", "icon", "only-here", "move", "remove", "set" or "archive"');
 			}
 			if (parts[0] === "agents" && parts[2] === "folder" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
@@ -1293,6 +1313,35 @@ export class HttpServer {
 				this.state.set(body.key, body.value ?? null, { source: "api", trust: "owner" });
 				return send(200, { ok: true });
 			}
+			if (parts[0] === "shares") {
+				if (!this.shares || !this.peers) throw new HttpError(404, "shares unavailable");
+				try {
+					if (url.pathname === "/shares/invite") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "agent and session required");
+						const host = this.peers.ensureMeetHostForShares();
+						const invite = this.shares.createInvite(body.agent, body.session, host);
+						return send(200, invite);
+					}
+					if (url.pathname === "/shares/invite/revoke") {
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						return send(200, { ok: this.shares.revokeInvite(body.id) });
+					}
+					if (url.pathname === "/shares/grant/revoke") {
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						return send(200, { ok: this.shares.revokeGrant(body.id) });
+					}
+					if (url.pathname === "/shares/stop") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "agent and session required");
+						return send(200, { ok: true, ...this.shares.stopConversation(body.agent, body.session) });
+					}
+				} catch (err) {
+					if (err instanceof PeerError) {
+						const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : 500;
+						throw new HttpError(status, err.message);
+					}
+					throw err;
+				}
+			}
 			if (parts[0] === "peers") {
 				if (!this.peers) throw new HttpError(404, "peers unavailable");
 				if (url.pathname === "/peers/settings") {
@@ -1356,6 +1405,7 @@ export class HttpServer {
 						...(body.approval === "auto" || body.approval === "ask" ? { approval: body.approval } : {}),
 						...(typeof body.rateLimit === "number" ? { rateLimit: body.rateLimit } : {}),
 						...(typeof body.files === "boolean" ? { files: body.files } : {}),
+						...(typeof body.sshHost === "string" ? { sshHost: body.sshHost } : {}),
 					});
 					return send(200, { peer });
 				}

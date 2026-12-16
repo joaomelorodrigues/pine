@@ -156,10 +156,21 @@ export async function modelRuntime(home: string, warn: (problem: string) => void
 // models.json. What can be asked of the server is asked of it: which models it has, how much
 // context each gets, whether it reads pictures.
 
+export type ThinkingTemplateVar = "effort" | "enabled" | "budget";
+
+export interface ServerThinking {
+	/** Levels the model tells apart (e.g. `["none", "low", "medium", "xhigh"]`), or omitted when thinking cannot be tuned. */
+	levels?: string[];
+	/** How a request names the level: `"reasoning_effort"` (OpenAI field) or chat-template kwargs mapping arg name -> `"effort" | "enabled" | "budget"`. */
+	via?: "reasoning_effort" | Record<string, ThinkingTemplateVar>;
+}
+
 export interface ServerModel {
 	id: string;
 	/** Tokens of context one request gets, where the server says. */
 	contextWindow?: number;
+	/** Most tokens one answer should have, where the server says (`meta.max_output`). */
+	maxTokens?: number;
 	images: boolean;
 	reasoning: boolean;
 	/**
@@ -167,11 +178,20 @@ export interface ServerModel {
 	 * template tells apart, lowest first. Its own default is not among them.
 	 */
 	efforts?: string[];
+	/** Richer thinking config where the server declares it (`meta.thinking` on Pinecone). */
+	thinking?: ServerThinking;
 	/** What the server calls it besides its id, where it says (a router's `meta.title`, `name`): plain words only, never written into a file. */
 	title?: string;
 	/** Whether it is loaded, where a router says (`meta.state`, `status`): one plain word. */
 	state?: string;
 }
+
+/**
+ * Tracks whether `lookAt` actually received vision or thinking metadata from the server for a
+ * `ServerModel`, so `refreshModelServer` updates reported capabilities from the server while
+ * preserving owner-configured settings on servers that do not report them.
+ */
+const reportedByServer = new WeakMap<ServerModel, { images: boolean; reasoning: boolean }>();
 
 /**
  * A server's own words about a model, kept only when they are plain: letters, digits, spaces and
@@ -206,6 +226,10 @@ export function checkServerName(name: string, taken: readonly string[]): void {
 
 /** The levels of effort a request can name, lowest first. */
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const ALL_THINKING_LEVELS = new Set(["none", "off", ...EFFORTS]);
+const KWARG_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const KWARG_FORBIDDEN = new Set(["__proto__", "constructor", "prototype"]);
+const TEMPLATE_VARS = new Set<ThinkingTemplateVar>(["effort", "enabled", "budget"]);
 
 /**
  * What is sent for each of pi's thinking levels, for a model whose template knows `efforts`.
@@ -225,6 +249,52 @@ export function effortMap(efforts: string[]): Record<string, string> {
 		if (next) map[level] = next;
 	}
 	return map;
+}
+
+/**
+ * Like `effortMap`, for a server that declares its full thinking spec (`meta.thinking` on
+ * Pinecone): preserves `"none"` / `"off"` explicitly, omits `off` when a separate enabled flag
+ * turns thinking off (so pi still offers `off` and omits the effort kwarg while sending
+ * `enabled: false`), or sets `off: null` when the model cannot turn thinking off at all.
+ */
+export function thinkingMap(levels: string[], offByFlag = false): Record<string, string | null> {
+	const known = EFFORTS.filter((level) => levels.includes(level));
+	const map: Record<string, string | null> = {};
+	if (levels.includes("none")) map.off = "none";
+	else if (levels.includes("off")) map.off = "off";
+	else if (!offByFlag) map.off = null;
+	for (const level of EFFORTS) {
+		const next = known.find((k) => EFFORTS.indexOf(k) >= EFFORTS.indexOf(level));
+		if (next) map[level] = next;
+	}
+	return map;
+}
+
+/** Validate a server's `meta.thinking` declaration against fixed allowlists before anything reaches models.json. */
+function parseMetaThinking(raw: unknown): { known: false } | { known: true; reasoning: boolean; thinking?: ServerThinking } {
+	if (raw === false) return { known: true, reasoning: false };
+	if (raw === true) return { known: true, reasoning: true, thinking: {} };
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { known: false };
+	const obj = raw as Record<string, unknown>;
+	if (!Array.isArray(obj.levels)) return { known: false };
+	const levels = [...new Set(obj.levels.filter((x): x is string => typeof x === "string" && ALL_THINKING_LEVELS.has(x)))];
+	if (!levels.some((l) => EFFORTS.includes(l))) return { known: false };
+	if (obj.via === "reasoning_effort") return { known: true, reasoning: true, thinking: { levels, via: "reasoning_effort" } };
+	if (obj.via && typeof obj.via === "object" && !Array.isArray(obj.via)) {
+		const entries = Object.entries(obj.via as Record<string, unknown>);
+		if (!entries.length || entries.length > 16) return { known: false };
+		const via: Record<string, ThinkingTemplateVar> = {};
+		let hasEffort = false;
+		for (const [k, v] of entries) {
+			if (!KWARG_KEY.test(k) || KWARG_FORBIDDEN.has(k)) return { known: false };
+			if (typeof v !== "string" || !TEMPLATE_VARS.has(v as ThinkingTemplateVar)) return { known: false };
+			via[k] = v as ThinkingTemplateVar;
+			if (v === "effort") hasEffort = true;
+		}
+		if (!hasEffort) return { known: false };
+		return { known: true, reasoning: true, thinking: { levels, via } };
+	}
+	return { known: false };
 }
 
 const positive = (n: unknown): number | undefined => (typeof n === "number" && Number.isInteger(n) && n > 0 ? n : undefined);
@@ -259,27 +329,55 @@ export async function lookAt(baseUrl: string, key?: string, timeoutMs = 10_000):
 	}
 	const models: ServerModel[] = [];
 	const caps = props?.chat_template_caps;
-	const reasoning = caps?.supports_reasoning_effort === true;
+	const propsReasoning = caps?.supports_reasoning_effort === true;
+	const propsReasoningKnown = typeof caps?.supports_reasoning_effort === "boolean";
+	const propsVisionKnown = typeof props?.modalities?.vision === "boolean";
 	const propCtx = positive(props?.default_generation_settings?.n_ctx);
+	let skippedNonChat = 0;
 	for (const m of list.slice(0, 100)) {
 		// A name is shown to agents and written into the file, so it is a name and nothing else.
 		if (typeof m?.id !== "string" || !MODEL_ID.test(m.id)) continue;
-		const modelCtx = positive(m.max_model_len) ?? positive(m.context_length) ?? positive(m.context_window);
+		// Multi-role schedulers (Pinecone's `meta.use`) list embedding and decision models alongside chat models.
+		if (typeof m.meta?.use === "string" && m.meta.use !== "chat") {
+			skippedNonChat++;
+			continue;
+		}
+		const modelCtx = positive(m.max_model_len) ?? positive(m.context_length) ?? positive(m.context_window) ?? positive(m.meta?.context);
+		const maxTokens = positive(m.meta?.max_output);
 		const title = plainTitle(m.meta?.title ?? m.name);
 		const state = plainState(m.meta?.state ?? m.status?.value ?? m.status);
-		models.push({
+
+		const inputList = Array.isArray(m.meta?.input) ? m.meta.input : Array.isArray(m.architecture?.input_modalities) ? m.architecture.input_modalities : Array.isArray(m.input_modalities) ? m.input_modalities : undefined;
+		const imagesKnown = propsVisionKnown || inputList !== undefined || typeof m.capabilities?.vision === "boolean";
+		const images = Array.isArray(m.meta?.input)
+			? m.meta.input.includes("image")
+			: props?.modalities?.vision === true || (inputList !== undefined && inputList.includes("image")) || m.capabilities?.vision === true;
+
+		const metaThinking = parseMetaThinking(m.meta?.thinking);
+		const reasoningKnown = metaThinking.known || propsReasoningKnown;
+		const reasoning = metaThinking.known ? metaThinking.reasoning : propsReasoning;
+		const efforts = !metaThinking.known && propsReasoning ? EFFORTS.filter((level) => Array.isArray(caps.reasoning_effort_levels) && caps.reasoning_effort_levels.includes(level)) : undefined;
+
+		const item: ServerModel = {
 			id: m.id,
 			// Single-model llama.cpp overrides trained ctx with slot n_ctx; multi-model servers report each model's own ctx.
 			contextWindow: list.length === 1 ? (propCtx ?? modelCtx) : (modelCtx ?? propCtx),
-			images: props?.modalities?.vision === true || (Array.isArray(m.architecture?.input_modalities) && m.architecture.input_modalities.includes("image")),
+			...(maxTokens !== undefined ? { maxTokens } : {}),
+			images,
 			reasoning,
 			// Only the names pine knows are kept: what a server says goes into a file.
-			...(reasoning ? { efforts: EFFORTS.filter((level) => Array.isArray(caps.reasoning_effort_levels) && caps.reasoning_effort_levels.includes(level)) } : {}),
+			...(efforts !== undefined ? { efforts } : {}),
+			...(metaThinking.known && metaThinking.thinking ? { thinking: metaThinking.thinking } : {}),
 			...(title && title !== m.id ? { title } : {}),
 			...(state ? { state } : {}),
-		});
+		};
+		reportedByServer.set(item, { images: imagesKnown, reasoning: reasoningKnown });
+		models.push(item);
 	}
-	if (!models.length) throw new Error(`${baseUrl} lists no model with a usable name${list.length ? ` (it has ${list.length}, named with spaces or other characters; llama-server takes a plain name with --alias)` : ""}`);
+	if (!models.length) {
+		if (skippedNonChat > 0) throw new Error(`${baseUrl} lists no chat models (only embedding or decision models)`);
+		throw new Error(`${baseUrl} lists no model with a usable name${list.length ? ` (it has ${list.length}, named with spaces or other characters; llama-server takes a plain name with --alias)` : ""}`);
+	}
 	return { locked: false, models, ...(isPing ? { ping: true } : {}) };
 }
 
@@ -578,18 +676,49 @@ export function checkContext(context: number | undefined): void {
 function modelEntry(m: ServerModel, context: number, reasoningOverride?: boolean, imagesOverride?: boolean) {
 	const reasoning = reasoningOverride ?? m.reasoning;
 	const images = imagesOverride ?? m.images;
-	// Where the server said which levels the model knows, the level chosen in pine is the one it gets.
-	const mapped = reasoning && m.efforts !== undefined;
-	return {
+	const maxTokens = m.maxTokens !== undefined && m.maxTokens < context ? m.maxTokens : Math.min(8192, Math.floor(context / 2));
+	const base = {
 		id: m.id,
 		contextWindow: context,
-		maxTokens: Math.min(8192, Math.floor(context / 2)),
+		maxTokens,
 		input: images ? ["text", "image"] : ["text"],
-		...(reasoning ? { reasoning: true } : {}),
-		...(mapped ? { thinkingLevelMap: effortMap(m.efforts!) } : {}),
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		// What a plain server may reject is not sent.
-		compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: reasoning, ...(mapped ? { thinkingFormat: "openai" } : {}), maxTokensField: "max_tokens" },
+	};
+	// What a plain server may reject is not sent.
+	const baseCompat = { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens" };
+	if (!reasoning) {
+		return { ...base, compat: { ...baseCompat, supportsReasoningEffort: false } };
+	}
+	if (m.thinking) {
+		const { levels, via } = m.thinking;
+		if (levels && via) {
+			if (via === "reasoning_effort") {
+				return {
+					...base,
+					reasoning: true,
+					thinkingLevelMap: thinkingMap(levels, false),
+					compat: { ...baseCompat, supportsReasoningEffort: true, thinkingFormat: "openai" },
+				};
+			}
+			const offByFlag = Object.values(via).includes("enabled");
+			const chatTemplateKwargs = Object.fromEntries(Object.entries(via).map(([k, v]) => [k, { $var: `thinking.${v}` }]));
+			return {
+				...base,
+				reasoning: true,
+				thinkingLevelMap: thinkingMap(levels, offByFlag),
+				compat: { ...baseCompat, supportsReasoningEffort: false, thinkingFormat: "chat-template", chatTemplateKwargs },
+			};
+		}
+		// Thinks, and how much cannot be chosen (`meta.thinking: true`).
+		return { ...base, reasoning: true, compat: { ...baseCompat, supportsReasoningEffort: false } };
+	}
+	// Where the server said which levels the model knows, the level chosen in pine is the one it gets.
+	const mapped = m.efforts !== undefined;
+	return {
+		...base,
+		reasoning: true,
+		...(mapped ? { thinkingLevelMap: effortMap(m.efforts!) } : {}),
+		compat: { ...baseCompat, supportsReasoningEffort: true, ...(mapped ? { thinkingFormat: "openai" } : {}) },
 	};
 }
 
@@ -809,6 +938,7 @@ export function changeServerModel(home: string, name: string, id: string, change
 				delete m.reasoning;
 				delete m.thinkingLevelMap;
 				delete m.compat.thinkingFormat;
+				delete m.compat.chatTemplateKwargs;
 				m.compat.supportsReasoningEffort = false;
 			}
 		}
@@ -871,6 +1001,34 @@ export function setDefaultLimits(cfg: PineConfig, refs: string[], limit: number)
 	for (const ref of missing) cfg.limits.models[ref] = limit;
 }
 
+/** Merge a refreshed model entry with its previous saved entry when the server omits capabilities. */
+function refreshedModelEntry(m: ServerModel, context: number, prev: any) {
+	const fresh: Record<string, any> = modelEntry(m, context);
+	if (!prev || typeof prev !== "object") return fresh;
+	const seen = reportedByServer.get(m);
+	if (typeof prev.name === "string" && prev.name) fresh.name = prev.name;
+	if (m.maxTokens === undefined) {
+		const prevMax = positive(prev.maxTokens);
+		if (prevMax !== undefined) fresh.maxTokens = prevMax < context ? prevMax : Math.floor(context / 2);
+	}
+	if (seen && !seen.images && Array.isArray(prev.input)) {
+		fresh.input = prev.input;
+	}
+	if (seen && !seen.reasoning) {
+		if (prev.reasoning === true) fresh.reasoning = true;
+		else delete fresh.reasoning;
+		if (prev.thinkingLevelMap && typeof prev.thinkingLevelMap === "object" && !Array.isArray(prev.thinkingLevelMap)) {
+			fresh.thinkingLevelMap = prev.thinkingLevelMap;
+		} else {
+			delete fresh.thinkingLevelMap;
+		}
+		if (prev.compat && typeof prev.compat === "object" && !Array.isArray(prev.compat)) {
+			fresh.compat = prev.compat;
+		}
+	}
+	return fresh;
+}
+
 /** Update a connected model server's models in models.json to match what it now serves, keeping limits for models that stay and dropping limits for models that left. */
 export function refreshModelServer(cfg: PineConfig, name: string, models: ServerModel[], opts?: { defaultLimit?: number }): { models: string[]; added: string[]; removed: string[] } {
 	const entry = serverEntry(readProviders(cfg.home), name);
@@ -882,7 +1040,7 @@ export function refreshModelServer(cfg: PineConfig, name: string, models: Server
 	const nextEntries = models.map((m) => {
 		const prev = prevById.get(m.id);
 		const context = m.contextWindow ?? positive(prev?.contextWindow) ?? fallbackCtx!;
-		return modelEntry(m, context);
+		return refreshedModelEntry(m, context, prev);
 	});
 	const nextIds = new Set(models.map((m) => m.id));
 	const added = models.filter((m) => !prevById.has(m.id)).map((m) => m.id);

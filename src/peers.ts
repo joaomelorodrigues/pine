@@ -60,6 +60,7 @@ import {
 	webrtcReason,
 } from "./peer-transport.ts";
 import { sshHost } from "./remote.ts";
+import type { PendingGuestAuth, ShareManager } from "./shares.ts";
 import type { Bus } from "./store.ts";
 import type { Trust } from "./types.ts";
 import { errText, type Logger } from "./util.ts";
@@ -183,6 +184,17 @@ function defaultsForTrust(trust: PeerTrust): { agents: string[]; approval: PeerA
 	return { agents: [], approval: "ask", rateLimit: DEFAULT_PEER_RATE_LIMIT, files: false };
 }
 
+function parseSshHost(raw: string): string {
+	try {
+		const parsed = sshHost(raw);
+		if (!parsed) throw new PeerError("bad_request", "missing SSH host");
+		return parsed.host;
+	} catch (e) {
+		if (e instanceof PeerError) throw e;
+		throw new PeerError("bad_request", errText(e));
+	}
+}
+
 export class PeerManager {
 	private cfg: PineConfig;
 	private bus: Bus;
@@ -208,6 +220,7 @@ export class PeerManager {
 	private lan?: LanPeerDiscovery;
 	private executor?: IncomingDelegateExecutor;
 	private controlTarget?: ControlTarget;
+	private shares?: ShareManager;
 	private clientSseByChannel = new WeakMap<PeerChannel, Map<string, { onChunk: (data: string) => void; onEnd: () => void }>>();
 	private activeDirectChats = new Map<string, { peer: string; ac: AbortController; startedAt: number }>();
 	private dialing = new Map<string, Promise<{ peer: PeerRecord; channel: PeerChannel }>>();
@@ -234,10 +247,27 @@ export class PeerManager {
 		this.executor = fn;
 	}
 
+	setShareManager(shares: ShareManager): void {
+		this.shares = shares;
+	}
+
+	/** Ensure the WebRTC MeetHost is running so guest share links can connect. */
+	ensureMeetHostForShares(): { service: string; peerId: string } {
+		if (!webrtcAvailable()) {
+			throw new PeerError("offline", `WebRTC is unavailable on this host (${webrtcReason() || "node-datachannel missing"})`);
+		}
+		if (!this.cfg.peers.enabled) {
+			throw new PeerError("forbidden", "Enable P2P peers in Settings > Pair to share conversations");
+		}
+		if (!this.host) this.startHost();
+		return { service: resolveMeetService(this.cfg.peers.service), peerId: this.identity.peerId };
+	}
+
 	start(): void {
 		this.stopped = false;
 		const hasRtcPeer = [...this.peers.values()].some((p) => p.transport === "webrtc");
-		if (this.cfg.peers.enabled || hasRtcPeer) {
+		const hasShares = Boolean(this.shares?.hasActiveShares());
+		if (this.cfg.peers.enabled || hasRtcPeer || hasShares) {
 			this.cfg.peers.enabled = true;
 			this.startHost();
 		}
@@ -556,8 +586,7 @@ export class PeerManager {
 	}): Promise<PeerSummary> {
 		if (!validPeerName(opts.name)) throw new PeerError("bad_request", `invalid peer name "${opts.name}" (use lowercase letters, numbers, hyphens)`);
 		if (this.peers.has(opts.name)) throw new PeerError("bad_request", `peer "${opts.name}" already exists`);
-		const parsed = opts.dialOverride ? { host: opts.host } : sshHost(opts.host);
-		if (!parsed) throw new PeerError("bad_request", "missing SSH host");
+		const host = opts.dialOverride ? opts.host : parseSshHost(opts.host);
 
 		const trust: PeerTrust = opts.trust ?? "owner";
 		const d = defaultsForTrust(trust);
@@ -571,12 +600,12 @@ export class PeerManager {
 			rateLimit: opts.rateLimit ?? d.rateLimit,
 			files: opts.files ?? d.files,
 			transport: "ssh",
-			sshHost: parsed.host,
+			sshHost: host,
 			addedAt: Date.now(),
 		};
 
 		// Connect immediately to verify reachability, learn remote Ed25519 identity, and fetch catalog.
-		const stream = opts.dialOverride ? opts.dialOverride() : dialSshPeer(parsed.host, opts.name);
+		const stream = opts.dialOverride ? opts.dialOverride() : dialSshPeer(host, opts.name);
 		const auth = await authenticateChannel(stream, this.identity, (remote) => remote);
 		rec.peerId = auth.peerId;
 		rec.publicKey = auth.publicKey;
@@ -686,13 +715,19 @@ export class PeerManager {
 		return this.list().find((p) => p.name === rec.name)!;
 	}
 
-	/** Modify a paired peer's permissions or alias. */
+	/** Modify a paired peer's permissions, alias, or SSH host. */
 	updatePeer(
 		name: string,
-		patch: { name?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean },
+		patch: { name?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean; sshHost?: string },
 	): PeerSummary {
 		const rec = this.peers.get(name);
 		if (!rec) throw new PeerError("bad_request", `peer "${name}" not found`);
+
+		let nextSshHost: string | undefined;
+		if (patch.sshHost !== undefined) {
+			if (rec.transport !== "ssh") throw new PeerError("bad_request", `peer "${rec.name}" does not use SSH transport`);
+			nextSshHost = parseSshHost(patch.sshHost);
+		}
 
 		if (patch.name && patch.name !== name) {
 			if (!validPeerName(patch.name)) throw new PeerError("bad_request", `invalid peer name "${patch.name}"`);
@@ -717,9 +752,22 @@ export class PeerManager {
 		if (typeof patch.rateLimit === "number" && Number.isInteger(patch.rateLimit) && patch.rateLimit >= 0) rec.rateLimit = patch.rateLimit;
 		if (typeof patch.files === "boolean") rec.files = patch.files;
 
+		const sshChanged = nextSshHost !== undefined && nextSshHost !== rec.sshHost;
+		if (sshChanged) {
+			rec.sshHost = nextSshHost;
+			this.clearReconnect(name);
+			this.clearReconnect(rec.name);
+			const old = this.channels.get(rec.name);
+			if (old) {
+				this.channels.delete(rec.name);
+				old.close();
+			}
+		}
+
 		this.savePeers();
 		const ch = this.channels.get(rec.name);
 		if (ch) this.pushCatalogToChannel(rec, ch);
+		else if (sshChanged && !this.stopped) this.scheduleReconnect(rec.name);
 		this.emitChanged();
 		return this.list().find((p) => p.name === rec.name)!;
 	}
@@ -958,10 +1006,20 @@ export class PeerManager {
 	/** Accept an incoming stream from either WebRTC `/meet/host` or loopback SSH `/peers/stdio`. */
 	async acceptStream(stream: Duplex, opts: { sshOwner: boolean; lanNonce?: string }): Promise<void> {
 		try {
-			const auth = await authenticateChannel<PeerRecord>(stream, this.identity, async (remote) => {
+			type Accepted = { kind: "peer"; peer: PeerRecord } | { kind: "share"; pending: PendingGuestAuth };
+			const auth = await authenticateChannel<Accepted>(stream, this.identity, async (remote) => {
+				// 0. Conversation share guest: strictly isolated from PeerRecords and owner channels.
+				if (remote.purpose === "share") {
+					if (opts.sshOwner || !this.shares) {
+						throw new PeerError("forbidden", "share_revoked");
+					}
+					const pending = this.shares.prepareGuestAuth(remote);
+					return { kind: "share", pending };
+				}
+
 				// 1. Existing paired peer (verify public key still matches and wasn't revoked)
 				const known = this.byPeerId.get(remote.peerId);
-				if (known && known.publicKey === remote.publicKey) return known;
+				if (known && known.publicKey === remote.publicKey) return { kind: "peer", peer: known };
 
 				// 2. Single-use P2P invite secret
 				if (remote.inviteSecret) {
@@ -986,7 +1044,7 @@ export class PeerManager {
 					this.savePeers();
 					this.bus.publish("peer/joined", { name: rec.name, peerId: rec.peerId, trust: rec.trust }, { source: "peers" });
 					this.emitChanged();
-					return rec;
+					return { kind: "peer", peer: rec };
 				}
 
 				// 3. Bonjour LAN pairing (ADR 0005): requires matching current LAN nonce + owner confirmation on toast
@@ -1025,29 +1083,37 @@ export class PeerManager {
 						stream.once("close", onClose);
 						if (stream.destroyed) onClose();
 					});
-					return decision.allow ? decision.peer : undefined;
+					return decision.allow && decision.peer ? { kind: "peer", peer: decision.peer } : undefined;
 				}
 
 				// 4. Direct SSH `pine peer stdio`: SSH already authenticated the OS owner of this machine.
 				if (opts.sshOwner) {
 					return {
-						name: `ssh-${remote.peerId.slice(0, 6)}`,
-						peerId: remote.peerId,
-						publicKey: remote.publicKey,
-						trust: "owner",
-						agents: ["*"],
-						approval: "auto",
-						rateLimit: 0,
-						files: true,
-						transport: "ssh",
-						addedAt: Date.now(),
+						kind: "peer",
+						peer: {
+							name: `ssh-${remote.peerId.slice(0, 6)}`,
+							peerId: remote.peerId,
+							publicKey: remote.publicKey,
+							trust: "owner",
+							agents: ["*"],
+							approval: "auto",
+							rateLimit: 0,
+							files: true,
+							transport: "ssh",
+							addedAt: Date.now(),
+						},
 					};
 				}
 
 				return undefined;
 			});
 
-			const peer = auth.meta;
+			if (auth.meta.kind === "share") {
+				const grant = this.shares!.commitGuestAuth(auth.meta.pending);
+				this.shares!.attachGuestChannel(grant, stream, auth.reader);
+				return;
+			}
+			const peer = auth.meta.peer;
 			this.attachChannel(peer, stream, auth.reader);
 			if (this.peers.has(peer.name)) {
 				void this.refreshCatalog(peer.name).catch(() => {});

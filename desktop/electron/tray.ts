@@ -87,7 +87,7 @@ export function parseHexColor(hex: string | undefined, fallback = DEFAULT_BADGE_
 	return [parseInt(clean.slice(1, 3), 16), parseInt(clean.slice(3, 5), 16), parseInt(clean.slice(5, 7), 16)];
 }
 
-/** Whether a normalized glyph coordinate (in the 800×800 wordmark grid from `icon.mjs`) falls inside Pine's chevron mark. */
+/** Whether a normalized glyph coordinate (in the 800×800 wordmark grid from `scripts/icons.mjs`) falls inside Pine's chevron mark. */
 function inPineMark(gx: number, gy: number): boolean {
 	if (gx < 0 || gx > 800 || gy < 0 || gy > 800) return false;
 	// Top-right chevron of the P mark.
@@ -136,7 +136,7 @@ export function renderTrayIconRgba(options: { size: number; badge?: boolean; bad
 					let b = 0;
 					let a = 0;
 
-					// Base rounded tile (matches desktop/scripts/icon.mjs, legible on both dark and light panels).
+					// Base rounded tile (matches scripts/icons.mjs, legible on both dark and light panels).
 					const qx = Math.abs(u - 0.5) - (half - radius);
 					const qy = Math.abs(v - 0.5) - (half - radius);
 					const sd = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - radius;

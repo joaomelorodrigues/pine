@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type SwarmInfo, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type SwarmInfo, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
@@ -240,6 +240,26 @@ export interface Attachment {
 	data: string;
 	/** For a picture: an address of the page's own to show it by. */
 	preview?: string;
+}
+
+function attachmentsOf(list: RestoredAttachment[] | undefined): Attachment[] {
+	if (!list?.length) return [];
+	return list.map((f) => {
+		const item: Attachment = { name: f.name, size: f.size, data: f.data };
+		if (f.mimeType && /^image\/(png|jpeg|gif|webp)$/.test(f.mimeType) && typeof URL !== "undefined" && typeof Blob !== "undefined") {
+			try {
+				item.preview = URL.createObjectURL(new Blob([bytesOf(f.data)], { type: f.mimeType }));
+			} catch {
+				// Preview is optional; the base64 attachment still sends cleanly.
+			}
+		}
+		return item;
+	});
+}
+
+function revokeAttachments(list: Attachment[]): void {
+	if (typeof URL === "undefined") return;
+	for (const file of list) if (file.preview) URL.revokeObjectURL(file.preview);
 }
 
 /** How an attached file is named as a callout in a message: `@foo.png`, or quoted when the name holds whitespace. */
@@ -907,7 +927,7 @@ export class Store extends Model {
 	/** Whether ghost follow-up reply suggestions are enabled (`defaults.replySuggestions`). */
 	replySuggestions = true;
 	/** Whether new conversations start in the last folder/workspace and checkout mode used with that agent (`ui.rememberLastFolder`). */
-	rememberLastFolder = true;
+	rememberLastFolder = false;
 	platform = "darwin";
 	/** Whether there is a "this computer" whose pine the app can use: not under a bridge that only reaches other machines (`AppState.local`). */
 	local = true;
@@ -943,7 +963,7 @@ export class Store extends Model {
 	 * The pairing the Add a device dialog shows (Browser access, `DevicePairing.tsx`): opened from
 	 * Settings, the menu or the Dock, or by the main process for `pine://pair`. None: the dialog is closed.
 	 */
-	devicePairing?: { link: string; expires: string; asked?: boolean };
+	devicePairing?: { link: string; expires: string; asked?: boolean; seen?: boolean };
 	/** Whether the bridge pairs from a link in the owner's hand (`pair`: the mobile app's), not from its address by itself (the web client's). */
 	pairsFromHand = false;
 	/** The owner ended the open pairing: how it ends is then no failure to say. */
@@ -971,6 +991,14 @@ export class Store extends Model {
 	peerChats: DirectPeerChatSummary[] = [];
 	peerLanRequests: PeerLanRequest[] = [];
 	peerLanOutgoing: PeerLanOutgoing[] = [];
+	/** Active read-only P2P conversation shares keyed by `"agent:session"`. */
+	shares = new Map<string, ConversationShareSummary>();
+	sharesEnabled = false;
+	sharesWebrtc = false;
+	/** Signal for `ConversationShareControl` to open its popover/sheet after "Manage Sharing…" in the sidebar. */
+	sharePopoverTarget?: { agent: string; session: string; nonce: number };
+	/** Session-only cache of freshly created invite links (for re-copying from the popover; daemon stores hashes only). */
+	lastCreatedInviteLinks = new Map<string, string>();
 	/** All skills known to the daemon, kept fresh for `/skill:` composer autocomplete. */
 	skills: Skill[] = [];
 	skillsLoaded = false;
@@ -1008,6 +1036,8 @@ export class Store extends Model {
 	lensPins = new Set<string>(localJson("pine.lensPins", [] as string[], isStringArray));
 	/** Pinned conversations are shown only in the Pinned zone and hidden from the list below. */
 	pinnedOnlyHere = localStorage.getItem("pine.pinnedOnlyHere") === "true";
+	/** Global default for newly created custom zones' `onlyHere` flag (updated when toggling "Only show in zones"; default true). */
+	onlyShowInZones = localStorage.getItem("pine.onlyShowInZones") !== "false";
 	/** Latest native mobile push status (Android/iOS only), used by the one-time contextual opt-in primer. */
 	pushStatus?: PushStatus;
 	/** True while the mobile notification primer is requesting OS permission and registering the device. */
@@ -1304,6 +1334,7 @@ export class Store extends Model {
 			...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
 			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
+			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 			...(zoneViews ? { zoneViews } : {}),
 			...this.sideView(),
 		};
@@ -1322,6 +1353,7 @@ export class Store extends Model {
 				.filter((entry): entry is [string, string] => Boolean(entry[1])),
 		);
 		this.pinnedOnlyHere = saved?.pinnedOnlyHere === true;
+		this.onlyShowInZones = saved?.onlyShowInZones !== false;
 		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
 	}
 
@@ -1334,6 +1366,7 @@ export class Store extends Model {
 			localStorage.setItem("pine.projectNames", JSON.stringify(Object.fromEntries(this.projectNames)));
 			localStorage.setItem("pine.sectionColors", JSON.stringify(Object.fromEntries(this.sectionColors)));
 			localStorage.setItem("pine.pinnedOnlyHere", this.pinnedOnlyHere ? "true" : "false");
+			localStorage.setItem("pine.onlyShowInZones", this.onlyShowInZones ? "true" : "false");
 			localStorage.setItem("pine.zoneViews", JSON.stringify(this.savedZoneViews() ?? {}));
 		} catch {
 			// No writable storage here (e.g. private browsing).
@@ -2798,7 +2831,7 @@ export class Store extends Model {
 		const replyNow = list.find((s) => s.key === "defaults.replySuggestions")?.now;
 		const replySuggestions = replyNow !== "false";
 		const rememberNow = list.find((s) => s.key === "ui.rememberLastFolder")?.now;
-		const rememberLastFolder = rememberNow !== "false";
+		const rememberLastFolder = rememberNow === "true";
 		if (mode === this.toolCalls && replySuggestions === this.replySuggestions && rememberLastFolder === this.rememberLastFolder) return;
 		this.toolCalls = mode;
 		this.replySuggestions = replySuggestions;
@@ -3051,10 +3084,14 @@ export class Store extends Model {
 		return [...targets].sort((a, b) => a.localeCompare(b));
 	}
 
-	/** Refresh paired peers status, cached remote agents, LAN pairing requests, and direct peer chats. */
+	/** Refresh paired peers status, cached remote agents, LAN pairing requests, direct peer chats, and conversation shares. */
 	async refreshPeers(): Promise<void> {
 		if (this.service.status !== "ready") return;
-		const [status, chats] = await Promise.all([api.peers().catch(() => undefined), api.peersChats().catch(() => undefined)]);
+		const [status, chats, sharesRes] = await Promise.all([
+			api.peers().catch(() => undefined),
+			api.peersChats().catch(() => undefined),
+			api.shares().catch(() => undefined),
+		]);
 		if (status) {
 			this.peersStatus = status;
 			this.peerAgents = status.remoteAgents ?? [];
@@ -3084,7 +3121,120 @@ export class Store extends Model {
 				}
 			}
 		}
-		if (status || chats) this.touch();
+		if (sharesRes) this.applyShares(sharesRes.enabled, sharesRes.webrtc, sharesRes.shares);
+		if (status || chats || sharesRes) this.touch();
+	}
+
+	private applyShares(enabled: boolean, webrtc: boolean, list: ConversationShareSummary[]): void {
+		this.sharesEnabled = enabled;
+		this.sharesWebrtc = webrtc;
+		const next = new Map<string, ConversationShareSummary>();
+		const activeInviteIds = new Set<string>();
+		for (const item of list) {
+			if (item.invites.length || item.grants.length) {
+				next.set(`${item.agent}:${item.session}`, item);
+				for (const inv of item.invites) activeInviteIds.add(inv.id);
+			}
+		}
+		for (const id of [...this.lastCreatedInviteLinks.keys()]) {
+			if (!activeInviteIds.has(id)) this.lastCreatedInviteLinks.delete(id);
+		}
+		this.shares = next;
+	}
+
+	async refreshShares(): Promise<void> {
+		if (this.service.status !== "ready") return;
+		const res = await api.shares().catch(() => undefined);
+		if (!res) return;
+		this.applyShares(res.enabled, res.webrtc, res.shares);
+		this.touch();
+	}
+
+	shareOf(agent: string, session: string): ConversationShareSummary | undefined {
+		return this.shares.get(`${agent}:${session}`);
+	}
+
+	isShared(agent: string, session: string): boolean {
+		const s = this.shares.get(`${agent}:${session}`);
+		return Boolean(s && (s.grants.length > 0 || s.invites.length > 0));
+	}
+
+	async createAndCopyShareLink(agent: string, session: string): Promise<CreatedShareInvite | undefined> {
+		try {
+			const invite = await api.shareInvite(agent, session);
+			this.lastCreatedInviteLinks.set(invite.id, invite.link);
+			const copied = await navigator.clipboard.writeText(invite.link).then(
+				() => true,
+				() => false,
+			);
+			void this.refreshShares();
+			const title = this.titleOf(agent, session);
+			const canShare = Boolean(this.shareSupport && typeof bridge.share === "function");
+			toast.add({
+				title: copied ? "Share link copied" : "Share link created",
+				description: "Single-use · read-only · expires in 24 h",
+				type: "success",
+				timeout: 6000,
+				...(canShare
+					? {
+							actionProps: {
+								children: "Share…",
+								onClick: () => {
+									void bridge.share?.({ title, url: invite.link }).catch(() => {});
+								},
+							},
+						}
+					: {}),
+			});
+			return invite;
+		} catch (err) {
+			const msg = errText(err);
+			const needsPeers = /enable peer|peers\.enabled/i.test(msg);
+			toast.add({
+				title: "Could not create share link",
+				description: needsPeers ? "Enable P2P peers in Settings > Pair to share conversations." : msg,
+				type: "warning",
+				timeout: 6500,
+				...(needsPeers
+					? {
+							actionProps: {
+								children: "Pair settings…",
+								onClick: () => this.openSettings("pair"),
+							},
+						}
+					: {}),
+			});
+			return undefined;
+		}
+	}
+
+	async revokeShareInvite(id: string): Promise<void> {
+		await this.attempt(async () => {
+			await api.shareRevokeInvite(id);
+			this.lastCreatedInviteLinks.delete(id);
+			await this.refreshShares();
+		});
+	}
+
+	async revokeShareGrant(id: string): Promise<void> {
+		await this.attempt(async () => {
+			await api.shareRevokeGrant(id);
+			await this.refreshShares();
+		});
+	}
+
+	async stopSharing(agent: string, session: string): Promise<void> {
+		await this.attempt(async () => {
+			await api.shareStop(agent, session);
+			await this.refreshShares();
+			this.flash("Stopped sharing this conversation.");
+		});
+	}
+
+	async openShareManager(agent: string, session: string): Promise<void> {
+		await this.openTab(agent, session);
+		this.sharePopoverTarget = { agent, session, nonce: Date.now() };
+		this.touch();
 	}
 
 	/** Open an existing or fresh direct owner chat tab with a remote peer agent (`<agent>@<peer>`). */
@@ -3387,6 +3537,46 @@ export class Store extends Model {
 		this.pinnedOnlyHere = onlyHere;
 		this.keepSidebar();
 		this.touch();
+	}
+
+	/** Aggregate state of "Only show in zone" across populated toggleable zones (Pinned + custom zones); `undefined` when none exist. */
+	onlyShowInZonesState(): "all" | "none" | "mixed" | undefined {
+		const values: boolean[] = [];
+		if (this.zoneRawEntries("pinned").length > 0) values.push(this.pinnedOnlyHere);
+		for (const z of this.zones) {
+			if (this.zoneRawEntries(z.id).length > 0) values.push(z.onlyHere);
+		}
+		if (!values.length) return undefined;
+		const on = values.filter(Boolean).length;
+		if (on === values.length) return "all";
+		if (on === 0) return "none";
+		return "mixed";
+	}
+
+	/** Master toggle: sets `onlyHere` on Pinned and every custom zone at once, and keeps the choice as the default for newly created zones. */
+	async setAllZonesOnlyHere(onlyHere: boolean): Promise<void> {
+		this.onlyShowInZones = onlyHere;
+		this.pinnedOnlyHere = onlyHere;
+		const changed = this.zones.filter((z) => z.onlyHere !== onlyHere);
+		if (changed.length) {
+			this.zones = this.zones.map((z) => (z.onlyHere === onlyHere ? z : { ...z, onlyHere }));
+		}
+		this.keepSidebar();
+		this.touch();
+		for (const z of changed) {
+			const res = await this.attempt(() => api.setZoneOnlyHere(z.id, onlyHere));
+			if (res) {
+				this.zones = res.zones;
+				this.touch();
+			}
+		}
+	}
+
+	/** Whether a zone hides its conversations from the main list below (Archive always does; Pinned and custom zones each hold their own flag). */
+	zoneOnlyHere(id: string): boolean {
+		if (id === "archive") return true;
+		if (id === "pinned") return this.pinnedOnlyHere;
+		return this.zones.find((z) => z.id === id)?.onlyHere ?? true;
 	}
 
 	/** Whether a zone (`"pinned"`, `"archive"`, or a custom zone id) follows global sidebar view settings (default false: flat + flush). */
@@ -4199,11 +4389,11 @@ export class Store extends Model {
 	private hiddenByZoneKeys(m = this.sideState()): Set<string> {
 		if (m.hiddenInMain) return m.hiddenInMain;
 		const keys = new Set<string>();
-		for (const z of this.zones) if (z.onlyHere) for (const member of z.members) keys.add(member);
+		for (const z of this.zones) if (this.zoneOnlyHere(z.id)) for (const member of z.members) keys.add(member);
 		for (const t of this.tabs) {
 			if (t.kind !== "chat" || !t.draftSetup?.zone || t.draftSetup.zone === "pinned") continue;
 			const z = this.zones.find((x) => x.id === t.draftSetup!.zone);
-			if (z?.onlyHere) keys.add(`${t.agent}:${t.session}`);
+			if (z && this.zoneOnlyHere(z.id)) keys.add(`${t.agent}:${t.session}`);
 		}
 		for (const key of this.archived.keys()) keys.add(key);
 		return (m.hiddenInMain = keys);
@@ -4220,7 +4410,8 @@ export class Store extends Model {
 		if (cached) return cached;
 		const all = [...this.agentRows(id, m).values()];
 		const hiddenZones = this.hiddenByZoneKeys(m);
-		const rows = all.filter((c) => !(this.pinnedOnlyHere && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`));
+		const pinnedOnly = this.zoneOnlyHere("pinned");
+		const rows = all.filter((c) => !(pinnedOnly && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`));
 		const filters = this.lensView("all").filters;
 		const { bySession } = this.standingMaps(m);
 		const standing = (c: Conversation) => bySession.get(conversationKey(id, c.session));
@@ -4242,8 +4433,9 @@ export class Store extends Model {
 			const q = this.searchQuery.trim().toLowerCase();
 			const matches = this.conversationMatcher(q);
 			const hiddenZones = this.hiddenByZoneKeys();
+			const pinnedOnly = this.zoneOnlyHere("pinned");
 			const entries = this.scopedEntries().filter((e) => {
-				if (this.pinnedOnlyHere && isPinned(e.c)) return false;
+				if (pinnedOnly && isPinned(e.c)) return false;
 				if (hiddenZones.has(`${e.agent}:${e.c.session}`)) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
@@ -4719,9 +4911,21 @@ export class Store extends Model {
 		toast.add({ description: text, type, timeout: Number.isFinite(timeout) ? timeout : 0, priority: tone === "bad" ? "high" : "low" });
 	}
 
-	/** Add a device: a pairing is opened (closing the one that was open) and its dialog shows it. Only the desktop app's bridge opens one. */
-	async addDevice(): Promise<void> {
+	/**
+	 * Add a device: reuses an active normal pairing so closing and reopening the dialog does not
+	 * invalidate a link the owner already copied, or opens a fresh one when none is active (or `fresh`
+	 * is true). Only the desktop app's bridge opens one.
+	 */
+	async addDevice(fresh = false): Promise<void> {
 		if (typeof bridge.openPairing !== "function") return this.flash("Add devices in the Pine app on your computer, under Pine > Add a device.");
+		if (!fresh) {
+			const now = await Promise.resolve(bridge.access?.()).catch(() => undefined);
+			if (now?.pairing && !now.testService && Date.parse(now.pairing.expires) > Date.now()) {
+				this.devicePairing = { ...now.pairing };
+				this.touch();
+				return;
+			}
+		}
 		const opened = await this.attempt(() => bridge.openPairing!());
 		if (!opened) return;
 		this.devicePairing = { ...opened };
@@ -4736,12 +4940,20 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** The dialog was closed: its pairing is cancelled. */
+	/** Dismisses the Add a device dialog without cancelling the open pairing (its 2-minute TTL keeps running). */
 	closePairing(): void {
 		if (!this.devicePairing) return;
 		this.devicePairing = undefined;
 		this.touch();
-		void this.attempt(() => bridge.cancelPairing!());
+	}
+
+	/** Explicitly cancels the open pairing (invalidating its code immediately) and closes the dialog. */
+	cancelPairing(): void {
+		if (this.devicePairing) {
+			this.devicePairing = undefined;
+			this.touch();
+		}
+		if (typeof bridge.cancelPairing === "function") void this.attempt(() => bridge.cancelPairing!());
 	}
 
 	/** Run something the owner asked for; what goes wrong is said, not thrown away. */
@@ -5480,7 +5692,7 @@ export class Store extends Model {
 
 	/** Creates a custom zone (auto-named `Zone N` when `name` is omitted) and optionally moves conversations into it. */
 	async createZoneWith(items: Array<{ agent: string; session: string }> = [], name?: string): Promise<Zone | undefined> {
-		const res = await this.attempt(() => api.addZone({ ...(name?.trim() ? { name: name.trim() } : {}), ...(items.length ? { items } : {}) }));
+		const res = await this.attempt(() => api.addZone({ ...(name?.trim() ? { name: name.trim() } : {}), onlyHere: this.onlyShowInZones, ...(items.length ? { items } : {}) }));
 		if (!res) return undefined;
 		this.zones = res.zones;
 		if (res.order) this.zoneOrderRaw = res.order;
@@ -5571,6 +5783,13 @@ export class Store extends Model {
 		this.zones = res.zones;
 		this.touch();
 		return true;
+	}
+
+	async setZoneIcon(id: string, icon: string | undefined): Promise<void> {
+		const res = await this.attempt(() => api.setZoneIcon(id, icon ?? null));
+		if (!res) return;
+		this.zones = res.zones;
+		this.touch();
 	}
 
 	async setZoneOnlyHere(id: string, onlyHere: boolean): Promise<void> {
@@ -5712,10 +5931,10 @@ export class Store extends Model {
 		if (this.isArchived(agent, session)) {
 			if (this.folded.delete(sectionFold("all", "archive"))) changed = true;
 			unfoldFor(this.zoneGroupBys("archive"), "archive");
-		} else if ((this.pinnedOnlyHere || draftZone === "pinned") && c && isPinned(c)) {
+		} else if ((this.zoneOnlyHere("pinned") || draftZone === "pinned") && c && isPinned(c)) {
 			if (this.folded.delete(sectionFold("all", "pinned"))) changed = true;
 			unfoldFor(this.zoneGroupBys("pinned"), "pinned");
-		} else if (zone && (zone.onlyHere || draftZone === zone.id)) {
+		} else if (zone && (this.zoneOnlyHere(zone.id) || draftZone === zone.id)) {
 			const zKey = `zone:${zone.id}`;
 			if (this.folded.delete(sectionFold("all", zKey))) changed = true;
 			unfoldFor(this.zoneGroupBys(zone.id), zKey);
@@ -5970,6 +6189,7 @@ export class Store extends Model {
 				...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
 				...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 				...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
+				...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 				...(this.savedZoneViews() ? { zoneViews: this.savedZoneViews() } : {}),
 				...this.sideView(),
 			};
@@ -8490,7 +8710,7 @@ export class Store extends Model {
 	 * mode) right before the first prompt. Returns a `rollback` handler so a later Goal/Swarm start
 	 * failure can undo every materialized change too.
 	 */
-	private async materializeDraft(tab: Tab, raw: string, alone: boolean): Promise<{ ok: true; loop?: "goal" | "swarm"; rollback: () => Promise<void> } | { ok: false }> {
+	private async materializeDraft(tab: Tab, raw: string, alone: boolean): Promise<{ ok: true; rollback: () => Promise<void> } | { ok: false }> {
 		if (tab.draftProbe) await tab.draftProbe;
 		const setup = tab.draftSetup!;
 		const key = `${tab.agent}:${tab.session}`;
@@ -8548,62 +8768,95 @@ export class Store extends Model {
 					tab.mode = res.override;
 				}
 			}
+			// Independent session overrides (model, reasoning, pin/zone) run in parallel with folder/worktree setup.
+			const steps: Array<Promise<void>> = [];
 			if (setup.folder) {
-				this.bumpOwnFolder(key, 1);
-				try {
-					const done = await api.setFolder(tab.agent, tab.session, setup.folder);
-					attachedFolder = true;
-					tab.folder = done.folder;
-					tab.repo = done.repo;
-					tab.codeTick++;
-				} catch (e) {
-					this.bumpOwnFolder(key, -1);
-					throw e;
-				}
-				if (setup.repo && setup.worktree) {
-					this.bumpOwnFolder(key, 1);
-					try {
-						const made = await api.makeWorktree(tab.agent, tab.session, undefined, setup.base);
-						createdWorktree = true;
-						tab.folder = made.folder ?? tab.folder;
-						tab.repo = true;
-						tab.worktree = { branch: made.branch, base: made.base ?? setup.base ?? "", path: made.path, repo: made.repo ?? setup.repoRoot ?? setup.folder };
-						tab.codeTick++;
-						createdWorktreeNote = tab.note(worktreeNote(made));
-					} catch (e) {
-						this.bumpOwnFolder(key, -1);
-						throw e;
-					}
-				}
+				const folderPath = setup.folder;
+				steps.push(
+					(async () => {
+						this.bumpOwnFolder(key, 1);
+						try {
+							const done = await api.setFolder(tab.agent, tab.session, folderPath);
+							attachedFolder = true;
+							tab.folder = done.folder;
+							tab.repo = done.repo;
+							tab.codeTick++;
+						} catch (e) {
+							this.bumpOwnFolder(key, -1);
+							throw e;
+						}
+						if (setup.repo && setup.worktree) {
+							this.bumpOwnFolder(key, 1);
+							try {
+								const made = await api.makeWorktree(tab.agent, tab.session, undefined, setup.base);
+								createdWorktree = true;
+								tab.folder = made.folder ?? tab.folder;
+								tab.repo = true;
+								tab.worktree = { branch: made.branch, base: made.base ?? setup.base ?? "", path: made.path, repo: made.repo ?? setup.repoRoot ?? folderPath };
+								tab.codeTick++;
+								createdWorktreeNote = tab.note(worktreeNote(made));
+								tab.touch();
+							} catch (e) {
+								this.bumpOwnFolder(key, -1);
+								throw e;
+							}
+						}
+					})(),
+				);
 			}
 			if (tab.model) {
-				const gen = this.propState("model", tab.agent, tab.session);
-				const write = ++gen.write;
-				const res = await api.setModel(tab.agent, tab.model, tab.session);
-				attachedModel = true;
-				if (gen.write === write) {
-					gen.follow++;
-					tab.model = res.override;
-				}
+				const model = tab.model;
+				steps.push(
+					(async () => {
+						const gen = this.propState("model", tab.agent, tab.session);
+						const write = ++gen.write;
+						const res = await api.setModel(tab.agent, model, tab.session);
+						attachedModel = true;
+						if (gen.write === write) {
+							gen.follow++;
+							tab.model = res.override;
+						}
+					})(),
+				);
 			}
 			if (tab.reasoning) {
-				const gen = this.propState("thinking", tab.agent, tab.session);
-				const write = ++gen.write;
-				const res = await api.setThinking(tab.agent, tab.reasoning, tab.session);
-				attachedReasoning = true;
-				if (gen.write === write) {
-					gen.follow++;
-					tab.reasoning = res.override;
-				}
+				const reasoning = tab.reasoning;
+				steps.push(
+					(async () => {
+						const gen = this.propState("thinking", tab.agent, tab.session);
+						const write = ++gen.write;
+						const res = await api.setThinking(tab.agent, reasoning, tab.session);
+						attachedReasoning = true;
+						if (gen.write === write) {
+							gen.follow++;
+							tab.reasoning = res.override;
+						}
+					})(),
+				);
 			}
 			if (setup.zone === "pinned") {
-				await api.pinSession(tab.agent, tab.session, true);
-				this.pins.add(key);
-				attachedPin = true;
+				steps.push(
+					(async () => {
+						await api.pinSession(tab.agent, tab.session, true);
+						this.pins.add(key);
+						attachedPin = true;
+					})(),
+				);
 			} else if (setup.zone && this.zones.some((z) => z.id === setup.zone)) {
-				const res = await api.setZone([{ agent: tab.agent, session: tab.session }], setup.zone);
-				this.zones = res.zones;
-				attachedZone = true;
+				const zone = setup.zone;
+				steps.push(
+					(async () => {
+						const res = await api.setZone([{ agent: tab.agent, session: tab.session }], zone);
+						this.zones = res.zones;
+						attachedZone = true;
+					})(),
+				);
+			}
+			if (steps.length) {
+				// Wait for all in-flight steps to settle before rolling back so every completed mutation is undone.
+				const results = await Promise.allSettled(steps);
+				const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+				if (failed) throw failed.reason;
 			}
 		} catch (e) {
 			await rollback();
@@ -8621,7 +8874,7 @@ export class Store extends Model {
 		} else {
 			this.setAgentLastFolder(tab.agent, { folder: null });
 		}
-		return { ok: true, loop: setup.loop === "goal" || setup.loop === "swarm" ? setup.loop : undefined, rollback };
+		return { ok: true, rollback };
 	}
 
 	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
@@ -8680,54 +8933,58 @@ export class Store extends Model {
 			}
 			return;
 		}
-		// Lazy draft materialization: persist folder -> worktree(base) -> group -> overrides before firing the first prompt.
-		let draftCleared = false;
-		if (tab.draftSetup) {
+		// Goal / Swarm draft: show the user's objective immediately before materializing folder/worktree/overrides.
+		const draftLoop = tab.draftSetup?.loop === "goal" || tab.draftSetup?.loop === "swarm" ? tab.draftSetup.loop : undefined;
+		if (draftLoop) {
 			tab.starting = true;
 			if (!alone) {
 				tab.draft = "";
 				tab.touchDraft();
-				draftCleared = true;
 			}
+			const mine = tab.add({ t: "user", text: loopTyped, at: Date.now() });
+			tab.awaiting.push(loopTyped);
+			const titleKey = `${tab.agent}:${tab.session}`;
+			const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
+			const setTitle = Boolean(loopTyped && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
+			if (setTitle) this.titles.set(titleKey, short(oneLine(loopTyped), 48));
 			tab.touch();
+			this.touch();
 			try {
 				const mat = await this.materializeDraft(tab, raw, alone);
-				if (!mat.ok) return;
-				if (mat.loop) {
-					if (pins.length) void this.clearDesignPins(tab);
-					if (loopTyped) tab.inputs.push(loopTyped);
-					const titleKey = `${tab.agent}:${tab.session}`;
-					const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
-					const setTitle = Boolean(loopTyped && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
-					if (setTitle) this.titles.set(titleKey, short(oneLine(loopTyped), 48));
-					const started = mat.loop === "goal" ? await this.startGoal(tab, loopTyped) : await this.startSwarm(tab, loopTyped);
-					if (!started) {
-						if (setTitle) this.titles.delete(titleKey);
-						await mat.rollback();
-						return;
-					}
-					tab.draftSetup = undefined;
-					tab.draftProbe = undefined;
-					this.saveTabs();
-					void this.refreshConversations(tab.agent);
+				if (!mat.ok) {
+					if (setTitle) this.titles.delete(titleKey);
+					tab.awaiting = tab.awaiting.filter((x) => x !== loopTyped);
+					tab.remove(mine);
+					tab.touch();
 					this.touch();
+					return;
+				}
+				if (pins.length) void this.clearDesignPins(tab);
+				if (loopTyped) tab.inputs.push(loopTyped);
+				const started = draftLoop === "goal" ? await this.startGoal(tab, loopTyped, mine) : await this.startSwarm(tab, loopTyped, mine);
+				if (!started) {
+					if (setTitle) this.titles.delete(titleKey);
+					await mat.rollback();
 					return;
 				}
 				tab.draftSetup = undefined;
 				tab.draftProbe = undefined;
 				this.saveTabs();
+				void this.refreshConversations(tab.agent);
+				this.touch();
 			} finally {
 				tab.starting = false;
 				tab.touch();
 			}
+			return;
 		}
+		const wasDraft = Boolean(tab.draftSetup);
 		const designRefs = alone ? [] : tab.designRefs.splice(0);
 		const designChipsList: SentDesignChip[] = [];
 		if (activeSelection) designChipsList.push(selectionToDesignChip(activeSelection, tab.design.workspace));
 		for (const p of pins) designChipsList.push(pinToDesignChip(p, tab.design.workspace));
 		for (const ref of designRefs) designChipsList.push({ ...ref, kind: "frame" });
 		const sentDesignChips = designChipsList.length ? designChipsList : undefined;
-		if (pins.length) void this.clearDesignPins(tab);
 		if (typed) tab.inputs.push(typed);
 		const quotes = alone ? [] : tab.quotes.splice(0);
 		const references = alone ? [] : tab.references.splice(0);
@@ -8737,7 +8994,7 @@ export class Store extends Model {
 		const text = withQuotes(sent ?? [], typed);
 		const files = alone ? [] : tab.attachments.splice(0);
 		tab.questionDraft = undefined;
-		if (!alone && !draftCleared) {
+		if (!alone) {
 			tab.draft = "";
 			tab.touchDraft();
 		}
@@ -8746,6 +9003,7 @@ export class Store extends Model {
 		const waits = tab.busy || tab.isQueued ? { waits: true as const } : {};
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
 		const images = files.filter((f): f is Attachment & { preview: string } => Boolean(f.preview)).map((f) => ({ name: f.name, url: f.preview }));
+		// Render the owner's message optimistically before any async draft materialization or prompt round-trip.
 		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, ...(sentRefs ? { references: sentRefs } : {}), ...(sentDesignChips ? { designChips: sentDesignChips } : {}), at: Date.now(), ...waits });
 		// Whatever response was already shown when the owner replied stays as a response and is never folded into tool calls.
 		if (tab.said) tab.said = undefined;
@@ -8763,55 +9021,89 @@ export class Store extends Model {
 		for (const [qid, q] of this.allQuestions) {
 			if (q.agent === tab.agent && q.session === tab.session) this.allQuestions.delete(qid);
 		}
+		if (wasDraft) tab.starting = true;
 		tab.touch();
 		// What it answered is no longer open: the tab's mark and the app's icon say so at once.
 		this.touch();
 		this.badge();
 		try {
-			const busy = tab.busy;
-			const attached = new Set(files.map((f) => f.name));
-			const mentions = [...typed.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1]).filter((m) => !attached.has(m) && tab.files.has(m.split("#")[0]));
-			const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs, sentDesignChips);
-			tab.roots.add(task);
-			// A sign-in's choice the owner folded away is set aside by what they wrote: it is closed without an answer, so that
-			// the agent goes on and reads the message, which was given to its work first (a message after it would wait for the choice).
-			const aside = this.openChoice(tab) ? undefined : this.hiddenChoice(tab);
-			if (aside) void this.decide(aside.req.id, false, false, undefined, true);
-			if (steered === undefined) {
-				mine.task = task;
-				mine.v++;
-				// Queued: it goes on waiting, now as its task, until that starts.
-				this.waitAs(tab, mine, task);
-			} else {
-				// When it came, until the daemon's event says it on its own clock.
-				mine.steer ??= { task, into: steered, at: Date.now() };
-				mine.v++;
+			// Lazy draft materialization: persist mode -> folder/worktree + overrides before firing the first prompt.
+			if (wasDraft) {
+				const mat = await this.materializeDraft(tab, raw, alone);
+				if (!mat.ok) {
+					if (setTitle) this.titles.delete(titleKey);
+					tab.awaiting = tab.awaiting.filter((p) => p !== text);
+					this.sentFiles.delete(mine);
+					tab.attachments.unshift(...files);
+					tab.quotes.unshift(...quotes);
+					tab.references.unshift(...references);
+					tab.designRefs.unshift(...designRefs);
+					tab.remove(mine);
+					tab.touchDraft();
+					tab.touch();
+					this.touch();
+					return;
+				}
+				if (pins.length) void this.clearDesignPins(tab);
+				tab.draftSetup = undefined;
+				tab.draftProbe = undefined;
+				this.saveTabs();
+				tab.touch();
+			} else if (pins.length) {
+				void this.clearDesignPins(tab);
+			}
+			try {
+				const busy = tab.busy;
+				const attached = new Set(files.map((f) => f.name));
+				const mentions = [...typed.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1]).filter((m) => !attached.has(m) && tab.files.has(m.split("#")[0]));
+				const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs, sentDesignChips);
+				tab.roots.add(task);
+				// A sign-in's choice the owner folded away is set aside by what they wrote: it is closed without an answer, so that
+				// the agent goes on and reads the message, which was given to its work first (a message after it would wait for the choice).
+				const aside = this.openChoice(tab) ? undefined : this.hiddenChoice(tab);
+				if (aside) void this.decide(aside.req.id, false, false, undefined, true);
+				if (steered === undefined) {
+					mine.task = task;
+					mine.v++;
+					// Queued: it goes on waiting, now as its task, until that starts.
+					this.waitAs(tab, mine, task);
+				} else {
+					// When it came, until the daemon's event says it on its own clock.
+					mine.steer ??= { task, into: steered, at: Date.now() };
+					mine.v++;
+					tab.awaiting = tab.awaiting.filter((p) => p !== text);
+					// Steered: stays below the running work until read (or until that work ends without reading it).
+					if (!mine.steer.read && tab.running.has(steered)) this.waitAs(tab, mine, task);
+					else this.unwait(tab, mine);
+				}
+				if (tab.running.has(task) || mine.steer?.read) this.sentFiles.delete(mine);
+				if (this.sentAs(tab, mine, task, steered) || tab.queued.has(task)) tab.touch();
+				if (steered !== undefined) {
+					this.flash(`Sent to the agent while it works. Use ${shortcut("⌥↩")} to queue a message until the agent is done instead.`, "muted", 3000);
+				} else if (busy) this.flash("Queued. The agent answers it after finishing the current work.", "muted", 3000);
+			} catch (e) {
+				if (setTitle) this.titles.delete(titleKey);
 				tab.awaiting = tab.awaiting.filter((p) => p !== text);
-				// Steered: stays below the running work until read (or until that work ends without reading it).
-				if (!mine.steer.read && tab.running.has(steered)) this.waitAs(tab, mine, task);
-				else this.unwait(tab, mine);
+				this.sentFiles.delete(mine);
+				tab.attachments.unshift(...files);
+				tab.quotes.unshift(...quotes);
+				tab.references.unshift(...references);
+				tab.designRefs.unshift(...designRefs);
+				tab.remove(mine);
+				if (!alone) {
+					tab.draft = typed;
+					tab.touchDraft();
+				}
+				tab.note(`Not sent: ${errText(e)}`, "bad");
+				tab.touch();
 			}
-			if (tab.running.has(task) || mine.steer?.read) this.sentFiles.delete(mine);
-			if (this.sentAs(tab, mine, task, steered) || tab.queued.has(task)) tab.touch();
-			if (steered !== undefined) {
-				this.flash(`Sent to the agent while it works. Use ${shortcut("⌥↩")} to queue a message until the agent is done instead.`, "muted", 3000);
-			} else if (busy) this.flash("Queued. The agent answers it after finishing the current work.", "muted", 3000);
-		} catch (e) {
-			if (setTitle) this.titles.delete(titleKey);
-			tab.awaiting = tab.awaiting.filter((p) => p !== text);
-			tab.attachments.unshift(...files);
-			tab.quotes.unshift(...quotes);
-			tab.references.unshift(...references);
-			tab.designRefs.unshift(...designRefs);
-			tab.remove(mine);
-			if (!alone) {
-				tab.draft = typed;
-				tab.touchDraft();
+			void this.refreshConversations(tab.agent);
+		} finally {
+			if (wasDraft) {
+				tab.starting = false;
+				tab.touch();
 			}
-			tab.note(`Not sent: ${errText(e)}`, "bad");
-			tab.touch();
 		}
-		void this.refreshConversations(tab.agent);
 	}
 
 	/**
@@ -8889,7 +9181,7 @@ export class Store extends Model {
 				tab.quotes = quotes.map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
 				tab.references = references.map((ref) => ({ ...ref }));
 				tab.designRefs = frameRefsOf(designChips);
-				tab.attachments = files ? [...files] : [];
+				tab.attachments = files ? [...files] : attachmentsOf(r.attachments);
 				tab.replying = undefined;
 				this.ask_("focus-input");
 			}
@@ -8926,7 +9218,7 @@ export class Store extends Model {
 			const openNums = open ? questionNumbers(turn?.t === "questions" ? turn.asked : open.asked, openAsked) : [];
 			const parsed = openAsked.length ? parseQuestionAnswer(openAsked, rawDraft, openNums) : undefined;
 			const hasCardAnswer = Boolean(parsed?.picked.some((p) => p.length > 0) || parsed?.typed.some(Boolean));
-			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && !r.designChips?.length && this.questionCards);
+			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && !r.designChips?.length && !r.attachments?.length && this.questionCards);
 			const seedDraft = Boolean(open && parsed && this.questionCards && (hasCardAnswer || questionIndex !== undefined));
 			if (seedDraft && open && parsed) {
 				tab.folded = undefined;
@@ -8939,14 +9231,17 @@ export class Store extends Model {
 					nonce: ++questionDraftIds,
 				};
 			}
+			revokeAttachments(tab.attachments);
 			if (cardOnly) {
 				// Answer came strictly from card options: keep the composer clean and let the reopened card + chips hold the picks.
 				tab.draft = "";
+				tab.attachments = [];
 				tab.quotes = [];
 				tab.references = [];
 				tab.designRefs = [];
 			} else {
 				tab.draft = seedDraft && hasCardAnswer ? (parsed?.rest ?? "") : rawDraft;
+				tab.attachments = attachmentsOf(r.attachments);
 				tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
 				tab.references = (r.references ?? []).map((ref) => ({ ...ref }));
 				tab.designRefs = frameRefsOf(r.designChips);
@@ -8954,15 +9249,18 @@ export class Store extends Model {
 			tab.replying = undefined;
 			tab.touchDraft();
 			// Later messages that had not started went with it, and nothing brings them back: they wait as stashes, newest first as stashes are.
-			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: [], quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })), references: (w.references ?? []).map((ref) => ({ ...ref })), designRefs: frameRefsOf(w.designChips) });
+			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: attachmentsOf(w.attachments), quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })), references: (w.references ?? []).map((ref) => ({ ...ref })), designRefs: frameRefsOf(w.designChips) });
 			// Focus the composer only when the owner has text to edit there; pure card answers focus the reopened QuestionsCard instead.
 			if (!cardOnly) this.ask_("focus-input");
 		} else if (tab.draft === (r.quotes?.length ? (r.body ?? "") : r.prompt)) {
 			// The message is in the conversation again: what its undo put into the input goes, unless it was edited.
+			revokeAttachments(tab.attachments);
 			tab.draft = "";
+			tab.attachments = [];
 			tab.quotes = [];
 			tab.references = [];
 			tab.designRefs = [];
+			tab.touchDraft();
 		}
 		tab.codeTick++;
 		tab.touch();
@@ -9205,11 +9503,13 @@ export class Store extends Model {
 		await this.refreshTaints();
 	}
 
-	private async startGoal(tab: Tab, text: string): Promise<boolean> {
+	private async startGoal(tab: Tab, text: string, existing?: Of<"user">): Promise<boolean> {
 		// The first round is the objective itself, sent as a message of the owner's.
-		const mine = tab.add({ t: "user", text });
-		tab.awaiting.push(text);
-		tab.touch();
+		const mine = existing ?? tab.add({ t: "user", text, at: Date.now() });
+		if (!existing) {
+			tab.awaiting.push(text);
+			tab.touch();
+		}
 		try {
 			const res = await api.setGoal(tab.agent, tab.session, { objective: text });
 			if (res.goal) tab.goal = res.goal;
@@ -9224,11 +9524,13 @@ export class Store extends Model {
 		}
 	}
 
-	private async startSwarm(tab: Tab, text: string): Promise<boolean> {
+	private async startSwarm(tab: Tab, text: string, existing?: Of<"user">): Promise<boolean> {
 		// The first round is the job itself, sent as a message of the owner's.
-		const mine = tab.add({ t: "user", text });
-		tab.awaiting.push(text);
-		tab.touch();
+		const mine = existing ?? tab.add({ t: "user", text, at: Date.now() });
+		if (!existing) {
+			tab.awaiting.push(text);
+			tab.touch();
+		}
 		try {
 			const res = await api.setSwarm(tab.agent, tab.session, { objective: text });
 			if (res.swarm) tab.swarm = res.swarm;
@@ -9245,7 +9547,7 @@ export class Store extends Model {
 
 	/** Starts a Goal or Swarm on a tab, materializing any lazy draft (mode, folder, worktree, group, overrides) first. */
 	private async startLoop(kind: "goal" | "swarm", tab: Tab, text: string): Promise<boolean> {
-		const run = () => (kind === "goal" ? this.startGoal(tab, text) : this.startSwarm(tab, text));
+		const run = (existing?: Of<"user">) => (kind === "goal" ? this.startGoal(tab, text, existing) : this.startSwarm(tab, text, existing));
 		if (!tab.draftSetup) {
 			const started = await run();
 			if (started) void this.refreshConversations(tab.agent);
@@ -9253,15 +9555,25 @@ export class Store extends Model {
 		}
 		if (tab.starting) return false;
 		tab.starting = true;
+		const mine = tab.add({ t: "user", text, at: Date.now() });
+		tab.awaiting.push(text);
+		const titleKey = `${tab.agent}:${tab.session}`;
+		const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
+		const setTitle = Boolean(text && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
+		if (setTitle) this.titles.set(titleKey, short(oneLine(text), 48));
 		tab.touch();
+		this.touch();
 		try {
 			const mat = await this.materializeDraft(tab, `/${kind} ${text}`, false);
-			if (!mat.ok) return false;
-			const titleKey = `${tab.agent}:${tab.session}`;
-			const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
-			const setTitle = Boolean(text && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
-			if (setTitle) this.titles.set(titleKey, short(oneLine(text), 48));
-			const started = await run();
+			if (!mat.ok) {
+				if (setTitle) this.titles.delete(titleKey);
+				tab.awaiting = tab.awaiting.filter((x) => x !== text);
+				tab.remove(mine);
+				tab.touch();
+				this.touch();
+				return false;
+			}
+			const started = await run(mine);
 			if (!started) {
 				if (setTitle) this.titles.delete(titleKey);
 				await mat.rollback();
@@ -10979,6 +11291,7 @@ export class Store extends Model {
 			return;
 		}
 		if (e.topic === "pine/agents") return void this.refreshAgents();
+		if (e.topic === "pine/shares") return void this.refreshShares();
 		if (ns === "peer") {
 			if (e.topic === "peer/nearby-request" && p?.id && p?.code) {
 				const req: PeerLanRequest = {

@@ -130,6 +130,7 @@ function LensToolbar() {
 	const { empty, unfilteredEmpty } = state();
 	const atDefault = s.viewAtDefault(lens);
 	const sort = s.sort();
+	const onlyInZones = lens === "all" ? s.onlyShowInZonesState() : undefined;
 	const waiting = s.waitingForDaemon;
 	return (
 		<SidebarMenu>
@@ -201,6 +202,15 @@ function LensToolbar() {
 					count={counts}
 					onToggle={(f) => s.toggleLensFilter(f)}
 					layout={lens === "all" ? { options: SIDEBAR_LAYOUTS, value: s.sidebarLayout, onChange: (next) => void s.setSidebarLayout(next) } : undefined}
+					onlyHere={
+						onlyInZones
+							? {
+									label: "Only show in zones",
+									checked: onlyInZones === "all" ? true : onlyInZones === "none" ? false : "mixed",
+									onChange: (next) => void s.setAllZonesOnlyHere(next),
+								}
+							: undefined
+					}
 					hoverPreviews={lens === "all" && canHover ? { checked: s.hoverPreviews, onChange: (next) => void s.setHoverPreviews(next) } : undefined}
 					atDefault={atDefault}
 					onReset={() => s.resetView()}

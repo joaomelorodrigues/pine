@@ -44,9 +44,12 @@ test("the iOS app: iOS 17 and later, and a sentence for the local network prompt
 	assert.match(project, /PRODUCT_BUNDLE_IDENTIFIER = "\$\(PINE_BUNDLE_ID\)";/);
 });
 
-test("the iOS app asks for nothing but the local network (no camera: a pairing link comes by its pine: address), and takes that scheme", () => {
+test("the iOS app asks for nothing beyond local network and on-device dictation (no camera: a pairing link comes by its pine: address), and takes that scheme", () => {
 	const plist = fs.readFileSync(path.join(import.meta.dirname, "../ios/App/App/Info.plist"), "utf8");
-	assert.deepEqual([...plist.matchAll(/<key>(NS\w*UsageDescription)<\/key>/g)].map((m) => m[1]), ["NSLocalNetworkUsageDescription"]);
+	assert.deepEqual(
+		[...plist.matchAll(/<key>(NS\w*UsageDescription)<\/key>/g)].map((m) => m[1]),
+		["NSLocalNetworkUsageDescription", "NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"],
+	);
 	assert.match(plist, /<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>pine<\/string>\s*<\/array>/);
 });
 
@@ -97,12 +100,13 @@ test("the privacy manifest is a resource of the App target, so it lands in App.a
 
 const manifest = fs.readFileSync(path.join(import.meta.dirname, "../android/app/src/main/AndroidManifest.xml"), "utf8");
 
-test("the Android app asks for network, network state, and notifications (for push/live updates) and nothing else: no camera, a pairing link comes as an App Link", () => {
+test("the Android app asks for network, network state, notifications, and microphone (for on-device dictation) and nothing else: no camera, a pairing link comes as an App Link", () => {
 	assert.deepEqual([...manifest.matchAll(/<uses-permission\s+android:name="([^"]+)"/g)].map((m) => m[1]).sort(), [
 		"android.permission.ACCESS_NETWORK_STATE",
 		"android.permission.INTERNET",
 		"android.permission.POST_NOTIFICATIONS",
 		"android.permission.POST_PROMOTED_NOTIFICATIONS",
+		"android.permission.RECORD_AUDIO",
 	]);
 	assert.doesNotMatch(manifest, /<uses-feature|<permission\b|uses-permission-sdk/);
 });

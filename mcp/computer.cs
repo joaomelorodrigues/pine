@@ -14,9 +14,8 @@
 // scale), origin at the top left corner of the main display. UI Automation, window rectangles,
 // pictures and SendInput all use them.
 //
-// Windows sends keys and clicks to the window in front, never to a process. So where a request
-// names the app (`pid`), this helper looks right before each piece of input that the app is
-// still in front, and under the position of a click, and stops when it is not (code "moved").
+// Windows sends input to the desktop, never to a process. Check focus and pointer ownership
+// before each event. If either changes, stop (code "moved") and release only what we held.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -44,6 +43,11 @@ static class Native {
 
 	[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
 	[StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+	[StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO {
+		public uint cbSize, flags;
+		public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+		public RECT rcCaret;
+	}
 	[StructLayout(LayoutKind.Sequential)] public struct SIZE { public int cx, cy; }
 	[StructLayout(LayoutKind.Sequential, Pack = 1)] public struct BLENDFUNCTION { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
 
@@ -51,6 +55,26 @@ static class Native {
 	[StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
 	[StructLayout(LayoutKind.Explicit)] public struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
 	[StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public InputUnion u; }
+
+	[StructLayout(LayoutKind.Sequential)] public struct POINTER_INFO {
+		public uint pointerType, pointerId, frameId, pointerFlags;
+		public IntPtr sourceDevice, hwndTarget;
+		public POINT ptPixelLocation, ptHimetricLocation, ptPixelLocationRaw, ptHimetricLocationRaw;
+		public uint dwTime, historyCount;
+		public int InputData;
+		public uint dwKeyStates;
+		public ulong PerformanceCount;
+		public uint ButtonChangeType;
+	}
+	// Both variants of POINTER_TYPE_INFO start with POINTER_INFO. Touch uses the
+	// larger union member, even in an array of pen samples. Leave its optional fields zero.
+	[StructLayout(LayoutKind.Sequential)] public struct PenData { public uint flags, mask, pressure, rotation; public int tiltX, tiltY; }
+	[StructLayout(LayoutKind.Sequential)] public struct TouchData { public uint flags, mask; public RECT area, raw; public uint orientation, pressure; }
+	[StructLayout(LayoutKind.Explicit)] public struct PointerData { [FieldOffset(0)] public PenData pen; [FieldOffset(0)] public TouchData touch; }
+	[StructLayout(LayoutKind.Sequential)] public struct POINTER_TYPE_INFO { public uint type; public POINTER_INFO info; public PointerData data; }
+	[DllImport("user32.dll", SetLastError = true)] public static extern IntPtr CreateSyntheticPointerDevice(uint type, uint count, uint feedback);
+	[DllImport("user32.dll", SetLastError = true)] public static extern bool InjectSyntheticPointerInput(IntPtr device, [In] POINTER_TYPE_INFO[] frame, uint count);
+	[DllImport("user32.dll")] public static extern void DestroySyntheticPointerDevice(IntPtr device);
 
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 	public struct PROCESSENTRY32 {
@@ -76,13 +100,18 @@ static class Native {
 	[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
 	[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
 	[DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+	[DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT pt);
+	[DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+	[DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
 	[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
 	[DllImport("user32.dll")] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
 	[DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
 	[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint from, uint to, bool attach);
-	[DllImport("user32.dll")] public static extern short VkKeyScanEx(char ch, IntPtr layout);
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScanEx(char ch, IntPtr layout);
 	[DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint thread);
-	[DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint type);
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint MapVirtualKeyEx(uint code, uint type, IntPtr layout);
+	[DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint ms);
+	[DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint ms);
 	[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
 	[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint param, ref uint value, uint ini);
 	[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -99,6 +128,9 @@ static class Native {
 	[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
 	[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 	[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+	[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n);
+	[DllImport("kernel32.dll")] public static extern uint GetFileType(IntPtr handle);
+	[DllImport("kernel32.dll")] public static extern bool PeekNamedPipe(IntPtr pipe, IntPtr data, uint size, IntPtr read, IntPtr available, IntPtr remaining);
 	[DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
 	[DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
 	[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref uint size);
@@ -581,8 +613,7 @@ static class Helper {
 
 	static int RawPid(IntPtr h) {
 		uint pid;
-		Native.GetWindowThreadProcessId(h, out pid);
-		return (int)pid;
+		return Native.GetWindowThreadProcessId(h, out pid) == 0 ? 0 : (int)pid;
 	}
 
 	struct CachedName { public long started; public string name; }
@@ -618,7 +649,7 @@ static class Helper {
 	static int OwnerOf(IntPtr h) {
 		if (h == IntPtr.Zero) return 0;
 		int pid = RawPid(h);
-		if (!string.Equals(ProcessName(pid), "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)) return pid;
+		if (pid == 0 || !string.Equals(ProcessName(pid), "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)) return pid;
 		int inner = 0;
 		Native.EnumChildWindows(h, delegate(IntPtr c, IntPtr data) {
 			int other = RawPid(c);
@@ -634,7 +665,10 @@ static class Helper {
 		return r == IntPtr.Zero ? h : r;
 	}
 
-	static int FrontPid() { return OwnerOf(Root(Native.GetForegroundWindow())); }
+	static bool InFront(int pid, IntPtr window) {
+		IntPtr front = Root(Native.GetForegroundWindow());
+		return pid > 0 && (window == IntPtr.Zero || window == front) && OwnerOf(front) == pid;
+	}
 
 	static bool IsAppWindow(IntPtr h) {
 		if (!Native.IsWindowVisible(h)) return false;
@@ -694,6 +728,11 @@ static class Helper {
 		IntPtr h = new IntPtr(n);
 		if (!Native.IsWindow(h)) throw new Fail("gone", "this window does not exist any more");
 		return h;
+	}
+
+	// Window handles can be reused between listing a window and acting on its reference.
+	static void CheckWindow(IntPtr h, int pid) {
+		if (h == IntPtr.Zero || Root(h) != h || OwnerOf(h) != pid) throw new Fail("gone", "that window is gone or belongs to another app");
 	}
 
 	static Dictionary<string, object> Describe(IntPtr h, int index, IntPtr front) {
@@ -805,7 +844,7 @@ static class Helper {
 		d["pid"] = pid;
 		d["bundle"] = ExePath(pid);
 		d["host"] = hosts.Contains(pid);
-		d["front"] = FrontPid() == pid;
+		d["front"] = InFront(pid, IntPtr.Zero);
 		d["hidden"] = false;
 		return d;
 	}
@@ -830,11 +869,13 @@ static class Helper {
 	}
 
 	static int Running(Dictionary<string, object> p) {
-		int pid = Int(p, "pid", 0);
-		try {
-			Process.GetProcessById(pid);
-		} catch (Exception) { throw new Fail("not_running", "the app is not running any more"); }
-		return pid;
+		object raw;
+		if (p.TryGetValue("pid", out raw) && raw is int && (int)raw > 0) {
+			try {
+				using (Process process = Process.GetProcessById((int)raw)) return process.Id;
+			} catch (ArgumentException) { }
+		}
+		throw new Fail("not_running", "the app is no longer running");
 	}
 
 	// ---- the outline -----------------------------------------------------------------------------
@@ -1013,9 +1054,11 @@ static class Helper {
 	const uint INPUT_MOUSE = 0, INPUT_KEYBOARD = 1;
 	const uint KEYUP = 2, UNICODE = 4, EXTENDED = 1;
 
-	static void Send(List<Native.INPUT> list) {
-		if (list.Count == 0) return;
-		Native.SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(Native.INPUT)));
+	static readonly int inputSize = Marshal.SizeOf(typeof(Native.INPUT));
+
+	static void Send(Native.INPUT input) {
+		if (Native.SendInput(1, new Native.INPUT[] { input }, inputSize) != 1)
+			throw new Fail("failed", "Windows didn't accept the input. Check the app before trying again");
 	}
 
 	static Native.INPUT Mouse(uint flags, int dx, int dy, int data) {
@@ -1032,48 +1075,49 @@ static class Helper {
 		return i;
 	}
 
-	static void MoveTo(double x, double y) {
+	// Picture coordinates denote pixel centres. Hit-test and move to the same pixel, even on a
+	// monitor to the left of the primary one, where the coordinates are negative.
+	static Native.POINT Pixel(Dictionary<string, object> p) {
+		return new Native.POINT { X = (int)Math.Floor(Num(p, "x")), Y = (int)Math.Floor(Num(p, "y")) };
+	}
+
+	static Native.INPUT MoveTo(Native.POINT pt) {
 		int vx = Native.GetSystemMetrics(76), vy = Native.GetSystemMetrics(77), vw = Native.GetSystemMetrics(78), vh = Native.GetSystemMetrics(79);
-		int nx = (int)Math.Round((x - vx) * 65535.0 / Math.Max(1, vw - 1));
-		int ny = (int)Math.Round((y - vy) * 65535.0 / Math.Max(1, vh - 1));
-		// MOVE | ABSOLUTE | VIRTUALDESK
-		Send(new List<Native.INPUT> { Mouse(0x0001 | 0x8000 | 0x4000, nx, ny, 0) });
+		if (pt.X < vx || pt.Y < vy || pt.X >= vx + vw || pt.Y >= vy + vh) throw new Fail("moved", "");
+		// SendInput divides the virtual desktop into 65536 units. Aim for the middle of the pixel.
+		int nx = (int)((pt.X - vx + 0.5) * 65536 / vw), ny = (int)((pt.Y - vy + 0.5) * 65536 / vh);
+		// MOVE | MOVE_NOCOALESCE | ABSOLUTE | VIRTUALDESK: keep intermediate drag samples.
+		return Mouse(0x0001 | 0x2000 | 0x8000 | 0x4000, nx, ny, 0);
 	}
 
-	/** Keys go to the window in front: before each piece of them, the app that was named has to be there. */
-	static void InFront(int pid) {
-		if (pid > 0 && FrontPid() != pid) throw new Fail("moved", "");
+	static bool BelongsTo(IntPtr h, int pid) {
+		IntPtr root = Root(h);
+		if (OwnerOf(root) != pid) return false;
+		// A child in another process can take focus or mouse capture. Only the app and its
+		// own frame (ApplicationFrameHost for Store apps) are part of this target.
+		if (h == root) return true;
+		int child = RawPid(h);
+		return child != 0 && (child == pid || child == RawPid(root));
 	}
 
-	static void Under(int pid, double x, double y) {
-		if (pid <= 0) return;
-		Native.POINT pt = new Native.POINT();
-		pt.X = (int)Math.Round(x); pt.Y = (int)Math.Round(y);
-		if (OwnerOf(Root(Native.WindowFromPoint(pt))) != pid) throw new Fail("moved", "");
-		InFront(pid);
+	static IntPtr FrontLayout(int pid) {
+		Native.GUITHREADINFO g = new Native.GUITHREADINFO { cbSize = (uint)Marshal.SizeOf(typeof(Native.GUITHREADINFO)) };
+		if (pid <= 0 || !Native.GetGUIThreadInfo(0, ref g) || !BelongsTo(g.hwndActive, pid)
+			|| (g.hwndFocus != IntPtr.Zero && !BelongsTo(g.hwndFocus, pid))
+			|| (g.hwndCapture != IntPtr.Zero && !BelongsTo(g.hwndCapture, pid))
+			|| (g.hwndMenuOwner != IntPtr.Zero && !BelongsTo(g.hwndMenuOwner, pid))
+			|| (g.hwndMoveSize != IntPtr.Zero && !BelongsTo(g.hwndMoveSize, pid))) throw new Fail("moved", "");
+		uint dummy;
+		uint thread = Native.GetWindowThreadProcessId(g.hwndFocus != IntPtr.Zero ? g.hwndFocus : g.hwndActive, out dummy);
+		IntPtr layout = thread == 0 ? IntPtr.Zero : Native.GetKeyboardLayout(thread);
+		if (layout == IntPtr.Zero || Native.GetForegroundWindow() != g.hwndActive) throw new Fail("moved", "");
+		return layout;
 	}
 
-	static bool IsExtended(ushort vk) {
-		return (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E;
-	}
-
-	static void Press(ushort vk, List<string> mods, int pid) {
-		List<Native.INPUT> list = new List<Native.INPUT>();
-		List<ushort> held = new List<ushort>();
-		foreach (string m in mods) {
-			ushort mk = m == "ctrl" ? (ushort)0x11 : m == "alt" ? (ushort)0x12 : m == "shift" ? (ushort)0x10 : (ushort)0;
-			if (mk == 0) throw new Fail("unknown_key", "the modifier key \"" + m + "\" is not pressed on Windows: shortcuts use ctrl, alt and shift");
-			if (!held.Contains(mk)) held.Add(mk);
-		}
-		foreach (ushort mk in held) list.Add(Key(mk, (ushort)Native.MapVirtualKey(mk, 0), 0));
-		uint ext = IsExtended(vk) ? EXTENDED : 0;
-		ushort scan = (ushort)Native.MapVirtualKey(vk, 0);
-		list.Add(Key(vk, scan, ext));
-		list.Add(Key(vk, scan, ext | KEYUP));
-		for (int i = held.Count - 1; i >= 0; i--) list.Add(Key(held[i], (ushort)Native.MapVirtualKey(held[i], 0), KEYUP));
-		InFront(pid);
-		// One call: what the owner types meanwhile does not come in between.
-		Send(list);
+	class Binding {
+		public Native.INPUT Down, Up;
+		public int Mods, Uses;
+		public Binding(Native.INPUT down, Native.INPUT up) { Down = down; Up = up; }
 	}
 
 	static Dictionary<string, ushort> named = new Dictionary<string, ushort> {
@@ -1081,47 +1125,305 @@ static class Helper {
 		{ "escape", 0x1B }, { "esc", 0x1B }, { "left", 0x25 }, { "up", 0x26 }, { "right", 0x27 }, { "down", 0x28 }, { "home", 0x24 }, { "end", 0x23 },
 		{ "pageup", 0x21 }, { "pagedown", 0x22 }, { "f1", 0x70 }, { "f2", 0x71 }, { "f3", 0x72 }, { "f4", 0x73 }, { "f5", 0x74 }, { "f6", 0x75 },
 		{ "f7", 0x76 }, { "f8", 0x77 }, { "f9", 0x78 }, { "f10", 0x79 }, { "f11", 0x7A }, { "f12", 0x7B },
+		{ "f13", 0x7C }, { "f14", 0x7D }, { "f15", 0x7E }, { "f16", 0x7F }, { "f17", 0x80 }, { "f18", 0x81 },
+		{ "f19", 0x82 }, { "f20", 0x83 }, { "f21", 0x84 }, { "f22", 0x85 }, { "f23", 0x86 }, { "f24", 0x87 },
+		{ "shift", 0x10 }, { "ctrl", 0x11 }, { "alt", 0x12 }, { "insert", 0x2D }, { "menu", 0x5D }, { "pause", 0x13 },
+		{ "rightshift", 0xA1 }, { "rightctrl", 0xA3 }, { "rightalt", 0xA5 },
+		{ "printscreen", 0x2C }, { "scrolllock", 0x91 }, { "numlock", 0x90 }, { "capslock", 0x14 },
+		{ "numpad0", 0x60 }, { "numpad1", 0x61 }, { "numpad2", 0x62 }, { "numpad3", 0x63 }, { "numpad4", 0x64 },
+		{ "numpad5", 0x65 }, { "numpad6", 0x66 }, { "numpad7", 0x67 }, { "numpad8", 0x68 }, { "numpad9", 0x69 },
+		{ "numpadmultiply", 0x6A }, { "numpadadd", 0x6B }, { "numpadsubtract", 0x6D }, { "numpaddecimal", 0x6E },
+		{ "numpaddivide", 0x6F }, { "numpadenter", 0x0D }, { "numpadequal", 0x92 }, { "numpadclear", 0x0C },
 	};
 
-	static void TypeText(string text, int pid) {
-		List<Native.INPUT> run = new List<Native.INPUT>();
-		int units = 0;
-		Action flush = delegate {
-			if (run.Count == 0) return;
-			InFront(pid);
-			Send(run);
-			run.Clear();
-			units = 0;
-			Thread.Sleep(10);
-		};
-		foreach (char ch in text.Replace("\r\n", "\n")) {
-			if (ch == '\n' || ch == '\r' || ch == '\t') {
-				flush();
-				// A line break is the return key and a tab the tab key: as text they are not always taken for that.
-				Press(ch == '\t' ? (ushort)0x09 : (ushort)0x0D, new List<string>(), pid);
-				continue;
-			}
-			run.Add(Key(0, ch, UNICODE));
-			run.Add(Key(0, ch, UNICODE | KEYUP));
-			// A pair of surrogates is one character: never cut between them.
-			if (++units >= 16 && !char.IsHighSurrogate(ch)) flush();
-		}
-		flush();
+	static readonly byte[] numpadScans = { 0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49 };
+
+	static Fail UnknownKey(string key) {
+		return new Fail("unknown_key", "this keyboard layout has no key for \"" + key + "\"");
 	}
 
-	/**
-	 * A program in the background may not take the front: Windows lets the one that made the last
-	 * input, or one attached to the input of the window in front.
-	 */
-	static void Focus(IntPtr h) {
+	static Binding ResolveKey(string key, IntPtr layout) {
+		ushort vk;
+		int mods = 0;
+		if (!named.TryGetValue(key, out vk)) {
+			if (key.Length != 1 || char.IsControl(key[0])) throw UnknownKey(key);
+			int mapped = Native.VkKeyScanEx(key[0], layout);
+			// Only shift, ctrl and alt can be expressed, including ctrl+alt for AltGr.
+			if (mapped < 0 || (mapped >> 8) > 7) throw UnknownKey(key);
+			vk = (ushort)(mapped & 0xFF);
+			mods = mapped >> 8;
+		}
+		uint scan = Native.MapVirtualKeyEx(vk, 4, layout); // MAPVK_VK_TO_VSC_EX, including the E0 prefix
+		// The keypad shares scans with the navigation keys, and shares VK_RETURN with Return.
+		if (vk >= 0x60 && vk <= 0x69) scan = numpadScans[vk - 0x60];
+		if (vk == 0x6E) scan = 0x53;
+		if (key == "numpadclear") scan = 0x4C;
+		if (key == "numpadenter") scan = 0xE01C;
+		if (key == "numpaddivide") scan = 0xE035;
+		if (key == "pause") scan = 0x45;
+		if (key == "numlock") scan = 0xE045;
+		if (key == "printscreen") scan = 0xE037;
+		// VK_OEM_NEC_EQUAL is a different key on some layouts. Never substitute the main '='.
+		if (scan == 0 || (key == "numpadequal" && scan != 0x59)) throw UnknownKey(key);
+		bool navigation = (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E;
+		uint flags = navigation || (scan >> 8) == 0xE0 ? EXTENDED : 0;
+		ushort code = (ushort)(scan & 0xFF);
+		return new Binding(Key(vk, code, flags), Key(vk, code, flags | KEYUP)) { Mods = mods };
+	}
+
+	// One request owns all its held inputs, including modifiers implied by the app's keyboard
+	// layout. An explicit Shift can outlive the '+' that also needed it, or vice versa.
+	class Playback : IDisposable {
+		readonly int pid;
+		readonly IntPtr layout;
+		readonly IntPtr stdin = Native.GetStdHandle(-10);
+		readonly List<Binding> held = new List<Binding>();
+		readonly Dictionary<string, Binding> keys = new Dictionary<string, Binding>();
+		readonly Binding[] modifiers;
+		readonly Dictionary<string, Binding> buttons = new Dictionary<string, Binding> {
+			{ "left", new Binding(Mouse(0x02, 0, 0, 0), Mouse(0x04, 0, 0, 0)) },
+			{ "right", new Binding(Mouse(0x08, 0, 0, 0), Mouse(0x10, 0, 0, 0)) },
+			{ "middle", new Binding(Mouse(0x20, 0, 0, 0), Mouse(0x40, 0, 0, 0)) },
+			{ "back", new Binding(Mouse(0x80, 0, 0, 1), Mouse(0x100, 0, 0, 1)) },
+			{ "forward", new Binding(Mouse(0x80, 0, 0, 2), Mouse(0x100, 0, 0, 2)) },
+		};
+
+		public Playback(int target) {
+			pid = target;
+			if (!selfElevated && Elevated(pid)) throw new Fail("elevated", "");
+			layout = FrontLayout(pid);
+			// SendInput inherits physical modifier state. Don't type a shortcut instead of text,
+			// or move the pointer in the middle of someone else's drag.
+			foreach (int vk in new int[] { 1, 2, 4, 5, 6, 0x10, 0x11, 0x12, 0x5B, 0x5C }) {
+				if (Native.GetAsyncKeyState(vk) < 0) throw new Fail("failed", "a modifier or mouse button is already down. Wait until it's released and try again");
+			}
+			modifiers = new Binding[] { Lookup("shift"), Lookup("ctrl"), Lookup("alt") };
+		}
+
+		Binding Lookup(string key) {
+			Binding b;
+			if (!keys.TryGetValue(key, out b)) keys[key] = b = ResolveKey(key, layout);
+			return b;
+		}
+
+		void Check() {
+			// A cancelled call closes stdin. A hard kill would skip Dispose and leave keys down.
+			if (Native.GetFileType(stdin) == 3 && !Native.PeekNamedPipe(stdin, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero)) throw new Fail("ended", "input cancelled");
+			if (FrontLayout(pid) != layout) throw new Fail("moved", "the keyboard layout changed");
+		}
+
+		void Pointer(Native.INPUT input, Native.POINT pt, bool move) {
+			if (!BelongsTo(Native.WindowFromPoint(pt), pid)) throw new Fail("moved", "");
+			Check();
+			// Button and wheel events have no coordinates. A clipped or displaced pointer
+			// would send them elsewhere even when the requested point still belongs to us.
+			Native.POINT actual;
+			if (!move && (!Native.GetCursorPos(out actual) || pt.X != actual.X || pt.Y != actual.Y)) throw new Fail("moved", "");
+			Send(input);
+		}
+
+		void Change(Binding b, bool down, Native.POINT? pt = null) {
+			if (!down && b.Uses == 0) throw new Fail("failed", "the key or mouse button isn't down");
+			if (b.Uses == (down ? 0 : 1)) {
+				Native.INPUT input = down ? b.Down : b.Up;
+				if (pt.HasValue) Pointer(input, pt.Value, false);
+				else { Check(); Send(input); }
+				if (down) held.Add(b); else held.Remove(b);
+			} else Check();
+			b.Uses += down ? 1 : -1;
+		}
+
+		void ChangeKey(Binding b, bool down) {
+			if (down) for (int i = 0; i < modifiers.Length; i++) if ((b.Mods & (1 << i)) != 0) Change(modifiers[i], true);
+			Change(b, down);
+			if (!down) for (int i = modifiers.Length - 1; i >= 0; i--) if ((b.Mods & (1 << i)) != 0) Change(modifiers[i], false);
+		}
+
+		void Scroll(Native.POINT pt, int dx, int dy, bool ticks) {
+			uint lines = 1;
+			if (!ticks && (!Native.SystemParametersInfo(0x68, 0, ref lines, 0) || lines == 0 || lines > 100)) lines = 3;
+			// A hardware notch is 120. Vertical is positive up, horizontal positive right.
+			int vertical = (int)Math.Round(dy * 120.0 / lines), horizontal = (int)Math.Round(dx * -120.0 / lines);
+			while (vertical != 0 || horizontal != 0) {
+				int v = Math.Max(-120, Math.Min(120, vertical)), h = Math.Max(-120, Math.Min(120, horizontal));
+				if (v != 0) Pointer(Mouse(0x0800, 0, 0, v), pt, false);
+				if (h != 0) Pointer(Mouse(0x1000, 0, 0, h), pt, false);
+				vertical -= v; horizontal -= h;
+				if (vertical != 0 || horizontal != 0) Thread.Sleep(8);
+			}
+		}
+
+		const uint TOUCH = 2, PEN = 3, DOWN = 0x10000, UPDATE = 0x20000, UP = 0x40000, CANCELED = 0x8000;
+		readonly Dictionary<uint, IntPtr> devices = new Dictionary<uint, IntPtr>();
+		readonly List<Native.POINTER_TYPE_INFO> contacts = new List<Native.POINTER_TYPE_INFO>();
+
+		void Prepare(uint type) {
+			if (devices.ContainsKey(type)) return;
+			IntPtr device;
+			try { device = Native.CreateSyntheticPointerDevice(type, type == PEN ? 1u : 10u, 3); } // POINTER_FEEDBACK_NONE
+			catch (EntryPointNotFoundException) { throw new Fail("failed", "pen and touch need Windows 10 version 1809 or later"); }
+			if (device == IntPtr.Zero) throw new Fail("failed", "Windows couldn't create a pen or touch device (error " + Marshal.GetLastWin32Error() + ")");
+			devices.Add(type, device);
+		}
+
+		static Native.POINTER_TYPE_INFO Contact(uint type, uint id, Native.POINT at, string phase) {
+			Native.POINTER_TYPE_INFO p = new Native.POINTER_TYPE_INFO();
+			p.info.pointerType = p.type = type;
+			p.info.pointerId = id;
+			p.info.ptPixelLocation = at;
+			// INRANGE | INCONTACT. A pen tip is the first button.
+			p.info.pointerFlags = phase == "up" ? UP : (phase == "down" ? DOWN : UPDATE) | (type == PEN ? 0x16u : 6u);
+			return p;
+		}
+
+		void Inject(Native.POINTER_TYPE_INFO[] frame, bool cancel = false) {
+			// WindowFromPoint takes desktop pixels. Synthetic devices count from the
+			// virtual desktop's top left, which may be above or left of the primary screen.
+			Native.POINTER_TYPE_INFO[] wire = (Native.POINTER_TYPE_INFO[])frame.Clone();
+			int x = Native.GetSystemMetrics(76), y = Native.GetSystemMetrics(77);
+			for (int i = 0; i < wire.Length; i++) {
+				wire[i].info.ptPixelLocation.X -= x;
+				wire[i].info.ptPixelLocation.Y -= y;
+				if (cancel) wire[i].info.pointerFlags = UP | CANCELED;
+			}
+			for (int attempt = 0; ; attempt++) {
+				if (!cancel) {
+					foreach (Native.POINTER_TYPE_INFO p in frame) if (!BelongsTo(Native.WindowFromPoint(p.info.ptPixelLocation), pid)) throw new Fail("moved", "");
+					Check();
+				}
+				if (Native.InjectSyntheticPointerInput(devices[frame[0].type], wire, (uint)wire.Length)) break;
+				int err = Marshal.GetLastWin32Error();
+				// ERROR_NOT_READY: the system timestamp still belongs to the preceding frame.
+				if (err != 21 || attempt >= 3) throw new Fail("failed", "Windows rejected pen or touch input (error " + err + "). Check the app before trying again");
+				Thread.Sleep(1);
+			}
+			contacts.Clear();
+			for (int i = 0; !cancel && i < frame.Length; i++) {
+				if ((frame[i].info.pointerFlags & UP) != 0) continue;
+				frame[i].info.pointerFlags = (frame[i].info.pointerFlags & ~DOWN) | UPDATE;
+				contacts.Add(frame[i]);
+			}
+		}
+
+		void Digitizer(Dictionary<string, object> e, string type) {
+			if (type == "touch") {
+				List<Native.POINTER_TYPE_INFO> frame = new List<Native.POINTER_TYPE_INFO>();
+				foreach (Dictionary<string, object> c in (IList)e["contacts"]) frame.Add(Contact(TOUCH, (uint)Int(c, "id", 0), Pixel(c), Str(c, "phase")));
+				Inject(frame.ToArray());
+			} else {
+				Dictionary<string, object> tip = (Dictionary<string, object>)e["pen"];
+				Native.POINTER_TYPE_INFO p = Contact(PEN, 1, Pixel(e), type);
+				p.data.pen.mask = 1 | 4 | 8; // PEN_MASK_PRESSURE | TILT_X | TILT_Y
+				p.data.pen.pressure = (uint)Math.Round(Num(tip, "pressure") * 1024);
+				p.data.pen.tiltX = (int)Math.Round(Num(tip, "tiltX") * 90);
+				p.data.pen.tiltY = (int)Math.Round(Num(tip, "tiltY") * 90);
+				Inject(new Native.POINTER_TYPE_INFO[] { p });
+			}
+		}
+
+		void Wait(int ms) {
+			if (ms < 0) throw new Fail("failed", "the wait time can't be negative");
+			Stopwatch timer = Stopwatch.StartNew();
+			while (true) {
+				Check();
+				long left = ms - timer.ElapsedMilliseconds;
+				if (left <= 0) return;
+				Thread.Sleep((int)Math.Min(30, left));
+				// A stationary touch still needs updates for long press recognition.
+				if (left >= 30 && contacts.Count > 0 && contacts[0].type == TOUCH) Inject(contacts.ToArray());
+			}
+		}
+
+		public void Validate(IList events) {
+			// Resolve every key before the first event, not halfway through a drag.
+			foreach (Dictionary<string, object> e in events) {
+				string type = Str(e, "type");
+				if (type == "keyDown" || type == "keyUp" || type == "keyRepeat") Lookup(Str(e, "key") ?? "");
+				if (type == "touch") Prepare(TOUCH);
+				if (e.ContainsKey("pen")) Prepare(PEN);
+			}
+		}
+
+		public void Play(IList events, Action capture) {
+			// Otherwise Windows can round each interpolated move's wait up to a 16 ms clock tick.
+			bool fine = Native.timeBeginPeriod(1) == 0;
+			try {
+				foreach (Dictionary<string, object> e in events) {
+					string type = Str(e, "type");
+					if (type == "touch" || e.ContainsKey("pen")) { Digitizer(e, type); continue; }
+					switch (type) {
+					case "wait": Wait(Int(e, "ms", 0)); break;
+					case "capture": Check(); capture(); Check(); break;
+					case "text": TypeText(Str(e, "text"), Int(e, "delayMs", 0)); break;
+					case "keyDown": case "keyUp": ChangeKey(keys[Str(e, "key")], type == "keyDown"); break;
+					case "keyRepeat": Check(); Send(keys[Str(e, "key")].Down); break;
+					case "move": {
+						Native.POINT pt = Pixel(e);
+						Pointer(MoveTo(pt), pt, true);
+						break;
+					}
+					case "down": case "up": {
+						// Windows counts consecutive clicks by position and time. Each event is one edge.
+						string button = Str(e, "button") ?? "";
+						Binding b;
+						if (!buttons.TryGetValue(button, out b)) throw new Fail("failed", "unknown mouse button: " + button);
+						Change(b, type == "down", Pixel(e));
+						break;
+					}
+					case "scroll": Scroll(Pixel(e), Int(e, "dx", 0), Int(e, "dy", 0), Str(e, "unit") == "tick"); break;
+					default: throw new Fail("failed", "unknown input event: " + type);
+					}
+				}
+			} finally {
+				if (fine) Native.timeEndPeriod(1);
+			}
+		}
+
+		public void TypeText(string text, int delayMs) {
+			bool first = true;
+			foreach (char ch in text.Replace("\r\n", "\n")) {
+				if (!first && delayMs > 0 && !char.IsLowSurrogate(ch)) Wait(delayMs);
+				first = false;
+				// Custom editors may ignore VK_PACKET. Send actual keys for ordinary unaccented
+				// letters and digits when available. Never turn text into a Ctrl/Alt shortcut.
+				Binding physical = null;
+				if (ch == '\n' || ch == '\r') physical = Lookup("return");
+				else if (ch == '\t') physical = Lookup("tab");
+				else if (ch == ' ') physical = Lookup("space");
+				else if (ch < 128 && char.IsLetterOrDigit(ch) && !Console.CapsLock) {
+					short mapping = Native.VkKeyScanEx(ch, layout);
+					if (mapping >= 0 && mapping < 512) physical = Lookup(ch.ToString());
+				}
+				Binding b = physical ?? new Binding(Key(0, ch, UNICODE), Key(0, ch, UNICODE | KEYUP));
+				ChangeKey(b, true);
+				ChangeKey(b, false);
+			}
+		}
+
+		public void Dispose() {
+			if (contacts.Count != 0) {
+				try { Inject(contacts.ToArray(), true); } catch (Exception) { }
+			}
+			foreach (IntPtr device in devices.Values) Native.DestroySyntheticPointerDevice(device);
+			// The using block releases in reverse order even after a target change or a refused
+			// SendInput. Only ups, never an Escape or a new press in the new foreground app.
+			for (int i = held.Count - 1; i >= 0; i--) {
+				try { Send(held[i].Up); } catch (Exception) { }
+			}
+		}
+	}
+
+	static void Focus(IntPtr h, int pid) {
+		CheckWindow(h, pid);
 		if (Native.IsIconic(h)) Native.ShowWindow(h, 9);
-		Send(new List<Native.INPUT> { Mouse(0x0001, 0, 0, 0) });
+		CheckWindow(h, pid);
 		if (Native.SetForegroundWindow(h) && Root(Native.GetForegroundWindow()) == h) return;
 		uint dummy;
 		uint front = Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out dummy);
 		uint me = Native.GetCurrentThreadId();
 		bool attached = front != 0 && front != me && Native.AttachThreadInput(me, front, true);
 		try {
+			CheckWindow(h, pid);
 			Native.BringWindowToTop(h);
 			Native.SetForegroundWindow(h);
 		} finally {
@@ -1162,7 +1464,7 @@ static class Helper {
 	}
 
 	/** Writes a picture no larger than asked for, as JPEG: a model is sent every picture again with every turn. */
-	static string Shrink(Bitmap b, string dir, double edge, double area, out int w, out int h) {
+	static string Shrink(Bitmap b, string dir, double edge, double area, bool png, bool sample, out int w, out int h) {
 		double W = b.Width, H = b.Height;
 		double scale = Math.Min(1, Math.Min(edge / Math.Max(W, H), Math.Sqrt(area / (W * H))));
 		w = Math.Max(1, (int)Math.Round(W * scale));
@@ -1172,6 +1474,21 @@ static class Helper {
 			using (Graphics g = Graphics.FromImage(small)) {
 				g.InterpolationMode = InterpolationMode.HighQualityBicubic;
 				g.DrawImage(b, 0, 0, w, h);
+			}
+			if (sample) {
+				file = Path.ChangeExtension(file, ".rgb");
+				using (BinaryWriter writer = new BinaryWriter(File.Create(file))) {
+					for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+						Color c = small.GetPixel(x, y);
+						writer.Write(c.R); writer.Write(c.G); writer.Write(c.B);
+					}
+				}
+				return file;
+			}
+			if (png) {
+				file = Path.ChangeExtension(file, ".png");
+				small.Save(file, ImageFormat.Png);
+				return file;
 			}
 			ImageCodecInfo jpeg = null;
 			foreach (ImageCodecInfo c in ImageCodecInfo.GetImageEncoders()) if (c.FormatID == ImageFormat.Jpeg.Guid) jpeg = c;
@@ -1362,21 +1679,22 @@ static class Helper {
 
 		case "activate": {
 			int pid = Running(p);
-			IntPtr h = WinOf(p);
-			bool asked = h != IntPtr.Zero;
+			IntPtr asked = WinOf(p);
+			if (p.ContainsKey("ref")) CheckWindow(asked, pid);
+			IntPtr h = asked;
 			if (h == IntPtr.Zero) {
 				foreach (IntPtr w in WindowsOf(pid)) { if (!Native.IsIconic(w)) { h = w; break; } }
 				if (h == IntPtr.Zero) { List<IntPtr> all = WindowsOf(pid); if (all.Count > 0) h = all[0]; }
 			}
-			bool was = FrontPid() == pid;
+			bool was = InFront(pid, asked);
 			if (h == IntPtr.Zero) { r["front"] = was; return r; }
 			if (!selfElevated && Elevated(pid)) throw new Fail("elevated", "");
-			if (!was || asked || Native.IsIconic(h)) Focus(h);
+			if (!was || Native.IsIconic(h)) Focus(h, pid);
 			for (int i = 0; i < 30; i++) {
-				if (FrontPid() == pid) {
+				if (InFront(pid, asked)) {
 					// An app that has just come forward drops the keys and clicks of its first moment.
 					if (!was) Thread.Sleep(200);
-					r["front"] = true;
+					r["front"] = InFront(pid, asked);
 					return r;
 				}
 				Thread.Sleep(50);
@@ -1512,84 +1830,36 @@ static class Helper {
 		}
 
 		case "at": {
-			double x = Num(p, "x"), y = Num(p, "y");
+			Native.POINT pt = Pixel(p);
 			try {
-				AutomationElement el = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+				AutomationElement el = AutomationElement.FromPoint(new System.Windows.Point(pt.X, pt.Y));
 				AutomationElement.AutomationElementInformation c = el.Current;
 				r["pid"] = c.ProcessId;
 				r["name"] = NameOf(c.ProcessId);
 				r["role"] = RoleName(c.ControlType);
 				if (!string.IsNullOrEmpty(c.Name)) r["title"] = c.Name;
 			} catch (Exception) { }
-			Native.POINT pt = new Native.POINT();
-			pt.X = (int)Math.Round(x); pt.Y = (int)Math.Round(y);
 			int owner = OwnerOf(Root(Native.WindowFromPoint(pt)));
 			if (owner != 0) { r["wpid"] = owner; r["wname"] = NameOf(owner); }
 			return r;
 		}
 
-		case "click": {
-			double x = Num(p, "x"), y = Num(p, "y");
-			int pid = Int(p, "pid", 0);
-			bool right = Str(p, "button") == "right";
-			int count = Math.Max(1, Math.Min(3, Int(p, "count", 1)));
-			Under(pid, x, y);
-			MoveTo(x, y);
-			Thread.Sleep(30);
-			Under(pid, x, y);
-			for (int i = 0; i < count; i++) {
-				Send(new List<Native.INPUT> { Mouse(right ? 0x0008u : 0x0002u, 0, 0, 0) });
-				Thread.Sleep(20);
-				Send(new List<Native.INPUT> { Mouse(right ? 0x0010u : 0x0004u, 0, 0, 0) });
-				Thread.Sleep(40);
-			}
-			return r;
-		}
-
-		case "drag": {
-			double x = Num(p, "x"), y = Num(p, "y"), x2 = Num(p, "x2"), y2 = Num(p, "y2");
-			int pid = Int(p, "pid", 0);
-			Under(pid, x, y);
-			Under(pid, x2, y2);
-			MoveTo(x, y);
-			Thread.Sleep(30);
-			Under(pid, x, y);
-			Send(new List<Native.INPUT> { Mouse(0x0002, 0, 0, 0) });
-			try {
-				Thread.Sleep(80);
-				// In steps: an app only takes a drag for one when the pointer travels.
-				for (int i = 1; i <= 12; i++) {
-					MoveTo(x + (x2 - x) * i / 12, y + (y2 - y) * i / 12);
-					Thread.Sleep(15);
-				}
-				Thread.Sleep(60);
-				Under(pid, x2, y2);
-				Send(new List<Native.INPUT> { Mouse(0x0004, 0, 0, 0) });
-			} catch (Exception) {
-				ushort esc = (ushort)Native.MapVirtualKey(0x1B, 0);
-				Send(new List<Native.INPUT> { Key(0x1B, esc, 0), Key(0x1B, esc, KEYUP), Mouse(0x0004, 0, 0, 0) });
-				throw;
-			}
-			return r;
-		}
-
-		case "scroll": {
-			double x = Num(p, "x"), y = Num(p, "y");
-			int pid = Int(p, "pid", 0), dx = Int(p, "dx", 0), dy = Int(p, "dy", 0);
-			Under(pid, x, y);
-			MoveTo(x, y);
-			Thread.Sleep(30);
-			uint lines = 3;
-			Native.SystemParametersInfo(0x68, 0, ref lines, 0);
-			if (lines == 0 || lines > 100) lines = 3;
-			// A turn of the wheel is 120 and scrolls `lines` lines; up and right are positive.
-			int vertical = (int)Math.Round(dy * 120.0 / lines), horizontal = (int)Math.Round(-dx * 120.0 / lines);
-			while (vertical != 0 || horizontal != 0) {
-				int v = Math.Max(-120, Math.Min(120, vertical)), h = Math.Max(-120, Math.Min(120, horizontal));
-				if (v != 0) Send(new List<Native.INPUT> { Mouse(0x0800, 0, 0, v) });
-				if (h != 0) Send(new List<Native.INPUT> { Mouse(0x01000, 0, 0, h) });
-				vertical -= v; horizontal -= h;
-				Thread.Sleep(15);
+		case "input": case "validate": {
+			object events;
+			if (!p.TryGetValue("events", out events) || !(events is IList)) throw new Fail("failed", "the input sequence is missing");
+			int pid = Running(p);
+			using (Playback input = new Playback(pid)) {
+				input.Validate((IList)events);
+				if (cmd == "validate") return r;
+				IntPtr window = WinOf(p);
+				if (p.ContainsKey("ref") && !InFront(pid, window)) throw new Fail("moved", "");
+				List<object> frames = new List<object>();
+				input.Play((IList)events, delegate() {
+					if (window == IntPtr.Zero || !InFront(pid, window)) throw new Fail("moved", "");
+					frames.Add(Handle("shot", p));
+					if (!InFront(pid, window)) throw new Fail("moved", "");
+				});
+				r["frames"] = frames;
 			}
 			return r;
 		}
@@ -1597,32 +1867,7 @@ static class Helper {
 		case "type": {
 			string text = Str(p, "text");
 			if (text == null) throw new Fail("failed", "text is missing");
-			TypeText(text, Int(p, "pid", 0));
-			return r;
-		}
-
-		case "key": {
-			string key = (Str(p, "key") ?? "").ToLowerInvariant();
-			if (key.Length == 0) throw new Fail("failed", "key is missing");
-			int pid = Int(p, "pid", 0);
-			List<string> mods = new List<string>();
-			object raw;
-			if (p.TryGetValue("mods", out raw) && raw is IEnumerable && !(raw is string)) foreach (object m in (IEnumerable)raw) mods.Add(Convert.ToString(m, CultureInfo.InvariantCulture));
-			ushort vk;
-			if (!named.TryGetValue(key, out vk)) {
-				if (key.Length != 1) throw new Fail("unknown_key", "there is no key \"" + key + "\" on this keyboard");
-				// Which key makes the character on the keyboard layout of the app in front: on a German one "z" is where an American one has "y".
-				uint dummy;
-				IntPtr layout = Native.GetKeyboardLayout(Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out dummy));
-				short scan = Native.VkKeyScanEx(key[0], layout);
-				if (scan == -1) throw new Fail("unknown_key", "there is no key \"" + key + "\" on this keyboard");
-				vk = (ushort)(scan & 0xFF);
-				int shift = (scan >> 8) & 0xFF;
-				if ((shift & 1) != 0 && !mods.Contains("shift")) mods.Add("shift");
-				if ((shift & 2) != 0 && !mods.Contains("ctrl")) mods.Add("ctrl");
-				if ((shift & 4) != 0 && !mods.Contains("alt")) mods.Add("alt");
-			}
-			Press(vk, mods, pid);
+			using (Playback input = new Playback(Running(p))) input.TypeText(text, Int(p, "delayMs", 0));
 			return r;
 		}
 
@@ -1633,8 +1878,10 @@ static class Helper {
 			Native.RECT shown;
 			Bitmap picture = null;
 			try {
-				IntPtr h = WinOf(p);
-				if (h != IntPtr.Zero) {
+				if (p.ContainsKey("ref") || p.ContainsKey("pid")) {
+					int pid = Running(p);
+					IntPtr h = WinOf(p);
+					CheckWindow(h, pid);
 					if (Native.IsIconic(h)) throw new Fail("minimized", "");
 					Native.RECT outer, f = Frame(h);
 					Native.GetWindowRect(h, out outer);
@@ -1654,10 +1901,12 @@ static class Helper {
 					}
 					if (picture == null) {
 						// A part of the screen shows the app only while the app is in front: pine brings it there and asks again.
-						if (FrontPid() != OwnerOf(h)) throw new Fail("behind", "this window is behind another app");
+						if (!InFront(pid, h)) throw new Fail("behind", "this window is behind another app");
 						shown = Clip(f);
 						picture = FromScreen(shown);
+						if (!InFront(pid, h)) throw new Fail("moved", "");
 					}
+					CheckWindow(h, pid);
 					r["wx"] = f.Left; r["wy"] = f.Top;
 				} else {
 					List<System.Windows.Forms.Screen> all = Screens();
@@ -1668,8 +1917,22 @@ static class Helper {
 					picture = FromScreen(shown);
 					r["display"] = n; r["displays"] = all.Count;
 				}
+				Native.POINT cursor;
+				if (Native.GetCursorPos(out cursor)) { r["cursorX"] = cursor.X; r["cursorY"] = cursor.Y; }
 				int w, hgt;
-				r["file"] = Shrink(picture, dir, edge, area, out w, out hgt);
+				if (p.ContainsKey("crop")) {
+					Dictionary<string, object> c = (Dictionary<string, object>)p["crop"];
+					double W = picture.Width, H = picture.Height;
+					int x = (int)Math.Floor(Num(c, "x") * W), y = (int)Math.Floor(Num(c, "y") * H);
+					int right = (int)Math.Min(W, Math.Ceiling((Num(c, "x") + Num(c, "w")) * W));
+					int bottom = (int)Math.Min(H, Math.Ceiling((Num(c, "y") + Num(c, "h")) * H));
+					Bitmap part = picture.Clone(Rectangle.FromLTRB(x, y, right, bottom), picture.PixelFormat);
+					picture.Dispose();
+					picture = part;
+					r["crop"] = new Dictionary<string, double> { { "x", x / W }, { "y", y / H }, { "w", part.Width / W }, { "h", part.Height / H } };
+				}
+				if (p.ContainsKey("sample") && !InFront(Running(p), WinOf(p))) throw new Fail("moved", "");
+				r["file"] = Shrink(picture, dir, edge, area, p.ContainsKey("crop"), p.ContainsKey("sample"), out w, out hgt);
 				r["width"] = w; r["height"] = hgt;
 				r["x"] = shown.Left; r["y"] = shown.Top; r["w"] = shown.Right - shown.Left; r["h"] = shown.Bottom - shown.Top;
 				return r;

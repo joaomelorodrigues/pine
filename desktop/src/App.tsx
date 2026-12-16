@@ -21,6 +21,7 @@ import { CodePanel } from "./CodePanel.tsx";
 import { COMMANDS } from "./commands.ts";
 import { TabMenu, type TabMenuAction } from "@/components/tab-menu";
 import { Conversation, ConversationSkeleton } from "./Conversation.tsx";
+import { GuestConversation } from "./GuestConversation.tsx";
 import { Events } from "./Events.tsx";
 import { type Beside, PANE, paneOf, ROOM, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
 import * as dock from "./dock.ts";
@@ -2063,6 +2064,12 @@ function ShareTargetHost() {
 }
 
 export function App() {
+	const guestShare = bridge.initialState?.guestShare;
+	if (guestShare) return <GuestConversation initial={guestShare} />;
+	return <OwnerApp />;
+}
+
+function OwnerApp() {
 	const s = useModel(store);
 	const [help, setHelp] = useState(false);
 	useEffect(() => void s.boot(), [s]);

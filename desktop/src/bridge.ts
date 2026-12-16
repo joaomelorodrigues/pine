@@ -96,8 +96,74 @@ import type { ShareSupport } from "../electron/share.ts";
 import type { WindowAppearance, WindowAppearanceSupport } from "../electron/window-appearance.ts";
 import type { ChromeLayout, EnvSidebar, WindowDraft, WindowLayout, WindowTabRef } from "../electron/window-layout.ts";
 
+export interface GuestShareEntry {
+	kind: "thinking" | "text" | "tool";
+	text?: string;
+	tool?: string;
+	subject?: string;
+	ok?: boolean;
+	ms?: number;
+	result?: string;
+	images?: string[];
+}
+
+export interface GuestShareTurn {
+	taskId: number;
+	prompt: string;
+	at: number;
+	status: "queued" | "running" | "done" | "failed" | "cancelled";
+	images: string[];
+	entries: GuestShareEntry[];
+	answer?: string;
+	error?: string;
+}
+
+export interface GuestShareStreamEvent {
+	seq?: number;
+	ts: number;
+	kind: "started" | "delta" | "thinking" | "tool" | "tool_done" | "message" | "done" | "failed" | "cancelled";
+	taskId: number;
+	prompt?: string;
+	text?: string;
+	tool?: string;
+	subject?: string;
+	call?: string;
+	ok?: boolean;
+	ms?: number;
+	result?: string;
+	images?: string[];
+	error?: string;
+}
+
+export interface GuestShareSnapshot {
+	shareId: string;
+	title: string;
+	hostName: string;
+	agent: { id: string };
+	session: string;
+	model?: string;
+	folder?: string;
+	branch?: string;
+	running: boolean;
+	turns: GuestShareTurn[];
+}
+
+export type GuestShareState =
+	| { status: "connecting"; phase: "opening" | "reconnecting"; hostName?: string; snapshot?: GuestShareSnapshot; detail?: string }
+	| { status: "live"; snapshot: GuestShareSnapshot }
+	| { status: "offline"; hostName?: string; snapshot?: GuestShareSnapshot; detail?: string }
+	| { status: "invalid"; message: string }
+	| { status: "revoked"; message: string };
+
+export type GuestShareUpdate =
+	| { kind: "state"; state: GuestShareState }
+	| { kind: "event"; event: GuestShareStreamEvent }
+	| { kind: "meta"; title?: string; agent?: string; session?: string };
+
 /** What the bridge's `state()` answers when the page starts. */
 export interface AppState {
+	/** Present only when opened via a read-only conversation share link (`#share=` / `?shared=`). */
+	guestShare?: GuestShareState;
 	state: ServiceState;
 	/** Whether the event stream is up. */
 	connected?: boolean;
@@ -268,6 +334,8 @@ export function orderShareAgents<T extends { id: string }>(agents: readonly T[],
 export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls>> & {
 	state: () => Promise<AppState>;
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
+	/** Read-only shared conversation updates (web client share links only). */
+	onGuestShare?: (fn: (update: GuestShareUpdate) => void) => () => void;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
 	localDaemons?: Bridge["localDaemons"];
 	/** WSL on Windows: its distributions, and the pine the app carries brought into one. The desktop app's only. */
