@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, SquareDashedIcon, StarIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, CircleCheckIcon, EllipsisIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, SquareDashedIcon, StarIcon } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { cn } from "cn";
@@ -385,8 +385,8 @@ function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder
 }
 
 /**
- * Built-in Archive zone: hidden at rest when empty, revealed in soft red ("Drop here to archive") during drags of
- * unarchived conversations. Once populated, sits as a calm subdued gray collapsible well with a red X icon; its
+ * Built-in Archive zone: hidden at rest when empty, revealed in soft green ("Drop here to archive") during drags of
+ * unarchived conversations. Once populated, sits as a calm subdued gray collapsible well with a green check icon; its
  * conversations are hidden from the main list and auto-cleaned after `cleanup.archiveDays` (default 7 days).
  */
 function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorder: ZoneReorderItem }) {
@@ -406,7 +406,7 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 				{...drop}
 				className="flex items-center justify-center gap-1.5 rounded-lg px-3 py-2.5 text-xs font-medium transition-colors"
 			>
-				<XIcon className="size-3.5! shrink-0" />
+				<CircleCheckIcon className="size-3.5! shrink-0" />
 				<span>Drop here to archive</span>
 			</div>
 		);
@@ -442,7 +442,7 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 					!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
 				)}
 			>
-				<span data-slot="row-slot" className={ROW_SLOT}><XIcon data-slot="archive-icon" className="size-3.5!" /></span>
+				<span data-slot="row-slot" className={ROW_SLOT}><CircleCheckIcon data-slot="archive-icon" className="size-3.5!" /></span>
 				<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
 					<span data-slot="archive-label" className="truncate">Archive</span>
 					{!searching && !empty && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}

@@ -46,7 +46,7 @@ Core facts:
 | [Cleanup and storage](references/cleanup.md) | Retention rules, disk usage, workspace tidying, idle worktrees |
 | [Agent Client Protocol](references/acp.md) | Vendor agent CLIs (Antigravity, Gemini CLI, Claude Code, Codex, OpenCode) as models |
 | [MCP servers, web search and the browser](references/mcp.md) | Adding MCP servers; web search, page fetch, bundled browser, your own Chrome/Brave/Edge |
-| [Operating apps on the computer](references/computer.md) | Reading windows, clicking, typing on macOS, Windows, and Linux X11 |
+| [Operating apps on the computer](references/computer.md) | Window controls, screenshots, mouse and keyboard input, gestures and Blender examples on macOS, Windows and Linux X11 |
 
 ### Reacting to the world
 
@@ -113,7 +113,7 @@ Available in owner conversations (sub-agents omit setup, delegation, and convers
 | `cleanup`, `release_files` | Change retention/protection rules or run cleanup now; mark workspace files safe to tidy (deletes nothing) | [cleanup.md](references/cleanup.md) |
 | `question`, `todo` | Ask the owner a 2–6 option question; maintain a visible step list sent whole each update | [setup.md](references/setup.md) |
 | `models`, `manual`, `find_tools` | List models, search/read pine docs, inspect full tool schemas | [agents.md](references/agents.md) |
-| `mcp__computer__` | Operate desktop apps (owner turns, unsandboxed agents only) | [computer.md](references/computer.md) |
+| `mcp__computer__` | Operate desktop apps with `computer` (owner turns, unsandboxed agents only). Use `app_snapshot` for controls, `app_screenshot` for coordinates and `app_input` for combined gestures | [computer.md](references/computer.md) |
 | `/goal`, `/swarm` | Owner-only slash commands: loop until judged met, or lead sub-agents on a board | [agents.md](references/agents.md) |
 
 ### Main-agent-only tools

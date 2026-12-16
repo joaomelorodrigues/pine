@@ -55,6 +55,7 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 		onEvents: on("events"),
 		onConnection: on("connection"),
 		onFocus: on("focus"),
+		onGuestShare: on("guestShare"),
 		onMenu: never,
 		onInitLine: never,
 		onVoice: never,

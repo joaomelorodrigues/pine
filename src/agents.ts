@@ -53,10 +53,11 @@ import { asksAtEnd, type Board, type BoardItem, type Boards, verdictOf } from ".
 import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
 import { fetchToFile, hostMatches, localTarget, normalizeHost } from "./net.ts";
 import { matchPermission, type PermissionRule, type PersistOffer, samePermissionRule, suggestBashTarget } from "./permissions.ts";
-import { APP_LOOK, appTarget, computerSession } from "./computer.ts";
+import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.ts";
 import { sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
 import { type HandedFile, handedText, placeFiles } from "./handover.ts";
 import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
+import type { ShareManager } from "./shares.ts";
 import { PeerError } from "./peer-protocol.ts";
 import { webOptions as searchOptions } from "./search.ts";
 import type { SourceHost } from "./sources.ts";
@@ -435,7 +436,7 @@ export interface CleanPlan {
 export interface Storage {
 	total: number;
 	/** What is pine's own: its database, its log, what it keeps of tool pictures, of folders for undo, of files its sources received, and peer metadata/direct chats. */
-	pine: { database: number; log: number; media: number; snapshots: number; sources: number; peers: number };
+	pine: { database: number; log: number; media: number; snapshots: number; sources: number; peers: number; shares: number };
 	agents: Array<{
 		id: string;
 		/** What was said in its conversations, and the copies kept of reset ones. */
@@ -785,6 +786,7 @@ export class AgentManager {
 	schedules?: Scheduler;
 	/** Set by the daemon once PeerManager exists. */
 	peers?: PeerManager;
+	shares?: ShareManager;
 	/** Outgoing files collected via `give_files` during an incoming peer delegate task, keyed by task id. */
 	private peerOutgoingFiles = new Map<number, HandedFile[]>();
 	private modelRuntime!: ModelRuntime;
@@ -4620,6 +4622,7 @@ export class AgentManager {
 			}
 			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss"])) removed = true;
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
+			this.shares?.removeSession(agentId, key);
 		}
 		// Revoke reference grants pointing to the removed conversation so a later session with the same key never inherits access.
 		const removedKeys = new Set(keys);
@@ -4772,6 +4775,7 @@ export class AgentManager {
 		this.sources?.agentsChanged();
 		this.schedules?.agentsChanged();
 		this.peers?.notifyLocalAgentsChanged();
+		this.shares?.eraseAgent(agentId);
 		await this.refreshSessions();
 		this.log.info(`removed the agent ${agentId}${gone.routes.length ? `, with the route${gone.routes.length === 1 ? "" : "s"} ${gone.routes.join(", ")}` : ""}${gone.kept ? `; the agent's folder is kept at ${gone.kept}` : ", with the agent's folder"}`);
 		return { unsubscribed: [...new Set(unsubscribed)], ...gone };
@@ -4832,6 +4836,7 @@ export class AgentManager {
 		}
 		await this.sources?.attach(to);
 		this.schedules?.agentRenamed();
+		this.shares?.renameAgent(from, to);
 		this.peers?.notifyLocalAgentsChanged();
 		await this.refreshSessions();
 		if (done.problem) this.log.error(`after renaming the agent ${from} to ${to} the configuration does not load: ${done.problem}`);
@@ -4872,6 +4877,7 @@ export class AgentManager {
 				if (clash && !this.nameOf(agentId, slug)) throw new Error(`${agentId} already has a conversation called ${slug}`);
 			}
 			this.nameSession(agentId, "main", name);
+			this.shares?.renameSession(agentId, "main", "main");
 			this.conversationChanged("rename", agentId, "main", "main");
 			return { session: "main", name };
 		}
@@ -4879,6 +4885,7 @@ export class AgentManager {
 		const named = () => (this.nameSession(agentId, b, name), { session: b, ...(this.nameOf(agentId, b) ? { name } : {}) });
 		if (a === b) {
 			const done = named();
+			this.shares?.renameSession(agentId, from, b);
 			this.conversationChanged("rename", agentId, from, b);
 			return done;
 		}
@@ -4967,6 +4974,7 @@ export class AgentManager {
 		if (ephMode) this.sessionEphemeralMode.set(`${agentId}:${b}`, ephMode);
 		this.goals.rename(agentId, a, b);
 		this.swarms.rename(agentId, a, b);
+		this.shares?.renameSession(agentId, a, b);
 		const verdict = this.kv.get<Verdict>(`verdict:${agentId}`);
 		if (verdict?.released) {
 			let dirty = false;
@@ -5595,7 +5603,7 @@ export class AgentManager {
 		const data = this.cfg.dataDir;
 		const of = async (p: string) => (await sizeOf(p)).bytes;
 		const database = (await Promise.all(["pine.db", "pine.db-wal", "pine.db-shm"].map((f) => of(path.join(data, f))))).reduce((a, b) => a + b, 0);
-		const pine = { database, log: await of(path.join(data, "pine.log")), media: await of(path.join(data, "media")), snapshots: await of(path.join(data, "snapshots")), sources: await of(path.join(data, "sources")), peers: await of(path.join(data, "peers")) };
+		const pine = { database, log: await of(path.join(data, "pine.log")), media: await of(path.join(data, "media")), snapshots: await of(path.join(data, "snapshots")), sources: await of(path.join(data, "sources")), peers: await of(path.join(data, "peers")), shares: await of(path.join(data, "shares")) };
 		const agents: Storage["agents"] = [];
 		for (const agent of Object.values(this.cfg.agents)) {
 			const home = path.join(this.cfg.home, "sandbox", agent.id);
@@ -9350,7 +9358,17 @@ export class AgentManager {
 					permTarget = suffix;
 					persistOffer = { action: `mcp:${server}`, target: "*", label: `all ${server} tools` };
 				}
-				const ruleEffect = matchPermission(allRules, permAction, permTarget);
+				let ruleEffect = matchPermission(allRules, permAction, permTarget);
+				let innerApproval = false;
+				if (mode !== "bypass" && appTool && appServer) {
+					// Combining input must not evade a rule on the individual tools.
+					for (const part of appInputTools(appTool, input)) {
+						const effect = matchPermission(allRules, permAction, part);
+						if (effect === "deny") { permTarget = part; ruleEffect = effect; break; }
+						if (effect === "ask" && ruleEffect !== "deny") ruleEffect = effect;
+						if (effect !== "allow" && matchesToolPattern(agent.approve, appServer.prefix + part, subject)) innerApproval = true;
+					}
+				}
 				if (mode !== "bypass" && ruleEffect === "deny") {
 					return { block: true, reason: `not allowed by permission rules (${permAction}: ${truncate(permTarget, 120)}). Do not retry; tell your owner.` };
 				}
@@ -9362,8 +9380,8 @@ export class AgentManager {
 				let remember: string | undefined = critical ? `what ${action.note ?? "is critical"}` : server ? `all ${server} tools` : tool;
 				let persist: PersistOffer | undefined = persistOffer;
 				if (mode === "bypass") why = undefined;
-				else if (ruleEffect === "allow") why = undefined;
-				else if (matchesToolPattern(agent.approve, tool, subject) || serverRule === "always") {
+				else if (ruleEffect === "allow" && !innerApproval) why = undefined;
+				else if (innerApproval || matchesToolPattern(agent.approve, tool, subject) || serverRule === "always") {
 					why = "this action always needs your approval";
 					remember = undefined;
 					persist = undefined;

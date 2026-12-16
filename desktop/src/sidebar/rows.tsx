@@ -1,5 +1,5 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
-import { EllipsisIcon, GitBranchIcon, type LucideIcon, MessageSquareIcon, StarIcon, TimerIcon } from "lucide-react";
+import { EllipsisIcon, GitBranchIcon, Link2Icon, type LucideIcon, MessageSquareIcon, StarIcon, TimerIcon } from "lucide-react";
 import { type ComponentProps, createContext, type CSSProperties, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
@@ -140,14 +140,16 @@ function shownOrder(row: Element): string[] {
 function zoneEntries(currentZoneId?: string, allPinned = false, allArchived = false): MenuEntry[] {
 	const others = store.zones.filter((z) => z.id !== currentZoneId);
 	const current = currentZoneId ? store.zones.find((z) => z.id === currentZoneId) : undefined;
-	const targets: MenuEntry[] = [
-		...(!allPinned ? [{ id: "zone:pin", label: "Pinned" }] : []),
-		...others.map((z) => ({ id: `zone:in:${z.id}`, label: z.name })),
-		...(!allArchived ? [{ id: "zone:archive", label: "Archive", danger: true }] : []),
+	const custom: MenuEntry[] = others.map((z) => ({ id: `zone:in:${z.id}`, label: z.name }));
+	const builtin: MenuEntry[] = [
+		...(!allPinned ? [{ id: "zone:pin", label: "Pinned", warn: true }] : []),
+		...(!allArchived ? [{ id: "zone:archive", label: "Archive", positive: true }] : []),
 	];
 	return [
-		...targets,
-		...(targets.length ? [{ id: "sep-zones", label: "", separator: true }] : []),
+		...custom,
+		...(custom.length && builtin.length ? [{ id: "sep-builtin-zones", label: "", separator: true }] : []),
+		...builtin,
+		...(custom.length || builtin.length ? [{ id: "sep-zones", label: "", separator: true }] : []),
 		{ id: "zone:new", label: "New Zone…" },
 		...(current ? [{ id: "zone:out", label: `Out of ${current.name}` }] : []),
 		...(allArchived ? [{ id: "zone:unarchive", label: "Out of Archive" }] : []),
@@ -208,13 +210,14 @@ export function selectionItems(loaded?: LoadedWorktree[] | null): MenuEntry[] {
 		{ id: "branch", label: "Branch", enabled: false },
 		...worktreeEntry,
 		...(shareable.length ? [{ id: "reference-here", label: `Reference ${shareable.length} Here` }] : []),
-		{ id: "pin", label: allPinned ? `Unpin ${n} Conversations` : `Pin ${n} Conversations` },
 		{ id: "rename", label: "Rename…", enabled: false },
 		{ id: "zone", label: `Move ${n} to Zone`, items: zoneEntries(sameZone, allPinned, allArchived) },
 		// Handed to another agent: every agent but the one all of them are with.
 		otherAgents(agent).length && entries.some((e) => !e.c.session.endsWith("~u")) ? { id: "to-agent", label: `Move ${n} to Agent`, items: otherAgents(agent) } : { id: "to-agent", label: `Move ${n} to Agent`, enabled: false },
 		{ id: "clear", label: "Clear Selection" },
 		{ id: "sep", label: "", separator: true },
+		{ id: "pin", label: allPinned ? `Unpin ${n} Conversations` : `Pin ${n} Conversations`, warn: !allPinned },
+		{ id: "archive", label: allArchived ? `Unarchive ${n} Conversations` : `Archive ${n} Conversations`, positive: !allArchived },
 		{ id: "remove", label: `Remove ${n} Conversations…`, danger: true },
 	];
 }
@@ -242,6 +245,12 @@ export async function selectionPicked(picked: string | undefined | null, loaded?
 	}
 	if (picked?.startsWith("agent:")) await s.moveToAgent(s.selectedEntries().map((e) => ({ agent: e.agent, session: e.c.session })), picked.slice("agent:".length));
 	if (picked === "clear") s.clearSelection();
+	if (picked === "archive") {
+		const entries = s.selectedEntries();
+		const allArchived = entries.length > 0 && entries.every((e) => s.isArchived(e.agent, e.c.session));
+		await s.archiveMany(entries.map((e) => ({ agent: e.agent, session: e.c.session })), !allArchived);
+		s.clearSelection();
+	}
 	if (picked === "remove") await s.removeSelected();
 }
 
@@ -266,10 +275,11 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		return [
 			{ id: "open", label: "Open" },
 			{ id: "sep-manage", label: "", separator: true },
-			{ id: "pin", label: c.pinned ? "Unpin" : "Pin" },
 			{ id: "zone", label: "Move to Zone", items: zoneEntries(zoneId, c.pinned, archived) },
 			...(store.selectable(c.session) ? [{ id: "select", label: "Select" }] : []),
 			{ id: "sep", label: "", separator: true },
+			{ id: "pin", label: c.pinned ? "Unpin" : "Pin", warn: !c.pinned },
+			{ id: "archive", label: archived ? "Unarchive" : "Archive", positive: !archived },
 			{ id: "remove", label: "Remove…", danger: true },
 		];
 	}
@@ -277,6 +287,8 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 	const branch = c.worktree?.branch ?? (c.folder ? store.folderGit(c.folder)?.branch : undefined);
 	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
 	const shareable = Boolean(agent && !isUntrustedSession(c.session));
+	const canLinkShare = Boolean(shareable && !isEphemeral(c));
+	const isShared = Boolean(agent && store.isShared(agent, c.session));
 	const activeChat = store.active?.kind === "chat" ? store.active : undefined;
 	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
 	const canShare = Boolean(agent && c.tasks && canShareText());
@@ -292,15 +304,17 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		...(dir ? [{ id: "copy-path", label: "Copy Path" }] : []),
 		...(shareable ? [{ id: "copy-reference", label: "Copy Reference" }] : []),
 		...(canRefHere ? [{ id: "reference-here", label: "Reference Here" }] : []),
+		...(canLinkShare && isShared ? [{ id: "manage-sharing", label: "Manage Sharing…" }, { id: "copy-share-link", label: "Copy New Share Link" }] : canLinkShare ? [{ id: "copy-share-link", label: "Copy Share Link" }] : []),
 		...(canShare ? [{ id: "share", label: "Share…" }] : []),
 		...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
 		...(hasCopySection ? [{ id: "sep-manage", label: "", separator: true }] : []),
-		{ id: "pin", label: c.pinned ? "Unpin" : "Pin" },
 		{ id: "rename", label: "Rename…" },
 		...(agent ? [{ id: "zone", label: "Move to Zone", items: zoneEntries(zoneId, c.pinned, archived) }] : []),
 		...(agent && !c.session.endsWith("~u") && otherAgents(agent).length ? [{ id: "to-agent", label: "Move to Agent", items: otherAgents(agent) }] : []),
 		...(store.selectable(c.session) ? [{ id: "select", label: "Select" }] : []),
 		{ id: "sep", label: "", separator: true },
+		{ id: "pin", label: c.pinned ? "Unpin" : "Pin", warn: !c.pinned },
+		...(agent ? [{ id: "archive", label: archived ? "Unarchive" : "Archive", positive: !archived }] : []),
 		{ id: "remove", label: "Remove…", danger: true },
 	];
 }
@@ -316,6 +330,8 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	if (picked === "copy-path" && dir) await s.copyText(dir, "Copied the path.");
 	if (picked === "copy-reference") await s.copyReference(agent, c.session);
 	if (picked === "reference-here") s.referenceHere([{ agent, session: c.session }]);
+	if (picked === "copy-share-link") await s.createAndCopyShareLink(agent, c.session);
+	if (picked === "manage-sharing") await s.openShareManager(agent, c.session);
 	if (picked === "share") await shareConversation(agent, c.session, false);
 	if (picked === "reveal" && dir) void bridge.reveal(dir);
 	if (picked?.startsWith("zone:")) await zonePicked([{ agent, session: c.session }], picked);
@@ -335,6 +351,7 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 		const to = await s.pick({ title: `Rename ${s.titleOf(agent, c.session)}`, items: [], free: true, placeholder: "New name" });
 		if (to?.trim()) await s.rename(agent, c.session, to.trim());
 	}
+	if (picked === "archive") await s.archiveMany([{ agent, session: c.session }], !s.isArchived(agent, c.session));
 	if (picked === "remove") {
 		const sure = await s.pick({ title: `Remove the conversation ${s.titleOf(agent, c.session)} with ${agent}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });
 		if (sure === "yes") await s.removeConversation(agent, c.session);
@@ -513,6 +530,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
 	const showGit = hasGitCounts(git);
+	const shareSummary = s.shareOf(agent, c.session);
 	const gitSummary = git ? gitTitle(git, "worktree") : "";
 	const pad = elapsed
 		? elapsed.length > 5
@@ -589,6 +607,13 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 					{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
 					<span className="@container/details flex min-w-0 flex-1 items-center gap-2">
 						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", mutedRow && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
+						{shareSummary ? (
+							<Link2Icon
+								data-slot="row-shared"
+								aria-label={shareSummary.onlineCount > 0 ? "Shared conversation (live viewer connected)" : "Shared conversation"}
+								className={cn("size-3! shrink-0", shareSummary.onlineCount > 0 ? "text-add" : iconTone)}
+							/>
+						) : null}
 						{ephemeral ? (
 							<HoverTooltip onOpenChange={(open) => open && s.loadEphemeralOrigin(agent, c.session)}>
 								<TooltipTrigger

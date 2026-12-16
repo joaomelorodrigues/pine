@@ -189,14 +189,14 @@ You answer with your next normal message (which settles all open questions in th
 Zones organize conversations across agents into collapsible wells at the top of the sidebar. Pine ships with two built-in zones and supports custom zones:
 
 - **Pinned** (`pinned`): hidden at rest when empty, revealed as a drop target during drags. Pinned conversations never expire from inactivity. By default they stay in the main list too; enable **Only Show Here** in its menu to hide them below.
-- **Archive** (`archive`): hidden at rest when empty, revealed in soft red as **Drop here to archive** during drags. Populated Archive appears as a subdued gray well with a red X icon; its conversations stay hidden from the main list and are deleted automatically after `cleanup.archiveDays` (default `7`; `0` keeps them forever, configurable globally or per agent in **Settings > Storage > Cleanup rules**).
+- **Archive** (`archive`): hidden at rest when empty, revealed in soft green as **Drop here to archive** during drags. Populated Archive appears as a subdued gray well with a green check icon; its conversations stay hidden from the main list and are deleted automatically after `cleanup.archiveDays` (default `7`; `0` keeps them forever, configurable globally or per agent in **Settings > Storage > Cleanup rules**).
 - **Custom zones**: hidden at rest when empty, revealed as drop targets during drags. Cross-agent, mutually exclusive with Pinned and Archive, and never expire from inactivity while in a zone. Default to **Only Show Here** (configurable per zone), support optional section colors, and can be renamed inline on double-click or from their menu. **Removing a zone leaves its conversations intact.**
 
 Zones default to a flat, flush list (Group by None, Layout Flush) and adhere to sidebar search. Open any zone's `⋯` menu (or right-click its header) for per-zone **Group by**, **Sort by**, **Show**, **Layout**, and **Global defaults** (checking **Global defaults** greys out those four options and mirrors the sidebar's global view, rails, and alignment), alongside **Only Show Here**, rename, color, remove, or empty Archive. Reorder zones (including Pinned and Archive) by dragging their headers or pressing `Alt+↑`/`Alt+↓`.
 
 | Interface | Operations |
 |---|---|
-| Pine app | Drag onto Pinned, Archive, a custom zone, or `+ New zone` (creates a new zone on drop); right-click **Move to Zone**; reorder headers by drag or `Alt+↑`/`Alt+↓`; double-click to rename, or open `⋯` / right-click for per-zone **Group by**, **Sort by**, **Show**, **Layout**, **Global defaults**, **Only Show Here**, rename, color, remove, or empty Archive ([desktop.md](desktop.md)) |
+| Pine app | Drag onto Pinned, Archive, a custom zone, or `+ New zone` (creates a new zone on drop); right-click **Archive** or **Move to Zone**; reorder headers by drag or `Alt+↑`/`Alt+↓`; double-click to rename, or open `⋯` / right-click for per-zone **Group by**, **Sort by**, **Show**, **Layout**, **Global defaults**, **Only Show Here**, rename, color, remove, or empty Archive ([desktop.md](desktop.md)) |
 | Control API | `GET /zones`, `POST /zones`, `POST /agents/<id>/pin` ([api.md](api.md)) |
 
 ## Branching a conversation

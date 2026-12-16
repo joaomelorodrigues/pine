@@ -646,7 +646,7 @@ export type Tidy = "auto" | "ask" | "off";
 /** What pine's home holds, in bytes, by what it is (GET /storage). */
 export interface Storage {
 	total: number;
-	pine: { database: number; log: number; media: number; snapshots: number; sources: number };
+	pine: { database: number; log: number; media: number; snapshots: number; sources: number; shares?: number };
 	agents: Array<{ id: string; conversations: number; runs: number; workspace: number; designs: number; trash: number; scratch: number; caches: number; home: number }>;
 	/** Worktrees no conversation works in any more. */
 	orphans: Array<{ path: string; branch: string; repo: string; bytes: number; left?: number }>;
@@ -1485,6 +1485,11 @@ export const api = {
 	peersSendChat: (body: { peer: string; agent: string; session?: string; text: string; title?: string; attachments?: Array<{ name: string; data: string }>; wait?: boolean; model?: string; thinking?: string; mode?: string }) => post<{ session?: string; user: DirectPeerMessage; status?: "running"; reply?: DirectPeerMessage; files?: Array<{ name: string; size: number }> }>("/peers/chat", body),
 	peersCancelChat: (peer: string, agent: string, session: string) => post<{ cancelled: boolean }>("/peers/chat/cancel", { peer, agent, session }),
 	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),
+	shares: () => get<SharesResponse>("/shares"),
+	shareInvite: (agent: string, session: string) => post<CreatedShareInvite>("/shares/invite", { agent, session }),
+	shareRevokeInvite: (id: string) => post<{ ok: boolean }>("/shares/invite/revoke", { id }),
+	shareRevokeGrant: (id: string) => post<{ ok: boolean }>("/shares/grant/revoke", { id }),
+	shareStop: (agent: string, session: string) => post<{ ok: boolean; revokedGrants: number; revokedInvites: number }>("/shares/stop", { agent, session }),
 };
 
 export type PeerTrust = "owner" | "untrusted";
@@ -1590,6 +1595,51 @@ export interface DirectPeerMessage {
 	text: string;
 	files?: string[];
 	ts: number;
+}
+
+export interface ShareInviteSummary {
+	id: string;
+	agent: string;
+	session: string;
+	role: "viewer";
+	createdAt: number;
+	expiresAt: number;
+}
+
+export interface ShareGrantSummary {
+	id: string;
+	agent: string;
+	session: string;
+	role: "viewer";
+	guestId: string;
+	device: string;
+	createdAt: number;
+	lastSeenAt: number;
+	online: boolean;
+}
+
+export interface ConversationShareSummary {
+	agent: string;
+	session: string;
+	invites: ShareInviteSummary[];
+	grants: ShareGrantSummary[];
+	onlineCount: number;
+}
+
+export interface SharesResponse {
+	enabled: boolean;
+	webrtc: boolean;
+	shares: ConversationShareSummary[];
+}
+
+export interface CreatedShareInvite {
+	id: string;
+	agent: string;
+	session: string;
+	role: "viewer";
+	link: string;
+	createdAt: number;
+	expiresAt: number;
 }
 
 export interface DirectPeerChatSummary {

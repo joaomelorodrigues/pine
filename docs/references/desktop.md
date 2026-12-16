@@ -155,9 +155,9 @@ filters persist per window separately for All agents and each single agent):
   a free model slot, showing spot in line and busy slots), red cross (failed since last viewed), dot
   (new unread answer). Folded sections bubble up inner marks.
 - **Multi-select, drag-and-drop & zones**: `⌘`-click toggles and `⇧`-click selects ranges for batch
-  Worktree actions, Pin, Move to Zone, Move to Agent, or Remove. Drag conversations or selections
+  Worktree actions, Pin, Move to Zone, Move to Agent, Archive, or Remove. Drag conversations or selections
   onto agents (confirms transfer, or unzones/unarchives the agent's own threads), Pinned, Archive
-  (shown in soft red as `Drop here to archive` while dragging, then kept subdued gray with a red X
+  (shown in soft green as `Drop here to archive` while dragging, then kept subdued gray with a green check
   icon and auto-cleaned after `cleanup.archiveDays`), any custom zone, or the ephemeral `+ New zone`
   slot (creates an auto-named zone immediately, renameable inline on double-click or from its menu).
   Zones default to a flat, flush list (**Group by: None**, **Layout: Flush**) and adhere to sidebar

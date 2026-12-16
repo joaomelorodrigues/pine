@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type SwarmInfo, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type SwarmInfo, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
@@ -927,7 +927,7 @@ export class Store extends Model {
 	/** Whether ghost follow-up reply suggestions are enabled (`defaults.replySuggestions`). */
 	replySuggestions = true;
 	/** Whether new conversations start in the last folder/workspace and checkout mode used with that agent (`ui.rememberLastFolder`). */
-	rememberLastFolder = true;
+	rememberLastFolder = false;
 	platform = "darwin";
 	/** Whether there is a "this computer" whose pine the app can use: not under a bridge that only reaches other machines (`AppState.local`). */
 	local = true;
@@ -991,6 +991,14 @@ export class Store extends Model {
 	peerChats: DirectPeerChatSummary[] = [];
 	peerLanRequests: PeerLanRequest[] = [];
 	peerLanOutgoing: PeerLanOutgoing[] = [];
+	/** Active read-only P2P conversation shares keyed by `"agent:session"`. */
+	shares = new Map<string, ConversationShareSummary>();
+	sharesEnabled = false;
+	sharesWebrtc = false;
+	/** Signal for `ConversationShareControl` to open its popover/sheet after "Manage Sharing…" in the sidebar. */
+	sharePopoverTarget?: { agent: string; session: string; nonce: number };
+	/** Session-only cache of freshly created invite links (for re-copying from the popover; daemon stores hashes only). */
+	lastCreatedInviteLinks = new Map<string, string>();
 	/** All skills known to the daemon, kept fresh for `/skill:` composer autocomplete. */
 	skills: Skill[] = [];
 	skillsLoaded = false;
@@ -2812,7 +2820,7 @@ export class Store extends Model {
 		const replyNow = list.find((s) => s.key === "defaults.replySuggestions")?.now;
 		const replySuggestions = replyNow !== "false";
 		const rememberNow = list.find((s) => s.key === "ui.rememberLastFolder")?.now;
-		const rememberLastFolder = rememberNow !== "false";
+		const rememberLastFolder = rememberNow === "true";
 		if (mode === this.toolCalls && replySuggestions === this.replySuggestions && rememberLastFolder === this.rememberLastFolder) return;
 		this.toolCalls = mode;
 		this.replySuggestions = replySuggestions;
@@ -3065,10 +3073,14 @@ export class Store extends Model {
 		return [...targets].sort((a, b) => a.localeCompare(b));
 	}
 
-	/** Refresh paired peers status, cached remote agents, LAN pairing requests, and direct peer chats. */
+	/** Refresh paired peers status, cached remote agents, LAN pairing requests, direct peer chats, and conversation shares. */
 	async refreshPeers(): Promise<void> {
 		if (this.service.status !== "ready") return;
-		const [status, chats] = await Promise.all([api.peers().catch(() => undefined), api.peersChats().catch(() => undefined)]);
+		const [status, chats, sharesRes] = await Promise.all([
+			api.peers().catch(() => undefined),
+			api.peersChats().catch(() => undefined),
+			api.shares().catch(() => undefined),
+		]);
 		if (status) {
 			this.peersStatus = status;
 			this.peerAgents = status.remoteAgents ?? [];
@@ -3098,7 +3110,120 @@ export class Store extends Model {
 				}
 			}
 		}
-		if (status || chats) this.touch();
+		if (sharesRes) this.applyShares(sharesRes.enabled, sharesRes.webrtc, sharesRes.shares);
+		if (status || chats || sharesRes) this.touch();
+	}
+
+	private applyShares(enabled: boolean, webrtc: boolean, list: ConversationShareSummary[]): void {
+		this.sharesEnabled = enabled;
+		this.sharesWebrtc = webrtc;
+		const next = new Map<string, ConversationShareSummary>();
+		const activeInviteIds = new Set<string>();
+		for (const item of list) {
+			if (item.invites.length || item.grants.length) {
+				next.set(`${item.agent}:${item.session}`, item);
+				for (const inv of item.invites) activeInviteIds.add(inv.id);
+			}
+		}
+		for (const id of [...this.lastCreatedInviteLinks.keys()]) {
+			if (!activeInviteIds.has(id)) this.lastCreatedInviteLinks.delete(id);
+		}
+		this.shares = next;
+	}
+
+	async refreshShares(): Promise<void> {
+		if (this.service.status !== "ready") return;
+		const res = await api.shares().catch(() => undefined);
+		if (!res) return;
+		this.applyShares(res.enabled, res.webrtc, res.shares);
+		this.touch();
+	}
+
+	shareOf(agent: string, session: string): ConversationShareSummary | undefined {
+		return this.shares.get(`${agent}:${session}`);
+	}
+
+	isShared(agent: string, session: string): boolean {
+		const s = this.shares.get(`${agent}:${session}`);
+		return Boolean(s && (s.grants.length > 0 || s.invites.length > 0));
+	}
+
+	async createAndCopyShareLink(agent: string, session: string): Promise<CreatedShareInvite | undefined> {
+		try {
+			const invite = await api.shareInvite(agent, session);
+			this.lastCreatedInviteLinks.set(invite.id, invite.link);
+			const copied = await navigator.clipboard.writeText(invite.link).then(
+				() => true,
+				() => false,
+			);
+			void this.refreshShares();
+			const title = this.titleOf(agent, session);
+			const canShare = Boolean(this.shareSupport && typeof bridge.share === "function");
+			toast.add({
+				title: copied ? "Share link copied" : "Share link created",
+				description: "Single-use · read-only · expires in 24 h",
+				type: "success",
+				timeout: 6000,
+				...(canShare
+					? {
+							actionProps: {
+								children: "Share…",
+								onClick: () => {
+									void bridge.share?.({ title, url: invite.link }).catch(() => {});
+								},
+							},
+						}
+					: {}),
+			});
+			return invite;
+		} catch (err) {
+			const msg = errText(err);
+			const needsPeers = /enable peer|peers\.enabled/i.test(msg);
+			toast.add({
+				title: "Could not create share link",
+				description: needsPeers ? "Enable P2P peers in Settings > Pair to share conversations." : msg,
+				type: "warning",
+				timeout: 6500,
+				...(needsPeers
+					? {
+							actionProps: {
+								children: "Pair settings…",
+								onClick: () => this.openSettings("pair"),
+							},
+						}
+					: {}),
+			});
+			return undefined;
+		}
+	}
+
+	async revokeShareInvite(id: string): Promise<void> {
+		await this.attempt(async () => {
+			await api.shareRevokeInvite(id);
+			this.lastCreatedInviteLinks.delete(id);
+			await this.refreshShares();
+		});
+	}
+
+	async revokeShareGrant(id: string): Promise<void> {
+		await this.attempt(async () => {
+			await api.shareRevokeGrant(id);
+			await this.refreshShares();
+		});
+	}
+
+	async stopSharing(agent: string, session: string): Promise<void> {
+		await this.attempt(async () => {
+			await api.shareStop(agent, session);
+			await this.refreshShares();
+			this.flash("Stopped sharing this conversation.");
+		});
+	}
+
+	async openShareManager(agent: string, session: string): Promise<void> {
+		await this.openTab(agent, session);
+		this.sharePopoverTarget = { agent, session, nonce: Date.now() };
+		this.touch();
 	}
 
 	/** Open an existing or fresh direct owner chat tab with a remote peer agent (`<agent>@<peer>`). */
@@ -10935,6 +11060,7 @@ export class Store extends Model {
 			return;
 		}
 		if (e.topic === "pine/agents") return void this.refreshAgents();
+		if (e.topic === "pine/shares") return void this.refreshShares();
 		if (ns === "peer") {
 			if (e.topic === "peer/nearby-request" && p?.id && p?.code) {
 				const req: PeerLanRequest = {
