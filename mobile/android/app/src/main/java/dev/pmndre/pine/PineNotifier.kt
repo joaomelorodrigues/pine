@@ -334,6 +334,7 @@ object PineNotifier {
 
 	private data class LiveRunEntry(
 		val agent: String,
+		val agentInitials: String,
 		val agentColor: String,
 		val session: String,
 		val status: String,
@@ -341,13 +342,15 @@ object PineNotifier {
 		val step: Int,
 		val total: Int,
 		val detail: String,
+		val startedAt: Long,
 	)
 
 	/**
-	 * Renders or ends a consolidated ongoing live progress notification.
-	 * On Android 16 (API 36+) uses `Notification.ProgressStyle` for a single active run and
-	 * styled `Notification.BigTextStyle` when multiple runs are active concurrently (both qualify
-	 * for `EXTRA_REQUEST_PROMOTED_ONGOING`), avoiding stacked uncollapsible promoted cards.
+	 * Renders or ends consolidated live progress notifications.
+	 * When `promoted` is true (at least one run has attention or structured progress), renders a
+	 * single Android 16+ promoted Live Update (`ProgressStyle` for 1 run, styled `BigTextStyle` for
+	 * 2+ runs). When `promoted` is false (plain working runs only), renders a quiet collapsible
+	 * non-promoted notification group where each child opens its own conversation.
 	 */
 	fun showLiveUpdate(context: Context, payload: JSONObject) {
 		ensureChannels(context)
@@ -357,9 +360,11 @@ object PineNotifier {
 		val status = payload.optString("status", "running")
 		val runsJson = payload.optJSONArray("runs")
 		val activeCount = payload.optInt("activeCount", runsJson?.length() ?: 1).coerceAtLeast(0)
+		val promoted = payload.optBoolean("promoted", true)
 
 		if (status == "done" || status == "error" || activeCount == 0) {
 			nm.cancel(liveId, notifId)
+			cancelLiveBgGroup(nm, liveId)
 			return
 		}
 		if (!PushStore.liveActivitiesEnabled(context)) return
@@ -375,6 +380,51 @@ object PineNotifier {
 		val accentColor = parseAccentColor(payload.optString("agentColor", ""), agent)
 		val startedAt = payload.optLong("startedAt", System.currentTimeMillis())
 
+		val runs = mutableListOf<LiveRunEntry>()
+		if (runsJson != null) {
+			for (i in 0 until runsJson.length()) {
+				val item = runsJson.optJSONObject(i) ?: continue
+				val runAgent = item.optString("agent", "Pine").ifBlank { "Pine" }
+				runs.add(
+					LiveRunEntry(
+						agent = runAgent,
+						agentInitials = item.optString("agentInitials", "").ifBlank { initialsOf(runAgent) },
+						agentColor = item.optString("agentColor", ""),
+						session = item.optString("session", "main"),
+						status = item.optString("status", "running"),
+						phase = item.optString("phase", ""),
+						step = item.optInt("step", -1),
+						total = item.optInt("total", -1),
+						detail = item.optString("detail", ""),
+						startedAt = item.optLong("startedAt", startedAt),
+					),
+				)
+			}
+		}
+
+		if (!promoted) {
+			nm.cancel(liveId, notifId)
+			val entries = if (runs.isNotEmpty()) runs else listOf(
+				LiveRunEntry(
+					agent = agent,
+					agentInitials = agentInitials,
+					agentColor = payload.optString("agentColor", ""),
+					session = session,
+					status = status,
+					phase = phase,
+					step = step,
+					total = total,
+					detail = detail,
+					startedAt = startedAt,
+				),
+			)
+			showQuietLiveGroup(context, nm, liveId, machineId, entries, activeCount, accentColor, startedAt)
+			return
+		}
+
+		// Upgrading or staying promoted: clear any quiet non-promoted group first.
+		cancelLiveBgGroup(nm, liveId)
+
 		val contentIntent = tapPendingIntent(
 			context = context,
 			requestCode = notifId,
@@ -385,25 +435,6 @@ object PineNotifier {
 			questionId = null,
 			alertId = liveId,
 		)
-
-		val runs = mutableListOf<LiveRunEntry>()
-		if (runsJson != null) {
-			for (i in 0 until runsJson.length()) {
-				val item = runsJson.optJSONObject(i) ?: continue
-				runs.add(
-					LiveRunEntry(
-						agent = item.optString("agent", "Pine").ifBlank { "Pine" },
-						agentColor = item.optString("agentColor", ""),
-						session = item.optString("session", "main"),
-						status = item.optString("status", "running"),
-						phase = item.optString("phase", ""),
-						step = item.optInt("step", -1),
-						total = item.optInt("total", -1),
-						detail = item.optString("detail", ""),
-					),
-				)
-			}
-		}
 
 		if (activeCount > 1) {
 			val anyApproval = status == "approval" || runs.any { it.status == "approval" }
@@ -520,6 +551,131 @@ object PineNotifier {
 				.build()
 		}
 		nm.notify(liveId, notifId, notification)
+	}
+
+	private fun showQuietLiveGroup(
+		context: Context,
+		nm: NotificationManager,
+		liveId: String,
+		machineId: String,
+		entries: List<LiveRunEntry>,
+		activeCount: Int,
+		accentColor: Int,
+		startedAt: Long,
+	) {
+		val groupKey = "$liveId:bg"
+		val keepTags = mutableSetOf<String>()
+		val grouped = entries.size > 1
+		val sameAgent = entries.isNotEmpty() && entries.all { it.agent == entries[0].agent }
+
+		for (run in entries) {
+			val childTag = "$liveId:bg:run:${run.agent}:${run.session}"
+			val childId = stableId(childTag)
+			keepTags.add(childTag)
+			val runColor = parseAccentColor(run.agentColor, run.agent)
+			val runDetail = formatLiveRunDetail(run.status, run.phase, run.step, run.total, run.detail)
+			val childIntent = tapPendingIntent(
+				context = context,
+				requestCode = childId,
+				machineId = machineId,
+				agent = run.agent,
+				session = run.session,
+				approvalId = null,
+				questionId = null,
+				alertId = childTag,
+			)
+			val childTitle = when {
+				run.session.isNotBlank() && (run.session != "main" || (grouped && sameAgent)) -> "${run.agent} · ${run.session}"
+				else -> run.agent
+			}
+			val child = NotificationCompat.Builder(context, CHANNEL_LIVE)
+				.setSmallIcon(R.drawable.ic_stat_pine)
+				.setColor(runColor)
+				.setLargeIcon(buildAvatarBitmap(context, run.agentInitials, runColor))
+				.setContentTitle(childTitle)
+				.setContentText(runDetail)
+				.setOngoing(true)
+				.setOnlyAlertOnce(true)
+				.setSilent(true)
+				.setWhen(run.startedAt)
+				.setUsesChronometer(true)
+				.setContentIntent(childIntent)
+				.apply {
+					if (grouped) {
+						setGroup(groupKey)
+						setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+					}
+				}
+				.build()
+			nm.notify(childTag, childId, child)
+		}
+
+		if (grouped) {
+			val summaryTag = "$liveId:bg:summary"
+			val summaryId = stableId(summaryTag)
+			keepTags.add(summaryTag)
+			val summaryTitle = when {
+				sameAgent -> entries[0].agent
+				else -> {
+					val distinctAgents = entries.map { it.agent }.distinct()
+					if (distinctAgents.size <= 3) distinctAgents.joinToString(" + ") else "Pine"
+				}
+			}
+			val summarySub = "$activeCount running"
+			val summaryText = entries.joinToString(", ") { run ->
+				when {
+					sameAgent && run.session.isNotBlank() -> run.session
+					run.session.isNotBlank() && run.session != "main" -> "${run.agent} (${run.session})"
+					else -> run.agent
+				}
+			}
+			val inbox = NotificationCompat.InboxStyle().setSummaryText(summarySub)
+			for (run in entries) {
+				val label = when {
+					sameAgent && run.session.isNotBlank() -> run.session
+					run.session.isNotBlank() && run.session != "main" -> "${run.agent} (${run.session})"
+					else -> run.agent
+				}
+				val runDetail = formatLiveRunDetail(run.status, run.phase, run.step, run.total, run.detail)
+				val line = SpannableStringBuilder()
+				appendStyled(line, label, StyleSpan(Typeface.BOLD))
+				line.append("  ").append(runDetail)
+				inbox.addLine(line)
+			}
+			if (activeCount > entries.size) {
+				inbox.addLine("+${activeCount - entries.size} more")
+			}
+			val summary = NotificationCompat.Builder(context, CHANNEL_LIVE)
+				.setSmallIcon(R.drawable.ic_stat_pine)
+				.setColor(accentColor)
+				.setContentTitle(summaryTitle)
+				.setSubText(summarySub)
+				.setContentText(summaryText)
+				.setStyle(inbox)
+				.setGroup(groupKey)
+				.setGroupSummary(true)
+				.setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+				.setOngoing(true)
+				.setOnlyAlertOnce(true)
+				.setSilent(true)
+				.setWhen(startedAt)
+				.setUsesChronometer(true)
+				.build()
+			nm.notify(summaryTag, summaryId, summary)
+		}
+
+		cancelLiveBgGroup(nm, liveId, keepTags)
+	}
+
+	private fun cancelLiveBgGroup(nm: NotificationManager, liveId: String, keepTags: Set<String> = emptySet()) {
+		val prefix = "$liveId:bg:"
+		val active = runCatching { nm.activeNotifications }.getOrNull() ?: return
+		for (s in active) {
+			val t = s.tag ?: continue
+			if (t.startsWith(prefix) && t !in keepTags) {
+				nm.cancel(t, s.id)
+			}
+		}
 	}
 
 	private fun formatMultiRunBigText(

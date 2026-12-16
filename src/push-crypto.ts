@@ -95,6 +95,8 @@ export interface PushLivePayload {
 	startedAt: number;
 	/** Total number of concurrent active runs consolidated into this Live Update (>= 1 while active, 0 on end). */
 	activeCount?: number;
+	/** Whether to promote as an Android 16+ Live Update (true when any run has attention/progress; false uses a quiet collapsible group). */
+	promoted?: boolean;
 	/** Top active runs sorted by priority (present when consolidated across concurrent runs). */
 	runs?: PushLiveRunItem[];
 	machineId?: string;
