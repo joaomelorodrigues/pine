@@ -93,12 +93,16 @@ export interface PushLivePayload {
 	/** Short sanitized status line (e.g. "Step 2 of 5 · Running tests"). Never sent unencrypted to iOS. */
 	detail?: string;
 	startedAt: number;
-	/** Total number of concurrent active runs consolidated into this Live Update (>= 1 while active, 0 on end). */
+	/** Number of promoted runs consolidated into the Live Update card (>= 1 when promoted, 0 when only quiet runs or ended). */
 	activeCount?: number;
-	/** Whether to promote as an Android 16+ Live Update (true when any run has attention/progress; false uses a quiet collapsible group). */
+	/** Whether to show a promoted Android 16+ Live Update card (true when any run has attention/progress). */
 	promoted?: boolean;
-	/** Top active runs sorted by priority (present when consolidated across concurrent runs). */
+	/** Top promoted runs sorted by priority (only runs with attention or structured progress). */
 	runs?: PushLiveRunItem[];
+	/** Number of ready plain working runs (shown in Android's quiet collapsible Silent group, excluded from the promoted card). */
+	quietCount?: number;
+	/** Ready plain working runs sorted by recency (excluded from the promoted card). */
+	quietRuns?: PushLiveRunItem[];
 	machineId?: string;
 	ts: number;
 }

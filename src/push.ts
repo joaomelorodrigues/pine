@@ -56,6 +56,7 @@ const MAX_NONCE_CACHE = 500;
 const MAX_SENT_ALERTS = 500;
 const MAX_LIVE_TOKENS_PER_DEVICE = 16;
 const MAX_ANDROID_LIVE_RUNS = 4;
+const MAX_ANDROID_QUIET_RUNS = 6;
 const MAX_IOS_LIVE_RUNS = 3;
 
 export type PushPlatform = "android" | "ios";
@@ -873,6 +874,7 @@ export class PushService {
 		if (!run) return;
 		const items = Array.isArray(p.items) ? (p.items as Array<{ text?: string; status?: string }>) : [];
 		if (!items.length) return;
+		const wasPromotable = isPromotableRun(run);
 		const total = items.length;
 		const done = items.filter((i) => i?.status === "done").length;
 		const active = items.find((i) => i?.status === "in_progress");
@@ -885,7 +887,7 @@ export class PushService {
 			run.startTimer = undefined;
 		}
 		run.ready = true;
-		this.dispatchLiveSnapshot(!this.livePromoted);
+		this.dispatchLiveSnapshot(!wasPromotable || !this.livePromoted);
 	}
 
 	private onLoopUpdate(agentId: string, phase: "goal" | "swarm", p: Record<string, unknown>): void {
@@ -1026,17 +1028,24 @@ export class PushService {
 			this.liveThrottleTimer = undefined;
 		}
 
-		const promoted = readyRuns.some(isPromotableRun);
+		const promotedRuns = sortActiveRuns(readyRuns.filter(isPromotableRun));
+		const quietRuns = readyRuns
+			.filter((r) => !isPromotableRun(r))
+			.sort((a, b) => b.startedAt - a.startedAt);
+		const promoted = promotedRuns.length > 0;
 		const iosShouldStart = promoted && !this.iosLivePublished;
 		const iosShouldEnd = !promoted && this.iosLivePublished;
 		this.livePublished = true;
 		this.livePromoted = promoted;
 		this.liveLastSentAt = now;
 
-		const sorted = sortActiveRuns(readyRuns);
-		const primary = sorted[0];
-		const activeCount = sorted.length;
-		const startedAt = activeCount > 1 ? Math.min(...sorted.map((r) => r.startedAt)) : primary.startedAt;
+		const primary = promoted ? promotedRuns[0] : quietRuns[0];
+		const activeCount = promotedRuns.length;
+		const quietCount = quietRuns.length;
+		const startedAt =
+			promotedRuns.length > 1
+				? Math.min(...promotedRuns.map((r) => r.startedAt))
+				: primary.startedAt;
 		const liveId = this.liveId();
 		const liveKey = this.liveKey();
 		const primaryVisuals = this.agentVisuals(primary.agent);
@@ -1047,21 +1056,24 @@ export class PushService {
 			return;
 		}
 
+		const toAndroidItem = (r: ActiveRun): PushLiveRunItem => ({
+			agent: r.agent,
+			...this.agentVisuals(r.agent),
+			session: r.session,
+			status: r.status,
+			...(r.phase ? { phase: r.phase } : {}),
+			...(r.step !== undefined ? { step: r.step } : {}),
+			...(r.total !== undefined ? { total: r.total } : {}),
+			...(r.detail ? { detail: r.detail } : {}),
+			startedAt: r.startedAt,
+		});
+
 		let tokensCleared = false;
 		let iosDispatched = false;
 		for (const dev of liveDevices) {
 			if (dev.platform === "android") {
-				const runs: PushLiveRunItem[] = sorted.slice(0, MAX_ANDROID_LIVE_RUNS).map((r) => ({
-					agent: r.agent,
-					...this.agentVisuals(r.agent),
-					session: r.session,
-					status: r.status,
-					...(r.phase ? { phase: r.phase } : {}),
-					...(r.step !== undefined ? { step: r.step } : {}),
-					...(r.total !== undefined ? { total: r.total } : {}),
-					...(r.detail ? { detail: r.detail } : {}),
-					startedAt: r.startedAt,
-				}));
+				const runs = promoted ? promotedRuns.slice(0, MAX_ANDROID_LIVE_RUNS).map(toAndroidItem) : undefined;
+				const quietItems = quietRuns.length ? quietRuns.slice(0, MAX_ANDROID_QUIET_RUNS).map(toAndroidItem) : undefined;
 				const payload: PushLivePayload = {
 					v: 1,
 					kind: "live",
@@ -1078,7 +1090,9 @@ export class PushService {
 					startedAt,
 					activeCount,
 					promoted,
-					runs,
+					...(runs ? { runs } : {}),
+					quietCount,
+					...(quietItems ? { quietRuns: quietItems } : {}),
 					...(this.machineId ? { machineId: this.machineId } : {}),
 					ts: now,
 				};
@@ -1091,7 +1105,7 @@ export class PushService {
 					continue;
 				}
 				if (!promoted) continue;
-				// iOS Live Activity: strictly minimal non-sensitive telemetry ONLY.
+				// iOS Live Activity: strictly minimal non-sensitive telemetry ONLY (promotable runs only).
 				const state = buildIosLiveActivityState({
 					agent: primary.agent,
 					agentInitials: primaryVisuals.agentInitials,
@@ -1104,7 +1118,7 @@ export class PushService {
 					activeCount,
 					runs:
 						activeCount > 1
-							? sorted.slice(0, MAX_IOS_LIVE_RUNS).map((r) => {
+							? promotedRuns.slice(0, MAX_IOS_LIVE_RUNS).map((r) => {
 									const v = this.agentVisuals(r.agent);
 									return {
 										agent: r.agent,
@@ -1232,6 +1246,7 @@ export class PushService {
 					startedAt: lastRun.startedAt,
 					activeCount: 0,
 					promoted: false,
+					quietCount: 0,
 					...(this.machineId ? { machineId: this.machineId } : {}),
 					ts: now,
 				};

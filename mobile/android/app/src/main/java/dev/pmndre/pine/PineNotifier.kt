@@ -345,12 +345,37 @@ object PineNotifier {
 		val startedAt: Long,
 	)
 
+	private fun parseRunEntries(array: org.json.JSONArray?, fallbackStartedAt: Long): List<LiveRunEntry> {
+		if (array == null) return emptyList()
+		val out = mutableListOf<LiveRunEntry>()
+		for (i in 0 until array.length()) {
+			val item = array.optJSONObject(i) ?: continue
+			val runAgent = item.optString("agent", "Pine").ifBlank { "Pine" }
+			out.add(
+				LiveRunEntry(
+					agent = runAgent,
+					agentInitials = item.optString("agentInitials", "").ifBlank { initialsOf(runAgent) },
+					agentColor = item.optString("agentColor", ""),
+					session = item.optString("session", "main"),
+					status = item.optString("status", "running"),
+					phase = item.optString("phase", ""),
+					step = item.optInt("step", -1),
+					total = item.optInt("total", -1),
+					detail = item.optString("detail", ""),
+					startedAt = item.optLong("startedAt", fallbackStartedAt),
+				),
+			)
+		}
+		return out
+	}
+
 	/**
 	 * Renders or ends consolidated live progress notifications.
-	 * When `promoted` is true (at least one run has attention or structured progress), renders a
-	 * single Android 16+ promoted Live Update (`ProgressStyle` for 1 run, styled `BigTextStyle` for
-	 * 2+ runs). When `promoted` is false (plain working runs only), renders a quiet collapsible
-	 * non-promoted notification group where each child opens its own conversation.
+	 * Promotable runs (structured progress or attention) render in a single Android 16+ promoted
+	 * Live Update (`ProgressStyle` for 1 run, styled `BigTextStyle` for 2+ runs). Plain working
+	 * runs (> 5 s) are kept separate and rendered in a quiet collapsible non-promoted notification
+	 * group under Silent, with one clickable child per session. Both zones update independently and
+	 * never duplicate a run.
 	 */
 	fun showLiveUpdate(context: Context, payload: JSONObject) {
 		ensureChannels(context)
@@ -359,10 +384,12 @@ object PineNotifier {
 		val notifId = stableId(liveId)
 		val status = payload.optString("status", "running")
 		val runsJson = payload.optJSONArray("runs")
-		val activeCount = payload.optInt("activeCount", runsJson?.length() ?: 1).coerceAtLeast(0)
+		val quietRunsJson = payload.optJSONArray("quietRuns")
 		val promoted = payload.optBoolean("promoted", true)
+		val activeCount = payload.optInt("activeCount", if (promoted) (runsJson?.length() ?: 1) else 0).coerceAtLeast(0)
+		val quietCount = payload.optInt("quietCount", quietRunsJson?.length() ?: 0).coerceAtLeast(0)
 
-		if (status == "done" || status == "error" || activeCount == 0) {
+		if (status == "done" || status == "error" || (activeCount == 0 && quietCount == 0 && (!promoted || runsJson == null))) {
 			nm.cancel(liveId, notifId)
 			cancelLiveBgGroup(nm, liveId)
 			return
@@ -380,31 +407,14 @@ object PineNotifier {
 		val accentColor = parseAccentColor(payload.optString("agentColor", ""), agent)
 		val startedAt = payload.optLong("startedAt", System.currentTimeMillis())
 
-		val runs = mutableListOf<LiveRunEntry>()
-		if (runsJson != null) {
-			for (i in 0 until runsJson.length()) {
-				val item = runsJson.optJSONObject(i) ?: continue
-				val runAgent = item.optString("agent", "Pine").ifBlank { "Pine" }
-				runs.add(
-					LiveRunEntry(
-						agent = runAgent,
-						agentInitials = item.optString("agentInitials", "").ifBlank { initialsOf(runAgent) },
-						agentColor = item.optString("agentColor", ""),
-						session = item.optString("session", "main"),
-						status = item.optString("status", "running"),
-						phase = item.optString("phase", ""),
-						step = item.optInt("step", -1),
-						total = item.optInt("total", -1),
-						detail = item.optString("detail", ""),
-						startedAt = item.optLong("startedAt", startedAt),
-					),
-				)
-			}
-		}
+		val runs = parseRunEntries(runsJson, startedAt)
+		val quietRuns = parseRunEntries(quietRunsJson, startedAt)
 
-		if (!promoted) {
-			nm.cancel(liveId, notifId)
-			val entries = if (runs.isNotEmpty()) runs else listOf(
+		// 1. Quiet collapsible Silent group for plain working runs (never duplicates promoted runs).
+		val effectiveQuietEntries = when {
+			quietRuns.isNotEmpty() -> quietRuns
+			!promoted && runs.isNotEmpty() -> runs
+			!promoted && quietCount > 0 -> listOf(
 				LiveRunEntry(
 					agent = agent,
 					agentInitials = agentInitials,
@@ -418,12 +428,31 @@ object PineNotifier {
 					startedAt = startedAt,
 				),
 			)
-			showQuietLiveGroup(context, nm, liveId, machineId, entries, activeCount, accentColor, startedAt)
-			return
+			else -> emptyList()
+		}
+		val effectiveQuietCount = maxOf(quietCount, effectiveQuietEntries.size)
+		if (effectiveQuietEntries.isNotEmpty()) {
+			val quietColor = parseAccentColor(effectiveQuietEntries[0].agentColor, effectiveQuietEntries[0].agent)
+			val quietStartedAt = effectiveQuietEntries.minOf { it.startedAt }
+			showQuietLiveGroup(
+				context = context,
+				nm = nm,
+				liveId = liveId,
+				machineId = machineId,
+				entries = effectiveQuietEntries,
+				activeCount = effectiveQuietCount,
+				accentColor = quietColor,
+				startedAt = quietStartedAt,
+			)
+		} else {
+			cancelLiveBgGroup(nm, liveId)
 		}
 
-		// Upgrading or staying promoted: clear any quiet non-promoted group first.
-		cancelLiveBgGroup(nm, liveId)
+		// 2. Promoted Live Update slot for runs with structured progress or attention.
+		if (!promoted || activeCount == 0) {
+			nm.cancel(liveId, notifId)
+			return
+		}
 
 		val contentIntent = tapPendingIntent(
 			context = context,
@@ -584,8 +613,9 @@ object PineNotifier {
 				questionId = null,
 				alertId = childTag,
 			)
+			val dupAgent = entries.count { it.agent == run.agent } > 1
 			val childTitle = when {
-				run.session.isNotBlank() && (run.session != "main" || (grouped && sameAgent)) -> "${run.agent} · ${run.session}"
+				run.session.isNotBlank() && (run.session != "main" || (grouped && dupAgent)) -> "${run.agent} · ${run.session}"
 				else -> run.agent
 			}
 			val child = NotificationCompat.Builder(context, CHANNEL_LIVE)
