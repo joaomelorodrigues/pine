@@ -159,7 +159,7 @@ const zoneHeaderClass = (canReorder: boolean, reorder: ZoneReorderItem) =>
 		(reorder.isHolding || reorder.isDragging) && "cursor-grabbing",
 	);
 
-/** Zone `⋯` menu: combines per-zone Group by / Sort by / Show / Layout + Global defaults with the zone's own actions. */
+/** Zone `⋯` menu: combines per-zone Group by / Sort by / Show / Layout + Global defaults with the zone's own actions (including independent Only show in zone). */
 function ZoneMoreMenu({
 	zoneId,
 	title,
@@ -266,8 +266,8 @@ function ZoneBody({
 
 /**
  * What is pinned, above the list in every grouping: a recessed collapsible drop well holding the pinned conversations
- * of the agents shown. By default (`pinnedOnlyHere` off) they stay in the list below as well; toggling "Only Show
- * Here" in its menu hides them from the list below. When nothing is pinned yet, the well stays hidden at rest and
+ * of the agents shown. By default (`pinnedOnlyHere` off) they stay in the list below as well; toggling "Only show in
+ * zone" in its menu hides them from the list below. When nothing is pinned yet, the well stays hidden at rest and
  * appears during a drag of an unpinned conversation so it can be dropped straight in.
  */
 function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder: ZoneReorderItem }) {
@@ -348,14 +348,19 @@ function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder
 			<ZoneMoreMenu
 				zoneId="pinned"
 				title="Pinned"
-				tip="Display options, only show here, or color Pinned"
+				tip="Display options, only show in zone, or color Pinned"
 				open={menuOpen}
 				onOpenChange={setMenuOpen}
 				actionAttr={{ "data-pinned-action": "more" }}
 			>
 				<DropdownMenuGroup>
-					<DropdownMenuCheckboxItem checked={s.pinnedOnlyHere} onCheckedChange={() => s.setPinnedOnlyHere(!s.pinnedOnlyHere)}>
-						Only Show Here
+					<DropdownMenuCheckboxItem
+						closeOnClick={false}
+						checked={s.pinnedOnlyHere}
+						onCheckedChange={(checked) => s.setPinnedOnlyHere(Boolean(checked))}
+						data-view-toggle="only-here"
+					>
+						Only show in zone
 					</DropdownMenuCheckboxItem>
 					<DropdownMenuItem onClick={() => (setMenuOpen(false), requestAnimationFrame(() => setColoring(true)))}>
 						Color…
@@ -696,8 +701,13 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 						actionAttr={{ "data-zone-action": "more" }}
 					>
 						<DropdownMenuGroup>
-							<DropdownMenuCheckboxItem checked={zone.onlyHere} onCheckedChange={() => void s.setZoneOnlyHere(zone.id, !zone.onlyHere)}>
-								Only Show Here
+							<DropdownMenuCheckboxItem
+								closeOnClick={false}
+								checked={zone.onlyHere}
+								onCheckedChange={(checked) => void s.setZoneOnlyHere(zone.id, Boolean(checked))}
+								data-view-toggle="only-here"
+							>
+								Only show in zone
 							</DropdownMenuCheckboxItem>
 							<DropdownMenuItem onClick={() => (setMenuOpen(false), requestAnimationFrame(() => setRenaming(true)))}>
 								Rename…

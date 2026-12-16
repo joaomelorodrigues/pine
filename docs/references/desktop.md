@@ -166,8 +166,10 @@ filters persist per window separately for All agents and each single agent):
   by**, **Show**, **Layout**, and **Global defaults** (checking **Global defaults** greys out those
   four options and mirrors the sidebar's global view, rails, and alignment). Custom
   zones stay hidden at rest when empty (appearing during drags), are cross-agent, mutually exclusive
-  with Pinned and Archive, default to **Only Show Here**
-  (configurable in each zone's menu, including Pinned), support optional section colors, and keep
+  with Pinned and Archive, default to **Only show in zone**
+  (configurable independently in each zone's menu, including Pinned, or toggled across all zones at
+  once via the tri-state **Only show in zones** master toggle in the sidebar's `≡` menu),
+  support optional section colors, and keep
   conversations intact when removed. Reorder zones (including Pinned and Archive) by dragging their
   headers or pressing `Alt+↑`/`Alt+↓`.
 

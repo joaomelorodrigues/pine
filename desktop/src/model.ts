@@ -1036,6 +1036,8 @@ export class Store extends Model {
 	lensPins = new Set<string>(localJson("pine.lensPins", [] as string[], isStringArray));
 	/** When true, pinned conversations are shown only in the Pinned zone and hidden from the list below. */
 	pinnedOnlyHere = localStorage.getItem("pine.pinnedOnlyHere") === "true";
+	/** Global default for newly created custom zones' `onlyHere` flag (updated when toggling "Only show in zones"; default true). */
+	onlyShowInZones = localStorage.getItem("pine.onlyShowInZones") !== "false";
 	/** Per-zone view settings ("pinned", "archive", or custom zone ids); absent defaults to flat (`none`) + `flush` with Global defaults off. */
 	zoneViews = new Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>(
 		Object.entries(localJson("pine.zoneViews", {} as Record<string, ZoneViewSaved>, (v): v is Record<string, ZoneViewSaved> => Boolean(v && typeof v === "object" && !Array.isArray(v)))).flatMap(([id, raw]) => {
@@ -1326,6 +1328,7 @@ export class Store extends Model {
 			...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
 			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
+			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 			...(zoneViews ? { zoneViews } : {}),
 			...this.sideView(),
 		};
@@ -1344,6 +1347,7 @@ export class Store extends Model {
 				.filter((entry): entry is [string, string] => Boolean(entry[1])),
 		);
 		this.pinnedOnlyHere = saved?.pinnedOnlyHere === true;
+		this.onlyShowInZones = saved?.onlyShowInZones !== false;
 		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
 	}
 
@@ -1356,6 +1360,7 @@ export class Store extends Model {
 			localStorage.setItem("pine.projectNames", JSON.stringify(Object.fromEntries(this.projectNames)));
 			localStorage.setItem("pine.sectionColors", JSON.stringify(Object.fromEntries(this.sectionColors)));
 			localStorage.setItem("pine.pinnedOnlyHere", this.pinnedOnlyHere ? "true" : "false");
+			localStorage.setItem("pine.onlyShowInZones", this.onlyShowInZones ? "true" : "false");
 			localStorage.setItem("pine.zoneViews", JSON.stringify(this.savedZoneViews() ?? {}));
 		} catch {
 			// No writable storage here (e.g. private browsing).
@@ -3528,6 +3533,46 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Aggregate state of "Only show in zone" across populated toggleable zones (Pinned + custom zones); `undefined` when none exist. */
+	onlyShowInZonesState(): "all" | "none" | "mixed" | undefined {
+		const values: boolean[] = [];
+		if (this.zoneRawEntries("pinned").length > 0) values.push(this.pinnedOnlyHere);
+		for (const z of this.zones) {
+			if (this.zoneRawEntries(z.id).length > 0) values.push(z.onlyHere);
+		}
+		if (!values.length) return undefined;
+		const on = values.filter(Boolean).length;
+		if (on === values.length) return "all";
+		if (on === 0) return "none";
+		return "mixed";
+	}
+
+	/** Master toggle: sets `onlyHere` on Pinned and every custom zone at once, and keeps the choice as the default for newly created zones. */
+	async setAllZonesOnlyHere(onlyHere: boolean): Promise<void> {
+		this.onlyShowInZones = onlyHere;
+		this.pinnedOnlyHere = onlyHere;
+		const changed = this.zones.filter((z) => z.onlyHere !== onlyHere);
+		if (changed.length) {
+			this.zones = this.zones.map((z) => (z.onlyHere === onlyHere ? z : { ...z, onlyHere }));
+		}
+		this.keepSidebar();
+		this.touch();
+		for (const z of changed) {
+			const res = await this.attempt(() => api.setZoneOnlyHere(z.id, onlyHere));
+			if (res) {
+				this.zones = res.zones;
+				this.touch();
+			}
+		}
+	}
+
+	/** Whether a zone hides its conversations from the main list below (Archive always does; Pinned and custom zones each hold their own flag). */
+	zoneOnlyHere(id: string): boolean {
+		if (id === "archive") return true;
+		if (id === "pinned") return this.pinnedOnlyHere;
+		return this.zones.find((z) => z.id === id)?.onlyHere ?? true;
+	}
+
 	/** Whether a zone (`"pinned"`, `"archive"`, or a custom zone id) follows global sidebar view settings (default false: flat + flush). */
 	zoneUsesGlobal(id: string): boolean {
 		return Boolean(this.zoneViews.get(id)?.global);
@@ -4338,11 +4383,11 @@ export class Store extends Model {
 	private hiddenByZoneKeys(m = this.sideState()): Set<string> {
 		if (m.hiddenInMain) return m.hiddenInMain;
 		const keys = new Set<string>();
-		for (const z of this.zones) if (z.onlyHere) for (const member of z.members) keys.add(member);
+		for (const z of this.zones) if (this.zoneOnlyHere(z.id)) for (const member of z.members) keys.add(member);
 		for (const t of this.tabs) {
 			if (t.kind !== "chat" || !t.draftSetup?.zone || t.draftSetup.zone === "pinned") continue;
 			const z = this.zones.find((x) => x.id === t.draftSetup!.zone);
-			if (z?.onlyHere) keys.add(`${t.agent}:${t.session}`);
+			if (z && this.zoneOnlyHere(z.id)) keys.add(`${t.agent}:${t.session}`);
 		}
 		for (const key of this.archived.keys()) keys.add(key);
 		return (m.hiddenInMain = keys);
@@ -4359,7 +4404,8 @@ export class Store extends Model {
 		if (cached) return cached;
 		const all = [...this.agentRows(id, m).values()];
 		const hiddenZones = this.hiddenByZoneKeys(m);
-		const rows = all.filter((c) => !(this.pinnedOnlyHere && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`));
+		const pinnedOnly = this.zoneOnlyHere("pinned");
+		const rows = all.filter((c) => !(pinnedOnly && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`));
 		const filters = this.lensView("all").filters;
 		const { bySession } = this.standingMaps(m);
 		const standing = (c: Conversation) => bySession.get(conversationKey(id, c.session));
@@ -4381,8 +4427,9 @@ export class Store extends Model {
 			const q = this.searchQuery.trim().toLowerCase();
 			const matches = this.conversationMatcher(q);
 			const hiddenZones = this.hiddenByZoneKeys();
+			const pinnedOnly = this.zoneOnlyHere("pinned");
 			const entries = this.scopedEntries().filter((e) => {
-				if (this.pinnedOnlyHere && isPinned(e.c)) return false;
+				if (pinnedOnly && isPinned(e.c)) return false;
 				if (hiddenZones.has(`${e.agent}:${e.c.session}`)) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
@@ -5639,7 +5686,7 @@ export class Store extends Model {
 
 	/** Creates a custom zone (auto-named `Zone N` when `name` is omitted) and optionally moves conversations into it. */
 	async createZoneWith(items: Array<{ agent: string; session: string }> = [], name?: string): Promise<Zone | undefined> {
-		const res = await this.attempt(() => api.addZone({ ...(name?.trim() ? { name: name.trim() } : {}), ...(items.length ? { items } : {}) }));
+		const res = await this.attempt(() => api.addZone({ ...(name?.trim() ? { name: name.trim() } : {}), onlyHere: this.onlyShowInZones, ...(items.length ? { items } : {}) }));
 		if (!res) return undefined;
 		this.zones = res.zones;
 		if (res.order) this.zoneOrderRaw = res.order;
@@ -5878,10 +5925,10 @@ export class Store extends Model {
 		if (this.isArchived(agent, session)) {
 			if (this.folded.delete(sectionFold("all", "archive"))) changed = true;
 			unfoldFor(this.zoneGroupBys("archive"), "archive");
-		} else if ((this.pinnedOnlyHere || draftZone === "pinned") && c && isPinned(c)) {
+		} else if ((this.zoneOnlyHere("pinned") || draftZone === "pinned") && c && isPinned(c)) {
 			if (this.folded.delete(sectionFold("all", "pinned"))) changed = true;
 			unfoldFor(this.zoneGroupBys("pinned"), "pinned");
-		} else if (zone && (zone.onlyHere || draftZone === zone.id)) {
+		} else if (zone && (this.zoneOnlyHere(zone.id) || draftZone === zone.id)) {
 			const zKey = `zone:${zone.id}`;
 			if (this.folded.delete(sectionFold("all", zKey))) changed = true;
 			unfoldFor(this.zoneGroupBys(zone.id), zKey);
@@ -6136,6 +6183,7 @@ export class Store extends Model {
 				...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
 				...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 				...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
+				...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 				...(this.savedZoneViews() ? { zoneViews: this.savedZoneViews() } : {}),
 				...this.sideView(),
 			};
