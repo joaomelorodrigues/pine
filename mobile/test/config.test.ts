@@ -111,6 +111,36 @@ test("the Android app asks for network, network state, notifications, and microp
 	assert.doesNotMatch(manifest, /<uses-feature|<permission\b|uses-permission-sdk/);
 });
 
+test("release.yml and smoke.mjs APK permission allowlists stay in sync with AndroidManifest.xml", () => {
+	const manifestPerms = [...manifest.matchAll(/<uses-permission\s+android:name="([^"]+)"/g)].map((m) => m[1]);
+	// Merged by Firebase Messaging at build time, not declared in our AndroidManifest.xml.
+	const mergedPerms = [
+		"android.permission.WAKE_LOCK",
+		"com.google.android.c2dm.permission.RECEIVE",
+	];
+	const expected = [...new Set([...manifestPerms, ...mergedPerms])].sort();
+
+	const releaseWorkflow = fs.readFileSync(path.join(import.meta.dirname, "../../.github/workflows/release.yml"), "utf8");
+	const releaseBlock = releaseWorkflow.match(/name: What the APK asks of a phone[\s\S]*?diff -u/)?.[0];
+	assert.ok(releaseBlock, "could not find APK permission check step in .github/workflows/release.yml");
+	assert.match(releaseBlock, /uses-permission: name='\$app\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'/);
+	const releasePerms = [...releaseBlock.matchAll(/uses-permission: name='([^']+)'/g)]
+		.map((m) => m[1])
+		.filter((name) => name !== "$app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+		.sort();
+	assert.deepEqual(releasePerms, expected, ".github/workflows/release.yml APK permission allowlist drifted from AndroidManifest.xml");
+
+	const smoke = fs.readFileSync(path.join(import.meta.dirname, "../scripts/smoke.mjs"), "utf8");
+	const smokeBlock = smoke.match(/const wanted = \[[\s\S]*?\];/)?.[0];
+	assert.ok(smokeBlock, "could not find APK permission allowlist in mobile/scripts/smoke.mjs");
+	assert.match(smokeBlock, /uses-permission: name='\$\{own\}'/);
+	const smokePerms = [...smokeBlock.matchAll(/uses-permission: name='([^']+)'/g)]
+		.map((m) => m[1])
+		.filter((name) => name !== "${own}")
+		.sort();
+	assert.deepEqual(smokePerms, expected, "mobile/scripts/smoke.mjs APK permission allowlist drifted from AndroidManifest.xml");
+});
+
 test("only a debug build trusts an authority besides the system's (the smoke run's), and only as Android's debug-overrides, which a debuggable app alone applies", () => {
 	assert.doesNotMatch(manifest, /networkSecurityConfig|usesCleartextTraffic/);
 	const debug = fs.readFileSync(path.join(import.meta.dirname, "../android/app/src/debug/res/xml/smoke_network_security.xml"), "utf8").replace(/<!--[\s\S]*?-->/g, "");
