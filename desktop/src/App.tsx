@@ -2114,12 +2114,21 @@ function OwnerApp() {
 			window.removeEventListener("mouseup", onMouseUp);
 		};
 	}, [s]);
-	// A file dropped beside the input must not take the window to that file.
+	// A file dropped outside a real drop target must neither navigate the window nor tell the OS
+	// it was accepted: without `dropEffect = "none"`, macOS consumes floating screenshot drags and
+	// discards them instead of saving them to Desktop.
 	useEffect(() => {
-		const stop = (e: DragEvent) => e.preventDefault();
-		window.addEventListener("dragover", stop);
-		window.addEventListener("drop", stop);
-		return () => (window.removeEventListener("dragover", stop), window.removeEventListener("drop", stop));
+		const over = (e: DragEvent) => {
+			if (e.defaultPrevented) return;
+			e.preventDefault();
+			if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+		};
+		const drop = (e: DragEvent) => {
+			if (!e.defaultPrevented) e.preventDefault();
+		};
+		window.addEventListener("dragover", over);
+		window.addEventListener("drop", drop);
+		return () => (window.removeEventListener("dragover", over), window.removeEventListener("drop", drop));
 	}, []);
 	const ready = (s.service.status === "ready" || s.reconnectingInPlace) && s.agents.length > 0 && s.opened;
 	const showWorkspace = ready || s.connecting;

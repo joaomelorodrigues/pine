@@ -53,7 +53,7 @@ import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigg
 import { cn } from "@/lib/utils";
 import { type AgentDetail, type AskedQuestion, media, type TranscriptEntry } from "./api.ts";
 import { bridge } from "./bridge.ts";
-import { Composer } from "./Composer.tsx";
+import { Composer, dropFiles, isFileDrag } from "./Composer.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { fileIconOf } from "@/components/file-icon";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
@@ -2309,12 +2309,49 @@ export function Conversation({ tab }: { tab: Tab }) {
 			}),
 	);
 	const [jumpPromptId, setJumpPromptId] = useState<number | undefined>();
+	const [fileDrop, setFileDrop] = useState(false);
+	useEffect(() => {
+		setFileDrop(false);
+	}, [tab.id, chat]);
+	useEffect(() => {
+		if (!fileDrop) return;
+		const clear = () => setFileDrop(false);
+		window.addEventListener("drop", clear);
+		window.addEventListener("dragend", clear);
+		return () => (window.removeEventListener("drop", clear), window.removeEventListener("dragend", clear));
+	}, [fileDrop]);
 	const jumpToFirstPrompt = firstPrompt && loaded ? () => {
 		setShownCount(Infinity);
 		setJumpPromptId(firstPrompt.id);
 	} : undefined;
 	return (
-		<div data-slot="conversation" data-agent={tab.agent} className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm">
+		<div
+			data-slot="conversation"
+			data-agent={tab.agent}
+			data-drop={fileDrop ? "file" : undefined}
+			className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm data-[drop=file]:ring-2 data-[drop=file]:ring-info/50 data-[drop=file]:ring-inset"
+			onDragOver={chat ? (e) => {
+				if (!isFileDrag(e)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				e.dataTransfer.dropEffect = "copy";
+				if (!fileDrop) setFileDrop(true);
+			} : undefined}
+			onDragLeave={chat ? (e) => {
+				if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFileDrop(false);
+			} : undefined}
+			onDrop={chat ? (e) => {
+				if (!isFileDrag(e)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				setFileDrop(false);
+				void dropFiles(tab, e.dataTransfer).then((handled) => {
+					if (!handled) return;
+					store.front(tab.item);
+					store.ask_("focus-input");
+				});
+			} : undefined}
+		>
 			<ConvHead tab={tab} firstPrompt={firstPrompt} onJumpToFirstPrompt={jumpToFirstPrompt} />
 			{selected && chat ? (
 				<SelectionToolbar rect={selected.rect}>
@@ -2437,7 +2474,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					{chat ? (
 						<div className="flex flex-col gap-1">
 							<StatusLine tab={tab} />
-							<Composer tab={tab} host={slot} />
+							<Composer tab={tab} host={slot} fileDrop={fileDrop} />
 						</div>
 					) : (
 						<TaskFooter tab={tab} />

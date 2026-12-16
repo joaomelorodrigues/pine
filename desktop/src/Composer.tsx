@@ -112,6 +112,43 @@ export async function attach(tab: Tab, files: File[]): Promise<void> {
 	}
 }
 
+/** Whether a drag event carries OS files (and is not an in-app sidebar or tab drag). */
+export function isFileDrag(e: React.DragEvent | DragEvent): boolean {
+	if (heldDrag()?.length || store.dragging || store.tabDragIn) return false;
+	const dt = e.dataTransfer;
+	if (!dt) return false;
+	return [...dt.types].includes("Files");
+}
+
+/** Extract dropped files and folders synchronously before any async work clears `DataTransfer`. */
+export async function dropFiles(tab: Tab, dt: DataTransfer): Promise<boolean> {
+	const entries = [...dt.items].filter((i) => i.kind === "file");
+	const folders: File[] = [];
+	const files: File[] = [];
+	if (entries.length) {
+		for (const entry of entries) {
+			const file = entry.getAsFile();
+			if (!file) continue;
+			// A folder is opened for the conversation, as with /folder.
+			if (entry.webkitGetAsEntry()?.isDirectory) folders.push(file);
+			else files.push(file);
+		}
+	} else if (dt.files.length) {
+		files.push(...dt.files);
+	}
+	if (!folders.length && !files.length) return false;
+	for (const folder of folders) {
+		// A folder from the Finder is one of this computer's, which another machine's pine does not have.
+		if (store.remote) store.flash(`That folder is on this computer, but ${tab.agent} works on ${store.remote}. Choose a folder there instead.`, "warn", 7000);
+		else {
+			const dir = bridge.pathOf(folder);
+			if (dir) await store.setFolder(tab, dir);
+		}
+	}
+	if (files.length) await attach(tab, files);
+	return true;
+}
+
 const pngNameOf = (name: string): string => {
 	if (/\.png$/i.test(name)) return name;
 	return /\.[^./\\]+$/.test(name) ? name.replace(/\.[^./\\]+$/, ".png") : `${name}.png`;
@@ -161,7 +198,7 @@ interface Suggestion {
 type ListKeyEvent = React.KeyboardEvent<HTMLTextAreaElement> & { preventBaseUIHandler: () => void };
 
 /** `host`: what the card above the composer says (`HostedCard`): whether it takes what is typed, and how. */
-export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
+export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCardSlot; fileDrop?: boolean }) {
 	useModel(tab);
 	useModel(tab.draftModel);
 	useModel(store);
@@ -955,11 +992,11 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	};
 
 	const onDrop = async (e: React.DragEvent) => {
-		e.preventDefault();
-		setOver(false);
 		const held = takeDrag();
 		if (held?.length) {
+			e.preventDefault();
 			e.stopPropagation();
+			setOver(false);
 			store.addReferences(tab, held);
 			area.current?.focus();
 			return;
@@ -967,31 +1004,26 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		if (store.dragging) {
 			const draggedTab = store.tabs.find((t) => t.kind === "chat" && t.item === store.dragging);
 			if (draggedTab) {
+				e.preventDefault();
 				e.stopPropagation();
+				setOver(false);
 				store.markDrop();
 				store.addReference(tab, { agent: draggedTab.agent, session: draggedTab.session });
 				area.current?.focus();
 				return;
 			}
 		}
-		const list = [...e.dataTransfer.items].filter((i) => i.kind === "file");
-		const files: File[] = [];
-		for (const entry of list) {
-			const file = entry.getAsFile();
-			if (!file) continue;
-			// A folder is opened for the conversation, as with /folder.
-			if (entry.webkitGetAsEntry()?.isDirectory) {
-				// A folder from the Finder is one of this computer's, which another machine's pine does not have.
-				if (store.remote) store.flash(`That folder is on this computer, but ${tab.agent} works on ${store.remote}. Choose a folder there instead.`, "warn", 7000);
-				else {
-					const dir = bridge.pathOf(file);
-					if (dir) await store.setFolder(tab, dir);
-				}
-			} else files.push(file);
-		}
-		if (files.length) await attach(tab, files);
+		// When hosted inside `Conversation`, the whole conversation pane owns file drops.
+		if (fileDrop !== undefined) return;
+		if (!isFileDrag(e)) return;
+		e.preventDefault();
+		e.stopPropagation();
+		setOver(false);
+		await dropFiles(tab, e.dataTransfer);
 		area.current?.focus();
 	};
+
+	const dropState = over || (fileDrop ? "file" : false);
 
 	const paused = store.bypassPaused(tab);
 	const tainted = store.taints.get(`${tab.agent}:${tab.session}`);
@@ -1041,7 +1073,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			    AGENTS.md rule 10), so the Send button sends by its click and Enter by `onKey`. */}
 			<div
 				data-slot="composer"
-				data-drop={over || undefined}
+				data-drop={dropState || undefined}
 				className={cn("@container/bar relative flex flex-col gap-2", draggedReferences().length > 0 && "z-30")}
 				onDragOver={(e) => {
 					if (draggedReferences().length) {
@@ -1058,8 +1090,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 						setOver(false);
 						return;
 					}
-					if (![...e.dataTransfer.types].includes("Files")) return;
+					if (fileDrop !== undefined || !isFileDrag(e)) return;
 					e.preventDefault();
+					e.stopPropagation();
+					e.dataTransfer.dropEffect = "copy";
 					setOver("file");
 				}}
 				onDragLeave={(e) => {
@@ -1076,7 +1110,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 						</ScrollContent>
 					</ScrollArea>
 				) : null}
-				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", over === "reference" && "ring-2 ring-info/70")}>
+				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", dropState && "ring-2 ring-info/70")}>
 					<VoiceStrip
 						tab={tab}
 						dictation={
@@ -1093,7 +1127,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								: null
 						}
 					/>
-					{questionChips.length || tab.attachments.length || tab.quotes.length || tab.references.length || tab.designRefs.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
+					{questionChips.length || tab.attachments.length || tab.quotes.length || tab.references.length || tab.designRefs.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || dropState ? (
 						<InputGroupAddon align="block-start" className={cn("flex-col items-stretch", replying && "[@media(max-height:32rem)]:gap-1 [@media(max-height:32rem)]:py-0!")}>
 							{/* Question answers, design pins/selection, quotes, references and files, as a stock row of attachments; the reply being written under them. */}
 							<AttachmentGroup
@@ -1261,7 +1295,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								});
 							})()}
 							{/* While conversations or files are dragged over the input: show where they land. */}
-							{over === "reference" ? (
+							{dropState === "reference" ? (
 								<Chip size="sm" state="idle" data-slot="drop-reference">
 									<AttachmentMedia className="bg-info/15 text-info"><MessageSquareIcon /></AttachmentMedia>
 									<AttachmentContent>
@@ -1269,9 +1303,9 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 										<AttachmentDescription>grant read-only access to this conversation</AttachmentDescription>
 									</AttachmentContent>
 								</Chip>
-							) : over === "file" ? (
-								<Chip size="sm" state="idle">
-									<AttachmentMedia><PlusIcon /></AttachmentMedia>
+							) : dropState === "file" ? (
+								<Chip size="sm" state="idle" data-slot="drop-file">
+									<AttachmentMedia className="bg-info/15 text-info"><PlusIcon /></AttachmentMedia>
 									<AttachmentContent>
 										<AttachmentTitle>Drop to attach</AttachmentTitle>
 										<AttachmentDescription>drop a folder to open it for this conversation</AttachmentDescription>
