@@ -42,12 +42,13 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 	}
 }
 
-const AGENT_PATH = String.raw`(?:\/peers\/proxy\/[^/]+)?\/agents\/[^/]+`;
+const PEER_PREFIX = String.raw`(?:\/peers\/proxy\/[^/]+)?`;
+const AGENT_PATH = String.raw`${PEER_PREFIX}\/agents\/[^/]+`;
 
 /** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
 export const MEDIA = [
-	/^\/media\/tool\/[^/]+$/,
-	/^\/tasks\/\d+\/images\/\d+$/,
+	new RegExp(`^${PEER_PREFIX}\\/media\\/tool\\/[^/]+$`),
+	new RegExp(`^${PEER_PREFIX}\\/tasks\\/\\d+\\/images\\/\\d+$`),
 	new RegExp(`^${AGENT_PATH}\\/image$`),
 	new RegExp(`^${AGENT_PATH}\\/browser\\/frame$`),
 	new RegExp(`^${AGENT_PATH}\\/design\\/asset$`),

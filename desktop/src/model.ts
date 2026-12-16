@@ -3215,6 +3215,73 @@ export class Store extends Model {
 		}
 	}
 
+	private resetPeerTurnState(tab: Tab): void {
+		tab.thinking = false;
+		tab.toolCalls = 0;
+		tab.tokens = { input: 0, output: 0, cached: 0, reasoning: 0 };
+		tab.speed = undefined;
+		tab.work = undefined;
+		tab.said = undefined;
+		tab.lastThought = undefined;
+		tab.roots.clear();
+		tab.thoughts.clear();
+		tab.answers.clear();
+		tab.tools.clear();
+		tab.streamed.clear();
+		tab.children.clear();
+		tab.designTouchesByTask.clear();
+	}
+
+	private applyPeerLiveEvent(tab: Tab, ev: { topic?: unknown; payload?: unknown; ts?: unknown }, opts?: { replay?: boolean }): void {
+		if (typeof ev?.topic !== "string") return;
+		const parts = ev.topic.split("/");
+		if (parts[0] !== "agent" || !parts[2]) return;
+		const kind = parts[2];
+		const ep = (ev.payload && typeof ev.payload === "object" ? ev.payload : {}) as Record<string, any>;
+		const taskId = Number(ep.task);
+		if (Number.isFinite(taskId) && kind === "started" && (ep.parent === undefined || ep.root === undefined || Number(ep.root) === taskId)) {
+			tab.roots.add(taskId);
+		}
+		const own = Number.isFinite(taskId) && tab.roots.has(taskId);
+		if (own && (kind === "done" || kind === "failed")) return;
+		const depth = own ? 0 : Math.max(1, Number(ep.depth ?? 1));
+		const ts = typeof ev.ts === "number" && ev.ts > 0 ? ev.ts : Date.now();
+		const payload = depth === 0 ? { ...ep, agent: tab.agent } : ep;
+		this.live(tab, kind, payload, depth, { replay: opts?.replay, ts });
+	}
+
+	private finishPeerTurn(tab: Tab, at: number): void {
+		for (const id of [...tab.thoughts.keys()]) this.endThought(tab, id, undefined, at);
+		for (const id of [...tab.answers.keys()]) this.endAnswer(tab, id, at);
+		tab.thinking = false;
+		tab.running.clear();
+		this.endWork(tab, at);
+		tab.tools.clear();
+		tab.children.clear();
+	}
+
+	private deliverPeerReply(tab: Tab, reply: DirectPeerMessage): void {
+		if (reply.role === "error") {
+			tab.items.push({ id: uid(), v: 1, t: "note", tone: "bad", text: reply.text });
+		} else {
+			const replyText = reply.files?.length ? `${reply.text}\n\n${reply.files.map((f) => `\`${f}\``).join(" · ")}` : reply.text;
+			const streamed = tab.said?.item;
+			if (streamed && tab.items.includes(streamed)) {
+				streamed.text = replyText;
+				streamed.live = false;
+				streamed.at = reply.ts;
+				streamed.v++;
+			} else {
+				const touches = [...tab.designTouchesByTask.values()].at(-1);
+				tab.items.push({ id: uid(), v: 1, t: "answer", task: 0, agent: tab.agent, text: replyText, live: false, ...(touches?.length ? { designTouches: touches } : {}), at: reply.ts });
+			}
+		}
+		tab.said = undefined;
+		tab.roots.clear();
+		tab.streamed.clear();
+		tab.designTouchesByTask.clear();
+	}
+
 	private async syncPeerChat(tab: Tab): Promise<void> {
 		if (tab.kind !== "peer-chat" || !tab.peerName || !tab.peerAgent) return;
 		const data = await api.peersChat(tab.peerName, tab.peerAgent, tab.session).catch(() => undefined);
@@ -3230,10 +3297,17 @@ export class Store extends Model {
 			if (data.meta?.mode && MODES.some((m) => m.value === data.meta?.mode)) tab.mode = data.meta.mode as Tab["mode"];
 			const key = `${tab.agent}:${tab.session}`;
 			if (data.running) {
+				this.resetPeerTurnState(tab);
 				tab.running.add(-1);
-				if (typeof data.startedAt === "number") this.busySince.set(key, data.startedAt);
+				const startedAt = typeof data.startedAt === "number" ? data.startedAt : tab.startedAt || this.busySince.get(key) || Date.now();
+				tab.startedAt = startedAt;
+				this.busySince.set(key, startedAt);
+				if (typeof data.liveTask === "number") tab.roots.add(data.liveTask);
+				if (Array.isArray(data.liveEvents)) {
+					for (const ev of data.liveEvents) this.applyPeerLiveEvent(tab, ev, { replay: true });
+				}
 			} else if (!tab.peerPendingSend) {
-				tab.running.delete(-1);
+				this.finishPeerTurn(tab, Date.now());
 				this.busySince.delete(key);
 			}
 		}
@@ -3283,7 +3357,10 @@ export class Store extends Model {
 				if (c.pinned) this.pins.add(key);
 				if (c.running) {
 					runningKeys.add(key);
-					if (typeof c.startedAt === "number" && !this.busySince.has(key)) this.busySince.set(key, c.startedAt);
+					const startedAt = typeof c.startedAt === "number" ? c.startedAt : undefined;
+					if (startedAt !== undefined && !this.busySince.has(key)) this.busySince.set(key, startedAt);
+					const open = this.tabs.find((t) => t.kind === "peer-chat" && `${t.agent}:${t.session}` === key);
+					if (open && !open.startedAt && startedAt !== undefined) open.startedAt = startedAt;
 				}
 			}
 			for (const key of [...this.busySince.keys()]) {
@@ -3467,9 +3544,11 @@ export class Store extends Model {
 			at: now,
 		};
 		tab.items.push(userItem);
+		this.resetPeerTurnState(tab);
 		tab.peerCanceled = false;
 		tab.peerPendingSend = true;
 		tab.running.add(-1);
+		tab.startedAt = now;
 		this.busySince.set(key, now);
 		tab.touch();
 		this.touch();
@@ -3488,16 +3567,15 @@ export class Store extends Model {
 			if (res.user?.id) tab.peerMessageIds.add(res.user.id);
 			// Legacy daemons without `wait: false` return the full reply synchronously.
 			if (res.reply) {
-				tab.running.delete(-1);
+				this.finishPeerTurn(tab, res.reply.ts ?? Date.now());
 				this.busySince.delete(key);
 				if (!tab.peerCanceled && (!res.reply.id || !tab.peerMessageIds.has(res.reply.id))) {
 					if (res.reply.id) tab.peerMessageIds.add(res.reply.id);
-					const replyText = res.reply.files?.length ? `${res.reply.text}\n\n${res.reply.files.map((f) => `\`${f}\``).join(" · ")}` : res.reply.text;
-					tab.items.push({ id: uid(), v: 1, t: "answer", task: 0, agent: tab.agent, text: replyText, live: false, at: res.reply.ts });
+					this.deliverPeerReply(tab, res.reply);
 				}
 			}
 		} catch (e) {
-			tab.running.delete(-1);
+			this.finishPeerTurn(tab, Date.now());
 			this.busySince.delete(key);
 			if (!tab.peerCanceled) {
 				tab.items.push({ id: uid(), v: 1, t: "note", tone: "bad", text: errText(e) });
@@ -7575,7 +7653,7 @@ export class Store extends Model {
 			questions: tab ? this.openQuestions(tab)?.asked : preview?.openQuestions,
 			endedFailed: this.ended.get(key) === "failed",
 			busy: (this.busy.get(key)?.size ?? 0) > 0 || Boolean(tab?.busy),
-			busySince: this.busySince.get(key) ?? tab?.startedAt,
+			busySince: this.busySince.get(key) ?? (tab?.startedAt || undefined),
 			subtasks: this.subtasksOf(agent, session),
 		});
 	}
@@ -9293,7 +9371,7 @@ export class Store extends Model {
 	async stop(tab: Tab): Promise<void> {
 		if (tab.kind === "peer-chat") {
 			tab.peerCanceled = true;
-			tab.running.clear();
+			this.finishPeerTurn(tab, Date.now());
 			this.busySince.delete(`${tab.agent}:${tab.session}`);
 			tab.touch();
 			this.touch();
@@ -11499,6 +11577,17 @@ export class Store extends Model {
 				this.dirty.add(this);
 				return;
 			}
+			if (e.topic === "peer/chat-event" && typeof p?.target === "string" && typeof p?.session === "string") {
+				const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === p.target && t.session === p.session);
+				if (open && !open.peerCanceled) {
+					if (typeof p.remoteSession === "string" && p.remoteSession && open.peerRemoteSession !== p.remoteSession) {
+						open.peerRemoteSession = p.remoteSession;
+						void this.loadPeerFolder(open);
+					}
+					if (p.event) this.applyPeerLiveEvent(open, p.event as { topic?: unknown; payload?: unknown; ts?: unknown });
+				}
+				return;
+			}
 			if (e.topic === "peer/chat-updated" && typeof p?.target === "string" && typeof p?.session === "string") {
 				const key = `${p.target}:${p.session}`;
 				const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === p.target && t.session === p.session);
@@ -11506,11 +11595,13 @@ export class Store extends Model {
 					this.busySince.delete(key);
 					if (open) this.closeTab(open);
 				} else if (p.status === "running") {
-					if (typeof p.startedAt === "number") this.busySince.set(key, p.startedAt);
-					else if (!this.busySince.has(key)) this.busySince.set(key, Date.now());
+					const startedAt = typeof p.startedAt === "number" ? p.startedAt : (this.busySince.get(key) ?? Date.now());
+					this.busySince.set(key, startedAt);
 					if (open) {
+						if (!open.peerPendingSend) this.resetPeerTurnState(open);
 						open.peerCanceled = false;
 						open.running.add(-1);
+						open.startedAt = startedAt;
 						const u = p.user as DirectPeerMessage | undefined;
 						if (u && !open.peerPendingSend && (!u.id || !open.peerMessageIds.has(u.id))) {
 							if (u.id) open.peerMessageIds.add(u.id);
@@ -11522,18 +11613,18 @@ export class Store extends Model {
 				} else if (p.status === "done" || p.status === "error" || p.status === "cancelled") {
 					this.busySince.delete(key);
 					if (open) {
-						open.running.delete(-1);
-						if (typeof p.remoteSession === "string" && p.remoteSession) open.peerRemoteSession = p.remoteSession;
 						const reply = p.reply as DirectPeerMessage | undefined;
+						this.finishPeerTurn(open, reply?.ts ?? Date.now());
+						if (typeof p.remoteSession === "string" && p.remoteSession) open.peerRemoteSession = p.remoteSession;
 						if (reply && !open.peerCanceled && (!reply.id || !open.peerMessageIds.has(reply.id))) {
 							if (reply.id) open.peerMessageIds.add(reply.id);
-							if (reply.role === "error") {
-								open.items.push({ id: uid(), v: 1, t: "note", tone: "bad", text: reply.text });
-							} else {
-								const replyText = reply.files?.length ? `${reply.text}\n\n${reply.files.map((f) => `\`${f}\``).join(" · ")}` : reply.text;
-								open.items.push({ id: uid(), v: 1, t: "answer", task: 0, agent: open.agent, text: replyText, live: false, at: reply.ts });
-							}
+							this.deliverPeerReply(open, reply);
 							if (this.active !== open && p.status === "done") open.unread = true;
+						} else {
+							open.said = undefined;
+							open.roots.clear();
+							open.streamed.clear();
+							open.designTouchesByTask.clear();
 						}
 						if (p.status === "done") {
 							open.codeTick++;
@@ -12332,7 +12423,7 @@ export class Store extends Model {
 					if (images.length) {
 						// A picture a tool returned is for the owner: it stands where it happened, not folded away.
 						this.endWork(tab, at);
-						for (const id of images) tab.add({ t: "media", kind: "image", name: `from ${p.tool}`, url: media.tool(id) });
+						for (const id of images) tab.add({ t: "media", kind: "image", name: `from ${p.tool}`, url: media.tool(id, tab.peerName) });
 					}
 					tab.codeTick++;
 				}

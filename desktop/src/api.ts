@@ -1040,6 +1040,13 @@ export interface Status {
 
 // ---- the calls -----------------------------------------------------------------------------------
 
+/** Peer alias from `<agent>@<peer>`, or `undefined` for a local agent. */
+export const peerOf = (agent?: string): string | undefined => {
+	if (!agent) return undefined;
+	const at = agent.indexOf("@");
+	return at > 0 && at < agent.length - 1 ? agent.slice(at + 1) : undefined;
+};
+
 /** Control API path prefix for an agent — routes `<agent>@<peer>` through the peer proxy. */
 export const agentBasePath = (agent: string) => {
 	const at = agent.indexOf("@");
@@ -1497,7 +1504,7 @@ export const api = {
 	peersCancelNearby: (peerId: string) => post<{ cancelled: boolean }>("/peers/nearby/cancel", { peerId }),
 	peersAnswerNearby: (id: string, allow: boolean, opts?: { name?: string; trust?: PeerTrust; agents?: string[] }) => post<{ ok: boolean; peer?: PeerSummary; pausedUntil?: number }>("/peers/nearby/answer", { id, allow, ...opts }),
 	peersChats: () => get<{ chats: DirectPeerChatSummary[] }>("/peers/chats"),
-	peersChat: (peer: string, agent: string, session: string) => get<{ meta?: { peer: string; agent: string; session: string; title: string; remoteSession?: string; model?: string; thinking?: string; mode?: string }; messages: DirectPeerMessage[]; running?: boolean; startedAt?: number }>(`/peers/chat?peer=${e(peer)}&agent=${e(agent)}&session=${e(session)}`),
+	peersChat: (peer: string, agent: string, session: string) => get<{ meta?: { peer: string; agent: string; session: string; title: string; remoteSession?: string; model?: string; thinking?: string; mode?: string }; messages: DirectPeerMessage[]; running?: boolean; startedAt?: number; liveEvents?: PineEvent[]; liveTask?: number }>(`/peers/chat?peer=${e(peer)}&agent=${e(agent)}&session=${e(session)}`),
 	peersSendChat: (body: { peer: string; agent: string; session?: string; text: string; title?: string; attachments?: Array<{ name: string; data: string }>; wait?: boolean; model?: string; thinking?: string; mode?: string }) => post<{ session?: string; user: DirectPeerMessage; status?: "running"; reply?: DirectPeerMessage; files?: Array<{ name: string; size: number }> }>("/peers/chat", body),
 	peersCancelChat: (peer: string, agent: string, session: string) => post<{ cancelled: boolean }>("/peers/chat/cancel", { peer, agent, session }),
 	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),
@@ -1698,8 +1705,8 @@ export interface BrowserState {
 export const media = {
 	/** The page of a conversation's browser as a picture; `n` only makes each address a new one. */
 	browser: (agent: string, session: string, n: number) => `${MEDIA_BASE}${a(agent)}/browser/frame?session=${e(session)}&n=${n}`,
-	tool: (id: string) => `${MEDIA_BASE}/media/tool/${e(id)}`,
-	task: (task: number, n: number) => `${MEDIA_BASE}/tasks/${task}/images/${n}`,
+	tool: (id: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/tool/${e(id)}`,
+	task: (task: number, n: number, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/tasks/${task}/images/${n}`,
 	workspace: (agent: string, file: string, session?: string) => `${MEDIA_BASE}${a(agent)}/image?path=${e(file)}${session ? `&session=${e(session)}` : ""}`,
 	/** A picture, a video or a sound in pine's home, for the Files tab. */
 	home: (file: string) => `${MEDIA_BASE}/home/media?path=${e(file)}`,

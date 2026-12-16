@@ -51,7 +51,7 @@ import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/co
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
-import { type AgentDetail, type AskedQuestion, media, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AskedQuestion, media, peerOf, type TranscriptEntry } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { Composer, dropFiles, isFileDrag } from "./Composer.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
@@ -141,7 +141,7 @@ function ThoughtText({ text, live }: { text: string; live: boolean }) {
 }
 
 /** One tool call (Tool): a line with what it did, which opens on what it returned or why it failed. */
-const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, error, images }: { tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; depth?: number; output?: string; error?: string; images?: string[] }) {
+const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, error, images, peer }: { tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; depth?: number; output?: string; error?: string; images?: string[]; peer?: string }) {
 	const more = Boolean(output || error || images?.length);
 	// A call made inside another one is drawn under it, by how deep it is.
 	const root = { "data-part": "tool", style: depth ? { paddingLeft: `calc(var(--spacing) * ${depth * 3.5})` } : undefined };
@@ -167,7 +167,7 @@ const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, 
 				{output || error ? <Printed sm text={(error ?? output)!} failed={Boolean(error)} /> : null}
 				{(images ?? []).map((id) => (
 					<div className={MEDIA.box.image} key={id}>
-						<ImageLightbox src={media.tool(id)} ariaLabel="Enlarge the picture" />
+						<ImageLightbox src={media.tool(id, peer)} ariaLabel="Enlarge the picture" />
 					</div>
 				))}
 			</TraceCollapsibleContent>
@@ -179,7 +179,7 @@ const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, 
  * A sub-task (Subagent): who does it and what, as a line that opens its own tab. Its own calls
  * are not in this conversation's stream, so they are read in that tab and only counted here.
  */
-function Child({ part }: { part: Extract<Part, { p: "child" }> }) {
+function Child({ part, peer }: { part: Extract<Part, { p: "child" }>; peer?: string }) {
 	const running = part.status === "run";
 	useTick(1000, running && Boolean(part.startedAt));
 	const title = `↳ ${part.agent} · ${childKind(part.kind)} #${part.task}${part.label ? `: ${part.label}` : ""}`;
@@ -195,21 +195,33 @@ function Child({ part }: { part: Extract<Part, { p: "child" }> }) {
 				.filter(Boolean)
 				.join(" · ")
 		: (part.how ?? "");
-	return (
-		<button type="button" data-part="child" data-action-row className="min-h-6 items-center rounded-md outline-none" style={part.depth > 1 ? { paddingLeft: `calc(var(--spacing) * ${(part.depth - 1) * 3.5})` } : undefined} onClick={() => void store.openTask(part.task)}>
-			<TraceLine status={traceStatus(part.status)}>
-				<TraceIcon>
-					<StatusIcon status={part.status} />
-				</TraceIcon>
-				<TraceTitle className={STEPPED} title={tip}>
-					{title}
-					<span className="sr-only"> (opens in a new tab)</span>
-				</TraceTitle>
-				{meta ? <TraceDescription className="whitespace-nowrap text-muted-foreground">{meta}</TraceDescription> : null}
+	const line = (
+		<TraceLine status={traceStatus(part.status)}>
+			<TraceIcon>
+				<StatusIcon status={part.status} />
+			</TraceIcon>
+			<TraceTitle className={STEPPED} title={tip}>
+				{title}
+				{peer ? null : <span className="sr-only"> (opens in a new tab)</span>}
+			</TraceTitle>
+			{meta ? <TraceDescription className="whitespace-nowrap text-muted-foreground">{meta}</TraceDescription> : null}
+			{peer ? null : (
 				<TraceIcon>
 					<ArrowUpRightIcon />
 				</TraceIcon>
-			</TraceLine>
+			)}
+		</TraceLine>
+	);
+	if (peer) {
+		return (
+			<div data-part="child" className="min-h-6 items-center" style={part.depth > 1 ? { paddingLeft: `calc(var(--spacing) * ${(part.depth - 1) * 3.5})` } : undefined}>
+				{line}
+			</div>
+		);
+	}
+	return (
+		<button type="button" data-part="child" data-action-row className="min-h-6 items-center rounded-md outline-none" style={part.depth > 1 ? { paddingLeft: `calc(var(--spacing) * ${(part.depth - 1) * 3.5})` } : undefined} onClick={() => void store.openTask(part.task)}>
+			{line}
 		</button>
 	);
 }
@@ -226,8 +238,9 @@ function PartLine({ part, live, where }: { part: Part; live: boolean; where?: Wh
 				<Markdown text={part.text} where={where} />
 			</div>
 		);
-	if (part.p === "child") return <Child part={part} />;
-	return <Call tool={part.tool} subject={part.subject} status={part.status} ms={part.ms} depth={part.depth} error={part.status === "fail" ? part.preview : undefined} />;
+	const peer = peerOf(where?.agent);
+	if (part.p === "child") return <Child part={part} peer={peer} />;
+	return <Call tool={part.tool} subject={part.subject} status={part.status} ms={part.ms} depth={part.depth} error={part.status === "fail" ? part.preview : undefined} peer={peer} />;
 }
 
 /** "12 tool calls · bash ×6 · read ×4 · edit · +1 more · 2 thoughts · 1 failed" */
@@ -257,7 +270,7 @@ function Work({ item, tab }: { item: Extract<Item, { t: "work" }>; tab: Tab }) {
 	// What is opened or folded by hand is kept on the item; the state only draws it again.
 	const [, setOpen] = useState(item.open);
 	const parts = item.parts;
-	const where: Where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined };
+	const where: Where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined };
 	const { open, shown } = workShown(item, mode);
 	// A turn with a single call or thought is that call or thought itself, with no line above it.
 	if (parts.length === 1 && item.done)
@@ -1044,13 +1057,13 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
 		case "answer": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
 			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
 			const touches = item.designTouches;
-			const where = { agent: item.agent, session: tab.kind === "chat" ? tab.session : undefined };
+			const where = { agent: item.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined };
 			return (
 				<Message data-item="answer" data-quote-task={item.task} data-quote-part="answer">
 					<MessageContent>
@@ -1565,7 +1578,8 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		if (tab.programs.length) return line(<PlayIcon />, `${plural(tab.programs.length, "program")} still running`, <Button variant="ghost" size="xs" data-action="show" onClick={() => void store.command("code-running")}>Show</Button>, false, "programs");
 		return null;
 	}
-	const secs = Math.max(0, Math.round((Date.now() - tab.startedAt) / 1000));
+	const startedAt = tab.startedAt || store.workingSince(tab.agent, tab.session) || 0;
+	const secs = startedAt > 0 ? Math.max(0, Math.round((Date.now() - startedAt) / 1000)) : undefined;
 	const steps = tab.steps?.items ?? [];
 	const at = steps.findIndex((s) => s.status === "in_progress");
 	const total = tab.tokens.input + tab.tokens.cached;
@@ -1573,7 +1587,7 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		goal ? `goal · round ${goal.round} of ${goal.until}` : "",
 		swarm ? `swarm · round ${swarm.round} of ${swarm.until}` : "",
 		waiting.length ? "waiting for you" : tab.thinking ? "thinking" : "working",
-		clock(secs),
+		secs !== undefined ? clock(secs) : "",
 		at >= 0 ? `step ${at + 1} of ${steps.length}` : "",
 		tab.toolCalls ? plural(tab.toolCalls, "tool call") : "",
 		helpers ? `${plural(helpers, "sub-task")} running` : "",
