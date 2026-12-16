@@ -5,6 +5,38 @@
 const MIN_SENTENCE_CHARS = 18;
 const MAX_CHUNK_CHARS = 240;
 
+const TRAILING_CONNECTORS = new Set([
+	// French
+	"et", "ou", "mais", "donc", "car", "ni", "que", "qui", "quoi", "dont", "où", "de", "du", "des",
+	"d'", "l'", "qu'", "le", "la", "les", "un", "une", "au", "aux", "en", "dans", "sur", "sous",
+	"avec", "sans", "pour", "par", "entre", "vers", "chez", "si", "quand", "comme", "puis", "alors",
+	"parce", "pendant", "avant", "après", "euh", "ben", "bah",
+	// English
+	"and", "or", "but", "so", "yet", "nor", "that", "which", "who", "what", "where", "when", "while",
+	"if", "because", "since", "unless", "of", "to", "for", "with", "without", "in", "on", "at", "by",
+	"from", "into", "about", "between", "the", "a", "an", "this", "these", "those", "my", "your",
+	"uh", "um", "like",
+]);
+
+/**
+ * Adaptive silence timeout (ms) before Voice Mode auto-commits a paused transcript.
+ * Shorter when the phrase looks complete; longer when the speaker trails off on a hesitation,
+ * connector, preposition, or very short fragment so mid-sentence pauses do not cut them off.
+ */
+export function silenceDelayFor(raw: string): number {
+	const text = raw.trim();
+	if (!text) return 3000;
+	// Explicit trailing pause punctuation (comma, colon, dash, ellipsis).
+	if (/[,;:\-–—]$|\.{2,}$|…$/.test(text)) return 3000;
+	// Explicit sentence-ending punctuation.
+	if (/[.!?]$/.test(text)) return 1600;
+	const words = text.toLowerCase().match(/[a-zà-öø-ÿœæ']+$/);
+	const lastWord = words?.[0] ?? "";
+	if (TRAILING_CONNECTORS.has(lastWord) || lastWord.endsWith("'")) return 3000;
+	const wordCount = text.split(/\s+/).filter(Boolean).length;
+	return wordCount < 3 ? 2600 : 1900;
+}
+
 const LANG_STOPWORDS: ReadonlyArray<readonly [locale: string, words: ReadonlySet<string>, accents?: RegExp]> = [
 	["fr-FR", new Set(["le", "la", "les", "un", "une", "des", "du", "de", "et", "est", "sont", "je", "tu", "il", "elle", "nous", "vous", "ils", "pas", "pour", "dans", "avec", "sur", "que", "qui", "mais", "oui", "non", "très", "bien", "fait", "être", "avoir", "c'est", "j'ai", "qu'il", "d'un", "l'on", "salut", "bonjour", "merci"]), /[éèêëàâçùûôîïœæ]/i],
 	["en-US", new Set(["the", "and", "is", "are", "was", "were", "have", "has", "not", "you", "your", "that", "this", "with", "for", "from", "they", "will", "would", "can", "could", "should", "what", "when", "where", "here", "there", "it's", "don't", "i'm", "we're", "hello", "thanks"])],

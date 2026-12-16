@@ -28,6 +28,7 @@ internal class PineVoice(
 	private var sessionId = 0
 	private var active = false
 	private var stopping = false
+	private var settled = ""
 	private var lastText = ""
 	private var activeLocale = ""
 	private var finishTimeout: Runnable? = null
@@ -49,6 +50,7 @@ internal class PineVoice(
 			val mine = ++sessionId
 			active = true
 			stopping = false
+			settled = ""
 			lastText = ""
 
 			val autoSwitch = language.isNullOrBlank()
@@ -91,10 +93,10 @@ internal class PineVoice(
 			// Final words arrive shortly after stopListening(); never leave the UI stuck if the service stays silent.
 			clearTimeout()
 			val timeout = Runnable {
-				if (active && sessionId == mine) finish(mine, lastText, null)
+				if (active && sessionId == mine) finish(mine, combinedText(), null)
 			}
 			finishTimeout = timeout
-			main.postDelayed(timeout, 4_000L)
+			main.postDelayed(timeout, 2_500L)
 		}
 	}
 
@@ -199,25 +201,42 @@ internal class PineVoice(
 			val text = bestText(partialResults)
 			if (text.isNotEmpty()) {
 				lastText = text
-				emit(JSObject().put("type", "partial").put("text", text))
+				emit(JSObject().put("type", "partial").put("text", combinedText()))
 			}
+		}
+
+		override fun onSegmentResults(segmentResults: Bundle) {
+			if (!active || sessionId != mine) return
+			val seg = bestText(segmentResults)
+			if (seg.isNotEmpty()) {
+				settled = joinWords(settled, seg)
+				lastText = ""
+				emit(JSObject().put("type", "partial").put("text", settled))
+			}
+		}
+
+		override fun onEndOfSegmentedSession() {
+			if (!active || sessionId != mine) return
+			finish(mine, combinedText(), null)
 		}
 
 		override fun onResults(results: Bundle?) {
 			if (!active || sessionId != mine) return
 			val text = bestText(results).ifEmpty { lastText }
-			finish(mine, text, null)
+			val full = joinWords(settled, text)
+			finish(mine, full, null)
 		}
 
 		override fun onError(error: Int) {
 			if (!active || sessionId != mine) return
+			val accumulated = combinedText()
 			// No speech heard or silence timeout: end cleanly with whatever was already recognised.
 			if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-				finish(mine, lastText, null)
+				finish(mine, accumulated, null)
 				return
 			}
-			if (stopping && lastText.isNotEmpty()) {
-				finish(mine, lastText, null)
+			if (stopping && accumulated.isNotEmpty()) {
+				finish(mine, accumulated, null)
 				return
 			}
 			val message = when (error) {
@@ -235,7 +254,7 @@ internal class PineVoice(
 				else ->
 					"On-device speech recognition stopped (code $error). Try again."
 			}
-			finish(mine, lastText, if (lastText.isEmpty()) message else null)
+			finish(mine, accumulated, if (accumulated.isEmpty()) message else null)
 		}
 
 		override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -255,7 +274,8 @@ internal class PineVoice(
 		val wasActive = active
 		active = false
 		stopping = false
-		val text = lastText
+		val text = combinedText()
+		settled = ""
 		lastText = ""
 		recognizer?.let { rec ->
 			runCatching { rec.cancel() }
@@ -269,6 +289,8 @@ internal class PineVoice(
 		}
 	}
 
+	private fun combinedText(): String = joinWords(settled, lastText)
+
 	private fun clearTimeout() {
 		finishTimeout?.let { main.removeCallbacks(it) }
 		finishTimeout = null
@@ -280,12 +302,23 @@ internal class PineVoice(
 		putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
 		putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
 		putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+		// Android 13+: keep recognition open across short pauses so hesitation mid-sentence does not cut the user off.
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+			putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS)
+			putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 10_000)
+		}
 		if (autoSwitch && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
 			putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
 		}
 	}
 
 	companion object {
+		private fun joinWords(a: String, b: String): String = when {
+			a.isEmpty() -> b
+			b.isEmpty() -> a
+			else -> "$a $b"
+		}
+
 		private fun bestText(bundle: Bundle?): String {
 			val list = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
 			return list?.firstOrNull()?.trim().orEmpty()

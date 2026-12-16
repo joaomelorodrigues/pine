@@ -9,7 +9,7 @@
 //   (flat idle `sound-bars`, no intrusive pause modal) and resumes naturally once resolved.
 import { bridge } from "./bridge.ts";
 import { store, type Tab } from "./model.ts";
-import { detectSpeechLanguage, SpeechChunker } from "./voice-speech.ts";
+import { detectSpeechLanguage, silenceDelayFor, SpeechChunker } from "./voice-speech.ts";
 
 export type VoiceModePhase = "off" | "idle" | "starting" | "listening" | "thinking" | "speaking";
 
@@ -24,7 +24,6 @@ export interface VoiceModeSnapshot {
 
 const VOICE_PLATFORMS = ["darwin", "win32", "linux", "android", "ios"];
 const REARM_DELAY_MS = 350;
-const SILENCE_COMMIT_MS = 1600;
 const MAX_EMPTY_REARMS = 6;
 
 export function supportsVoiceMode(platform: string): boolean {
@@ -263,14 +262,15 @@ class VoiceModeController {
 		}
 	}
 
-	private scheduleSilenceCommit(): void {
+	private scheduleSilenceCommit(text: string): void {
 		this.clearSilence();
+		const delay = silenceDelayFor(text);
 		this.silenceTimer = setTimeout(() => {
 			this.silenceTimer = undefined;
 			if (!this.tab || this.phase === "off" || !this.listeningActive || this.muted) return;
-			// Gracefully finalize continuous recognizers (macOS/iOS/Windows/Linux) after a pause in speech.
+			// Gracefully finalize continuous recognizers (Android 13+ segmented, macOS/iOS/Windows/Linux) after adaptive silence.
 			void bridge.voiceStop(false).catch(() => {});
-		}, SILENCE_COMMIT_MS);
+		}, delay);
 	}
 
 	private combineDraft(said: string): string {
@@ -300,7 +300,7 @@ class VoiceModeController {
 			tab.touchDraft();
 			if (said && said !== this.lastPartial) {
 				this.lastPartial = said;
-				this.scheduleSilenceCommit();
+				this.scheduleSilenceCommit(said);
 			}
 			return;
 		}

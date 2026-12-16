@@ -65,6 +65,18 @@ from `desktop/src/components/sound.tsx`, backed by `BANDS` from `src/tui/levels.
   resumes listening automatically once the approval is resolved. Structured questions remain
   voice-active since answering them sends an ordinary chat reply.
 
+**Turn-taking and language handling.**
+- Android 13+ runs `SpeechRecognizer` in continuous segmented mode (`EXTRA_SEGMENTED_SESSION`), and
+  `VoiceModeController` applies an adaptive silence timeout (`silenceDelayFor`: shorter on complete
+  sentences, longer on trailing connectors/hesitations) with zero extra turn buttons — the intact
+  Composer's Send button already handles immediate submission when desired.
+- Settings exposes an optional **Voice language** preference (`Auto` by default). On Android 14+,
+  `Auto` enables `EXTRA_ENABLE_LANGUAGE_SWITCH` (`LANGUAGE_SWITCH_BALANCED`) across installed
+  on-device packs; on iOS/macOS/Windows/Linux, picking a language overrides the OS default.
+- Streamed assistant replies auto-detect their language (`detectSpeechLanguage`, plus
+  `NLLanguageRecognizer` fallback on iOS) so TTS speaks in the reply's language even on an
+  English-locale device.
+
 ## Consequences
 
 - Dictation (`Mic`) keeps its `never auto-sent` invariant untouched.
@@ -75,8 +87,10 @@ from `desktop/src/components/sound.tsx`, backed by `BANDS` from `src/tui/levels.
 
 ## Future Work
 
-- **Phase 3 (Full-duplex & vocal barge-in)**: unify Android (`AudioRecord` +
-  `AcousticEchoCanceler`) and iOS (`AVAudioEngine` VoiceProcessingIO) capture with on-device VAD so
-  speaking interrupts TTS hands-free without a tap.
+- **Phase 3 (Full-duplex, vocal barge-in & semantic turn detection)**: unify Android
+  (`AudioRecord` + `AcousticEchoCanceler`) and iOS/macOS (`AVAudioEngine` VoiceProcessingIO) raw
+  PCM capture with on-device VAD (Silero VAD) and prosodic/semantic end-of-turn detection (e.g.
+  Pipecat Smart Turn v3 ONNX) so speaking interrupts TTS hands-free and pauses are judged by
+  intonation rather than fixed silence timers.
 - **Phase 4 ("Hey Pine" wake-word)**: on-device keyword spotting (`sherpa-onnx`) + opt-in Android
   `ForegroundService` (`microphone`) waking the open-app Voice Mode loop.
