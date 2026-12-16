@@ -3,15 +3,16 @@
 // Strict boundary with dictation (`Composer.tsx`):
 // - Dictation (`Mic`) stages text into the draft and NEVER auto-sends.
 // - Voice Mode (`AudioLines`) is an explicit, visible opt-in session that auto-sends finalised
-//   speech, streams assistant replies sentence-by-sentence into on-device TTS (`bridge.speak`),
-//   and automatically re-arms listening when playback finishes.
+//   speech, keeps the microphone active while the agent works (so you can steer by voice until
+//   spoken output starts), streams assistant replies sentence-by-sentence into on-device TTS
+//   (`bridge.speak`), and automatically re-arms listening when playback finishes.
 // - While a tool approval card is open (`tab.approvals.size > 0`), the mic is quietly left unarmed
 //   (flat idle `sound-bars`, no intrusive pause modal) and resumes naturally once resolved.
 import { bridge } from "./bridge.ts";
 import { store, type Tab } from "./model.ts";
-import { detectSpeechLanguage, silenceDelayFor, SpeechChunker } from "./voice-speech.ts";
+import { detectSpeechLanguage, isVoiceExitCommand, silenceDelayFor, SpeechChunker } from "./voice-speech.ts";
 
-export type VoiceModePhase = "off" | "idle" | "starting" | "listening" | "thinking" | "speaking";
+export type VoiceModePhase = "off" | "idle" | "starting" | "listening" | "speaking";
 
 export interface VoiceModeSnapshot {
 	tab?: Tab;
@@ -20,6 +21,19 @@ export interface VoiceModeSnapshot {
 	note: string;
 	/** True when an approval is open and the mic is quietly held unarmed until resolved. */
 	waitingApproval: boolean;
+}
+
+export interface VoiceMeterSnapshot {
+	/** Normalised live microphone RMS level (0..1). */
+	micLevel: number;
+	/** True once the active platform's native voice helper has emitted real mic levels. */
+	hasMicLevel: boolean;
+	/** Timestamp (ms) of the latest real TTS word/range pulse. */
+	speechPulseAt: number;
+	/** Monotonic counter incremented on each TTS word/range pulse. */
+	speechPulseSeq: number;
+	/** True once the active platform's native TTS engine has emitted real word pulses. */
+	hasSpeechPulse: boolean;
 }
 
 const VOICE_PLATFORMS = ["darwin", "win32", "linux", "android", "ios"];
@@ -36,6 +50,7 @@ class VoiceModeController {
 	private muted = false;
 	private note = "";
 	private listeners = new Set<() => void>();
+	private meterListeners = new Set<() => void>();
 	private offVoice?: () => void;
 	private offSpeech?: () => void;
 	private offTab?: () => void;
@@ -45,6 +60,7 @@ class VoiceModeController {
 	private chunker = new SpeechChunker();
 	private activeTask?: number;
 	private replyLanguage?: string;
+	private exitAfterSpeech = false;
 	private spokenIds = new Set<string>();
 	private uttSeq = 0;
 	private speechGen = 0;
@@ -52,6 +68,11 @@ class VoiceModeController {
 	private draftBase = "";
 	private listeningActive = false;
 	private onBeforeStart?: () => void;
+	private micLevel = 0;
+	private hasMicLevel = false;
+	private speechPulseAt = 0;
+	private speechPulseSeq = 0;
+	private hasSpeechPulse = false;
 	private cachedSnapshot: VoiceModeSnapshot = {
 		tab: undefined,
 		phase: "off",
@@ -59,12 +80,19 @@ class VoiceModeController {
 		note: "",
 		waitingApproval: false,
 	};
+	private cachedMeter: VoiceMeterSnapshot = {
+		micLevel: 0,
+		hasMicLevel: false,
+		speechPulseAt: 0,
+		speechPulseSeq: 0,
+		hasSpeechPulse: false,
+	};
 
 	constructor() {
 		// Wire live streaming hooks from Store (model.ts).
 		store.voiceHooks = {
 			onDelta: (tab, task, text) => this.handleDelta(tab, task, text),
-			onMessageEnd: (tab, task, stopReason) => this.handleMessageEnd(tab, task, stopReason),
+			onMessageEnd: (tab, task, stopReason, voiceStop) => this.handleMessageEnd(tab, task, stopReason, voiceStop),
 			onTabClosed: (tab) => {
 				if (this.tab === tab) this.stop();
 			},
@@ -83,6 +111,16 @@ class VoiceModeController {
 
 	snapshot(): VoiceModeSnapshot {
 		return this.cachedSnapshot;
+	}
+
+	/** High-frequency meter subscription (~15 Hz) isolated so only VoiceStrip bars re-render. */
+	subscribeMeter(fn: () => void): () => void {
+		this.meterListeners.add(fn);
+		return () => this.meterListeners.delete(fn);
+	}
+
+	meterSnapshot(): VoiceMeterSnapshot {
+		return this.cachedMeter;
 	}
 
 	isActive(tab?: Tab): boolean {
@@ -113,20 +151,17 @@ class VoiceModeController {
 		this.lastPartial = "";
 		this.activeTask = undefined;
 		this.replyLanguage = undefined;
+		this.exitAfterSpeech = false;
 		this.chunker.reset();
 		this.spokenIds.clear();
 		this.speechGen++;
+		this.resetMeter();
 
-		this.offVoice = bridge.onVoice((ev: { type: string; text?: string; state?: string; error?: string }) => this.handleVoiceEvent(ev));
+		this.offVoice = bridge.onVoice((ev: { type: string; text?: string; state?: string; error?: string; level?: number }) => this.handleVoiceEvent(ev));
 		this.offSpeech = bridge.onSpeech((ev: { type: string; id?: string; error?: string }) => this.handleSpeechEvent(ev));
 		this.offTab = tab.subscribe(() => this.handleTabState(tab));
 
 		if (tab.approvals.size > 0) {
-			this.emit();
-			return;
-		}
-		if (tab.busy) {
-			this.phase = "thinking";
 			this.emit();
 			return;
 		}
@@ -142,12 +177,14 @@ class VoiceModeController {
 		this.chunker.reset();
 		this.activeTask = undefined;
 		this.replyLanguage = undefined;
+		this.exitAfterSpeech = false;
 		this.tab = undefined;
 		this.phase = "off";
 		this.muted = false;
 		this.note = "";
 		this.emptyRearms = 0;
 		this.lastPartial = "";
+		this.resetMeter();
 		const wasListening = this.listeningActive;
 		this.listeningActive = false;
 		this.offVoice?.();
@@ -171,8 +208,11 @@ class VoiceModeController {
 		this.chunker.reset();
 		this.activeTask = undefined;
 		this.replyLanguage = undefined;
+		this.exitAfterSpeech = false;
 		void bridge.speakStop().catch(() => {});
 		this.muted = false;
+		this.micLevel = 0;
+		this.emitMeter();
 		if (this.tab.approvals.size > 0) {
 			this.phase = "idle";
 			this.emit();
@@ -192,10 +232,12 @@ class VoiceModeController {
 				this.listeningActive = false;
 				void bridge.voiceStop(true).catch(() => {});
 			}
+			this.micLevel = 0;
+			this.emitMeter();
 			if (this.phase === "listening" || this.phase === "starting") this.phase = "idle";
 			this.emit();
 		} else {
-			if (this.phase === "idle" && this.tab.approvals.size === 0 && !this.tab.busy && this.spokenIds.size === 0) {
+			if (this.phase === "idle" && this.tab.approvals.size === 0 && this.spokenIds.size === 0) {
 				void this.armMic();
 			} else {
 				this.emit();
@@ -205,12 +247,14 @@ class VoiceModeController {
 
 	private async armMic(): Promise<void> {
 		const tab = this.tab;
-		if (!tab || this.phase === "off" || this.muted || tab.approvals.size > 0) return;
+		if (!tab || this.phase === "off" || this.muted || tab.approvals.size > 0 || this.spokenIds.size > 0) return;
 		this.clearRearm();
 		this.clearSilence();
 		if (this.listeningActive) return;
 		this.draftBase = tab.draft;
 		this.lastPartial = "";
+		this.micLevel = 0;
+		this.emitMeter();
 		this.phase = "starting";
 		this.note = "";
 		this.listeningActive = true;
@@ -231,6 +275,8 @@ class VoiceModeController {
 		this.clearSilence();
 		if (!this.listeningActive) return;
 		this.listeningActive = false;
+		this.micLevel = 0;
+		this.emitMeter();
 		void bridge.voiceStop(true).catch(() => {});
 		if (this.phase === "listening" || this.phase === "starting") {
 			this.phase = "idle";
@@ -240,10 +286,10 @@ class VoiceModeController {
 
 	private scheduleRearm(): void {
 		this.clearRearm();
-		if (!this.tab || this.phase === "off" || this.muted || this.tab.approvals.size > 0 || this.tab.busy || this.spokenIds.size > 0) return;
+		if (!this.tab || this.phase === "off" || this.muted || this.tab.approvals.size > 0 || this.spokenIds.size > 0) return;
 		this.rearmTimer = setTimeout(() => {
 			this.rearmTimer = undefined;
-			if (!this.tab || this.phase === "off" || this.muted || this.tab.approvals.size > 0 || this.tab.busy || this.spokenIds.size > 0) return;
+			if (!this.tab || this.phase === "off" || this.muted || this.tab.approvals.size > 0 || this.spokenIds.size > 0) return;
 			void this.armMic();
 		}, REARM_DELAY_MS);
 	}
@@ -278,7 +324,7 @@ class VoiceModeController {
 		return `${base}${base && !/\s$/.test(base) && said ? " " : ""}${said}`;
 	}
 
-	private handleVoiceEvent(ev: { type: string; text?: string; state?: string; error?: string }): void {
+	private handleVoiceEvent(ev: { type: string; text?: string; state?: string; error?: string; level?: number }): void {
 		const tab = this.tab;
 		if (!tab || this.phase === "off") return;
 		if (ev.type === "ready") {
@@ -286,6 +332,15 @@ class VoiceModeController {
 			this.phase = "listening";
 			this.note = "";
 			this.emit();
+			return;
+		}
+		if (ev.type === "level") {
+			if (!this.listeningActive || typeof ev.level !== "number" || !Number.isFinite(ev.level)) return;
+			const next = Math.max(0, Math.min(1, ev.level));
+			this.hasMicLevel = true;
+			// Smooth slightly so bars stay responsive without jittering on every frame.
+			this.micLevel = next > this.micLevel ? next * 0.72 + this.micLevel * 0.28 : next * 0.45 + this.micLevel * 0.55;
+			this.emitMeter();
 			return;
 		}
 		if (ev.type === "model") {
@@ -310,6 +365,8 @@ class VoiceModeController {
 			const wasListening = this.listeningActive;
 			this.listeningActive = false;
 			this.note = "";
+			this.micLevel = 0;
+			this.emitMeter();
 			if (!wasListening) return;
 			if (ev.error) {
 				store.flash(ev.error, "bad", 9000);
@@ -320,12 +377,19 @@ class VoiceModeController {
 			const spoken = (ev.text ?? "").trim();
 			const combined = spoken ? this.combineDraft(spoken).trim() : "";
 			if (!combined) {
-				this.emptyRearms++;
+				if (!tab.busy) this.emptyRearms++;
 				this.phase = "idle";
 				this.emit();
-				if (this.emptyRearms <= MAX_EMPTY_REARMS && !this.muted && tab.approvals.size === 0 && !tab.busy) {
+				if ((tab.busy || this.emptyRearms <= MAX_EMPTY_REARMS) && !this.muted && tab.approvals.size === 0 && this.spokenIds.size === 0) {
 					this.scheduleRearm();
 				}
+				return;
+			}
+			// Explicit spoken exit command: close Voice Mode immediately without sending noise to the agent.
+			if (!this.draftBase && isVoiceExitCommand(spoken)) {
+				tab.draft = "";
+				tab.touchDraft();
+				this.stop();
 				return;
 			}
 			// Guard: if an approval opened while speech was finishing, keep the text in draft instead of sending.
@@ -338,9 +402,13 @@ class VoiceModeController {
 			}
 			this.emptyRearms = 0;
 			this.draftBase = "";
-			this.phase = "thinking";
+			this.phase = "idle";
 			this.emit();
-			void store.submit(tab, combined, "steer").catch((e) => {
+			// Keep listening while the agent works (zero TTS echo yet) so the user can steer by voice anytime.
+			if (!this.muted && tab.approvals.size === 0 && this.spokenIds.size === 0) {
+				this.scheduleRearm();
+			}
+			void store.submit(tab, combined, "steer", false, true).catch((e) => {
 				if (this.tab !== tab) return;
 				store.flash(String(e instanceof Error ? e.message : e), "bad", 6000);
 				this.phase = "idle";
@@ -359,23 +427,26 @@ class VoiceModeController {
 		// Ensure microphone is disarmed before speaking so half-duplex STT never picks up TTS.
 		if (this.listeningActive) this.disarmMicQuietly();
 		const sentences = this.chunker.push(text);
+		if (this.chunker.voiceStopRequested) this.exitAfterSpeech = true;
 		this.enqueueSentences(sentences);
 	}
 
-	private handleMessageEnd(tab: Tab, task: number, stopReason?: string): void {
+	private handleMessageEnd(tab: Tab, task: number, stopReason?: string, voiceStop = false): void {
 		if (this.tab !== tab || this.phase === "off") return;
+		if (voiceStop) this.exitAfterSpeech = true;
 		if (this.activeTask === task) {
 			if (stopReason === "cancelled") {
 				this.chunker.reset();
 			} else {
 				const remaining = this.chunker.flush();
+				if (this.chunker.voiceStopRequested) this.exitAfterSpeech = true;
 				this.enqueueSentences(remaining);
 			}
 			this.activeTask = undefined;
 			this.replyLanguage = undefined;
 		}
-		// If nothing was queued to speak and the turn isn't continuing into tools, re-arm listening.
-		if (this.spokenIds.size === 0 && stopReason !== "toolUse" && !tab.busy) {
+		// If nothing was queued to speak, settle (exit if requested, or re-arm listening).
+		if (this.spokenIds.size === 0 && (this.exitAfterSpeech || stopReason !== "toolUse")) {
 			this.afterTurnQuiet();
 		}
 	}
@@ -393,15 +464,12 @@ class VoiceModeController {
 			}
 			return;
 		}
-		// Manual submit in the composer while listening: disarm mic and wait for reply to speak.
-		if (tab.busy && this.listeningActive) {
-			this.disarmMicQuietly();
-			this.phase = "thinking";
-			this.emit();
-			return;
+		// If the owner cleared or manually submitted the composer draft while listening, drop stale draftBase.
+		if (this.listeningActive && !tab.draft && this.draftBase && !this.lastPartial) {
+			this.draftBase = "";
 		}
-		// Approval cleared and turn finished: resume listening naturally.
-		if (!tab.busy && this.spokenIds.size === 0 && !this.listeningActive && !this.muted && (this.phase === "idle" || this.phase === "thinking")) {
+		// Approval cleared or idle without TTS playing: resume listening naturally.
+		if (this.spokenIds.size === 0 && !this.listeningActive && !this.muted && this.phase === "idle") {
 			this.scheduleRearm();
 		} else {
 			this.emit();
@@ -435,10 +503,21 @@ class VoiceModeController {
 		if (!this.tab || this.phase === "off") return;
 		if (ev.type === "start") {
 			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			this.speechPulseAt = Date.now();
+			this.speechPulseSeq++;
+			this.emitMeter();
 			if (this.phase !== "speaking") {
 				this.phase = "speaking";
 				this.emit();
 			}
+			return;
+		}
+		if (ev.type === "pulse") {
+			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			this.hasSpeechPulse = true;
+			this.speechPulseAt = Date.now();
+			this.speechPulseSeq++;
+			this.emitMeter();
 			return;
 		}
 		if (ev.type === "done") {
@@ -457,19 +536,36 @@ class VoiceModeController {
 	private afterTurnQuiet(): void {
 		const tab = this.tab;
 		if (!tab || this.phase === "off") return;
-		if (tab.approvals.size > 0 || this.muted) {
-			this.phase = "idle";
-			this.emit();
+		if (this.exitAfterSpeech) {
+			this.stop();
 			return;
 		}
-		if (tab.busy) {
-			this.phase = "thinking";
+		if (tab.approvals.size > 0 || this.muted) {
+			this.phase = "idle";
 			this.emit();
 			return;
 		}
 		this.phase = "idle";
 		this.emit();
 		this.scheduleRearm();
+	}
+
+	private resetMeter(): void {
+		this.micLevel = 0;
+		this.speechPulseAt = 0;
+		this.speechPulseSeq = 0;
+		this.emitMeter();
+	}
+
+	private emitMeter(): void {
+		this.cachedMeter = {
+			micLevel: this.micLevel,
+			hasMicLevel: this.hasMicLevel,
+			speechPulseAt: this.speechPulseAt,
+			speechPulseSeq: this.speechPulseSeq,
+			hasSpeechPulse: this.hasSpeechPulse,
+		};
+		for (const fn of this.meterListeners) fn();
 	}
 
 	private emit(): void {

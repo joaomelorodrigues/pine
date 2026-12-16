@@ -29,8 +29,13 @@ changing the UI or conversational turn controller:
 - `speak(text, { id?, language?, flush? })`: queues (or replaces when `flush: true`) an utterance
   on the device's speech synthesizer. Audio and text stay strictly on the device.
 - `speakStop()`: immediately interrupts active playback and drops any queued utterances.
-- `onSpeech(fn)`: emits `{ type: "start" | "done" | "error", id?, error? }` so the renderer knows
-  when the last queued sentence finishes and can drive the waveform state.
+- `onSpeech(fn)`: emits `{ type: "start" | "done" | "error" | "pulse", id?, error? }` so the
+  renderer knows when the last queued sentence finishes and can drive the speaking waveform from
+  real word/range callbacks (`onRangeStart` on Android, `willSpeakRangeOfSpeechString` on iOS).
+- `onVoice(fn)`: also emits throttled `{ type: "level", level }` (normalized 0..1 RMS amplitude
+  from `onRmsChanged` on Android and `AVAudioEngine` tap on iOS/macOS) so listening bars react to
+  real voice volume via an isolated meter subscription (`VoiceModeController.subscribeMeter`) that
+  never re-renders the composer.
 
 Platform backends in this phase:
 - **Android**: `PineSpeech.kt` wrapping `android.speech.tts.TextToSpeech` (local/offline voice
@@ -56,14 +61,26 @@ stash, send/stop stay usable while speaking). A single-line `VoiceStrip` docks d
 composer and reuses Pine's existing 24-band `sound-bars` waveform grammar (`SoundBars` extracted
 from `desktop/src/components/sound.tsx`, backed by `BANDS` from `src/tui/levels.ts`).
 
-**Tap barge-in and quiet approval handling.**
+**Tap barge-in, active listening while working, and quiet approval handling.**
 - Tapping **Interrupt** (`Interrompre`) calls `bridge.speakStop()` and immediately re-arms
   listening.
+- While the agent is working (`tab.busy`) before its first spoken delta arrives, Voice Mode keeps
+  the microphone armed in the `listening` state (no redundant `Thinking…` strip — Pine's own
+  `working · ...` status line already tracks agent progress), so the owner can steer by voice with
+  zero echo; the mic disarms as soon as the first spoken `delta` arrives.
 - While a tool approval card is open on the active tab (`tab.approvals.size > 0`), Voice Mode does
   not show an intrusive pause modal and does not exit: it simply leaves the microphone unarmed
   (flat idle `sound-bars`) so ambient speech or reflexive "yes" cannot fire stray chat messages, and
   resumes listening automatically once the approval is resolved. Structured questions remain
   voice-active since answering them sends an ordinary chat reply.
+
+**Voice exit (local shortcut + agent-driven).**
+- Short explicit exit commands in French or English (`isVoiceExitCommand`, e.g. "coupe le mode
+  vocal", "exit voice mode") exit Voice Mode locally without sending a message to the agent.
+- Voice-submitted turns pass `voice: true` on `POST /ui/agents/:id/prompt`, adding a one-line
+  `<pine-note>` hint so the agent can honor natural conversational sign-offs by ending its reply
+  with `<pine-voice-stop/>` (stripped by `src/reply-suggest.ts` and `SpeechChunker` before display
+  or TTS); `VoiceModeController` then closes Voice Mode cleanly once the goodbye TTS finishes.
 
 **Turn-taking and language handling.**
 - Android 13+ runs `SpeechRecognizer` in continuous segmented mode (`EXTRA_SEGMENTED_SESSION`), and

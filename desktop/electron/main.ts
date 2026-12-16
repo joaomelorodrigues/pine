@@ -2344,6 +2344,7 @@ function wire(): void {
 		if (w.win.isDestroyed() || voice !== mine) return;
 		mine.listening = new Listening(command, lang, {
 			ready: () => voice === mine && sendTo(w, "pine:voice", { type: "ready" }),
+			level: (level) => voice === mine && sendTo(w, "pine:voice", { type: "level", level }),
 			partial: (text) => voice === mine && sendTo(w, "pine:voice", { type: "partial", text }),
 			model: (state) => voice === mine && sendTo(w, "pine:voice", { type: "model", state }),
 			done: (text, error) => {

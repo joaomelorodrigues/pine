@@ -74,6 +74,19 @@ func inputClosed() async {
     }
 }
 
+func bufferLevel(_ buffer: AVAudioPCMBuffer) -> Double? {
+    guard let data = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return nil }
+    let count = Int(buffer.frameLength)
+    var sum: Float = 0
+    for i in 0..<count {
+        let s = data[i]
+        sum += s * s
+    }
+    let rms = sqrt(sum / Float(count))
+    let db = 20 * log10(max(rms, 1e-6))
+    return Double(min(1, max(0, (db + 50) / 42)))
+}
+
 func microphone() async {
     if file != nil { return }
     let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in AVCaptureDevice.requestAccess(for: .audio) { c.resume(returning: $0) } }
@@ -118,7 +131,13 @@ func transcribe(_ locale: Locale) async throws {
         if from.sampleRate == 0 { fail("microphone", "this Mac has no microphone to listen with. Connect one, or choose one in System Settings > Sound > Input.") }
         guard let converter = AVAudioConverter(from: from, to: format) else { fail("audio", "the microphone's sound cannot be converted for speech recognition.") }
         let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream()
+        var lastLevelAt: CFAbsoluteTime = 0
         input.installTap(onBus: 0, bufferSize: 4096, format: from) { buffer, _ in
+            let now = CFAbsoluteTimeGetCurrent()
+            if now - lastLevelAt >= 0.065, let level = bufferLevel(buffer) {
+                lastLevelAt = now
+                out(["type": "level", "level": level])
+            }
             let frames = AVAudioFrameCount(Double(buffer.frameLength) * format.sampleRate / from.sampleRate) + 64
             guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
             var given = false
@@ -186,7 +205,15 @@ func transcribeClassic(_ locale: Locale) async {
     let input = engine.inputNode
     let format = input.outputFormat(forBus: 0)
     if format.sampleRate == 0 { fail("microphone", "this Mac has no microphone to listen with. Connect one, or choose one in System Settings > Sound > Input.") }
-    input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in request.append(buffer) }
+    var lastLevelAt: CFAbsoluteTime = 0
+    input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+        request.append(buffer)
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastLevelAt >= 0.065, let level = bufferLevel(buffer) {
+            lastLevelAt = now
+            out(["type": "level", "level": level])
+        }
+    }
     _ = recognizer.recognitionTask(with: request, resultHandler: handler)
     engine.prepare()
     do { try engine.start() } catch { fail("microphone", "the microphone could not be started (\(error.localizedDescription)).") }

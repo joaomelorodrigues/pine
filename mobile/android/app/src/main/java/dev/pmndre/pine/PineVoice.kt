@@ -34,6 +34,7 @@ internal class PineVoice(
 	private var activeLocale = ""
 	private var finishTimeout: Runnable? = null
 	private var preloadedSecondary = false
+	private var lastLevelAt = 0L
 
 	/** Start listening on the device. Rejects with an owner-facing reason when unavailable. */
 	fun start(language: String?, onResult: (String?) -> Unit) {
@@ -117,7 +118,7 @@ internal class PineVoice(
 					val supported = support.supportedOnDeviceLanguages
 					pickLanguage(locale, installed)?.let { matched ->
 						activeLocale = matched
-						if (autoSwitch && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+						if (autoSwitch && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
 							preloadSecondarySystemLocale(installed, supported)
 						}
 						startListening(mine, rec, buildIntent(matched, autoSwitch))
@@ -184,10 +185,11 @@ internal class PineVoice(
 	/**
 	 * Android 14+ `LANGUAGE_SWITCH_BALANCED` can only switch to already-installed offline packs,
 	 * and Android often pre-installs only the primary OS locale even when a secondary language is
-	 * configured in System > Languages. Quietly request the secondary system language pack once so
-	 * bilingual auto-switch works without requiring a manual language toggle in Settings.
+	 * configured in System > Languages. Quietly request the secondary system language pack once on
+	 * Android 15+ (API 35+), where `triggerModelDownload` with a listener runs headlessly without
+	 * opening `DownloadActivity` and pausing the active listening session (observed on API 34).
 	 */
-	@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+	@RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
 	private fun preloadSecondarySystemLocale(installed: List<String>, supported: List<String>) {
 		if (preloadedSecondary || supported.isEmpty()) return
 		preloadedSecondary = true
@@ -237,7 +239,15 @@ internal class PineVoice(
 		}
 
 		override fun onBeginningOfSpeech() {}
-		override fun onRmsChanged(rmsdB: Float) {}
+		override fun onRmsChanged(rmsdB: Float) {
+			if (!active || sessionId != mine || !rmsdB.isFinite()) return
+			val now = System.currentTimeMillis()
+			if (now - lastLevelAt < 65L) return
+			lastLevelAt = now
+			// Android SpeechRecognizer typically reports RMS in roughly [-2, 10] dB.
+			val level = ((rmsdB + 2f) / 10f).coerceIn(0f, 1f)
+			emit(JSObject().put("type", "level").put("level", level.toDouble()))
+		}
 		override fun onBufferReceived(buffer: ByteArray?) {}
 		override fun onEndOfSpeech() {}
 

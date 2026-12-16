@@ -37,15 +37,97 @@ export function silenceDelayFor(raw: string): number {
 	return wordCount < 3 ? 2600 : 1900;
 }
 
-const LANG_STOPWORDS: ReadonlyArray<readonly [locale: string, words: ReadonlySet<string>, accents?: RegExp]> = [
-	["fr-FR", new Set(["le", "la", "les", "un", "une", "des", "du", "de", "et", "est", "sont", "je", "tu", "il", "elle", "nous", "vous", "ils", "pas", "pour", "dans", "avec", "sur", "que", "qui", "quoi", "mais", "oui", "non", "très", "bien", "fait", "être", "avoir", "suis", "peux", "veux", "ça", "moi", "toi", "tout", "rien", "voilà", "c'est", "j'ai", "qu'il", "d'un", "l'on", "d'accord", "salut", "bonjour", "merci"]), /[éèêëàâçùûôîïœæ]/i],
-	["en-US", new Set(["the", "and", "is", "are", "was", "were", "be", "do", "have", "has", "not", "it", "we", "you", "your", "my", "me", "that", "this", "with", "for", "from", "to", "of", "in", "on", "they", "will", "would", "can", "could", "should", "what", "when", "where", "here", "there", "sure", "yes", "it's", "don't", "i'm", "we're", "that's", "let's", "hello", "thanks"])],
-	["es-ES", new Set(["el", "la", "los", "las", "un", "una", "de", "del", "y", "es", "son", "que", "por", "para", "con", "en", "no", "sí", "pero", "como", "muy", "hola", "gracias", "está", "están", "también"]), /[ñ¿¡áéíóúü]/i],
-	["de-DE", new Set(["der", "die", "das", "ein", "eine", "und", "ist", "sind", "nicht", "ich", "du", "wir", "sie", "mit", "für", "auf", "von", "zu", "den", "dem", "aber", "auch", "noch", "hallo", "danke"]), /[äöüß]/i],
-	["it-IT", new Set(["il", "lo", "la", "gli", "le", "un", "una", "di", "del", "della", "che", "non", "per", "con", "sono", "è", "anche", "come", "molto", "ciao", "grazie", "questo", "questa"]), /[àèéìòù]/i],
-	["pt-BR", new Set(["o", "a", "os", "as", "um", "uma", "de", "do", "da", "e", "é", "são", "não", "para", "com", "em", "que", "por", "como", "muito", "olá", "obrigado", "você", "também"]), /[ãõçáéíóúâêô]/i],
-	["nl-NL", new Set(["de", "het", "een", "en", "van", "in", "op", "te", "dat", "is", "zijn", "niet", "voor", "met", "maar", "ook", "naar", "wel", "hallo", "bedankt"])],
+const LANG_STOPWORDS: ReadonlyArray<readonly [locale: string, words: ReadonlySet<string>, exclusiveAccents?: RegExp, softAccents?: RegExp]> = [
+	[
+		"fr-FR",
+		new Set([
+			"le", "la", "les", "un", "une", "des", "du", "de", "en", "au", "aux", "et", "est", "sont",
+			"je", "tu", "il", "elle", "on", "nous", "vous", "ils", "elles", "pas", "plus", "pour",
+			"dans", "avec", "sur", "sous", "que", "qui", "quoi", "mais", "oui", "non", "très", "bien",
+			"fait", "être", "avoir", "suis", "peux", "veux", "peut", "faut", "ça", "ce", "cet", "cette",
+			"ces", "mon", "ton", "son", "ma", "ta", "sa", "mes", "tes", "ses", "moi", "toi", "tout",
+			"tous", "rien", "aussi", "comme", "donc", "alors", "encore", "ici", "là", "quand", "voilà",
+			"reçu", "jusqu'à", "c'est", "s'est", "n'est", "j'ai", "qu'il", "qu'on", "d'un", "l'on",
+			"d'accord", "salut", "bonjour", "merci",
+		]),
+		/[çàèêëîïôùûœæ]/i,
+		/[é]/i,
+	],
+	[
+		"en-US",
+		new Set([
+			"the", "and", "is", "are", "was", "were", "be", "do", "have", "has", "not", "it", "we",
+			"you", "your", "my", "me", "that", "this", "with", "for", "from", "to", "of", "in", "on",
+			"they", "will", "would", "can", "could", "should", "what", "when", "where", "here", "there",
+			"sure", "yes", "it's", "don't", "i'm", "we're", "that's", "let's", "hello", "thanks",
+		]),
+	],
+	[
+		"es-ES",
+		new Set([
+			"el", "la", "los", "las", "un", "una", "de", "del", "y", "es", "son", "que", "por", "para",
+			"con", "en", "no", "sí", "pero", "como", "muy", "hola", "gracias", "está", "están", "también",
+			"esto", "esta", "eso", "quiero", "puedo", "hola",
+		]),
+		/[ñ¿¡]/i,
+		/[áéíóúü]/i,
+	],
+	[
+		"de-DE",
+		new Set([
+			"der", "die", "das", "ein", "eine", "und", "ist", "sind", "nicht", "ich", "du", "wir", "sie",
+			"mit", "für", "auf", "von", "zu", "den", "dem", "aber", "auch", "noch", "hallo", "danke",
+		]),
+		/[ßäöü]/i,
+	],
+	[
+		"it-IT",
+		new Set([
+			"il", "lo", "la", "gli", "le", "un", "una", "di", "del", "della", "che", "non", "per", "con",
+			"sono", "è", "anche", "come", "molto", "ciao", "grazie", "questo", "questa",
+		]),
+		/[ìò]/i,
+		/[àèéù]/i,
+	],
+	[
+		"pt-BR",
+		new Set([
+			"o", "a", "os", "as", "um", "uma", "de", "do", "da", "e", "é", "são", "não", "para", "com",
+			"em", "que", "por", "como", "muito", "olá", "obrigado", "você", "também",
+		]),
+		/[ãõ]/i,
+		/[çáéíóúâêô]/i,
+	],
+	[
+		"nl-NL",
+		new Set([
+			"de", "het", "een", "en", "van", "in", "op", "te", "dat", "is", "zijn", "niet", "voor",
+			"met", "maar", "ook", "naar", "wel", "hallo", "bedankt",
+		]),
+	],
 ];
+
+/**
+ * Detect short, explicit spoken commands asking to exit Voice Mode (FR and EN, tolerant of
+ * common STT spellings such as "live voice" / "life voice") so the user can close Voice Mode
+ * immediately without waiting for a model turn.
+ */
+export function isVoiceExitCommand(raw: string): boolean {
+	const cleaned = raw
+		.toLowerCase()
+		.normalize("NFD")
+		.replace(/[\u0300-\u036f]/g, "")
+		.replace(/[^\p{L}\p{N}\s']/gu, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (!cleaned) return false;
+	const words = cleaned.split(" ");
+	if (words.length > 10) return false;
+	return (
+		/^(?:ok\s+|merci\s+|bon\s+|s'il te plait\s+|stp\s+)?(?:coupe|arrete|quitte|ferme|desactive|eteins|stop|stoppe)(?:\s+moi)?(?:\s+le|\s+la)?\s+(?:mode\s+)?(?:vocal|voix|live\s+voice|life\s+voice|voice\s+mode|voice)(?:\s+s'il te plait|\s+stp|\s+merci)?$/.test(cleaned) ||
+		/^(?:ok\s+|okay\s+|please\s+|thanks\s+)?(?:stop|exit|quit|close|end|disable|turn off|shut off)(?:\s+the)?\s+(?:voice\s+mode|live\s+voice|life\s+voice|voice)(?:\s+please|\s+thanks)?$/.test(cleaned)
+	);
+}
 
 /**
  * Lightweight, synchronous, on-device language guess for a spoken assistant reply so TTS selects a
@@ -64,18 +146,21 @@ export function detectSpeechLanguage(raw: string): string | undefined {
 	if (/[\u0370-\u03ff]/.test(text)) return "el-GR";
 	if (/[\u0400-\u04ff]/.test(text)) return /[іїєґ]/i.test(text) ? "uk-UA" : "ru-RU";
 
-	const tokens = text.toLowerCase().match(/[a-zà-öø-ÿœæ']+/g);
-	if (!tokens || tokens.length < 2) return undefined;
+	const rawTokens = text.toLowerCase().match(/[a-zà-öø-ÿœæ']+/g);
+	if (!rawTokens || rawTokens.length < 2) return undefined;
+	// Count unique tokens so a single repeated cross-language word (e.g. "en" in FR/ES) cannot dominate.
+	const tokens = new Set(rawTokens);
 
 	let bestLocale: string | undefined;
 	let bestScore = 0;
 	let runnerUp = 0;
-	for (const [locale, words, accents] of LANG_STOPWORDS) {
+	for (const [locale, words, exclusiveAccents, softAccents] of LANG_STOPWORDS) {
 		let score = 0;
 		for (const tok of tokens) {
 			if (words.has(tok)) score += 2;
 		}
-		if (accents && accents.test(text)) score += 1.5;
+		if (exclusiveAccents && exclusiveAccents.test(text)) score += 3;
+		else if (softAccents && softAccents.test(text)) score += 0.5;
 		if (score > bestScore) {
 			runnerUp = bestScore;
 			bestScore = score;
@@ -93,8 +178,9 @@ export function stripForSpeech(raw: string): string {
 	if (!trimmed || trimmed === "NO_REPLY") return "";
 
 	let s = trimmed
-		// Strip pine's suggested-reply directive.
+		// Strip pine's control directives.
 		.replace(/<pine-next>[\s\S]*?<\/pine-next>/gi, " ")
+		.replace(/<pine-voice-stop\s*\/?>/gi, " ")
 		// Strip complete fenced code blocks.
 		.replace(/```[\s\S]*?```/g, " ")
 		// Images: drop completely (paths/URLs are noise aloud).
@@ -134,6 +220,7 @@ export class SpeechChunker {
 	private lineStart = true;
 	private pendingFence = "";
 	private spoken = "";
+	voiceStopRequested = false;
 
 	reset(): void {
 		this.inCodeFence = false;
@@ -142,6 +229,7 @@ export class SpeechChunker {
 		this.lineStart = true;
 		this.pendingFence = "";
 		this.spoken = "";
+		this.voiceStopRequested = false;
 	}
 
 	/** Feed a streamed `delta` token; returns 0..N complete cleaned sentences ready to queue. */
@@ -157,8 +245,10 @@ export class SpeechChunker {
 			if (!this.inCodeFence && !this.inPineNext) this.spoken += this.pendingFence;
 			this.pendingFence = "";
 		}
+		const sawStop = this.voiceStopRequested;
 		const out = this.drain(true);
 		this.reset();
+		this.voiceStopRequested = sawStop;
 		return out;
 	}
 
@@ -215,6 +305,9 @@ export class SpeechChunker {
 						this.spoken = this.spoken.slice(0, -"<pine-next>".length);
 						this.pineNextBuf = "";
 						this.inPineNext = true;
+					} else if (/<pine-voice-stop\s*\/?>$/i.test(this.spoken)) {
+						this.spoken = this.spoken.replace(/<pine-voice-stop\s*\/?>$/i, "");
+						this.voiceStopRequested = true;
 					}
 				}
 			}
@@ -225,10 +318,10 @@ export class SpeechChunker {
 	private drain(final: boolean): string[] {
 		const emitted: string[] = [];
 
-		// Never flush a half-typed `<pine-next>` tag before final flush.
+		// Never flush a half-typed `<pine-next>` or `<pine-voice-stop/>` directive before final flush.
 		let hold = "";
 		if (!final && !this.inPineNext) {
-			const partialTag = /<p(?:i(?:n(?:e(?:-(?:n(?:e(?:x(?:t)?)?)?)?)?)?)?)?$/i.exec(this.spoken);
+			const partialTag = /<p(?:i(?:n(?:e(?:-(?:n(?:e(?:x(?:t)?)?)?|v(?:o(?:i(?:c(?:e(?:-(?:s(?:t(?:o(?:p(?:\s*\/?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?$/i.exec(this.spoken);
 			if (partialTag) {
 				hold = partialTag[0];
 				this.spoken = this.spoken.slice(0, -hold.length);

@@ -15,6 +15,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 	private var ids = [ObjectIdentifier: String]()
 	private var seq = 0
 	private var audioActive = false
+	private var lastPulseAt: CFAbsoluteTime = 0
 
 	init(emit: @escaping ([String: Any]) -> Void) {
 		self.emit = emit
@@ -98,7 +99,19 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		let key = ObjectIdentifier(utterance)
 		Task { @MainActor [weak self] in
 			guard let self, let id = self.ids[key] else { return }
+			self.lastPulseAt = 0
 			self.emit(["type": "start", "id": id])
+		}
+	}
+
+	nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString characterRange: NSRange, utterance: AVSpeechUtterance) {
+		let key = ObjectIdentifier(utterance)
+		Task { @MainActor [weak self] in
+			guard let self, let id = self.ids[key] else { return }
+			let now = CFAbsoluteTimeGetCurrent()
+			guard now - self.lastPulseAt >= 0.07 else { return }
+			self.lastPulseAt = now
+			self.emit(["type": "pulse", "id": id])
 		}
 	}
 

@@ -148,6 +148,10 @@ export interface TaskMeta {
 	compaction?: CompactionMeta;
 	/** Optional pre-drafted follow-up reply for the owner's composer ghost placeholder. */
 	suggestedReply?: string;
+	/** The owner spoke this message in Voice Mode, so the agent may end its reply with `<pine-voice-stop/>`. */
+	voice?: boolean;
+	/** The agent ended its reply with `<pine-voice-stop/>` to close Voice Mode once playback finishes. */
+	voiceStop?: boolean;
 	/** The owner wrote this message in the Pine app, which draws a Run button on a shell code block (`via` of the control API). */
 	via?: "app";
 	/** A steered message that the work it was meant for did not read any more; it is answered as work of its own. */

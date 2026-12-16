@@ -1213,7 +1213,7 @@ export class Store extends Model {
 	/** Optional live hooks registered by Voice Mode (`voice-mode.ts`) to stream TTS on assistant deltas. */
 	voiceHooks?: {
 		onDelta: (tab: Tab, task: number, text: string) => void;
-		onMessageEnd: (tab: Tab, task: number, stopReason?: string) => void;
+		onMessageEnd: (tab: Tab, task: number, stopReason?: string, voiceStop?: boolean) => void;
 		onTabClosed: (tab: Tab) => void;
 	};
 	/** Desktop-only: unique identifier of this window. */
@@ -8890,7 +8890,7 @@ export class Store extends Model {
 		return { ok: true, rollback };
 	}
 
-	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
+	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false, voice = false): Promise<void> {
 		if (tab.starting) return;
 		if (tab.kind === "peer-chat") {
 			await this.sendPeerChat(tab, raw);
@@ -9069,7 +9069,7 @@ export class Store extends Model {
 				const busy = tab.busy;
 				const attached = new Set(files.map((f) => f.name));
 				const mentions = [...typed.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1]).filter((m) => !attached.has(m) && tab.files.has(m.split("#")[0]));
-				const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs, sentDesignChips);
+				const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs, sentDesignChips, voice);
 				tab.roots.add(task);
 				// A sign-in's choice the owner folded away is set aside by what they wrote: it is closed without an answer, so that
 				// the agent goes on and reads the message, which was given to its work first (a message after it would wait for the choice).
@@ -12065,7 +12065,7 @@ export class Store extends Model {
 					if (!replay && tab === this.active) item.arrived = { heard: false };
 				}
 				this.endAnswer(tab, p.task, at);
-				if (!replay && depth === 0) this.voiceHooks?.onMessageEnd(tab, p.task, typeof p.stopReason === "string" ? p.stopReason : undefined);
+				if (!replay && depth === 0) this.voiceHooks?.onMessageEnd(tab, p.task, typeof p.stopReason === "string" ? p.stopReason : undefined, p.voiceStop === true);
 				// A finished reply (not accompanied by tool calls) closes prior work and stays an answer even if steered work continues.
 				if (typeof p.stopReason === "string" && p.stopReason !== "toolUse") this.endWork(tab, at);
 				tab.tokens = { input: p.input ?? 0, output: p.output ?? 0, cached: p.cached ?? 0, reasoning: p.reasoning ?? 0 };
@@ -12278,7 +12278,7 @@ export class Store extends Model {
 				// while `waits` stays until its requeued turn starts so it lands right above its own answer.
 				for (const it of tab.items) if (it.t === "user" && it.steer && it.steer.into === p.task && !it.steer.read) it.v++;
 				tab.streamed.delete(p.task);
-				if (!replay && depth === 0) this.voiceHooks?.onMessageEnd(tab, p.task, typeof p.status === "string" ? p.status : undefined);
+				if (!replay && depth === 0) this.voiceHooks?.onMessageEnd(tab, p.task, typeof p.status === "string" ? p.status : undefined, p.voiceStop === true);
 				if (tab.kind === "task") tab.add({ t: "divider", text: taskSummary(p.status, p.stats) });
 				else void this.refreshTaints();
 				const loopActive = tab.goal?.status === "active" || tab.swarm?.status === "active";

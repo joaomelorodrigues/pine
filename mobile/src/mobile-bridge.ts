@@ -75,6 +75,9 @@ function cleanVoiceEvent(raw: unknown): VoiceEvent | undefined {
 	if (!raw || typeof raw !== "object") return undefined;
 	const d = raw as Record<string, unknown>;
 	if (d.type === "ready") return { type: "ready" };
+	if (d.type === "level" && typeof d.level === "number" && Number.isFinite(d.level)) {
+		return { type: "level", level: Math.max(0, Math.min(1, d.level)) };
+	}
 	if (d.type === "partial") return { type: "partial", text: cleanVoiceText(d.text) };
 	if (d.type === "model") return { type: "model", state: typeof d.state === "string" ? d.state : "" };
 	if (d.type === "done") {
@@ -91,6 +94,7 @@ function cleanSpeechEvent(raw: unknown): SpeechEvent | undefined {
 	const d = raw as Record<string, unknown>;
 	const id = cleanVoiceText(d.id).slice(0, 128) || undefined;
 	if (d.type === "start") return { type: "start", ...(id ? { id } : {}) };
+	if (d.type === "pulse") return { type: "pulse", ...(id ? { id } : {}) };
 	if (d.type === "done") {
 		const error = cleanVoiceText(d.error);
 		return { type: "done", ...(id ? { id } : {}), ...(error ? { error } : {}) };

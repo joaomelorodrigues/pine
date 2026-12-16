@@ -335,6 +335,8 @@ test("voice: forwards start/stop to the native plugin and cleans control charact
 	await b.voiceStop();
 	await b.voiceStop(true);
 	emit("voice", { type: "ready" });
+	emit("voice", { type: "level", level: 1.5 });
+	emit("voice", { type: "level", level: Number.NaN });
 	emit("voice", { type: "partial", text: "bonjour\x00\n  pine\x1f" });
 	emit("voice", { type: "model", state: "downloading" });
 	emit("voice", { type: "done", text: "bonjour\t\x07pine", error: "" });
@@ -349,6 +351,7 @@ test("voice: forwards start/stop to the native plugin and cleans control charact
 	]);
 	assert.deepEqual(got, [
 		{ type: "ready" },
+		{ type: "level", level: 1 },
 		{ type: "partial", text: "bonjour pine" },
 		{ type: "model", state: "downloading" },
 		{ type: "done", text: "bonjour pine" },
@@ -364,6 +367,7 @@ test("speech: forwards speak/speakStop to the native plugin and cleans control c
 	await b.speak("   ");
 	await b.speakStop();
 	emit("speech", { type: "start", id: "u1\x07" });
+	emit("speech", { type: "pulse", id: "u1\x00" });
 	emit("speech", { type: "done", id: "u1", error: "tts\x1f  failed" });
 	emit("speech", { type: "unknown" });
 	off();
@@ -374,6 +378,7 @@ test("speech: forwards speak/speakStop to the native plugin and cleans control c
 	]);
 	assert.deepEqual(got, [
 		{ type: "start", id: "u1" },
+		{ type: "pulse", id: "u1" },
 		{ type: "done", id: "u1", error: "tts failed" },
 	]);
 });

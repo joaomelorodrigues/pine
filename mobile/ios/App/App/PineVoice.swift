@@ -73,8 +73,26 @@ final class PineVoice {
 			throw VoiceError("This device has no microphone input available.")
 		}
 
-		input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+		var lastLevelAt: CFAbsoluteTime = 0
+		input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
 			req.append(buffer)
+			let now = CFAbsoluteTimeGetCurrent()
+			if now - lastLevelAt >= 0.065, let data = buffer.floatChannelData?[0], buffer.frameLength > 0 {
+				lastLevelAt = now
+				let count = Int(buffer.frameLength)
+				var sum: Float = 0
+				for i in 0..<count {
+					let sample = data[i]
+					sum += sample * sample
+				}
+				let rms = sqrt(sum / Float(count))
+				let db = 20 * log10(max(rms, 1e-6))
+				let level = Double(min(1, max(0, (db + 50) / 42)))
+				Task { @MainActor [weak self] in
+					guard let self, self.active, self.sessionId == mine else { return }
+					self.emit(["type": "level", "level": level])
+				}
+			}
 		}
 		audioEngine = engine
 

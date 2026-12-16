@@ -39,6 +39,7 @@ internal class PineSpeech(
 	private val queue = ArrayDeque<Pending>()
 	private var currentId: String? = null
 	private var activeVoiceKey: String? = null
+	private var lastPulseAt = 0L
 	private var focusRequest: AudioFocusRequest? = null
 	private var hasFocus = false
 	private var destroyed = false
@@ -107,7 +108,18 @@ internal class PineSpeech(
 					override fun onStart(utteranceId: String?) {
 						main.post {
 							if (utteranceId == null || utteranceId != currentId) return@post
+							lastPulseAt = 0L
 							emit(JSObject().put("type", "start").put("id", utteranceId))
+						}
+					}
+
+					override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+						main.post {
+							if (utteranceId == null || utteranceId != currentId) return@post
+							val now = System.currentTimeMillis()
+							if (now - lastPulseAt < 70L) return@post
+							lastPulseAt = now
+							emit(JSObject().put("type", "pulse").put("id", utteranceId))
 						}
 					}
 

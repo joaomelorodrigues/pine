@@ -5,6 +5,7 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 
 export type SpeechEvent =
 	| { type: "start"; id?: string }
+	| { type: "pulse"; id?: string }
 	| { type: "done"; id?: string; error?: string };
 
 export interface SpeakOptions {
