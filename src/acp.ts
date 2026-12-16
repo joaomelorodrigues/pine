@@ -492,6 +492,8 @@ interface Sess {
 	context?: { tokens: number; window: number };
 	/** Cumulative session cost as the program last reported it (`usage_update.cost`), for step deltas. */
 	cost?: AcpCost;
+	/** Consecutive pre-stream NOT_FOUND errors on this session; a repeat closes the session so the next retry opens fresh. */
+	notFoundRetries?: number;
 	/** What the conversation is, for notes and marks. */
 	conv: Conversation;
 }
@@ -1258,6 +1260,7 @@ export class AcpHost {
 		let hadOwnNotice = false;
 		let afterRefusal = false;
 		const finish = (reason: "stop" | "length" | "toolUse") => {
+			sess.notFoundRetries = 0;
 			close();
 			msg.stopReason = reason;
 			out.push({ type: "done", reason, message: { ...msg } });
@@ -1388,14 +1391,18 @@ export class AcpHost {
 				sess.pending = [];
 				sess.late = [];
 				sess.pendingUndo = undefined;
+				const execInfo = execError ? normalizeHarnessError(execError) : undefined;
 				msg.stopReason = "error";
-				msg.errorMessage = stopText(sess.harness, this.nameOf(sess.harness), execError ? "error" : ev.reason, execError ?? ev.error);
-				const retryable = Boolean(execError && isRetryableAssistantError(msg));
-				if (execError && !retryable) {
-					// A fatal executor error leaves the harness session broken: close it and drop its resume pointer so the next turn opens fresh.
+				msg.errorMessage = stopText(sess.harness, this.nameOf(sess.harness), execInfo ? "error" : ev.reason, execInfo ? execInfo.text : ev.error);
+				const retryable = Boolean(execInfo && isRetryableAssistantError(msg));
+				const repeatNotFound = Boolean(execInfo?.notFound && (sess.notFoundRetries = (sess.notFoundRetries ?? 0) + 1) >= 2);
+				if (execInfo && (repeatNotFound || (!retryable && !execInfo.keepSession))) {
+					// A fatal executor error (or a repeat NOT_FOUND after retrying the same session) leaves the harness session broken:
+					// close it and drop its resume pointer so the next turn/retry opens fresh.
+					if (repeatNotFound) this.log.info(`ACP ${sess.harness}: closing ${sess.conv.key} after repeated NOT_FOUND so the next retry opens fresh`);
 					this.unnote(sess);
 					await this.close(sess);
-				} else if ((ev.reason === "error" || retryable) && restore) {
+				} else if ((ev.reason === "error" || retryable || execInfo?.keepSession) && restore) {
 					Object.assign(sess, restore);
 					this.note(sess);
 				}
@@ -2194,13 +2201,24 @@ export function stopText(harness: string, name: string, reason: string, error?: 
 	return `${name} stopped: ${error ?? reason}`;
 }
 
+/** Known single-line Google RPC / Antigravity backend error messages that `agy_acp_server` forwards bare on `end_turn` (optionally followed by a Google action link). */
+const ANTIGRAVITY_BARE_API_ERROR_RE =
+	/^(?:Requested entity was not found\.?|No capacity available for model \S+(?: on the server)?\.?|User location is not supported for the API use\.?|Individual quota reached\.[^\r\n]*|Internal error encountered\.?|An internal error has occurred\. Please retry[^\r\n]*|The service is currently unavailable\.?|The model is (?:currently )?overloaded\.[^\r\n]*|Deadline expired before operation could complete\.?)(?:(?:\r?\n){2}[^\r\n]*https:\/\/(?:[^/\s]+\.)?google\.com\/\S+)?$/;
+
+const ANTIGRAVITY_NOT_FOUND_RE =
+	/^(?:(?:agent execut(?:or|ion) error:\s*)?(?:NOT_FOUND \(code 404\):\s*|Error 404,\s*Message:\s*))?Requested entity was not found\.?(?:,\s*Status:\s*NOT_FOUND[\s\S]*)?$/i;
+const ANTIGRAVITY_RETRYABLE_BARE_RE =
+	/^(?:No capacity available for model \S+(?: on the server)?\.?|The service is currently unavailable\.?|Deadline expired before operation could complete\.?)$/i;
+const ANTIGRAVITY_QUOTA_RE = /\b(?:individual quota reached|quota exceeded|insufficient_quota)\b/i;
+const ANTIGRAVITY_KEEP_SESSION_RE = /\buser location is not supported for the api use\b/i;
+
 /**
- * Antigravity reports internal executor/execution errors (both fatal toolbox-build failures like
- * `⚠ agent executor error: ...` and transient stream/proxy errors like `Agent execution error: ...`
- * with embedded multi-line HTTP responses) as ordinary `agent_message_chunk` text followed by
- * `stopReason: "end_turn"` instead of a JSON-RPC error. Detect that turn-level error on
- * `antigravity*` harnesses when no thinking or tool calls occurred so Pine fails the run (and lets
- * pi retry transient ones on the same session) instead of completing as `done`.
+ * Antigravity reports internal executor/execution errors (fatal toolbox-build or executor-setup failures like
+ * `⚠ agent executor error: ...` or `⚠ failed to construct executor: ...`, dropped local-harness connections,
+ * native CLI `⚠ <STATUS> (code <N>): ...` errors, and transient or account-level Google RPC errors forwarded
+ * bare by `agy_acp_server`) as ordinary `agent_message_chunk` text followed by `stopReason: "end_turn"` instead
+ * of a JSON-RPC error. Detect that turn-level error on `antigravity*` harnesses when no thinking or tool calls
+ * occurred so Pine fails the run (and lets pi retry transient ones on the same session) instead of completing as `done`.
  */
 export function harnessExecutorError(content: AssistantMessage["content"], harness?: string): string | undefined {
 	if (harness !== undefined && !harness.startsWith("antigravity")) return undefined;
@@ -2210,8 +2228,40 @@ export function harnessExecutorError(content: AssistantMessage["content"], harne
 		if (block.type === "thinking" && block.thinking.trim()) return undefined;
 		if (block.type === "text") text += block.text;
 	}
-	const m = /^(?:⚠\uFE0F?\s*)?((?:agent execut(?:or|ion) error|agent connection was lost and could not be re-established):\s*\S[\s\S]*)$/i.exec(text.trim());
-	return m ? m[1].trim() : undefined;
+	const trimmed = text.trim();
+	const m =
+		/^(?:⚠\uFE0F?\s*)?((?:agent execut(?:or|ion) error|agent connection was lost and could not be re-established):\s*\S[\s\S]*)$/i.exec(trimmed) ??
+		/^⚠\uFE0F?\s*([A-Z][A-Z0-9_]+ \(code \d{3}\):\s*\S[\s\S]*)$/.exec(trimmed) ??
+		/^⚠\uFE0F?\s*(failed to construct executor:\s*\S[\s\S]*)$/i.exec(trimmed) ??
+		/^(?:⚠\uFE0F?\s*)?(Error \d{3},\s*Message:\s*\S[\s\S]*?,\s*Status:\s*[A-Z][A-Z0-9_]+(?:,\s*Details:\s*[\s\S]*)?)$/.exec(trimmed);
+	if (m) return m[1].trim();
+	if (ANTIGRAVITY_BARE_API_ERROR_RE.test(trimmed)) return trimmed;
+	return undefined;
+}
+
+/**
+ * Normalize an Antigravity `end_turn` error for `stopText()` and pi's retry classifier:
+ * - Quota exhaustion is marked `"quota exceeded"` so pi never retries a 429 quota block, while keeping the session open.
+ * - Pre-stream `NOT_FOUND` ("Requested entity was not found.") and bare transient Google RPC errors (capacity,
+ *   unavailable, deadline) are framed with `"upstream request failed"` so pi retries them on the open session;
+ *   `notFound` lets `consume()` close the session and reopen fresh if retrying the same session fails with `NOT_FOUND` again.
+ * - Geo/account precondition errors fail without retrying while keeping the session open for later turns.
+ */
+export function normalizeHarnessError(err: string): { text: string; keepSession: boolean; notFound: boolean } {
+	if (ANTIGRAVITY_QUOTA_RE.test(err)) {
+		const text = /quota exceeded/i.test(err) ? err : `quota exceeded: ${err}`;
+		return { text, keepSession: true, notFound: false };
+	}
+	if (ANTIGRAVITY_NOT_FOUND_RE.test(err)) {
+		return { text: `upstream request failed (${err})`, keepSession: true, notFound: true };
+	}
+	if (ANTIGRAVITY_RETRYABLE_BARE_RE.test(err)) {
+		return { text: `upstream request failed (${err})`, keepSession: true, notFound: false };
+	}
+	if (ANTIGRAVITY_KEEP_SESSION_RE.test(err)) {
+		return { text: err, keepSession: true, notFound: false };
+	}
+	return { text: err, keepSession: false, notFound: false };
 }
 
 const SCHEMA_MAP_KEYS = new Set(["properties", "$defs", "definitions", "dependentSchemas"]);
