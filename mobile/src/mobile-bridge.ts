@@ -86,9 +86,6 @@ function cleanVoiceEvent(raw: unknown): VoiceEvent | undefined {
 	if (!raw || typeof raw !== "object") return undefined;
 	const d = raw as Record<string, unknown>;
 	if (d.type === "ready") return { type: "ready" };
-	if (d.type === "level" && typeof d.level === "number" && Number.isFinite(d.level)) {
-		return { type: "level", level: Math.max(0, Math.min(1, d.level)) };
-	}
 	if (d.type === "bars") {
 		const bars = cleanBars(d.bars);
 		if (bars) return { type: "bars", bars };

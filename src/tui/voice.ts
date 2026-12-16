@@ -153,8 +153,6 @@ export function voiceTools(platform: string = process.platform, dir = defaultDir
 export interface Heard {
 	/** Listening has begun. */
 	ready?(): void;
-	/** Normalised live microphone input level (0..1) while listening. */
-	level?(level: number): void;
 	/** Live 24-band audio spectrum (0..255 each, matching `src/tui/levels.ts`) while listening. */
 	bars?(bars: number[]): void;
 	/** Everything heard so far. The end of it may still change. */
@@ -236,7 +234,6 @@ export class Listening {
 		// Words from a microphone are text for a message, and are shown as text: nothing in them may move the cursor.
 		const text = typeof m.text === "string" ? m.text.replace(/[\x00-\x1f\x7f]/g, " ").replace(/ {2,}/g, " ").trim() : "";
 		if (m.type === "ready") this.heard.ready?.();
-		else if (m.type === "level" && typeof m.level === "number" && Number.isFinite(m.level)) this.heard.level?.(Math.max(0, Math.min(1, m.level)));
 		else if (m.type === "bars" && Array.isArray(m.bars) && m.bars.length === 24) {
 			const bars = m.bars.map((v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round(v))) : 0));
 			this.heard.bars?.(bars);

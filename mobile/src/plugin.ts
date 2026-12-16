@@ -63,7 +63,6 @@ export interface StoredPrefs {
 /** Progress from on-device dictation, matching desktop's `pine:voice` channel. */
 export type VoiceEvent =
 	| { type: "ready" }
-	| { type: "level"; level: number }
 	| { type: "bars"; bars: number[] }
 	| { type: "partial"; text: string }
 	| { type: "model"; state: string }

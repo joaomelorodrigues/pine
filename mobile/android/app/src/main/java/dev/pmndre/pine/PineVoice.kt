@@ -41,7 +41,6 @@ internal class PineVoice(
 	private var activeLocale = ""
 	private var finishTimeout: Runnable? = null
 	private var preloadedSecondary = false
-	private var lastLevelAt = 0L
 	private var audioPipe: AudioPipe? = null
 
 	/** Start listening on the device. Rejects with an owner-facing reason when unavailable. */
@@ -356,17 +355,7 @@ internal class PineVoice(
 		}
 
 		override fun onBeginningOfSpeech() {}
-		override fun onRmsChanged(rmsdB: Float) {
-			// When our AudioRecord PCM pipe is active, real 24-band FFT bars replace coarse RMS.
-			if (audioPipe != null) return
-			if (!active || sessionId != mine || !rmsdB.isFinite()) return
-			val now = System.currentTimeMillis()
-			if (now - lastLevelAt < 65L) return
-			lastLevelAt = now
-			// Android SpeechRecognizer typically reports RMS in roughly [-2, 12] dB on Pixel/SODA.
-			val level = ((rmsdB + 2f) / 14f).coerceIn(0f, 1f)
-			emit(JSObject().put("type", "level").put("level", level.toDouble()))
-		}
+		override fun onRmsChanged(rmsdB: Float) {}
 		override fun onBufferReceived(buffer: ByteArray?) {}
 		override fun onEndOfSpeech() {}
 

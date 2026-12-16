@@ -335,8 +335,6 @@ test("voice: forwards start/stop to the native plugin and cleans control charact
 	await b.voiceStop();
 	await b.voiceStop(true);
 	emit("voice", { type: "ready" });
-	emit("voice", { type: "level", level: 1.5 });
-	emit("voice", { type: "level", level: Number.NaN });
 	emit("voice", { type: "bars", bars: Array.from({ length: 24 }, (_, i) => (i === 0 ? -5 : i === 1 ? 300 : i)) });
 	emit("voice", { type: "bars", bars: [1, 2, 3] });
 	emit("voice", { type: "partial", text: "bonjour\x00\n  pine\x1f" });
@@ -353,7 +351,6 @@ test("voice: forwards start/stop to the native plugin and cleans control charact
 	]);
 	assert.deepEqual(got, [
 		{ type: "ready" },
-		{ type: "level", level: 1 },
 		{ type: "bars", bars: Array.from({ length: 24 }, (_, i) => (i === 0 ? 0 : i === 1 ? 255 : i)) },
 		{ type: "partial", text: "bonjour pine" },
 		{ type: "model", state: "downloading" },

@@ -20,7 +20,7 @@ import { FooterTipOffset } from "@/components/model-effort-picker";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { ScrollContent } from "@/components/scroll-content";
 import { StashChip } from "@/components/stash-chip";
-import { pushDictationBars, pushDictationLevel, pushDictationPulse, resetDictationMeter, VoiceStrip } from "@/components/voice-strip";
+import { pushDictationBars, resetDictationMeter, VoiceStrip } from "@/components/voice-strip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -441,11 +441,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			if (stack[stack.length - 1] !== target) stack.push(target);
 			restoreDraft(target);
 		};
-		const unsubscribe = bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string; level?: number; bars?: number[] }) => {
+		const unsubscribe = bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string; bars?: number[] }) => {
 			if (dictating?.release !== release || ignoringNative) return;
 			if (m.type === "ready") setVoice("listening");
 			else if (m.type === "bars" && Array.isArray(m.bars)) pushDictationBars(m.bars);
-			else if (m.type === "level" && typeof m.level === "number") pushDictationLevel(m.level);
 			else if (m.type === "model") setVoiceNote(m.state === "downloading" ? "downloading the speech model for this language (only once)" : "");
 			else if (m.type === "partial") {
 				const next = heard(m.text ?? "");
@@ -457,7 +456,6 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 				const base = voiceCheckpoints.current[0] ?? "";
 				setCanUndoVoice(next !== base || voiceCheckpoints.current.length > 1);
 				if ((m.text ?? "").trim()) {
-					pushDictationPulse();
 					scheduleCheckpoint(next);
 				}
 			} else if (m.type === "done") {
