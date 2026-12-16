@@ -1,7 +1,7 @@
 // Unified single-line audio header welded directly to the top of the Composer `<InputGroup>`
 // (`InputGroupAddon align="block-start"`, ADR 0010). Serves both Dictation and Live Voice using
 // Pine's exact 24-band `<SoundBars />` grammar (`BANDS = 24`) without hiding any Composer controls.
-import { CheckIcon, MicIcon, MicOffIcon, PauseIcon, SquareIcon, XIcon } from "lucide-react";
+import { CheckIcon, MicIcon, PauseIcon, PlayIcon, SquareIcon, XIcon } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { SoundBars } from "@/components/sound";
 import { Button } from "@/components/ui/button";
@@ -168,7 +168,7 @@ function statusLabel(phase: VoiceModePhase, muted: boolean, waitingApproval: boo
 	if (note) return note;
 	if (phase === "speaking") return "Speaking";
 	if (waitingApproval) return "Waiting for approval";
-	if (muted) return "Muted";
+	if (muted) return "Paused";
 	if (phase === "starting") return "Starting mic…";
 	if (phase === "listening") return "Listening";
 	return "Voice mode";
@@ -214,7 +214,7 @@ export function VoiceStrip({ tab, dictation }: { tab: Tab; dictation?: Dictation
 				data-slot="voice-strip"
 				data-mode="dictation"
 				data-phase={dictation.phase}
-				className="justify-between gap-2.5 border-b border-border/80 bg-muted/35 px-2.5 py-1.5 text-foreground"
+				className="justify-between gap-2.5 border-b border-border/80 bg-muted/35 px-2.5 py-1.5 text-foreground @max-sm/bar:px-2"
 			>
 				<div className="flex min-w-0 items-center gap-2">
 					<span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-destructive/15 text-destructive">
@@ -260,7 +260,7 @@ export function VoiceStrip({ tab, dictation }: { tab: Tab; dictation?: Dictation
 			data-slot="voice-strip"
 			data-mode="voice"
 			data-phase={snap.phase}
-			className="justify-between gap-2.5 border-b border-border/80 bg-muted/35 px-2.5 py-1.5 text-foreground"
+			className="justify-between gap-2.5 border-b border-border/80 bg-muted/35 px-2.5 py-1.5 text-foreground @max-sm/bar:px-2"
 		>
 			<div className="flex min-w-0 items-center gap-2">
 				<Button
@@ -268,9 +268,9 @@ export function VoiceStrip({ tab, dictation }: { tab: Tab; dictation?: Dictation
 					size="icon-xs"
 					className="size-6 shrink-0"
 					onClick={() => (speaking ? voiceMode.interrupt() : voiceMode.toggleMute())}
-					aria-label={speaking ? "Stop speaking and listen" : snap.muted ? "Unmute microphone" : "Mute microphone"}
+					aria-label={speaking ? "Stop speaking and listen" : snap.muted ? "Resume voice mode" : "Pause voice mode"}
 				>
-					{speaking ? <PauseIcon className="size-3" /> : snap.muted ? <MicOffIcon className="size-3" /> : <MicIcon className="size-3" />}
+					{snap.muted && !speaking ? <PlayIcon className="size-3" /> : <PauseIcon className="size-3" />}
 				</Button>
 				<SoundBars bars={bars} idle={!animated} />
 				<span className="min-w-0 truncate text-xs font-medium text-muted-foreground">{label}</span>

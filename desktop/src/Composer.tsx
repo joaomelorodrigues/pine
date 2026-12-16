@@ -1399,7 +1399,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								</div>
 							) : null}
 						</div>
-						<div className="flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5">
+						<div className="flex shrink-0 items-center gap-1">
 							{ghost?.accept ? (
 								<HoverTooltip>
 									<TooltipTrigger
