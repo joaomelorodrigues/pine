@@ -48,6 +48,7 @@ function fallbackEnvelope(tick: number, phase: "listening" | "speaking"): number
 }
 
 function barsFor(phase: VoiceModePhase, meter: VoiceMeterSnapshot, tick: number): readonly number[] {
+	if (meter.liveBars) return meter.liveBars;
 	const now = Date.now();
 	if (phase === "listening") {
 		if (meter.hasMicLevel || meter.voicePulseAt > 0) {
@@ -99,12 +100,12 @@ export function VoiceStrip({ tab }: { tab: Tab }) {
 	const [tick, setTick] = useState(0);
 
 	useEffect(() => {
-		if (!animated) return;
+		if (!animated || meter.liveBars) return;
 		const live = (snap.phase === "speaking" && meter.hasSpeechPulse) || (snap.phase === "listening" && (meter.hasMicLevel || meter.voicePulseAt > 0));
 		const ms = live ? 60 : 110;
 		const id = setInterval(() => setTick((n) => (n + 1) % 10_000), ms);
 		return () => clearInterval(id);
-	}, [animated, snap.phase, meter.hasMicLevel, meter.voicePulseAt, meter.hasSpeechPulse]);
+	}, [animated, meter.liveBars, snap.phase, meter.hasMicLevel, meter.voicePulseAt, meter.hasSpeechPulse]);
 
 	if (!active) return null;
 

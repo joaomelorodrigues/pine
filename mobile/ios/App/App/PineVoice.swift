@@ -73,24 +73,14 @@ final class PineVoice {
 			throw VoiceError("This device has no microphone input available.")
 		}
 
-		var lastLevelAt: CFAbsoluteTime = 0
+		let meter = PineStreamingMeter(sampleRate: format.sampleRate)
 		input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
 			req.append(buffer)
-			let now = CFAbsoluteTimeGetCurrent()
-			if now - lastLevelAt >= 0.065, let data = buffer.floatChannelData?[0], buffer.frameLength > 0 {
-				lastLevelAt = now
-				let count = Int(buffer.frameLength)
-				var sum: Float = 0
-				for i in 0..<count {
-					let sample = data[i]
-					sum += sample * sample
-				}
-				let rms = sqrt(sum / Float(count))
-				let db = 20 * log10(max(rms, 1e-6))
-				let level = Double(min(1, max(0, (db + 50) / 42)))
+			guard let data = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+			meter.add(samples: data, count: Int(buffer.frameLength)) { bars in
 				Task { @MainActor [weak self] in
 					guard let self, self.active, self.sessionId == mine else { return }
-					self.emit(["type": "level", "level": level])
+					self.emit(["type": "bars", "bars": bars])
 				}
 			}
 		}
@@ -256,4 +246,135 @@ private struct VoiceError: LocalizedError {
 	let message: String
 	init(_ message: String) { self.message = message }
 	var errorDescription: String? { message }
+}
+
+/// Real-time 24-band FFT meter matching `src/tui/levels.ts` (80 Hz - 8 kHz, 100 ms rows, 42 dB range, fall 56).
+private final class PineStreamingMeter: @unchecked Sendable {
+	private static let bands = 24
+	private static let step = 0.1
+	private static let range = 42.0
+	private static let silence = -58.0
+	private static let fall = 56
+
+	private let rate: Double
+	private let size: Int
+	private let window: [Double]
+	private let cosTable: [Double]
+	private let sinTable: [Double]
+	private let swap: [Int]
+	private var re: [Double]
+	private var im: [Double]
+	private let edges: [Double]
+	private var held: [Double]
+	private let full: Double
+	private var prev = [Int](repeating: 0, count: 24)
+	private var loudest = -24.0
+	private var at = 0
+	private var row = 0
+	private var until: Int
+
+	init(sampleRate: Double) {
+		self.rate = sampleRate
+		var s = 64
+		while s * 2 <= Int(sampleRate * Self.step) { s *= 2 }
+		self.size = s
+		self.window = (0..<s).map { 0.5 - 0.5 * cos(2.0 * Double.pi * Double($0) / Double(s)) }
+		self.cosTable = (0..<(s / 2)).map { cos(2.0 * Double.pi * Double($0) / Double(s)) }
+		self.sinTable = (0..<(s / 2)).map { sin(2.0 * Double.pi * Double($0) / Double(s)) }
+		let bits = Int(round(log2(Double(s))))
+		self.swap = (0..<s).map { i in
+			var r = 0
+			for b in 0..<bits { r |= ((i >> b) & 1) << (bits - 1 - b) }
+			return r
+		}
+		self.re = [Double](repeating: 0, count: s)
+		self.im = [Double](repeating: 0, count: s)
+		let low = 80.0
+		let high = min(8000.0, sampleRate / 2.0)
+		self.edges = (0...Self.bands).map { i in
+			let hz = low * pow(high / low, Double(i) / Double(Self.bands))
+			return hz * Double(s) / sampleRate + 0.5
+		}
+		self.held = [Double](repeating: 0, count: s)
+		self.full = 1.5 * pow(Double(s) / 4.0, 2.0)
+		self.until = Int(round(sampleRate * Self.step))
+	}
+
+	func add(samples: UnsafePointer<Float>, count: Int, onRow: ([Int]) -> Void) {
+		for i in 0..<count {
+			if at < size { held[at] = Double(samples[i]) }
+			at += 1
+			if at >= until {
+				onRow(measure())
+			}
+		}
+	}
+
+	private func measure() -> [Int] {
+		if at < size {
+			for i in at..<size { held[i] = 0 }
+		}
+		for i in 0..<size {
+			re[swap[i]] = held[i] * window[i]
+			im[i] = 0
+		}
+		var half = 1
+		while half < size {
+			let stride = size / (half * 2)
+			var start = 0
+			while start < size {
+				for k in 0..<half {
+					let a = start + k
+					let b = a + half
+					let wr = cosTable[k * stride]
+					let wi = -sinTable[k * stride]
+					let tr = re[b] * wr - im[b] * wi
+					let ti = re[b] * wi + im[b] * wr
+					re[b] = re[a] - tr
+					im[b] = im[a] - ti
+					re[a] += tr
+					im[a] += ti
+				}
+				start += half * 2
+			}
+			half *= 2
+		}
+		var db = [Double](repeating: -.infinity, count: Self.bands)
+		var rowMax = -Double.infinity
+		for band in 0..<Self.bands {
+			let from = edges[band]
+			let to = min(edges[band + 1], Double(size) / 2.0)
+			var power = 0.0
+			var k = Int(floor(from))
+			while Double(k) < to {
+				let weight = min(Double(k + 1), to) - max(Double(k), from)
+				power += (re[k] * re[k] + im[k] * im[k]) * weight
+				k += 1
+			}
+			let val = power > 0 ? 10.0 * log10(power / full) : -.infinity
+			db[band] = val
+			if val > rowMax { rowMax = val }
+		}
+		if rowMax > loudest {
+			loudest = rowMax
+		} else {
+			loudest = max(-24.0, loudest - 0.15)
+		}
+		var out = [Int](repeating: 0, count: Self.bands)
+		for b in 0..<Self.bands {
+			let level: Int
+			if db[b] < Self.silence {
+				level = 0
+			} else {
+				level = Int(round(max(0.0, min(1.0, (db[b] - loudest) / Self.range + 1.0)) * 255.0))
+			}
+			let v = max(level, max(0, prev[b] - Self.fall))
+			prev[b] = v
+			out[b] = v
+		}
+		row += 1
+		at = 0
+		until = Int(round(Double(row + 1) * rate * Self.step)) - Int(round(Double(row) * rate * Self.step))
+		return out
+	}
 }

@@ -64,6 +64,7 @@ export interface StoredPrefs {
 export type VoiceEvent =
 	| { type: "ready" }
 	| { type: "level"; level: number }
+	| { type: "bars"; bars: number[] }
 	| { type: "partial"; text: string }
 	| { type: "model"; state: string }
 	| { type: "done"; text?: string; error?: string };
@@ -72,6 +73,7 @@ export type VoiceEvent =
 export type SpeechEvent =
 	| { type: "start"; id?: string }
 	| { type: "pulse"; id?: string }
+	| { type: "bars"; id?: string; bars: number[] }
 	| { type: "done"; id?: string; error?: string };
 
 /**

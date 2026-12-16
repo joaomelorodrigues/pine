@@ -70,6 +70,17 @@ function cleanVoiceText(raw: unknown): string {
 	return typeof raw === "string" ? raw.replace(/[\x00-\x1f\x7f]/g, " ").replace(/ {2,}/g, " ").trim() : "";
 }
 
+/** Normalise a 24-band audio spectrum array (`0..255` each, matching `src/tui/levels.ts`). */
+function cleanBars(raw: unknown): number[] | undefined {
+	if (!Array.isArray(raw) || raw.length !== 24) return undefined;
+	const out = new Array<number>(24);
+	for (let i = 0; i < 24; i++) {
+		const v = raw[i];
+		out[i] = typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round(v))) : 0;
+	}
+	return out;
+}
+
 /** Normalise and sanitise an on-device voice event from the native plugin. */
 function cleanVoiceEvent(raw: unknown): VoiceEvent | undefined {
 	if (!raw || typeof raw !== "object") return undefined;
@@ -77,6 +88,10 @@ function cleanVoiceEvent(raw: unknown): VoiceEvent | undefined {
 	if (d.type === "ready") return { type: "ready" };
 	if (d.type === "level" && typeof d.level === "number" && Number.isFinite(d.level)) {
 		return { type: "level", level: Math.max(0, Math.min(1, d.level)) };
+	}
+	if (d.type === "bars") {
+		const bars = cleanBars(d.bars);
+		if (bars) return { type: "bars", bars };
 	}
 	if (d.type === "partial") return { type: "partial", text: cleanVoiceText(d.text) };
 	if (d.type === "model") return { type: "model", state: typeof d.state === "string" ? d.state : "" };
@@ -95,6 +110,10 @@ function cleanSpeechEvent(raw: unknown): SpeechEvent | undefined {
 	const id = cleanVoiceText(d.id).slice(0, 128) || undefined;
 	if (d.type === "start") return { type: "start", ...(id ? { id } : {}) };
 	if (d.type === "pulse") return { type: "pulse", ...(id ? { id } : {}) };
+	if (d.type === "bars") {
+		const bars = cleanBars(d.bars);
+		if (bars) return { type: "bars", ...(id ? { id } : {}), bars };
+	}
 	if (d.type === "done") {
 		const error = cleanVoiceText(d.error);
 		return { type: "done", ...(id ? { id } : {}), ...(error ? { error } : {}) };

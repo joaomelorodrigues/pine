@@ -24,7 +24,9 @@ export interface VoiceModeSnapshot {
 }
 
 export interface VoiceMeterSnapshot {
-	/** Normalised live microphone amplitude above adaptive noise floor (0..1). */
+	/** Live 24-band FFT spectrum (0..255 each, matching `src/tui/levels.ts`) when provided natively. */
+	liveBars: readonly number[] | null;
+	/** Normalised live microphone amplitude above adaptive noise floor (0..1, fallback when no FFT bars). */
 	micLevel: number;
 	/** Timestamp (ms) of the latest mic level event. */
 	micLevelAt: number;
@@ -45,6 +47,7 @@ export interface VoiceMeterSnapshot {
 const VOICE_PLATFORMS = ["darwin", "win32", "linux", "android", "ios"];
 const REARM_DELAY_MS = 350;
 const MAX_EMPTY_REARMS = 6;
+const ZERO_BARS: readonly number[] = Object.freeze(Array.from({ length: 24 }, () => 0));
 
 export function supportsVoiceMode(platform: string): boolean {
 	return VOICE_PLATFORMS.includes(platform);
@@ -74,6 +77,8 @@ class VoiceModeController {
 	private draftBase = "";
 	private listeningActive = false;
 	private onBeforeStart?: () => void;
+	private liveBars: readonly number[] | null = null;
+	private hasLiveBars = false;
 	private micLevel = 0;
 	private micLevelAt = 0;
 	private micFloor = -1;
@@ -91,6 +96,7 @@ class VoiceModeController {
 		waitingApproval: false,
 	};
 	private cachedMeter: VoiceMeterSnapshot = {
+		liveBars: null,
 		micLevel: 0,
 		micLevelAt: 0,
 		hasMicLevel: false,
@@ -337,11 +343,12 @@ class VoiceModeController {
 		return `${base}${base && !/\s$/.test(base) && said ? " " : ""}${said}`;
 	}
 
-	private handleVoiceEvent(ev: { type: string; text?: string; state?: string; error?: string; level?: number }): void {
+	private handleVoiceEvent(ev: { type: string; text?: string; state?: string; error?: string; level?: number; bars?: number[] }): void {
 		const tab = this.tab;
 		if (!tab || this.phase === "off") return;
 		if (ev.type === "ready") {
 			if (!this.listeningActive) return;
+			this.liveBars = this.hasLiveBars ? ZERO_BARS : null;
 			this.micFloor = -1;
 			this.micLevel = 0;
 			this.micLevelAt = 0;
@@ -350,6 +357,13 @@ class VoiceModeController {
 			this.phase = "listening";
 			this.note = "";
 			this.emit();
+			return;
+		}
+		if (ev.type === "bars") {
+			if (!this.listeningActive || !Array.isArray(ev.bars) || ev.bars.length !== 24) return;
+			this.hasLiveBars = true;
+			this.liveBars = ev.bars;
+			this.emitMeter();
 			return;
 		}
 		if (ev.type === "level") {
@@ -398,6 +412,7 @@ class VoiceModeController {
 			const wasListening = this.listeningActive;
 			this.listeningActive = false;
 			this.note = "";
+			this.liveBars = null;
 			this.micLevel = 0;
 			this.micLevelAt = 0;
 			this.micFloor = -1;
@@ -535,10 +550,11 @@ class VoiceModeController {
 		}
 	}
 
-	private handleSpeechEvent(ev: { type: string; id?: string; error?: string }): void {
+	private handleSpeechEvent(ev: { type: string; id?: string; error?: string; bars?: number[] }): void {
 		if (!this.tab || this.phase === "off") return;
 		if (ev.type === "start") {
 			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			this.liveBars = this.hasLiveBars ? ZERO_BARS : null;
 			this.speechPulseAt = Date.now();
 			this.speechPulseSeq++;
 			this.emitMeter();
@@ -546,6 +562,14 @@ class VoiceModeController {
 				this.phase = "speaking";
 				this.emit();
 			}
+			return;
+		}
+		if (ev.type === "bars") {
+			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			if (!Array.isArray(ev.bars) || ev.bars.length !== 24) return;
+			this.hasLiveBars = true;
+			this.liveBars = ev.bars;
+			this.emitMeter();
 			return;
 		}
 		if (ev.type === "pulse") {
@@ -564,6 +588,8 @@ class VoiceModeController {
 			}
 			if (ev.error) store.flash(ev.error, "bad", 7000);
 			if (this.spokenIds.size === 0) {
+				this.liveBars = null;
+				this.emitMeter();
 				this.afterTurnQuiet();
 			}
 		}
@@ -587,6 +613,7 @@ class VoiceModeController {
 	}
 
 	private resetMeter(): void {
+		this.liveBars = null;
 		this.micLevel = 0;
 		this.micLevelAt = 0;
 		this.micFloor = -1;
@@ -598,6 +625,7 @@ class VoiceModeController {
 
 	private emitMeter(): void {
 		this.cachedMeter = {
+			liveBars: this.liveBars,
 			micLevel: this.micLevel,
 			micLevelAt: this.micLevelAt,
 			hasMicLevel: this.hasMicLevel,

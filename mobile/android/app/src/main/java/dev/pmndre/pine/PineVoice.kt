@@ -3,13 +3,18 @@
 // and voice.swift so the page receives the same `voice` events (`ready`, `partial`, `model`, `done`).
 package dev.pmndre.pine
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.LocaleList
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.speech.ModelDownloadListener
 import android.speech.RecognitionListener
 import android.speech.RecognitionSupport
@@ -18,7 +23,9 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.annotation.RequiresApi
 import com.getcapacitor.JSObject
+import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class PineVoice(
 	private val context: Context,
@@ -35,6 +42,7 @@ internal class PineVoice(
 	private var finishTimeout: Runnable? = null
 	private var preloadedSecondary = false
 	private var lastLevelAt = 0L
+	private var audioPipe: AudioPipe? = null
 
 	/** Start listening on the device. Rejects with an owner-facing reason when unavailable. */
 	fun start(language: String?, onResult: (String?) -> Unit) {
@@ -92,6 +100,8 @@ internal class PineVoice(
 			}
 			stopping = true
 			val mine = sessionId
+			// Close the PCM write end so SpeechRecognizer receives EOF and finalises cleanly.
+			audioPipe?.stopInput()
 			runCatching { recognizer?.stopListening() }
 			// Final words arrive shortly after stopListening(); never leave the UI stuck if the service stays silent.
 			clearTimeout()
@@ -225,10 +235,108 @@ internal class PineVoice(
 
 	private fun startListening(mine: Int, rec: SpeechRecognizer, intent: Intent) {
 		if (!active || sessionId != mine) return
+		val listenIntent = Intent(intent)
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+			audioPipe?.close()
+			audioPipe = startAudioPipe(mine, listenIntent)
+		}
 		try {
-			rec.startListening(intent)
+			rec.startListening(listenIntent)
 		} catch (e: Exception) {
+			audioPipe?.close()
+			audioPipe = null
 			finish(mine, "", "The microphone could not be started (${e.message ?: "error"}).")
+		}
+	}
+
+	@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+	@SuppressLint("MissingPermission")
+	private fun startAudioPipe(mine: Int, intent: Intent): AudioPipe? {
+		val rate = 16_000
+		val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+		if (minBuf <= 0) return null
+		val recorder = try {
+			AudioRecord(
+				MediaRecorder.AudioSource.VOICE_RECOGNITION,
+				rate,
+				AudioFormat.CHANNEL_IN_MONO,
+				AudioFormat.ENCODING_PCM_16BIT,
+				maxOf(minBuf * 2, 4096),
+			)
+		} catch (_: Exception) {
+			return null
+		}
+		if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+			runCatching { recorder.release() }
+			return null
+		}
+		val pipe = try {
+			ParcelFileDescriptor.createPipe()
+		} catch (_: IOException) {
+			runCatching { recorder.release() }
+			return null
+		}
+		val readFd = pipe[0]
+		val writeFd = pipe[1]
+		try {
+			recorder.startRecording()
+		} catch (_: Exception) {
+			runCatching { recorder.release() }
+			runCatching { readFd.close() }
+			runCatching { writeFd.close() }
+			return null
+		}
+		intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readFd)
+		intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+		intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+		intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, rate)
+
+		val running = AtomicBoolean(true)
+		val outStream = ParcelFileDescriptor.AutoCloseOutputStream(writeFd)
+		val meter = PineSoundMeter.StreamingMeter(rate)
+		val thread = Thread({
+			val buf = ByteArray(640) // 20 ms at 16 kHz mono 16-bit PCM
+			try {
+				while (running.get()) {
+					val n = recorder.read(buf, 0, buf.size)
+					if (n <= 0) break
+					outStream.write(buf, 0, n)
+					meter.addPcm16(buf, n) { bars ->
+						main.post {
+							if (!active || sessionId != mine) return@post
+							emit(JSObject().put("type", "bars").put("bars", PineSoundMeter.toJSArray(bars)))
+						}
+					}
+				}
+			} catch (_: IOException) {
+				// Pipe closed on stop/teardown.
+			} finally {
+				runCatching { outStream.close() }
+				runCatching { recorder.stop() }
+				runCatching { recorder.release() }
+			}
+		}, "pine-voice-pcm")
+		thread.isDaemon = true
+		thread.start()
+		return AudioPipe(running, recorder, readFd, outStream)
+	}
+
+	private class AudioPipe(
+		private val running: AtomicBoolean,
+		private val recorder: AudioRecord,
+		private val readFd: ParcelFileDescriptor,
+		private val outStream: ParcelFileDescriptor.AutoCloseOutputStream,
+	) {
+		/** Stop capturing and close the write end so SpeechRecognizer sees EOF and finalises. */
+		fun stopInput() {
+			if (!running.getAndSet(false)) return
+			runCatching { recorder.stop() }
+			runCatching { outStream.close() }
+		}
+
+		fun close() {
+			stopInput()
+			runCatching { readFd.close() }
 		}
 	}
 
@@ -240,6 +348,8 @@ internal class PineVoice(
 
 		override fun onBeginningOfSpeech() {}
 		override fun onRmsChanged(rmsdB: Float) {
+			// When our AudioRecord PCM pipe is active, real 24-band FFT bars replace coarse RMS.
+			if (audioPipe != null) return
 			if (!active || sessionId != mine || !rmsdB.isFinite()) return
 			val now = System.currentTimeMillis()
 			if (now - lastLevelAt < 65L) return
@@ -332,6 +442,8 @@ internal class PineVoice(
 		val text = combinedText()
 		settled = ""
 		lastText = ""
+		audioPipe?.close()
+		audioPipe = null
 		recognizer?.let { rec ->
 			runCatching { rec.cancel() }
 			runCatching { rec.destroy() }
