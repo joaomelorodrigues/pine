@@ -430,6 +430,8 @@ internal class PineVoice(
 				-> "This phone has no on-device speech model for $activeLocale. Download it in Settings > System > Languages > Speech, then try again."
 				SpeechRecognizer.ERROR_TOO_MANY_REQUESTS ->
 					"Speech recognition was started too often. Wait a moment and try again."
+				SpeechRecognizer.ERROR_SERVER_DISCONNECTED ->
+					"On-device speech recognition disconnected. Try again."
 				else ->
 					"On-device speech recognition stopped (code $error). Try again."
 			}

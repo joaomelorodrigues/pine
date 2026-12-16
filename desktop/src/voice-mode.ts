@@ -80,7 +80,7 @@ class VoiceModeController {
 	private errorPaused = false;
 	private draftBase = "";
 	private listeningActive = false;
-	private onBeforeStart?: () => void;
+	private onBeforeStart?: () => Promise<void> | void;
 	private liveBars: readonly number[] | null = null;
 	private hasLiveBars = false;
 	private micLevel = 0;
@@ -123,7 +123,7 @@ class VoiceModeController {
 	}
 
 	/** Allow Composer dictation to release cleanly when Voice Mode starts (and vice versa). */
-	registerDictationRelease(fn: () => void): void {
+	registerDictationRelease(fn: () => Promise<void> | void): void {
 		this.onBeforeStart = fn;
 	}
 
@@ -163,8 +163,8 @@ class VoiceModeController {
 			store.flash("Voice Mode needs the Pine app on macOS, Windows, Linux, Android or iOS, which run speech on the device itself.");
 			return;
 		}
-		if (this.phase !== "off") this.stop();
-		this.onBeforeStart?.();
+		if (this.phase !== "off") await this.stop();
+		await this.onBeforeStart?.();
 
 		this.tab = tab;
 		this.phase = "idle";
@@ -193,8 +193,8 @@ class VoiceModeController {
 		await this.armMic();
 	}
 
-	stop(): void {
-		if (this.phase === "off" && !this.tab) return;
+	stop(): Promise<void> {
+		if (this.phase === "off" && !this.tab) return Promise.resolve();
 		this.clearRearm();
 		this.clearSilence();
 		this.speechGen++;
@@ -220,9 +220,12 @@ class VoiceModeController {
 		this.offSpeech = undefined;
 		this.offTab?.();
 		this.offTab = undefined;
-		if (wasListening) void bridge.voiceStop(true).catch(() => {});
+		const stopVoice = wasListening
+			? bridge.voiceStop(true).catch(() => {}).then(() => new Promise<void>((r) => setTimeout(r, 120)))
+			: Promise.resolve();
 		void bridge.speakStop().catch(() => {});
 		this.emit();
+		return stopVoice;
 	}
 
 	/** Tap barge-in: immediately stop TTS playback and re-arm the microphone. */

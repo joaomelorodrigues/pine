@@ -6,7 +6,6 @@
 import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
-import { VoiceStrip } from "@/components/voice-strip";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
 import { EventRow } from "@/components/event-row";
@@ -2437,7 +2436,6 @@ export function Conversation({ tab }: { tab: Tab }) {
 					{chat ? (
 						<div className="flex flex-col gap-1">
 							<StatusLine tab={tab} />
-							<VoiceStrip tab={tab} />
 							<Composer tab={tab} host={slot} />
 						</div>
 					) : (

@@ -20,6 +20,7 @@ import { FooterTipOffset } from "@/components/model-effort-picker";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { ScrollContent } from "@/components/scroll-content";
 import { StashChip } from "@/components/stash-chip";
+import { pushDictationBars, pushDictationLevel, pushDictationPulse, resetDictationMeter, VoiceStrip } from "@/components/voice-strip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -341,22 +342,28 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const dictate = async () => {
 		if (dictating?.tab === tab) return endVoice(false);
 		if (!DICTATES.includes(store.platform)) return store.flash("Voice input needs the Pine app on macOS, Windows, Linux, Android or iOS, which recognise speech on the device itself.");
-		if (voiceMode.isActive()) voiceMode.stop();
+		if (voiceMode.isActive()) await voiceMode.stop();
 		dictating?.release();
 		typed.current = tab.draft;
+		resetDictationMeter();
 		setVoice("starting");
 		const release = () => {
 			unsubscribe();
 			dictating = undefined;
+			resetDictationMeter();
 			setVoice("off");
 			setVoiceNote("");
 		};
-		const unsubscribe = bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string }) => {
+		const unsubscribe = bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string; level?: number; bars?: number[] }) => {
 			if (dictating?.release !== release) return;
 			if (m.type === "ready") setVoice("listening");
+			else if (m.type === "bars" && Array.isArray(m.bars)) pushDictationBars(m.bars);
+			else if (m.type === "level" && typeof m.level === "number") pushDictationLevel(m.level);
 			else if (m.type === "model") setVoiceNote(m.state === "downloading" ? "downloading the speech model for this language (only once)" : "");
-			else if (m.type === "partial") set(heard(m.text ?? ""));
-			else if (m.type === "done") {
+			else if (m.type === "partial") {
+				set(heard(m.text ?? ""));
+				if ((m.text ?? "").trim()) pushDictationPulse();
+			} else if (m.type === "done") {
 				release();
 				if (m.text) set(heard(m.text));
 				if (m.error) store.flash(m.error, "bad", 8000);
@@ -373,10 +380,11 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		}
 	};
 	useEffect(() => {
-		voiceMode.registerDictationRelease(() => {
+		voiceMode.registerDictationRelease(async () => {
 			if (!dictating) return;
 			dictating.release();
-			void bridge.voiceStop(true);
+			await bridge.voiceStop(true).catch(() => {});
+			await new Promise<void>((r) => setTimeout(r, 120));
 		});
 	}, []);
 	useEffect(() => () => endVoice(true), [tab]);
@@ -932,13 +940,6 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					</AlertAction>
 				</Alert>
 			) : null}
-			{voice !== "off" ? (
-				<Alert data-notice="voice" data-state={voice} className="wrap-anywhere">
-					<MicIcon />
-					<AlertTitle>{voice === "starting" ? "getting ready to listen…" : "listening"}</AlertTitle>
-					<AlertDescription>{voice === "starting" ? "" : touch ? "speak · tap mic when you are done" : "speak · ↩ when you are done · esc to discard"}{voiceNote ? ` · ${voiceNote}` : ""}</AlertDescription>
-				</Alert>
-			) : null}
 			<DraftLoopStrip tab={tab} />
 			{/* The files are pine's own (`attach`: its limits, a folder opened instead, base64 for the daemon).
 			    Not a form: the web client's page runs in a frame that may not submit one (no `allow-forms`,
@@ -981,6 +982,19 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					</ScrollArea>
 				) : null}
 				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", over === "reference" && "ring-2 ring-info/70")}>
+					<VoiceStrip
+						tab={tab}
+						dictation={
+							voice !== "off"
+								? {
+										phase: voice,
+										note: voiceNote,
+										onDone: () => endVoice(false),
+										onDiscard: () => (endVoice(true), set(typed.current)),
+									}
+								: null
+						}
+					/>
 					{questionChips.length || tab.attachments.length || tab.quotes.length || tab.references.length || tab.designRefs.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
 						<InputGroupAddon align="block-start" className={cn("flex-col items-stretch", replying && "[@media(max-height:32rem)]:gap-1 [@media(max-height:32rem)]:py-0!")}>
 							{/* Question answers, design pins/selection, quotes, references and files, as a stock row of attachments; the reply being written under them. */}
@@ -1416,22 +1430,14 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									<Kbd>{shortcut("⇧⌘S")}</Kbd>
 								</TooltipContent>
 							</HoverTooltip>
-							{DICTATES.includes(store.platform) ? (
-								<>
-									<HoverTooltip>
-										<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voice !== "off" ? "destructive" : "ghost"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>
-										<TooltipContent side="bottom" sideOffset={toolOffset}>
-											{voice === "off" ? "Dictate the message" : "Stop listening"}
-											{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
-										</TooltipContent>
-									</HoverTooltip>
-									<HoverTooltip>
-										<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voiceModeOn ? "secondary" : "ghost"} aria-pressed={voiceModeOn} onClick={() => voiceMode.toggle(tab)} data-action="voice-mode" aria-label={voiceModeOn ? "Exit voice mode" : "Voice mode"} />}><AudioLinesIcon /></TooltipTrigger>
-										<TooltipContent side="bottom" sideOffset={toolOffset}>
-											{voiceModeOn ? "Exit voice mode" : "Voice mode"}
-										</TooltipContent>
-									</HoverTooltip>
-								</>
+							{DICTATES.includes(store.platform) && voice === "off" && !voiceModeOn ? (
+								<HoverTooltip>
+									<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant="ghost" onClick={() => void dictate()} aria-label="Dictate the message" />}><MicIcon /></TooltipTrigger>
+									<TooltipContent side="bottom" sideOffset={toolOffset}>
+										Dictate the message
+										<Kbd>{shortcut("⌃R")}</Kbd>
+									</TooltipContent>
+								</HoverTooltip>
 							) : null}
 							{(tab.busy || tab.isQueued) && !hasMessage ? (
 								<HoverTooltip>
@@ -1439,6 +1445,27 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									<TooltipContent side="bottom" sideOffset={toolOffset}>
 										{tab.busy ? "Stop" : "Cancel queued"}
 										<Kbd>esc</Kbd>
+									</TooltipContent>
+								</HoverTooltip>
+							) : !hasMessage && !tab.starting && !sendPaused && DICTATES.includes(store.platform) && voice === "off" ? (
+								<HoverTooltip>
+									<TooltipTrigger
+										render={
+											<InputGroupButton
+												size="icon-sm"
+												variant={voiceModeOn ? "secondary" : "default"}
+												aria-pressed={voiceModeOn}
+												className={cn("rounded-full @max-sm/bar:size-7", voiceModeOn && "ring-1 ring-primary/50 text-foreground")}
+												onClick={() => voiceMode.toggle(tab)}
+												data-action="voice-mode"
+												aria-label={voiceModeOn ? "Exit voice mode" : "Voice mode"}
+											/>
+										}
+									>
+										<AudioLinesIcon />
+									</TooltipTrigger>
+									<TooltipContent side="bottom" sideOffset={toolOffset}>
+										{voiceModeOn ? "Exit voice mode" : "Voice mode"}
 									</TooltipContent>
 								</HoverTooltip>
 							) : (
