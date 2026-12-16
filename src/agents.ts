@@ -4967,6 +4967,7 @@ export class AgentManager {
 		this.schedules?.agentsChanged();
 		this.peers?.notifyLocalAgentsChanged();
 		this.shares?.eraseAgent(agentId);
+		this.sidebarChanged();
 		await this.refreshSessions();
 		this.log.info(`removed the agent ${agentId}${gone.routes.length ? `, with the route${gone.routes.length === 1 ? "" : "s"} ${gone.routes.join(", ")}` : ""}${gone.kept ? `; the agent's folder is kept at ${gone.kept}` : ", with the agent's folder"}`);
 		return { unsubscribed: [...new Set(unsubscribed)], ...gone };
@@ -5029,6 +5030,7 @@ export class AgentManager {
 		this.schedules?.agentRenamed();
 		this.shares?.renameAgent(from, to);
 		this.peers?.notifyLocalAgentsChanged();
+		this.sidebarChanged();
 		await this.refreshSessions();
 		if (done.problem) this.log.error(`after renaming the agent ${from} to ${to} the configuration does not load: ${done.problem}`);
 		this.log.info(`renamed the agent ${from} to ${to}`);

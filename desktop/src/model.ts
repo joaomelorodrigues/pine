@@ -1441,22 +1441,26 @@ export class Store extends Model {
 		}
 	}
 
+	private flushSaveSidebar(): void {
+		if (!this.sidebarSaveTimer) return;
+		clearTimeout(this.sidebarSaveTimer);
+		this.sidebarSaveTimer = undefined;
+		if (!this.opened) return;
+		const epoch = this.loadEpoch;
+		const payload = this.captureDaemonSidebar();
+		this.sidebarSaving++;
+		void api.saveSidebar(payload)
+			.catch(() => {})
+			.finally(() => {
+				if (epoch === this.loadEpoch && this.sidebarSaving > 0) this.sidebarSaving--;
+			});
+	}
+
 	private scheduleSaveSidebar(): void {
 		if (!this.opened) return;
 		this.sidebarGen++;
-		const epoch = this.loadEpoch;
 		clearTimeout(this.sidebarSaveTimer);
-		this.sidebarSaveTimer = setTimeout(() => {
-			this.sidebarSaveTimer = undefined;
-			if (epoch !== this.loadEpoch) return;
-			const payload = this.captureDaemonSidebar();
-			this.sidebarSaving++;
-			void api.saveSidebar(payload)
-				.catch(() => {})
-				.finally(() => {
-					if (epoch === this.loadEpoch && this.sidebarSaving > 0) this.sidebarSaving--;
-				});
-		}, 150);
+		this.sidebarSaveTimer = setTimeout(() => this.flushSaveSidebar(), 150);
 		(this.sidebarSaveTimer as { unref?: () => void }).unref?.();
 	}
 
@@ -1646,6 +1650,7 @@ export class Store extends Model {
 		if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
 			window.addEventListener("pagehide", () => {
 				if (this.layoutSoon) this.saveTabs();
+				if (this.sidebarSaveTimer) this.flushSaveSidebar();
 			});
 			window.addEventListener("focus", () => this.diskChanged());
 		}
