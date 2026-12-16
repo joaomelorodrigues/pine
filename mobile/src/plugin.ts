@@ -60,6 +60,13 @@ export interface StoredPrefs {
 	names?: Record<string, string>;
 }
 
+/** Progress from on-device dictation, matching desktop's `pine:voice` channel. */
+export type VoiceEvent =
+	| { type: "ready" }
+	| { type: "partial"; text: string }
+	| { type: "model"; state: string }
+	| { type: "done"; text?: string; error?: string };
+
 /**
  * The Kotlin plugin. Every method rejects with an error whose message the page can show as it is
  * (it reads like the desktop's: what happened, and what to do next).
@@ -186,6 +193,14 @@ export interface PinePlugin {
 	pushConsumeTap(): Promise<{ tap?: NotificationTap }>;
 	pushClearAll(options?: { includeLive?: boolean }): Promise<void>;
 
+	/**
+	 * Start on-device speech recognition for composing a message (never sends audio off the device,
+	 * never sends the message automatically). Progress arrives on the `voice` event.
+	 */
+	voiceStart(options?: { language?: string }): Promise<void>;
+	/** Stop listening. When `cancel` is true, discard in-flight speech; otherwise finalise and emit `done`. */
+	voiceStop(options?: { cancel?: boolean }): Promise<void>;
+
 	/** The page's state of the connection changed (as `pine:service` on the desktop). */
 	addListener(event: "service", fn: (data: { state: ServiceState }) => void): Promise<PluginListenerHandle>;
 	/** A batch of the daemon's events, in order (as `pine:events`). */
@@ -222,4 +237,6 @@ export interface PinePlugin {
 	addListener(event: "pushLiveToken", fn: (data: { conversationKey: string; token: string }) => void): Promise<PluginListenerHandle>;
 	/** Owner tapped a delivered system notification; retained until consumed. */
 	addListener(event: "notificationTap", fn: (data: NotificationTap) => void): Promise<PluginListenerHandle>;
+	/** On-device dictation progress (`ready`, `partial`, `model`, `done`), matching desktop's `pine:voice`. */
+	addListener(event: "voice", fn: (data: VoiceEvent) => void): Promise<PluginListenerHandle>;
 }

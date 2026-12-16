@@ -153,7 +153,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "voice", title: "Dictate the message", about: "Speak the message instead of typing it. Speech is recognised on this computer", hint: "[language, for example de-DE]", keys: "⌃R", chat: true,
+		name: "voice", title: "Dictate the message", about: "Speak the message instead of typing it. Speech is recognised on this device", hint: "[language, for example de-DE]", keys: "⌃R", chat: true,
 		run: (args) => {
 			if (args.trim()) store.voiceLanguage = args.trim();
 			return store.command("voice");

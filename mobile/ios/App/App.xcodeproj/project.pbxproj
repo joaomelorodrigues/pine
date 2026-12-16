@@ -14,6 +14,7 @@
 		A0B6C0DE000000000000000F /* PineCore in Frameworks */ = {isa = PBXBuildFile; productRef = A0B6C0DE0000000000000016 /* PineCore */; };
 		A0B6C0DE0000000000000031 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000030 /* PrivacyInfo.xcprivacy */; };
 		A0B6C0DE0000000000000041 /* IncomingShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000040 /* IncomingShare.swift */; };
+		A0B6C0DE00000000000000A1 /* PineVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE00000000000000A0 /* PineVoice.swift */; };
 		A0B6C0DE0000000000000044 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000043 /* ShareViewController.swift */; };
 		A0B6C0DE0000000000000048 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000047 /* PrivacyInfo.xcprivacy */; };
 		A0B6C0DE000000000000004A /* PineShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000049 /* PineShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -93,6 +94,7 @@
 		A0B6C0DE0000000000000004 /* SmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeTests.swift; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000030 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000040 /* IncomingShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IncomingShare.swift; sourceTree = "<group>"; };
+		A0B6C0DE00000000000000A0 /* PineVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PineVoice.swift; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000042 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000043 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000045 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -202,6 +204,7 @@
 				A0B6C0DE0000000000000002 /* PineViewController.swift */,
 				A0B6C0DE0000000000000003 /* MediaScheme.swift */,
 				A0B6C0DE0000000000000040 /* IncomingShare.swift */,
+				A0B6C0DE00000000000000A0 /* PineVoice.swift */,
 				A0B6C0DE0000000000000042 /* App.entitlements */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
@@ -483,6 +486,7 @@
 				A0B6C0DE000000000000000C /* PineViewController.swift in Sources */,
 				A0B6C0DE000000000000000D /* MediaScheme.swift in Sources */,
 				A0B6C0DE0000000000000041 /* IncomingShare.swift in Sources */,
+				A0B6C0DE00000000000000A1 /* PineVoice.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

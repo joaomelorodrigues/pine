@@ -43,6 +43,10 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Pine looks for your computer on this network so that you can pair with it without scanning a code, and connects to the machines you add there.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Pine listens while you dictate a message.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Pine turns what you say into text for the message you are writing. The words are recognised on this device.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSUserActivityTypes</key>

@@ -7,7 +7,7 @@ import { cleanShareFileName, validateSharePayload } from "../../desktop/electron
 import type { AppState, IncomingShare, NotificationTap, OutgoingShare, PageBridge, Prefs, PushStatus, SharedFile, ShareOutcome, ShareTarget } from "../../desktop/src/bridge.ts";
 import { isPaired, MACHINE_ID, type NearbyComputer, type NearbyFound, readPairLink } from "../../desktop/src/machines.ts";
 import { cleanLook, type Look } from "../../desktop/src/theme.ts";
-import { ORIGINS, type PagePrefs, type PinePlugin, type Platform } from "./plugin.ts";
+import { ORIGINS, type PagePrefs, type PinePlugin, type Platform, type VoiceEvent } from "./plugin.ts";
 
 /** The nonce of a computer's announcement: 16 random bytes, base64url. */
 const NONCE = /^[A-Za-z0-9_-]{22}$/;
@@ -65,6 +65,26 @@ function cleanShare(raw: unknown): IncomingShare | undefined {
 	};
 }
 
+/** Strip ASCII control characters and collapse spaces in transcribed speech, matching src/tui/voice.ts. */
+function cleanVoiceText(raw: unknown): string {
+	return typeof raw === "string" ? raw.replace(/[\x00-\x1f\x7f]/g, " ").replace(/ {2,}/g, " ").trim() : "";
+}
+
+/** Normalise and sanitise an on-device voice event from the native plugin. */
+function cleanVoiceEvent(raw: unknown): VoiceEvent | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const d = raw as Record<string, unknown>;
+	if (d.type === "ready") return { type: "ready" };
+	if (d.type === "partial") return { type: "partial", text: cleanVoiceText(d.text) };
+	if (d.type === "model") return { type: "model", state: typeof d.state === "string" ? d.state : "" };
+	if (d.type === "done") {
+		const text = cleanVoiceText(d.text);
+		const error = cleanVoiceText(d.error);
+		return { type: "done", ...(text ? { text } : {}), ...(error ? { error } : {}) };
+	}
+	return undefined;
+}
+
 const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved" };
 
 /** pmndre's page color (index.css), which the page draws with no theme: the system bars' until one is known. */
@@ -116,7 +136,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 	// What reaches the page's listeners of a kind: from the plugin, or from the bridge itself.
 	const emit = (event: string, value: unknown) => heard.get(event)?.forEach((fn) => fn(value));
 	// `own` takes a message for the bridge itself, which the page then never hears (the back button).
-	const on = (event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share" | "notificationTap", unwrap: (data: any) => unknown, own?: (value: unknown) => boolean) => {
+	const on = (event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share" | "notificationTap" | "voice", unwrap: (data: any) => unknown, own?: (value: unknown) => boolean) => {
 		const set = new Set<Listener>();
 		heard.set(event, set);
 		let listening = false;
@@ -226,9 +246,9 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 			(d) => d.command,
 			(command) => command === "back" && (back(() => void plugin.leave()), true),
 		),
-		// Only the desktop app starts pine, has a terminal or listens to the microphone.
+		// Only the desktop app starts pine or has a terminal.
 		onInitLine: never,
-		onVoice: never,
+		onVoice: on("voice", (d) => cleanVoiceEvent(d), (v) => !v),
 		onTermData: never,
 		onTermExit: never,
 		onTermRun: never,
@@ -444,10 +464,8 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		init: async () => 1,
 		browserInstall: async () => 1,
 		command: async () => ({ state: "unavailable", text: "" }),
-		voiceStart: async () => {
-			throw new Error("Voice input needs a Mac: it uses the speech recognition macOS has on the device.");
-		},
-		voiceStop: async () => {},
+		voiceStart: (language?: string) => plugin.voiceStart(language?.trim() ? { language: language.trim() } : {}),
+		voiceStop: (cancel?: boolean) => plugin.voiceStop(cancel ? { cancel: true } : {}),
 		pickFolder: async () => undefined,
 		pathOf: () => "",
 		termOpen: async () => {
