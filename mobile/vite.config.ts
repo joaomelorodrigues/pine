@@ -67,6 +67,11 @@ const safeArea = `
 :is([data-slot="sheet-content"], [data-slot="sidebar"][data-mobile])[data-side="right"] {
 	padding-right: env(safe-area-inset-right);
 }
+[data-slot="sheet-content"][data-side="bottom"] {
+	padding-right: env(safe-area-inset-right);
+	padding-bottom: env(safe-area-inset-bottom);
+	padding-left: env(safe-area-inset-left);
+}
 `;
 const sources = (platform: Platform): Plugin => ({
 	name: "pine-mobile-sources",

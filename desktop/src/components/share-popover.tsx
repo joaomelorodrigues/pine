@@ -286,7 +286,7 @@ export function ConversationShareControl({ agent, session }: { agent: string; se
 		return (
 			<Sheet open={open} onOpenChange={setOpen}>
 				<SheetTrigger render={trigger} />
-				<SheetContent side="bottom" showCloseButton={false} className="gap-0 p-0 pb-[env(safe-area-inset-bottom)]">
+				<SheetContent side="bottom" showCloseButton={false} className="gap-0 p-0">
 					<SheetHeader className="sr-only">
 						<SheetTitle>Shared conversation</SheetTitle>
 						<SheetDescription>Manage read-only P2P viewers and pending links</SheetDescription>
