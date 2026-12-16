@@ -265,6 +265,57 @@ function ZoneBody({
 }
 
 /**
+ * Empty zone revealed while dragging conversations: same left-aligned recessed well as a collapsed zone,
+ * softened by opacity alone via `[data-drag-reveal]` until dragged over.
+ */
+function EmptyZoneDropWell({
+	section,
+	zoneId,
+	kind,
+	color,
+	icon,
+	label,
+	labelSlot,
+	labelClassName,
+	drop,
+}: {
+	section: string;
+	zoneId?: string;
+	kind?: "archive";
+	color?: string;
+	icon: ReactNode;
+	label: string;
+	labelSlot: string;
+	labelClassName?: string;
+	drop: ReturnType<typeof usePinDrop>;
+}) {
+	return (
+		<SidebarGroup
+			data-slot="pinned-zone"
+			data-section={section}
+			data-zone-id={zoneId}
+			data-zone-kind={kind}
+			data-section-tinted={color ? "" : undefined}
+			data-empty=""
+			data-drag-reveal=""
+			style={sectionTintStyle(color)}
+			{...drop}
+			className="p-0.5"
+		>
+			<div className="relative flex items-center">
+				<SidebarGroupLabel className={cn("w-full gap-2 px-2 pr-8 text-left", labelClassName ?? "text-sidebar-section")}>
+					<span data-slot="row-slot" className={ROW_SLOT}>{icon}</span>
+					<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
+						<span data-slot={labelSlot} className="truncate">{label}</span>
+					</span>
+				</SidebarGroupLabel>
+				<SidebarMenuBadge className="top-1.5 right-1.5 text-faint">0</SidebarMenuBadge>
+			</div>
+		</SidebarGroup>
+	);
+}
+
+/**
  * What is pinned, above the list in every grouping: a recessed collapsible drop well holding the pinned conversations
  * of the agents shown. By default (`pinnedOnlyHere` off) they stay in the list below as well; toggling "Only show in
  * zone" in its menu hides them from the list below. When nothing is pinned yet, the well stays hidden at rest and
@@ -283,14 +334,14 @@ function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder
 	if (!entries.length && !keepEmpty) {
 		if (!pinDrag) return null;
 		return (
-			<div
-				data-section="pinned"
-				{...drop}
-				className="flex items-center justify-center gap-1.5 rounded-lg bg-muted px-3 py-2.5 text-xs font-medium text-muted-foreground transition-colors data-[drop]:bg-sidebar-accent data-[drop]:text-foreground data-[drop]:ring-2 data-[drop]:ring-sidebar-ring data-[drop]:ring-inset"
-			>
-				<StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" />
-				<span>Drop here to pin</span>
-			</div>
+			<EmptyZoneDropWell
+				section="pinned"
+				color={color}
+				icon={<StarIcon className="size-3! fill-current stroke-none text-warn" />}
+				label="Pinned"
+				labelSlot="pinned-label"
+				drop={drop}
+			/>
 		);
 	}
 	const empty = entries.length === 0;
@@ -390,9 +441,10 @@ function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder
 }
 
 /**
- * Built-in Archive zone: hidden at rest when empty, revealed in soft green ("Drop here to archive") during drags of
- * unarchived conversations. Once populated, sits as a calm subdued gray collapsible well with a green check icon; its
- * conversations are hidden from the main list and auto-cleaned after `cleanup.archiveDays` (default 7 days).
+ * Built-in Archive zone: hidden at rest when empty, revealed as a translucent empty Archive drop well (with a green check
+ * icon and green drag-over ring) during drags of unarchived conversations. Once populated, sits as a calm subdued gray
+ * collapsible well with a green check icon; its conversations are hidden from the main list and auto-cleaned after
+ * `cleanup.archiveDays` (default 7 days).
  */
 function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorder: ZoneReorderItem }) {
 	const s = store;
@@ -405,15 +457,15 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 	if (!entries.length && !keepEmpty) {
 		if (!archiveDrag) return null;
 		return (
-			<div
-				data-slot="archive-drop"
-				data-section="archive"
-				{...drop}
-				className="flex items-center justify-center gap-1.5 rounded-lg px-3 py-2.5 text-xs font-medium transition-colors"
-			>
-				<CircleCheckIcon className="size-3.5! shrink-0" />
-				<span>Drop here to archive</span>
-			</div>
+			<EmptyZoneDropWell
+				section="archive"
+				kind="archive"
+				icon={<CircleCheckIcon data-slot="archive-icon" className="size-3.5!" />}
+				label="Archive"
+				labelSlot="archive-label"
+				labelClassName="text-faint"
+				drop={drop}
+			/>
 		);
 	}
 	const empty = entries.length === 0;
@@ -610,17 +662,15 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 	if (empty && !keepEmpty) {
 		if (!activeDrag) return null;
 		return (
-			<div
-				data-section={`zone:${zone.id}`}
-				data-zone-id={zone.id}
-				data-section-tinted={color ? "" : undefined}
-				style={sectionTintStyle(color)}
-				{...drop}
-				className="flex items-center justify-center gap-1.5 rounded-lg bg-muted px-3 py-2.5 text-xs font-medium text-muted-foreground transition-colors data-[drop]:bg-sidebar-accent data-[drop]:text-foreground data-[drop]:ring-2 data-[drop]:ring-sidebar-ring data-[drop]:ring-inset"
-			>
-				<ZoneIcon emoji={zone.icon} />
-				<span className="truncate">{zone.name}</span>
-			</div>
+			<EmptyZoneDropWell
+				section={`zone:${zone.id}`}
+				zoneId={zone.id}
+				color={color}
+				icon={<ZoneIcon emoji={zone.icon} />}
+				label={zone.name}
+				labelSlot="zone-label"
+				drop={drop}
+			/>
 		);
 	}
 
@@ -759,7 +809,7 @@ function NewZoneDropSlot() {
 		<div
 			data-section="new-zone"
 			{...drop}
-			className="flex items-center justify-center gap-1.5 rounded-lg bg-muted px-3 py-2 text-xs font-medium text-muted-foreground transition-colors data-[drop]:bg-sidebar-accent data-[drop]:text-foreground data-[drop]:ring-2 data-[drop]:ring-sidebar-ring data-[drop]:ring-inset"
+			className="flex items-center justify-center gap-1.5 rounded-lg bg-muted px-3 py-2.5 text-xs font-medium text-muted-foreground transition-colors data-[drop]:bg-sidebar-accent data-[drop]:text-foreground data-[drop]:ring-2 data-[drop]:ring-sidebar-ring data-[drop]:ring-inset"
 		>
 			<PlusIcon className="size-3.5! shrink-0" />
 			<span>New zone</span>
