@@ -433,6 +433,10 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	 * which offers it where it says `canOpenApp`.
 	 */
 	openApp?: () => Promise<void>;
+	/** Start or stop the native full-duplex audio session (hardware AEC + on-device Silero VAD vocal barge-in; Android 13+ / iOS 17+). */
+	voiceSession?: (active: boolean, options?: { bargeIn?: boolean }) => Promise<{ fullDuplex: boolean; aec?: boolean }>;
+	/** Enable or disable vocal barge-in detection while a full-duplex session is open (e.g. paused during an approval card). */
+	voiceBargeIn?: (enabled: boolean) => Promise<void>;
 	/**
 	 * The first `AppState` when the bridge read it before the page mounted (the web client's
 	 * `page-install.ts` and the mobile app's `install.ts`, which read `state()` up front): hydrated

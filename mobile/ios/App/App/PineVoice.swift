@@ -8,17 +8,20 @@ import Speech
 @MainActor
 final class PineVoice {
 	private let emit: ([String: Any]) -> Void
+	private let pipeline: PineAudioPipeline?
 	private var sessionId = 0
 	private var active = false
 	private var stopping = false
 	private var lastText = ""
 	private var audioEngine: AVAudioEngine?
+	private var detachPipelineSink: (() -> Void)?
 	private var request: SFSpeechAudioBufferRecognitionRequest?
 	private var task: SFSpeechRecognitionTask?
 	private var finishTask: Task<Void, Never>?
 	private var interruptionObserver: NSObjectProtocol?
 
-	init(emit: @escaping ([String: Any]) -> Void) {
+	init(pipeline: PineAudioPipeline? = nil, emit: @escaping ([String: Any]) -> Void) {
+		self.pipeline = pipeline
 		self.emit = emit
 	}
 
@@ -51,52 +54,66 @@ final class PineVoice {
 		stopping = false
 		lastText = ""
 
-		let session = AVAudioSession.sharedInstance()
-		do {
-			try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
-			try session.setActive(true, options: .notifyOthersOnDeactivation)
-		} catch {
-			active = false
-			throw VoiceError("The microphone could not be started (\(error.localizedDescription)).")
-		}
-
 		let req = SFSpeechAudioBufferRecognitionRequest()
 		req.requiresOnDeviceRecognition = true
 		req.shouldReportPartialResults = true
 		request = req
 
-		let engine = AVAudioEngine()
-		let input = engine.inputNode
-		let format = input.outputFormat(forBus: 0)
-		guard format.sampleRate > 0 else {
-			teardown(notifyDone: false)
-			throw VoiceError("This device has no microphone input available.")
-		}
-
-		let meter = PineStreamingMeter(sampleRate: format.sampleRate)
-		input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-			req.append(buffer)
-			guard let data = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
-			meter.add(samples: data, count: Int(buffer.frameLength)) { bars in
+		let usingSharedPipeline = pipeline?.isActive == true
+		if usingSharedPipeline, let pipe = pipeline {
+			guard let detach = pipe.attachSttSink(request: req, usePreRoll: true, onBars: { [weak self] bars in
 				Task { @MainActor [weak self] in
 					guard let self, self.active, self.sessionId == mine else { return }
 					self.emit(["type": "bars", "bars": bars])
 				}
+			}) else {
+				teardown(notifyDone: false)
+				throw VoiceError("The shared audio pipeline could not attach speech recognition.")
 			}
-		}
-		audioEngine = engine
+			detachPipelineSink = detach
+		} else {
+			let session = AVAudioSession.sharedInstance()
+			do {
+				try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
+				try session.setActive(true, options: .notifyOthersOnDeactivation)
+			} catch {
+				active = false
+				throw VoiceError("The microphone could not be started (\(error.localizedDescription)).")
+			}
 
-		interruptionObserver = NotificationCenter.default.addObserver(
-			forName: AVAudioSession.interruptionNotification,
-			object: session,
-			queue: .main
-		) { [weak self] note in
-			guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-			      let type = AVAudioSession.InterruptionType(rawValue: raw),
-			      type == .began else { return }
-			Task { @MainActor [weak self] in
-				guard let self, self.active, self.sessionId == mine else { return }
-				self.finish(mine: mine, text: self.lastText, error: nil)
+			let engine = AVAudioEngine()
+			let input = engine.inputNode
+			let format = input.outputFormat(forBus: 0)
+			guard format.sampleRate > 0 else {
+				teardown(notifyDone: false)
+				throw VoiceError("This device has no microphone input available.")
+			}
+
+			let meter = PineStreamingMeter(sampleRate: format.sampleRate)
+			input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
+				req.append(buffer)
+				guard let data = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+				meter.add(samples: data, count: Int(buffer.frameLength)) { bars in
+					Task { @MainActor [weak self] in
+						guard let self, self.active, self.sessionId == mine else { return }
+						self.emit(["type": "bars", "bars": bars])
+					}
+				}
+			}
+			audioEngine = engine
+
+			interruptionObserver = NotificationCenter.default.addObserver(
+				forName: AVAudioSession.interruptionNotification,
+				object: session,
+				queue: .main
+			) { [weak self] note in
+				guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+				      let type = AVAudioSession.InterruptionType(rawValue: raw),
+				      type == .began else { return }
+				Task { @MainActor [weak self] in
+					guard let self, self.active, self.sessionId == mine else { return }
+					self.finish(mine: mine, text: self.lastText, error: nil)
+				}
 			}
 		}
 
@@ -126,12 +143,14 @@ final class PineVoice {
 			}
 		}
 
-		engine.prepare()
-		do {
-			try engine.start()
-		} catch {
-			teardown(notifyDone: false)
-			throw VoiceError("The microphone could not be started (\(error.localizedDescription)).")
+		if let engine = audioEngine {
+			engine.prepare()
+			do {
+				try engine.start()
+			} catch {
+				teardown(notifyDone: false)
+				throw VoiceError("The microphone could not be started (\(error.localizedDescription)).")
+			}
 		}
 
 		emit(["type": "ready"])
@@ -170,12 +189,16 @@ final class PineVoice {
 	}
 
 	private func stopAudio() {
+		if let detach = detachPipelineSink {
+			detachPipelineSink = nil
+			detach()
+		}
 		if let engine = audioEngine {
 			engine.stop()
 			engine.inputNode.removeTap(onBus: 0)
 			audioEngine = nil
+			try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
 		}
-		try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
 	}
 
 	private func teardown(notifyDone: Bool) {
@@ -249,7 +272,7 @@ private struct VoiceError: LocalizedError {
 }
 
 /// Real-time 24-band FFT meter matching `src/tui/levels.ts` (80 Hz - 8 kHz, 100 ms rows, 42 dB range, fall 56).
-private final class PineStreamingMeter: @unchecked Sendable {
+final class PineStreamingMeter: @unchecked Sendable {
 	private static let bands = 24
 	private static let step = 0.1
 	private static let range = 42.0

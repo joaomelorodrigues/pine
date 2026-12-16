@@ -103,6 +103,8 @@ class PinePlugin : Plugin() {
 	private val phone = deviceName(Build.MODEL)
 	/** Computers that announce themselves on this network, looked for only while the page asks (`nearby`). */
 	private lateinit var browser: NearbyBrowser
+	/** Unified 16 kHz AEC + Silero VAD pipeline active during Voice Mode sessions (API 33+). */
+	private lateinit var audioPipeline: PineAudioPipeline
 	/** On-device dictation, started only when the owner taps the microphone in the composer. */
 	private lateinit var voice: PineVoice
 	/** On-device text-to-speech for Voice Mode. */
@@ -123,8 +125,9 @@ class PinePlugin : Plugin() {
 		device = DeviceKey(vault)
 		activeInstance = WeakReference(this)
 		PineNotifier.ensureChannels(context)
-		voice = PineVoice(context) { event -> notifyListeners("voice", event) }
-		speech = PineSpeech(context) { event -> notifyListeners("speech", event) }
+		audioPipeline = PineAudioPipeline(context)
+		voice = PineVoice(context, audioPipeline) { event -> notifyListeners("voice", event) }
+		speech = PineSpeech(context, audioPipeline) { event -> notifyListeners("speech", event) }
 		activity.intent?.let { captureNotificationTap(it) }
 		val known = KnownHosts(vault)
 		pines = Pines(Remote(device, known, LibWebRtc(context)), known, shelf, object : Page {
@@ -649,6 +652,48 @@ class PinePlugin : Plugin() {
 	fun pushStatus(call: PluginCall) = later(call) { buildPushStatus() }
 
 	@PluginMethod
+	fun voiceSession(call: PluginCall) {
+		val active = call.getBoolean("active") == true
+		if (!active) {
+			audioPipeline.stopSession()
+			call.resolve(JSObject().put("fullDuplex", false))
+			return
+		}
+		if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+			requestPermissionForAlias("microphone", call, "voiceSessionPermissionCallback")
+			return
+		}
+		startVoiceSession(call)
+	}
+
+	@PermissionCallback
+	private fun voiceSessionPermissionCallback(call: PluginCall) {
+		if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+			call.resolve(JSObject().put("fullDuplex", false))
+			return
+		}
+		startVoiceSession(call)
+	}
+
+	private fun startVoiceSession(call: PluginCall) {
+		val bargeIn = call.getBoolean("bargeIn") != false
+		val started = audioPipeline.startSession(bargeIn) {
+			speech.stopImmediateForBargeIn()
+		}
+		call.resolve(
+			JSObject()
+				.put("fullDuplex", started)
+				.put("aec", audioPipeline.aecAvailable),
+		)
+	}
+
+	@PluginMethod
+	fun voiceBargeIn(call: PluginCall) {
+		audioPipeline.setBargeInEnabled(call.getBoolean("enabled") == true)
+		call.resolve()
+	}
+
+	@PluginMethod
 	fun voiceStart(call: PluginCall) {
 		if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
 			requestPermissionForAlias("microphone", call, "microphonePermissionCallback")
@@ -910,6 +955,7 @@ class PinePlugin : Plugin() {
 		focusRound++
 		if (::voice.isInitialized) voice.cancelFromLifecycle()
 		if (::speech.isInitialized) speech.stopFromLifecycle()
+		if (::audioPipeline.isInitialized) audioPipeline.stopSession()
 		if (::browser.isInitialized) browser.stop()
 		if (::pines.isInitialized) pines.pause()
 		notifyListeners("focus", JSObject().put("focused", false))
@@ -921,6 +967,7 @@ class PinePlugin : Plugin() {
 		focusRound++
 		if (::voice.isInitialized) voice.cancelFromLifecycle()
 		if (::speech.isInitialized) speech.shutdown()
+		if (::audioPipeline.isInitialized) audioPipeline.stopSession()
 		networkCallback?.let { cb -> runCatching { connectivity?.unregisterNetworkCallback(cb) } }
 		networkCallback = null
 		connectivity = null

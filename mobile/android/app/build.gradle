@@ -5,6 +5,12 @@ android {
     namespace = "dev.pmndre.pine"
     compileSdk = rootProject.ext.compileSdkVersion
     ndkVersion = rootProject.ext.ndkVersion
+    sourceSets {
+        main {
+            // Share the canonical on-device Silero VAD weights (mobile/models/) with iOS without duplicating in git.
+            assets.srcDirs += ['../../models']
+        }
+    }
     defaultConfig {
         applicationId "dev.pmndre.pine"
         minSdkVersion rootProject.ext.minSdkVersion

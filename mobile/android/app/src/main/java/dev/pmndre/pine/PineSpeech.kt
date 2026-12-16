@@ -19,6 +19,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * On-device text-to-speech for Android Voice Mode (`TextToSpeech` + `AudioTrack`).
@@ -34,6 +35,7 @@ import kotlin.math.min
  */
 internal class PineSpeech(
 	private val context: Context,
+	private val pipeline: PineAudioPipeline? = null,
 	private val emit: (JSObject) -> Unit,
 ) {
 	private data class Pending(val id: String, val text: String, val language: String?)
@@ -87,6 +89,27 @@ internal class PineSpeech(
 		main.post { stopOnMain(notifyActive = true) }
 	}
 
+	/**
+	 * Immediately silence active TTS playback from the audio pipeline thread on confirmed vocal
+	 * barge-in (<10 ms acoustic cutoff), then clear pending queue and notify the renderer.
+	 */
+	fun stopImmediateForBargeIn() {
+		playbackGen.incrementAndGet()
+		val track = activeTrack
+		activeTrack = null
+		if (track != null) {
+			runCatching { track.pause() }
+			runCatching { track.flush() }
+			runCatching { track.stop() }
+		}
+		pipeline?.onTtsPlaybackStop()
+		main.post {
+			if (destroyed) return@post
+			stopOnMain(notifyActive = false)
+			emit(JSObject().put("type", "bargeIn"))
+		}
+	}
+
 	fun stopFromLifecycle() {
 		main.post { stopOnMain(notifyActive = true) }
 	}
@@ -128,6 +151,7 @@ internal class PineSpeech(
 						main.post {
 							val cur = currentItem ?: return@post
 							if (utteranceId == null || utteranceId != cur.id || !speakingDirect) return@post
+							pipeline?.onTtsPlaybackStart()
 							lastPulseAt = 0L
 							emit(JSObject().put("type", "start").put("id", utteranceId))
 						}
@@ -222,6 +246,7 @@ internal class PineSpeech(
 		val engine = tts
 		if (engine == null || destroyed || currentItem?.id != item.id) return false
 		speakingDirect = true
+		runCatching { engine.setAudioAttributes(currentAudioAttributes()) }
 		val params = Bundle().apply {
 			putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, item.id)
 			putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
@@ -266,12 +291,7 @@ internal class PineSpeech(
 		val bufBytes = max(minBuf, wav.sampleRate * frameBytes / 5) // ~200 ms playback buffer
 		val track = try {
 			AudioTrack.Builder()
-				.setAudioAttributes(
-					AudioAttributes.Builder()
-						.setUsage(AudioAttributes.USAGE_ASSISTANT)
-						.setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-						.build(),
-				)
+				.setAudioAttributes(currentAudioAttributes())
 				.setAudioFormat(
 					AudioFormat.Builder()
 						.setSampleRate(wav.sampleRate)
@@ -323,6 +343,7 @@ internal class PineSpeech(
 		try {
 			track.play()
 			startedPlayback = true
+			pipeline?.onTtsPlaybackStart()
 			main.post {
 				if (playbackGen.get() != gen || currentItem?.id != item.id) return@post
 				emit(JSObject().put("type", "start").put("id", item.id))
@@ -332,6 +353,7 @@ internal class PineSpeech(
 			val end = wav.dataOffset + wav.dataLength
 			while (offset < end && playbackGen.get() == gen) {
 				val n = min(chunkBytes, end - offset)
+				pipeline?.onTtsPlaybackRms(computePcm16Rms(bytes, offset, n))
 				val written = track.write(bytes, offset, n, AudioTrack.WRITE_BLOCKING)
 				if (written <= 0) break
 				offset += written
@@ -400,6 +422,7 @@ internal class PineSpeech(
 		if (queue.isNotEmpty()) {
 			pumpOnMain()
 		} else {
+			pipeline?.onTtsPlaybackStop()
 			abandonAudioFocus()
 		}
 	}
@@ -420,10 +443,39 @@ internal class PineSpeech(
 		cleanupCurrentFile()
 		while (queue.isNotEmpty()) pending.add(queue.removeFirst().id)
 		runCatching { tts?.stop() }
+		pipeline?.onTtsPlaybackStop()
 		abandonAudioFocus()
 		if (notifyActive) {
 			for (id in pending) emitDone(id, null)
 		}
+	}
+
+	private fun currentAudioAttributes(): AudioAttributes {
+		val usage = if (pipeline?.isActive == true) {
+			AudioAttributes.USAGE_VOICE_COMMUNICATION
+		} else {
+			AudioAttributes.USAGE_ASSISTANT
+		}
+		return AudioAttributes.Builder()
+			.setUsage(usage)
+			.setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+			.build()
+	}
+
+	private fun computePcm16Rms(bytes: ByteArray, offset: Int, length: Int): Float {
+		val samples = length / 2
+		if (samples <= 0) return 0f
+		var sum = 0.0
+		var i = 0
+		while (i < samples) {
+			val p = offset + i * 2
+			val lo = bytes[p].toInt() and 0xff
+			val hi = bytes[p + 1].toInt()
+			val s = ((hi shl 8) or lo).toShort() / 32768.0
+			sum += s * s
+			i++
+		}
+		return sqrt(sum / samples).toFloat()
 	}
 
 	private fun cleanupCurrentFile() {
@@ -442,12 +494,7 @@ internal class PineSpeech(
 		val am = audioManager ?: return
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
 			val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-				.setAudioAttributes(
-					AudioAttributes.Builder()
-						.setUsage(AudioAttributes.USAGE_ASSISTANT)
-						.setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-						.build(),
-				)
+				.setAudioAttributes(currentAudioAttributes())
 				.setOnAudioFocusChangeListener { change ->
 					if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
 						main.post { stopOnMain(notifyActive = true) }

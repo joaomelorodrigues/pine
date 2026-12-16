@@ -6,6 +6,7 @@
 // iOS glue around it (the Keychain, the app's defaults, Safari, the share sheet, the status bar,
 // the app's life). PineViewController registers it and hardens the web view.
 import ActivityKit
+import AVFoundation
 import Capacitor
 import Foundation
 import Network
@@ -24,7 +25,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		"openExternal", "share", "copy", "copyImage", "systemBars", "leave", "publicKey", "trustHostKey", "forgetHostKey",
 		"pair", "cancelPairing", "nearby", "pairNearby", "readSharedFile", "clearShare", "setShareTargets",
 		"pushStatus", "pushRequestPermission", "pushConfigure", "pushOpenSettings", "pushConsumeTap", "pushClearAll",
-		"voiceStart", "voiceStop", "speak", "speakStop",
+		"voiceSession", "voiceBargeIn", "voiceStart", "voiceStop", "speak", "speakStop",
 	].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
 	private(set) var pines: Pines?
@@ -44,6 +45,8 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	private var phone = deviceName(nil)
 	/** Computers that announce themselves on this network, looked for only while the page asks (`nearby`). */
 	private var browser: NearbyBrowser?
+	/** Unified 16 kHz VoiceProcessingIO + Silero VAD pipeline active during Voice Mode sessions. */
+	private let audioPipeline = PineAudioPipeline()
 	/** On-device dictation, started only when the owner taps the microphone in the composer. */
 	private var voice: PineVoice?
 	/** On-device text-to-speech for Voice Mode. */
@@ -71,8 +74,8 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		browser = NearbyBrowser { [weak self] event in self?.notifyListeners("nearby", data: event) }
 		Task { @MainActor [weak self] in
 			guard let self else { return }
-			self.voice = PineVoice { [weak self] event in self?.notifyListeners("voice", data: event) }
-			self.speech = PineSpeech { [weak self] event in self?.notifyListeners("speech", data: event) }
+			self.voice = PineVoice(pipeline: self.audioPipeline) { [weak self] event in self?.notifyListeners("voice", data: event) }
+			self.speech = PineSpeech(pipeline: self.audioPipeline) { [weak self] event in self?.notifyListeners("speech", data: event) }
 		}
 		DispatchQueue.global(qos: .utility).async { IncomingShare.pruneStale() }
 		// Background keeps nothing on purpose: iOS may cut the link there. On the return the pine in
@@ -83,6 +86,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 			self?.focusCheck?.cancel()
 			self?.voice?.cancelFromLifecycle()
 			self?.speech?.stopFromLifecycle()
+			self?.audioPipeline.stopSession()
 			self?.browser?.pause()
 			self?.pines?.pause()
 			self?.notifyListeners("focus", data: ["focused": false])
@@ -103,9 +107,11 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		focusCheck?.cancel()
 		let v = voice
 		let s = speech
+		let pipe = audioPipeline
 		Task { @MainActor in
 			v?.cancelFromLifecycle()
 			s?.stopFromLifecycle()
+			pipe.stopSession()
 		}
 		browser?.stop()
 		if let pines { Task { await pines.close() } }
@@ -533,12 +539,51 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		}
 	}
 
+	@objc func voiceSession(_ call: CAPPluginCall) {
+		let active = call.getBool("active") ?? false
+		let bargeIn = call.getBool("bargeIn") ?? true
+		if !active {
+			let pipe = audioPipeline
+			DispatchQueue.global(qos: .userInitiated).async {
+				pipe.stopSession()
+				call.resolve(["fullDuplex": false, "aec": false])
+			}
+			return
+		}
+		Task { @MainActor [weak self] in
+			guard let self else { return call.resolve(["fullDuplex": false, "aec": false]) }
+			let micGranted = await AVAudioApplication.requestRecordPermission()
+			guard micGranted else {
+				call.resolve(["fullDuplex": false, "aec": false])
+				return
+			}
+			let s = self.speech ?? {
+				let created = PineSpeech(pipeline: self.audioPipeline) { [weak self] event in self?.notifyListeners("speech", data: event) }
+				self.speech = created
+				return created
+			}()
+			let pipe = self.audioPipeline
+			let result = await Task.detached(priority: .userInitiated) { [weak s] () -> (Bool, Bool) in
+				let started = pipe.startSession(bargeInEnabled: bargeIn) {
+					s?.stopImmediateForBargeIn()
+				}
+				return (started, pipe.aecAvailable)
+			}.value
+			call.resolve(["fullDuplex": result.0, "aec": result.1])
+		}
+	}
+
+	@objc func voiceBargeIn(_ call: CAPPluginCall) {
+		audioPipeline.setBargeInEnabled(call.getBool("enabled") ?? false)
+		call.resolve()
+	}
+
 	@objc func voiceStart(_ call: CAPPluginCall) {
 		let language = call.getString("language")
 		Task { @MainActor [weak self] in
 			guard let self else { return call.reject("The app is closing.") }
 			let v = self.voice ?? {
-				let created = PineVoice { [weak self] event in self?.notifyListeners("voice", data: event) }
+				let created = PineVoice(pipeline: self.audioPipeline) { [weak self] event in self?.notifyListeners("voice", data: event) }
 				self.voice = created
 				return created
 			}()
@@ -567,7 +612,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		Task { @MainActor [weak self] in
 			guard let self else { return call.reject("The app is closing.") }
 			let s = self.speech ?? {
-				let created = PineSpeech { [weak self] event in self?.notifyListeners("speech", data: event) }
+				let created = PineSpeech(pipeline: self.audioPipeline) { [weak self] event in self?.notifyListeners("speech", data: event) }
 				self.speech = created
 				return created
 			}()

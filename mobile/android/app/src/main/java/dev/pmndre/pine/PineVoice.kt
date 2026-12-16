@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal class PineVoice(
 	private val context: Context,
+	private val pipeline: PineAudioPipeline? = null,
 	private val emit: (JSObject) -> Unit,
 ) {
 	private val main = Handler(Looper.getMainLooper())
@@ -258,6 +259,39 @@ internal class PineVoice(
 	@SuppressLint("MissingPermission")
 	private fun startAudioPipe(mine: Int, intent: Intent): AudioPipe? {
 		val rate = 16_000
+		// In full-duplex Voice Mode, reuse the unified AEC AudioRecord pipeline instead of opening
+		// a competing AudioRecord — and replay any barge-in pre-roll contiguously into the pipe.
+		val activePipeline = pipeline?.takeIf { it.isActive }
+		if (activePipeline != null) {
+			val pipe = try {
+				ParcelFileDescriptor.createPipe()
+			} catch (_: IOException) {
+				return null
+			}
+			val readFd = pipe[0]
+			val writeFd = pipe[1]
+			val outStream = ParcelFileDescriptor.AutoCloseOutputStream(writeFd)
+			val handle = activePipeline.attachSttSink(
+				outStream = outStream,
+				onBars = { bars ->
+					main.post {
+						if (!active || sessionId != mine) return@post
+						emit(JSObject().put("type", "bars").put("bars", PineSoundMeter.toJSArray(bars)))
+					}
+				},
+				usePreRoll = true,
+			)
+			if (handle != null) {
+				intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readFd)
+				intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+				intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+				intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, rate)
+				return AudioPipe.fromSharedPipeline(handle, readFd)
+			}
+			runCatching { readFd.close() }
+			runCatching { outStream.close() }
+		}
+
 		val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
 		if (minBuf <= 0) return null
 		val recorder = try {
@@ -323,28 +357,46 @@ internal class PineVoice(
 		}, "pine-voice-pcm")
 		thread.isDaemon = true
 		thread.start()
-		return AudioPipe(running, recorder, readFd, thread)
+		return AudioPipe.standalone(running, recorder, readFd, thread)
 	}
 
-	private class AudioPipe(
-		private val running: AtomicBoolean,
-		private val recorder: AudioRecord,
+	private class AudioPipe private constructor(
+		private val running: AtomicBoolean?,
+		private val recorder: AudioRecord?,
+		private val sharedHandle: AutoCloseable?,
 		private val readFd: ParcelFileDescriptor,
-		private val thread: Thread,
+		private val thread: Thread?,
 	) {
-		/** Stop capturing so the reader thread exits, closes writeFd (EOF), and releases AudioRecord. */
+		/** Stop capturing so SpeechRecognizer sees EOF and finalises cleanly. */
 		fun stopInput() {
-			if (!running.getAndSet(false)) return
-			runCatching { recorder.stop() }
+			sharedHandle?.let {
+				runCatching { it.close() }
+				return
+			}
+			if (running?.getAndSet(false) != true) return
+			runCatching { recorder?.stop() }
 		}
 
 		fun close() {
 			stopInput()
-			// Wait briefly for the reader thread to finish releasing AudioRecord before the next turn starts.
-			if (Thread.currentThread() !== thread) {
-				runCatching { thread.join(250L) }
+			// Wait briefly for standalone reader thread to finish releasing AudioRecord before the next turn starts.
+			val t = thread
+			if (t != null && Thread.currentThread() !== t) {
+				runCatching { t.join(250L) }
 			}
 			runCatching { readFd.close() }
+		}
+
+		companion object {
+			fun standalone(
+				running: AtomicBoolean,
+				recorder: AudioRecord,
+				readFd: ParcelFileDescriptor,
+				thread: Thread,
+			) = AudioPipe(running, recorder, null, readFd, thread)
+
+			fun fromSharedPipeline(handle: AutoCloseable, readFd: ParcelFileDescriptor) =
+				AudioPipe(null, null, handle, readFd, null)
 		}
 	}
 

@@ -111,6 +111,7 @@ function cleanSpeechEvent(raw: unknown): SpeechEvent | undefined {
 		const bars = cleanBars(d.bars);
 		if (bars) return { type: "bars", ...(id ? { id } : {}), bars };
 	}
+	if (d.type === "bargeIn") return { type: "bargeIn" };
 	if (d.type === "done") {
 		const error = cleanVoiceText(d.error);
 		return { type: "done", ...(id ? { id } : {}), ...(error ? { error } : {}) };
@@ -502,6 +503,11 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		init: async () => 1,
 		browserInstall: async () => 1,
 		command: async () => ({ state: "unavailable", text: "" }),
+		voiceSession: async (active: boolean, options?: { bargeIn?: boolean }) => {
+			const res = await plugin.voiceSession({ active, ...(options?.bargeIn !== undefined ? { bargeIn: options.bargeIn } : {}) });
+			return { fullDuplex: res?.fullDuplex === true, ...(typeof res?.aec === "boolean" ? { aec: res.aec } : {}) };
+		},
+		voiceBargeIn: (enabled: boolean) => plugin.voiceBargeIn({ enabled }),
 		voiceStart: (language?: string) => plugin.voiceStart(language?.trim() ? { language: language.trim() } : {}),
 		voiceStop: (cancel?: boolean) => plugin.voiceStop(cancel ? { cancel: true } : {}),
 		speak: (text: string, options?: { id?: string; language?: string; flush?: boolean }) => {

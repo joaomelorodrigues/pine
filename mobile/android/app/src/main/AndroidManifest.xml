@@ -126,4 +126,6 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- On-device dictation, asked only when the owner taps the microphone in the composer. WebView getUserMedia stays denied. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Install-time audio routing permission for MODE_IN_COMMUNICATION hardware AEC and loudspeaker routing in Voice Mode. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 </manifest>

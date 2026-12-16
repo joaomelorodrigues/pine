@@ -206,6 +206,7 @@ export function VoiceStrip({ tab, dictation }: { tab: Tab; dictation?: Dictation
 			data-slot="voice-strip"
 			data-mode="voice"
 			data-phase={snap.phase}
+			data-full-duplex={snap.fullDuplex ? "true" : "false"}
 			className="justify-between gap-2.5 border-b border-border/80 bg-muted/35 px-2.5 py-1.5 text-foreground @max-sm/bar:px-2"
 		>
 			<div className="flex min-w-0 items-center gap-2">

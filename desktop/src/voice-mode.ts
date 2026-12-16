@@ -21,6 +21,8 @@ export interface VoiceModeSnapshot {
 	note: string;
 	/** True when an approval is open and the mic is quietly held unarmed until resolved. */
 	waitingApproval: boolean;
+	/** True when native full-duplex AEC + on-device VAD vocal barge-in is active for this session. */
+	fullDuplex: boolean;
 }
 
 export interface VoiceMeterSnapshot {
@@ -70,6 +72,8 @@ class VoiceModeController {
 	private errorPaused = false;
 	private draftBase = "";
 	private listeningActive = false;
+	private fullDuplex = false;
+	private bargeInEnabled = true;
 	private onBeforeStart?: () => Promise<void> | void;
 	private liveBars: readonly number[] | null = null;
 	private hasLiveBars = false;
@@ -82,6 +86,7 @@ class VoiceModeController {
 		errorPaused: false,
 		note: "",
 		waitingApproval: false,
+		fullDuplex: false,
 	};
 	private cachedMeter: VoiceMeterSnapshot = {
 		liveBars: null,
@@ -158,11 +163,19 @@ class VoiceModeController {
 		this.chunker.reset();
 		this.spokenIds.clear();
 		this.speechGen++;
+		this.fullDuplex = false;
+		this.bargeInEnabled = tab.approvals.size === 0;
 		this.resetMeter();
 
 		this.offVoice = bridge.onVoice((ev: { type: string; text?: string; state?: string; error?: string; bars?: number[] }) => this.handleVoiceEvent(ev));
 		this.offSpeech = bridge.onSpeech((ev: { type: string; id?: string; error?: string; bars?: number[] }) => this.handleSpeechEvent(ev));
 		this.offTab = tab.subscribe(() => this.handleTabState(tab));
+
+		if (bridge.voiceSession) {
+			const session = await bridge.voiceSession(true, { bargeIn: this.bargeInEnabled }).catch(() => ({ fullDuplex: false }));
+			if (this.tab !== tab) return;
+			this.fullDuplex = session?.fullDuplex === true;
+		}
 
 		if (tab.approvals.size > 0) {
 			this.emit();
@@ -189,6 +202,9 @@ class VoiceModeController {
 		this.consecutiveErrors = 0;
 		this.errorPaused = false;
 		this.lastPartial = "";
+		const hadFullDuplex = this.fullDuplex;
+		this.fullDuplex = false;
+		this.bargeInEnabled = true;
 		this.resetMeter();
 		const wasListening = this.listeningActive;
 		this.listeningActive = false;
@@ -202,12 +218,19 @@ class VoiceModeController {
 			? bridge.voiceStop(true).catch(() => {}).then(() => new Promise<void>((r) => setTimeout(r, 200)))
 			: Promise.resolve();
 		void bridge.speakStop().catch(() => {});
+		const stopSession = hadFullDuplex || bridge.voiceSession
+			? stopVoice.then(() => bridge.voiceSession?.(false).catch(() => {})).then(() => undefined)
+			: stopVoice;
 		this.emit();
-		return stopVoice;
+		return stopSession;
 	}
 
 	/** Tap barge-in: immediately stop TTS playback and re-arm the microphone. */
 	interrupt(): void {
+		this.handleInterrupt(true);
+	}
+
+	private handleInterrupt(stopNativeSpeech: boolean): void {
 		if (!this.tab || this.phase === "off") return;
 		this.clearRearm();
 		this.clearSilence();
@@ -219,7 +242,7 @@ class VoiceModeController {
 		this.activeTask = undefined;
 		this.replyLanguage = undefined;
 		this.exitAfterSpeech = false;
-		void bridge.speakStop().catch(() => {});
+		if (stopNativeSpeech) void bridge.speakStop().catch(() => {});
 		this.consecutiveErrors = 0;
 		this.errorPaused = false;
 		this.liveBars = null;
@@ -466,6 +489,11 @@ class VoiceModeController {
 
 	private handleTabState(tab: Tab): void {
 		if (this.tab !== tab || this.phase === "off") return;
+		const allowBargeIn = tab.approvals.size === 0;
+		if (this.fullDuplex && allowBargeIn !== this.bargeInEnabled) {
+			this.bargeInEnabled = allowBargeIn;
+			void bridge.voiceBargeIn?.(allowBargeIn).catch(() => {});
+		}
 		// Quietly keep the mic unarmed whenever a tool approval is open (zero intrusive pause state).
 		if (tab.approvals.size > 0) {
 			if (this.listeningActive) this.disarmMicQuietly();
@@ -514,6 +542,12 @@ class VoiceModeController {
 
 	private handleSpeechEvent(ev: { type: string; id?: string; error?: string; bars?: number[] }): void {
 		if (!this.tab || this.phase === "off") return;
+		if (ev.type === "bargeIn") {
+			// Native full-duplex VAD already silenced TTS and saved the pre-roll ring-buffer anchor;
+			// suppress remaining reply deltas and arm STT immediately so opening syllables are captured.
+			this.handleInterrupt(false);
+			return;
+		}
 		if (ev.type === "start") {
 			if (ev.id && !this.spokenIds.has(ev.id)) return;
 			this.liveBars = this.hasLiveBars ? ZERO_BARS : null;
@@ -598,6 +632,7 @@ class VoiceModeController {
 			errorPaused: this.errorPaused,
 			note: this.note,
 			waitingApproval: Boolean(this.tab && this.tab.approvals.size > 0),
+			fullDuplex: this.fullDuplex,
 		};
 		for (const fn of this.listeners) fn();
 	}

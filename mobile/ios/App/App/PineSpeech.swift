@@ -1,23 +1,42 @@
+import Accelerate
 import AVFoundation
 import Foundation
 import NaturalLanguage
 
 /// On-device text-to-speech for iOS Voice Mode (`AVSpeechSynthesizer`).
 ///
-/// - Uses installed on-device system voices (`AVSpeechSynthesisVoice`).
-/// - Activates `.playback` with `.duckOthers` only while speaking and deactivates cleanly when the
-///   queue drains or is stopped.
-/// - Emits `{ type: "start" | "done", id?, error? }` matching desktop's `pine:speech` contract.
+/// - In full-duplex Voice Mode (`PineAudioPipeline.isActive`), synthesises utterances to PCM via
+///   `AVSpeechSynthesizer.write(_:toBufferCallback:)` and schedules them onto the shared
+///   `VoiceProcessingIO` `AVAudioPlayerNode` so hardware AEC cancels TTS cleanly and emits live
+///   24-band FFT `bars` + speaker RMS for residual-echo barge-in gating.
+/// - Outside full-duplex mode (or Simulator fallback), speaks directly with `AVSpeechSynthesizer`
+///   (`.playback` / `.duckOthers`) and word-range `pulse` events.
 @MainActor
 final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
+	private struct Pending {
+		let id: String
+		let text: String
+		let language: String?
+	}
+
 	private let emit: ([String: Any]) -> Void
+	private let pipeline: PineAudioPipeline?
 	private let synthesizer = AVSpeechSynthesizer()
 	private var ids = [ObjectIdentifier: String]()
 	private var seq = 0
 	private var audioActive = false
 	private var lastPulseAt: CFAbsoluteTime = 0
 
-	init(emit: @escaping ([String: Any]) -> Void) {
+	// Full-duplex buffer-backed playback queue state.
+	private var queue = [Pending]()
+	private var currentItem: Pending?
+	private var playbackGen = 0
+	private var scheduledBuffers = 0
+	private var synthesisFinished = false
+	private var startedCurrent = false
+
+	init(pipeline: PineAudioPipeline? = nil, emit: @escaping ([String: Any]) -> Void) {
+		self.pipeline = pipeline
 		self.emit = emit
 		super.init()
 		synthesizer.delegate = self
@@ -34,6 +53,15 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 			seq += 1
 			uttId = "utt-\(seq)"
 		}
+
+		if pipeline?.isActive == true {
+			queue.append(Pending(id: uttId, text: clean, language: language))
+			if currentItem == nil {
+				pumpPipelineQueue()
+			}
+			return
+		}
+
 		let utterance = AVSpeechUtterance(string: clean)
 		utterance.voice = Self.resolveVoice(language: language, text: clean)
 		ids[ObjectIdentifier(utterance)] = uttId
@@ -42,19 +70,177 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 	}
 
 	func stop() {
-		let activeIds = Array(ids.values)
-		ids.removeAll()
-		if synthesizer.isSpeaking || synthesizer.isPaused {
-			synthesizer.stopSpeaking(at: .immediate)
-		}
-		deactivateAudioSession()
-		for id in activeIds {
-			emit(["type": "done", "id": id])
+		stopInternal(notifyActive: true)
+	}
+
+	/// Called from the audio tap on confirmed vocal barge-in; playerNode is already silenced.
+	nonisolated func stopImmediateForBargeIn() {
+		Task { @MainActor [weak self] in
+			guard let self else { return }
+			self.stopInternal(notifyActive: false)
+			self.emit(["type": "bargeIn"])
 		}
 	}
 
 	func stopFromLifecycle() {
 		stop()
+	}
+
+	private func stopInternal(notifyActive: Bool) {
+		playbackGen += 1
+		var droppedIds = Array(ids.values)
+		ids.removeAll()
+		if let cur = currentItem {
+			droppedIds.append(cur.id)
+			currentItem = nil
+		}
+		for item in queue {
+			droppedIds.append(item.id)
+		}
+		queue.removeAll()
+		scheduledBuffers = 0
+		synthesisFinished = false
+		startedCurrent = false
+
+		pipeline?.stopTtsPlaybackNow()
+		if synthesizer.isSpeaking || synthesizer.isPaused {
+			synthesizer.stopSpeaking(at: .immediate)
+		}
+		deactivateAudioSession()
+		if notifyActive {
+			for id in droppedIds {
+				emit(["type": "done", "id": id])
+			}
+		}
+	}
+
+	private func pumpPipelineQueue() {
+		guard currentItem == nil else { return }
+		guard let pipe = pipeline, pipe.isActive else {
+			// Pipeline stopped mid-queue: drain remaining items via direct playback.
+			let remaining = queue
+			queue.removeAll()
+			for item in remaining {
+				speak(text: item.text, id: item.id, language: item.language, flush: false)
+			}
+			return
+		}
+		guard !queue.isEmpty else {
+			pipe.onTtsPlaybackStop()
+			return
+		}
+
+		let item = queue.removeFirst()
+		currentItem = item
+		playbackGen += 1
+		let gen = playbackGen
+		scheduledBuffers = 0
+		synthesisFinished = false
+		startedCurrent = false
+
+		let utterance = AVSpeechUtterance(string: item.text)
+		utterance.voice = Self.resolveVoice(language: item.language, text: item.text)
+		let targetFormat = pipe.ttsPlaybackFormat
+		let meter = PineStreamingMeter(sampleRate: targetFormat.sampleRate)
+		var converter: AVAudioConverter?
+		var lastSourceFormat: AVAudioFormat?
+
+		synthesizer.write(utterance) { [weak self, weak pipe] buffer in
+			guard let pcm = buffer as? AVAudioPCMBuffer else { return }
+			if pcm.frameLength == 0 {
+				Task { @MainActor [weak self] in
+					guard let self, self.playbackGen == gen, self.currentItem?.id == item.id else { return }
+					self.synthesisFinished = true
+					if self.scheduledBuffers == 0 {
+						self.finishPipelineUtterance(gen: gen, id: item.id)
+					}
+				}
+				return
+			}
+
+			// Convert synthesised speech buffer into the fixed VPIO playerNode format (24 kHz mono Float32).
+			let playBuffer: AVAudioPCMBuffer
+			if pcm.format.sampleRate == targetFormat.sampleRate &&
+				pcm.format.channelCount == targetFormat.channelCount &&
+				pcm.format.commonFormat == targetFormat.commonFormat {
+				playBuffer = pcm
+			} else {
+				if converter == nil || lastSourceFormat != pcm.format {
+					converter = AVAudioConverter(from: pcm.format, to: targetFormat)
+					lastSourceFormat = pcm.format
+				}
+				guard let conv = converter else { return }
+				let ratio = targetFormat.sampleRate / pcm.format.sampleRate
+				let cap = AVAudioFrameCount(ceil(Double(pcm.frameLength) * ratio)) + 16
+				guard let outBuf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: cap) else { return }
+				var consumed = false
+				var convErr: NSError?
+				conv.convert(to: outBuf, error: &convErr) { _, outStatus in
+					if consumed {
+						outStatus.pointee = .noDataNow
+						return nil
+					}
+					consumed = true
+					outStatus.pointee = .haveData
+					return pcm
+				}
+				guard convErr == nil, outBuf.frameLength > 0 else { return }
+				playBuffer = outBuf
+			}
+
+			var rms: Float = 0
+			var measuredBars = [[Int]]()
+			if let samples = playBuffer.floatChannelData?[0], playBuffer.frameLength > 0 {
+				let count = Int(playBuffer.frameLength)
+				vDSP_rmsqv(samples, 1, &rms, vDSP_Length(count))
+				meter.add(samples: samples, count: count) { bars in
+					measuredBars.append(bars)
+				}
+			}
+
+			Task { @MainActor [weak self, weak pipe] in
+				guard let self, let pipe, self.playbackGen == gen, self.currentItem?.id == item.id else { return }
+				if !self.startedCurrent {
+					self.startedCurrent = true
+					pipe.onTtsPlaybackStart()
+					self.emit(["type": "start", "id": item.id])
+				}
+				pipe.onTtsPlaybackRms(rms)
+				if let lastBars = measuredBars.last {
+					self.emit(["type": "bars", "id": item.id, "bars": lastBars])
+				}
+				self.scheduledBuffers += 1
+				let scheduled = pipe.scheduleTtsBuffer(playBuffer) { [weak self] in
+					Task { @MainActor [weak self] in
+						guard let self, self.playbackGen == gen, self.currentItem?.id == item.id else { return }
+						self.scheduledBuffers = max(0, self.scheduledBuffers - 1)
+						if self.synthesisFinished && self.scheduledBuffers == 0 {
+							self.finishPipelineUtterance(gen: gen, id: item.id)
+						}
+					}
+				}
+				if !scheduled {
+					self.scheduledBuffers = max(0, self.scheduledBuffers - 1)
+					if self.synthesisFinished && self.scheduledBuffers == 0 {
+						self.finishPipelineUtterance(gen: gen, id: item.id)
+					}
+				}
+			}
+		}
+	}
+
+	private func finishPipelineUtterance(gen: Int, id: String) {
+		guard playbackGen == gen, currentItem?.id == id else { return }
+		currentItem = nil
+		scheduledBuffers = 0
+		synthesisFinished = false
+		startedCurrent = false
+		emit(["type": "done", "id": id])
+		if queue.isEmpty {
+			pipeline?.onTtsPlaybackStop()
+		} else {
+			pumpPipelineQueue()
+		}
 	}
 
 	private static func resolveVoice(language: String?, text: String) -> AVSpeechSynthesisVoice? {

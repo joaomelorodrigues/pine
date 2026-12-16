@@ -73,6 +73,7 @@ export type SpeechEvent =
 	| { type: "start"; id?: string }
 	| { type: "pulse"; id?: string }
 	| { type: "bars"; id?: string; bars: number[] }
+	| { type: "bargeIn" }
 	| { type: "done"; id?: string; error?: string };
 
 /**
@@ -201,6 +202,10 @@ export interface PinePlugin {
 	pushConsumeTap(): Promise<{ tap?: NotificationTap }>;
 	pushClearAll(options?: { includeLive?: boolean }): Promise<void>;
 
+	/** Start or stop the native full-duplex audio session (hardware AEC + on-device Silero VAD vocal barge-in). */
+	voiceSession(options: { active: boolean; bargeIn?: boolean }): Promise<{ fullDuplex: boolean; aec?: boolean }>;
+	/** Enable or disable vocal barge-in detection while a full-duplex session is active. */
+	voiceBargeIn(options: { enabled: boolean }): Promise<void>;
 	/**
 	 * Start on-device speech recognition for composing a message (never sends audio off the device,
 	 * never sends the message automatically). Progress arrives on the `voice` event.

@@ -117,10 +117,10 @@ from `desktop/src/components/sound.tsx`, backed by `BANDS` from `src/tui/levels.
 
 ## Future Work
 
-- **Phase 3 (Full-duplex, vocal barge-in & semantic turn detection)**: unify Android
-  (`AudioRecord` + `AcousticEchoCanceler`) and iOS/macOS (`AVAudioEngine` VoiceProcessingIO) raw
-  PCM capture with on-device VAD (Silero VAD) and prosodic/semantic end-of-turn detection (e.g.
-  Pipecat Smart Turn v3 ONNX) so speaking interrupts TTS hands-free and pauses are judged by
-  intonation rather than fixed silence timers.
-- **Phase 4 ("Hey Pine" wake-word)**: on-device keyword spotting (`sherpa-onnx`) + opt-in Android
-  `ForegroundService` (`microphone`) waking the open-app Voice Mode loop.
+- **Phase 3 (Full-duplex & vocal barge-in)**: implemented for Android 13+ and iOS 17+ in
+  [ADR 0011](0011-voice-full-duplex.md) (unified 16 kHz AEC pipeline, on-device Silero VAD, and
+  pre-roll ring buffer). Desktop full-duplex (macOS VPIO + Win/Linux AEC) and prosodic/semantic
+  end-of-turn detection (e.g. Pipecat Smart Turn v3) remain as follow-ups.
+- **Phase 4 ("Hey Pine" wake-word)**: on-device keyword spotting (`sherpa-onnx`) plugged into
+  `PineAudioPipeline`'s PCM consumer hook + opt-in Android `ForegroundService` (`microphone`)
+  waking the open-app Voice Mode loop.

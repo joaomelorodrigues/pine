@@ -1,0 +1,4 @@
+silero_vad_16k.safetensors
+Source: https://github.com/snakers4/silero-vad (src/silero_vad/data/silero_vad_16k.safetensors)
+SHA-256: 64cf7fecff23d5f1c4053940a94290b21959efae78b32b6e535f69758591797d
+License: MIT License (Copyright (c) 2020-2026 Silero Team)

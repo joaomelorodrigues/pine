@@ -96,14 +96,16 @@ test("the privacy manifest is a resource of the App target, so it lands in App.a
 	const phases = [...project.matchAll(/isa = PBXResourcesBuildPhase;[\s\S]*?files = \(([\s\S]*?)\);/g)].map((m) => m[1]);
 	const app = phases.find((files) => files.includes("Assets.xcassets in Resources"));
 	assert.ok(app?.includes(`${build} /* PrivacyInfo.xcprivacy in Resources */`), "the App target does not copy PrivacyInfo.xcprivacy");
+	assert.ok(app?.includes("silero_vad_16k.safetensors in Resources"), "the App target does not copy silero_vad_16k.safetensors");
 });
 
 const manifest = fs.readFileSync(path.join(import.meta.dirname, "../android/app/src/main/AndroidManifest.xml"), "utf8");
 
-test("the Android app asks for network, network state, notifications, and microphone (for on-device dictation) and nothing else: no camera, a pairing link comes as an App Link", () => {
+test("the Android app asks for network, network state, notifications, microphone, and audio routing (for full-duplex AEC) and nothing else: no camera, a pairing link comes as an App Link", () => {
 	assert.deepEqual([...manifest.matchAll(/<uses-permission\s+android:name="([^"]+)"/g)].map((m) => m[1]).sort(), [
 		"android.permission.ACCESS_NETWORK_STATE",
 		"android.permission.INTERNET",
+		"android.permission.MODIFY_AUDIO_SETTINGS",
 		"android.permission.POST_NOTIFICATIONS",
 		"android.permission.POST_PROMOTED_NOTIFICATIONS",
 		"android.permission.RECORD_AUDIO",
