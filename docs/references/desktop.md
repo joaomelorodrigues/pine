@@ -159,7 +159,8 @@ filters persist per window separately for All agents and each single agent):
   onto agents (confirms transfer, or unzones/unarchives the agent's own threads), Pinned, Archive
   (shown in soft green as `Drop here to archive` while dragging, then kept subdued gray with a green check
   icon and auto-cleaned after `cleanup.archiveDays`), any custom zone, or the ephemeral `+ New zone`
-  slot (creates an auto-named zone immediately, renameable inline on double-click or from its menu).
+  slot (creates an auto-named zone immediately, renameable inline on double-click or from its menu;
+  set a custom zone's color and single-emoji icon via **Style…**).
   Zones default to a flat, flush list (**Group by: None**, **Layout: Flush**) and adhere to sidebar
   search. Open any zone's `⋯` menu (or right-click its header) for per-zone **Group by**, **Sort
   by**, **Show**, **Layout**, and **Global defaults** (checking **Global defaults** greys out those

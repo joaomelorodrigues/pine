@@ -271,9 +271,22 @@ const MAX_RETRIES = 2;
 export type Zone = {
 	id: string;
 	name: string;
+	icon?: string;
 	onlyHere: boolean;
 	members: string[];
 };
+
+const zoneGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+// A single emoji grapheme: default emoji presentation, a pictograph paired with VS16 /
+// skin-tone modifier / ZWJ, a regional-indicator flag pair, or a keycap sequence.
+const ZONE_EMOJI = /^(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier}|\u200D)|\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3)/u;
+
+/** Whether `v` is a valid custom zone icon: one single emoji grapheme, no spaces or control characters. */
+export function isZoneIcon(v: unknown): v is string {
+	if (typeof v !== "string" || !v || v.length > 32 || /[\p{White_Space}\p{Cc}]/u.test(v)) return false;
+	const parts = [...zoneGraphemes.segment(v)].map((g) => g.segment);
+	return parts.length === 1 && !parts[0].includes("\uFE0E") && ZONE_EMOJI.test(parts[0]);
+}
 /** What a list of conversations says of a worktree. */
 /** A worktree no conversation works in any more, with whose it was and since when. */
 interface Orphan {
@@ -4071,11 +4084,12 @@ export class AgentManager {
 			const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "";
 			if (!id || !name || seenIds.has(id)) continue;
 			seenIds.add(id);
+			const icon = isZoneIcon(raw.icon) ? raw.icon : undefined;
 			const onlyHere = typeof raw.onlyHere === "boolean" ? raw.onlyHere : true;
 			const members = Array.isArray(raw.members)
 				? [...new Set(raw.members.filter((m): m is string => typeof m === "string" && m.includes(":")))]
 				: [];
-			out.push({ id, name, onlyHere, members });
+			out.push({ id, name, ...(icon ? { icon } : {}), onlyHere, members });
 		}
 		return out;
 	}
@@ -4191,12 +4205,21 @@ export class AgentManager {
 		return keys;
 	}
 
+	private zoneIcon(wanted: unknown): string | undefined {
+		if (wanted === null || wanted === undefined) return undefined;
+		const text = typeof wanted === "string" ? wanted.trim() : "";
+		if (!text || text.toLowerCase() === "none") return undefined;
+		if (!isZoneIcon(text)) throw new Error(`a zone icon must be a single emoji (got ${JSON.stringify(wanted)}); empty or "none" takes it away`);
+		return text;
+	}
+
 	/** Make a new zone (optionally auto-named `Zone N` and pre-populated with conversations). */
-	addZone(wanted?: string, opts?: { onlyHere?: boolean; members?: Array<{ agent: string; session: string }> }): { zone: Zone; zones: Zone[]; order: string[]; archived: Record<string, number> } {
+	addZone(wanted?: string, opts?: { onlyHere?: boolean; icon?: string; members?: Array<{ agent: string; session: string }> }): { zone: Zone; zones: Zone[]; order: string[]; archived: Record<string, number> } {
 		const list = this.zones();
 		if (list.length >= 50) throw new Error("there are already 50 zones; remove one first");
 		const hasWanted = typeof wanted === "string" && wanted.trim().length > 0;
 		const name = hasWanted ? this.zoneName(wanted) : this.nextDefaultZoneName(list);
+		const icon = opts?.icon !== undefined ? this.zoneIcon(opts.icon) : undefined;
 		const keys = opts?.members?.length ? this.checkZoneMembers(opts.members) : [];
 		const keySet = new Set(keys);
 		const takenIds = new Set(list.map((z) => z.id));
@@ -4205,6 +4228,7 @@ export class AgentManager {
 		const created: Zone = {
 			id,
 			name,
+			...(icon ? { icon } : {}),
 			onlyHere: typeof opts?.onlyHere === "boolean" ? opts.onlyHere : true,
 			members: keys,
 		};
@@ -4247,6 +4271,19 @@ export class AgentManager {
 		if (at < 0) throw new Error(`no such zone "${id}"`);
 		const name = this.zoneName(wanted, id);
 		const updated: Zone = { ...list[at], name };
+		const next = list.map((z, i) => (i === at ? updated : z));
+		this.saveZones(next);
+		this.conversationChanged("zone", "", "");
+		return { zone: updated, zones: next };
+	}
+
+	setZoneIcon(id: string, wanted: string | null | undefined): { zone: Zone; zones: Zone[] } {
+		const list = this.zones();
+		const at = list.findIndex((z) => z.id === id);
+		if (at < 0) throw new Error(`no such zone "${id}"`);
+		const icon = this.zoneIcon(wanted);
+		const { icon: _, ...rest } = list[at];
+		const updated: Zone = icon ? { ...rest, icon } : rest;
 		const next = list.map((z, i) => (i === at ? updated : z));
 		this.saveZones(next);
 		this.conversationChanged("zone", "", "");

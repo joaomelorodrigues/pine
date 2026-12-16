@@ -65,8 +65,8 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `GET /agents/<id>/open?session=` | Combined snapshot for opening a conversation in a UI (history, state, overrides, folder, worktree, bookmarks, design, etc.) |
 | `GET /agents/<id>/live?session=` | In-flight live events for an active turn in that conversation |
 | `POST /agents/<id>/pin` | `{ session, pinned? }`: pin (`pinned !== false`) or unpin (pinning removes from any custom zone or Archive) |
-| `GET /zones` | Cross-agent sidebar zones, unified order, and archived timestamps: `{ zones: [{ id, name, onlyHere, members }], pinnedAt, order, archived }` |
-| `POST /zones` | `{ action: "add" \| "rename" \| "only-here" \| "move" \| "remove" \| "set" \| "archive", ... }`: manage custom zones, reorder zones (including `"pinned"` and `"archive"`), archive/unarchive conversations, and move conversations between zones (removing a zone leaves conversations untouched) |
+| `GET /zones` | Cross-agent sidebar zones, unified order, and archived timestamps: `{ zones: [{ id, name, icon?, onlyHere, members }], pinnedAt, order, archived }` |
+| `POST /zones` | `{ action: "add" \| "rename" \| "icon" \| "only-here" \| "move" \| "remove" \| "set" \| "archive", ... }`: manage custom zones (including optional single-emoji `icon`), reorder zones (including `"pinned"` and `"archive"`), archive/unarchive conversations, and move conversations between zones (removing a zone leaves conversations untouched) |
 | `POST /agents/<id>/rename` | `{ session, to }`: rename conversation (works while busy); returns `{ session, name }` |
 | `POST /agents/<id>/remove` | `{ session }`: permanently delete (refuses `main` or busy, `409`) |
 | `POST /agents/<id>/close` | `{ session }`: UI closed tab; ends conversation-only subscriptions |

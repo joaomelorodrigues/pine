@@ -140,7 +140,8 @@ function shownOrder(row: Element): string[] {
 function zoneEntries(currentZoneId?: string, allPinned = false, allArchived = false): MenuEntry[] {
 	const others = store.zones.filter((z) => z.id !== currentZoneId);
 	const current = currentZoneId ? store.zones.find((z) => z.id === currentZoneId) : undefined;
-	const custom: MenuEntry[] = others.map((z) => ({ id: `zone:in:${z.id}`, label: z.name }));
+	const zoneLabel = (z: { name: string; icon?: string }) => (z.icon ? `${z.icon} ${z.name}` : z.name);
+	const custom: MenuEntry[] = others.map((z) => ({ id: `zone:in:${z.id}`, label: zoneLabel(z) }));
 	const builtin: MenuEntry[] = [
 		...(!allPinned ? [{ id: "zone:pin", label: "Pinned", warn: true }] : []),
 		...(!allArchived ? [{ id: "zone:archive", label: "Archive", positive: true }] : []),
@@ -151,7 +152,7 @@ function zoneEntries(currentZoneId?: string, allPinned = false, allArchived = fa
 		...builtin,
 		...(custom.length || builtin.length ? [{ id: "sep-zones", label: "", separator: true }] : []),
 		{ id: "zone:new", label: "New Zone…" },
-		...(current ? [{ id: "zone:out", label: `Out of ${current.name}` }] : []),
+		...(current ? [{ id: "zone:out", label: `Out of ${zoneLabel(current)}` }] : []),
 		...(allArchived ? [{ id: "zone:unarchive", label: "Out of Archive" }] : []),
 	];
 }

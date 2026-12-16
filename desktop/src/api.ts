@@ -287,6 +287,7 @@ export interface Conversation {
 export interface Zone {
 	id: string;
 	name: string;
+	icon?: string;
 	onlyHere: boolean;
 	members: string[];
 }
@@ -1114,9 +1115,10 @@ export const api = {
 			order: undefined as string[] | undefined,
 			archived: {} as Record<string, number>,
 		})),
-	addZone: (opts?: { name?: string; onlyHere?: boolean; items?: Array<{ agent: string; session: string }> }) =>
+	addZone: (opts?: { name?: string; icon?: string; onlyHere?: boolean; items?: Array<{ agent: string; session: string }> }) =>
 		post<{ zone: Zone; zones: Zone[]; order?: string[]; archived?: Record<string, number> }>("/zones", { action: "add", ...(opts ?? {}) }),
 	renameZone: (id: string, to: string) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "rename", id, to }),
+	setZoneIcon: (id: string, icon: string | null) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "icon", id, icon }),
 	setZoneOnlyHere: (id: string, onlyHere: boolean) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "only-here", id, onlyHere }),
 	moveZone: (id: string, to: number) => post<{ zones: Zone[]; pinnedAt: number; order?: string[] }>("/zones", { action: "move", id, to }),
 	removeZone: (id: string) => post<{ removed: boolean; zones: Zone[]; pinnedAt: number; order?: string[] }>("/zones", { action: "remove", id }),

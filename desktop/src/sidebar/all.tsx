@@ -538,8 +538,15 @@ function ZonesStack() {
 	);
 }
 
+/** Custom zone leading mark: its explicit emoji icon, or the default dashed square. */
+function ZoneIcon({ emoji }: { emoji?: string }) {
+	return emoji
+		? <span data-slot="zone-emoji" className="shrink-0 text-sm leading-none">{emoji}</span>
+		: <SquareDashedIcon className="size-3.5! shrink-0 text-faint" />;
+}
+
 /** Inline input for renaming a custom zone in place (double-click on header or Rename… from its menu). */
-function ZoneNameInput({ name, onDone }: { name: string; onDone: (to: string | undefined) => void }) {
+function ZoneNameInput({ name, icon, onDone }: { name: string; icon?: string; onDone: (to: string | undefined) => void }) {
 	const [value, setValue] = useState(name);
 	const ended = useRef(false);
 	const finish = (keep: boolean) => {
@@ -549,25 +556,28 @@ function ZoneNameInput({ name, onDone }: { name: string; onDone: (to: string | u
 		onDone(keep && to && to !== name ? to : undefined);
 	};
 	return (
-		<Input
-			autoFocus
-			data-field="rename-zone"
-			aria-label={`New name for ${name}`}
-			className="h-6 min-w-0 flex-1 px-1.5 text-xs"
-			value={value}
-			onFocus={(e) => e.currentTarget.select()}
-			onChange={(e) => setValue(e.target.value)}
-			onClick={(e) => e.stopPropagation()}
-			onDoubleClick={(e) => e.stopPropagation()}
-			onPointerDown={(e) => e.stopPropagation()}
-			onKeyDown={(e) => {
-				e.stopPropagation();
-				if (e.nativeEvent.isComposing) return;
-				if (e.key === "Enter") (e.preventDefault(), finish(true));
-				if (e.key === "Escape") (e.preventDefault(), finish(false));
-			}}
-			onBlur={() => finish(true)}
-		/>
+		<div className="flex h-8 w-full items-center gap-2 px-2">
+			<span data-slot="row-slot" className={ROW_SLOT}><ZoneIcon emoji={icon} /></span>
+			<Input
+				autoFocus
+				data-field="rename-zone"
+				aria-label={`New name for ${name}`}
+				className="h-6 min-w-0 flex-1 px-1.5 text-xs"
+				value={value}
+				onFocus={(e) => e.currentTarget.select()}
+				onChange={(e) => setValue(e.target.value)}
+				onClick={(e) => e.stopPropagation()}
+				onDoubleClick={(e) => e.stopPropagation()}
+				onPointerDown={(e) => e.stopPropagation()}
+				onKeyDown={(e) => {
+					e.stopPropagation();
+					if (e.nativeEvent.isComposing) return;
+					if (e.key === "Enter") (e.preventDefault(), finish(true));
+					if (e.key === "Escape") (e.preventDefault(), finish(false));
+				}}
+				onBlur={() => finish(true)}
+			/>
+		</div>
 	);
 }
 
@@ -603,7 +613,7 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 				{...drop}
 				className="flex items-center justify-center gap-1.5 rounded-lg bg-muted px-3 py-2.5 text-xs font-medium text-muted-foreground transition-colors data-[drop]:bg-sidebar-accent data-[drop]:text-foreground data-[drop]:ring-2 data-[drop]:ring-sidebar-ring data-[drop]:ring-inset"
 			>
-				<SquareDashedIcon className="size-3.5! shrink-0 text-faint" />
+				<ZoneIcon emoji={zone.icon} />
 				<span className="truncate">{zone.name}</span>
 			</div>
 		);
@@ -635,22 +645,22 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 			<SectionColorPicker
 				label={zone.name}
 				color={color}
+				icon={zone.icon}
 				open={coloring}
 				onOpenChange={setColoring}
 				onChange={(next) => s.setSectionColor(colorKey, next)}
+				onIcon={(next) => void s.setZoneIcon(zone.id, next)}
 				trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />}
 			/>
 			{renaming ? (
-				<div className="flex h-8 w-full items-center gap-2 px-2">
-					<span data-slot="row-slot" className={ROW_SLOT}><SquareDashedIcon className="size-3.5! text-faint" /></span>
-					<ZoneNameInput
-						name={zone.name}
-						onDone={(to) => {
-							setRenaming(false);
-							if (to) void s.renameZone(zone.id, to);
-						}}
-					/>
-				</div>
+				<ZoneNameInput
+					name={zone.name}
+					icon={zone.icon}
+					onDone={(to) => {
+						setRenaming(false);
+						if (to) void s.renameZone(zone.id, to);
+					}}
+				/>
 			) : (
 				<>
 					<SidebarGroupLabel
@@ -664,7 +674,7 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 							!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
 						)}
 					>
-						<span data-slot="row-slot" className={ROW_SLOT}><SquareDashedIcon className="size-3.5! text-faint" /></span>
+						<span data-slot="row-slot" className={ROW_SLOT}><ZoneIcon emoji={zone.icon} /></span>
 						<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
 							<span data-slot="zone-label" className="truncate">{zone.name}</span>
 							{!searching && !empty && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
@@ -680,7 +690,7 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 					<ZoneMoreMenu
 						zoneId={zone.id}
 						title={zone.name}
-						tip={`Display options, rename, color or remove ${zone.name}`}
+						tip={`Display options, rename, style or remove ${zone.name}`}
 						open={menuOpen}
 						onOpenChange={setMenuOpen}
 						actionAttr={{ "data-zone-action": "more" }}
@@ -693,7 +703,7 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 								Rename…
 							</DropdownMenuItem>
 							<DropdownMenuItem onClick={() => (setMenuOpen(false), requestAnimationFrame(() => setColoring(true)))}>
-								Color…
+								Style…
 							</DropdownMenuItem>
 						</DropdownMenuGroup>
 						<DropdownMenuSeparator />

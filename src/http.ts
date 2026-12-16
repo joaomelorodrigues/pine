@@ -963,9 +963,13 @@ export class HttpServer {
 				try {
 					if (body.action === "add") {
 						const members = body.items !== undefined ? parseMembers(body.items) : undefined;
-						return send(200, this.manager.addZone(typeof body.name === "string" ? body.name : undefined, { ...(typeof body.onlyHere === "boolean" ? { onlyHere: body.onlyHere } : {}), ...(members ? { members } : {}) }));
+						return send(200, this.manager.addZone(typeof body.name === "string" ? body.name : undefined, { ...(typeof body.onlyHere === "boolean" ? { onlyHere: body.onlyHere } : {}), ...(typeof body.icon === "string" ? { icon: body.icon } : {}), ...(members ? { members } : {}) }));
 					}
 					if (body.action === "rename") return send(200, this.manager.renameZone(text(body.id, "id: the zone's id"), text(body.to, "to: the zone's new name")));
+					if (body.action === "icon") {
+						if (body.icon !== null && body.icon !== undefined && typeof body.icon !== "string") throw new HttpError(400, "icon: a single emoji, or empty/null to clear");
+						return send(200, this.manager.setZoneIcon(text(body.id, "id: the zone's id"), body.icon ?? null));
+					}
 					if (body.action === "only-here") return send(200, this.manager.setZoneOnlyHere(text(body.id, "id: the zone's id"), body.onlyHere !== false));
 					if (body.action === "move") {
 						if (typeof body.to !== "number" || !Number.isFinite(body.to)) throw new HttpError(400, "to: target index");
@@ -984,7 +988,7 @@ export class HttpServer {
 				} catch (e) {
 					throw e instanceof HttpError ? e : new HttpError(409, errText(e));
 				}
-				throw new HttpError(400, 'action: "add", "rename", "only-here", "move", "remove", "set" or "archive"');
+				throw new HttpError(400, 'action: "add", "rename", "icon", "only-here", "move", "remove", "set" or "archive"');
 			}
 			if (parts[0] === "agents" && parts[2] === "folder" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");

@@ -5712,6 +5712,13 @@ export class Store extends Model {
 		return true;
 	}
 
+	async setZoneIcon(id: string, icon: string | undefined): Promise<void> {
+		const res = await this.attempt(() => api.setZoneIcon(id, icon ?? null));
+		if (!res) return;
+		this.zones = res.zones;
+		this.touch();
+	}
+
 	async setZoneOnlyHere(id: string, onlyHere: boolean): Promise<void> {
 		const res = await this.attempt(() => api.setZoneOnlyHere(id, onlyHere));
 		if (!res) return;
