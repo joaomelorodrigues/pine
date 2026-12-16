@@ -18,6 +18,7 @@ export interface VoiceModeSnapshot {
 	tab?: Tab;
 	phase: VoiceModePhase;
 	muted: boolean;
+	errorPaused: boolean;
 	note: string;
 	/** True when an approval is open and the mic is quietly held unarmed until resolved. */
 	waitingApproval: boolean;
@@ -96,6 +97,7 @@ class VoiceModeController {
 		tab: undefined,
 		phase: "off",
 		muted: false,
+		errorPaused: false,
 		note: "",
 		waitingApproval: false,
 	};
@@ -251,6 +253,19 @@ class VoiceModeController {
 			return;
 		}
 		void this.armMic();
+	}
+
+	/** Clear an error pause and re-arm the microphone. */
+	retry(): void {
+		if (!this.tab || this.phase === "off") return;
+		this.errorPaused = false;
+		this.consecutiveErrors = 0;
+		this.muted = false;
+		if (this.phase === "idle" && this.tab.approvals.size === 0 && this.spokenIds.size === 0) {
+			void this.armMic();
+		} else {
+			this.emit();
+		}
 	}
 
 	/** Toggle manual mic mute without exiting Voice Mode. */
@@ -675,6 +690,7 @@ class VoiceModeController {
 			tab: this.tab,
 			phase: this.phase,
 			muted: this.muted,
+			errorPaused: this.errorPaused,
 			note: this.note,
 			waitingApproval: Boolean(this.tab && this.tab.approvals.size > 0),
 		};
