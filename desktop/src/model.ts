@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type SwarmInfo, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
@@ -1390,7 +1390,103 @@ export class Store extends Model {
 		}
 	}
 
-	private keepSidebar(report = true): void {
+	private sidebarSaveTimer?: ReturnType<typeof setTimeout>;
+	private sidebarSaving = 0;
+	private sidebarGen = 0;
+
+	private captureDaemonSidebar(): UiSidebar {
+		const side = this.sideView();
+		const zoneViews = this.savedZoneViews();
+		return {
+			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
+			...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
+			...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
+			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
+			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
+			...(zoneViews ? { zoneViews } : {}),
+			...(side.grouped ? { grouped: side.grouped } : {}),
+			...(side.sorted ? { sorted: side.sorted } : {}),
+		};
+	}
+
+	private applyDaemonSidebar(remote: UiSidebar): void {
+		const before = JSON.stringify(this.captureDaemonSidebar());
+		this.sectionColors = new Map(
+			Object.entries(remote.colored ?? {})
+				.map(([k, v]) => [k, clampSectionColor(v)] as const)
+				.filter((entry): entry is [string, string] => Boolean(entry[1])),
+		);
+		this.projectNames = new Map(Object.entries(remote.named ?? {}));
+		this.lensPins = new Set(remote.pinned ?? []);
+		this.pinnedOnlyHere = remote.pinnedOnlyHere === true;
+		this.onlyShowInZones = remote.onlyShowInZones !== false;
+		this.zoneViews = this.loadZoneViews(remote.zoneViews);
+		const remoteLensViews = storedLensViews({ grouped: remote.grouped, sorted: remote.sorted });
+		const keys = new Set([...Object.keys(this.lensViews), ...Object.keys(remoteLensViews)]);
+		const nextLensViews: Record<string, LensView> = {};
+		for (const key of keys) {
+			const filters = this.lensViews[key]?.filters ?? [];
+			const view = remoteLensViews[key];
+			const next: LensView = {
+				...(view?.group ? { group: view.group } : {}),
+				...(view?.sort ? { sort: view.sort } : {}),
+				filters,
+			};
+			if (next.group || next.sort || next.filters.length || isLens(key)) nextLensViews[key] = next;
+		}
+		this.lensViews = nextLensViews;
+		if (JSON.stringify(this.captureDaemonSidebar()) !== before) {
+			this.keepSidebar(true, false);
+			this.touch();
+		}
+	}
+
+	private flushSaveSidebar(): void {
+		if (!this.sidebarSaveTimer) return;
+		clearTimeout(this.sidebarSaveTimer);
+		this.sidebarSaveTimer = undefined;
+		if (!this.opened) return;
+		const epoch = this.loadEpoch;
+		const payload = this.captureDaemonSidebar();
+		this.sidebarSaving++;
+		void api.saveSidebar(payload)
+			.catch(() => {})
+			.finally(() => {
+				if (epoch === this.loadEpoch && this.sidebarSaving > 0) this.sidebarSaving--;
+			});
+	}
+
+	private scheduleSaveSidebar(): void {
+		if (!this.opened) return;
+		this.sidebarGen++;
+		clearTimeout(this.sidebarSaveTimer);
+		this.sidebarSaveTimer = setTimeout(() => this.flushSaveSidebar(), 150);
+		(this.sidebarSaveTimer as { unref?: () => void }).unref?.();
+	}
+
+	async refreshSidebar(): Promise<void> {
+		if (this.sidebarSaveTimer || this.sidebarSaving > 0) return;
+		const epoch = this.loadEpoch;
+		const gen = this.sidebarGen;
+		const res = await api.sidebar().catch(() => undefined);
+		if (epoch !== this.loadEpoch || gen !== this.sidebarGen || this.sidebarSaveTimer || this.sidebarSaving > 0 || !res) return;
+		if (res.sidebar === null) {
+			// One-time migration: push existing local sidebar settings once so other devices pick them up.
+			const local = this.captureDaemonSidebar();
+			if (Object.keys(local).length > 0) {
+				this.sidebarSaving++;
+				void api.saveSidebar(local)
+					.catch(() => {})
+					.finally(() => {
+						if (epoch === this.loadEpoch && this.sidebarSaving > 0) this.sidebarSaving--;
+					});
+			}
+			return;
+		}
+		this.applyDaemonSidebar(res.sidebar);
+	}
+
+	private keepSidebar(report = true, syncDaemon = false): void {
 		const env = this.activeEnv ?? this.envKey();
 		// Re-insert so the most recently touched environment stays newest if localStorage ever trims oldest entries.
 		this.envSidebars.delete(env);
@@ -1400,6 +1496,7 @@ export class Store extends Model {
 			this.persistEnvSidebars();
 		}
 		if (report) this.reportLayout();
+		if (syncDaemon) this.scheduleSaveSidebar();
 	}
 
 	/** Updates a panel's width in pixels for this window and persists it. */
@@ -1451,7 +1548,7 @@ export class Store extends Model {
 			if (back && this.agents.length) void this.dropAnswered(resumed && this.opened);
 			if (resumed && this.opened) {
 				this.clearPreviews();
-				const tasks: Array<Promise<unknown>> = [this.refreshConversations(), this.refreshTaints(), this.refreshPeers()];
+				const tasks: Array<Promise<unknown>> = [this.refreshConversations(), this.refreshSidebar(), this.refreshTaints(), this.refreshPeers()];
 				for (const tab of this.tabs) {
 					if (tab.kind === "peer-chat" && tab.peerName && tab.peerAgent) {
 						tasks.push(this.syncPeerChat(tab));
@@ -1553,6 +1650,7 @@ export class Store extends Model {
 		if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
 			window.addEventListener("pagehide", () => {
 				if (this.layoutSoon) this.saveTabs();
+				if (this.sidebarSaveTimer) this.flushSaveSidebar();
 			});
 			window.addEventListener("focus", () => this.diskChanged());
 		}
@@ -2326,6 +2424,9 @@ export class Store extends Model {
 		this.saidAt = 0;
 		clearTimeout(this.diskTimer);
 		this.diskTimer = undefined;
+		clearTimeout(this.sidebarSaveTimer);
+		this.sidebarSaveTimer = undefined;
+		this.sidebarSaving = 0;
 	}
 
 	/** What the page knew of the pine it used, let go of when it uses another (keeping its drafts and sidebar config aside for when the owner returns). */
@@ -2788,6 +2889,7 @@ export class Store extends Model {
 		})();
 		void this.refreshTaints();
 		void this.refreshConversations();
+		void this.refreshSidebar();
 		if (this.palette || this.isSearching()) void this.refreshSaid(true);
 		void this.pending();
 		void this.refreshThemes();
@@ -3535,7 +3637,7 @@ export class Store extends Model {
 	setPinnedOnlyHere(onlyHere: boolean): void {
 		if (this.pinnedOnlyHere === onlyHere) return;
 		this.pinnedOnlyHere = onlyHere;
-		this.keepSidebar();
+		this.keepSidebar(true, true);
 		this.touch();
 	}
 
@@ -3561,7 +3663,7 @@ export class Store extends Model {
 		if (changed.length) {
 			this.zones = this.zones.map((z) => (z.onlyHere === onlyHere ? z : { ...z, onlyHere }));
 		}
-		this.keepSidebar();
+		this.keepSidebar(true, true);
 		this.touch();
 		for (const z of changed) {
 			const res = await this.attempt(() => api.setZoneOnlyHere(z.id, onlyHere));
@@ -3613,7 +3715,7 @@ export class Store extends Model {
 			if (this.isDefaultZoneView(next)) this.zoneViews.delete(id);
 			else this.zoneViews.set(id, next);
 		}
-		this.keepSidebar();
+		this.keepSidebar(true, true);
 		this.touch();
 	}
 
@@ -3629,7 +3731,7 @@ export class Store extends Model {
 		};
 		if (this.isDefaultZoneView(next)) this.zoneViews.delete(id);
 		else this.zoneViews.set(id, next);
-		this.keepSidebar();
+		this.keepSidebar(true, true);
 		this.touch();
 	}
 
@@ -4021,7 +4123,7 @@ export class Store extends Model {
 			this.lensViews = { ...this.lensViews, [key]: next };
 		}
 		if ("filters" in patch) this.selected = new Set();
-		this.keepSideView();
+		this.keepSideView("group" in patch || "sort" in patch);
 		this.touch();
 	}
 
@@ -4105,8 +4207,8 @@ export class Store extends Model {
 	}
 
 	/** Keeps the side bar's view with the window, after a change to it. */
-	private keepSideView(): void {
-		this.keepSidebar();
+	private keepSideView(syncDaemon = false): void {
+		this.keepSidebar(true, syncDaemon);
 	}
 
 	/** Drops per-agent lens views matching `gone`. Returns whether anything was removed. */
@@ -4585,7 +4687,7 @@ export class Store extends Model {
 		const to = name?.trim().slice(0, 60);
 		if (to && to !== baseName(folder)) this.projectNames.set(folder, to);
 		else this.projectNames.delete(folder);
-		this.keepSidebar();
+		this.keepSidebar(true, true);
 		this.touch();
 	}
 
@@ -4605,7 +4707,7 @@ export class Store extends Model {
 		const safe = color && color !== "none" ? clampSectionColor(color) : undefined;
 		if (safe) this.sectionColors.set(key, safe);
 		else this.sectionColors.delete(key);
-		this.keepSidebar();
+		this.keepSidebar(true, true);
 		this.touch();
 	}
 
@@ -4699,7 +4801,7 @@ export class Store extends Model {
 	toggleLensPin(key: string): void {
 		if (this.lensPins.has(key)) this.lensPins.delete(key);
 		else this.lensPins.add(key);
-		this.keepSidebar();
+		this.keepSidebar(true, true);
 		this.touch();
 	}
 
@@ -4709,7 +4811,7 @@ export class Store extends Model {
 		this.scope = [];
 		this.lensViews = { ...this.lensViews, all: { ...this.lensView("all", []), group: ["folder"], filters: [] } };
 		this.folded.delete(sectionFold("all", projectKey(folder)));
-		this.keepSideView();
+		this.keepSideView(true);
 		this.pendingProjectReveal = folder;
 		if (this.lens === "all") {
 			this.touch();
@@ -11291,6 +11393,7 @@ export class Store extends Model {
 			return;
 		}
 		if (e.topic === "pine/agents") return void this.refreshAgents();
+		if (e.topic === "pine/sidebar") return void this.refreshSidebar();
 		if (e.topic === "pine/shares") return void this.refreshShares();
 		if (ns === "peer") {
 			if (e.topic === "peer/nearby-request" && p?.id && p?.code) {
