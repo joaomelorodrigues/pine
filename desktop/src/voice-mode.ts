@@ -46,7 +46,9 @@ export interface VoiceMeterSnapshot {
 
 const VOICE_PLATFORMS = ["darwin", "win32", "linux", "android", "ios"];
 const REARM_DELAY_MS = 350;
+const ERROR_REARM_DELAY_MS = 750;
 const MAX_EMPTY_REARMS = 6;
+const MAX_TRANSIENT_ERRORS = 2;
 const ZERO_BARS: readonly number[] = Object.freeze(Array.from({ length: 24 }, () => 0));
 
 export function supportsVoiceMode(platform: string): boolean {
@@ -74,6 +76,8 @@ class VoiceModeController {
 	private uttSeq = 0;
 	private speechGen = 0;
 	private emptyRearms = 0;
+	private consecutiveErrors = 0;
+	private errorPaused = false;
 	private draftBase = "";
 	private listeningActive = false;
 	private onBeforeStart?: () => void;
@@ -167,6 +171,8 @@ class VoiceModeController {
 		this.muted = false;
 		this.note = "";
 		this.emptyRearms = 0;
+		this.consecutiveErrors = 0;
+		this.errorPaused = false;
 		this.lastPartial = "";
 		this.activeTask = undefined;
 		this.replyLanguage = undefined;
@@ -202,6 +208,8 @@ class VoiceModeController {
 		this.muted = false;
 		this.note = "";
 		this.emptyRearms = 0;
+		this.consecutiveErrors = 0;
+		this.errorPaused = false;
 		this.lastPartial = "";
 		this.resetMeter();
 		const wasListening = this.listeningActive;
@@ -230,6 +238,8 @@ class VoiceModeController {
 		this.exitAfterSpeech = false;
 		void bridge.speakStop().catch(() => {});
 		this.muted = false;
+		this.consecutiveErrors = 0;
+		this.errorPaused = false;
 		this.micLevel = 0;
 		this.emitMeter();
 		if (this.tab.approvals.size > 0) {
@@ -243,6 +253,17 @@ class VoiceModeController {
 	/** Toggle manual mic mute without exiting Voice Mode. */
 	toggleMute(): void {
 		if (!this.tab || this.phase === "off") return;
+		if (this.errorPaused) {
+			this.errorPaused = false;
+			this.consecutiveErrors = 0;
+			this.muted = false;
+			if (this.phase === "idle" && this.tab.approvals.size === 0 && this.spokenIds.size === 0) {
+				void this.armMic();
+			} else {
+				this.emit();
+			}
+			return;
+		}
 		this.muted = !this.muted;
 		if (this.muted) {
 			this.clearRearm();
@@ -303,14 +324,14 @@ class VoiceModeController {
 		}
 	}
 
-	private scheduleRearm(): void {
+	private scheduleRearm(delayMs = REARM_DELAY_MS): void {
 		this.clearRearm();
-		if (!this.tab || this.phase === "off" || this.muted || this.tab.approvals.size > 0 || this.spokenIds.size > 0) return;
+		if (!this.tab || this.phase === "off" || this.muted || this.errorPaused || this.activeTask !== undefined || this.tab.approvals.size > 0 || this.spokenIds.size > 0) return;
 		this.rearmTimer = setTimeout(() => {
 			this.rearmTimer = undefined;
-			if (!this.tab || this.phase === "off" || this.muted || this.tab.approvals.size > 0 || this.spokenIds.size > 0) return;
+			if (!this.tab || this.phase === "off" || this.muted || this.errorPaused || this.activeTask !== undefined || this.tab.approvals.size > 0 || this.spokenIds.size > 0) return;
 			void this.armMic();
-		}, REARM_DELAY_MS);
+		}, delayMs);
 	}
 
 	private clearRearm(): void {
@@ -348,6 +369,8 @@ class VoiceModeController {
 		if (!tab || this.phase === "off") return;
 		if (ev.type === "ready") {
 			if (!this.listeningActive) return;
+			this.consecutiveErrors = 0;
+			this.errorPaused = false;
 			this.liveBars = this.hasLiveBars ? ZERO_BARS : null;
 			this.micFloor = -1;
 			this.micLevel = 0;
@@ -420,8 +443,14 @@ class VoiceModeController {
 			this.emitMeter();
 			if (!wasListening) return;
 			if (ev.error) {
-				store.flash(ev.error, "bad", 9000);
 				this.phase = "idle";
+				if (++this.consecutiveErrors <= MAX_TRANSIENT_ERRORS && !this.muted && tab.approvals.size === 0 && this.spokenIds.size === 0 && this.activeTask === undefined) {
+					this.emit();
+					this.scheduleRearm(ERROR_REARM_DELAY_MS);
+					return;
+				}
+				this.errorPaused = true;
+				store.flash(ev.error, "bad", 9000);
 				this.emit();
 				return;
 			}
@@ -520,7 +549,7 @@ class VoiceModeController {
 			this.draftBase = "";
 		}
 		// Approval cleared or idle without TTS playing: resume listening naturally.
-		if (this.spokenIds.size === 0 && !this.listeningActive && !this.muted && this.phase === "idle") {
+		if (this.spokenIds.size === 0 && this.activeTask === undefined && !this.listeningActive && !this.muted && !this.errorPaused && this.phase === "idle") {
 			this.scheduleRearm();
 		} else {
 			this.emit();

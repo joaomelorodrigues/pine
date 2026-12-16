@@ -100,9 +100,15 @@ internal class PineVoice(
 			}
 			stopping = true
 			val mine = sessionId
-			// Close the PCM write end so SpeechRecognizer receives EOF and finalises cleanly.
-			audioPipe?.stopInput()
-			runCatching { recognizer?.stopListening() }
+			// When feeding our own AudioRecord pipe, stopping capture closes the write end cleanly
+			// so SpeechRecognizer sees EOF and finalises without racing stopListening() (which can
+			// trigger ERROR_CLIENT code 5 on Android SODA).
+			val pipe = audioPipe
+			if (pipe != null) {
+				pipe.stopInput()
+			} else {
+				runCatching { recognizer?.stopListening() }
+			}
 			// Final words arrive shortly after stopListening(); never leave the UI stuck if the service stays silent.
 			clearTimeout()
 			val timeout = Runnable {
@@ -318,24 +324,27 @@ internal class PineVoice(
 		}, "pine-voice-pcm")
 		thread.isDaemon = true
 		thread.start()
-		return AudioPipe(running, recorder, readFd, outStream)
+		return AudioPipe(running, recorder, readFd, thread)
 	}
 
 	private class AudioPipe(
 		private val running: AtomicBoolean,
 		private val recorder: AudioRecord,
 		private val readFd: ParcelFileDescriptor,
-		private val outStream: ParcelFileDescriptor.AutoCloseOutputStream,
+		private val thread: Thread,
 	) {
-		/** Stop capturing and close the write end so SpeechRecognizer sees EOF and finalises. */
+		/** Stop capturing so the reader thread exits, closes writeFd (EOF), and releases AudioRecord. */
 		fun stopInput() {
 			if (!running.getAndSet(false)) return
 			runCatching { recorder.stop() }
-			runCatching { outStream.close() }
 		}
 
 		fun close() {
 			stopInput()
+			// Wait briefly for the reader thread to finish releasing AudioRecord before the next turn starts.
+			if (Thread.currentThread() !== thread) {
+				runCatching { thread.join(250L) }
+			}
 			runCatching { readFd.close() }
 		}
 	}
@@ -395,8 +404,13 @@ internal class PineVoice(
 		override fun onError(error: Int) {
 			if (!active || sessionId != mine) return
 			val accumulated = combinedText()
-			// No speech heard or silence timeout: end cleanly with whatever was already recognised.
-			if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+			// No speech heard, silence timeout, or benign client-side teardown (code 5) when our
+			// AudioRecord pipe closes / stops: end cleanly with whatever was already recognised.
+			if (
+				error == SpeechRecognizer.ERROR_NO_MATCH ||
+				error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+				(error == SpeechRecognizer.ERROR_CLIENT && (stopping || audioPipe != null))
+			) {
 				finish(mine, accumulated, null)
 				return
 			}

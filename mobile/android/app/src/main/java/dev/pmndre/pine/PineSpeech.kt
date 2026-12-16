@@ -288,13 +288,23 @@ internal class PineSpeech(
 			}
 			return
 		}
-		if (track.state != AudioTrack.STATE_INITIALIZED || playbackGen.get() != gen) {
+		if (track.state != AudioTrack.STATE_INITIALIZED) {
+			runCatching { track.release() }
+			if (playbackGen.get() == gen) {
+				main.post {
+					if (playbackGen.get() == gen && currentItem?.id == item.id) speakDirectOnMain(item)
+				}
+			}
+			return
+		}
+		if (playbackGen.get() != gen) {
 			runCatching { track.release() }
 			return
 		}
 
 		activeTrack = track
 		var lastRow = -1
+		var startedPlayback = false
 		fun emitRowForHead() {
 			if (rows.isEmpty() || playbackGen.get() != gen) return
 			val head = track.playbackHeadPosition.toLong() and 0xffffffffL
@@ -309,8 +319,10 @@ internal class PineSpeech(
 			}
 		}
 
+		var playFailed = false
 		try {
 			track.play()
+			startedPlayback = true
 			main.post {
 				if (playbackGen.get() != gen || currentItem?.id != item.id) return@post
 				emit(JSObject().put("type", "start").put("id", item.id))
@@ -337,6 +349,8 @@ internal class PineSpeech(
 					break
 				}
 			}
+		} catch (_: Exception) {
+			playFailed = true
 		} finally {
 			if (activeTrack === track) activeTrack = null
 			runCatching { track.stop() }
@@ -344,7 +358,13 @@ internal class PineSpeech(
 		}
 
 		if (playbackGen.get() == gen) {
-			main.post { finishOnMain(item.id, null) }
+			if (playFailed && !startedPlayback) {
+				main.post {
+					if (playbackGen.get() == gen && currentItem?.id == item.id) speakDirectOnMain(item)
+				}
+			} else {
+				main.post { finishOnMain(item.id, null) }
+			}
 		}
 	}
 
