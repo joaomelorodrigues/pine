@@ -413,7 +413,7 @@ object PineNotifier {
 					for ((idx, run) in runs.withIndex()) {
 						if (idx > 0) append('\n')
 						val label = when {
-							sameAgent && run.session.isNotBlank() && run.session != "main" -> run.session
+							sameAgent && run.session.isNotBlank() -> run.session
 							sameAgent -> run.agent
 							run.session.isNotBlank() && run.session != "main" -> "${run.agent} (${run.session})"
 							else -> run.agent
