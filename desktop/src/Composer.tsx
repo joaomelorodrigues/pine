@@ -256,9 +256,12 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const [voice, setVoice] = useState<"off" | "starting" | "listening">("off");
 	const [voiceNote, setVoiceNote] = useState("");
 	const [canUndoVoice, setCanUndoVoice] = useState(false);
+	const [canRedoVoice, setCanRedoVoice] = useState(false);
 	const voiceCheckpoints = useRef<string[]>([]);
+	const voiceRedoStack = useRef<string[]>([]);
 	const voicePauseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	const voiceUndoRef = useRef<(() => void) | undefined>(undefined);
+	const voiceRedoRef = useRef<(() => void) | undefined>(undefined);
 	const voiceRestarting = useRef(false);
 	const voiceSnap = useSyncExternalStore(
 		(cb) => voiceMode.subscribe(cb),
@@ -352,9 +355,11 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		dictating?.release();
 		typed.current = tab.draft;
 		voiceCheckpoints.current = [tab.draft];
+		voiceRedoStack.current = [];
 		clearTimeout(voicePauseTimer.current);
 		voicePauseTimer.current = undefined;
 		setCanUndoVoice(false);
+		setCanRedoVoice(false);
 		resetDictationMeter();
 		setVoice("starting");
 		let ignoringNative = false;
@@ -363,9 +368,12 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			clearTimeout(voicePauseTimer.current);
 			voicePauseTimer.current = undefined;
 			voiceCheckpoints.current = [];
+			voiceRedoStack.current = [];
 			voiceUndoRef.current = undefined;
+			voiceRedoRef.current = undefined;
 			voiceRestarting.current = false;
 			setCanUndoVoice(false);
+			setCanRedoVoice(false);
 			unsubscribe();
 			dictating = undefined;
 			resetDictationMeter();
@@ -384,17 +392,12 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 				}
 			}, 1100);
 		};
-		voiceUndoRef.current = () => {
-			if (dictating?.release !== release) return;
-			clearTimeout(voicePauseTimer.current);
-			voicePauseTimer.current = undefined;
-			const stack = voiceCheckpoints.current;
-			while (stack.length > 1 && stack[stack.length - 1] === tab.draft) stack.pop();
-			const target = stack[stack.length - 1] ?? "";
+		const restoreDraft = (target: string) => {
 			typed.current = target;
 			set(target);
-			setCanUndoVoice(stack.length > 1);
-			// Quietly reset the native recogniser buffer so undone words never return on the next partial.
+			setCanUndoVoice(voiceCheckpoints.current.length > 1 || target !== (voiceCheckpoints.current[0] ?? ""));
+			setCanRedoVoice(voiceRedoStack.current.length > 0);
+			// Quietly reset the native recogniser buffer so restored words never drift on the next partial.
 			const seq = ++restartSeq;
 			ignoringNative = true;
 			voiceRestarting.current = true;
@@ -416,6 +419,28 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					}
 				});
 		};
+		voiceUndoRef.current = () => {
+			if (dictating?.release !== release) return;
+			clearTimeout(voicePauseTimer.current);
+			voicePauseTimer.current = undefined;
+			const current = tab.draft;
+			const stack = voiceCheckpoints.current;
+			while (stack.length > 1 && stack[stack.length - 1] === current) stack.pop();
+			const target = stack[stack.length - 1] ?? "";
+			if (current !== target) voiceRedoStack.current.push(current);
+			restoreDraft(target);
+		};
+		voiceRedoRef.current = () => {
+			if (dictating?.release !== release || !voiceRedoStack.current.length) return;
+			clearTimeout(voicePauseTimer.current);
+			voicePauseTimer.current = undefined;
+			const current = tab.draft;
+			const target = voiceRedoStack.current.pop()!;
+			const stack = voiceCheckpoints.current;
+			if (stack[stack.length - 1] !== current) stack.push(current);
+			if (stack[stack.length - 1] !== target) stack.push(target);
+			restoreDraft(target);
+		};
 		const unsubscribe = bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string; level?: number; bars?: number[] }) => {
 			if (dictating?.release !== release || ignoringNative) return;
 			if (m.type === "ready") setVoice("listening");
@@ -425,6 +450,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			else if (m.type === "partial") {
 				const next = heard(m.text ?? "");
 				set(next);
+				if (voiceRedoStack.current.length && next !== typed.current) {
+					voiceRedoStack.current = [];
+					setCanRedoVoice(false);
+				}
 				const base = voiceCheckpoints.current[0] ?? "";
 				setCanUndoVoice(next !== base || voiceCheckpoints.current.length > 1);
 				if ((m.text ?? "").trim()) {
@@ -1058,7 +1087,9 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 										phase: voice,
 										note: voiceNote,
 										canUndo: canUndoVoice,
+										canRedo: canRedoVoice,
 										onUndo: () => voiceUndoRef.current?.(),
+										onRedo: () => voiceRedoRef.current?.(),
 										onStop: () => endVoice(false),
 									}
 								: null

@@ -1,7 +1,7 @@
 // Unified single-line audio header welded directly to the top of the Composer `<InputGroup>`
 // (`InputGroupAddon align="block-start"`, ADR 0010). Serves both Dictation and Live Voice using
 // Pine's exact 24-band `<SoundBars />` grammar (`BANDS = 24`) without hiding any Composer controls.
-import { RotateCwIcon, SquareIcon, Undo2Icon, XIcon } from "lucide-react";
+import { Redo2Icon, RotateCwIcon, SquareIcon, Undo2Icon, XIcon } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { SoundBars } from "@/components/sound";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,9 @@ export interface DictationStripProps {
 	phase: "starting" | "listening";
 	note: string;
 	canUndo: boolean;
+	canRedo: boolean;
 	onUndo: () => void;
+	onRedo: () => void;
 	onStop: () => void;
 }
 
@@ -225,15 +227,26 @@ export function VoiceStrip({ tab, dictation }: { tab: Tab; dictation?: Dictation
 				<div className="flex shrink-0 items-center gap-1">
 					{dictation.canUndo ? (
 						<Button
-							size="xs"
-							variant="outline"
-							className="h-6 gap-1 px-2 text-xs"
+							size="icon-xs"
+							variant="ghost"
+							className="size-6 text-muted-foreground hover:text-foreground"
 							onClick={dictation.onUndo}
 							aria-label="Undo last spoken phrase"
 							data-action="dictation-undo"
 						>
-							<Undo2Icon className="size-3" />
-							Undo
+							<Undo2Icon className="size-3.5" />
+						</Button>
+					) : null}
+					{dictation.canRedo ? (
+						<Button
+							size="icon-xs"
+							variant="ghost"
+							className="size-6 text-muted-foreground hover:text-foreground"
+							onClick={dictation.onRedo}
+							aria-label="Redo spoken phrase"
+							data-action="dictation-redo"
+						>
+							<Redo2Icon className="size-3.5" />
 						</Button>
 					) : null}
 					<Button
