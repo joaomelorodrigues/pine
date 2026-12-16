@@ -32,6 +32,7 @@ import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar, usePendi
 import { Editor } from "./Editor.tsx";
 import { resultKeys } from "./lists.tsx";
 import { DISK, Model, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
+import { supportsVoiceMode } from "./voice-mode.ts";
 import { SignInRun } from "./sign-in.ts";
 import { AcpPrograms, limitText, progressText, progressValue } from "./acp-programs.ts";
 
@@ -530,6 +531,42 @@ function General() {
 						</FieldContent>
 						<Switch id={`${field}-question-cards`} checked={s.prefs.questionCards !== false} onCheckedChange={(questionCards) => void setPref({ questionCards })} />
 					</Field>
+					{supportsVoiceMode(s.platform) ? (
+						<Field orientation="responsive" data-find="voice-language">
+							<FieldContent>
+								<FieldLabel htmlFor={`${field}-voice-language`}>Voice language</FieldLabel>
+								<FieldDescription>
+									{s.platform === "android"
+										? "Auto switches between installed on-device languages (Android 14+). Pick a language to lock speech recognition."
+										: "Auto follows the system language. Pick a language to dictate or talk in another language."}
+								</FieldDescription>
+							</FieldContent>
+							<Control>
+								<Choose
+									id={`${field}-voice-language`}
+									row
+									value={s.prefs.voiceLanguage ?? ""}
+									items={[
+										{ value: "", label: "Auto" },
+										{ value: "fr-FR", label: "Français (fr-FR)" },
+										{ value: "en-US", label: "English (en-US)" },
+										{ value: "en-GB", label: "English (en-GB)" },
+										{ value: "es-ES", label: "Español (es-ES)" },
+										{ value: "de-DE", label: "Deutsch (de-DE)" },
+										{ value: "it-IT", label: "Italiano (it-IT)" },
+										{ value: "pt-BR", label: "Português (pt-BR)" },
+										{ value: "nl-NL", label: "Nederlands (nl-NL)" },
+										{ value: "ja-JP", label: "日本語 (ja-JP)" },
+										{ value: "zh-CN", label: "中文 (zh-CN)" },
+									]}
+									onChange={(val) => {
+										s.voiceLanguage = undefined;
+										void setPref({ voiceLanguage: val || undefined });
+									}}
+								/>
+							</Control>
+						</Field>
+					) : null}
 					{bridge.pushStatus ? (
 						<MobilePushFields field={field} connected={s.connected} onSyncNotify={(notify) => void setPref({ notify })} />
 					) : (

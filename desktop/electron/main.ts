@@ -27,7 +27,7 @@ import { connect, connectSsh, expandHomePath, findPine, hostOf, type Launch, lis
 import { isPeerHost, localHomeLabel, localHomeOf, peerNameOf } from "../src/machines.ts";
 import { fromWsl, initCommand, install as installIntoWsl, toWsl } from "./wsl.ts";
 import { reconnectBackoff, wslDistros } from "../../src/remote.ts";
-import { DesktopSpeaker, type SpeakOptions } from "./speech.ts";
+import { cleanSpeechLanguage, DesktopSpeaker, type SpeakOptions } from "./speech.ts";
 import { shellKeeps, Terminals } from "./terminal.ts";
 import { DEFAULT_BADGE_COLOR, renderTrayIconPng, staysOpenWithoutWindows, TrayController, trayIconSizes } from "./tray.ts";
 import { makeUpdater } from "./updater.ts";
@@ -112,6 +112,8 @@ interface Prefs {
 	worktreeNudges: boolean;
 	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */
 	sidebarLayout: "curved" | "tree" | "flush";
+	/** Optional BCP-47 speech language override for dictation & Voice Mode (unset = OS default / Android 14+ auto-switch). */
+	voiceLanguage?: string;
 	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > General and the sidebar view menu). */
 	hoverPreviews: boolean;
 	/** Whether GitHub is asked for a newer app when this one starts. */
@@ -181,6 +183,7 @@ function loadPrefs(): void {
 			worktreeByDefault: raw.worktreeByDefault !== false,
 			worktreeNudges: raw.worktreeNudges !== false,
 			sidebarLayout: raw.sidebarLayout === "tree" || raw.sidebarLayout === "flush" ? raw.sidebarLayout : "curved",
+			voiceLanguage: cleanSpeechLanguage(raw.voiceLanguage),
 			hoverPreviews: raw.hoverPreviews === true,
 			updates: raw.updates !== false,
 			autoUpdate: raw.autoUpdate !== false,
@@ -2085,6 +2088,10 @@ function wire(): void {
 		}
 		if (typeof change.hoverPreviews === "boolean") {
 			prefs.hoverPreviews = change.hoverPreviews;
+			globalChanged = true;
+		}
+		if ("voiceLanguage" in change) {
+			prefs.voiceLanguage = cleanSpeechLanguage(change.voiceLanguage);
 			globalChanged = true;
 		}
 		if (typeof change.updates === "boolean") {

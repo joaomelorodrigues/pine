@@ -74,6 +74,8 @@ export interface Prefs {
 	sidebarLayout?: SidebarLayout;
 	/** Whether hovering a conversation in the sidebar opens a preview card. Absent: on. */
 	hoverPreviews?: boolean;
+	/** Optional BCP-47 speech language override for dictation and Voice Mode (unset = OS default / Android 14+ auto-switch). */
+	voiceLanguage?: string;
 	/** Whether the app downloads a newer release and installs it on a restart or a quit (the desktop app's own; the others leave it out). */
 	autoUpdate?: boolean;
 	/** The theme the window was last drawn in (theme.ts), so that it opens in it; none: pmndre. */

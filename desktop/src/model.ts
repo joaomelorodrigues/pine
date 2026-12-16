@@ -1202,8 +1202,14 @@ export class Store extends Model {
 	signal = new Model();
 	/** The name of what was asked for last. Read with `useSignal`, which several parts can do for the same asking. */
 	lastSignal = "";
-	/** The language dictation listens for, when it is not the system's. */
-	voiceLanguage?: string;
+	/** Session-only language override set via `/voice <lang>` (falls back to persisted `prefs.voiceLanguage`). */
+	private sessionVoiceLanguage?: string;
+	get voiceLanguage(): string | undefined {
+		return this.sessionVoiceLanguage ?? this.prefs.voiceLanguage;
+	}
+	set voiceLanguage(lang: string | undefined) {
+		this.sessionVoiceLanguage = lang;
+	}
 	/** Optional live hooks registered by Voice Mode (`voice-mode.ts`) to stream TTS on assistant deltas. */
 	voiceHooks?: {
 		onDelta: (tab: Tab, task: number, text: string) => void;

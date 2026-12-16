@@ -9,7 +9,7 @@
 //   (flat idle `sound-bars`, no intrusive pause modal) and resumes naturally once resolved.
 import { bridge } from "./bridge.ts";
 import { store, type Tab } from "./model.ts";
-import { SpeechChunker } from "./voice-speech.ts";
+import { detectSpeechLanguage, SpeechChunker } from "./voice-speech.ts";
 
 export type VoiceModePhase = "off" | "idle" | "starting" | "listening" | "thinking" | "speaking";
 
@@ -45,6 +45,7 @@ class VoiceModeController {
 	private lastPartial = "";
 	private chunker = new SpeechChunker();
 	private activeTask?: number;
+	private replyLanguage?: string;
 	private spokenIds = new Set<string>();
 	private uttSeq = 0;
 	private speechGen = 0;
@@ -112,6 +113,7 @@ class VoiceModeController {
 		this.emptyRearms = 0;
 		this.lastPartial = "";
 		this.activeTask = undefined;
+		this.replyLanguage = undefined;
 		this.chunker.reset();
 		this.spokenIds.clear();
 		this.speechGen++;
@@ -140,6 +142,7 @@ class VoiceModeController {
 		this.spokenIds.clear();
 		this.chunker.reset();
 		this.activeTask = undefined;
+		this.replyLanguage = undefined;
 		this.tab = undefined;
 		this.phase = "off";
 		this.muted = false;
@@ -168,6 +171,7 @@ class VoiceModeController {
 		this.spokenIds.clear();
 		this.chunker.reset();
 		this.activeTask = undefined;
+		this.replyLanguage = undefined;
 		void bridge.speakStop().catch(() => {});
 		this.muted = false;
 		if (this.tab.approvals.size > 0) {
@@ -349,6 +353,7 @@ class VoiceModeController {
 		if (this.tab !== tab || this.phase === "off") return;
 		if (this.activeTask !== task) {
 			this.activeTask = task;
+			this.replyLanguage = undefined;
 			this.chunker.reset();
 		}
 		// Ensure microphone is disarmed before speaking so half-duplex STT never picks up TTS.
@@ -363,6 +368,7 @@ class VoiceModeController {
 			const remaining = this.chunker.flush();
 			this.enqueueSentences(remaining);
 			this.activeTask = undefined;
+			this.replyLanguage = undefined;
 		}
 		// If nothing was queued to speak and the turn isn't continuing into tools, re-arm listening.
 		if (this.spokenIds.size === 0 && stopReason !== "toolUse" && !tab.busy) {
@@ -401,8 +407,11 @@ class VoiceModeController {
 	private enqueueSentences(sentences: string[]): void {
 		if (!sentences.length || !this.tab || this.phase === "off") return;
 		const gen = this.speechGen;
-		const lang = store.voiceLanguage;
 		for (const sentence of sentences) {
+			if (!this.replyLanguage) {
+				this.replyLanguage = detectSpeechLanguage(sentence);
+			}
+			const lang = this.replyLanguage ?? store.voiceLanguage;
 			const id = `v${gen}-${++this.uttSeq}`;
 			this.spokenIds.add(id);
 			if (this.phase !== "speaking") {

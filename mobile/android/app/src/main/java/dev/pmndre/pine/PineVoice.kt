@@ -51,9 +51,10 @@ internal class PineVoice(
 			stopping = false
 			lastText = ""
 
+			val autoSwitch = language.isNullOrBlank()
 			val locale = resolveLocale(language)
 			activeLocale = locale
-			val intent = buildIntent(locale)
+			val intent = buildIntent(locale, autoSwitch)
 
 			val rec = try {
 				SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
@@ -69,7 +70,7 @@ internal class PineVoice(
 			onResult(null)
 
 			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-				checkSupportAndStart(mine, rec, intent, locale)
+				checkSupportAndStart(mine, rec, intent, locale, autoSwitch)
 			} else {
 				startListening(mine, rec, intent)
 			}
@@ -103,7 +104,7 @@ internal class PineVoice(
 	}
 
 	@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-	private fun checkSupportAndStart(mine: Int, rec: SpeechRecognizer, intent: Intent, locale: String) {
+	private fun checkSupportAndStart(mine: Int, rec: SpeechRecognizer, intent: Intent, locale: String, autoSwitch: Boolean) {
 		try {
 			rec.checkRecognitionSupport(intent, context.mainExecutor, object : RecognitionSupportCallback {
 				override fun onSupportResult(support: RecognitionSupport) {
@@ -112,12 +113,12 @@ internal class PineVoice(
 					val supported = support.supportedOnDeviceLanguages
 					pickLanguage(locale, installed)?.let { matched ->
 						activeLocale = matched
-						startListening(mine, rec, buildIntent(matched))
+						startListening(mine, rec, buildIntent(matched, autoSwitch))
 						return
 					}
 					pickLanguage(locale, supported)?.let { matched ->
 						activeLocale = matched
-						downloadModelAndStart(mine, rec, buildIntent(matched), matched)
+						downloadModelAndStart(mine, rec, buildIntent(matched, autoSwitch), matched)
 						return
 					}
 					// If the service reported concrete language lists and neither matches, fail clearly;
@@ -273,12 +274,15 @@ internal class PineVoice(
 		finishTimeout = null
 	}
 
-	private fun buildIntent(locale: String): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+	private fun buildIntent(locale: String, autoSwitch: Boolean): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
 		putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
 		putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
 		putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
 		putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
 		putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+		if (autoSwitch && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+			putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
+		}
 	}
 
 	companion object {

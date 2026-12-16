@@ -39,7 +39,7 @@ export const MEDIA_SOURCE = { android: ORIGINS.android.app, ios: "pine-media:" }
  * nothing in it.
  */
 export type PagePrefs = Required<Pick<Prefs, "notify" | "updates" | "keepRunning" | "questionCards" | "worktreeByDefault" | "sidebarLayout">>
-	& Pick<Prefs, "worktreeNudges" | "hoverPreviews" | "look">;
+	& Pick<Prefs, "worktreeNudges" | "hoverPreviews" | "voiceLanguage" | "look">;
 
 /** What the plugin has stored: the page's preferences, the machines and the one in use. */
 export interface StoredPrefs {

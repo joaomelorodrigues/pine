@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import NaturalLanguage
 
 /// On-device text-to-speech for iOS Voice Mode (`AVSpeechSynthesizer`).
 ///
@@ -33,7 +34,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 			uttId = "utt-\(seq)"
 		}
 		let utterance = AVSpeechUtterance(string: clean)
-		utterance.voice = Self.resolveVoice(language: language)
+		utterance.voice = Self.resolveVoice(language: language, text: clean)
 		ids[ObjectIdentifier(utterance)] = uttId
 		activateAudioSession()
 		synthesizer.speak(utterance)
@@ -55,8 +56,17 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		stop()
 	}
 
-	private static func resolveVoice(language: String?) -> AVSpeechSynthesisVoice? {
-		if let raw = language?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+	private static func resolveVoice(language: String?, text: String) -> AVSpeechSynthesisVoice? {
+		let requested = language?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let target: String?
+		if let requested, !requested.isEmpty {
+			target = requested
+		} else {
+			let recognizer = NLLanguageRecognizer()
+			recognizer.processString(text)
+			target = recognizer.dominantLanguage?.rawValue
+		}
+		if let raw = target, !raw.isEmpty {
 			if let exact = AVSpeechSynthesisVoice(language: raw) { return exact }
 			let base = raw.split(separator: "-").first.map(String.init) ?? raw
 			if let matched = AVSpeechSynthesisVoice.speechVoices().first(where: { $0.language.lowercased().hasPrefix(base.lowercased()) }) {

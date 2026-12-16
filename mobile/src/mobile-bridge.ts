@@ -307,6 +307,9 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 				const value = typeof change[key] === "boolean" ? change[key] : prefs[key];
 				if (typeof value === "boolean") next[key] = value;
 			}
+			const rawLang = "voiceLanguage" in change ? change.voiceLanguage : prefs.voiceLanguage;
+			const voiceLanguage = typeof rawLang === "string" && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(rawLang.trim()) ? rawLang.trim() : undefined;
+			if (voiceLanguage) next.voiceLanguage = voiceLanguage;
 			// The theme the page draws now, made safe as main.ts makes it; none: pmndre, nothing stored.
 			const look = "look" in change ? cleanLook(change.look) : prefs.look;
 			if (look) next.look = look;

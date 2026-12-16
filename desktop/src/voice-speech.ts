@@ -5,6 +5,56 @@
 const MIN_SENTENCE_CHARS = 18;
 const MAX_CHUNK_CHARS = 240;
 
+const LANG_STOPWORDS: ReadonlyArray<readonly [locale: string, words: ReadonlySet<string>, accents?: RegExp]> = [
+	["fr-FR", new Set(["le", "la", "les", "un", "une", "des", "du", "de", "et", "est", "sont", "je", "tu", "il", "elle", "nous", "vous", "ils", "pas", "pour", "dans", "avec", "sur", "que", "qui", "mais", "oui", "non", "très", "bien", "fait", "être", "avoir", "c'est", "j'ai", "qu'il", "d'un", "l'on", "salut", "bonjour", "merci"]), /[éèêëàâçùûôîïœæ]/i],
+	["en-US", new Set(["the", "and", "is", "are", "was", "were", "have", "has", "not", "you", "your", "that", "this", "with", "for", "from", "they", "will", "would", "can", "could", "should", "what", "when", "where", "here", "there", "it's", "don't", "i'm", "we're", "hello", "thanks"])],
+	["es-ES", new Set(["el", "la", "los", "las", "un", "una", "de", "del", "y", "es", "son", "que", "por", "para", "con", "en", "no", "sí", "pero", "como", "muy", "hola", "gracias", "está", "están", "también"]), /[ñ¿¡áéíóúü]/i],
+	["de-DE", new Set(["der", "die", "das", "ein", "eine", "und", "ist", "sind", "nicht", "ich", "du", "wir", "sie", "mit", "für", "auf", "von", "zu", "den", "dem", "aber", "auch", "noch", "hallo", "danke"]), /[äöüß]/i],
+	["it-IT", new Set(["il", "lo", "la", "gli", "le", "un", "una", "di", "del", "della", "che", "non", "per", "con", "sono", "è", "anche", "come", "molto", "ciao", "grazie", "questo", "questa"]), /[àèéìòù]/i],
+	["pt-BR", new Set(["o", "a", "os", "as", "um", "uma", "de", "do", "da", "e", "é", "são", "não", "para", "com", "em", "que", "por", "como", "muito", "olá", "obrigado", "você", "também"]), /[ãõçáéíóúâêô]/i],
+	["nl-NL", new Set(["de", "het", "een", "en", "van", "in", "op", "te", "dat", "is", "zijn", "niet", "voor", "met", "maar", "ook", "naar", "wel", "hallo", "bedankt"])],
+];
+
+/**
+ * Lightweight, synchronous, on-device language guess for a spoken assistant reply so TTS selects a
+ * matching voice even when the phone or computer UI runs in another language (e.g. English OS,
+ * French reply). Returns undefined when the text is too short or ambiguous.
+ */
+export function detectSpeechLanguage(raw: string): string | undefined {
+	const text = raw.trim();
+	if (text.length < 4) return undefined;
+	// Non-Latin scripts first (unambiguous even on short phrases).
+	if (/[\u3040-\u30ff]/.test(text)) return "ja-JP";
+	if (/[\uac00-\ud7af]/.test(text)) return "ko-KR";
+	if (/[\u4e00-\u9fff]/.test(text)) return "zh-CN";
+	if (/[\u0600-\u06ff]/.test(text)) return "ar-SA";
+	if (/[\u0590-\u05ff]/.test(text)) return "he-IL";
+	if (/[\u0370-\u03ff]/.test(text)) return "el-GR";
+	if (/[\u0400-\u04ff]/.test(text)) return /[іїєґ]/i.test(text) ? "uk-UA" : "ru-RU";
+
+	const tokens = text.toLowerCase().match(/[a-zà-öø-ÿœæ']+/g);
+	if (!tokens || tokens.length < 2) return undefined;
+
+	let bestLocale: string | undefined;
+	let bestScore = 0;
+	let runnerUp = 0;
+	for (const [locale, words, accents] of LANG_STOPWORDS) {
+		let score = 0;
+		for (const tok of tokens) {
+			if (words.has(tok)) score += 2;
+		}
+		if (accents && accents.test(text)) score += 1.5;
+		if (score > bestScore) {
+			runnerUp = bestScore;
+			bestScore = score;
+			bestLocale = locale;
+		} else if (score > runnerUp) {
+			runnerUp = score;
+		}
+	}
+	return bestScore >= 2 && bestScore > runnerUp ? bestLocale : undefined;
+}
+
 /** Clean a fragment of markdown prose into plain speakable text for an on-device TTS engine. */
 export function stripForSpeech(raw: string): string {
 	const trimmed = raw.trim();
