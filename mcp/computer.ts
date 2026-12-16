@@ -573,10 +573,20 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 		glowUntil = Math.max(glowUntil, t + ms);
 		return ask("glow", { ...target, ms, ...(fresh ? { text: GLOW_NOTICE_TEXT, noticeMs: GLOW_NOTICE_MS } : {}) }).catch(() => {});
 	};
-	/** That a point on the screen is in the app that was named, and what is there. */
-	const landsIn = async (a: AppInfo, at: { x: number; y: number }) => {
-		const there = await ask("at", at);
-		if (there.pid !== undefined ? there.pid === a.pid : there.wpid === a.pid) return there.pid === a.pid ? (there as { role?: string; subrole?: string; title?: string }) : {};
+	/** That a point on the screen is in the app that was named, and what is there. If Pine's own floating window sits over the point, ask it to dodge once and re-check. */
+	const landsIn = async (a: AppInfo, at: { x: number; y: number }, allPoints?: Array<{ x: number; y: number }>) => {
+		let there = await ask("at", at);
+		const matches = () => (there.pid !== undefined ? there.pid === a.pid : there.wpid === a.pid);
+		if (!matches()) {
+			const host = await hostApp().catch(() => undefined);
+			const isPine = PINE_APP.test(String(there.bundle ?? "")) || PINE_APP.test(String(there.wbundle ?? "")) || (host?.pid !== undefined && (there.pid === host.pid || there.wpid === host.pid) && /^pine$/i.test(String(host.name ?? "")));
+			if (isPine) {
+				await ask("dodge", { points: allPoints?.length ? allPoints : [at] }).catch(() => {});
+				await delay(120, undefined, { signal: active });
+				there = await ask("at", at);
+			}
+		}
+		if (matches()) return there.pid === a.pid ? (there as { role?: string; subrole?: string; title?: string }) : {};
 		const other = there.name ?? there.wname;
 		throw new Error(
 			other
@@ -614,7 +624,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 		const screen = (p: Point) => shown ? toScreen(shown, p.x, p.y) : p;
 		const points = plan.points.map(screen);
 		let there: { role?: string; subrole?: string; title?: string } = {};
-		for (const at of points) there = await landsIn(a, at);
+		for (const at of points) there = await landsIn(a, at, points);
 		const events = plan.events.map((e) => {
 			if (e.type === "touch") return { ...e, contacts: e.contacts.map((c) => ({ ...c, ...screen(c) })) };
 			return "x" in e ? { ...e, ...screen(e) } : e;

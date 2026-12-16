@@ -185,7 +185,7 @@ You can hold a key, pause or capture a picture while touching the screen. Lift a
 
 References must belong to the named app and pointer coordinates must land in its windows. Pine checks focus during input. Windows and X11 route input globally, and macOS routes pointer and trackpad events through the window server. Focus can still change between a check and the next event.
 
-When Pine takes over the mouse or keyboard, a green border lights up around the display and a brief notice says "Pine is using your computer". The border lets clicks through and fades after about 5.5 seconds of inactivity. Direct accessibility edits don't trigger it.
+When Pine takes over the mouse or keyboard, a green border lights up around the display and a brief notice says "Pine is using your computer". On macOS, a small tag follows the cursor to show live actions ("Clicking", "Dragging", "Typing" with a short preview, and keycaps like ⌘ S for shortcuts). The border and tag let clicks through, stay out of Pine's own screenshots while remaining visible in screen recordings, and fade after input pauses. Direct accessibility edits don't trigger them. In the Pine desktop app on macOS and Windows, the window shrinks into a floating compact panel with a "Pine is using your computer" bar and Stop button. On macOS it stays visible in screen recordings while ScreenCaptureKit excludes it from agent snapshots, dodges to another corner if a pointer action targets underneath it, and restores when the turn ends.
 
 Pine won't click, type or pick menu commands in the app that hosts it or in the Pine app itself. You can still inspect those windows. Approving another terminal or Finder grants access to everything you can do there.
 

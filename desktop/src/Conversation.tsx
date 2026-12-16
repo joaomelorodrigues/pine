@@ -28,6 +28,7 @@ import { AnsweredQuestions, AskedInFull, AskedLines, ComposerCardSlot, QuestionC
 import { parseQuestionAnswer } from "./questions.ts";
 import { WorktreeNudgeBar } from "@/components/worktree-nudge";
 import { PushPrimerBar } from "@/components/push-primer";
+import { ComputerUseBar } from "@/components/computer-use-bar";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -2443,6 +2444,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					)}
 				</ScrollContent>
 			</ScrollArea>
+			{chat ? <ComputerUseBar tab={tab} /> : null}
 		</div>
 	);
 }

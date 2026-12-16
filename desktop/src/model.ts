@@ -489,6 +489,16 @@ function queuedTask(p: Partial<QueuedTask>, ts: number): QueuedTask {
 	};
 }
 
+/** Tools of the bundled app-control ("computer") server that inspect or operate an app/screen (excluding passive `apps` listing). */
+const COMPUTER_USE_TOOL = /(^|__|_)app_(open|snapshot|screenshot|press|set_text|menu|move|click|drag|scroll|type|key|input)$/;
+
+/** Active computer-use state while a tab's turn is driving an app on the owner's computer. */
+export interface ComputerUseState {
+	app?: string;
+	tool: string;
+	since: number;
+}
+
 /** One tab: a conversation, the work of one task, or the event log. */
 export class Tab extends Model {
 	id = uid();
@@ -522,6 +532,8 @@ export class Tab extends Model {
 
 	roots = new Set<number>();
 	running = new Set<number>();
+	/** Present while this tab's active turn is operating or capturing an app on the owner's computer. */
+	computerUse?: ComputerUseState;
 	/** Tasks of this tab waiting in a daemon limiter queue for a free model slot, by task id. */
 	queued = new Map<number, QueuedTask>();
 	awaiting: string[] = [];
@@ -1206,6 +1218,44 @@ export class Store extends Model {
 	voiceLanguage?: string;
 	/** Desktop-only: unique identifier of this window. */
 	windowId?: string;
+	/** Desktop-only: true while this window is in compact floating computer-use mode. */
+	computerFloating = false;
+	/** Tab keys where the owner manually restored the full window during the current computer-use turn. */
+	private computerFloatDismissed = new Set<string>();
+	/** Any open chat tab in this window currently running a computer-use turn (preferring the active tab). */
+	get computerUseTab(): Tab | undefined {
+		if (this.active?.kind === "chat" && this.active.busy && this.active.computerUse) return this.active;
+		return this.tabs.find((t) => t.kind === "chat" && t.busy && t.computerUse);
+	}
+	/** Keeps Electron's compact floating window state in sync with active local computer-use turns. */
+	syncComputerFloat(): void {
+		if (typeof bridge.computerFloat !== "function") return;
+		const want = !this.remote && this.tabs.some((t) => t.kind === "chat" && t.busy && t.computerUse && !this.computerFloatDismissed.has(t.key));
+		if (want === this.computerFloating) return;
+		void bridge.computerFloat(want).then((on) => {
+			if (this.computerFloating !== on) {
+				this.computerFloating = on;
+				this.touch();
+			}
+		}).catch(() => {});
+	}
+	/** Lets the owner manually expand or re-float the window without stopping the running computer-use turn. */
+	toggleComputerFloat(): void {
+		if (typeof bridge.computerFloat !== "function" || this.remote) return;
+		if (this.computerFloating) {
+			for (const t of this.tabs) if (t.kind === "chat" && t.computerUse) this.computerFloatDismissed.add(t.key);
+			void bridge.computerFloat(false).then((on) => {
+				this.computerFloating = on;
+				this.touch();
+			}).catch(() => {});
+		} else {
+			this.computerFloatDismissed.clear();
+			void bridge.computerFloat(true).then((on) => {
+				this.computerFloating = on;
+				this.touch();
+			}).catch(() => {});
+		}
+	}
 	/** Desktop-only: a tab of another window on this machine's pine is being dragged, and this window's tab row may take it. */
 	tabDragIn = false;
 	/** Desktop-only: remote hosts currently displayed in any open window. */
@@ -1601,6 +1651,13 @@ export class Store extends Model {
 			this.touch();
 		});
 		bridge.onTabGone?.((key: string) => this.tabGone(String(key)));
+		bridge.onComputerFloat?.((active: boolean) => {
+			const next = active === true;
+			if (this.computerFloating !== next) {
+				this.computerFloating = next;
+				this.touch();
+			}
+		});
 		bridge.onPrefs?.((next: Prefs) => {
 			this.prefs = next;
 			this.home = next.home ?? this.envHome;
@@ -2466,6 +2523,8 @@ export class Store extends Model {
 		this.machinesChosen = undefined;
 		this.agents = [];
 		this.tabs = [];
+		this.computerFloatDismissed.clear();
+		this.syncComputerFloat();
 		this.recentTabs = [];
 		this.navHistory.clear();
 		this.active = undefined;
@@ -7655,6 +7714,10 @@ export class Store extends Model {
 			if (this.loadingWorkspace) this.settingsAgent = undefined;
 		}
 		for (const tab of tabs) {
+			if (tab.computerUse) {
+				tab.computerUse = undefined;
+				this.computerFloatDismissed.delete(tab.key);
+			}
 			if (tab.kind !== "chat") continue;
 			if (!detach) {
 				if (tab.draftSetup) {
@@ -7674,6 +7737,7 @@ export class Store extends Model {
 			}
 		}
 		this.restoreAfterClose(holder, wasActive, front);
+		this.syncComputerFloat();
 		// What a closed tab was asked stays open in the daemon: it goes to the tab it would have gone to had this one not been there.
 		// A tab that went to another window takes it along: that window shows it.
 		for (const tab of tabs) {
@@ -12220,6 +12284,12 @@ export class Store extends Model {
 						if (typeof p.asked?.question === "string") this.noteAsked(tab, p.task, p.asked);
 						break;
 					}
+					if (!replay && depth === 0 && tab.kind === "chat" && COMPUTER_USE_TOOL.test(String(p.tool))) {
+						const app = p.subject ? oneLine(String(p.subject)).slice(0, 60) : tab.computerUse?.app;
+						tab.computerUse = { app, tool: String(p.tool), since: tab.computerUse?.since ?? Date.now() };
+						this.dirty.add(this);
+						this.syncComputerFloat();
+					}
 					tab.toolCalls++;
 					if (depth === 0) this.foldWords(tab, p.task, at);
 					const part: Extract<Part, { p: "tool" }> = { p: "tool", key, tool: p.tool, subject: p.subject ? short(oneLine(String(p.subject)), 200) : undefined, status: "run", depth };
@@ -12295,6 +12365,11 @@ export class Store extends Model {
 				// One that ended without starting (taken back, stopped while it waited) waits no more.
 				this.unwaitTask(tab, Number(p.task));
 				tab.running.delete(p.task);
+				if (!tab.busy && tab.computerUse) {
+					tab.computerUse = undefined;
+					this.computerFloatDismissed.delete(tab.key);
+					this.syncComputerFloat();
+				}
 				// A step "in work" is at work only while the conversation is: stopped, it stands still.
 				if (!tab.busy && tab.steps) tab.steps.v++;
 				tab.thinking = false;

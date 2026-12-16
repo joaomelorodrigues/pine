@@ -1,7 +1,7 @@
 // The app's main process. It owns three things the page must not: the daemon's token, the
 // operating system (windows, menus, dialogs, notifications), and the child that is the daemon
 // when this app had to start one. The page gets a narrow bridge (preload.ts) and nothing else.
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, ShareMenu, shell, Tray } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, ShareMenu, shell, systemPreferences, Tray } from "electron";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -33,6 +33,7 @@ import { makeUpdater } from "./updater.ts";
 import { ahead, DOWNLOADS, LATEST, lookForUpdate, type Update } from "./updates.ts";
 import { cleanLook, type Look } from "../src/theme.ts";
 import { applyLiveAppearance, cleanAppearance, defaultAppearance, isTranslucentMaterial, windowInitAppearance, type WindowAppearance } from "./window-appearance.ts";
+import { compactFloatBounds, pickDodgeCorner, supportsComputerFloat, type FloatCorner, type FloatPoint } from "./computer-float.ts";
 import { cascadeBounds, chromeOf, cleanBounds, cleanChromeLayout, cleanEnvSidebars, cleanNewWindowOptions, cleanTabDrag, cleanTabDragEnd, cleanWindowLayout, cleanWindows, fitBounds, insideRect, MAX_WINDOWS, sidebarOf, tearOffBounds, withEnvSidebar, type ChromeLayout, type EnvSidebar, type TabDrag, type NewWindowOptions, type WindowBounds, type WindowDraft, type WindowLayout, type WindowSnapshot, type WindowTabRef } from "./window-layout.ts";
 
 // `pine` in a terminal, from an AppImage (command.ts): the link in the PATH leads to the AppImage
@@ -297,6 +298,13 @@ interface ManagedWindow {
 	transparent: boolean;
 	badgeCount: number;
 	tabKeys: Set<string>;
+	/** Active floating compact mode while this computer's agent drives the desktop; holds pre-float geometry to restore. */
+	computerFloat?: {
+		savedBounds?: WindowBounds;
+		wasMaximized: boolean;
+		wasAlwaysOnTop: boolean;
+		corner: FloatCorner;
+	};
 }
 
 /** All open windows keyed by internal windowId ("w1", "w2", ...). */
@@ -381,7 +389,7 @@ function scheduleSaveWindows(): void {
 
 /** Captures a window's normal rectangle plus maximized/fullScreen flags without overwriting its unmaximized size. */
 function captureBounds(w: ManagedWindow): void {
-	if (w.win.isDestroyed() || w.win.isMinimized()) return;
+	if (w.win.isDestroyed() || w.win.isMinimized() || w.computerFloat) return;
 	const fullScreen = w.win.isFullScreen();
 	const maximized = !fullScreen && w.win.isMaximized();
 	const rect = fullScreen || maximized ? w.win.getNormalBounds() : w.win.getBounds();
@@ -733,10 +741,75 @@ async function letGo(s: Service | undefined): Promise<void> {
 	if (isRemoteService(s) || (s?.started && !prefs.keepRunning)) await s?.stop();
 }
 
+/** Enters or exits compact floating computer-use mode for a local window, excluding it from OS screenshots while floating. */
+function setComputerFloat(w: ManagedWindow, active: boolean): boolean {
+	if (w.win.isDestroyed()) return false;
+	if (active) {
+		if (w.computerFloat) return true;
+		if (HEADLESS || !supportsComputerFloat(process.platform) || !isLocalEnv(w.host) || w.win.isFullScreen()) return false;
+		captureBounds(w);
+		const saved = {
+			savedBounds: w.bounds ? { ...w.bounds } : undefined,
+			wasMaximized: w.win.isMaximized(),
+			wasAlwaysOnTop: w.win.isAlwaysOnTop(),
+			corner: "top-right" as FloatCorner,
+		};
+		// Set before resizing so move/resize listeners do not overwrite the owner's persisted bounds.
+		w.computerFloat = saved;
+		if (saved.wasMaximized) w.win.unmaximize();
+		const display = screen.getDisplayMatching(w.win.getBounds());
+		const next = compactFloatBounds(display.workArea, saved.corner);
+		// On macOS, ScreenCaptureKit excludes floating Pine windows per-capture so screen recordings still show Pine.
+		// On Windows, there is no per-caller window exclusion API, so use WDA_EXCLUDEFROMCAPTURE while floating.
+		if (!isMac) w.win.setContentProtection(true);
+		w.win.setBounds(next, isMac);
+		w.win.setAlwaysOnTop(true, "floating");
+		if (isMac) w.win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+		sendTo(w, "pine:computer-float", true);
+		return true;
+	}
+	const saved = w.computerFloat;
+	if (!saved) return false;
+	w.computerFloat = undefined;
+	w.win.setAlwaysOnTop(saved.wasAlwaysOnTop);
+	if (isMac) w.win.setVisibleOnAllWorkspaces(false);
+	if (!isMac) w.win.setContentProtection(false);
+	if (saved.savedBounds) {
+		const displays = screen.getAllDisplays().map((d) => d.workArea);
+		const primary = screen.getPrimaryDisplay()?.workArea;
+		const workAreas = primary ? [primary, ...displays.filter((wa) => wa !== primary)] : displays;
+		const fit = fitBounds(saved.savedBounds, workAreas);
+		if (fit.x !== undefined && fit.y !== undefined) {
+			w.win.setBounds({ x: fit.x, y: fit.y, width: fit.width, height: fit.height }, isMac);
+		} else {
+			w.win.setSize(fit.width, fit.height, isMac);
+		}
+	}
+	if (saved.wasMaximized) w.win.maximize();
+	sendTo(w, "pine:computer-float", false);
+	return false;
+}
+
+/** Moves any floating compact window out of the way when the computer helper targets a point underneath it. */
+function dodgeComputerFloat(points: readonly FloatPoint[]): void {
+	if (!points.length) return;
+	for (const w of windows.values()) {
+		if (!w.computerFloat || w.win.isDestroyed()) continue;
+		const current = w.win.getBounds();
+		const display = screen.getDisplayMatching(current);
+		const nextCorner = pickDodgeCorner(current, display.workArea, points, w.computerFloat.corner);
+		if (!nextCorner) continue;
+		w.computerFloat.corner = nextCorner;
+		// Instant reposition (no animation) so the helper's hit-test re-check sees the target unobstructed immediately.
+		w.win.setBounds(compactFloatBounds(display.workArea, nextCorner), false);
+	}
+}
+
 /** Changes which environment a single window views without affecting any other open window. */
 async function useInWindow(w: ManagedWindow, host: string | undefined): Promise<void> {
 	if (!isKnownHost(host)) throw new Error("That environment is not in the list. Add it in Settings > Environments.");
 	if (host === w.host && w.service) return;
+	if (!isLocalEnv(host) && w.computerFloat) setComputerFloat(w, false);
 	const prevHost = w.host;
 	const wasPrimary = !w.host;
 	const wasLocal = isLocalEnv(w.host);
@@ -1270,7 +1343,7 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 	// Chromium keeps a page's zoom when it is loaded again: the controls fit the bar at that zoom.
 	if (!isMac) win.webContents.on("did-finish-load", () => refreshWindowBackground(w));
 	const keep = () => {
-		if (win.isDestroyed() || win.isMinimized()) return;
+		if (win.isDestroyed() || win.isMinimized() || w.computerFloat) return;
 		captureBounds(w);
 		if (!quitting) {
 			prefs.windows = snapshotOpenWindows();
@@ -1281,7 +1354,16 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 	win.on("move", keep);
 	win.on("maximize", keep);
 	win.on("unmaximize", keep);
-	win.on("enter-full-screen", keep);
+	win.on("enter-full-screen", () => {
+		if (w.computerFloat) {
+			w.computerFloat = undefined;
+			w.win.setAlwaysOnTop(false);
+			if (isMac) w.win.setVisibleOnAllWorkspaces(false);
+			if (!isMac) w.win.setContentProtection(false);
+			sendTo(w, "pine:computer-float", false);
+		}
+		keep();
+	});
 	win.on("leave-full-screen", keep);
 	// Mouse side buttons (Windows/Linux) and macOS three-finger swipe navigate conversation history.
 	win.on("app-command", (_e, cmd) => {
@@ -2001,6 +2083,7 @@ function wire(): void {
 	handle("pine:close-window", (w) => {
 		if (!w.win.isDestroyed()) w.win.close();
 	});
+	handle("pine:computer-float", (w, active: unknown) => setComputerFloat(w, active === true));
 	handle("pine:window-layout", async (w, raw: unknown) => {
 		const layout = cleanWindowLayout(raw);
 		if (!layout) return;
@@ -2629,9 +2712,33 @@ else {
 		const dir = isMac ? undefined : folderIn(process.argv);
 		if (dir) openFolder(dir);
 		void firstCommand();
+		let dodgeSubId: number | undefined;
+		if (isMac) {
+			dodgeSubId = systemPreferences.subscribeNotification("com.pmndre.pine.computer.dodge", (_event, userInfo) => {
+				try {
+					const raw = typeof userInfo?.points === "string" ? JSON.parse(userInfo.points) : undefined;
+					if (!Array.isArray(raw)) return;
+					const pts: FloatPoint[] = [];
+					for (const item of raw) {
+						if (item && typeof item.x === "number" && typeof item.y === "number" && Number.isFinite(item.x) && Number.isFinite(item.y)) {
+							pts.push({ x: item.x, y: item.y });
+						}
+					}
+					if (pts.length) dodgeComputerFloat(pts);
+				} catch {
+					// malformed dodge payload: ignore
+				}
+			});
+		}
 		app.on("activate", () => {
 			if (windows.size === 0) reopenSavedWindows();
 			else show();
+		});
+		app.on("will-quit", () => {
+			if (isMac && dodgeSubId !== undefined) {
+				systemPreferences.unsubscribeNotification(dodgeSubId);
+				dodgeSubId = undefined;
+			}
 		});
 	});
 	app.on("window-all-closed", () => {

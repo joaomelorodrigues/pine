@@ -20,6 +20,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import QuartzCore
+import ScreenCaptureKit
 
 struct Fail: Error {
 	let code: String
@@ -430,6 +431,16 @@ final class Playback {
 		if key.hasPrefix("numpad") { e.flags.insert(.maskNumericPad) }
 		e.postToPid(pid)
 		if needsShift && !down { try shiftTransition(false, after) }
+		if down {
+			let mods = modifierGlyphs(from: held)
+			if modifiers[key] != nil {
+				if !mods.isEmpty && held.allSatisfy({ modifiers[$0] != nil }) {
+					cursorBadge.show(label: "Holding", keys: mods, at: last)
+				}
+			} else {
+				cursorBadge.show(label: "Pressing", keys: mods + [macKeyGlyph(key)], at: last)
+			}
+		}
 	}
 
 	func shiftTransition(_ down: Bool, _ state: CGEventFlags) throws {
@@ -443,7 +454,10 @@ final class Playback {
 		// Blender takes only the first Unicode scalar of each event. Even one Swift
 		// Character can contain several, e.g. an accent or a joined emoji. Keep each
 		// scalar's UTF-16 pair together and treat a Windows line break as one Return.
-		for (index, ch) in text.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars.enumerated() {
+		let scalars = Array(text.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars)
+		var typed = ""
+		var lastBadgeAt: TimeInterval = 0
+		for (index, ch) in scalars.enumerated() {
 			if index > 0 { try delay(10 + delayMs) }
 			try check()
 			let s = String(ch)
@@ -455,6 +469,13 @@ final class Playback {
 				e.flags = layout[s]?.1 == true ? .maskShift : []
 				if special == nil { units.withUnsafeBufferPointer { e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) } }
 				e.postToPid(pid)
+			}
+			typed += ch == "\n" || ch == "\r" ? "↩" : ch == "\t" ? "⇥" : s
+			let now = ProcessInfo.processInfo.systemUptime
+			if index == 0 || index == scalars.count - 1 || now - lastBadgeAt >= 0.04 {
+				lastBadgeAt = now
+				let preview = typed.count > 18 ? "…" + String(typed.suffix(17)) : typed
+				cursorBadge.show(label: "Typing", detail: preview, at: last)
 			}
 		}
 	}
@@ -478,6 +499,19 @@ final class Playback {
 		}
 		e.post(tap: .cghidEventTap)
 		last = at
+		let mods = modifierGlyphs(from: held)
+		switch type {
+		case .mouseMoved:
+			cursorBadge.show(label: "Moving", keys: mods, at: at, lingerMs: 900)
+		case .leftMouseDragged:
+			cursorBadge.show(label: "Dragging", keys: mods, at: at)
+		case .rightMouseDragged:
+			cursorBadge.show(label: "Right-dragging", keys: mods, at: at)
+		case .otherMouseDragged:
+			cursorBadge.show(label: button == .center ? "Middle-dragging" : "Dragging", keys: mods, at: at)
+		default:
+			break
+		}
 	}
 
 	func button(_ b: CGMouseButton, _ down: Bool, _ p: CGPoint, _ count: Int, pen: [String: Double]? = nil) throws {
@@ -488,8 +522,19 @@ final class Playback {
 		default: type = down ? .otherMouseDown : .otherMouseUp
 		}
 		try mouse(type, p, b, count: count, pen: pen)
-		if down { pressed.append(b); counts[b] = count }
-		else { pressed.removeAll { $0 == b }; counts[b] = nil }
+		if down {
+			pressed.append(b); counts[b] = count
+			let label: String
+			switch b {
+			case .right: label = "Right-clicking"
+			case .center: label = "Middle-clicking"
+			case .left: label = count >= 3 ? "Triple-clicking" : count == 2 ? "Double-clicking" : "Clicking"
+			default: label = "Clicking"
+			}
+			cursorBadge.show(label: label, keys: modifierGlyphs(from: held), at: p)
+		} else {
+			pressed.removeAll { $0 == b }; counts[b] = nil
+		}
 	}
 
 	// AppKit routes trackpad gestures to the view under the system pointer, not just the
@@ -535,7 +580,22 @@ final class Playback {
 			try checkCursor(p, starting: phase == .began || phase == .none, finishing: phase == .cancelled)
 			e.post(tap: .cghidEventTap)
 		}
-		if expected == .smartMagnify { return try post(.none) }
+		if expected == .smartMagnify {
+			cursorBadge.show(label: "Zooming", keys: modifierGlyphs(from: held), at: p)
+			return try post(.none)
+		}
+		let gLabel: String
+		let gDetail: String?
+		switch kind {
+		case "pinch": gLabel = "Zooming"; gDetail = nil
+		case "rotate": gLabel = "Rotating"; gDetail = nil
+		case "swipe":
+			gLabel = "Swiping"
+			let arrows: [String: String] = ["up": "↑", "down": "↓", "left": "←", "right": "→"]
+			gDetail = arrows[step["direction"] as? String ?? ""]
+		default: gLabel = "Gesture"; gDetail = nil
+		}
+		cursorBadge.show(label: gLabel, keys: modifierGlyphs(from: held), detail: gDetail, at: p)
 		try post(.began)
 		do {
 			if expected != .swipe {
@@ -559,6 +619,8 @@ final class Playback {
 		let pixels = pan || unit == "pixel"
 		let step: Int32 = pixels ? 12 : unit == "tick" ? 1 : 3
 		var dx = Int32(event["dx"] as? Int ?? 0), dy = Int32(event["dy"] as? Int ?? 0)
+		let arrow: String? = dy > 0 ? "↑" : dy < 0 ? "↓" : dx > 0 ? "←" : dx < 0 ? "→" : nil
+		cursorBadge.show(label: pan ? "Panning" : "Scrolling", keys: modifierGlyphs(from: held), detail: arrow, at: p)
 		var scrolling = false
 		func turn(_ x: Int32, _ y: Int32, _ phase: CGScrollPhase) throws {
 			try checkCursor(p, starting: phase == .began, finishing: phase == .cancelled)
@@ -695,6 +757,7 @@ func withAttached(pid: pid_t, window f: CGRect, own: [CGRect]) -> (area: CGRect,
 	var above: [CGRect] = []
 	// The list goes from the front to the back: what comes after the window is behind it.
 	for w in list {
+		if let num = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, screenGlow.owns(windowNumber: num) || cursorBadge.owns(windowNumber: num) { continue }
 		guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid else { continue }
 		guard let b = w[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: b) else { continue }
 		let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
@@ -741,7 +804,7 @@ func pixels(_ file: URL) -> (Double, Double)? {
 func windowOwner(at p: CGPoint) -> pid_t? {
 	guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
 	for w in list {
-		if let num = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, screenGlow.owns(windowNumber: num) { continue }
+		if let num = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, screenGlow.owns(windowNumber: num) || cursorBadge.owns(windowNumber: num) { continue }
 		let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
 		guard layer >= 0, ((w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0 else { continue }
 		guard let b = w[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: b), rect.contains(p) else { continue }
@@ -761,8 +824,8 @@ func displays() -> [[String: Any]] {
 }
 
 /** Crop in original pixels, before scaling. Return the actual pixel-aligned region to the server. */
-func shrink(_ from: URL, to: URL, edge: Double, area: Double, keep: [CGRect], crop: [String: Any]?, sample: Bool) throws -> (Int, Int, [String: Double]?) {
-	guard let src = CGImageSourceCreateWithURL(from as CFURL, nil), var image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw Fail(code: "failed", message: "the picture could not be read") }
+func shrinkImage(_ srcImage: CGImage, to: URL, edge: Double, area: Double, keep: [CGRect], crop: [String: Any]?, sample: Bool) throws -> (Int, Int, [String: Double]?) {
+	var image = srcImage
 	var keep = keep
 	var region: [String: Double]?
 	if let c = crop {
@@ -802,6 +865,112 @@ func shrink(_ from: URL, to: URL, edge: Double, area: Double, keep: [CGRect], cr
 	CGImageDestinationAddImage(dest, small, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
 	guard CGImageDestinationFinalize(dest) else { throw Fail(code: "failed", message: "the picture could not be written") }
 	return (w, h, region)
+}
+
+func shrink(_ from: URL, to: URL, edge: Double, area: Double, keep: [CGRect], crop: [String: Any]?, sample: Bool) throws -> (Int, Int, [String: Double]?) {
+	guard let src = CGImageSourceCreateWithURL(from as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw Fail(code: "failed", message: "the picture could not be read") }
+	return try shrinkImage(image, to: to, edge: edge, area: area, keep: keep, crop: crop, sample: sample)
+}
+
+/** Whether a bundle identifier belongs to the Pine desktop app (packaged or dev copy). */
+func isPineDesktop(bundle: String?) -> Bool {
+	guard let b = bundle else { return false }
+	return b == "dev.pine.desktop" || b.hasPrefix("dev.pine.desktop.")
+}
+
+func backingScale(displayID: CGDirectDisplayID) -> CGFloat {
+	let key = NSDeviceDescriptionKey("NSScreenNumber")
+	for s in NSScreen.screens {
+		if let num = s.deviceDescription[key] as? NSNumber, num.uint32Value == displayID {
+			return max(1.0, s.backingScaleFactor)
+		}
+	}
+	return max(1.0, NSScreen.main?.backingScaleFactor ?? 2.0)
+}
+
+func backingScale(for rect: CGRect) -> CGFloat {
+	let screens = NSScreen.screens
+	guard !screens.isEmpty else { return 2.0 }
+	let mainH = screens[0].frame.height
+	let pt = NSPoint(x: rect.midX, y: mainH - rect.midY)
+	if let s = screens.first(where: { $0.frame.contains(pt) }) { return max(1.0, s.backingScaleFactor) }
+	return max(1.0, NSScreen.main?.backingScaleFactor ?? 2.0)
+}
+
+/**
+ * Flicker-free capture via ScreenCaptureKit (macOS 14+): excludes Pine's own overlays (border glow,
+ * notice pill, cursor badge) and any floating Pine desktop window (`windowLayer > 0`) from agent
+ * screenshots while leaving them visible to external screen recorders (QuickTime, OBS, Cmd+Shift+5).
+ */
+@available(macOS 14.0, *)
+func captureScreenCaptureKit(windowId: Int?, expectedWindow: CGRect?, area: CGRect, targetPid: pid_t?) -> (image: CGImage?, wrongWindowSize: Bool) {
+	var shareDone = false
+	var shareContent: SCShareableContent?
+	SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, _ in
+		shareContent = content
+		shareDone = true
+	}
+	let shareDeadline = Date().addingTimeInterval(4.0)
+	while !shareDone && Date() < shareDeadline {
+		RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.005))
+	}
+	guard let content = shareContent else { return (nil, false) }
+
+	func grab(filter: SCContentFilter, cfg: SCStreamConfiguration) -> CGImage? {
+		var done = false
+		var out: CGImage?
+		SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) { cg, _ in
+			out = cg
+			done = true
+		}
+		let deadline = Date().addingTimeInterval(5.0)
+		while !done && Date() < deadline {
+			RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.005))
+		}
+		return out
+	}
+
+	if let wid = windowId, let expected = expectedWindow {
+		guard let scWin = content.windows.first(where: { $0.windowID == CGWindowID(wid) }) else { return (nil, false) }
+		let filter = SCContentFilter(desktopIndependentWindow: scWin)
+		let scale = backingScale(for: scWin.frame)
+		let cfg = SCStreamConfiguration()
+		cfg.width = max(1, Int((scWin.frame.width * scale).rounded()))
+		cfg.height = max(1, Int((scWin.frame.height * scale).rounded()))
+		cfg.showsCursor = false
+		cfg.scalesToFit = false
+		cfg.ignoreShadowsSingleWindow = true
+		guard let cg = grab(filter: filter, cfg: cfg) else { return (nil, false) }
+		let W = Double(cg.width), H = Double(cg.height)
+		let k = (W / expected.width).rounded()
+		if k < 1 || abs(W - expected.width * k) > 2 * k || abs(H - expected.height * k) > 2 * k {
+			return (nil, true)
+		}
+		return (cg, false)
+	}
+
+	// Screen region / attached menu / full display capture: only when contained on a single display.
+	guard let disp = content.displays.first(where: { $0.frame.insetBy(dx: -2, dy: -2).contains(area) }) else {
+		return (nil, false)
+	}
+	let excluded = content.windows.filter { w in
+		let wid = Int(w.windowID)
+		if screenGlow.owns(windowNumber: wid) || cursorBadge.owns(windowNumber: wid) { return true }
+		if isPineDesktop(bundle: w.owningApplication?.bundleIdentifier), w.windowLayer > 0 {
+			if let tp = targetPid, w.owningApplication?.processID == tp { return false }
+			return true
+		}
+		return false
+	}
+	let filter = SCContentFilter(display: disp, excludingWindows: excluded)
+	let scale = backingScale(displayID: disp.displayID)
+	let cfg = SCStreamConfiguration()
+	cfg.sourceRect = CGRect(x: area.minX - disp.frame.minX, y: area.minY - disp.frame.minY, width: area.width, height: area.height)
+	cfg.width = max(1, Int((area.width * scale).rounded()))
+	cfg.height = max(1, Int((area.height * scale).rounded()))
+	cfg.showsCursor = false
+	cfg.scalesToFit = false
+	return (grab(filter: filter, cfg: cfg), false)
 }
 
 // ---- full-display steering glow ------------------------------------------------------------------
@@ -924,6 +1093,10 @@ final class ScreenGlow {
 		return window != nil && window!.windowNumber == windowNumber
 	}
 
+	func setSharingType(_ type: NSWindow.SharingType) {
+		window?.sharingType = type
+	}
+
 	private func pickScreen(pid: pid_t?, x: Double?, y: Double?) -> NSScreen? {
 		let screens = NSScreen.screens
 		guard !screens.isEmpty else { return nil }
@@ -1023,7 +1196,7 @@ final class ScreenGlow {
 			win.ignoresMouseEvents = true
 			win.level = .screenSaver
 			win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-			win.sharingType = .none
+			win.sharingType = .readOnly
 			win.isReleasedWhenClosed = false
 			win.setAccessibilityElement(false)
 			win.alphaValue = 0
@@ -1078,6 +1251,7 @@ final class ScreenGlow {
 	func hide(immediate: Bool) {
 		timer?.invalidate()
 		timer = nil
+		cursorBadge.hide(immediate: immediate)
 		guard let win = window else { return }
 		generation += 1
 		let gen = generation
@@ -1101,6 +1275,313 @@ final class ScreenGlow {
 }
 
 let screenGlow = ScreenGlow()
+
+// ---- cursor-attached action & keycap badge (KeyCastr-style) -------------------------------------
+
+/** Standard macOS glyph order for held modifier keys (⌃ ⌥ ⇧ ⌘ fn). */
+func modifierGlyphs(from held: [String]) -> [String] {
+	var out: [String] = []
+	let has = { (a: String, b: String) -> Bool in held.contains(a) || held.contains(b) }
+	if has("ctrl", "rightctrl") { out.append("⌃") }
+	if has("alt", "rightalt") { out.append("⌥") }
+	if has("shift", "rightshift") { out.append("⇧") }
+	if has("cmd", "rightcmd") { out.append("⌘") }
+	if held.contains("fn") { out.append("fn") }
+	return out
+}
+
+/** Human-readable macOS keycap glyph for a key name. */
+func macKeyGlyph(_ key: String) -> String {
+	switch key {
+	case "cmd", "rightcmd": return "⌘"
+	case "shift", "rightshift": return "⇧"
+	case "alt", "rightalt": return "⌥"
+	case "ctrl", "rightctrl": return "⌃"
+	case "fn": return "fn"
+	case "return", "numpadenter": return "↩"
+	case "tab": return "⇥"
+	case "space": return "Space"
+	case "delete": return "⌫"
+	case "forwarddelete": return "⌦"
+	case "escape": return "⎋"
+	case "left": return "←"
+	case "right": return "→"
+	case "up": return "↑"
+	case "down": return "↓"
+	case "home": return "↖"
+	case "end": return "↘"
+	case "pageup": return "⇞"
+	case "pagedown": return "⇟"
+	case "capslock": return "⇪"
+	case "insert": return "Ins"
+	case "numpadadd": return "Num +"
+	case "numpadsubtract": return "Num −"
+	case "numpadmultiply": return "Num ×"
+	case "numpaddivide": return "Num ÷"
+	case "numpaddecimal": return "Num ."
+	case "numpadequal": return "Num ="
+	case "numpadclear": return "Clear"
+	default:
+		if key.hasPrefix("numpad") { return "Num " + key.dropFirst(6) }
+		if key.count == 1 { return key.uppercased() }
+		if key.hasPrefix("f"), Int(key.dropFirst()) != nil { return key.uppercased() }
+		return key.capitalized
+	}
+}
+
+/** Pointer-attached badge showing the live action ("Clicking", "Typing", "Pressing") and KeyCastr-style keycaps. */
+final class CursorBadgeView: NSView {
+	static let shadowPad: CGFloat = 14
+	enum Corner { case topLeft, topRight, bottomLeft, bottomRight }
+
+	var label: String = ""
+	var keys: [String] = []
+	var detail: String = ""
+	var sharpCorner: Corner = .topLeft
+	override var isOpaque: Bool { return false }
+
+	private static let labelFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+	private static let keyFont = NSFont.systemFont(ofSize: 11.5, weight: .bold)
+	private static let detailFont = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .medium)
+	private static let ink = NSColor(srgbRed: 0.090, green: 0.098, blue: 0.133, alpha: 1.0) // --on-accent (#171922)
+
+	static func keycapWidth(_ text: String) -> CGFloat {
+		let w = NSAttributedString(string: text, attributes: [.font: keyFont]).size().width
+		return max(20.0, ceil(w) + 10.0)
+	}
+
+	static func preferredSize(label: String, keys: [String], detail: String) -> NSSize {
+		let padLeft: CGFloat = 12
+		let padRight: CGFloat = (keys.isEmpty && detail.isEmpty) ? 12 : 14
+		let pillH: CGFloat = 30
+		var contentW: CGFloat = 0
+		if !label.isEmpty {
+			contentW += ceil(NSAttributedString(string: label, attributes: [.font: labelFont]).size().width)
+		}
+		if !keys.isEmpty {
+			if contentW > 0 { contentW += 7 }
+			for (i, k) in keys.enumerated() {
+				if i > 0 { contentW += 3 }
+				contentW += keycapWidth(k)
+			}
+		}
+		if !detail.isEmpty {
+			if contentW > 0 { contentW += 7 }
+			let dw = ceil(NSAttributedString(string: detail, attributes: [.font: detailFont]).size().width)
+			contentW += max(18.0, dw + 10.0)
+		}
+		let pillW = max(36.0, padLeft + contentW + padRight)
+		return NSSize(width: pillW + shadowPad * 2, height: pillH + shadowPad * 2)
+	}
+
+	/** Asymmetric rounded rect with one tight corner pointing at the cursor tip (like Figma / Claude cursor tags). */
+	private func badgePath(in rect: CGRect, r: CGFloat, tight: CGFloat) -> CGPath {
+		// CoreGraphics coordinates have origin at bottom-left of view.
+		let tl = sharpCorner == .topLeft ? tight : r
+		let tr = sharpCorner == .topRight ? tight : r
+		let bl = sharpCorner == .bottomLeft ? tight : r
+		let br = sharpCorner == .bottomRight ? tight : r
+		let path = CGMutablePath()
+		path.move(to: CGPoint(x: rect.minX + bl, y: rect.minY))
+		path.addLine(to: CGPoint(x: rect.maxX - br, y: rect.minY))
+		path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY), tangent2End: CGPoint(x: rect.maxX, y: rect.minY + br), radius: br)
+		path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - tr))
+		path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY), tangent2End: CGPoint(x: rect.maxX - tr, y: rect.maxY), radius: tr)
+		path.addLine(to: CGPoint(x: rect.minX + tl, y: rect.maxY))
+		path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX, y: rect.maxY - tl), radius: tl)
+		path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + bl))
+		path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY), tangent2End: CGPoint(x: rect.minX + bl, y: rect.minY), radius: bl)
+		path.closeSubpath()
+		return path
+	}
+
+	override func draw(_ dirtyRect: NSRect) {
+		guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+		ctx.clear(bounds)
+		let pillRect = bounds.insetBy(dx: CursorBadgeView.shadowPad, dy: CursorBadgeView.shadowPad)
+		guard pillRect.width > 8, pillRect.height > 8 else { return }
+		let r = min(13.0, pillRect.height / 2)
+		let tight: CGFloat = 4.0
+		let path = badgePath(in: pillRect, r: r, tight: tight)
+
+		// Pmndre brand green (#5de4c7) pill with crisp shadow and hairline ink border (readable on dark and light apps).
+		ctx.saveGState()
+		ctx.setShadow(offset: CGSize(width: 0, height: -3), blur: 10, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.28))
+		ctx.setFillColor(CGColor(srgbRed: 93.0 / 255.0, green: 228.0 / 255.0, blue: 199.0 / 255.0, alpha: 0.96))
+		ctx.addPath(path)
+		ctx.fillPath()
+		ctx.restoreGState()
+
+		ctx.saveGState()
+		ctx.setStrokeColor(CGColor(srgbRed: 0.090, green: 0.098, blue: 0.133, alpha: 0.18))
+		ctx.setLineWidth(1.0)
+		ctx.addPath(badgePath(in: pillRect.insetBy(dx: 0.5, dy: 0.5), r: max(1, r - 0.5), tight: max(1, tight - 0.5)))
+		ctx.strokePath()
+		ctx.restoreGState()
+
+		var x = pillRect.minX + 12.0
+		if !label.isEmpty {
+			let attr = NSAttributedString(string: label, attributes: [.font: CursorBadgeView.labelFont, .foregroundColor: CursorBadgeView.ink])
+			let sz = attr.size()
+			attr.draw(at: CGPoint(x: x, y: pillRect.midY - sz.height / 2 + 0.5))
+			x += ceil(sz.width)
+		}
+		if !keys.isEmpty {
+			if !label.isEmpty { x += 7 }
+			let capH: CGFloat = 20.0
+			for (i, key) in keys.enumerated() {
+				if i > 0 { x += 3 }
+				let capW = CursorBadgeView.keycapWidth(key)
+				let capRect = CGRect(x: x, y: pillRect.midY - capH / 2, width: capW, height: capH)
+				let capPath = CGPath(roundedRect: capRect, cornerWidth: 5, cornerHeight: 5, transform: nil)
+				ctx.saveGState()
+				ctx.setFillColor(CGColor(srgbRed: 0.090, green: 0.098, blue: 0.133, alpha: 0.13))
+				ctx.addPath(capPath)
+				ctx.fillPath()
+				ctx.setStrokeColor(CGColor(srgbRed: 0.090, green: 0.098, blue: 0.133, alpha: 0.25))
+				ctx.setLineWidth(1.0)
+				ctx.addPath(CGPath(roundedRect: capRect.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 4.5, cornerHeight: 4.5, transform: nil))
+				ctx.strokePath()
+				ctx.restoreGState()
+				let attr = NSAttributedString(string: key, attributes: [.font: CursorBadgeView.keyFont, .foregroundColor: CursorBadgeView.ink])
+				let sz = attr.size()
+				attr.draw(at: CGPoint(x: capRect.midX - sz.width / 2, y: capRect.midY - sz.height / 2 + 0.5))
+				x += capW
+			}
+		}
+		if !detail.isEmpty {
+			if !label.isEmpty || !keys.isEmpty { x += 7 }
+			let attr = NSAttributedString(string: detail, attributes: [.font: CursorBadgeView.detailFont, .foregroundColor: CursorBadgeView.ink])
+			let sz = attr.size()
+			let chipW = max(18.0, ceil(sz.width) + 10.0)
+			let chipH: CGFloat = 20.0
+			let chipRect = CGRect(x: x, y: pillRect.midY - chipH / 2, width: chipW, height: chipH)
+			let chipPath = CGPath(roundedRect: chipRect, cornerWidth: 5, cornerHeight: 5, transform: nil)
+			ctx.saveGState()
+			ctx.setFillColor(CGColor(srgbRed: 0.090, green: 0.098, blue: 0.133, alpha: 0.11))
+			ctx.addPath(chipPath)
+			ctx.fillPath()
+			ctx.restoreGState()
+			attr.draw(at: CGPoint(x: chipRect.midX - sz.width / 2, y: chipRect.midY - sz.height / 2 + 0.5))
+		}
+	}
+}
+
+final class CursorBadge {
+	private var window: NSPanel?
+	private var view: CursorBadgeView?
+	private var timer: Timer?
+	private var generation = 0
+
+	func owns(windowNumber: Int) -> Bool {
+		return window != nil && window!.windowNumber == windowNumber
+	}
+
+	func setSharingType(_ type: NSWindow.SharingType) {
+		window?.sharingType = type
+	}
+
+	func show(label: String, keys: [String] = [], detail: String? = nil, at point: CGPoint? = nil, lingerMs: Int = 1200) {
+		let screens = NSScreen.screens
+		guard !screens.isEmpty else { return }
+		let p = point ?? CGEvent(source: nil)?.location ?? CGPoint(x: screens[0].frame.midX, y: screens[0].frame.midY)
+		let mainH = screens[0].frame.height
+		let appPt = NSPoint(x: p.x, y: mainH - p.y)
+		let screen = screens.first { $0.frame.contains(appPt) } ?? NSScreen.main ?? screens[0]
+		let sf = screen.frame
+		let detailStr = detail ?? ""
+		let sz = CursorBadgeView.preferredSize(label: label, keys: keys, detail: detailStr)
+		let pad = CursorBadgeView.shadowPad
+		let pillW = sz.width - pad * 2
+		let pillH = sz.height - pad * 2
+
+		// Default: bottom-right of cursor tip; flip cleanly near screen edges so the badge stays visible.
+		var flipX = false
+		var flipY = false
+		var pillX = appPt.x + 14.0
+		if pillX + pillW > sf.maxX - 8.0 {
+			pillX = appPt.x - 14.0 - pillW
+			flipX = true
+		}
+		var pillY = appPt.y - 18.0 - pillH
+		if pillY < sf.minY + 8.0 {
+			pillY = appPt.y + 14.0
+			flipY = true
+		}
+		pillX = max(sf.minX + 6.0, min(sf.maxX - pillW - 6.0, pillX))
+		pillY = max(sf.minY + 6.0, min(sf.maxY - pillH - 6.0, pillY))
+
+		let frame = NSRect(x: round(pillX - pad), y: round(pillY - pad), width: sz.width, height: sz.height)
+		let corner: CursorBadgeView.Corner = flipY ? (flipX ? .bottomRight : .bottomLeft) : (flipX ? .topRight : .topLeft)
+
+		let win: NSPanel
+		let v: CursorBadgeView
+		if let existing = window, let ev = view {
+			win = existing
+			v = ev
+		} else {
+			win = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+			win.isOpaque = false
+			win.backgroundColor = .clear
+			win.hasShadow = false
+			win.hidesOnDeactivate = false
+			win.ignoresMouseEvents = true
+			win.level = .screenSaver
+			win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+			win.sharingType = .readOnly
+			win.isReleasedWhenClosed = false
+			win.setAccessibilityElement(false)
+			v = CursorBadgeView(frame: NSRect(origin: .zero, size: frame.size))
+			win.contentView = v
+			window = win
+			view = v
+		}
+
+		let changed = v.label != label || v.keys != keys || v.detail != detailStr || v.sharpCorner != corner || win.frame.size != frame.size
+		v.label = label
+		v.keys = keys
+		v.detail = detailStr
+		v.sharpCorner = corner
+		win.setFrame(frame, display: changed)
+		if changed {
+			v.frame = NSRect(origin: .zero, size: frame.size)
+			v.needsDisplay = true
+			v.displayIfNeeded()
+		}
+		generation += 1
+		win.alphaValue = 1.0
+		win.orderFrontRegardless()
+
+		timer?.invalidate()
+		let gen = generation
+		timer = Timer.scheduledTimer(withTimeInterval: Double(max(200, lingerMs)) / 1000.0, repeats: false) { [weak self] _ in
+			guard let self = self, self.generation == gen else { return }
+			self.hide(immediate: false)
+		}
+	}
+
+	func hide(immediate: Bool) {
+		timer?.invalidate()
+		timer = nil
+		guard let win = window else { return }
+		generation += 1
+		let gen = generation
+		if immediate {
+			win.alphaValue = 0
+			win.orderOut(nil)
+			return
+		}
+		NSAnimationContext.runAnimationGroup({ ctx in
+			ctx.duration = 0.28
+			win.animator().alphaValue = 0.0
+		}, completionHandler: { [weak self] in
+			guard let self = self, self.generation == gen else { return }
+			win.orderOut(nil)
+		})
+	}
+}
+
+let cursorBadge = CursorBadge()
 
 // ---- the demo window -----------------------------------------------------------------------------
 
@@ -1381,7 +1862,10 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 			var pid: pid_t = 0
 			if AXUIElementGetPid(el, &pid) == .success {
 				r["pid"] = Int(pid)
-				if let a = NSRunningApplication(processIdentifier: pid) { r["name"] = nameOf(a) }
+				if let a = NSRunningApplication(processIdentifier: pid) {
+					r["name"] = nameOf(a)
+					if let b = a.bundleIdentifier { r["bundle"] = b }
+				}
 			}
 			if let v = many(el, ["AXRole", "AXSubrole", "AXTitle", "AXDescription"]), let role = v[0] as? String {
 				r["role"] = role
@@ -1391,7 +1875,10 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 		}
 		if let owner = windowOwner(at: CGPoint(x: x, y: y)) {
 			r["wpid"] = Int(owner)
-			if let a = NSRunningApplication(processIdentifier: owner) { r["wname"] = nameOf(a) }
+			if let a = NSRunningApplication(processIdentifier: owner) {
+				r["wname"] = nameOf(a)
+				if let b = a.bundleIdentifier { r["wbundle"] = b }
+			}
 		}
 		return r
 
@@ -1426,6 +1913,8 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 		var area: CGRect
 		var r: [String: Any] = [:]
 		var whole: CGRect?
+		var wholeId: Int?
+		var targetPid: pid_t?
 		var keep: [CGRect] = []
 		var front = true
 		let region = { (a: CGRect) -> [String] in ["-R", "\(Int(a.minX)),\(Int(a.minY)),\(Int(a.width)),\(Int(a.height))"] }
@@ -1435,6 +1924,7 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 			if (copy(w, "AXMinimized") as? Bool) == true { throw Fail(code: "minimized", message: "") }
 			var pid: pid_t = 0
 			guard AXUIElementGetPid(w, &pid) == .success, Int(pid) == p["pid"] as? Int else { throw Fail(code: "gone", message: "the window is gone") }
+			targetPid = pid
 			area = f
 			r["wx"] = Double(f.minX)
 			r["wy"] = Double(f.minY)
@@ -1453,6 +1943,7 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 				// The window itself, also where another one covers it.
 				args += ["-o", "-l", String(id)]
 				whole = f
+				wholeId = id
 			} else {
 				if !front { throw behind }
 				area = onScreens(f)
@@ -1469,23 +1960,48 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 			r["display"] = n
 			r["displays"] = all.count
 		}
-		var (status, err) = runTool("/usr/sbin/screencapture", args + [raw.path])
-		if status == 0, let f = whole, let (W, H) = pixels(raw) {
-			// A picture of a window is the window, at one, two or three pixels to the point. One that
-			// is not holds something else as well, and positions in it would be guesses.
-			let k = (W / f.width).rounded()
-			if k < 1 || abs(W - f.width * k) > 2 * k || abs(H - f.height * k) > 2 * k {
+		var captured: CGImage?
+		if #available(macOS 14.0, *) {
+			var got = captureScreenCaptureKit(windowId: wholeId, expectedWindow: whole, area: area, targetPid: targetPid)
+			if got.wrongWindowSize, let f = whole {
 				if !front { throw Fail(code: "behind", message: "this window is behind another app") }
 				area = onScreens(f)
 				if area.isNull { throw Fail(code: "failed", message: "this window is not on a screen") }
-				try? FileManager.default.removeItem(at: raw)
-				(status, err) = runTool("/usr/sbin/screencapture", base + region(area) + [raw.path])
+				got = captureScreenCaptureKit(windowId: nil, expectedWindow: nil, area: area, targetPid: targetPid)
 			}
+			captured = got.image
 		}
-		guard status == 0, FileManager.default.fileExists(atPath: raw.path) else { throw Fail(code: "failed", message: "the picture could not be taken\(err.isEmpty ? "" : ": " + err.trimmingCharacters(in: .whitespacesAndNewlines))") }
+		if captured == nil {
+			// Legacy fallback (macOS < 14 or multi-display spanning region): briefly mask helper overlays during screencapture.
+			screenGlow.setSharingType(.none)
+			cursorBadge.setSharingType(.none)
+			defer {
+				screenGlow.setSharingType(.readOnly)
+				cursorBadge.setSharingType(.readOnly)
+			}
+			var (status, err) = runTool("/usr/sbin/screencapture", args + [raw.path])
+			if status == 0, let f = whole, let (W, H) = pixels(raw) {
+				// A picture of a window is the window, at one, two or three pixels to the point. One that
+				// is not holds something else as well, and positions in it would be guesses.
+				let k = (W / f.width).rounded()
+				if k < 1 || abs(W - f.width * k) > 2 * k || abs(H - f.height * k) > 2 * k {
+					if !front { throw Fail(code: "behind", message: "this window is behind another app") }
+					area = onScreens(f)
+					if area.isNull { throw Fail(code: "failed", message: "this window is not on a screen") }
+					try? FileManager.default.removeItem(at: raw)
+					(status, err) = runTool("/usr/sbin/screencapture", base + region(area) + [raw.path])
+				}
+			}
+			guard status == 0, FileManager.default.fileExists(atPath: raw.path) else { throw Fail(code: "failed", message: "the picture could not be taken\(err.isEmpty ? "" : ": " + err.trimmingCharacters(in: .whitespacesAndNewlines))") }
+		}
 		let sample = p["sample"] as? Bool == true
 		if sample { try checkWindow(p, running(p).processIdentifier) }
-		let (w, h, cropped) = try shrink(raw, to: small, edge: (p["edge"] as? NSNumber)?.doubleValue ?? 1280, area: (p["area"] as? NSNumber)?.doubleValue ?? 1_150_000, keep: keep, crop: p["crop"] as? [String: Any], sample: sample)
+		let edge = (p["edge"] as? NSNumber)?.doubleValue ?? 1280
+		let maxArea = (p["area"] as? NSNumber)?.doubleValue ?? 1_150_000
+		let crop = p["crop"] as? [String: Any]
+		let (w, h, cropped) = try captured != nil
+			? shrinkImage(captured!, to: small, edge: edge, area: maxArea, keep: keep, crop: crop, sample: sample)
+			: shrink(raw, to: small, edge: edge, area: maxArea, keep: keep, crop: crop, sample: sample)
 		if let region = cropped { r["crop"] = region }
 		if let cursor = CGEvent(source: nil)?.location { r["cursorX"] = cursor.x; r["cursorY"] = cursor.y }
 		r["file"] = small.path
@@ -1505,6 +2021,19 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 		let text = p["text"] as? String
 		let noticeMs = (p["noticeMs"] as? Int) ?? 2800
 		screenGlow.show(pid: pid, x: x, y: y, ms: ms, text: text, noticeMs: noticeMs)
+		return [:]
+
+	case "dodge":
+		if let pts = p["points"] as? [[String: Any]],
+		   let data = try? JSONSerialization.data(withJSONObject: pts),
+		   let json = String(data: data, encoding: .utf8) {
+			DistributedNotificationCenter.default().postNotificationName(
+				NSNotification.Name("com.pmndre.pine.computer.dodge"),
+				object: nil,
+				userInfo: ["points": json],
+				deliverImmediately: true
+			)
+		}
 		return [:]
 
 	default:
