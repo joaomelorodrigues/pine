@@ -255,6 +255,11 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	// more. It is never sent by itself.
 	const [voice, setVoice] = useState<"off" | "starting" | "listening">("off");
 	const [voiceNote, setVoiceNote] = useState("");
+	const [canUndoVoice, setCanUndoVoice] = useState(false);
+	const voiceCheckpoints = useRef<string[]>([]);
+	const voicePauseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const voiceUndoRef = useRef<(() => void) | undefined>(undefined);
+	const voiceRestarting = useRef(false);
 	const voiceSnap = useSyncExternalStore(
 		(cb) => voiceMode.subscribe(cb),
 		() => voiceMode.snapshot(),
@@ -336,8 +341,9 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	/** `cancel`: nothing more is put into the input. Otherwise "that was all": the last words still arrive. */
 	const endVoice = (cancel: boolean) => {
 		if (dictating?.tab !== tab) return;
-		if (cancel) dictating.release();
-		void bridge.voiceStop(cancel);
+		const hard = cancel || voiceRestarting.current;
+		if (hard) dictating.release();
+		void bridge.voiceStop(hard);
 	};
 	const dictate = async () => {
 		if (dictating?.tab === tab) return endVoice(false);
@@ -345,24 +351,86 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		if (voiceMode.isActive()) await voiceMode.stop();
 		dictating?.release();
 		typed.current = tab.draft;
+		voiceCheckpoints.current = [tab.draft];
+		clearTimeout(voicePauseTimer.current);
+		voicePauseTimer.current = undefined;
+		setCanUndoVoice(false);
 		resetDictationMeter();
 		setVoice("starting");
+		let ignoringNative = false;
+		let restartSeq = 0;
 		const release = () => {
+			clearTimeout(voicePauseTimer.current);
+			voicePauseTimer.current = undefined;
+			voiceCheckpoints.current = [];
+			voiceUndoRef.current = undefined;
+			voiceRestarting.current = false;
+			setCanUndoVoice(false);
 			unsubscribe();
 			dictating = undefined;
 			resetDictationMeter();
 			setVoice("off");
 			setVoiceNote("");
 		};
-		const unsubscribe = bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string; level?: number; bars?: number[] }) => {
+		const scheduleCheckpoint = (draft: string) => {
+			clearTimeout(voicePauseTimer.current);
+			voicePauseTimer.current = setTimeout(() => {
+				voicePauseTimer.current = undefined;
+				if (dictating?.release !== release) return;
+				const last = voiceCheckpoints.current[voiceCheckpoints.current.length - 1];
+				if (draft !== last) {
+					voiceCheckpoints.current.push(draft);
+					setCanUndoVoice(voiceCheckpoints.current.length > 1);
+				}
+			}, 1100);
+		};
+		voiceUndoRef.current = () => {
 			if (dictating?.release !== release) return;
+			clearTimeout(voicePauseTimer.current);
+			voicePauseTimer.current = undefined;
+			const stack = voiceCheckpoints.current;
+			while (stack.length > 1 && stack[stack.length - 1] === tab.draft) stack.pop();
+			const target = stack[stack.length - 1] ?? "";
+			typed.current = target;
+			set(target);
+			setCanUndoVoice(stack.length > 1);
+			// Quietly reset the native recogniser buffer so undone words never return on the next partial.
+			const seq = ++restartSeq;
+			ignoringNative = true;
+			voiceRestarting.current = true;
+			void bridge
+				.voiceStop(true)
+				.catch(() => {})
+				.then(() => new Promise<void>((r) => setTimeout(r, 180)))
+				.then(async () => {
+					if (dictating?.release !== release || restartSeq !== seq) return;
+					ignoringNative = false;
+					voiceRestarting.current = false;
+					resetDictationMeter();
+					try {
+						await bridge.voiceStart(store.voiceLanguage);
+					} catch (e) {
+						if (dictating?.release !== release || restartSeq !== seq) return;
+						release();
+						store.flash(String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""), "bad", 9000);
+					}
+				});
+		};
+		const unsubscribe = bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string; level?: number; bars?: number[] }) => {
+			if (dictating?.release !== release || ignoringNative) return;
 			if (m.type === "ready") setVoice("listening");
 			else if (m.type === "bars" && Array.isArray(m.bars)) pushDictationBars(m.bars);
 			else if (m.type === "level" && typeof m.level === "number") pushDictationLevel(m.level);
 			else if (m.type === "model") setVoiceNote(m.state === "downloading" ? "downloading the speech model for this language (only once)" : "");
 			else if (m.type === "partial") {
-				set(heard(m.text ?? ""));
-				if ((m.text ?? "").trim()) pushDictationPulse();
+				const next = heard(m.text ?? "");
+				set(next);
+				const base = voiceCheckpoints.current[0] ?? "";
+				setCanUndoVoice(next !== base || voiceCheckpoints.current.length > 1);
+				if ((m.text ?? "").trim()) {
+					pushDictationPulse();
+					scheduleCheckpoint(next);
+				}
 			} else if (m.type === "done") {
 				release();
 				if (m.text) set(heard(m.text));
@@ -989,6 +1057,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								? {
 										phase: voice,
 										note: voiceNote,
+										canUndo: canUndoVoice,
+										onUndo: () => voiceUndoRef.current?.(),
 										onStop: () => endVoice(false),
 									}
 								: null
