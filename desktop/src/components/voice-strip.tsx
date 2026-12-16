@@ -1,7 +1,7 @@
 // Unified single-line audio header welded directly to the top of the Composer `<InputGroup>`
 // (`InputGroupAddon align="block-start"`, ADR 0010). Serves both Dictation and Live Voice using
 // Pine's exact 24-band `<SoundBars />` grammar (`BANDS = 24`) without hiding any Composer controls.
-import { CheckIcon, RotateCwIcon, SquareIcon, XIcon } from "lucide-react";
+import { RotateCwIcon, SquareIcon, XIcon } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { SoundBars } from "@/components/sound";
 import { Button } from "@/components/ui/button";
@@ -15,8 +15,7 @@ const FLAT_BARS: readonly number[] = Object.freeze(Array.from({ length: BANDS },
 export interface DictationStripProps {
 	phase: "starting" | "listening";
 	note: string;
-	onDone: () => void;
-	onDiscard: () => void;
+	onStop: () => void;
 }
 
 interface DictationMeterState {
@@ -224,21 +223,11 @@ export function VoiceStrip({ tab, dictation }: { tab: Tab; dictation?: Dictation
 				<div className="flex shrink-0 items-center gap-1">
 					<Button
 						size="icon-xs"
-						variant="secondary"
-						className="size-6"
-						onClick={dictation.onDone}
-						aria-label="Finish dictation"
-						data-action="dictation-done"
-					>
-						<CheckIcon className="size-3.5" />
-					</Button>
-					<Button
-						size="icon-xs"
 						variant="ghost"
 						className="size-6 text-muted-foreground hover:text-foreground"
-						onClick={dictation.onDiscard}
-						aria-label="Discard dictation"
-						data-action="dictation-discard"
+						onClick={dictation.onStop}
+						aria-label="Stop dictation"
+						data-action="dictation-stop"
 					>
 						<XIcon className="size-3.5" />
 					</Button>

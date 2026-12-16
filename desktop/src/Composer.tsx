@@ -989,8 +989,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								? {
 										phase: voice,
 										note: voiceNote,
-										onDone: () => endVoice(false),
-										onDiscard: () => (endVoice(true), set(typed.current)),
+										onStop: () => endVoice(false),
 									}
 								: null
 						}
