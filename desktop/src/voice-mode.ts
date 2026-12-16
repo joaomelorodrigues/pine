@@ -365,8 +365,12 @@ class VoiceModeController {
 	private handleMessageEnd(tab: Tab, task: number, stopReason?: string): void {
 		if (this.tab !== tab || this.phase === "off") return;
 		if (this.activeTask === task) {
-			const remaining = this.chunker.flush();
-			this.enqueueSentences(remaining);
+			if (stopReason === "cancelled") {
+				this.chunker.reset();
+			} else {
+				const remaining = this.chunker.flush();
+				this.enqueueSentences(remaining);
+			}
 			this.activeTask = undefined;
 			this.replyLanguage = undefined;
 		}

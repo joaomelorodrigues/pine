@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.LocaleList
 import android.os.Looper
 import android.speech.ModelDownloadListener
 import android.speech.RecognitionListener
@@ -32,6 +33,7 @@ internal class PineVoice(
 	private var lastText = ""
 	private var activeLocale = ""
 	private var finishTimeout: Runnable? = null
+	private var preloadedSecondary = false
 
 	/** Start listening on the device. Rejects with an owner-facing reason when unavailable. */
 	fun start(language: String?, onResult: (String?) -> Unit) {
@@ -115,6 +117,9 @@ internal class PineVoice(
 					val supported = support.supportedOnDeviceLanguages
 					pickLanguage(locale, installed)?.let { matched ->
 						activeLocale = matched
+						if (autoSwitch && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+							preloadSecondarySystemLocale(installed, supported)
+						}
 						startListening(mine, rec, buildIntent(matched, autoSwitch))
 						return
 					}
@@ -174,6 +179,46 @@ internal class PineVoice(
 		}
 		runCatching { rec.triggerModelDownload(intent) }
 		finish(mine, "", "Android started downloading the on-device speech model for $locale. Wait a moment, then try again.")
+	}
+
+	/**
+	 * Android 14+ `LANGUAGE_SWITCH_BALANCED` can only switch to already-installed offline packs,
+	 * and Android often pre-installs only the primary OS locale even when a secondary language is
+	 * configured in System > Languages. Quietly request the secondary system language pack once so
+	 * bilingual auto-switch works without requiring a manual language toggle in Settings.
+	 */
+	@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+	private fun preloadSecondarySystemLocale(installed: List<String>, supported: List<String>) {
+		if (preloadedSecondary || supported.isEmpty()) return
+		preloadedSecondary = true
+		val locales = LocaleList.getDefault()
+		if (locales.size() < 2) return
+		val primaryBase = locales[0].language.lowercase(Locale.ROOT)
+		for (i in 1 until locales.size()) {
+			val loc = locales[i]
+			val base = loc.language.lowercase(Locale.ROOT)
+			if (base.isEmpty() || base == primaryBase) continue
+			val tag = loc.toLanguageTag()
+			if (pickLanguage(tag, installed) != null) return
+			val downloadable = pickLanguage(tag, supported) ?: continue
+			val dlIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+				putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+				putExtra(RecognizerIntent.EXTRA_LANGUAGE, downloadable)
+				putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+			}
+			val helper = runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }.getOrNull() ?: return
+			runCatching {
+				helper.triggerModelDownload(dlIntent, context.mainExecutor, object : ModelDownloadListener {
+					override fun onProgress(completedPercent: Int) {}
+					override fun onSuccess() { runCatching { helper.destroy() } }
+					override fun onScheduled() { runCatching { helper.destroy() } }
+					override fun onError(error: Int) { runCatching { helper.destroy() } }
+				})
+			}.onFailure {
+				runCatching { helper.destroy() }
+			}
+			return
+		}
 	}
 
 	private fun startListening(mine: Int, rec: SpeechRecognizer, intent: Intent) {

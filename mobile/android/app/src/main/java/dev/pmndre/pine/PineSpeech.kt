@@ -36,8 +36,9 @@ internal class PineSpeech(
 	private var tts: TextToSpeech? = null
 	private var ready = false
 	private var initFailed = false
-	private val waiting = ArrayDeque<Pending>()
-	private val inFlight = LinkedHashSet<String>()
+	private val queue = ArrayDeque<Pending>()
+	private var currentId: String? = null
+	private var activeVoiceKey: String? = null
 	private var focusRequest: AudioFocusRequest? = null
 	private var hasFocus = false
 	private var destroyed = false
@@ -54,12 +55,12 @@ internal class PineSpeech(
 				return@post
 			}
 			val item = Pending(uttId, clean, language?.trim()?.takeIf { it.isNotEmpty() })
+			queue.addLast(item)
 			if (!ready) {
-				waiting.addLast(item)
 				ensureEngineOnMain()
 				return@post
 			}
-			enqueueOnMain(item, flush = false)
+			if (currentId == null) pumpOnMain()
 		}
 	}
 
@@ -78,6 +79,7 @@ internal class PineSpeech(
 			val engine = tts
 			tts = null
 			ready = false
+			activeVoiceKey = null
 			runCatching { engine?.shutdown() }
 		}
 	}
@@ -89,8 +91,8 @@ internal class PineSpeech(
 				if (destroyed) return@post
 				if (status != TextToSpeech.SUCCESS) {
 					initFailed = true
-					val pending = waiting.toList()
-					waiting.clear()
+					val pending = queue.toList()
+					queue.clear()
 					for (item in pending) emitDone(item.id, "On-device text-to-speech could not be initialised.")
 					return@post
 				}
@@ -104,7 +106,7 @@ internal class PineSpeech(
 				instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
 					override fun onStart(utteranceId: String?) {
 						main.post {
-							if (utteranceId == null || !inFlight.contains(utteranceId)) return@post
+							if (utteranceId == null || utteranceId != currentId) return@post
 							emit(JSObject().put("type", "start").put("id", utteranceId))
 						}
 					}
@@ -127,34 +129,36 @@ internal class PineSpeech(
 					}
 				})
 				ready = true
-				while (waiting.isNotEmpty()) {
-					enqueueOnMain(waiting.removeFirst(), flush = false)
-				}
+				if (currentId == null) pumpOnMain()
 			}
 		}
 		tts = engine
 	}
 
-	private fun enqueueOnMain(item: Pending, flush: Boolean) {
+	private fun pumpOnMain() {
 		val engine = tts ?: return
-		applyLocaleAndOfflineVoice(engine, item.language)
-		requestAudioFocus()
-		inFlight.add(item.id)
-		val params = Bundle().apply {
-			putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, item.id)
-			putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
-		}
-		val mode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-		val rc = runCatching { engine.speak(item.text, mode, params, item.id) }.getOrDefault(TextToSpeech.ERROR)
-		if (rc != TextToSpeech.SUCCESS) {
-			inFlight.remove(item.id)
-			if (inFlight.isEmpty()) abandonAudioFocus()
+		if (!ready || currentId != null) return
+		while (queue.isNotEmpty()) {
+			val item = queue.removeFirst()
+			applyLocaleAndOfflineVoice(engine, item.language)
+			requestAudioFocus()
+			currentId = item.id
+			val params = Bundle().apply {
+				putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, item.id)
+				putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
+			}
+			val rc = runCatching { engine.speak(item.text, TextToSpeech.QUEUE_FLUSH, params, item.id) }.getOrDefault(TextToSpeech.ERROR)
+			if (rc == TextToSpeech.SUCCESS) return
+			currentId = null
 			emitDone(item.id, "Could not start on-device text-to-speech.")
 		}
+		abandonAudioFocus()
 	}
 
 	private fun applyLocaleAndOfflineVoice(engine: TextToSpeech, language: String?) {
 		val target = language?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
+		val key = target.toLanguageTag()
+		if (key == activeVoiceKey) return
 		val localVoices = runCatching { engine.voices }
 			.getOrNull()
 			?.filter { !it.isNetworkConnectionRequired && it.locale != null }
@@ -170,22 +174,29 @@ internal class PineSpeech(
 		} else {
 			runCatching { engine.language = target }
 		}
+		activeVoiceKey = key
 	}
 
 	private fun finishOnMain(utteranceId: String?, error: String?) {
-		if (utteranceId == null || !inFlight.remove(utteranceId)) return
-		if (inFlight.isEmpty()) abandonAudioFocus()
+		if (utteranceId == null || utteranceId != currentId) return
+		currentId = null
 		emitDone(utteranceId, error)
+		if (queue.isNotEmpty()) {
+			pumpOnMain()
+		} else {
+			abandonAudioFocus()
+		}
 	}
 
 	private fun stopOnMain(notifyActive: Boolean) {
-		waiting.clear()
-		val active = inFlight.toList()
-		inFlight.clear()
+		val pending = ArrayList<String>(queue.size + 1)
+		currentId?.let { pending.add(it) }
+		currentId = null
+		while (queue.isNotEmpty()) pending.add(queue.removeFirst().id)
 		runCatching { tts?.stop() }
 		abandonAudioFocus()
 		if (notifyActive) {
-			for (id in active) emitDone(id, null)
+			for (id in pending) emitDone(id, null)
 		}
 	}
 

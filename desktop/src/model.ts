@@ -11952,6 +11952,7 @@ export class Store extends Model {
 			if (existing) {
 				existing.text += p.text;
 				existing.v++;
+				if (typeof p.text === "string") this.voiceHooks?.onDelta(tab, p.task, p.text);
 				this.streamDirty.add(tab.streamModel);
 				return;
 			}
@@ -12255,7 +12256,10 @@ export class Store extends Model {
 						targetAnswer.designTouches = touches;
 						targetAnswer.v++;
 					}
-					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
+					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) {
+						tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
+						if (!replay && depth === 0) this.voiceHooks?.onDelta(tab, p.task, p.text);
+					}
 					if (!tab.busy) tab.suggestedReply = typeof p.suggestedReply === "string" && p.suggestedReply ? p.suggestedReply : undefined;
 				} else if (p.status === "cancelled") {
 					tab.designTouchesByTask.delete(p.task);
@@ -12274,6 +12278,7 @@ export class Store extends Model {
 				// while `waits` stays until its requeued turn starts so it lands right above its own answer.
 				for (const it of tab.items) if (it.t === "user" && it.steer && it.steer.into === p.task && !it.steer.read) it.v++;
 				tab.streamed.delete(p.task);
+				if (!replay && depth === 0) this.voiceHooks?.onMessageEnd(tab, p.task, typeof p.status === "string" ? p.status : undefined);
 				if (tab.kind === "task") tab.add({ t: "divider", text: taskSummary(p.status, p.stats) });
 				else void this.refreshTaints();
 				const loopActive = tab.goal?.status === "active" || tab.swarm?.status === "active";
