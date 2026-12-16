@@ -34,7 +34,8 @@ stays on the loopback, unchanged: the app gets the token from `pine service` as 
 the line to an authenticated SSH client as `sshd` would.
 
 **Pairing by a QR code.** "Add a device" opens a pairing: a random 128-bit code, for one use, two
-minutes, cancelled when the dialog closes. The link is `<service>/#pair=<machine id>.<code>`;
+minutes, or until cancelled explicitly (closing the dialog dismisses the UI without invalidating
+the link so the owner can copy and send it within the two-minute window). The link is `<service>/#pair=<machine id>.<code>`;
 both values are in the fragment, which no server sees. The machine id is the fingerprint of the
 computer's host key, so the link is how the browser trusts that key: a second way, beside the owner's
 press on "Trust this key", for that machine alone, and never over a key kept already. The

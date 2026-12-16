@@ -120,7 +120,7 @@ const bridge = {
 	openPairing: () => ipcRenderer.invoke("pine:access-pair") as Promise<{ link: string; expires: string }>,
 	/** Puts the open pairing's link on the clipboard. */
 	copyPairingLink: () => ipcRenderer.invoke("pine:access-copy") as Promise<void>,
-	/** Closes the open pairing (the dialog was closed). */
+	/** Cancels the open pairing immediately (invalidates its code and withdraws any pending request). */
 	cancelPairing: () => ipcRenderer.invoke("pine:access-cancel") as Promise<void>,
 	/** The owner's answer to the state's `request` named by its `id`: true allows the device. At a test service (`testService`) a yes carries the four digits the owner typed. */
 	answerPairing: (yes: boolean, id: string, digits?: string) => ipcRenderer.invoke("pine:access-answer", yes, id, digits) as Promise<void>,

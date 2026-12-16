@@ -26,11 +26,12 @@ import { computerWord } from "./machines.ts";
 import { store, useModel } from "./model.ts";
 import { errText } from "./text.ts";
 
-/** The pairing the dialog shows: the link and when it stops working, and whether a device has asked with it. */
+/** The pairing the dialog shows: the link and when it stops working, and whether the app state has caught up or a device has asked with it. */
 export interface Opened {
 	link: string;
 	expires: string;
 	asked?: boolean;
+	seen?: boolean;
 }
 
 /** What a device asking looks like: its name, as plain text, and the four digits its screen shows. */
@@ -42,8 +43,8 @@ const left = (ms: number) => {
 	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
-/** Whether the dialog's code no longer works: its time is over, or the device that used it went away without an answer. */
-export const isStale = (opened: Opened, state: AccessState | undefined, now: number) => now >= Date.parse(opened.expires) || Boolean(opened.asked && !state?.request && state?.pairing?.link !== opened.link);
+/** Whether the dialog's code no longer works: its time is over, or the pairing ended (used, cancelled, or replaced). */
+export const isStale = (opened: Opened, state: AccessState | undefined, now: number) => now >= Date.parse(opened.expires) || Boolean((opened.asked || opened.seen) && !state?.request && state?.pairing?.link !== opened.link);
 
 /** The warning that a pairing goes through a test service, not the usual one: the service's address in full. */
 function TestServiceWarning({ address }: { address: string }) {
@@ -59,10 +60,11 @@ function TestServiceWarning({ address }: { address: string }) {
 }
 
 /**
- * Add a device: the QR code of the pairing link while it works, and a new one once it does not. Closing it
- * cancels the pairing. `testService`: the pairing is that test service's, which the dialog says first.
+ * Add a device: the QR code of the pairing link while it works, and a new one once it does not.
+ * Closing the dialog dismisses the UI while the pairing stays open until it expires, is used, or is
+ * cancelled explicitly. `testService`: the pairing is that test service's, which the dialog says first.
  */
-export function AddDeviceDialog({ opened, stale, now, testService, onClose, onNew, onCopy }: { opened?: Opened; stale: boolean; now: number; testService?: string; onClose: () => void; onNew: () => void; onCopy: () => void }) {
+export function AddDeviceDialog({ opened, stale, now, testService, onClose, onCancel, onNew, onCopy }: { opened?: Opened; stale: boolean; now: number; testService?: string; onClose: () => void; onCancel: () => void; onNew: () => void; onCopy: () => void }) {
 	return (
 		<Dialog open={Boolean(opened)} onOpenChange={(open) => !open && onClose()}>
 			<DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto sm:max-w-sm">
@@ -82,7 +84,10 @@ export function AddDeviceDialog({ opened, stale, now, testService, onClose, onNe
 					) : null}
 					<DialogFooter className="shrink-0">
 						{opened && !stale ? (
-							<Button variant="outline" data-action="copy" onClick={onCopy}><CopyIcon data-icon="inline-start" />Copy link</Button>
+							<>
+								<Button variant="ghost" data-action="cancel-code" onClick={onCancel}>Cancel code</Button>
+								<Button variant="outline" data-action="copy" onClick={onCopy}><CopyIcon data-icon="inline-start" />Copy link</Button>
+							</>
 						) : (
 							<Button data-action="new-code" onClick={onNew}><RotateCwIcon data-icon="inline-start" />New code</Button>
 						)}
@@ -226,19 +231,19 @@ function usePausedNotice(state: AccessState | undefined, platform: string, resum
 export function DevicePairing() {
 	const s = useModel(store);
 	const has = typeof bridge.onAccess === "function";
-	const [state, answered] = useAccessState({
-		on: has,
-		told: (next) => {
-			if (next.request && store.devicePairing && !store.devicePairing.asked) {
-				store.devicePairing = { ...store.devicePairing, asked: true };
-				store.touch();
-			}
-		},
-	});
+	const [state, answered] = useAccessState({ on: has });
 	const [now, setNow] = useState(Date.now);
 	const opened = s.devicePairing;
 	useInterval(() => setNow(Date.now()), opened ? 1000 : null);
 	useEffect(() => setNow(Date.now()), [opened?.link]);
+	useEffect(() => {
+		if (!opened) return;
+		const matched = state?.pairing?.link === opened.link;
+		if ((matched && !opened.seen) || (state?.request && !opened.asked)) {
+			store.devicePairing = { ...opened, ...(matched ? { seen: true } : {}), ...(state?.request ? { asked: true } : {}) };
+			store.touch();
+		}
+	}, [opened?.link, opened?.seen, opened?.asked, state?.pairing?.link, state?.request]);
 	usePausedNotice(state, s.platform, () => void store.attempt(() => answered(bridge.setAccess!({ visible: true }))));
 	if (!has) return null;
 
@@ -258,7 +263,8 @@ export function DevicePairing() {
 				now={now}
 				testService={state?.testService}
 				onClose={() => s.closePairing()}
-				onNew={() => void s.addDevice()}
+				onCancel={() => s.cancelPairing()}
+				onNew={() => void s.addDevice(true)}
 				onCopy={() => void bridge.copyPairingLink!().then(() => store.flash("Link copied.", "good", 3000), (e: unknown) => store.flash(errText(e), "bad"))}
 			/>
 			<PairingQuestion request={state?.request} testService={state?.testService} answer={answer} />

@@ -963,7 +963,7 @@ export class Store extends Model {
 	 * The pairing the Add a device dialog shows (Browser access, `DevicePairing.tsx`): opened from
 	 * Settings, the menu or the Dock, or by the main process for `pine://pair`. None: the dialog is closed.
 	 */
-	devicePairing?: { link: string; expires: string; asked?: boolean };
+	devicePairing?: { link: string; expires: string; asked?: boolean; seen?: boolean };
 	/** Whether the bridge pairs from a link in the owner's hand (`pair`: the mobile app's), not from its address by itself (the web client's). */
 	pairsFromHand = false;
 	/** The owner ended the open pairing: how it ends is then no failure to say. */
@@ -4858,9 +4858,21 @@ export class Store extends Model {
 		toast.add({ description: text, type, timeout: Number.isFinite(timeout) ? timeout : 0, priority: tone === "bad" ? "high" : "low" });
 	}
 
-	/** Add a device: a pairing is opened (closing the one that was open) and its dialog shows it. Only the desktop app's bridge opens one. */
-	async addDevice(): Promise<void> {
+	/**
+	 * Add a device: reuses an active normal pairing so closing and reopening the dialog does not
+	 * invalidate a link the owner already copied, or opens a fresh one when none is active (or `fresh`
+	 * is true). Only the desktop app's bridge opens one.
+	 */
+	async addDevice(fresh = false): Promise<void> {
 		if (typeof bridge.openPairing !== "function") return this.flash("Add devices in the Pine app on your computer, under Pine > Add a device.");
+		if (!fresh) {
+			const now = await Promise.resolve(bridge.access?.()).catch(() => undefined);
+			if (now?.pairing && !now.testService && Date.parse(now.pairing.expires) > Date.now()) {
+				this.devicePairing = { ...now.pairing };
+				this.touch();
+				return;
+			}
+		}
 		const opened = await this.attempt(() => bridge.openPairing!());
 		if (!opened) return;
 		this.devicePairing = { ...opened };
@@ -4875,12 +4887,20 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** The dialog was closed: its pairing is cancelled. */
+	/** Dismisses the Add a device dialog without cancelling the open pairing (its 2-minute TTL keeps running). */
 	closePairing(): void {
 		if (!this.devicePairing) return;
 		this.devicePairing = undefined;
 		this.touch();
-		void this.attempt(() => bridge.cancelPairing!());
+	}
+
+	/** Explicitly cancels the open pairing (invalidating its code immediately) and closes the dialog. */
+	cancelPairing(): void {
+		if (this.devicePairing) {
+			this.devicePairing = undefined;
+			this.touch();
+		}
+		if (typeof bridge.cancelPairing === "function") void this.attempt(() => bridge.cancelPairing!());
 	}
 
 	/** Run something the owner asked for; what goes wrong is said, not thrown away. */
