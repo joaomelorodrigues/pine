@@ -226,9 +226,11 @@ Agents can work directly inside your running browser—Chrome (Stable/Beta/Canar
 |---|---|
 | Setup (once) | Settings > General > **Your own browser** > Connect, or `pine chrome install`, then install the **Pine** extension from the Chrome Web Store (`https://chromewebstore.google.com/detail/pgfllnbofabjfobfgpejjlombgfpolba`). Restart the browser if already running |
 | `pine chrome` | Shows registered browsers and live extension status. `pine chrome install` registers; `pine chrome remove` unregisters and cleans `<home>/chrome/` |
-| `mcp__browser__browser_to_chrome` | Moves this conversation into your browser ("use my browser" / "do this in Chrome") |
-| `mcp__browser__browser_to_pine` | Returns to pine's browser; closes agent-opened tabs, leaves yours open |
-| `defaults.browser` | `"chrome"` uses your browser whenever running with the extension; `"pine"` (default) uses pine's |
+| `mcp__browser__browser_to_chrome` | Switches to Pine in Chrome: a tab group inside your running browser where your logins and auth are already present |
+| `mcp__browser__browser_to_pine` | Switches back to Pine's built-in Playwright browser; closes agent-opened tabs, leaves yours open |
+| `defaults.browser` | `"chrome"` starts owner conversations in your browser whenever the extension is running; `"pine"` (default) starts in Pine's built-in browser |
+
+- In owner conversations, Pine tells the agent whether Pine in Chrome is connected and which browser is active. When connected, agents use Pine's built-in browser for localhost, dev servers, app debugging, and local MCP or preview services, and switch to Pine in Chrome for remote websites, logged-in portals, shopping, and normal browsing. When not connected, agents use Pine's built-in browser directly.
 
 - Each conversation gets a tab group `pine · <session or agent>` (name truncated to 28 chars). The agent sees only tabs in its group and can open only `http:`, `https:`, or `about:blank` URLs.
 - Drag a tab into the group to share it; drag it out to revoke access. The agent works in the background with an in-page pointer labeled `pine` (your real cursor never moves) and a pmndre green (`#5de4c7`) viewport border while actively steering a page. Pine's embedded browser and `browser_show` windows show the same glow, and it hides during screenshots.

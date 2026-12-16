@@ -22,7 +22,7 @@ import { loadedFor } from "./extensions.ts";
 import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
-import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverLine } from "./catalogue.ts";
+import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverLine, serverTool } from "./catalogue.ts";
 import { type Occupant, type Page, SlotBook } from "./slots.ts";
 import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type ApprovalRequest, type Approvals, BETWEEN_AGENTS, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, isOwn, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownKind, realish, received, type Roots, bin, rootsFor, SANDBOX_BIN, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, skillFolders, tilde, toolApprovalDetails, toolSubject } from "./security.ts";
 import { openInBrowser, webLink } from "./open-link.ts";
@@ -67,7 +67,7 @@ import type { Scheduler } from "./timers.ts";
 import { askedOf, pineTools } from "./tools.ts";
 import { type Program, Programs } from "./programs.ts";
 import { type BrowserState, BrowserViews, keptAddress, VISITED } from "./browser-view.ts";
-import { chromeFile } from "./chrome.ts";
+import { chromeConnected, chromeFile } from "./chrome.ts";
 import { Goals } from "./goals.ts";
 import { Swarms } from "./swarm.ts";
 import { INTRODUCE, introducedKey, ONBOARDED_KEY } from "./hatch.ts";
@@ -9689,8 +9689,29 @@ export class AgentManager {
 		const openTrees = live.trust === "owner" && !live.leaf && !live.ephemeral ? this.taskWorktreesOf(agent.id, live.key) : [];
 		if (openTrees.length) lines.push(`Open sub-task worktrees of this conversation:\n${openTrees.map((t) => `- ${path.basename(t.path)} (branch ${t.branch}, path ${t.path})`).join("\n")}\nRe-enter one with subagent/delegate worktree: "<name>" (or a list for several tasks); remove one with remove_worktree when no longer needed.`);
 		// A browser on the owner's screen is shared: a model that is not told goes on as if it were alone in it.
-		const browser = live.trust === "owner" ? Object.values(this.serversOf(agent, live)).find((s) => s.pine === "browser" && s.enabled !== false) : undefined;
+		const browserEntry = live.trust === "owner" ? Object.entries(this.serversOf(agent, live)).find(([, s]) => s.pine === "browser" && s.enabled !== false) : undefined;
+		const browser = browserEntry?.[1];
 		if (browser && (live.window ?? (browser.options as { headed?: boolean } | undefined)?.headed === true)) lines.push("Your browser is a window on your owner's screen and shared with them. Do web tasks in it with browser tools (not web search). Take browser_snapshot first in case they navigated; open a new tab for unrelated pages.");
+		if (browser && !live.leaf && !((browser.options as { block?: string[] } | undefined)?.block ?? []).includes("browser_to_chrome")) {
+			const browserToolName = serverTool(mcpNamespace(browserEntry![0]));
+			const connected = chromeConnected(this.cfg.dataDir);
+			if (connected) {
+				const activeInChrome = this.inChrome(live.perm);
+				const realBrowser = connected.browser && connected.browser !== "a browser" ? connected.browser : "your owner's browser";
+				const ownerBrowser = realBrowser === "your owner's browser" ? realBrowser : `your owner's ${realBrowser}`;
+				lines.push(
+					`Browser (tool "${browserToolName}"): Pine in Chrome is CONNECTED (${ownerBrowser}; opens a "pine" tab group inside their real browser where all their logins, cookies, and auth are already present). Currently active: ${activeInChrome ? `Pine in Chrome (${realBrowser})` : "Pine's built-in Playwright browser (isolated, no personal logins)"}.\n` +
+						`Pick the right browser BEFORE calling "${browserToolName}" with tool "browser_navigate":\n` +
+						`- Remote/public website (any URL not on localhost/127.0.0.1/local network — including normal browsing, reading pages, shopping, portals, or sites needing login/auth): ${activeInChrome ? `already in Pine in Chrome — call "${browserToolName}" with tool "browser_navigate" directly (no need to call browser_to_chrome).` : `ALWAYS call "${browserToolName}" with tool "browser_to_chrome" first, before browser_navigate.`}\n` +
+						`- Local/dev target (localhost, 127.0.0.1, local dev servers, app debugging, local MCP or preview services): ${activeInChrome ? `ALWAYS call "${browserToolName}" with tool "browser_to_pine" first, before browser_navigate.` : `already in Pine's built-in Playwright browser — call "${browserToolName}" with tool "browser_navigate" directly.`}\n` +
+						`Never use computer tools to drive ${realBrowser} for web tasks.`,
+				);
+			} else {
+				lines.push(
+					`Browser (tool "${browserToolName}"): Pine's built-in Playwright browser (isolated, no personal logins). Pine in Chrome (the extension for your owner's own Chrome/Brave/Edge) is NOT connected — use the "${browserToolName}" tool directly for all web tasks (do not call browser_to_chrome unless your owner specifically asks to connect their own browser).`,
+				);
+			}
+		}
 		// The steps it listed for itself and has not finished: a small model picks its work up again from them.
 		const open = live.trust === "owner" ? this.todos(live.perm) : [];
 		if (open.some((t) => t.status !== "done")) lines.push(`Your list of steps in this conversation (kept with your todo tool; update it as you go):\n${open.map((t) => `- [${t.status === "done" ? "x" : t.status === "in_progress" ? "~" : " "}] ${t.text}`).join("\n")}`);

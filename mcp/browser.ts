@@ -127,12 +127,12 @@ export const CHROME_TOOLS = [
 	{
 		name: "browser_to_chrome",
 		description:
-			"Move your browser into your owner's own browser (Chrome, Brave or Edge): a tab group named pine there, with your owner's logins. Call it first, before you open anything, when your owner says \"my browser\", \"Chrome\" or \"Brave\" or speaks of a tab of theirs, and when a site refuses this browser, shows a captcha or needs a login your owner has. You work only in the tabs of that group; your owner drags a tab into the group to hand it to you. It stays this way for this conversation.",
+			"Switch to Pine in Chrome: opens a \"pine\" tab group inside your owner's real browser (Chrome, Brave or Edge) where all their logins, cookies, and auth are already present. When Pine in Chrome is connected and not already active (shown in <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals/dashboards, anything needing login or auth) — or when your owner says \"my browser\", \"Chrome\" or \"Brave\" or speaks of a tab of theirs. You work only in the tabs of that group; your owner drags a tab into the group to hand it to you. It stays this way for this conversation.",
 		inputSchema: { type: "object", properties: {} },
 	},
 	{
 		name: "browser_to_pine",
-		description: "Move your browser back from your owner's own browser to pine's own. The tabs you opened there are closed; your owner's tabs stay open.",
+		description: "Switch back from your owner's real browser (Pine in Chrome) to Pine's built-in Playwright browser (isolated, no personal logins). ALWAYS call this before browser_navigate for localhost, 127.0.0.1, dev servers, app debugging, and local MCP/preview services when currently in Pine in Chrome. Tabs you opened in your owner's browser are closed; their own tabs stay open.",
 		inputSchema: { type: "object", properties: {} },
 	},
 ];

@@ -169,7 +169,7 @@ const BRIEF: Record<string, string> = {
 
 /** The tools of pine's bundled browser, said shortly and with what a model gets wrong (a target is a reference from the page text). */
 const BROWSER_BRIEF: Record<string, string> = {
-	browser_navigate: "open a web address; the answer is the page as text with references to the page's elements",
+	browser_navigate: "open a web address in the currently active browser (check <pine-note> first: if Pine in Chrome is connected, switch with browser_to_chrome before remote/public URLs or browser_to_pine before localhost/dev URLs if not already in that browser); returns page text with element references",
 	browser_snapshot: "the page as text, with a reference for each element (what click and type take as target)",
 	browser_click: "click an element; target is the element's reference from the page text",
 	browser_type: "type text into a field; target is the field's reference; submit presses Enter after it",
@@ -194,8 +194,8 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_close: "close the page, when your owner asks for that (a page you have read can stay open)",
 	browser_show: "show the browser as a window on your owner's screen",
 	browser_hide: "take the browser's window off your owner's screen again",
-	browser_to_chrome: 'work in your owner\'s own browser from now on (their Chrome, Brave or Edge, with their logins), in a tab group of your own that pine\'s browser extension makes there. Call it first, before you open anything, when they say "my browser", "Chrome", "Brave", "your tab group" or "the extension", or when a site refuses pine\'s browser',
-	browser_to_pine: "go back from your owner's own browser to pine's own",
+	browser_to_chrome: 'switch to Pine in Chrome: opens a "pine" tab group inside your owner\'s real browser (Chrome, Brave or Edge) where all their logins and auth are already present. When Pine in Chrome is connected and not already active (see <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals, logins/auth) — or when your owner says "my browser", "Chrome", "Brave", "your tab group" or "the extension"',
+	browser_to_pine: "switch back to Pine's built-in Playwright browser (isolated, no personal logins): ALWAYS call this before browser_navigate for localhost, 127.0.0.1, dev servers, app debugging, and local MCP/preview services when currently in Pine in Chrome",
 };
 
 /** What an argument is, in a few words, where its name and type do not say it. From the tool's own words for it. */
@@ -921,7 +921,12 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 			const sig = [...p.filter((k) => req.has(k)), ...p.filter((k) => !req.has(k)).map((k) => `${k}?`)].join(", ");
 			return `- ${action}(${sig}): ${BRIEF[t.name] ?? (f.kind === "browser" ? BROWSER_BRIEF[t.name.slice(f.prefix!.length)] : undefined) ?? firstSentence(t.description, 100)}`;
 		};
-		const about = /[.!?]$/.test(f.about.trim()) ? f.about.trim() : `${f.about.trim()}.`;
+		let about = /[.!?]$/.test(f.about.trim()) ? f.about.trim() : `${f.about.trim()}.`;
+		if (f.kind === "browser" && f.action.has("browser_to_chrome")) {
+			about += ' Two modes in owner chats (check <pine-note> for whether Pine in Chrome is connected): Pine\'s built-in Playwright browser (localhost, dev servers, app debugging, local MCP/preview services) and Pine in Chrome via browser_to_chrome (a "pine" tab group in your owner\'s real browser with all their logins and auth — for remote sites, auth/portals, shopping, and normal browsing).';
+		} else if (f.kind === "computer" && servers.some((s) => s.kind === "browser")) {
+			about += " For desktop apps only — use the browser tool (and browser_to_chrome when Pine in Chrome is connected) for web pages instead of driving a browser window with computer tools.";
+		}
 		if (several) {
 			f.description = `${about} Give "what": one of these, or several at once. When your owner asks for a change and a list ("add this, and show me what else there is"), call it in the same answer as the tool that makes the change.\n${[...f.action].map(([a, t]) => `- ${a}: ${BRIEF[t.name] ?? firstSentence(t.description, 100)}`).join("\n")}${forOthers ? '\nFor what another agent has (its sources, schedules, MCP servers, skills), give "agent": X.' : ""}`;
 			return;
@@ -1032,6 +1037,7 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 		parameters: Type.Object({ names: Type.Union([Type.String(), Type.Array(Type.String())]) }),
 		execute: async (_id, p) => {
 			const out: string[] = [];
+			const skipped: string[] = [];
 			const missing: string[] = [];
 			let used = 0;
 			for (const n of list(p.names)) {
@@ -1043,12 +1049,17 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 					const f = familyOf(t);
 					const a = f ? ([...f.action].find(([, m]) => m === t)?.[0] ?? t.name) : t.name;
 					const h = helpOf(t, f ? `${f.name}, ${f.key} "${a}"` : t.name, f ? { name: f.name, key: f.key, value: a, several: f.id === "lists" } : undefined);
-					if (out.length && used + h.length > 9000) continue;
+					if (out.length && used + h.length > 16000) {
+						const brief = BRIEF[t.name] ?? (f?.kind === "browser" ? BROWSER_BRIEF[t.name.slice(f.prefix!.length)] : undefined) ?? firstSentence(t.description, 100);
+						skipped.push(`- ${a}: ${brief}`);
+						continue;
+					}
 					out.push(h);
 					used += h.length;
 				}
 			}
 			if (!out.length) return { content: [{ type: "text" as const, text: `Nothing is called ${missing.join(", ") || "that"}. The actions are listed in the descriptions of your tools.` }], details: {} };
+			if (skipped.length) out.push(`More actions (call find_tools with their names for full schemas):\n${skipped.join("\n")}`);
 			return { content: [{ type: "text" as const, text: out.join("\n\n") }], details: {} };
 		},
 	});
