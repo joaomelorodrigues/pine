@@ -102,10 +102,10 @@ function play(id: string, audio: HTMLAudioElement, bytes?: () => Promise<ArrayBu
 
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
-export function SoundBars({ bars, idle = false, className }: { bars: readonly number[]; idle?: boolean; className?: string }) {
+export function SoundBars({ bars, idle = false, align = "end", className }: { bars: readonly number[]; idle?: boolean; align?: "end" | "center"; className?: string }) {
 	return (
 		// One bar for each range of pitch, low to high. The lowest a bar gets is an eighth, the flat row of the terminal.
-		<span data-slot="sound-bars" aria-hidden className={cn("flex h-6 min-w-[min(20%,3.75rem)] shrink-3 items-end gap-px overflow-hidden", idle ? "text-muted-foreground/40" : "text-primary", className)}>
+		<span data-slot="sound-bars" aria-hidden className={cn("flex h-6 min-w-[min(20%,3.75rem)] shrink-3 gap-px overflow-hidden", align === "center" ? "items-center" : "items-end", idle ? "text-muted-foreground/40" : "text-primary", className)}>
 			{bars.map((level, i) => (
 				<span key={i} data-level={level} className="w-1 rounded-xs bg-current transition-[height] duration-100 ease-linear" style={{ height: `${((1 + (level / 255) * 7) / 8) * 100}%` }} />
 			))}

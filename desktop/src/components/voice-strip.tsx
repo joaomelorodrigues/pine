@@ -217,7 +217,7 @@ export function VoiceStrip({ tab, dictation }: { tab: Tab; dictation?: Dictation
 				className="justify-between gap-2.5 border-b border-border/80 bg-muted/35 px-2.5 py-1.5 text-foreground @max-sm/bar:px-2"
 			>
 				<div className="flex min-w-0 items-center gap-2">
-					<SoundBars bars={bars} idle={!animated} />
+					<SoundBars bars={bars} idle={!animated} align="center" />
 					<span className="min-w-0 truncate text-xs font-medium text-muted-foreground">{label}</span>
 				</div>
 
@@ -260,7 +260,7 @@ export function VoiceStrip({ tab, dictation }: { tab: Tab; dictation?: Dictation
 			className="justify-between gap-2.5 border-b border-border/80 bg-muted/35 px-2.5 py-1.5 text-foreground @max-sm/bar:px-2"
 		>
 			<div className="flex min-w-0 items-center gap-2">
-				<SoundBars bars={bars} idle={!animated} />
+				<SoundBars bars={bars} idle={!animated} align="center" />
 				<span className="min-w-0 truncate text-xs font-medium text-muted-foreground">{label}</span>
 			</div>
 
