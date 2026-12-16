@@ -24,6 +24,7 @@ export interface VoiceModeSnapshot {
 
 const VOICE_PLATFORMS = ["darwin", "win32", "linux", "android", "ios"];
 const REARM_DELAY_MS = 350;
+const SILENCE_COMMIT_MS = 1600;
 const MAX_EMPTY_REARMS = 6;
 
 export function supportsVoiceMode(platform: string): boolean {
@@ -40,6 +41,8 @@ class VoiceModeController {
 	private offSpeech?: () => void;
 	private offTab?: () => void;
 	private rearmTimer?: ReturnType<typeof setTimeout>;
+	private silenceTimer?: ReturnType<typeof setTimeout>;
+	private lastPartial = "";
 	private chunker = new SpeechChunker();
 	private activeTask?: number;
 	private spokenIds = new Set<string>();
@@ -103,9 +106,11 @@ class VoiceModeController {
 		this.onBeforeStart?.();
 
 		this.tab = tab;
+		this.phase = "idle";
 		this.muted = false;
 		this.note = "";
 		this.emptyRearms = 0;
+		this.lastPartial = "";
 		this.activeTask = undefined;
 		this.chunker.reset();
 		this.spokenIds.clear();
@@ -116,7 +121,6 @@ class VoiceModeController {
 		this.offTab = tab.subscribe(() => this.handleTabState(tab));
 
 		if (tab.approvals.size > 0) {
-			this.phase = "idle";
 			this.emit();
 			return;
 		}
@@ -131,6 +135,7 @@ class VoiceModeController {
 	stop(): void {
 		if (this.phase === "off" && !this.tab) return;
 		this.clearRearm();
+		this.clearSilence();
 		this.speechGen++;
 		this.spokenIds.clear();
 		this.chunker.reset();
@@ -140,6 +145,7 @@ class VoiceModeController {
 		this.muted = false;
 		this.note = "";
 		this.emptyRearms = 0;
+		this.lastPartial = "";
 		const wasListening = this.listeningActive;
 		this.listeningActive = false;
 		this.offVoice?.();
@@ -157,6 +163,7 @@ class VoiceModeController {
 	interrupt(): void {
 		if (!this.tab || this.phase === "off") return;
 		this.clearRearm();
+		this.clearSilence();
 		this.speechGen++;
 		this.spokenIds.clear();
 		this.chunker.reset();
@@ -177,6 +184,7 @@ class VoiceModeController {
 		this.muted = !this.muted;
 		if (this.muted) {
 			this.clearRearm();
+			this.clearSilence();
 			if (this.listeningActive) {
 				this.listeningActive = false;
 				void bridge.voiceStop(true).catch(() => {});
@@ -196,8 +204,10 @@ class VoiceModeController {
 		const tab = this.tab;
 		if (!tab || this.phase === "off" || this.muted || tab.approvals.size > 0) return;
 		this.clearRearm();
+		this.clearSilence();
 		if (this.listeningActive) return;
 		this.draftBase = tab.draft;
+		this.lastPartial = "";
 		this.phase = "starting";
 		this.note = "";
 		this.listeningActive = true;
@@ -215,6 +225,7 @@ class VoiceModeController {
 
 	private disarmMicQuietly(): void {
 		this.clearRearm();
+		this.clearSilence();
 		if (!this.listeningActive) return;
 		this.listeningActive = false;
 		void bridge.voiceStop(true).catch(() => {});
@@ -241,6 +252,23 @@ class VoiceModeController {
 		}
 	}
 
+	private clearSilence(): void {
+		if (this.silenceTimer) {
+			clearTimeout(this.silenceTimer);
+			this.silenceTimer = undefined;
+		}
+	}
+
+	private scheduleSilenceCommit(): void {
+		this.clearSilence();
+		this.silenceTimer = setTimeout(() => {
+			this.silenceTimer = undefined;
+			if (!this.tab || this.phase === "off" || !this.listeningActive || this.muted) return;
+			// Gracefully finalize continuous recognizers (macOS/iOS/Windows/Linux) after a pause in speech.
+			void bridge.voiceStop(false).catch(() => {});
+		}, SILENCE_COMMIT_MS);
+	}
+
 	private combineDraft(said: string): string {
 		const base = this.draftBase;
 		return `${base}${base && !/\s$/.test(base) && said ? " " : ""}${said}`;
@@ -263,11 +291,18 @@ class VoiceModeController {
 		}
 		if (ev.type === "partial") {
 			if (!this.listeningActive) return;
+			const said = (ev.text ?? "").trim();
 			tab.draft = this.combineDraft(ev.text ?? "");
 			tab.touchDraft();
+			if (said && said !== this.lastPartial) {
+				this.lastPartial = said;
+				this.scheduleSilenceCommit();
+			}
 			return;
 		}
 		if (ev.type === "done") {
+			this.clearSilence();
+			this.lastPartial = "";
 			const wasListening = this.listeningActive;
 			this.listeningActive = false;
 			this.note = "";
@@ -346,6 +381,13 @@ class VoiceModeController {
 			} else {
 				this.emit();
 			}
+			return;
+		}
+		// Manual submit in the composer while listening: disarm mic and wait for reply to speak.
+		if (tab.busy && this.listeningActive) {
+			this.disarmMicQuietly();
+			this.phase = "thinking";
+			this.emit();
 			return;
 		}
 		// Approval cleared and turn finished: resume listening naturally.
