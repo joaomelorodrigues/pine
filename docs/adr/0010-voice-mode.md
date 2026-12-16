@@ -29,20 +29,26 @@ changing the UI or conversational turn controller:
 - `speak(text, { id?, language?, flush? })`: queues (or replaces when `flush: true`) an utterance
   on the device's speech synthesizer. Audio and text stay strictly on the device.
 - `speakStop()`: immediately interrupts active playback and drops any queued utterances.
-- `onSpeech(fn)`: emits `{ type: "start" | "done" | "error" | "pulse", id?, error? }` so the
-  renderer knows when the last queued sentence finishes and can drive the speaking waveform from
-  real word/range callbacks (`onRangeStart` on Android, `willSpeakRangeOfSpeechString` on iOS).
-- `onVoice(fn)`: also emits throttled `{ type: "level", level }` (normalized 0..1 RMS amplitude
-  from `onRmsChanged` on Android and `AVAudioEngine` tap on iOS/macOS) so listening bars react to
-  real voice volume via an isolated meter subscription (`VoiceModeController.subscribeMeter`) that
-  never re-renders the composer.
+- `onSpeech(fn)`: emits `{ type: "start" | "done" | "error" | "pulse" | "bars", id?, error?, bars? }`
+  so the renderer knows when the last queued sentence finishes and drives the speaking waveform
+  from real 24-band PCM spectrum analysis (`PineSoundMeter.kt` on Android via `AudioTrack` playback
+  of synthesized WAV files, `AVSpeechSynthesizer` word-range `pulse` + envelope fallback on iOS).
+- `onVoice(fn)`: emits throttled `{ type: "bars", bars }` (24-band `0..255` spectrum matching
+  `src/tui/levels.ts`, computed via `AudioRecord` + `PineSoundMeter.kt` on Android 13+ and
+  `AVAudioEngine` `StreamingMeter` on iOS/macOS) so listening bars react to real frequency content
+  via isolated meter subscriptions (`VoiceModeController.subscribeMeter` and `dictationBars`) that
+  never re-render the composer.
 
 Platform backends in this phase:
 - **Android**: `PineSpeech.kt` wrapping `android.speech.tts.TextToSpeech` (local/offline voice
-  preference, `AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` held only while speaking, torn down
-  on pause/destroy).
+  preference, `AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK` held only while speaking,
+  synthesizing to WAV + `AudioTrack` playback through `PineSoundMeter.kt` for live 24-band bars,
+  with automatic fallback to `tts.speak()`, torn down on pause/destroy). `PineVoice.kt` captures
+  mic PCM via `AudioRecord` (`AudioPipe`) feeding both `SpeechRecognizer` (`EXTRA_AUDIO_SOURCE` on
+  Android 13+) and `PineSoundMeter.kt`.
 - **iOS**: `PineSpeech.swift` wrapping `AVSpeechSynthesizer` (`AVAudioSession` playback with
-  `.duckOthers`, deactivated with `.notifyOthersOnDeactivation` on completion/background).
+  `.duckOthers`, deactivated with `.notifyOthersOnDeactivation` on completion/background) and
+  `PineVoice.swift` feeding live 24-band FFT bars from `AVAudioEngine`.
 - **Desktop**: `desktop/electron/speech.ts` via Electron main-process IPC (`say` on macOS,
   `System.Speech.Synthesis.SpeechSynthesizer` on Windows, `spd-say`/`espeak-ng`/`espeak` on Linux),
   giving deterministic `start`/`done`/`error` lifecycle events independent of Chromium's
@@ -55,11 +61,18 @@ fenced code blocks, markdown markers, URLs, and `<pine-next>`/`NO_REPLY` directi
 until sentence boundaries, and queues each sentence into `bridge.speak()` as it arrives so the first
 spoken sentence starts before the full turn completes.
 
-**Intact Composer and reused `<Sound />` visual grammar.**
-Voice Mode never hides the composer or its tools (attachments, folder/worktree, model/effort, mode,
-stash, send/stop stay usable while speaking). A single-line `VoiceStrip` docks directly above the
-composer and reuses Pine's existing 24-band `sound-bars` waveform grammar (`SoundBars` extracted
-from `desktop/src/components/sound.tsx`, backed by `BANDS` from `src/tui/levels.ts`).
+**Unified welded audio header, intact Composer, and reused `<Sound />` visual grammar.**
+Neither Dictation nor Voice Mode hides the composer or its footer buttons (`Mic | AudioLines |
+Send`, attachments, folder/worktree, model/effort, mode, stash stay permanently reachable; switching
+between Dictation and Live Voice awaits a clean 200 ms native mic handover). A single-line
+`VoiceStrip` (`InputGroupAddon align="block-start"`) docks welded to the top of the composer for
+both modes and reuses Pine's 24-band `sound-bars` waveform grammar (`SoundBars` with `align="center"`
+from `desktop/src/components/sound.tsx`, backed by `BANDS` from `src/tui/levels.ts`):
+- **Dictation**: `[24 bars] Dictating` with silence-based phrase checkpoints (`Undo` + icon-only
+  `Redo`, shown once speech has been captured) and `×` to stop.
+- **Live Voice**: `[24 bars] Listening / Speaking / Waiting for approval` with `Interrupt` while
+  speaking, `Retry` if the recogniser stalls after repeated errors, and `×` to exit (the footer
+  `AudioLines` button acts as the start/stop toggle; no duplicate pause button).
 
 **Tap barge-in, active listening while working, and quiet approval handling.**
 - Tapping **Interrupt** (`Interrompre`) calls `bridge.speakStop()` and immediately re-arms
