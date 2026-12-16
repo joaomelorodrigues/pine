@@ -12,6 +12,26 @@ built.
 | Registration | `src/chrome.ts` | Writes the native messaging manifest into each browser's folder (the registry on Windows), a launcher into `<home>/chrome/host`, and a copy of the extension into `<home>/chrome/extension`. Only when the owner asks; a start of pine refreshes it |
 | The browser server | `mcp/browser.ts` | `browser_to_chrome`, `browser_to_pine`, and the move (`moveNow`). Reads where the host is from `<data>/chrome/host.json`, which the host rewrites every five seconds |
 
+## Browser input
+
+`browser_input` and `app_input` share `mcp/input-schema.ts` and the bounded planner in
+`mcp/computer-input.ts`. They don't share a driver. `mcp/browser-input.ts` resolves key names
+and checks viewport coordinates. `mcp/browser-player.ts` runs in Playwright's Node process
+through `--init-page`. The browser relay uses a fixed call with a numeric ID to select the
+current `Page`. It sends the plan and cancellation over IPC. Never expose the script runner
+to the model or install the player in the web page.
+
+Playwright handles the keyboard and mouse. For pen, touch and visual scale, standalone Chromium
+provides a tab CDP session. Both hosts refuse the browser-wide attach that Playwright requests
+when creating one. `hostedSession` borrows the page's existing main-frame client instead. This
+is a private Playwright API: check it after upgrades, along with the JSON result format. Never
+detach that client. Only the standalone session belongs to the player.
+
+Verify on a disposable page in all three modes. Record trusted keyboard, pointer, wheel and touch
+events on a `touch-action: none` canvas. Outside it, check the page's `visualViewport.scale`
+after a pinch, a `zoom` and a reset. Cancel a held modifier, then press a key to check the release.
+Electron disables visual zoom by default, so `attachTab` enables it on each web tab only.
+
 ## The protocol between host and extension
 
 JSON messages in the browser's framing (a 32-bit length, then the bytes). A message from the

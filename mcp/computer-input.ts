@@ -1,5 +1,5 @@
-// One gesture per call. No button or key stays down while a model
-// is thinking. Only these events (never caller-supplied objects) cross the native input boundary.
+// Shared by app_input and browser_input. Only these events (never caller-supplied objects)
+// cross the playback boundary. No key, button or finger stays down between sequences.
 export type System = "mac" | "windows" | "linux";
 export type Point = { x: number; y: number };
 export const BUTTONS = ["left", "middle", "right", "back", "forward"] as const;
@@ -12,7 +12,8 @@ export type InputEvent =
 	| ({ type: "down" | "up"; button: Button; count: number; pen?: Pen } & Point)
 	| ({ type: "scroll"; dx: number; dy: number; unit: "line" | "tick" | "pixel" } & Point)
 	| ({ type: "pinch" | "rotate"; delta: number; ms: number } & Point)
-	| ({ type: "swipe"; direction: string } & Point)
+	| ({ type: "swipe"; direction: string; distance?: number; ms?: number } & Point)
+	| { type: "zoom"; scale: number }
 	| ({ type: "smartZoom" } & Point)
 	| ({ type: "pan"; dx: number; dy: number; ms: number } & Point)
 	| { type: "keyDown" | "keyUp" | "keyRepeat"; key: string }
@@ -61,8 +62,8 @@ export function parseKeys(text: unknown): Array<{ key: string; mods: string[] }>
 }
 
 /** The Windows key acts on the system, not the named app. Map command shortcuts to control. */
-export function modsFor(system: System, mods: string[]): string[] {
-	if (system === "mac") return [...new Set(mods)];
+export function modsFor(system: System | "browser", mods: string[]): string[] {
+	if (system === "mac" || system === "browser") return [...new Set(mods)];
 	if (mods.includes("fn")) throw new Error(`There is no fn key to press on ${system === "windows" ? "Windows" : "Linux"}. Use ctrl, alt or shift, for example ctrl+s.`);
 	return [...new Set(mods.map((m) => (m === "cmd" ? "ctrl" : m === "rightcmd" ? "rightctrl" : m)))];
 }
@@ -101,7 +102,9 @@ const fields: Record<string, string[]> = {
 };
 
 // The regular tools and the advanced sequence use exactly the same timing, targeting and releases.
-export function inputPlan(tool: string, args: Args, system: System, position: (x: unknown, y: unknown) => Point) {
+export function inputPlan(tool: string, args: Args, system: System | "browser", position: (x: unknown, y: unknown) => Point) {
+	const browser = system === "browser";
+	const allowed = browser ? { ...fields, swipe: ["direction", "distance", "durationMs"], zoom: ["scale"] } : fields;
 	const events: InputEvent[] = [];
 	const points: Point[] = [];
 	const checks: Checkpoint[] = [];
@@ -128,7 +131,8 @@ export function inputPlan(tool: string, args: Args, system: System, position: (x
 		if (duration > 12_000 || events.length >= 2048) throw new Error("This gesture is too long. Split it into calls of at most 12 seconds and 2,048 events each.");
 	}
 	function send(event: InputEvent) {
-		let ms = "ms" in event ? event.ms : 0;
+		let ms = "ms" in event ? event.ms ?? 0 : 0;
+		if (browser && event.type === "smartZoom") ms = 140;
 		if (event.type === "text") ms = typing(event.text, event.delayMs).duration;
 		if (event.type === "scroll") ms = Math.ceil((Math.abs(event.dx) + Math.abs(event.dy)) / (event.unit === "pixel" ? 12 : 1)) * 20;
 		budget(ms);
@@ -151,13 +155,13 @@ export function inputPlan(tool: string, args: Args, system: System, position: (x
 		pen = target;
 	}
 	function pointer() {
-		if (!cursor) throw new Error("Start with a move to x and y in the last app_screenshot.");
+		if (!cursor) throw new Error(`Start with a move to x and y in the last ${browser ? "browser_take_screenshot" : "app_screenshot"}.`);
 		return cursor;
 	}
 	// Each touch frame lists all fingers still on the screen. An omitted finger lifts
 	// at its last point. A timed move keeps the same contacts for its entire duration.
 	function touch(s: Args) {
-		if (system !== "windows") throw new Error("Touchscreen contacts need Windows.");
+		if (system !== "windows" && !browser) throw new Error("Touchscreen contacts need Windows.");
 		if (buttons.size) throw new Error("Release the mouse or pen before touching the screen.");
 		if (!Array.isArray(s.contacts) || s.contacts.length > 10 || !s.contacts.length && !fingers.size) throw new Error("Give up to ten contacts. Use [] to lift all fingers.");
 		const next = new Map<number, Point>();
@@ -215,7 +219,8 @@ export function inputPlan(tool: string, args: Args, system: System, position: (x
 		return Object.hasOwn(MODS, key) ? modsFor(system, [key])[0] : key;
 	}
 	function step(s: Args, index = 0) {
-		if (TRACKPAD.includes(s.type) && system !== "mac") throw new Error("Native trackpad gestures need macOS.");
+		if (TRACKPAD.includes(s.type) && system !== "mac" && !browser) throw new Error("Native trackpad gestures need macOS.");
+		if (browser && buttons.size && ["pinch", "rotate", "swipe", "smartZoom", "zoom"].includes(s.type)) throw new Error("Release the mouse or pen before a touch gesture or zoom.");
 		if (fingers.size && !["touch", "wait", "capture", "key", "keyDown", "keyUp", "keyRepeat"].includes(s.type)) throw new Error("Lift all fingers with a touch step and contacts: [] first.");
 		if (pen && ["click", "down", "scroll", ...TRACKPAD].includes(s.type)) throw new Error("Lift the pen before using the mouse or trackpad.");
 		switch (s.type) {
@@ -231,7 +236,8 @@ export function inputPlan(tool: string, args: Args, system: System, position: (x
 			}
 			case "swipe":
 				if (!["up", "down", "left", "right"].includes(s.direction)) throw new Error("Give a swipe direction: up, down, left or right.");
-				return send({ type: "swipe", ...pointer(), direction: s.direction });
+				return send({ type: "swipe", ...pointer(), direction: s.direction, ...(browser && { distance: integer(s.distance, "distance", 1, 4000, 120), ms: integer(s.durationMs, "durationMs", 1, 10_000, 240) }) });
+			case "zoom": return send({ type: "zoom", scale: numberIn(s.scale, "scale", 1, 5) });
 			case "smartZoom": return send({ type: "smartZoom", ...pointer() });
 			case "pan": {
 				const dx = integer(s.dx, "dx", -4000, 4000), dy = integer(s.dy, "dy", -4000, 4000);
@@ -261,7 +267,7 @@ export function inputPlan(tool: string, args: Args, system: System, position: (x
 			}
 			case "scroll": {
 				const unit = s.unit === undefined ? "line" : s.unit;
-				if (unit !== "line" && unit !== "tick" && !(system === "mac" && unit === "pixel")) throw new Error("unit is line or tick, or pixel on macOS.");
+				if (unit !== "line" && unit !== "tick" && !((system === "mac" || browser) && unit === "pixel")) throw new Error("unit is line or tick, or pixel on macOS.");
 				const amount = integer(s.amount, "amount", 1, unit === "pixel" ? 1000 : 100, unit === "tick" ? 1 : 5);
 				const d = s.direction;
 				if (!["up", "down", "left", "right"].includes(d)) throw new Error("direction is up, down, left or right.");
@@ -312,12 +318,12 @@ export function inputPlan(tool: string, args: Args, system: System, position: (x
 			default: throw new Error("Unknown input step.");
 		}
 	}
-	if (tool === "app_input") {
-		if (!Array.isArray(args.steps) || !args.steps.length || args.steps.length > 256) throw new Error("Give 1 to 256 steps for a single app.");
+	if (tool === "app_input" || tool === "browser_input") {
+		if (!Array.isArray(args.steps) || !args.steps.length || args.steps.length > 256) throw new Error("Give 1 to 256 steps in one call.");
 		for (const [i, s] of args.steps.entries()) {
 			try {
-				if (!s || typeof s.type !== "string" || !Object.hasOwn(fields, s.type)) throw new Error(`Use type ${Object.keys(fields).join(", ")}.`);
-				for (const k of Object.keys(s)) if (k !== "type" && !fields[s.type].includes(k)) throw new Error(`${s.type} does not take ${k}.`);
+				if (!s || typeof s.type !== "string" || !Object.hasOwn(allowed, s.type)) throw new Error(`Use type ${Object.keys(allowed).join(", ")}.`);
+				for (const k of Object.keys(s)) if (k !== "type" && !allowed[s.type].includes(k)) throw new Error(`${s.type} does not take ${k}.`);
 				step(s, i);
 			} catch (e) { throw new Error(`Step ${i + 1}: ${(e as Error).message}`); }
 		}

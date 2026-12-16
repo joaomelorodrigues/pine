@@ -6,12 +6,29 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { checkAgentChange } from "../src/admin.ts";
+import { browserPlan } from "../mcp/browser-input.ts";
+import { browserInputTools } from "../src/browser-input.ts";
 import { loadConfig, PINE_ROOT } from "../src/config.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { Approvals, audit, checkPath, globMatch, matchesToolPattern, outsidePath, realish, rootsFor, sandboxAvailable, sandboxKind, sandboxProfile, shellRefuses } from "../src/security.ts";
 import { Bus, openDb } from "../src/store.ts";
 import { createLogger } from "../src/util.ts";
 import { assertPrivate, harness, MCP_STUB, mockMsg, notesOf, refused, sleep, textOf, toolRefused, until } from "./support/harness.ts";
+
+test("browser input cannot hide a restricted action inside a sequence or pass code to Playwright", () => {
+	const move = { type: "move", x: 90, y: 120 };
+	const pinch = { steps: [move, { type: "pinch", magnification: 0.4 }] };
+	for (const part of ["browser_mouse_move_xy", "browser_mouse_down", "browser_mouse_up", "browser_mouse_click_xy", "browser_mouse_drag_xy", "browser_mouse_wheel"]) {
+		assert.throws(() => browserPlan(pinch, (name) => name !== part, true), new RegExp(part));
+	}
+	const steps = [{ type: "key", keys: "ctrl+a" }, { type: "text", text: "hello" }, { type: "capture" }];
+	assert.deepEqual(browserInputTools({ steps }).sort(), ["browser_press_key", "browser_take_screenshot", "browser_type"]);
+	assert.throws(() => browserPlan({ steps }, () => true, false));
+	assert.throws(() => browserPlan({ steps: [move, { type: "waitForChange", x: 0, y: 0, width: 10, height: 10 }] }, (name) => name !== "browser_take_screenshot", true), /browser_take_screenshot/);
+	for (const args of [{ steps, filename: "file.js" }, { steps: [{ ...move, code: "1" }] }, { steps: [{ type: "keyDown", key: "shift" }] }, { steps: [{ type: "touch", contacts: [{ id: 1, x: 1, y: 2 }] }] }]) {
+		assert.throws(() => browserPlan(args, () => true, true));
+	}
+});
 
 const owner = { trust: "owner" as const };
 const bash = (...commands: string[]) => mockMsg([{ tools: commands.map((command) => ({ name: "bash", args: { command } })) }]);

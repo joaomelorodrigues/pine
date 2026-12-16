@@ -81,6 +81,7 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["custom view panel script", /^views($|#)/],
 		["operate desktop app click accessibility", /^computer($|#)/],
 		["computer use", /^computer#computer-use/],
+		["pinch zoom or swipe in the browser", /^mcp#browser-input/],
 		["move the mouse without clicking", /^computer#tools\/app-move$/],
 		["type a search query in Blender", /^computer#blender-search/],
 		["hold Z for the pie menu", /^computer#blender-pie-menu/],

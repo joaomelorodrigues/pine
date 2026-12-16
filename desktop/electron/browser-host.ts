@@ -41,7 +41,7 @@ const NOT_IN_A_TAB = /^(Browser\.|Target\.(createTarget|attachToTarget|attachToB
 /** The isolated world the steering glow is drawn in: apart from the page's own scripts and Playwright's. */
 const WORLD = "pine-pointer";
 /** CDP methods that actively steer a page (takeover & input, not read-only snapshots or screenshots). */
-const STEER = /^(Input\.(dispatchMouseEvent|dispatchKeyEvent|insertText)|Page\.(navigate|navigateToHistoryEntry|reload|handleJavaScriptDialog))$/;
+const STEER = /^(Input\.(dispatchMouseEvent|dispatchKeyEvent|dispatchTouchEvent|insertText)|Emulation\.setPageScaleFactor|Page\.(navigate|navigateToHistoryEntry|reload|handleJavaScriptDialog))$/;
 /** How long the pmndre green viewport glow lingers after the last steering command, in milliseconds. */
 const GLOW_MS = 5500;
 
@@ -439,6 +439,9 @@ export class BrowserHost {
 		wc.on("devtools-opened", () => wc.closeDevTools());
 		// A tab without a page has no renderer, and its debugger answers nothing until it has one.
 		await wc.loadURL("about:blank");
+		// Electron otherwise clamps pinch and page-scale commands to 1×. Only the web
+		// tab may magnify, never the surrounding Pine window.
+		await wc.setVisualZoomLevelLimits(1, 5);
 		if (this.rooms.get(room.key) !== room) throw new Error("browser session closed");
 		wc.debugger.attach("1.3");
 		const id = (await wc.debugger.sendCommand("Target.getTargetInfo")).targetInfo.targetId as string;

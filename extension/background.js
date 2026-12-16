@@ -368,7 +368,7 @@ chrome.tabGroups.onRemoved.addListener(async (group) => {
 /** The world the overlay is drawn in: apart from the page's own scripts, and from the ones the agent's browser server runs there. */
 const WORLD = "pine-pointer";
 /** CDP methods that actively steer a page (takeover & input, not read-only snapshots or screenshots). */
-const STEER = /^(Input\.(dispatchMouseEvent|dispatchKeyEvent|insertText)|Page\.(navigate|navigateToHistoryEntry|reload|handleJavaScriptDialog))$/;
+const STEER = /^(Input\.(dispatchMouseEvent|dispatchKeyEvent|dispatchTouchEvent|insertText)|Emulation\.setPageScaleFactor|Page\.(navigate|navigateToHistoryEntry|reload|handleJavaScriptDialog))$/;
 /** How long the pmndre green viewport glow lingers after the last steering command, in milliseconds. */
 const GLOW_MS = 5500;
 /** tabId -> that world in the page the tab shows now. */

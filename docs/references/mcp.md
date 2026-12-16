@@ -155,14 +155,14 @@ Set `"approve": "tainted"` if any command mutates state.
 
 Guarded Playwright MCP browser for JS-heavy pages, clicks, forms, and logins (`pine init` and `pine update` install Chromium; `pine browser-install` re-fetches it).
 
-The 22 core tools (`tools: "core"`): `browser_navigate`, `browser_navigate_back`, `browser_snapshot`, `browser_find`, `browser_click`, `browser_type`, `browser_fill_form`, `browser_press_key`, `browser_select_option`, `browser_hover`, `browser_wait_for`, `browser_tabs`, `browser_handle_dialog`, `browser_close`, `browser_take_screenshot`, `browser_console_messages`, plus free-coordinate pointer tools for canvases/maps: `browser_mouse_move_xy`, `browser_mouse_click_xy`, `browser_mouse_drag_xy`, `browser_mouse_down`, `browser_mouse_up`, `browser_mouse_wheel`. Snapshots cap at 24,000 characters (`browser_find` searches longer pages).
+The 23 core tools (`tools: "core"`): `browser_navigate`, `browser_navigate_back`, `browser_snapshot`, `browser_find`, `browser_click`, `browser_type`, `browser_fill_form`, `browser_press_key`, `browser_input`, `browser_select_option`, `browser_hover`, `browser_wait_for`, `browser_tabs`, `browser_handle_dialog`, `browser_close`, `browser_take_screenshot`, `browser_console_messages`, plus free-coordinate pointer tools for canvases/maps: `browser_mouse_move_xy`, `browser_mouse_click_xy`, `browser_mouse_drag_xy`, `browser_mouse_down`, `browser_mouse_up`, `browser_mouse_wheel`. Snapshots cap at 24,000 characters (`browser_find` searches longer pages).
 
 | Option | Default | Meaning |
 |---|---|---|
 | `headed` | `false` | Start with a visible window in every conversation |
 | `profile` | none | Persistent profile folder for cookies/logins (treat like a credential) |
 | `images` | `true` | `false` omits image payloads from screenshots |
-| `tools` | `"core"` | `"core"` (22 tools), `"all"` (all non-blocked), or an explicit list |
+| `tools` | `"core"` | `"core"` (23 tools), `"all"` (all non-blocked), or an explicit list |
 | `block` | `[]` | Extra tool names to withhold |
 | `allowHosts`, `denyHosts` | none | Allowed/denied hosts (subdomains included) |
 | `allowPrivate` | `false` | Allow all local/private addresses without asking (keep `false`) |
@@ -170,6 +170,41 @@ The 22 core tools (`tools: "core"`): `browser_navigate`, `browser_navigate_back`
 | `executablePath`, `viewport`, `caps`, `extraArgs` | none | Forwarded to Playwright MCP (`"caps": "storage"` with `"tools": "all"` enables cookie/storage tools) |
 
 The guard proxy blocks loopback, private, and link-local addresses (unless owner-approved), blocks `file:`, serializes parallel calls, and launches Chromium with QUIC, non-proxied WebRTC UDP, browser DNS resolution/prefetch, and pings disabled. Always blocked: `browser_run_code_unsafe`, `browser_file_upload`, `browser_drop`, `browser_install`, `browser_storage_state`, `browser_set_storage_state`.
+
+### Browser input: shortcuts, holds and gestures
+
+Use `browser_press_key` for a single key or shortcut, such as `Shift+Tab` or `ControlOrMeta+a`. `ControlOrMeta` means Command on Mac and Control elsewhere. For a Shift-click on an element, use `browser_click` with `modifiers: ["Shift"]`. These act on the web page, not the address bar, browser menus or desktop.
+
+Use `browser_input` for a sequence in the current tab. In the `browser` tool, give `tool: "browser_input"` and `steps`. With separate tools, call `mcp__browser__browser_input` with just `steps`. For example, to hold Shift during a middle-button drag:
+
+```json
+{"steps": [
+  {"type":"move", "x":300, "y":240},
+  {"type":"keyDown", "key":"shift"},
+  {"type":"down", "button":"middle"},
+  {"type":"moveBy", "dx":120, "dy":40, "durationMs":300},
+  {"type":"up", "button":"middle"},
+  {"type":"keyUp", "key":"shift"}
+]}
+```
+
+Start a path with `move` using `x,y` from the top left of a **visible-page** screenshot in CSS pixels. Use `move` again for an absolute point or `moveBy` for a relative one. Set `durationMs` to trace the path. Get the full schema with `find_tools` and `names: "browser_input"`.
+
+| Step | How to use it |
+|---|---|
+| `key` | `keys: "ctrl+shift+s Enter"` presses a shortcut, then Enter. Optional `holdMs`, `repeatMs` and `intervalMs`. For holds use `keyDown`, `keyRepeat` and `keyUp` with one `key` each. Use `Backspace` and `Delete` for backward and forward deletion |
+| `text` | Insert literal text at the caret after releasing all keys and buttons. Set `delayMs` to insert one character at a time |
+| `click` | `button`: left, middle or right. Use `count` for double or triple clicks and `holdMs` for a long press. For a pen stroke, use `down` with `pressure` (0–1), vary pressure and `tiltX`/`tiltY` (−1 to 1) on moves, then `up` |
+| `scroll` | `direction`, `amount`, `unit` (line, tick or pixel). For a smooth wheel pan use `pan` with `dx,dy` in pixels, positive right and down |
+| `pinch` | After `move`, give `magnification: 0.5` to spread two fingers by 50%, or `-0.25` to move them closer. `rotate` takes `degrees` (positive counterclockwise). `smartZoom` double-taps with one finger |
+| `swipe` | `direction` follows the finger (up, down, left or right). Set `distance` in pixels (default 120). Use `durationMs` for swipe, pinch, rotate or pan (default 240) |
+| `touch` | Give all fingers as `contacts: [{"id":1,"x":80,"y":150},{"id":2,"x":240,"y":150}]`. Move the same IDs with `durationMs`. Omit a finger to lift it. End with `contacts: []` |
+| `zoom` | Set the tab's visual scale directly: `{"steps":[{"type":"zoom","scale":2}]}` magnifies the page. Range 1–5, reset with 1. This doesn't change the browser's zoom setting. Use `browser_input` for coordinates while magnified |
+| `capture` | Take a screenshot, even during a hold. After release, `waitForChange` waits for `x,y,width,height` to change from the start of the sequence or previous check and settle. `timeoutMs` defaults to 2,000. Both need screenshots enabled. For a timed pause use `wait` with `ms` |
+
+Pine's Chromium, embedded tabs and Chrome extension send touch events. The site decides what they do: pinching a map may zoom the map instead of the page. Check the result before the next edit. A visual change doesn't tell you what changed.
+
+Release all keys, buttons and fingers in the same call. Limits: 256 steps, 12 seconds of planned input, three captures. The individual tools' permissions and block lists still apply. If playback stops, look again before retrying. Earlier steps may have taken effect.
 
 ### Showing the window
 

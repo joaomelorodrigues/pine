@@ -45,7 +45,7 @@ Core facts:
 | [Working on code](references/coding.md) | Folders, git worktrees, code pane, left-running programs, `/undo` |
 | [Cleanup and storage](references/cleanup.md) | Retention rules, disk usage, workspace tidying, idle worktrees |
 | [Agent Client Protocol](references/acp.md) | Vendor agent CLIs (Antigravity, Gemini CLI, Claude Code, Codex, OpenCode) as models |
-| [MCP servers, web search and the browser](references/mcp.md) | Adding MCP servers; web search, page fetch, bundled browser, your own Chrome/Brave/Edge |
+| [MCP servers, web search and the browser](references/mcp.md) | Adding MCP servers; web search, page fetch, browser shortcuts and gestures, your own Chrome/Brave/Edge |
 | [Operating apps on the computer](references/computer.md) | Window controls, screenshots, mouse and keyboard input, gestures and Blender examples on macOS, Windows and Linux X11 |
 
 ### Reacting to the world

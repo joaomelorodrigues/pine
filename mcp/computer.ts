@@ -50,7 +50,8 @@ import { type McpContent, type McpTool, onLines, options, serve } from "./lib.ts
 import { APP_LOOK, hasDesktop, WHOLE_SCREEN } from "../src/computer.ts";
 import { buildCsharp, frameworkDir } from "../src/csharp.ts";
 import { prebuilt } from "../src/prebuilt.ts";
-import { BUTTONS, buttonOf, type Checkpoint, inputPlan, integer, type Point, type System, TRACKPAD, typing } from "./computer-input.ts";
+import { buttonOf, type Checkpoint, inputPlan, integer, type Point, type System, typing } from "./computer-input.ts";
+import { inputFields } from "./input-schema.ts";
 export { modsFor, parseKeys, type System } from "./computer-input.ts";
 
 export interface ComputerOptions {
@@ -66,8 +67,6 @@ export interface ComputerOptions {
 	helper?: string | string[];
 }
 
-const X = { type: "number", description: "Pixels from the left edge of the last picture" };
-const Y = { type: "number", description: "Pixels from the top edge of the last picture" };
 const tool = (name: string, description: string, properties: Record<string, unknown> = {}, required: string[] = []) => ({
 	name,
 	description,
@@ -88,33 +87,8 @@ export function toolsFor(platform: string = process.platform) {
 	const w = wordsFor(platform);
 	const APP = { type: "string", description: `The app's name, as apps lists it. Example: ${w.app}` };
 	const WINDOW = { type: "string", description: "Window number or part of its title, as listed by apps" };
-	const BUTTON = { type: "string", enum: BUTTONS, description: "Default left" };
+	const { X, Y, BUTTON, HOLD, COUNT, DURATION, SCROLL, TEXT, KEY, steps } = inputFields(platform, w.mod);
 	const MODIFIERS = { type: "array", items: { type: "string", enum: ["ctrl", "alt", "shift", "rightctrl", "rightalt", "rightshift", ...(platform === "darwin" ? ["cmd", "rightcmd", "fn"] : [])] }, description: "Hold these keys throughout the gesture" };
-	const HOLD = { type: "integer", minimum: 0, maximum: 10_000, description: "Milliseconds to hold before release or the start of a drag" };
-	const COUNT = { type: "integer", minimum: 1, maximum: 3, description: "1, 2 or 3 clicks. Default 1" };
-	const DURATION = { type: "integer", minimum: 1, maximum: 10_000, description: "Time for the motion in milliseconds" };
-	const SCROLL = {
-		direction: { type: "string", enum: ["up", "down", "left", "right"] },
-		amount: { type: "integer", minimum: 1, maximum: platform === "darwin" ? 1000 : 100, description: "Up to 100 lines or ticks" },
-		unit: { type: "string", enum: platform === "darwin" ? ["line", "tick", "pixel"] : ["line", "tick"], description: "Default 5 lines. Use tick for exact wheel notches (default 1)" },
-	};
-	const TEXT = { text: { type: "string", description: "The text to type" }, delayMs: { type: "integer", minimum: 0, maximum: 1000, description: "Extra milliseconds between characters. Try 60 for live search." } };
-	const MAC = platform === "darwin" ? {
-		magnification: { type: "number", minimum: -0.99, maximum: 4, description: "Pinch delta: 0.25 to zoom in, -0.25 to zoom out" },
-		degrees: { type: "number", minimum: -720, maximum: 720, description: "Rotation in degrees, positive counterclockwise" },
-	} : {};
-	const TOUCH = platform === "win32" ? {
-		contacts: { type: "array", maxItems: 10, description: "All fingers touching the screen. Keep each id as you move. Omit it to lift that finger. End with [].",
-			items: { type: "object", properties: { id: { type: "integer", minimum: 1, maximum: 10 }, x: X, y: Y }, required: ["id", "x", "y"], additionalProperties: false } },
-	} : {};
-	const PEN = platform === "darwin" || platform === "win32" ? {
-		pressure: { type: "number", minimum: 0, maximum: 1, description: "Start a pen stroke on left down. Change pressure or tilt on move steps." },
-		tiltX: { type: "number", minimum: -1, maximum: 1 }, tiltY: { type: "number", minimum: -1, maximum: 1 },
-	} : {};
-	const repeats = platform === "darwin" || platform === "win32";
-	const KEY = { keys: { type: "string", description: `Example: ${w.mod}+a` }, holdMs: HOLD,
-		...(repeats ? { repeatMs: { type: "integer", minimum: 10, maximum: 5000, description: "Repeat a held key every N milliseconds, without releasing it. Set holdMs longer than repeatMs." } } : {}),
-		intervalMs: { type: "integer", minimum: 0, maximum: 5000, description: "Pause between shortcuts in milliseconds (default 32)" } };
 	return [
 		tool("apps", `List the apps that are running on your owner's ${w.machine}, with their windows. Start here: it shows what is open and what each app is called.`),
 		tool("app_open", "Open an app or bring one of its windows to the front.", { app: { type: "string", description: `The app's name. Example: ${w.opener}` }, window: WINDOW }, ["app"]),
@@ -180,19 +154,7 @@ export function toolsFor(platform: string = process.platform) {
 		tool(
 			"app_input",
 			`Combine holds, paths${platform === "darwin" ? ", pen, trackpad" : platform === "win32" ? ", pen, touch" : ""} and checks (start paths with move; find_tools: app_input). Pair down/up and keyDown/keyUp. Take a window screenshot before capture or waitForChange. Check the selection before the next edit. Search the manual for "app_input" for examples.`,
-			{ app: APP, steps: {
-				type: "array", minItems: 1, maxItems: 256,
-				description: 'Start with move before using a button or wheel. Up to 256 steps and 12 seconds. Example: [{"type":"key","keys":"f3"},{"type":"waitForChange","x":300,"y":300,"width":180,"height":70},{"type":"text","text":"Add Cube"}]. Use capture during a hold. Release all inputs before waitForChange.',
-				items: { type: "object", required: ["type"], additionalProperties: false, properties: {
-					type: { type: "string", enum: ["move", "moveBy", "down", "up", "click", "scroll", "keyDown", "keyUp", ...(repeats ? ["keyRepeat"] : []), "key", "text", "wait", "capture", "waitForChange", ...(platform === "darwin" ? TRACKPAD : platform === "win32" ? ["touch"] : [])], description: "move takes x,y; moveBy takes dx,dy. Button and wheel steps use the last point. Use keys for a shortcut, key for a hold. A wait takes ms." },
-					width: { type: "integer", minimum: 1 }, height: { type: "integer", minimum: 1 },
-					timeoutMs: { type: "integer", minimum: 500, maximum: 5000, description: "waitForChange: compare x,y,width,height with the start of this sequence or the previous check. Default 2000 ms." },
-					x: X, y: Y, durationMs: DURATION, button: BUTTON, count: COUNT, ...MAC, ...PEN, ...TOUCH, ...SCROLL, ...KEY, ...TEXT,
-					dx: { type: "number", description: "Horizontal distance, positive right" }, dy: { type: "number", description: "Vertical distance, positive down" },
-					key: { type: "string", description: "One key for keyDown or keyUp, including modifiers like shift" },
-					ms: { type: "integer", minimum: 1, maximum: 10_000, description: "Milliseconds for a wait step" },
-				} },
-			} }, ["app", "steps"],
+			{ app: APP, steps }, ["app", "steps"],
 		),
 	];
 }
