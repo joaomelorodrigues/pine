@@ -171,7 +171,10 @@ filters persist per window separately for All agents and each single agent):
   once via the tri-state **Only show in zones** master toggle in the sidebar's `≡` menu),
   support optional section colors, and keep
   conversations intact when removed. Reorder zones (including Pinned and Archive) by dragging their
-  headers or pressing `Alt+↑`/`Alt+↓`.
+  headers or pressing `Alt+↑`/`Alt+↓`. Section colors, custom folder names, pinned folders,
+  per-zone view settings, Pinned/default **Only show in zone** flags, and group/sort preferences
+  sync across devices through the daemon (`/ui/sidebar`); ephemeral navigation state (active lens,
+  folded sections, active filters, and agent scope) stays local to each window/device.
 
 ### Tabs, windows, and responsive layout
 

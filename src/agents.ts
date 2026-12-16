@@ -276,6 +276,118 @@ export type Zone = {
 	members: string[];
 };
 
+/** Per-zone sidebar presentation overrides synced across devices ("pinned", "archive", or a custom zone id). */
+export interface UiZoneView {
+	global?: boolean;
+	group?: string;
+	sort?: string;
+	filters?: string[];
+	layout?: "flush" | "tree" | "curved";
+}
+
+/** Durable owner sidebar configuration synced across devices via `/ui/sidebar` (ephemeral navigation stays local). */
+export interface UiSidebar {
+	colored?: Record<string, string>;
+	named?: Record<string, string>;
+	pinned?: string[];
+	pinnedOnlyHere?: boolean;
+	onlyShowInZones?: boolean;
+	zoneViews?: Record<string, UiZoneView>;
+	grouped?: Record<string, string>;
+	sorted?: Record<string, string>;
+}
+
+const UI_HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const UI_LENSES = new Set(["all", "work", "automations"]);
+const UI_VIEW_VALUE = /^[a-z]{1,20}(,[a-z]{1,20}){0,3}(:[a-z]{1,10})?$/;
+
+function isUiViewKey(key: string): boolean {
+	if (UI_LENSES.has(key)) return true;
+	const colon = key.indexOf(":");
+	if (colon <= 0 || key.includes("\0")) return false;
+	const agent = key.slice(colon + 1);
+	return UI_LENSES.has(key.slice(0, colon)) && agent.length > 0 && agent.length <= 60;
+}
+
+function cleanUiViewMap(raw: unknown): Record<string, string> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Record<string, string> = {};
+	for (const [key, value] of Object.entries(raw as Record<string, unknown>).slice(0, 200)) {
+		if (isUiViewKey(key) && typeof value === "string" && UI_VIEW_VALUE.test(value)) out[key] = value;
+	}
+	return Object.keys(out).length ? out : undefined;
+}
+
+/** Sanitizes synced sidebar configuration before storing or serving it. */
+export function cleanUiSidebar(raw: unknown): UiSidebar {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+	const r = raw as Record<string, unknown>;
+
+	let colored: Record<string, string> | undefined;
+	if (r.colored && typeof r.colored === "object" && !Array.isArray(r.colored)) {
+		const out: Record<string, string> = {};
+		for (const [key, color] of Object.entries(r.colored as Record<string, unknown>).slice(0, 200)) {
+			if (!key || key.length > 420 || key.includes("\0") || typeof color !== "string" || !UI_HEX_COLOR.test(color)) continue;
+			out[key] = color.toLowerCase();
+		}
+		if (Object.keys(out).length) colored = out;
+	}
+
+	let named: Record<string, string> | undefined;
+	if (r.named && typeof r.named === "object" && !Array.isArray(r.named)) {
+		const out: Record<string, string> = {};
+		for (const [folder, name] of Object.entries(r.named as Record<string, unknown>).slice(0, 200)) {
+			if (typeof name !== "string" || !folder || folder.length > 400 || folder.includes("\0")) continue;
+			const trimmed = name.trim().slice(0, 60);
+			if (trimmed) out[folder] = trimmed;
+		}
+		if (Object.keys(out).length) named = out;
+	}
+
+	const pinned = Array.isArray(r.pinned)
+		? [...new Set(r.pinned.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 400 && !v.includes("\0")))].slice(0, 200)
+		: [];
+
+	let zoneViews: Record<string, UiZoneView> | undefined;
+	if (r.zoneViews && typeof r.zoneViews === "object" && !Array.isArray(r.zoneViews)) {
+		const out: Record<string, UiZoneView> = {};
+		for (const [id, entry] of Object.entries(r.zoneViews as Record<string, unknown>)) {
+			if (!id || id.length > 80 || id.includes("\0") || !entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+			const e = entry as Record<string, unknown>;
+			const global = e.global === true ? true : undefined;
+			const group = typeof e.group === "string" && e.group.trim() && e.group.length <= 80 ? e.group.trim() : undefined;
+			const sort = typeof e.sort === "string" && e.sort.trim() && e.sort.length <= 80 ? e.sort.trim() : undefined;
+			const filters = Array.isArray(e.filters)
+				? [...new Set(e.filters.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 40))].slice(0, 12)
+				: undefined;
+			const layout = e.layout === "flush" || e.layout === "tree" || e.layout === "curved" ? e.layout : undefined;
+			if (!global && !group && !sort && !filters?.length && !layout) continue;
+			out[id] = {
+				...(global ? { global } : {}),
+				...(group ? { group } : {}),
+				...(sort ? { sort } : {}),
+				...(filters?.length ? { filters } : {}),
+				...(layout ? { layout } : {}),
+			};
+			if (Object.keys(out).length >= 50) break;
+		}
+		if (Object.keys(out).length) zoneViews = out;
+	}
+
+	const grouped = cleanUiViewMap(r.grouped);
+	const sorted = cleanUiViewMap(r.sorted);
+	return {
+		...(colored ? { colored } : {}),
+		...(named ? { named } : {}),
+		...(pinned.length ? { pinned } : {}),
+		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
+		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
+		...(zoneViews ? { zoneViews } : {}),
+		...(grouped ? { grouped } : {}),
+		...(sorted ? { sorted } : {}),
+	};
+}
+
 const zoneGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 // A single emoji grapheme: default emoji presentation, a pictograph paired with VS16 /
 // skin-tone modifier / ZWJ, a regional-indicator flag pair, or a keycap sequence.
@@ -3818,6 +3930,21 @@ export class AgentManager {
 		this.kv.set("ui:tabs", { tabs: list.map((t: any) => ({ agent: t.agent, session: String(t.session).slice(0, 80) })), active: Number.isInteger(active) ? active : 0, code: typeof code === "boolean" ? code : this.uiTabs().code, notify: typeof notify === "boolean" ? notify : this.uiTabs().notify });
 	}
 
+	/** Durable sidebar preferences synced across devices, or `null` when none have been saved yet. */
+	uiSidebar(): { sidebar: UiSidebar | null } {
+		const saved = this.kv.get<unknown>("ui:sidebar");
+		if (!saved || typeof saved !== "object" || Array.isArray(saved)) return { sidebar: null };
+		return { sidebar: cleanUiSidebar(saved) };
+	}
+
+	/** Saves durable sidebar preferences and notifies connected UIs so other devices follow. */
+	saveUiSidebar(raw: unknown): { sidebar: UiSidebar } {
+		const next = cleanUiSidebar(raw);
+		this.kv.set("ui:sidebar", next);
+		this.sidebarChanged();
+		return { sidebar: next };
+	}
+
 	/** Everything a UI needs to open a conversation besides its task history, gathered in one round-trip. */
 	async openConversation(agentId: string, session: string) {
 		const agent = this.cfg.agents[agentId];
@@ -4373,6 +4500,27 @@ export class AgentManager {
 		const next = list.filter((z) => z.id !== id);
 		this.saveZones(next);
 		this.saveZoneOrder(nextOrder);
+		const rawSidebar = this.kv.get<unknown>("ui:sidebar");
+		if (rawSidebar && typeof rawSidebar === "object" && !Array.isArray(rawSidebar)) {
+			const sidebar = cleanUiSidebar(rawSidebar);
+			let dirty = false;
+			if (sidebar.colored && `zone:${id}` in sidebar.colored) {
+				const { [`zone:${id}`]: _, ...rest } = sidebar.colored;
+				if (Object.keys(rest).length) sidebar.colored = rest;
+				else delete sidebar.colored;
+				dirty = true;
+			}
+			if (sidebar.zoneViews && id in sidebar.zoneViews) {
+				const { [id]: _, ...rest } = sidebar.zoneViews;
+				if (Object.keys(rest).length) sidebar.zoneViews = rest;
+				else delete sidebar.zoneViews;
+				dirty = true;
+			}
+			if (dirty) {
+				this.kv.set("ui:sidebar", sidebar);
+				this.sidebarChanged();
+			}
+		}
 		this.conversationChanged("zone", "", "");
 		return { removed: true, zones: next, pinnedAt: this.pinnedAt(next.length), order: nextOrder };
 	}
@@ -4598,6 +4746,11 @@ export class AgentManager {
 	agentsChanged(agentId?: string): void {
 		this.bus.publish("pine/agents", agentId ? { id: agentId } : {}, { persist: false, source: "pine" });
 		this.peers?.notifyLocalAgentsChanged();
+	}
+
+	/** Tell running UIs that synced sidebar preferences changed so other devices follow. */
+	sidebarChanged(): void {
+		this.bus.publish("pine/sidebar", {}, { persist: false, source: "pine" });
 	}
 
 	/**
