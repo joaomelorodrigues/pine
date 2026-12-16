@@ -39,6 +39,7 @@ export interface Shown {
 	selfUpdate: boolean;
 	access: boolean;
 	windowAppearance?: boolean;
+	mobilePush?: boolean;
 }
 
 export const LABELS: Record<string, string> = {
@@ -123,7 +124,9 @@ export const PLACES: Static[] = [
 	{ id: "window-opacity", ...appearance, title: "Background opacity", about: "Adjust how opaque panels and the terminal are over the window backdrop.", words: "transparency translucent alpha opacity background-opacity ghostty", find: at("window-opacity"), when: (s) => s.windowAppearance === true },
 	{ id: "sidebar-layout", ...appearance, title: "Sidebar layout", about: "Keep folders and agents flush-left for wider titles, or indent their conversations along a subtle tree rail.", words: "sidebar indent indentation tree rail flush compact layout", find: at("sidebar-layout") },
 	{ id: "hover-previews", ...appearance, title: "Preview conversations on hover", about: "Open a preview card with recent messages and live status when hovering a conversation in the sidebar.", words: "sidebar hover preview card hovercard popover tooltip transcript", find: at("hover-previews") },
-	{ id: "notifications", ...appearance, title: "Desktop notifications", about: "Get desktop alerts when an agent finishes, stops, or needs your input while the app is in the background.", words: "notify alert banner sound done", find: at("notifications") },
+	{ id: "notifications", ...appearance, title: "Desktop notifications", about: "Get desktop alerts when an agent finishes, stops, or needs your input while the app is in the background.", words: "notify alert banner sound done", find: at("notifications"), when: (s) => !s.mobilePush },
+	{ id: "mobile-notifications", ...appearance, title: "System notifications", about: "End-to-end encrypted push alerts for approvals, questions, finished turns, and live progress.", words: "push notify alert banner sound done live updates live activities lock screen", find: at("notifications"), when: (s) => s.mobilePush === true },
+	{ id: "live-activities", ...appearance, title: "Live Updates & Live Activities", about: "Show ongoing progress for active agent runs on the Lock Screen and status bar.", words: "live updates live activities dynamic island progress ongoing push notification", find: at("live-activities"), when: (s) => s.mobilePush === true },
 	{ id: "question-cards", ...appearance, title: "Show questions as cards", about: "Show an agent's questions in a collapsible card above the input, or in full in the conversation.", words: "question ask choices options card questionnaire answer conversation collapse fold", find: at("question-cards") },
 	{ id: "worktree-by-default", ...appearance, title: "Start new repository chats in a worktree", about: "Check \"As worktree\" by default when starting a new conversation in a git repository.", words: "git worktree branch repo folder new conversation default", find: at("worktree-by-default") },
 	{ id: "worktree-nudges", ...appearance, title: "Suggest attaching worktrees", about: "Show a quiet one-line suggestion when an Agent workspace conversation edits a git repository or creates a worktree.", words: "git worktree branch repo nudge banner attach link suggestion workspace", find: at("worktree-nudges") },

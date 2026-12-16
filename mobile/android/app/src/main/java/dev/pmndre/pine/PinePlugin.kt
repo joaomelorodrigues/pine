@@ -747,12 +747,21 @@ class PinePlugin : Plugin() {
 
 	@PluginMethod
 	fun pushOpenSettings(call: PluginCall) {
-		runCatching {
-			val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+		val section = call.getString("section")
+		val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+			.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+			.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+		val primary = if (section == "live" && Build.VERSION.SDK_INT >= 36) {
+			Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
 				.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
 				.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-			activity.startActivity(intent)
+		} else {
+			fallback
 		}
+		runCatching { activity.startActivity(primary) }
+			.onFailure {
+				if (primary !== fallback) runCatching { activity.startActivity(fallback) }
+			}
 		call.resolve()
 	}
 

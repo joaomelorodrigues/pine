@@ -391,6 +391,24 @@ export class PushService {
 		this.devices.set(deviceId, rec);
 		this.trimDevices();
 		this.saveDevices();
+
+		// Push already-active runs when a device registers, rotates its token, or re-enables live updates.
+		const shouldSeedLive =
+			!this.stopped &&
+			rec.liveActivities !== false &&
+			(!prev ||
+				prev.liveActivities === false ||
+				prev.token !== rec.token ||
+				(rec.platform === "ios" && Boolean(rec.liveStartToken) && rec.liveStartToken !== prev.liveStartToken));
+		if (shouldSeedLive && this.activeRuns.size) {
+			const now = this.now();
+			for (const run of this.activeRuns.values()) {
+				if (run.published && run.status !== "done" && run.status !== "error") {
+					this.dispatchLiveRunToDevice(rec, run, "start", now);
+				}
+			}
+		}
+
 		return {
 			...(this.machineId ? { machineId: this.machineId } : {}),
 			hostPushKey: this.hostKeys.x25519Public,
@@ -575,7 +593,7 @@ export class PushService {
 	// ---- Bus event handling ------------------------------------------------------------------
 
 	private onEvent(event: PineEvent): void {
-		if (this.stopped || !this.devices.size) return;
+		if (this.stopped) return;
 		const p = event.payload && typeof event.payload === "object" ? (event.payload as Record<string, unknown>) : undefined;
 		if (!p) return;
 
@@ -659,6 +677,7 @@ export class PushService {
 
 		// Update active live run status if one is tracked for this conversation.
 		this.updateLiveRunStatus(`${req.agent}:${session}`, "approval", formatted.body);
+		if (!this.devices.size) return;
 
 		this.scheduleOrSendAlert(alertId, payload, "high", () => this.approvals.pending().some((r) => r.id === req.id));
 	}
@@ -700,6 +719,7 @@ export class PushService {
 		};
 
 		this.updateLiveRunStatus(`${agent}:${session}`, "question", formatted.body);
+		if (!this.devices.size) return;
 
 		this.scheduleOrSendAlert(alertId, payload, "high", () =>
 			this.agents.openQuestions(agent, session).some((turn) => turn.asked.some((q) => q.id === qId)),
@@ -840,6 +860,7 @@ export class PushService {
 		}
 
 		// Standard done/error alert rules (matching Desktop model.ts).
+		if (!this.devices.size) return;
 		if (!this.agentNotifyEnabled(agentId)) return;
 		if (p.kind === "thread" || status === "cancelled") return;
 		const rawText = typeof p.text === "string" ? p.text : "";
@@ -910,64 +931,70 @@ export class PushService {
 		run.published = true;
 		run.lastSentAt = now;
 
-		const visuals = this.agentVisuals(run.agent);
 		const liveDevices = [...this.devices.values()].filter((d) => d.liveActivities !== false);
 		if (!liveDevices.length) return;
 
 		for (const dev of liveDevices) {
-			if (dev.platform === "android") {
-				const payload: PushLivePayload = {
-					v: 1,
-					kind: "live",
-					id: `live:${run.key}`,
-					groupId: run.key,
-					agent: run.agent,
-					...visuals,
-					session: run.session,
-					status: run.status,
-					...(run.phase ? { phase: run.phase } : {}),
-					...(run.step !== undefined ? { step: run.step } : {}),
-					...(run.total !== undefined ? { total: run.total } : {}),
-					...(run.detail ? { detail: run.detail } : {}),
-					startedAt: run.startedAt,
-					...(this.machineId ? { machineId: this.machineId } : {}),
-					ts: now,
-				};
-				void this.deliverSealed(dev, payload, "live", "normal", `live:${run.key}`);
-			} else if (dev.platform === "ios") {
-				// iOS Live Activity: strictly minimal non-sensitive telemetry ONLY.
-				const state = buildIosLiveActivityState({
-					agent: run.agent,
-					agentInitials: visuals.agentInitials,
-					accentHex: visuals.agentColor,
-					status: run.status,
-					phase: run.phase,
-					step: run.step,
-					total: run.total,
-					startedAt: run.startedAt,
-				});
-				const activeToken = dev.liveTokens?.[run.key]?.token;
-				const targetToken = event === "start" ? (activeToken ?? dev.liveStartToken) : activeToken;
-				if (!targetToken) continue;
-				const apnsEvent: "start" | "update" | "end" = event === "start" && !activeToken ? "start" : event;
-				const req: RelayPushRequest = {
-					platform: "ios",
-					token: targetToken,
-					kind: "live",
-					priority: "normal",
-					collapseId: `live:${run.key}`,
-					...(dev.apnsEnv ? { apnsEnv: dev.apnsEnv } : {}),
-					deviceId: dev.deviceId,
-					liveActivity: {
-						event: apnsEvent,
-						timestamp: Math.floor(now / 1000),
-						...(apnsEvent === "end" ? { dismissalDate: Math.floor(now / 1000) + 120 } : {}),
-						conversationKey: run.key,
-						state,
-					},
-				};
-				void this.postRelay(dev, req, apnsEvent === "start" ? "liveStart" : `live:${run.key}`);
-			}
+			this.dispatchLiveRunToDevice(dev, run, event, now);
+		}
+	}
+
+	private dispatchLiveRunToDevice(dev: PushDevice, run: ActiveRun, event: "start" | "update" | "end", now: number): void {
+		const visuals = this.agentVisuals(run.agent);
+		if (dev.platform === "android") {
+			const payload: PushLivePayload = {
+				v: 1,
+				kind: "live",
+				id: `live:${run.key}`,
+				groupId: run.key,
+				agent: run.agent,
+				...visuals,
+				session: run.session,
+				status: run.status,
+				...(run.phase ? { phase: run.phase } : {}),
+				...(run.step !== undefined ? { step: run.step } : {}),
+				...(run.total !== undefined ? { total: run.total } : {}),
+				...(run.detail ? { detail: run.detail } : {}),
+				startedAt: run.startedAt,
+				...(this.machineId ? { machineId: this.machineId } : {}),
+				ts: now,
+			};
+			// Wake Doze promptly when a run starts or finishes so Live Updates appear and clear on time.
+			const priority = event === "start" || event === "end" ? "high" : "normal";
+			void this.deliverSealed(dev, payload, "live", priority, `live:${run.key}`);
+		} else if (dev.platform === "ios") {
+			// iOS Live Activity: strictly minimal non-sensitive telemetry ONLY.
+			const state = buildIosLiveActivityState({
+				agent: run.agent,
+				agentInitials: visuals.agentInitials,
+				accentHex: visuals.agentColor,
+				status: run.status,
+				phase: run.phase,
+				step: run.step,
+				total: run.total,
+				startedAt: run.startedAt,
+			});
+			const activeToken = dev.liveTokens?.[run.key]?.token;
+			const targetToken = event === "start" ? (activeToken ?? dev.liveStartToken) : activeToken;
+			if (!targetToken) return;
+			const apnsEvent: "start" | "update" | "end" = event === "start" && !activeToken ? "start" : event;
+			const req: RelayPushRequest = {
+				platform: "ios",
+				token: targetToken,
+				kind: "live",
+				priority: "normal",
+				collapseId: `live:${run.key}`,
+				...(dev.apnsEnv ? { apnsEnv: dev.apnsEnv } : {}),
+				deviceId: dev.deviceId,
+				liveActivity: {
+					event: apnsEvent,
+					timestamp: Math.floor(now / 1000),
+					...(apnsEvent === "end" ? { dismissalDate: Math.floor(now / 1000) + 120 } : {}),
+					conversationKey: run.key,
+					state,
+				},
+			};
+			void this.postRelay(dev, req, apnsEvent === "start" ? "liveStart" : `live:${run.key}`);
 		}
 	}
 
