@@ -24,10 +24,16 @@ export interface VoiceModeSnapshot {
 }
 
 export interface VoiceMeterSnapshot {
-	/** Normalised live microphone RMS level (0..1). */
+	/** Normalised live microphone amplitude above adaptive noise floor (0..1). */
 	micLevel: number;
+	/** Timestamp (ms) of the latest mic level event. */
+	micLevelAt: number;
 	/** True once the active platform's native voice helper has emitted real mic levels. */
 	hasMicLevel: boolean;
+	/** Timestamp (ms) of the latest spoken word/partial update from STT. */
+	voicePulseAt: number;
+	/** Monotonic counter incremented on each STT partial change. */
+	voicePulseSeq: number;
 	/** Timestamp (ms) of the latest real TTS word/range pulse. */
 	speechPulseAt: number;
 	/** Monotonic counter incremented on each TTS word/range pulse. */
@@ -69,7 +75,11 @@ class VoiceModeController {
 	private listeningActive = false;
 	private onBeforeStart?: () => void;
 	private micLevel = 0;
+	private micLevelAt = 0;
+	private micFloor = -1;
 	private hasMicLevel = false;
+	private voicePulseAt = 0;
+	private voicePulseSeq = 0;
 	private speechPulseAt = 0;
 	private speechPulseSeq = 0;
 	private hasSpeechPulse = false;
@@ -82,7 +92,10 @@ class VoiceModeController {
 	};
 	private cachedMeter: VoiceMeterSnapshot = {
 		micLevel: 0,
+		micLevelAt: 0,
 		hasMicLevel: false,
+		voicePulseAt: 0,
+		voicePulseSeq: 0,
 		speechPulseAt: 0,
 		speechPulseSeq: 0,
 		hasSpeechPulse: false,
@@ -329,6 +342,11 @@ class VoiceModeController {
 		if (!tab || this.phase === "off") return;
 		if (ev.type === "ready") {
 			if (!this.listeningActive) return;
+			this.micFloor = -1;
+			this.micLevel = 0;
+			this.micLevelAt = 0;
+			this.voicePulseAt = 0;
+			this.emitMeter();
 			this.phase = "listening";
 			this.note = "";
 			this.emit();
@@ -336,10 +354,22 @@ class VoiceModeController {
 		}
 		if (ev.type === "level") {
 			if (!this.listeningActive || typeof ev.level !== "number" || !Number.isFinite(ev.level)) return;
-			const next = Math.max(0, Math.min(1, ev.level));
+			const raw = Math.max(0, Math.min(1, ev.level));
+			const now = Date.now();
 			this.hasMicLevel = true;
-			// Smooth slightly so bars stay responsive without jittering on every frame.
-			this.micLevel = next > this.micLevel ? next * 0.72 + this.micLevel * 0.28 : next * 0.45 + this.micLevel * 0.55;
+			// Track an adaptive room noise floor so quiet rooms stay calm even when Android SODA
+			// emits sparse (~640 ms) or hot RMS readings.
+			if (this.micFloor < 0) {
+				this.micFloor = Math.min(raw, 0.45);
+			} else if (raw < this.micFloor) {
+				this.micFloor = this.micFloor * 0.5 + raw * 0.5;
+			} else if (now - this.voicePulseAt > 800) {
+				this.micFloor = Math.min(0.7, this.micFloor * 0.94 + raw * 0.06);
+			}
+			const span = Math.max(0.22, 1 - this.micFloor);
+			const above = Math.max(0, raw - this.micFloor - 0.06) / span;
+			this.micLevel = Math.max(0, Math.min(1, above));
+			this.micLevelAt = now;
 			this.emitMeter();
 			return;
 		}
@@ -355,6 +385,9 @@ class VoiceModeController {
 			tab.touchDraft();
 			if (said && said !== this.lastPartial) {
 				this.lastPartial = said;
+				this.voicePulseAt = Date.now();
+				this.voicePulseSeq++;
+				this.emitMeter();
 				this.scheduleSilenceCommit(said);
 			}
 			return;
@@ -366,6 +399,9 @@ class VoiceModeController {
 			this.listeningActive = false;
 			this.note = "";
 			this.micLevel = 0;
+			this.micLevelAt = 0;
+			this.micFloor = -1;
+			this.voicePulseAt = 0;
 			this.emitMeter();
 			if (!wasListening) return;
 			if (ev.error) {
@@ -552,6 +588,9 @@ class VoiceModeController {
 
 	private resetMeter(): void {
 		this.micLevel = 0;
+		this.micLevelAt = 0;
+		this.micFloor = -1;
+		this.voicePulseAt = 0;
 		this.speechPulseAt = 0;
 		this.speechPulseSeq = 0;
 		this.emitMeter();
@@ -560,7 +599,10 @@ class VoiceModeController {
 	private emitMeter(): void {
 		this.cachedMeter = {
 			micLevel: this.micLevel,
+			micLevelAt: this.micLevelAt,
 			hasMicLevel: this.hasMicLevel,
+			voicePulseAt: this.voicePulseAt,
+			voicePulseSeq: this.voicePulseSeq,
 			speechPulseAt: this.speechPulseAt,
 			speechPulseSeq: this.speechPulseSeq,
 			hasSpeechPulse: this.hasSpeechPulse,

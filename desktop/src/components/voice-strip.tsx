@@ -11,18 +11,19 @@ import { type VoiceMeterSnapshot, voiceMode, type VoiceModePhase } from "../voic
 
 const FLAT_BARS: readonly number[] = Array.from({ length: BANDS }, () => 0);
 
-/** Shape a single real-time energy value (`0..1`) across the 24 speech-formant bands. */
-function levelBars(energy: number, seed: number): number[] {
-	const out = new Array<number>(BANDS);
+/** Shape a real-time speech energy value (`0..1`) across the 24 speech-formant bands. */
+function levelBars(energy: number, seed: number, center = 5.5): readonly number[] {
 	const clamped = Math.max(0, Math.min(1, energy));
+	if (clamped < 0.04) return FLAT_BARS;
+	const out = new Array<number>(BANDS);
 	for (let i = 0; i < BANDS; i++) {
-		// Speech formants sit mostly in low/mid bands (1..15), trailing cleanly into flat dots on the right.
-		const weight = Math.exp(-(((i - 5.5) / 5.4) ** 2));
-		if (weight < 0.08 || clamped < 0.02) {
+		// Speech formants sit mostly in low/mid bands, shifting subtly with each word and trailing off cleanly.
+		const weight = Math.exp(-(((i - center) / 5.4) ** 2));
+		if (weight < 0.08) {
 			out[i] = 0;
 			continue;
 		}
-		const texture = 0.72 + 0.28 * Math.sin(seed * 1.15 + i * 1.1) * Math.cos(seed * 0.53 - i * 0.65);
+		const texture = 0.48 + 0.52 * (0.5 + 0.5 * Math.sin(seed * 1.35 + i * 1.25) * Math.cos(seed * 0.61 - i * 0.75));
 		out[i] = Math.max(0, Math.min(255, Math.round(weight * clamped * texture * 255)));
 	}
 	return out;
@@ -47,19 +48,27 @@ function fallbackEnvelope(tick: number, phase: "listening" | "speaking"): number
 }
 
 function barsFor(phase: VoiceModePhase, meter: VoiceMeterSnapshot, tick: number): readonly number[] {
+	const now = Date.now();
 	if (phase === "listening") {
-		if (meter.hasMicLevel) {
-			// Gentle floor on noise so quiet rooms stay almost flat and spoken words bounce clearly.
-			const energy = meter.micLevel <= 0.06 ? 0 : Math.min(1, (meter.micLevel - 0.04) * 1.25);
-			return levelBars(energy, tick * 0.65 + meter.micLevel * 7);
+		if (meter.hasMicLevel || meter.voicePulseAt > 0) {
+			// Combine live RMS above room floor (decayed so sparse ~640 ms Android SODA updates
+			// never stick) with crisp word-arrival pulses from streaming STT partials.
+			const rmsAge = meter.micLevelAt ? Math.max(0, now - meter.micLevelAt) : Number.POSITIVE_INFINITY;
+			const rmsEnergy = rmsAge < 850 ? meter.micLevel * Math.exp(-rmsAge / 300) : 0;
+			const wordAge = meter.voicePulseAt ? Math.max(0, now - meter.voicePulseAt) : Number.POSITIVE_INFINITY;
+			const wordEnergy = wordAge < 750 ? 0.95 * Math.exp(-wordAge / 210) : 0;
+			const energy = Math.max(rmsEnergy, wordEnergy);
+			const center = 4.5 + ((meter.voicePulseSeq * 2.3) % 4.5);
+			return levelBars(energy, meter.voicePulseSeq * 1.9 + tick * 0.45, center);
 		}
 		return fallbackEnvelope(tick, "listening");
 	}
 	if (phase === "speaking") {
 		if (meter.hasSpeechPulse) {
-			const elapsed = Math.max(0, Date.now() - meter.speechPulseAt);
-			const energy = Math.exp(-elapsed / 160);
-			return levelBars(energy, meter.speechPulseSeq * 1.7 + tick * 0.25);
+			const elapsed = Math.max(0, now - meter.speechPulseAt);
+			const energy = elapsed < 850 ? Math.exp(-elapsed / 220) : 0;
+			const center = 4.2 + ((meter.speechPulseSeq * 3.1) % 5.2);
+			return levelBars(energy, meter.speechPulseSeq * 2.1 + tick * 0.25, center);
 		}
 		return fallbackEnvelope(tick, "speaking");
 	}
@@ -91,10 +100,11 @@ export function VoiceStrip({ tab }: { tab: Tab }) {
 
 	useEffect(() => {
 		if (!animated) return;
-		const ms = (snap.phase === "speaking" && meter.hasSpeechPulse) || (snap.phase === "listening" && meter.hasMicLevel) ? 75 : 110;
+		const live = (snap.phase === "speaking" && meter.hasSpeechPulse) || (snap.phase === "listening" && (meter.hasMicLevel || meter.voicePulseAt > 0));
+		const ms = live ? 60 : 110;
 		const id = setInterval(() => setTick((n) => (n + 1) % 10_000), ms);
 		return () => clearInterval(id);
-	}, [animated, snap.phase, meter.hasMicLevel, meter.hasSpeechPulse]);
+	}, [animated, snap.phase, meter.hasMicLevel, meter.voicePulseAt, meter.hasSpeechPulse]);
 
 	if (!active) return null;
 

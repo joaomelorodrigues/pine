@@ -244,8 +244,8 @@ internal class PineVoice(
 			val now = System.currentTimeMillis()
 			if (now - lastLevelAt < 65L) return
 			lastLevelAt = now
-			// Android SpeechRecognizer typically reports RMS in roughly [-2, 10] dB.
-			val level = ((rmsdB + 2f) / 10f).coerceIn(0f, 1f)
+			// Android SpeechRecognizer typically reports RMS in roughly [-2, 12] dB on Pixel/SODA.
+			val level = ((rmsdB + 2f) / 14f).coerceIn(0f, 1f)
 			emit(JSObject().put("type", "level").put("level", level.toDouble()))
 		}
 		override fun onBufferReceived(buffer: ByteArray?) {}
