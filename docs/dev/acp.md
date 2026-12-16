@@ -173,14 +173,19 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
   from held MCP tool results (and from steered user messages carrying images) and delivers them via a concurrent
   steering `session/prompt` sent just before answering the held MCP call(s), waiting briefly for the superseded prompt
   to hand off its lease while preserving its token usage.
-- Internal executor, execution, and connection-lost failures arrive as ordinary `agent_message_chunk` text followed by
-  `stopReason: "end_turn"` rather than a JSON-RPC error: fatal toolbox-build failures as `⚠ agent executor error: ...`,
-  dropped local-harness connections as `Agent connection was lost and could not be re-established: ...`, and transient
-  proxy/stream failures as `Agent execution error: ...` (often spanning multiple lines with embedded HTTP headers).
-  `harnessExecutorError()` catches these on `antigravity*` harnesses when no thinking or tool calls occurred
-  and fails the turn via `stopText()` instead of completing as `done`. If pi classifies the error as retryable
-  (`isRetryableAssistantError`), pine restores the session's undo state and keeps it open so pi's automatic retry
-  reuses it; otherwise pine drops the resume pointer and closes the broken session so the next turn opens fresh.
+- Internal executor, execution, connection-lost, and backend API failures arrive as ordinary `agent_message_chunk` text
+  followed by `stopReason: "end_turn"` rather than a JSON-RPC error: fatal toolbox-build or executor-setup failures as
+  `⚠ agent executor error: ...` or `⚠ failed to construct executor: ...`, dropped local-harness connections as
+  `Agent connection was lost and could not be re-established: ...`, native CLI status lines as
+  `⚠ <STATUS> (code <N>): ...`, proxy/stream failures as `Agent execution error: ...` (often multi-line with HTTP
+  headers), and bare Google RPC messages (such as `Requested entity was not found.`, `No capacity available for model ...`,
+  `User location is not supported for the API use.`, or `Individual quota reached. ...`) stripped by `agy_acp_server`'s
+  `format_execution_error`. `harnessExecutorError()` catches these on `antigravity*` harnesses when no thinking or tool
+  calls occurred, and `normalizeHarnessError()` shapes the error text for `stopText()` and pi's retry classifier
+  (`isRetryableAssistantError`): quota blocks are tagged `quota exceeded` so pi never retries them, account/geo blocks
+  fail without closing the session, and transient upstream failures (including a first pre-stream `NOT_FOUND`) restore
+  `sess.undo` so pi retries on the same open session. A second consecutive `NOT_FOUND` on the same session drops the
+  resume pointer and closes it so the next retry opens fresh, just like fatal executor errors.
 
 Found on OpenCode 2.2.5 / 2.4.4 (`opencode acp`):
 
