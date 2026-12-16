@@ -61,7 +61,7 @@ internal class PineSpeech(
 	private var hasFocus = false
 	private var destroyed = false
 
-	@Volatile
+	private val trackLock = Any()
 	private var activeTrack: AudioTrack? = null
 
 	fun speak(text: String, id: String?, language: String?, flush: Boolean) {
@@ -95,13 +95,7 @@ internal class PineSpeech(
 	 */
 	fun stopImmediateForBargeIn() {
 		playbackGen.incrementAndGet()
-		val track = activeTrack
-		activeTrack = null
-		if (track != null) {
-			runCatching { track.pause() }
-			runCatching { track.flush() }
-			runCatching { track.stop() }
-		}
+		stopActiveTrackLocked()
 		pipeline?.onTtsPlaybackStop()
 		main.post {
 			if (destroyed) return@post
@@ -111,11 +105,15 @@ internal class PineSpeech(
 	}
 
 	fun stopFromLifecycle() {
-		main.post { stopOnMain(notifyActive = true) }
+		if (Looper.myLooper() == Looper.getMainLooper()) {
+			stopOnMain(notifyActive = true)
+		} else {
+			main.post { stopOnMain(notifyActive = true) }
+		}
 	}
 
 	fun shutdown() {
-		main.post {
+		val doShutdown = {
 			destroyed = true
 			stopOnMain(notifyActive = false)
 			val engine = tts
@@ -124,6 +122,24 @@ internal class PineSpeech(
 			activeVoiceKey = null
 			runCatching { engine?.shutdown() }
 			runCatching { playerExecutor.shutdownNow() }
+		}
+		if (Looper.myLooper() == Looper.getMainLooper()) {
+			doShutdown()
+		} else {
+			main.post { doShutdown() }
+		}
+	}
+
+	private fun stopActiveTrackLocked() {
+		// Pause + stop unblocks WRITE_BLOCKING and silences hardware output immediately without
+		// racing AudioTrack.flush() against an active write() or releasing under the player thread.
+		synchronized(trackLock) {
+			val track = activeTrack
+			activeTrack = null
+			if (track != null) {
+				runCatching { track.pause() }
+				runCatching { track.stop() }
+			}
 		}
 	}
 
@@ -322,7 +338,6 @@ internal class PineSpeech(
 			return
 		}
 
-		activeTrack = track
 		var lastRow = -1
 		var startedPlayback = false
 		fun emitRowForHead() {
@@ -341,9 +356,20 @@ internal class PineSpeech(
 
 		var playFailed = false
 		try {
-			track.play()
-			startedPlayback = true
-			pipeline?.onTtsPlaybackStart()
+			val canStart = synchronized(trackLock) {
+				if (playbackGen.get() != gen || destroyed) {
+					false
+				} else {
+					activeTrack = track
+					track.play()
+					startedPlayback = true
+					true
+				}
+			}
+			if (!canStart) return
+			if (playbackGen.get() == gen) {
+				pipeline?.onTtsPlaybackStart()
+			}
 			main.post {
 				if (playbackGen.get() != gen || currentItem?.id != item.id) return@post
 				emit(JSObject().put("type", "start").put("id", item.id))
@@ -374,9 +400,14 @@ internal class PineSpeech(
 		} catch (_: Exception) {
 			playFailed = true
 		} finally {
-			if (activeTrack === track) activeTrack = null
-			runCatching { track.stop() }
-			runCatching { track.release() }
+			synchronized(trackLock) {
+				if (activeTrack === track) activeTrack = null
+				runCatching { track.stop() }
+				runCatching { track.release() }
+			}
+			if (startedPlayback && playbackGen.get() != gen) {
+				pipeline?.onTtsPlaybackStop()
+			}
 		}
 
 		if (playbackGen.get() == gen) {
@@ -429,13 +460,7 @@ internal class PineSpeech(
 
 	private fun stopOnMain(notifyActive: Boolean) {
 		playbackGen.incrementAndGet()
-		val track = activeTrack
-		activeTrack = null
-		if (track != null) {
-			runCatching { track.pause() }
-			runCatching { track.flush() }
-			runCatching { track.stop() }
-		}
+		stopActiveTrackLocked()
 		val pending = ArrayList<String>(queue.size + 1)
 		currentItem?.let { pending.add(it.id) }
 		currentItem = null

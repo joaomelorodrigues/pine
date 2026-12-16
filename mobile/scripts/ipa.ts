@@ -102,6 +102,7 @@ try {
 	// The WebRTC library pairing rests on: linked into the app's binary, and the TLS library it needs beside it.
 	if (!fs.existsSync(path.join(inside, "Frameworks", "OpenSSL.framework", "OpenSSL"))) throw new Error("the app carries no OpenSSL.framework, which the WebRTC library needs.");
 	if (!fs.readFileSync(path.join(inside, "App")).includes("libdatachannel")) throw new Error("the app's binary does not carry libdatachannel.");
+	if (!fs.existsSync(path.join(inside, "silero_vad_16k.safetensors"))) throw new Error("the app is missing silero_vad_16k.safetensors (required for full-duplex VAD).");
 	const plist = path.join(inside, "Info.plist");
 	const shown = read("plutil", ["-extract", "CFBundleShortVersionString", "raw", plist]);
 	const number = read("plutil", ["-extract", "CFBundleVersion", "raw", plist]);

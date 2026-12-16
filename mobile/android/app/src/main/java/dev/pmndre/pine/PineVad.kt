@@ -357,6 +357,7 @@ internal class BargeInDetector(private val vad: SileroVad) {
 		if (!speaking) {
 			speaking = true
 			triggered = false
+			frameFill = 0
 			samplesSincePlaybackStart = 0L
 			playbackRms = 0f
 			vad.reset()
@@ -372,6 +373,7 @@ internal class BargeInDetector(private val vad: SileroVad) {
 	fun onPlaybackStop() {
 		speaking = false
 		triggered = false
+		frameFill = 0
 		samplesSincePlaybackStart = 0L
 		playbackRms = 0f
 		resetSpeechCounter()

@@ -655,8 +655,10 @@ class PinePlugin : Plugin() {
 	fun voiceSession(call: PluginCall) {
 		val active = call.getBoolean("active") == true
 		if (!active) {
-			audioPipeline.stopSession()
-			call.resolve(JSObject().put("fullDuplex", false))
+			work.execute {
+				audioPipeline.stopSession()
+				call.resolve(JSObject().put("fullDuplex", false).put("aec", false))
+			}
 			return
 		}
 		if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -677,14 +679,16 @@ class PinePlugin : Plugin() {
 
 	private fun startVoiceSession(call: PluginCall) {
 		val bargeIn = call.getBoolean("bargeIn") != false
-		val started = audioPipeline.startSession(bargeIn) {
-			speech.stopImmediateForBargeIn()
+		work.execute {
+			val started = audioPipeline.startSession(bargeIn) {
+				speech.stopImmediateForBargeIn()
+			}
+			call.resolve(
+				JSObject()
+					.put("fullDuplex", started)
+					.put("aec", audioPipeline.aecAvailable),
+			)
 		}
-		call.resolve(
-			JSObject()
-				.put("fullDuplex", started)
-				.put("aec", audioPipeline.aecAvailable),
-		)
 	}
 
 	@PluginMethod
@@ -955,7 +959,7 @@ class PinePlugin : Plugin() {
 		focusRound++
 		if (::voice.isInitialized) voice.cancelFromLifecycle()
 		if (::speech.isInitialized) speech.stopFromLifecycle()
-		if (::audioPipeline.isInitialized) audioPipeline.stopSession()
+		if (::audioPipeline.isInitialized) audioPipeline.stopSessionAsync()
 		if (::browser.isInitialized) browser.stop()
 		if (::pines.isInitialized) pines.pause()
 		notifyListeners("focus", JSObject().put("focused", false))
@@ -967,7 +971,7 @@ class PinePlugin : Plugin() {
 		focusRound++
 		if (::voice.isInitialized) voice.cancelFromLifecycle()
 		if (::speech.isInitialized) speech.shutdown()
-		if (::audioPipeline.isInitialized) audioPipeline.stopSession()
+		if (::audioPipeline.isInitialized) audioPipeline.stopSessionAsync()
 		networkCallback?.let { cb -> runCatching { connectivity?.unregisterNetworkCallback(cb) } }
 		networkCallback = null
 		connectivity = null

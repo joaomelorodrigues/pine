@@ -56,6 +56,7 @@ class VoiceModeController {
 	private offVoice?: () => void;
 	private offSpeech?: () => void;
 	private offTab?: () => void;
+	private offFocus?: () => void;
 	private rearmTimer?: ReturnType<typeof setTimeout>;
 	private silenceTimer?: ReturnType<typeof setTimeout>;
 	private lastPartial = "";
@@ -70,6 +71,7 @@ class VoiceModeController {
 	private emptyRearms = 0;
 	private consecutiveErrors = 0;
 	private errorPaused = false;
+	private backgroundPaused = false;
 	private draftBase = "";
 	private listeningActive = false;
 	private fullDuplex = false;
@@ -155,6 +157,7 @@ class VoiceModeController {
 		this.emptyRearms = 0;
 		this.consecutiveErrors = 0;
 		this.errorPaused = false;
+		this.backgroundPaused = false;
 		this.lastPartial = "";
 		this.activeTask = undefined;
 		this.interruptedTask = undefined;
@@ -170,11 +173,22 @@ class VoiceModeController {
 		this.offVoice = bridge.onVoice((ev: { type: string; text?: string; state?: string; error?: string; bars?: number[] }) => this.handleVoiceEvent(ev));
 		this.offSpeech = bridge.onSpeech((ev: { type: string; id?: string; error?: string; bars?: number[] }) => this.handleSpeechEvent(ev));
 		this.offTab = tab.subscribe(() => this.handleTabState(tab));
+		if (store.platform === "android" || store.platform === "ios") {
+			this.offFocus = bridge.onFocus?.((focused: boolean) => this.handleMobileFocus(tab, focused));
+		}
 
 		if (bridge.voiceSession) {
 			const session = await bridge.voiceSession(true, { bargeIn: this.bargeInEnabled }).catch(() => ({ fullDuplex: false }));
-			if (this.tab !== tab) return;
+			if (this.tab !== tab || this.backgroundPaused) {
+				void bridge.voiceSession(false).catch(() => {});
+				return;
+			}
 			this.fullDuplex = session?.fullDuplex === true;
+			const allowNow = tab.approvals.size === 0;
+			if (this.fullDuplex && allowNow !== this.bargeInEnabled) {
+				this.bargeInEnabled = allowNow;
+				void bridge.voiceBargeIn?.(allowNow).catch(() => {});
+			}
 		}
 
 		if (tab.approvals.size > 0) {
@@ -201,6 +215,7 @@ class VoiceModeController {
 		this.emptyRearms = 0;
 		this.consecutiveErrors = 0;
 		this.errorPaused = false;
+		this.backgroundPaused = false;
 		this.lastPartial = "";
 		const hadFullDuplex = this.fullDuplex;
 		this.fullDuplex = false;
@@ -214,6 +229,8 @@ class VoiceModeController {
 		this.offSpeech = undefined;
 		this.offTab?.();
 		this.offTab = undefined;
+		this.offFocus?.();
+		this.offFocus = undefined;
 		const stopVoice = wasListening
 			? bridge.voiceStop(true).catch(() => {}).then(() => new Promise<void>((r) => setTimeout(r, 200)))
 			: Promise.resolve();
@@ -231,14 +248,14 @@ class VoiceModeController {
 	}
 
 	private handleInterrupt(stopNativeSpeech: boolean): void {
-		if (!this.tab || this.phase === "off") return;
+		if (!this.tab || this.phase === "off" || this.backgroundPaused) return;
 		this.clearRearm();
 		this.clearSilence();
 		this.speechGen++;
 		this.spokenIds.clear();
 		this.chunker.reset();
 		// Suppress any remaining streamed deltas from the interrupted reply so TTS cannot re-trigger.
-		this.interruptedTask = this.activeTask;
+		if (this.activeTask !== undefined) this.interruptedTask = this.activeTask;
 		this.activeTask = undefined;
 		this.replyLanguage = undefined;
 		this.exitAfterSpeech = false;
@@ -257,7 +274,7 @@ class VoiceModeController {
 
 	/** Clear an error pause and re-arm the microphone. */
 	retry(): void {
-		if (!this.tab || this.phase === "off") return;
+		if (!this.tab || this.phase === "off" || this.backgroundPaused) return;
 		this.errorPaused = false;
 		this.consecutiveErrors = 0;
 		if (this.phase === "idle" && this.tab.approvals.size === 0 && this.spokenIds.size === 0) {
@@ -267,9 +284,57 @@ class VoiceModeController {
 		}
 	}
 
+	private handleMobileFocus(tab: Tab, focused: boolean): void {
+		if (this.tab !== tab || this.phase === "off") return;
+		if (!focused) {
+			// Native onPause / didEnterBackground tears down voice, TTS, and the audio pipeline.
+			// Hold Voice Mode quietly in idle so timers cannot re-arm while backgrounded.
+			this.backgroundPaused = true;
+			this.clearRearm();
+			this.clearSilence();
+			this.speechGen++;
+			this.spokenIds.clear();
+			this.chunker.reset();
+			this.listeningActive = false;
+			this.fullDuplex = false;
+			this.lastPartial = "";
+			this.note = "";
+			this.phase = "idle";
+			this.resetMeter();
+			this.emit();
+			return;
+		}
+		if (!this.backgroundPaused) return;
+		this.backgroundPaused = false;
+		void this.resumeFromBackground(tab);
+	}
+
+	private async resumeFromBackground(tab: Tab): Promise<void> {
+		if (this.tab !== tab || this.phase === "off" || this.backgroundPaused) return;
+		if (bridge.voiceSession) {
+			this.bargeInEnabled = tab.approvals.size === 0;
+			const session = await bridge.voiceSession(true, { bargeIn: this.bargeInEnabled }).catch(() => ({ fullDuplex: false }));
+			if (this.tab !== tab || this.backgroundPaused) {
+				void bridge.voiceSession(false).catch(() => {});
+				return;
+			}
+			this.fullDuplex = session?.fullDuplex === true;
+			const allowNow = tab.approvals.size === 0;
+			if (this.fullDuplex && allowNow !== this.bargeInEnabled) {
+				this.bargeInEnabled = allowNow;
+				void bridge.voiceBargeIn?.(allowNow).catch(() => {});
+			}
+		}
+		if (tab.approvals.size > 0 || this.spokenIds.size > 0 || this.errorPaused) {
+			this.emit();
+			return;
+		}
+		await this.armMic();
+	}
+
 	private async armMic(): Promise<void> {
 		const tab = this.tab;
-		if (!tab || this.phase === "off" || tab.approvals.size > 0 || this.spokenIds.size > 0) return;
+		if (!tab || this.phase === "off" || this.backgroundPaused || tab.approvals.size > 0 || this.spokenIds.size > 0) return;
 		this.clearRearm();
 		this.clearSilence();
 		if (this.listeningActive) return;
@@ -308,10 +373,10 @@ class VoiceModeController {
 
 	private scheduleRearm(delayMs = REARM_DELAY_MS): void {
 		this.clearRearm();
-		if (!this.tab || this.phase === "off" || this.errorPaused || this.activeTask !== undefined || this.tab.approvals.size > 0 || this.spokenIds.size > 0) return;
+		if (!this.tab || this.phase === "off" || this.backgroundPaused || this.errorPaused || this.activeTask !== undefined || this.tab.approvals.size > 0 || this.spokenIds.size > 0) return;
 		this.rearmTimer = setTimeout(() => {
 			this.rearmTimer = undefined;
-			if (!this.tab || this.phase === "off" || this.errorPaused || this.activeTask !== undefined || this.tab.approvals.size > 0 || this.spokenIds.size > 0) return;
+			if (!this.tab || this.phase === "off" || this.backgroundPaused || this.errorPaused || this.activeTask !== undefined || this.tab.approvals.size > 0 || this.spokenIds.size > 0) return;
 			void this.armMic();
 		}, delayMs);
 	}
@@ -391,7 +456,7 @@ class VoiceModeController {
 			this.note = "";
 			this.liveBars = null;
 			this.emitMeter();
-			if (!wasListening) return;
+			if (!wasListening || this.backgroundPaused) return;
 			if (ev.error) {
 				this.phase = "idle";
 				if (++this.consecutiveErrors <= MAX_TRANSIENT_ERRORS && tab.approvals.size === 0 && this.spokenIds.size === 0 && this.activeTask === undefined) {
@@ -488,7 +553,7 @@ class VoiceModeController {
 	}
 
 	private handleTabState(tab: Tab): void {
-		if (this.tab !== tab || this.phase === "off") return;
+		if (this.tab !== tab || this.phase === "off" || this.backgroundPaused) return;
 		const allowBargeIn = tab.approvals.size === 0;
 		if (this.fullDuplex && allowBargeIn !== this.bargeInEnabled) {
 			this.bargeInEnabled = allowBargeIn;
@@ -518,7 +583,7 @@ class VoiceModeController {
 	}
 
 	private enqueueSentences(sentences: string[]): void {
-		if (!sentences.length || !this.tab || this.phase === "off") return;
+		if (!sentences.length || !this.tab || this.phase === "off" || this.backgroundPaused) return;
 		const gen = this.speechGen;
 		for (const sentence of sentences) {
 			if (!this.replyLanguage) {
@@ -543,9 +608,10 @@ class VoiceModeController {
 	private handleSpeechEvent(ev: { type: string; id?: string; error?: string; bars?: number[] }): void {
 		if (!this.tab || this.phase === "off") return;
 		if (ev.type === "bargeIn") {
-			// Native full-duplex VAD already silenced TTS and saved the pre-roll ring-buffer anchor;
-			// suppress remaining reply deltas and arm STT immediately so opening syllables are captured.
-			this.handleInterrupt(false);
+			if (this.backgroundPaused || (this.phase !== "speaking" && this.spokenIds.size === 0)) return;
+			// Native full-duplex VAD already silenced active TTS and saved the pre-roll ring-buffer
+			// anchor; also call speakStop() so any 2nd in-flight IPC sentence is dropped cleanly.
+			this.handleInterrupt(true);
 			return;
 		}
 		if (ev.type === "start") {
@@ -593,7 +659,7 @@ class VoiceModeController {
 
 	private afterTurnQuiet(): void {
 		const tab = this.tab;
-		if (!tab || this.phase === "off") return;
+		if (!tab || this.phase === "off" || this.backgroundPaused) return;
 		if (this.exitAfterSpeech) {
 			void this.stop();
 			return;

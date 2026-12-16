@@ -11,6 +11,7 @@ import Capacitor
 import Foundation
 import Network
 import PineCore
+import Speech
 import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
@@ -51,6 +52,8 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	private var voice: PineVoice?
 	/** On-device text-to-speech for Voice Mode. */
 	private var speech: PineSpeech?
+	/** Monotonic counter invalidating stale `voiceSession(active: true)` starts across awaits. */
+	@MainActor private var voiceSessionGen = 0
 
 	override public func load() {
 		phone = deviceName(UIDevice.current.model)
@@ -82,14 +85,18 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		// use is checked (and connected again when it no longer answers) before the page has the focus.
 		let centre = NotificationCenter.default
 		observers.append(centre.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+			guard let self else { return }
 			// Looking for computers stops in the back, and starts again on the return if the page still asks.
-			self?.focusCheck?.cancel()
-			self?.voice?.cancelFromLifecycle()
-			self?.speech?.stopFromLifecycle()
-			self?.audioPipeline.stopSession()
-			self?.browser?.pause()
-			self?.pines?.pause()
-			self?.notifyListeners("focus", data: ["focused": false])
+			self.focusCheck?.cancel()
+			MainActor.assumeIsolated {
+				self.voiceSessionGen += 1
+				self.voice?.cancelFromLifecycle()
+				self.speech?.stopFromLifecycle()
+			}
+			self.audioPipeline.stopSessionAsync()
+			self.browser?.pause()
+			self.pines?.pause()
+			self.notifyListeners("focus", data: ["focused": false])
 		})
 		observers.append(centre.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
 			guard let self, let pines = self.pines else { return }
@@ -111,7 +118,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		Task { @MainActor in
 			v?.cancelFromLifecycle()
 			s?.stopFromLifecycle()
-			pipe.stopSession()
+			pipe.stopSessionAsync()
 		}
 		browser?.stop()
 		if let pines { Task { await pines.close() } }
@@ -544,31 +551,66 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		let bargeIn = call.getBool("bargeIn") ?? true
 		if !active {
 			let pipe = audioPipeline
-			DispatchQueue.global(qos: .userInitiated).async {
-				pipe.stopSession()
+			Task { @MainActor [weak self] in
+				self?.voiceSessionGen += 1
+				self?.voice?.cancelFromLifecycle()
+				self?.speech?.stopFromLifecycle()
+				await Task.detached(priority: .userInitiated) {
+					pipe.stopSession()
+				}.value
 				call.resolve(["fullDuplex": false, "aec": false])
 			}
 			return
 		}
 		Task { @MainActor [weak self] in
 			guard let self else { return call.resolve(["fullDuplex": false, "aec": false]) }
+			self.voiceSessionGen += 1
+			let gen = self.voiceSessionGen
 			let micGranted = await AVAudioApplication.requestRecordPermission()
-			guard micGranted else {
+			guard micGranted, self.voiceSessionGen == gen else {
 				call.resolve(["fullDuplex": false, "aec": false])
 				return
 			}
+			// Request Speech Recognition permission upfront before starting VPIO so the 1st-launch
+			// system prompt never interrupts an already-running audio engine.
+			let speechStatus = await withCheckedContinuation { (c: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
+				SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) }
+			}
+			guard speechStatus == .authorized, self.voiceSessionGen == gen else {
+				call.resolve(["fullDuplex": false, "aec": false])
+				return
+			}
+			let v = self.voice ?? {
+				let created = PineVoice(pipeline: self.audioPipeline) { [weak self] event in self?.notifyListeners("voice", data: event) }
+				self.voice = created
+				return created
+			}()
 			let s = self.speech ?? {
 				let created = PineSpeech(pipeline: self.audioPipeline) { [weak self] event in self?.notifyListeners("speech", data: event) }
 				self.speech = created
 				return created
 			}()
 			let pipe = self.audioPipeline
-			let result = await Task.detached(priority: .userInitiated) { [weak s] () -> (Bool, Bool) in
-				let started = pipe.startSession(bargeInEnabled: bargeIn) {
-					s?.stopImmediateForBargeIn()
-				}
+			let result = await Task.detached(priority: .userInitiated) { [weak v, weak s] () -> (Bool, Bool) in
+				let started = pipe.startSession(
+					bargeInEnabled: bargeIn,
+					onBargeIn: {
+						s?.stopImmediateForBargeIn()
+					},
+					onInterrupted: {
+						Task { @MainActor [weak v, weak s] in
+							v?.cancelFromLifecycle()
+							s?.stopForInterruption()
+						}
+					}
+				)
 				return (started, pipe.aecAvailable)
 			}.value
+			if self.voiceSessionGen != gen {
+				pipe.stopSessionAsync()
+				call.resolve(["fullDuplex": false, "aec": false])
+				return
+			}
 			call.resolve(["fullDuplex": result.0, "aec": result.1])
 		}
 	}

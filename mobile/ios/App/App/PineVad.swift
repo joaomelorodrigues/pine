@@ -393,6 +393,7 @@ final class BargeInDetector: @unchecked Sendable {
 		triggered = false
 		samplesSincePlaybackStart = 0
 		playbackRms = 0
+		frameFill = 0
 		vad.reset()
 		resetSpeechCounter()
 	}
@@ -406,6 +407,7 @@ final class BargeInDetector: @unchecked Sendable {
 		triggered = false
 		samplesSincePlaybackStart = 0
 		playbackRms = 0
+		frameFill = 0
 		resetSpeechCounter()
 	}
 

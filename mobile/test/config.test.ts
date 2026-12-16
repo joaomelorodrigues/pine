@@ -99,6 +99,14 @@ test("the privacy manifest is a resource of the App target, so it lands in App.a
 	assert.ok(app?.includes("silero_vad_16k.safetensors in Resources"), "the App target does not copy silero_vad_16k.safetensors");
 });
 
+test("the bundled Silero VAD weights exist on disk and are wired into Android APK/AAB assets", () => {
+	const vadPath = path.join(import.meta.dirname, "../models/silero_vad_16k.safetensors");
+	assert.ok(fs.existsSync(vadPath), "mobile/models/silero_vad_16k.safetensors is missing");
+	assert.ok(fs.statSync(vadPath).size > 1_000_000, "silero_vad_16k.safetensors looks truncated");
+	const gradle = fs.readFileSync(path.join(import.meta.dirname, "../android/app/build.gradle"), "utf8");
+	assert.match(gradle, /assets\.srcDirs\s*\+=\s*\['\.\.\/\.\.\/models'\]/, "Android build.gradle does not bundle ../../models into assets");
+});
+
 const manifest = fs.readFileSync(path.join(import.meta.dirname, "../android/app/src/main/AndroidManifest.xml"), "utf8");
 
 test("the Android app asks for network, network state, notifications, microphone, and audio routing (for full-duplex AEC) and nothing else: no camera, a pairing link comes as an App Link", () => {

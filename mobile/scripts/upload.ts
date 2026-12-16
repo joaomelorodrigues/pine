@@ -309,6 +309,9 @@ async function main() {
 	fs.writeFileSync(extEntitlements, archiveEntitlements(bundleId));
 	fs.writeFileSync(appEntitlements, appArchiveEntitlements(bundleId));
 	const appBundle = path.join(archive, "Products", "Applications", "App.app");
+	if (!fs.existsSync(path.join(appBundle, "silero_vad_16k.safetensors"))) {
+		throw new Error("the archived iOS app is missing silero_vad_16k.safetensors (required for full-duplex VAD).");
+	}
 	for (const ext of ["PineShare.appex", "PineNotifyService.appex", "PineLiveActivity.appex"]) {
 		const extPath = path.join(appBundle, "PlugIns", ext);
 		if (fs.existsSync(extPath)) {

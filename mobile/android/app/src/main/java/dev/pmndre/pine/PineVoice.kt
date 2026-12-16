@@ -119,9 +119,13 @@ internal class PineVoice(
 		}
 	}
 
-	/** Release resources when the plugin pauses or is destroyed. */
+	/** Release resources synchronously when called on the main thread from Activity lifecycle hooks. */
 	fun cancelFromLifecycle() {
-		stop(cancel = true, notifyDone = true)
+		if (Looper.myLooper() == Looper.getMainLooper()) {
+			if (active) teardown(notifyDone = true)
+		} else {
+			stop(cancel = true, notifyDone = true)
+		}
 	}
 
 	@RequiresApi(Build.VERSION_CODES.TIRAMISU)

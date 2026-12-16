@@ -799,6 +799,10 @@ jobs:
               exit 1
             fi
           done
+          if ! unzip -l "Pine-$VERSION.apk" | grep -Fq 'assets/silero_vad_16k.safetensors'; then
+            echo "::error::Pine-$VERSION.apk is missing assets/silero_vad_16k.safetensors (required for full-duplex VAD)."
+            exit 1
+          fi
       - if: steps.signing.outputs.ready == 'true'
         name: What the APK asks of a phone
         # The permissions of what was built, not of the manifest: a library added later can bring one
@@ -1043,6 +1047,10 @@ jobs:
           keytool -printcert -jarfile "Pine-$VERSION.aab" | tee "$RUNNER_TEMP/aab-cert"
           if ! grep -Fq '7E:B3:9B:29:D0:39:58:42:E7:E5:76:C4:A0:40:93:1B:89:AB:EC:CA:D6:0E:4D:2C:90:8B:5F:D1:71:40:A5:EC' "$RUNNER_TEMP/aab-cert"; then
             echo "::error::The App Bundle is not signed with pine's release key, the upload key Play knows: check the ANDROID_* secrets of the environment \"release\"."
+            exit 1
+          fi
+          if ! unzip -l "Pine-$VERSION.aab" | grep -Fq 'base/assets/silero_vad_16k.safetensors'; then
+            echo "::error::Pine-$VERSION.aab is missing base/assets/silero_vad_16k.safetensors (required for full-duplex VAD)."
             exit 1
           fi
       - if: steps.key.outputs.ready == 'true'

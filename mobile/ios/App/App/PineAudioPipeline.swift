@@ -42,24 +42,32 @@ final class PineAudioPipeline: @unchecked Sendable {
 	let ttsPlaybackFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
 
 	private let lock = NSLock()
+	private let sessionQueue = DispatchQueue(label: "dev.pmndre.pine.audio-pipeline")
 	private let ringBuffer = FloatRingBuffer(capacity: FloatRingBuffer.defaultCapacity)
 	private var cachedWeights: SileroVad.Weights?
 
+	private var sessionGen: UInt64 = 0
 	private var engine: AVAudioEngine?
 	private var playerNode: AVAudioPlayerNode?
 	private var inputConverter: AVAudioConverter?
 	private var detector: BargeInDetector?
 	private var onBargeInCallback: (() -> Void)?
+	private var onInterruptedCallback: (() -> Void)?
 	private var sttSink: SttSink?
 	private var extraConsumers: [(UUID, PcmConsumer)] = []
 	private var routeObserver: NSObjectProtocol?
 	private var interruptionObserver: NSObjectProtocol?
+	private var configChangeObserver: NSObjectProtocol?
 
 	private var bargeInEnabled = true
 	private var bargeInFromSample: Int64 = -1
 	private var bargeInAt: CFAbsoluteTime = 0
 	private var _isActive = false
 	private var _aecAvailable = false
+
+	deinit {
+		stopSessionOnQueue(expectedGen: nil)
+	}
 
 	var isActive: Bool {
 		lock.lock()
@@ -75,15 +83,32 @@ final class PineAudioPipeline: @unchecked Sendable {
 
 	/// Start the unified VoiceProcessingIO `AVAudioEngine` session. Returns `false` if unavailable
 	/// (for example on a headless Simulator without audio hardware or when VAD weights are missing).
-	func startSession(bargeInEnabled: Bool = true, onBargeIn: @escaping () -> Void) -> Bool {
+	func startSession(
+		bargeInEnabled: Bool = true,
+		onBargeIn: @escaping () -> Void,
+		onInterrupted: (() -> Void)? = nil
+	) -> Bool {
+		return sessionQueue.sync {
+			startSessionOnQueue(bargeInEnabled: bargeInEnabled, onBargeIn: onBargeIn, onInterrupted: onInterrupted)
+		}
+	}
+
+	private func startSessionOnQueue(
+		bargeInEnabled: Bool,
+		onBargeIn: @escaping () -> Void,
+		onInterrupted: (() -> Void)?
+	) -> Bool {
 		lock.lock()
 		self.bargeInEnabled = bargeInEnabled
 		self.onBargeInCallback = onBargeIn
+		self.onInterruptedCallback = onInterrupted
 		if _isActive {
 			detector?.setEnabled(bargeInEnabled)
 			lock.unlock()
 			return true
 		}
+		sessionGen &+= 1
+		let myGen = sessionGen
 		lock.unlock()
 
 		guard let vad = loadVad() else { return false }
@@ -168,19 +193,42 @@ final class PineAudioPipeline: @unchecked Sendable {
 			object: session,
 			queue: .main
 		) { [weak self] note in
-			guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+			guard let self,
+			      let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
 			      let type = AVAudioSession.InterruptionType(rawValue: raw),
 			      type == .began else { return }
-			self?.stopSession()
+			self.handleInterruption(expectedGen: myGen)
+		}
+		let cObs = NotificationCenter.default.addObserver(
+			forName: .AVAudioEngineConfigurationChange,
+			object: eng,
+			queue: nil
+		) { [weak self] _ in
+			guard let self else { return }
+			self.sessionQueue.async {
+				self.recoverAfterConfigurationChange(expectedGen: myGen)
+			}
 		}
 
 		lock.lock()
+		if sessionGen != myGen {
+			lock.unlock()
+			NotificationCenter.default.removeObserver(rObs)
+			NotificationCenter.default.removeObserver(iObs)
+			NotificationCenter.default.removeObserver(cObs)
+			player.stop()
+			eng.inputNode.removeTap(onBus: 0)
+			eng.stop()
+			try? session.setActive(false, options: .notifyOthersOnDeactivation)
+			return false
+		}
 		engine = eng
 		playerNode = player
 		inputConverter = converter
 		detector = det
 		routeObserver = rObs
 		interruptionObserver = iObs
+		configChangeObserver = cObs
 		bargeInFromSample = -1
 		bargeInAt = 0
 		ringBuffer.clear()
@@ -191,11 +239,106 @@ final class PineAudioPipeline: @unchecked Sendable {
 	}
 
 	func stopSession() {
+		sessionQueue.sync {
+			stopSessionOnQueue(expectedGen: nil)
+		}
+	}
+
+	func stopSessionAsync() {
 		lock.lock()
+		sessionGen &+= 1
+		lock.unlock()
+		sessionQueue.async { [weak self] in
+			self?.stopSessionOnQueue(expectedGen: nil)
+		}
+	}
+
+	private func handleInterruption(expectedGen: UInt64) {
+		lock.lock()
+		guard _isActive, sessionGen == expectedGen else {
+			lock.unlock()
+			return
+		}
+		let cb = onInterruptedCallback
+		lock.unlock()
+		cb?()
+		sessionQueue.async { [weak self] in
+			self?.stopSessionOnQueue(expectedGen: expectedGen)
+		}
+	}
+
+	private func recoverAfterConfigurationChange(expectedGen: UInt64) {
+		lock.lock()
+		guard _isActive, sessionGen == expectedGen, let eng = engine else {
+			lock.unlock()
+			return
+		}
+		lock.unlock()
+
+		let input = eng.inputNode
+		input.removeTap(onBus: 0)
+		let hwFormat = input.outputFormat(forBus: 0)
+		guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
+			failAndNotifyInterrupted(expectedGen: expectedGen)
+			return
+		}
+
+		let converter: AVAudioConverter?
+		if hwFormat.sampleRate == format16k.sampleRate && hwFormat.channelCount == 1 && hwFormat.commonFormat == .pcmFormatFloat32 {
+			converter = nil
+		} else {
+			converter = AVAudioConverter(from: hwFormat, to: format16k)
+			if converter == nil {
+				failAndNotifyInterrupted(expectedGen: expectedGen)
+				return
+			}
+		}
+
+		let isHeadset = Self.isHeadsetConnected(AVAudioSession.sharedInstance())
+		lock.lock()
+		guard _isActive, sessionGen == expectedGen else {
+			lock.unlock()
+			return
+		}
+		inputConverter = converter
+		detector?.setHeadset(isHeadset)
+		lock.unlock()
+
+		input.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] buffer, _ in
+			self?.handleInputBuffer(buffer)
+		}
+
+		eng.prepare()
+		do {
+			try eng.start()
+		} catch {
+			failAndNotifyInterrupted(expectedGen: expectedGen)
+		}
+	}
+
+	private func failAndNotifyInterrupted(expectedGen: UInt64) {
+		lock.lock()
+		let cb = (_isActive && sessionGen == expectedGen) ? onInterruptedCallback : nil
+		lock.unlock()
+		stopSessionOnQueue(expectedGen: expectedGen)
+		if let cb {
+			DispatchQueue.main.async { cb() }
+		}
+	}
+
+	private func stopSessionOnQueue(expectedGen: UInt64?) {
+		lock.lock()
+		if let expectedGen, sessionGen != expectedGen {
+			lock.unlock()
+			return
+		}
+		sessionGen &+= 1
 		let eng = engine
 		let player = playerNode
 		let rObs = routeObserver
 		let iObs = interruptionObserver
+		let cObs = configChangeObserver
+		let wasActive = _isActive || eng != nil
 		engine = nil
 		playerNode = nil
 		inputConverter = nil
@@ -203,8 +346,10 @@ final class PineAudioPipeline: @unchecked Sendable {
 		detector = nil
 		sttSink = nil
 		onBargeInCallback = nil
+		onInterruptedCallback = nil
 		routeObserver = nil
 		interruptionObserver = nil
+		configChangeObserver = nil
 		bargeInFromSample = -1
 		bargeInAt = 0
 		ringBuffer.clear()
@@ -214,12 +359,15 @@ final class PineAudioPipeline: @unchecked Sendable {
 
 		if let rObs { NotificationCenter.default.removeObserver(rObs) }
 		if let iObs { NotificationCenter.default.removeObserver(iObs) }
+		if let cObs { NotificationCenter.default.removeObserver(cObs) }
 		player?.stop()
 		if let eng {
 			eng.inputNode.removeTap(onBus: 0)
 			eng.stop()
 		}
-		try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+		if wasActive {
+			try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+		}
 	}
 
 	func setBargeInEnabled(_ enabled: Bool) {
@@ -269,6 +417,34 @@ final class PineAudioPipeline: @unchecked Sendable {
 			player.play()
 		}
 		return true
+	}
+
+	/// Reset the `AVAudioPlayerNode` render timeline to frame 0 between idle utterances
+	/// so `currentPlaybackFrame()` tracks each utterance cleanly from its start.
+	func resetTtsPlaybackClock() {
+		lock.lock()
+		let player = playerNode
+		let active = _isActive
+		lock.unlock()
+		guard active, let player else { return }
+		player.stop()
+	}
+
+	/// Current playback frame position in `ttsPlaybackFormat` (24 kHz) samples, or `nil` when idle.
+	func currentPlaybackFrame() -> Int64? {
+		lock.lock()
+		let player = playerNode
+		let active = _isActive
+		lock.unlock()
+		guard active, let player, player.isPlaying,
+		      let nodeTime = player.lastRenderTime,
+		      nodeTime.isSampleTimeValid,
+		      let playerTime = player.playerTime(forNodeTime: nodeTime),
+		      playerTime.sampleRate > 0 else {
+			return nil
+		}
+		let scaled = Double(playerTime.sampleTime) * (ttsPlaybackFormat.sampleRate / playerTime.sampleRate)
+		return max(0, Int64(scaled))
 	}
 
 	/// Immediately silence the shared TTS `AVAudioPlayerNode` (<5 ms acoustic cutoff).
@@ -328,6 +504,11 @@ final class PineAudioPipeline: @unchecked Sendable {
 
 		let pcm16k: AVAudioPCMBuffer
 		if let conv {
+			guard conv.inputFormat.sampleRate == inputBuffer.format.sampleRate,
+			      conv.inputFormat.channelCount == inputBuffer.format.channelCount,
+			      conv.inputFormat.commonFormat == inputBuffer.format.commonFormat else {
+				return
+			}
 			let ratio = format16k.sampleRate / inputBuffer.format.sampleRate
 			let outCapacity = AVAudioFrameCount(ceil(Double(inputBuffer.frameLength) * ratio)) + 16
 			guard let converted = AVAudioPCMBuffer(pcmFormat: format16k, frameCapacity: outCapacity) else { return }
@@ -345,6 +526,11 @@ final class PineAudioPipeline: @unchecked Sendable {
 			guard convErr == nil, converted.frameLength > 0 else { return }
 			pcm16k = converted
 		} else {
+			guard inputBuffer.format.sampleRate == format16k.sampleRate,
+			      inputBuffer.format.channelCount == 1,
+			      inputBuffer.format.commonFormat == .pcmFormatFloat32 else {
+				return
+			}
 			pcm16k = inputBuffer
 		}
 
@@ -354,6 +540,7 @@ final class PineAudioPipeline: @unchecked Sendable {
 
 		var sinkToFeed: SttSink?
 		var preRollSamples: [Float]?
+		var playerToStop: AVAudioPlayerNode?
 		var bargeInHandler: (() -> Void)?
 		var consumersSnapshot: [PcmConsumer] = []
 
@@ -379,7 +566,7 @@ final class PineAudioPipeline: @unchecked Sendable {
 			if let hit = det.processFloat(samples, count: count, absoluteEndSample: absEnd) {
 				bargeInFromSample = hit.fromSample
 				bargeInAt = CFAbsoluteTimeGetCurrent()
-				playerNode?.stop()
+				playerToStop = playerNode
 				det.onPlaybackStop()
 				bargeInHandler = onBargeInCallback
 			}
@@ -388,6 +575,9 @@ final class PineAudioPipeline: @unchecked Sendable {
 			consumersSnapshot = extraConsumers.map(\.1)
 		}
 		lock.unlock()
+
+		// Stop playback outside lock so CoreAudio never deadlocks against lock-holding callers.
+		playerToStop?.stop()
 
 		if let sink = sinkToFeed {
 			if let preRoll = preRollSamples, !preRoll.isEmpty,
