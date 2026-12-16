@@ -114,6 +114,7 @@ Pine delivers end-to-end encrypted system notifications to Android (FCM HTTP v1)
 - **Enter key:** In multiline inputs on iOS and Android, `Enter` inserts a **new line** instead of sending. Tap **Send** (or press `Cmd+Enter` on iOS/iPadOS with a hardware keyboard; `Ctrl+Enter` on Android). Hardware keyboard shortcuts use `⌘` on iOS/iPadOS and `Ctrl` on Android.
 - **Back navigation:** On Android, the system back button closes open dialogs, sheets, or menus before leaving the app. On iOS, dismiss sheets with their close button.
 - **Voice dictation:** Tap the microphone button (or run `/voice [language]`) to dictate into the composer. Speech is recognised strictly on the device (Android 12+ on-device `SpeechRecognizer`; iOS on-device `SFSpeechRecognizer`) and never sent automatically.
+- **Voice mode:** Tap the voice-mode button next to the microphone to run a hands-free spoken loop while the app is open: speech auto-sends when you finish talking, replies stream sentence-by-sentence through on-device text-to-speech (`TextToSpeech` on Android, `AVSpeechSynthesizer` on iOS), and listening resumes automatically. The composer stays fully usable underneath; tap **Interrupt** to cut playback and speak immediately. While a tool approval card is open, the mic stays unarmed until you allow or deny.
 - **Not included on mobile:** Local daemon ("This Mac"), daemon restart, `pine` CLI, integrated terminal / Run button, local folder picker, in-app updates, `~/.ssh/config`, `ssh-agent`, jump hosts, and password auth.
 
 ## Security and privacy

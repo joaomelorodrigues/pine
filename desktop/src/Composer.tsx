@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, AudioLinesIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +20,7 @@ import { FooterTipOffset } from "@/components/model-effort-picker";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { ScrollContent } from "@/components/scroll-content";
 import { StashChip } from "@/components/stash-chip";
+import { pushDictationBars, resetDictationMeter, VoiceStrip } from "@/components/voice-strip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -33,6 +34,7 @@ import { copyPngBlob } from "./image-copy.ts";
 import { type Attachment, attachmentMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
 import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
+import { voiceMode } from "./voice-mode.ts";
 import { heldDrag, takeDrag } from "./sidebar/drag.ts";
 import { enterInsertsNewline, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
@@ -253,6 +255,19 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	// more. It is never sent by itself.
 	const [voice, setVoice] = useState<"off" | "starting" | "listening">("off");
 	const [voiceNote, setVoiceNote] = useState("");
+	const [canUndoVoice, setCanUndoVoice] = useState(false);
+	const [canRedoVoice, setCanRedoVoice] = useState(false);
+	const voiceCheckpoints = useRef<string[]>([]);
+	const voiceRedoStack = useRef<string[]>([]);
+	const voicePauseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const voiceUndoRef = useRef<(() => void) | undefined>(undefined);
+	const voiceRedoRef = useRef<(() => void) | undefined>(undefined);
+	const voiceRestarting = useRef(false);
+	const voiceSnap = useSyncExternalStore(
+		(cb) => voiceMode.subscribe(cb),
+		() => voiceMode.snapshot(),
+	);
+	const voiceModeOn = voiceSnap.tab === tab && voiceSnap.phase !== "off";
 	const typed = useRef("");
 	const text = tab.draft;
 	const isPeer = tab.kind === "peer-chat";
@@ -329,27 +344,121 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	/** `cancel`: nothing more is put into the input. Otherwise "that was all": the last words still arrive. */
 	const endVoice = (cancel: boolean) => {
 		if (dictating?.tab !== tab) return;
-		if (cancel) dictating.release();
-		void bridge.voiceStop(cancel);
+		const hard = cancel || voiceRestarting.current;
+		if (hard) dictating.release();
+		void bridge.voiceStop(hard);
 	};
 	const dictate = async () => {
 		if (dictating?.tab === tab) return endVoice(false);
 		if (!DICTATES.includes(store.platform)) return store.flash("Voice input needs the Pine app on macOS, Windows, Linux, Android or iOS, which recognise speech on the device itself.");
+		if (voiceMode.isActive()) await voiceMode.stop();
 		dictating?.release();
 		typed.current = tab.draft;
+		voiceCheckpoints.current = [tab.draft];
+		voiceRedoStack.current = [];
+		clearTimeout(voicePauseTimer.current);
+		voicePauseTimer.current = undefined;
+		setCanUndoVoice(false);
+		setCanRedoVoice(false);
+		resetDictationMeter();
 		setVoice("starting");
+		let ignoringNative = false;
+		let restartSeq = 0;
 		const release = () => {
+			clearTimeout(voicePauseTimer.current);
+			voicePauseTimer.current = undefined;
+			voiceCheckpoints.current = [];
+			voiceRedoStack.current = [];
+			voiceUndoRef.current = undefined;
+			voiceRedoRef.current = undefined;
+			voiceRestarting.current = false;
+			setCanUndoVoice(false);
+			setCanRedoVoice(false);
 			unsubscribe();
 			dictating = undefined;
+			resetDictationMeter();
 			setVoice("off");
 			setVoiceNote("");
 		};
-		const unsubscribe = bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string }) => {
+		const scheduleCheckpoint = (draft: string) => {
+			clearTimeout(voicePauseTimer.current);
+			voicePauseTimer.current = setTimeout(() => {
+				voicePauseTimer.current = undefined;
+				if (dictating?.release !== release) return;
+				const last = voiceCheckpoints.current[voiceCheckpoints.current.length - 1];
+				if (draft !== last) {
+					voiceCheckpoints.current.push(draft);
+					setCanUndoVoice(voiceCheckpoints.current.length > 1);
+				}
+			}, 1100);
+		};
+		const restoreDraft = (target: string) => {
+			typed.current = target;
+			set(target);
+			setCanUndoVoice(voiceCheckpoints.current.length > 1 || target !== (voiceCheckpoints.current[0] ?? ""));
+			setCanRedoVoice(voiceRedoStack.current.length > 0);
+			// Quietly reset the native recogniser buffer so restored words never drift on the next partial.
+			const seq = ++restartSeq;
+			ignoringNative = true;
+			voiceRestarting.current = true;
+			void bridge
+				.voiceStop(true)
+				.catch(() => {})
+				.then(() => new Promise<void>((r) => setTimeout(r, 180)))
+				.then(async () => {
+					if (dictating?.release !== release || restartSeq !== seq) return;
+					ignoringNative = false;
+					voiceRestarting.current = false;
+					resetDictationMeter();
+					try {
+						await bridge.voiceStart(store.voiceLanguage);
+					} catch (e) {
+						if (dictating?.release !== release || restartSeq !== seq) return;
+						release();
+						store.flash(String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""), "bad", 9000);
+					}
+				});
+		};
+		voiceUndoRef.current = () => {
 			if (dictating?.release !== release) return;
+			clearTimeout(voicePauseTimer.current);
+			voicePauseTimer.current = undefined;
+			const current = tab.draft;
+			const stack = voiceCheckpoints.current;
+			while (stack.length > 1 && stack[stack.length - 1] === current) stack.pop();
+			const target = stack[stack.length - 1] ?? "";
+			if (current !== target) voiceRedoStack.current.push(current);
+			restoreDraft(target);
+		};
+		voiceRedoRef.current = () => {
+			if (dictating?.release !== release || !voiceRedoStack.current.length) return;
+			clearTimeout(voicePauseTimer.current);
+			voicePauseTimer.current = undefined;
+			const current = tab.draft;
+			const target = voiceRedoStack.current.pop()!;
+			const stack = voiceCheckpoints.current;
+			if (stack[stack.length - 1] !== current) stack.push(current);
+			if (stack[stack.length - 1] !== target) stack.push(target);
+			restoreDraft(target);
+		};
+		const unsubscribe = bridge.onVoice((m: { type: string; text?: string; state?: string; error?: string; bars?: number[] }) => {
+			if (dictating?.release !== release || ignoringNative) return;
 			if (m.type === "ready") setVoice("listening");
+			else if (m.type === "bars" && Array.isArray(m.bars)) pushDictationBars(m.bars);
 			else if (m.type === "model") setVoiceNote(m.state === "downloading" ? "downloading the speech model for this language (only once)" : "");
-			else if (m.type === "partial") set(heard(m.text ?? ""));
-			else if (m.type === "done") {
+			else if (m.type === "partial") {
+				const next = heard(m.text ?? "");
+				set(next);
+				if (voiceRedoStack.current.length && next !== typed.current) {
+					voiceRedoStack.current = [];
+					setCanRedoVoice(false);
+				}
+				const base = voiceCheckpoints.current[0] ?? "";
+				setCanUndoVoice(next !== base || voiceCheckpoints.current.length > 1);
+				if ((m.text ?? "").trim()) {
+					scheduleCheckpoint(next);
+				}
+			} else if (m.type === "done") {
 				release();
 				if (m.text) set(heard(m.text));
 				if (m.error) store.flash(m.error, "bad", 8000);
@@ -365,6 +474,14 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			store.flash(String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""), "bad", 9000);
 		}
 	};
+	useEffect(() => {
+		voiceMode.registerDictationRelease(async () => {
+			if (!dictating) return;
+			dictating.release();
+			await bridge.voiceStop(true).catch(() => {});
+			await new Promise<void>((r) => setTimeout(r, 200));
+		});
+	}, []);
 	useEffect(() => () => endVoice(true), [tab]);
 
 	// Signals reach every visible split. Only the active conversation takes the command.
@@ -918,13 +1035,6 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					</AlertAction>
 				</Alert>
 			) : null}
-			{voice !== "off" ? (
-				<Alert data-notice="voice" data-state={voice} className="wrap-anywhere">
-					<MicIcon />
-					<AlertTitle>{voice === "starting" ? "getting ready to listen…" : "listening"}</AlertTitle>
-					<AlertDescription>{voice === "starting" ? "" : touch ? "speak · tap mic when you are done" : "speak · ↩ when you are done · esc to discard"}{voiceNote ? ` · ${voiceNote}` : ""}</AlertDescription>
-				</Alert>
-			) : null}
 			<DraftLoopStrip tab={tab} />
 			{/* The files are pine's own (`attach`: its limits, a folder opened instead, base64 for the daemon).
 			    Not a form: the web client's page runs in a frame that may not submit one (no `allow-forms`,
@@ -967,6 +1077,22 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					</ScrollArea>
 				) : null}
 				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", over === "reference" && "ring-2 ring-info/70")}>
+					<VoiceStrip
+						tab={tab}
+						dictation={
+							voice !== "off"
+								? {
+										phase: voice,
+										note: voiceNote,
+										canUndo: canUndoVoice,
+										canRedo: canRedoVoice,
+										onUndo: () => voiceUndoRef.current?.(),
+										onRedo: () => voiceRedoRef.current?.(),
+										onStop: () => endVoice(false),
+									}
+								: null
+						}
+					/>
 					{questionChips.length || tab.attachments.length || tab.quotes.length || tab.references.length || tab.designRefs.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
 						<InputGroupAddon align="block-start" className={cn("flex-col items-stretch", replying && "[@media(max-height:32rem)]:gap-1 [@media(max-height:32rem)]:py-0!")}>
 							{/* Question answers, design pins/selection, quotes, references and files, as a stock row of attachments; the reply being written under them. */}
@@ -1371,7 +1497,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								</div>
 							) : null}
 						</div>
-						<div className="flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5">
+						<div className="flex shrink-0 items-center gap-1">
 							{ghost?.accept ? (
 								<HoverTooltip>
 									<TooltipTrigger
@@ -1403,13 +1529,21 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								</TooltipContent>
 							</HoverTooltip>
 							{DICTATES.includes(store.platform) ? (
-								<HoverTooltip>
-									<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voice !== "off" ? "destructive" : "ghost"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>
-									<TooltipContent side="bottom" sideOffset={toolOffset}>
-										{voice === "off" ? "Dictate the message" : "Stop listening"}
-										{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
-									</TooltipContent>
-								</HoverTooltip>
+								<>
+									<HoverTooltip>
+										<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voice !== "off" ? "secondary" : "ghost"} aria-pressed={voice !== "off"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>
+										<TooltipContent side="bottom" sideOffset={toolOffset}>
+											{voice === "off" ? "Dictate the message" : "Stop listening"}
+											{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
+										</TooltipContent>
+									</HoverTooltip>
+									<HoverTooltip>
+										<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voiceModeOn ? "secondary" : "ghost"} aria-pressed={voiceModeOn} onClick={() => voiceMode.toggle(tab)} data-action="voice-mode" aria-label={voiceModeOn ? "Exit voice mode" : "Voice mode"} />}><AudioLinesIcon /></TooltipTrigger>
+										<TooltipContent side="bottom" sideOffset={toolOffset}>
+											{voiceModeOn ? "Exit voice mode" : "Voice mode"}
+										</TooltipContent>
+									</HoverTooltip>
+								</>
 							) : null}
 							{(tab.busy || tab.isQueued) && !hasMessage ? (
 								<HoverTooltip>

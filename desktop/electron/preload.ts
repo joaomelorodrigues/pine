@@ -85,6 +85,10 @@ const bridge = {
 	command: (action?: "install" | "remove") => ipcRenderer.invoke("pine:command", action),
 	voiceStart: (language?: string) => ipcRenderer.invoke("pine:voice-start", language),
 	voiceStop: (cancel?: boolean) => ipcRenderer.invoke("pine:voice-stop", cancel),
+	/** Speak an utterance on the device's speech synthesiser (queued unless `flush: true`). */
+	speak: (text: string, options?: { id?: string; language?: string; flush?: boolean }) => ipcRenderer.invoke("pine:speak", text, options),
+	/** Immediately interrupt and clear any queued on-device speech playback. */
+	speakStop: () => ipcRenderer.invoke("pine:speak-stop"),
 	/** Where a file that was dropped on the window lies: a folder is opened by its path, not read. */
 	// By the path the daemon knows it under (under /mnt where it runs in WSL).
 	pathOf: (file: File) => String(ipcRenderer.sendSync("pine:daemon-path", webUtils.getPathForFile(file)) ?? ""),
@@ -139,6 +143,7 @@ const bridge = {
 	onFocus: on("pine:focus"),
 	onInitLine: on("pine:init-line"),
 	onVoice: on("pine:voice"),
+	onSpeech: on("pine:speech"),
 };
 
 contextBridge.exposeInMainWorld("pine", bridge);

@@ -7,7 +7,7 @@ import { cleanShareFileName, validateSharePayload } from "../../desktop/electron
 import type { AppState, IncomingShare, NotificationTap, OutgoingShare, PageBridge, Prefs, PushStatus, SharedFile, ShareOutcome, ShareTarget } from "../../desktop/src/bridge.ts";
 import { isPaired, MACHINE_ID, type NearbyComputer, type NearbyFound, readPairLink } from "../../desktop/src/machines.ts";
 import { cleanLook, type Look } from "../../desktop/src/theme.ts";
-import { ORIGINS, type PagePrefs, type PinePlugin, type Platform, type VoiceEvent } from "./plugin.ts";
+import { ORIGINS, type PagePrefs, type PinePlugin, type Platform, type SpeechEvent, type VoiceEvent } from "./plugin.ts";
 
 /** The nonce of a computer's announcement: 16 random bytes, base64url. */
 const NONCE = /^[A-Za-z0-9_-]{22}$/;
@@ -70,17 +70,50 @@ function cleanVoiceText(raw: unknown): string {
 	return typeof raw === "string" ? raw.replace(/[\x00-\x1f\x7f]/g, " ").replace(/ {2,}/g, " ").trim() : "";
 }
 
+/** Normalise a 24-band audio spectrum array (`0..255` each, matching `src/tui/levels.ts`). */
+function cleanBars(raw: unknown): number[] | undefined {
+	if (!Array.isArray(raw) || raw.length !== 24) return undefined;
+	const out = new Array<number>(24);
+	for (let i = 0; i < 24; i++) {
+		const v = raw[i];
+		out[i] = typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round(v))) : 0;
+	}
+	return out;
+}
+
 /** Normalise and sanitise an on-device voice event from the native plugin. */
 function cleanVoiceEvent(raw: unknown): VoiceEvent | undefined {
 	if (!raw || typeof raw !== "object") return undefined;
 	const d = raw as Record<string, unknown>;
 	if (d.type === "ready") return { type: "ready" };
+	if (d.type === "bars") {
+		const bars = cleanBars(d.bars);
+		if (bars) return { type: "bars", bars };
+	}
 	if (d.type === "partial") return { type: "partial", text: cleanVoiceText(d.text) };
 	if (d.type === "model") return { type: "model", state: typeof d.state === "string" ? d.state : "" };
 	if (d.type === "done") {
 		const text = cleanVoiceText(d.text);
 		const error = cleanVoiceText(d.error);
 		return { type: "done", ...(text ? { text } : {}), ...(error ? { error } : {}) };
+	}
+	return undefined;
+}
+
+/** Normalise and sanitise an on-device TTS event from the native plugin. */
+function cleanSpeechEvent(raw: unknown): SpeechEvent | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const d = raw as Record<string, unknown>;
+	const id = cleanVoiceText(d.id).slice(0, 128) || undefined;
+	if (d.type === "start") return { type: "start", ...(id ? { id } : {}) };
+	if (d.type === "pulse") return { type: "pulse", ...(id ? { id } : {}) };
+	if (d.type === "bars") {
+		const bars = cleanBars(d.bars);
+		if (bars) return { type: "bars", ...(id ? { id } : {}), bars };
+	}
+	if (d.type === "done") {
+		const error = cleanVoiceText(d.error);
+		return { type: "done", ...(id ? { id } : {}), ...(error ? { error } : {}) };
 	}
 	return undefined;
 }
@@ -136,7 +169,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 	// What reaches the page's listeners of a kind: from the plugin, or from the bridge itself.
 	const emit = (event: string, value: unknown) => heard.get(event)?.forEach((fn) => fn(value));
 	// `own` takes a message for the bridge itself, which the page then never hears (the back button).
-	const on = (event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share" | "notificationTap" | "voice", unwrap: (data: any) => unknown, own?: (value: unknown) => boolean) => {
+	const on = (event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share" | "notificationTap" | "voice" | "speech", unwrap: (data: any) => unknown, own?: (value: unknown) => boolean) => {
 		const set = new Set<Listener>();
 		heard.set(event, set);
 		let listening = false;
@@ -249,6 +282,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		// Only the desktop app starts pine or has a terminal.
 		onInitLine: never,
 		onVoice: on("voice", (d) => cleanVoiceEvent(d), (v) => !v),
+		onSpeech: on("speech", (d) => cleanSpeechEvent(d), (v) => !v),
 		onTermData: never,
 		onTermExit: never,
 		onTermRun: never,
@@ -293,6 +327,9 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 				const value = typeof change[key] === "boolean" ? change[key] : prefs[key];
 				if (typeof value === "boolean") next[key] = value;
 			}
+			const rawLang = "voiceLanguage" in change ? change.voiceLanguage : prefs.voiceLanguage;
+			const voiceLanguage = typeof rawLang === "string" && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(rawLang.trim()) ? rawLang.trim() : undefined;
+			if (voiceLanguage) next.voiceLanguage = voiceLanguage;
 			// The theme the page draws now, made safe as main.ts makes it; none: pmndre, nothing stored.
 			const look = "look" in change ? cleanLook(change.look) : prefs.look;
 			if (look) next.look = look;
@@ -467,6 +504,19 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		command: async () => ({ state: "unavailable", text: "" }),
 		voiceStart: (language?: string) => plugin.voiceStart(language?.trim() ? { language: language.trim() } : {}),
 		voiceStop: (cancel?: boolean) => plugin.voiceStop(cancel ? { cancel: true } : {}),
+		speak: (text: string, options?: { id?: string; language?: string; flush?: boolean }) => {
+			const clean = cleanVoiceText(text);
+			if (!clean) return Promise.resolve();
+			const lang = options?.language?.trim();
+			const id = options?.id?.trim();
+			return plugin.speak({
+				text: clean,
+				...(id ? { id } : {}),
+				...(lang ? { language: lang } : {}),
+				...(options?.flush ? { flush: true } : {}),
+			});
+		},
+		speakStop: () => plugin.speakStop(),
 		pickFolder: async () => undefined,
 		pathOf: () => "",
 		termOpen: async () => {

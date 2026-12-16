@@ -153,6 +153,8 @@ export function voiceTools(platform: string = process.platform, dir = defaultDir
 export interface Heard {
 	/** Listening has begun. */
 	ready?(): void;
+	/** Live 24-band audio spectrum (0..255 each, matching `src/tui/levels.ts`) while listening. */
+	bars?(bars: number[]): void;
 	/** Everything heard so far. The end of it may still change. */
 	partial(text: string): void;
 	/** The system is fetching its speech model for the language, which it does once. */
@@ -232,6 +234,10 @@ export class Listening {
 		// Words from a microphone are text for a message, and are shown as text: nothing in them may move the cursor.
 		const text = typeof m.text === "string" ? m.text.replace(/[\x00-\x1f\x7f]/g, " ").replace(/ {2,}/g, " ").trim() : "";
 		if (m.type === "ready") this.heard.ready?.();
+		else if (m.type === "bars" && Array.isArray(m.bars) && m.bars.length === 24) {
+			const bars = m.bars.map((v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round(v))) : 0));
+			this.heard.bars?.(bars);
+		}
 		else if (m.type === "model") this.heard.model?.(String(m.state ?? ""));
 		else if (m.type === "partial") {
 			this.last = text;

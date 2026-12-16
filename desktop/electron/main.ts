@@ -27,6 +27,7 @@ import { connect, connectSsh, expandHomePath, findPine, hostOf, type Launch, lis
 import { isPeerHost, localHomeLabel, localHomeOf, peerNameOf } from "../src/machines.ts";
 import { fromWsl, initCommand, install as installIntoWsl, toWsl } from "./wsl.ts";
 import { reconnectBackoff, wslDistros } from "../../src/remote.ts";
+import { cleanSpeechLanguage, DesktopSpeaker, type SpeakOptions } from "./speech.ts";
 import { shellKeeps, Terminals } from "./terminal.ts";
 import { DEFAULT_BADGE_COLOR, renderTrayIconPng, staysOpenWithoutWindows, TrayController, trayIconSizes } from "./tray.ts";
 import { makeUpdater } from "./updater.ts";
@@ -112,6 +113,8 @@ interface Prefs {
 	worktreeNudges: boolean;
 	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */
 	sidebarLayout: "curved" | "tree" | "flush";
+	/** Optional BCP-47 speech language override for dictation & Voice Mode (unset = OS default / Android 14+ auto-switch). */
+	voiceLanguage?: string;
 	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > General and the sidebar view menu). */
 	hoverPreviews: boolean;
 	/** Whether GitHub is asked for a newer app when this one starts. */
@@ -181,6 +184,7 @@ function loadPrefs(): void {
 			worktreeByDefault: raw.worktreeByDefault !== false,
 			worktreeNudges: raw.worktreeNudges !== false,
 			sidebarLayout: raw.sidebarLayout === "tree" || raw.sidebarLayout === "flush" ? raw.sidebarLayout : "curved",
+			voiceLanguage: cleanSpeechLanguage(raw.voiceLanguage),
 			hoverPreviews: raw.hoverPreviews === true,
 			updates: raw.updates !== false,
 			autoUpdate: raw.autoUpdate !== false,
@@ -444,6 +448,8 @@ let launch: Launch | undefined;
 let quitting = false;
 type Dictation = { window: ManagedWindow; listening?: Listening };
 let voice: Dictation | undefined;
+type SpeechSession = { window: ManagedWindow; speaker: DesktopSpeaker };
+let speech: SpeechSession | undefined;
 
 /** The owner's terminal of each conversation (terminal.ts): their own shell, which ends with the app. */
 // A block run with a Run button reports how it went to the page, which tells the conversation through the daemon.
@@ -1425,6 +1431,10 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 			voice.listening?.cancel();
 			voice = undefined;
 		}
+		if (speech?.window === w) {
+			speech.speaker.stop();
+			speech = undefined;
+		}
 		pruneStreams();
 		broadcastOpenHosts();
 		syncPushFocus();
@@ -2163,6 +2173,10 @@ function wire(): void {
 			prefs.hoverPreviews = change.hoverPreviews;
 			globalChanged = true;
 		}
+		if ("voiceLanguage" in change) {
+			prefs.voiceLanguage = cleanSpeechLanguage(change.voiceLanguage);
+			globalChanged = true;
+		}
 		if (typeof change.updates === "boolean") {
 			prefs.updates = change.updates;
 			globalChanged = true;
@@ -2413,6 +2427,7 @@ function wire(): void {
 		if (w.win.isDestroyed() || voice !== mine) return;
 		mine.listening = new Listening(command, lang, {
 			ready: () => voice === mine && sendTo(w, "pine:voice", { type: "ready" }),
+			bars: (bars) => voice === mine && sendTo(w, "pine:voice", { type: "bars", bars }),
 			partial: (text) => voice === mine && sendTo(w, "pine:voice", { type: "partial", text }),
 			model: (state) => voice === mine && sendTo(w, "pine:voice", { type: "model", state }),
 			done: (text, error) => {
@@ -2429,6 +2444,27 @@ function wire(): void {
 			sendTo(w, "pine:voice", { type: "done" });
 		} else if (cancel) voice.listening.cancel();
 		else voice.listening.stop();
+	});
+	handle("pine:speak", (w, text: string, options?: SpeakOptions) => {
+		if (speech && speech.window !== w) {
+			const prev = speech;
+			speech = undefined;
+			prev.speaker.stop();
+		}
+		if (!speech) {
+			const session: SpeechSession = {
+				window: w,
+				speaker: new DesktopSpeaker((event) => {
+					if (speech === session) sendTo(w, "pine:speech", event);
+				}),
+			};
+			speech = session;
+		}
+		speech.speaker.speak(text, options);
+	});
+	handle("pine:speak-stop", (w) => {
+		if (w !== speech?.window) return;
+		speech.speaker.stop();
 	});
 	// The owner's terminal beside a conversation. What is written into it comes from the page's
 	// keyboard, or from a code block of an answer that the owner ran with its button.
@@ -2758,6 +2794,8 @@ else {
 		notifications.dismissAll();
 		voice?.listening?.cancel();
 		voice = undefined;
+		speech?.speaker.stop();
+		speech = undefined;
 		terminals.closeAll();
 		browsers.close();
 		announcer.stop();
