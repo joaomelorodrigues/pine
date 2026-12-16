@@ -29,6 +29,8 @@ import {
 	authenticateChannel,
 	catalogForPeer,
 	type CheckedIncomingDelegate,
+	type ControlHttpOpenResponse,
+	type ControlHttpReadResponse,
 	type ControlHttpRequest,
 	type ControlHttpResponse,
 	type ControlInfoResponse,
@@ -152,7 +154,45 @@ const ALLOWED_CONTROL_RES_HEADERS = new Set([
 	"x-content-type-options",
 ]);
 const MAX_CONTROL_BODY_BYTES = 60 * 1024 * 1024;
+const HTTP_STREAM_CHUNK_BYTES = 512 * 1024;
+const MAX_SERVER_HTTP_STREAMS = 16;
 const MAX_SERVER_SSE_STREAMS = 16;
+
+interface ServerHttpStream {
+	reader: ReadableStreamDefaultReader<Uint8Array>;
+	ac: AbortController;
+	pending: Buffer;
+}
+
+async function readHttpChunk(entry: ServerHttpStream, maxBytes: number): Promise<{ chunk: Buffer; done: boolean }> {
+	const parts: Buffer[] = [];
+	let size = 0;
+	if (entry.pending.length > 0) {
+		if (entry.pending.length >= maxBytes) {
+			const chunk = entry.pending.subarray(0, maxBytes);
+			entry.pending = entry.pending.subarray(maxBytes);
+			return { chunk, done: false };
+		}
+		parts.push(entry.pending);
+		size = entry.pending.length;
+		entry.pending = Buffer.alloc(0);
+	}
+	while (size < maxBytes) {
+		const { value, done } = await entry.reader.read();
+		if (done) return { chunk: parts.length ? Buffer.concat(parts, size) : Buffer.alloc(0), done: true };
+		if (!value || !value.byteLength) continue;
+		const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+		if (size + buf.length > maxBytes) {
+			const take = maxBytes - size;
+			parts.push(buf.subarray(0, take));
+			entry.pending = Buffer.from(buf.subarray(take));
+			return { chunk: Buffer.concat(parts, maxBytes), done: false };
+		}
+		parts.push(buf);
+		size += buf.length;
+	}
+	return { chunk: Buffer.concat(parts, size), done: false };
+}
 
 interface ActiveLanWaiter {
 	req: PendingLanRequest;
@@ -1133,6 +1173,7 @@ export class PeerManager {
 		const existing = this.channels.get(peer.name);
 		if (existing && !existing.isClosed) existing.close();
 
+		const serverHttp = new Map<string, ServerHttpStream>();
 		const serverSse = new Map<string, AbortController>();
 		const clientSse = new Map<string, { onChunk: (data: string) => void; onEnd: () => void }>();
 
@@ -1208,6 +1249,120 @@ export class PeerManager {
 						bodyBase64: buf.toString("base64"),
 					};
 					return out;
+				}
+				if (method === "control.http.open") {
+					const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+					const checked = enforceControlAccess(current, p.method, p.path, p.headers);
+					const target = this.controlTarget;
+					if (!target) throw new PeerError("offline", "control API is not running on this peer");
+					if (serverHttp.size >= MAX_SERVER_HTTP_STREAMS) {
+						throw new PeerError("rate_limited", "too many open HTTP streams");
+					}
+					let body: Buffer | undefined;
+					if (typeof p.bodyBase64 === "string" && p.bodyBase64.length > 0) {
+						if (p.bodyBase64.length > Math.ceil((MAX_CONTROL_BODY_BYTES * 4) / 3) + 16) {
+							throw new PeerError("bad_request", "control request body too large");
+						}
+						body = Buffer.from(p.bodyBase64, "base64");
+						if (body.length > MAX_CONTROL_BODY_BYTES) {
+							throw new PeerError("bad_request", "control request body too large");
+						}
+					}
+					const ac = new AbortController();
+					const onOpenAbort = () => ac.abort();
+					signal.addEventListener("abort", onOpenAbort, { once: true });
+					try {
+						const res = await fetch(target.base + checked.path, {
+							method: checked.method,
+							headers: { ...checked.headers, authorization: `Bearer ${target.token}` },
+							...(body && checked.method === "POST" ? { body: new Uint8Array(body) } : {}),
+							signal: ac.signal,
+						});
+						const outHeaders: Record<string, string> = {};
+						for (const [k, v] of res.headers.entries()) {
+							const lower = k.toLowerCase();
+							if (ALLOWED_CONTROL_RES_HEADERS.has(lower)) outHeaders[lower] = v;
+						}
+						if (checked.method === "HEAD" || !res.body) {
+							void res.body?.cancel().catch(() => {});
+							const out: ControlHttpOpenResponse = { status: res.status, headers: outHeaders, done: true };
+							return out;
+						}
+						const entry: ServerHttpStream = { reader: res.body.getReader(), ac, pending: Buffer.alloc(0) };
+						try {
+							const first = await readHttpChunk(entry, HTTP_STREAM_CHUNK_BYTES);
+							if (first.done) {
+								void entry.reader.cancel().catch(() => {});
+								const out: ControlHttpOpenResponse = {
+									status: res.status,
+									headers: outHeaders,
+									...(first.chunk.length ? { dataBase64: first.chunk.toString("base64") } : {}),
+									done: true,
+								};
+								return out;
+							}
+							const sid = crypto.randomBytes(12).toString("base64url");
+							serverHttp.set(sid, entry);
+							const out: ControlHttpOpenResponse = {
+								sid,
+								status: res.status,
+								headers: outHeaders,
+								...(first.chunk.length ? { dataBase64: first.chunk.toString("base64") } : {}),
+								done: false,
+							};
+							return out;
+						} catch (err) {
+							ac.abort();
+							void entry.reader.cancel().catch(() => {});
+							throw err;
+						}
+					} finally {
+						signal.removeEventListener("abort", onOpenAbort);
+					}
+				}
+				if (method === "control.http.read") {
+					enforceControlAccess(current, "GET", "/health");
+					const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+					const sid = typeof p.sid === "string" ? p.sid.trim() : "";
+					const entry = serverHttp.get(sid);
+					if (!entry) return { done: true } satisfies ControlHttpReadResponse;
+					const onReadAbort = () => {
+						if (serverHttp.get(sid) === entry) serverHttp.delete(sid);
+						entry.ac.abort();
+						void entry.reader.cancel().catch(() => {});
+					};
+					signal.addEventListener("abort", onReadAbort, { once: true });
+					try {
+						const next = await readHttpChunk(entry, HTTP_STREAM_CHUNK_BYTES);
+						if (next.done) {
+							if (serverHttp.get(sid) === entry) serverHttp.delete(sid);
+							void entry.reader.cancel().catch(() => {});
+						}
+						const out: ControlHttpReadResponse = {
+							...(next.chunk.length ? { dataBase64: next.chunk.toString("base64") } : {}),
+							done: next.done,
+						};
+						return out;
+					} catch (err) {
+						if (serverHttp.get(sid) === entry) serverHttp.delete(sid);
+						entry.ac.abort();
+						void entry.reader.cancel().catch(() => {});
+						throw err;
+					} finally {
+						signal.removeEventListener("abort", onReadAbort);
+					}
+				}
+				if (method === "control.http.close") {
+					enforceControlAccess(current, "POST", "/health");
+					const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+					const sid = typeof p.sid === "string" ? p.sid.trim() : "";
+					const entry = serverHttp.get(sid);
+					if (entry) {
+						serverHttp.delete(sid);
+						entry.ac.abort();
+						void entry.reader.cancel().catch(() => {});
+					}
+					return { ok: true };
 				}
 				if (method === "control.sse.open") {
 					const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
@@ -1311,6 +1466,11 @@ export class PeerManager {
 
 		this.clientSseByChannel.set(channel, clientSse);
 		channel.onClose(() => {
+			for (const entry of serverHttp.values()) {
+				entry.ac.abort();
+				void entry.reader.cancel().catch(() => {});
+			}
+			serverHttp.clear();
 			for (const ac of serverSse.values()) ac.abort();
 			serverSse.clear();
 			for (const sub of clientSse.values()) sub.onEnd();
@@ -1471,6 +1631,67 @@ export class PeerManager {
 			headers: res?.headers && typeof res.headers === "object" ? res.headers : {},
 			body: typeof res?.bodyBase64 === "string" && res.bodyBase64 ? Buffer.from(res.bodyBase64, "base64") : Buffer.alloc(0),
 		};
+	}
+
+	/**
+	 * Forward one owner Control API HTTP request over a peer's PeerChannel and stream the response
+	 * body in chunks with pull-based backpressure (no response size cap). Falls back cleanly to
+	 * `control.http` when talking to an older peer that predates `control.http.open`.
+	 */
+	async proxyControlHttpStream(
+		peerName: string,
+		req: { method: "GET" | "POST" | "HEAD"; path: string; headers?: Record<string, string>; body?: Buffer },
+		signal?: AbortSignal,
+	): Promise<{ status: number; headers: Record<string, string>; chunks: AsyncIterable<Buffer>; close: () => void }> {
+		const { channel } = await this.ensureChannel(peerName);
+		const payload: ControlHttpRequest = {
+			method: req.method,
+			path: req.path,
+			...(req.headers && Object.keys(req.headers).length ? { headers: req.headers } : {}),
+			...(req.body && req.body.length ? { bodyBase64: req.body.toString("base64") } : {}),
+		};
+		let open: ControlHttpOpenResponse;
+		try {
+			open = await channel.call<ControlHttpOpenResponse>("control.http.open", payload, signal);
+		} catch (err) {
+			if (err instanceof PeerError && err.code === "bad_request" && /unknown peer RPC method/.test(err.message)) {
+				const out = await this.proxyControlHttp(peerName, req, signal);
+				return {
+					status: out.status,
+					headers: out.headers,
+					close: () => {},
+					chunks: (async function* () {
+						if (out.body.length) yield out.body;
+					})(),
+				};
+			}
+			throw err;
+		}
+		const status = typeof open?.status === "number" ? open.status : 502;
+		const headers = open?.headers && typeof open.headers === "object" ? open.headers : {};
+		const first = typeof open?.dataBase64 === "string" && open.dataBase64 ? Buffer.from(open.dataBase64, "base64") : undefined;
+		const sid = typeof open?.sid === "string" && open.sid ? open.sid : undefined;
+		let finished = open?.done !== false || !sid;
+		const close = () => {
+			if (finished || !sid) return;
+			finished = true;
+			if (!channel.isClosed) void channel.call("control.http.close", { sid }).catch(() => {});
+		};
+		const chunks = (async function* () {
+			try {
+				if (first?.length) yield first;
+				while (!finished && sid) {
+					const next = await channel.call<ControlHttpReadResponse>("control.http.read", { sid }, signal);
+					if (typeof next?.dataBase64 === "string" && next.dataBase64) {
+						yield Buffer.from(next.dataBase64, "base64");
+					}
+					if (next?.done !== false) finished = true;
+				}
+			} finally {
+				close();
+			}
+		})();
+		return { status, headers, chunks, close };
 	}
 
 	/** Open a remote `/events/stream` SSE subscription over a peer's authenticated PeerChannel. */

@@ -696,6 +696,21 @@ export interface ControlHttpResponse {
 	bodyBase64: string;
 }
 
+/** Opening frame of a chunked Control API HTTP response (`control.http.open`). */
+export interface ControlHttpOpenResponse {
+	sid?: string;
+	status: number;
+	headers: Record<string, string>;
+	dataBase64?: string;
+	done: boolean;
+}
+
+/** Subsequent chunk of a chunked Control API HTTP response (`control.http.read`). */
+export interface ControlHttpReadResponse {
+	dataBase64?: string;
+	done: boolean;
+}
+
 /** Basic metadata returned by `control.info` for switching a desktop window to an owner peer. */
 export interface ControlInfoResponse {
 	home: string;

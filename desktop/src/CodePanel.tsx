@@ -516,7 +516,21 @@ function FileTree({ tab, tick, rows, select, isDir, redraw }: { tab: Tab; tick: 
 				className="outline-none"
 				mode="multiple"
 				value={state.selected}
-				onValueChange={(v) => select(Array.isArray(v) ? v : [])}
+				onValueChange={(v, details) => {
+					const next = Array.isArray(v) ? v : [];
+					// `@ui-sdk` Tree toggles on every press in `mode="multiple"`; match Finder/VS Code so a
+					// plain click or Enter selects only that row, while Shift extends, ⌘/Ctrl toggles, and Space toggles.
+					if (details.reason === "item-press") {
+						const ev = details.event;
+						const plainClick = ev instanceof MouseEvent && !held(ev);
+						const plainEnter = ev instanceof KeyboardEvent && ev.key === "Enter" && !held(ev);
+						if (plainClick || plainEnter) {
+							const at = (ev.target instanceof Element ? ev.target : undefined)?.closest("[data-path]")?.getAttribute("data-path");
+							if (at) return select([at]);
+						}
+					}
+					select(next);
+				}}
 				expanded={[...state.open]}
 				onExpandedChange={(open) => ((state.open = new Set(open)), redraw())}
 				expandOnPress={false}
@@ -587,6 +601,8 @@ export interface FileSource {
 	where?: Where;
 	/** The folder the files lie in, on a computer that can show one in its file manager. */
 	root?: string;
+	/** Whether files live on this computer (false for SSH/remote environments and paired peer chats). */
+	local?: boolean;
 	/** Download this file when viewing a remote environment (replaces Show in Finder). */
 	download?: (file: string) => Promise<boolean>;
 	/** Share this file through the device's native share sheet. */
@@ -615,6 +631,7 @@ const conversationFiles = (tab: Tab): FileSource => {
 		media: (file) => media.workspace(tab.agent, file, session),
 		where: { agent: tab.agent, session },
 		root: tab.folder ?? tab.workspace,
+		local: store.local && !store.remote && tab.kind !== "peer-chat",
 		download: (file) => downloadFromView(`${agentBasePath(tab.agent)}/view/download`, { session, paths: [file] }, file.slice(file.lastIndexOf("/") + 1)),
 		share: async (file, anchor) => {
 			await shareWorkspacePaths(tab, [file], () => false, tab.folder ?? tab.workspace, anchor);
@@ -688,7 +705,7 @@ export function FileView({ source, at, file, close, markdownMode }: {
 	const [leaving, setLeaving] = useState(false);
 	const changedOnDisk = dirty && text !== undefined && text !== base;
 	const root = source.root;
-	const local = store.local && !store.remote;
+	const local = source.local ?? (store.local && !store.remote);
 	const canDownload = !local && Boolean(source.download) && typeof bridge.download === "function" && !disk.data?.secret;
 	const canShare = Boolean(source.share) && canShareFiles() && !disk.data?.secret;
 	const doDownload = async () => {

@@ -339,9 +339,9 @@ agent steps show at the top. Tabs appear in this order:
 - **Shortcuts**: `↩` open, `⌥⌘R` (`Alt+Shift+R`) Show in Finder/Explorer/Files, `⌘X`/`⌘C`/`⌘V`
   cut/copy/paste, `⌥⌘C` copy path, `⌥⇧⌘C` copy relative path, `F2` rename, `⌘⌫` (`Delete`)
   permanent delete (no trash), `⌘A` select all, `⌘S` save.
-- **Remote downloads**: On remote environments and the web client, **Download…** saves a single
-  file directly, or packs a folder or multi-file selection into a `.zip` archive (up to `100 MB` /
-  `2,000` files). Secret files are never downloadable.
+- **Remote downloads**: On remote environments, paired peers, and the web client, **Download…**
+  streams a single file directly, or packs a folder or multi-file selection into a `.zip` archive.
+  Secret files are never downloadable.
 - **Editor, Markdown preview & Home Files**: Markdown files (`.md`, `.markdown`, `.mdx`) open rendered as formatted preview by default, with a **Preview / Edit** (or **Source**) toggle in the file bar. Code editor provides syntax highlighting, line numbers, `⌘F`, and auto-reloads on external edits (warns if unsaved). Binary files and files over 2 MB are read-only. Writes run through the daemon's folder-scoped OS sandbox. **Files** (`☰ > Files`) opens `~/.pine`: editable for
   workspaces, `themes`, `views`, `skills`, and instruction files; read-only for `pine.json`,
   `agent.json`, and `data/`; locked (never shown) for `.env`, `auth.json`, `models.json`, keys, and

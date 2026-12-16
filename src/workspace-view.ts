@@ -937,10 +937,6 @@ export async function changeFiles(root: string, change: FileChange, keep: string
 	}
 }
 
-/** Total uncompressed bytes and files allowed in one owner download over the control API. */
-export const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
-export const MAX_DOWNLOAD_FILES = 2000;
-
 export class DownloadError extends Error {
 	status: number;
 	constructor(status: number, message: string) {
@@ -973,8 +969,8 @@ function cleanRel(raw: unknown): string {
  */
 export function prepareDownload(root: string, rawPaths: unknown, opts?: { skip?: (rel: string) => boolean; folderName?: string; maxBytes?: number; maxFiles?: number }): DownloadPlan {
 	if (!Array.isArray(rawPaths) || !rawPaths.length) throw new DownloadError(400, "paths required");
-	const maxBytes = opts?.maxBytes ?? MAX_DOWNLOAD_BYTES;
-	const maxFiles = opts?.maxFiles ?? MAX_DOWNLOAD_FILES;
+	const maxBytes = opts?.maxBytes ?? Number.POSITIVE_INFINITY;
+	const maxFiles = opts?.maxFiles ?? Number.POSITIVE_INFINITY;
 	if (rawPaths.length > maxFiles) throw new DownloadError(413, `that selection has more than ${maxFiles} items. Select fewer files or a smaller folder.`);
 
 	const base = realish(root);

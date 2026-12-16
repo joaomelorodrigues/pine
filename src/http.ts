@@ -247,7 +247,7 @@ export class HttpServer {
 		};
 		const sendDownload = async (plan: DownloadPlan) => {
 			if (res.destroyed) return;
-			res.setTimeout(60_000, () => res.destroy());
+			res.setTimeout(0);
 			res.writeHead(200, {
 				"content-type": plan.kind === "zip" ? "application/zip" : "application/octet-stream",
 				"content-disposition": disposition(plan.name, "download"),
@@ -384,14 +384,33 @@ export class HttpServer {
 						const v = req.headers[h];
 						if (typeof v === "string") fwdHeaders[h] = v;
 					}
-					const out = await this.peers.proxyControlHttp(
+					const out = await this.peers.proxyControlHttpStream(
 						peerName,
 						{ method, path: subPathname + url.search, headers: fwdHeaders, body },
 						gone.signal,
 					);
-					if (res.destroyed) return;
+					if (res.destroyed) {
+						out.close();
+						return;
+					}
 					res.writeHead(out.status, { "cache-control": "no-store", ...out.headers });
-					res.end(method === "HEAD" ? undefined : out.body);
+					if (method === "HEAD") {
+						out.close();
+						res.end();
+						return;
+					}
+					try {
+						for await (const chunk of out.chunks) {
+							if (gone.signal.aborted || res.destroyed) break;
+							if (!res.write(chunk)) await drainOrClose(res);
+						}
+						if (!res.writableEnded && !res.destroyed) res.end();
+					} catch (err) {
+						if (!gone.signal.aborted && !res.destroyed) {
+							this.log.error("peer proxy stream failed", err);
+							res.destroy();
+						}
+					}
 					return;
 				} catch (err) {
 					mapPeerErr(err);
