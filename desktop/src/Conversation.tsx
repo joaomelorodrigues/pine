@@ -27,6 +27,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGr
 import { AnsweredQuestions, AskedInFull, AskedLines, ComposerCardSlot, QuestionCardHost, questionNumbers, QuestionTrace } from "@/components/question-card";
 import { parseQuestionAnswer } from "./questions.ts";
 import { WorktreeNudgeBar } from "@/components/worktree-nudge";
+import { PushPrimerBar } from "@/components/push-primer";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -2145,6 +2146,20 @@ function WorktreeNudgeSlot({ tab }: { tab: Tab }) {
 	);
 }
 
+/** One-time contextual opt-in strip for mobile E2E push notifications and Live Updates / Live Activities. */
+function PushPrimerSlot() {
+	useModel(store);
+	if (!store.showPushPrimer || !store.pushStatus) return null;
+	return (
+		<PushPrimerBar
+			platform={store.pushStatus.platform}
+			busy={store.pushPrimerBusy}
+			onEnable={() => void store.enablePushFromPrimer()}
+			onDismiss={() => store.dismissPushPrimer()}
+		/>
+	);
+}
+
 /**
  * The column of the transcript, and the size of what is said in it, set once here: messages and the owner's
  * bubbles read at the reading size (text-read, with its relaxed line height), larger than the stock parts' text-sm, which the lines of
@@ -2408,6 +2423,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<QuestionCardHost.Provider value={slot}>
 						{above === "dock" ? <ComposerDock tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
 					</QuestionCardHost.Provider>
+					{chat && !above ? <PushPrimerSlot /> : null}
 					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (
 						<div className="flex flex-col gap-1">

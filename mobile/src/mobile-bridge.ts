@@ -349,7 +349,8 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		pushStatus: async () => plugin.pushStatus(),
 		pushEnable: async (enabled: boolean) => {
 			if (enabled) {
-				await plugin.pushRequestPermission();
+				const asked = await plugin.pushRequestPermission();
+				if (asked && asked.permission !== "granted") return asked;
 				const next = await plugin.pushConfigure({ enabled: true });
 				await syncPushWithDaemon();
 				return (await plugin.pushStatus().catch(() => next)) ?? next;
@@ -368,8 +369,8 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		pushSync: async () => {
 			await syncPushWithDaemon();
 		},
-		pushOpenSettings: async () => {
-			await plugin.pushOpenSettings();
+		pushOpenSettings: async (section?: "notifications" | "live") => {
+			await plugin.pushOpenSettings(section ? { section } : undefined);
 		},
 		pushTest: async () => {
 			const status = await syncPushWithDaemon();

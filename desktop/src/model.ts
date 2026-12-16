@@ -10,7 +10,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type SwarmInfo, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
-import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type ZoneViewSaved } from "../electron/window-layout.ts";
@@ -1006,8 +1006,14 @@ export class Store extends Model {
 	editingAgent?: { id: string; what: "rename" | "color" };
 	/** Pinned projects and worktrees, by folder ("project:<folder>", "worktree:<path>"). */
 	lensPins = new Set<string>(localJson("pine.lensPins", [] as string[], isStringArray));
-	/** When true, pinned conversations are shown only in the Pinned zone and hidden from the list below. */
+	/** Pinned conversations are shown only in the Pinned zone and hidden from the list below. */
 	pinnedOnlyHere = localStorage.getItem("pine.pinnedOnlyHere") === "true";
+	/** Latest native mobile push status (Android/iOS only), used by the one-time contextual opt-in primer. */
+	pushStatus?: PushStatus;
+	/** True while the mobile notification primer is requesting OS permission and registering the device. */
+	pushPrimerBusy = false;
+	/** True once the owner dismissed or completed the one-time mobile notification primer on this device. */
+	pushPrimerDismissed = localStorage.getItem("pine.push.primer.dismissed") === "1";
 	/** Per-zone view settings ("pinned", "archive", or custom zone ids); absent defaults to flat (`none`) + `flush` with Global defaults off. */
 	zoneViews = new Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>(
 		Object.entries(localJson("pine.zoneViews", {} as Record<string, ZoneViewSaved>, (v): v is Record<string, ZoneViewSaved> => Boolean(v && typeof v === "object" && !Array.isArray(v)))).flatMap(([id, raw]) => {
@@ -8087,6 +8093,7 @@ export class Store extends Model {
 		this.touch();
 		this.syncShareTargets();
 		void bridge.pushSync?.().catch(() => {});
+		if (!this.pushPrimerDismissed && !this.pushStatus) void this.refreshPushStatus();
 		this.flushPendingNotificationTap();
 		if (this.hasGit() && Date.now() - this.gitLastAt > 3000) void this.refreshGit();
 	}
@@ -9623,6 +9630,69 @@ export class Store extends Model {
 	/** Whether unattached Agent workspace conversations show a quiet nudge when editing a git repo or orphan worktree (Settings > General). */
 	get worktreeNudges(): boolean {
 		return this.prefs.worktreeNudges !== false;
+	}
+
+	/** Whether the one-time contextual mobile notification opt-in strip should show. */
+	get showPushPrimer(): boolean {
+		if (this.pushPrimerDismissed || !this.connected || this.service.status !== "ready") return false;
+		const st = this.pushStatus;
+		if (!st?.supported || st.enabled || st.permission !== "prompt") return false;
+		if (st.platform === "android" && st.firebaseReady === false) return false;
+		return true;
+	}
+
+	/** Syncs cached mobile push status (from Settings or native checks) so the primer stays accurate. */
+	setPushStatus(status: PushStatus | undefined): void {
+		this.pushStatus = status;
+		if (status?.enabled && status.permission === "granted") this.dismissPushPrimer();
+		else this.touch();
+	}
+
+	/** Refreshes mobile push status after connecting to a daemon. */
+	async refreshPushStatus(): Promise<void> {
+		if (typeof bridge.pushStatus !== "function") return;
+		const status = await bridge.pushStatus().catch(() => undefined);
+		if (status) {
+			this.pushStatus = status;
+			this.touch();
+		}
+	}
+
+	/** Triggers the OS notification permission prompt from the contextual primer. */
+	async enablePushFromPrimer(): Promise<void> {
+		if (typeof bridge.pushEnable !== "function" || this.pushPrimerBusy) return;
+		this.pushPrimerBusy = true;
+		this.touch();
+		try {
+			const updated = await bridge.pushEnable(true);
+			this.pushStatus = updated;
+			if (updated.enabled && updated.permission === "granted") {
+				this.pushPrimerDismissed = true;
+				localStorage.setItem("pine.push.primer.dismissed", "1");
+				void bridge.prefs({ notify: true }).then((p) => {
+					this.prefs = p;
+					this.touch();
+				}).catch(() => {});
+				this.flash("Notifications enabled.");
+			} else if (updated.permission === "denied") {
+				this.pushPrimerDismissed = true;
+				localStorage.setItem("pine.push.primer.dismissed", "1");
+				this.flash("Notifications blocked in system settings.");
+			}
+		} catch {
+			this.flash("Could not enable notifications.");
+		} finally {
+			this.pushPrimerBusy = false;
+			this.touch();
+		}
+	}
+
+	/** Permanently dismisses the one-time mobile notification primer on this device. */
+	dismissPushPrimer(): void {
+		if (this.pushPrimerDismissed) return;
+		this.pushPrimerDismissed = true;
+		localStorage.setItem("pine.push.primer.dismissed", "1");
+		this.touch();
 	}
 
 	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */

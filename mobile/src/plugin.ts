@@ -182,7 +182,7 @@ export interface PinePlugin {
 	pushStatus(): Promise<PushStatus>;
 	pushRequestPermission(): Promise<PushStatus>;
 	pushConfigure(options: { enabled?: boolean; liveActivities?: boolean; machineId?: string; service?: string; hostPushKey?: string }): Promise<PushStatus>;
-	pushOpenSettings(): Promise<void>;
+	pushOpenSettings(options?: { section?: "notifications" | "live" }): Promise<void>;
 	pushConsumeTap(): Promise<{ tap?: NotificationTap }>;
 	pushClearAll(options?: { includeLive?: boolean }): Promise<void>;
 

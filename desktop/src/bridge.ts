@@ -346,7 +346,7 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	pushEnable?: (enabled: boolean) => Promise<PushStatus>;
 	pushSetLiveActivities?: (enabled: boolean) => Promise<PushStatus>;
 	pushSync?: () => Promise<void>;
-	pushOpenSettings?: () => Promise<void>;
+	pushOpenSettings?: (section?: "notifications" | "live") => Promise<void>;
 	pushTest?: () => Promise<{ ok: boolean; error?: string }>;
 	onNotificationTap?: (fn: (tap: NotificationTap) => void) => () => void;
 	/**

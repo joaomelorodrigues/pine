@@ -5214,7 +5214,7 @@ export function useSettingsIndex(on: boolean): Entry[] {
 	}, [on]);
 	const access = offersAccess(s);
 	return useMemo(
-		() => entries({ local: s.local, updates: s.updates, selfUpdate: s.selfUpdate, access, windowAppearance: Boolean(s.windowAppearance) }, { ...lists, agents: s.agents, machines: s.prefs.hosts.map((host) => ({ host, name: s.nameOf(host) })) }),
+		() => entries({ local: s.local, updates: s.updates, selfUpdate: s.selfUpdate, access, windowAppearance: Boolean(s.windowAppearance), mobilePush: Boolean(bridge.pushStatus) }, { ...lists, agents: s.agents, machines: s.prefs.hosts.map((host) => ({ host, name: s.nameOf(host) })) }),
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 		[lists, s.agents, s.prefs.hosts, s.local, s.updates, s.selfUpdate, access, s.windowAppearance],
 	);
@@ -5489,6 +5489,7 @@ function MobilePushFields({
 		void bridge.pushStatus?.().then((s) => {
 			if (!live || !s) return;
 			setStatus(s);
+			store.setPushStatus(s);
 			onSyncNotify(s.enabled && s.permission === "granted");
 		}).catch(() => {});
 		return () => {
@@ -5503,6 +5504,7 @@ function MobilePushFields({
 		try {
 			const updated = await bridge.pushEnable(next);
 			setStatus(updated);
+			store.setPushStatus(updated);
 			onSyncNotify(updated.enabled && updated.permission === "granted");
 		} finally {
 			setBusy(false);
@@ -5515,6 +5517,7 @@ function MobilePushFields({
 		try {
 			const updated = await bridge.pushSetLiveActivities(next);
 			setStatus(updated);
+			store.setPushStatus(updated);
 		} finally {
 			setBusy(false);
 		}
@@ -5593,7 +5596,7 @@ function MobilePushFields({
 					</FieldContent>
 					<Control>
 						{!isIos && status?.promotedAllowed === false ? (
-							<Button variant="outline" onClick={() => void bridge.pushOpenSettings?.()}>
+							<Button variant="outline" onClick={() => void bridge.pushOpenSettings?.("live")}>
 								<ExternalLinkIcon data-icon="inline-start" />
 								Allow live updates
 							</Button>
