@@ -59,6 +59,7 @@ class VoiceModeController {
 	private lastPartial = "";
 	private chunker = new SpeechChunker();
 	private activeTask?: number;
+	private interruptedTask?: number;
 	private replyLanguage?: string;
 	private exitAfterSpeech = false;
 	private spokenIds = new Set<string>();
@@ -151,6 +152,7 @@ class VoiceModeController {
 		this.errorPaused = false;
 		this.lastPartial = "";
 		this.activeTask = undefined;
+		this.interruptedTask = undefined;
 		this.replyLanguage = undefined;
 		this.exitAfterSpeech = false;
 		this.chunker.reset();
@@ -177,6 +179,7 @@ class VoiceModeController {
 		this.spokenIds.clear();
 		this.chunker.reset();
 		this.activeTask = undefined;
+		this.interruptedTask = undefined;
 		this.replyLanguage = undefined;
 		this.exitAfterSpeech = false;
 		this.tab = undefined;
@@ -211,6 +214,10 @@ class VoiceModeController {
 		this.speechGen++;
 		this.spokenIds.clear();
 		this.chunker.reset();
+		// Suppress any remaining streamed deltas from the interrupted reply so TTS cannot re-trigger.
+		this.interruptedTask = this.activeTask;
+		this.activeTask = undefined;
+		this.replyLanguage = undefined;
 		this.exitAfterSpeech = false;
 		void bridge.speakStop().catch(() => {});
 		this.consecutiveErrors = 0;
@@ -418,8 +425,9 @@ class VoiceModeController {
 	}
 
 	private handleDelta(tab: Tab, task: number, text: string): void {
-		if (this.tab !== tab || this.phase === "off") return;
+		if (this.tab !== tab || this.phase === "off" || this.interruptedTask === task) return;
 		if (this.activeTask !== task) {
+			this.interruptedTask = undefined;
 			this.activeTask = task;
 			this.replyLanguage = undefined;
 			this.chunker.reset();
@@ -434,6 +442,10 @@ class VoiceModeController {
 
 	private handleMessageEnd(tab: Tab, task: number, stopReason?: string, voiceStop = false): void {
 		if (this.tab !== tab || this.phase === "off") return;
+		if (this.interruptedTask === task) {
+			this.interruptedTask = undefined;
+			return;
+		}
 		if (voiceStop) this.exitAfterSpeech = true;
 		if (this.activeTask === task) {
 			if (stopReason === "cancelled") {
