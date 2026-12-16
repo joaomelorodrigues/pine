@@ -639,7 +639,7 @@ export class HttpServer {
 					const agent = q.get("agent") ?? "";
 					const session = q.get("session") ?? "";
 					if (!peer || !agent || !session) throw new HttpError(400, "peer, agent, and session required");
-					return send(200, this.peers.readDirectChat(peer, agent, session));
+					return send(200, await this.peers.syncDirectChat(peer, agent, session));
 				}
 				if (url.pathname === "/questions") {
 					const state = q.get("status") ?? "open";

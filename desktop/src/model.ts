@@ -1721,7 +1721,12 @@ export class Store extends Model {
 				if (this.layoutSoon) this.saveTabs();
 				if (this.sidebarSaveTimer) this.flushSaveSidebar();
 			});
-			window.addEventListener("focus", () => this.diskChanged());
+			window.addEventListener("focus", () => {
+				this.diskChanged();
+				if (this.active?.kind === "peer-chat" && !this.active.busy && !this.active.peerPendingSend) {
+					void this.syncPeerChat(this.active);
+				}
+			});
 		}
 		this.applyAppState(first);
 		// A pairing link the app was opened with (the mobile app's): asked about here, never paired with by itself.
@@ -3284,19 +3289,29 @@ export class Store extends Model {
 
 	private async syncPeerChat(tab: Tab): Promise<void> {
 		if (tab.kind !== "peer-chat" || !tab.peerName || !tab.peerAgent) return;
+		const wasIdle = !tab.busy && !tab.peerPendingSend;
 		const data = await api.peersChat(tab.peerName, tab.peerAgent, tab.session).catch(() => undefined);
-		if (!this.tabs.includes(tab)) return;
+		if (!this.tabs.includes(tab) || tab.peerPendingSend || (wasIdle && tab.busy)) return;
 		if (data) {
 			const messages = data.messages ?? [];
-			tab.peerMessageIds.clear();
-			for (const m of messages) if (m.id) tab.peerMessageIds.add(m.id);
-			tab.items = this.peerMessagesToItems(tab.agent, messages);
+			const unchanged =
+				tab.loaded &&
+				!data.running &&
+				!tab.busy &&
+				messages.length === tab.peerMessageIds.size &&
+				messages.every((m) => Boolean(m.id) && tab.peerMessageIds.has(m.id));
+			if (!unchanged) {
+				tab.peerMessageIds.clear();
+				for (const m of messages) if (m.id) tab.peerMessageIds.add(m.id);
+				tab.items = this.peerMessagesToItems(tab.agent, messages);
+			}
 			if (data.meta?.remoteSession) tab.peerRemoteSession = data.meta.remoteSession;
 			if (data.meta?.model) tab.model = data.meta.model;
 			if (data.meta?.thinking) tab.reasoning = data.meta.thinking;
 			if (data.meta?.mode && MODES.some((m) => m.value === data.meta?.mode)) tab.mode = data.meta.mode as Tab["mode"];
 			const key = `${tab.agent}:${tab.session}`;
 			if (data.running) {
+				tab.peerCanceled = false;
 				this.resetPeerTurnState(tab);
 				tab.running.add(-1);
 				const startedAt = typeof data.startedAt === "number" ? data.startedAt : tab.startedAt || this.busySince.get(key) || Date.now();
@@ -3306,10 +3321,11 @@ export class Store extends Model {
 				if (Array.isArray(data.liveEvents)) {
 					for (const ev of data.liveEvents) this.applyPeerLiveEvent(tab, ev, { replay: true });
 				}
-			} else if (!tab.peerPendingSend) {
+			} else if (!tab.peerPendingSend && !unchanged) {
 				this.finishPeerTurn(tab, Date.now());
 				this.busySince.delete(key);
 			}
+			if (unchanged) return;
 		}
 		tab.loaded = true;
 		tab.touch();
@@ -5681,6 +5697,9 @@ export class Store extends Model {
 			void this.pollPrograms();
 			void this.refreshBoards(tab);
 			void this.refreshDesign(tab);
+		}
+		if (tab.kind === "peer-chat" && !options?.skipLiveFetch && !tab.busy && !tab.peerPendingSend) {
+			void this.syncPeerChat(tab);
 		}
 	}
 

@@ -128,6 +128,39 @@ interface ActiveDirectChat {
 	remoteSession?: string;
 	matchedTask?: number;
 	liveEvents: PeerLiveEvent[];
+	/** True when attached to a turn started directly on the remote peer (cancelled via remote `/tasks/<id>/cancel`). */
+	remoteWatched?: boolean;
+}
+
+export interface DirectPeerChatSnapshot {
+	meta?: { peer: string; agent: string; session: string; title: string; remoteSession?: string; model?: string; thinking?: string; mode?: string };
+	messages: DirectPeerMessage[];
+	running: boolean;
+	startedAt?: number;
+	liveEvents?: PeerLiveEvent[];
+	liveTask?: number;
+}
+
+export interface RemoteTaskRecord {
+	id: number;
+	agent: string;
+	session: string;
+	kind: string;
+	status: string;
+	prompt?: string;
+	result?: string;
+	error?: string;
+	created?: number;
+	started?: number;
+	finished?: number;
+	parent?: number | null;
+	depth?: number;
+	meta?: {
+		body?: string;
+		compact?: boolean;
+		steered?: unknown;
+		[key: string]: unknown;
+	};
 }
 
 export interface DirectPeerChatSummary {
@@ -199,6 +232,125 @@ function persistDirectChatRemoteSession(file: string, remoteSession: string): vo
 			rawLines[0] = JSON.stringify({ ...head, remoteSession });
 			fs.writeFileSync(file, rawLines.join("\n"), { mode: 0o600 });
 		}
+	} catch {}
+}
+
+function isRemoteConversationTask(t: RemoteTaskRecord): boolean {
+	if ((t.depth ?? 0) !== 0) return false;
+	if (t.parent !== undefined && t.parent !== null) return false;
+	if (t.meta?.compact) return false;
+	return t.kind === "delegate" || t.kind === "prompt";
+}
+
+function isRemoteTaskActive(status: string): boolean {
+	return status === "running" || status === "pending" || status === "queued";
+}
+
+function isSteeredTask(t: RemoteTaskRecord): boolean {
+	if (t.meta?.steered !== undefined) return true;
+	return typeof t.result === "string" && /^steered into task #\d+$/.test(t.result.trim());
+}
+
+function cleanRemoteTaskPrompt(t: RemoteTaskRecord): string {
+	if (typeof t.meta?.body === "string" && t.meta.body.trim()) return t.meta.body;
+	const raw = typeof t.prompt === "string" ? t.prompt : "";
+	if (t.kind === "delegate") {
+		const m = /^\[task from peer [^\]]+\]\r?\n([\s\S]*)$/.exec(raw);
+		if (m) return m[1];
+	}
+	return raw;
+}
+
+/**
+ * Project a remote peer session's root conversation tasks (`prompt` + `delegate`, including turns
+ * started directly on the remote peer and steered messages) into chronological `DirectPeerMessage`s.
+ */
+export function remoteTasksToDirectMessages(tasks: readonly RemoteTaskRecord[], localMessages: readonly DirectPeerMessage[] = []): DirectPeerMessage[] {
+	const localUserFiles = new Map<string, string[]>();
+	const localReplyFiles = new Map<string, string[]>();
+	for (const m of localMessages) {
+		if (!m.files?.length) continue;
+		if (m.role === "user" && !localUserFiles.has(m.text)) localUserFiles.set(m.text, m.files);
+		else if (m.role === "assistant" && !localReplyFiles.has(m.text)) localReplyFiles.set(m.text, m.files);
+	}
+	const conv = tasks.filter(isRemoteConversationTask);
+	const staged: Array<{ msg: DirectPeerMessage; order: number; taskId: number }> = [];
+	for (const t of conv) {
+		const created = typeof t.created === "number" && t.created > 0 ? t.created : 0;
+		const finished = typeof t.finished === "number" && t.finished > 0 ? t.finished : created;
+		const promptText = cleanRemoteTaskPrompt(t);
+		const userFiles = localUserFiles.get(promptText);
+		staged.push({
+			msg: {
+				id: `rt-${t.id}-u`,
+				role: "user",
+				text: promptText,
+				...(userFiles?.length ? { files: userFiles } : {}),
+				ts: created,
+			},
+			order: 0,
+			taskId: t.id,
+		});
+		if (isRemoteTaskActive(t.status) || isSteeredTask(t)) continue;
+		if (t.status === "done") {
+			const replyText = typeof t.result === "string" ? t.result : "";
+			const replyFiles = localReplyFiles.get(replyText);
+			staged.push({
+				msg: {
+					id: `rt-${t.id}-a`,
+					role: "assistant",
+					text: replyText,
+					...(replyFiles?.length ? { files: replyFiles } : {}),
+					ts: Math.max(created, finished),
+				},
+				order: 1,
+				taskId: t.id,
+			});
+		} else if (t.status === "failed") {
+			staged.push({
+				msg: {
+					id: `rt-${t.id}-e`,
+					role: "error",
+					text: typeof t.error === "string" && t.error.trim() ? t.error : "failed",
+					ts: Math.max(created, finished),
+				},
+				order: 1,
+				taskId: t.id,
+			});
+		} else if (t.status === "cancelled" && typeof t.result === "string" && t.result.trim()) {
+			staged.push({
+				msg: {
+					id: `rt-${t.id}-a`,
+					role: "assistant",
+					text: t.result,
+					ts: Math.max(created, finished),
+				},
+				order: 1,
+				taskId: t.id,
+			});
+		}
+	}
+	staged.sort((a, b) => a.msg.ts - b.msg.ts || a.taskId - b.taskId || a.order - b.order);
+	return staged.map((s) => s.msg);
+}
+
+function sameDirectMessages(a: readonly DirectPeerMessage[], b: readonly DirectPeerMessage[]): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (a[i].id !== b[i].id || a[i].role !== b[i].role || a[i].text !== b[i].text) return false;
+	}
+	return true;
+}
+
+function persistDirectChatMessages(file: string, messages: readonly DirectPeerMessage[]): void {
+	if (!fs.existsSync(file)) return;
+	try {
+		const rawLines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+		if (!rawLines[0]) return;
+		const head = JSON.parse(rawLines[0]);
+		if (head?.type !== "meta") return;
+		const content = `${[rawLines[0], ...messages.map((m) => JSON.stringify(m))].join("\n")}\n`;
+		atomicWrite(file, content, 0o600);
 	} catch {}
 }
 
@@ -307,6 +459,7 @@ export class PeerManager {
 	private shares?: ShareManager;
 	private clientSseByChannel = new WeakMap<PeerChannel, Map<string, { onChunk: (data: string) => void; onEnd: () => void }>>();
 	private activeDirectChats = new Map<string, ActiveDirectChat>();
+	private syncingDirectChats = new Map<string, Promise<DirectPeerChatSnapshot>>();
 	private dialing = new Map<string, Promise<{ peer: PeerRecord; channel: PeerChannel }>>();
 	private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private stopped = false;
@@ -1819,7 +1972,7 @@ export class PeerManager {
 		return out.sort((a, b) => b.updatedAt - a.updatedAt);
 	}
 
-	readDirectChat(peer: string, agent: string, session: string): { meta?: { peer: string; agent: string; session: string; title: string; remoteSession?: string; model?: string; thinking?: string; mode?: string }; messages: DirectPeerMessage[]; running: boolean; startedAt?: number; liveEvents?: PeerLiveEvent[]; liveTask?: number } {
+	readDirectChat(peer: string, agent: string, session: string): DirectPeerChatSnapshot {
 		const active = this.activeDirectChats.get(this.directChatKey(peer, agent, session));
 		const activeLive = active
 			? {
@@ -1854,12 +2007,308 @@ export class PeerManager {
 		return { meta, messages, running: Boolean(active), ...activeLive };
 	}
 
+	/**
+	 * Read a direct peer chat, reconciling any turns started directly on the remote peer
+	 * (and attaching live to an active remote turn) when the peer is online and owner-trusted.
+	 * Falls back silently to the local `.jsonl` cache if offline, untrusted, or unsupported.
+	 */
+	async syncDirectChat(peer: string, agent: string, session: string): Promise<DirectPeerChatSnapshot> {
+		const key = this.directChatKey(peer, agent, session);
+		const inflight = this.syncingDirectChats.get(key);
+		if (inflight) return inflight;
+		const run = this.syncDirectChatNow(peer, agent, session, key).finally(() => {
+			if (this.syncingDirectChats.get(key) === run) this.syncingDirectChats.delete(key);
+		});
+		this.syncingDirectChats.set(key, run);
+		return run;
+	}
+
+	private async fetchRemoteDirectChatTasks(peer: string, agent: string, remoteSession: string): Promise<RemoteTaskRecord[] | undefined> {
+		const ac = new AbortController();
+		const timer = setTimeout(() => ac.abort(), 3000);
+		timer.unref();
+		try {
+			const res = await this.proxyControlHttp(
+				peer,
+				{
+					method: "GET",
+					path: `/tasks?agent=${encodeURIComponent(agent)}&session=${encodeURIComponent(remoteSession)}&limit=100`,
+				},
+				ac.signal,
+			);
+			if (res.status !== 200) return undefined;
+			const parsed = JSON.parse(res.body.toString("utf8"));
+			return Array.isArray(parsed) ? (parsed as RemoteTaskRecord[]) : undefined;
+		} catch {
+			return undefined;
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	private async fetchRemoteDirectChatLive(peer: string, agent: string, remoteSession: string): Promise<PeerLiveEvent[]> {
+		const ac = new AbortController();
+		const timer = setTimeout(() => ac.abort(), 3000);
+		timer.unref();
+		try {
+			const res = await this.proxyControlHttp(
+				peer,
+				{
+					method: "GET",
+					path: `/agents/${encodeURIComponent(agent)}/live?session=${encodeURIComponent(remoteSession)}`,
+				},
+				ac.signal,
+			);
+			if (res.status !== 200) return [];
+			const parsed = JSON.parse(res.body.toString("utf8")) as { events?: unknown };
+			if (!Array.isArray(parsed?.events)) return [];
+			const out: PeerLiveEvent[] = [];
+			for (const raw of parsed.events) {
+				if (!raw || typeof raw !== "object") continue;
+				const ev = raw as { topic?: unknown; payload?: unknown; ts?: unknown };
+				if (typeof ev.topic !== "string" || !ev.payload || typeof ev.payload !== "object") continue;
+				const ts = typeof ev.ts === "number" && ev.ts > 0 ? Math.min(ev.ts, Date.now()) : Date.now();
+				out.push({ topic: ev.topic, payload: ev.payload as Record<string, unknown>, ts });
+			}
+			return out;
+		} catch {
+			return [];
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	private async syncDirectChatNow(peer: string, agent: string, session: string, key: string): Promise<DirectPeerChatSnapshot> {
+		const local = this.readDirectChat(peer, agent, session);
+		const remoteSession = local.meta?.remoteSession;
+		if (!remoteSession || this.activeDirectChats.has(key)) return local;
+		const peerRec = this.peers.get(peer);
+		if (!peerRec || peerRec.trust !== "owner") return local;
+		const tasks = await this.fetchRemoteDirectChatTasks(peer, agent, remoteSession);
+		if (!tasks || this.activeDirectChats.has(key)) return this.readDirectChat(peer, agent, session);
+		const file = this.chatFile(peer, agent, session);
+		const synced = remoteTasksToDirectMessages(tasks, local.messages);
+		if (synced.length > 0 && !sameDirectMessages(synced, local.messages)) {
+			persistDirectChatMessages(file, synced);
+		}
+		const runningTask = tasks.filter(isRemoteConversationTask).findLast((t) => isRemoteTaskActive(t.status));
+		if (runningTask && !this.activeDirectChats.has(key)) {
+			await this.attachRemoteDirectChat(peer, agent, session, remoteSession, file, runningTask, key);
+		}
+		return this.readDirectChat(peer, agent, session);
+	}
+
+	private async attachRemoteDirectChat(
+		peer: string,
+		agent: string,
+		session: string,
+		remoteSession: string,
+		file: string,
+		runningTask: RemoteTaskRecord,
+		key: string,
+	): Promise<void> {
+		const rawStarted =
+			typeof runningTask.started === "number" && runningTask.started > 0
+				? runningTask.started
+				: typeof runningTask.created === "number" && runningTask.created > 0
+					? runningTask.created
+					: Date.now();
+		const activeEntry: ActiveDirectChat = {
+			peer,
+			ac: new AbortController(),
+			startedAt: Math.min(rawStarted, Date.now()),
+			remoteSession,
+			matchedTask: runningTask.id,
+			liveEvents: [],
+			remoteWatched: true,
+		};
+		const topicPrefix = `agent/${agent}/`;
+		const liveSnap = await this.fetchRemoteDirectChatLive(peer, agent, remoteSession);
+		for (const ev of liveSnap) {
+			if (!ev.topic.startsWith(topicPrefix)) continue;
+			const kind = ev.topic.slice(topicPrefix.length);
+			if (!PEER_LIVE_KINDS.has(kind)) continue;
+			const taskId = typeof ev.payload.task === "number" ? ev.payload.task : undefined;
+			const rootId = typeof ev.payload.root === "number" ? ev.payload.root : undefined;
+			if (taskId !== runningTask.id && rootId !== runningTask.id) continue;
+			const isChild = taskId !== undefined && taskId !== runningTask.id;
+			if (!isChild && (kind === "done" || kind === "failed")) continue;
+			if (isChild && (kind === "delta" || kind === "thinking" || kind === "message" || kind === "todos")) continue;
+			appendPeerLiveEvent(activeEntry.liveEvents, ev);
+		}
+		if (this.activeDirectChats.has(key)) return;
+		this.activeDirectChats.set(key, activeEntry);
+		void this.watchRemoteDirectChat(peer, agent, session, remoteSession, file, activeEntry, key);
+	}
+
+	private async watchRemoteDirectChat(
+		peer: string,
+		agent: string,
+		session: string,
+		remoteSession: string,
+		file: string,
+		activeEntry: ActiveDirectChat,
+		key: string,
+	): Promise<void> {
+		const target = `${agent}@${peer}`;
+		const topicPrefix = `agent/${agent}/`;
+		const sseAc = new AbortController();
+		const onCancel = () => sseAc.abort();
+		if (activeEntry.ac.signal.aborted) sseAc.abort();
+		else activeEntry.ac.signal.addEventListener("abort", onCancel, { once: true });
+
+		let terminal: { status: string; text: string; error?: string } | undefined;
+		let postSubTasks: RemoteTaskRecord[] | undefined;
+		let resolveEnd!: () => void;
+		const ended = new Promise<void>((resolve) => {
+			resolveEnd = resolve;
+		});
+		let sseBuf = "";
+		const handleSseChunk = (chunk: string) => {
+			if (sseAc.signal.aborted || activeEntry.ac.signal.aborted) return;
+			const start = Math.max(0, sseBuf.length - 1);
+			sseBuf += chunk;
+			for (let i = sseBuf.indexOf("\n\n", start); i >= 0; i = sseBuf.indexOf("\n\n")) {
+				const block = sseBuf.slice(0, i);
+				sseBuf = sseBuf.slice(i + 2);
+				const dataLine = block.split("\n").find((l) => l.startsWith("data: "));
+				if (!dataLine) continue;
+				let parsed: { topic?: unknown; payload?: unknown };
+				try {
+					parsed = JSON.parse(dataLine.slice(6));
+				} catch {
+					continue;
+				}
+				if (typeof parsed?.topic !== "string" || !parsed.topic.startsWith(topicPrefix)) continue;
+				const kind = parsed.topic.slice(topicPrefix.length);
+				if (!PEER_LIVE_KINDS.has(kind)) continue;
+				const ep = parsed.payload && typeof parsed.payload === "object" ? (parsed.payload as Record<string, unknown>) : undefined;
+				if (!ep) continue;
+				const taskId = typeof ep.task === "number" ? ep.task : undefined;
+				const rootId = typeof ep.root === "number" ? ep.root : undefined;
+				if (taskId !== activeEntry.matchedTask && rootId !== activeEntry.matchedTask) continue;
+				const isChild = taskId !== undefined && taskId !== activeEntry.matchedTask;
+				if (!isChild && (kind === "done" || kind === "failed")) {
+					terminal = {
+						status: typeof ep.status === "string" ? ep.status : kind === "done" ? "done" : "failed",
+						text: typeof ep.text === "string" ? ep.text : "",
+						error: typeof ep.error === "string" ? ep.error : undefined,
+					};
+					sseAc.abort();
+					return;
+				}
+				if (isChild && (kind === "delta" || kind === "thinking" || kind === "message" || kind === "todos")) continue;
+				const liveEv: PeerLiveEvent = { topic: parsed.topic, payload: ep, ts: Date.now() };
+				appendPeerLiveEvent(activeEntry.liveEvents, liveEv);
+				this.bus.publish(
+					"peer/chat-event",
+					{ peer, agent, target, session, remoteSession, event: liveEv },
+					{ persist: false, source: "peers" },
+				);
+			}
+		};
+
+		try {
+			await this.proxyControlSse(
+				peer,
+				`/events/stream?topic=${encodeURIComponent(`agent/${agent}/#`)}`,
+				undefined,
+				handleSseChunk,
+				resolveEnd,
+				sseAc.signal,
+			);
+			// Re-check once after subscribing so a turn that finished between `/tasks` and `control.sse.open` settles immediately.
+			if (!terminal && !sseAc.signal.aborted) {
+				const check = await this.fetchRemoteDirectChatTasks(peer, agent, remoteSession);
+				const current = check?.find((t) => t.id === activeEntry.matchedTask);
+				if (current && !isRemoteTaskActive(current.status)) {
+					postSubTasks = check;
+					sseAc.abort();
+				}
+			}
+			await ended;
+		} catch {
+			// Peer offline or rejected SSE: release watcher cleanly below.
+		} finally {
+			activeEntry.ac.signal.removeEventListener("abort", onCancel);
+			if (this.activeDirectChats.get(key) === activeEntry) this.activeDirectChats.delete(key);
+		}
+
+		if (activeEntry.ac.signal.aborted) {
+			this.bus.publish("peer/chat-updated", { peer, agent, target, session, status: "cancelled", remoteSession }, { persist: false, source: "peers" });
+			return;
+		}
+
+		const finalTasks = postSubTasks ?? (await this.fetchRemoteDirectChatTasks(peer, agent, remoteSession));
+		const finishedTask = finalTasks?.find((t) => t.id === activeEntry.matchedTask);
+		if (finishedTask && isRemoteTaskActive(finishedTask.status)) {
+			// Transient SSE drop while the remote turn is still running; leave clean for the next sync to re-attach.
+			return;
+		}
+		if (!finishedTask && !terminal) return;
+
+		let reply: DirectPeerMessage | undefined;
+		if (finalTasks?.length) {
+			const localBefore = this.readDirectChat(peer, agent, session).messages;
+			const synced = remoteTasksToDirectMessages(finalTasks, localBefore);
+			if (synced.length > 0 && !sameDirectMessages(synced, localBefore)) {
+				persistDirectChatMessages(file, synced);
+			}
+			reply = synced.find((m) => m.id === `rt-${activeEntry.matchedTask}-a` || m.id === `rt-${activeEntry.matchedTask}-e`);
+		}
+		const status =
+			finishedTask?.status === "cancelled" || terminal?.status === "cancelled"
+				? "cancelled"
+				: finishedTask?.status === "failed" || terminal?.status === "failed"
+					? "error"
+					: "done";
+		if (!reply && terminal && status !== "cancelled") {
+			reply = {
+				id: `rt-${activeEntry.matchedTask}-${status === "error" ? "e" : "a"}`,
+				role: status === "error" ? "error" : "assistant",
+				text: status === "error" ? terminal.error || "failed" : terminal.text,
+				ts: Date.now(),
+			};
+			if (fs.existsSync(file)) fs.appendFileSync(file, `${JSON.stringify(reply)}\n`);
+		}
+		this.bus.publish(
+			"peer/chat-updated",
+			{
+				peer,
+				agent,
+				target,
+				session,
+				status,
+				...(reply ? { reply } : {}),
+				remoteSession,
+			},
+			{ persist: false, source: "peers" },
+		);
+	}
+
 	/** Cancel an in-flight direct peer chat turn, propagating cancel to the remote peer. */
 	cancelDirectChat(peer: string, agent: string, session: string): boolean {
 		const key = this.directChatKey(peer, agent, session);
 		const active = this.activeDirectChats.get(key);
 		if (!active) return false;
 		active.ac.abort();
+		if (active.remoteWatched && active.matchedTask !== undefined) {
+			const ac = new AbortController();
+			const timer = setTimeout(() => ac.abort(), 3000);
+			timer.unref();
+			void this.proxyControlHttp(
+				peer,
+				{
+					method: "POST",
+					path: `/tasks/${active.matchedTask}/cancel`,
+					headers: { "content-type": "application/json" },
+					body: Buffer.from("{}"),
+				},
+				ac.signal,
+			)
+				.catch(() => {})
+				.finally(() => clearTimeout(timer));
+		}
 		return true;
 	}
 
