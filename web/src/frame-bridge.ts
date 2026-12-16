@@ -59,6 +59,7 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 		onMenu: never,
 		onInitLine: never,
 		onVoice: never,
+		onSpeech: never,
 		onTermData: never,
 		onTermExit: never,
 		onTermRun: never,
@@ -112,6 +113,10 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 			throw new Error("Voice input needs a Mac: it uses the speech recognition macOS has on the device.");
 		},
 		voiceStop: async () => {},
+		speak: async () => {
+			throw new Error("Voice playback is in the Pine app only.");
+		},
+		speakStop: async () => {},
 		pickFolder: async () => undefined,
 		pathOf: () => "",
 		termOpen: async () => {

@@ -150,6 +150,10 @@ function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | Brows
 			throw new Error("Dictation is in the Pine app only.");
 		},
 		voiceStop: async () => {},
+		speak: async () => {
+			throw new Error("Voice playback is in the Pine app only.");
+		},
+		speakStop: async () => {},
 		pathOf: () => "",
 		// A shell for a page in a browser would be a shell for whatever reaches the preview's server: the app only.
 		termOpen: async () => {
@@ -170,5 +174,6 @@ function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | Brows
 		onFocus: never,
 		onInitLine: never,
 		onVoice: never,
+		onSpeech: never,
 	};
 }

@@ -69,10 +69,10 @@ test("a message from any window but the page's frame is ignored, and nothing is 
 test("a method that is not on the list is refused, whatever its name", async () => {
 	const { parentOfFrame, frame, calls } = setUp();
 	const said = heard(frame);
-	for (const [id, method] of [[1, "eval"], [2, "constructor"], [3, "__proto__"], [4, "toString"], [5, "on"], [6, "voiceStart"]] as const) parentOfFrame.postMessage({ pine: "call", id, method, args: [] }, "*");
-	await until(() => said.length >= 6);
+	for (const [id, method] of [[1, "eval"], [2, "constructor"], [3, "__proto__"], [4, "toString"], [5, "on"], [6, "voiceStart"], [7, "speak"]] as const) parentOfFrame.postMessage({ pine: "call", id, method, args: [] }, "*");
+	await until(() => said.length >= 7);
 	assert.deepEqual(calls, []);
-	assert.equal(said.length, 6);
+	assert.equal(said.length, 7);
 	for (const reply of said) assert.ok(typeof reply.error === "string" && reply.error.length > 0 && !("value" in reply), `refused with an error and no value: ${JSON.stringify(reply)}`);
 });
 
@@ -142,6 +142,7 @@ test("the page has no machine of its own and refuses what only the desktop app d
 	const { page, calls } = setUp();
 	await assert.rejects(page.termOpen("a", undefined, 80, 24));
 	await assert.rejects(page.voiceStart());
+	await assert.rejects(page.speak("hi"));
 	await assert.rejects(page.restart());
 	assert.deepEqual(calls, []);
 });

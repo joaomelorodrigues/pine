@@ -1,0 +1,204 @@
+// Pure streaming text-to-speech preparation: strips markdown, fenced code blocks, URLs, and pine
+// control directives, then splits live assistant `delta` chunks into speakable sentences so the
+// first utterance begins before a turn finishes.
+
+const MIN_SENTENCE_CHARS = 18;
+const MAX_CHUNK_CHARS = 240;
+
+/** Clean a fragment of markdown prose into plain speakable text for an on-device TTS engine. */
+export function stripForSpeech(raw: string): string {
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed === "NO_REPLY") return "";
+
+	let s = trimmed
+		// Strip pine's suggested-reply directive.
+		.replace(/<pine-next>[\s\S]*?<\/pine-next>/gi, " ")
+		// Strip complete fenced code blocks.
+		.replace(/```[\s\S]*?```/g, " ")
+		// Images: drop completely (paths/URLs are noise aloud).
+		.replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+		// Markdown links: keep only readable label.
+		.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+		// Drop bare URLs.
+		.replace(/https?:\/\/\S+/gi, " ")
+		// Drop HTML tags (e.g. <details>, <summary>, <br>).
+		.replace(/<\/?[a-z][^>]*>/gi, " ")
+		// Inline code: keep content, drop backticks.
+		.replace(/`([^`]+)`/g, "$1")
+		// Strip headings, blockquotes, and list markers at line start.
+		.replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gm, "")
+		// Strip horizontal rules.
+		.replace(/^\s*[-*_]{3,}\s*$/gm, " ")
+		// Strip emphasis / strikethrough markers.
+		.replace(/(\*\*|__|~~|\*|_)/g, "")
+		// Collapse whitespace and control chars.
+		.replace(/[\x00-\x1f\x7f]+/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+
+	if (s === "NO_REPLY") return "";
+	return s;
+}
+
+/**
+ * Stateful incremental chunker fed with live `delta` text from an assistant turn.
+ * Tracks fenced code blocks (` ``` `) and `<pine-next>` tags across arbitrary token boundaries so
+ * code blocks and control directives are never spoken aloud.
+ */
+export class SpeechChunker {
+	private inCodeFence = false;
+	private inPineNext = false;
+	private pineNextBuf = "";
+	private lineStart = true;
+	private pendingFence = "";
+	private spoken = "";
+
+	reset(): void {
+		this.inCodeFence = false;
+		this.inPineNext = false;
+		this.pineNextBuf = "";
+		this.lineStart = true;
+		this.pendingFence = "";
+		this.spoken = "";
+	}
+
+	/** Feed a streamed `delta` token; returns 0..N complete cleaned sentences ready to queue. */
+	push(delta: string): string[] {
+		if (!delta) return [];
+		this.ingest(delta);
+		return this.drain(false);
+	}
+
+	/** Flush any remaining buffered text when the assistant message ends. */
+	flush(): string[] {
+		if (this.pendingFence) {
+			if (!this.inCodeFence && !this.inPineNext) this.spoken += this.pendingFence;
+			this.pendingFence = "";
+		}
+		const out = this.drain(true);
+		this.reset();
+		return out;
+	}
+
+	private ingest(chunk: string): void {
+		// Append incoming characters while toggling fence/tag skip states cleanly across token splits.
+		let i = 0;
+		while (i < chunk.length) {
+			const ch = chunk[i];
+
+			// Detect opening/closing ``` fences at line boundaries.
+			if (this.lineStart || this.pendingFence.length > 0) {
+				if (ch === "`") {
+					this.pendingFence += "`";
+					i++;
+					if (this.pendingFence === "```") {
+						this.inCodeFence = !this.inCodeFence;
+						this.pendingFence = "";
+						this.lineStart = false;
+						// Skip the optional language tag until newline when entering a fence.
+						if (this.inCodeFence) this.spoken += "\n";
+					}
+					continue;
+				}
+				if (this.pendingFence.length > 0) {
+					if (!this.inCodeFence && !this.inPineNext) this.spoken += this.pendingFence;
+					this.pendingFence = "";
+				}
+			}
+
+			if (ch === "\n") {
+				this.lineStart = true;
+				if (!this.inCodeFence && !this.inPineNext) this.spoken += "\n";
+				i++;
+				continue;
+			}
+
+			if (this.lineStart && (ch === " " || ch === "\t")) {
+				if (!this.inCodeFence && !this.inPineNext) this.spoken += ch;
+				i++;
+				continue;
+			}
+
+			this.lineStart = false;
+			if (!this.inCodeFence) {
+				if (this.inPineNext) {
+					this.pineNextBuf = (this.pineNextBuf + ch).slice(-16);
+					if (/<\/pine-next>$/i.test(this.pineNextBuf)) {
+						this.pineNextBuf = "";
+						this.inPineNext = false;
+					}
+				} else {
+					this.spoken += ch;
+					if (/<pine-next>$/i.test(this.spoken)) {
+						this.spoken = this.spoken.slice(0, -"<pine-next>".length);
+						this.pineNextBuf = "";
+						this.inPineNext = true;
+					}
+				}
+			}
+			i++;
+		}
+	}
+
+	private drain(final: boolean): string[] {
+		const emitted: string[] = [];
+
+		// Never flush a half-typed `<pine-next>` tag before final flush.
+		let hold = "";
+		if (!final && !this.inPineNext) {
+			const partialTag = /<p(?:i(?:n(?:e(?:-(?:n(?:e(?:x(?:t)?)?)?)?)?)?)?)?$/i.exec(this.spoken);
+			if (partialTag) {
+				hold = partialTag[0];
+				this.spoken = this.spoken.slice(0, -hold.length);
+			}
+		}
+
+		// Split on paragraph breaks or sentence-ending punctuation followed by whitespace.
+		const boundary = /(?:\n\s*\n|(?:[.!?…]+\s+))/g;
+		let lastCut = 0;
+		let match: RegExpExecArray | null;
+		while ((match = boundary.exec(this.spoken)) !== null) {
+			const end = match.index + match[0].length;
+			const candidate = this.spoken.slice(lastCut, end);
+			const clean = stripForSpeech(candidate);
+			const isParagraph = match[0].includes("\n");
+			if (clean && (clean.length >= MIN_SENTENCE_CHARS || isParagraph)) {
+				this.pushSplit(emitted, clean);
+				lastCut = end;
+			}
+		}
+		if (lastCut > 0) this.spoken = this.spoken.slice(lastCut);
+
+		// If a single sentence grows very long without punctuation, split on a clause/word boundary.
+		while (!final && this.spoken.length >= MAX_CHUNK_CHARS) {
+			const slice = this.spoken.slice(0, MAX_CHUNK_CHARS);
+			const cut = Math.max(slice.lastIndexOf(", "), slice.lastIndexOf("; "), slice.lastIndexOf(": "), slice.lastIndexOf(" "));
+			if (cut < MIN_SENTENCE_CHARS) break;
+			const clean = stripForSpeech(this.spoken.slice(0, cut + 1));
+			if (clean) emitted.push(clean);
+			this.spoken = this.spoken.slice(cut + 1);
+		}
+
+		if (final) {
+			const clean = stripForSpeech(this.spoken);
+			if (clean) this.pushSplit(emitted, clean);
+			this.spoken = "";
+		} else if (hold) {
+			this.spoken += hold;
+		}
+
+		return emitted;
+	}
+
+	private pushSplit(out: string[], text: string): void {
+		let rest = text;
+		while (rest.length > MAX_CHUNK_CHARS) {
+			const slice = rest.slice(0, MAX_CHUNK_CHARS);
+			const cut = Math.max(slice.lastIndexOf(". "), slice.lastIndexOf(", "), slice.lastIndexOf(" "));
+			if (cut < MIN_SENTENCE_CHARS) break;
+			out.push(rest.slice(0, cut + 1).trim());
+			rest = rest.slice(cut + 1).trim();
+		}
+		if (rest) out.push(rest);
+	}
+}

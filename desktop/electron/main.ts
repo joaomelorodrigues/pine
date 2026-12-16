@@ -27,6 +27,7 @@ import { connect, connectSsh, expandHomePath, findPine, hostOf, type Launch, lis
 import { isPeerHost, localHomeLabel, localHomeOf, peerNameOf } from "../src/machines.ts";
 import { fromWsl, initCommand, install as installIntoWsl, toWsl } from "./wsl.ts";
 import { reconnectBackoff, wslDistros } from "../../src/remote.ts";
+import { DesktopSpeaker, type SpeakOptions } from "./speech.ts";
 import { shellKeeps, Terminals } from "./terminal.ts";
 import { DEFAULT_BADGE_COLOR, renderTrayIconPng, staysOpenWithoutWindows, TrayController, trayIconSizes } from "./tray.ts";
 import { makeUpdater } from "./updater.ts";
@@ -436,6 +437,8 @@ let launch: Launch | undefined;
 let quitting = false;
 type Dictation = { window: ManagedWindow; listening?: Listening };
 let voice: Dictation | undefined;
+type SpeechSession = { window: ManagedWindow; speaker: DesktopSpeaker };
+let speech: SpeechSession | undefined;
 
 /** The owner's terminal of each conversation (terminal.ts): their own shell, which ends with the app. */
 // A block run with a Run button reports how it went to the page, which tells the conversation through the daemon.
@@ -1342,6 +1345,10 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 		if (voice?.window === w) {
 			voice.listening?.cancel();
 			voice = undefined;
+		}
+		if (speech?.window === w) {
+			speech.speaker.stop();
+			speech = undefined;
 		}
 		pruneStreams();
 		broadcastOpenHosts();
@@ -2347,6 +2354,27 @@ function wire(): void {
 		} else if (cancel) voice.listening.cancel();
 		else voice.listening.stop();
 	});
+	handle("pine:speak", (w, text: string, options?: SpeakOptions) => {
+		if (speech && speech.window !== w) {
+			const prev = speech;
+			speech = undefined;
+			prev.speaker.stop();
+		}
+		if (!speech) {
+			const session: SpeechSession = {
+				window: w,
+				speaker: new DesktopSpeaker((event) => {
+					if (speech === session) sendTo(w, "pine:speech", event);
+				}),
+			};
+			speech = session;
+		}
+		speech.speaker.speak(text, options);
+	});
+	handle("pine:speak-stop", (w) => {
+		if (w !== speech?.window) return;
+		speech.speaker.stop();
+	});
 	// The owner's terminal beside a conversation. What is written into it comes from the page's
 	// keyboard, or from a code block of an answer that the owner ran with its button.
 	handle("pine:term-open", (w, id: string, cwd?: string, cols?: number, rows?: number) => terminals.open(String(id), cwd, cols, rows, w.id));
@@ -2651,6 +2679,8 @@ else {
 		notifications.dismissAll();
 		voice?.listening?.cancel();
 		voice = undefined;
+		speech?.speaker.stop();
+		speech = undefined;
 		terminals.closeAll();
 		browsers.close();
 		announcer.stop();

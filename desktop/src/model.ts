@@ -1204,6 +1204,12 @@ export class Store extends Model {
 	lastSignal = "";
 	/** The language dictation listens for, when it is not the system's. */
 	voiceLanguage?: string;
+	/** Optional live hooks registered by Voice Mode (`voice-mode.ts`) to stream TTS on assistant deltas. */
+	voiceHooks?: {
+		onDelta: (tab: Tab, task: number, text: string) => void;
+		onMessageEnd: (tab: Tab, task: number, stopReason?: string) => void;
+		onTabClosed: (tab: Tab) => void;
+	};
 	/** Desktop-only: unique identifier of this window. */
 	windowId?: string;
 	/** Desktop-only: a tab of another window on this machine's pine is being dragged, and this window's tab row may take it. */
@@ -7553,6 +7559,7 @@ export class Store extends Model {
 			if (this.loadingWorkspace) this.settingsAgent = undefined;
 		}
 		for (const tab of tabs) {
+			this.voiceHooks?.onTabClosed(tab);
 			if (tab.kind !== "chat") continue;
 			if (!detach) {
 				if (tab.draftSetup) {
@@ -12038,6 +12045,7 @@ export class Store extends Model {
 				}
 				item.text += p.text;
 				item.v++;
+				if (!replay && depth === 0 && typeof p.text === "string") this.voiceHooks?.onDelta(tab, p.task, p.text);
 				break;
 			}
 			case "message": {
@@ -12050,6 +12058,7 @@ export class Store extends Model {
 					if (!replay && tab === this.active) item.arrived = { heard: false };
 				}
 				this.endAnswer(tab, p.task, at);
+				if (!replay && depth === 0) this.voiceHooks?.onMessageEnd(tab, p.task, typeof p.stopReason === "string" ? p.stopReason : undefined);
 				// A finished reply (not accompanied by tool calls) closes prior work and stays an answer even if steered work continues.
 				if (typeof p.stopReason === "string" && p.stopReason !== "toolUse") this.endWork(tab, at);
 				tab.tokens = { input: p.input ?? 0, output: p.output ?? 0, cached: p.cached ?? 0, reasoning: p.reasoning ?? 0 };

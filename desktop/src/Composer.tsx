@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, AudioLinesIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +33,7 @@ import { copyPngBlob } from "./image-copy.ts";
 import { type Attachment, attachmentMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
 import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
+import { voiceMode } from "./voice-mode.ts";
 import { heldDrag, takeDrag } from "./sidebar/drag.ts";
 import { enterInsertsNewline, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
@@ -253,6 +254,11 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	// more. It is never sent by itself.
 	const [voice, setVoice] = useState<"off" | "starting" | "listening">("off");
 	const [voiceNote, setVoiceNote] = useState("");
+	const voiceSnap = useSyncExternalStore(
+		(cb) => voiceMode.subscribe(cb),
+		() => voiceMode.snapshot(),
+	);
+	const voiceModeOn = voiceSnap.tab === tab && voiceSnap.phase !== "off";
 	const typed = useRef("");
 	const text = tab.draft;
 	const isPeer = tab.kind === "peer-chat";
@@ -335,6 +341,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const dictate = async () => {
 		if (dictating?.tab === tab) return endVoice(false);
 		if (!DICTATES.includes(store.platform)) return store.flash("Voice input needs the Pine app on macOS, Windows, Linux, Android or iOS, which recognise speech on the device itself.");
+		if (voiceMode.isActive()) voiceMode.stop();
 		dictating?.release();
 		typed.current = tab.draft;
 		setVoice("starting");
@@ -365,6 +372,13 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			store.flash(String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""), "bad", 9000);
 		}
 	};
+	useEffect(() => {
+		voiceMode.registerDictationRelease(() => {
+			if (!dictating) return;
+			dictating.release();
+			void bridge.voiceStop(true);
+		});
+	}, []);
 	useEffect(() => () => endVoice(true), [tab]);
 
 	// Signals reach every visible split. Only the active conversation takes the command.
@@ -1403,13 +1417,21 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								</TooltipContent>
 							</HoverTooltip>
 							{DICTATES.includes(store.platform) ? (
-								<HoverTooltip>
-									<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voice !== "off" ? "destructive" : "ghost"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>
-									<TooltipContent side="bottom" sideOffset={toolOffset}>
-										{voice === "off" ? "Dictate the message" : "Stop listening"}
-										{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
-									</TooltipContent>
-								</HoverTooltip>
+								<>
+									<HoverTooltip>
+										<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voice !== "off" ? "destructive" : "ghost"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>
+										<TooltipContent side="bottom" sideOffset={toolOffset}>
+											{voice === "off" ? "Dictate the message" : "Stop listening"}
+											{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
+										</TooltipContent>
+									</HoverTooltip>
+									<HoverTooltip>
+										<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voiceModeOn ? "secondary" : "ghost"} aria-pressed={voiceModeOn} onClick={() => voiceMode.toggle(tab)} data-action="voice-mode" aria-label={voiceModeOn ? "Exit voice mode" : "Voice mode"} />}><AudioLinesIcon /></TooltipTrigger>
+										<TooltipContent side="bottom" sideOffset={toolOffset}>
+											{voiceModeOn ? "Exit voice mode" : "Voice mode"}
+										</TooltipContent>
+									</HoverTooltip>
+								</>
 							) : null}
 							{(tab.busy || tab.isQueued) && !hasMessage ? (
 								<HoverTooltip>

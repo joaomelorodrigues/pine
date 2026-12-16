@@ -102,6 +102,17 @@ function play(id: string, audio: HTMLAudioElement, bytes?: () => Promise<ArrayBu
 
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
+export function SoundBars({ bars, idle = false, className }: { bars: readonly number[]; idle?: boolean; className?: string }) {
+	return (
+		// One bar for each range of pitch, low to high. The lowest a bar gets is an eighth, the flat row of the terminal.
+		<span data-slot="sound-bars" aria-hidden className={cn("flex h-6 min-w-[min(20%,3.75rem)] shrink-3 items-end gap-px overflow-hidden", idle ? "text-muted-foreground/40" : "text-primary", className)}>
+			{bars.map((level, i) => (
+				<span key={i} data-level={level} className="w-1 rounded-xs bg-current transition-[height] duration-100 ease-linear" style={{ height: `${((1 + (level / 255) * 7) / 8) * 100}%` }} />
+			))}
+		</span>
+	);
+}
+
 /**
  * `id`: a name for this place that stays the same while the page lives, by which the line finds
  * its sound again when it was off screen. `bytes`: the sound as bytes, for its bars; without it
@@ -180,14 +191,7 @@ function SoundLine({ src, name, id, bytes, auto, className, onContextMenu }: Sou
 			<Button variant="outline" size="icon-sm" className="shrink-0" disabled={!audio || failed} data-action={state === "playing" ? "pause" : "play"} aria-label={`${state === "playing" ? "Pause" : "Play"} ${name}`} onClick={() => audio && (state === "playing" ? audio.pause() : play(key, audio, bytes))}>
 				{state === "playing" ? <PauseIcon /> : <PlayIcon />}
 			</Button>
-			{bars ? (
-				// One bar for each range of pitch, low to high. The lowest a bar gets is an eighth, the flat row of the terminal.
-				<span data-slot="sound-bars" aria-hidden className={cn("flex h-6 min-w-[min(20%,3.75rem)] shrink-3 items-end gap-px overflow-hidden", state === "idle" ? "text-muted-foreground/40" : "text-primary")}>
-					{bars.map((level, i) => (
-						<span key={i} data-level={level} className="w-1 rounded-xs bg-current transition-[height] duration-100 ease-linear" style={{ height: `${((1 + (level / 255) * 7) / 8) * 100}%` }} />
-					))}
-				</span>
-			) : null}
+			{bars ? <SoundBars bars={bars} idle={state === "idle"} /> : null}
 			<span className="flex min-w-0 items-center gap-1.5 text-muted-foreground" title={failed ? "The file is missing, or it is in a format that cannot be played here." : undefined}>
 				<MusicIcon className="size-3.5 shrink-0" aria-hidden />
 				<span className="min-w-0 truncate" title={name}>{name}</span>

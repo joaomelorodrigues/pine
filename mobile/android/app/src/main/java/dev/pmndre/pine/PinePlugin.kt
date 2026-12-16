@@ -105,6 +105,8 @@ class PinePlugin : Plugin() {
 	private lateinit var browser: NearbyBrowser
 	/** On-device dictation, started only when the owner taps the microphone in the composer. */
 	private lateinit var voice: PineVoice
+	/** On-device text-to-speech for Voice Mode. */
+	private lateinit var speech: PineSpeech
 	/** Whether the page asks to look: looking stops while the app is in the back, and starts again on its return. */
 	private var looking = false
 	private var resumed = false
@@ -122,6 +124,7 @@ class PinePlugin : Plugin() {
 		activeInstance = WeakReference(this)
 		PineNotifier.ensureChannels(context)
 		voice = PineVoice(context) { event -> notifyListeners("voice", event) }
+		speech = PineSpeech(context) { event -> notifyListeners("speech", event) }
 		activity.intent?.let { captureNotificationTap(it) }
 		val known = KnownHosts(vault)
 		pines = Pines(Remote(device, known, LibWebRtc(context)), known, shelf, object : Page {
@@ -676,6 +679,24 @@ class PinePlugin : Plugin() {
 	}
 
 	@PluginMethod
+	fun speak(call: PluginCall) {
+		val text = call.getString("text").orEmpty()
+		speech.speak(
+			text = text,
+			id = call.getString("id"),
+			language = call.getString("language"),
+			flush = call.getBoolean("flush") == true,
+		)
+		call.resolve()
+	}
+
+	@PluginMethod
+	fun speakStop(call: PluginCall) {
+		speech.stop()
+		call.resolve()
+	}
+
+	@PluginMethod
 	fun pushRequestPermission(call: PluginCall) {
 		PineNotifier.ensureChannels(context)
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -888,6 +909,7 @@ class PinePlugin : Plugin() {
 		resumed = false
 		focusRound++
 		if (::voice.isInitialized) voice.cancelFromLifecycle()
+		if (::speech.isInitialized) speech.stopFromLifecycle()
 		if (::browser.isInitialized) browser.stop()
 		if (::pines.isInitialized) pines.pause()
 		notifyListeners("focus", JSObject().put("focused", false))
@@ -898,6 +920,7 @@ class PinePlugin : Plugin() {
 		resumed = false
 		focusRound++
 		if (::voice.isInitialized) voice.cancelFromLifecycle()
+		if (::speech.isInitialized) speech.shutdown()
 		networkCallback?.let { cb -> runCatching { connectivity?.unregisterNetworkCallback(cb) } }
 		networkCallback = null
 		connectivity = null

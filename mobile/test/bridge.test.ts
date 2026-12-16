@@ -355,6 +355,29 @@ test("voice: forwards start/stop to the native plugin and cleans control charact
 	]);
 });
 
+test("speech: forwards speak/speakStop to the native plugin and cleans control characters from speech events", async () => {
+	const { plugin, calls, emit } = fakePlugin();
+	const b = mobileBridge(plugin, "android");
+	const got: unknown[] = [];
+	const off = b.onSpeech((ev: unknown) => got.push(ev));
+	await b.speak("hello\x00 world", { id: "u1", language: " fr-FR ", flush: true });
+	await b.speak("   ");
+	await b.speakStop();
+	emit("speech", { type: "start", id: "u1\x07" });
+	emit("speech", { type: "done", id: "u1", error: "tts\x1f  failed" });
+	emit("speech", { type: "unknown" });
+	off();
+	assert.deepEqual(calls, [
+		["addListener", "speech"],
+		["speak", { text: "hello world", id: "u1", language: "fr-FR", flush: true }],
+		["speakStop"],
+	]);
+	assert.deepEqual(got, [
+		{ type: "start", id: "u1" },
+		{ type: "done", id: "u1", error: "tts failed" },
+	]);
+});
+
 test("prefs: each value checked as the desktop's main process checks it, then stored whole", async () => {
 	const { plugin, calls } = fakePlugin({}, { hosts: ["me@box"], use: "me@box" });
 	const b = mobileBridge(plugin, "android");

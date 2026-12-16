@@ -67,6 +67,11 @@ export type VoiceEvent =
 	| { type: "model"; state: string }
 	| { type: "done"; text?: string; error?: string };
 
+/** Progress from on-device text-to-speech, matching desktop's `pine:speech` channel. */
+export type SpeechEvent =
+	| { type: "start"; id?: string }
+	| { type: "done"; id?: string; error?: string };
+
 /**
  * The Kotlin plugin. Every method rejects with an error whose message the page can show as it is
  * (it reads like the desktop's: what happened, and what to do next).
@@ -200,6 +205,10 @@ export interface PinePlugin {
 	voiceStart(options?: { language?: string }): Promise<void>;
 	/** Stop listening. When `cancel` is true, discard in-flight speech; otherwise finalise and emit `done`. */
 	voiceStop(options?: { cancel?: boolean }): Promise<void>;
+	/** Queue (or replace when `flush` is true) an on-device TTS utterance. Progress arrives on `speech`. */
+	speak(options: { text: string; id?: string; language?: string; flush?: boolean }): Promise<void>;
+	/** Immediately interrupt and clear any queued on-device TTS playback. */
+	speakStop(): Promise<void>;
 
 	/** The page's state of the connection changed (as `pine:service` on the desktop). */
 	addListener(event: "service", fn: (data: { state: ServiceState }) => void): Promise<PluginListenerHandle>;
@@ -239,4 +248,6 @@ export interface PinePlugin {
 	addListener(event: "notificationTap", fn: (data: NotificationTap) => void): Promise<PluginListenerHandle>;
 	/** On-device dictation progress (`ready`, `partial`, `model`, `done`), matching desktop's `pine:voice`. */
 	addListener(event: "voice", fn: (data: VoiceEvent) => void): Promise<PluginListenerHandle>;
+	/** On-device TTS progress (`start`, `done`), matching desktop's `pine:speech`. */
+	addListener(event: "speech", fn: (data: SpeechEvent) => void): Promise<PluginListenerHandle>;
 }
