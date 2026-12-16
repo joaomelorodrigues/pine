@@ -8703,7 +8703,7 @@ export class Store extends Model {
 	 * mode) right before the first prompt. Returns a `rollback` handler so a later Goal/Swarm start
 	 * failure can undo every materialized change too.
 	 */
-	private async materializeDraft(tab: Tab, raw: string, alone: boolean): Promise<{ ok: true; loop?: "goal" | "swarm"; rollback: () => Promise<void> } | { ok: false }> {
+	private async materializeDraft(tab: Tab, raw: string, alone: boolean): Promise<{ ok: true; rollback: () => Promise<void> } | { ok: false }> {
 		if (tab.draftProbe) await tab.draftProbe;
 		const setup = tab.draftSetup!;
 		const key = `${tab.agent}:${tab.session}`;
@@ -8761,62 +8761,95 @@ export class Store extends Model {
 					tab.mode = res.override;
 				}
 			}
+			// Independent session overrides (model, reasoning, pin/zone) run in parallel with folder/worktree setup.
+			const steps: Array<Promise<void>> = [];
 			if (setup.folder) {
-				this.bumpOwnFolder(key, 1);
-				try {
-					const done = await api.setFolder(tab.agent, tab.session, setup.folder);
-					attachedFolder = true;
-					tab.folder = done.folder;
-					tab.repo = done.repo;
-					tab.codeTick++;
-				} catch (e) {
-					this.bumpOwnFolder(key, -1);
-					throw e;
-				}
-				if (setup.repo && setup.worktree) {
-					this.bumpOwnFolder(key, 1);
-					try {
-						const made = await api.makeWorktree(tab.agent, tab.session, undefined, setup.base);
-						createdWorktree = true;
-						tab.folder = made.folder ?? tab.folder;
-						tab.repo = true;
-						tab.worktree = { branch: made.branch, base: made.base ?? setup.base ?? "", path: made.path, repo: made.repo ?? setup.repoRoot ?? setup.folder };
-						tab.codeTick++;
-						createdWorktreeNote = tab.note(worktreeNote(made));
-					} catch (e) {
-						this.bumpOwnFolder(key, -1);
-						throw e;
-					}
-				}
+				const folderPath = setup.folder;
+				steps.push(
+					(async () => {
+						this.bumpOwnFolder(key, 1);
+						try {
+							const done = await api.setFolder(tab.agent, tab.session, folderPath);
+							attachedFolder = true;
+							tab.folder = done.folder;
+							tab.repo = done.repo;
+							tab.codeTick++;
+						} catch (e) {
+							this.bumpOwnFolder(key, -1);
+							throw e;
+						}
+						if (setup.repo && setup.worktree) {
+							this.bumpOwnFolder(key, 1);
+							try {
+								const made = await api.makeWorktree(tab.agent, tab.session, undefined, setup.base);
+								createdWorktree = true;
+								tab.folder = made.folder ?? tab.folder;
+								tab.repo = true;
+								tab.worktree = { branch: made.branch, base: made.base ?? setup.base ?? "", path: made.path, repo: made.repo ?? setup.repoRoot ?? folderPath };
+								tab.codeTick++;
+								createdWorktreeNote = tab.note(worktreeNote(made));
+								tab.touch();
+							} catch (e) {
+								this.bumpOwnFolder(key, -1);
+								throw e;
+							}
+						}
+					})(),
+				);
 			}
 			if (tab.model) {
-				const gen = this.propState("model", tab.agent, tab.session);
-				const write = ++gen.write;
-				const res = await api.setModel(tab.agent, tab.model, tab.session);
-				attachedModel = true;
-				if (gen.write === write) {
-					gen.follow++;
-					tab.model = res.override;
-				}
+				const model = tab.model;
+				steps.push(
+					(async () => {
+						const gen = this.propState("model", tab.agent, tab.session);
+						const write = ++gen.write;
+						const res = await api.setModel(tab.agent, model, tab.session);
+						attachedModel = true;
+						if (gen.write === write) {
+							gen.follow++;
+							tab.model = res.override;
+						}
+					})(),
+				);
 			}
 			if (tab.reasoning) {
-				const gen = this.propState("thinking", tab.agent, tab.session);
-				const write = ++gen.write;
-				const res = await api.setThinking(tab.agent, tab.reasoning, tab.session);
-				attachedReasoning = true;
-				if (gen.write === write) {
-					gen.follow++;
-					tab.reasoning = res.override;
-				}
+				const reasoning = tab.reasoning;
+				steps.push(
+					(async () => {
+						const gen = this.propState("thinking", tab.agent, tab.session);
+						const write = ++gen.write;
+						const res = await api.setThinking(tab.agent, reasoning, tab.session);
+						attachedReasoning = true;
+						if (gen.write === write) {
+							gen.follow++;
+							tab.reasoning = res.override;
+						}
+					})(),
+				);
 			}
 			if (setup.zone === "pinned") {
-				await api.pinSession(tab.agent, tab.session, true);
-				this.pins.add(key);
-				attachedPin = true;
+				steps.push(
+					(async () => {
+						await api.pinSession(tab.agent, tab.session, true);
+						this.pins.add(key);
+						attachedPin = true;
+					})(),
+				);
 			} else if (setup.zone && this.zones.some((z) => z.id === setup.zone)) {
-				const res = await api.setZone([{ agent: tab.agent, session: tab.session }], setup.zone);
-				this.zones = res.zones;
-				attachedZone = true;
+				const zone = setup.zone;
+				steps.push(
+					(async () => {
+						const res = await api.setZone([{ agent: tab.agent, session: tab.session }], zone);
+						this.zones = res.zones;
+						attachedZone = true;
+					})(),
+				);
+			}
+			if (steps.length) {
+				// Wait for all in-flight steps to settle before rolling back so every completed mutation is undone.
+				const results = await Promise.allSettled(steps);
+				const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+				if (failed) throw failed.reason;
 			}
 		} catch (e) {
 			await rollback();
@@ -8834,7 +8867,7 @@ export class Store extends Model {
 		} else {
 			this.setAgentLastFolder(tab.agent, { folder: null });
 		}
-		return { ok: true, loop: setup.loop === "goal" || setup.loop === "swarm" ? setup.loop : undefined, rollback };
+		return { ok: true, rollback };
 	}
 
 	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
@@ -8893,54 +8926,58 @@ export class Store extends Model {
 			}
 			return;
 		}
-		// Lazy draft materialization: persist folder -> worktree(base) -> group -> overrides before firing the first prompt.
-		let draftCleared = false;
-		if (tab.draftSetup) {
+		// Goal / Swarm draft: show the user's objective immediately before materializing folder/worktree/overrides.
+		const draftLoop = tab.draftSetup?.loop === "goal" || tab.draftSetup?.loop === "swarm" ? tab.draftSetup.loop : undefined;
+		if (draftLoop) {
 			tab.starting = true;
 			if (!alone) {
 				tab.draft = "";
 				tab.touchDraft();
-				draftCleared = true;
 			}
+			const mine = tab.add({ t: "user", text: loopTyped, at: Date.now() });
+			tab.awaiting.push(loopTyped);
+			const titleKey = `${tab.agent}:${tab.session}`;
+			const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
+			const setTitle = Boolean(loopTyped && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
+			if (setTitle) this.titles.set(titleKey, short(oneLine(loopTyped), 48));
 			tab.touch();
+			this.touch();
 			try {
 				const mat = await this.materializeDraft(tab, raw, alone);
-				if (!mat.ok) return;
-				if (mat.loop) {
-					if (pins.length) void this.clearDesignPins(tab);
-					if (loopTyped) tab.inputs.push(loopTyped);
-					const titleKey = `${tab.agent}:${tab.session}`;
-					const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
-					const setTitle = Boolean(loopTyped && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
-					if (setTitle) this.titles.set(titleKey, short(oneLine(loopTyped), 48));
-					const started = mat.loop === "goal" ? await this.startGoal(tab, loopTyped) : await this.startSwarm(tab, loopTyped);
-					if (!started) {
-						if (setTitle) this.titles.delete(titleKey);
-						await mat.rollback();
-						return;
-					}
-					tab.draftSetup = undefined;
-					tab.draftProbe = undefined;
-					this.saveTabs();
-					void this.refreshConversations(tab.agent);
+				if (!mat.ok) {
+					if (setTitle) this.titles.delete(titleKey);
+					tab.awaiting = tab.awaiting.filter((x) => x !== loopTyped);
+					tab.remove(mine);
+					tab.touch();
 					this.touch();
+					return;
+				}
+				if (pins.length) void this.clearDesignPins(tab);
+				if (loopTyped) tab.inputs.push(loopTyped);
+				const started = draftLoop === "goal" ? await this.startGoal(tab, loopTyped, mine) : await this.startSwarm(tab, loopTyped, mine);
+				if (!started) {
+					if (setTitle) this.titles.delete(titleKey);
+					await mat.rollback();
 					return;
 				}
 				tab.draftSetup = undefined;
 				tab.draftProbe = undefined;
 				this.saveTabs();
+				void this.refreshConversations(tab.agent);
+				this.touch();
 			} finally {
 				tab.starting = false;
 				tab.touch();
 			}
+			return;
 		}
+		const wasDraft = Boolean(tab.draftSetup);
 		const designRefs = alone ? [] : tab.designRefs.splice(0);
 		const designChipsList: SentDesignChip[] = [];
 		if (activeSelection) designChipsList.push(selectionToDesignChip(activeSelection, tab.design.workspace));
 		for (const p of pins) designChipsList.push(pinToDesignChip(p, tab.design.workspace));
 		for (const ref of designRefs) designChipsList.push({ ...ref, kind: "frame" });
 		const sentDesignChips = designChipsList.length ? designChipsList : undefined;
-		if (pins.length) void this.clearDesignPins(tab);
 		if (typed) tab.inputs.push(typed);
 		const quotes = alone ? [] : tab.quotes.splice(0);
 		const references = alone ? [] : tab.references.splice(0);
@@ -8950,7 +8987,7 @@ export class Store extends Model {
 		const text = withQuotes(sent ?? [], typed);
 		const files = alone ? [] : tab.attachments.splice(0);
 		tab.questionDraft = undefined;
-		if (!alone && !draftCleared) {
+		if (!alone) {
 			tab.draft = "";
 			tab.touchDraft();
 		}
@@ -8959,6 +8996,7 @@ export class Store extends Model {
 		const waits = tab.busy || tab.isQueued ? { waits: true as const } : {};
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
 		const images = files.filter((f): f is Attachment & { preview: string } => Boolean(f.preview)).map((f) => ({ name: f.name, url: f.preview }));
+		// Render the owner's message optimistically before any async draft materialization or prompt round-trip.
 		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, ...(sentRefs ? { references: sentRefs } : {}), ...(sentDesignChips ? { designChips: sentDesignChips } : {}), at: Date.now(), ...waits });
 		// Whatever response was already shown when the owner replied stays as a response and is never folded into tool calls.
 		if (tab.said) tab.said = undefined;
@@ -8976,55 +9014,89 @@ export class Store extends Model {
 		for (const [qid, q] of this.allQuestions) {
 			if (q.agent === tab.agent && q.session === tab.session) this.allQuestions.delete(qid);
 		}
+		if (wasDraft) tab.starting = true;
 		tab.touch();
 		// What it answered is no longer open: the tab's mark and the app's icon say so at once.
 		this.touch();
 		this.badge();
 		try {
-			const busy = tab.busy;
-			const attached = new Set(files.map((f) => f.name));
-			const mentions = [...typed.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1]).filter((m) => !attached.has(m) && tab.files.has(m.split("#")[0]));
-			const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs, sentDesignChips);
-			tab.roots.add(task);
-			// A sign-in's choice the owner folded away is set aside by what they wrote: it is closed without an answer, so that
-			// the agent goes on and reads the message, which was given to its work first (a message after it would wait for the choice).
-			const aside = this.openChoice(tab) ? undefined : this.hiddenChoice(tab);
-			if (aside) void this.decide(aside.req.id, false, false, undefined, true);
-			if (steered === undefined) {
-				mine.task = task;
-				mine.v++;
-				// Queued: it goes on waiting, now as its task, until that starts.
-				this.waitAs(tab, mine, task);
-			} else {
-				// When it came, until the daemon's event says it on its own clock.
-				mine.steer ??= { task, into: steered, at: Date.now() };
-				mine.v++;
+			// Lazy draft materialization: persist mode -> folder/worktree + overrides before firing the first prompt.
+			if (wasDraft) {
+				const mat = await this.materializeDraft(tab, raw, alone);
+				if (!mat.ok) {
+					if (setTitle) this.titles.delete(titleKey);
+					tab.awaiting = tab.awaiting.filter((p) => p !== text);
+					this.sentFiles.delete(mine);
+					tab.attachments.unshift(...files);
+					tab.quotes.unshift(...quotes);
+					tab.references.unshift(...references);
+					tab.designRefs.unshift(...designRefs);
+					tab.remove(mine);
+					tab.touchDraft();
+					tab.touch();
+					this.touch();
+					return;
+				}
+				if (pins.length) void this.clearDesignPins(tab);
+				tab.draftSetup = undefined;
+				tab.draftProbe = undefined;
+				this.saveTabs();
+				tab.touch();
+			} else if (pins.length) {
+				void this.clearDesignPins(tab);
+			}
+			try {
+				const busy = tab.busy;
+				const attached = new Set(files.map((f) => f.name));
+				const mentions = [...typed.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1]).filter((m) => !attached.has(m) && tab.files.has(m.split("#")[0]));
+				const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs, sentDesignChips);
+				tab.roots.add(task);
+				// A sign-in's choice the owner folded away is set aside by what they wrote: it is closed without an answer, so that
+				// the agent goes on and reads the message, which was given to its work first (a message after it would wait for the choice).
+				const aside = this.openChoice(tab) ? undefined : this.hiddenChoice(tab);
+				if (aside) void this.decide(aside.req.id, false, false, undefined, true);
+				if (steered === undefined) {
+					mine.task = task;
+					mine.v++;
+					// Queued: it goes on waiting, now as its task, until that starts.
+					this.waitAs(tab, mine, task);
+				} else {
+					// When it came, until the daemon's event says it on its own clock.
+					mine.steer ??= { task, into: steered, at: Date.now() };
+					mine.v++;
+					tab.awaiting = tab.awaiting.filter((p) => p !== text);
+					// Steered: stays below the running work until read (or until that work ends without reading it).
+					if (!mine.steer.read && tab.running.has(steered)) this.waitAs(tab, mine, task);
+					else this.unwait(tab, mine);
+				}
+				if (tab.running.has(task) || mine.steer?.read) this.sentFiles.delete(mine);
+				if (this.sentAs(tab, mine, task, steered) || tab.queued.has(task)) tab.touch();
+				if (steered !== undefined) {
+					this.flash(`Sent to the agent while it works. Use ${shortcut("⌥↩")} to queue a message until the agent is done instead.`, "muted", 3000);
+				} else if (busy) this.flash("Queued. The agent answers it after finishing the current work.", "muted", 3000);
+			} catch (e) {
+				if (setTitle) this.titles.delete(titleKey);
 				tab.awaiting = tab.awaiting.filter((p) => p !== text);
-				// Steered: stays below the running work until read (or until that work ends without reading it).
-				if (!mine.steer.read && tab.running.has(steered)) this.waitAs(tab, mine, task);
-				else this.unwait(tab, mine);
+				this.sentFiles.delete(mine);
+				tab.attachments.unshift(...files);
+				tab.quotes.unshift(...quotes);
+				tab.references.unshift(...references);
+				tab.designRefs.unshift(...designRefs);
+				tab.remove(mine);
+				if (!alone) {
+					tab.draft = typed;
+					tab.touchDraft();
+				}
+				tab.note(`Not sent: ${errText(e)}`, "bad");
+				tab.touch();
 			}
-			if (tab.running.has(task) || mine.steer?.read) this.sentFiles.delete(mine);
-			if (this.sentAs(tab, mine, task, steered) || tab.queued.has(task)) tab.touch();
-			if (steered !== undefined) {
-				this.flash(`Sent to the agent while it works. Use ${shortcut("⌥↩")} to queue a message until the agent is done instead.`, "muted", 3000);
-			} else if (busy) this.flash("Queued. The agent answers it after finishing the current work.", "muted", 3000);
-		} catch (e) {
-			if (setTitle) this.titles.delete(titleKey);
-			tab.awaiting = tab.awaiting.filter((p) => p !== text);
-			tab.attachments.unshift(...files);
-			tab.quotes.unshift(...quotes);
-			tab.references.unshift(...references);
-			tab.designRefs.unshift(...designRefs);
-			tab.remove(mine);
-			if (!alone) {
-				tab.draft = typed;
-				tab.touchDraft();
+			void this.refreshConversations(tab.agent);
+		} finally {
+			if (wasDraft) {
+				tab.starting = false;
+				tab.touch();
 			}
-			tab.note(`Not sent: ${errText(e)}`, "bad");
-			tab.touch();
 		}
-		void this.refreshConversations(tab.agent);
 	}
 
 	/**
@@ -9424,11 +9496,13 @@ export class Store extends Model {
 		await this.refreshTaints();
 	}
 
-	private async startGoal(tab: Tab, text: string): Promise<boolean> {
+	private async startGoal(tab: Tab, text: string, existing?: Of<"user">): Promise<boolean> {
 		// The first round is the objective itself, sent as a message of the owner's.
-		const mine = tab.add({ t: "user", text });
-		tab.awaiting.push(text);
-		tab.touch();
+		const mine = existing ?? tab.add({ t: "user", text, at: Date.now() });
+		if (!existing) {
+			tab.awaiting.push(text);
+			tab.touch();
+		}
 		try {
 			const res = await api.setGoal(tab.agent, tab.session, { objective: text });
 			if (res.goal) tab.goal = res.goal;
@@ -9443,11 +9517,13 @@ export class Store extends Model {
 		}
 	}
 
-	private async startSwarm(tab: Tab, text: string): Promise<boolean> {
+	private async startSwarm(tab: Tab, text: string, existing?: Of<"user">): Promise<boolean> {
 		// The first round is the job itself, sent as a message of the owner's.
-		const mine = tab.add({ t: "user", text });
-		tab.awaiting.push(text);
-		tab.touch();
+		const mine = existing ?? tab.add({ t: "user", text, at: Date.now() });
+		if (!existing) {
+			tab.awaiting.push(text);
+			tab.touch();
+		}
 		try {
 			const res = await api.setSwarm(tab.agent, tab.session, { objective: text });
 			if (res.swarm) tab.swarm = res.swarm;
@@ -9464,7 +9540,7 @@ export class Store extends Model {
 
 	/** Starts a Goal or Swarm on a tab, materializing any lazy draft (mode, folder, worktree, group, overrides) first. */
 	private async startLoop(kind: "goal" | "swarm", tab: Tab, text: string): Promise<boolean> {
-		const run = () => (kind === "goal" ? this.startGoal(tab, text) : this.startSwarm(tab, text));
+		const run = (existing?: Of<"user">) => (kind === "goal" ? this.startGoal(tab, text, existing) : this.startSwarm(tab, text, existing));
 		if (!tab.draftSetup) {
 			const started = await run();
 			if (started) void this.refreshConversations(tab.agent);
@@ -9472,15 +9548,25 @@ export class Store extends Model {
 		}
 		if (tab.starting) return false;
 		tab.starting = true;
+		const mine = tab.add({ t: "user", text, at: Date.now() });
+		tab.awaiting.push(text);
+		const titleKey = `${tab.agent}:${tab.session}`;
+		const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
+		const setTitle = Boolean(text && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
+		if (setTitle) this.titles.set(titleKey, short(oneLine(text), 48));
 		tab.touch();
+		this.touch();
 		try {
 			const mat = await this.materializeDraft(tab, `/${kind} ${text}`, false);
-			if (!mat.ok) return false;
-			const titleKey = `${tab.agent}:${tab.session}`;
-			const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
-			const setTitle = Boolean(text && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
-			if (setTitle) this.titles.set(titleKey, short(oneLine(text), 48));
-			const started = await run();
+			if (!mat.ok) {
+				if (setTitle) this.titles.delete(titleKey);
+				tab.awaiting = tab.awaiting.filter((x) => x !== text);
+				tab.remove(mine);
+				tab.touch();
+				this.touch();
+				return false;
+			}
+			const started = await run(mine);
 			if (!started) {
 				if (setTitle) this.titles.delete(titleKey);
 				await mat.rollback();
