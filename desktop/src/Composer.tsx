@@ -1433,7 +1433,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							{DICTATES.includes(store.platform) ? (
 								<>
 									<HoverTooltip>
-										<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voice !== "off" ? "destructive" : "ghost"} aria-pressed={voice !== "off"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>
+										<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voice !== "off" ? "secondary" : "ghost"} aria-pressed={voice !== "off"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>
 										<TooltipContent side="bottom" sideOffset={toolOffset}>
 											{voice === "off" ? "Dictate the message" : "Stop listening"}
 											{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}

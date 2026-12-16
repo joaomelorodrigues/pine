@@ -1,7 +1,7 @@
 // Unified single-line audio header welded directly to the top of the Composer `<InputGroup>`
 // (`InputGroupAddon align="block-start"`, ADR 0010). Serves both Dictation and Live Voice using
 // Pine's exact 24-band `<SoundBars />` grammar (`BANDS = 24`) without hiding any Composer controls.
-import { CheckIcon, MicIcon, PauseIcon, PlayIcon, SquareIcon, XIcon } from "lucide-react";
+import { CheckIcon, PauseIcon, PlayIcon, SquareIcon, XIcon } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { SoundBars } from "@/components/sound";
 import { Button } from "@/components/ui/button";
@@ -217,9 +217,6 @@ export function VoiceStrip({ tab, dictation }: { tab: Tab; dictation?: Dictation
 				className="justify-between gap-2.5 border-b border-border/80 bg-muted/35 px-2.5 py-1.5 text-foreground @max-sm/bar:px-2"
 			>
 				<div className="flex min-w-0 items-center gap-2">
-					<span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-destructive/15 text-destructive">
-						<MicIcon className="size-3.5" />
-					</span>
 					<SoundBars bars={bars} idle={!animated} />
 					<span className="min-w-0 truncate text-xs font-medium text-muted-foreground">{label}</span>
 				</div>
