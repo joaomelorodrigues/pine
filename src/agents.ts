@@ -54,6 +54,7 @@ import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
 import { fetchToFile, hostMatches, localTarget, normalizeHost } from "./net.ts";
 import { matchPermission, type PermissionRule, type PersistOffer, samePermissionRule, suggestBashTarget } from "./permissions.ts";
 import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.ts";
+import { browserInputTools } from "./browser-input.ts";
 import { sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
 import { type HandedFile, handedText, placeFiles } from "./handover.ts";
 import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
@@ -9360,13 +9361,14 @@ export class AgentManager {
 				}
 				let ruleEffect = matchPermission(allRules, permAction, permTarget);
 				let innerApproval = false;
-				if (mode !== "bypass" && appTool && appServer) {
+				if (mode !== "bypass" && (appTool || (browser && permTarget === "browser_input"))) {
 					// Combining input must not evade a rule on the individual tools.
-					for (const part of appInputTools(appTool, input)) {
+					const prefix = tool.slice(0, -permTarget.length);
+					for (const part of appTool ? appInputTools(appTool, input) : browserInputTools(input)) {
 						const effect = matchPermission(allRules, permAction, part);
 						if (effect === "deny") { permTarget = part; ruleEffect = effect; break; }
 						if (effect === "ask" && ruleEffect !== "deny") ruleEffect = effect;
-						if (effect !== "allow" && matchesToolPattern(agent.approve, appServer.prefix + part, subject)) innerApproval = true;
+						if (effect !== "allow" && matchesToolPattern(agent.approve, prefix + part, subject)) innerApproval = true;
 					}
 				}
 				if (mode !== "bypass" && ruleEffect === "deny") {

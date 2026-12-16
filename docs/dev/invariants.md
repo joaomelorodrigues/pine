@@ -439,6 +439,15 @@ agent opened are kept for that view (`visit`, kv `visited:`): only a navigation 
 well in an owner's conversation, so never one that was refused, as an address of the web
 without a name and password (`keptAddress`), and handed on as lines of text that only the
 owner's click opens.
+`browser_input` follows the same queue and owner-hand check. The gate and the browser server
+both check the individual tools behind each step (`browserInputTools`). A touch can be a tap,
+drag or scroll. Both visual checks and captures require screenshots. The server validates the
+whole plan before playback. Playwright's `--init-page` hook runs on the Node `Page` object,
+not in page JavaScript. Only a Pine-generated number goes into the fixed script; the plan
+and cancellation travel over child-process IPC. Never accept code, filenames, CDP methods,
+other tabs or targets as input steps. In hosted tabs reuse the attached debugger, never open
+a browser-wide debugging session. See [chrome.md](chrome.md#browser-input).
+
 After the owner's hand was in the browser, the agent's next call is checked against what it
 last saw, as with a window (`shared`, `guarded`). While such a UI says it is there
 (`browserEmbedded`), the gate tells the browser's server before `browser_show`, which then

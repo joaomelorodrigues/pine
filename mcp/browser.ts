@@ -43,6 +43,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { onLines, options } from "./lib.ts";
+import { BROWSER_INPUT, browserPlan, browserShortcut, type BrowserPlan } from "./browser-input.ts";
 import { hostMatches, hostPort, isLocalName, isMetadataHost, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
 
 interface BrowserOptions {
@@ -147,7 +148,7 @@ export const CORE_TOOLS = [
 	"browser_take_screenshot", "browser_console_messages",
 	// The pointer at a free position, for what has no element to name: a canvas, a map, a drawing, a game. (This server
 	// asks Playwright for them anyway, its "vision" tools, to pass on the owner's own hand: `caps` in start.)
-	"browser_mouse_move_xy", "browser_mouse_click_xy", "browser_mouse_drag_xy", "browser_mouse_down", "browser_mouse_up", "browser_mouse_wheel",
+	"browser_mouse_move_xy", "browser_mouse_click_xy", "browser_mouse_drag_xy", "browser_mouse_down", "browser_mouse_up", "browser_mouse_wheel", "browser_input",
 ];
 
 export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "block" | "window" | "caps" | "chromeFile">): boolean {
@@ -881,17 +882,33 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			target.kill();
 		} catch {}
 	};
-	const filterTools = (raw: any[]) => [...raw.filter((t: any) => toolAllowed(t.name, o)), ...[...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o))];
+	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name), BROWSER_INPUT, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
+	// Never forward a caller's code or filename to Playwright's script runner. Only the
+	// checked plan crosses the private IPC channel, once, for the current guarded call.
+	let playing: { call: any; id: number; plan?: BrowserPlan } | undefined;
+	const cancelledInput = new WeakSet<object>();
+	const cancelInput = (call: object) => {
+		cancelledInput.add(call);
+		if (playing && playing.call === call && child?.connected) {
+			playing.plan = undefined;
+			child.send({ id: playing.id }, () => {});
+		}
+	};
 
 	const start = (): ChildProcess => {
 		const c = io.launch(headed, hosted);
+		c.on("message", (msg: any) => {
+			if (child !== c || !c.connected || !playing || playing.call !== inFlight || msg?.input !== playing.id) return;
+			c.send({ id: playing.id, plan: playing.plan, hosted: !!hosted }, () => {});
+			playing.plan = undefined;
+		});
 		// A failed spawn emits error and close, but no exit. A pipe can also break during shutdown.
 		c.stdin?.on("error", () => {});
 		c.on("error", (e) => failOwn(c, e.message));
 		c.once("close", () => {
 			failOwn(c);
 			if (retired.delete(c)) return;
-			if (child === c) child = undefined;
+			if (child === c) { child = undefined; playing = undefined; }
 			if (closing || !hello) return io.ended();
 			const now = Date.now();
 			recentExits = recentExits.filter((t) => now - t < 10_000);
@@ -967,6 +984,22 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		return { ok: !msg.error && !msg.result?.isError, text: inlineFiles(textOf(msg), io.scratch) };
 	};
 
+	const forward = (msg: any) => {
+		if (msg.params?.name === "browser_press_key" && typeof msg.params.arguments?.key === "string") {
+			msg.params.arguments.key = browserShortcut(msg.params.arguments.key);
+		}
+		if (msg.params?.name !== BROWSER_INPUT.name) return write(msg);
+		try {
+			if (cancelledInput.has(msg)) throw new Error("Browser input cancelled.");
+			const plan = browserPlan(msg.params.arguments, (name) => toolAllowed(name, o), o.images !== false);
+			playing = { call: msg, id: ++ownIds, plan };
+			const code = `async page => page.pineInput(${playing.id})`;
+			write({ jsonrpc: "2.0", id: msg.id, method: "tools/call", params: { name: "browser_run_code_unsafe", arguments: { code, _meta: { json: true } } } });
+		} catch (e) {
+			answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: (e as Error).message }], isError: true } }, msg);
+		}
+	};
+
 	/** The tabs as last observed: returned immediately by view.state() while another call is in flight. */
 	let lastTabs: Tabs | undefined;
 	/** The tabs as they are: their addresses in order, and which one the agent works in. */
@@ -1001,7 +1034,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					}
 				}
 				if (inFlight !== msg || child !== startedChild) return;
-				write(payload);
+				forward(payload);
 			};
 			if (!now || front === undefined) return void (await dispatch(msg));
 			if (front !== now.current) await call("browser_tabs", { action: "select", index: front }, 10_000);
@@ -1054,7 +1087,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const run = () => {
 			if (inFlight !== current) return;
 			if (headed || hosted || shared) return void guarded(current);
-			write(current);
+			forward(current);
 		};
 		if (!child || starting) {
 			return void ensureChild()
@@ -1195,6 +1228,21 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const current = inFlight !== undefined && msg.id !== undefined && msg.id === inFlight.id ? inFlight : undefined;
 		// Only accept Playwright's structured ### Page header, never raw page output from console/find tools.
 		const toolName = current?.params?.name;
+		if (current && !mine && toolName === BROWSER_INPUT.name) {
+			playing = undefined;
+			try {
+				const response = JSON.parse(textOf(msg));
+				if (msg.result?.isError || response.error) throw new Error(response.error || "The input stopped. Check the page before retrying.");
+				const { captures, scale } = JSON.parse(response.result);
+				const content: any[] = [{ type: "text", text: `Input sent. Page scale: ${Number(scale).toFixed(2)}×. Check the result before the next edit.` }];
+				if (o.images !== false) for (const data of captures) content.push({ type: "image", mimeType: "image/jpeg", data });
+				if (response.page) content.push({ type: "text", text: `### Page\n${response.page}` });
+				msg.result = { content };
+			} catch (error) {
+				const text = error instanceof SyntaxError ? "Playwright didn't confirm the input. Check the page before retrying." : (error as Error).message;
+				msg = { jsonrpc: "2.0", id: current.id, result: { content: [{ type: "text", text }], isError: true } };
+			}
+		}
 		if (!restoring && toolName !== "browser_console_messages" && toolName !== "browser_find") {
 			for (const part of msg.result?.content ?? []) {
 				if (part.type !== "text" || typeof part.text !== "string") continue;
@@ -1553,6 +1601,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		close: () => {
 			if (closing) return;
 			closing = true;
+			if (inFlight?.params?.name === BROWSER_INPUT.name) cancelInput(inFlight);
 			clearInterval(hostPoll);
 			if (starting) {
 				starting.token.cancelled = true;
@@ -1626,7 +1675,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					}
 					const cancelled = inFlight;
 					const stuckChild = child;
-					if (stuckChild) write(msg);
+					if (cancelled.params?.name === BROWSER_INPUT.name) cancelInput(cancelled);
+					else if (stuckChild) write(msg);
 					// If Playwright ignores cancellation and stays wedged, retire the child so subsequent calls are not starved.
 					setTimeout(() => {
 						if (inFlight !== cancelled || closing) return;
@@ -1723,6 +1773,7 @@ if (import.meta.main) {
 	const args = (headed: boolean, host?: string) => [
 		cli,
 		"--config", headed ? sealed : dense,
+		"--init-page", path.join(import.meta.dirname, `browser-player${path.extname(import.meta.filename)}`),
 		"--output-dir", scratch,
 		"--ignore-roots",
 		"--file-paths", "absolute",
@@ -1764,7 +1815,7 @@ if (import.meta.main) {
 	const initialChrome = o.chrome === true && chromeFn ? await chromeFn() : undefined;
 	const initialHost = initialChrome ?? (hostFn ? await hostFn() : undefined);
 	const server = relay(o, {
-		launch: (headed, host) => spawn(process.execPath, args(headed, host), { cwd: scratch, stdio: ["pipe", "pipe", "inherit"] }),
+		launch: (headed, host) => spawn(process.execPath, args(headed, host), { cwd: scratch, stdio: ["pipe", "pipe", "inherit", "ipc"] }),
 		send: (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`),
 		scratch,
 		refused: proxy.refused,
