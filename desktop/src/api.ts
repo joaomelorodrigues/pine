@@ -505,12 +505,20 @@ export type FileChange =
 	| { op: "copy" | "move"; paths: string[]; into: string }
 	| { op: "delete"; paths: string[] };
 
+export interface RestoredAttachment {
+	name: string;
+	size: number;
+	data: string;
+	mimeType?: string;
+}
+
 export interface UndoResult {
 	task: number;
 	prompt: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
+	attachments?: RestoredAttachment[];
 	body?: string;
 	stopped: number;
 	waiting?: boolean;
@@ -521,7 +529,7 @@ export interface UndoResult {
 	/** Going back to an earlier message (`to`): how many messages were taken back, it and every later one. */
 	taken?: number;
 	/** Later messages that still waited their turn and were withdrawn with it, oldest first: nothing brings them back but the owner. */
-	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; body?: string }>;
+	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; attachments?: RestoredAttachment[]; body?: string }>;
 }
 
 export interface WithdrawResult {
@@ -531,6 +539,7 @@ export interface WithdrawResult {
 	quotes?: SentQuote[];
 	references?: SentReference[];
 	designChips?: SentDesignChip[];
+	attachments?: RestoredAttachment[];
 	body?: string;
 	steered?: number;
 }
