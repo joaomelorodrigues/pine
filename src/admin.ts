@@ -572,6 +572,30 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 	}
 	const ui = store.kv.get<{ tabs?: Array<{ agent: string }> }>("ui:tabs");
 	if (ui && Array.isArray(ui.tabs) && ui.tabs.some((t) => t.agent === id)) store.kv.set("ui:tabs", { ...ui, tabs: ui.tabs.filter((t) => t.agent !== id) });
+	const sidebar = store.kv.get<{ colored?: Record<string, string>; grouped?: Record<string, string>; sorted?: Record<string, string> }>("ui:sidebar");
+	if (sidebar && typeof sidebar === "object" && !Array.isArray(sidebar)) {
+		let dirty = false;
+		const next = { ...sidebar };
+		if (next.colored) {
+			const kept = Object.fromEntries(Object.entries(next.colored).filter(([k]) => k !== `agent:${id}` && !k.startsWith(`${id}:group:`)));
+			if (Object.keys(kept).length !== Object.keys(next.colored).length) {
+				if (Object.keys(kept).length) next.colored = kept;
+				else delete next.colored;
+				dirty = true;
+			}
+		}
+		for (const field of ["grouped", "sorted"] as const) {
+			const map = next[field];
+			if (!map) continue;
+			const kept = Object.fromEntries(Object.entries(map).filter(([k]) => !k.endsWith(`:${id}`)));
+			if (Object.keys(kept).length !== Object.keys(map).length) {
+				if (Object.keys(kept).length) next[field] = kept;
+				else delete next[field];
+				dirty = true;
+			}
+		}
+		if (dirty) store.kv.set("ui:sidebar", next);
+	}
 	store.tasks.forgetAgent(id);
 	// Its boards, and what it posted on a board for all agents.
 	store.boards?.dropAgent(id);
@@ -776,6 +800,35 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	}
 	const ui = kv.get<{ tabs?: Array<{ agent: string }> }>("ui:tabs");
 	if (ui && Array.isArray(ui.tabs) && ui.tabs.some((t) => t.agent === from)) kv.set("ui:tabs", { ...ui, tabs: ui.tabs.map((t) => (t.agent === from ? { ...t, agent: to } : t)) });
+	const sidebar = kv.get<{ colored?: Record<string, string>; grouped?: Record<string, string>; sorted?: Record<string, string> }>("ui:sidebar");
+	if (sidebar && typeof sidebar === "object" && !Array.isArray(sidebar)) {
+		let dirty = false;
+		const next = { ...sidebar };
+		if (next.colored) {
+			const renamed = Object.fromEntries(
+				Object.entries(next.colored).map(([k, v]) => {
+					const mapped = k === `agent:${from}` ? `agent:${to}` : k.startsWith(`${from}:group:`) ? `${to}${k.slice(from.length)}` : k;
+					if (mapped !== k) dirty = true;
+					return [mapped, v];
+				}),
+			);
+			next.colored = renamed;
+		}
+		for (const field of ["grouped", "sorted"] as const) {
+			const map = next[field];
+			if (!map) continue;
+			const suffix = `:${from}`;
+			const renamed = Object.fromEntries(
+				Object.entries(map).map(([k, v]) => {
+					const mapped = k.endsWith(suffix) ? `${k.slice(0, -suffix.length)}:${to}` : k;
+					if (mapped !== k) dirty = true;
+					return [mapped, v];
+				}),
+			);
+			next[field] = renamed;
+		}
+		if (dirty) kv.set("ui:sidebar", next);
+	}
 	store.tasks.renameAgent(from, to);
 	store.boards?.renameAgent(from, to);
 

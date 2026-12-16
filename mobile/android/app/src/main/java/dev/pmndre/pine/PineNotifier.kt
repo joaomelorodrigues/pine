@@ -4,7 +4,8 @@
 // - Lock-screen privacy (`VISIBILITY_PRIVATE` + generic redacted public version)
 // - Inline actions (`Allow` / `Always here` / `Deny`, Quick Choices, `RemoteInput` Quick Reply)
 //   with `setAuthenticationRequired(true)` so device unlock is enforced
-// - Android 16 (API 36) promoted Live Updates via `Notification.ProgressStyle` (graceful fallback on API 26-35)
+// - Android 16 (API 36) promoted Live Updates via `Notification.ProgressStyle` (single run) and
+//   `Notification.BigTextStyle` (consolidated multi-run), with graceful fallback on API 26-35
 package dev.pmndre.pine
 
 import android.app.Notification
@@ -13,13 +14,19 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.text.Spannable
+import android.text.SpannableStringBuilder
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
@@ -325,25 +332,72 @@ object PineNotifier {
 		}
 	}
 
+	private data class LiveRunEntry(
+		val agent: String,
+		val agentInitials: String,
+		val agentColor: String,
+		val session: String,
+		val status: String,
+		val phase: String,
+		val step: Int,
+		val total: Int,
+		val detail: String,
+		val startedAt: Long,
+	)
+
+	private fun parseRunEntries(array: org.json.JSONArray?, fallbackStartedAt: Long): List<LiveRunEntry> {
+		if (array == null) return emptyList()
+		val out = mutableListOf<LiveRunEntry>()
+		for (i in 0 until array.length()) {
+			val item = array.optJSONObject(i) ?: continue
+			val runAgent = item.optString("agent", "Pine").ifBlank { "Pine" }
+			out.add(
+				LiveRunEntry(
+					agent = runAgent,
+					agentInitials = item.optString("agentInitials", "").ifBlank { initialsOf(runAgent) },
+					agentColor = item.optString("agentColor", ""),
+					session = item.optString("session", "main"),
+					status = item.optString("status", "running"),
+					phase = item.optString("phase", ""),
+					step = item.optInt("step", -1),
+					total = item.optInt("total", -1),
+					detail = item.optString("detail", ""),
+					startedAt = item.optLong("startedAt", fallbackStartedAt),
+				),
+			)
+		}
+		return out
+	}
+
 	/**
-	 * Renders or ends an ongoing live progress notification.
-	 * On Android 16 (API 36+) uses `Notification.ProgressStyle` + `EXTRA_REQUEST_PROMOTED_ONGOING`
-	 * (promoted Live Updates on lock screen / status chip / AOD); falls back to ongoing progress on API 26-35.
+	 * Renders or ends consolidated live progress notifications.
+	 * Promotable runs (structured progress or attention) render in a single Android 16+ promoted
+	 * Live Update (`ProgressStyle` for 1 run, styled `BigTextStyle` for 2+ runs). Plain working
+	 * runs (> 5 s) are kept separate and rendered in a quiet collapsible non-promoted notification
+	 * group under Silent, with one clickable child per session. Both zones update independently and
+	 * never duplicate a run.
 	 */
 	fun showLiveUpdate(context: Context, payload: JSONObject) {
 		ensureChannels(context)
 		val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-		val liveId = payload.optString("id", "live:main")
+		val liveId = payload.optString("id", "live:active")
 		val notifId = stableId(liveId)
 		val status = payload.optString("status", "running")
+		val runsJson = payload.optJSONArray("runs")
+		val quietRunsJson = payload.optJSONArray("quietRuns")
+		val promoted = payload.optBoolean("promoted", true)
+		val activeCount = payload.optInt("activeCount", if (promoted) (runsJson?.length() ?: 1) else 0).coerceAtLeast(0)
+		val quietCount = payload.optInt("quietCount", quietRunsJson?.length() ?: 0).coerceAtLeast(0)
 
-		if (status == "done" || status == "error") {
+		if (status == "done" || status == "error" || (activeCount == 0 && quietCount == 0 && (!promoted || runsJson == null))) {
 			nm.cancel(liveId, notifId)
+			cancelLiveBgGroup(nm, liveId)
 			return
 		}
 		if (!PushStore.liveActivitiesEnabled(context)) return
 
 		val agent = payload.optString("agent", "Pine").ifBlank { "Pine" }
+		val agentInitials = payload.optString("agentInitials", "").ifBlank { initialsOf(agent) }
 		val session = payload.optString("session", "main")
 		val machineId = payload.optString("machineId", "")
 		val phase = payload.optString("phase", "")
@@ -353,27 +407,51 @@ object PineNotifier {
 		val accentColor = parseAccentColor(payload.optString("agentColor", ""), agent)
 		val startedAt = payload.optLong("startedAt", System.currentTimeMillis())
 
-		val title = buildString {
-			append(agent)
-			if (phase.isNotBlank()) append(" · ").append(phase)
-			when (status) {
-				"approval" -> append(" · Needs approval")
-				"question" -> append(" · Question")
-			}
+		val runs = parseRunEntries(runsJson, startedAt)
+		val quietRuns = parseRunEntries(quietRunsJson, startedAt)
+
+		// 1. Quiet collapsible Silent group for plain working runs (never duplicates promoted runs).
+		val effectiveQuietEntries = when {
+			quietRuns.isNotEmpty() -> quietRuns
+			!promoted && runs.isNotEmpty() -> runs
+			!promoted && quietCount > 0 -> listOf(
+				LiveRunEntry(
+					agent = agent,
+					agentInitials = agentInitials,
+					agentColor = payload.optString("agentColor", ""),
+					session = session,
+					status = status,
+					phase = phase,
+					step = step,
+					total = total,
+					detail = detail,
+					startedAt = startedAt,
+				),
+			)
+			else -> emptyList()
 		}
-		val text = detail.ifBlank {
-			when {
-				step >= 0 && total > 0 -> "Step $step of $total"
-				status == "approval" -> "Waiting for your approval"
-				status == "question" -> "Waiting for your answer"
-				else -> "Working…"
-			}
+		val effectiveQuietCount = maxOf(quietCount, effectiveQuietEntries.size)
+		if (effectiveQuietEntries.isNotEmpty()) {
+			val quietColor = parseAccentColor(effectiveQuietEntries[0].agentColor, effectiveQuietEntries[0].agent)
+			val quietStartedAt = effectiveQuietEntries.minOf { it.startedAt }
+			showQuietLiveGroup(
+				context = context,
+				nm = nm,
+				liveId = liveId,
+				machineId = machineId,
+				entries = effectiveQuietEntries,
+				activeCount = effectiveQuietCount,
+				accentColor = quietColor,
+				startedAt = quietStartedAt,
+			)
+		} else {
+			cancelLiveBgGroup(nm, liveId)
 		}
-		val shortChip = when {
-			status == "approval" -> "Approve"
-			status == "question" -> "Question"
-			step >= 0 && total > 0 -> "$step/$total"
-			else -> agent.take(8)
+
+		// 2. Promoted Live Update slot for runs with structured progress or attention.
+		if (!promoted || activeCount == 0) {
+			nm.cancel(liveId, notifId)
+			return
 		}
 
 		val contentIntent = tapPendingIntent(
@@ -387,14 +465,111 @@ object PineNotifier {
 			alertId = liveId,
 		)
 
+		if (activeCount > 1) {
+			val anyApproval = status == "approval" || runs.any { it.status == "approval" }
+			val anyQuestion = status == "question" || runs.any { it.status == "question" }
+			val sameAgent = runs.isNotEmpty() && runs.all { it.agent == runs[0].agent }
+			val title = when {
+				sameAgent -> runs[0].agent
+				runs.isNotEmpty() -> {
+					val distinctAgents = runs.map { it.agent }.distinct()
+					if (distinctAgents.size <= 3) distinctAgents.joinToString(" + ") else "Pine"
+				}
+				else -> "Pine"
+			}
+			val subText = when {
+				anyApproval -> "$activeCount active · Approval"
+				anyQuestion -> "$activeCount active · Question"
+				else -> "$activeCount active"
+			}
+			val primaryText = formatLiveRunDetail(status, phase, step, total, detail)
+			val collapsedText = "$primaryText (+${activeCount - 1} more)"
+			val bigText = formatMultiRunBigText(context, runs, activeCount, sameAgent, collapsedText)
+			val shortChip = when {
+				anyApproval -> "Approve"
+				anyQuestion -> "Question"
+				else -> "$activeCount runs"
+			}
+			val badgeColor = if (anyApproval || anyQuestion) Color.parseColor("#F59E0B") else accentColor
+			val badgeBmp = buildAvatarBitmap(context, activeCount.coerceAtMost(99).toString(), badgeColor)
+			val notification = if (Build.VERSION.SDK_INT >= 36) {
+				buildApi36MultiLiveUpdate(
+					context = context,
+					title = title,
+					subText = subText,
+					collapsedText = collapsedText,
+					bigText = bigText,
+					shortChip = shortChip,
+					accentColor = badgeColor,
+					largeIcon = badgeBmp,
+					startedAt = startedAt,
+					contentIntent = contentIntent,
+				)
+			} else {
+				NotificationCompat.Builder(context, CHANNEL_LIVE)
+					.setSmallIcon(R.drawable.ic_stat_pine)
+					.setColor(badgeColor)
+					.setLargeIcon(badgeBmp)
+					.setContentTitle(title)
+					.setSubText(subText)
+					.setContentText(collapsedText)
+					.setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
+					.setOngoing(true)
+					.setOnlyAlertOnce(true)
+					.setWhen(startedAt)
+					.setUsesChronometer(true)
+					.setContentIntent(contentIntent)
+					.build()
+			}
+			nm.notify(liveId, notifId, notification)
+			return
+		}
+
+		val subText = buildString {
+			if (phase.isNotBlank()) append(phase)
+			else if (session.isNotBlank() && session != "main") append(session)
+			when (status) {
+				"approval" -> {
+					if (isNotEmpty()) append(" · ")
+					append("Needs approval")
+				}
+				"question" -> {
+					if (isNotEmpty()) append(" · ")
+					append("Question")
+				}
+			}
+		}
+		val text = formatLiveRunDetail(status, phase, step, total, detail)
+		val shortChip = when {
+			status == "approval" -> "Approve"
+			status == "question" -> "Question"
+			step >= 0 && total > 0 -> "$step/$total"
+			else -> agent.take(7)
+		}
+		val avatarBmp = buildAvatarBitmap(context, agentInitials, accentColor)
+
 		val notification = if (Build.VERSION.SDK_INT >= 36) {
-			buildApi36LiveUpdate(context, title, text, shortChip, accentColor, step, total, startedAt, contentIntent)
+			buildApi36LiveUpdate(
+				context = context,
+				title = agent,
+				subText = subText,
+				text = text,
+				shortChip = shortChip,
+				accentColor = accentColor,
+				largeIcon = avatarBmp,
+				step = step,
+				total = total,
+				startedAt = startedAt,
+				contentIntent = contentIntent,
+			)
 		} else {
 			val indeterminate = step < 0 || total <= 0
 			NotificationCompat.Builder(context, CHANNEL_LIVE)
 				.setSmallIcon(R.drawable.ic_stat_pine)
 				.setColor(accentColor)
-				.setContentTitle(title)
+				.setLargeIcon(avatarBmp)
+				.setContentTitle(agent)
+				.apply { if (subText.isNotBlank()) setSubText(subText) }
 				.setContentText(text)
 				.setOngoing(true)
 				.setOnlyAlertOnce(true)
@@ -407,13 +582,255 @@ object PineNotifier {
 		nm.notify(liveId, notifId, notification)
 	}
 
+	private fun showQuietLiveGroup(
+		context: Context,
+		nm: NotificationManager,
+		liveId: String,
+		machineId: String,
+		entries: List<LiveRunEntry>,
+		activeCount: Int,
+		accentColor: Int,
+		startedAt: Long,
+	) {
+		val groupKey = "$liveId:bg"
+		val keepTags = mutableSetOf<String>()
+		val grouped = entries.size > 1
+		val sameAgent = entries.isNotEmpty() && entries.all { it.agent == entries[0].agent }
+
+		for (run in entries) {
+			val childTag = "$liveId:bg:run:${run.agent}:${run.session}"
+			val childId = stableId(childTag)
+			keepTags.add(childTag)
+			val runColor = parseAccentColor(run.agentColor, run.agent)
+			val runDetail = formatLiveRunDetail(run.status, run.phase, run.step, run.total, run.detail)
+			val childIntent = tapPendingIntent(
+				context = context,
+				requestCode = childId,
+				machineId = machineId,
+				agent = run.agent,
+				session = run.session,
+				approvalId = null,
+				questionId = null,
+				alertId = childTag,
+			)
+			val dupAgent = entries.count { it.agent == run.agent } > 1
+			val childTitle = when {
+				run.session.isNotBlank() && (run.session != "main" || (grouped && dupAgent)) -> "${run.agent} · ${run.session}"
+				else -> run.agent
+			}
+			val child = NotificationCompat.Builder(context, CHANNEL_LIVE)
+				.setSmallIcon(R.drawable.ic_stat_pine)
+				.setColor(runColor)
+				.setLargeIcon(buildAvatarBitmap(context, run.agentInitials, runColor))
+				.setContentTitle(childTitle)
+				.setContentText(runDetail)
+				.setOngoing(true)
+				.setOnlyAlertOnce(true)
+				.setSilent(true)
+				.setWhen(run.startedAt)
+				.setUsesChronometer(true)
+				.setContentIntent(childIntent)
+				.apply {
+					if (grouped) {
+						setGroup(groupKey)
+						setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+					}
+				}
+				.build()
+			nm.notify(childTag, childId, child)
+		}
+
+		if (grouped) {
+			val summaryTag = "$liveId:bg:summary"
+			val summaryId = stableId(summaryTag)
+			keepTags.add(summaryTag)
+			val summaryTitle = when {
+				sameAgent -> entries[0].agent
+				else -> {
+					val distinctAgents = entries.map { it.agent }.distinct()
+					if (distinctAgents.size <= 3) distinctAgents.joinToString(" + ") else "Pine"
+				}
+			}
+			val summarySub = "$activeCount running"
+			val summaryText = entries.joinToString(", ") { run ->
+				when {
+					sameAgent && run.session.isNotBlank() -> run.session
+					run.session.isNotBlank() && run.session != "main" -> "${run.agent} (${run.session})"
+					else -> run.agent
+				}
+			}
+			val inbox = NotificationCompat.InboxStyle().setSummaryText(summarySub)
+			for (run in entries) {
+				val label = when {
+					sameAgent && run.session.isNotBlank() -> run.session
+					run.session.isNotBlank() && run.session != "main" -> "${run.agent} (${run.session})"
+					else -> run.agent
+				}
+				val runDetail = formatLiveRunDetail(run.status, run.phase, run.step, run.total, run.detail)
+				val line = SpannableStringBuilder()
+				appendStyled(line, label, StyleSpan(Typeface.BOLD))
+				line.append("  ").append(runDetail)
+				inbox.addLine(line)
+			}
+			if (activeCount > entries.size) {
+				inbox.addLine("+${activeCount - entries.size} more")
+			}
+			val summary = NotificationCompat.Builder(context, CHANNEL_LIVE)
+				.setSmallIcon(R.drawable.ic_stat_pine)
+				.setColor(accentColor)
+				.setContentTitle(summaryTitle)
+				.setSubText(summarySub)
+				.setContentText(summaryText)
+				.setStyle(inbox)
+				.setGroup(groupKey)
+				.setGroupSummary(true)
+				.setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+				.setOngoing(true)
+				.setOnlyAlertOnce(true)
+				.setSilent(true)
+				.setWhen(startedAt)
+				.setUsesChronometer(true)
+				.build()
+			nm.notify(summaryTag, summaryId, summary)
+		}
+
+		cancelLiveBgGroup(nm, liveId, keepTags)
+	}
+
+	private fun cancelLiveBgGroup(nm: NotificationManager, liveId: String, keepTags: Set<String> = emptySet()) {
+		val prefix = "$liveId:bg:"
+		val active = runCatching { nm.activeNotifications }.getOrNull() ?: return
+		for (s in active) {
+			val t = s.tag ?: continue
+			if (t.startsWith(prefix) && t !in keepTags) {
+				nm.cancel(t, s.id)
+			}
+		}
+	}
+
+	private fun formatMultiRunBigText(
+		context: Context,
+		runs: List<LiveRunEntry>,
+		activeCount: Int,
+		sameAgent: Boolean,
+		fallback: String,
+	): CharSequence {
+		if (runs.isEmpty()) return fallback
+		val night = isNightMode(context)
+		val attentionColor = if (night) Color.parseColor("#FBBF24") else Color.parseColor("#B45309")
+		val mutedColor = if (night) Color.parseColor("#9CA3AF") else Color.parseColor("#6B7280")
+		val sb = SpannableStringBuilder()
+		for ((idx, run) in runs.withIndex()) {
+			if (idx > 0) sb.append('\n')
+			val runAccent = readableAccent(parseAccentColor(run.agentColor, run.agent), night)
+			val dotColor = if (run.status == "approval" || run.status == "question") attentionColor else runAccent
+			appendStyled(sb, "● ", ForegroundColorSpan(dotColor))
+
+			val label = when {
+				sameAgent && run.session.isNotBlank() -> run.session
+				sameAgent -> run.agent
+				run.session.isNotBlank() && run.session != "main" -> "${run.agent} (${run.session})"
+				else -> run.agent
+			}
+			appendStyled(sb, label, StyleSpan(Typeface.BOLD))
+			sb.append("  ")
+
+			when (run.status) {
+				"approval" -> {
+					appendStyled(sb, "Needs approval", StyleSpan(Typeface.BOLD), ForegroundColorSpan(attentionColor))
+					if (run.detail.isNotBlank()) sb.append(" · ").append(run.detail)
+				}
+				"question" -> {
+					appendStyled(sb, "Question", StyleSpan(Typeface.BOLD), ForegroundColorSpan(attentionColor))
+					if (run.detail.isNotBlank()) sb.append(" · ").append(run.detail)
+				}
+				else -> when {
+					run.detail.isNotBlank() && run.step >= 0 && run.total > 0 -> {
+						sb.append(run.detail).append("  ")
+						appendStyled(sb, "${run.step}/${run.total}", StyleSpan(Typeface.BOLD), ForegroundColorSpan(runAccent))
+					}
+					run.detail.isNotBlank() -> sb.append(run.detail)
+					run.step >= 0 && run.total > 0 -> {
+						appendStyled(sb, "Step ${run.step}/${run.total}", StyleSpan(Typeface.BOLD), ForegroundColorSpan(runAccent))
+					}
+					run.phase.isNotBlank() -> sb.append(run.phase.replaceFirstChar { it.uppercase() })
+					else -> sb.append("Working…")
+				}
+			}
+		}
+		if (activeCount > runs.size) {
+			sb.append('\n')
+			appendStyled(sb, "+${activeCount - runs.size} more", ForegroundColorSpan(mutedColor))
+		}
+		return sb
+	}
+
+	private fun appendStyled(sb: SpannableStringBuilder, text: String, vararg spans: Any) {
+		val start = sb.length
+		sb.append(text)
+		val end = sb.length
+		for (span in spans) {
+			sb.setSpan(span, start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+		}
+	}
+
+	private fun formatLiveRunDetail(status: String, phase: String, step: Int, total: Int, detail: String): String {
+		return when (status) {
+			"approval" -> if (detail.isNotBlank()) "Needs approval · $detail" else "Waiting for your approval"
+			"question" -> if (detail.isNotBlank()) "Question · $detail" else "Waiting for your answer"
+			else -> when {
+				detail.isNotBlank() && step >= 0 && total > 0 -> "$detail ($step/$total)"
+				detail.isNotBlank() -> detail
+				step >= 0 && total > 0 -> "Step $step of $total"
+				phase.isNotBlank() -> phase.replaceFirstChar { it.uppercase() }
+				else -> "Working…"
+			}
+		}
+	}
+
+	@RequiresApi(36)
+	private fun buildApi36MultiLiveUpdate(
+		context: Context,
+		title: String,
+		subText: String,
+		collapsedText: String,
+		bigText: CharSequence,
+		shortChip: String,
+		accentColor: Int,
+		largeIcon: Bitmap,
+		startedAt: Long,
+		contentIntent: PendingIntent,
+	): Notification {
+		val extras = Bundle().apply {
+			putBoolean("android.requestPromotedOngoing", true)
+		}
+		return Notification.Builder(context, CHANNEL_LIVE)
+			.setSmallIcon(R.drawable.ic_stat_pine)
+			.setColor(accentColor)
+			.setLargeIcon(Icon.createWithBitmap(largeIcon))
+			.setContentTitle(title)
+			.apply { if (subText.isNotBlank()) setSubText(subText) }
+			.setContentText(collapsedText)
+			.setShortCriticalText(shortChip)
+			.setStyle(Notification.BigTextStyle().bigText(bigText))
+			.setOngoing(true)
+			.setOnlyAlertOnce(true)
+			.setWhen(startedAt)
+			.setUsesChronometer(true)
+			.setExtras(extras)
+			.setContentIntent(contentIntent)
+			.build()
+	}
+
 	@RequiresApi(36)
 	private fun buildApi36LiveUpdate(
 		context: Context,
 		title: String,
+		subText: String,
 		text: String,
 		shortChip: String,
 		accentColor: Int,
+		largeIcon: Bitmap,
 		step: Int,
 		total: Int,
 		startedAt: Long,
@@ -435,7 +852,9 @@ object PineNotifier {
 		return Notification.Builder(context, CHANNEL_LIVE)
 			.setSmallIcon(R.drawable.ic_stat_pine)
 			.setColor(accentColor)
+			.setLargeIcon(Icon.createWithBitmap(largeIcon))
 			.setContentTitle(title)
+			.apply { if (subText.isNotBlank()) setSubText(subText) }
 			.setContentText(text)
 			.setShortCriticalText(shortChip)
 			.setStyle(style)
@@ -535,7 +954,23 @@ object PineNotifier {
 		return palette[abs(seed.hashCode()) % palette.size]
 	}
 
-	private fun buildAvatarIcon(context: Context, initials: String, bgColor: Int): IconCompat {
+	private fun isNightMode(context: Context): Boolean =
+		(context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+	private fun readableAccent(color: Int, night: Boolean): Int {
+		val hsv = FloatArray(3)
+		Color.colorToHSV(color, hsv)
+		if (night) {
+			hsv[2] = hsv[2].coerceAtLeast(0.78f)
+			hsv[1] = hsv[1].coerceAtMost(0.75f)
+		} else {
+			hsv[1] = hsv[1].coerceAtLeast(0.55f)
+			hsv[2] = hsv[2].coerceAtMost(0.58f)
+		}
+		return Color.HSVToColor(hsv)
+	}
+
+	private fun buildAvatarBitmap(context: Context, initials: String, bgColor: Int): Bitmap {
 		val size = (48 * context.resources.displayMetrics.density).toInt().coerceIn(72, 192)
 		val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
 		val canvas = Canvas(bmp)
@@ -553,6 +988,9 @@ object PineNotifier {
 		val fm = textPaint.fontMetrics
 		val y = size / 2f - (fm.ascent + fm.descent) / 2f
 		canvas.drawText(initials.take(2), size / 2f, y, textPaint)
-		return IconCompat.createWithBitmap(bmp)
+		return bmp
 	}
+
+	private fun buildAvatarIcon(context: Context, initials: String, bgColor: Int): IconCompat =
+		IconCompat.createWithBitmap(buildAvatarBitmap(context, initials, bgColor))
 }

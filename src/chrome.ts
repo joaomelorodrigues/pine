@@ -190,12 +190,17 @@ export function refreshChrome(w: ChromeWhere): void {
 /** A name of a browser as the host wrote it, taken for nothing but a short line. */
 const word = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[^\w .-]+/g, "").slice(0, max) : "");
 
-export function chromeState(w: ChromeWhere): ChromeState {
-	let connected: ChromeState["connected"];
+/** Whether pine's browser extension is currently connected and answering, from <data>/chrome/host.json. */
+export function chromeConnected(dataDir: string): ChromeState["connected"] {
 	try {
-		const said = JSON.parse(fs.readFileSync(chromeFile(w.dataDir), "utf8"));
-		if (Number(said.until) > Date.now()) connected = { browser: word(said.browser, 40) || "a browser", version: word(said.version, 40) };
+		const said = JSON.parse(fs.readFileSync(chromeFile(dataDir), "utf8"));
+		if (Number(said.until) > Date.now()) return { browser: word(said.browser, 40) || "a browser", version: word(said.version, 40) };
 	} catch {}
+	return undefined;
+}
+
+export function chromeState(w: ChromeWhere): ChromeState {
+	const connected = chromeConnected(w.dataDir);
 	const set = isSet(w);
 	return { set, browsers: found(w).map((b) => ({ name: b.name, registered: set && registered(w, b) })), ...(connected ? { connected } : {}), folder: set ? folderOf(w.home) : SOURCE, ...(storeOf() ? { store: storeOf() } : {}) };
 }

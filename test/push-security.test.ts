@@ -87,6 +87,33 @@ describe("iOS Live Activity privacy boundary", () => {
 			total: 5,
 			startedAt: 1_700_000_000_123,
 		});
+
+		// Consolidated multi-run telemetry also strips any unexpected sensitive fields per run.
+		const multi = buildIosLiveActivityState({
+			agent: "dev",
+			status: "approval",
+			startedAt: 1_700_000_000_000,
+			activeCount: 3,
+			runs: [
+				{
+					agent: "dev",
+					status: "approval",
+					startedAt: 1_700_000_000_000,
+					...({ session: "secret-branch", detail: "rm -rf /", prompt: "secret" } as Record<string, unknown>),
+				},
+				{ agent: "ops", status: "running", step: 1, total: 4, startedAt: 1_700_000_001_000 },
+			],
+		});
+		assert.deepEqual(multi, {
+			agent: "dev",
+			status: "approval",
+			startedAt: 1_700_000_000_000,
+			activeCount: 3,
+			runs: [
+				{ agent: "dev", status: "approval", startedAt: 1_700_000_000_000 },
+				{ agent: "ops", status: "running", step: 1, total: 4, startedAt: 1_700_000_001_000 },
+			],
+		});
 	});
 });
 

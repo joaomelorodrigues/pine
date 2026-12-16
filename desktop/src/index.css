@@ -429,6 +429,193 @@ html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky
 	--scroll-fade-reveal: 1rem;
 }
 
+/* Chromium keeps a scroll-driven animation's `holdTime` when it has already entered `finished`
+   (scrolled past `--scroll-fade-reveal`) and the scroll container later shrinks so its timeline
+   becomes inactive — leaving the top/start fade mask stuck over non-overflowing lists. Pair each
+   start-edge reveal with a companion animation whose range extends past `100%` (`calc(100% + 100000px)`)
+   so it stays `running` (never `finished`) while overflowing and drops to its `@property` initial
+   value `0` the instant overflow disappears. */
+@property --scroll-fade-active-y {
+	syntax: "<number>";
+	inherits: false;
+	initial-value: 0;
+}
+@property --scroll-fade-active-x {
+	syntax: "<number>";
+	inherits: false;
+	initial-value: 0;
+}
+@keyframes scroll-fade-active-y {
+	from,
+	to {
+		--scroll-fade-active-y: 1;
+	}
+}
+@keyframes scroll-fade-active-x {
+	from,
+	to {
+		--scroll-fade-active-x: 1;
+	}
+}
+
+@utility scroll-fade {
+	--scroll-fade-block: linear-gradient(
+		to bottom,
+		transparent 0,
+		#000 calc(var(--scroll-fade-t, 0px) * var(--scroll-fade-active-y, 1)),
+		#000 calc(100% - var(--scroll-fade-b, 0px) * var(--scroll-fade-active-y, 1)),
+		transparent 100%
+	);
+	@supports (animation-timeline: scroll()) {
+		animation:
+			scroll-fade-reveal-t 1ms ease-in-out,
+			scroll-fade-reveal-b 1ms ease-in-out,
+			scroll-fade-active-y 1ms linear;
+		animation-timeline: scroll(self y), scroll(self y), scroll(self y);
+		animation-range:
+			0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
+			calc(100% - var(--scroll-fade-reveal, calc(var(--spacing) * 24))) 100%,
+			0% calc(100% + 100000px);
+		animation-fill-mode: both;
+	}
+	@supports not (animation-timeline: scroll()) {
+		--scroll-fade-active-y: 1;
+	}
+}
+
+@utility scroll-fade-y {
+	--scroll-fade-block: linear-gradient(
+		to bottom,
+		transparent 0,
+		#000 calc(var(--scroll-fade-t, 0px) * var(--scroll-fade-active-y, 1)),
+		#000 calc(100% - var(--scroll-fade-b, 0px) * var(--scroll-fade-active-y, 1)),
+		transparent 100%
+	);
+	@supports (animation-timeline: scroll()) {
+		animation:
+			scroll-fade-reveal-t 1ms ease-in-out,
+			scroll-fade-reveal-b 1ms ease-in-out,
+			scroll-fade-active-y 1ms linear;
+		animation-timeline: scroll(self y), scroll(self y), scroll(self y);
+		animation-range:
+			0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
+			calc(100% - var(--scroll-fade-reveal, calc(var(--spacing) * 24))) 100%,
+			0% calc(100% + 100000px);
+		animation-fill-mode: both;
+	}
+	@supports not (animation-timeline: scroll()) {
+		--scroll-fade-active-y: 1;
+	}
+}
+
+@utility scroll-fade-x {
+	--scroll-fade-inline: linear-gradient(
+		to right,
+		transparent 0,
+		#000 calc(var(--scroll-fade-s, 0px) * var(--scroll-fade-active-x, 1)),
+		#000 calc(100% - var(--scroll-fade-e, 0px) * var(--scroll-fade-active-x, 1)),
+		transparent 100%
+	);
+	&:where([dir="rtl"], [dir="rtl"] *) {
+		--scroll-fade-inline: linear-gradient(
+			to left,
+			transparent 0,
+			#000 calc(var(--scroll-fade-s, 0px) * var(--scroll-fade-active-x, 1)),
+			#000 calc(100% - var(--scroll-fade-e, 0px) * var(--scroll-fade-active-x, 1)),
+			transparent 100%
+		);
+	}
+	@supports (animation-timeline: scroll()) {
+		animation:
+			scroll-fade-reveal-s 1ms ease-in-out,
+			scroll-fade-reveal-e 1ms ease-in-out,
+			scroll-fade-active-x 1ms linear;
+		animation-timeline: scroll(self inline), scroll(self inline), scroll(self inline);
+		animation-range:
+			0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
+			calc(100% - var(--scroll-fade-reveal, calc(var(--spacing) * 24))) 100%,
+			0% calc(100% + 100000px);
+		animation-fill-mode: both;
+	}
+	@supports not (animation-timeline: scroll()) {
+		--scroll-fade-active-x: 1;
+	}
+}
+
+@utility scroll-fade-t {
+	--scroll-fade-mask: linear-gradient(
+		to bottom,
+		transparent 0,
+		#000 calc(var(--scroll-fade-t, 0px) * var(--scroll-fade-active-y, 1)),
+		#000 100%
+	);
+	@supports (animation-timeline: scroll()) {
+		animation:
+			scroll-fade-reveal-t 1ms ease-in-out,
+			scroll-fade-active-y 1ms linear;
+		animation-timeline: scroll(self y), scroll(self y);
+		animation-range:
+			0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
+			0% calc(100% + 100000px);
+		animation-fill-mode: both;
+	}
+	@supports not (animation-timeline: scroll()) {
+		--scroll-fade-active-y: 1;
+	}
+}
+
+@utility scroll-fade-l {
+	--scroll-fade-mask: linear-gradient(
+		to right,
+		transparent 0,
+		#000 calc(var(--scroll-fade-s, 0px) * var(--scroll-fade-active-x, 1)),
+		#000 100%
+	);
+	@supports (animation-timeline: scroll()) {
+		animation:
+			scroll-fade-reveal-s 1ms ease-in-out,
+			scroll-fade-active-x 1ms linear;
+		animation-timeline: scroll(self x), scroll(self x);
+		animation-range:
+			0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
+			0% calc(100% + 100000px);
+		animation-fill-mode: both;
+	}
+	@supports not (animation-timeline: scroll()) {
+		--scroll-fade-active-x: 1;
+	}
+}
+
+@utility scroll-fade-s {
+	--scroll-fade-mask: linear-gradient(
+		to right,
+		transparent 0,
+		#000 calc(var(--scroll-fade-s, 0px) * var(--scroll-fade-active-x, 1)),
+		#000 100%
+	);
+	&:where([dir="rtl"], [dir="rtl"] *) {
+		--scroll-fade-mask: linear-gradient(
+			to left,
+			transparent 0,
+			#000 calc(var(--scroll-fade-s, 0px) * var(--scroll-fade-active-x, 1)),
+			#000 100%
+		);
+	}
+	@supports (animation-timeline: scroll()) {
+		animation:
+			scroll-fade-reveal-s 1ms ease-in-out,
+			scroll-fade-active-x 1ms linear;
+		animation-timeline: scroll(self inline), scroll(self inline);
+		animation-range:
+			0 var(--scroll-fade-reveal, calc(var(--spacing) * 24)),
+			0% calc(100% + 100000px);
+		animation-fill-mode: both;
+	}
+	@supports not (animation-timeline: scroll()) {
+		--scroll-fade-active-x: 1;
+	}
+}
+
 /* Stock MessageScrollerViewport applies `scroll-fade-b` (bottom-only), which leaves the top edge of
    scrolled transcripts and logs hard-clipped right under borderless headers like ConvHead. Fade both
    vertical edges with stock `scroll-fade` and point `--scroll-fade-mask` at `--scroll-fade-block` so

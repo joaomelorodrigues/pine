@@ -257,7 +257,7 @@ export type UpdateCalls = "installUpdate" | "onUpdate";
 export type BrowserCalls = "browserShow" | "browserFocus" | "browserPicture" | "onBrowserPreempted";
 
 /** Multi-window lifecycle and coordination calls: only the desktop app's bridge provides these. */
-export type WindowCalls = "newWindow" | "closeWindow" | "windowLayout" | "onOpenHosts" | "onPrefs" | "tabDrag" | "tabDragEnd" | "tabDrop" | "onTabDrag" | "onTabGone";
+export type WindowCalls = "newWindow" | "closeWindow" | "computerFloat" | "onComputerFloat" | "windowLayout" | "onOpenHosts" | "onPrefs" | "tabDrag" | "tabDragEnd" | "tabDrop" | "onTabDrag" | "onTabGone";
 
 /** A file handed in by the OS share sheet (Android `ACTION_SEND` / iOS Share Extension). */
 export interface SharedFile {

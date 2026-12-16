@@ -292,6 +292,18 @@ export interface Zone {
 	members: string[];
 }
 
+/** Durable owner sidebar preferences synced across devices via `/ui/sidebar`. */
+export interface UiSidebar {
+	colored?: Record<string, string>;
+	named?: Record<string, string>;
+	pinned?: string[];
+	pinnedOnlyHere?: boolean;
+	onlyShowInZones?: boolean;
+	zoneViews?: Record<string, { global?: boolean; group?: string; sort?: string; filters?: string[]; layout?: "flush" | "tree" | "curved" }>;
+	grouped?: Record<string, string>;
+	sorted?: Record<string, string>;
+}
+
 /** A conversation's worktree and where it stands against what it was made from. */
 export interface WorktreeInfo {
 	branch: string;
@@ -1295,6 +1307,8 @@ export const api = {
 	cancelQuestion: (id: number) => post<{ decided: boolean }>(`/questions/${id}/cancel`, {}),
 	tabs: () => get<{ tabs: Array<{ agent: string; session: string }>; active: number; code?: boolean; notify?: boolean }>("/ui/tabs"),
 	saveTabs: (tabs: Array<{ agent: string; session: string }>, active: number, code: boolean) => post<{ ok: boolean }>("/ui/tabs", { tabs, active, code }),
+	sidebar: () => get<{ sidebar: UiSidebar | null }>("/ui/sidebar"),
+	saveSidebar: (sidebar: UiSidebar) => post<{ sidebar: UiSidebar }>("/ui/sidebar", sidebar),
 	events: (topic?: string, limit = 200) => get<PineEvent[]>(`/events${qs({ topic, limit })}`),
 	emit: (topic: string, payload: unknown) => post<{ id: number }>("/events", { topic, payload }),
 	state: (pattern = "#") => get<Array<{ key: string; value: unknown; ts?: number; source?: string }>>(`/state?key=${e(pattern)}`),

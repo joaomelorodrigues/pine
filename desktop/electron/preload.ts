@@ -55,6 +55,10 @@ const bridge = {
 	onTabGone: on("pine:tab-gone") as (fn: (key: string) => void) => () => void,
 	/** Close this desktop window. */
 	closeWindow: () => ipcRenderer.invoke("pine:close-window") as Promise<void>,
+	/** Enter or exit floating compact computer-use mode for this window (always on top, excluded from screenshots). */
+	computerFloat: (active: boolean) => ipcRenderer.invoke("pine:computer-float", active) as Promise<boolean>,
+	/** Pushed whenever this window enters or exits floating compact computer-use mode. */
+	onComputerFloat: on("pine:computer-float") as (fn: (active: boolean) => void) => () => void,
 	/** Report this window's current tabs and panel layout to the main process for persistence and daemon sync. */
 	windowLayout: (snapshot: WindowLayout) => ipcRenderer.invoke("pine:window-layout", snapshot) as Promise<void>,
 	/** List of remote hosts currently open in any window, pushed whenever windows open, switch, or close. */

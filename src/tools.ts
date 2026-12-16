@@ -17,6 +17,7 @@ import { addDecision, checkDecision, decisionsText, removeDecision, signInTypesa
 import { login, logout, type Prompter } from "./login.ts";
 import { setEnv } from "./env-file.ts";
 import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type ApprovalRequest, attachLongText, isInside, levelOf, type QuestionOption, realish, skillFolders } from "./security.ts";
+import { chromeConnected } from "./chrome.ts";
 import { isKeyed, SEARCH, searchLine, signInSearch, signOutSearch } from "./search.ts";
 import { type Part, pineManual, showRead, showSearch } from "./manual.ts";
 import { addModelServer, checkServerName, listModelServers, lookAt, modelServerUsers, removeModelServer, type ServerModel, servedBy, serverUrl, setDefaultLimits } from "./models.ts";
@@ -2161,6 +2162,12 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					} catch {
 						// a session that cannot say: the list below then leaves the tools out
 					}
+					const browserLine = () => {
+						const c = chromeConnected(cfg.dataDir);
+						if (!c) return "Pine's built-in Playwright browser only (Pine in Chrome extension is not connected).";
+						const label = c.browser && c.browser !== "a browser" ? `${c.browser}${c.version ? ` ${c.version}` : ""}` : "owner's browser";
+						return `Pine's built-in Playwright browser (localhost, dev servers, app debugging, local MCP/preview services) + Pine in Chrome connected (${label}: opens a "pine" tab group in your owner's real browser with their logins/auth — use browser_to_chrome for remote sites, auth, shopping, and normal browsing).`;
+					};
 					const mine = Object.entries(effectiveMcp(cfg, agent, session));
 					const lines = mine.map(([name, sv]) => {
 						// The session knows a server's tools by their own names; the model, as the actions of one tool.
@@ -2169,7 +2176,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						const count = names.filter((n) => n.startsWith(prefix)).length;
 						const whom = Object.hasOwn(agent.mcp, name) ? (sv.session ? "only this conversation has it" : "yours as an agent, in all your conversations") : "for all agents";
 						const state = !names.length ? `the server's tools are the actions of your tool "${tool}"` : count ? `connected: your tool "${tool}" has the server's ${count} ${count === 1 ? "tool" : "tools"} as actions` : `NOT connected: there is no tool "${tool}" in your tool list. It did not start, or it needs a sign-in`;
-						return `- ${name} (${targetOf(sv)})${sv.description ? `: ${sv.description}` : ""}\n    ${whom}; ${state}${sv.pine === "web" ? `\n    ${searchLine(cfg, sv, isMain)}` : ""}`;
+						return `- ${name} (${targetOf(sv)})${sv.description ? `: ${sv.description}` : ""}\n    ${whom}; ${state}${sv.pine === "web" ? `\n    ${searchLine(cfg, sv, isMain)}` : ""}${sv.pine === "browser" && !profile.leaf ? `\n    ${browserLine()}` : ""}`;
 					});
 					const elsewhere = Object.entries(agent.mcp).filter(([, sv]) => sv.session && sv.session !== session && sv.enabled !== false);
 					const other = elsewhere.map(([name, sv]) => `- ${name} (${targetOf(sv)}): only your conversation "${sv.session}" has it. To have it here too, call add_mcp_server with the same name and scope "agent"; your owner is asked, and then all your conversations have it.`);
