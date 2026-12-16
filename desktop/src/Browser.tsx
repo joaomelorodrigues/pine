@@ -632,9 +632,15 @@ export function BrowserView({ tab }: { tab: Tab }) {
 }
 
 /** What the app draws itself and lays over everything, the page in its panel among it: a dialog, a sheet, wherever it lies. */
-const COVERS = "[data-slot=dialog-content],[data-slot=alert-dialog-content],[data-slot=sheet-content]";
+const COVERS = "[data-slot=dialog-overlay],[data-slot=dialog-content],[data-slot=alert-dialog-overlay],[data-slot=alert-dialog-content],[data-slot=sheet-content]";
 /** What the app draws over a part of the window: a menu, a popover, a toast. Tooltips are excluded so moving from the toolbar into the page never freezes it. */
 const OVER = ["popover-content", "dropdown-menu-content", "dropdown-menu-sub-content", "context-menu-content", "context-menu-sub-content", "select-content", "combobox-content", "hover-card-content", "toast-content"].map((s) => `[data-slot=${s}]`).join(",");
+
+/** Whether an HTML fullscreen element (e.g. a `<video>` in chat) covers the window outside the browser panel. */
+function fullscreenCovering(el: HTMLElement): boolean {
+	const fs = document.fullscreenElement;
+	return Boolean(fs && !fs.contains(el));
+}
 
 /** Whether an overlay element is actually visible (not animating out or hidden). */
 function shownOverlay(o: Element): boolean {
@@ -645,6 +651,7 @@ function shownOverlay(o: Element): boolean {
 
 /** Whether something of the app's own lies over the place of the page: the page, a window of its own above the app's, would hide it. */
 function covered(el: HTMLElement, r: DOMRect): boolean {
+	if (fullscreenCovering(el)) return true;
 	// A tab dragged over the window: where it would land is drawn over the groups, the page's among them (App.tsx).
 	if (document.querySelector("[data-slot=dock][data-dropping]")) return true;
 	for (const o of document.querySelectorAll(COVERS)) if (!o.contains(el) && o.getClientRects().length && shownOverlay(o)) return true;
@@ -691,13 +698,14 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 			if (el) {
 				const r = el.getBoundingClientRect();
 				const box = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
-				const away = box.width < 1 || box.height < 1 || covered(el, r);
+				const fs = fullscreenCovering(el);
+				const away = fs || box.width < 1 || box.height < 1 || covered(el, r);
 				const now = away ? "away" : `${index} ${box.x} ${box.y} ${box.width} ${box.height}`;
 				if (now !== last) {
 					const was = last;
 					last = now;
 					if (away) {
-						if (was && was !== "away") {
+						if (!fs && was && was !== "away") {
 							const picture = await bridge!.browserPicture?.().catch(() => undefined);
 							if (over) return;
 							// Re-check after capture: a brief overlay may already have closed while the screenshot ran.

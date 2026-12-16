@@ -130,6 +130,7 @@ export class BrowserHost {
 	private port = 0;
 	private readonly shownByWindow = new Map<BrowserWindow, { view: WebContentsView; key: string }>();
 	private readonly watchedWindows = new WeakSet<BrowserWindow>();
+	private readonly htmlFullScreen = new WeakSet<BrowserWindow>();
 	/** The last place the panel had: a tab that is made while nothing is shown is laid out for it. */
 	private room: Bounds = { x: 0, y: 0, width: 560, height: 800 };
 	private n = 0;
@@ -210,12 +211,26 @@ export class BrowserHost {
 		if (this.watchedWindows.has(win)) return;
 		this.watchedWindows.add(win);
 		const sync = () => this.syncWindowFocus(win);
+		const leaveHtmlFullScreen = () => {
+			this.htmlFullScreen.delete(win);
+		};
 		win.on("focus", sync);
 		win.on("blur", sync);
 		win.on("show", sync);
 		win.on("hide", sync);
 		win.on("minimize", sync);
 		win.on("restore", sync);
+		// HTML fullscreen (e.g. a `<video>` in chat) lives in the main webContents, underneath child WebContentsViews.
+		win.on("enter-html-full-screen", () => {
+			this.htmlFullScreen.add(win);
+			this.detach(win);
+		});
+		win.on("leave-html-full-screen", leaveHtmlFullScreen);
+		win.on("leave-full-screen", leaveHtmlFullScreen);
+		win.webContents.on("did-start-navigation", (details) => {
+			if (details.isMainFrame && !details.isSameDocument) leaveHtmlFullScreen();
+		});
+		win.once("closed", leaveHtmlFullScreen);
 	}
 
 	private detachView(win: BrowserWindow, view: WebContentsView): void {
@@ -241,7 +256,7 @@ export class BrowserHost {
 	 * is the order the tabs were made in). Nothing: the panel is closed, covered or shows something else.
 	 */
 	show(win: BrowserWindow | undefined, key: string | undefined, index: number, bounds: Bounds | undefined): boolean {
-		const tab = key !== undefined && bounds ? this.rooms.get(key)?.tabs[index] : undefined;
+		const tab = key !== undefined && bounds && win && !this.htmlFullScreen.has(win) ? this.rooms.get(key)?.tabs[index] : undefined;
 		const current = win ? this.shownByWindow.get(win) : undefined;
 		if (current && (current.view !== tab?.view || !win || win.isDestroyed())) {
 			this.detachView(win!, current.view);
