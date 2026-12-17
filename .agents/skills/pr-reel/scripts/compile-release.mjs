@@ -244,7 +244,7 @@ export function buildXfadeFilterGraph(
 
 	const normFilters = segments.map(
 		(_, i) =>
-			`[${i}:v]fps=${fps},scale=${width}:${height}:force_original_aspect_ratio=decrease,` +
+			`[${i}:v]fps=${fps},scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos,` +
 			`pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=${padColor},` +
 			`setsar=1,format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[v${i}]`,
 	);
@@ -759,6 +759,7 @@ export async function compileReleaseVideo({
 		if (ffmetaPath) {
 			ffmpegArgs.push("-f", "ffmetadata", "-i", ffmetaPath);
 		}
+		const isHighRes = target.width >= 2560 || target.height >= 2560;
 		ffmpegArgs.push(
 			"-filter_complex",
 			filterComplex,
@@ -768,7 +769,7 @@ export async function compileReleaseVideo({
 			"-c:v",
 			"libx264",
 			"-preset",
-			"medium",
+			isHighRes ? "fast" : "medium",
 			"-crf",
 			"18",
 			"-pix_fmt",
@@ -780,7 +781,10 @@ export async function compileReleaseVideo({
 		);
 
 		try {
-			execFileSync("ffmpeg", ffmpegArgs, { stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
+			execFileSync("ffmpeg", ffmpegArgs, {
+				stdio: ["ignore", "pipe", "pipe"],
+				timeout: isHighRes ? 1_200_000 : 300_000,
+			});
 			fs.renameSync(partial, outResolved);
 		} catch (err) {
 			fs.rmSync(partial, { force: true });
