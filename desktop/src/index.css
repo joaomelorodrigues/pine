@@ -1046,6 +1046,7 @@ html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky
 	--action-press: var(--control-press);
 }
 :is(.group\/toggle, .group\/button)[aria-pressed="true"] > svg,
+:is(.group\/toggle, .group\/button)[aria-pressed="true"] > [data-slot="inline-sound-bars"],
 .group\/tabs-list [role="tab"][aria-selected="true"] > svg:first-child,
 .group\/tabs-list [role="tab"][aria-selected="true"] > [data-slot="tab-icon"] > svg,
 .group\/menu-button[aria-current="page"] > svg {

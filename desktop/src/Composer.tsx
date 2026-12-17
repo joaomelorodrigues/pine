@@ -43,11 +43,13 @@ import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
 
 const PTT_HOLD_MS = 300;
+const REAL_MIC_BAR_PLATFORMS = new Set(["darwin", "android", "ios"]);
+const ZERO_MIC_BARS: readonly number[] = Object.freeze([0, 0, 0, 0, 0]);
 
 /** Live 5-bar meter inside the Mic button, subscribed directly to the dictation bar store so Composer never re-renders at 10 Hz. */
 function DictationMicBars({ active, stopOnHover }: { active: boolean; stopOnHover: boolean }) {
 	const raw = useSyncExternalStore(subscribeDictationBars, getDictationBars);
-	const bars = raw ? downsampleBars(raw, 5) : null;
+	const bars = raw ? downsampleBars(raw, 5) : REAL_MIC_BAR_PLATFORMS.has(store.platform) ? ZERO_MIC_BARS : null;
 	return <InlineSoundBars bars={bars} idle={!active} stopOnHover={stopOnHover} />;
 }
 
@@ -1639,7 +1641,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 										render={
 											<InputGroupButton
 												size="icon-sm"
-												className={cn("@max-sm/bar:size-7 touch-none select-none", voice !== "off" && "group/audio text-primary")}
+												className={cn("@max-sm/bar:size-7 touch-none select-none", voice !== "off" && "group/audio")}
 												variant={voice !== "off" ? "secondary" : "ghost"}
 												aria-pressed={voice !== "off"}
 												data-action="dictate"

@@ -48,6 +48,7 @@ export interface ReadAloudMeterSnapshot {
 }
 
 const READ_ALOUD_PLATFORMS = ["darwin", "win32", "linux", "android", "ios"];
+const REAL_BAR_PLATFORMS = new Set(["darwin", "android"]);
 const LOCAL_SEND_TTL_MS = 15_000;
 const ZERO_BARS: readonly number[] = Object.freeze([0, 0, 0, 0, 0]);
 
@@ -395,6 +396,7 @@ class ReadAloudController {
 			if (this.speakingSource !== "continuous") {
 				this.speakingSource = "continuous";
 				this.speakingBubbleId = undefined;
+				this.resetMeter();
 				this.syncSession();
 				this.emit();
 			}
@@ -427,7 +429,7 @@ class ReadAloudController {
 		if (this.speakingSource === "none") return;
 		if (ev.type === "start") {
 			if (ev.id && !this.spokenIds.has(ev.id)) return;
-			this.liveBars = this.hasLiveBars ? ZERO_BARS : null;
+			this.liveBars = this.hasLiveBars || REAL_BAR_PLATFORMS.has(store.platform) ? ZERO_BARS : null;
 			this.speechPulseAt = Date.now();
 			this.speechPulseSeq++;
 			this.emitMeter();
@@ -465,8 +467,7 @@ class ReadAloudController {
 	private finishPlayback(): void {
 		this.speakingSource = "none";
 		this.speakingBubbleId = undefined;
-		this.liveBars = null;
-		this.emitMeter();
+		this.resetMeter();
 		this.syncSession();
 		this.maybeDetachListeners();
 		this.emit();
@@ -488,7 +489,9 @@ class ReadAloudController {
 	}
 
 	private resetMeter(): void {
-		this.liveBars = null;
+		// Platforms with native PCM metering (macOS, Android) stay flat until real audio frames arrive
+		// so the inline bars never show a synthetic sine animation.
+		this.liveBars = REAL_BAR_PLATFORMS.has(store.platform) ? ZERO_BARS : null;
 		this.speechPulseAt = 0;
 		this.speechPulseSeq = 0;
 		this.emitMeter();

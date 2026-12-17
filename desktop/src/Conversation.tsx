@@ -588,7 +588,7 @@ function SpeakMessageButton({ tab, bubbleId, text }: { tab: Tab; bubbleId: strin
 						ref={button}
 						variant={speaking ? "secondary" : "ghost"}
 						size="icon-xs"
-						className={cn(speaking && "group/audio text-primary")}
+						className={cn(speaking && "group/audio")}
 						data-action="speak"
 						data-audio={speaking ? "playing" : undefined}
 						aria-pressed={speaking}
@@ -622,7 +622,7 @@ function ReadAloudHeaderButton({ tab }: { tab: Tab }) {
 					<Button
 						variant={on ? "secondary" : "ghost"}
 						size="icon-xs"
-						className={cn(on && "text-primary", speaking && "group/audio")}
+						className={cn(speaking && "group/audio")}
 						data-action="read-aloud"
 						data-state={speaking ? "speaking" : on ? "armed" : "off"}
 						aria-pressed={on}

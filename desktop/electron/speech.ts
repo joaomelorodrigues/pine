@@ -1,7 +1,14 @@
 // On-device text-to-speech for the desktop app: one queued utterance at a time, using the OS's
 // built-in speech synthesiser (macOS `say`, Windows `System.Speech`, Linux `spd-say`/`espeak-ng`)
 // so nothing leaves the computer and `start`/`done` events fire deterministically.
+// On macOS, utterances are rendered to a short-lived temp WAV and played with `afplay` while
+// real 24-band FFT spectrum rows (`src/tui/levels.ts`) stream alongside playback (with the next
+// queued sentence pre-synthesised in parallel to keep inter-sentence gaps near zero).
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { heights, type Levels, levelsOf } from "../../src/tui/levels.ts";
 
 export type SpeechEvent =
 	| { type: "start"; id?: string }
@@ -116,16 +123,64 @@ export function resolveSpeechCommand(text: string, language?: string, platform =
 	throw new Error(NOT_HERE);
 }
 
+interface PreparedMacAudio {
+	wav: string;
+	levels?: Levels;
+}
+
+interface PendingSynth {
+	item: QueuedUtterance;
+	child?: ChildProcess;
+	wav: string;
+	promise: Promise<PreparedMacAudio>;
+}
+
+const ZERO_BARS_24 = Array.from({ length: 24 }, () => 0);
+
+function unlinkQuiet(file: string): void {
+	try {
+		fs.rmSync(file, { force: true });
+	} catch {
+		// Temp file already cleaned up.
+	}
+}
+
+function killChild(child: ChildProcess): void {
+	try {
+		child.kill("SIGTERM");
+	} catch {
+		// Process already exited.
+	}
+	const killer = setTimeout(() => {
+		try {
+			child.kill("SIGKILL");
+		} catch {
+			// Already gone.
+		}
+	}, 500);
+	killer.unref();
+	child.once("exit", () => clearTimeout(killer));
+}
+
 export class DesktopSpeaker {
 	private queue: QueuedUtterance[] = [];
-	private active?: { id?: string; child: ChildProcess; killTimer?: ReturnType<typeof setTimeout> };
+	private active?: {
+		id?: string;
+		child?: ChildProcess;
+		barTimer?: ReturnType<typeof setInterval>;
+		wav?: string;
+	};
+	private prefetched?: PendingSynth;
 	private generation = 0;
+	private wavSeq = 0;
 	private readonly onEvent: (event: SpeechEvent) => void;
 	private readonly resolveCmd: (text: string, language?: string) => SpeechCommand;
+	private readonly meteredMac: boolean;
 
 	constructor(onEvent: (event: SpeechEvent) => void, resolveCmd: (text: string, language?: string) => SpeechCommand = resolveSpeechCommand) {
 		this.onEvent = onEvent;
 		this.resolveCmd = resolveCmd;
+		this.meteredMac = resolveCmd === resolveSpeechCommand && process.platform === "darwin" && !process.env.PINE_DESKTOP_SPEECH;
 	}
 
 	speak(rawText: string, options?: SpeakOptions): void {
@@ -136,36 +191,97 @@ export class DesktopSpeaker {
 		if (options?.flush) this.stop();
 		this.queue.push({ id, text, language });
 		if (!this.active) this.pump();
+		else if (this.meteredMac) this.maybePrefetchNext();
 	}
 
 	stop(): void {
 		this.generation++;
 		this.queue.length = 0;
+		this.cancelPrefetch();
 		const current = this.active;
 		if (!current) return;
 		this.active = undefined;
-		if (current.killTimer) clearTimeout(current.killTimer);
-		try {
-			current.child.kill("SIGTERM");
-		} catch {
-			// Process already exited.
-		}
-		const killer = setTimeout(() => {
-			try {
-				current.child.kill("SIGKILL");
-			} catch {
-				// Already gone.
-			}
-		}, 500);
-		killer.unref();
-		current.child.once("exit", () => clearTimeout(killer));
+		if (current.barTimer) clearInterval(current.barTimer);
+		if (current.child) killChild(current.child);
+		if (current.wav) unlinkQuiet(current.wav);
 		this.onEvent({ type: "done", ...(current.id ? { id: current.id } : {}) });
+	}
+
+	private cancelPrefetch(): void {
+		const p = this.prefetched;
+		if (!p) return;
+		this.prefetched = undefined;
+		if (p.child) killChild(p.child);
+		unlinkQuiet(p.wav);
+	}
+
+	private startMacSynth(item: QueuedUtterance, gen: number): PendingSynth {
+		const wav = path.join(os.tmpdir(), `pine-speech-${process.pid}-${++this.wavSeq}.wav`);
+		const voice = pickMacVoice(item.language, macVoices());
+		const args = [...(voice ? ["-v", voice] : []), "-o", wav, "--file-format=WAVE", "--data-format=LEI16@22050", "-f", "-"];
+		const pending: PendingSynth = { item, wav, promise: Promise.resolve({ wav }) };
+		pending.promise = new Promise<PreparedMacAudio>((resolve, reject) => {
+			const child = spawn("/usr/bin/say", args, { stdio: ["pipe", "ignore", "pipe"] });
+			pending.child = child;
+			let stderr = "";
+			child.stderr?.on("data", (chunk: Buffer) => {
+				if (stderr.length < 512) stderr += chunk.toString("utf8");
+			});
+			child.stdin?.end(item.text, "utf8");
+			child.once("error", (err) => {
+				pending.child = undefined;
+				unlinkQuiet(wav);
+				reject(err);
+			});
+			child.once("exit", (code, signal) => {
+				pending.child = undefined;
+				if (this.generation !== gen || signal === "SIGTERM" || signal === "SIGKILL") {
+					unlinkQuiet(wav);
+					reject(new Error("cancelled"));
+					return;
+				}
+				if (code && code !== 0) {
+					unlinkQuiet(wav);
+					reject(new Error(stderr.trim() || `Speech synthesiser exited with code ${code}.`));
+					return;
+				}
+				void levelsOf(fs.createReadStream(wav))
+					.then((lv) => {
+						if (this.generation !== gen) {
+							unlinkQuiet(wav);
+							reject(new Error("cancelled"));
+							return;
+						}
+						resolve({ wav, levels: lv });
+					})
+					.catch(() => {
+						if (this.generation !== gen) {
+							unlinkQuiet(wav);
+							reject(new Error("cancelled"));
+							return;
+						}
+						resolve({ wav });
+					});
+			});
+		});
+		// Prevent unhandled rejection when cancelled via stop().
+		pending.promise.catch(() => {});
+		return pending;
+	}
+
+	private maybePrefetchNext(): void {
+		if (this.prefetched || !this.queue.length) return;
+		this.prefetched = this.startMacSynth(this.queue[0], this.generation);
 	}
 
 	private pump(): void {
 		if (this.active) return;
 		const next = this.queue.shift();
 		if (!next) return;
+		if (this.meteredMac) {
+			void this.pumpMac(next);
+			return;
+		}
 		const mine = this.generation;
 		let cmd: SpeechCommand;
 		try {
@@ -187,7 +303,6 @@ export class DesktopSpeaker {
 
 		const finish = (error?: string) => {
 			if (this.generation !== mine || this.active?.child !== child) return;
-			if (this.active.killTimer) clearTimeout(this.active.killTimer);
 			this.active = undefined;
 			this.onEvent({ type: "done", ...(next.id ? { id: next.id } : {}), ...(error ? { error } : {}) });
 			this.pump();
@@ -197,6 +312,77 @@ export class DesktopSpeaker {
 		child.once("exit", (code, signal) => {
 			if (signal === "SIGTERM" || signal === "SIGKILL") finish();
 			else if (code && code !== 0) finish(stderr.trim() || `Speech synthesiser exited with code ${code}.`);
+			else finish();
+		});
+	}
+
+	private async pumpMac(next: QueuedUtterance): Promise<void> {
+		const mine = this.generation;
+		let synth: PendingSynth;
+		if (this.prefetched && this.prefetched.item === next) {
+			synth = this.prefetched;
+			this.prefetched = undefined;
+		} else {
+			this.cancelPrefetch();
+			synth = this.startMacSynth(next, mine);
+		}
+		const slot: { id?: string; child?: ChildProcess; barTimer?: ReturnType<typeof setInterval>; wav?: string } = {
+			id: next.id,
+			child: synth.child,
+			wav: synth.wav,
+		};
+		this.active = slot;
+		// Begin pre-synthesising the following sentence right away while this one prepares/plays.
+		this.maybePrefetchNext();
+
+		let prepared: PreparedMacAudio;
+		try {
+			prepared = await synth.promise;
+		} catch (e) {
+			if (this.generation !== mine || this.active !== slot) return;
+			this.active = undefined;
+			const msg = e instanceof Error ? e.message : String(e);
+			this.onEvent({ type: "done", ...(next.id ? { id: next.id } : {}), ...(msg && msg !== "cancelled" ? { error: msg } : {}) });
+			this.pump();
+			return;
+		}
+		if (this.generation !== mine || this.active !== slot) {
+			unlinkQuiet(prepared.wav);
+			return;
+		}
+
+		const player = spawn("/usr/bin/afplay", [prepared.wav], { stdio: ["ignore", "ignore", "pipe"] });
+		slot.child = player;
+		let stderr = "";
+		player.stderr?.on("data", (chunk: Buffer) => {
+			if (stderr.length < 512) stderr += chunk.toString("utf8");
+		});
+		const startedAt = Date.now();
+		this.onEvent({ type: "start", ...(next.id ? { id: next.id } : {}) });
+		if (prepared.levels) {
+			const lv = prepared.levels;
+			this.onEvent({ type: "bars", ...(next.id ? { id: next.id } : {}), bars: heights(lv, 0) });
+			slot.barTimer = setInterval(() => {
+				if (this.generation !== mine || this.active !== slot) return;
+				this.onEvent({ type: "bars", ...(next.id ? { id: next.id } : {}), bars: heights(lv, (Date.now() - startedAt) / 1000) });
+			}, 60);
+		} else {
+			this.onEvent({ type: "bars", ...(next.id ? { id: next.id } : {}), bars: ZERO_BARS_24 });
+		}
+
+		const finish = (error?: string) => {
+			if (this.generation !== mine || this.active !== slot) return;
+			if (slot.barTimer) clearInterval(slot.barTimer);
+			this.active = undefined;
+			unlinkQuiet(prepared.wav);
+			this.onEvent({ type: "done", ...(next.id ? { id: next.id } : {}), ...(error ? { error } : {}) });
+			this.pump();
+		};
+
+		player.once("error", (err) => finish(err.message));
+		player.once("exit", (code, signal) => {
+			if (signal === "SIGTERM" || signal === "SIGKILL") finish();
+			else if (code && code !== 0) finish(stderr.trim() || `Audio player exited with code ${code}.`);
 			else finish();
 		});
 	}
