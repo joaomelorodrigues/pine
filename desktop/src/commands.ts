@@ -91,8 +91,8 @@ export const COMMANDS: Command[] = [
 	{
 		name: "design",
 		title: "Design",
-		about: "Visual HTML design canvas, in the code panel (`file`, `folder`, `~/path`, `off`)",
-		hint: "[workspace|off]",
+		about: "Visual HTML design canvas, in the code panel (`file`, `folder`, `~/path`, `fullscreen`, `off`)",
+		hint: "[workspace|fullscreen|off]",
 		keys: "⇧⌘U",
 		chat: true,
 		run: async (args, tab) => {
@@ -101,6 +101,14 @@ export const COMMANDS: Command[] = [
 			const raw = args.trim().replace(/^["']|["']$/g, "");
 			if (!raw) return store.command("design");
 			const lower = raw.toLowerCase();
+			if (lower === "fullscreen" || lower === "fs") {
+				if (store.shown("code") && store.codeView === "design" && store.designFullscreen) {
+					store.setDesignFullscreen(false);
+				} else {
+					store.setDesignFullscreen(true);
+				}
+				return;
+			}
 			if (lower === "off") {
 				if (store.shown("code") && store.codeView === "design") store.close("code");
 				void store.updateDesign(t, { open: false });
@@ -109,6 +117,13 @@ export const COMMANDS: Command[] = [
 			const cleaned = raw.replace(/^@/, "");
 			await store.openDesign(t, cleaned);
 		},
+	},
+	{
+		name: "design-fullscreen",
+		title: "Toggle Design fullscreen",
+		about: "Expand or restore the Design canvas to fill the window",
+		chat: true,
+		run: () => store.toggleDesignFullscreen(),
 	},
 	{ name: "view", title: "View", about: "All of pine at a glance in a panel on the right, drawn by the view in pine's views folder", keys: "⇧⌘O", run: menu("view") },
 	{ name: "goal", title: "Goal", about: "Keep the agent working until a goal is met", hint: "[objective|pause|resume|clear]", chat: true, run: (args, tab) => (chat(tab) ? (args.trim() ? store.setGoal(tab!, args) : store.askGoal(tab!)) : undefined) },

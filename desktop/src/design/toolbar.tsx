@@ -8,7 +8,9 @@ import {
 	FolderOpenIcon,
 	ImageIcon,
 	Maximize2Icon,
+	MaximizeIcon,
 	MessageSquarePlusIcon,
+	MinimizeIcon,
 	MousePointer2Icon,
 	PanelBottomIcon,
 	PanelRightIcon,
@@ -37,6 +39,7 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
@@ -53,6 +56,7 @@ export interface DesignToolbarProps {
 	mode: ToolMode;
 	inspectorOpen: boolean;
 	inspectorWide: boolean;
+	fullscreen: boolean;
 	canUndo: boolean;
 	canRedo: boolean;
 	saving: boolean;
@@ -78,6 +82,7 @@ export interface DesignToolbarProps {
 	onExportFile: (file: string, format: "pdf" | "png", scale?: number) => void;
 	onExportHtml: (file: string) => void;
 	onToggleInspector: () => void;
+	onToggleFullscreen: () => void;
 }
 
 const FRAME_PRESETS: ReadonlyArray<{ preset: DesignPreset; addLabel: string; newLabel: string }> = [
@@ -94,6 +99,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 	mode,
 	inspectorOpen,
 	inspectorWide,
+	fullscreen,
 	canUndo,
 	canRedo,
 	saving,
@@ -119,12 +125,52 @@ export const DesignToolbar = memo(function DesignToolbar({
 	onExportFile,
 	onExportHtml,
 	onToggleInspector,
+	onToggleFullscreen,
 }: DesignToolbarProps) {
 	// Isolated locally so opening or typing in the workspace search never re-renders the canvas or inspector.
 	const [pickerOpen, setPickerOpen] = useState(false);
+	const isMac = typeof document !== "undefined" && document.documentElement.dataset.platform === "darwin";
+
+	const fullscreenButton = (
+		<HoverTooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						variant={fullscreen ? "secondary" : "ghost"}
+						size="icon-xs"
+						data-action="design-fullscreen"
+						aria-pressed={fullscreen}
+						aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
+						onClick={onToggleFullscreen}
+					/>
+				}
+			>
+				{fullscreen ? <MinimizeIcon /> : <MaximizeIcon />}
+			</TooltipTrigger>
+			<TooltipContent>
+				{fullscreen ? (
+					<>
+						Exit fullscreen
+						<Kbd>Esc</Kbd>
+					</>
+				) : (
+					"Fullscreen"
+				)}
+			</TooltipContent>
+		</HoverTooltip>
+	);
 
 	return (
-		<div data-slot="design-toolbar" className="flex flex-none flex-wrap items-center gap-1.5 border-b border-line-soft bg-background px-2.5 py-1.5 @2xl:flex-nowrap">
+		<div
+			data-slot="design-toolbar"
+			className={cn(
+				"flex flex-none flex-wrap items-center gap-1.5 border-b border-line-soft bg-background px-2.5 py-1.5 @2xl:flex-nowrap",
+				fullscreen && [
+					"min-h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag] [&_button]:[-webkit-app-region:no-drag] [&_[role=tab]]:[-webkit-app-region:no-drag]",
+					isMac ? "pl-[max(0.625rem,var(--spacing-window-buttons))]" : "pr-[max(0.625rem,var(--spacing-window-controls))]",
+				],
+			)}
+		>
 			{/* Searchable Workspace Switcher */}
 			<Popover
 				open={pickerOpen}
@@ -421,9 +467,15 @@ export const DesignToolbar = memo(function DesignToolbar({
 						</TooltipTrigger>
 						<TooltipContent>{inspectorOpen ? "Hide Inspector" : "Show Inspector"}</TooltipContent>
 					</HoverTooltip> : null}
+					{fullscreenButton}
 					</div>
 				</>
-			) : null}
+			) : (
+				<>
+					<span className="min-w-0 flex-1" />
+					{fullscreenButton}
+				</>
+			)}
 		</div>
 	);
 });

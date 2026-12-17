@@ -1716,7 +1716,7 @@ function DockArea({ column }: { column: boolean }) {
 				// Below ROOM each panel supplies its own sheet. A squeezed wide window still has
 				// docked panels, so keep their tabs and Close controls together in one sheet.
 				!pane ? null : s.sheets ? <Body item={PANE[pane]} /> : (
-					<SideSheet slot="pane-sheet" sheet title={tabLabel(PANE[pane])} onClose={() => s.close(pane)} bar={<TabRow items={panes.map((which) => PANE[which])} front={PANE[pane]} />}>
+					<SideSheet slot="pane-sheet" sheet title={tabLabel(PANE[pane])} onClose={() => (pane === "code" && s.designFullscreen ? s.setDesignFullscreen(false) : s.close(pane))} bar={<TabRow items={panes.map((which) => PANE[which])} front={PANE[pane]} />}>
 						<Body item={PANE[pane]} />
 					</SideSheet>
 				)

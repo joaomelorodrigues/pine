@@ -273,6 +273,14 @@ html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky
 	--muted: var(--sunk);
 }
 
+/* Keep fullscreen Design opaque over the sidebar and conversation behind it when --background is thinned. */
+html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
+	--background: var(--bg);
+	--card: var(--surface);
+	--secondary: var(--raised);
+	--muted: var(--sunk);
+}
+
 @layer base {
 	* {
 		@apply border-border outline-ring/50;

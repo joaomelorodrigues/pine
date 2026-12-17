@@ -244,6 +244,9 @@ const ImageFrameStage = memo(function ImageFrameStage({
 
 export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const { agent, design, focusSeq, agentTick, codeTick } = useTabDesignState(tab);
+	const fullscreen = useSyncExternalStore(store.subscribe, () => store.designFullscreen);
+	const fullscreenRef = useRef(fullscreen);
+	fullscreenRef.current = fullscreen;
 	const diskTick = useSyncExternalStore(DISK.subscribe, DISK.version);
 
 	const activeSlug = design.workspace;
@@ -337,6 +340,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const [deletingWorkspace, setDeletingWorkspace] = useState(false);
 	const [deletingFrame, setDeletingFrame] = useState<string | undefined>(undefined);
 	const [pendingPin, setPendingPin] = useState<PendingPin | undefined>(undefined);
+	const pendingPinRef = useRef<PendingPin | undefined>(undefined);
+	pendingPinRef.current = pendingPin;
 	const [extScriptsByFile, setExtScriptsByFile] = useState<Record<string, string[]>>({});
 	const [dismissedExtBanner, setDismissedExtBanner] = useState(false);
 
@@ -1520,6 +1525,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			const tag = t.tagName.toLowerCase();
 			return tag === "input" || tag === "textarea" || tag === "select" || t.isContentEditable;
 		};
+		const OPEN_OVERLAY =
+			"[data-slot=popover-content]:not([data-closed]), [data-slot=dropdown-menu-content]:not([data-closed]), [data-slot=dialog-content]:not([data-closed]), [data-slot=alert-dialog-content]:not([data-closed]), [data-slot=select-content]:not([data-closed]), [data-slot=context-menu-content]:not([data-closed])";
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (inlineEditingRef.current || isEditable(e.target)) return;
 			if (e.code === "Space" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -1528,11 +1535,30 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				return;
 			}
 			const insideDesign = canvasRef.current && (e.target === canvasRef.current || canvasRef.current.contains(e.target as Node));
-			if (!insideDesign) return;
 			const sel = selectionRef.current;
-			if (e.key === "Escape" && sel) {
-				clearSelection();
-			} else if ((e.key === "Backspace" || e.key === "Delete") && sel?.nodeId && sel.nodeId !== IMAGE_NODE_ID && !sel.nodeId.startsWith("dyn")) {
+			if (e.key === "Escape" && !e.defaultPrevented) {
+				if (document.querySelector(OPEN_OVERLAY)) return;
+				if (pendingPinRef.current) {
+					e.preventDefault();
+					e.stopPropagation();
+					setPendingPin(undefined);
+					return;
+				}
+				if (sel && (insideDesign || fullscreenRef.current)) {
+					e.preventDefault();
+					e.stopPropagation();
+					clearSelection();
+					return;
+				}
+				if (fullscreenRef.current) {
+					e.preventDefault();
+					e.stopPropagation();
+					store.setDesignFullscreen(false);
+					return;
+				}
+			}
+			if (!insideDesign) return;
+			if ((e.key === "Backspace" || e.key === "Delete") && sel?.nodeId && sel.nodeId !== IMAGE_NODE_ID && !sel.nodeId.startsWith("dyn")) {
 				e.preventDefault();
 				applyPatch(sel.file, { op: "delete", nodeId: sel.nodeId });
 			} else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d" && sel?.nodeId && sel.nodeId !== IMAGE_NODE_ID && !sel.nodeId.startsWith("dyn")) {
@@ -1552,11 +1578,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				syncShieldState();
 			}
 		};
-		window.addEventListener("keydown", onKeyDown);
+		window.addEventListener("keydown", onKeyDown, true);
 		window.addEventListener("keyup", onKeyUp);
 		window.addEventListener("blur", onBlur);
 		return () => {
-			window.removeEventListener("keydown", onKeyDown);
+			window.removeEventListener("keydown", onKeyDown, true);
 			window.removeEventListener("keyup", onKeyUp);
 			window.removeEventListener("blur", onBlur);
 		};
@@ -2424,6 +2450,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		setInspectorTab("notes");
 	}, []);
 	const onToggleInspector = useCallback(() => setInspectorOpen((o) => !o), []);
+	const onToggleFullscreen = useCallback(() => store.toggleDesignFullscreen(), []);
 	const onDeleteWorkspaceClick = useCallback(() => setDeletingWorkspace(true), []);
 	const onCancelPendingPin = useCallback(() => setPendingPin(undefined), []);
 	const onFocusPin = useCallback((file: string, nodeId?: string) => store.focusDesignTarget(tab, { workspace: tab.design.workspace, file, nodeId }), [tab]);
@@ -2446,7 +2473,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		<div
 			ref={setPanelEl}
 			data-slot="design-panel"
-			className="@container relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+			data-fullscreen={fullscreen || undefined}
+			className={cn(
+				"@container flex min-h-0 flex-1 flex-col overflow-hidden bg-background",
+				fullscreen ? "fixed inset-0 z-50" : "relative",
+			)}
 			onDragOver={(e) => {
 				if (e.dataTransfer.types.includes("Files")) {
 					e.preventDefault();
@@ -2497,6 +2528,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				mode={mode}
 				inspectorOpen={inspectorOpen}
 				inspectorWide={inspectorWide}
+				fullscreen={fullscreen}
 				canUndo={Boolean(activeHistory?.past.length)}
 				canRedo={Boolean(activeHistory?.future.length)}
 				saving={saving}
@@ -2522,6 +2554,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				onExportFile={exportFrameFile}
 				onExportHtml={exportFrameHtml}
 				onToggleInspector={onToggleInspector}
+				onToggleFullscreen={onToggleFullscreen}
 			/>
 
 			{/* Main Area: Multi-Frame Canvas + Resizable Inspector (right when wide, below when narrow) */}

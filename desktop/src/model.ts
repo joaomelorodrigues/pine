@@ -1118,6 +1118,8 @@ export class Store extends Model {
 	sidebar = localStorage.getItem("pine.sidebar") !== "hidden";
 	/** Which part of the side panel is in front (its files, the browser, the terminal...). */
 	codeView: CodeView = "files";
+	/** Whether the Design canvas fills the entire window (ephemeral, never persisted). */
+	designFullscreen = false;
 	/** Last selected Changes range, restored when returning to Changes; defaults to Since base (Uncommitted outside a worktree). */
 	lastChangesRange: ChangesRange = "base";
 	/** Open file path in the Files view per conversation key ("agent:session") or "home" for the Files tab. */
@@ -5666,6 +5668,7 @@ export class Store extends Model {
 
 	activate(tab: Tab | undefined, options?: { reveal?: boolean; skipLiveFetch?: boolean }): void {
 		if (!tab) return;
+		if (tab !== this.active) this.designFullscreen = false;
 		this.active = tab;
 		const seen = this.recentTabs.indexOf(tab);
 		if (seen >= 0) this.recentTabs.splice(seen, 1);
@@ -6223,6 +6226,7 @@ export class Store extends Model {
 
 	/** Sets the active view of the side panel and persists it with the window layout. */
 	setCodeView(view: CodeView): void {
+		if (view !== "design" && this.designFullscreen) this.designFullscreen = false;
 		const changedRange = isChangesRange(view) && this.lastChangesRange !== view;
 		if (isChangesRange(view)) this.lastChangesRange = view;
 		if (this.codeView === view && !changedRange) return;
@@ -6231,6 +6235,26 @@ export class Store extends Model {
 		if (view === "design" && this.shown("code") && this.codeTab && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
 		this.saveTabs();
 		this.touch();
+	}
+
+	/** Expands or restores the Design canvas to fill the entire window without remounting its frames. */
+	setDesignFullscreen(open: boolean): void {
+		if (open) {
+			if (!this.codeTab || this.codeTab.kind !== "chat") return;
+			const changed = !this.designFullscreen;
+			this.designFullscreen = true;
+			if (this.codeView !== "design") this.setCodeView("design");
+			if (!this.shown("code")) this.open("code");
+			else if (changed) this.touch();
+			return;
+		}
+		if (!this.designFullscreen) return;
+		this.designFullscreen = false;
+		this.touch();
+	}
+
+	toggleDesignFullscreen(): void {
+		this.setDesignFullscreen(!this.designFullscreen);
 	}
 
 	/** Open file path in the Files view for a conversation key ("agent:session") or "home" for the Files tab. */
@@ -7816,6 +7840,7 @@ export class Store extends Model {
 
 	private shut(tabs: Tab[], front?: Tab, options?: { detach?: boolean }): void {
 		if (!tabs.length) return;
+		if (this.designFullscreen && this.codeTab && tabs.includes(this.codeTab)) this.designFullscreen = false;
 		const detach = options?.detach === true;
 		const { holder, wasActive } = this.removeFromDock(tabs);
 		if (tabs.some((t) => t.kind === "settings")) {
@@ -10610,6 +10635,7 @@ export class Store extends Model {
 	// ---- unified Attention notifications & drawer -------------------------------------------------
 
 	openAttention(focus?: string): void {
+		this.designFullscreen = false;
 		this.attentionOpen = true;
 		if (focus !== undefined) {
 			this.attentionFocus = focus;
@@ -11019,6 +11045,7 @@ export class Store extends Model {
 	}
 
 	close(which: Beside): void {
+		if (which === "code") this.designFullscreen = false;
 		if (which === "code" && this.codeTab) {
 			this.pendingCodeViews.delete(this.codeTab.key);
 			if (this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: false });

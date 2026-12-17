@@ -1037,7 +1037,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 			slot="code-panel"
 			title="Code panel"
 			sheet={sheet}
-			onClose={() => store.close("code")}
+			onClose={() => (store.designFullscreen ? store.setDesignFullscreen(false) : store.close("code"))}
 			bar={
 				<>
 					{/* What is always there first, in the order it is used: the folder (Changes, Files), the owner's Terminal,

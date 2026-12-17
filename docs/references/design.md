@@ -27,8 +27,11 @@ Each agent stores workspaces under `~/.pine/agents/<agent-id>/designs/<workspace
 ## Opening, creating, and importing
 
 - **Open Design**: click **Design** in the Code panel (`⌥⌘B` / `Ctrl+Alt+B`), press `⇧⌘U`
-  (`Ctrl+Shift+U`), or run `/design` (`/design <workspace>`, `/design off`). Links in chat always
-  open in the browser, never in Design.
+  (`Ctrl+Shift+U`), or run `/design` (`/design <workspace>`, `/design fullscreen`, `/design off`).
+  Click the trailing **Fullscreen** toggle in the Design toolbar (or run **Toggle Design fullscreen**
+  from the Command Palette) to expand Design to fill the window without reloading artboards; press
+  `Esc` (once no popup, pending pin, or selection is active) or click **Exit fullscreen** to return.
+  Links in chat always open in the browser, never in Design.
 - **Workspace picker & actions**: searchable top-left dropdown lists all workspaces in
   `agents/<agent-id>/designs/`. The `⋯` menu renames, refreshes, fits all frames, or deletes the
   workspace.

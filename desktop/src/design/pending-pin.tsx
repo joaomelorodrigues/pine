@@ -42,6 +42,8 @@ export const PendingPinPopover = memo(function PendingPinPopover({
 						e.preventDefault();
 						if (trimmed) onSave(trimmed, true);
 					} else if (e.key === "Escape") {
+						e.preventDefault();
+						e.stopPropagation();
 						onCancel();
 					}
 				}}
