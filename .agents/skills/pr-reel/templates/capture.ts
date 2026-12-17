@@ -23,7 +23,7 @@ const UI_MODE = flag("ui", "preview") === "electron" ? "electron" : "preview";
 const WIDTH = Number(flag("width", "1280"));
 const HEIGHT = Number(flag("height", "820"));
 const SCALE = Number(flag("scale", "2"));
-const FPS = Number(flag("fps", "30"));
+const FPS = Number(flag("fps", "60"));
 const HEADED = args.includes("--headed") || process.env.PINE_REEL_HEADED === "1";
 
 const { onLines } = await import(pathToFileURL(path.join(REPO, "mcp", "lib.ts")).href);
