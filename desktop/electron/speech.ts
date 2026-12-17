@@ -169,6 +169,7 @@ export class DesktopSpeaker {
 		child?: ChildProcess;
 		barTimer?: ReturnType<typeof setInterval>;
 		wav?: string;
+		playing?: boolean;
 	};
 	private prefetched?: PendingSynth;
 	private generation = 0;
@@ -188,7 +189,34 @@ export class DesktopSpeaker {
 		if (!text) return;
 		const id = cleanSpeechText(options?.id).slice(0, 128) || undefined;
 		const language = cleanSpeechLanguage(options?.language);
-		if (options?.flush) this.stop();
+		if (options?.flush) {
+			if (this.meteredMac && this.active?.playing) {
+				// Seamless replacement: keep current audio playing while the next utterance synthesizes,
+				// then hand off directly to afplay with zero silent gap once the new WAV is ready.
+				const oldSlot = this.active;
+				const mine = this.generation;
+				this.queue.length = 0;
+				this.cancelPrefetch();
+				const item: QueuedUtterance = { id, text, language };
+				this.queue.push(item);
+				const synth = this.startMacSynth(item, mine);
+				this.prefetched = synth;
+				void synth.promise.then(
+					() => {
+						if (this.generation !== mine || this.active !== oldSlot) return;
+						this.active = undefined;
+						if (oldSlot.barTimer) clearInterval(oldSlot.barTimer);
+						if (oldSlot.child) killChild(oldSlot.child);
+						if (oldSlot.wav) unlinkQuiet(oldSlot.wav);
+						this.onEvent({ type: "done", ...(oldSlot.id ? { id: oldSlot.id } : {}) });
+						this.pump();
+					},
+					() => {},
+				);
+				return;
+			}
+			this.stop();
+		}
 		this.queue.push({ id, text, language });
 		if (!this.active) this.pump();
 		else if (this.meteredMac) this.maybePrefetchNext();
@@ -326,10 +354,11 @@ export class DesktopSpeaker {
 			this.cancelPrefetch();
 			synth = this.startMacSynth(next, mine);
 		}
-		const slot: { id?: string; child?: ChildProcess; barTimer?: ReturnType<typeof setInterval>; wav?: string } = {
+		const slot: { id?: string; child?: ChildProcess; barTimer?: ReturnType<typeof setInterval>; wav?: string; playing?: boolean } = {
 			id: next.id,
 			child: synth.child,
 			wav: synth.wav,
+			playing: false,
 		};
 		this.active = slot;
 		// Begin pre-synthesising the following sentence right away while this one prepares/plays.
@@ -353,6 +382,7 @@ export class DesktopSpeaker {
 
 		const player = spawn("/usr/bin/afplay", [prepared.wav], { stdio: ["ignore", "ignore", "pipe"] });
 		slot.child = player;
+		slot.playing = true;
 		let stderr = "";
 		player.stderr?.on("data", (chunk: Buffer) => {
 			if (stderr.length < 512) stderr += chunk.toString("utf8");

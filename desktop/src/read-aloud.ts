@@ -28,10 +28,12 @@ import {
 } from "./voice-speech.ts";
 
 export type ReadAloudSpeakingSource = "none" | "continuous" | "bubble";
+export type ReadAloudSpeakingPhase = "none" | "loading" | "playing";
 
 export interface ReadAloudSnapshot {
 	continuousTab?: Tab;
 	speakingSource: ReadAloudSpeakingSource;
+	speakingPhase: ReadAloudSpeakingPhase;
 	speakingBubbleId?: string;
 	speaking: boolean;
 	/** Task id of the assistant answer currently being spoken by continuous Read Aloud (when applicable). */
@@ -89,7 +91,10 @@ function formatBridgeError(e: unknown): string {
 class ReadAloudController {
 	private continuousTab?: Tab;
 	private speakingSource: ReadAloudSpeakingSource = "none";
+	private speakingPhase: ReadAloudSpeakingPhase = "none";
 	private speakingBubbleId?: string;
+	private playingId?: string;
+	private flushNextContinuous = false;
 	private listeners = new Set<() => void>();
 	private meterListeners = new Set<() => void>();
 	private offSpeech?: () => void;
@@ -117,6 +122,7 @@ class ReadAloudController {
 	private cachedSnapshot: ReadAloudSnapshot = {
 		continuousTab: undefined,
 		speakingSource: "none",
+		speakingPhase: "none",
 		speakingBubbleId: undefined,
 		speaking: false,
 	};
@@ -221,10 +227,11 @@ class ReadAloudController {
 
 		// Claim exclusive audio across Electron windows BEFORE calling bridge.speak.
 		this.claimAcrossWindows();
-		this.speechGen++;
-		this.spokenIds.clear();
-		this.resetMeter();
+		// Explicitly stop any active audio immediately when the user clicks a new bubble,
+		// so the clicked bubble switches straight into its loading spinner.
+		this.clearPlayback(true);
 		this.speakingSource = "bubble";
+		this.speakingPhase = "loading";
 		this.speakingBubbleId = bubbleId;
 		this.ensureListeners();
 
@@ -267,11 +274,14 @@ class ReadAloudController {
 		this.spokenIds.clear();
 		this.uttTargets.clear();
 		this.continuousTarget = undefined;
+		this.playingId = undefined;
+		this.flushNextContinuous = false;
 		this.chunker.reset();
 		this.activeTask = undefined;
 		this.activeText = undefined;
 		this.replyLanguage = undefined;
 		this.speakingSource = "none";
+		this.speakingPhase = "none";
 		this.speakingBubbleId = undefined;
 		this.resetMeter();
 		if (stopNative && typeof bridge?.speakStop === "function") {
@@ -351,6 +361,10 @@ class ReadAloudController {
 			this.activeText = task > 0 ? undefined : "";
 			this.replyLanguage = undefined;
 			this.chunker.reset();
+			// If an older reply is still speaking when a new reply starts, hand off cleanly on its first sentence.
+			if (this.speakingSource === "continuous" && this.spokenIds.size > 0) {
+				this.flushNextContinuous = true;
+			}
 		}
 		if (task <= 0) this.activeText = (this.activeText ?? "") + text;
 		const target: ContinuousTarget | undefined = task > 0 ? { task } : this.activeText ? { text: normalizeEcho(this.activeText) } : undefined;
@@ -418,11 +432,23 @@ class ReadAloudController {
 				}
 			}
 			const lang = explicitLang ?? this.replyLanguage ?? store.voiceLanguage;
+			const flush = this.flushNextContinuous;
+			if (flush) {
+				this.flushNextContinuous = false;
+				// Drop unstarted queued utterances from the superseded reply; keep only the currently playing id so its bars continue until handoff.
+				for (const oldId of [...this.spokenIds]) {
+					if (oldId !== this.playingId) {
+						this.spokenIds.delete(oldId);
+						this.uttTargets.delete(oldId);
+					}
+				}
+			}
 			const id = `c${gen}-${++this.uttSeq}`;
 			this.spokenIds.add(id);
 			if (target) this.uttTargets.set(id, target);
 			if (this.speakingSource !== "continuous") {
 				this.speakingSource = "continuous";
+				this.speakingPhase = "loading";
 				this.speakingBubbleId = undefined;
 				this.continuousTarget = target;
 				this.resetMeter();
@@ -430,7 +456,7 @@ class ReadAloudController {
 				this.emit();
 			}
 			void bridge
-				.speak(sentence, { id, ...(lang ? { language: lang } : {}) })
+				.speak(sentence, { id, ...(lang ? { language: lang } : {}), ...(flush ? { flush: true } : {}) })
 				.catch((e) => this.handleSpeakError(gen, id, e));
 		}
 	}
@@ -459,13 +485,20 @@ class ReadAloudController {
 		if (this.speakingSource === "none") return;
 		if (ev.type === "start") {
 			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			this.playingId = ev.id;
+			let changed = false;
+			if (this.speakingPhase !== "playing") {
+				this.speakingPhase = "playing";
+				changed = true;
+			}
 			if (this.speakingSource === "continuous" && ev.id) {
 				const nextTarget = this.uttTargets.get(ev.id);
 				if (nextTarget?.task !== this.continuousTarget?.task || nextTarget?.text !== this.continuousTarget?.text) {
 					this.continuousTarget = nextTarget;
-					this.emit();
+					changed = true;
 				}
 			}
+			if (changed) this.emit();
 			this.liveBars = this.hasLiveBars || REAL_BAR_PLATFORMS.has(store.platform) ? ZERO_BARS : null;
 			this.speechPulseAt = Date.now();
 			this.speechPulseSeq++;
@@ -474,6 +507,11 @@ class ReadAloudController {
 		}
 		if (ev.type === "bars") {
 			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			if (this.speakingPhase !== "playing") {
+				this.speakingPhase = "playing";
+				this.playingId = ev.id ?? this.playingId;
+				this.emit();
+			}
 			if (!Array.isArray(ev.bars) || !ev.bars.length) return;
 			this.hasLiveBars = true;
 			this.liveBars = downsampleBars(ev.bars, 5);
@@ -482,6 +520,11 @@ class ReadAloudController {
 		}
 		if (ev.type === "pulse") {
 			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			if (this.speakingPhase !== "playing") {
+				this.speakingPhase = "playing";
+				this.playingId = ev.id ?? this.playingId;
+				this.emit();
+			}
 			this.hasSpeechPulse = true;
 			this.speechPulseAt = Date.now();
 			this.speechPulseSeq++;
@@ -492,20 +535,28 @@ class ReadAloudController {
 			if (ev.id) {
 				if (!this.spokenIds.delete(ev.id)) return;
 				this.uttTargets.delete(ev.id);
+				if (this.playingId === ev.id) this.playingId = undefined;
 			} else {
 				this.spokenIds.clear();
 				this.uttTargets.clear();
+				this.playingId = undefined;
 			}
 			if (ev.error) store.flash(ev.error, "bad", 7000);
 			if (this.spokenIds.size === 0) {
 				this.finishPlayback();
+			} else if (!this.playingId && this.speakingPhase !== "loading") {
+				this.speakingPhase = "loading";
+				this.emit();
 			}
 		}
 	}
 
 	private finishPlayback(): void {
 		this.speakingSource = "none";
+		this.speakingPhase = "none";
 		this.speakingBubbleId = undefined;
+		this.playingId = undefined;
+		this.flushNextContinuous = false;
 		this.continuousTarget = undefined;
 		this.uttTargets.clear();
 		this.resetMeter();
@@ -552,6 +603,7 @@ class ReadAloudController {
 		this.cachedSnapshot = {
 			continuousTab: this.continuousTab,
 			speakingSource: this.speakingSource,
+			speakingPhase: this.speakingPhase,
 			speakingBubbleId: this.speakingBubbleId,
 			speaking: this.speakingSource !== "none",
 			continuousTask: this.continuousTarget?.task,

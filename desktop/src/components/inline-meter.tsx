@@ -3,6 +3,7 @@
 // and optionally swaps to a Stop square on desktop pointer hover only (`@media(hover:hover)`).
 import { SquareIcon } from "lucide-react";
 import { useEffect, useState } from "react";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 const COUNT = 5;
@@ -16,7 +17,9 @@ export interface InlineSoundBarsProps {
 	pulse?: { at: number; seq: number; active: boolean };
 	/** Render flat bars with no animation. */
 	idle?: boolean;
-	/** Swap bars to a filled Stop square when the parent `.group/audio` button is hovered on hover-capable pointers. */
+	/** Show a compact spinner while the speech engine is preparing the first audio frame. */
+	loading?: boolean;
+	/** Swap bars (or spinner) to a filled Stop square when the parent `.group/audio` button is hovered on hover-capable pointers. */
 	stopOnHover?: boolean;
 	className?: string;
 }
@@ -44,8 +47,8 @@ function fallbackLevels(tick: number): readonly number[] {
 	return out;
 }
 
-export function InlineSoundBars({ bars, pulse, idle = false, stopOnHover = false, className }: InlineSoundBarsProps) {
-	const animated = !idle;
+export function InlineSoundBars({ bars, pulse, idle = false, loading = false, stopOnHover = false, className }: InlineSoundBarsProps) {
+	const animated = !idle && !loading;
 	const hasLive = Boolean(bars && bars.length === COUNT);
 	const [tick, setTick] = useState(0);
 
@@ -66,24 +69,35 @@ export function InlineSoundBars({ bars, pulse, idle = false, stopOnHover = false
 
 	return (
 		<>
-			<span
-				data-slot="inline-sound-bars"
-				aria-hidden
-				className={cn(
-					"inline-flex h-3.5 items-center justify-center gap-[1.5px]",
-					stopOnHover && "[@media(hover:hover)]:group-hover/audio:hidden",
-					className,
-				)}
-			>
-				{levels.map((level, i) => (
-					<span
-						key={i}
-						data-level={level}
-						className="min-h-[2px] w-[2px] rounded-full bg-current transition-[height] duration-100 ease-linear"
-						style={{ height: `${((1 + (level / 255) * 7) / 8) * 100}%` }}
-					/>
-				))}
-			</span>
+			{loading ? (
+				<Spinner
+					aria-hidden
+					className={cn(
+						"size-3",
+						stopOnHover && "[@media(hover:hover)]:group-hover/audio:hidden",
+						className,
+					)}
+				/>
+			) : (
+				<span
+					data-slot="inline-sound-bars"
+					aria-hidden
+					className={cn(
+						"inline-flex h-3.5 items-center justify-center gap-[1.5px]",
+						stopOnHover && "[@media(hover:hover)]:group-hover/audio:hidden",
+						className,
+					)}
+				>
+					{levels.map((level, i) => (
+						<span
+							key={i}
+							data-level={level}
+							className="min-h-[2px] w-[2px] rounded-full bg-current transition-[height] duration-100 ease-linear"
+							style={{ height: `${((1 + (level / 255) * 7) / 8) * 100}%` }}
+						/>
+					))}
+				</span>
+			)}
 			{stopOnHover ? (
 				<SquareIcon
 					aria-hidden

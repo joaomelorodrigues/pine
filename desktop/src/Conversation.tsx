@@ -557,7 +557,7 @@ function addQuote(tab: Tab, raw: string, source: QuoteSource | undefined, reply:
 }
 
 /** Live 5-bar meter bound to the Read Aloud meter store so parent rows never re-render at 10 Hz. */
-function ReadAloudInlineBars({ stopOnHover = false }: { stopOnHover?: boolean }) {
+function ReadAloudInlineBars({ loading = false, stopOnHover = false }: { loading?: boolean; stopOnHover?: boolean }) {
 	const meter = useSyncExternalStore(
 		(cb) => readAloud.subscribeMeter(cb),
 		() => readAloud.meterSnapshot(),
@@ -566,6 +566,7 @@ function ReadAloudInlineBars({ stopOnHover = false }: { stopOnHover?: boolean })
 		<InlineSoundBars
 			bars={meter.bars}
 			pulse={{ at: meter.speechPulseAt, seq: meter.speechPulseSeq, active: meter.hasSpeechPulse }}
+			loading={loading}
 			stopOnHover={stopOnHover}
 		/>
 	);
@@ -601,7 +602,7 @@ function SpeakMessageButton({ tab, bubbleId, text, task }: { tab: Tab; bubbleId:
 					/>
 				}
 			>
-				{speaking ? <ReadAloudInlineBars stopOnHover /> : <MouthIcon />}
+				{speaking ? <ReadAloudInlineBars loading={snap.speakingPhase === "loading"} stopOnHover /> : <MouthIcon />}
 			</TooltipTrigger>
 			<TooltipContent side="bottom" sideOffset={messageTipOffset(button)}>
 				{speaking ? "Stop reading" : readingGlobally ? "Already reading aloud" : "Read aloud"}
@@ -635,7 +636,7 @@ function ReadAloudHeaderButton({ tab }: { tab: Tab }) {
 					/>
 				}
 			>
-				{speaking ? <ReadAloudInlineBars stopOnHover /> : on ? <MouthIcon /> : <MouthOffIcon />}
+				{speaking ? <ReadAloudInlineBars loading={snap.speakingPhase === "loading"} stopOnHover /> : on ? <MouthIcon /> : <MouthOffIcon />}
 			</TooltipTrigger>
 			<TooltipContent>{on ? "Stop read aloud" : "Read aloud"}</TooltipContent>
 		</HoverTooltip>

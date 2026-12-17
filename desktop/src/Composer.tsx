@@ -50,7 +50,7 @@ const ZERO_MIC_BARS: readonly number[] = Object.freeze([0, 0, 0, 0, 0]);
 function DictationMicBars({ active, stopOnHover }: { active: boolean; stopOnHover: boolean }) {
 	const raw = useSyncExternalStore(subscribeDictationBars, getDictationBars);
 	const bars = raw ? downsampleBars(raw, 5) : REAL_MIC_BAR_PLATFORMS.has(store.platform) ? ZERO_MIC_BARS : null;
-	return <InlineSoundBars bars={bars} idle={!active} stopOnHover={stopOnHover} />;
+	return <InlineSoundBars bars={bars} loading={!active} stopOnHover={stopOnHover} />;
 }
 
 /** Narrow wrapper so loading a referenced conversation's preview only re-renders this chip, not the whole composer. */
@@ -926,7 +926,6 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			store.revealReconnecting();
 			return;
 		}
-		readAloud.interrupt();
 		const value = text.trim();
 		const skillRun = !isPeer && isSkillInvocation(value);
 		const command = !isPeer && value.startsWith("/") && !value.startsWith("//") && !skillRun;
