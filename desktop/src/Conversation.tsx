@@ -28,6 +28,9 @@ import { AnsweredQuestions, AskedInFull, AskedLines, ComposerCardSlot, QuestionC
 import { parseQuestionAnswer } from "./questions.ts";
 import { WorktreeNudgeBar } from "@/components/worktree-nudge";
 import { PushPrimerBar } from "@/components/push-primer";
+import { VoiceModelPrimerBar } from "@/components/voice-model-primer";
+import type { VoiceModelsState } from "./bridge.ts";
+import { supportsVoiceMode, voiceMode } from "./voice-mode.ts";
 import { ComputerUseBar } from "@/components/computer-use-bar";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
@@ -2183,6 +2186,77 @@ function PushPrimerSlot() {
 	);
 }
 
+/** One-time contextual strip suggesting Supertonic 2 when Voice Mode starts on System TTS with no neural pack installed. */
+function VoiceModelPrimerSlot({ tab }: { tab: Tab }) {
+	useModel(store);
+	const vm = useSyncExternalStore(
+		(fn) => voiceMode.subscribe(fn),
+		() => voiceMode.snapshot(),
+	);
+	const [status, setStatus] = useState<VoiceModelsState | undefined>();
+	const [localError, setLocalError] = useState<string | undefined>();
+
+	const supported = supportsVoiceMode(store.platform) && typeof bridge.voiceModelsStatus === "function";
+	const activeOnTab = vm.tab === tab && vm.phase !== "off";
+	const watch = supported && activeOnTab && !store.voiceModelPrimerDismissed;
+
+	useEffect(() => {
+		if (!watch) return;
+		let live = true;
+		void bridge.voiceModelsStatus?.()
+			.then((next) => {
+				if (live && next) setStatus(next);
+			})
+			.catch(() => {});
+		const off = bridge.onVoiceModels?.((next) => {
+			if (live) {
+				setStatus(next);
+				setLocalError(undefined);
+			}
+		});
+		return () => {
+			live = false;
+			off?.();
+		};
+	}, [watch]);
+
+	if (!watch || !status) return null;
+	if (status.active !== "system") return null;
+	if (status.models.some((m) => m.status === "installed")) return null;
+	const recommended = status.models.find((m) => m.id === "supertonic-2") ?? status.models[0];
+	if (!recommended) return null;
+
+	const downloading = recommended.status === "downloading";
+	const sizeMb = Math.max(1, Math.round(recommended.sizeBytes / (1024 * 1024)));
+	const error = localError ?? (recommended.status === "error" ? recommended.error : undefined);
+
+	return (
+		<VoiceModelPrimerBar
+			packName={recommended.name.replace(/\s*\([^)]*\)\s*$/, "")}
+			sizeLabel={`${sizeMb} MB`}
+			downloading={downloading}
+			progress={recommended.progress ?? 0}
+			error={error}
+			onDownload={() => {
+				setLocalError(undefined);
+				void bridge.voiceModelDownload?.(recommended.id)
+					?.then((next) => {
+						if (next) setStatus(next);
+					})
+					.catch((e) => setLocalError(e instanceof Error ? e.message : String(e)));
+			}}
+			onCancel={() => {
+				void bridge.voiceModelCancel?.(recommended.id)
+					?.then((next) => {
+						if (next) setStatus(next);
+					})
+					.catch(() => {});
+			}}
+			onDismiss={() => store.dismissVoiceModelPrimer()}
+		/>
+	);
+}
+
 /**
  * The column of the transcript, and the size of what is said in it, set once here: messages and the owner's
  * bubbles read at the reading size (text-read, with its relaxed line height), larger than the stock parts' text-sm, which the lines of
@@ -2483,6 +2557,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<QuestionCardHost.Provider value={slot}>
 						{above === "dock" ? <ComposerDock tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
 					</QuestionCardHost.Provider>
+					{chat && !above ? <VoiceModelPrimerSlot tab={tab} /> : null}
 					{chat && !above ? <PushPrimerSlot /> : null}
 					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (

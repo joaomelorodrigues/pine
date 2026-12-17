@@ -5,6 +5,7 @@ import type { AccessChange, AccessState } from "./access/control.ts";
 import type { NotifyOptions } from "./notifications.ts";
 import type { OutgoingShare, ShareOutcome } from "./share.ts";
 import type { LocalDaemon } from "./service.ts";
+import type { VoiceModelsState } from "../src/bridge.ts";
 import type { NewWindowOptions, TabDrag, TabDragEnd, WindowLayout } from "./window-layout.ts";
 
 const windowIdArg = process.argv.find((a) => a.startsWith("--pine-window-id="));
@@ -89,6 +90,13 @@ const bridge = {
 	speak: (text: string, options?: { id?: string; language?: string; flush?: boolean }) => ipcRenderer.invoke("pine:speak", text, options),
 	/** Immediately interrupt and clear any queued on-device speech playback. */
 	speakStop: () => ipcRenderer.invoke("pine:speak-stop"),
+	/** On-device neural TTS voice packs: status, selection, download, cancel, and deletion. */
+	voiceModelsStatus: () => ipcRenderer.invoke("pine:voice-models-status") as Promise<VoiceModelsState>,
+	voiceModelSelect: (id: string) => ipcRenderer.invoke("pine:voice-model-select", id) as Promise<VoiceModelsState>,
+	voiceModelDownload: (id: string) => ipcRenderer.invoke("pine:voice-model-download", id) as Promise<VoiceModelsState>,
+	voiceModelCancel: (id: string) => ipcRenderer.invoke("pine:voice-model-cancel", id) as Promise<VoiceModelsState>,
+	voiceModelDelete: (id: string) => ipcRenderer.invoke("pine:voice-model-delete", id) as Promise<VoiceModelsState>,
+	onVoiceModels: on("pine:voice-models") as (fn: (state: VoiceModelsState) => void) => () => void,
 	/** Where a file that was dropped on the window lies: a folder is opened by its path, not read. */
 	// By the path the daemon knows it under (under /mnt where it runs in WSL).
 	pathOf: (file: File) => String(ipcRenderer.sendSync("pine:daemon-path", webUtils.getPathForFile(file)) ?? ""),

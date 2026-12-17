@@ -3,20 +3,42 @@ import AVFoundation
 import Foundation
 import NaturalLanguage
 
-/// On-device text-to-speech for iOS Voice Mode (`AVSpeechSynthesizer`).
+/// On-device text-to-speech for iOS Voice Mode (`PineNeuralTts` + `AVSpeechSynthesizer`).
 ///
-/// - In full-duplex Voice Mode (`PineAudioPipeline.isActive`), synthesises utterances to PCM via
-///   `AVSpeechSynthesizer.write(_:toBufferCallback:)` and schedules them onto the shared
+/// - When an on-device neural voice pack is selected and installed (`PineVoiceModels`, ADR 0012),
+///   synthesises Float32 PCM off the main thread via `sherpa-onnx` with immediate abort support on
+///   barge-in/stop, falling back seamlessly to `AVSpeechSynthesizer` if a language is unsupported
+///   or synthesis fails.
+/// - In full-duplex Voice Mode (`PineAudioPipeline.isActive`), schedules PCM buffers onto the shared
 ///   `VoiceProcessingIO` `AVAudioPlayerNode` so hardware AEC cancels TTS cleanly and emits live
 ///   24-band FFT `bars` + speaker RMS for residual-echo barge-in gating.
-/// - Outside full-duplex mode (or Simulator fallback), speaks directly with `AVSpeechSynthesizer`
-///   (`.playback` / `.duckOthers`) and word-range `pulse` events.
+/// - Outside full-duplex mode, plays neural PCM via a standalone `AVAudioEngine` (`.playback` /
+///   `.duckOthers`) or speaks directly with `AVSpeechSynthesizer` and word-range `pulse` events.
 @MainActor
 final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 	private struct Pending {
 		let id: String
 		let text: String
 		let language: String?
+	}
+
+	private final class AtomicGen: @unchecked Sendable {
+		private let lock = NSLock()
+		private var value = 0
+
+		func current() -> Int {
+			lock.lock()
+			defer { lock.unlock() }
+			return value
+		}
+
+		@discardableResult
+		func increment() -> Int {
+			lock.lock()
+			defer { lock.unlock() }
+			value += 1
+			return value
+		}
 	}
 
 	private struct PlaybackSlice {
@@ -30,16 +52,18 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 
 	private let emit: ([String: Any]) -> Void
 	private let pipeline: PineAudioPipeline?
+	private let neuralTts: PineNeuralTts?
 	private var synthesizer = AVSpeechSynthesizer()
 	private var ids = [ObjectIdentifier: String]()
 	private var seq = 0
 	private var audioActive = false
 	private var lastPulseAt: CFAbsoluteTime = 0
 
-	// Full-duplex buffer-backed playback queue state.
+	// Buffer-backed playback queue state (shared by full-duplex VPIO and neural standalone playback).
 	private var queue = [Pending]()
 	private var currentItem: Pending?
-	private var playbackGen = 0
+	private var directSystemItemId: String?
+	private let genCounter = AtomicGen()
 	private var scheduledBuffers = 0
 	private var synthesisFinished = false
 	private var startedCurrent = false
@@ -49,11 +73,28 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 	private var lastEmittedSliceIndex = -1
 	private var meterTimer: Timer?
 
-	init(pipeline: PineAudioPipeline? = nil, emit: @escaping ([String: Any]) -> Void) {
+	// Standalone playback engine used when playing neural PCM outside a full-duplex VPIO session.
+	private var soloEngine: AVAudioEngine?
+	private var soloPlayer: AVAudioPlayerNode?
+	private let soloFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
+
+	init(
+		pipeline: PineAudioPipeline? = nil,
+		neuralTts: PineNeuralTts? = nil,
+		emit: @escaping ([String: Any]) -> Void
+	) {
 		self.pipeline = pipeline
+		self.neuralTts = neuralTts
 		self.emit = emit
 		super.init()
 		synthesizer.delegate = self
+	}
+
+	func warmUpNeural() {
+		guard let neural = neuralTts else { return }
+		Task.detached(priority: .utility) {
+			neural.warmUpActive()
+		}
 	}
 
 	func speak(text: String, id: String?, language: String?, flush: Bool) {
@@ -68,19 +109,16 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 			uttId = "utt-\(seq)"
 		}
 
-		if pipeline?.isActive == true {
+		let hasNeural = neuralTts?.resolvePack(language: language) != nil
+		if currentItem != nil || !queue.isEmpty || !ids.isEmpty || pipeline?.isActive == true || hasNeural {
 			queue.append(Pending(id: uttId, text: clean, language: language))
-			if currentItem == nil {
-				pumpPipelineQueue()
+			if currentItem == nil && ids.isEmpty {
+				pumpQueue()
 			}
 			return
 		}
 
-		let utterance = AVSpeechUtterance(string: clean)
-		utterance.voice = Self.resolveVoice(language: language, text: clean)
-		ids[ObjectIdentifier(utterance)] = uttId
-		activateAudioSession()
-		synthesizer.speak(utterance)
+		speakDirectSystem(id: uttId, text: clean, language: language)
 	}
 
 	func stop() {
@@ -89,6 +127,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 
 	/// Called from the audio tap on confirmed vocal barge-in; playerNode is already silenced.
 	nonisolated func stopImmediateForBargeIn() {
+		genCounter.increment()
 		Task { @MainActor [weak self] in
 			guard let self else { return }
 			self.stopInternal(notifyActive: false)
@@ -107,19 +146,24 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 	}
 
 	private func stopInternal(notifyActive: Bool) {
-		playbackGen += 1
+		genCounter.increment()
 		stopMeterTimer()
 		playbackTimeline.removeAll()
 		playbackTimelineIndex = 0
 		lastEmittedSliceIndex = -1
-		var droppedIds = Array(ids.values)
+		var droppedIds = [String]()
+		var seen = Set<String>()
+		for id in ids.values where seen.insert(id).inserted {
+			droppedIds.append(id)
+		}
 		ids.removeAll()
+		directSystemItemId = nil
 		if let cur = currentItem {
-			droppedIds.append(cur.id)
+			if seen.insert(cur.id).inserted { droppedIds.append(cur.id) }
 			currentItem = nil
 		}
 		for item in queue {
-			droppedIds.append(item.id)
+			if seen.insert(item.id).inserted { droppedIds.append(item.id) }
 		}
 		queue.removeAll()
 		scheduledBuffers = 0
@@ -127,7 +171,10 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		startedCurrent = false
 
 		pipeline?.stopTtsPlaybackNow()
-		synthesizer.stopSpeaking(at: .immediate)
+		stopSoloPlayer()
+		if synthesizer.isSpeaking || synthesizer.isPaused {
+			synthesizer.stopSpeaking(at: .immediate)
+		}
 		if writeInFlight {
 			// `write(_:toBufferCallback:)` does not always cancel cleanly via `stopSpeaking`;
 			// replace the synthesizer instance so stale render work cannot block the next utterance.
@@ -162,7 +209,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 	}
 
 	private func tickMeter(gen: Int, id: String) {
-		guard playbackGen == gen, currentItem?.id == id, let pipe = pipeline, pipe.isActive else {
+		guard genCounter.current() == gen, currentItem?.id == id, let pipe = pipeline, pipe.isActive else {
 			stopMeterTimer()
 			return
 		}
@@ -179,35 +226,165 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		}
 	}
 
-	private func pumpPipelineQueue() {
+	private func pumpQueue() {
 		guard currentItem == nil else { return }
-		guard let pipe = pipeline, pipe.isActive else {
-			// Pipeline stopped mid-queue (background/interruption): finish cleanly without falling
-			// back to direct `synthesizer.speak()` over an interrupted audio session.
-			let dropped = queue
-			queue.removeAll()
-			for item in dropped {
-				emit(["type": "done", "id": item.id])
-			}
-			return
-		}
 		guard !queue.isEmpty else {
-			pipe.onTtsPlaybackStop()
+			pipeline?.onTtsPlaybackStop()
+			stopSoloPlayer()
+			deactivateAudioSession()
 			return
 		}
 
 		let item = queue.removeFirst()
 		currentItem = item
-		playbackGen += 1
-		let gen = playbackGen
+		let gen = genCounter.increment()
 		scheduledBuffers = 0
 		synthesisFinished = false
 		startedCurrent = false
-		writeInFlight = true
+		writeInFlight = false
 		playbackTimeline.removeAll()
 		playbackTimelineIndex = 0
 		lastEmittedSliceIndex = -1
 		stopMeterTimer()
+
+		if let neural = neuralTts, let pack = neural.resolvePack(language: item.language) {
+			let counter = genCounter
+			Task.detached(priority: .userInitiated) { [weak self] in
+				let result = neural.synthesize(pack: pack, text: item.text, language: item.language) {
+					counter.current() == gen
+				}
+				await MainActor.run { [weak self] in
+					guard let self, self.genCounter.current() == gen, self.currentItem?.id == item.id else { return }
+					guard let result else {
+						self.speakWithSystemForQueueItem(item: item, gen: gen)
+						return
+					}
+					if result.aborted { return }
+					self.playNeuralResult(item: item, gen: gen, samples: result.samples, sampleRate: result.sampleRate)
+				}
+			}
+			return
+		}
+
+		speakWithSystemForQueueItem(item: item, gen: gen)
+	}
+
+	private func playNeuralResult(item: Pending, gen: Int, samples: [Float], sampleRate: Int) {
+		guard genCounter.current() == gen, currentItem?.id == item.id else { return }
+		guard !samples.isEmpty, sampleRate > 0 else {
+			speakWithSystemForQueueItem(item: item, gen: gen)
+			return
+		}
+
+		let usePipeline = pipeline?.isActive == true
+		let targetFormat = usePipeline ? (pipeline?.ttsPlaybackFormat ?? soloFormat) : soloFormat
+		guard let resampled = convertSamplesToBuffer(samples: samples, sampleRate: Double(sampleRate), targetFormat: targetFormat) else {
+			speakWithSystemForQueueItem(item: item, gen: gen)
+			return
+		}
+
+		if !usePipeline {
+			activateAudioSession()
+			guard ensureSoloPlayer() else {
+				speakWithSystemForQueueItem(item: item, gen: gen)
+				return
+			}
+		}
+
+		// Slice into ~100 ms chunks so live 24-band FFT bars and playback RMS update smoothly.
+		let totalFrames = Int(resampled.frameLength)
+		let chunkFrames = max(240, Int(targetFormat.sampleRate / 10.0))
+		guard let srcPtr = resampled.floatChannelData?[0], totalFrames > 0 else {
+			speakWithSystemForQueueItem(item: item, gen: gen)
+			return
+		}
+
+		let meter = PineStreamingMeter(sampleRate: targetFormat.sampleRate)
+		var slices = [(buffer: AVAudioPCMBuffer, rms: Float, bars: [Int]?)]()
+		var offset = 0
+		while offset < totalFrames {
+			let n = min(chunkFrames, totalFrames - offset)
+			guard let slice = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: AVAudioFrameCount(n)),
+				let dstPtr = slice.floatChannelData?[0] else { break }
+			slice.frameLength = AVAudioFrameCount(n)
+			memcpy(dstPtr, srcPtr.advanced(by: offset), n * MemoryLayout<Float>.size)
+
+			var rms: Float = 0
+			vDSP_rmsqv(dstPtr, 1, &rms, vDSP_Length(n))
+			var bars: [Int]?
+			meter.add(samples: dstPtr, count: n) { measured in bars = measured }
+			slices.append((buffer: slice, rms: rms, bars: bars))
+			offset += n
+		}
+		guard !slices.isEmpty else {
+			speakWithSystemForQueueItem(item: item, gen: gen)
+			return
+		}
+
+		for idx in slices.indices {
+			let slice = slices[idx]
+			if !startedCurrent {
+				startedCurrent = true
+				if usePipeline {
+					pipeline?.onTtsPlaybackStart()
+					pipeline?.onTtsPlaybackRms(slice.rms)
+				}
+				emit(["type": "start", "id": item.id])
+				if let firstBars = slice.bars {
+					emit(["type": "bars", "id": item.id, "bars": firstBars])
+				}
+			}
+
+			scheduledBuffers += 1
+			let nextIdx = idx + 1
+			let nextRms: Float? = nextIdx < slices.count ? slices[nextIdx].rms : nil
+			let nextBars: [Int]? = nextIdx < slices.count ? slices[nextIdx].bars : nil
+			let onComplete: @Sendable () -> Void = { [weak self] in
+				Task { @MainActor [weak self] in
+					guard let self, self.genCounter.current() == gen, self.currentItem?.id == item.id else { return }
+					self.scheduledBuffers = max(0, self.scheduledBuffers - 1)
+					if let nextRms, usePipeline {
+						self.pipeline?.onTtsPlaybackRms(nextRms)
+					}
+					if let nextBars {
+						self.emit(["type": "bars", "id": item.id, "bars": nextBars])
+					}
+					if self.synthesisFinished && self.scheduledBuffers == 0 {
+						self.finishQueueUtterance(gen: gen, id: item.id)
+					}
+				}
+			}
+
+			let scheduled: Bool
+			if usePipeline, let pipe = pipeline {
+				scheduled = pipe.scheduleTtsBuffer(slice.buffer, onPlayed: onComplete)
+			} else if let player = soloPlayer {
+				player.scheduleBuffer(slice.buffer, completionCallbackType: .dataPlayedBack) { _ in onComplete() }
+				if !player.isPlaying { player.play() }
+				scheduled = true
+			} else {
+				scheduled = false
+			}
+			if !scheduled {
+				scheduledBuffers = max(0, scheduledBuffers - 1)
+			}
+		}
+
+		synthesisFinished = true
+		if scheduledBuffers == 0 {
+			finishQueueUtterance(gen: gen, id: item.id)
+		}
+	}
+
+	private func speakWithSystemForQueueItem(item: Pending, gen: Int) {
+		guard genCounter.current() == gen, currentItem?.id == item.id else { return }
+		guard let pipe = pipeline, pipe.isActive else {
+			// Keep `currentItem` occupied until AVSpeechSynthesizerDelegate reports completion so
+			// subsequent queued items never overlap this system fallback utterance.
+			directSystemItemId = item.id
+			speakDirectSystem(id: item.id, text: item.text, language: item.language)
+			return
+		}
 
 		let utterance = AVSpeechUtterance(string: item.text)
 		utterance.voice = Self.resolveVoice(language: item.language, text: item.text)
@@ -216,24 +393,24 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		var converter: AVAudioConverter?
 		var lastSourceFormat: AVAudioFormat?
 		var cursorFrame: Int64 = 0
+		writeInFlight = true
 
 		synthesizer.write(utterance) { [weak self, weak pipe] buffer in
 			guard let pcm = buffer as? AVAudioPCMBuffer else { return }
 			if pcm.frameLength == 0 {
 				DispatchQueue.main.async {
 					MainActor.assumeIsolated {
-						guard let self, self.playbackGen == gen, self.currentItem?.id == item.id else { return }
+						guard let self, self.genCounter.current() == gen, self.currentItem?.id == item.id else { return }
 						self.writeInFlight = false
 						self.synthesisFinished = true
 						if self.scheduledBuffers == 0 {
-							self.finishPipelineUtterance(gen: gen, id: item.id)
+							self.finishQueueUtterance(gen: gen, id: item.id)
 						}
 					}
 				}
 				return
 			}
 
-			// Convert synthesised speech buffer into the fixed VPIO playerNode format (24 kHz mono Float32).
 			let playBuffer: AVAudioPCMBuffer
 			if pcm.format.sampleRate == targetFormat.sampleRate &&
 				pcm.format.channelCount == targetFormat.channelCount &&
@@ -288,7 +465,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 			// and RMS/bars are emitted at actual playback speed via the 50 ms meter timer.
 			DispatchQueue.main.async {
 				MainActor.assumeIsolated {
-					guard let self, let pipe, self.playbackGen == gen, self.currentItem?.id == item.id else { return }
+					guard let self, let pipe, self.genCounter.current() == gen, self.currentItem?.id == item.id else { return }
 					self.playbackTimeline.append(contentsOf: slices)
 					if !self.startedCurrent {
 						self.startedCurrent = true
@@ -301,10 +478,10 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 					let scheduled = pipe.scheduleTtsBuffer(playBuffer) { [weak self] in
 						DispatchQueue.main.async {
 							MainActor.assumeIsolated {
-								guard let self, self.playbackGen == gen, self.currentItem?.id == item.id else { return }
+								guard let self, self.genCounter.current() == gen, self.currentItem?.id == item.id else { return }
 								self.scheduledBuffers = max(0, self.scheduledBuffers - 1)
 								if self.synthesisFinished && self.scheduledBuffers == 0 {
-									self.finishPipelineUtterance(gen: gen, id: item.id)
+									self.finishQueueUtterance(gen: gen, id: item.id)
 								}
 							}
 						}
@@ -312,7 +489,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 					if !scheduled {
 						self.scheduledBuffers = max(0, self.scheduledBuffers - 1)
 						if self.synthesisFinished && self.scheduledBuffers == 0 {
-							self.finishPipelineUtterance(gen: gen, id: item.id)
+							self.finishQueueUtterance(gen: gen, id: item.id)
 						}
 					}
 				}
@@ -320,8 +497,16 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		}
 	}
 
-	private func finishPipelineUtterance(gen: Int, id: String) {
-		guard playbackGen == gen, currentItem?.id == id else { return }
+	private func speakDirectSystem(id: String, text: String, language: String?) {
+		let utterance = AVSpeechUtterance(string: text)
+		utterance.voice = Self.resolveVoice(language: language, text: text)
+		ids[ObjectIdentifier(utterance)] = id
+		activateAudioSession()
+		synthesizer.speak(utterance)
+	}
+
+	private func finishQueueUtterance(gen: Int, id: String) {
+		guard genCounter.current() == gen, currentItem?.id == id else { return }
 		stopMeterTimer()
 		playbackTimeline.removeAll()
 		playbackTimelineIndex = 0
@@ -334,9 +519,92 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		emit(["type": "done", "id": id])
 		if queue.isEmpty {
 			pipeline?.onTtsPlaybackStop()
+			stopSoloPlayer()
+			deactivateAudioSession()
 		} else {
-			pumpPipelineQueue()
+			pumpQueue()
 		}
+	}
+
+	private func convertSamplesToBuffer(
+		samples: [Float],
+		sampleRate: Double,
+		targetFormat: AVAudioFormat
+	) -> AVAudioPCMBuffer? {
+		guard let srcFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+			let srcBuf = AVAudioPCMBuffer(pcmFormat: srcFormat, frameCapacity: AVAudioFrameCount(samples.count)),
+			let dst = srcBuf.floatChannelData?[0] else {
+			return nil
+		}
+		srcBuf.frameLength = AVAudioFrameCount(samples.count)
+		samples.withUnsafeBufferPointer { ptr in
+			guard let base = ptr.baseAddress else { return }
+			memcpy(dst, base, samples.count * MemoryLayout<Float>.size)
+		}
+		if sampleRate == targetFormat.sampleRate { return srcBuf }
+		guard let conv = AVAudioConverter(from: srcFormat, to: targetFormat) else { return nil }
+		let ratio = targetFormat.sampleRate / sampleRate
+		let estimatedFrames = Int(ceil(Double(samples.count) * ratio)) + 128
+		let chunkCap = AVAudioFrameCount(max(4096, estimatedFrames))
+		var collected = [Float]()
+		collected.reserveCapacity(estimatedFrames)
+		var consumed = false
+		while true {
+			guard let chunkBuf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: chunkCap) else { return nil }
+			var convErr: NSError?
+			let status = conv.convert(to: chunkBuf, error: &convErr) { _, outStatus in
+				if consumed {
+					outStatus.pointee = .endOfStream
+					return nil
+				}
+				consumed = true
+				outStatus.pointee = .haveData
+				return srcBuf
+			}
+			if convErr != nil || status == .error { return nil }
+			if chunkBuf.frameLength > 0, let outPtr = chunkBuf.floatChannelData?[0] {
+				let n = Int(chunkBuf.frameLength)
+				collected.append(contentsOf: UnsafeBufferPointer(start: outPtr, count: n))
+			}
+			if status == .endOfStream || chunkBuf.frameLength == 0 {
+				break
+			}
+		}
+		guard !collected.isEmpty,
+			let merged = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: AVAudioFrameCount(collected.count)),
+			let mergedDst = merged.floatChannelData?[0] else {
+			return nil
+		}
+		merged.frameLength = AVAudioFrameCount(collected.count)
+		collected.withUnsafeBufferPointer { ptr in
+			guard let base = ptr.baseAddress else { return }
+			memcpy(mergedDst, base, collected.count * MemoryLayout<Float>.size)
+		}
+		return merged
+	}
+
+	private func ensureSoloPlayer() -> Bool {
+		if let eng = soloEngine, eng.isRunning, soloPlayer != nil { return true }
+		stopSoloPlayer()
+		let eng = AVAudioEngine()
+		let player = AVAudioPlayerNode()
+		eng.attach(player)
+		eng.connect(player, to: eng.mainMixerNode, format: soloFormat)
+		do {
+			try eng.start()
+			soloEngine = eng
+			soloPlayer = player
+			return true
+		} catch {
+			return false
+		}
+	}
+
+	private func stopSoloPlayer() {
+		soloPlayer?.stop()
+		soloEngine?.stop()
+		soloPlayer = nil
+		soloEngine = nil
 	}
 
 	private static func resolveVoice(language: String?, text: String) -> AVSpeechSynthesisVoice? {
@@ -367,12 +635,12 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 			try session.setActive(true)
 			audioActive = true
 		} catch {
-			// Best effort: AVSpeechSynthesizer still speaks if another session category is already active.
+			// Best effort: playback still runs if another session category is already active.
 		}
 	}
 
 	private func deactivateAudioSession() {
-		guard audioActive else { return }
+		guard audioActive, ids.isEmpty, pipeline?.isActive != true else { return }
 		audioActive = false
 		try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
 	}
@@ -401,8 +669,17 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		let key = ObjectIdentifier(utterance)
 		Task { @MainActor [weak self] in
 			guard let self, let id = self.ids.removeValue(forKey: key) else { return }
-			if self.ids.isEmpty { self.deactivateAudioSession() }
+			let wasQueuedDirect = (self.directSystemItemId == id && self.currentItem?.id == id)
+			if wasQueuedDirect {
+				self.directSystemItemId = nil
+				self.currentItem = nil
+			}
 			self.emit(["type": "done", "id": id])
+			if (wasQueuedDirect || (self.currentItem == nil && self.ids.isEmpty)) && !self.queue.isEmpty {
+				self.pumpQueue()
+			} else if self.ids.isEmpty && self.currentItem == nil {
+				self.deactivateAudioSession()
+			}
 		}
 	}
 
@@ -410,8 +687,17 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		let key = ObjectIdentifier(utterance)
 		Task { @MainActor [weak self] in
 			guard let self, let id = self.ids.removeValue(forKey: key) else { return }
-			if self.ids.isEmpty { self.deactivateAudioSession() }
+			let wasQueuedDirect = (self.directSystemItemId == id && self.currentItem?.id == id)
+			if wasQueuedDirect {
+				self.directSystemItemId = nil
+				self.currentItem = nil
+			}
 			self.emit(["type": "done", "id": id])
+			if (wasQueuedDirect || (self.currentItem == nil && self.ids.isEmpty)) && !self.queue.isEmpty {
+				self.pumpQueue()
+			} else if self.ids.isEmpty && self.currentItem == nil {
+				self.deactivateAudioSession()
+			}
 		}
 	}
 }

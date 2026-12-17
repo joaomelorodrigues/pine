@@ -6,7 +6,7 @@
 // The preview's pine is the one its server started: other machines are the app's only.
 import type { Bridge } from "../electron/preload.ts";
 import { cleanShareFileName, validateSharePayload } from "../electron/share.ts";
-import type { AccessCalls, BrowserCalls, OutgoingShare, ShareOutcome, ShareSupport, UpdateCalls, WindowCalls } from "./bridge.ts";
+import type { AccessCalls, BrowserCalls, OutgoingShare, ShareOutcome, ShareSupport, UpdateCalls, VoiceModelCalls, WindowCalls } from "./bridge.ts";
 import { cleanLook } from "./theme.ts";
 
 if (import.meta.env.DEV && __PINE_PREVIEW__ && !window.pine) window.pine = standIn();
@@ -24,7 +24,7 @@ function detectBrowserShare(): ShareSupport | undefined {
 	return { files };
 }
 
-function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | "copyImage" | "copyFile" | "download" | "share"> & { share?: Bridge["share"] } {
+function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | "copyImage" | "copyFile" | "download" | "share"> & { share?: Bridge["share"] } {
 	type Listener = (...args: any[]) => void;
 	const listeners = { service: new Set<Listener>(), events: new Set<Listener>(), connection: new Set<Listener>() };
 	const on = (set: Set<Listener>) => (fn: Listener) => (set.add(fn), () => void set.delete(fn));

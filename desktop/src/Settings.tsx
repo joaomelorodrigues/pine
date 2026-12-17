@@ -1,7 +1,7 @@
 // Settings: everything about pine that is otherwise a command in a shell or a sentence to the
 // main agent. Each page asks the daemon what there is and tells it what to change; the daemon
 // checks every change as it checks the main agent's, and nothing here writes a file itself.
-import { AudioLinesIcon, BlocksIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
+import { AudioLinesIcon, BlocksIcon, DownloadIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -23,16 +23,16 @@ import { Switch } from "@/components/ui/switch";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
-import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
-import { bridge, type PushStatus, type WindowMaterial } from "./bridge.ts";
+import { bridge, type PushStatus, type VoiceModelInfo, type VoiceModelsState, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { useInterval } from "usehooks-ts";
 import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar, usePendingEdits } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
 import { resultKeys } from "./lists.tsx";
 import { DISK, Model, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
-import { supportsVoiceMode } from "./voice-mode.ts";
+import { supportsVoiceMode, voiceMode } from "./voice-mode.ts";
 import { SignInRun } from "./sign-in.ts";
 import { AcpPrograms, limitText, progressText, progressValue } from "./acp-programs.ts";
 
@@ -566,6 +566,9 @@ function General() {
 								/>
 							</Control>
 						</Field>
+					) : null}
+					{supportsVoiceMode(s.platform) && bridge.voiceModelsStatus ? (
+						<VoiceModelsField field={field} voiceLanguage={s.prefs.voiceLanguage} />
 					) : null}
 					{bridge.pushStatus ? (
 						<MobilePushFields field={field} connected={s.connected} onSyncNotify={(notify) => void setPref({ notify })} />
@@ -5646,6 +5649,225 @@ function MobilePushFields({
 							onCheckedChange={(checked) => void toggleLive(checked)}
 						/>
 					</Control>
+				</Field>
+			) : null}
+		</>
+	);
+}
+
+function formatVoiceMb(bytes: number): string {
+	const mb = bytes / (1024 * 1024);
+	return mb >= 10 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
+}
+
+function voicePackLanguages(langs: string[]): string {
+	if (langs.length > 6) return `${langs.length} languages`;
+	return langs.map((l) => l.toUpperCase()).join(", ");
+}
+
+/** On-device neural TTS voice selector and downloadable voice packs (Desktop / Android / iOS). */
+function VoiceModelsField({
+	field,
+	voiceLanguage,
+}: {
+	field: string;
+	voiceLanguage?: string;
+}) {
+	const [state, setState] = useState<VoiceModelsState | undefined>();
+	const [busyId, setBusyId] = useState<string | undefined>();
+	const [error, setError] = useState<string | undefined>();
+
+	useEffect(() => {
+		let live = true;
+		void bridge.voiceModelsStatus?.().then((next) => {
+			if (live && next) setState(next);
+		}).catch((e) => {
+			if (live) setError(errText(e));
+		});
+		const off = bridge.onVoiceModels?.((next) => {
+			if (live) setState(next);
+		});
+		return () => {
+			live = false;
+			off?.();
+		};
+	}, []);
+
+	const run = async (id: string, fn: () => Promise<VoiceModelsState> | undefined) => {
+		setBusyId(id);
+		setError(undefined);
+		try {
+			const next = await fn();
+			if (next) setState(next);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusyId(undefined);
+		}
+	};
+
+	const voiceModeSnap = useSyncExternalStore(
+		(fn) => voiceMode.subscribe(fn),
+		() => voiceMode.snapshot(),
+	);
+	const voiceActive = voiceModeSnap.phase !== "off";
+
+	const models = state?.models ?? [];
+	const installed = models.filter((m) => m.status === "installed");
+	const active = state?.active ?? "system";
+	const activePack = models.find((m) => m.id === active && m.status === "installed");
+
+	const previewVoice = () => {
+		if (voiceActive) return;
+		const pref = (voiceLanguage ?? "").trim();
+		const prefBase = pref.toLowerCase().split(/[-_]/)[0] ?? "";
+		let lang: string;
+		let useFrench: boolean;
+		if (activePack && activePack.languages.length > 0) {
+			if (prefBase === "fr" && activePack.languages.includes("fr")) {
+				lang = pref || "fr-FR";
+				useFrench = true;
+			} else if (prefBase === "en" && activePack.languages.includes("en")) {
+				lang = pref || "en-US";
+				useFrench = false;
+			} else if (activePack.languages.includes("fr") && !activePack.languages.includes("en")) {
+				lang = "fr-FR";
+				useFrench = true;
+			} else if (activePack.languages.includes("en")) {
+				lang = "en-US";
+				useFrench = false;
+			} else {
+				lang = activePack.languages[0];
+				useFrench = lang.toLowerCase().startsWith("fr");
+			}
+		} else {
+			useFrench = prefBase === "fr";
+			lang = useFrench ? (pref || "fr-FR") : "en-US";
+		}
+		const text = useFrench
+			? "Bonjour, voici votre voix Pine hors ligne."
+			: "Hello, this is your offline Pine voice.";
+		setError(undefined);
+		void bridge.speak?.(text, {
+			id: `settings-preview-${Date.now()}`,
+			language: lang,
+			flush: true,
+		})?.catch((e) => setError(errText(e)));
+	};
+
+	const selectItems = [
+		{ value: "system", label: "System (OS default)" },
+		...installed.map((m) => ({ value: m.id, label: m.name })),
+	];
+
+	const formatPackMeta = (m: VoiceModelInfo) => {
+		const size = m.status === "installed" && m.installedBytes > 0 ? formatVoiceMb(m.installedBytes) : formatVoiceMb(m.sizeBytes);
+		return `${voicePackLanguages(m.languages)} · ${size}`;
+	};
+
+	return (
+		<>
+			<Field orientation="responsive" data-find="voice-models">
+				<FieldContent className="min-w-0">
+					<FieldLabel htmlFor={`${field}-voice-model`}>Speech voice</FieldLabel>
+					<FieldDescription>
+						Download an on-device neural voice pack for natural offline speech. Falls back to the system voice for unsupported languages.
+					</FieldDescription>
+					{error ? <FieldDescription>{error}</FieldDescription> : null}
+				</FieldContent>
+				<Control>
+					<Choose
+						id={`${field}-voice-model`}
+						row
+						value={activePack ? activePack.id : "system"}
+						items={selectItems}
+						onChange={(val) => void run("select", () => bridge.voiceModelSelect?.(val || "system"))}
+					/>
+					<Button
+						variant="outline"
+						size="sm"
+						disabled={voiceActive}
+						title={voiceActive ? "Stop Voice Mode before testing a voice" : undefined}
+						onClick={previewVoice}
+					>
+						<Volume2Icon data-icon="inline-start" />
+						Test
+					</Button>
+				</Control>
+			</Field>
+			{models.length > 0 ? (
+				<Field orientation="vertical" data-find="voice-model-packs">
+					<FieldContent className="min-w-0">
+						<FieldTitle>
+							<FieldLabel>On-device voice packs</FieldLabel>
+							<Badge variant="secondary">
+								{formatVoiceMb(state?.totalBytes ?? 0)} / {formatVoiceMb(state?.maxBytes ?? 300 * 1024 * 1024)}
+							</Badge>
+						</FieldTitle>
+						<FieldDescription>
+							Verified with SHA-256 on download; synthesis stays 100% offline on this device.
+						</FieldDescription>
+					</FieldContent>
+					<ItemGroup className="w-full gap-2">
+						{models.map((m) => {
+							const pct = Math.round((m.progress ?? 0) * 100);
+							const isActive = active === m.id && m.status === "installed";
+							const busy = busyId === m.id;
+							return (
+								<Item key={m.id} size="sm" variant="outline">
+									<ItemContent className="min-w-0">
+										<ItemTitle>
+											<span>{m.name}</span>
+											<Badge variant="secondary">{m.license}</Badge>
+											{isActive ? <Badge>active</Badge> : null}
+										</ItemTitle>
+										<ItemDescription>
+											{formatPackMeta(m)}
+											{m.licenseNote ? ` — ${m.licenseNote}` : ""}
+										</ItemDescription>
+										{m.status === "error" && m.error ? (
+											<ItemDescription>{m.error}</ItemDescription>
+										) : null}
+										{m.status === "downloading" ? (
+											<Progress value={pct} className="w-full">
+												<ProgressValue />
+											</Progress>
+										) : null}
+									</ItemContent>
+									<ItemActions>
+										{m.status === "downloading" ? (
+											<Button variant="outline" size="sm" disabled={busy} onClick={() => void run(m.id, () => bridge.voiceModelCancel?.(m.id))}>
+												<XIcon data-icon="inline-start" />
+												Cancel
+											</Button>
+										) : m.status === "installed" ? (
+											<>
+												{!isActive ? (
+													<Button variant="outline" size="sm" disabled={busy} onClick={() => void run(m.id, () => bridge.voiceModelSelect?.(m.id))}>
+														Use
+													</Button>
+												) : null}
+												<Button
+													variant="ghost"
+													size="icon-sm"
+													disabled={busy}
+													aria-label={`Delete ${m.name}`}
+													onClick={() => void run(m.id, () => bridge.voiceModelDelete?.(m.id))}
+												>
+													<Trash2Icon />
+												</Button>
+											</>
+										) : (
+											<Button variant="outline" size="sm" disabled={busy} onClick={() => void run(m.id, () => bridge.voiceModelDownload?.(m.id))}>
+												{busy ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
+												Download
+											</Button>
+										)}
+									</ItemActions>
+								</Item>
+							);
+						})}
+					</ItemGroup>
 				</Field>
 			) : null}
 		</>

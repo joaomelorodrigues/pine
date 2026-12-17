@@ -9,7 +9,7 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { CallResult } from "../../desktop/electron/daemon.ts";
 import type { PineEvent } from "../../desktop/src/api.ts";
-import type { IncomingShare, NotificationTap, Prefs, PushStatus, ServiceState, ShareTarget } from "../../desktop/src/bridge.ts";
+import type { IncomingShare, NotificationTap, Prefs, PushStatus, ServiceState, ShareTarget, VoiceModelsState } from "../../desktop/src/bridge.ts";
 
 /** The name the plugin is registered under, on both sides. */
 export const PLUGIN_NAME = "Pine";
@@ -217,6 +217,16 @@ export interface PinePlugin {
 	speak(options: { text: string; id?: string; language?: string; flush?: boolean }): Promise<void>;
 	/** Immediately interrupt and clear any queued on-device TTS playback. */
 	speakStop(): Promise<void>;
+	/** Inspect installed/available on-device neural TTS voice packs and active selection. */
+	voiceModelsStatus(): Promise<VoiceModelsState>;
+	/** Select `"system"` or an installed neural voice pack id. */
+	voiceModelSelect(options: { id: string }): Promise<VoiceModelsState>;
+	/** Start downloading and SHA-256 verifying an on-device neural voice pack. Progress arrives on `voiceModels`. */
+	voiceModelDownload(options: { id: string }): Promise<VoiceModelsState>;
+	/** Cancel an in-progress voice pack download and remove temporary files. */
+	voiceModelCancel(options: { id: string }): Promise<VoiceModelsState>;
+	/** Delete an installed voice pack from device storage (falls back to `"system"` if active). */
+	voiceModelDelete(options: { id: string }): Promise<VoiceModelsState>;
 
 	/** The page's state of the connection changed (as `pine:service` on the desktop). */
 	addListener(event: "service", fn: (data: { state: ServiceState }) => void): Promise<PluginListenerHandle>;
@@ -258,4 +268,6 @@ export interface PinePlugin {
 	addListener(event: "voice", fn: (data: VoiceEvent) => void): Promise<PluginListenerHandle>;
 	/** On-device TTS progress (`start`, `done`), matching desktop's `pine:speech`. */
 	addListener(event: "speech", fn: (data: SpeechEvent) => void): Promise<PluginListenerHandle>;
+	/** On-device neural voice pack status and download progress updates. */
+	addListener(event: "voiceModels", fn: (data: VoiceModelsState) => void): Promise<PluginListenerHandle>;
 }

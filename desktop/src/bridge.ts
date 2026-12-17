@@ -259,6 +259,9 @@ export type BrowserCalls = "browserShow" | "browserFocus" | "browserPicture" | "
 /** Multi-window lifecycle and coordination calls: only the desktop app's bridge provides these. */
 export type WindowCalls = "newWindow" | "closeWindow" | "computerFloat" | "onComputerFloat" | "windowLayout" | "onOpenHosts" | "onPrefs" | "tabDrag" | "tabDragEnd" | "tabDrop" | "onTabDrag" | "onTabGone";
 
+/** On-device neural TTS voice pack calls: provided by desktop and mobile apps; web client and preview leave them out. */
+export type VoiceModelCalls = "voiceModelsStatus" | "voiceModelSelect" | "voiceModelDownload" | "voiceModelCancel" | "voiceModelDelete" | "onVoiceModels";
+
 /** A file handed in by the OS share sheet (Android `ACTION_SEND` / iOS Share Extension). */
 export interface SharedFile {
 	/** Opaque per-share file id used to fetch bytes via `bridge.readSharedFile`. */
@@ -308,6 +311,34 @@ export interface PushStatus {
 	liveStartToken?: string;
 }
 
+/** Download/install state of one on-device neural TTS voice pack. */
+export type VoiceModelStatus = "not_installed" | "downloading" | "installed" | "error";
+
+/** Declarative voice pack entry returned by the native voice model manager. */
+export interface VoiceModelInfo {
+	id: string;
+	name: string;
+	engine: "supertonic" | "piper";
+	languages: string[];
+	sizeBytes: number;
+	installedBytes: number;
+	license: string;
+	licenseNote?: string;
+	status: VoiceModelStatus;
+	/** Download / extraction progress in `0..1` while `status === "downloading"`. */
+	progress?: number;
+	error?: string;
+}
+
+/** Current active voice, bounded storage usage, and downloadable neural voice catalog. */
+export interface VoiceModelsState {
+	/** `"system"` for OS TTS, or the installed pack id. */
+	active: string;
+	totalBytes: number;
+	maxBytes: number;
+	models: VoiceModelInfo[];
+}
+
 /** Deep-link target delivered when the owner taps a mobile system notification. */
 export interface NotificationTap {
 	machineId?: string;
@@ -333,7 +364,7 @@ export function orderShareAgents<T extends { id: string }>(agents: readonly T[],
  * The bridge as the page sees it: the preload script's, or a stand-in of the same shape (the
  * preview's, the mobile app's, the web client's).
  */
-export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls>> & {
+export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls>> & {
 	state: () => Promise<AppState>;
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
 	/** Read-only shared conversation updates (web client share links only). */
@@ -435,7 +466,7 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	openApp?: () => Promise<void>;
 	/** Start or stop the native full-duplex audio session (hardware AEC + on-device Silero VAD vocal barge-in; Android 13+ / iOS 17+). */
 	voiceSession?: (active: boolean, options?: { bargeIn?: boolean }) => Promise<{ fullDuplex: boolean; aec?: boolean }>;
-	/** Enable or disable vocal barge-in detection while a full-duplex session is open (e.g. paused during an approval card). */
+	/** Enable or disable vocal barge-in detection while a full-duplex session is active (e.g. paused during an approval card). */
 	voiceBargeIn?: (enabled: boolean) => Promise<void>;
 	/**
 	 * The first `AppState` when the bridge read it before the page mounted (the web client's

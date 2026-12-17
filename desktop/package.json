@@ -93,6 +93,7 @@
     "bonjour-service": "1.4.4",
     "node-datachannel": "^0.33.7",
     "node-pty": "^1.1.0",
+    "sherpa-onnx-node": "2.0.4",
     "ssh2": "^1.17.0"
   }
 }

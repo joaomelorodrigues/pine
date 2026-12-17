@@ -105,6 +105,10 @@ class PinePlugin : Plugin() {
 	private lateinit var browser: NearbyBrowser
 	/** Unified 16 kHz AEC + Silero VAD pipeline active during Voice Mode sessions (API 33+). */
 	private lateinit var audioPipeline: PineAudioPipeline
+	/** On-demand neural TTS voice pack catalog & bounded storage manager (ADR 0012). */
+	private lateinit var voiceModels: PineVoiceModels
+	/** Thread-safe sherpa-onnx neural TTS runner. */
+	private lateinit var neuralTts: PineNeuralTts
 	/** On-device dictation, started only when the owner taps the microphone in the composer. */
 	private lateinit var voice: PineVoice
 	/** On-device text-to-speech for Voice Mode. */
@@ -126,8 +130,14 @@ class PinePlugin : Plugin() {
 		activeInstance = WeakReference(this)
 		PineNotifier.ensureChannels(context)
 		audioPipeline = PineAudioPipeline(context)
+		voiceModels = PineVoiceModels(
+			context = context,
+			onChange = { status -> notifyListeners("voiceModels", status) },
+			onActiveChanged = { work.execute { if (::neuralTts.isInitialized) neuralTts.unload() } },
+		)
+		neuralTts = PineNeuralTts(voiceModels)
 		voice = PineVoice(context, audioPipeline) { event -> notifyListeners("voice", event) }
-		speech = PineSpeech(context, audioPipeline) { event -> notifyListeners("speech", event) }
+		speech = PineSpeech(context, audioPipeline, neuralTts) { event -> notifyListeners("speech", event) }
 		activity.intent?.let { captureNotificationTap(it) }
 		val known = KnownHosts(vault)
 		pines = Pines(Remote(device, known, LibWebRtc(context)), known, shelf, object : Page {
@@ -679,6 +689,7 @@ class PinePlugin : Plugin() {
 
 	private fun startVoiceSession(call: PluginCall) {
 		val bargeIn = call.getBoolean("bargeIn") != false
+		speech.warmUpNeural()
 		work.execute {
 			val started = audioPipeline.startSession(bargeIn) {
 				speech.stopImmediateForBargeIn()
@@ -743,6 +754,35 @@ class PinePlugin : Plugin() {
 	fun speakStop(call: PluginCall) {
 		speech.stop()
 		call.resolve()
+	}
+
+	@PluginMethod
+	fun voiceModelsStatus(call: PluginCall) = later(call) { voiceModels.statusJson() }
+
+	@PluginMethod
+	fun voiceModelSelect(call: PluginCall) = later(call) {
+		val id = call.getString("id") ?: PineVoiceModels.SYSTEM_ID
+		voiceModels.select(id)
+	}
+
+	@PluginMethod
+	fun voiceModelDownload(call: PluginCall) = later(call) {
+		val id = call.getString("id") ?: throw IllegalArgumentException("Missing voice pack id.")
+		voiceModels.startDownload(id)
+	}
+
+	@PluginMethod
+	fun voiceModelCancel(call: PluginCall) = later(call) {
+		val id = call.getString("id") ?: throw IllegalArgumentException("Missing voice pack id.")
+		voiceModels.cancelDownload(id)
+	}
+
+	@PluginMethod
+	fun voiceModelDelete(call: PluginCall) = later(call) {
+		val id = call.getString("id") ?: throw IllegalArgumentException("Missing voice pack id.")
+		speech.stop()
+		neuralTts.unload()
+		voiceModels.deletePack(id)
 	}
 
 	@PluginMethod
@@ -971,6 +1011,7 @@ class PinePlugin : Plugin() {
 		focusRound++
 		if (::voice.isInitialized) voice.cancelFromLifecycle()
 		if (::speech.isInitialized) speech.shutdown()
+		if (::voiceModels.isInitialized) voiceModels.shutdown()
 		if (::audioPipeline.isInitialized) audioPipeline.stopSessionAsync()
 		networkCallback?.let { cb -> runCatching { connectivity?.unregisterNetworkCallback(cb) } }
 		networkCallback = null

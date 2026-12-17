@@ -4,7 +4,7 @@
 // other machines. What only the desktop app can do refuses or does nothing, as the preview's
 // stand-in does (desktop/src/preview-bridge.ts).
 import { cleanShareFileName, validateSharePayload } from "../../desktop/electron/share.ts";
-import type { AppState, IncomingShare, NotificationTap, OutgoingShare, PageBridge, Prefs, PushStatus, SharedFile, ShareOutcome, ShareTarget } from "../../desktop/src/bridge.ts";
+import type { AppState, IncomingShare, NotificationTap, OutgoingShare, PageBridge, Prefs, PushStatus, SharedFile, ShareOutcome, ShareTarget, VoiceModelInfo, VoiceModelsState, VoiceModelStatus } from "../../desktop/src/bridge.ts";
 import { isPaired, MACHINE_ID, type NearbyComputer, type NearbyFound, readPairLink } from "../../desktop/src/machines.ts";
 import { cleanLook, type Look } from "../../desktop/src/theme.ts";
 import { ORIGINS, type PagePrefs, type PinePlugin, type Platform, type SpeechEvent, type VoiceEvent } from "./plugin.ts";
@@ -119,6 +119,51 @@ function cleanSpeechEvent(raw: unknown): SpeechEvent | undefined {
 	return undefined;
 }
 
+const VOICE_MODEL_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const VOICE_MODEL_STATUS = new Set<VoiceModelStatus>(["not_installed", "downloading", "installed", "error"]);
+
+/** Normalise and sanitise a native voice-model catalog/status snapshot. */
+function cleanVoiceModelsState(raw: unknown): VoiceModelsState | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const d = raw as Record<string, unknown>;
+	const active = typeof d.active === "string" && VOICE_MODEL_ID.test(d.active) ? d.active : "system";
+	const totalBytes = typeof d.totalBytes === "number" && Number.isFinite(d.totalBytes) && d.totalBytes >= 0 ? Math.round(d.totalBytes) : 0;
+	const maxBytes = typeof d.maxBytes === "number" && Number.isFinite(d.maxBytes) && d.maxBytes > 0 ? Math.round(d.maxBytes) : 300 * 1024 * 1024;
+	const models: VoiceModelInfo[] = [];
+	if (Array.isArray(d.models)) {
+		for (const item of d.models) {
+			if (!item || typeof item !== "object") continue;
+			const m = item as Record<string, unknown>;
+			if (typeof m.id !== "string" || !VOICE_MODEL_ID.test(m.id)) continue;
+			if (typeof m.name !== "string" || !m.name.trim()) continue;
+			const engine = m.engine === "supertonic" || m.engine === "piper" ? m.engine : undefined;
+			if (!engine) continue;
+			const status = typeof m.status === "string" && VOICE_MODEL_STATUS.has(m.status as VoiceModelStatus) ? (m.status as VoiceModelStatus) : "not_installed";
+			const languages = Array.isArray(m.languages) ? m.languages.filter((l): l is string => typeof l === "string" && l.length > 0).slice(0, 48) : [];
+			const sizeBytes = typeof m.sizeBytes === "number" && Number.isFinite(m.sizeBytes) && m.sizeBytes >= 0 ? Math.round(m.sizeBytes) : 0;
+			const installedBytes = typeof m.installedBytes === "number" && Number.isFinite(m.installedBytes) && m.installedBytes >= 0 ? Math.round(m.installedBytes) : 0;
+			const license = typeof m.license === "string" && m.license.trim() ? m.license.trim() : "Permissive";
+			const licenseNote = typeof m.licenseNote === "string" && m.licenseNote.trim() ? m.licenseNote.trim() : undefined;
+			const progress = typeof m.progress === "number" && Number.isFinite(m.progress) ? Math.max(0, Math.min(1, m.progress)) : undefined;
+			const error = cleanVoiceText(m.error) || undefined;
+			models.push({
+				id: m.id,
+				name: m.name.trim(),
+				engine,
+				languages,
+				sizeBytes,
+				installedBytes,
+				license,
+				...(licenseNote ? { licenseNote } : {}),
+				status,
+				...(status === "downloading" && progress !== undefined ? { progress } : {}),
+				...(status === "error" && error ? { error } : {}),
+			});
+		}
+	}
+	return { active, totalBytes, maxBytes, models };
+}
+
 const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved" };
 
 /** pmndre's page color (index.css), which the page draws with no theme: the system bars' until one is known. */
@@ -170,7 +215,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 	// What reaches the page's listeners of a kind: from the plugin, or from the bridge itself.
 	const emit = (event: string, value: unknown) => heard.get(event)?.forEach((fn) => fn(value));
 	// `own` takes a message for the bridge itself, which the page then never hears (the back button).
-	const on = (event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share" | "notificationTap" | "voice" | "speech", unwrap: (data: any) => unknown, own?: (value: unknown) => boolean) => {
+	const on = (event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share" | "notificationTap" | "voice" | "speech" | "voiceModels", unwrap: (data: any) => unknown, own?: (value: unknown) => boolean) => {
 		const set = new Set<Listener>();
 		heard.set(event, set);
 		let listening = false;
@@ -284,6 +329,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		onInitLine: never,
 		onVoice: on("voice", (d) => cleanVoiceEvent(d), (v) => !v),
 		onSpeech: on("speech", (d) => cleanSpeechEvent(d), (v) => !v),
+		onVoiceModels: on("voiceModels", (d) => cleanVoiceModelsState(d), (v) => !v),
 		onTermData: never,
 		onTermExit: never,
 		onTermRun: never,
@@ -523,6 +569,23 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 			});
 		},
 		speakStop: () => plugin.speakStop(),
+		voiceModelsStatus: async () => cleanVoiceModelsState(await plugin.voiceModelsStatus()) ?? { active: "system", totalBytes: 0, maxBytes: 300 * 1024 * 1024, models: [] },
+		voiceModelSelect: async (id: string) => {
+			if (!VOICE_MODEL_ID.test(id)) throw new Error("Invalid voice model identifier.");
+			return cleanVoiceModelsState(await plugin.voiceModelSelect({ id })) ?? { active: "system", totalBytes: 0, maxBytes: 300 * 1024 * 1024, models: [] };
+		},
+		voiceModelDownload: async (id: string) => {
+			if (!VOICE_MODEL_ID.test(id)) throw new Error("Invalid voice model identifier.");
+			return cleanVoiceModelsState(await plugin.voiceModelDownload({ id })) ?? { active: "system", totalBytes: 0, maxBytes: 300 * 1024 * 1024, models: [] };
+		},
+		voiceModelCancel: async (id: string) => {
+			if (!VOICE_MODEL_ID.test(id)) throw new Error("Invalid voice model identifier.");
+			return cleanVoiceModelsState(await plugin.voiceModelCancel({ id })) ?? { active: "system", totalBytes: 0, maxBytes: 300 * 1024 * 1024, models: [] };
+		},
+		voiceModelDelete: async (id: string) => {
+			if (!VOICE_MODEL_ID.test(id)) throw new Error("Invalid voice model identifier.");
+			return cleanVoiceModelsState(await plugin.voiceModelDelete({ id })) ?? { active: "system", totalBytes: 0, maxBytes: 300 * 1024 * 1024, models: [] };
+		},
 		pickFolder: async () => undefined,
 		pathOf: () => "",
 		termOpen: async () => {

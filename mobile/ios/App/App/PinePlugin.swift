@@ -27,6 +27,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		"pair", "cancelPairing", "nearby", "pairNearby", "readSharedFile", "clearShare", "setShareTargets",
 		"pushStatus", "pushRequestPermission", "pushConfigure", "pushOpenSettings", "pushConsumeTap", "pushClearAll",
 		"voiceSession", "voiceBargeIn", "voiceStart", "voiceStop", "speak", "speakStop",
+		"voiceModelsStatus", "voiceModelSelect", "voiceModelDownload", "voiceModelCancel", "voiceModelDelete",
 	].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
 	private(set) var pines: Pines?
@@ -48,6 +49,10 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	private var browser: NearbyBrowser?
 	/** Unified 16 kHz VoiceProcessingIO + Silero VAD pipeline active during Voice Mode sessions. */
 	private let audioPipeline = PineAudioPipeline()
+	/** On-demand neural TTS voice pack catalog & bounded storage manager (ADR 0012). */
+	private var voiceModels: PineVoiceModels?
+	/** Thread-safe sherpa-onnx neural TTS runner. */
+	private var neuralTts: PineNeuralTts?
 	/** On-device dictation, started only when the owner taps the microphone in the composer. */
 	private var voice: PineVoice?
 	/** On-device text-to-speech for Voice Mode. */
@@ -75,10 +80,20 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 			self?.notifyListeners("notificationTap", data: tap, retainUntilConsumed: true)
 		}
 		browser = NearbyBrowser { [weak self] event in self?.notifyListeners("nearby", data: event) }
+		let models = PineVoiceModels(
+			onChange: { [weak self] status in self?.notifyListeners("voiceModels", data: status) },
+			onActiveChanged: { [weak self] _ in
+				let neural = self?.neuralTts
+				DispatchQueue.global(qos: .utility).async { neural?.unload() }
+			}
+		)
+		let neural = PineNeuralTts(models: models)
+		voiceModels = models
+		neuralTts = neural
 		Task { @MainActor [weak self] in
 			guard let self else { return }
 			self.voice = PineVoice(pipeline: self.audioPipeline) { [weak self] event in self?.notifyListeners("voice", data: event) }
-			self.speech = PineSpeech(pipeline: self.audioPipeline) { [weak self] event in self?.notifyListeners("speech", data: event) }
+			self.speech = PineSpeech(pipeline: self.audioPipeline, neuralTts: neural) { [weak self] event in self?.notifyListeners("speech", data: event) }
 		}
 		DispatchQueue.global(qos: .utility).async { IncomingShare.pruneStale() }
 		// Background keeps nothing on purpose: iOS may cut the link there. On the return the pine in
@@ -115,10 +130,14 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		let v = voice
 		let s = speech
 		let pipe = audioPipeline
+		let models = voiceModels
+		let neural = neuralTts
 		Task { @MainActor in
 			v?.cancelFromLifecycle()
 			s?.stopFromLifecycle()
 			pipe.stopSessionAsync()
+			models?.shutdown()
+			DispatchQueue.global(qos: .utility).async { neural?.unload() }
 		}
 		browser?.stop()
 		if let pines { Task { await pines.close() } }
@@ -586,10 +605,11 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 				return created
 			}()
 			let s = self.speech ?? {
-				let created = PineSpeech(pipeline: self.audioPipeline) { [weak self] event in self?.notifyListeners("speech", data: event) }
+				let created = PineSpeech(pipeline: self.audioPipeline, neuralTts: self.neuralTts) { [weak self] event in self?.notifyListeners("speech", data: event) }
 				self.speech = created
 				return created
 			}()
+			s.warmUpNeural()
 			let pipe = self.audioPipeline
 			let result = await Task.detached(priority: .userInitiated) { [weak v, weak s] () -> (Bool, Bool) in
 				let started = pipe.startSession(
@@ -654,7 +674,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		Task { @MainActor [weak self] in
 			guard let self else { return call.reject("The app is closing.") }
 			let s = self.speech ?? {
-				let created = PineSpeech(pipeline: self.audioPipeline) { [weak self] event in self?.notifyListeners("speech", data: event) }
+				let created = PineSpeech(pipeline: self.audioPipeline, neuralTts: self.neuralTts) { [weak self] event in self?.notifyListeners("speech", data: event) }
 				self.speech = created
 				return created
 			}()
@@ -667,6 +687,57 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		Task { @MainActor [weak self] in
 			self?.speech?.stop()
 			call.resolve()
+		}
+	}
+
+	@objc func voiceModelsStatus(_ call: CAPPluginCall) {
+		guard let models = voiceModels else { return call.reject("Voice models are not initialised.") }
+		call.resolve(models.statusDict())
+	}
+
+	@objc func voiceModelSelect(_ call: CAPPluginCall) {
+		guard let models = voiceModels else { return call.reject("Voice models are not initialised.") }
+		let id = call.getString("id") ?? PineVoiceModels.systemId
+		do {
+			call.resolve(try models.select(id))
+		} catch {
+			call.reject(error.localizedDescription)
+		}
+	}
+
+	@objc func voiceModelDownload(_ call: CAPPluginCall) {
+		guard let models = voiceModels else { return call.reject("Voice models are not initialised.") }
+		guard let id = call.getString("id") else { return call.reject("Missing voice pack id.") }
+		do {
+			call.resolve(try models.startDownload(id))
+		} catch {
+			call.reject(error.localizedDescription)
+		}
+	}
+
+	@objc func voiceModelCancel(_ call: CAPPluginCall) {
+		guard let models = voiceModels else { return call.reject("Voice models are not initialised.") }
+		guard let id = call.getString("id") else { return call.reject("Missing voice pack id.") }
+		call.resolve(models.cancelDownload(id))
+	}
+
+	@objc func voiceModelDelete(_ call: CAPPluginCall) {
+		guard let models = voiceModels else { return call.reject("Voice models are not initialised.") }
+		guard let id = call.getString("id") else { return call.reject("Missing voice pack id.") }
+		Task { @MainActor [weak self] in
+			self?.speech?.stop()
+			let neural = self?.neuralTts
+			await Task.detached(priority: .utility) {
+				neural?.unload()
+			}.value
+			do {
+				let status = try await Task.detached(priority: .utility) {
+					try models.deletePack(id)
+				}.value
+				call.resolve(status)
+			} catch {
+				call.reject(error.localizedDescription)
+			}
 		}
 	}
 

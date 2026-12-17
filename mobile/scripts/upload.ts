@@ -312,6 +312,19 @@ async function main() {
 	if (!fs.existsSync(path.join(appBundle, "silero_vad_16k.safetensors"))) {
 		throw new Error("the archived iOS app is missing silero_vad_16k.safetensors (required for full-duplex VAD).");
 	}
+	// SherpaOnnxC and onnxruntime are statically linked into App; strip any embedded stub
+	// .framework bundles Xcode copied into Frameworks/ so App Store Connect validation
+	// never rejects them for missing CFBundleSupportedPlatforms (ITMS-90542 / ITMS-90205).
+	const linked = spawnSync("otool", ["-L", path.join(appBundle, "App")], { encoding: "utf8" }).stdout ?? "";
+	for (const fw of ["SherpaOnnxC.framework", "onnxruntime.framework"]) {
+		const fwPath = path.join(appBundle, "Frameworks", fw);
+		if (fs.existsSync(fwPath)) {
+			if (linked.includes(fw)) {
+				throw new Error(`${fw} is unexpectedly dynamically linked by App.`);
+			}
+			fs.rmSync(fwPath, { recursive: true, force: true });
+		}
+	}
 	for (const ext of ["PineShare.appex", "PineNotifyService.appex", "PineLiveActivity.appex"]) {
 		const extPath = path.join(appBundle, "PlugIns", ext);
 		if (fs.existsSync(extPath)) {

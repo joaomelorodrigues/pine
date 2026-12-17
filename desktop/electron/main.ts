@@ -28,6 +28,8 @@ import { isPeerHost, localHomeLabel, localHomeOf, peerNameOf } from "../src/mach
 import { fromWsl, initCommand, install as installIntoWsl, toWsl } from "./wsl.ts";
 import { reconnectBackoff, wslDistros } from "../../src/remote.ts";
 import { cleanSpeechLanguage, DesktopSpeaker, type SpeakOptions } from "./speech.ts";
+import { DesktopNeuralTts } from "./neural-tts.ts";
+import { VoiceModelManager } from "./voice-models.ts";
 import { shellKeeps, Terminals } from "./terminal.ts";
 import { DEFAULT_BADGE_COLOR, renderTrayIconPng, staysOpenWithoutWindows, TrayController, trayIconSizes } from "./tray.ts";
 import { makeUpdater } from "./updater.ts";
@@ -450,6 +452,27 @@ type Dictation = { window: ManagedWindow; listening?: Listening };
 let voice: Dictation | undefined;
 type SpeechSession = { window: ManagedWindow; speaker: DesktopSpeaker };
 let speech: SpeechSession | undefined;
+let voiceModels: VoiceModelManager | undefined;
+let neuralTts: DesktopNeuralTts | undefined;
+
+function ensureVoiceModels(): { models: VoiceModelManager; neural: DesktopNeuralTts } {
+	if (!voiceModels) {
+		voiceModels = new VoiceModelManager(path.join(app.getPath("userData"), "voices"), {
+			onChange: (state) => {
+				for (const w of windows.values()) sendTo(w, "pine:voice-models", state);
+			},
+			onActiveChanged: () => {
+				void neuralTts?.unload();
+			},
+			onBeforeDelete: async (packId) => {
+				speech?.speaker.stop();
+				await neuralTts?.unload(packId);
+			},
+		});
+	}
+	if (!neuralTts) neuralTts = new DesktopNeuralTts(voiceModels);
+	return { models: voiceModels, neural: neuralTts };
+}
 
 /** The owner's terminal of each conversation (terminal.ts): their own shell, which ends with the app. */
 // A block run with a Run button reports how it went to the page, which tells the conversation through the daemon.
@@ -2452,11 +2475,19 @@ function wire(): void {
 			prev.speaker.stop();
 		}
 		if (!speech) {
+			const { neural } = ensureVoiceModels();
+			const wavTempDir = path.join(app.getPath("userData"), "voices", ".tmp");
 			const session: SpeechSession = {
 				window: w,
-				speaker: new DesktopSpeaker((event) => {
-					if (speech === session) sendTo(w, "pine:speech", event);
-				}),
+				speaker: new DesktopSpeaker(
+					(event) => {
+						if (speech === session) sendTo(w, "pine:speech", event);
+					},
+					undefined,
+					neural,
+					undefined,
+					wavTempDir,
+				),
 			};
 			speech = session;
 		}
@@ -2466,6 +2497,11 @@ function wire(): void {
 		if (w !== speech?.window) return;
 		speech.speaker.stop();
 	});
+	handle("pine:voice-models-status", () => ensureVoiceModels().models.status());
+	handle("pine:voice-model-select", (_w, id: unknown) => ensureVoiceModels().models.select(typeof id === "string" ? id : ""));
+	handle("pine:voice-model-download", (_w, id: unknown) => ensureVoiceModels().models.startDownload(typeof id === "string" ? id : ""));
+	handle("pine:voice-model-cancel", (_w, id: unknown) => ensureVoiceModels().models.cancelDownload(typeof id === "string" ? id : ""));
+	handle("pine:voice-model-delete", (_w, id: unknown) => ensureVoiceModels().models.deletePack(typeof id === "string" ? id : ""));
 	// The owner's terminal beside a conversation. What is written into it comes from the page's
 	// keyboard, or from a code block of an answer that the owner ran with its button.
 	handle("pine:term-open", (w, id: string, cwd?: string, cols?: number, rows?: number) => terminals.open(String(id), cwd, cols, rows, w.id));
@@ -2794,8 +2830,10 @@ else {
 		notifications.dismissAll();
 		voice?.listening?.cancel();
 		voice = undefined;
-		speech?.speaker.stop();
+		speech?.speaker.dispose();
 		speech = undefined;
+		void neuralTts?.unload();
+		voiceModels?.shutdown();
 		terminals.closeAll();
 		browsers.close();
 		announcer.stop();
