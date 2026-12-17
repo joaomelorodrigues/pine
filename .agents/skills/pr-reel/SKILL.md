@@ -118,3 +118,25 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
   - Remove `#A` from `01-next.md` (and refresh `00-README.md`'s `next` reel count), and mark `#A` as `status: "retired"` in state / performance history so `check-variety.mjs` excludes it from cooldowns and release locks.
 - **Refilm** an earlier unreleased reel `#A` when a later follow-up PR `#B` visibly changes `#A`'s UI, copy, layout, ordering, or behavior while `#A` remains the canonical feature PR:
   - Checkout `#B`'s merge commit (`--detach`), pass `--ignore-pr <A>` to `check-variety.mjs` while keeping the release's locked studio backdrop/palette, push the updated MP4 + thumbnail as a new commit on `#A`'s existing Gist, replace the `<!-- pr-reel -->` URLs on PR `#A`, and update `#A` in place in `01-next.md` with a new `v2+` row inside `<details><summary>Versions & review round-trips (N versions)</summary>` noting `Refilmed at #<B>`.
+
+## 8. Release compilation with Pine brand title cards (optional)
+
+**Default boundary:** individual PR reels stay **title-free** (product UI from frame 0 for immediate visual hooks on GitHub PRs, `preview.gif`, Pine *What's new*, X thread replies, and clean composability without double cards). Add brand title cards at **release compilation** time via `.agents/skills/pr-reel/scripts/compile-release.mjs` (or pass `--compile-titles` to `scripts/social-post.mjs` / set `"compile": { "titles": true, ... }` in the social plan JSON):
+
+- **Pine brand system (`pmndre/brand`)**: tokens (`tokens/pine.css`), `Archivo` variable + `JetBrains Mono` typography, Swiss grid (`12 / 8 / 6` cols), **zero color gradients** (flat fills, 1px column guides, hairline rules, dry 45° `.hatch` bars), and **Dark & Light** modes (`--theme dark|light`).
+- **SOTA video typography & safe areas**: all type scales off the short side `S = min(W, H)` with a `>= 0.035 × S` floor (`>= 25px @ 720p`, `>= 38px @ 1080p`) so every label stays legible on mobile feeds; `90%` title-safe box on `16:9`, `6%` margins on `1:1` / `4:5`, and universal vertical organic box (`top 11.5%`, `bottom 22%`, `left 6%`, `right 12%`) on `9:16` to clear Reels/Shorts/TikTok overlays. Max 2 metadata slots per strip; keep card copy concise (`~3 words/sec`).
+- **Structure & motion**: Release **Intro** card with Pine wordmark (`2.2s`) -> per-feature **Intertitle** cards (`1.7s`, monumental condensed index `01`, progress bar, surface/PR kicker, concise title & subtitle) -> PR reel clip -> ... -> Pine **Outro** card (`2.4s`), joined exclusively by pure cross-fade transitions (`ffmpeg` `xfade=transition=fade`, `0.42s`, default `60 fps`).
+- **All `pr-reel` / `device-reel` video formats supported**: the HTML/CSS templates under `.agents/skills/pr-reel/templates/cards/` adapt fluidly to every resolution and aspect ratio — `--format auto` (matches input reel dimensions via `ffprobe`), `16:9` (`1280×720`), `16:9-hd` (`1920×1080`), `16:9-4k` (`3840×2160`), `16:10` (`1440×900`), `4:3` (`1440×1080`), `21:9` (`1680×720`), `1:1` (`1080×1080` / `720×720`), `4:5` (`1080×1350`), `9:16` (`1080×1920` / `720×1280`), or any arbitrary `WxH`.
+- **Standalone CLI example**:
+
+```bash
+node .agents/skills/pr-reel/scripts/compile-release.mjs \
+  --out release-v0.97.0.mp4 \
+  --tag v0.97.0 \
+  --theme dark \
+  --format auto \
+  --manifest clips.json
+```
+
+Pass `--brand-dir /path/to/pmndre/brand` (or `PINE_BRAND_DIR`) to pull live `tokens/pine.css` and `fonts/` from a local `pmndre/brand` checkout; otherwise the synced offline snapshot under `.agents/skills/pr-reel/templates/cards/` is used automatically.
+

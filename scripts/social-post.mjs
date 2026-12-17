@@ -7,7 +7,7 @@
 // Usage:
 //   node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]
 //   node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv] [--exclude login1,login2]
-//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4]
+//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--compile-titles] [--compile-theme dark|light] [--compile-format auto|16:9|9:16|1:1|4:5|WxH]
 //   node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]
 //   node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]
 //   node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]
@@ -20,6 +20,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { fetchPrsMedia, repoSlugOf } from "./changelog.mjs";
 import { DEFAULT_LINKEDIN_VERSION, linkedinFetch, loadSocialEnv, resolveLinkedinAuthorUrn, xFetch } from "./social-auth.mjs";
+import { compileReleaseVideo } from "../.agents/skills/pr-reel/scripts/compile-release.mjs";
 
 const X_CHUNK_BYTES = 4 * 1024 * 1024;
 const X_TCO_URL_LEN = 23;
@@ -256,11 +257,14 @@ export function compileVideos(inputPaths, outputPath, { fps = 60 } = {}) {
 /**
  * Downloads (deduplicated per URL) and compiles one or more MP4 URLs into a single MP4 path,
  * reusing already-compiled files when X and LinkedIn share the exact same reel sequence.
+ * When `isCompilation` and `compileOpts?.titles` are enabled, renders Pine brand intro,
+ * per-feature intertitles, outro, and pure cross-fade transitions across any supported format.
+ *
  * @param {string[]} urls
- * @param {{ tmpDir: string; urlCache: Map<string, string>; compiledCache: Map<string, string>; fps?: number }} ctx
+ * @param {{ tmpDir: string; urlCache: Map<string, string>; compiledCache: Map<string, string>; fps?: number; isCompilation?: boolean; compileOpts?: { titles?: boolean; theme?: string; format?: string; tag?: string; summary?: string; date?: string; surfaces?: string; fadeSec?: number; introSec?: number; cardSec?: number; outroSec?: number; brandDir?: string | null; items?: Array<{ videoUrl?: string; title?: string; subtitle?: string; kicker?: string; prNumber?: number; device?: string; surface?: string }> } | null }} ctx
  * @returns {Promise<string>}
  */
-async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 60 }) {
+async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 60, isCompilation = false, compileOpts = null }) {
 	const clean = urls.filter(Boolean);
 	if (clean.length === 0) return "";
 	/** @type {string[]} */
@@ -274,12 +278,48 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 		}
 		clipPaths.push(localPath);
 	}
-	if (clipPaths.length === 1) return clipPaths[0];
-	const cacheKey = `${fps}\n${clean.join("\n")}`;
+	const useTitles = Boolean(isCompilation && compileOpts?.titles);
+	if (!useTitles && clipPaths.length === 1) return clipPaths[0];
+	const cacheKey = `${fps}\n${useTitles ? `titled:${compileOpts.theme || "dark"}:${compileOpts.format || "auto"}` : "raw"}\n${clean.join("\n")}`;
 	let compiled = compiledCache.get(cacheKey);
 	if (!compiled) {
 		compiled = path.join(tmpDir, `compiled-${compiledCache.size + 1}.mp4`);
-		compileVideos(clipPaths, compiled, { fps });
+		if (useTitles) {
+			const itemsByUrl = new Map(
+				(compileOpts.items || []).filter((it) => it?.videoUrl).map((it) => [it.videoUrl, it]),
+			);
+			const clips = clean.map((url, idx) => {
+				const meta = itemsByUrl.get(url) || compileOpts.items?.[idx] || {};
+				return {
+					path: clipPaths[idx],
+					title: meta.title || meta.prTitle || `feature ${idx + 1}`,
+					subtitle: meta.subtitle || "",
+					kicker: meta.kicker || meta.surface || "",
+					prNumber: meta.prNumber,
+					device: meta.device || "",
+					surface: meta.surface || "",
+				};
+			});
+			await compileReleaseVideo({
+				clips,
+				outputPath: compiled,
+				tag: compileOpts.tag || "",
+				summary: compileOpts.summary || "",
+				date: compileOpts.date,
+				surfaces: compileOpts.surfaces,
+				theme: compileOpts.theme || "dark",
+				format: compileOpts.format || "auto",
+				fps,
+				fadeSec: compileOpts.fadeSec ?? 0.42,
+				introSec: compileOpts.introSec ?? 2.2,
+				cardSec: compileOpts.cardSec ?? 1.7,
+				outroSec: compileOpts.outroSec ?? 2.4,
+				titles: true,
+				brandDir: compileOpts.brandDir || process.env.PINE_BRAND_DIR || null,
+			});
+		} else {
+			compileVideos(clipPaths, compiled, { fps });
+		}
 		compiledCache.set(cacheKey, compiled);
 	}
 	return compiled;
@@ -410,7 +450,7 @@ async function uploadVideoToX(videoPath, env) {
  * @param {{ replyToId?: string | null; posts: Array<{ text: string; videoUrl?: string; videoUrls?: string[]; prNumber?: number }> }} xPlan
  * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; urlCache?: Map<string, string>; compiledCache?: Map<string, string>; fps?: number }} opts
  */
-async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compiledCache = new Map(), fps = 60 }) {
+async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compiledCache = new Map(), fps = 60, compileOpts = null }) {
 	const posts = xPlan?.posts || [];
 	if (posts.length === 0) return { skipped: true, reason: "no x posts in plan" };
 
@@ -426,7 +466,8 @@ async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compi
 	/** @type {number[]} */
 	const clipCounts = [];
 	for (let i = 0; i < posts.length; i++) {
-		const urls = Array.isArray(posts[i].videoUrls) && posts[i].videoUrls.length > 0
+		const isCompilation = Array.isArray(posts[i].videoUrls) && posts[i].videoUrls.length > 0;
+		const urls = isCompilation
 			? posts[i].videoUrls
 			: posts[i].videoUrl
 				? [posts[i].videoUrl]
@@ -436,7 +477,7 @@ async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compi
 			downloadedPaths.push("");
 			continue;
 		}
-		const resolved = await resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps });
+		const resolved = await resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps, isCompilation, compileOpts });
 		downloadedPaths.push(resolved);
 	}
 
@@ -656,12 +697,19 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
  * @param {{ text: string; title?: string; videoUrls?: string[]; prNumbers?: number[] }} liPlan
  * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null; urlCache?: Map<string, string>; compiledCache?: Map<string, string>; fps?: number }} opts
  */
-async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled, urlCache = new Map(), compiledCache = new Map(), fps = 60 }) {
+async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled, urlCache = new Map(), compiledCache = new Map(), fps = 60, compileOpts = null }) {
 	if (!liPlan || !liPlan.text) return { skipped: true, reason: "no linkedin post in plan" };
 	const videoUrls = (liPlan.videoUrls || []).filter(Boolean);
 	let finalVideoPath = null;
 	if (videoUrls.length > 0) {
-		finalVideoPath = await resolveVideoMedia(videoUrls, { tmpDir, urlCache, compiledCache, fps });
+		finalVideoPath = await resolveVideoMedia(videoUrls, {
+			tmpDir,
+			urlCache,
+			compiledCache,
+			fps,
+			isCompilation: true,
+			compileOpts,
+		});
 		if (keepCompiled) {
 			fs.mkdirSync(path.dirname(path.resolve(keepCompiled)), { recursive: true });
 			fs.copyFileSync(finalVideoPath, keepCompiled);
@@ -1208,7 +1256,7 @@ async function main() {
 			"Usage:\n" +
 				"  node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]\n" +
 				"  node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv]\n" +
-				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4]\n" +
+				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--compile-titles] [--compile-theme dark|light] [--compile-format auto|16:9|9:16|1:1|4:5|WxH]\n" +
 				"  node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]\n" +
 				"  node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]\n" +
 				"  node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]",
@@ -1225,6 +1273,9 @@ async function main() {
 	const allowPrerelease = args.includes("--allow-prerelease");
 	const allowTextOnly = args.includes("--allow-text-only");
 	const keepCompiled = argValue(args, "--keep-compiled");
+	const compileTitlesFlag = args.includes("--compile-titles");
+	const compileThemeFlag = argValue(args, "--compile-theme");
+	const compileFormatFlag = argValue(args, "--compile-format");
 	const statePath = argValue(args, "--state");
 	const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
 	const fpsArg = argValue(args, "--fps");
@@ -1233,6 +1284,16 @@ async function main() {
 		throw new Error(`Invalid --fps "${fpsArg ?? plan.fps}" (expected a positive number)`);
 	}
 	const tag = plan.releaseTag || null;
+	const compileOpts =
+		compileTitlesFlag || plan.compile?.titles
+			? {
+					...(plan.compile || {}),
+					titles: true,
+					tag: plan.compile?.tag || tag || "",
+					theme: compileThemeFlag || plan.compile?.theme || "dark",
+					format: compileFormatFlag || plan.compile?.format || "auto",
+				}
+			: null;
 
 	// Guardrail 1: refuse prereleases/non-stable tags unless explicitly overridden.
 	if (tag && !allowPrerelease && !STABLE_TAG_RE.test(tag)) {
@@ -1326,7 +1387,7 @@ async function main() {
 		};
 		// Save the X thread before attempting LinkedIn, which can fail independently.
 		if (platform === "x" || platform === "all") {
-			out.x = await postToX(plan.x, { env, tmpDir, dryRun, urlCache, compiledCache, fps });
+			out.x = await postToX(plan.x, { env, tmpDir, dryRun, urlCache, compiledCache, fps, compileOpts });
 			if (!dryRun && statePath && relState && !out.x.skipped) {
 				if (out.x.rootTweetId && !relState.xRootTweetId) relState.xRootTweetId = out.x.rootTweetId;
 				if (out.x.lastTweetId) relState.xLastTweetId = out.x.lastTweetId;
@@ -1339,7 +1400,7 @@ async function main() {
 			}
 		}
 		if (platform === "linkedin" || platform === "all") {
-			out.linkedin = await postToLinkedin(plan.linkedin, { env, tmpDir, dryRun, keepCompiled, urlCache, compiledCache, fps });
+			out.linkedin = await postToLinkedin(plan.linkedin, { env, tmpDir, dryRun, keepCompiled, urlCache, compiledCache, fps, compileOpts });
 			if (!dryRun && statePath && relState && !out.linkedin.skipped) {
 				if (out.linkedin.ok) {
 					if (!relState.linkedinPostUrn) relState.linkedinPostUrn = out.linkedin.postUrn;

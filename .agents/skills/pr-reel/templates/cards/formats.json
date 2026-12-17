@@ -1,0 +1,17 @@
+{
+  "default": "16:9",
+  "presets": {
+    "16:9": { "width": 1280, "height": 720, "layout": "landscape", "use": "PR reels, X, LinkedIn, GitHub (default)" },
+    "16:9-hd": { "width": 1920, "height": 1080, "layout": "landscape", "use": "Full HD YouTube / launch film" },
+    "16:9-4k": { "width": 3840, "height": 2160, "layout": "landscape", "use": "4K master" },
+    "16:10": { "width": 1440, "height": 900, "layout": "landscape", "use": "MacBook / widescreen showcase" },
+    "4:3": { "width": 1440, "height": 1080, "layout": "landscape", "use": "iPad / classic 4:3" },
+    "21:9": { "width": 1680, "height": 720, "layout": "landscape", "use": "Cinematic wide banner" },
+    "1:1": { "width": 1080, "height": 1080, "layout": "square", "use": "Square social feed (X, LinkedIn, IG)" },
+    "1:1-sd": { "width": 720, "height": 720, "layout": "square", "use": "Compact square feed" },
+    "4:5": { "width": 1080, "height": 1350, "layout": "feed", "use": "Portrait social feed (LinkedIn, IG)" },
+    "9:16": { "width": 1080, "height": 1920, "layout": "portrait", "use": "Vertical Reels / Shorts / TikTok / Stories" },
+    "9:16-sd": { "width": 720, "height": 1280, "layout": "portrait", "use": "Compact vertical reel" }
+  },
+  "arbitrary": "Any even [width, height] supported by device-reel / pr-reel automatically selects landscape (>= 4:3), square (0.9..4:3), feed (0.7..0.9), or portrait (< 0.7) layout."
+}

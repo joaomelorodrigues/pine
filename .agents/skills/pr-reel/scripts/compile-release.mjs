@@ -1,0 +1,651 @@
+#!/usr/bin/env node
+// Compiles one or more PR reel MP4s into a single release compilation MP4 with
+// Pine brand intro, per-feature intertitles, outro, and pure cross-fade transitions.
+// Supports every video format & resolution produced by pr-reel / device-reel
+// (16:9, 9:16, 1:1, 4:5, 16:10, 4:3, 21:9, or arbitrary WxH) in Dark and Light modes.
+//
+// Usage:
+//   node .agents/skills/pr-reel/scripts/compile-release.mjs \
+//     --out compiled.mp4 --tag v0.97.0 --theme dark --format auto \
+//     --manifest clips.json
+//
+//   node .agents/skills/pr-reel/scripts/compile-release.mjs \
+//     --out compiled.mp4 --tag v0.97.0 clip1.mp4 clip2.mp4
+
+import { execFile, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const CARDS_DIR = path.resolve(__dirname, "../templates/cards");
+const FORMATS_PATH = path.join(CARDS_DIR, "formats.json");
+const FORMATS_SPEC = JSON.parse(fs.readFileSync(FORMATS_PATH, "utf8"));
+
+export const PRESET_FORMATS = FORMATS_SPEC.presets;
+
+const THEME_BG = {
+	dark: "#1b1e28",
+	light: "#ededeb",
+};
+
+const MIME_TYPES = {
+	".html": "text/html; charset=utf-8",
+	".css": "text/css; charset=utf-8",
+	".woff2": "font/woff2",
+	".svg": "image/svg+xml",
+	".json": "application/json; charset=utf-8",
+	".png": "image/png",
+};
+
+const CHROME_CANDIDATES = [
+	process.env.CHROME_PATH,
+	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+	"/Applications/Chromium.app/Contents/MacOS/Chromium",
+	"/usr/bin/google-chrome",
+	"/usr/bin/chromium",
+	"/usr/bin/chromium-browser",
+].filter(Boolean);
+
+function toEven(n) {
+	const v = Math.max(2, Math.round(n));
+	return v % 2 === 0 ? v : v + 1;
+}
+
+/**
+ * Parses a format preset name ("16:9", "9:16", "1:1", "4:5", "16:9-hd", ...)
+ * or an explicit "WxH" string into `{ width, height, label }`.
+ * Returns `null` for `"auto"`.
+ */
+export function parseFormat(format) {
+	if (!format || format === "auto") return null;
+	const key = String(format).trim().toLowerCase();
+	if (PRESET_FORMATS[key]) {
+		const p = PRESET_FORMATS[key];
+		return { width: toEven(p.width), height: toEven(p.height), label: key };
+	}
+	const m = /^(\d{2,5})[x×](\d{2,5})$/i.exec(key);
+	if (m) {
+		const width = toEven(Number(m[1]));
+		const height = toEven(Number(m[2]));
+		return { width, height, label: `${width}x${height}` };
+	}
+	const known = Object.keys(PRESET_FORMATS).join(", ");
+	throw new Error(`Unsupported --format "${format}". Use "auto", "WxH", or one of: ${known}`);
+}
+
+/**
+ * Probes `{ width, height, durationSec, fps }` for a video file via ffprobe.
+ */
+export function probeVideo(videoPath) {
+	const out = execFileSync(
+		"ffprobe",
+		[
+			"-v",
+			"error",
+			"-select_streams",
+			"v:0",
+			"-show_entries",
+			"stream=width,height,r_frame_rate:format=duration",
+			"-of",
+			"json",
+			videoPath,
+		],
+		{ encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+	);
+	const data = JSON.parse(out);
+	const stream = data.streams?.[0] ?? {};
+	const width = Number(stream.width) || 1280;
+	const height = Number(stream.height) || 720;
+	const durationSec = Number(data.format?.duration) || 0;
+	let fps = 30;
+	if (typeof stream.r_frame_rate === "string" && stream.r_frame_rate.includes("/")) {
+		const [num, den] = stream.r_frame_rate.split("/").map(Number);
+		if (num > 0 && den > 0) fps = Math.round((num / den) * 100) / 100;
+	}
+	return { width: toEven(width), height: toEven(height), durationSec, fps };
+}
+
+/**
+ * Resolves output `{ width, height, label }` from `--format` and probed input clips.
+ */
+export function resolveTargetDimensions(format, clipProbes = []) {
+	const explicit = parseFormat(format);
+	if (explicit) return explicit;
+	const first = clipProbes.find((p) => p && p.width > 0 && p.height > 0);
+	if (first) {
+		return {
+			width: toEven(first.width),
+			height: toEven(first.height),
+			label: `${toEven(first.width)}x${toEven(first.height)}`,
+		};
+	}
+	return { width: 1280, height: 720, label: "16:9" };
+}
+
+/**
+ * Builds the ffmpeg filter_complex graph chaining normalized segments with pure cross-fade (`xfade=transition=fade`).
+ *
+ * @param {Array<{ durationSec: number }>} segments
+ * @param {{ width: number; height: number; fps: number; fadeSec: number; padColor: string }} opts
+ */
+export function buildXfadeFilterGraph(segments, { width, height, fps, fadeSec, padColor }) {
+	if (segments.length === 0) throw new Error("buildXfadeFilterGraph: at least one segment is required");
+
+	const normFilters = segments.map(
+		(_, i) =>
+			`[${i}:v]fps=${fps},scale=${width}:${height}:force_original_aspect_ratio=decrease,` +
+			`pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=${padColor},` +
+			`setsar=1,format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[v${i}]`,
+	);
+
+	if (segments.length === 1) {
+		return {
+			filterComplex: normFilters[0],
+			outputLabel: "[v0]",
+			totalDurationSec: segments[0].durationSec,
+		};
+	}
+
+	const chain = [];
+	let currentLabel = "[v0]";
+	let runningDuration = segments[0].durationSec;
+
+	for (let i = 1; i < segments.length; i++) {
+		const nextDur = segments[i].durationSec;
+		const safeFade = Math.max(0.05, Math.min(fadeSec, runningDuration * 0.45, nextDur * 0.45));
+		const offset = Math.max(0, runningDuration - safeFade);
+		const outLabel = i === segments.length - 1 ? "[vout]" : `[xf${i}]`;
+		chain.push(
+			`${currentLabel}[v${i}]xfade=transition=fade:duration=${safeFade.toFixed(3)}:offset=${offset.toFixed(3)}${outLabel}`,
+		);
+		currentLabel = outLabel;
+		runningDuration = offset + nextDur;
+	}
+
+	return {
+		filterComplex: `${normFilters.join(";")};${chain.join(";")}`,
+		outputLabel: currentLabel,
+		totalDurationSec: runningDuration,
+	};
+}
+
+/**
+ * Starts a local read-only HTTP server serving `templates/cards/` with optional
+ * `pmndre/brand` override for `tokens.css` and `fonts/*`.
+ */
+function startCardServer(brandDir) {
+	const resolvedBrand =
+		brandDir && fs.existsSync(path.join(brandDir, "tokens/pine.css"))
+			? path.resolve(brandDir)
+			: null;
+
+	const server = http.createServer((req, res) => {
+		const urlObj = new URL(req.url || "/", "http://127.0.0.1");
+		const pathname = decodeURIComponent(urlObj.pathname).replace(/^\/+/, "");
+		if (!pathname || pathname.includes("..")) {
+			res.writeHead(400).end("Bad Request");
+			return;
+		}
+
+		// Allow live pmndre/brand override for tokens.css and fonts/* when available
+		let filePath = path.join(CARDS_DIR, pathname);
+		if (resolvedBrand) {
+			if (pathname === "tokens.css") {
+				const brandCss = fs
+					.readFileSync(path.join(resolvedBrand, "tokens/pine.css"), "utf8")
+					.replaceAll("../fonts/", "./fonts/");
+				res.writeHead(200, { "Content-Type": MIME_TYPES[".css"] });
+				res.end(brandCss);
+				return;
+			}
+			if (pathname.startsWith("fonts/")) {
+				const candidate = path.join(resolvedBrand, pathname);
+				if (fs.existsSync(candidate)) filePath = candidate;
+			}
+		}
+
+		if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+			res.writeHead(404).end("Not Found");
+			return;
+		}
+		const ext = path.extname(filePath).toLowerCase();
+		res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
+		fs.createReadStream(filePath).pipe(res);
+	});
+
+	return new Promise((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", () => {
+			const addr = server.address();
+			resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+		});
+	});
+}
+
+function resolvePlaywright() {
+	const require = createRequire(import.meta.url);
+	const searchPaths = [
+		__dirname,
+		process.cwd(),
+		path.resolve(__dirname, "../../../.."),
+		path.resolve(__dirname, "../../../../desktop"),
+	];
+	for (const p of searchPaths) {
+		try {
+			return require(require.resolve("playwright", { paths: [p] }));
+		} catch {
+			// try next
+		}
+	}
+	return null;
+}
+
+function findChromeBinary() {
+	for (const candidate of CHROME_CANDIDATES) {
+		if (fs.existsSync(candidate)) return candidate;
+	}
+	return null;
+}
+
+/**
+ * Renders one or more HTML title cards to exact `width x height` PNG files offline.
+ * Uses Playwright Chromium when available, falling back to system Google Chrome `--headless=new`.
+ */
+export async function renderCards(jobs, { width, height, brandDir = null }) {
+	if (jobs.length === 0) return;
+	const { server, baseUrl } = await startCardServer(brandDir);
+	try {
+		const pw = resolvePlaywright();
+		if (pw?.chromium) {
+			const browser = await pw.chromium.launch({ headless: true });
+			try {
+				const context = await browser.newContext({
+					viewport: { width, height },
+					deviceScaleFactor: 1,
+				});
+				const page = await context.newPage();
+				for (const job of jobs) {
+					const qs = new URLSearchParams(job.params).toString();
+					await page.goto(`${baseUrl}/${job.template}?${qs}`, { waitUntil: "networkidle" });
+					await page.evaluate(() => document.fonts.ready);
+					await page.screenshot({
+						path: job.outPath,
+						clip: { x: 0, y: 0, width, height },
+					});
+				}
+			} finally {
+				await browser.close();
+			}
+			return;
+		}
+
+		const chrome = findChromeBinary();
+		if (!chrome) {
+			throw new Error(
+				"Neither Playwright Chromium nor a local Google Chrome / Chromium binary was found to render title cards.",
+			);
+		}
+		const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-chrome-cards-"));
+		try {
+			for (const job of jobs) {
+				const qs = new URLSearchParams(job.params).toString();
+				const url = `${baseUrl}/${job.template}?${qs}`;
+				await execFileAsync(
+					chrome,
+					[
+						"--headless=new",
+						`--user-data-dir=${profileDir}`,
+						"--disable-gpu",
+						"--hide-scrollbars",
+						"--no-first-run",
+						"--no-default-browser-check",
+						"--force-device-scale-factor=1",
+						`--window-size=${width},${height}`,
+						"--virtual-time-budget=2000",
+						`--screenshot=${job.outPath}`,
+						url,
+					],
+					{ timeout: 30_000, maxBuffer: 10 * 1024 * 1024 },
+				);
+			}
+		} finally {
+			fs.rmSync(profileDir, { recursive: true, force: true });
+		}
+	} finally {
+		await new Promise((resolve) => server.close(resolve));
+	}
+}
+
+function cleanPrTitle(title) {
+	if (!title) return "";
+	return String(title)
+		.replace(/^(feat|fix|chore|refactor|perf|docs|style|test|build|ci)(\([^)]*\))?:\s*/i, "")
+		.replace(/\s*\(#\d+\)\s*$/, "")
+		.trim();
+}
+
+function defaultDateLabel() {
+	const d = new Date();
+	const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+	return `${months[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+/**
+ * Compiles a release compilation video with optional Pine brand Intro, Feature intertitles,
+ * Outro, and pure cross-fade transitions across any supported video format.
+ */
+export async function compileReleaseVideo({
+	clips,
+	outputPath,
+	tag = "",
+	summary = "",
+	date = defaultDateLabel(),
+	surfaces = "mobile · tablet · desktop",
+	theme = "dark",
+	format = "auto",
+	fps = 60,
+	fadeSec = 0.42,
+	introSec = 2.2,
+	cardSec = 1.7,
+	outroSec = 2.4,
+	titles = true,
+	brandDir = process.env.PINE_BRAND_DIR || null,
+	keepCardsDir = null,
+}) {
+	if (!Array.isArray(clips) || clips.length === 0) {
+		throw new Error("compileReleaseVideo: at least one clip is required");
+	}
+	const resolvedTheme = theme === "light" ? "light" : "dark";
+	const padColor = THEME_BG[resolvedTheme];
+
+	const normalizedClips = clips.map((c, idx) => {
+		const obj = typeof c === "string" ? { path: c } : c;
+		if (!obj?.path || !fs.existsSync(obj.path)) {
+			throw new Error(`Clip #${idx + 1} not found: ${obj?.path}`);
+		}
+		const probe = probeVideo(obj.path);
+		if (!(probe.durationSec > 0)) {
+			throw new Error(`Could not probe duration for clip: ${obj.path}`);
+		}
+		const baseTitle = obj.title || cleanPrTitle(obj.prTitle) || path.basename(obj.path, path.extname(obj.path));
+		return {
+			...obj,
+			title: baseTitle,
+			subtitle: obj.subtitle || "",
+			kicker: obj.kicker || (obj.surface ? obj.surface : `feature ${String(idx + 1).padStart(2, "0")}`),
+			headerRight: obj.headerRight || (obj.prNumber ? `pr #${obj.prNumber}` : ""),
+			meta2: obj.meta2 || obj.device || "",
+			probe,
+		};
+	});
+
+	const target = resolveTargetDimensions(
+		format,
+		normalizedClips.map((c) => c.probe),
+	);
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-compile-"));
+
+	try {
+		const cardJobs = [];
+		/** @type {Array<{ kind: "image" | "video"; path: string; durationSec: number }>} */
+		const segments = [];
+
+		if (titles && introSec > 0) {
+			const introPng = path.join(tmpDir, "00-intro.png");
+			const defaultSummary =
+				summary ||
+				`${normalizedClips.length} ${normalizedClips.length === 1 ? "feature" : "features"} in ${tag || "this release"}.`;
+			cardJobs.push({
+				template: "intro.html",
+				outPath: introPng,
+				params: {
+					theme: resolvedTheme,
+					tag: tag || "pine",
+					kicker: "release highlights",
+					summary: defaultSummary,
+					meta1: "pine.pmnd.re",
+					meta4: date,
+				},
+			});
+			segments.push({ kind: "image", path: introPng, durationSec: introSec });
+		}
+
+		for (let i = 0; i < normalizedClips.length; i++) {
+			const clip = normalizedClips[i];
+			if (titles && cardSec > 0) {
+				const cardPng = path.join(tmpDir, `card-${String(i + 1).padStart(2, "0")}.png`);
+				cardJobs.push({
+					template: "feature.html",
+					outPath: cardPng,
+					params: {
+						theme: resolvedTheme,
+						tag: tag || "release",
+						index: String(i + 1),
+						total: String(normalizedClips.length),
+						headerLeft: tag ? `pine · ${tag}` : "pine",
+						headerRight: clip.headerRight,
+						kicker: clip.kicker,
+						title: clip.title,
+						subtitle: clip.subtitle,
+						meta1: "pine.pmnd.re",
+						meta3: clip.meta2 || "release reel",
+					},
+				});
+				segments.push({ kind: "image", path: cardPng, durationSec: cardSec });
+			}
+			segments.push({ kind: "video", path: clip.path, durationSec: clip.probe.durationSec });
+		}
+
+		if (titles && outroSec > 0) {
+			const outroPng = path.join(tmpDir, "99-outro.png");
+			cardJobs.push({
+				template: "outro.html",
+				outPath: outroPng,
+				params: {
+					theme: resolvedTheme,
+					tag: tag || "release",
+					headerLeft: tag ? `pine · ${tag}` : "pine",
+					headerRight: "local agents",
+					url: "pine.pmnd.re",
+					meta1: "github.com/pmndre/pine",
+					meta3: "pmndre",
+				},
+			});
+			segments.push({ kind: "image", path: outroPng, durationSec: outroSec });
+		}
+
+		if (cardJobs.length > 0) {
+			await renderCards(cardJobs, { width: target.width, height: target.height, brandDir });
+			if (keepCardsDir) {
+				fs.mkdirSync(keepCardsDir, { recursive: true });
+				for (const job of cardJobs) {
+					fs.copyFileSync(job.outPath, path.join(keepCardsDir, path.basename(job.outPath)));
+				}
+			}
+		}
+
+		const { filterComplex, outputLabel, totalDurationSec } = buildXfadeFilterGraph(segments, {
+			width: target.width,
+			height: target.height,
+			fps,
+			fadeSec,
+			padColor,
+		});
+
+		const outResolved = path.resolve(outputPath);
+		fs.mkdirSync(path.dirname(outResolved), { recursive: true });
+		const partial = path.join(path.dirname(outResolved), `.partial-${process.pid}.mp4`);
+
+		const ffmpegArgs = ["-y", "-loglevel", "error"];
+		for (const seg of segments) {
+			if (seg.kind === "image") {
+				// Always pass -framerate BEFORE -loop 1 so ffmpeg matches target fps exactly
+				ffmpegArgs.push("-framerate", String(fps), "-loop", "1", "-t", seg.durationSec.toFixed(3), "-i", seg.path);
+			} else {
+				ffmpegArgs.push("-i", seg.path);
+			}
+		}
+		ffmpegArgs.push(
+			"-filter_complex",
+			filterComplex,
+			"-map",
+			outputLabel,
+			"-c:v",
+			"libx264",
+			"-preset",
+			"medium",
+			"-crf",
+			"18",
+			"-pix_fmt",
+			"yuv420p",
+			"-movflags",
+			"+faststart",
+			"-an",
+			partial,
+		);
+
+		try {
+			execFileSync("ffmpeg", ffmpegArgs, { stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
+			fs.renameSync(partial, outResolved);
+		} catch (err) {
+			fs.rmSync(partial, { force: true });
+			throw err;
+		}
+
+		const finalProbe = probeVideo(outResolved);
+		return {
+			outputPath: outResolved,
+			width: finalProbe.width,
+			height: finalProbe.height,
+			fps,
+			durationSec: finalProbe.durationSec || totalDurationSec,
+			theme: resolvedTheme,
+			format: target.label,
+			cardCount: cardJobs.length,
+			clipCount: normalizedClips.length,
+		};
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+}
+
+function argValue(args, name) {
+	const i = args.indexOf(name);
+	return i !== -1 && i + 1 < args.length ? args[i + 1] : null;
+}
+
+function collectPositional(args) {
+	const flagsWithVal = new Set([
+		"--out",
+		"--manifest",
+		"--tag",
+		"--summary",
+		"--date",
+		"--surfaces",
+		"--theme",
+		"--format",
+		"--fps",
+		"--fade",
+		"--intro-sec",
+		"--card-sec",
+		"--outro-sec",
+		"--brand-dir",
+		"--keep-cards",
+	]);
+	const out = [];
+	for (let i = 0; i < args.length; i++) {
+		if (flagsWithVal.has(args[i])) {
+			i++;
+			continue;
+		}
+		if (args[i].startsWith("--")) continue;
+		out.push(args[i]);
+	}
+	return out;
+}
+
+const HELP = `Usage:
+  compile-release.mjs --out <compiled.mp4> [options] [clip1.mp4 clip2.mp4 ...]
+
+Compiles one or more PR reels into a release compilation MP4 with Pine brand intro,
+feature intertitles, outro, and pure cross-fade transitions (zero gradients, Dark & Light).
+
+Options:
+  --out <file.mp4>      Output MP4 path (required)
+  --manifest <file>     JSON manifest: { tag?, summary?, date?, surfaces?, theme?, format?, clips: [{ path, title, subtitle?, kicker?, prNumber?, device?, surface? }] }
+  --tag <vX.Y.Z>        Release tag shown on intro/header/outro
+  --summary <text>      Intro subtitle copy
+  --date <text>         Intro footer date label (e.g. "dec 2026")
+  --surfaces <text>     Intro footer surfaces label (default: "mobile · tablet · desktop")
+  --theme <dark|light>  Card theme polarity (default: dark)
+  --format <preset|WxH> auto (match first clip), 16:9, 16:9-hd, 16:9-4k, 16:10, 4:3, 21:9, 1:1, 1:1-sd, 4:5, 9:16, 9:16-sd, or WxH
+  --fps <n>             Output frame rate (default: 60)
+  --fade <sec>          Cross-fade duration in seconds (default: 0.42)
+  --intro-sec <sec>     Intro card duration (default: 2.2; 0 to skip)
+  --card-sec <sec>      Per-feature intertitle duration (default: 1.7; 0 to skip)
+  --outro-sec <sec>     Outro card duration (default: 2.4; 0 to skip)
+  --no-titles           Skip all title cards (pure cross-fade between clips only)
+  --brand-dir <dir>     Optional local pmndre/brand checkout to override tokens/fonts
+  --keep-cards <dir>    Save rendered card PNGs to <dir> for QA inspection`;
+
+async function runCli() {
+	const args = process.argv.slice(2);
+	if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
+		console.log(HELP);
+		return;
+	}
+
+	const outputPath = argValue(args, "--out");
+	if (!outputPath) throw new Error("--out <file.mp4> is required");
+
+	const manifestPath = argValue(args, "--manifest");
+	const manifest = manifestPath ? JSON.parse(fs.readFileSync(manifestPath, "utf8")) : {};
+	const positional = collectPositional(args);
+	const clips = Array.isArray(manifest.clips) && manifest.clips.length > 0 ? manifest.clips : positional;
+
+	const numOr = (flag, fallback) => {
+		const raw = argValue(args, flag);
+		return raw !== null ? Number(raw) : fallback;
+	};
+
+	const result = await compileReleaseVideo({
+		clips,
+		outputPath,
+		tag: argValue(args, "--tag") ?? manifest.tag ?? "",
+		summary: argValue(args, "--summary") ?? manifest.summary ?? "",
+		date: argValue(args, "--date") ?? manifest.date ?? defaultDateLabel(),
+		surfaces: argValue(args, "--surfaces") ?? manifest.surfaces ?? "mobile · tablet · desktop",
+		theme: argValue(args, "--theme") ?? manifest.theme ?? "dark",
+		format: argValue(args, "--format") ?? manifest.format ?? "auto",
+		fps: numOr("--fps", manifest.fps ?? 60),
+		fadeSec: numOr("--fade", manifest.fadeSec ?? 0.42),
+		introSec: numOr("--intro-sec", manifest.introSec ?? 2.2),
+		cardSec: numOr("--card-sec", manifest.cardSec ?? 1.7),
+		outroSec: numOr("--outro-sec", manifest.outroSec ?? 2.4),
+		titles: !args.includes("--no-titles") && manifest.titles !== false,
+		brandDir: argValue(args, "--brand-dir") ?? manifest.brandDir ?? process.env.PINE_BRAND_DIR ?? null,
+		keepCardsDir: argValue(args, "--keep-cards") ?? null,
+	});
+
+	console.log(JSON.stringify(result, null, 2));
+}
+
+const isDirectMain =
+	process.argv[1] &&
+	fs.existsSync(process.argv[1]) &&
+	fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
+
+if (isDirectMain) {
+	runCli().catch((err) => {
+		console.error(err?.stack || err?.message || String(err));
+		process.exit(1);
+	});
+}

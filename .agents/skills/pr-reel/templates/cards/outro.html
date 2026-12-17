@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pine — Release Outro</title>
+  <link rel="stylesheet" href="./card-base.css" />
+</head>
+<body class="card-outro">
+  <div class="frame">
+    <div class="guides g" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+    <header class="g meta top">
+      <span class="meta-l" data-slot="headerLeft">pine · v0.97.0</span>
+      <span class="meta-r r" data-slot="headerRight">local agents</span>
+    </header>
+
+    <main class="g outro-center">
+      <div class="outro-lockup">
+        <svg class="outro-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3280 800" fill="none" role="img" aria-label="PINE">
+          <rect x="280" y="560" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="280" y="280" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="0" y="280" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M560 0H280V240H560V520H800V0H560Z" fill="currentColor"/>
+          <rect x="1200" y="0" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M1200 280H920V520H1200V800H1440V280H1200Z" fill="currentColor"/>
+          <rect x="1560" y="280" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="1560" y="560" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="2120" y="560" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M2120 0H1840V240H2120V520H2360V0H2120Z" fill="currentColor"/>
+          <rect x="2760" y="0" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="3040" y="0" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="2760" y="280" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="3040" y="560" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M2480 280H2720V560H3000V800H2480V280Z" fill="currentColor"/>
+        </svg>
+        <div class="accent-rule"></div>
+        <div class="outro-url" data-slot="url">pine.pmnd.re</div>
+      </div>
+    </main>
+
+    <footer class="g meta bot">
+      <span class="meta-l" data-slot="meta1">github.com/pmndre/pine</span>
+      <span class="meta-r r" data-slot="meta3">pmndre</span>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      const q = new URLSearchParams(location.search);
+      const theme = q.get("theme");
+      if (theme === "light" || theme === "dark") {
+        document.documentElement.setAttribute("data-theme", theme);
+      }
+      const tag = q.get("tag");
+      if (tag) {
+        const hl = document.querySelector('[data-slot="headerLeft"]');
+        if (hl) hl.textContent = `pine · ${tag}`;
+      }
+      for (const key of ["headerLeft", "headerRight", "url", "meta1", "meta3"]) {
+        const val = q.get(key);
+        if (val !== null) {
+          const el = document.querySelector(`[data-slot="${key}"]`);
+          if (el) el.textContent = val;
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

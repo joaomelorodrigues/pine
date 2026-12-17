@@ -1,0 +1,430 @@
+/* Pine Video Card System — SOTA Multi-Format Motion Typography & Safe-Area Grid
+ *
+ * Modular type scale anchored strictly to short side `--s: 100vmin` (720px @ 720p, 1080px @ 1080p/1:1/4:5/9:16):
+ *   T0 Monumental index  : 0.34s  (245px @ 720p | 367px @ 1080p) — Archivo 900, 62% condensed
+ *   T1 Display / Release : 0.155s (112px @ 720p | 167px @ 1080p) — Archivo 820, 125% extended
+ *   T2 Feature headline  : 0.105s ( 76px @ 720p | 113px @ 1080p) — Archivo 800, 112%, max 2 lines
+ *   T3 Supporting copy   : 0.044s ( 32px @ 720p |  48px @ 1080p) — Archivo 400, 1.32 lh, max 2 lines
+ *   T4 Kicker / Meta     : 0.035s ( 25px @ 720p |  38px @ 1080p) — JetBrains Mono 500 (SOTA >= 37px @ 1080p floor)
+ *
+ * Safe areas (SMPTE / EBU R95 + Universal Social Organic Boxes):
+ *   16:9 / Landscape (>= 4:3): 90% title-safe box (5% inline, 5.5% block)
+ *   1:1 Square / 4:5 Feed    : 6% uniform safe margins
+ *   9:16 Vertical            : top 11.5%, bottom 22%, left 6%, right 12% (clear of Reels/Shorts/TikTok UI)
+ *
+ * Zero color gradients: flat `pmndre` fills, 1px column guides, hairline rules, dry 45° hatches.
+ */
+
+@import url("./tokens.css");
+
+:root {
+  --s: 100vmin;
+  --u: calc(var(--s) / 90); /* 8px @ 720p, 12px @ 1080p */
+  --cols: 12;
+  --g: calc(var(--s) * 0.025);
+
+  /* 90% Broadcast Title-Safe Area (Landscape default) */
+  --safe-l: 5vw;
+  --safe-r: 5vw;
+  --safe-t: 5.5vh;
+  --safe-b: 5.5vh;
+
+  /* SOTA Modular Video Type Scale (all >= 3.5% of short side for mobile legibility) */
+  --t0: calc(var(--s) * 0.34);
+  --t1: calc(var(--s) * 0.142);
+  --t2: calc(var(--s) * 0.102);
+  --t3: calc(var(--s) * 0.044);
+  --t4: calc(var(--s) * 0.035);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 var(--t3) / 1.32 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body.card-outro { background: var(--sunk); }
+
+.frame {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l);
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.g {
+  display: grid;
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  column-gap: var(--g);
+}
+
+/* Full-bleed architectural column guides aligned with safe margins */
+.guides {
+  position: absolute;
+  inset: 0;
+  padding-inline: var(--safe-l) var(--safe-r);
+  z-index: -1;
+  pointer-events: none;
+}
+.guides > i {
+  box-shadow: inset 1px 0 0 var(--guide), inset -1px 0 0 var(--guide);
+}
+
+/* Crisp 2-slot SOTA video meta strips (minimum T4 floor) */
+.meta {
+  align-items: center;
+  min-height: calc(var(--t4) * 2.1);
+  font: 500 var(--t4) / 1 var(--mono);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.meta > span {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding-block: calc(var(--t4) * 0.45);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.meta.top > span { border-bottom: 1px solid var(--line); }
+.meta.bot > span { border-top: 1px solid var(--line); }
+.r { justify-content: flex-end; text-align: right; }
+
+.brand-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--t4) * 0.55);
+  color: var(--text);
+}
+.brand-mini svg {
+  width: calc(var(--t4) * 0.95);
+  height: calc(var(--t4) * 0.95);
+  flex: none;
+}
+
+.kicker {
+  font: 500 var(--t4) / 1.1 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--brand);
+}
+
+/* ---------------------------------------------------------------- Intro */
+.intro-head {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--s) * 0.032);
+}
+.crop {
+  grid-column: 1 / -1;
+  position: relative;
+  height: calc(var(--s) * 0.25);
+  overflow: clip;
+}
+.crop svg {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: auto;
+  display: block;
+  color: var(--text);
+}
+
+.bar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--g);
+  height: calc(var(--s) * 0.052);
+  border-bottom: 1px solid var(--line);
+}
+.ico {
+  width: calc(var(--t4) * 1.05);
+  height: calc(var(--t4) * 1.05);
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  color: var(--dim);
+}
+.hatch {
+  position: relative;
+  flex: 1;
+  height: calc(var(--s) * 0.032);
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--hatch-line) 0 2px,
+    transparent 2px 9px
+  );
+}
+.hatch .fill {
+  position: absolute;
+  left: 0;
+  bottom: calc(var(--s) * -0.01 - 1px);
+  width: 34%;
+  height: 3px;
+  background: var(--brand);
+}
+
+.intro-lead {
+  flex: 1;
+  align-items: center;
+  padding-block: calc(var(--s) * 0.03);
+}
+.intro-tag-col { grid-column: 1 / 7; }
+.intro-aside-col {
+  grid-column: 7 / 13;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: calc(var(--s) * 0.022);
+  border-left: 1px solid var(--line);
+  padding-left: calc(var(--s) * 0.035);
+}
+
+.wide {
+  font: 820 var(--t1) / 0.88 var(--sans);
+  font-stretch: 125%;
+  text-transform: uppercase;
+  letter-spacing: -0.045em;
+  margin-left: -0.035em;
+  color: var(--text);
+}
+.aside-copy {
+  font: 400 var(--t3) / 1.32 var(--sans);
+  color: var(--dim);
+  max-width: 24ch;
+}
+
+.meta-l { grid-column: 1 / 7; }
+.meta-r { grid-column: 7 / 13; }
+
+/* ---------------------------------------------------------------- Feature */
+.feat-main {
+  flex: 1;
+  align-items: center;
+  padding-block: calc(var(--s) * 0.03);
+}
+.idx-wrap {
+  grid-column: 1 / 5;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(var(--s) * 0.024);
+}
+.idx-mega {
+  font: 900 var(--t0) / 0.74 var(--sans);
+  font-stretch: 62%;
+  letter-spacing: -0.02em;
+  color: var(--brand);
+  margin-left: -0.03em;
+}
+.idx-meta {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--s) * 0.018);
+}
+.idx-bar {
+  display: flex;
+  gap: calc(var(--s) * 0.012);
+  width: 100%;
+}
+.idx-bar i {
+  display: block;
+  height: 3px;
+  flex: 1;
+  background: var(--line);
+}
+.idx-bar i.on { background: var(--brand); }
+.idx-label {
+  font: 500 var(--t4) / 1 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.copy-wrap {
+  grid-column: 5 / 13;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--s) * 0.028);
+  border-left: 1px solid var(--line);
+  padding-left: calc(var(--s) * 0.045);
+  padding-block: calc(var(--s) * 0.015);
+}
+.h1 {
+  font: 800 var(--t2) / 0.94 var(--sans);
+  font-stretch: 112%;
+  text-transform: uppercase;
+  letter-spacing: -0.03em;
+  color: var(--text);
+  max-width: 14ch;
+}
+.sub {
+  font: 400 var(--t3) / 1.32 var(--sans);
+  color: var(--dim);
+  max-width: 34ch;
+}
+.sub:empty { display: none; }
+
+/* ---------------------------------------------------------------- Outro */
+.outro-center {
+  flex: 1;
+  align-items: center;
+}
+.outro-lockup {
+  grid-column: 2 / 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(var(--s) * 0.045);
+}
+.outro-logo {
+  width: calc(var(--s) * 0.54);
+  height: auto;
+  display: block;
+  color: var(--text);
+}
+.accent-rule {
+  width: calc(var(--s) * 0.085);
+  height: 3px;
+  background: var(--brand);
+}
+.outro-url {
+  font: 500 calc(var(--s) * 0.042) / 1 var(--mono);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+/* ---------------------------------------------------------------- Square (1:1 — 0.9..4/3) */
+@media (max-aspect-ratio: 4/3) and (min-aspect-ratio: 9/10) {
+  :root {
+    --cols: 8;
+    --safe-l: 6vw;
+    --safe-r: 6vw;
+    --safe-t: 6vh;
+    --safe-b: 6vh;
+    --t0: calc(var(--s) * 0.24);
+    --t1: calc(var(--s) * 0.138);
+    --t2: calc(var(--s) * 0.092);
+    --t3: calc(var(--s) * 0.042);
+    --t4: calc(var(--s) * 0.035);
+  }
+  .guides > i:nth-child(n + 9) { display: none; }
+
+  .meta-l { grid-column: 1 / 5; }
+  .meta-r { grid-column: 5 / 9; }
+
+  .crop { height: calc(var(--s) * 0.19); }
+  .intro-lead { align-content: center; row-gap: calc(var(--s) * 0.045); }
+  .intro-tag-col { grid-column: 1 / -1; }
+  .intro-aside-col {
+    grid-column: 1 / -1;
+    border-left: none;
+    border-top: 1px solid var(--line);
+    padding-left: 0;
+    padding-top: calc(var(--s) * 0.035);
+  }
+  .aside-copy { max-width: 28ch; }
+
+  .feat-main { align-content: center; row-gap: calc(var(--s) * 0.045); }
+  .idx-wrap {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: calc(var(--s) * 0.045);
+  }
+  .idx-meta { flex: 1; padding-bottom: calc(var(--s) * 0.008); }
+  .copy-wrap {
+    grid-column: 1 / -1;
+    border-left: none;
+    border-top: 1px solid var(--line);
+    padding-left: 0;
+    padding-top: calc(var(--s) * 0.04);
+  }
+  .h1 { max-width: 13ch; }
+  .sub { max-width: 30ch; }
+
+  .outro-lockup { grid-column: 1 / -1; }
+  .outro-logo { width: calc(var(--s) * 0.62); }
+}
+
+/* ---------------------------------------------------------------- Portrait Feed (4:5) & Vertical (9:16) */
+@media (max-aspect-ratio: 89/100) {
+  :root {
+    --cols: 6;
+    --safe-l: 6vw;
+    --safe-r: 6vw;
+    --safe-t: 6vh;
+    --safe-b: 6vh;
+    --t0: calc(var(--s) * 0.28);
+    --t1: calc(var(--s) * 0.135);
+    --t2: calc(var(--s) * 0.095);
+    --t3: calc(var(--s) * 0.044);
+    --t4: calc(var(--s) * 0.036);
+  }
+  .guides > i:nth-child(n + 7) { display: none; }
+
+  .meta-l { grid-column: 1 / 4; }
+  .meta-r { grid-column: 4 / 7; }
+
+  .crop { height: calc(var(--s) * 0.2); }
+  .intro-lead { align-content: center; row-gap: calc(var(--s) * 0.045); }
+  .intro-tag-col { grid-column: 1 / -1; }
+  .intro-aside-col {
+    grid-column: 1 / -1;
+    border-left: none;
+    border-top: 1px solid var(--line);
+    padding-left: 0;
+    padding-top: calc(var(--s) * 0.038);
+  }
+  .aside-copy { max-width: 24ch; }
+
+  .feat-main { align-content: center; row-gap: calc(var(--s) * 0.048); }
+  .idx-wrap { grid-column: 1 / -1; }
+  .copy-wrap {
+    grid-column: 1 / -1;
+    border-left: none;
+    border-top: 1px solid var(--line);
+    padding-left: 0;
+    padding-top: calc(var(--s) * 0.042);
+    gap: calc(var(--s) * 0.032);
+  }
+  .h1 { max-width: 12ch; }
+  .sub { max-width: 26ch; }
+
+  .outro-lockup { grid-column: 1 / -1; gap: calc(var(--s) * 0.055); }
+  .outro-logo { width: calc(var(--s) * 0.66); }
+}
+
+/* Universal 9:16 Vertical Social Organic Safe Box (Reels / Shorts / TikTok / X Mobile) */
+@media (max-aspect-ratio: 7/10) {
+  :root {
+    --safe-l: 6vw;
+    --safe-r: 12vw;
+    --safe-t: 11.5vh;
+    --safe-b: 22vh;
+    --t0: calc(var(--s) * 0.30);
+    --t1: calc(var(--s) * 0.13);
+    --t2: calc(var(--s) * 0.092);
+    --t3: calc(var(--s) * 0.043);
+    --t4: calc(var(--s) * 0.036);
+  }
+}
