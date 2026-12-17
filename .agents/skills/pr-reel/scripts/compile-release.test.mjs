@@ -5,11 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+	BRAND_TRANSITIONS,
 	buildXfadeFilterGraph,
 	compileReleaseVideo,
 	parseFormat,
 	probeVideo,
 	resolveTargetDimensions,
+	resolveTransition,
 } from "./compile-release.mjs";
 
 test("parseFormat resolves all pr-reel/device-reel presets and custom WxH", () => {
@@ -40,16 +42,52 @@ test("resolveTargetDimensions matches first clip on auto", () => {
 	});
 });
 
-test("buildXfadeFilterGraph chains pure fade transitions with exact offsets", () => {
+test("resolveTransition resolves all brand presets for dark and light themes", () => {
+	assert.deepEqual(Object.keys(BRAND_TRANSITIONS).sort(), ["cover", "cut", "dip", "fade", "pixel", "wipe"]);
+	assert.equal(resolveTransition("fade", "dark").xfade, "fade");
+	assert.equal(resolveTransition("dip", "dark").xfade, "fadeblack");
+	assert.equal(resolveTransition("dip", "light").xfade, "fadewhite");
+	assert.equal(resolveTransition("pixel", "dark").xfade, "pixelize");
+	assert.equal(resolveTransition("wipe", "dark").xfade, "wipeleft");
+	assert.equal(resolveTransition("cover", "dark").xfade, "coverleft");
+	assert.equal(resolveTransition("cut", "dark").xfade, null);
+	assert.equal(resolveTransition("cut", "dark").defaultSec, 0);
+	assert.throws(() => resolveTransition("starwipe"), /Unsupported --transition/);
+});
+
+test("buildXfadeFilterGraph chains brand transitions and hard cuts with exact offsets", () => {
 	const g = buildXfadeFilterGraph(
 		[{ durationSec: 2.2 }, { durationSec: 1.7 }, { durationSec: 4.0 }, { durationSec: 2.4 }],
 		{ width: 1280, height: 720, fps: 30, fadeSec: 0.42, padColor: "#1b1e28" },
 	);
 	assert.equal(g.outputLabel, "[vout]");
+	assert.equal(g.transition, "fade");
 	assert.match(g.filterComplex, /xfade=transition=fade:duration=0\.420:offset=1\.780\[xf1\]/);
 	assert.match(g.filterComplex, /xfade=transition=fade:duration=0\.420:offset=3\.060\[xf2\]/);
 	assert.match(g.filterComplex, /xfade=transition=fade:duration=0\.420:offset=6\.640\[vout\]/);
 	assert.ok(Math.abs(g.totalDurationSec - (2.2 + 1.7 + 4.0 + 2.4 - 3 * 0.42)) < 0.01);
+
+	const gPixel = buildXfadeFilterGraph(
+		[{ durationSec: 2.0 }, { durationSec: 3.0 }],
+		{ width: 1280, height: 720, fps: 60, transition: "pixel", transitionSec: 0.4, padColor: "#1b1e28" },
+	);
+	assert.equal(gPixel.transition, "pixel");
+	assert.match(gPixel.filterComplex, /xfade=transition=pixelize:duration=0\.400:offset=1\.600\[vout\]/);
+
+	const gDipLight = buildXfadeFilterGraph(
+		[{ durationSec: 2.0 }, { durationSec: 3.0 }],
+		{ width: 1280, height: 720, fps: 60, transition: "dip", theme: "light", padColor: "#ededeb" },
+	);
+	assert.match(gDipLight.filterComplex, /xfade=transition=fadewhite:duration=0\.420:offset=1\.580\[vout\]/);
+
+	const gCut = buildXfadeFilterGraph(
+		[{ durationSec: 2.0 }, { durationSec: 3.0 }],
+		{ width: 1280, height: 720, fps: 60, transition: "cut", padColor: "#1b1e28" },
+	);
+	assert.equal(gCut.transition, "cut");
+	assert.equal(gCut.transitionSec, 0);
+	assert.match(gCut.filterComplex, /concat=n=2:v=1:a=0\[vout\]/);
+	assert.equal(gCut.totalDurationSec, 5.0);
 });
 
 function makeSyntheticClip(outPath, { width, height, durationSec = 1.5, color = "0x232633" }) {
@@ -82,7 +120,7 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 		makeSyntheticClip(clip16x9, { width: 1280, height: 720, durationSec: 1.5, color: "0x232633" });
 		makeSyntheticClip(clip9x16, { width: 720, height: 1280, durationSec: 1.5, color: "0x1e212c" });
 
-		// 1. 16:9 Dark (auto-detected from clip)
+		// 1. 16:9 Dark (auto-detected from clip, declined warm-ochre palette + fade)
 		const out16x9 = path.join(tmpDir, "out-16x9-dark.mp4");
 		const cards16x9 = path.join(tmpDir, "cards-16x9");
 		const r1 = await compileReleaseVideo({
@@ -91,6 +129,8 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 			tag: "v0.97.0",
 			theme: "dark",
 			format: "auto",
+			palette: "warm-ochre",
+			transition: "fade",
 			introSec: 1.2,
 			cardSec: 1.0,
 			outroSec: 1.2,
@@ -100,6 +140,11 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 		assert.equal(r1.width, 1280);
 		assert.equal(r1.height, 720);
 		assert.equal(r1.cardCount, 3);
+		assert.equal(r1.transition, "fade");
+		assert.equal(r1.palette.name, "warm-ochre");
+		assert.equal(r1.palette.source, "palette");
+		assert.notEqual(r1.palette.bg, "#1b1e28");
+		assert.ok(fs.existsSync(path.join(cards16x9, "tokens.css")));
 		const p1 = probeVideo(out16x9);
 		assert.equal(p1.width, 1280);
 		assert.equal(p1.height, 720);
@@ -108,7 +153,7 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 		assert.ok(fs.existsSync(path.join(cards16x9, "card-01.png")));
 		assert.ok(fs.existsSync(path.join(cards16x9, "99-outro.png")));
 
-		// 2. 9:16 Light (vertical portrait)
+		// 2. 9:16 Light (vertical portrait, sage-mineral + brandMode locked + pixel transition)
 		const out9x16 = path.join(tmpDir, "out-9x16-light.mp4");
 		const r2 = await compileReleaseVideo({
 			clips: [{ path: clip9x16, title: "inline diff review", subtitle: "staged hunks on tablet", prNumber: 549, surface: "tablet · ipados 27" }],
@@ -116,16 +161,22 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 			tag: "v0.97.0",
 			theme: "light",
 			format: "9:16-sd",
+			palette: "sage-mineral",
+			brandMode: "locked",
+			transition: "pixel",
 			introSec: 1.2,
 			cardSec: 1.0,
 			outroSec: 1.2,
-			fadeSec: 0.3,
+			transitionSec: 0.3,
 		});
 		assert.equal(r2.width, 720);
 		assert.equal(r2.height, 1280);
 		assert.equal(r2.theme, "light");
+		assert.equal(r2.transition, "pixel");
+		assert.equal(r2.palette.name, "sage-mineral");
+		assert.equal(r2.palette.brand, "#00765e");
 
-		// 3. 1:1 Square Dark
+		// 3. 1:1 Square Dark (pmndre baseline + dry cut)
 		const out1x1 = path.join(tmpDir, "out-1x1-dark.mp4");
 		const r3 = await compileReleaseVideo({
 			clips: [{ path: clip16x9, title: "agent picker" }],
@@ -133,14 +184,19 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 			tag: "v0.97.0",
 			theme: "dark",
 			format: "1:1-sd",
+			palette: "pmndre",
+			transition: "cut",
 			introSec: 1.0,
 			cardSec: 0,
 			outroSec: 1.0,
-			fadeSec: 0.25,
 		});
 		assert.equal(r3.width, 720);
 		assert.equal(r3.height, 720);
 		assert.equal(r3.cardCount, 2);
+		assert.equal(r3.transition, "cut");
+		assert.equal(r3.transitionSec, 0);
+		assert.equal(r3.palette.name, "pmndre");
+		assert.equal(r3.palette.bg, "#1b1e28");
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}

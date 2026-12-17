@@ -7,7 +7,7 @@
 // Usage:
 //   node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]
 //   node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv] [--exclude login1,login2]
-//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--compile-titles] [--compile-theme dark|light] [--compile-format auto|16:9|9:16|1:1|4:5|WxH]
+//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--compile-titles] [--compile-theme dark|light] [--compile-format auto|16:9|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]
 //   node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]
 //   node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]
 //   node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]
@@ -261,7 +261,7 @@ export function compileVideos(inputPaths, outputPath, { fps = 60 } = {}) {
  * per-feature intertitles, outro, and pure cross-fade transitions across any supported format.
  *
  * @param {string[]} urls
- * @param {{ tmpDir: string; urlCache: Map<string, string>; compiledCache: Map<string, string>; fps?: number; isCompilation?: boolean; compileOpts?: { titles?: boolean; theme?: string; format?: string; tag?: string; summary?: string; date?: string; surfaces?: string; fadeSec?: number; introSec?: number; cardSec?: number; outroSec?: number; brandDir?: string | null; items?: Array<{ videoUrl?: string; title?: string; subtitle?: string; kicker?: string; prNumber?: number; device?: string; surface?: string }> } | null }} ctx
+ * @param {{ tmpDir: string; urlCache: Map<string, string>; compiledCache: Map<string, string>; fps?: number; isCompilation?: boolean; compileOpts?: { titles?: boolean; theme?: string; format?: string; tag?: string; summary?: string; date?: string; surfaces?: string; transition?: string; transitionSec?: number | null; fadeSec?: number; introSec?: number; cardSec?: number; outroSec?: number; palette?: string; seed?: string | null; secondary?: string | null; neutral?: string | null; tertiary?: string | null; look?: string | null; history?: string | null; fromMedia?: string | null; scheme?: string | null; contrast?: number; brandMode?: string; brandDir?: string | null; items?: Array<{ videoUrl?: string; title?: string; subtitle?: string; kicker?: string; prNumber?: number; device?: string; surface?: string }> } | null }} ctx
  * @returns {Promise<string>}
  */
 async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 60, isCompilation = false, compileOpts = null }) {
@@ -280,7 +280,22 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 	}
 	const useTitles = Boolean(isCompilation && compileOpts?.titles);
 	if (!useTitles && clipPaths.length === 1) return clipPaths[0];
-	const cacheKey = `${fps}\n${useTitles ? `titled:${compileOpts.theme || "dark"}:${compileOpts.format || "auto"}` : "raw"}\n${clean.join("\n")}`;
+	const cacheSig = useTitles
+		? [
+				"titled",
+				compileOpts.theme || "dark",
+				compileOpts.format || "auto",
+				compileOpts.palette || "auto",
+				compileOpts.seed || "",
+				compileOpts.look || "",
+				compileOpts.scheme || "",
+				compileOpts.contrast ?? 0.25,
+				compileOpts.brandMode || "harmonized",
+				compileOpts.transition || "fade",
+				compileOpts.transitionSec ?? compileOpts.fadeSec ?? "",
+			].join(":")
+		: "raw";
+	const cacheKey = `${fps}\n${cacheSig}\n${clean.join("\n")}`;
 	let compiled = compiledCache.get(cacheKey);
 	if (!compiled) {
 		compiled = path.join(tmpDir, `compiled-${compiledCache.size + 1}.mp4`);
@@ -310,10 +325,25 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 				theme: compileOpts.theme || "dark",
 				format: compileOpts.format || "auto",
 				fps,
+				transition: compileOpts.transition || "fade",
+				transitionSec: compileOpts.transitionSec ?? null,
 				fadeSec: compileOpts.fadeSec ?? 0.42,
 				introSec: compileOpts.introSec ?? 2.2,
 				cardSec: compileOpts.cardSec ?? 1.7,
 				outroSec: compileOpts.outroSec ?? 2.4,
+				palette: compileOpts.palette || "auto",
+				seed: compileOpts.seed || null,
+				secondary: compileOpts.secondary || null,
+				neutral: compileOpts.neutral || null,
+				tertiary: compileOpts.tertiary || null,
+				look: compileOpts.look || null,
+				historyPaths: compileOpts.history
+					? (Array.isArray(compileOpts.history) ? compileOpts.history : [compileOpts.history])
+					: [],
+				fromMedia: compileOpts.fromMedia || null,
+				scheme: compileOpts.scheme || null,
+				contrast: compileOpts.contrast ?? 0.25,
+				brandMode: compileOpts.brandMode || "harmonized",
 				titles: true,
 				brandDir: compileOpts.brandDir || process.env.PINE_BRAND_DIR || null,
 			});
@@ -1256,7 +1286,7 @@ async function main() {
 			"Usage:\n" +
 				"  node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]\n" +
 				"  node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv]\n" +
-				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--compile-titles] [--compile-theme dark|light] [--compile-format auto|16:9|9:16|1:1|4:5|WxH]\n" +
+				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--compile-titles] [--compile-theme dark|light] [--compile-format auto|16:9|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]\n" +
 				"  node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]\n" +
 				"  node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]\n" +
 				"  node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]",
@@ -1276,6 +1306,18 @@ async function main() {
 	const compileTitlesFlag = args.includes("--compile-titles");
 	const compileThemeFlag = argValue(args, "--compile-theme");
 	const compileFormatFlag = argValue(args, "--compile-format");
+	const compilePaletteFlag = argValue(args, "--compile-palette");
+	const compileSeedFlag = argValue(args, "--compile-seed");
+	const compileSecondaryFlag = argValue(args, "--compile-secondary");
+	const compileNeutralFlag = argValue(args, "--compile-neutral");
+	const compileTertiaryFlag = argValue(args, "--compile-tertiary");
+	const compileLookFlag = argValue(args, "--compile-look");
+	const compileSchemeFlag = argValue(args, "--compile-scheme");
+	const compileContrastFlag = argValue(args, "--compile-contrast");
+	const compileBrandModeFlag = argValue(args, "--compile-brand-mode");
+	const compileTransitionFlag = argValue(args, "--compile-transition");
+	const compileTransitionSecFlag = argValue(args, "--compile-transition-sec");
+	const compileHistoryFlag = argValue(args, "--compile-history");
 	const statePath = argValue(args, "--state");
 	const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
 	const fpsArg = argValue(args, "--fps");
@@ -1292,6 +1334,21 @@ async function main() {
 					tag: plan.compile?.tag || tag || "",
 					theme: compileThemeFlag || plan.compile?.theme || "dark",
 					format: compileFormatFlag || plan.compile?.format || "auto",
+					palette: compilePaletteFlag || plan.compile?.palette || "auto",
+					seed: compileSeedFlag || plan.compile?.seed || null,
+					secondary: compileSecondaryFlag || plan.compile?.secondary || null,
+					neutral: compileNeutralFlag || plan.compile?.neutral || null,
+					tertiary: compileTertiaryFlag || plan.compile?.tertiary || null,
+					look: compileLookFlag || plan.compile?.look || null,
+					scheme: compileSchemeFlag || plan.compile?.scheme || null,
+					contrast: compileContrastFlag != null ? Number(compileContrastFlag) : (plan.compile?.contrast ?? 0.25),
+					brandMode: compileBrandModeFlag || plan.compile?.brandMode || "harmonized",
+					transition: compileTransitionFlag || plan.compile?.transition || "fade",
+					transitionSec:
+						compileTransitionSecFlag != null
+							? Number(compileTransitionSecFlag)
+							: (plan.compile?.transitionSec ?? null),
+					history: compileHistoryFlag || plan.compile?.history || null,
 				}
 			: null;
 

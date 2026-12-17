@@ -20,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { deriveReleasePalette } from "./derive-palette.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -30,6 +31,31 @@ const FORMATS_PATH = path.join(CARDS_DIR, "formats.json");
 const FORMATS_SPEC = JSON.parse(fs.readFileSync(FORMATS_PATH, "utf8"));
 
 export const PRESET_FORMATS = FORMATS_SPEC.presets;
+
+/**
+ * Brand-curated transitions aligned with `pmndre/brand` (zero gradients, strict right angles,
+ * pixel-square geometry, quiet Swiss rigor).
+ */
+export const BRAND_TRANSITIONS = {
+	fade: { xfade: "fade", defaultSec: 0.42, description: "Quiet optical cross-fade (default)" },
+	dip: { xfadeDark: "fadeblack", xfadeLight: "fadewhite", defaultSec: 0.42, description: "Dip through dark/light ground (zero text-over-bezel ghosting)" },
+	pixel: { xfade: "pixelize", defaultSec: 0.42, description: "Square-block pixel dissolve echoing Pine's 240x240 pixel wordmark" },
+	wipe: { xfade: "wipeleft", defaultSec: 0.36, description: "Razor-straight horizontal Swiss rule wipe (zero blur)" },
+	cover: { xfade: "coverleft", defaultSec: 0.36, description: "Flat editorial plate slide" },
+	cut: { xfade: null, defaultSec: 0, description: "Dry brutalist hard cut (0s)" },
+};
+
+export function resolveTransition(name = "fade", theme = "dark") {
+	const key = String(name || "fade").trim().toLowerCase();
+	const spec = BRAND_TRANSITIONS[key];
+	if (!spec) {
+		throw new Error(
+			`Unsupported --transition "${name}". Expected one of: ${Object.keys(BRAND_TRANSITIONS).join(", ")}`,
+		);
+	}
+	const xfade = spec.xfade !== undefined ? spec.xfade : theme === "light" ? spec.xfadeLight : spec.xfadeDark;
+	return { name: key, xfade, defaultSec: spec.defaultSec };
+}
 
 const THEME_BG = {
 	dark: "#1b1e28",
@@ -131,12 +157,16 @@ export function resolveTargetDimensions(format, clipProbes = []) {
 }
 
 /**
- * Builds the ffmpeg filter_complex graph chaining normalized segments with pure cross-fade (`xfade=transition=fade`).
+ * Builds the ffmpeg filter_complex graph chaining normalized segments with a brand-curated
+ * transition (`fade`, `dip`, `pixel`, `wipe`, `cover`, or `cut`).
  *
  * @param {Array<{ durationSec: number }>} segments
- * @param {{ width: number; height: number; fps: number; fadeSec: number; padColor: string }} opts
+ * @param {{ width: number; height: number; fps: number; fadeSec?: number; transition?: string; transitionSec?: number | null; theme?: string; padColor: string }} opts
  */
-export function buildXfadeFilterGraph(segments, { width, height, fps, fadeSec, padColor }) {
+export function buildXfadeFilterGraph(
+	segments,
+	{ width, height, fps, fadeSec = 0.42, transition = "fade", transitionSec = null, theme = "dark", padColor },
+) {
 	if (segments.length === 0) throw new Error("buildXfadeFilterGraph: at least one segment is required");
 
 	const normFilters = segments.map(
@@ -154,17 +184,32 @@ export function buildXfadeFilterGraph(segments, { width, height, fps, fadeSec, p
 		};
 	}
 
+	const tr = resolveTransition(transition, theme);
+	const durSec = transitionSec !== null && transitionSec !== undefined ? Number(transitionSec) : fadeSec ?? tr.defaultSec;
+
+	if (!tr.xfade || durSec <= 0) {
+		const concatInputs = segments.map((_, i) => `[v${i}]`).join("");
+		const totalDurationSec = segments.reduce((sum, s) => sum + s.durationSec, 0);
+		return {
+			filterComplex: `${normFilters.join(";")};${concatInputs}concat=n=${segments.length}:v=1:a=0[vout]`,
+			outputLabel: "[vout]",
+			totalDurationSec,
+			transition: tr.name,
+			transitionSec: 0,
+		};
+	}
+
 	const chain = [];
 	let currentLabel = "[v0]";
 	let runningDuration = segments[0].durationSec;
 
 	for (let i = 1; i < segments.length; i++) {
 		const nextDur = segments[i].durationSec;
-		const safeFade = Math.max(0.05, Math.min(fadeSec, runningDuration * 0.45, nextDur * 0.45));
-		const offset = Math.max(0, runningDuration - safeFade);
+		const safeDur = Math.max(0.05, Math.min(durSec, runningDuration * 0.45, nextDur * 0.45));
+		const offset = Math.max(0, runningDuration - safeDur);
 		const outLabel = i === segments.length - 1 ? "[vout]" : `[xf${i}]`;
 		chain.push(
-			`${currentLabel}[v${i}]xfade=transition=fade:duration=${safeFade.toFixed(3)}:offset=${offset.toFixed(3)}${outLabel}`,
+			`${currentLabel}[v${i}]xfade=transition=${tr.xfade}:duration=${safeDur.toFixed(3)}:offset=${offset.toFixed(3)}${outLabel}`,
 		);
 		currentLabel = outLabel;
 		runningDuration = offset + nextDur;
@@ -174,14 +219,16 @@ export function buildXfadeFilterGraph(segments, { width, height, fps, fadeSec, p
 		filterComplex: `${normFilters.join(";")};${chain.join(";")}`,
 		outputLabel: currentLabel,
 		totalDurationSec: runningDuration,
+		transition: tr.name,
+		transitionSec: durSec,
 	};
 }
 
 /**
  * Starts a local read-only HTTP server serving `templates/cards/` with optional
- * `pmndre/brand` override for `tokens.css` and `fonts/*`.
+ * declined `tokensCssOverride` (from `derive-palette.mjs`) or `pmndre/brand` override.
  */
-function startCardServer(brandDir) {
+function startCardServer(brandDir, tokensCssOverride = null) {
 	const resolvedBrand =
 		brandDir && fs.existsSync(path.join(brandDir, "tokens/pine.css"))
 			? path.resolve(brandDir)
@@ -192,6 +239,12 @@ function startCardServer(brandDir) {
 		const pathname = decodeURIComponent(urlObj.pathname).replace(/^\/+/, "");
 		if (!pathname || pathname.includes("..")) {
 			res.writeHead(400).end("Bad Request");
+			return;
+		}
+
+		if (pathname === "tokens.css" && tokensCssOverride) {
+			res.writeHead(200, { "Content-Type": MIME_TYPES[".css"] });
+			res.end(tokensCssOverride);
 			return;
 		}
 
@@ -259,9 +312,9 @@ function findChromeBinary() {
  * Renders one or more HTML title cards to exact `width x height` PNG files offline.
  * Uses Playwright Chromium when available, falling back to system Google Chrome `--headless=new`.
  */
-export async function renderCards(jobs, { width, height, brandDir = null }) {
+export async function renderCards(jobs, { width, height, brandDir = null, tokensCss = null }) {
 	if (jobs.length === 0) return;
-	const { server, baseUrl } = await startCardServer(brandDir);
+	const { server, baseUrl } = await startCardServer(brandDir, tokensCss);
 	try {
 		const pw = resolvePlaywright();
 		if (pw?.chromium) {
@@ -298,23 +351,37 @@ export async function renderCards(jobs, { width, height, brandDir = null }) {
 			for (const job of jobs) {
 				const qs = new URLSearchParams(job.params).toString();
 				const url = `${baseUrl}/${job.template}?${qs}`;
-				await execFileAsync(
-					chrome,
-					[
-						"--headless=new",
-						`--user-data-dir=${profileDir}`,
-						"--disable-gpu",
-						"--hide-scrollbars",
-						"--no-first-run",
-						"--no-default-browser-check",
-						"--force-device-scale-factor=1",
-						`--window-size=${width},${height}`,
-						"--virtual-time-budget=2000",
-						`--screenshot=${job.outPath}`,
-						url,
-					],
-					{ timeout: 30_000, maxBuffer: 10 * 1024 * 1024 },
-				);
+				try {
+					await execFileAsync(
+						chrome,
+						[
+							"--headless=new",
+							`--user-data-dir=${profileDir}`,
+							"--disable-gpu",
+							"--disable-background-networking",
+							"--disable-breakpad",
+							"--disable-crash-reporter",
+							"--disable-sync",
+							"--hide-scrollbars",
+							"--no-first-run",
+							"--no-default-browser-check",
+							"--force-device-scale-factor=1",
+							`--window-size=${width},${height}`,
+							"--virtual-time-budget=2000",
+							`--screenshot=${job.outPath}`,
+							url,
+						],
+						{ timeout: 30_000, maxBuffer: 10 * 1024 * 1024 },
+					);
+				} catch (err) {
+					// macOS Chrome --headless=new occasionally hits its teardown watchdog after
+					// flushing the complete PNG to disk. Accept only if a valid PNG was written.
+					const hasValidPng =
+						fs.existsSync(job.outPath) &&
+						fs.statSync(job.outPath).size > 100 &&
+						fs.readFileSync(job.outPath).subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+					if (!hasValidPng) throw err;
+				}
 			}
 		} finally {
 			fs.rmSync(profileDir, { recursive: true, force: true });
@@ -352,11 +419,25 @@ export async function compileReleaseVideo({
 	theme = "dark",
 	format = "auto",
 	fps = 60,
+	transition = "fade",
+	transitionSec = null,
 	fadeSec = 0.42,
 	introSec = 2.2,
 	cardSec = 1.7,
 	outroSec = 2.4,
 	titles = true,
+	palette = "auto",
+	seed = null,
+	secondary = null,
+	neutral = null,
+	tertiary = null,
+	look = null,
+	history = null,
+	historyPaths = [],
+	fromMedia = null,
+	scheme = null,
+	contrast = 0.25,
+	brandMode = "harmonized",
 	brandDir = process.env.PINE_BRAND_DIR || null,
 	keepCardsDir = null,
 }) {
@@ -364,7 +445,13 @@ export async function compileReleaseVideo({
 		throw new Error("compileReleaseVideo: at least one clip is required");
 	}
 	const resolvedTheme = theme === "light" ? "light" : "dark";
-	const padColor = THEME_BG[resolvedTheme];
+	const tr = resolveTransition(transition, resolvedTheme);
+	const resolvedTransitionSec =
+		transitionSec !== null && transitionSec !== undefined
+			? Number(transitionSec)
+			: transition !== "fade" && fadeSec === 0.42
+				? tr.defaultSec
+				: Number(fadeSec ?? tr.defaultSec);
 
 	const normalizedClips = clips.map((c, idx) => {
 		const obj = typeof c === "string" ? { path: c } : c;
@@ -386,6 +473,29 @@ export async function compileReleaseVideo({
 			probe,
 		};
 	});
+
+	const resolvedHistoryPaths = [
+		...(Array.isArray(historyPaths) ? historyPaths : historyPaths ? [historyPaths] : []),
+		...(Array.isArray(history) ? history : history ? [history] : []),
+	].filter(Boolean);
+
+	const derivedPalette = await deriveReleasePalette({
+		seed,
+		secondary,
+		neutral,
+		tertiary,
+		palette,
+		look,
+		release: tag || null,
+		historyPaths: resolvedHistoryPaths,
+		mediaPath: fromMedia,
+		fallbackMediaPath: normalizedClips[0]?.path || null,
+		scheme,
+		contrast,
+		brandMode,
+	});
+	const activeTokens = derivedPalette.tokens[resolvedTheme];
+	const padColor = activeTokens?.bg || THEME_BG[resolvedTheme];
 
 	const target = resolveTargetDimensions(
 		format,
@@ -461,11 +571,19 @@ export async function compileReleaseVideo({
 		}
 
 		if (cardJobs.length > 0) {
-			await renderCards(cardJobs, { width: target.width, height: target.height, brandDir });
+			await renderCards(cardJobs, {
+				width: target.width,
+				height: target.height,
+				brandDir,
+				tokensCss: derivedPalette.seed ? derivedPalette.css : null,
+			});
 			if (keepCardsDir) {
 				fs.mkdirSync(keepCardsDir, { recursive: true });
 				for (const job of cardJobs) {
 					fs.copyFileSync(job.outPath, path.join(keepCardsDir, path.basename(job.outPath)));
+				}
+				if (derivedPalette.seed) {
+					fs.writeFileSync(path.join(keepCardsDir, "tokens.css"), derivedPalette.css);
 				}
 			}
 		}
@@ -474,7 +592,9 @@ export async function compileReleaseVideo({
 			width: target.width,
 			height: target.height,
 			fps,
-			fadeSec,
+			transition: tr.name,
+			transitionSec: resolvedTransitionSec,
+			theme: resolvedTheme,
 			padColor,
 		});
 
@@ -527,6 +647,19 @@ export async function compileReleaseVideo({
 			durationSec: finalProbe.durationSec || totalDurationSec,
 			theme: resolvedTheme,
 			format: target.label,
+			transition: tr.name,
+			transitionSec: resolvedTransitionSec,
+			palette: {
+				source: derivedPalette.source,
+				name: derivedPalette.palette,
+				look: derivedPalette.look,
+				seed: derivedPalette.seed,
+				scheme: derivedPalette.scheme,
+				contrast: derivedPalette.contrast,
+				brandMode: derivedPalette.brandMode,
+				bg: activeTokens.bg,
+				brand: activeTokens.brand,
+			},
 			cardCount: cardJobs.length,
 			clipCount: normalizedClips.length,
 		};
@@ -540,6 +673,14 @@ function argValue(args, name) {
 	return i !== -1 && i + 1 < args.length ? args[i + 1] : null;
 }
 
+function argValues(args, name) {
+	const out = [];
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === name && i + 1 < args.length) out.push(args[++i]);
+	}
+	return out;
+}
+
 function collectPositional(args) {
 	const flagsWithVal = new Set([
 		"--out",
@@ -551,10 +692,23 @@ function collectPositional(args) {
 		"--theme",
 		"--format",
 		"--fps",
+		"--transition",
+		"--transition-sec",
 		"--fade",
 		"--intro-sec",
 		"--card-sec",
 		"--outro-sec",
+		"--palette",
+		"--seed",
+		"--secondary",
+		"--neutral",
+		"--tertiary",
+		"--look",
+		"--history",
+		"--from-media",
+		"--scheme",
+		"--contrast",
+		"--brand-mode",
 		"--brand-dir",
 		"--keep-cards",
 	]);
@@ -574,25 +728,37 @@ const HELP = `Usage:
   compile-release.mjs --out <compiled.mp4> [options] [clip1.mp4 clip2.mp4 ...]
 
 Compiles one or more PR reels into a release compilation MP4 with Pine brand intro,
-feature intertitles, outro, and pure cross-fade transitions (zero gradients, Dark & Light).
+feature intertitles, outro, release-declined pmndre palette (via abernier/material-theme-builder),
+and brand-curated transitions (zero gradients, Dark & Light).
 
 Options:
-  --out <file.mp4>      Output MP4 path (required)
-  --manifest <file>     JSON manifest: { tag?, summary?, date?, surfaces?, theme?, format?, clips: [{ path, title, subtitle?, kicker?, prNumber?, device?, surface? }] }
-  --tag <vX.Y.Z>        Release tag shown on intro/header/outro
-  --summary <text>      Intro subtitle copy
-  --date <text>         Intro footer date label (e.g. "dec 2026")
-  --surfaces <text>     Intro footer surfaces label (default: "mobile · tablet · desktop")
-  --theme <dark|light>  Card theme polarity (default: dark)
-  --format <preset|WxH> auto (match first clip), 16:9, 16:9-hd, 16:9-4k, 16:10, 4:3, 21:9, 1:1, 1:1-sd, 4:5, 9:16, 9:16-sd, or WxH
-  --fps <n>             Output frame rate (default: 60)
-  --fade <sec>          Cross-fade duration in seconds (default: 0.42)
-  --intro-sec <sec>     Intro card duration (default: 2.2; 0 to skip)
-  --card-sec <sec>      Per-feature intertitle duration (default: 1.7; 0 to skip)
-  --outro-sec <sec>     Outro card duration (default: 2.4; 0 to skip)
-  --no-titles           Skip all title cards (pure cross-fade between clips only)
-  --brand-dir <dir>     Optional local pmndre/brand checkout to override tokens/fonts
-  --keep-cards <dir>    Save rendered card PNGs to <dir> for QA inspection`;
+  --out <file.mp4>       Output MP4 path (required)
+  --manifest <file>      JSON manifest: { tag?, summary?, date?, theme?, format?, palette?, seed?, look?, transition?, clips: [...] }
+  --tag <vX.Y.Z>         Release tag shown on intro
+  --summary <text>       Short intro kicker (default: "<N> features")
+  --date <text>          Intro date label (e.g. "dec 2026")
+  --theme <dark|light>   Card theme polarity (default: dark)
+  --format <preset|WxH>  auto (match first clip), 16:9, 16:9-hd, 16:9-4k, 16:10, 4:3, 21:9, 1:1, 1:1-sd, 4:5, 9:16, 9:16-sd, or WxH
+  --fps <n>              Output frame rate (default: 60)
+  --transition <preset>  fade (default), dip, pixel, wipe, cover, cut
+  --transition-sec <sec> Transition duration in seconds (default: preset's, e.g. 0.42; alias --fade)
+  --intro-sec <sec>      Intro card duration (default: 2.2; 0 to skip)
+  --card-sec <sec>       Per-feature intertitle duration (default: 1.7; 0 to skip)
+  --outro-sec <sec>      Outro card duration (default: 2.4; 0 to skip)
+  --no-titles            Skip all title cards (transitions between clips only)
+  --palette <name>       auto (default: infer from history/look/clip), pmndre (canonical), or studio palette slug
+  --seed <hex>           Explicit primary seed hex (#rrggbb) for material-theme-builder
+  --secondary <hex>      Optional secondary seed hex
+  --neutral <hex>        Optional neutral surface seed hex
+  --tertiary <hex>       Optional tertiary seed hex
+  --look <slug>          Studio look name to infer seed (e.g. sage-plaster-atelier, nocturne-desk)
+  --history <path>       History JSON (reel-performance.json / pr-reels-state.json); repeatable
+  --from-media <path>    Image or MP4 to sample peripheral studio border seed
+  --scheme <name>        M3 scheme: tonalSpot | content | neutral | fidelity | monochrome | vibrant | expressive
+  --contrast <num>       M3 contrast in [-1, 1] (default: 0.25)
+  --brand-mode <mode>    harmonized (default: release accent) | locked (pmndre mint)
+  --brand-dir <dir>      Optional local pmndre/brand checkout to override fonts/baseline tokens
+  --keep-cards <dir>     Save rendered card PNGs (+ declined tokens.css) to <dir> for QA inspection`;
 
 async function runCli() {
 	const args = process.argv.slice(2);
@@ -613,6 +779,11 @@ async function runCli() {
 		const raw = argValue(args, flag);
 		return raw !== null ? Number(raw) : fallback;
 	};
+	const cliHistory = argValues(args, "--history");
+	const historyPaths =
+		cliHistory.length > 0 ? cliHistory : Array.isArray(manifest.historyPaths) ? manifest.historyPaths : [];
+
+	const transitionSecArg = argValue(args, "--transition-sec") ?? argValue(args, "--fade");
 
 	const result = await compileReleaseVideo({
 		clips,
@@ -624,11 +795,23 @@ async function runCli() {
 		theme: argValue(args, "--theme") ?? manifest.theme ?? "dark",
 		format: argValue(args, "--format") ?? manifest.format ?? "auto",
 		fps: numOr("--fps", manifest.fps ?? 60),
-		fadeSec: numOr("--fade", manifest.fadeSec ?? 0.42),
+		transition: argValue(args, "--transition") ?? manifest.transition ?? "fade",
+		transitionSec: transitionSecArg !== null ? Number(transitionSecArg) : manifest.transitionSec ?? manifest.fadeSec ?? null,
 		introSec: numOr("--intro-sec", manifest.introSec ?? 2.2),
 		cardSec: numOr("--card-sec", manifest.cardSec ?? 1.7),
 		outroSec: numOr("--outro-sec", manifest.outroSec ?? 2.4),
 		titles: !args.includes("--no-titles") && manifest.titles !== false,
+		palette: argValue(args, "--palette") ?? manifest.palette ?? "auto",
+		seed: argValue(args, "--seed") ?? manifest.seed ?? null,
+		secondary: argValue(args, "--secondary") ?? manifest.secondary ?? null,
+		neutral: argValue(args, "--neutral") ?? manifest.neutral ?? null,
+		tertiary: argValue(args, "--tertiary") ?? manifest.tertiary ?? null,
+		look: argValue(args, "--look") ?? manifest.look ?? null,
+		historyPaths,
+		fromMedia: argValue(args, "--from-media") ?? manifest.fromMedia ?? null,
+		scheme: argValue(args, "--scheme") ?? manifest.scheme ?? null,
+		contrast: numOr("--contrast", manifest.contrast ?? 0.25),
+		brandMode: argValue(args, "--brand-mode") ?? manifest.brandMode ?? "harmonized",
 		brandDir: argValue(args, "--brand-dir") ?? manifest.brandDir ?? process.env.PINE_BRAND_DIR ?? null,
 		keepCardsDir: argValue(args, "--keep-cards") ?? null,
 	});
