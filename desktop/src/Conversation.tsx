@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Printed } from "@/components/printed";
 import { approvalHeadline } from "./approval-view.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
+import { ComposerDockShell } from "@/components/composer-dock-shell";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { AnsweredQuestions, AskedInFull, AskedLines, ComposerCardSlot, QuestionCardHost, questionNumbers, QuestionTrace } from "@/components/question-card";
@@ -2496,7 +2497,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
 					{/* However short the pane, the thread keeps comfortable room above a card (`COMPOSER_QUESTION_CARD_SCROLL`). */}
 					<LightboxGalleryProvider>
-					<ChatScrollArea className="@container-size min-h-24 flex-1">
+					<ChatScrollArea data-dock-overlay={above ? "" : undefined} className="@container-size min-h-24 flex-1">
 						<ChatScrollViewport ref={scroller}>
 							{/* The column of the conversation, under the head and above the input. */}
 							<ChatScrollContent className={TRANSCRIPT} aria-busy={tab.busy || tab.starting}>
@@ -2575,18 +2576,46 @@ export function Conversation({ tab }: { tab: Tab }) {
 								status={stickyStatus}
 							/>
 						) : null}
-						<ChatScrollButton />
+						<div
+							data-slot="chat-scroll-button-offset"
+							className="pointer-events-none absolute inset-0 z-30 [&_[data-slot=message-scroller-button][data-active=true]]:pointer-events-auto"
+						>
+							<ChatScrollButton />
+						</div>
+						{above ? (
+							<div data-slot="composer-dock-overlay" className="pointer-events-none absolute inset-x-0 bottom-0 z-20 pb-px">
+								<div className="mx-auto w-full max-w-200 px-4">
+									<QuestionCardHost.Provider value={slot}>
+										{above === "dock" ? (
+											<ComposerDock tab={tab} scroller={scroller} />
+										) : (
+											<ComposerDockShell
+												scroller={scroller}
+												resetKey={`${tab.key}:setup`}
+												label="Setup"
+												summary={<span className="min-w-0 flex-1 truncate font-medium text-foreground">Continue setup</span>}
+												toggleLabel={{ collapse: "Hide setup", expand: "Show setup" }}
+												stackCount={1}
+											>
+												<SetupCard tab={tab} />
+											</ComposerDockShell>
+										)}
+									</QuestionCardHost.Provider>
+								</div>
+							</div>
+						) : null}
 					</ChatScrollArea>
 					</LightboxGalleryProvider>
 				</ChatScrollProvider>
 			)}
 			{/* Let the whole stack scroll once the thread reaches its minimum, rather than squeezing the request or hiding Send. */}
 			<ScrollArea ref={dock} onInput={revealDraft} className="flex min-h-0 flex-col">
-				<ScrollContent className="relative mx-auto flex w-full max-w-200 flex-col gap-2 px-4 pt-1 pb-2 [&_[data-slot=composer]_textarea:not([data-quote-reply-input])]:scroll-mb-20">
-					{/* Approvals, secret inputs, sign-in choices, and open questions share one collapsible inline rail above the composer. */}
-					<QuestionCardHost.Provider value={slot}>
-						{above === "dock" ? <ComposerDock tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
-					</QuestionCardHost.Provider>
+				<ScrollContent
+					className={cn(
+						"relative mx-auto flex w-full max-w-200 flex-col gap-2 px-4 pb-2 [&_[data-slot=composer]_textarea:not([data-quote-reply-input])]:scroll-mb-20",
+						loaded && above ? "pt-2" : "pt-1",
+					)}
+				>
 					{chat && !above ? <PushPrimerSlot /> : null}
 					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (

@@ -10,8 +10,9 @@
 // (`Setup.type`), and nothing is sent: there is nobody to send it to.
 import { CpuIcon } from "lucide-react";
 import { Fragment, useEffect } from "react";
-import { COMPOSER_QUESTION, type HostedCard, QuestionCard, QuestionCardHost, type QuestionCardHostValue, QuestionTrace, useHostedCard } from "@/components/question-card";
+import { COMPOSER_QUESTION_CARD_SCROLL, type HostedCard, QuestionCard, QuestionCardHost, type QuestionCardHostValue, QuestionTrace, useHostedCard } from "@/components/question-card";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { Card, CardContent } from "@/components/ui/card";
 import { ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
@@ -350,17 +351,20 @@ export function SetupCard({ tab }: { tab: Tab }) {
 		);
 	} else return null;
 	return (
-		<ScrollArea data-slot="composer-question" className={COMPOSER_QUESTION}>
-			<ScrollContent
-				ref={watchStep}
-				className="wrap-anywhere [&_[data-slot=questionnaire-input]]:scroll-mt-10 [&_[data-slot=questionnaire-input]]:scroll-mb-4"
-				onFocusCapture={(e) => {
-					if (e.target.dataset.slot === "questionnaire-input") e.target.scrollIntoView({ block: "nearest" });
-				}}
-			>
-				{/* Whichever step drew the card, what the owner types is matched against it (`setup.type`) while no model answers. */}
-				<QuestionCardHost.Provider value={setup.host}>{card}</QuestionCardHost.Provider>
-			</ScrollContent>
-		</ScrollArea>
+		<Card size="sm" data-slot="composer-question" className="shrink-0">
+			<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
+				<ScrollContent
+					className="wrap-anywhere [&_[data-slot=questionnaire-input]]:scroll-mt-10 [&_[data-slot=questionnaire-input]]:scroll-mb-4"
+					onFocusCapture={(e) => {
+						if (e.target.dataset.slot === "questionnaire-input") e.target.scrollIntoView({ block: "nearest" });
+					}}
+				>
+					<CardContent ref={watchStep}>
+						{/* Whichever step drew the card, what the owner types is matched against it (`setup.type`) while no model answers. */}
+						<QuestionCardHost.Provider value={setup.host}>{card}</QuestionCardHost.Provider>
+					</CardContent>
+				</ScrollContent>
+			</ScrollArea>
+		</Card>
 	);
 }

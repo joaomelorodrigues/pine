@@ -1553,9 +1553,167 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 [data-slot="sticky-user-turn-control"]:not([data-expanded]):not([data-animating]) [data-slot="scroll-area-viewport"] {
 	mask-image: none;
 }
+/* ComposerDockShell 100% GPU compositor overlay with Sonner-style stacked peek: animates solely via
+   clip-path, transform (translate3d/scale/rotate), and opacity with zero layout/height animation or
+   scrollport mask-image transitions (those trigger per-frame full-transcript style recalc). */
+[data-slot="message-scroller"][data-dock-overlay] [data-slot="message-scroller-content"] {
+	padding-bottom: calc(min(3rem, 100cqh - 4.75rem) + var(--dock-open-h, 0px));
+}
+[data-slot="message-scroller"][data-dock-overlay] [data-slot="chat-scroll-button-offset"] {
+	transform: translate3d(0, calc(-1 * var(--dock-visible-h, 0px)), 0);
+	will-change: transform;
+	transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-chrome"] {
+	transform: translate3d(0, 0, 0);
+	will-change: transform;
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-chrome"] {
+	transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-chrome"] {
+	transform: translate3d(0, max(0px, calc(var(--dock-body-h, 0px) - 38px - var(--dock-peek-h, 0px))), 0);
+}
+/* Soft GPU-translated scrim behind the chrome & top peek edges (z-0): extends seamlessly behind
+   rounded corners and scaled-in stack peeks, then fades smoothly back to transparent so neither
+   the stack edges nor the frosted glass body ever show a hard horizontal cutoff line. */
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-scrim"] {
+	top: -1rem;
+	height: 3.5rem;
+	transform: translate3d(0, 0, 0);
+	will-change: transform;
+	background: linear-gradient(
+		to bottom,
+		transparent 0%,
+		color-mix(in oklab, var(--background) 84%, transparent) 55%,
+		color-mix(in oklab, var(--background) 84%, transparent) 82%,
+		transparent 100%
+	);
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-scrim"] {
+	transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-scrim"] {
+	transform: translate3d(0, max(0px, calc(var(--dock-body-h, 0px) - 38px - var(--dock-peek-h, 0px))), 0);
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-label-wrap"] {
+	transform: translate3d(0, 0, 0);
+	will-change: transform;
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-label-wrap"] {
+	transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-label-wrap"] {
+	transform: translate3d(var(--dock-peek-inset, 0px), 0, 0);
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-toggle-wrap"] {
+	transform: translate3d(0, 0, 0);
+	will-change: transform;
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-toggle-wrap"] {
+	transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-toggle-wrap"] {
+	transform: translate3d(calc(-1 * var(--dock-peek-inset, 0px)), 0, 0);
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-toggle-icon"] {
+	transform: rotate(0deg);
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-toggle-icon"] {
+	transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-toggle-icon"] {
+	transform: rotate(180deg);
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-peek"] {
+	transform: translate3d(0, 0, 0) scale(0.98);
+	transform-origin: bottom center;
+	opacity: 0;
+	will-change: transform, opacity;
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-peek"] {
+	transition:
+		transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-peek"][data-peek-index="1"] {
+	transform: translate3d(0, -6px, 0) scale(0.96);
+	opacity: 0.78;
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-peek"][data-peek-index="2"] {
+	transform: translate3d(0, -11px, 0) scale(0.92);
+	opacity: 0.42;
+}
+/* Match the Composer's border-radius and frosted translucency across every card hosted in the dock.
+   Keep backdrop-filter on composer-dock-body itself (not its child card) because clip-path creates a
+   Backdrop Root that would otherwise isolate a child's blur from the scrolled transcript behind it. */
+[data-slot="composer-dock-body"] > * {
+	border-radius: var(--radius-lg);
+}
+@supports (backdrop-filter: blur(1px)) {
+	[data-slot="composer-dock-body"] {
+		backdrop-filter: blur(12px) saturate(140%);
+		-webkit-backdrop-filter: blur(12px) saturate(140%);
+	}
+	[data-slot="composer-dock-body"] > * {
+		background-color: color-mix(in oklab, var(--card) 82%, transparent);
+	}
+	.dark [data-slot="composer-dock-body"] > * {
+		background-color: color-mix(in oklab, var(--card) 76%, transparent);
+	}
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-body"] {
+	clip-path: inset(0px 0px 0px 0px round var(--radius-lg));
+	transform: translate3d(0, 0, 0) scale(1);
+	transform-origin: bottom center;
+	opacity: 1;
+	will-change: transform, opacity, clip-path;
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-body"] {
+	transition:
+		clip-path 260ms cubic-bezier(0.22, 1, 0.36, 1),
+		transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 180ms ease;
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-body"] {
+	clip-path: inset(calc(100% - 38px) 0px 0px 0px round var(--radius-lg));
+	transform: translate3d(0, 0, 0) scale(0.99);
+	opacity: 0;
+	pointer-events: none;
+}
+[data-slot="composer-dock-morph"] [data-slot="composer-dock-dense"] {
+	opacity: 0;
+	transform: translate3d(0, 6px, 0) scale(0.99);
+	transform-origin: bottom center;
+	will-change: transform, opacity;
+}
+[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-dense"] {
+	transition:
+		opacity 160ms ease,
+		transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="composer-dock-morph"][data-morph-dense] [data-slot="composer-dock-dense"] {
+	opacity: 1;
+	transform: translate3d(0, 0, 0) scale(1);
+}
+[data-slot="composer-dock-morph"][data-morph-ready][data-morph-dense] [data-slot="composer-dock-dense"] {
+	transition:
+		opacity 220ms cubic-bezier(0.22, 1, 0.36, 1) 40ms,
+		transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 @media (prefers-reduced-motion: reduce) {
 	[data-last-user-anchor],
-	[data-slot="sticky-user-turn-control"] {
+	[data-slot="sticky-user-turn-control"],
+	[data-slot="message-scroller"][data-dock-overlay] [data-slot="chat-scroll-button-offset"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-chrome"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-scrim"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-label-wrap"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-toggle-wrap"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-toggle-icon"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-peek"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-body"],
+	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-dense"],
+	[data-slot="composer-dock-morph"][data-morph-ready][data-morph-dense] [data-slot="composer-dock-dense"] {
 		transition: none;
 	}
 	[data-slot="pulse"], [data-slot="avatar-badge"][data-standing="working"],

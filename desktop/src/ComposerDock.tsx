@@ -1,12 +1,14 @@
 import { cn } from "cn";
-import { useLayoutEffect, useRef } from "react";
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import {
 	ChevronDownIcon,
 	ChevronRightIcon,
 	ChevronUpIcon,
 	KeyRoundIcon,
+	MessageCircleQuestionIcon,
 	TriangleAlertIcon,
 } from "lucide-react";
+import { ComposerDockShell } from "@/components/composer-dock-shell";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import {
 	COMPOSER_QUESTION_CARD_SCROLL,
@@ -144,6 +146,7 @@ export function ComposerRailView({
 	folded,
 	showAll,
 	isActive = true,
+	hideFold = false,
 	onToggleRow,
 	onFold,
 	onShowAll,
@@ -157,6 +160,8 @@ export function ComposerRailView({
 	folded: boolean;
 	showAll: boolean;
 	isActive?: boolean;
+	/** Hide per-card internal fold buttons when an outer `ComposerDockShell` provides the external toggle. */
+	hideFold?: boolean;
 	onToggleRow: (id: string) => void;
 	onFold: (fold: boolean) => void;
 	onShowAll: (showAll: boolean) => void;
@@ -273,10 +278,12 @@ export function ComposerRailView({
 									initialTyped={q.draft?.typed}
 									initialItem={q.draft?.item}
 									fold={
-										<FoldButton
-											label={`Hide ${q.agent}'s ${q.asked.length > 1 ? "questions" : "question"}`}
-											onClick={() => onFold(true)}
-										/>
+										hideFold ? undefined : (
+											<FoldButton
+												label={`Hide ${q.agent}'s ${q.asked.length > 1 ? "questions" : "question"}`}
+												onClick={() => onFold(true)}
+											/>
+										)
 									}
 									onDraftChange={(picked, typed, step) => onDraftChange?.(q.task, picked, typed, step)}
 									onSend={(text) => onSendQuestions?.(text)}
@@ -301,7 +308,7 @@ export function ComposerRailView({
 									from={`${req.agent} asks`}
 									options={options}
 									autoFocus={isActive && keyboardFree() && options.length > 0}
-									fold={<FoldButton label={`Hide ${req.agent}'s question`} onClick={() => onFold(true)} />}
+									fold={hideFold ? undefined : <FoldButton label={`Hide ${req.agent}'s question`} onClick={() => onFold(true)} />}
 									onAnswer={(picked) => onAnswerChoice?.(req, picked)}
 									onNoAnswer={() => onDecide?.(req.id, false)}
 								/>
@@ -328,7 +335,9 @@ export function ComposerRailView({
 							</span>
 							<ApprovalMarks req={req} />
 						</div>
-						<FoldButton label={isToken ? "Hide secret input" : "Hide approval"} onClick={() => onFold(true)} />
+						{hideFold ? null : (
+							<FoldButton label={isToken ? "Hide secret input" : "Hide approval"} onClick={() => onFold(true)} />
+						)}
 					</div>
 					<Separator />
 					<ApprovalInlineContent key={req.id} req={req} autoFocus={isActive} onDecide={onDecide} />
@@ -356,10 +365,12 @@ export function ComposerRailView({
 						{items.length}
 					</Badge>
 				</div>
-				<Button variant="ghost" size="xs" data-action="hide-all" onClick={() => onFold(true)}>
-					Hide all
-					<ChevronDownIcon data-icon="inline-end" />
-				</Button>
+				{hideFold ? null : (
+					<Button variant="ghost" size="xs" data-action="hide-all" onClick={() => onFold(true)}>
+						Hide all
+						<ChevronDownIcon data-icon="inline-end" />
+					</Button>
+				)}
 			</div>
 
 			<ScrollArea className="flex min-h-0 flex-col">
@@ -509,14 +520,103 @@ export function ComposerRailView({
 	);
 }
 
+/** Builds the quiet chrome label, dense 1-line summary, and accessible toggle text for `ComposerDockShell`. */
+function dockShellMeta(items: ReadonlyArray<RailEntry>): {
+	label: string;
+	summary: React.ReactNode;
+	toggleLabel: { collapse: string; expand: string };
+	stackCount: number;
+} {
+	const first = items[0];
+	let icon: React.ReactNode;
+	let badge: string | undefined;
+	let title = "";
+	let label = "";
+	let toggleLabel = { collapse: "Hide pending item", expand: "Show pending item" };
+
+	if (items.length === 1 && first?.kind === "questions" && first.questions) {
+		const { asked, draft, agent } = first.questions;
+		const idx = draft && draft.item >= 0 && draft.item < asked.length ? draft.item : 0;
+		const active = asked[idx] ?? asked[0];
+		icon = <MessageCircleQuestionIcon className="size-3.5 shrink-0 text-primary" />;
+		badge =
+			asked.length > 1
+				? `${idx + 1}/${asked.length}${active?.header ? ` · ${active.header}` : ""}`
+				: active?.header;
+		title = active ? oneLine(active.question) : `${agent} asks`;
+		label = asked.length > 1 ? `${agent} asks · ${idx + 1}/${asked.length}` : `${agent} asks`;
+		toggleLabel = {
+			collapse: `Hide ${agent}'s ${asked.length > 1 ? "questions" : "question"}`,
+			expand: `Show ${agent}'s ${asked.length > 1 ? "questions" : "question"}`,
+		};
+	} else if (items.length === 1 && first?.kind === "choice" && first.req) {
+		icon = <MessageCircleQuestionIcon className="size-3.5 shrink-0 text-primary" />;
+		badge = "choice";
+		title = oneLine(first.req.summary);
+		label = `${first.req.agent} asks`;
+		toggleLabel = {
+			collapse: `Hide ${first.req.agent}'s question`,
+			expand: `Show ${first.req.agent}'s question`,
+		};
+	} else if (items.length === 1 && first?.req) {
+		const isToken = first.kind === "token";
+		icon = isToken ? (
+			<KeyRoundIcon className="size-3.5 shrink-0 text-destructive" />
+		) : (
+			<TriangleAlertIcon className="size-3.5 shrink-0 text-warn" />
+		);
+		badge = first.req.tool;
+		title = approvalRowLabel(first.req);
+		label = isToken ? `${first.req.agent} · secret` : `${first.req.agent} · approval`;
+		toggleLabel = isToken
+			? { collapse: "Hide secret input", expand: "Show secret input" }
+			: { collapse: "Hide approval", expand: "Show approval" };
+	} else {
+		icon = <TriangleAlertIcon className="size-3.5 shrink-0 text-warn" />;
+		badge = String(items.length);
+		const names = items
+			.slice(0, 3)
+			.map((it) => (it.kind === "questions" ? "Questions" : it.req ? approvalRowLabel(it.req) : ""))
+			.filter(Boolean)
+			.join(" · ");
+		title = names ? names : `${plural(items.length, "item")} waiting for you`;
+		label = `${plural(items.length, "item")} waiting`;
+		toggleLabel = {
+			collapse: `Hide ${plural(items.length, "waiting item")}`,
+			expand: `Show ${plural(items.length, "waiting item")}`,
+		};
+	}
+
+	const summary = (
+		<>
+			{icon}
+			{badge ? (
+				<Badge variant="secondary" className="max-w-1/2 shrink-0 tabular-nums">
+					<span className="truncate">{badge}</span>
+				</Badge>
+			) : null}
+			<span className="min-w-0 flex-1 truncate font-medium text-foreground">{title}</span>
+		</>
+	);
+
+	return {
+		label,
+		summary,
+		toggleLabel,
+		stackCount: items.length,
+	};
+}
+
 /**
- * Store-connected inline dock above a conversation's composer.
- * Handles approvals, secret/token inputs, sign-in choices, and open questionnaires in one place.
+ * Store-connected dock anchored above a conversation's composer.
+ * Handles approvals, secret/token inputs, sign-in choices, and open questionnaires inside the
+ * generic 100% GPU `ComposerDockShell` when `scroller` is available.
  */
-export function ComposerDock({ tab }: { tab: Tab }) {
+export function ComposerDock({ tab, scroller }: { tab: Tab; scroller?: RefObject<HTMLDivElement | null> }) {
 	const s = useModel(store);
 	useModel(tab);
 	useModel(tab.draftModel);
+	const [shellDense, setShellDense] = useState(false);
 
 	const raw = s.dockItems(tab);
 	if (!raw.length) return null;
@@ -545,20 +645,53 @@ export function ComposerDock({ tab }: { tab: Tab }) {
 		return { id: d.id, kind: d.kind, req: d.item.req };
 	});
 
+	if (!scroller) {
+		return (
+			<ComposerRailView
+				items={entries}
+				expandedId={expandedId}
+				folded={tab.dockFolded}
+				showAll={tab.dockShowAll}
+				isActive={isActive}
+				onToggleRow={(id) => s.toggleDockItem(tab, id)}
+				onFold={(fold) => s.foldDock(tab, fold)}
+				onShowAll={(show) => s.setDockShowAll(tab, show)}
+				onDecide={(id, allow, always, values, persist) => void s.decide(id, allow, always, values, false, persist)}
+				onAnswerChoice={(req, picked) => void s.answer(req, picked)}
+				onDraftChange={(task, picked, typed, step) => s.setQuestionDraft(tab, task, picked, typed, step)}
+				onSendQuestions={(text) => void s.answerQuestions(tab, text)}
+			/>
+		);
+	}
+
+	const meta = dockShellMeta(entries);
 	return (
-		<ComposerRailView
-			items={entries}
-			expandedId={expandedId}
-			folded={tab.dockFolded}
-			showAll={tab.dockShowAll}
-			isActive={isActive}
-			onToggleRow={(id) => s.toggleDockItem(tab, id)}
-			onFold={(fold) => s.foldDock(tab, fold)}
-			onShowAll={(show) => s.setDockShowAll(tab, show)}
-			onDecide={(id, allow, always, values, persist) => void s.decide(id, allow, always, values, false, persist)}
-			onAnswerChoice={(req, picked) => void s.answer(req, picked)}
-			onDraftChange={(task, picked, typed, step) => s.setQuestionDraft(tab, task, picked, typed, step)}
-			onSendQuestions={(text) => void s.answerQuestions(tab, text)}
-		/>
+		<ComposerDockShell
+			scroller={scroller}
+			resetKey={tab.key}
+			label={meta.label}
+			summary={meta.summary}
+			toggleLabel={meta.toggleLabel}
+			stackCount={meta.stackCount}
+			externalFolded={tab.dockFolded}
+			onDenseChange={setShellDense}
+			onManualToggle={(collapsed) => s.foldDock(tab, collapsed)}
+		>
+			<ComposerRailView
+				items={entries}
+				expandedId={expandedId}
+				folded={false}
+				showAll={tab.dockShowAll}
+				isActive={isActive && !shellDense}
+				hideFold
+				onToggleRow={(id) => s.toggleDockItem(tab, id)}
+				onFold={(fold) => s.foldDock(tab, fold)}
+				onShowAll={(show) => s.setDockShowAll(tab, show)}
+				onDecide={(id, allow, always, values, persist) => void s.decide(id, allow, always, values, false, persist)}
+				onAnswerChoice={(req, picked) => void s.answer(req, picked)}
+				onDraftChange={(task, picked, typed, step) => s.setQuestionDraft(tab, task, picked, typed, step)}
+				onSendQuestions={(text) => void s.answerQuestions(tab, text)}
+			/>
+		</ComposerDockShell>
 	);
 }
