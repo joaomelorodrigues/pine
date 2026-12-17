@@ -646,7 +646,6 @@ export async function compileReleaseVideo({
 				kind: "image",
 				path: introPng,
 				durationSec: introSec,
-				chapterTitle: tag ? `pine ${tag}` : "intro",
 			});
 		}
 
@@ -736,6 +735,8 @@ export async function compileReleaseVideo({
 
 		const chapters = buildChapterList(segments, segmentOffsets, totalDurationSec);
 		const chaptersText = formatChapterTimestamps(chapters);
+		const youtubeChaptersEligible =
+			chapters.length >= 3 && chapters.every((ch) => ch.endSec - ch.startSec >= 10);
 		let ffmetaPath = null;
 		if (chapters.length > 0) {
 			ffmetaPath = path.join(tmpDir, "chapters.ffmeta");
@@ -817,6 +818,7 @@ export async function compileReleaseVideo({
 			clipCount: normalizedClips.length,
 			chapters,
 			chaptersText,
+			youtubeChaptersEligible,
 		};
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -210,16 +210,16 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 		assert.ok(fs.existsSync(path.join(cards16x9, "00-intro.png")));
 		assert.ok(fs.existsSync(path.join(cards16x9, "card-01.png")));
 		assert.ok(fs.existsSync(path.join(cards16x9, "99-outro.png")));
-		assert.equal(r1.chapters.length, 2);
+		assert.equal(r1.chapters.length, 1);
 		assert.equal(r1.chapters[0].time, "0:00");
-		assert.equal(r1.chapters[1].title, "live updates");
-		assert.match(r1.chaptersText, /^0:00 pine v0\.97\.0\n0:\d{2} live updates$/);
+		assert.equal(r1.chapters[0].title, "live updates");
+		assert.equal(r1.chaptersText, "0:00 live updates");
+		assert.equal(r1.youtubeChaptersEligible, false);
 		const probedChapters = JSON.parse(
 			execFileSync("ffprobe", ["-v", "error", "-show_chapters", "-of", "json", out16x9], { encoding: "utf8" }),
 		).chapters;
-		assert.equal(probedChapters.length, 2);
-		assert.equal(probedChapters[0].tags.title, "pine v0.97.0");
-		assert.equal(probedChapters[1].tags.title, "live updates");
+		assert.equal(probedChapters.length, 1);
+		assert.equal(probedChapters[0].tags.title, "live updates");
 
 		// 1b. Auto theme on mid-light sage studio clip (Y ~ 192 >= 128 -> double inversion resolves to dark!)
 		const outAutoDark = path.join(tmpDir, "out-auto-dark.mp4");
