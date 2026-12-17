@@ -2700,10 +2700,17 @@ else {
 		session.defaultSession.setPermissionRequestHandler((wc, permission, done, details) => done(permits(wc, permission, details)));
 		wire();
 		setInterval(() => void refreshEmbeddedHost(), 30_000).unref();
+		const broadcastPower = (away: boolean) => {
+			for (const w of windows.values()) if (w.ready && !w.win.isDestroyed()) sendTo(w, "pine:power", away);
+		};
+		powerMonitor.on("suspend", () => broadcastPower(true));
+		powerMonitor.on("lock-screen", () => broadcastPower(true));
 		powerMonitor.on("resume", () => {
+			broadcastPower(false);
 			void refreshEmbeddedHost();
 			void wakeRemotes();
 		});
+		powerMonitor.on("unlock-screen", () => broadcastPower(false));
 		ipcMain.on("pine:term-focus", (e, focused) => {
 			const w = windowFromEvent(e);
 			if (w) w.terminalFocused = focused === true;

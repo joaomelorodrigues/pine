@@ -1,7 +1,7 @@
 /**
  * Recency-weighted active time ("heat") for conversations.
  *
- * Uses one physical unit (time) and one scale-free power-law kernel `1 / sqrt(1 + age / tau)`
+ * Uses one physical unit (time) and one scale-free hyperbolic kernel `1 / (1 + age / tau)`
  * integrated over the union of active intervals, with `tau` self-calibrated from the owner's own
  * median inter-turn gap (so there are no arbitrary half-life or weight constants).
  *
@@ -73,9 +73,8 @@ export function calibrateTau(promptTimes: readonly number[], attentionStarts: re
 }
 
 /**
- * Integrates `1 / sqrt(1 + age / tau)` over the union of `intervals` clamped to `<= now`.
- * Uses the conjugate form `2 * duration / (sqrt(1 + ageStart / tau) + sqrt(1 + ageEnd / tau))`
- * to avoid catastrophic cancellation on short historical spans.
+ * Integrates `1 / (1 + age / tau)` over the union of `intervals` clamped to `<= now`.
+ * Uses `tau * Math.log1p(duration / (tau + ageEnd))` to stay exact and avoid cancellation on short spans.
  */
 export function integrateHeat(intervals: readonly Interval[], now: number, tau: number): number {
 	const scale = Number.isFinite(tau) && tau > 0 ? tau : 1;
@@ -85,9 +84,8 @@ export function integrateHeat(intervals: readonly Interval[], now: number, tau: 
 		const e = Math.min(span.ended, now);
 		const duration = e - span.started;
 		if (duration <= 0) continue;
-		const ageStart = now - span.started;
 		const ageEnd = now - e;
-		total += (2 * duration) / (Math.sqrt(1 + ageStart / scale) + Math.sqrt(1 + ageEnd / scale));
+		total += scale * Math.log1p(duration / (scale + ageEnd));
 	}
 	return total;
 }

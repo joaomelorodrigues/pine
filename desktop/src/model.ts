@@ -1717,6 +1717,31 @@ export class Store extends Model {
 			if (first.windowLayout.settings?.agent) this.settingsAgent = first.windowLayout.settings.agent;
 		}
 		if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+			const noteActivity = () => {
+				if (this.focusSpan) this.focusSpan.lastActivity = Date.now();
+			};
+			window.addEventListener(
+				"pointerdown",
+				(e) => {
+					this.pointerDown = true;
+					this.pointerDownInSidebar = Boolean((e.target as Element | null)?.closest?.("[data-sidebar]"));
+					noteActivity();
+				},
+				{ capture: true, passive: true },
+			);
+			const endPointer = () => {
+				this.pointerDown = false;
+				this.pointerDownInSidebar = false;
+				if (this.pendingFocusHeatRefresh) {
+					this.pendingFocusHeatRefresh = false;
+					if (this.opened && this.usesHeatSort() && !this.powerAway) this.refreshHeatOnEnable();
+				}
+			};
+			window.addEventListener("pointerup", endPointer, { capture: true, passive: true });
+			window.addEventListener("pointercancel", endPointer, { capture: true, passive: true });
+			for (const ev of ["keydown", "wheel", "pointermove", "touchstart"] as const) {
+				window.addEventListener(ev, noteActivity, { passive: true });
+			}
 			window.addEventListener("pagehide", () => {
 				void this.syncFocusSpan(true);
 				if (this.layoutSoon) this.saveTabs();
@@ -1724,22 +1749,40 @@ export class Store extends Model {
 			});
 			window.addEventListener("focus", () => {
 				void this.syncFocusSpan();
+				if (this.hadBlur) {
+					this.hadBlur = false;
+					this.scheduleFocusHeatRefresh();
+				}
 				this.diskChanged();
 				if (this.active?.kind === "peer-chat" && !this.active.busy && !this.active.peerPendingSend) {
 					void this.syncPeerChat(this.active);
 				}
 			});
 			window.addEventListener("blur", () => {
+				this.hadBlur = true;
+				this.pointerDown = false;
+				this.pointerDownInSidebar = false;
+				this.pendingFocusHeatRefresh = false;
 				void this.syncFocusSpan(true);
 			});
 			if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
 				document.addEventListener("visibilitychange", () => {
 					const visible = document.visibilityState === "visible";
 					void this.syncFocusSpan(!visible);
-					if (visible && this.opened && this.usesHeatSort()) this.refreshHeatOnEnable();
+					if (visible && this.opened && this.usesHeatSort() && !this.powerAway) this.refreshHeatOnEnable();
 				});
 			}
 		}
+		bridge.onPower?.((away) => {
+			this.powerAway = away;
+			if (away) {
+				// End the span at the last actual input so AFK time before OS auto-lock or sleep never inflates heat.
+				void this.syncFocusSpan(true, true);
+			} else {
+				void this.syncFocusSpan();
+				if (this.opened && this.usesHeatSort()) this.refreshHeatOnEnable();
+			}
+		});
 		this.applyAppState(first);
 		// A pairing link the app was opened with (the mobile app's): asked about here, never paired with by itself.
 		if (this.canPair)
@@ -5686,11 +5729,17 @@ export class Store extends Model {
 
 	// ---- tabs --------------------------------------------------------------------------------------
 
-	/** In-flight owner focus interval on the visible chat tab (flushed to `/ui/attention` on switch, blur, or hide). */
-	private focusSpan?: { agent: string; session: string; started: number };
+	/** In-flight owner focus interval on the visible chat tab (flushed to `/ui/attention` on switch, blur, lock/sleep, or hide). */
+	private focusSpan?: { agent: string; session: string; started: number; lastActivity: number };
+	private powerAway = false;
+	private hadBlur = false;
+	private pointerDown = false;
+	private pointerDownInSidebar = false;
+	private pendingFocusHeatRefresh = false;
+	private focusRefreshRaf = 0;
 
 	private isWindowFocused(): boolean {
-		if (typeof document === "undefined") return false;
+		if (this.powerAway || typeof document === "undefined") return false;
 		return document.visibilityState === "visible" && (typeof document.hasFocus !== "function" || document.hasFocus());
 	}
 
@@ -5700,23 +5749,42 @@ export class Store extends Model {
 		return { agent: tab.agent, session: tab.session };
 	}
 
-	private syncFocusSpan(flushOnly = false): Promise<void> | undefined {
+	private syncFocusSpan(flushOnly = false, useLastActivity = false): Promise<void> | undefined {
 		const now = Date.now();
 		const next = flushOnly || !this.isWindowFocused() ? undefined : this.currentChatTarget();
 		let pending: Promise<void> | undefined;
 		if (this.focusSpan && (!next || next.agent !== this.focusSpan.agent || next.session !== this.focusSpan.session)) {
 			const span = this.focusSpan;
 			this.focusSpan = undefined;
+			const ended = useLastActivity ? Math.min(now, span.lastActivity) : now;
 			// Persist attention silently without re-sorting the sidebar mid-click; displayed heat refreshes at calm boundaries.
-			if (this.opened && now > span.started) {
+			if (this.opened && ended > span.started) {
 				pending = api
-					.recordAttention(span.agent, span.session, span.started, now)
+					.recordAttention(span.agent, span.session, span.started, ended)
 					.then(() => {})
 					.catch(() => {});
 			}
 		}
-		if (next && !this.focusSpan) this.focusSpan = { agent: next.agent, session: next.session, started: now };
+		if (next && !this.focusSpan) this.focusSpan = { agent: next.agent, session: next.session, started: now, lastActivity: now };
 		return pending;
+	}
+
+	private scheduleFocusHeatRefresh(): void {
+		if (!this.opened || !this.usesHeatSort() || this.powerAway) return;
+		if (typeof requestAnimationFrame !== "function") {
+			if (!this.pointerDown) this.refreshHeatOnEnable();
+			return;
+		}
+		if (this.focusRefreshRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.focusRefreshRaf);
+		this.focusRefreshRaf = requestAnimationFrame(() => {
+			this.focusRefreshRaf = 0;
+			if (!this.opened || !this.usesHeatSort() || this.powerAway) return;
+			if (this.pointerDown) {
+				if (!this.pointerDownInSidebar) this.pendingFocusHeatRefresh = true;
+				return;
+			}
+			this.refreshHeatOnEnable();
+		});
 	}
 
 	private usesHeatSort(): boolean {

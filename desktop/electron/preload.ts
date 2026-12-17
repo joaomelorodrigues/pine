@@ -141,6 +141,7 @@ const bridge = {
 	onConnection: on("pine:connection"),
 	onMenu: on("pine:menu"),
 	onFocus: on("pine:focus"),
+	onPower: on("pine:power") as (fn: (away: boolean) => void) => () => void,
 	onInitLine: on("pine:init-line"),
 	onVoice: on("pine:voice"),
 	onSpeech: on("pine:speech"),

@@ -172,6 +172,7 @@ function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | Brows
 		onConnection: on(listeners.connection),
 		onMenu: never,
 		onFocus: never,
+		onPower: never,
 		onInitLine: never,
 		onVoice: never,
 		onSpeech: never,

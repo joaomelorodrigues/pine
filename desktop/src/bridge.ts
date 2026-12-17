@@ -333,7 +333,7 @@ export function orderShareAgents<T extends { id: string }>(agents: readonly T[],
  * The bridge as the page sees it: the preload script's, or a stand-in of the same shape (the
  * preview's, the mobile app's, the web client's).
  */
-export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls>> & {
+export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | "onPower" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls>> & {
 	state: () => Promise<AppState>;
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
 	/** Read-only shared conversation updates (web client share links only). */
@@ -419,6 +419,8 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	pushOpenSettings?: (section?: "notifications" | "live") => Promise<void>;
 	pushTest?: () => Promise<{ ok: boolean; error?: string }>;
 	onNotificationTap?: (fn: (tap: NotificationTap) => void) => () => void;
+	/** OS screen lock/sleep state (`true` when locked or sleeping, `false` when unlocked or resumed). */
+	onPower?: (fn: (away: boolean) => void) => () => void;
 	/**
 	 * Look for computers that announce themselves on this network (ADR 0005), for as long as the page
 	 * listens: told every computer found, each time the list changes. Set by a bridge that can look (the
