@@ -10,11 +10,6 @@
   <div class="frame">
     <div class="guides g" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
 
-    <header class="g meta top">
-      <span class="meta-l" data-slot="headerLeft">pine · v0.97.0</span>
-      <span class="meta-r r" data-slot="headerRight">local agents</span>
-    </header>
-
     <main class="g outro-center">
       <div class="outro-lockup">
         <svg class="outro-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3280 800" fill="none" role="img" aria-label="PINE">
@@ -38,11 +33,6 @@
         <div class="outro-url" data-slot="url">pine.pmnd.re</div>
       </div>
     </main>
-
-    <footer class="g meta bot">
-      <span class="meta-l" data-slot="meta1">github.com/pmndre/pine</span>
-      <span class="meta-r r" data-slot="meta3">pmndre</span>
-    </footer>
   </div>
 
   <script>
@@ -52,17 +42,10 @@
       if (theme === "light" || theme === "dark") {
         document.documentElement.setAttribute("data-theme", theme);
       }
-      const tag = q.get("tag");
-      if (tag) {
-        const hl = document.querySelector('[data-slot="headerLeft"]');
-        if (hl) hl.textContent = `pine · ${tag}`;
-      }
-      for (const key of ["headerLeft", "headerRight", "url", "meta1", "meta3"]) {
-        const val = q.get(key);
-        if (val !== null) {
-          const el = document.querySelector(`[data-slot="${key}"]`);
-          if (el) el.textContent = val;
-        }
+      const url = q.get("url");
+      if (url !== null) {
+        const el = document.querySelector('[data-slot="url"]');
+        if (el) el.textContent = url;
       }
     })();
   </script>

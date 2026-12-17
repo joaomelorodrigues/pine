@@ -10,52 +10,38 @@
   <div class="frame">
     <div class="guides g" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
 
-    <div class="intro-head">
-      <div class="g">
-        <div class="crop" aria-label="PINE">
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3280 800" fill="none">
-            <rect x="280" y="560" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
-            <rect x="280" y="280" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
-            <rect x="0" y="280" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
-            <path fill-rule="evenodd" clip-rule="evenodd" d="M560 0H280V240H560V520H800V0H560Z" fill="currentColor"/>
-            <rect x="1200" y="0" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
-            <path fill-rule="evenodd" clip-rule="evenodd" d="M1200 280H920V520H1200V800H1440V280H1200Z" fill="currentColor"/>
-            <rect x="1560" y="280" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
-            <rect x="1560" y="560" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
-            <rect x="2120" y="560" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
-            <path fill-rule="evenodd" clip-rule="evenodd" d="M2120 0H1840V240H2120V520H2360V0H2120Z" fill="currentColor"/>
-            <rect x="2760" y="0" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
-            <rect x="3040" y="0" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
-            <rect x="2760" y="280" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
-            <rect x="3040" y="560" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
-            <path fill-rule="evenodd" clip-rule="evenodd" d="M2480 280H2720V560H3000V800H2480V280Z" fill="currentColor"/>
-          </svg>
-        </div>
+    <div class="g">
+      <div class="crop" aria-label="PINE">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3280 800" fill="none">
+          <rect x="280" y="560" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="280" y="280" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="0" y="280" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M560 0H280V240H560V520H800V0H560Z" fill="currentColor"/>
+          <rect x="1200" y="0" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M1200 280H920V520H1200V800H1440V280H1200Z" fill="currentColor"/>
+          <rect x="1560" y="280" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="1560" y="560" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="2120" y="560" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M2120 0H1840V240H2120V520H2360V0H2120Z" fill="currentColor"/>
+          <rect x="2760" y="0" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="3040" y="0" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="2760" y="280" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <rect x="3040" y="560" width="240" height="240" fill="currentColor" fill-opacity="0.33"/>
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M2480 280H2720V560H3000V800H2480V280Z" fill="currentColor"/>
+        </svg>
       </div>
-
-      <div class="g">
-        <div class="bar">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17M14 6l6 6-6 6"/></svg>
-          <span class="hatch"><span class="fill"></span></span>
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="var(--brand)" stroke="none"/></svg>
-        </div>
-      </div>
+      <div class="rule" aria-hidden="true"></div>
     </div>
 
     <main class="g intro-lead">
       <div class="intro-tag-col">
         <h1 class="wide" data-slot="tag">v0.97.0</h1>
       </div>
-      <div class="intro-aside-col">
-        <span class="kicker" data-slot="kicker">release highlights</span>
-        <p class="aside-copy" data-slot="summary">3 features across mobile, tablet, and desktop.</p>
+      <div class="intro-meta-col">
+        <span class="kicker" data-slot="kicker">3 features</span>
+        <span class="meta-line" data-slot="meta4">dec 2026</span>
       </div>
     </main>
-
-    <footer class="g meta bot">
-      <span class="meta-l" data-slot="meta1">pine.pmnd.re</span>
-      <span class="meta-r r" data-slot="meta4">dec 2026</span>
-    </footer>
   </div>
 
   <script>
@@ -65,7 +51,7 @@
       if (theme === "light" || theme === "dark") {
         document.documentElement.setAttribute("data-theme", theme);
       }
-      for (const key of ["tag", "kicker", "summary", "meta1", "meta4"]) {
+      for (const key of ["tag", "kicker", "meta4"]) {
         const val = q.get(key);
         if (val !== null) {
           const el = document.querySelector(`[data-slot="${key}"]`);

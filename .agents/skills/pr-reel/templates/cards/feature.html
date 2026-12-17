@@ -10,38 +10,20 @@
   <div class="frame">
     <div class="guides g" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
 
-    <header class="g meta top">
-      <span class="meta-l">
-        <span class="brand-mini">
-          <svg viewBox="0 0 800 800" fill="currentColor" aria-hidden="true"><path d="M560 0H280V240H560V520H800V0H560Z"/></svg>
-          <span data-slot="headerLeft">pine · v0.97.0</span>
-        </span>
-      </span>
-      <span class="meta-r r" data-slot="headerRight">pr #542</span>
-    </header>
-
     <main class="g feat-main">
       <div class="idx-wrap">
         <div class="idx-mega" data-slot="indexPad">01</div>
-        <div class="idx-meta">
-          <div class="idx-bar" data-slot="progress">
-            <i class="on"></i><i></i><i></i>
-          </div>
-          <span class="idx-label" data-slot="counter">01 / 03</span>
+        <div class="idx-bar" data-slot="progress">
+          <i class="on"></i><i></i><i></i>
         </div>
       </div>
 
       <div class="copy-wrap">
         <span class="kicker" data-slot="kicker">mobile · ios 27</span>
         <h1 class="h1" data-slot="title">live updates on lock screen</h1>
-        <p class="sub" data-slot="subtitle">real-time agent task progress in native notifications.</p>
+        <p class="sub" data-slot="subtitle"></p>
       </div>
     </main>
-
-    <footer class="g meta bot">
-      <span class="meta-l" data-slot="meta1">pine.pmnd.re</span>
-      <span class="meta-r r" data-slot="meta3">release reel</span>
-    </footer>
   </div>
 
   <script>
@@ -57,8 +39,6 @@
 
       const idxEl = document.querySelector('[data-slot="indexPad"]');
       if (idxEl) idxEl.textContent = pad(idx);
-      const ctrEl = document.querySelector('[data-slot="counter"]');
-      if (ctrEl) ctrEl.textContent = `${pad(idx)} / ${pad(total)}`;
 
       const prog = document.querySelector('[data-slot="progress"]');
       if (prog) {
@@ -70,12 +50,7 @@
         }
       }
 
-      const tag = q.get("tag");
-      if (tag) {
-        const hl = document.querySelector('[data-slot="headerLeft"]');
-        if (hl) hl.textContent = `pine · ${tag}`;
-      }
-      for (const key of ["headerLeft", "headerRight", "kicker", "title", "subtitle", "meta1", "meta3"]) {
+      for (const key of ["kicker", "title", "subtitle"]) {
         const val = q.get(key);
         if (val !== null) {
           const el = document.querySelector(`[data-slot="${key}"]`);

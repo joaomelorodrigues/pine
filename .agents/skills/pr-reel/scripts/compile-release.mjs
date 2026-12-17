@@ -400,18 +400,16 @@ export async function compileReleaseVideo({
 
 		if (titles && introSec > 0) {
 			const introPng = path.join(tmpDir, "00-intro.png");
-			const defaultSummary =
+			const introKicker =
 				summary ||
-				`${normalizedClips.length} ${normalizedClips.length === 1 ? "feature" : "features"} in ${tag || "this release"}.`;
+				`${normalizedClips.length} ${normalizedClips.length === 1 ? "feature" : "features"}`;
 			cardJobs.push({
 				template: "intro.html",
 				outPath: introPng,
 				params: {
 					theme: resolvedTheme,
 					tag: tag || "pine",
-					kicker: "release highlights",
-					summary: defaultSummary,
-					meta1: "pine.pmnd.re",
+					kicker: introKicker,
 					meta4: date,
 				},
 			});
