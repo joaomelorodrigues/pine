@@ -194,6 +194,15 @@ are verified on the maintainer's Mac and by the first push to `next`. A TestFlig
 sideloaded one are signed by different teams and so hold different Keychain keys: the manual says
 so (`docs/references/mobile.md`).
 
+To submit an already-uploaded release build to the **App Store** (production, not TestFlight), run
+the manual workflow `.github/workflows/app-store.yml` (`gh workflow run app-store.yml --ref main`,
+optional `-f version=X.Y.Z`, `-f notes="…"`, `-f release_type=AFTER_APPROVAL|MANUAL`,
+`-f submit=false` for draft-only). It runs `mobile/scripts/app-store.ts` in the same `testflight`
+environment (no new secrets), checks that the `VALID` build exists on App Store Connect and no other
+review is in flight, creates or reuses an editable iOS App Store version, attaches the build, sets
+`en-US` What's New (from `notes`, or commit subjects since the currently live App Store tag when
+omitted), and submits it through App Store Connect's `reviewSubmissions` API.
+
 ## Visual changelog & PR media
 
 UI pull requests can include static screenshots under `## Screenshots`

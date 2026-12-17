@@ -1,0 +1,92 @@
+name: App Store
+
+# Manual submission of an already-uploaded iOS release build on App Store Connect to the App Store.
+# Reuses the "testflight" environment (ASC_KEY, ASC_KEY_ID, ASC_ISSUER_ID) and IOS_BUNDLE_ID.
+# Run from main (or next):
+#   gh workflow run app-store.yml --ref main
+#   gh workflow run app-store.yml --ref main -f version=0.96.0 -f notes="Highlights..."
+#   gh workflow run app-store.yml --ref main -f version=0.96.0 -f submit=false
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version X.Y.Z on App Store Connect (blank = latest v* release tag)"
+        required: false
+        type: string
+      notes:
+        description: "What's New (en-US, max 4000 chars; blank = commits since live App Store version)"
+        required: false
+        type: string
+      release_type:
+        description: "Release timing after Apple approval"
+        required: false
+        default: AFTER_APPROVAL
+        type: choice
+        options:
+          - AFTER_APPROVAL
+          - MANUAL
+      submit:
+        description: "Submit to App Review (uncheck to prepare draft in App Store Connect only)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-store-submit
+  cancel-in-progress: false
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    environment: testflight
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+
+      - name: Resolve release version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          VERSION="${INPUT_VERSION#v}"
+          if [ -z "$VERSION" ]; then
+            TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+            VERSION="${TAG#v}"
+          fi
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Version must be a release X.Y.Z (got '$VERSION')."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: $VERSION"
+
+      - name: Submit to App Store Connect
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+          VERSION: ${{ steps.version.outputs.version }}
+          INPUT_NOTES: ${{ inputs.notes }}
+          INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
+          INPUT_SUBMIT: ${{ inputs.submit }}
+        run: |
+          ARGS=(--version "$VERSION" --release-type "${INPUT_RELEASE_TYPE:-AFTER_APPROVAL}")
+          if [ -n "$INPUT_NOTES" ]; then
+            ARGS+=(--notes "$INPUT_NOTES")
+          else
+            ARGS+=(--notes-from-git)
+          fi
+          if [ "$INPUT_SUBMIT" = "false" ]; then
+            ARGS+=(--no-submit)
+          fi
+          node mobile/scripts/app-store.ts "${ARGS[@]}"

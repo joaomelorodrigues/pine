@@ -22,7 +22,8 @@
     "ios": "npm run sync:ios && xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/DerivedData CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO ARCHS=arm64 build",
     "ios:run": "npm run sync:ios && cap run ios --no-sync",
     "ipa": "node scripts/ipa.ts",
-    "testflight": "node scripts/upload.ts"
+    "testflight": "node scripts/upload.ts",
+    "app-store": "node scripts/app-store.ts"
   },
   "devDependencies": {
     "@capacitor/android": "^8.6.3",

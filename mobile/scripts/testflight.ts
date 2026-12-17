@@ -165,12 +165,29 @@ export async function distribute(options: Options): Promise<void> {
 	const buildId = build.id;
 	log(`${named[0].toUpperCase()}${named.slice(1)} is processed.`);
 
+	// Right after a build flips to VALID, downstream endpoints can answer 404 NOT_FOUND for that
+	// build while App Store Connect propagates it. Retry a few times before failing.
+	const retryDelayMs = Math.min(intervalMs, 15_000);
+	const retryLimit = 6;
+	async function untilVisible<T>(action: () => Promise<T>): Promise<T> {
+		for (let attempt = 0; ; attempt++) {
+			try {
+				return await action();
+			} catch (e) {
+				const stale = e instanceof ApiError && e.status === 404 && e.errors.some((x) => /'builds'/.test(x.detail ?? "") || (x.detail ?? "").includes(buildId));
+				if (!stale || attempt >= retryLimit) throw e;
+				if (attempt === 0) log(`Waiting for build ${options.build} to propagate in App Store Connect.`);
+				await sleep(retryDelayMs);
+			}
+		}
+	}
+
 	const whatsNew = options.notes.slice(0, NOTES_LIMIT);
 	const [localization] = (await list(`/v1/builds/${buildId}/betaBuildLocalizations`)).filter((l) => l.attributes?.locale === LOCALE);
 	if (localization) {
 		await call("PATCH", `/v1/betaBuildLocalizations/${localization.id}`, { data: { type: "betaBuildLocalizations", id: localization.id, attributes: { whatsNew } } });
 	} else {
-		await call("POST", "/v1/betaBuildLocalizations", { data: { type: "betaBuildLocalizations", attributes: { locale: LOCALE, whatsNew }, relationships: { build: { data: { type: "builds", id: buildId } } } } });
+		await untilVisible(() => call("POST", "/v1/betaBuildLocalizations", { data: { type: "betaBuildLocalizations", attributes: { locale: LOCALE, whatsNew }, relationships: { build: { data: { type: "builds", id: buildId } } } } }));
 	}
 	log(`What to Test is set.`);
 
@@ -185,7 +202,7 @@ export async function distribute(options: Options): Promise<void> {
 	} else if ((await list(`/v1/builds?${query({ "filter[id]": buildId, "filter[betaGroups]": group.id })}`)).length > 0) {
 		log(`Build ${options.build} was already in the group ${name}.`);
 	} else {
-		await already(() => call("POST", `/v1/betaGroups/${group.id}/relationships/builds`, { data: [{ type: "builds", id: buildId }] }));
+		await already(() => untilVisible(() => call("POST", `/v1/betaGroups/${group.id}/relationships/builds`, { data: [{ type: "builds", id: buildId }] })));
 		log(`Build ${options.build} is in the group ${name}.`);
 	}
 	if (options.channel !== "latest") return;
@@ -193,7 +210,7 @@ export async function distribute(options: Options): Promise<void> {
 	if ((await list(`/v1/betaAppReviewSubmissions?${query({ "filter[build]": buildId })}`)).length > 0) {
 		log(`Build ${options.build} was already submitted to Beta App Review.`);
 	} else {
-		await already(() => call("POST", "/v1/betaAppReviewSubmissions", { data: { type: "betaAppReviewSubmissions", relationships: { build: { data: { type: "builds", id: buildId } } } } }));
+		await already(() => untilVisible(() => call("POST", "/v1/betaAppReviewSubmissions", { data: { type: "betaAppReviewSubmissions", relationships: { build: { data: { type: "builds", id: buildId } } } } })));
 		log(`Build ${options.build} is submitted to Beta App Review.`);
 	}
 	const link = group.attributes?.publicLink;
