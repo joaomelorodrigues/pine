@@ -35,15 +35,16 @@ test("PALETTE_PRESETS covers every canonical palette with hue-aligned neutral (<
 		);
 	}
 	// Verify sage-mineral and olive-brass neutrals no longer clash into muddy brown (#1f1c14)
+	// and follow polarity contrast / double inversion (bright studio -> dark cards; dark studio -> light cards)
 	const sage = await deriveReleasePalette({ palette: "sage-mineral", harmony: "aligned" });
 	assert.notEqual(sage.tokens.dark.bg, "#1f1c14");
-	assert.equal(sage.recommendedTheme, "light");
+	assert.equal(sage.recommendedTheme, "dark");
 	const olive = await deriveReleasePalette({ palette: "olive-brass", harmony: "aligned" });
 	assert.notEqual(olive.tokens.dark.bg, "#1f1c14");
-	assert.equal(olive.recommendedTheme, "light");
+	assert.equal(olive.recommendedTheme, "dark");
 
 	const nocturne = await deriveReleasePalette({ look: "nocturne-desk" });
-	assert.equal(nocturne.recommendedTheme, "dark");
+	assert.equal(nocturne.recommendedTheme, "light");
 
 	assert.equal(PINE_MTB_DEFAULTS.source, "#5de4c7");
 	assert.equal(PINE_MTB_DEFAULTS.neutral, "#1b1e28");
@@ -141,13 +142,13 @@ test("extractSeedsFromMedia runs Google MCU QuantizerCelebi + Score across multi
 		assert.match(sampled.neutral, /^#[0-9a-f]{6}$/);
 		assert.match(sampled.neutralVariant, /^#[0-9a-f]{6}$/);
 		assert.ok(sampled.backdropLuminance >= THEME_LUMINANCE_THRESHOLD, `expected light backdrop Y >= 128, got ${sampled.backdropLuminance}`);
-		assert.equal(resolveRecommendedTheme({ backdropLuminance: sampled.backdropLuminance }), "light");
+		assert.equal(resolveRecommendedTheme({ backdropLuminance: sampled.backdropLuminance }), "dark");
 		assert.equal(measureBackdropLuminance(frame1), sampled.backdropLuminance);
 		const r = parseInt(sampled.seed.slice(1, 3), 16);
 		const b = parseInt(sampled.seed.slice(5, 7), 16);
 		assert.ok(r > 150 && r - b > 40, `expected warm ochre border seed, got ${sampled.seed}`);
 
-		// Dark nocturnal studio frame (#242b38 border) resolves to dark polarity
+		// Dark nocturnal studio frame (#242b38 border) resolves to light polarity (polarity contrast)
 		const darkFrame = path.join(tmpDir, "nocturne.png");
 		execFileSync(
 			"ffmpeg",
@@ -167,7 +168,7 @@ test("extractSeedsFromMedia runs Google MCU QuantizerCelebi + Score across multi
 		);
 		const darkLum = measureBackdropLuminance(darkFrame);
 		assert.ok(darkLum < THEME_LUMINANCE_THRESHOLD, `expected dark backdrop Y < 128, got ${darkLum}`);
-		assert.equal(resolveRecommendedTheme({ backdropLuminance: darkLum }), "dark");
+		assert.equal(resolveRecommendedTheme({ backdropLuminance: darkLum }), "light");
 
 		// Backward-compatible single-path alias
 		const single = await extractPeripheralSeedFromMedia(frame1);

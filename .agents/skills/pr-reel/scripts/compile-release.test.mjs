@@ -122,7 +122,7 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 		makeSyntheticClip(clip9x16, { width: 720, height: 1280, durationSec: 1.5, color: "0x1e212c" });
 		makeSyntheticClip(clipLightStudio, { width: 1280, height: 720, durationSec: 1.5, color: "0xb8c8be" });
 
-		// 1. 16:9 Auto theme on dark studio clip (resolves to dark, warm-ochre expressive + fade)
+		// 1. 16:9 Auto theme on dark studio clip (Y < 128 -> polarity contrast resolves to light, warm-ochre expressive + fade)
 		const out16x9 = path.join(tmpDir, "out-16x9-dark.mp4");
 		const cards16x9 = path.join(tmpDir, "cards-16x9");
 		const r1 = await compileReleaseVideo({
@@ -142,7 +142,7 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 		assert.equal(r1.width, 1280);
 		assert.equal(r1.height, 720);
 		assert.equal(r1.themeMode, "auto");
-		assert.equal(r1.theme, "dark");
+		assert.equal(r1.theme, "light");
 		assert.equal(r1.cardCount, 3);
 		assert.equal(r1.transition, "fade");
 		assert.equal(r1.palette.name, "warm-ochre");
@@ -158,11 +158,11 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 		assert.ok(fs.existsSync(path.join(cards16x9, "card-01.png")));
 		assert.ok(fs.existsSync(path.join(cards16x9, "99-outro.png")));
 
-		// 1b. Auto theme on mid-light sage studio clip (Y ~ 192 >= 128 -> auto-resolves to light!)
-		const outAutoLight = path.join(tmpDir, "out-auto-light.mp4");
-		const rAutoLight = await compileReleaseVideo({
+		// 1b. Auto theme on mid-light sage studio clip (Y ~ 192 >= 128 -> double inversion resolves to dark!)
+		const outAutoDark = path.join(tmpDir, "out-auto-dark.mp4");
+		const rAutoDark = await compileReleaseVideo({
 			clips: [{ path: clipLightStudio, title: "default assistant app", prNumber: 552, surface: "mobile · android 17" }],
-			outputPath: outAutoLight,
+			outputPath: outAutoDark,
 			tag: "v0.97.0",
 			theme: "auto",
 			palette: "sage-mineral",
@@ -172,10 +172,10 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 			outroSec: 1.0,
 			fadeSec: 0.3,
 		});
-		assert.equal(rAutoLight.themeMode, "auto");
-		assert.equal(rAutoLight.theme, "light");
-		assert.ok(rAutoLight.backdropLuminance >= 128);
-		assert.equal(rAutoLight.palette.harmony, "expressive");
+		assert.equal(rAutoDark.themeMode, "auto");
+		assert.equal(rAutoDark.theme, "dark");
+		assert.ok(rAutoDark.backdropLuminance >= 128);
+		assert.equal(rAutoDark.palette.harmony, "expressive");
 
 		// 2. 9:16 Light (vertical portrait, sage-mineral + brandMode locked + pixel transition)
 		const out9x16 = path.join(tmpDir, "out-9x16-light.mp4");

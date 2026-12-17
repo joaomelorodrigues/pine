@@ -503,15 +503,17 @@ export async function compileReleaseVideo({
 		brandMode,
 	});
 
-	// In `auto` polarity mode, choose Dark vs Light from the actual studio backdrop luminance
-	// of the release clips (or the chosen look's calibrated luminance), giving optimal visual
-	// harmony across transitions without brightness flashes.
+	// In `auto` polarity mode, choose Dark vs Light by polarity contrast / double inversion
+	// against the measured studio backdrop luminance of the release clips (`Y >= 128` bright
+	// studio + dark app UI -> `dark` cards; `Y < 128` dark studio + light app UI -> `light` cards).
 	let effectiveBackdropLuminance = derivedPalette.backdropLuminance ?? null;
 	let resolvedTheme = themeMode;
 	if (themeMode === "auto") {
-		if (derivedPalette.source === "baseline") {
-			resolvedTheme = derivedPalette.recommendedTheme || "dark";
-		} else if (derivedPalette.source === "media" || derivedPalette.source === "media-auto") {
+		const isBaseline =
+			derivedPalette.source === "baseline" ||
+			derivedPalette.palette === "pmndre" ||
+			derivedPalette.palette === "pmndre-mtb";
+		if (isBaseline || derivedPalette.source === "media" || derivedPalette.source === "media-auto") {
 			resolvedTheme = derivedPalette.recommendedTheme || "dark";
 		} else {
 			const measuredLum = measureBackdropLuminance(clipPaths);
@@ -521,6 +523,7 @@ export async function compileReleaseVideo({
 				look: derivedPalette.look,
 				seed: derivedPalette.studioSeed || derivedPalette.seed,
 				neutral: derivedPalette.neutral,
+				isBaseline,
 			});
 		}
 	}
@@ -782,7 +785,7 @@ Options:
   --tag <vX.Y.Z>         Release tag shown on intro
   --summary <text>       Short intro kicker (default: "<N> features")
   --date <text>          Intro date label (e.g. "dec 2026")
-  --theme <auto|dark|light> Card polarity (default: auto from studio backdrop luminance Y >= 128 -> light)
+  --theme <auto|dark|light> Card polarity (default: auto polarity contrast — bright studio Y >= 128 -> dark, dark studio Y < 128 -> light)
   --format <preset|WxH>  auto (match first clip), 16:9, 16:9-hd, 16:9-4k, 16:10, 4:3, 21:9, 1:1, 1:1-sd, 4:5, 9:16, 9:16-sd, or WxH
   --fps <n>              Output frame rate (default: 60)
   --transition <preset>  fade (default), dip, pixel, wipe, cover, cut

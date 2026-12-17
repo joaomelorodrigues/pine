@@ -49,8 +49,16 @@ export const VALID_THEMES = ["auto", "dark", "light"];
 /**
  * Perceptual sRGB luminance threshold (`0..255`) dividing dark vs mid-light studio looks.
  * Measured across real Pine reels: dark studios (`slate-atelier`, `nocturne-desk`) fall in
- * `Y ~ 30–95` (`< 128` -> Dark cards), whereas mid-light architectural studios (`v0.90.0+`,
- * limewash/plaster/mineral walls) fall in `Y ~ 140–205` (`>= 128` -> Light cards).
+ * `Y ~ 30–95` (`< 128`), whereas mid-light architectural studios (`v0.90.0+`, limewash/plaster)
+ * fall in `Y ~ 140–205` (`>= 128`).
+ *
+ * Polarity-contrast / double-inversion rule (matching `device-reel` studio/UI contrast):
+ * - Bright architectural studio (`Y >= 128`) pairs with **Dark** app UI (75–90% of frame)
+ *   -> **Dark** title cards (contrasts the bright studio wall AND matches the dark app UI,
+ *   eliminating bright flashes across transitions).
+ * - Dark/moody studio (`Y < 128`) pairs with **Light** app UI
+ *   -> **Light** title cards (contrasts the dark studio wall AND matches the light app UI).
+ * - Static `pmndre` baseline (no studio backdrop) stays canonical **Dark**.
  */
 export const THEME_LUMINANCE_THRESHOLD = 128;
 
@@ -426,20 +434,32 @@ export function srgbLuminance(hex) {
 }
 
 /**
- * Recommends `"light"` or `"dark"` card polarity for maximum visual harmony with the chosen
- * studio look's backdrop luminance (`Y >= 128` -> `"light"`, `Y < 128` -> `"dark"`).
+ * Recommends `"dark"` or `"light"` card polarity by polarity contrast / double inversion against
+ * the chosen studio look's backdrop luminance:
+ * - Static `pmndre` baseline (`isBaseline: true`) -> canonical `"dark"`.
+ * - Bright studio (`Y >= 128`, dark app UI on screen) -> `"dark"` (contrasts the studio wall
+ *   and matches the dominant dark app UI with zero brightness flash across fades).
+ * - Dark/moody studio (`Y < 128`, light app UI on screen) -> `"light"` (contrasts the dark
+ *   studio wall and matches the dominant light app UI).
  */
-export function resolveRecommendedTheme({ backdropLuminance = null, look = null, seed = null, neutral = null } = {}) {
+export function resolveRecommendedTheme({
+	backdropLuminance = null,
+	look = null,
+	seed = null,
+	neutral = null,
+	isBaseline = false,
+} = {}) {
+	if (isBaseline) return "dark";
 	if (typeof backdropLuminance === "number" && Number.isFinite(backdropLuminance)) {
-		return backdropLuminance >= THEME_LUMINANCE_THRESHOLD ? "light" : "dark";
+		return backdropLuminance >= THEME_LUMINANCE_THRESHOLD ? "dark" : "light";
 	}
 	if (look && DARK_LOOK_HINT_RE.test(String(look))) {
-		return "dark";
+		return "light";
 	}
 	const refHex = neutral || seed;
 	if (refHex) {
 		const lum = srgbLuminance(refHex);
-		if (lum !== null) return lum >= THEME_LUMINANCE_THRESHOLD ? "light" : "dark";
+		if (lum !== null) return lum >= THEME_LUMINANCE_THRESHOLD ? "dark" : "light";
 	}
 	return "dark";
 }
@@ -869,11 +889,13 @@ export async function inferSeedSpec({
 			typeof spec.backdropLuminance === "number" && Number.isFinite(spec.backdropLuminance)
 				? spec.backdropLuminance
 				: null;
+		const isBaseline = spec.source === "baseline" || spec.palette === "pmndre" || spec.palette === "pmndre-mtb";
 		const recommendedTheme = resolveRecommendedTheme({
 			backdropLuminance: resolvedBackdropLuminance,
 			look: spec.look || look || null,
 			seed: spec.seed,
 			neutral: resolvedNeutral,
+			isBaseline,
 		});
 		return {
 			...spec,
