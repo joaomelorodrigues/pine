@@ -5,6 +5,7 @@ import type { AccessChange, AccessState } from "./access/control.ts";
 import type { NotifyOptions } from "./notifications.ts";
 import type { OutgoingShare, ShareOutcome } from "./share.ts";
 import type { LocalDaemon } from "./service.ts";
+import type { VoiceModelsState } from "../src/bridge.ts";
 import type { NewWindowOptions, TabDrag, TabDragEnd, WindowLayout } from "./window-layout.ts";
 
 const windowIdArg = process.argv.find((a) => a.startsWith("--pine-window-id="));
@@ -91,6 +92,16 @@ const bridge = {
 	speakStop: () => ipcRenderer.invoke("pine:speak-stop"),
 	/** Claim exclusive Read Aloud playback across open desktop windows. */
 	speechClaim: () => ipcRenderer.invoke("pine:speech-claim") as Promise<void>,
+	/** Inspect installed/available on-device neural TTS voice packs and active selection. */
+	voiceModelsStatus: () => ipcRenderer.invoke("pine:voice-models-status") as Promise<VoiceModelsState>,
+	/** Select `"system"` or an installed neural voice pack id. */
+	voiceModelSelect: (id: string) => ipcRenderer.invoke("pine:voice-model-select", id) as Promise<VoiceModelsState>,
+	/** Download and SHA-256 verify an on-device neural voice pack. Progress arrives on `onVoiceModels`. */
+	voiceModelDownload: (id: string) => ipcRenderer.invoke("pine:voice-model-download", id) as Promise<VoiceModelsState>,
+	/** Cancel an in-progress voice pack download and remove temporary files. */
+	voiceModelCancel: (id: string) => ipcRenderer.invoke("pine:voice-model-cancel", id) as Promise<VoiceModelsState>,
+	/** Delete an installed voice pack from disk (falls back to `"system"` if active). */
+	voiceModelDelete: (id: string) => ipcRenderer.invoke("pine:voice-model-delete", id) as Promise<VoiceModelsState>,
 	/** Where a file that was dropped on the window lies: a folder is opened by its path, not read. */
 	// By the path the daemon knows it under (under /mnt where it runs in WSL).
 	pathOf: (file: File) => String(ipcRenderer.sendSync("pine:daemon-path", webUtils.getPathForFile(file)) ?? ""),
@@ -148,6 +159,8 @@ const bridge = {
 	onSpeech: on("pine:speech"),
 	/** Pushed when another desktop window claims Read Aloud playback. */
 	onSpeechClaimed: on("pine:speech-claimed") as (fn: () => void) => () => void,
+	/** On-device neural voice pack status and download progress updates. */
+	onVoiceModels: on("pine:voice-models") as (fn: (state: VoiceModelsState) => void) => () => void,
 };
 
 contextBridge.exposeInMainWorld("pine", bridge);

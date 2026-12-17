@@ -249,7 +249,7 @@ private struct VoiceError: LocalizedError {
 }
 
 /// Real-time 24-band FFT meter matching `src/tui/levels.ts` (80 Hz - 8 kHz, 100 ms rows, 42 dB range, fall 56).
-private final class PineStreamingMeter: @unchecked Sendable {
+final class PineStreamingMeter: @unchecked Sendable {
 	private static let bands = 24
 	private static let step = 0.1
 	private static let range = 42.0

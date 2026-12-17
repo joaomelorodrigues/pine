@@ -25,6 +25,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		"pair", "cancelPairing", "nearby", "pairNearby", "readSharedFile", "clearShare", "setShareTargets",
 		"pushStatus", "pushRequestPermission", "pushConfigure", "pushOpenSettings", "pushConsumeTap", "pushClearAll",
 		"voiceStart", "voiceStop", "speak", "speakStop", "speechSession",
+		"voiceModelsStatus", "voiceModelSelect", "voiceModelDownload", "voiceModelCancel", "voiceModelDelete",
 	].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
 	private(set) var pines: Pines?
@@ -44,6 +45,10 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	private var phone = deviceName(nil)
 	/** Computers that announce themselves on this network, looked for only while the page asks (`nearby`). */
 	private var browser: NearbyBrowser?
+	/** On-demand neural TTS voice pack catalog & bounded storage manager. */
+	private var voiceModels: PineVoiceModels?
+	/** Thread-safe sherpa-onnx neural TTS runner. */
+	private var neuralTts: PineNeuralTts?
 	/** On-device dictation, started only when the owner taps the microphone in the composer. */
 	private var voice: PineVoice?
 	/** On-device text-to-speech for Read Aloud. */
@@ -69,6 +74,16 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 			self?.notifyListeners("notificationTap", data: tap, retainUntilConsumed: true)
 		}
 		browser = NearbyBrowser { [weak self] event in self?.notifyListeners("nearby", data: event) }
+		let models = PineVoiceModels(
+			onChange: { [weak self] status in self?.notifyListeners("voiceModels", data: status) },
+			onActiveChanged: { [weak self] _ in
+				let neural = self?.neuralTts
+				DispatchQueue.global(qos: .utility).async { neural?.unload() }
+			}
+		)
+		let neural = PineNeuralTts(models: models)
+		voiceModels = models
+		neuralTts = neural
 		Task { @MainActor [weak self] in
 			guard let self else { return }
 			self.voice = PineVoice { [weak self] event in self?.notifyListeners("voice", data: event) }
@@ -103,10 +118,14 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		focusCheck?.cancel()
 		let v = voice
 		let s = speech
+		let models = voiceModels
+		let neural = neuralTts
+		models?.shutdown()
 		Task { @MainActor in
 			v?.cancelFromLifecycle()
 			s?.shutdown()
 		}
+		DispatchQueue.global(qos: .utility).async { neural?.unload() }
 		browser?.stop()
 		if let pines { Task { await pines.close() } }
 	}
@@ -562,7 +581,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	@MainActor
 	private func ensureSpeech() -> PineSpeech {
 		if let existing = speech { return existing }
-		let created = PineSpeech { [weak self] event in self?.notifyListeners("speech", data: event) }
+		let created = PineSpeech(neuralTts: neuralTts) { [weak self] event in self?.notifyListeners("speech", data: event) }
 		speech = created
 		return created
 	}
@@ -593,11 +612,64 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		Task { @MainActor [weak self] in
 			guard let self else { return call.reject("The app is closing.") }
 			if active {
-				self.ensureSpeech().setSession(active: true, title: title, subtitle: subtitle)
+				let s = self.ensureSpeech()
+				s.setSession(active: true, title: title, subtitle: subtitle)
+				s.warmUpNeural()
 			} else {
 				self.speech?.setSession(active: false, title: title, subtitle: subtitle)
 			}
 			call.resolve()
+		}
+	}
+
+	@objc func voiceModelsStatus(_ call: CAPPluginCall) {
+		guard let models = voiceModels else { return call.reject("Voice models are not initialised.") }
+		call.resolve(models.statusDict())
+	}
+
+	@objc func voiceModelSelect(_ call: CAPPluginCall) {
+		guard let models = voiceModels else { return call.reject("Voice models are not initialised.") }
+		let id = call.getString("id") ?? PineVoiceModels.systemId
+		do {
+			call.resolve(try models.select(id))
+		} catch {
+			call.reject(error.localizedDescription)
+		}
+	}
+
+	@objc func voiceModelDownload(_ call: CAPPluginCall) {
+		guard let models = voiceModels else { return call.reject("Voice models are not initialised.") }
+		guard let id = call.getString("id") else { return call.reject("Missing voice pack id.") }
+		do {
+			call.resolve(try models.startDownload(id))
+		} catch {
+			call.reject(error.localizedDescription)
+		}
+	}
+
+	@objc func voiceModelCancel(_ call: CAPPluginCall) {
+		guard let models = voiceModels else { return call.reject("Voice models are not initialised.") }
+		guard let id = call.getString("id") else { return call.reject("Missing voice pack id.") }
+		call.resolve(models.cancelDownload(id))
+	}
+
+	@objc func voiceModelDelete(_ call: CAPPluginCall) {
+		guard let models = voiceModels else { return call.reject("Voice models are not initialised.") }
+		guard let id = call.getString("id") else { return call.reject("Missing voice pack id.") }
+		Task { @MainActor [weak self] in
+			self?.speech?.stop()
+			let neural = self?.neuralTts
+			await Task.detached(priority: .utility) {
+				neural?.unload()
+			}.value
+			do {
+				let status = try await Task.detached(priority: .utility) {
+					try models.deletePack(id)
+				}.value
+				call.resolve(status)
+			} catch {
+				call.reject(error.localizedDescription)
+			}
 		}
 	}
 

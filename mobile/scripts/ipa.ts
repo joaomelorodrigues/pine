@@ -68,12 +68,24 @@ try {
 	const app = path.join(archive, "Products", "Applications", "App.app");
 	const stage = path.join(build, "ipa");
 	fs.mkdirSync(path.join(stage, "Payload"), { recursive: true });
-	run("ditto", [app, path.join(stage, "Payload", "App.app")]);
+	const stagedApp = path.join(stage, "Payload", "App.app");
+	run("ditto", [app, stagedApp]);
+	// Strip unlinked static SherpaOnnx / onnxruntime framework stubs if Xcode copied them.
+	const stagedLinked = read("otool", ["-L", path.join(stagedApp, "App")]);
+	for (const fw of ["SherpaOnnxC.framework", "onnxruntime.framework"]) {
+		const fwPath = path.join(stagedApp, "Frameworks", fw);
+		if (fs.existsSync(fwPath)) {
+			if (stagedLinked.includes(fw)) {
+				throw new Error(`${fw} is unexpectedly dynamically linked by App.`);
+			}
+			fs.rmSync(fwPath, { recursive: true, force: true });
+		}
+	}
 	// A framework that comes built (OpenSSL, which the WebRTC library needs) arrives with its vendor's
 	// signature, which Xcode copies as it is even with signing off. The sideloading tool signs every
 	// framework anew with the owner's identity, so that signature is never what an iPhone checks: it is
 	// taken off, and the IPA holds no signature at all, as it says.
-	for (const file of machO(path.join(stage, "Payload", "App.app"))) {
+	for (const file of machO(stagedApp)) {
 		if (spawnSync("codesign", ["-dv", file], { encoding: "utf8" }).status === 0) run("codesign", ["--remove-signature", file]);
 	}
 	fs.mkdirSync(output, { recursive: true });
@@ -102,6 +114,11 @@ try {
 	// The WebRTC library pairing rests on: linked into the app's binary, and the TLS library it needs beside it.
 	if (!fs.existsSync(path.join(inside, "Frameworks", "OpenSSL.framework", "OpenSSL"))) throw new Error("the app carries no OpenSSL.framework, which the WebRTC library needs.");
 	if (!fs.readFileSync(path.join(inside, "App")).includes("libdatachannel")) throw new Error("the app's binary does not carry libdatachannel.");
+	for (const fw of ["SherpaOnnxC.framework", "onnxruntime.framework"]) {
+		if (fs.existsSync(path.join(inside, "Frameworks", fw))) {
+			throw new Error(`the app unexpectedly embeds static framework stub ${fw}.`);
+		}
+	}
 	const plist = path.join(inside, "Info.plist");
 	const shown = read("plutil", ["-extract", "CFBundleShortVersionString", "raw", plist]);
 	const number = read("plutil", ["-extract", "CFBundleVersion", "raw", plist]);

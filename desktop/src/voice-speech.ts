@@ -142,6 +142,93 @@ export function detectSpeechLanguage(raw: string): string | undefined {
 	return bestScore >= 2 && bestScore > runnerUp ? bestLocale : undefined;
 }
 
+const CODE_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs|kt|kts|swift|md|mdx|json|xml|gradle|css|scss|html|sh|yml|yaml|py|rs|go|java|c|h|cpp|hpp|pbxproj|xcscheme|toml|lock|pro|env|txt|apk|ipa|aar|wav|onnx|bin)$/i;
+const HEX_HASH = /^(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}$/i;
+const IP_PORT = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$/;
+const ISO_STAMP = /^(?:[a-z_][a-z0-9_]*=)?\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?)?$/i;
+const REVERSE_DNS = /^(?:com|org|net|io|dev|app|fr|eu)\.[a-z0-9_-]+((?:\.[a-z0-9_-]+)+)$/i;
+
+/**
+ * Turn an inline markdown `<code>` span into natural speakable words for neural TTS
+ * (character-level models like Supertonic otherwise pronounce slashes, underscores, hex hashes,
+ * camelCase identifiers, and CLI flags verbatim).
+ */
+function speakInlineCode(raw: string): string {
+	let s = raw.trim();
+	if (!s) return "";
+	// Drop pure machine noise: git SHAs, IPv4(:port), timestamps, or operator-only tokens.
+	if (HEX_HASH.test(s) || IP_PORT.test(s) || ISO_STAMP.test(s) || /^[^a-zA-Z0-9\u00c0-\u024f]+$/.test(s)) return "";
+
+	// Unwrap single-token angle-bracket placeholders (`<userData>`).
+	s = s.replace(/<([a-zA-Z][a-zA-Z0-9_-]*)>/g, "$1");
+
+	// File/folder paths or git refs without spaces (skip numeric ratios like `2/3`): keep final meaningful segment.
+	if (!/\s/.test(s) && /[\\/]/.test(s) && !/^\d+\/\d+$/.test(s)) {
+		const parts = s
+			.replace(/\\/g, "/")
+			.split("/")
+			.filter((p) => p && p !== "." && p !== ".." && p !== "~");
+		const last = parts.at(-1);
+		if (!last) return "";
+		s = last;
+	}
+
+	// Reverse-DNS package/bundle ids (`dev.pmndre.pine.debug` -> `pine debug`).
+	if (!/\s/.test(s)) {
+		const rdns = REVERSE_DNS.exec(s);
+		if (rdns) s = rdns[1].slice(1);
+	}
+
+	// Strip common source/build file extensions on standalone filenames (`Settings.tsx` -> `Settings`).
+	if (!/\s/.test(s)) {
+		const stem = s.replace(CODE_EXT, "");
+		if (stem) s = stem;
+	}
+
+	// Standalone CLI flags (`--prefix` -> `prefix`, `-r` -> `r`).
+	if (!/\s/.test(s) && /^--?[a-zA-Z][a-zA-Z0-9-]*$/.test(s)) {
+		s = s.replace(/^--?/, "");
+	}
+
+	// Drop CLI flags (`--prefix`, `-r`) and IP/hash arguments inside multi-word commands.
+	if (/\s/.test(s)) {
+		s = s
+			.split(/\s+/)
+			.filter((tok) => !/^--?[a-zA-Z][a-zA-Z0-9-]*$/.test(tok) && !IP_PORT.test(tok) && !HEX_HASH.test(tok))
+			.map((tok) => {
+				if (/[\\/]/.test(tok) && !/^\d+\/\d+$/.test(tok)) {
+					const last = tok.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ?? "";
+					return last.replace(CODE_EXT, "") || last;
+				}
+				return tok.replace(CODE_EXT, "") || tok;
+			})
+			.join(" ");
+	}
+
+	// Humanize identifiers and punctuation without touching decimals/semver (`2.0.4`, `84.7`).
+	s = s
+		.replace(/[{}\[\]()]/g, " ")
+		.replace(/(?:=>|->|::|===|!==|==|!=|&&|\|\|)/g, " ")
+		// Lowercase SCREAMING_SNAKE_CASE constants (`MAX_VOICE_STORAGE_BYTES` -> `max voice storage bytes`).
+		.replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g, (w) => w.toLowerCase().replace(/_/g, " "))
+		.replace(/[_:=;|]+/g, " ")
+		// Dots between identifier parts (at least one side is a letter) become spaces.
+		.replace(/([a-zA-Z])\.([a-zA-Z0-9])/g, "$1 $2")
+		.replace(/([a-zA-Z0-9])\.([a-zA-Z])/g, "$1 $2")
+		// Hyphens between word/number parts become spaces (`read-aloud` -> `read aloud`, `a-b-c` -> `a b c`).
+		.replace(/([a-zA-Z0-9])-(?=[a-zA-Z0-9])/g, "$1 ")
+		// Split camelCase, PascalCase, and trailing numbers (`PineSoundMeter` -> `Pine Sound Meter`, `Pcm16` -> `Pcm 16`).
+		.replace(/([a-z\u00e0-\u00ff])([A-Z])/g, "$1 $2")
+		.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+		.replace(/([a-zA-Z]{2,})(\d+)/g, "$1 $2")
+		// Lowercase long ALL_CAPS identifiers (4+ letters) so TTS reads words instead of spelling letters.
+		.replace(/\b[A-Z]{4,}\b/g, (w) => w.toLowerCase())
+		.replace(/\s+/g, " ")
+		.trim();
+
+	return s;
+}
+
 /** Clean a fragment of markdown prose into plain speakable text for an on-device TTS engine. */
 export function stripForSpeech(raw: string): string {
 	const trimmed = raw.trim();
@@ -158,19 +245,28 @@ export function stripForSpeech(raw: string): string {
 		.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
 		// Drop bare URLs.
 		.replace(/https?:\/\/\S+/gi, " ")
+		// Inline code: humanize before HTML/emphasis stripping so `<placeholder>` and `snake_case` survive intact.
+		.replace(/`([^`]+)`/g, (_m, code: string) => speakInlineCode(code))
 		// Drop HTML tags (e.g. <details>, <summary>, <br>).
 		.replace(/<\/?[a-z][^>]*>/gi, " ")
-		// Inline code: keep content, drop backticks.
-		.replace(/`([^`]+)`/g, "$1")
 		// Strip headings, blockquotes, and list markers at line start.
 		.replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gm, "")
 		// Strip horizontal rules.
 		.replace(/^\s*[-*_]{3,}\s*$/gm, " ")
-		// Strip emphasis / strikethrough markers.
-		.replace(/(\*\*|__|~~|\*|_)/g, "")
-		// Collapse whitespace and control chars.
+		// Strip emphasis / strikethrough markers (keep word-internal underscores as spaces).
+		.replace(/(\*\*|__|~~|\*)/g, "")
+		.replace(/(^|[\s([{"'])_([^_\n]+)_(?=$|[\s)\]}"'.,!?;:])/g, "$1$2")
+		.replace(/([a-zA-Z0-9])_(?=[a-zA-Z0-9])/g, "$1 ")
+		// Clean up empty or dangling parentheticals left after dropping hashes/IPs (preserve negative numbers like `(-5)`).
+		.replace(/\(\s*(?:[,;/·•-]\s*)*\)/g, "")
+		.replace(/\(\s*(?:[,;/·•]|-(?!\d))+\s*/g, "(")
+		.replace(/\s*[,;/·•-]+\s*\)/g, ")")
+		.replace(/\(\s+/g, "(")
+		.replace(/\s+\)/g, ")")
+		// Collapse whitespace, stray spaces before comma/period (keep French ` ?`, ` !`, ` ;`, ` :`), and control chars.
 		.replace(/[\x00-\x1f\x7f]+/g, " ")
 		.replace(/\s+/g, " ")
+		.replace(/\s+([,.])/g, "$1")
 		.trim();
 
 	if (s === "NO_REPLY") return "";

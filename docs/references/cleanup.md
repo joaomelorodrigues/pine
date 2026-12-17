@@ -27,6 +27,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Shared conversation grants | `data/shares/shares.json` | Expired 24 h invite links and grants for deleted/moved conversations pruned on periodic tidy (caps: 10 pending links/conv, 25 grants/conv, 200 global) | Fixed |
 | ACP session map | `acp/<id>/sessions.json` | Keeps 200 most recent entries (the ACP program manages `acp/<id>/home` itself; [acp.md](acp.md)) | Fixed |
 | Mobile push devices | `data/push-devices.json` | Max 32 devices; removes devices inactive for 90 days or reporting invalid tokens (`410`) | Fixed |
+| On-device neural voice packs | App-private storage (`<userData>/voices/` on Desktop, `filesDir/voice-models/` on Android, `Application Support/pine/voice-models/` on iOS) | On-demand downloads capped at 300 MB total; stale partial files pruned on startup; delete individual packs in **Settings > General > Speech voice** | Fixed |
 
 ## Settings
 

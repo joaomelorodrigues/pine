@@ -309,6 +309,19 @@ async function main() {
 	fs.writeFileSync(extEntitlements, archiveEntitlements(bundleId));
 	fs.writeFileSync(appEntitlements, appArchiveEntitlements(bundleId));
 	const appBundle = path.join(archive, "Products", "Applications", "App.app");
+	// SherpaOnnxC and onnxruntime are statically linked into App; strip any embedded stub
+	// .framework bundles Xcode copied into Frameworks/ so App Store Connect validation
+	// never rejects them for missing CFBundleSupportedPlatforms (ITMS-90542 / ITMS-90205).
+	const linked = spawnSync("otool", ["-L", path.join(appBundle, "App")], { encoding: "utf8" }).stdout ?? "";
+	for (const fw of ["SherpaOnnxC.framework", "onnxruntime.framework"]) {
+		const fwPath = path.join(appBundle, "Frameworks", fw);
+		if (fs.existsSync(fwPath)) {
+			if (linked.includes(fw)) {
+				throw new Error(`${fw} is unexpectedly dynamically linked by App.`);
+			}
+			fs.rmSync(fwPath, { recursive: true, force: true });
+		}
+	}
 	for (const ext of ["PineShare.appex", "PineNotifyService.appex", "PineLiveActivity.appex"]) {
 		const extPath = path.join(appBundle, "PlugIns", ext);
 		if (fs.existsSync(extPath)) {

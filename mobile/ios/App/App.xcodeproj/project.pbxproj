@@ -16,6 +16,9 @@
 		A0B6C0DE0000000000000041 /* IncomingShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000040 /* IncomingShare.swift */; };
 		A0B6C0DE00000000000000A1 /* PineVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE00000000000000A0 /* PineVoice.swift */; };
 		A0B6C0DE00000000000000A3 /* PineSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE00000000000000A2 /* PineSpeech.swift */; };
+		A0B6C0DE00000000000000B3 /* PineVoiceModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE00000000000000B2 /* PineVoiceModels.swift */; };
+		A0B6C0DE00000000000000B5 /* PineNeuralTts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE00000000000000B4 /* PineNeuralTts.swift */; };
+		A0B6C0DE00000000000000B8 /* sherpa-onnx in Frameworks */ = {isa = PBXBuildFile; productRef = A0B6C0DE00000000000000B7 /* sherpa-onnx */; };
 		A0B6C0DE0000000000000044 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000043 /* ShareViewController.swift */; };
 		A0B6C0DE0000000000000048 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000047 /* PrivacyInfo.xcprivacy */; };
 		A0B6C0DE000000000000004A /* PineShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A0B6C0DE0000000000000049 /* PineShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -97,6 +100,8 @@
 		A0B6C0DE0000000000000040 /* IncomingShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IncomingShare.swift; sourceTree = "<group>"; };
 		A0B6C0DE00000000000000A0 /* PineVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PineVoice.swift; sourceTree = "<group>"; };
 		A0B6C0DE00000000000000A2 /* PineSpeech.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PineSpeech.swift; sourceTree = "<group>"; };
+		A0B6C0DE00000000000000B2 /* PineVoiceModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PineVoiceModels.swift; sourceTree = "<group>"; };
+		A0B6C0DE00000000000000B4 /* PineNeuralTts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PineNeuralTts.swift; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000042 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000043 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
 		A0B6C0DE0000000000000045 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -137,6 +142,7 @@
 			files = (
 				4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */,
 				A0B6C0DE000000000000000F /* PineCore in Frameworks */,
+				A0B6C0DE00000000000000B8 /* sherpa-onnx in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -208,6 +214,8 @@
 				A0B6C0DE0000000000000040 /* IncomingShare.swift */,
 				A0B6C0DE00000000000000A0 /* PineVoice.swift */,
 				A0B6C0DE00000000000000A2 /* PineSpeech.swift */,
+				A0B6C0DE00000000000000B2 /* PineVoiceModels.swift */,
+				A0B6C0DE00000000000000B4 /* PineNeuralTts.swift */,
 				A0B6C0DE0000000000000042 /* App.entitlements */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
@@ -295,6 +303,7 @@
 			packageProductDependencies = (
 				4D22ABE82AF431CB00220026 /* CapApp-SPM */,
 				A0B6C0DE0000000000000016 /* PineCore */,
+				A0B6C0DE00000000000000B7 /* sherpa-onnx */,
 			);
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
@@ -413,6 +422,7 @@
 			packageReferences = (
 				D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */,
 				A0B6C0DE0000000000000015 /* XCLocalSwiftPackageReference "../../ios-core" */,
+				A0B6C0DE00000000000000B6 /* XCRemoteSwiftPackageReference "sherpa-onnx" */,
 			);
 			productRefGroup = 504EC3051FED79650016851F /* Products */;
 			projectDirPath = "";
@@ -491,6 +501,8 @@
 				A0B6C0DE0000000000000041 /* IncomingShare.swift in Sources */,
 				A0B6C0DE00000000000000A1 /* PineVoice.swift in Sources */,
 				A0B6C0DE00000000000000A3 /* PineSpeech.swift in Sources */,
+				A0B6C0DE00000000000000B3 /* PineVoiceModels.swift in Sources */,
+				A0B6C0DE00000000000000B5 /* PineNeuralTts.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -699,6 +711,10 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lbz2",
+				);
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(PINE_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -722,6 +738,10 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lbz2",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(PINE_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
@@ -978,6 +998,17 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		A0B6C0DE00000000000000B6 /* XCRemoteSwiftPackageReference "sherpa-onnx" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/k2-fsa/sherpa-onnx";
+			requirement = {
+				kind = exactVersion;
+				version = 2.0.4;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		4D22ABE82AF431CB00220026 /* CapApp-SPM */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -988,6 +1019,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A0B6C0DE0000000000000015 /* XCLocalSwiftPackageReference "../../ios-core" */;
 			productName = PineCore;
+		};
+		A0B6C0DE00000000000000B7 /* sherpa-onnx */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A0B6C0DE00000000000000B6 /* XCRemoteSwiftPackageReference "sherpa-onnx" */;
+			productName = "sherpa-onnx";
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

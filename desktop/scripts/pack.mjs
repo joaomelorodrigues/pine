@@ -342,6 +342,27 @@ const otherBindings = Object.keys(JSON.parse(fs.readFileSync(path.join(root, "no
 	.map((name) => name.replace("@node-datachannel/", ""))
 	.filter((name) => name !== ownBinding);
 
+// sherpa-onnx-node (on-device neural TTS) uses the same platform-package pattern as
+// node-datachannel: fetch the other Mac arch when cross-packing, and exclude every other platform
+// binding from the bundle so only this system/arch's native runtime ships inside app.asar.unpacked.
+const ownSherpaBinding = `${system === "win32" ? "win" : system}-${arch}`;
+const sherpaPkg = JSON.parse(fs.readFileSync(path.join(root, "node_modules", "sherpa-onnx-node", "package.json"), "utf8"));
+const sherpaDir = path.join(root, "node_modules", `sherpa-onnx-${ownSherpaBinding}`);
+if (system === "darwin" && !fs.existsSync(path.join(sherpaDir, "sherpa-onnx.node"))) {
+	const version = sherpaPkg.optionalDependencies?.[`sherpa-onnx-${ownSherpaBinding}`];
+	if (version) {
+		const into = path.join(root, ".stage", "sherpa-onnx");
+		fs.rmSync(into, { recursive: true, force: true });
+		fs.mkdirSync(into, { recursive: true });
+		const file = execFileSync("npm", ["pack", `sherpa-onnx-${ownSherpaBinding}@${version}`, "--pack-destination", into, "--silent"], { cwd: into, encoding: "utf8" }).trim().split("\n").pop();
+		fs.mkdirSync(sherpaDir, { recursive: true });
+		run("/usr/bin/tar", ["-xzf", path.join(into, file), "--strip-components", "1", "-C", sherpaDir], into);
+	}
+}
+const otherSherpaBindings = Object.keys(sherpaPkg.optionalDependencies ?? {})
+	.map((name) => name.replace(/^sherpa-onnx-/, ""))
+	.filter((name) => name !== ownSherpaBinding);
+
 /** Where the packer put the app's folder (afterPack says it); with --prepackaged, that folder. */
 let appOutDir = prepackaged;
 const minimumSystemVersion = oldestMacOsForApp(node);
@@ -366,8 +387,20 @@ const made = await packApp({
 		// both of Linux's beside each other, for glibc and for musl; Electron is glibc). ssh2, the access
 		// server's SSH, is not bundled either (it is CommonJS that needs `__dirname`): it is added by
 		// the packer like them, inside the archive, without its native bindings (scripts/ssh2-pure.mjs).
-		files: ["dist/**", "dist-electron/**", "package.json", ...otherBindings.map((name) => `!node_modules/@node-datachannel/${name}/**`)],
-		asarUnpack: ["node_modules/node-pty/**", "node_modules/node-datachannel/**", "node_modules/@node-datachannel/**"],
+		files: [
+			"dist/**",
+			"dist-electron/**",
+			"package.json",
+			...otherBindings.map((name) => `!node_modules/@node-datachannel/${name}/**`),
+			...otherSherpaBindings.map((name) => `!node_modules/sherpa-onnx-${name}/**`),
+		],
+		asarUnpack: [
+			"node_modules/node-pty/**",
+			"node_modules/node-datachannel/**",
+			"node_modules/@node-datachannel/**",
+			"node_modules/sherpa-onnx-node/**",
+			`node_modules/sherpa-onnx-${ownSherpaBinding}/**`,
+		],
 		// pine goes in whole, with what it depends on, before the app is signed. (Listed as a resource,
 		// the packer would leave its node_modules out.) With it the Node it runs on and `pine` for a terminal.
 		afterPack: (context) => {

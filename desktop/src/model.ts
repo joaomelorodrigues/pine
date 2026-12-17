@@ -1059,6 +1059,8 @@ export class Store extends Model {
 	pushPrimerBusy = false;
 	/** True once the owner dismissed or completed the one-time mobile notification primer on this device. */
 	pushPrimerDismissed = localStorage.getItem("pine.push.primer.dismissed") === "1";
+	/** True once the owner dismissed the one-time neural voice pack primer on this device. */
+	voiceModelPrimerDismissed = localStorage.getItem("pine.voice.primer.dismissed") === "1";
 	/** Per-zone view settings ("pinned", "archive", or custom zone ids); absent defaults to flat (`none`) + `flush` with Global defaults off. */
 	zoneViews = new Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>(
 		Object.entries(localJson("pine.zoneViews", {} as Record<string, ZoneViewSaved>, (v): v is Record<string, ZoneViewSaved> => Boolean(v && typeof v === "object" && !Array.isArray(v)))).flatMap(([id, raw]) => {
@@ -10370,6 +10372,14 @@ export class Store extends Model {
 		if (this.pushPrimerDismissed) return;
 		this.pushPrimerDismissed = true;
 		localStorage.setItem("pine.push.primer.dismissed", "1");
+		this.touch();
+	}
+
+	/** Permanently dismisses the one-time neural voice pack primer on this device. */
+	dismissVoiceModelPrimer(): void {
+		if (this.voiceModelPrimerDismissed) return;
+		this.voiceModelPrimerDismissed = true;
+		localStorage.setItem("pine.voice.primer.dismissed", "1");
 		this.touch();
 	}
 

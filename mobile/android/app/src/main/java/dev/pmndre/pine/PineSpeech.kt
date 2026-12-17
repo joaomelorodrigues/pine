@@ -14,35 +14,58 @@ import android.speech.tts.UtteranceProgressListener
 import com.getcapacitor.JSObject
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * On-device text-to-speech for Android Read Aloud (`TextToSpeech` + `AudioTrack`).
+ * On-device text-to-speech for Android Read Aloud (`PineNeuralTts` + `TextToSpeech` + `AudioTrack`).
  *
- * - Strictly prefers offline/local voices (`!voice.isNetworkConnectionRequired`) so spoken replies
- *   stay on the device.
- * - Synthesises each queued sentence to a temporary PCM WAV (`synthesizeToFile`), measures its
- *   exact 24-band spectrum (`PineSoundMeter.measurePcm16`, matching `src/tui/levels.ts`), and
- *   streams it through `AudioTrack` while emitting `{ type: "bars", id, bars }` locked to
- *   `AudioTrack.playbackHeadPosition` (falling back seamlessly to `TextToSpeech.speak` if needed).
- * - Requests transient ducking audio focus (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`) only while
- *   speaking and abandons it as soon as the queue drains or is stopped.
+ * - When an on-device Supertonic neural voice pack is selected and supports the reply language,
+ *   synthesises mono 16-bit PCM directly in memory (zero temporary WAV files) with 1-ahead
+ *   pre-synthesis on a dedicated executor so sentence N+1 synthesises while sentence N plays.
+ * - Falls back seamlessly to Android's offline `TextToSpeech` (`!voice.isNetworkConnectionRequired`)
+ *   when `"system"` is selected, a language isn't covered, or neural synthesis fails.
+ * - Measures the exact 24-band spectrum (`PineSoundMeter.measurePcm16`, matching `src/tui/levels.ts`)
+ *   and streams PCM through `AudioTrack` while emitting `{ type: "bars", id, bars }` locked to
+ *   `AudioTrack.playbackHeadPosition`.
+ * - Coordinates with `PinePlaybackService` for background / lock-screen playback controls and
+ *   requests transient ducking audio focus (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`) only while
+ *   speaking.
  */
 internal class PineSpeech(
 	private val context: Context,
+	private val neuralTts: PineNeuralTts? = null,
 	private val emit: (JSObject) -> Unit,
 ) {
-	private data class Pending(val id: String, val text: String, val language: String?)
+	private data class Pending(
+		val id: String,
+		val text: String,
+		val language: String?,
+		val forceSystem: Boolean = false,
+	)
+
+	private data class Prefetch(
+		val itemId: String,
+		val packId: String,
+		val gen: Int,
+		val future: Future<PineNeuralTts.Result?>,
+	)
 
 	private val main = Handler(Looper.getMainLooper())
 	private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 	private val seq = AtomicInteger(0)
 	private val playbackGen = AtomicInteger(0)
+	private val neuralActivityGen = AtomicInteger(0)
 	private val playerExecutor = Executors.newSingleThreadExecutor { r ->
 		Thread(r, "pine-speech-play").apply { isDaemon = true }
+	}
+	private val synthExecutor = Executors.newSingleThreadExecutor { r ->
+		Thread(r, "pine-speech-synth").apply { isDaemon = true }
 	}
 
 	private var tts: TextToSpeech? = null
@@ -51,11 +74,13 @@ internal class PineSpeech(
 	private val queue = ArrayDeque<Pending>()
 	private var currentItem: Pending? = null
 	private var currentFile: File? = null
+	private var prefetch: Prefetch? = null
 	private var speakingDirect = false
 	private var activeVoiceKey: String? = null
 	private var lastPulseAt = 0L
 	private var focusRequest: AudioFocusRequest? = null
 	private var hasFocus = false
+	@Volatile
 	private var destroyed = false
 	private var sessionActive = false
 	private var sessionTitle: String? = null
@@ -69,46 +94,76 @@ internal class PineSpeech(
 		main.post { handleRemoteStopOnMain() }
 	}
 
-	@Volatile
+	private val idleUnloadRunnable = Runnable {
+		val neural = neuralTts ?: return@Runnable
+		if (destroyed || sessionActive || isSpeaking) return@Runnable
+		val snap = neuralActivityGen.get()
+		runCatching {
+			synthExecutor.execute {
+				if (!destroyed && neuralActivityGen.get() == snap) {
+					runCatching { neural.unload() }
+				}
+			}
+		}
+	}
+
+	private val trackLock = Any()
 	private var activeTrack: AudioTrack? = null
 
 	fun speak(text: String, id: String?, language: String?, flush: Boolean) {
 		val clean = text.trim()
 		if (clean.isEmpty()) return
+		neuralActivityGen.incrementAndGet()
 		main.post {
 			if (destroyed) return@post
 			val uttId = id?.trim()?.takeIf { it.isNotEmpty() } ?: "utt-${seq.incrementAndGet()}"
 			if (flush) stopOnMain(notifyActive = true)
-			if (initFailed) {
-				emitDone(uttId, "On-device text-to-speech is not available on this device.")
-				return@post
-			}
+			cancelIdleUnloadOnMain()
 			val item = Pending(uttId, clean, language?.trim()?.takeIf { it.isNotEmpty() })
 			queue.addLast(item)
 			if (sessionActive && !serviceActive) startOrUpdatePlaybackService()
-			if (!ready) {
-				ensureEngineOnMain()
-				return@post
+			if (currentItem == null) {
+				pumpOnMain()
+			} else {
+				maybePrefetchNextOnMain()
 			}
-			if (currentItem == null) pumpOnMain()
+		}
+	}
+
+	/** Best-effort background warmup of the active neural voice pack when a Read Aloud session starts. */
+	fun warmUpNeural() {
+		val neural = neuralTts ?: return
+		if (destroyed) return
+		neuralActivityGen.incrementAndGet()
+		main.post { cancelIdleUnloadOnMain() }
+		runCatching {
+			synthExecutor.execute {
+				if (!destroyed) runCatching { neural.warmUp() }
+			}
 		}
 	}
 
 	fun setSession(active: Boolean, title: String?, subtitle: String?) {
+		if (active) neuralActivityGen.incrementAndGet()
 		main.post {
 			if (destroyed) return@post
 			sessionActive = active
 			if (active) {
+				cancelIdleUnloadOnMain()
 				sessionTitle = title?.trim()?.takeIf { it.isNotEmpty() }
 				sessionSubtitle = subtitle?.trim()?.takeIf { it.isNotEmpty() }
 				startOrUpdatePlaybackService()
 			} else if (!isSpeaking) {
 				stopPlaybackService()
+				scheduleIdleUnloadOnMain()
 			}
 		}
 	}
 
 	fun stop() {
+		// Increment synchronously before posting to main so callers such as voiceModelDelete abort
+		// any in-flight neural synthesis immediately.
+		playbackGen.incrementAndGet()
 		main.post { stopOnMain(notifyActive = true) }
 	}
 
@@ -124,12 +179,18 @@ internal class PineSpeech(
 		val teardown: () -> Unit = {
 			destroyed = true
 			sessionActive = false
+			cancelIdleUnloadOnMain()
 			stopOnMain(notifyActive = false)
 			val engine = tts
 			tts = null
 			ready = false
 			activeVoiceKey = null
 			runCatching { engine?.shutdown() }
+			val neural = neuralTts
+			if (neural != null) {
+				Thread({ runCatching { neural.unload() } }, "pine-tts-unload").apply { isDaemon = true }.start()
+			}
+			runCatching { synthExecutor.shutdownNow() }
 			runCatching { playerExecutor.shutdownNow() }
 		}
 		if (Looper.myLooper() == Looper.getMainLooper()) teardown() else main.post(teardown)
@@ -142,19 +203,11 @@ internal class PineSpeech(
 				if (destroyed) return@post
 				if (status != TextToSpeech.SUCCESS) {
 					initFailed = true
-					val pending = queue.toList()
-					queue.clear()
-					for (item in pending) emitDone(item.id, "On-device text-to-speech could not be initialised.")
-					if (!sessionActive) stopPlaybackService()
+					if (currentItem == null) pumpOnMain()
 					return@post
 				}
 				val instance = tts ?: return@post
-				instance.setAudioAttributes(
-					AudioAttributes.Builder()
-						.setUsage(AudioAttributes.USAGE_ASSISTANT)
-						.setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-						.build(),
-				)
+				instance.setAudioAttributes(speechAudioAttributes())
 				instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
 					override fun onStart(utteranceId: String?) {
 						main.post {
@@ -191,7 +244,9 @@ internal class PineSpeech(
 								return@post
 							}
 							val gen = playbackGen.get()
-							playerExecutor.execute { playSynthesisedWav(cur, wavFile, gen) }
+							runCatching {
+								playerExecutor.execute { playSynthesisedWav(cur, wavFile, gen) }
+							}
 						}
 					}
 
@@ -227,28 +282,168 @@ internal class PineSpeech(
 	}
 
 	private fun pumpOnMain() {
-		val engine = tts ?: return
-		if (!ready || currentItem != null) return
+		if (destroyed || currentItem != null) return
 		while (queue.isNotEmpty()) {
-			val item = queue.removeFirst()
-			applyLocaleAndOfflineVoice(engine, item.language)
-			requestAudioFocus()
-			currentItem = item
-			speakingDirect = false
-			val wavFile = File(context.cacheDir, "pine-tts-${seq.incrementAndGet()}.wav")
-			currentFile = wavFile
-			val params = Bundle().apply {
-				putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, item.id)
-				putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
+			val item = queue.first()
+			val pack = if (item.forceSystem) null else neuralTts?.resolvePack(item.language)
+			if (pack != null) {
+				queue.removeFirst()
+				requestAudioFocus()
+				currentItem = item
+				speakingDirect = false
+				val gen = playbackGen.get()
+				val existing = prefetch
+				val future = if (existing != null && existing.itemId == item.id && existing.packId == pack.id && existing.gen == gen) {
+					prefetch = null
+					existing.future
+				} else {
+					if (existing?.itemId == item.id) clearPrefetchOnMain()
+					submitNeuralSynth(item, pack, gen)
+				}
+				if (future == null) {
+					fallbackToSystemOnMain(item, gen)
+					return
+				}
+				val submitted = runCatching {
+					playerExecutor.execute { playNeural(item, future, gen) }
+				}.isSuccess
+				if (!submitted) {
+					future.cancel(false)
+					currentItem = null
+					emitDone(item.id, null)
+					continue
+				}
+				maybePrefetchNextOnMain()
+				return
 			}
-			val rc = runCatching { engine.synthesizeToFile(item.text, params, wavFile, item.id) }
-				.getOrDefault(TextToSpeech.ERROR)
-			if (rc == TextToSpeech.SUCCESS) return
-			cleanupCurrentFile()
-			if (speakDirectOnMain(item)) return
+
+			if (!ready) {
+				if (initFailed) {
+					queue.removeFirst()
+					emitDone(item.id, "On-device text-to-speech is not available on this device.")
+					continue
+				}
+				ensureEngineOnMain()
+				return
+			}
+			val engine = tts ?: return
+			queue.removeFirst()
+			if (prefetch?.itemId == item.id) clearPrefetchOnMain()
+			if (startSystemSynthesisOnMain(engine, item)) {
+				maybePrefetchNextOnMain()
+				return
+			}
 		}
+		clearPrefetchOnMain()
 		abandonAudioFocus()
 		if (!sessionActive) stopPlaybackService()
+		scheduleIdleUnloadOnMain()
+	}
+
+	private fun maybePrefetchNextOnMain() {
+		if (destroyed) return
+		val next = queue.firstOrNull() ?: return
+		if (next.forceSystem) return
+		val pack = neuralTts?.resolvePack(next.language) ?: return
+		val gen = playbackGen.get()
+		val existing = prefetch
+		if (existing != null && existing.itemId == next.id && existing.packId == pack.id && existing.gen == gen) {
+			return
+		}
+		clearPrefetchOnMain()
+		val future = submitNeuralSynth(next, pack, gen) ?: return
+		prefetch = Prefetch(next.id, pack.id, gen, future)
+	}
+
+	private fun clearPrefetchOnMain() {
+		val prev = prefetch
+		prefetch = null
+		prev?.future?.cancel(false)
+	}
+
+	private fun submitNeuralSynth(
+		item: Pending,
+		pack: PineVoiceModels.PackSpec,
+		gen: Int,
+	): Future<PineNeuralTts.Result?>? {
+		val neural = neuralTts ?: return null
+		return runCatching {
+			synthExecutor.submit(Callable {
+				if (playbackGen.get() != gen || destroyed) return@Callable null
+				neural.synthesize(pack, item.text, item.language) {
+					playbackGen.get() == gen && !destroyed
+				}
+			})
+		}.getOrNull()
+	}
+
+	private fun startSystemSynthesisOnMain(engine: TextToSpeech, item: Pending): Boolean {
+		applyLocaleAndOfflineVoice(engine, item.language)
+		requestAudioFocus()
+		currentItem = item
+		speakingDirect = false
+		val wavFile = File(context.cacheDir, "pine-tts-${seq.incrementAndGet()}.wav")
+		currentFile = wavFile
+		val params = Bundle().apply {
+			putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, item.id)
+			putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
+		}
+		val rc = runCatching { engine.synthesizeToFile(item.text, params, wavFile, item.id) }
+			.getOrDefault(TextToSpeech.ERROR)
+		if (rc == TextToSpeech.SUCCESS) return true
+		cleanupCurrentFile()
+		return speakDirectOnMain(item)
+	}
+
+	private fun fallbackToSystemOnMain(item: Pending, gen: Int) {
+		if (destroyed || playbackGen.get() != gen || currentItem?.id != item.id) return
+		if (initFailed) {
+			finishOnMain(item.id, "On-device text-to-speech is not available on this device.")
+			return
+		}
+		val engine = tts
+		if (!ready || engine == null) {
+			// Put item back at the front marked `forceSystem` so TextToSpeech init does not retry
+			// the failing neural path a second time.
+			currentItem = null
+			queue.addFirst(item.copy(forceSystem = true))
+			ensureEngineOnMain()
+			return
+		}
+		if (!startSystemSynthesisOnMain(engine, item)) {
+			if (currentItem == null) pumpOnMain()
+		}
+	}
+
+	private fun playNeural(item: Pending, future: Future<PineNeuralTts.Result?>, gen: Int) {
+		if (playbackGen.get() != gen || destroyed) return
+		val result = try {
+			future.get()
+		} catch (_: CancellationException) {
+			return
+		} catch (_: InterruptedException) {
+			return
+		} catch (_: Exception) {
+			null
+		}
+		if (playbackGen.get() != gen || destroyed) return
+		if (result == null) {
+			main.post { fallbackToSystemOnMain(item, gen) }
+			return
+		}
+		if (result.aborted) return
+		if (result.pcm16.isEmpty() || result.sampleRate <= 0) {
+			main.post { fallbackToSystemOnMain(item, gen) }
+			return
+		}
+		val played = playPcm16(item, result.pcm16, 0, result.pcm16.size, result.sampleRate, channels = 1, gen = gen)
+		if (playbackGen.get() == gen && !destroyed) {
+			if (!played) {
+				main.post { fallbackToSystemOnMain(item, gen) }
+			} else {
+				main.post { finishOnMain(item.id, null) }
+			}
+		}
 	}
 
 	private fun speakDirectOnMain(item: Pending): Boolean {
@@ -289,27 +484,39 @@ internal class PineSpeech(
 			return
 		}
 
-		val rows = PineSoundMeter.measurePcm16(bytes, wav.dataOffset, wav.dataLength, wav.sampleRate, wav.channels)
-		val channelOut = if (wav.channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
-		val frameBytes = wav.channels * 2
-		val totalFrames = wav.dataLength / frameBytes
-		val minBuf = AudioTrack.getMinBufferSize(wav.sampleRate, channelOut, AudioFormat.ENCODING_PCM_16BIT)
-		if (minBuf <= 0) {
-			fallbackDirect()
-			return
+		val played = playPcm16(item, bytes, wav.dataOffset, wav.dataLength, wav.sampleRate, wav.channels, gen)
+		if (playbackGen.get() == gen && !destroyed) {
+			if (!played) fallbackDirect()
+			else main.post { finishOnMain(item.id, null) }
 		}
-		val bufBytes = max(minBuf, wav.sampleRate * frameBytes / 5) // ~200 ms playback buffer
+	}
+
+	/**
+	 * Stream mono/stereo 16-bit PCM through `AudioTrack`, emitting real 24-band spectrum `bars`
+	 * locked to `AudioTrack.playbackHeadPosition`. Returns `false` if playback could not start.
+	 */
+	private fun playPcm16(
+		item: Pending,
+		bytes: ByteArray,
+		dataOffset: Int,
+		dataLength: Int,
+		sampleRate: Int,
+		channels: Int,
+		gen: Int,
+	): Boolean {
+		val rows = PineSoundMeter.measurePcm16(bytes, dataOffset, dataLength, sampleRate, channels)
+		val channelOut = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
+		val frameBytes = channels * 2
+		val totalFrames = dataLength / frameBytes
+		val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelOut, AudioFormat.ENCODING_PCM_16BIT)
+		if (minBuf <= 0) return false
+		val bufBytes = max(minBuf, sampleRate * frameBytes / 5) // ~200 ms playback buffer
 		val track = try {
 			AudioTrack.Builder()
-				.setAudioAttributes(
-					AudioAttributes.Builder()
-						.setUsage(AudioAttributes.USAGE_ASSISTANT)
-						.setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-						.build(),
-				)
+				.setAudioAttributes(speechAudioAttributes())
 				.setAudioFormat(
 					AudioFormat.Builder()
-						.setSampleRate(wav.sampleRate)
+						.setSampleRate(sampleRate)
 						.setEncoding(AudioFormat.ENCODING_PCM_16BIT)
 						.setChannelMask(channelOut)
 						.build(),
@@ -318,26 +525,30 @@ internal class PineSpeech(
 				.setTransferMode(AudioTrack.MODE_STREAM)
 				.build()
 		} catch (_: Exception) {
-			fallbackDirect()
-			return
+			return false
 		}
 		if (track.state != AudioTrack.STATE_INITIALIZED) {
 			runCatching { track.release() }
-			if (playbackGen.get() == gen) fallbackDirect()
-			return
-		}
-		if (playbackGen.get() != gen) {
-			runCatching { track.release() }
-			return
+			return false
 		}
 
-		activeTrack = track
+		val canStart = synchronized(trackLock) {
+			if (playbackGen.get() != gen || destroyed) {
+				runCatching { track.release() }
+				false
+			} else {
+				activeTrack = track
+				true
+			}
+		}
+		if (!canStart) return true
+
 		var lastRow = -1
 		var startedPlayback = false
 		fun emitRowForHead() {
 			if (rows.isEmpty() || playbackGen.get() != gen) return
 			val head = track.playbackHeadPosition.toLong() and 0xffffffffL
-			val row = ((head * 10L) / wav.sampleRate).toInt().coerceIn(0, rows.size - 1)
+			val row = ((head * 10L) / sampleRate).toInt().coerceIn(0, rows.size - 1)
 			if (row != lastRow) {
 				lastRow = row
 				val bars = rows[row]
@@ -356,9 +567,9 @@ internal class PineSpeech(
 				if (playbackGen.get() != gen || currentItem?.id != item.id) return@post
 				emit(JSObject().put("type", "start").put("id", item.id))
 			}
-			val chunkBytes = max(frameBytes, (wav.sampleRate / 20) * frameBytes) // ~50 ms slices
-			var offset = wav.dataOffset
-			val end = wav.dataOffset + wav.dataLength
+			val chunkBytes = max(frameBytes, (sampleRate / 20) * frameBytes) // ~50 ms slices
+			var offset = dataOffset
+			val end = dataOffset + dataLength
 			while (offset < end && playbackGen.get() == gen) {
 				val n = min(chunkBytes, end - offset)
 				val written = track.write(bytes, offset, n, AudioTrack.WRITE_BLOCKING)
@@ -367,7 +578,7 @@ internal class PineSpeech(
 				emitRowForHead()
 			}
 			// Drain buffered tail while keeping bars locked to the exact speaker playback head.
-			val drainDeadline = System.currentTimeMillis() + max(500L, (bufBytes.toLong() * 1000L) / (wav.sampleRate * frameBytes) + 400L)
+			val drainDeadline = System.currentTimeMillis() + max(500L, (bufBytes.toLong() * 1000L) / (sampleRate * frameBytes) + 400L)
 			while (playbackGen.get() == gen && System.currentTimeMillis() < drainDeadline) {
 				val head = track.playbackHeadPosition.toLong() and 0xffffffffL
 				emitRowForHead()
@@ -381,15 +592,14 @@ internal class PineSpeech(
 		} catch (_: Exception) {
 			playFailed = true
 		} finally {
-			if (activeTrack === track) activeTrack = null
-			runCatching { track.stop() }
-			runCatching { track.release() }
+			synchronized(trackLock) {
+				if (activeTrack === track) activeTrack = null
+				runCatching { track.stop() }
+				runCatching { track.release() }
+			}
 		}
 
-		if (playbackGen.get() == gen) {
-			if (playFailed && !startedPlayback) fallbackDirect()
-			else main.post { finishOnMain(item.id, null) }
-		}
+		return !(playFailed && !startedPlayback)
 	}
 
 	private fun applyLocaleAndOfflineVoice(engine: TextToSpeech, language: String?) {
@@ -424,19 +634,24 @@ internal class PineSpeech(
 		if (queue.isNotEmpty()) {
 			pumpOnMain()
 		} else {
+			clearPrefetchOnMain()
 			abandonAudioFocus()
 			if (!sessionActive) stopPlaybackService()
+			scheduleIdleUnloadOnMain()
 		}
 	}
 
 	private fun stopOnMain(notifyActive: Boolean) {
 		playbackGen.incrementAndGet()
-		val track = activeTrack
-		activeTrack = null
-		if (track != null) {
-			runCatching { track.pause() }
-			runCatching { track.flush() }
-			runCatching { track.stop() }
+		clearPrefetchOnMain()
+		synchronized(trackLock) {
+			val track = activeTrack
+			activeTrack = null
+			if (track != null) {
+				runCatching { track.pause() }
+				runCatching { track.flush() }
+				runCatching { track.stop() }
+			}
 		}
 		val pending = ArrayList<String>(queue.size + 1)
 		currentItem?.let { pending.add(it.id) }
@@ -447,8 +662,20 @@ internal class PineSpeech(
 		runCatching { tts?.stop() }
 		abandonAudioFocus()
 		if (!sessionActive) stopPlaybackService()
+		scheduleIdleUnloadOnMain()
 		if (notifyActive) {
 			for (id in pending) emitDone(id, null)
+		}
+	}
+
+	private fun cancelIdleUnloadOnMain() {
+		main.removeCallbacks(idleUnloadRunnable)
+	}
+
+	private fun scheduleIdleUnloadOnMain() {
+		main.removeCallbacks(idleUnloadRunnable)
+		if (neuralTts != null && !destroyed && !sessionActive && !isSpeaking) {
+			main.postDelayed(idleUnloadRunnable, IDLE_UNLOAD_MS)
 		}
 	}
 
@@ -493,16 +720,17 @@ internal class PineSpeech(
 		emit(obj)
 	}
 
+	private fun speechAudioAttributes(): AudioAttributes =
+		AudioAttributes.Builder()
+			.setUsage(AudioAttributes.USAGE_ASSISTANT)
+			.setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+			.build()
+
 	private fun requestAudioFocus() {
 		if (hasFocus) return
 		val am = audioManager ?: return
 		val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-			.setAudioAttributes(
-				AudioAttributes.Builder()
-					.setUsage(AudioAttributes.USAGE_ASSISTANT)
-					.setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-					.build(),
-			)
+			.setAudioAttributes(speechAudioAttributes())
 			.setOnAudioFocusChangeListener { change ->
 				if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
 					main.post { stopOnMain(notifyActive = true) }
@@ -519,5 +747,9 @@ internal class PineSpeech(
 		val am = audioManager ?: return
 		focusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
 		focusRequest = null
+	}
+
+	companion object {
+		private const val IDLE_UNLOAD_MS = 60_000L
 	}
 }

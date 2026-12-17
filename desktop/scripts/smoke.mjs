@@ -81,6 +81,25 @@ try {
 	if (!peered.includes("app.asar")) throw new Error(`node-datachannel loaded from outside the app: ${peered}`);
 	console.log(`ok: node-datachannel loads in the app, outside the archive${mac ? " and signed" : ""}, and two peers pass a message`);
 
+	// 2b. Verify sherpa-onnx-node loads from app.asar.unpacked under the app's Electron binary (and is signed on macOS).
+	const sherpaPlatform = `${windows ? "win" : system}-${process.arch}`;
+	const sherpaWhere = execFileSync(binary, ["-e", `
+		const s = require(${JSON.stringify(path.join(resources, "app.asar", "node_modules", "sherpa-onnx-node"))});
+		if (typeof s.OfflineTts?.createAsync !== "function" || typeof s.GenerationConfig !== "function") throw new Error("sherpa-onnx-node TTS API missing");
+		console.log(require.resolve(${JSON.stringify(path.join(resources, "app.asar", "node_modules", "sherpa-onnx-node"))}));
+	`], { encoding: "utf8", env: { ...cleanEnv, ELECTRON_RUN_AS_NODE: "1" }, timeout: 30_000 }).trim();
+	if (!sherpaWhere.includes("app.asar")) throw new Error(`sherpa-onnx-node loaded from outside the app: ${sherpaWhere}`);
+	const sherpaBinDir = path.join(resources, "app.asar.unpacked", "node_modules", `sherpa-onnx-${sherpaPlatform}`);
+	if (!fs.existsSync(path.join(sherpaBinDir, "sherpa-onnx.node"))) throw new Error(`sherpa-onnx native addon missing outside archive: ${sherpaBinDir}`);
+	if (mac) {
+		for (const f of fs.readdirSync(sherpaBinDir)) {
+			if (f.endsWith(".node") || f.endsWith(".dylib")) {
+				execFileSync("/usr/bin/codesign", ["--verify", "--strict", path.join(sherpaBinDir, f)]);
+			}
+		}
+	}
+	console.log(`ok: sherpa-onnx-node loads in the app, outside the archive${mac ? " and signed" : ""}`);
+
 	// 3. Verify bundled Node, pine CLI launcher, bundled daemon HTTP startup, and macOS prebuilt helpers.
 	if (fs.existsSync(ownNode)) {
 		let said;
