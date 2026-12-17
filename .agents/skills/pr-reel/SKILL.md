@@ -161,6 +161,7 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
 | `--transition-sec` | `--compile-transition-sec` | preset (`0.42` / `0.36` / `0`) | Transition duration in seconds (`--fade` kept as alias) |
 | `--fps` | `--fps` | `60` | Constant output framerate |
 
+- **MP4 chapters & clickable timestamps (X / LinkedIn / YouTube)**: `compile-release.mjs` automatically embeds standard MP4 chapter metadata via `;FFMETADATA1` (`-map_chapters`) with `0:00` intro + exact transition-adjusted start offset for each feature reel, and returns `chapters` + `chaptersText` (`0:00 pine v0.97.0\n0:04 ...`). Include `{{CHAPTERS}}` in LinkedIn or X copy inside the social plan JSON (`scripts/social-post.mjs` expands it automatically, keeping X clickable timestamps whenever they fit within the 280 weighted-char budget and stripping the placeholder cleanly otherwise; YouTube descriptions use `chaptersText` directly for native seek-bar chapters).
 - **Standalone CLI example**:
 
 ```bash

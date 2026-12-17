@@ -20,7 +20,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { fetchPrsMedia, repoSlugOf } from "./changelog.mjs";
 import { DEFAULT_LINKEDIN_VERSION, linkedinFetch, loadSocialEnv, resolveLinkedinAuthorUrn, xFetch } from "./social-auth.mjs";
-import { compileReleaseVideo } from "../.agents/skills/pr-reel/scripts/compile-release.mjs";
+import {
+	buildChapterList,
+	compileReleaseVideo,
+	formatChapterTimestamps,
+} from "../.agents/skills/pr-reel/scripts/compile-release.mjs";
 
 const X_CHUNK_BYTES = 4 * 1024 * 1024;
 const X_TCO_URL_LEN = 23;
@@ -255,18 +259,45 @@ export function compileVideos(inputPaths, outputPath, { fps = 60 } = {}) {
 }
 
 /**
+ * Expands an optional `{{CHAPTERS}}` placeholder in post copy using compiled chapter timestamps.
+ * When `maxChars` is provided (e.g. X's 280 weighted-char limit) and the expanded text would
+ * exceed the limit, strips the placeholder cleanly instead of failing length validation.
+ *
+ * @param {string} text
+ * @param {string} chaptersText
+ * @param {{ maxChars?: number | null; lengthFn?: ((s: string) => number) | null }} [opts]
+ * @returns {string}
+ */
+export function expandChaptersPlaceholder(text, chaptersText, { maxChars = null, lengthFn = null } = {}) {
+	if (!text || !text.includes("{{CHAPTERS}}")) return text;
+	const strip = (s) =>
+		s
+			.replace(/\n?[ \t]*\{\{CHAPTERS\}\}[ \t]*\n?/g, (match) => (match.startsWith("\n") && match.endsWith("\n") ? "\n" : ""))
+			.replace(/\n{3,}/g, "\n\n")
+			.trim();
+	const trimmedChapters = String(chaptersText || "").trim();
+	if (!trimmedChapters) return strip(text);
+	const expanded = text.replace(/\{\{CHAPTERS\}\}/g, trimmedChapters);
+	if (maxChars != null) {
+		const len = lengthFn ? lengthFn(expanded) : [...expanded].length;
+		if (len > maxChars) return strip(text);
+	}
+	return expanded;
+}
+
+/**
  * Downloads (deduplicated per URL) and compiles one or more MP4 URLs into a single MP4 path,
  * reusing already-compiled files when X and LinkedIn share the exact same reel sequence.
  * When `isCompilation` and `compileOpts?.titles` are enabled, renders Pine brand intro,
- * per-feature intertitles, outro, and pure cross-fade transitions across any supported format.
+ * per-feature intertitles, outro, pure cross-fade transitions, and embedded MP4 chapters.
  *
  * @param {string[]} urls
- * @param {{ tmpDir: string; urlCache: Map<string, string>; compiledCache: Map<string, string>; fps?: number; isCompilation?: boolean; compileOpts?: { titles?: boolean; theme?: string; format?: string; tag?: string; summary?: string; date?: string; surfaces?: string; transition?: string; transitionSec?: number | null; fadeSec?: number; introSec?: number; cardSec?: number; outroSec?: number; palette?: string; seed?: string | null; secondary?: string | null; neutral?: string | null; tertiary?: string | null; look?: string | null; history?: string | null; fromMedia?: string | null; scheme?: string | null; contrast?: number; brandMode?: string; brandDir?: string | null; items?: Array<{ videoUrl?: string; title?: string; subtitle?: string; kicker?: string; prNumber?: number; device?: string; surface?: string }> } | null }} ctx
- * @returns {Promise<string>}
+ * @param {{ tmpDir: string; urlCache: Map<string, string>; compiledCache: Map<string, { path: string; chapters: Array<{ index: number; startSec: number; endSec: number; timestamp: string; title: string; prNumber: number | null }>; chaptersText: string }>; fps?: number; isCompilation?: boolean; compileOpts?: { titles?: boolean; theme?: string; format?: string; tag?: string; summary?: string; date?: string; surfaces?: string; transition?: string; transitionSec?: number | null; fadeSec?: number; introSec?: number; cardSec?: number; outroSec?: number; palette?: string; harmony?: string; seed?: string | null; secondary?: string | null; neutral?: string | null; neutralVariant?: string | null; tertiary?: string | null; look?: string | null; history?: string | null; fromMedia?: string | null; scheme?: string | null; contrast?: number; colorMatch?: boolean; brandMode?: string; brandDir?: string | null; items?: Array<{ videoUrl?: string; title?: string; subtitle?: string; kicker?: string; prNumber?: number; device?: string; surface?: string }> } | null }} ctx
+ * @returns {Promise<{ path: string; chapters: Array<{ index: number; startSec: number; endSec: number; timestamp: string; title: string; prNumber: number | null }>; chaptersText: string }>}
  */
 async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 60, isCompilation = false, compileOpts = null }) {
 	const clean = urls.filter(Boolean);
-	if (clean.length === 0) return "";
+	if (clean.length === 0) return { path: "", chapters: [], chaptersText: "" };
 	/** @type {string[]} */
 	const clipPaths = [];
 	for (const url of clean) {
@@ -279,7 +310,7 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 		clipPaths.push(localPath);
 	}
 	const useTitles = Boolean(isCompilation && compileOpts?.titles);
-	if (!useTitles && clipPaths.length === 1) return clipPaths[0];
+	if (!useTitles && clipPaths.length === 1) return { path: clipPaths[0], chapters: [], chaptersText: "" };
 	const cacheSig = useTitles
 		? [
 				"titled",
@@ -297,9 +328,11 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 			].join(":")
 		: "raw";
 	const cacheKey = `${fps}\n${cacheSig}\n${clean.join("\n")}`;
-	let compiled = compiledCache.get(cacheKey);
-	if (!compiled) {
-		compiled = path.join(tmpDir, `compiled-${compiledCache.size + 1}.mp4`);
+	let entry = compiledCache.get(cacheKey);
+	if (!entry) {
+		const compiled = path.join(tmpDir, `compiled-${compiledCache.size + 1}.mp4`);
+		let chapters = [];
+		let chaptersText = "";
 		if (useTitles) {
 			const itemsByUrl = new Map(
 				(compileOpts.items || []).filter((it) => it?.videoUrl).map((it) => [it.videoUrl, it]),
@@ -316,7 +349,7 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 					surface: meta.surface || "",
 				};
 			});
-			await compileReleaseVideo({
+			const compiledMeta = await compileReleaseVideo({
 				clips,
 				outputPath: compiled,
 				tag: compileOpts.tag || "",
@@ -351,12 +384,36 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 				titles: true,
 				brandDir: compileOpts.brandDir || process.env.PINE_BRAND_DIR || null,
 			});
+			chapters = compiledMeta.chapters || [];
+			chaptersText = compiledMeta.chaptersText || "";
 		} else {
 			compileVideos(clipPaths, compiled, { fps });
+			if (compileOpts?.items?.length) {
+				const itemsByUrl = new Map(
+					compileOpts.items.filter((it) => it?.videoUrl).map((it) => [it.videoUrl, it]),
+				);
+				const segs = [];
+				const offsets = [];
+				let cursor = 0;
+				for (let idx = 0; idx < clipPaths.length; idx++) {
+					const dur = probeDurationSec(clipPaths[idx]) ?? 0;
+					const meta = itemsByUrl.get(clean[idx]) || compileOpts.items[idx] || {};
+					offsets.push(cursor);
+					segs.push({
+						durationSec: dur,
+						chapterTitle: meta.title || meta.prTitle || `feature ${idx + 1}`,
+						prNumber: meta.prNumber ?? null,
+					});
+					cursor += dur;
+				}
+				chapters = buildChapterList(segs, offsets, cursor);
+				chaptersText = formatChapterTimestamps(chapters);
+			}
 		}
-		compiledCache.set(cacheKey, compiled);
+		entry = { path: compiled, chapters, chaptersText };
+		compiledCache.set(cacheKey, entry);
 	}
-	return compiled;
+	return entry;
 }
 
 async function appendXVideo(data, mediaId, env, legacyUrl) {
@@ -488,17 +545,12 @@ async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compi
 	const posts = xPlan?.posts || [];
 	if (posts.length === 0) return { skipped: true, reason: "no x posts in plan" };
 
-	for (let i = 0; i < posts.length; i++) {
-		const len = xWeightedLength(posts[i].text);
-		if (len > X_MAX_CHARS) {
-			throw new Error(`X post #${i + 1} exceeds ${X_MAX_CHARS} weighted chars (${len}): ${posts[i].text}`);
-		}
-	}
-
 	/** @type {string[]} */
 	const downloadedPaths = [];
 	/** @type {number[]} */
 	const clipCounts = [];
+	/** @type {Array<{ chapters: Array<Record<string, unknown>>; chaptersText: string }>} */
+	const mediaChapters = [];
 	for (let i = 0; i < posts.length; i++) {
 		const isCompilation = Array.isArray(posts[i].videoUrls) && posts[i].videoUrls.length > 0;
 		const urls = isCompilation
@@ -509,10 +561,26 @@ async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compi
 		clipCounts.push(urls.length);
 		if (urls.length === 0) {
 			downloadedPaths.push("");
+			mediaChapters.push({ chapters: [], chaptersText: "" });
 			continue;
 		}
 		const resolved = await resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps, isCompilation, compileOpts });
-		downloadedPaths.push(resolved);
+		downloadedPaths.push(resolved.path);
+		mediaChapters.push({ chapters: resolved.chapters, chaptersText: resolved.chaptersText });
+	}
+
+	const resolvedTexts = posts.map((p, i) =>
+		expandChaptersPlaceholder(p.text, mediaChapters[i].chaptersText, {
+			maxChars: X_MAX_CHARS,
+			lengthFn: xWeightedLength,
+		}),
+	);
+
+	for (let i = 0; i < resolvedTexts.length; i++) {
+		const len = xWeightedLength(resolvedTexts[i]);
+		if (len > X_MAX_CHARS) {
+			throw new Error(`X post #${i + 1} exceeds ${X_MAX_CHARS} weighted chars (${len}): ${resolvedTexts[i]}`);
+		}
 	}
 
 	if (dryRun) {
@@ -522,11 +590,14 @@ async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compi
 			posts: posts.map((p, i) => ({
 				index: i + 1,
 				prNumber: p.prNumber ?? null,
-				chars: xWeightedLength(p.text),
-				text: p.text,
+				chars: xWeightedLength(resolvedTexts[i]),
+				text: resolvedTexts[i],
 				clipCount: clipCounts[i],
 				videoBytes: downloadedPaths[i] ? fs.statSync(downloadedPaths[i]).size : 0,
 				durationSec: downloadedPaths[i] ? probeDurationSec(downloadedPaths[i]) : null,
+				...(mediaChapters[i].chapters.length > 0
+					? { chapters: mediaChapters[i].chapters, chaptersText: mediaChapters[i].chaptersText }
+					: {}),
 			})),
 		};
 	}
@@ -547,7 +618,7 @@ async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compi
 				mediaId = await uploadVideoToX(downloadedPaths[i], env);
 			}
 			/** @type {Record<string, unknown>} */
-			const body = { text: post.text };
+			const body = { text: resolvedTexts[i] };
 			if (mediaId) body.media = { media_ids: [mediaId] };
 			if (prevId) body.reply = { in_reply_to_tweet_id: String(prevId) };
 
@@ -735,8 +806,10 @@ async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled, urlCa
 	if (!liPlan || !liPlan.text) return { skipped: true, reason: "no linkedin post in plan" };
 	const videoUrls = (liPlan.videoUrls || []).filter(Boolean);
 	let finalVideoPath = null;
+	let chapters = [];
+	let chaptersText = "";
 	if (videoUrls.length > 0) {
-		finalVideoPath = await resolveVideoMedia(videoUrls, {
+		const resolved = await resolveVideoMedia(videoUrls, {
 			tmpDir,
 			urlCache,
 			compiledCache,
@@ -744,24 +817,29 @@ async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled, urlCa
 			isCompilation: true,
 			compileOpts,
 		});
+		finalVideoPath = resolved.path;
+		chapters = resolved.chapters;
+		chaptersText = resolved.chaptersText;
 		if (keepCompiled) {
 			fs.mkdirSync(path.dirname(path.resolve(keepCompiled)), { recursive: true });
 			fs.copyFileSync(finalVideoPath, keepCompiled);
 		}
 	}
 
+	const finalText = expandChaptersPlaceholder(liPlan.text, chaptersText);
 	const authorUrn = resolveLinkedinAuthorUrn(env, liPlan.authorUrn || null);
 	if (dryRun) {
 		return {
 			dryRun: true,
 			authorUrn,
-			chars: [...liPlan.text].length,
-			text: liPlan.text,
+			chars: [...finalText].length,
+			text: finalText,
 			title: liPlan.title || null,
 			clipCount: videoUrls.length,
 			videoBytes: finalVideoPath ? fs.statSync(finalVideoPath).size : 0,
 			durationSec: finalVideoPath ? probeDurationSec(finalVideoPath) : null,
 			compiledPath: keepCompiled || null,
+			...(chapters.length > 0 ? { chapters, chaptersText } : {}),
 		};
 	}
 
@@ -776,7 +854,7 @@ async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled, urlCa
 	/** @type {Record<string, unknown>} */
 	const payload = {
 		author: authorUrn,
-		commentary: liPlan.text,
+		commentary: finalText,
 		visibility: "PUBLIC",
 		distribution: {
 			feedDistribution: "MAIN_FEED",

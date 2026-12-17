@@ -162,6 +162,74 @@ export function resolveTargetDimensions(format, clipProbes = []) {
 }
 
 /**
+ * Formats seconds as a clickable X / YouTube chapter timestamp (`0:00`, `0:14`, `1:05`, `1:02:03`).
+ */
+export function formatTimestamp(sec) {
+	const total = Math.max(0, Math.floor(Number(sec) || 0));
+	const h = Math.floor(total / 3600);
+	const m = Math.floor((total % 3600) / 60);
+	const s = total % 60;
+	if (h > 0) {
+		return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+	}
+	return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+/**
+ * Builds an ordered list of video chapters from compilation segments and their exact xfade
+ * start offsets (`segmentOffsets`). First chapter always starts at `0:00`.
+ */
+export function buildChapterList(segments, segmentOffsets, totalDurationSec) {
+	const raw = [];
+	for (let i = 0; i < segments.length; i++) {
+		const seg = segments[i];
+		if (!seg.chapterTitle) continue;
+		const startSec = i === 0 ? 0 : Math.max(0, Number(segmentOffsets[i]) || 0);
+		raw.push({
+			startSec: Math.round(startSec * 1000) / 1000,
+			title: String(seg.chapterTitle).trim(),
+			...(seg.prNumber ? { prNumber: seg.prNumber } : {}),
+		});
+	}
+	if (raw.length === 0) return [];
+	if (raw[0].startSec > 0) raw[0].startSec = 0;
+	const endTotal = Math.max(0, Math.round((Number(totalDurationSec) || 0) * 1000) / 1000);
+	return raw.map((ch, idx) => {
+		const nextStart = idx + 1 < raw.length ? raw[idx + 1].startSec : endTotal;
+		const endSec = Math.max(ch.startSec, nextStart);
+		return {
+			...ch,
+			endSec,
+			time: formatTimestamp(ch.startSec),
+		};
+	});
+}
+
+/**
+ * Formats chapters as a standard `;FFMETADATA1` document for embedding into MP4 via ffmpeg.
+ */
+export function formatFfmetadataChapters(chapters, { title = "" } = {}) {
+	const escape = (val) => String(val ?? "").replace(/([=;#\\\n])/g, "\\$1");
+	const lines = [";FFMETADATA1"];
+	if (title) lines.push(`title=${escape(title)}`);
+	for (const ch of chapters) {
+		const startMs = Math.max(0, Math.round(ch.startSec * 1000));
+		const endMs = Math.max(startMs + 1, Math.round(ch.endSec * 1000));
+		lines.push("", "[CHAPTER]", "TIMEBASE=1/1000", `START=${startMs}`, `END=${endMs}`, `title=${escape(ch.title)}`);
+	}
+	return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Formats chapters as newline-separated clickable timestamps (`0:00 pine v0.97.0\n0:02 ...`)
+ * compatible with X, YouTube, and LinkedIn descriptions.
+ */
+export function formatChapterTimestamps(chapters) {
+	if (!Array.isArray(chapters) || chapters.length === 0) return "";
+	return chapters.map((ch) => `${ch.time} ${ch.title}`).join("\n");
+}
+
+/**
  * Builds the ffmpeg filter_complex graph chaining normalized segments with a brand-curated
  * transition (`fade`, `dip`, `pixel`, `wipe`, `cover`, or `cut`).
  *
@@ -186,6 +254,7 @@ export function buildXfadeFilterGraph(
 			filterComplex: normFilters[0],
 			outputLabel: "[v0]",
 			totalDurationSec: segments[0].durationSec,
+			segmentOffsets: [0],
 		};
 	}
 
@@ -194,17 +263,24 @@ export function buildXfadeFilterGraph(
 
 	if (!tr.xfade || durSec <= 0) {
 		const concatInputs = segments.map((_, i) => `[v${i}]`).join("");
-		const totalDurationSec = segments.reduce((sum, s) => sum + s.durationSec, 0);
+		const segmentOffsets = [];
+		let acc = 0;
+		for (const s of segments) {
+			segmentOffsets.push(acc);
+			acc += s.durationSec;
+		}
 		return {
 			filterComplex: `${normFilters.join(";")};${concatInputs}concat=n=${segments.length}:v=1:a=0[vout]`,
 			outputLabel: "[vout]",
-			totalDurationSec,
+			totalDurationSec: acc,
+			segmentOffsets,
 			transition: tr.name,
 			transitionSec: 0,
 		};
 	}
 
 	const chain = [];
+	const segmentOffsets = [0];
 	let currentLabel = "[v0]";
 	let runningDuration = segments[0].durationSec;
 
@@ -212,6 +288,7 @@ export function buildXfadeFilterGraph(
 		const nextDur = segments[i].durationSec;
 		const safeDur = Math.max(0.05, Math.min(durSec, runningDuration * 0.45, nextDur * 0.45));
 		const offset = Math.max(0, runningDuration - safeDur);
+		segmentOffsets.push(offset);
 		const outLabel = i === segments.length - 1 ? "[vout]" : `[xf${i}]`;
 		chain.push(
 			`${currentLabel}[v${i}]xfade=transition=${tr.xfade}:duration=${safeDur.toFixed(3)}:offset=${offset.toFixed(3)}${outLabel}`,
@@ -224,6 +301,7 @@ export function buildXfadeFilterGraph(
 		filterComplex: `${normFilters.join(";")};${chain.join(";")}`,
 		outputLabel: currentLabel,
 		totalDurationSec: runningDuration,
+		segmentOffsets,
 		transition: tr.name,
 		transitionSec: durSec,
 	};
@@ -564,12 +642,18 @@ export async function compileReleaseVideo({
 					meta4: date,
 				},
 			});
-			segments.push({ kind: "image", path: introPng, durationSec: introSec });
+			segments.push({
+				kind: "image",
+				path: introPng,
+				durationSec: introSec,
+				chapterTitle: tag ? `pine ${tag}` : "intro",
+			});
 		}
 
 		for (let i = 0; i < normalizedClips.length; i++) {
 			const clip = normalizedClips[i];
-			if (titles && cardSec > 0) {
+			const hasCard = Boolean(titles && cardSec > 0);
+			if (hasCard) {
 				const cardPng = path.join(tmpDir, `card-${String(i + 1).padStart(2, "0")}.png`);
 				cardJobs.push({
 					template: "feature.html",
@@ -588,9 +672,20 @@ export async function compileReleaseVideo({
 						meta3: clip.meta2 || "release reel",
 					},
 				});
-				segments.push({ kind: "image", path: cardPng, durationSec: cardSec });
+				segments.push({
+					kind: "image",
+					path: cardPng,
+					durationSec: cardSec,
+					chapterTitle: clip.title,
+					prNumber: clip.prNumber,
+				});
 			}
-			segments.push({ kind: "video", path: clip.path, durationSec: clip.probe.durationSec });
+			segments.push({
+				kind: "video",
+				path: clip.path,
+				durationSec: clip.probe.durationSec,
+				...(hasCard ? {} : { chapterTitle: clip.title, prNumber: clip.prNumber }),
+			});
 		}
 
 		if (titles && outroSec > 0) {
@@ -629,7 +724,7 @@ export async function compileReleaseVideo({
 			}
 		}
 
-		const { filterComplex, outputLabel, totalDurationSec } = buildXfadeFilterGraph(segments, {
+		const { filterComplex, outputLabel, totalDurationSec, segmentOffsets } = buildXfadeFilterGraph(segments, {
 			width: target.width,
 			height: target.height,
 			fps,
@@ -638,6 +733,14 @@ export async function compileReleaseVideo({
 			theme: resolvedTheme,
 			padColor,
 		});
+
+		const chapters = buildChapterList(segments, segmentOffsets, totalDurationSec);
+		const chaptersText = formatChapterTimestamps(chapters);
+		let ffmetaPath = null;
+		if (chapters.length > 0) {
+			ffmetaPath = path.join(tmpDir, "chapters.ffmeta");
+			fs.writeFileSync(ffmetaPath, formatFfmetadataChapters(chapters, { title: tag ? `pine ${tag}` : "pine" }), "utf8");
+		}
 
 		const outResolved = path.resolve(outputPath);
 		fs.mkdirSync(path.dirname(outResolved), { recursive: true });
@@ -652,11 +755,15 @@ export async function compileReleaseVideo({
 				ffmpegArgs.push("-i", seg.path);
 			}
 		}
+		if (ffmetaPath) {
+			ffmpegArgs.push("-f", "ffmetadata", "-i", ffmetaPath);
+		}
 		ffmpegArgs.push(
 			"-filter_complex",
 			filterComplex,
 			"-map",
 			outputLabel,
+			...(ffmetaPath ? ["-map_metadata", String(segments.length), "-map_chapters", String(segments.length)] : []),
 			"-c:v",
 			"libx264",
 			"-preset",
@@ -708,6 +815,8 @@ export async function compileReleaseVideo({
 			},
 			cardCount: cardJobs.length,
 			clipCount: normalizedClips.length,
+			chapters,
+			chaptersText,
 		};
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });

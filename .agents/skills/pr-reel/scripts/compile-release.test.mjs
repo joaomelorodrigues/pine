@@ -6,13 +6,18 @@ import path from "node:path";
 import test from "node:test";
 import {
 	BRAND_TRANSITIONS,
+	buildChapterList,
 	buildXfadeFilterGraph,
 	compileReleaseVideo,
+	formatChapterTimestamps,
+	formatFfmetadataChapters,
+	formatTimestamp,
 	parseFormat,
 	probeVideo,
 	resolveTargetDimensions,
 	resolveTransition,
 } from "./compile-release.mjs";
+import { expandChaptersPlaceholder, xWeightedLength } from "../../../../scripts/social-post.mjs";
 
 test("parseFormat resolves all pr-reel/device-reel presets and custom WxH", () => {
 	assert.equal(parseFormat("auto"), null);
@@ -88,6 +93,54 @@ test("buildXfadeFilterGraph chains brand transitions and hard cuts with exact of
 	assert.equal(gCut.transitionSec, 0);
 	assert.match(gCut.filterComplex, /concat=n=2:v=1:a=0\[vout\]/);
 	assert.equal(gCut.totalDurationSec, 5.0);
+	assert.deepEqual(gCut.segmentOffsets, [0, 2.0]);
+});
+
+test("chapter helpers format timestamps, ffmetadata, and social {{CHAPTERS}} placeholders", () => {
+	assert.equal(formatTimestamp(0), "0:00");
+	assert.equal(formatTimestamp(14.4), "0:14");
+	assert.equal(formatTimestamp(65.6), "1:05");
+	assert.equal(formatTimestamp(3661), "1:01:01");
+
+	const chapters = buildChapterList(
+		[
+			{ durationSec: 2.2, chapterTitle: "pine v0.97.0" },
+			{ durationSec: 1.7 },
+			{ durationSec: 12.0, chapterTitle: "live updates", prNumber: 542 },
+			{ durationSec: 1.7 },
+			{ durationSec: 11.0, chapterTitle: "default assistant app", prNumber: 552 },
+			{ durationSec: 2.4 },
+		],
+		[0, 1.78, 3.06, 14.64, 15.92, 26.5],
+		28.9,
+	);
+	assert.equal(chapters.length, 3);
+	assert.equal(chapters[0].time, "0:00");
+	assert.equal(chapters[0].title, "pine v0.97.0");
+	assert.equal(chapters[1].time, "0:03");
+	assert.equal(chapters[1].title, "live updates");
+	assert.equal(chapters[1].prNumber, 542);
+	assert.equal(chapters[2].time, "0:15");
+	assert.equal(chapters[2].title, "default assistant app");
+
+	const text = formatChapterTimestamps(chapters);
+	assert.equal(text, "0:00 pine v0.97.0\n0:03 live updates\n0:15 default assistant app");
+
+	const ffmeta = formatFfmetadataChapters(chapters, { title: "pine v0.97.0" });
+	assert.match(ffmeta, /^;FFMETADATA1\ntitle=pine v0\.97\.0\n/);
+	assert.match(ffmeta, /\[CHAPTER\]\nTIMEBASE=1\/1000\nSTART=0\nEND=3060\ntitle=pine v0\.97\.0/);
+	assert.match(ffmeta, /\[CHAPTER\]\nTIMEBASE=1\/1000\nSTART=3060\nEND=15920\ntitle=live updates/);
+
+	const liExpanded = expandChaptersPlaceholder("pine v0.97.0 is out\n\n{{CHAPTERS}}\n\nfull notes", text);
+	assert.equal(liExpanded, `pine v0.97.0 is out\n\n${text}\n\nfull notes`);
+
+	// Over X 280-char budget -> strips {{CHAPTERS}} cleanly instead of failing
+	const longPrefix = "a".repeat(250);
+	const xStripped = expandChaptersPlaceholder(`${longPrefix}\n\n{{CHAPTERS}}`, text, {
+		maxChars: 280,
+		lengthFn: xWeightedLength,
+	});
+	assert.equal(xStripped, longPrefix);
 });
 
 function makeSyntheticClip(outPath, { width, height, durationSec = 1.5, color = "0x232633" }) {
@@ -157,6 +210,16 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 		assert.ok(fs.existsSync(path.join(cards16x9, "00-intro.png")));
 		assert.ok(fs.existsSync(path.join(cards16x9, "card-01.png")));
 		assert.ok(fs.existsSync(path.join(cards16x9, "99-outro.png")));
+		assert.equal(r1.chapters.length, 2);
+		assert.equal(r1.chapters[0].time, "0:00");
+		assert.equal(r1.chapters[1].title, "live updates");
+		assert.match(r1.chaptersText, /^0:00 pine v0\.97\.0\n0:\d{2} live updates$/);
+		const probedChapters = JSON.parse(
+			execFileSync("ffprobe", ["-v", "error", "-show_chapters", "-of", "json", out16x9], { encoding: "utf8" }),
+		).chapters;
+		assert.equal(probedChapters.length, 2);
+		assert.equal(probedChapters[0].tags.title, "pine v0.97.0");
+		assert.equal(probedChapters[1].tags.title, "live updates");
 
 		// 1b. Auto theme on mid-light sage studio clip (Y ~ 192 >= 128 -> double inversion resolves to dark!)
 		const outAutoDark = path.join(tmpDir, "out-auto-dark.mp4");
