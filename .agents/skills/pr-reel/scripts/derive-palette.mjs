@@ -33,6 +33,29 @@ export const VALID_SCHEMES = [
 
 export const VALID_BRAND_MODES = ["harmonized", "locked"];
 
+export const VALID_HARMONIES = [
+	"auto",
+	"aligned",
+	"analogous",
+	"expressive",
+	"split-complementary",
+	"complementary",
+	"complementary-full",
+	"triadic",
+];
+
+export const VALID_THEMES = ["auto", "dark", "light"];
+
+/**
+ * Perceptual sRGB luminance threshold (`0..255`) dividing dark vs mid-light studio looks.
+ * Measured across real Pine reels: dark studios (`slate-atelier`, `nocturne-desk`) fall in
+ * `Y ~ 30–95` (`< 128` -> Dark cards), whereas mid-light architectural studios (`v0.90.0+`,
+ * limewash/plaster/mineral walls) fall in `Y ~ 140–205` (`>= 128` -> Light cards).
+ */
+export const THEME_LUMINANCE_THRESHOLD = 128;
+
+const DARK_LOOK_HINT_RE = /\b(nocturne|slate|obsidian|midnight|noir|charcoal|dark|night)\b/i;
+
 /**
  * Exact historical `material-theme-builder` configuration from `pmndre/pine`
  * (`5d55393~1:desktop/src/theme.ts` & `4a63623`):
@@ -58,10 +81,15 @@ export const PINE_MTB_DEFAULTS = {
 };
 
 /**
- * Curated studio seeds (`seed`, `neutral`, `neutralVariant`) per canonical release palette
- * family (aligned with `check-variety.mjs`). `tonalSpot` keeps neutral surfaces restrained
- * (`C=6`) and muted/outline text softly tinted (`C=8`) while yielding a cohesive primary
- * (`C=36`). `cool-concrete` uses `neutral` to stay quasi-achromatic.
+ * Curated studio seeds (`seed`, `neutral`, `neutralVariant`, `backdropLuminance`) per canonical
+ * release palette family (aligned with `check-variety.mjs`).
+ *
+ * Invariant: `neutral` MUST stay within the same hue family as `seed` (<= 12° HCT delta) —
+ * never pair a contrasting desk material (e.g. warm travertine or sandstone) as `neutral`
+ * against a cool wall `seed`, or `material-theme-builder` will tint Dark/Light surfaces into a
+ * muddy clashing ground. `tonalSpot` keeps neutral surfaces restrained (`C=6`) and muted/outline
+ * text softly tinted (`C=8`) while yielding a cohesive primary (`C=36`). `cool-concrete` uses
+ * `neutral` to stay quasi-achromatic.
  */
 export const PALETTE_PRESETS = {
 	"warm-ochre": {
@@ -69,6 +97,7 @@ export const PALETTE_PRESETS = {
 		neutral: "#8c7254",
 		neutralVariant: "#7e7266",
 		scheme: "tonalSpot",
+		backdropLuminance: 175,
 		description: "Warm ochre limewash plaster & honed maple",
 	},
 	"nordic-blue": {
@@ -76,20 +105,23 @@ export const PALETTE_PRESETS = {
 		neutral: "#4c5d70",
 		neutralVariant: "#6c798c",
 		scheme: "tonalSpot",
+		backdropLuminance: 170,
 		description: "Nordic fjord mineral plaster & basalt slate",
 	},
 	"sage-mineral": {
 		seed: "#638273",
-		neutral: "#8a867e",
+		neutral: "#6d7c74",
 		neutralVariant: "#6c7a74",
 		scheme: "tonalSpot",
-		description: "Sage mineral limewash & honed travertine",
+		backdropLuminance: 178,
+		description: "Sage mineral limewash & honed stone",
 	},
 	"dusty-rose": {
 		seed: "#9e6e79",
 		neutral: "#8e797c",
 		neutralVariant: "#806e74",
 		scheme: "tonalSpot",
+		backdropLuminance: 172,
 		description: "Dusty rose clay plaster & powdered stone",
 	},
 	"teal-ceramic": {
@@ -97,6 +129,7 @@ export const PALETTE_PRESETS = {
 		neutral: "#6f807f",
 		neutralVariant: "#647a7c",
 		scheme: "tonalSpot",
+		backdropLuminance: 172,
 		description: "Celadon ceramic limewash & limestone",
 	},
 	"lavender-stone": {
@@ -104,20 +137,23 @@ export const PALETTE_PRESETS = {
 		neutral: "#89829c",
 		neutralVariant: "#76718a",
 		scheme: "tonalSpot",
+		backdropLuminance: 174,
 		description: "Amethyst mineral limewash & alabaster",
 	},
 	"olive-brass": {
 		seed: "#6d7650",
-		neutral: "#8e8568",
+		neutral: "#787d68",
 		neutralVariant: "#7a7864",
 		scheme: "tonalSpot",
-		description: "Olive limewash plaster & brass-toned sandstone",
+		backdropLuminance: 172,
+		description: "Olive limewash plaster & mineral stone",
 	},
 	"cool-concrete": {
 		seed: "#6b747e",
 		neutral: "#8a9096",
 		neutralVariant: "#767c85",
 		scheme: "neutral",
+		backdropLuminance: 176,
 		description: "Architectural cool concrete & pewter",
 	},
 };
@@ -130,12 +166,14 @@ export const LOOK_PRESETS = {
 		neutralVariant: "#6e7891",
 		tertiary: "#c88a4b",
 		scheme: "tonalSpot",
+		backdropLuminance: 42,
 		description: "Midnight plaster & warm 3000K amber rim",
 	},
 	understated: {
 		palette: "pmndre",
 		seed: null,
 		scheme: null,
+		backdropLuminance: 29,
 		description: "Official canonical pmndre baseline",
 	},
 };
@@ -224,6 +262,186 @@ function hexToRgba(hex, alpha) {
 function hueDistanceDeg(a, b) {
 	const diff = Math.abs(a - b) % 360;
 	return diff > 180 ? 360 - diff : diff;
+}
+
+/**
+ * Rotates a `#rrggbb` color's hue by `deltaDeg` in perceptually uniform Google MCU HCT space
+ * (preserving perceived chroma & tone; falls back to HSL rotation if MCU is unavailable).
+ */
+export async function rotateHueHct(hex, deltaDeg) {
+	const norm = normalizeHex(hex);
+	if (!norm || !deltaDeg) return norm;
+	const mcu = await loadMcuModule();
+	if (mcu?.Hct && mcu?.argbFromHex && mcu?.hexFromArgb) {
+		const hct = mcu.Hct.fromInt(mcu.argbFromHex(norm));
+		const nextHue = (((hct.hue + deltaDeg) % 360) + 360) % 360;
+		const rotated = mcu.Hct.from(nextHue, hct.chroma, hct.tone);
+		return mcu.hexFromArgb(rotated.toInt()).toLowerCase();
+	}
+	// Pure-JS HSL fallback
+	const [r, g, b] = hexToRgb(norm).map((v) => v / 255);
+	const max = Math.max(r, g, b);
+	const min = Math.min(r, g, b);
+	const l = (max + min) / 2;
+	const d = max - min;
+	if (d === 0) return norm;
+	const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+	let h = 0;
+	if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+	else if (max === g) h = ((b - r) / d + 2) * 60;
+	else h = ((r - g) / d + 4) * 60;
+	h = (((h + deltaDeg) % 360) + 360) % 360;
+	const hue2rgb = (p, q, t) => {
+		let tt = t;
+		if (tt < 0) tt += 1;
+		if (tt > 1) tt -= 1;
+		if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+		if (tt < 1 / 2) return q;
+		if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+		return p;
+	};
+	const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+	const p = 2 * l - q;
+	const hn = h / 360;
+	return rgbToHex(hue2rgb(p, q, hn + 1 / 3) * 255, hue2rgb(p, q, hn) * 255, hue2rgb(p, q, hn - 1 / 3) * 255);
+}
+
+/**
+ * Applies a SOTA perceptual HCT color-harmony mode (`aligned`, `analogous`, `expressive`,
+ * `split-complementary`, `complementary` [60-30-10 accent], `complementary-full`, or `triadic`)
+ * to a resolved studio seed spec before invoking `material-theme-builder`.
+ *
+ * Autonomous SOTA arbitration in `"auto"` mode (based on studio seed HCT chroma `C`):
+ * - `C < 10` (achromatic concrete/limestone, `neutral`, `pmndre-mtb`, or explicit `--scheme`)
+ *   -> `"aligned"`: preserves architectural restraint without inventing artificial colour.
+ * - `10 <= C < 42` (mineral/limewash plaster studios — where ton-sur-ton feels muted/washed-out)
+ *   -> `"expressive"`: keeps the 60% ground anchored to the studio wall while M3 `SchemeExpressive`
+ *   deploys a triadic/detached counterpoint accent (`H+240°`, `C=40`).
+ * - `C >= 42` (already vivid/high-chroma studios — where distant opposites visually vibrate)
+ *   -> `"analogous"`: cohesive `+30°` shift that enriches without clashing.
+ */
+export async function applyHarmonyTransform(spec, { harmony = "auto", explicitScheme = false } = {}) {
+	const req = String(harmony || "auto").trim().toLowerCase();
+	if (!VALID_HARMONIES.includes(req)) {
+		throw new Error(`Unsupported --harmony "${harmony}". Expected one of: ${VALID_HARMONIES.join(", ")}`);
+	}
+	if (!spec.seed || spec.source === "baseline") {
+		return { ...spec, harmonyMode: req, harmony: "aligned", studioSeed: spec.seed || null };
+	}
+
+	let resolved = req;
+	if (req === "auto") {
+		if (explicitScheme || spec.palette === "pmndre-mtb" || spec.scheme === "neutral") {
+			resolved = "aligned";
+		} else {
+			const mcu = await loadMcuModule();
+			let seedChroma = 25;
+			if (mcu?.Hct && mcu?.argbFromHex) {
+				seedChroma = mcu.Hct.fromInt(mcu.argbFromHex(spec.seed)).chroma;
+			}
+			if (seedChroma < 10) resolved = "aligned";
+			else if (seedChroma >= 42) resolved = "analogous";
+			else resolved = "expressive";
+		}
+	}
+
+	const studioSeed = spec.seed;
+	const studioNeutral = spec.neutral || studioSeed;
+
+	if (resolved === "aligned") {
+		return { ...spec, harmonyMode: req, harmony: "aligned", studioSeed };
+	}
+	if (resolved === "expressive") {
+		return {
+			...spec,
+			harmonyMode: req,
+			harmony: "expressive",
+			studioSeed,
+			neutral: studioNeutral,
+			scheme: explicitScheme ? spec.scheme : "expressive",
+		};
+	}
+	if (resolved === "analogous") {
+		return {
+			...spec,
+			harmonyMode: req,
+			harmony: "analogous",
+			studioSeed,
+			seed: await rotateHueHct(studioSeed, 30),
+			neutral: studioNeutral,
+			neutralVariant: spec.neutralVariant || (await rotateHueHct(studioSeed, -30)),
+			tertiary: spec.tertiary || (await rotateHueHct(studioSeed, -30)),
+		};
+	}
+	if (resolved === "split-complementary") {
+		return {
+			...spec,
+			harmonyMode: req,
+			harmony: "split-complementary",
+			studioSeed,
+			seed: await rotateHueHct(studioSeed, 150),
+			neutral: studioNeutral,
+			tertiary: spec.tertiary || (await rotateHueHct(studioSeed, 210)),
+		};
+	}
+	if (resolved === "complementary") {
+		// 60-30-10 rule: keep the 60% ground anchored to the studio wall, rotate the 10% accent +180°
+		return {
+			...spec,
+			harmonyMode: req,
+			harmony: "complementary",
+			studioSeed,
+			seed: await rotateHueHct(studioSeed, 180),
+			neutral: studioNeutral,
+		};
+	}
+	if (resolved === "complementary-full") {
+		return {
+			...spec,
+			harmonyMode: req,
+			harmony: "complementary-full",
+			studioSeed,
+			seed: await rotateHueHct(studioSeed, 180),
+			neutral: await rotateHueHct(studioNeutral, 180),
+			neutralVariant: spec.neutralVariant ? await rotateHueHct(spec.neutralVariant, 180) : null,
+		};
+	}
+	// triadic (0° / +120° / +240°)
+	return {
+		...spec,
+		harmonyMode: req,
+		harmony: "triadic",
+		studioSeed,
+		seed: await rotateHueHct(studioSeed, 120),
+		neutral: studioNeutral,
+		tertiary: spec.tertiary || (await rotateHueHct(studioSeed, 240)),
+	};
+}
+
+/** Perceptual sRGB luminance `Y` in `[0, 255]` for a `#rrggbb` color. */
+export function srgbLuminance(hex) {
+	if (!hex) return null;
+	const [r, g, b] = hexToRgb(hex);
+	return Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
+}
+
+/**
+ * Recommends `"light"` or `"dark"` card polarity for maximum visual harmony with the chosen
+ * studio look's backdrop luminance (`Y >= 128` -> `"light"`, `Y < 128` -> `"dark"`).
+ */
+export function resolveRecommendedTheme({ backdropLuminance = null, look = null, seed = null, neutral = null } = {}) {
+	if (typeof backdropLuminance === "number" && Number.isFinite(backdropLuminance)) {
+		return backdropLuminance >= THEME_LUMINANCE_THRESHOLD ? "light" : "dark";
+	}
+	if (look && DARK_LOOK_HINT_RE.test(String(look))) {
+		return "dark";
+	}
+	const refHex = neutral || seed;
+	if (refHex) {
+		const lum = srgbLuminance(refHex);
+		if (lum !== null) return lum >= THEME_LUMINANCE_THRESHOLD ? "light" : "dark";
+	}
+	return "dark";
 }
 
 /** WCAG 2.1 contrast ratio between two `#rrggbb` colors. */
@@ -422,13 +640,39 @@ function fallbackHueBinSeed(rgbPixels) {
  *    - `neutralVariant`: distinct secondary seed (`>= 25°` hue gap, `chroma >= 8`) or
  *      `Blend.harmonize(#767c9d, seed)` preserving `4a63623` muted-text chromatic separation.
  */
-export async function extractSeedsFromMedia(mediaPaths, { borderFrac = 0.12, maxPerClip = 5000 } = {}) {
+function computePeripheralBackdropLuminance(frames, { borderFrac = 0.12, maxLuma = 245 } = {}) {
+	const lumas = [];
+	const allLumas = [];
+	for (const frame of frames) {
+		const { raw, w, h } = frame;
+		const marginX = Math.max(2, Math.floor(w * borderFrac));
+		const marginY = Math.max(2, Math.floor(h * borderFrac));
+		for (let y = 0; y < h; y++) {
+			const inBorderY = y < marginY || y >= h - marginY;
+			for (let x = 0; x < w; x++) {
+				const inBorderX = x < marginX || x >= w - marginX;
+				if (!inBorderX && !inBorderY) continue;
+				const off = (y * w + x) * 3;
+				const yLuma = 0.2126 * raw[off] + 0.7152 * raw[off + 1] + 0.0722 * raw[off + 2];
+				allLumas.push(yLuma);
+				if (yLuma <= maxLuma) lumas.push(yLuma);
+			}
+		}
+	}
+	const sample = lumas.length > 0 ? lumas : allLumas;
+	if (sample.length === 0) return null;
+	sample.sort((a, b) => a - b);
+	// Q75 of peripheral border isolates the studio backdrop wall even when a macro-framed dark
+	// device bezel occupies up to ~60% of the outer border ring.
+	const q75 = sample[Math.min(sample.length - 1, Math.floor(sample.length * 0.75))];
+	return Math.round(q75);
+}
+
+function decodeSampleFrames(mediaPaths) {
 	const paths = (Array.isArray(mediaPaths) ? mediaPaths : [mediaPaths]).filter(
 		(p) => typeof p === "string" && p.length > 0 && fs.existsSync(p),
 	);
-	if (paths.length === 0) return null;
-
-	const pooledRgb = [];
+	const allFrames = [];
 	for (const mediaPath of paths) {
 		const isImage = /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(mediaPath);
 		const frames = [];
@@ -447,8 +691,30 @@ export async function extractSeedsFromMedia(mediaPaths, { borderFrac = 0.12, max
 				if (f0) frames.push(f0);
 			}
 		}
-		if (frames.length === 0) continue;
+		if (frames.length > 0) allFrames.push({ mediaPath, frames });
+	}
+	return allFrames;
+}
 
+/**
+ * Measures the studio backdrop luminance (`Y` in `0..255`) from one or more images/video clips
+ * using the 75th percentile of the outer 12% peripheral border (excluding specular glare > 245).
+ */
+export function measureBackdropLuminance(mediaPaths, { borderFrac = 0.12 } = {}) {
+	const decoded = decodeSampleFrames(mediaPaths);
+	const flat = decoded.flatMap((d) => d.frames);
+	if (flat.length === 0) return null;
+	return computePeripheralBackdropLuminance(flat, { borderFrac });
+}
+
+export async function extractSeedsFromMedia(mediaPaths, { borderFrac = 0.12, maxPerClip = 5000 } = {}) {
+	const decoded = decodeSampleFrames(mediaPaths);
+	if (decoded.length === 0) return null;
+
+	const pooledRgb = [];
+	const flatFrames = [];
+	for (const { frames } of decoded) {
+		for (const f of frames) flatFrames.push(f);
 		// Primary studio backdrop gate (Y in [110, 235]); relax for dark-plaster studios if sparse
 		let clipPixels = collectPeripheralPixels(frames, { borderFrac, minLuma: 110, maxLuma: 235, maxPerClip });
 		if (clipPixels.length < 120) {
@@ -457,11 +723,13 @@ export async function extractSeedsFromMedia(mediaPaths, { borderFrac = 0.12, max
 		for (const px of clipPixels) pooledRgb.push(px);
 	}
 
+	const backdropLuminance = computePeripheralBackdropLuminance(flatFrames, { borderFrac });
 	if (pooledRgb.length === 0) return null;
 
 	const mcu = await loadMcuModule();
 	if (!mcu) {
-		return fallbackHueBinSeed(pooledRgb);
+		const fb = fallbackHueBinSeed(pooledRgb);
+		return fb ? { ...fb, backdropLuminance } : null;
 	}
 
 	const { QuantizerCelebi, Score, Hct, Blend, argbFromRgb, hexFromArgb } = mcu;
@@ -473,7 +741,8 @@ export async function extractSeedsFromMedia(mediaPaths, { borderFrac = 0.12, max
 
 	const quantized = QuantizerCelebi.quantize(argbPixels, 128);
 	if (!quantized || quantized.size === 0) {
-		return fallbackHueBinSeed(pooledRgb);
+		const fb = fallbackHueBinSeed(pooledRgb);
+		return fb ? { ...fb, backdropLuminance } : null;
 	}
 
 	// Sentinel guards against MCU 0.3.0's default Google Blue (#4285f4) fallback when pale
@@ -509,12 +778,17 @@ export async function extractSeedsFromMedia(mediaPaths, { borderFrac = 0.12, max
 	const PINE_NV_ARGB = 0xff767c9d;
 	const seedArgb = isAchromatic ? Blend.harmonize(PINE_MINT_ARGB, primaryArgb) : primaryArgb;
 
-	// Neutral surface anchor: highest-population quantized cluster in architectural studio tone [45, 92]
+	const seedHct = Hct.fromInt(seedArgb);
+
+	// Neutral surface anchor: highest-population quantized cluster in architectural studio tone
+	// [45, 92] that stays harmonious with `seed` (hue delta <= 25° or low-chroma C < 10) so a
+	// contrasting warm desk surface never turns cool studio surfaces muddy.
 	let neutralArgb = primaryArgb;
 	let neutralPop = -1;
 	for (const [argb, pop] of quantized.entries()) {
 		const hct = Hct.fromInt(argb);
-		if (hct.tone >= 45 && hct.tone <= 92 && pop > neutralPop) {
+		const isHarmonious = hct.chroma < 10 || hueDistanceDeg(hct.hue, seedHct.hue) <= 25;
+		if (hct.tone >= 45 && hct.tone <= 92 && isHarmonious && pop > neutralPop) {
 			neutralPop = pop;
 			neutralArgb = argb;
 		}
@@ -537,6 +811,7 @@ export async function extractSeedsFromMedia(mediaPaths, { borderFrac = 0.12, max
 		neutral: hexFromArgb(neutralArgb).toLowerCase(),
 		neutralVariant: hexFromArgb(neutralVariantArgb).toLowerCase(),
 		scheme: isAchromatic ? "neutral" : "tonalSpot",
+		backdropLuminance,
 		ranked: rankedArgb.map((c) => hexFromArgb(c).toLowerCase()),
 		method: "mcu-celebi-score",
 	};
@@ -587,17 +862,33 @@ export async function inferSeedSpec({
 		throw new Error(`Invalid --contrast "${contrast}" (expected number in [-1, 1])`);
 	}
 
-	const finalize = (spec) => ({
-		...spec,
-		secondary: normalizeHex(secondary) ?? spec.secondary ?? null,
-		neutral: normalizeHex(neutral) ?? spec.neutral ?? null,
-		neutralVariant: normalizeHex(neutralVariant) ?? spec.neutralVariant ?? null,
-		tertiary: normalizeHex(tertiary) ?? spec.tertiary ?? null,
-		scheme: scheme ?? spec.scheme ?? PINE_MTB_DEFAULTS.scheme,
-		contrast: resolvedContrast,
-		colorMatch: Boolean(colorMatch),
-		brandMode,
-	});
+	const finalize = (spec) => {
+		const resolvedNeutral = normalizeHex(neutral) ?? spec.neutral ?? null;
+		const resolvedNeutralVariant = normalizeHex(neutralVariant) ?? spec.neutralVariant ?? null;
+		const resolvedBackdropLuminance =
+			typeof spec.backdropLuminance === "number" && Number.isFinite(spec.backdropLuminance)
+				? spec.backdropLuminance
+				: null;
+		const recommendedTheme = resolveRecommendedTheme({
+			backdropLuminance: resolvedBackdropLuminance,
+			look: spec.look || look || null,
+			seed: spec.seed,
+			neutral: resolvedNeutral,
+		});
+		return {
+			...spec,
+			secondary: normalizeHex(secondary) ?? spec.secondary ?? null,
+			neutral: resolvedNeutral,
+			neutralVariant: resolvedNeutralVariant,
+			tertiary: normalizeHex(tertiary) ?? spec.tertiary ?? null,
+			scheme: scheme ?? spec.scheme ?? PINE_MTB_DEFAULTS.scheme,
+			contrast: resolvedContrast,
+			colorMatch: Boolean(colorMatch),
+			brandMode,
+			backdropLuminance: resolvedBackdropLuminance,
+			recommendedTheme,
+		};
+	};
 
 	// 1. Explicit --seed
 	if (seed) {
@@ -613,7 +904,14 @@ export async function inferSeedSpec({
 	// 2. Explicit --palette
 	const palKey = palette ? String(palette).trim().toLowerCase() : "auto";
 	if (palKey === "pmndre" || palKey === "default" || palKey === "none") {
-		return finalize({ source: "baseline", palette: "pmndre", look: look || null, seed: null, scheme: null });
+		return finalize({
+			source: "baseline",
+			palette: "pmndre",
+			look: look || null,
+			seed: null,
+			scheme: null,
+			backdropLuminance: 29,
+		});
 	}
 	if (palKey === "pmndre-mtb") {
 		// Exact historical pmndre/pine MTB configuration (`4a63623` / `5d55393~1`)
@@ -625,6 +923,7 @@ export async function inferSeedSpec({
 			neutral: PINE_MTB_DEFAULTS.neutral,
 			neutralVariant: PINE_MTB_DEFAULTS.neutralVariant,
 			scheme: PINE_MTB_DEFAULTS.scheme,
+			backdropLuminance: 29,
 		});
 	}
 	if (palKey !== "auto") {
@@ -638,6 +937,7 @@ export async function inferSeedSpec({
 				neutral: p.neutral || null,
 				neutralVariant: p.neutralVariant || null,
 				scheme: p.scheme,
+				backdropLuminance: p.backdropLuminance ?? null,
 			});
 		}
 		if (LOOK_PRESETS[palKey]) {
@@ -651,6 +951,7 @@ export async function inferSeedSpec({
 				neutralVariant: l.neutralVariant || null,
 				tertiary: l.tertiary || null,
 				scheme: l.scheme,
+				backdropLuminance: l.backdropLuminance ?? null,
 			});
 		}
 		throw new Error(
@@ -672,6 +973,7 @@ export async function inferSeedSpec({
 				neutralVariant: l.neutralVariant || null,
 				tertiary: l.tertiary || null,
 				scheme: l.scheme,
+				backdropLuminance: l.backdropLuminance ?? null,
 			});
 		}
 		const inferred = inferPalette({ look: lookKey });
@@ -685,6 +987,7 @@ export async function inferSeedSpec({
 				neutral: p.neutral || null,
 				neutralVariant: p.neutralVariant || null,
 				scheme: p.scheme,
+				backdropLuminance: DARK_LOOK_HINT_RE.test(lookKey) ? 42 : (p.backdropLuminance ?? null),
 			});
 		}
 	}
@@ -705,6 +1008,7 @@ export async function inferSeedSpec({
 				neutral: sampled.neutral,
 				neutralVariant: sampled.neutralVariant,
 				scheme: sampled.scheme,
+				backdropLuminance: sampled.backdropLuminance ?? null,
 				extractionMethod: sampled.method,
 				rankedSeeds: sampled.ranked,
 			});
@@ -729,6 +1033,8 @@ export async function inferSeedSpec({
 						neutral: p.neutral || null,
 						neutralVariant: p.neutralVariant || null,
 						scheme: p.scheme,
+						backdropLuminance:
+							entry.look && DARK_LOOK_HINT_RE.test(entry.look) ? 42 : (p.backdropLuminance ?? null),
 					});
 				}
 				if (entry.look && LOOK_PRESETS[entry.look.toLowerCase()]) {
@@ -742,6 +1048,7 @@ export async function inferSeedSpec({
 						neutralVariant: l.neutralVariant || null,
 						tertiary: l.tertiary || null,
 						scheme: l.scheme,
+						backdropLuminance: l.backdropLuminance ?? null,
 					});
 				}
 			}
@@ -764,6 +1071,7 @@ export async function inferSeedSpec({
 				neutral: sampled.neutral,
 				neutralVariant: sampled.neutralVariant,
 				scheme: sampled.scheme,
+				backdropLuminance: sampled.backdropLuminance ?? null,
 				extractionMethod: sampled.method,
 				rankedSeeds: sampled.ranked,
 			});
@@ -771,7 +1079,14 @@ export async function inferSeedSpec({
 	}
 
 	// 7. Canonical pmndre baseline
-	return finalize({ source: "baseline", palette: "pmndre", look: null, seed: null, scheme: null });
+	return finalize({
+		source: "baseline",
+		palette: "pmndre",
+		look: null,
+		seed: null,
+		scheme: null,
+		backdropLuminance: 29,
+	});
 }
 
 /**
@@ -963,8 +1278,9 @@ export function mapM3ToPineTokens({ light, dark }, { brandMode = "harmonized" } 
 export function formatPineTokensCss(tokens, meta = {}, { fontsPrefix = "./fonts" } = {}) {
 	const header = [
 		`/* Pine Brand Tokens — Declined via abernier/material-theme-builder`,
-		` * Palette: ${meta.palette || "pmndre"} | Seed: ${meta.seed || "baseline"} | Neutral: ${meta.neutral || "-"} | NeutralVariant: ${meta.neutralVariant || "-"}`,
-		` * Scheme: ${meta.scheme || "baseline"} | Contrast: ${meta.contrast ?? PINE_MTB_DEFAULTS.contrast} | ColorMatch: ${Boolean(meta.colorMatch)} | Brand mode: ${meta.brandMode || "harmonized"}`,
+		` * Palette: ${meta.palette || "pmndre"} | Harmony: ${meta.harmony || "aligned"} | StudioSeed: ${meta.studioSeed || meta.seed || "baseline"} | Seed: ${meta.seed || "baseline"}`,
+		` * Neutral: ${meta.neutral || "-"} | NeutralVariant: ${meta.neutralVariant || "-"} | Scheme: ${meta.scheme || "baseline"} | Contrast: ${meta.contrast ?? PINE_MTB_DEFAULTS.contrast} | Brand mode: ${meta.brandMode || "harmonized"}`,
+		` * Recommended polarity: ${meta.recommendedTheme || "dark"} (backdrop luminance Y=${meta.backdropLuminance ?? "-"})`,
 		` * Zero gradients · pmndre tonal architecture (4a63623) · Archivo + JetBrains Mono`,
 		` */`,
 	].join("\n");
@@ -1033,7 +1349,11 @@ ${renderVars(tokens.light)}
  * and returns `{ ...spec, tokens, css }`.
  */
 export async function deriveReleasePalette(opts = {}) {
-	const spec = await inferSeedSpec(opts);
+	const rawSpec = await inferSeedSpec(opts);
+	const spec = await applyHarmonyTransform(rawSpec, {
+		harmony: opts.harmony ?? "auto",
+		explicitScheme: Boolean(opts.scheme),
+	});
 	if (!spec.seed || spec.source === "baseline") {
 		const css = formatPineTokensCss(PMNDRE_BASELINE, spec, { fontsPrefix: opts.fontsPrefix || "./fonts" });
 		return {
@@ -1090,6 +1410,7 @@ async function main() {
 				"  --release <vX.Y.Z>           Release tag to resolve from --history\n" +
 				"  --history <path>             reel-performance.json path (repeatable)\n" +
 				"  --from-media <path>          Image or MP4 path (repeatable; pooled MCU QuantizerCelebi + Score)\n" +
+				"  --harmony <mode>             auto (default: expressive for chromatic studios) | aligned | analogous | expressive | split-complementary | complementary | complementary-full | triadic\n" +
 				"  --scheme <name>              tonalSpot|neutral|fidelity|content|monochrome|vibrant|expressive\n" +
 				"  --contrast <num>             M3 contrast [-1..1] (default 0.25; 0 for desktop-app parity)\n" +
 				"  --color-match                Enable M3 content colorMatch (default off, per pmndre/pine 4a63623)\n" +
@@ -1111,6 +1432,7 @@ async function main() {
 		release: argValue(args, "--release"),
 		historyPaths: argValues(args, "--history"),
 		mediaPaths: argValues(args, "--from-media"),
+		harmony: argValue(args, "--harmony") || "auto",
 		scheme: argValue(args, "--scheme"),
 		contrast: argValue(args, "--contrast") != null ? Number(argValue(args, "--contrast")) : PINE_MTB_DEFAULTS.contrast,
 		colorMatch: args.includes("--color-match"),
@@ -1125,6 +1447,9 @@ async function main() {
 						source: result.source,
 						palette: result.palette,
 						look: result.look,
+						harmonyMode: result.harmonyMode,
+						harmony: result.harmony,
+						studioSeed: result.studioSeed,
 						seed: result.seed,
 						secondary: result.secondary,
 						neutral: result.neutral,
@@ -1134,6 +1459,8 @@ async function main() {
 						contrast: result.contrast,
 						colorMatch: result.colorMatch,
 						brandMode: result.brandMode,
+						backdropLuminance: result.backdropLuminance,
+						recommendedTheme: result.recommendedTheme,
 						extractionMethod: result.extractionMethod || null,
 						rankedSeeds: result.rankedSeeds || null,
 						tokens: result.tokens,

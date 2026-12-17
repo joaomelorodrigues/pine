@@ -6,23 +6,45 @@ import path from "node:path";
 import test from "node:test";
 import { CANONICAL_PALETTES } from "./check-variety.mjs";
 import {
+	applyHarmonyTransform,
 	contrastRatio,
 	deriveReleasePalette,
 	extractPeripheralSeedFromMedia,
 	extractSeedsFromMedia,
 	inferSeedSpec,
+	measureBackdropLuminance,
 	PALETTE_PRESETS,
 	PINE_MTB_DEFAULTS,
 	PMNDRE_BASELINE,
+	resolveRecommendedTheme,
+	rotateHueHct,
+	THEME_LUMINANCE_THRESHOLD,
+	VALID_HARMONIES,
 } from "./derive-palette.mjs";
 
-test("PALETTE_PRESETS covers every canonical palette in check-variety.mjs with neutral + neutralVariant", () => {
+test("PALETTE_PRESETS covers every canonical palette with hue-aligned neutral (<= 12 deg) and backdropLuminance", async () => {
 	for (const pal of CANONICAL_PALETTES) {
 		assert.ok(PALETTE_PRESETS[pal], `missing preset for ${pal}`);
 		assert.match(PALETTE_PRESETS[pal].seed, /^#[0-9a-f]{6}$/);
 		assert.match(PALETTE_PRESETS[pal].neutral, /^#[0-9a-f]{6}$/);
 		assert.match(PALETTE_PRESETS[pal].neutralVariant, /^#[0-9a-f]{6}$/);
+		assert.ok(
+			typeof PALETTE_PRESETS[pal].backdropLuminance === "number" &&
+				PALETTE_PRESETS[pal].backdropLuminance >= THEME_LUMINANCE_THRESHOLD,
+			`${pal} should declare mid-light studio backdropLuminance >= ${THEME_LUMINANCE_THRESHOLD}`,
+		);
 	}
+	// Verify sage-mineral and olive-brass neutrals no longer clash into muddy brown (#1f1c14)
+	const sage = await deriveReleasePalette({ palette: "sage-mineral", harmony: "aligned" });
+	assert.notEqual(sage.tokens.dark.bg, "#1f1c14");
+	assert.equal(sage.recommendedTheme, "light");
+	const olive = await deriveReleasePalette({ palette: "olive-brass", harmony: "aligned" });
+	assert.notEqual(olive.tokens.dark.bg, "#1f1c14");
+	assert.equal(olive.recommendedTheme, "light");
+
+	const nocturne = await deriveReleasePalette({ look: "nocturne-desk" });
+	assert.equal(nocturne.recommendedTheme, "dark");
+
 	assert.equal(PINE_MTB_DEFAULTS.source, "#5de4c7");
 	assert.equal(PINE_MTB_DEFAULTS.neutral, "#1b1e28");
 	assert.equal(PINE_MTB_DEFAULTS.neutralVariant, "#767c9d");
@@ -118,9 +140,34 @@ test("extractSeedsFromMedia runs Google MCU QuantizerCelebi + Score across multi
 		assert.equal(sampled.method, "mcu-celebi-score");
 		assert.match(sampled.neutral, /^#[0-9a-f]{6}$/);
 		assert.match(sampled.neutralVariant, /^#[0-9a-f]{6}$/);
+		assert.ok(sampled.backdropLuminance >= THEME_LUMINANCE_THRESHOLD, `expected light backdrop Y >= 128, got ${sampled.backdropLuminance}`);
+		assert.equal(resolveRecommendedTheme({ backdropLuminance: sampled.backdropLuminance }), "light");
+		assert.equal(measureBackdropLuminance(frame1), sampled.backdropLuminance);
 		const r = parseInt(sampled.seed.slice(1, 3), 16);
 		const b = parseInt(sampled.seed.slice(5, 7), 16);
 		assert.ok(r > 150 && r - b > 40, `expected warm ochre border seed, got ${sampled.seed}`);
+
+		// Dark nocturnal studio frame (#242b38 border) resolves to dark polarity
+		const darkFrame = path.join(tmpDir, "nocturne.png");
+		execFileSync(
+			"ffmpeg",
+			[
+				"-y",
+				"-loglevel",
+				"error",
+				"-f",
+				"lavfi",
+				"-i",
+				"color=c=0x242b38:s=320x180:d=0.1",
+				"-frames:v",
+				"1",
+				darkFrame,
+			],
+			{ stdio: ["ignore", "pipe", "pipe"] },
+		);
+		const darkLum = measureBackdropLuminance(darkFrame);
+		assert.ok(darkLum < THEME_LUMINANCE_THRESHOLD, `expected dark backdrop Y < 128, got ${darkLum}`);
+		assert.equal(resolveRecommendedTheme({ backdropLuminance: darkLum }), "dark");
 
 		// Backward-compatible single-path alias
 		const single = await extractPeripheralSeedFromMedia(frame1);
@@ -189,4 +236,46 @@ test("deriveReleasePalette via material-theme-builder guarantees WCAG AA/AAA con
 	// Baseline returns canonical pmndre without running MTB
 	const base = await deriveReleasePalette({ palette: "pmndre" });
 	assert.deepEqual(base.tokens, PMNDRE_BASELINE);
+	assert.equal(base.recommendedTheme, "dark");
+	assert.equal(base.harmony, "aligned");
+});
+
+test("SOTA perceptual HCT harmony modes and autonomous chroma arbitration maintain WCAG contrast", async () => {
+	// Auto arbitration across all 3 HCT chroma regimes:
+	// 1. Achromatic studio (cool-concrete / neutral) -> aligned
+	const autoConcrete = await deriveReleasePalette({ palette: "cool-concrete" });
+	assert.equal(autoConcrete.harmony, "aligned");
+
+	// 2. Mineral/plaster studio (10 <= C < 42, sage-mineral) -> expressive (M3 H+240° counterpoint)
+	const autoSage = await deriveReleasePalette({ palette: "sage-mineral" });
+	assert.equal(autoSage.harmony, "expressive");
+	assert.equal(autoSage.scheme, "expressive");
+	assert.equal(autoSage.studioSeed, PALETTE_PRESETS["sage-mineral"].seed);
+
+	// 3. Vivid high-chroma studio (C >= 42) -> analogous (+30° cohesive shift)
+	const autoVivid = await deriveReleasePalette({ seed: "#e63946" });
+	assert.equal(autoVivid.harmony, "analogous");
+	assert.notEqual(autoVivid.seed, "#e63946");
+
+	// Explicit harmony modes all produce valid WCAG AA/AAA palettes
+	for (const h of VALID_HARMONIES.filter((x) => x !== "auto")) {
+		const res = await deriveReleasePalette({ palette: "sage-mineral", harmony: h });
+		assert.equal(res.harmony, h);
+		for (const mode of ["dark", "light"]) {
+			const t = res.tokens[mode];
+			assert.ok(contrastRatio(t.text, t.bg) >= 10, `${h}/${mode} text CR < 10`);
+			assert.ok(contrastRatio(t.brand, t.bg) >= 4.5, `${h}/${mode} brand CR < 4.5`);
+		}
+	}
+
+	// 60-30-10 rule: complementary rotates accent +180° while keeping studio neutral; complementary-full rotates both
+	const comp = await deriveReleasePalette({ palette: "sage-mineral", harmony: "complementary" });
+	const compFull = await deriveReleasePalette({ palette: "sage-mineral", harmony: "complementary-full" });
+	const aligned = await deriveReleasePalette({ palette: "sage-mineral", harmony: "aligned" });
+	assert.equal(comp.neutral, aligned.neutral);
+	assert.notEqual(compFull.neutral, aligned.neutral);
+	assert.equal(comp.seed, await rotateHueHct(PALETTE_PRESETS["sage-mineral"].seed, 180));
+
+	// Invalid harmony throws cleanly
+	await assert.rejects(() => applyHarmonyTransform({ seed: "#638273" }, { harmony: "rainbow-unicorn" }), /Unsupported --harmony/);
 });

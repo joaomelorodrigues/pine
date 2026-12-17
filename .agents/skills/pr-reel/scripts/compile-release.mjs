@@ -20,7 +20,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { deriveReleasePalette } from "./derive-palette.mjs";
+import {
+	deriveReleasePalette,
+	measureBackdropLuminance,
+	resolveRecommendedTheme,
+	VALID_THEMES,
+} from "./derive-palette.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -416,7 +421,7 @@ export async function compileReleaseVideo({
 	summary = "",
 	date = defaultDateLabel(),
 	surfaces = "mobile · tablet · desktop",
-	theme = "dark",
+	theme = "auto",
 	format = "auto",
 	fps = 60,
 	transition = "fade",
@@ -427,6 +432,7 @@ export async function compileReleaseVideo({
 	outroSec = 2.4,
 	titles = true,
 	palette = "auto",
+	harmony = "auto",
 	seed = null,
 	secondary = null,
 	neutral = null,
@@ -446,14 +452,10 @@ export async function compileReleaseVideo({
 	if (!Array.isArray(clips) || clips.length === 0) {
 		throw new Error("compileReleaseVideo: at least one clip is required");
 	}
-	const resolvedTheme = theme === "light" ? "light" : "dark";
-	const tr = resolveTransition(transition, resolvedTheme);
-	const resolvedTransitionSec =
-		transitionSec !== null && transitionSec !== undefined
-			? Number(transitionSec)
-			: transition !== "fade" && fadeSec === 0.42
-				? tr.defaultSec
-				: Number(fadeSec ?? tr.defaultSec);
+	const themeMode = String(theme || "auto").trim().toLowerCase();
+	if (!VALID_THEMES.includes(themeMode)) {
+		throw new Error(`Unsupported --theme "${theme}". Expected one of: ${VALID_THEMES.join(", ")}`);
+	}
 
 	const normalizedClips = clips.map((c, idx) => {
 		const obj = typeof c === "string" ? { path: c } : c;
@@ -481,6 +483,7 @@ export async function compileReleaseVideo({
 		...(Array.isArray(history) ? history : history ? [history] : []),
 	].filter(Boolean);
 
+	const clipPaths = normalizedClips.map((c) => c.path);
 	const derivedPalette = await deriveReleasePalette({
 		seed,
 		secondary,
@@ -488,16 +491,47 @@ export async function compileReleaseVideo({
 		neutralVariant,
 		tertiary,
 		palette,
+		harmony,
 		look,
 		release: tag || null,
 		historyPaths: resolvedHistoryPaths,
 		mediaPaths: Array.isArray(fromMedia) ? fromMedia : fromMedia ? [fromMedia] : [],
-		fallbackMediaPaths: normalizedClips.map((c) => c.path),
+		fallbackMediaPaths: clipPaths,
 		scheme,
 		contrast,
 		colorMatch,
 		brandMode,
 	});
+
+	// In `auto` polarity mode, choose Dark vs Light from the actual studio backdrop luminance
+	// of the release clips (or the chosen look's calibrated luminance), giving optimal visual
+	// harmony across transitions without brightness flashes.
+	let effectiveBackdropLuminance = derivedPalette.backdropLuminance ?? null;
+	let resolvedTheme = themeMode;
+	if (themeMode === "auto") {
+		if (derivedPalette.source === "baseline") {
+			resolvedTheme = derivedPalette.recommendedTheme || "dark";
+		} else if (derivedPalette.source === "media" || derivedPalette.source === "media-auto") {
+			resolvedTheme = derivedPalette.recommendedTheme || "dark";
+		} else {
+			const measuredLum = measureBackdropLuminance(clipPaths);
+			if (measuredLum !== null) effectiveBackdropLuminance = measuredLum;
+			resolvedTheme = resolveRecommendedTheme({
+				backdropLuminance: effectiveBackdropLuminance,
+				look: derivedPalette.look,
+				seed: derivedPalette.studioSeed || derivedPalette.seed,
+				neutral: derivedPalette.neutral,
+			});
+		}
+	}
+
+	const tr = resolveTransition(transition, resolvedTheme);
+	const resolvedTransitionSec =
+		transitionSec !== null && transitionSec !== undefined
+			? Number(transitionSec)
+			: transition !== "fade" && fadeSec === 0.42
+				? tr.defaultSec
+				: Number(fadeSec ?? tr.defaultSec);
 	const activeTokens = derivedPalette.tokens[resolvedTheme];
 	const padColor = activeTokens?.bg || THEME_BG[resolvedTheme];
 
@@ -649,7 +683,9 @@ export async function compileReleaseVideo({
 			height: finalProbe.height,
 			fps,
 			durationSec: finalProbe.durationSec || totalDurationSec,
+			themeMode,
 			theme: resolvedTheme,
+			backdropLuminance: effectiveBackdropLuminance,
 			format: target.label,
 			transition: tr.name,
 			transitionSec: resolvedTransitionSec,
@@ -657,6 +693,9 @@ export async function compileReleaseVideo({
 				source: derivedPalette.source,
 				name: derivedPalette.palette,
 				look: derivedPalette.look,
+				harmonyMode: derivedPalette.harmonyMode,
+				harmony: derivedPalette.harmony,
+				studioSeed: derivedPalette.studioSeed,
 				seed: derivedPalette.seed,
 				scheme: derivedPalette.scheme,
 				contrast: derivedPalette.contrast,
@@ -703,6 +742,7 @@ function collectPositional(args) {
 		"--card-sec",
 		"--outro-sec",
 		"--palette",
+		"--harmony",
 		"--seed",
 		"--secondary",
 		"--neutral",
@@ -742,7 +782,7 @@ Options:
   --tag <vX.Y.Z>         Release tag shown on intro
   --summary <text>       Short intro kicker (default: "<N> features")
   --date <text>          Intro date label (e.g. "dec 2026")
-  --theme <dark|light>   Card theme polarity (default: dark)
+  --theme <auto|dark|light> Card polarity (default: auto from studio backdrop luminance Y >= 128 -> light)
   --format <preset|WxH>  auto (match first clip), 16:9, 16:9-hd, 16:9-4k, 16:10, 4:3, 21:9, 1:1, 1:1-sd, 4:5, 9:16, 9:16-sd, or WxH
   --fps <n>              Output frame rate (default: 60)
   --transition <preset>  fade (default), dip, pixel, wipe, cover, cut
@@ -752,6 +792,7 @@ Options:
   --outro-sec <sec>      Outro card duration (default: 2.4; 0 to skip)
   --no-titles            Skip all title cards (transitions between clips only)
   --palette <name>       auto (default: infer from history/look/clips), pmndre (canonical), pmndre-mtb, or studio palette slug
+  --harmony <mode>       auto (default: expressive for chromatic studios) | aligned | analogous | expressive | split-complementary | complementary | complementary-full | triadic
   --seed <hex>           Explicit primary seed hex (#rrggbb) for material-theme-builder
   --secondary <hex>      Optional secondary seed hex
   --neutral <hex>        Optional neutral surface seed hex
@@ -806,7 +847,7 @@ async function runCli() {
 		summary: argValue(args, "--summary") ?? manifest.summary ?? "",
 		date: argValue(args, "--date") ?? manifest.date ?? defaultDateLabel(),
 		surfaces: argValue(args, "--surfaces") ?? manifest.surfaces ?? "mobile · tablet · desktop",
-		theme: argValue(args, "--theme") ?? manifest.theme ?? "dark",
+		theme: argValue(args, "--theme") ?? manifest.theme ?? "auto",
 		format: argValue(args, "--format") ?? manifest.format ?? "auto",
 		fps: numOr("--fps", manifest.fps ?? 60),
 		transition: argValue(args, "--transition") ?? manifest.transition ?? "fade",
@@ -816,6 +857,7 @@ async function runCli() {
 		outroSec: numOr("--outro-sec", manifest.outroSec ?? 2.4),
 		titles: !args.includes("--no-titles") && manifest.titles !== false,
 		palette: argValue(args, "--palette") ?? manifest.palette ?? "auto",
+		harmony: argValue(args, "--harmony") ?? manifest.harmony ?? "auto",
 		seed: argValue(args, "--seed") ?? manifest.seed ?? null,
 		secondary: argValue(args, "--secondary") ?? manifest.secondary ?? null,
 		neutral: argValue(args, "--neutral") ?? manifest.neutral ?? null,

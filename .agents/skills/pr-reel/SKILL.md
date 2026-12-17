@@ -123,8 +123,8 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
 
 **Default boundary:** individual PR reels stay **title-free** (product UI from frame 0 for immediate visual hooks on GitHub PRs, `preview.gif`, Pine *What's new*, X thread replies, and clean composability without double cards). Add brand title cards at **release compilation** time via `.agents/skills/pr-reel/scripts/compile-release.mjs` (or pass `--compile-titles` to `scripts/social-post.mjs` / set `"compile": { "titles": true, ... }` in the social plan JSON):
 
-- **Pine brand system (`pmndre/brand`)**: subtractive avant-garde minimalism — zero headers/footers/decorative icons, zero color gradients, 100% intact square-pixel `240/40` Pine wordmark (`3280×800`, zero vertical clipping on static cards) + negative space, 1px Swiss guides & razor hairline rules, `Archivo` variable + `JetBrains Mono` typography, and **Dark & Light** modes (`--theme dark|light`).
-- **Declined release palette via `abernier/material-theme-builder` & Google MCU (`derive-palette.mjs`)**: aligned with `pmndre/pine`'s historical MTB setup (`4a63623` / `5d55393~1`: `scheme: "tonalSpot"`, `colorMatch: false` so `tonalSpot` keeps neutral chroma instead of dividing by 8 under `content`, explicit `neutral` + `neutralVariant`, `blend: false` semantic `customColors` `warn`/`info`/`plan`, `contrast: 0.25` for WCAG AA/AAA across Dark & Light, `--bg = surface-container-low` Dark, `--line = surface-container-high` Dark / `surface-container-highest` Light). Because every release rotates its studio `palette` & `look`, title cards automatically infer the release's `seed` / `neutral` / `neutralVariant` via a deterministic cascade (`--palette auto`):
+- **Pine brand system (`pmndre/brand`)**: subtractive avant-garde minimalism — zero headers/footers/decorative icons, zero color gradients, 100% intact square-pixel `240/40` Pine wordmark (`3280×800`, zero vertical clipping on static cards) + negative space, 1px Swiss guides & razor hairline rules, `Archivo` variable + `JetBrains Mono` typography, and **Dark & Light** modes (`--theme auto|dark|light`, defaulting to `auto` from the chosen studio look's peripheral backdrop luminance `Y >= 128` -> `light`, `< 128` -> `dark`).
+- **Declined release palette & SOTA HCT harmony (`derive-palette.mjs`)**: powered by `abernier/material-theme-builder` & Google MCU (`QuantizerCelebi` + two-pass `Score.score` + `Hct` + `Blend.harmonize`), aligned with `pmndre/pine`'s historical MTB setup (`4a63623` / `5d55393~1`: `colorMatch: false`, studio-aligned `neutral` within `<= 12°` HCT of the wall `seed` + `neutralVariant`, `blend: false` semantic `customColors` `warn`/`info`/`plan`, `contrast: 0.25` for WCAG AA/AAA across Dark & Light, `--bg = surface-container-low` Dark, `--line = surface-container-high` Dark / `surface-container-highest` Light). Supports 7 perceptual HCT color-harmony modes (`--harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic`): in `auto`, `C < 10` achromatic studios stay `aligned`, `10 <= C < 42` mineral/plaster studios use `expressive` (studio-anchored ground + M3 `H+240°` counterpoint accent, avoiding monochrome wash-out), and `C >= 42` saturated studios use `analogous` (`+30°`). Title cards automatically infer the release's `seed` / `neutral` / `neutralVariant` via a deterministic cascade (`--palette auto`):
   1. Explicit `--seed` (`--secondary` / `--neutral` / `--neutral-variant` / `--tertiary`)
   2. Explicit `--palette <slug>` (one of the 8 canonical studio palettes, `pmndre` static baseline, or `pmndre-mtb` historical MTB config)
   3. Explicit `--look <slug>`
@@ -145,9 +145,10 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
 
 | Option (`compile-release.mjs`) | `social-post.mjs` flag | Default | Values / Notes |
 | --- | --- | --- | --- |
-| `--theme` | `--compile-theme` | `dark` | `dark` \| `light` |
+| `--theme` | `--compile-theme` | `auto` | `auto` (backdrop luminance `Y >= 128` -> `light`, `< 128` -> `dark`) \| `dark` \| `light` |
 | `--format` | `--compile-format` | `auto` | `auto`, preset (`16:9`, `9:16`, `1:1`, `4:5`, ...), or `WxH` |
 | `--palette` | `--compile-palette` | `auto` | `auto`, `pmndre` (baseline), `pmndre-mtb`, or canonical studio slug |
+| `--harmony` | `--compile-harmony` | `auto` | `auto` (`expressive` for mineral studios `10<=C<42`, `aligned` for `C<10`, `analogous` for `C>=42`) \| `aligned` \| `analogous` \| `expressive` \| `split-complementary` \| `complementary` \| `complementary-full` \| `triadic` |
 | `--seed` | `--compile-seed` | inferred | `#rrggbb` dominant studio seed (optional `--secondary`, `--neutral`, `--neutral-variant`, `--tertiary`) |
 | `--look` | `--compile-look` | inferred | Studio look slug (e.g. `terracotta-atelier`, `nocturne-desk`) |
 | `--history` | `--compile-history` | — | Path to `reel-performance.json` (used with `--tag` for `auto`) |
@@ -166,9 +167,10 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
 node .agents/skills/pr-reel/scripts/compile-release.mjs \
   --out release-v0.97.0.mp4 \
   --tag v0.97.0 \
-  --theme dark \
+  --theme auto \
   --format auto \
   --palette auto \
+  --harmony auto \
   --history reel-performance.json \
   --transition fade \
   --manifest clips.json

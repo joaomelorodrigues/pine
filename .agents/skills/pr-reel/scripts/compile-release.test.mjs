@@ -117,17 +117,19 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 	try {
 		const clip16x9 = path.join(tmpDir, "clip-16x9.mp4");
 		const clip9x16 = path.join(tmpDir, "clip-9x16.mp4");
+		const clipLightStudio = path.join(tmpDir, "clip-light-studio.mp4");
 		makeSyntheticClip(clip16x9, { width: 1280, height: 720, durationSec: 1.5, color: "0x232633" });
 		makeSyntheticClip(clip9x16, { width: 720, height: 1280, durationSec: 1.5, color: "0x1e212c" });
+		makeSyntheticClip(clipLightStudio, { width: 1280, height: 720, durationSec: 1.5, color: "0xb8c8be" });
 
-		// 1. 16:9 Dark (auto-detected from clip, declined warm-ochre palette + fade)
+		// 1. 16:9 Auto theme on dark studio clip (resolves to dark, warm-ochre expressive + fade)
 		const out16x9 = path.join(tmpDir, "out-16x9-dark.mp4");
 		const cards16x9 = path.join(tmpDir, "cards-16x9");
 		const r1 = await compileReleaseVideo({
 			clips: [{ path: clip16x9, title: "live updates", subtitle: "native ios notifications", prNumber: 542, surface: "mobile · ios 27" }],
 			outputPath: out16x9,
 			tag: "v0.97.0",
-			theme: "dark",
+			theme: "auto",
 			format: "auto",
 			palette: "warm-ochre",
 			transition: "fade",
@@ -139,9 +141,12 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 		});
 		assert.equal(r1.width, 1280);
 		assert.equal(r1.height, 720);
+		assert.equal(r1.themeMode, "auto");
+		assert.equal(r1.theme, "dark");
 		assert.equal(r1.cardCount, 3);
 		assert.equal(r1.transition, "fade");
 		assert.equal(r1.palette.name, "warm-ochre");
+		assert.equal(r1.palette.harmony, "expressive");
 		assert.equal(r1.palette.source, "palette");
 		assert.notEqual(r1.palette.bg, "#1b1e28");
 		assert.ok(fs.existsSync(path.join(cards16x9, "tokens.css")));
@@ -152,6 +157,25 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 		assert.ok(fs.existsSync(path.join(cards16x9, "00-intro.png")));
 		assert.ok(fs.existsSync(path.join(cards16x9, "card-01.png")));
 		assert.ok(fs.existsSync(path.join(cards16x9, "99-outro.png")));
+
+		// 1b. Auto theme on mid-light sage studio clip (Y ~ 192 >= 128 -> auto-resolves to light!)
+		const outAutoLight = path.join(tmpDir, "out-auto-light.mp4");
+		const rAutoLight = await compileReleaseVideo({
+			clips: [{ path: clipLightStudio, title: "default assistant app", prNumber: 552, surface: "mobile · android 17" }],
+			outputPath: outAutoLight,
+			tag: "v0.97.0",
+			theme: "auto",
+			palette: "sage-mineral",
+			harmony: "auto",
+			introSec: 1.0,
+			cardSec: 0,
+			outroSec: 1.0,
+			fadeSec: 0.3,
+		});
+		assert.equal(rAutoLight.themeMode, "auto");
+		assert.equal(rAutoLight.theme, "light");
+		assert.ok(rAutoLight.backdropLuminance >= 128);
+		assert.equal(rAutoLight.palette.harmony, "expressive");
 
 		// 2. 9:16 Light (vertical portrait, sage-mineral + brandMode locked + pixel transition)
 		const out9x16 = path.join(tmpDir, "out-9x16-light.mp4");

@@ -7,7 +7,7 @@
 // Usage:
 //   node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]
 //   node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv] [--exclude login1,login2]
-//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--compile-titles] [--compile-theme dark|light] [--compile-format auto|16:9|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]
+//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-format auto|16:9|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]
 //   node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]
 //   node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]
 //   node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]
@@ -283,9 +283,10 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 	const cacheSig = useTitles
 		? [
 				"titled",
-				compileOpts.theme || "dark",
+				compileOpts.theme || "auto",
 				compileOpts.format || "auto",
 				compileOpts.palette || "auto",
+				compileOpts.harmony || "auto",
 				compileOpts.seed || "",
 				compileOpts.look || "",
 				compileOpts.scheme || "",
@@ -322,7 +323,7 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 				summary: compileOpts.summary || "",
 				date: compileOpts.date,
 				surfaces: compileOpts.surfaces,
-				theme: compileOpts.theme || "dark",
+				theme: compileOpts.theme || "auto",
 				format: compileOpts.format || "auto",
 				fps,
 				transition: compileOpts.transition || "fade",
@@ -332,6 +333,7 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 				cardSec: compileOpts.cardSec ?? 1.7,
 				outroSec: compileOpts.outroSec ?? 2.4,
 				palette: compileOpts.palette || "auto",
+				harmony: compileOpts.harmony || "auto",
 				seed: compileOpts.seed || null,
 				secondary: compileOpts.secondary || null,
 				neutral: compileOpts.neutral || null,
@@ -1288,7 +1290,7 @@ async function main() {
 			"Usage:\n" +
 				"  node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]\n" +
 				"  node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv]\n" +
-				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--compile-titles] [--compile-theme dark|light] [--compile-format auto|16:9|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]\n" +
+				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-format auto|16:9|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]\n" +
 				"  node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]\n" +
 				"  node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]\n" +
 				"  node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]",
@@ -1309,6 +1311,7 @@ async function main() {
 	const compileThemeFlag = argValue(args, "--compile-theme");
 	const compileFormatFlag = argValue(args, "--compile-format");
 	const compilePaletteFlag = argValue(args, "--compile-palette");
+	const compileHarmonyFlag = argValue(args, "--compile-harmony");
 	const compileSeedFlag = argValue(args, "--compile-seed");
 	const compileSecondaryFlag = argValue(args, "--compile-secondary");
 	const compileNeutralFlag = argValue(args, "--compile-neutral");
@@ -1336,9 +1339,10 @@ async function main() {
 					...(plan.compile || {}),
 					titles: true,
 					tag: plan.compile?.tag || tag || "",
-					theme: compileThemeFlag || plan.compile?.theme || "dark",
+					theme: compileThemeFlag || plan.compile?.theme || "auto",
 					format: compileFormatFlag || plan.compile?.format || "auto",
 					palette: compilePaletteFlag || plan.compile?.palette || "auto",
+					harmony: compileHarmonyFlag || plan.compile?.harmony || "auto",
 					seed: compileSeedFlag || plan.compile?.seed || null,
 					secondary: compileSecondaryFlag || plan.compile?.secondary || null,
 					neutral: compileNeutralFlag || plan.compile?.neutral || null,
