@@ -4567,6 +4567,34 @@ export class AgentManager {
 		return typeof name === "string" && name ? name : undefined;
 	}
 
+	/**
+	 * Resolved human-readable title for a conversation, matching `conversationTitle()` in `src/util.ts`
+	 * while never falling back to a raw auto-generated `s<base36>` key or bare `"main"`.
+	 */
+	conversationTitleOf(agentId: string, session: string, seen = new Set<string>()): string | undefined {
+		if (!session || session.endsWith("~u") || session.startsWith("_t")) return undefined;
+		const named = this.nameOf(agentId, session);
+		if (named) return named;
+		const branch = this.branchOf(agentId, session);
+		if (branch?.from && !seen.has(session)) {
+			const suffix = session.startsWith(`${branch.from}-branch`) ? session.slice(`${branch.from}-branch`.length) : undefined;
+			const num = suffix === "" ? "" : suffix && /^-(\d+)$/.test(suffix) ? ` ${suffix.slice(1)}` : undefined;
+			if (num !== undefined) {
+				seen.add(session);
+				const base = this.conversationTitleOf(agentId, branch.from, seen);
+				if (base) return `${base} · branch${num}`;
+			}
+		}
+		const topic = this.tasks.sessionTopicOf(agentId, session);
+		if (topic) return topic;
+		if (AUTO_SESSION.test(session)) {
+			const wtBranch = this.worktreeOf(agentId, session)?.branch?.replace(/^pine\//, "");
+			return wtBranch || undefined;
+		}
+		if (session === "main") return undefined;
+		return session;
+	}
+
 	/** Conversation provenance for an approval request (session, folder, branch, title), resolved from its task or delegation root. */
 	approvalContext(req: { task: number; root?: number; agent: string; of?: string }): { session?: string; folder?: string; branch?: string; title?: string } | undefined {
 		const own = req.task > 0 ? this.tasks.get(req.task) : undefined;
@@ -4577,7 +4605,7 @@ export class AgentManager {
 		const tree = this.worktreeOf(pick.agent, plain);
 		const folder = tree?.repo ?? this.folderOf(pick.agent, plain);
 		const branch = tree?.branch;
-		const title = this.nameOf(pick.agent, plain);
+		const title = this.conversationTitleOf(pick.agent, plain);
 		return {
 			session: plain,
 			...(folder ? { folder } : {}),

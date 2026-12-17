@@ -52,6 +52,28 @@ object PineNotifier {
 	const val EXTRA_ALERT_ID = "pine_alert_id"
 
 	private const val SUMMARY_ID_BASE = 700_000
+	private val AUTO_SESSION_RE = Regex("^s[0-9a-z]{6,10}$")
+
+	private fun displaySessionLabel(sessionTitle: String, session: String, includeMain: Boolean = false): String {
+		val title = sessionTitle.trim()
+		if (title.isNotEmpty() && title != "new conversation" && !AUTO_SESSION_RE.matches(title)) {
+			if (title != "main" || includeMain) return title
+		}
+		val raw = session.trim()
+		if (raw.isEmpty() || AUTO_SESSION_RE.matches(raw)) return ""
+		if (raw == "main" && !includeMain) return ""
+		return raw
+	}
+
+	private fun runDisplayLabel(run: LiveRunEntry, sameAgent: Boolean): String {
+		val sessionLabel = displaySessionLabel(run.sessionTitle, run.session, includeMain = sameAgent)
+		return when {
+			sameAgent && sessionLabel.isNotBlank() -> sessionLabel
+			sameAgent -> run.agent
+			sessionLabel.isNotBlank() -> "${run.agent} · $sessionLabel"
+			else -> run.agent
+		}
+	}
 
 	/** Ensures all 4 notification channels exist (safe to call repeatedly; user customizations are preserved by Android). */
 	fun ensureChannels(context: Context) {
@@ -104,9 +126,12 @@ object PineNotifier {
 		val agentInitials = payload.optString("agentInitials", "").ifBlank { initialsOf(agent) }
 		val accentColor = parseAccentColor(payload.optString("agentColor", ""), agent)
 		val session = payload.optString("session", "main")
+		val sessionTitle = payload.optString("sessionTitle", "")
 		val title = payload.optString("title", "Pine")
 		val subtitle = payload.optString("subtitle", "")
 		val body = payload.optString("body", "")
+		val warning = payload.optString("warning", "")
+		val critical = payload.optBoolean("critical", false)
 		val badge = payload.optInt("badge", 0)
 		val machineId = payload.optString("machineId", "")
 		val approvalId = payload.optString("approvalId", "")
@@ -119,7 +144,51 @@ object PineNotifier {
 			else -> CHANNEL_DONE
 		}
 
-		val notifId = stableId(alertId)
+		val sessionLabel = displaySessionLabel(
+			sessionTitle.ifBlank { if (warning.isBlank() && !subtitle.contains(" · ")) subtitle else "" },
+			session,
+		)
+		val headerTitle = when {
+			category == "test" -> title.ifBlank { "Pine" }
+			sessionLabel.isNotBlank() -> "$agent · $sessionLabel"
+			else -> agent
+		}
+
+		val night = isNightMode(context)
+		val amberColor = if (night) Color.parseColor("#FBBF24") else Color.parseColor("#B45309")
+		val redColor = if (night) Color.parseColor("#F87171") else Color.parseColor("#DC2626")
+		val messageText: CharSequence = when (category) {
+			"approval" -> {
+				val prefix = when {
+					warning.isNotBlank() && critical -> "$warning approval"
+					warning.isNotBlank() -> "Approval · $warning"
+					critical -> "Critical approval"
+					else -> "Approval"
+				}
+				val prefixColor = if (critical) redColor else amberColor
+				SpannableStringBuilder().apply {
+					appendStyled(this, "$prefix: ", StyleSpan(Typeface.BOLD), ForegroundColorSpan(prefixColor))
+					append(body.ifBlank { "Needs your approval." })
+				}
+			}
+			"question" -> {
+				val qHeader = title.substringAfter(" asks · ", "").trim()
+				val prefix = if (qHeader.isNotBlank()) "Question ($qHeader): " else "Question: "
+				SpannableStringBuilder().apply {
+					appendStyled(this, prefix, StyleSpan(Typeface.BOLD), ForegroundColorSpan(amberColor))
+					append(body.ifBlank { "Has a question for you." })
+				}
+			}
+			"error" -> SpannableStringBuilder().apply {
+				appendStyled(this, "Error: ", StyleSpan(Typeface.BOLD), ForegroundColorSpan(redColor))
+				append(body.ifBlank { "Stopped with an error." })
+			}
+			else -> body.ifBlank { title }
+		}
+
+		val isThreadable = category == "done" || category == "error"
+		val notifyTag = if (isThreadable) "conv:$groupId" else alertId
+		val notifId = stableId(notifyTag)
 		val contentIntent = tapPendingIntent(
 			context = context,
 			requestCode = notifId,
@@ -128,25 +197,38 @@ object PineNotifier {
 			session = session,
 			approvalId = approvalId.ifBlank { null },
 			questionId = questionId.takeIf { it >= 0 },
-			alertId = alertId,
+			alertId = notifyTag,
 		)
 
 		val avatarIcon = buildAvatarIcon(context, agentInitials, accentColor)
 		val sender = Person.Builder()
-			.setKey("agent:$agent")
-			.setName(title)
+			.setKey("agent:$groupId")
+			.setName(headerTitle)
 			.setIcon(avatarIcon)
 			.build()
 
-		val messageText = if (subtitle.isNotBlank() && body.isNotBlank()) "$subtitle\n$body" else body.ifBlank { subtitle }
 		val messagingStyle = NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
-			.addMessage(messageText, ts, sender)
-			.also { style ->
-				if (session.isNotBlank() && session != "main") {
-					style.conversationTitle = "$agent · $session"
-					style.isGroupConversation = false
-				}
+			.setGroupConversation(false)
+		if (isThreadable) {
+			val existing = runCatching { nm.activeNotifications }.getOrNull()
+				?.firstOrNull { it.tag == notifyTag && it.id == notifId }
+				?.notification
+			val prevStyle = existing?.let {
+				runCatching { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }.getOrNull()
 			}
+			val prevMessages = prevStyle?.messages
+				?.filter { msg ->
+					val msgText = msg.text?.toString() ?: ""
+					!(msg.timestamp == ts && msgText == messageText.toString())
+				}
+				?.takeLast(5)
+				.orEmpty()
+			for (msg in prevMessages) {
+				val prevText = msg.text ?: continue
+				messagingStyle.addMessage(prevText, msg.timestamp, sender)
+			}
+		}
+		messagingStyle.addMessage(messageText, ts, sender)
 
 		// Safe redacted lock-screen notification (never leaks commands, prompts, or answers before unlock).
 		val publicVersion = NotificationCompat.Builder(context, channelId)
@@ -166,8 +248,8 @@ object PineNotifier {
 		val builder = NotificationCompat.Builder(context, channelId)
 			.setSmallIcon(R.drawable.ic_stat_pine)
 			.setColor(accentColor)
-			.setContentTitle(title)
-			.setContentText(body)
+			.setContentTitle(headerTitle)
+			.setContentText(messageText)
 			.setStyle(messagingStyle)
 			.setCategory(if (category == "approval" || category == "question") NotificationCompat.CATEGORY_MESSAGE else NotificationCompat.CATEGORY_MESSAGE)
 			.setPriority(if (category == "approval" || category == "question") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
@@ -256,7 +338,7 @@ object PineNotifier {
 			builder.addAction(
 				buildQuickReplyAction(
 					context = context,
-					alertId = alertId,
+					alertId = notifyTag,
 					notifId = notifId,
 					machineId = machineId,
 					agent = agent,
@@ -270,7 +352,7 @@ object PineNotifier {
 			builder.addAction(
 				buildQuickReplyAction(
 					context = context,
-					alertId = alertId,
+					alertId = notifyTag,
 					notifId = notifId,
 					machineId = machineId,
 					agent = agent,
@@ -281,7 +363,7 @@ object PineNotifier {
 			)
 		}
 
-		nm.notify(alertId, notifId, builder.build())
+		nm.notify(notifyTag, notifId, builder.build())
 
 		// Post/update group summary for clean Android notification bundling per conversation.
 		val summaryId = SUMMARY_ID_BASE + (abs(groupId.hashCode()) % 100_000)
@@ -294,8 +376,8 @@ object PineNotifier {
 		val summary = NotificationCompat.Builder(context, channelId)
 			.setSmallIcon(R.drawable.ic_stat_pine)
 			.setColor(accentColor)
-			.setContentTitle(agent)
-			.setContentText(body)
+			.setContentTitle(headerTitle)
+			.setContentText(messageText)
 			.setGroup("pine:$groupId")
 			.setGroupSummary(true)
 			.setAutoCancel(true)
@@ -337,6 +419,7 @@ object PineNotifier {
 		val agentInitials: String,
 		val agentColor: String,
 		val session: String,
+		val sessionTitle: String = "",
 		val status: String,
 		val phase: String,
 		val step: Int,
@@ -357,6 +440,7 @@ object PineNotifier {
 					agentInitials = item.optString("agentInitials", "").ifBlank { initialsOf(runAgent) },
 					agentColor = item.optString("agentColor", ""),
 					session = item.optString("session", "main"),
+					sessionTitle = item.optString("sessionTitle", ""),
 					status = item.optString("status", "running"),
 					phase = item.optString("phase", ""),
 					step = item.optInt("step", -1),
@@ -399,6 +483,7 @@ object PineNotifier {
 		val agent = payload.optString("agent", "Pine").ifBlank { "Pine" }
 		val agentInitials = payload.optString("agentInitials", "").ifBlank { initialsOf(agent) }
 		val session = payload.optString("session", "main")
+		val sessionTitle = payload.optString("sessionTitle", "")
 		val machineId = payload.optString("machineId", "")
 		val phase = payload.optString("phase", "")
 		val step = payload.optInt("step", -1)
@@ -420,6 +505,7 @@ object PineNotifier {
 					agentInitials = agentInitials,
 					agentColor = payload.optString("agentColor", ""),
 					session = session,
+					sessionTitle = sessionTitle,
 					status = status,
 					phase = phase,
 					step = step,
@@ -525,20 +611,15 @@ object PineNotifier {
 			return
 		}
 
-		val subText = buildString {
-			if (phase.isNotBlank()) append(phase)
-			else if (session.isNotBlank() && session != "main") append(session)
-			when (status) {
-				"approval" -> {
-					if (isNotEmpty()) append(" · ")
-					append("Needs approval")
-				}
-				"question" -> {
-					if (isNotEmpty()) append(" · ")
-					append("Question")
-				}
-			}
+		val subParts = mutableListOf<String>()
+		if (phase.isNotBlank()) subParts.add(phase.replaceFirstChar { it.uppercase() })
+		val liveSessionLabel = displaySessionLabel(sessionTitle, session)
+		if (liveSessionLabel.isNotBlank()) subParts.add(liveSessionLabel)
+		when (status) {
+			"approval" -> subParts.add("Needs approval")
+			"question" -> subParts.add("Question")
 		}
+		val subText = subParts.joinToString(" · ")
 		val text = formatLiveRunDetail(status, phase, step, total, detail)
 		val shortChip = when {
 			status == "approval" -> "Approve"
@@ -614,10 +695,8 @@ object PineNotifier {
 				alertId = childTag,
 			)
 			val dupAgent = entries.count { it.agent == run.agent } > 1
-			val childTitle = when {
-				run.session.isNotBlank() && (run.session != "main" || (grouped && dupAgent)) -> "${run.agent} · ${run.session}"
-				else -> run.agent
-			}
+			val runSessionLabel = displaySessionLabel(run.sessionTitle, run.session, includeMain = grouped && dupAgent)
+			val childTitle = if (runSessionLabel.isNotBlank()) "${run.agent} · $runSessionLabel" else run.agent
 			val child = NotificationCompat.Builder(context, CHANNEL_LIVE)
 				.setSmallIcon(R.drawable.ic_stat_pine)
 				.setColor(runColor)
@@ -652,20 +731,10 @@ object PineNotifier {
 				}
 			}
 			val summarySub = "$activeCount running"
-			val summaryText = entries.joinToString(", ") { run ->
-				when {
-					sameAgent && run.session.isNotBlank() -> run.session
-					run.session.isNotBlank() && run.session != "main" -> "${run.agent} (${run.session})"
-					else -> run.agent
-				}
-			}
+			val summaryText = entries.joinToString(", ") { run -> runDisplayLabel(run, sameAgent) }
 			val inbox = NotificationCompat.InboxStyle().setSummaryText(summarySub)
 			for (run in entries) {
-				val label = when {
-					sameAgent && run.session.isNotBlank() -> run.session
-					run.session.isNotBlank() && run.session != "main" -> "${run.agent} (${run.session})"
-					else -> run.agent
-				}
+				val label = runDisplayLabel(run, sameAgent)
 				val runDetail = formatLiveRunDetail(run.status, run.phase, run.step, run.total, run.detail)
 				val line = SpannableStringBuilder()
 				appendStyled(line, label, StyleSpan(Typeface.BOLD))
@@ -726,12 +795,7 @@ object PineNotifier {
 			val dotColor = if (run.status == "approval" || run.status == "question") attentionColor else runAccent
 			appendStyled(sb, "● ", ForegroundColorSpan(dotColor))
 
-			val label = when {
-				sameAgent && run.session.isNotBlank() -> run.session
-				sameAgent -> run.agent
-				run.session.isNotBlank() && run.session != "main" -> "${run.agent} (${run.session})"
-				else -> run.agent
-			}
+			val label = runDisplayLabel(run, sameAgent)
 			appendStyled(sb, label, StyleSpan(Typeface.BOLD))
 			sb.append("  ")
 

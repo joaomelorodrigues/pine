@@ -31,6 +31,8 @@ export interface PushAlertPayload {
 	agentInitials?: string;
 	agentColor?: string;
 	session: string;
+	/** Resolved human-readable conversation title (never a raw `s<base36>` key). */
+	sessionTitle?: string;
 	title: string;
 	subtitle?: string;
 	body: string;
@@ -68,6 +70,8 @@ export interface PushLiveRunItem {
 	agentInitials?: string;
 	agentColor?: string;
 	session: string;
+	/** Resolved human-readable conversation title (never a raw `s<base36>` key). */
+	sessionTitle?: string;
 	status: "running" | "approval" | "question";
 	phase?: "goal" | "swarm";
 	step?: number;
@@ -86,6 +90,8 @@ export interface PushLivePayload {
 	agentInitials?: string;
 	agentColor?: string;
 	session: string;
+	/** Resolved human-readable conversation title (never a raw `s<base36>` key). */
+	sessionTitle?: string;
 	status: "running" | "approval" | "question" | "done" | "error";
 	phase?: "goal" | "swarm";
 	step?: number;

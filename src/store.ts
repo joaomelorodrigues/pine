@@ -577,6 +577,16 @@ export class TaskStore {
 		});
 	}
 
+	/** First owner prompt topic for a single session (indexed lookup). */
+	sessionTopicOf(agent: string, session: string): string | undefined {
+		const row = this.db
+			.prepare(
+				"SELECT prompt, meta FROM tasks WHERE agent = ? AND session = ? AND kind = 'prompt' AND depth = 0 AND COALESCE(json_extract(meta, '$.compact'), 0) != 1 ORDER BY id ASC LIMIT 1",
+			)
+			.get(agent, session) as { prompt: string; meta: string | null } | undefined;
+		return row ? sessionTopic(row.prompt, parse(row.meta)) : undefined;
+	}
+
 	/**
 	 * Standalone top-level ephemeral sessions (`_t<id>`, `depth = 0`, no parent) worth showing in a UI:
 	 * currently active (`pending`/`running`), failed, replied with something other than `NO_REPLY`/`SILENT`,

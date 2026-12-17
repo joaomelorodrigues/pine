@@ -42,7 +42,7 @@ import type { Approvals } from "./security.ts";
 import { silent } from "./silent.ts";
 import type { Bus } from "./store.ts";
 import type { PineEvent } from "./types.ts";
-import { errText, type Logger } from "./util.ts";
+import { AUTO_SESSION, errText, type Logger } from "./util.ts";
 
 export const DEFAULT_PUSH_SERVICE = "https://pine-main.drcmda.workers.dev";
 export const MAX_PUSH_DEVICES = 32;
@@ -740,12 +740,20 @@ export class PushService {
 		return pendingApprovals + openQuestions;
 	}
 
+	private sessionTitleOf(agentId: string, session: string, fallback?: string): string | undefined {
+		const raw = fallback || this.agents.conversationTitleOf?.(agentId, session);
+		if (!raw) return undefined;
+		const cleaned = cleanText(raw, 48);
+		if (!cleaned || cleaned === "main" || cleaned === "new conversation" || AUTO_SESSION.test(cleaned)) return undefined;
+		return cleaned;
+	}
+
 	private onApprovalRequested(req: ApprovalNotificationInput & { session?: string; title?: string; of?: string }): void {
 		const notifyAgent = req.of ?? req.agent;
 		if (!this.agentNotifyEnabled(notifyAgent)) return;
 		const session = typeof req.session === "string" && req.session ? req.session : "main";
-		const ctx = req.title || (session !== "main" ? session : undefined);
-		const formatted = formatApprovalNotification(req, ctx);
+		const sessionTitle = this.sessionTitleOf(req.agent, session, req.title);
+		const formatted = formatApprovalNotification(req, sessionTitle);
 		const alertId = `approval:${req.id}`;
 		const payload: PushAlertPayload = {
 			v: 1,
@@ -756,6 +764,7 @@ export class PushService {
 			agent: req.agent,
 			...this.agentVisuals(req.agent),
 			session,
+			...(sessionTitle ? { sessionTitle } : {}),
 			title: formatted.title,
 			...(formatted.options.subtitle ? { subtitle: formatted.options.subtitle } : {}),
 			body: formatted.body,
@@ -788,8 +797,8 @@ export class PushService {
 			options: Array.isArray(p.options) ? (p.options as QuestionNotificationInput["options"]) : undefined,
 			multiSelect: p.multiSelect === true,
 		};
-		const ctx = session !== "main" ? session : undefined;
-		const formatted = formatQuestionNotification(agent, qInput, ctx);
+		const sessionTitle = this.sessionTitleOf(agent, session);
+		const formatted = formatQuestionNotification(agent, qInput, sessionTitle);
 		const choices = questionQuickChoices(qInput);
 		const alertId = `question:${qId}`;
 		const payload: PushAlertPayload = {
@@ -801,6 +810,7 @@ export class PushService {
 			agent,
 			...this.agentVisuals(agent),
 			session,
+			...(sessionTitle ? { sessionTitle } : {}),
 			title: formatted.title,
 			...(formatted.options.subtitle ? { subtitle: formatted.options.subtitle } : {}),
 			body: formatted.body,
@@ -973,8 +983,8 @@ export class PushService {
 		// Smart suppression: silence `done` / `error` pushes while Desktop is focused.
 		if (this.isDesktopFocused()) return;
 
-		const ctx = session !== "main" ? session : undefined;
-		const formatted = formatDoneNotification(agentId, status, rawText, typeof p.error === "string" ? p.error : undefined, ctx);
+		const sessionTitle = this.sessionTitleOf(agentId, session);
+		const formatted = formatDoneNotification(agentId, status, rawText, typeof p.error === "string" ? p.error : undefined, sessionTitle);
 		const taskId = typeof p.task === "number" ? p.task : this.now();
 		const alertId = `done:${agentId}:${session}:${taskId}`;
 		const payload: PushAlertPayload = {
@@ -986,6 +996,7 @@ export class PushService {
 			agent: agentId,
 			...this.agentVisuals(agentId),
 			session,
+			...(sessionTitle ? { sessionTitle } : {}),
 			title: formatted.title,
 			...(formatted.options.subtitle ? { subtitle: formatted.options.subtitle } : {}),
 			body: formatted.body,
@@ -1110,21 +1121,26 @@ export class PushService {
 		const liveKey = this.liveKey();
 		const primaryVisuals = this.agentVisuals(primary.agent);
 
-		const toAndroidItem = (r: ActiveRun): PushLiveRunItem => ({
-			agent: r.agent,
-			...this.agentVisuals(r.agent),
-			session: r.session,
-			status: r.status,
-			...(r.phase ? { phase: r.phase } : {}),
-			...(r.step !== undefined ? { step: r.step } : {}),
-			...(r.total !== undefined ? { total: r.total } : {}),
-			...(r.detail ? { detail: r.detail } : {}),
-			startedAt: r.startedAt,
-		});
+		const toAndroidItem = (r: ActiveRun): PushLiveRunItem => {
+			const sessionTitle = this.sessionTitleOf(r.agent, r.session);
+			return {
+				agent: r.agent,
+				...this.agentVisuals(r.agent),
+				session: r.session,
+				...(sessionTitle ? { sessionTitle } : {}),
+				status: r.status,
+				...(r.phase ? { phase: r.phase } : {}),
+				...(r.step !== undefined ? { step: r.step } : {}),
+				...(r.total !== undefined ? { total: r.total } : {}),
+				...(r.detail ? { detail: r.detail } : {}),
+				startedAt: r.startedAt,
+			};
+		};
 
 		if (dev.platform === "android") {
 			const runs = promoted ? promotedRuns.slice(0, MAX_ANDROID_LIVE_RUNS).map(toAndroidItem) : undefined;
 			const quietItems = quietRuns.length ? quietRuns.slice(0, MAX_ANDROID_QUIET_RUNS).map(toAndroidItem) : undefined;
+			const primaryTitle = this.sessionTitleOf(primary.agent, primary.session);
 			const payload: PushLivePayload = {
 				v: 1,
 				kind: "live",
@@ -1133,6 +1149,7 @@ export class PushService {
 				agent: primary.agent,
 				...primaryVisuals,
 				session: primary.session,
+				...(primaryTitle ? { sessionTitle: primaryTitle } : {}),
 				status: primary.status,
 				...(primary.phase ? { phase: primary.phase } : {}),
 				...(primary.step !== undefined ? { step: primary.step } : {}),

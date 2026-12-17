@@ -11460,8 +11460,9 @@ export class Store extends Model {
 				} else {
 					// Background / closed conversation: stays in Attention instead of hijacking an unrelated tab.
 					if (!this.focused && this.agent(p.of ?? p.agent)?.notify !== false) {
-						const ctx = p.title || (p.session && p.session !== "main" ? p.session : undefined);
-						const n = formatApprovalNotification(p, ctx ? short(oneLine(ctx), 48) : undefined);
+						const rawCtx = p.title || (p.session && p.session !== "main" ? this.titleOf(p.of ?? p.agent, p.session) : undefined);
+						const ctx = rawCtx && rawCtx !== "main" && rawCtx !== "new conversation" ? short(oneLine(rawCtx), 48) : undefined;
+						const n = formatApprovalNotification(p, ctx);
 						void bridge.notify(n.title, n.body, `approval:${p.id}`, { groupId: `approval:${p.id}`, ...n.options });
 					}
 					this.badge();
@@ -11517,8 +11518,9 @@ export class Store extends Model {
 				this.dirty.add(tab);
 			} else {
 				if (!this.focused && this.agent(String(p.agent))?.notify !== false) {
-					const ctx = p.session && p.session !== "main" ? this.titleOf(String(p.agent), String(p.session)) : undefined;
-					const n = formatQuestionNotification(String(p.agent), qText, ctx ? short(oneLine(ctx), 48) : undefined);
+					const rawCtx = p.session && p.session !== "main" ? this.titleOf(String(p.agent), String(p.session)) : undefined;
+					const ctx = rawCtx && rawCtx !== "main" && rawCtx !== "new conversation" ? short(oneLine(rawCtx), 48) : undefined;
+					const n = formatQuestionNotification(String(p.agent), qText, ctx);
 					void bridge.notify(n.title, n.body, `attention:q:${p.agent}:${p.session}:${p.task}`, n.options);
 				}
 				this.badge();
