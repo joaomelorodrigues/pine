@@ -3948,6 +3948,18 @@ export class AgentManager {
 		return { sidebar: next };
 	}
 
+	/** Records an owner tab focus interval and returns the conversation's updated heat score. */
+	recordAttention(agentId: string, session: string, started: number, ended: number): { ok: true; heat: number } {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		const now = Date.now();
+		const end = Math.min(ended, now);
+		const start = Math.max(0, started);
+		if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+			this.tasks.recordAttention(agentId, session, start, end);
+		}
+		return { ok: true, heat: this.tasks.heatOf(agentId, session, now) };
+	}
+
 	/** Everything a UI needs to open a conversation besides its task history, gathered in one round-trip. */
 	async openConversation(agentId: string, session: string) {
 		const agent = this.cfg.agents[agentId];
@@ -3979,9 +3991,10 @@ export class AgentManager {
 	 * An agent's conversations: pinned ones first, then the most recently used. `expires` is when
 	 * one is removed by itself if nothing more is said in it; one without it stays.
 	 */
-	conversations(agentId: string, opts?: { ephemeral?: boolean }): Array<{ session: string; name?: string; topic?: string; tasks: number; last: number; pinned: boolean; zone?: string; archived?: number; open: boolean; working: boolean; outside?: string; expires?: number; folder?: string; repo?: boolean; model?: string; thinking?: string; mode?: Mode; branch?: { from: string; at?: number }; worktree?: { branch: string; base: string; path: string; repo: string } }> {
+	conversations(agentId: string, opts?: { ephemeral?: boolean }): Array<{ session: string; name?: string; topic?: string; tasks: number; last: number; heat: number; pinned: boolean; zone?: string; archived?: number; open: boolean; working: boolean; outside?: string; expires?: number; folder?: string; repo?: boolean; model?: string; thinking?: string; mode?: Mode; branch?: { from: string; at?: number }; worktree?: { branch: string; base: string; path: string; repo: string } }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		const heatBySession = this.tasks.sessionHeat(agentId);
 		const pinned = new Set(this.pinned());
 		const zoneByKey = new Map<string, string>();
 		for (const z of this.zones()) for (const m of z.members) if (!zoneByKey.has(m)) zoneByKey.set(m, z.id);
@@ -4085,7 +4098,7 @@ export class AgentManager {
 			const worktree = untrusted ? undefined : worktreeBrief(worktreesMap.get(baseKey) ?? undefined);
 			const repo = !untrusted && (Boolean(worktree) || isRepo(folder));
 			const branch = untrusted ? undefined : (branchesMap.get(baseKey) ?? undefined);
-			return { session: s.session, tasks: s.tasks, last: s.last, ...(name ? { name } : {}), ...(topic ? { topic } : {}), pinned: isPinned, ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: isOpen, working, outside: outsideFor(s.session), expires, folder, ...(repo ? { repo: true } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(mode ? { mode } : {}), branch, worktree };
+			return { session: s.session, tasks: s.tasks, last: s.last, heat: heatBySession.get(s.session) ?? 0, ...(name ? { name } : {}), ...(topic ? { topic } : {}), pinned: isPinned, ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: isOpen, working, outside: outsideFor(s.session), expires, folder, ...(repo ? { repo: true } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(mode ? { mode } : {}), branch, worktree };
 		});
 		// An untouched "main" conversation with a user-set name, pin, zone, archive, model, reasoning or mode still appears so UIs keep that state across reloads.
 		if (!list.some((s) => s.session === "main")) {
@@ -4101,7 +4114,7 @@ export class AgentManager {
 				const worktree = worktreeBrief(worktreesMap.get("main") ?? undefined);
 				const repo = Boolean(worktree) || isRepo(folder);
 				const expires = archivedAt !== undefined && archiveDays > 0 ? archivedAt + archiveDays * 86_400_000 : undefined;
-				list.push({ session: "main", tasks: 0, last: 0, ...(name ? { name } : {}), pinned: isPinned, ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: open.has("main"), working: workingSessions.has("main"), outside: outsideFor("main"), expires, folder, ...(repo ? { repo: true } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(mode ? { mode } : {}), branch: undefined, worktree });
+				list.push({ session: "main", tasks: 0, last: 0, heat: heatBySession.get("main") ?? 0, ...(name ? { name } : {}), pinned: isPinned, ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: open.has("main"), working: workingSessions.has("main"), outside: outsideFor("main"), expires, folder, ...(repo ? { repo: true } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(mode ? { mode } : {}), branch: undefined, worktree });
 			}
 		}
 		// A branch whose conversation is gone is a conversation like any other.
@@ -4124,6 +4137,7 @@ export class AgentManager {
 					session: s.session,
 					tasks: s.tasks,
 					last: s.last,
+					heat: heatBySession.get(s.session) ?? 0,
 					...(s.topic ? { topic: s.topic } : {}),
 					pinned: isPinned,
 					...(zone ? { zone } : {}),
@@ -5373,6 +5387,7 @@ export class AgentManager {
 		if (bookmarks.length) this.kv.set(`bookmarks:${toAgent}:${to}`, bookmarks);
 		const name = this.nameOf(agentId, from);
 		if (name) this.nameSession(toAgent, to, name);
+		this.tasks.copyAttention(agentId, from, toAgent, to);
 		const pinned = this.pinned().includes(`${agentId}:${from}`);
 		const zoneId = this.zoneOf(agentId, from);
 		const archivedAt = this.archived()[`${agentId}:${from}`];

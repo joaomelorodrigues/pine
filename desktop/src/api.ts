@@ -261,6 +261,8 @@ export interface Conversation {
 	topic?: string;
 	tasks: number;
 	last: number;
+	/** Recency-weighted active time (owner tab focus union engaged agent runs), calibrated by the daemon. */
+	heat?: number;
 	pinned: boolean;
 	open: boolean;
 	expires?: number;
@@ -1316,6 +1318,8 @@ export const api = {
 	saveTabs: (tabs: Array<{ agent: string; session: string }>, active: number, code: boolean) => post<{ ok: boolean }>("/ui/tabs", { tabs, active, code }),
 	sidebar: () => get<{ sidebar: UiSidebar | null }>("/ui/sidebar"),
 	saveSidebar: (sidebar: UiSidebar) => post<{ sidebar: UiSidebar }>("/ui/sidebar", sidebar),
+	recordAttention: (agent: string, session: string, started: number, ended: number) =>
+		post<{ ok: boolean; heat: number }>("/ui/attention", { agent, session, started, ended }),
 	events: (topic?: string, limit = 200) => get<PineEvent[]>(`/events${qs({ topic, limit })}`),
 	emit: (topic: string, payload: unknown) => post<{ id: number }>("/events", { topic, payload }),
 	state: (pattern = "#") => get<Array<{ key: string; value: unknown; ts?: number; source?: string }>>(`/state?key=${e(pattern)}`),

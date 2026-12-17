@@ -19,7 +19,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Workspace tidying | Agent workspace | Released by agent + conversation consensus + main-agent `clean_workspace` + unused for `idleDays` | `cleanup.tidy`, `cleanup.idleDays`, `cleanup.reviewDays` |
 | Pine trash | `~/.pine/trash/<agent>/` (metadata in `data/trash.json`) | Days after trashing (`0`: permanent deletion immediately) | `cleanup.trashDays` |
 | Received source files | `data/sources/<name>/` | Days kept (even if source is stopped; source's own `keepDays` takes precedence; deleting source removes files at once) | `cleanup.receivedDays` |
-| Event log, tool media, reset copies, one-off tasks, answered questions | `data/pine.db`, `data/media/` | Older than event retention window | `cleanup.eventDays` |
+| Event log, tool media, reset copies, one-off tasks, answered questions, tab attention spans | `data/pine.db`, `data/media/` | Older than event retention window | `cleanup.eventDays` |
 | Daemon log | `data/pine.log` | Drops older half when size exceeds cap | `cleanup.logMb` |
 | Abandoned worktrees | `.pine/worktrees/` | Removed once merged and clean; unmerged folded after threshold | `cleanup.worktreeDays` |
 | Undo snapshots | `data/snapshots/` | Removed when no conversation message references them | Fixed |

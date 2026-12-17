@@ -918,6 +918,16 @@ export class HttpServer {
 			if (url.pathname === "/ui/tabs") return send(200, (this.manager.saveUiTabs(body.tabs, body.active, body.code, body.notify), { ok: true }));
 			// Durable owner sidebar configuration synced across devices (colors, folder names, pins, zone views, group/sort).
 			if (url.pathname === "/ui/sidebar") return send(200, this.manager.saveUiSidebar(body));
+			// Owner tab focus intervals used to compute conversation heat across devices.
+			if (url.pathname === "/ui/attention") {
+				const agent = String(body.agent ?? "");
+				const session = String(body.session ?? "").slice(0, 80);
+				const started = Number(body.started);
+				const ended = Number(body.ended);
+				if (!this.cfg.agents[agent]) throw new HttpError(404, "no such agent");
+				if (!session || !Number.isFinite(started) || !Number.isFinite(ended) || ended <= started) throw new HttpError(400, "invalid attention span");
+				return send(200, this.manager.recordAttention(agent, session, started, ended));
+			}
 			// Mobile push notification registration, focus heartbeats, host binding, and E2E inline actions.
 			if (parts[0] === "ui" && parts[1] === "push" && parts.length === 3) {
 				if (!this.push) throw new HttpError(404, "push unavailable");

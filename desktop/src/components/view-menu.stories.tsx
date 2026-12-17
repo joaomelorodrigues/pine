@@ -18,6 +18,7 @@ const FILTERS = [
 
 const SORTS = [
 	{ value: "last", label: "Last used" },
+	{ value: "heat", label: "Heat" },
 	{ value: "name", label: "Name" },
 	{ value: "active", label: "Active" },
 ];

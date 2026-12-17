@@ -247,6 +247,17 @@ async function seedThrowaway(daemon: Service, model: { state: { scripts: Record<
 		for (const c of named) {
 			if (c.pinned) await call(`/agents/${c.agent}/pin`, { session: c.session, pinned: true });
 		}
+		// Seed realistic recent tab focus spans so `Sort by -> Heat` diverges visibly from `Last used`.
+		const now = Date.now();
+		const hotSeeds: Array<{ agent: string; match: string; agoMs: number; dwellMs: number }> = [
+			{ agent: "coder", match: "Why does the side bar draw again", agoMs: 60_000, dwellMs: 8 * 60_000 },
+			{ agent: "coder", match: "Move the docs site to Vite 7", agoMs: 5 * 60_000, dwellMs: 4 * 60_000 },
+			{ agent: "writer", match: "Blog post: a year with an agent daemon", agoMs: 12 * 60_000, dwellMs: 3 * 60_000 },
+		];
+		for (const h of hotSeeds) {
+			const hit = named.find((c) => c.agent === h.agent && c.said[0]?.includes(h.match));
+			if (hit) await call("/ui/attention", { agent: hit.agent, session: hit.session, started: now - h.agoMs - h.dwellMs, ended: now - h.agoMs });
+		}
 		for (const w of worktrees) leaveWorktree(w.path, w.state);
 		for (const x of SOURCES) await call("/sources", { ...x, options: "dir" in x.options ? { ...x.options, dir: path.join(projects, x.options.dir) } : x.options }).then(() => call(`/agents/${x.agent}/subscribe`, { source: x.name })).then(() => automations.sources++);
 		for (const x of SCHEDULES) await call("/schedules", x).then(() => automations.schedules++);
@@ -419,6 +430,7 @@ let service: Service | undefined;
 let server: Awaited<ReturnType<typeof createServer>> | undefined;
 let stopping = false;
 let port: number | undefined;
+let viteCacheDir: string | undefined;
 
 async function stop(code = 0): Promise<never> {
 	if (!stopping) {
@@ -428,6 +440,7 @@ async function stop(code = 0): Promise<never> {
 		// leaves it running, whether it ran before the preview or was started for it.
 		await service?.stop().catch(() => {});
 		await mock?.close?.().catch(() => {});
+		if (viteCacheDir) fs.rmSync(viteCacheDir, { recursive: true, force: true });
 		// A chosen home is the developer's: it is never removed.
 		if (!chosen) for (const dir of [home, projectsOf(home)]) fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -457,8 +470,10 @@ try {
 	service = await connect({ argv: [process.execPath, path.join(root, "..", "bin", "pine.js")], env: { ...process.env }, from: "this checkout" }, { home, keep: Boolean(chosen) });
 	const nonce = randomBytes(16).toString("base64");
 	port = Number(process.env.PORT ?? (chosen ? ports().home : ports().preview));
+	viteCacheDir = path.join(os.tmpdir(), `pine-preview-vite-${port}-${process.pid}`);
 	server = await createServer({
 		root,
+		cacheDir: viteCacheDir,
 		server: { host: "localhost", port, strictPort: true },
 		// The page's stand-in for the bridge exists only where this is true (vite.config.ts sets it false).
 		define: { __PINE_PREVIEW__: "true" },

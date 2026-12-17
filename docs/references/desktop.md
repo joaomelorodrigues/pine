@@ -127,7 +127,8 @@ filters persist per window separately for All agents and each single agent):
 | `Automations` | Sources, schedules, routes, and recently woken threads | `Kind` (default), `Agent` | `With errors` | `New automation`: opens Source, Schedule, or Route dialog directly (pre-fills scoped agent) |
 
 - **Multi-level Group by & Sort by**: In the toolbar's view menu, check any combination of grouping
-  levels or sort criteria (`Last used` default, `Name`, `Active` for conversations calling for
+  levels or sort criteria (`Last used` default, `Heat` for recency-weighted tab focus + engaged
+  run time, `Name`, `Active` for conversations calling for
   attention/working) — checked boxes show their priority (`1`, `2`, `3`, …) and move to the top,
   unchecking all selects `None`, and dragging checked items (or `Alt+↑`/`Alt+↓` via keyboard)
   reorders them. **Sort by** also sets Descending/Ascending direction.

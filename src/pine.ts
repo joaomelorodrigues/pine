@@ -262,6 +262,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		const events = bus.prune(window);
 		if (events) log.info(`removed ${events} events older than ${cfg.cleanup.eventDays} days`);
 		tasks.pruneQuestions(window);
+		tasks.pruneAttention(window);
 		const media = agents.pruneMedia(window);
 		const logRolled = Boolean(opts.logFile && rollLog(opts.logFile, cfg.cleanup.logMb));
 		if (logRolled) log.info(`the log held more than ${cfg.cleanup.logMb} MB: its older half was dropped`);

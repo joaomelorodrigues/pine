@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { calibrateTau, conversationHeat, medianGap, type HeatTask, type Interval } from "./heat.ts";
 import { silent } from "./silent.ts";
 import type { AskedQuestion, PineEvent, PublishOptions, Task, TaskStatus, Trust } from "./types.ts";
 import { errText, matchesAny, promptTopic, topicMatches, type Logger } from "./util.ts";
@@ -31,6 +32,12 @@ CREATE TABLE IF NOT EXISTS questions (
   answer TEXT, by TEXT, message INTEGER, created INTEGER NOT NULL, decided INTEGER, UNIQUE (task, at)
 );
 CREATE INDEX IF NOT EXISTS questions_state ON questions(state, task);
+CREATE TABLE IF NOT EXISTS attention (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, session TEXT NOT NULL,
+  started INTEGER NOT NULL, ended INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS attention_agent_session ON attention(agent, session, ended);
+CREATE INDEX IF NOT EXISTS attention_ended ON attention(ended);
 `;
 
 /** The task `t` is in a conversation the owner writes in (`ownerWrites`): only there is a question kept, listed and settled. */
@@ -626,12 +633,94 @@ export class TaskStore {
 		return out;
 	}
 
+	/** Record an owner focus interval on a conversation tab, coalescing adjacent/overlapping spans. */
+	recordAttention(agent: string, session: string, started: number, ended: number): void {
+		if (!Number.isFinite(started) || !Number.isFinite(ended) || ended <= started) return;
+		const s = Math.floor(started);
+		const e = Math.floor(ended);
+		if (e <= s) return;
+		tx(this.db, () => {
+			const last = this.db
+				.prepare("SELECT id, started, ended FROM attention WHERE agent = ? AND session = ? ORDER BY ended DESC, id DESC LIMIT 1")
+				.get(agent, session) as { id: number; started: number; ended: number } | undefined;
+			if (last && last.ended >= s && last.started <= e) {
+				this.db.prepare("UPDATE attention SET started = ?, ended = ? WHERE id = ?").run(Math.min(last.started, s), Math.max(last.ended, e), last.id);
+			} else {
+				this.db.prepare("INSERT INTO attention (agent, session, started, ended) VALUES (?, ?, ?, ?)").run(agent, session, s, e);
+			}
+		});
+	}
+
+	/** Copy recorded tab attention spans when a conversation is moved to another agent. */
+	copyAttention(fromAgent: string, fromSession: string, toAgent: string, toSession: string): void {
+		this.db
+			.prepare("INSERT INTO attention (agent, session, started, ended) SELECT ?, ?, started, ended FROM attention WHERE agent = ? AND session = ? ORDER BY id ASC")
+			.run(toAgent, toSession, fromAgent, fromSession);
+	}
+
+	/** Drop tab attention spans that ended before the event retention window. */
+	pruneAttention(olderThanMs: number): number {
+		if (!(olderThanMs > 0)) return 0;
+		return Number(this.db.prepare("DELETE FROM attention WHERE ended < ?").run(Date.now() - olderThanMs).changes);
+	}
+
+	/** Shared power-law timescale calibrated across all agents from owner prompt (or tab attention) cadence. */
+	private globalTau(now: number): number {
+		const promptTimes = (this.db.prepare("SELECT created FROM tasks WHERE kind = 'prompt' AND depth = 0 ORDER BY created DESC LIMIT 500").all() as Array<{ created: number }>).map((r) => r.created);
+		const fromPrompts = medianGap(promptTimes);
+		if (fromPrompts !== undefined) return Math.max(1, fromPrompts);
+		const attentionStarts = (this.db.prepare("SELECT started FROM attention ORDER BY started DESC LIMIT 500").all() as Array<{ started: number }>).map((r) => r.started);
+		return calibrateTau(promptTimes, attentionStarts, now);
+	}
+
+	/** Recency-weighted active time ("heat") for every session of `agent` under the shared daemon timescale. */
+	sessionHeat(agent: string, now = Date.now()): Map<string, number> {
+		const tau = this.globalTau(now);
+		const attBySession = new Map<string, Interval[]>();
+		for (const r of this.db.prepare("SELECT session, started, ended FROM attention WHERE agent = ?").iterate(agent) as Iterable<{ session: string; started: number; ended: number }>) {
+			let list = attBySession.get(r.session);
+			if (!list) attBySession.set(r.session, (list = []));
+			list.push({ started: r.started, ended: r.ended });
+		}
+		const tasksBySession = new Map<string, HeatTask[]>();
+		for (const r of this.db.prepare("SELECT session, kind, depth, status, created, started, finished FROM tasks WHERE agent = ?").iterate(agent) as Iterable<{ session: string; kind: string; depth: number; status: string; created: number; started: number | null; finished: number | null }>) {
+			let list = tasksBySession.get(r.session);
+			if (!list) tasksBySession.set(r.session, (list = []));
+			list.push({ kind: r.kind, depth: r.depth, status: r.status, created: r.created, started: r.started ?? undefined, finished: r.finished ?? undefined });
+		}
+		const sessions = new Set<string>([...attBySession.keys(), ...tasksBySession.keys()]);
+		const out = new Map<string, number>();
+		for (const session of sessions) {
+			out.set(session, conversationHeat(attBySession.get(session) ?? [], tasksBySession.get(session) ?? [], now, tau));
+		}
+		return out;
+	}
+
+	/** Recency-weighted active time ("heat") for a single conversation under the shared daemon timescale. */
+	heatOf(agent: string, session: string, now = Date.now()): number {
+		const tau = this.globalTau(now);
+		const attention = this.db.prepare("SELECT started, ended FROM attention WHERE agent = ? AND session = ?").all(agent, session) as unknown as Interval[];
+		const tasks = (
+			this.db.prepare("SELECT kind, depth, status, created, started, finished FROM tasks WHERE agent = ? AND session = ?").all(agent, session) as Array<{
+				kind: string;
+				depth: number;
+				status: string;
+				created: number;
+				started: number | null;
+				finished: number | null;
+			}>
+		).map((r) => ({ kind: r.kind, depth: r.depth, status: r.status, created: r.created, started: r.started ?? undefined, finished: r.finished ?? undefined }));
+		return conversationHeat(attention, tasks, now, tau);
+	}
+
 	/** Delete everything said in these conversations of an agent, with all the work they started (except messages sent into other named conversations). */
 	forget(agent: string, sessions: string[]): number {
 		if (!sessions.length) return 0;
 		const marks = sessions.map(() => "?").join(", ");
 		const sql = `WITH RECURSIVE gone(id) AS (SELECT id FROM tasks WHERE agent = ? AND session IN (${marks}) UNION SELECT t.id FROM tasks t JOIN gone g ON t.parent = g.id WHERE t.kind != 'thread') DELETE FROM tasks WHERE id IN (SELECT id FROM gone)`;
-		return this.drop(sql, agent, ...sessions);
+		const dropped = this.drop(sql, agent, ...sessions);
+		this.db.prepare(`DELETE FROM attention WHERE agent = ? AND session IN (${marks})`).run(agent, ...sessions);
+		return dropped;
 	}
 
 	/**
@@ -644,13 +733,17 @@ export class TaskStore {
 		if (!sessions.length) return 0;
 		const marks = sessions.map(() => "?").join(", ");
 		const sql = `WITH RECURSIVE gone(id) AS (SELECT id FROM tasks WHERE agent = ? AND session IN (${marks}) AND status NOT IN ('pending', 'running') UNION SELECT t.id FROM tasks t JOIN gone g ON t.parent = g.id WHERE t.session LIKE '\\_t%' ESCAPE '\\' AND t.status NOT IN ('pending', 'running')) DELETE FROM tasks WHERE id IN (SELECT id FROM gone)`;
-		return this.drop(sql, agent, ...sessions);
+		const dropped = this.drop(sql, agent, ...sessions);
+		this.db.prepare(`DELETE FROM attention WHERE agent = ? AND session IN (${marks})`).run(agent, ...sessions);
+		return dropped;
 	}
 
 	/** Delete everything an agent was ever asked, with all the work that started (except messages sent into other agents' named conversations): for an agent that is removed. */
 	forgetAgent(agent: string): number {
 		const sql = "WITH RECURSIVE gone(id) AS (SELECT id FROM tasks WHERE agent = ? UNION SELECT t.id FROM tasks t JOIN gone g ON t.parent = g.id WHERE t.kind != 'thread') DELETE FROM tasks WHERE id IN (SELECT id FROM gone)";
-		return this.drop(sql, agent);
+		const dropped = this.drop(sql, agent);
+		this.db.prepare("DELETE FROM attention WHERE agent = ?").run(agent);
+		return dropped;
 	}
 
 	/** Whether an agent has any task in `session`. */
@@ -827,6 +920,7 @@ export class TaskStore {
 	renameAgent(from: string, to: string): void {
 		tx(this.db, () => {
 			this.db.prepare("UPDATE tasks SET agent = ? WHERE agent = ?").run(to, from);
+			this.db.prepare("UPDATE attention SET agent = ? WHERE agent = ?").run(to, from);
 			const rows = this.db.prepare("SELECT id, meta FROM tasks WHERE instr(meta, ?) > 0 OR instr(meta, ?) > 0").all(JSON.stringify(from), JSON.stringify(`${from}:`).slice(0, -1)) as Array<{ id: number; meta: string }>;
 			const update = this.db.prepare("UPDATE tasks SET meta = ? WHERE id = ?");
 			for (const r of rows) {
@@ -844,6 +938,7 @@ export class TaskStore {
 	rename(agent: string, from: string, to: string): void {
 		tx(this.db, () => {
 			this.db.prepare("UPDATE tasks SET session = ? WHERE agent = ? AND session = ?").run(to, agent, from);
+			this.db.prepare("UPDATE attention SET session = ? WHERE agent = ? AND session = ?").run(to, agent, from);
 			const rows = this.db.prepare("SELECT id, meta FROM tasks WHERE instr(meta, ?) > 0 OR instr(meta, ?) > 0").all(JSON.stringify(from), JSON.stringify(`${agent}:${from}`)) as Array<{ id: number; meta: string }>;
 			const update = this.db.prepare("UPDATE tasks SET meta = ? WHERE id = ?");
 			for (const r of rows) {

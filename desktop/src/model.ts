@@ -1718,15 +1718,25 @@ export class Store extends Model {
 		}
 		if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
 			window.addEventListener("pagehide", () => {
+				void this.syncFocusSpan(true);
 				if (this.layoutSoon) this.saveTabs();
 				if (this.sidebarSaveTimer) this.flushSaveSidebar();
 			});
 			window.addEventListener("focus", () => {
+				void this.syncFocusSpan();
 				this.diskChanged();
 				if (this.active?.kind === "peer-chat" && !this.active.busy && !this.active.peerPendingSend) {
 					void this.syncPeerChat(this.active);
 				}
 			});
+			window.addEventListener("blur", () => {
+				void this.syncFocusSpan(true);
+			});
+			if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+				document.addEventListener("visibilitychange", () => {
+					void this.syncFocusSpan(document.visibilityState !== "visible");
+				});
+			}
 		}
 		this.applyAppState(first);
 		// A pairing link the app was opened with (the mobile app's): asked about here, never paired with by itself.
@@ -2544,6 +2554,7 @@ export class Store extends Model {
 		this.syncComputerFloat();
 		this.recentTabs = [];
 		this.navHistory.clear();
+		this.focusSpan = undefined;
 		this.active = undefined;
 		this.dock = dock.group();
 		this.focus = undefined;
@@ -2946,6 +2957,7 @@ export class Store extends Model {
 				keepSettingsAgent = openedWhileLoading ? this.settingsAgent : undefined;
 				this.restoring = false;
 				this.opened = true;
+				void this.syncFocusSpan();
 				this.stayInGate = false;
 				this.waitingSection = undefined;
 				this.machinesChosen = undefined;
@@ -3940,12 +3952,16 @@ export class Store extends Model {
 
 	toggleZoneSortBy(id: string, by: SortBy): void {
 		const cur = this.zoneSort(id);
-		this.patchZoneView(id, { sort: { ...cur, by: toggleSortByIn(cur.by, by) } });
+		const next = toggleSortByIn(cur.by, by);
+		this.patchZoneView(id, { sort: { ...cur, by: next } });
+		if (next.includes("heat") && !cur.by.includes("heat")) this.refreshHeatOnEnable();
 	}
 
 	setZoneSortBy(id: string, next: readonly SortBy[]): void {
 		const cur = this.zoneSort(id);
-		this.patchZoneView(id, { sort: { ...cur, by: normalizeSortBy(next) } });
+		const normalized = normalizeSortBy(next);
+		this.patchZoneView(id, { sort: { ...cur, by: normalized } });
+		if (normalized.includes("heat") && !cur.by.includes("heat")) this.refreshHeatOnEnable();
 	}
 
 	setZoneSortUp(id: string, up: boolean): void {
@@ -4333,6 +4349,7 @@ export class Store extends Model {
 		const by = to.by === undefined ? cur.by : normalizeSortBy(Array.isArray(to.by) ? to.by : [to.by]);
 		const next: Sort = { by, up: to.up ?? cur.up };
 		this.patchLens("all", { sort: sameSort(next, DEFAULT_SORT) ? undefined : next });
+		if (by.includes("heat") && !cur.by.includes("heat")) this.refreshHeatOnEnable();
 	}
 
 	/** Checks or unchecks a sort criterion in priority order (`toggleSortByIn`). */
@@ -4352,13 +4369,14 @@ export class Store extends Model {
 		return sameGroupBy(this.groupBys(lens), [defaultGroupBy(lens, this.scope)]) && view.filters.length === 0 && sameSort(sort, DEFAULT_SORT);
 	}
 
-	/** The side bar's order for conversations across agents, by active standing, when each was last used, or title. */
+	/** The side bar's order for conversations across agents, by active standing, heat, when each was last used, or title. */
 	private entryOrder(standing: (e: Entry) => Standing | undefined, sort: Sort = this.sort()): (x: Entry, y: Entry) => number {
 		return compareBy<Entry>(
 			sort,
 			(e) => e.c.last,
 			(e) => this.titleOf(e.agent, e.c.session),
 			(e) => standingWeight(standing(e)),
+			(e) => e.c.heat ?? 0,
 		);
 	}
 
@@ -5664,9 +5682,61 @@ export class Store extends Model {
 
 	// ---- tabs --------------------------------------------------------------------------------------
 
+	/** In-flight owner focus interval on the visible chat tab (flushed to `/ui/attention` on switch, blur, or hide). */
+	private focusSpan?: { agent: string; session: string; started: number };
+
+	private isWindowFocused(): boolean {
+		if (typeof document === "undefined") return false;
+		return document.visibilityState === "visible" && (typeof document.hasFocus !== "function" || document.hasFocus());
+	}
+
+	private currentChatTarget(): { agent: string; session: string } | undefined {
+		const tab = this.active;
+		if (!tab || tab.kind !== "chat" || tab.draftSetup) return undefined;
+		return { agent: tab.agent, session: tab.session };
+	}
+
+	private syncFocusSpan(flushOnly = false): Promise<void> | undefined {
+		const now = Date.now();
+		const next = flushOnly || !this.isWindowFocused() ? undefined : this.currentChatTarget();
+		let pending: Promise<void> | undefined;
+		if (this.focusSpan && (!next || next.agent !== this.focusSpan.agent || next.session !== this.focusSpan.session)) {
+			const span = this.focusSpan;
+			this.focusSpan = undefined;
+			if (this.opened && now > span.started) {
+				const epoch = this.loadEpoch;
+				pending = api
+					.recordAttention(span.agent, span.session, span.started, now)
+					.then((r) => {
+						if (epoch !== this.loadEpoch || !Number.isFinite(r?.heat)) return;
+						const list = this.conversations.get(span.agent);
+						if (!list) return;
+						const idx = list.findIndex((c) => c.session === span.session);
+						if (idx < 0 || list[idx].heat === r.heat) return;
+						const copy = [...list];
+						copy[idx] = { ...copy[idx], heat: r.heat };
+						this.conversations.set(span.agent, copy);
+						this.touch();
+					})
+					.catch(() => {});
+			}
+		}
+		if (next && !this.focusSpan) this.focusSpan = { agent: next.agent, session: next.session, started: now };
+		return pending;
+	}
+
+	/** Flush the active tab's focus span and refresh all conversations so Heat reflects up-to-the-second attention. */
+	private refreshHeatOnEnable(): void {
+		const pending = this.syncFocusSpan(true);
+		void this.syncFocusSpan();
+		if (!this.opened) return;
+		void (pending ? pending.then(() => this.refreshConversations()) : this.refreshConversations());
+	}
+
 	activate(tab: Tab | undefined, options?: { reveal?: boolean; skipLiveFetch?: boolean }): void {
 		if (!tab) return;
 		this.active = tab;
+		void this.syncFocusSpan();
 		const seen = this.recentTabs.indexOf(tab);
 		if (seen >= 0) this.recentTabs.splice(seen, 1);
 		this.recentTabs.push(tab);
@@ -7806,7 +7876,7 @@ export class Store extends Model {
 		else if (wasActive) {
 			const { tab: next, reveal } = this.nextAfterClose(holder);
 			if (next) this.activate(next, { reveal });
-			else ((this.active = undefined), this.saveTabs(), this.touch(), this.badge());
+			else ((this.active = undefined), void this.syncFocusSpan(), this.saveTabs(), this.touch(), this.badge());
 		} else {
 			this.saveTabs();
 			this.touch();
@@ -9245,6 +9315,7 @@ export class Store extends Model {
 				}
 				tab.draftSetup = undefined;
 				tab.draftProbe = undefined;
+				void this.syncFocusSpan();
 				this.saveTabs();
 				void this.refreshConversations(tab.agent);
 				this.touch();
@@ -9323,6 +9394,7 @@ export class Store extends Model {
 				if (pins.length) void this.clearDesignPins(tab);
 				tab.draftSetup = undefined;
 				tab.draftProbe = undefined;
+				void this.syncFocusSpan();
 				this.saveTabs();
 				tab.touch();
 			} else if (pins.length) {
@@ -9567,6 +9639,8 @@ export class Store extends Model {
 		const ok = await this.pick({ title: `Start the conversation ${this.titleOf(tab.agent, tab.session)} with ${tab.agent} over?`, items: [{ value: "yes", label: "Forget it and start fresh", about: "This deletes the messages, the permissions you gave the agent here, the goal and the conversation's own subscriptions.", tone: "bad" }, { value: "no", label: "Cancel" }] });
 		if (ok !== "yes") return;
 		if (!(await this.attempt(() => api.reset(tab.agent, tab.session)))) return;
+		if (this.focusSpan?.agent === tab.agent && this.focusSpan?.session === tab.session) this.focusSpan = undefined;
+		void this.syncFocusSpan();
 		this.freshen(tab);
 		void this.refreshConversations(tab.agent);
 	}
@@ -9857,6 +9931,7 @@ export class Store extends Model {
 			}
 			tab.draftSetup = undefined;
 			tab.draftProbe = undefined;
+			void this.syncFocusSpan();
 			this.saveTabs();
 			void this.refreshConversations(tab.agent);
 			this.touch();
@@ -9961,6 +10036,10 @@ export class Store extends Model {
 			this.archived = new Map(this.archived);
 		}
 		if (this.selected.delete(fromKey)) this.selected.add(toKey);
+		if (this.focusSpan && `${this.focusSpan.agent}:${this.focusSpan.session}` === fromKey) {
+			const colon = toKey.indexOf(":");
+			if (colon > 0) this.focusSpan = { ...this.focusSpan, agent: toKey.slice(0, colon), session: toKey.slice(colon + 1) };
+		}
 	}
 
 	async rename(agent: string, session: string, to: string): Promise<string | undefined> {
@@ -10028,6 +10107,7 @@ export class Store extends Model {
 		const key = `${agent}:${session}`;
 		const newer = maxId !== undefined && this.tabs.some((t) => t.kind === "chat" && t.agent === agent && t.session === session && t.id > maxId);
 		if (!newer) {
+			if (this.focusSpan?.agent === agent && this.focusSpan?.session === session) this.focusSpan = undefined;
 			this.ended.delete(key);
 			this.ephemeralMeta.delete(key);
 			this.titles.delete(key);

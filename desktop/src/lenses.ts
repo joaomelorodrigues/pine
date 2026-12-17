@@ -56,11 +56,11 @@ export interface Sort {
 	up: boolean;
 }
 
-export const SORT_BY = ["last", "name", "active"] as const;
+export const SORT_BY = ["last", "heat", "name", "active"] as const;
 
 export type SortBy = (typeof SORT_BY)[number];
 
-export const SORT_LABEL: Record<SortBy, string> = { last: "Last used", name: "Name", active: "Active" };
+export const SORT_LABEL: Record<SortBy, string> = { last: "Last used", heat: "Heat", name: "Name", active: "Active" };
 
 /** The order a list has while the owner chose none: the last used first. */
 export const DEFAULT_SORT: Sort = { by: ["last"], up: false };
@@ -111,8 +111,8 @@ export const isSort = (value: unknown): value is Sort => {
 /** Numeric priority for a conversation or section standing (0 when idle). */
 export const standingWeight = (standing: Standing | undefined): number => (standing ? STANDING_WEIGHT[standing] : 0);
 
-/** Compares two things by a multi-level sort: when last used, name, and/or active standing, in priority order. */
-export function compareBy<T>(sort: Sort, last: (x: T) => number, name: (x: T) => string, active?: (x: T) => number): (x: T, y: T) => number {
+/** Compares two things by a multi-level sort: when last used, heat, name, and/or active standing, in priority order. */
+export function compareBy<T>(sort: Sort, last: (x: T) => number, name: (x: T) => string, active?: (x: T) => number, heat?: (x: T) => number): (x: T, y: T) => number {
 	const way = sort.up ? 1 : -1;
 	return (x, y) => {
 		for (const by of sort.by) {
@@ -120,6 +120,7 @@ export function compareBy<T>(sort: Sort, last: (x: T) => number, name: (x: T) =>
 			if (by === "name") diff = way * name(x).localeCompare(name(y));
 			else if (by === "last") diff = way * (last(x) - last(y));
 			else if (by === "active" && active) diff = way * (active(x) - active(y));
+			else if (by === "heat" && heat) diff = way * (heat(x) - heat(y));
 			if (diff !== 0) return diff;
 		}
 		return 0;
@@ -464,7 +465,7 @@ export function agentBody(
 		if (isEphemeral(c)) ephemeralRows.push(c);
 		else looseRows.push(c);
 	}
-	const inOrder = compareBy<Conversation>(sort, (c) => c.last, (c) => titleOf(c.session), standing ? (c) => standingWeight(standing(c)) : undefined);
+	const inOrder = compareBy<Conversation>(sort, (c) => c.last, (c) => titleOf(c.session), standing ? (c) => standingWeight(standing(c)) : undefined, (c) => c.heat ?? 0);
 	// In every list what is pinned first, then the order.
 	const ordered = (cs: Conversation[]) => [...cs].sort((x, y) => Number(y.pinned) - Number(x.pinned) || inOrder(x, y));
 	const loose = threaded(ordered(looseRows));
@@ -513,7 +514,7 @@ export function conversationTree(
 	const titleOf = input.titleOf ?? ((e: Entry) => e.c.session);
 	const nameOf = input.nameOf ?? ((folder: string) => folder);
 	const standing = input.standing;
-	const entryOrder = input.entryOrder ?? compareBy<Entry>(sort, (e) => e.c.last, titleOf, standing ? (e) => standingWeight(standing(e)) : undefined);
+	const entryOrder = input.entryOrder ?? compareBy<Entry>(sort, (e) => e.c.last, titleOf, standing ? (e) => standingWeight(standing(e)) : undefined, (e) => e.c.heat ?? 0);
 	const rootPrefix = input.prefix ?? "";
 	const allowEmptyRoot = input.keepEmpty ?? !input.filtered;
 	const split = (remaining: readonly GroupBy[], items: Entry[], prefix: string): ConversationNode[] => {
@@ -709,9 +710,10 @@ export interface FolderView {
 export function folderView(entries: Entry[], input: { filters: readonly Filter[]; standing: (e: Entry) => Standing | undefined; pins: ReadonlySet<string>; sort?: Sort; titleOf?: (e: Entry) => string; nameOf?: (folder: string) => string }): FolderView {
 	const { filters, standing, pins, sort = DEFAULT_SORT, titleOf = (e) => e.c.session, nameOf = (folder) => folder } = input;
 	// The side bar's order, for the folders and the conversations in each; what is pinned still comes first.
-	const rows = compareBy<Entry>(sort, (e) => e.c.last, titleOf, (e) => standingWeight(standing(e)));
-	const folders = compareBy<Project>(sort, (p) => p.last, (p) => nameOf(p.folder), (p) => standingWeight(mostStanding(p.entries.map(standing))));
-	const trees = compareBy<WorktreeGroup>(sort, (w) => w.last, (w) => w.branch, (w) => standingWeight(mostStanding(w.entries.map(standing))));
+	const sumHeat = (list: readonly Entry[]) => list.reduce((sum, e) => sum + (e.c.heat ?? 0), 0);
+	const rows = compareBy<Entry>(sort, (e) => e.c.last, titleOf, (e) => standingWeight(standing(e)), (e) => e.c.heat ?? 0);
+	const folders = compareBy<Project>(sort, (p) => p.last, (p) => nameOf(p.folder), (p) => standingWeight(mostStanding(p.entries.map(standing))), (p) => sumHeat(p.entries));
+	const trees = compareBy<WorktreeGroup>(sort, (w) => w.last, (w) => w.branch, (w) => standingWeight(mostStanding(w.entries.map(standing))), (w) => sumHeat(w.entries));
 	const inOrder = filterProjects(projects(entries), filters, standing, pins)
 		.map((p) => ({ ...p, entries: [...p.entries].sort(rows), worktrees: [...p.worktrees].sort(trees).map((w) => ({ ...w, entries: [...w.entries].sort(rows) })) }))
 		.sort(folders);
