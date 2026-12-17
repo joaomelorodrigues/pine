@@ -71,7 +71,7 @@ import { chromeConnected, chromeFile } from "./chrome.ts";
 import { Goals } from "./goals.ts";
 import { Swarms } from "./swarm.ts";
 import { INTRODUCE, introducedKey, ONBOARDED_KEY } from "./hatch.ts";
-import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefused, endedLabel, endedNotice, endedReport, parseBackgroundProgress, readBackgroundProgress, startedText, tailOf, terminalNotice, terminalReport, type TerminalRun, TIMEOUT_HINT } from "./background.ts";
+import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefused, endedLabel, endedNotice, endedReport, parseProgressStream, startedText, tailOf, terminalNotice, terminalReport, type TerminalRun, TIMEOUT_HINT } from "./background.ts";
 import { Snapshots } from "./snapshots.ts";
 import * as worktrees from "./worktrees.ts";
 import { detectTargetAt, extractBashWritePaths, mergeCandidate, type WorktreeNudge, type WorktreeNudgeCandidate } from "./worktree-nudge.ts";
@@ -1414,9 +1414,9 @@ export class AgentManager {
 				if (!held.length) continue;
 				const agent = this.cfg.agents[job.agent];
 				if (!agent) continue;
-				const { progressFile, logTail } = await readBackgroundProgress(this.cfg, agent, job);
+				const logTail = await tailOf(this.cfg, agent, job.output);
 				if (this.stopping) break;
-				const parsed = parseBackgroundProgress(progressFile, logTail);
+				const parsed = parseProgressStream(logTail);
 				if (parsed === undefined) continue;
 				// Re-check held tasks after async read so a settled/reopened task is never overwritten.
 				const stillHeld = this.heldTasksForConversation(job.conversation);

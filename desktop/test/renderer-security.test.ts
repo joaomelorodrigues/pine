@@ -13,6 +13,8 @@ import { DESIGN_CSP, pageCsp, pagePermits, VIEW_CSP } from "../electron/daemon.t
 import { cleanShareFileName, isShareUrl, MAX_SHARE_FILE_BYTES, MAX_SHARE_FILES, validateSharePayload } from "../electron/share.ts";
 import { MERMAID_SECURITY_CONFIG, prepareMermaidSource, sanitizeMermaidSvg } from "../src/lib/mermaid-safe.ts";
 import { CLEAN } from "../src/markdown-clean.ts";
+import { viewStateOf } from "../src/view-state.ts";
+import { World } from "../src/view-world.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 
@@ -198,4 +200,40 @@ test("outbound share payload validation enforces http(s) URLs, safe filenames, a
 	assert.equal(clean.title, "Note");
 	assert.equal(clean.files?.[0]?.name, "shot.png");
 	assert.equal(clean.files?.[0]?.mime, "image/png");
+});
+
+test("ViewState board task progress allows only numeric fields and strips label/unit free text", () => {
+	const world = new World();
+	world.setPlaces([{ id: "dev", main: true, color: "#4f8ef7", mode: "auto", description: "" }]);
+	world.setBoards([
+		{
+			id: 1,
+			scope: "local",
+			agent: "dev",
+			session: "main",
+			name: "",
+			counts: { open: 0, taken: 1, done: 0, failed: 0, blocked: 0, notes: 0 },
+			runs: [],
+			tasks: [
+				{
+					id: 7,
+					state: "taken",
+					after: [],
+					holder: "dev",
+					by: "owner",
+					created: 1000,
+					updated: 2000,
+					notes: 0,
+					outside: false,
+					progress: { current: 42, total: 100, etaSec: 18, updatedAt: 3000, label: "SECRET LABEL", unit: "SECRET_UNIT" },
+				},
+			],
+		},
+	]);
+
+	const state = viewStateOf(world, { colorOf: () => "#4f8ef7", holdings: new Map(), dark: true });
+	const serialized = JSON.stringify(state);
+	assert.ok(!serialized.includes("SECRET LABEL"), "label must never enter ViewState");
+	assert.ok(!serialized.includes("SECRET_UNIT"), "unit must never enter ViewState");
+	assert.deepEqual(state.boards[0].tasks[0].progress, { current: 42, total: 100, etaSec: 18 });
 });

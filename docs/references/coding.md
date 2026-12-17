@@ -89,7 +89,7 @@ Waiting shell commands stop at `bashTimeoutSec` (default 900 s). For builds, tes
 | `stop_program` | Stops a background command or left-running program by id; lists running ones when called without an id |
 
 - Logs go to `sandbox/<agent>/tmp/background/<token>.log` (agent-readable). Finished logs age out after `cleanup.scratchDays` (default 7 days); active logs stay.
-- **Board claims & zero-token live progress**: if the conversation holds claimed board task(s), claims stay held while `background: true` commands are running and hand off to the wake turn when they finish. Background commands receive `PINE_PROGRESS_FILE` (plus `PINE_BOARD_TASK`/`PINE_BOARD_ID` when holding a task) and can emit live progress without waking the model via OSC `9;4` sequences, `PINE_PROGRESS <json>` lines on stdout/stderr, or writing JSON to `$PINE_PROGRESS_FILE` ([boards.md](boards.md)).
+- **Board claims & zero-token live progress**: if the conversation holds claimed board task(s), claims stay held while `background: true` commands are running and hand off to the wake turn when they finish. Background commands receive `PINE_BOARD_TASK`/`PINE_BOARD_ID` when holding a task and can emit live progress without waking the model via OSC `9;4` sequences or `PINE_PROGRESS <json>` lines on stdout/stderr ([boards.md](boards.md)).
 - On exit, pine posts a system notice (id, command, exit status, duration, tail lines; exits within 300 ms share one notice; inherits start-time taint).
 - `■ stop` ends it immediately (no confirmation dialog) and notifies the agent. A finished command with surviving children moves to **Running**.
 - Resetting/deleting stops commands silently. After a daemon restart, pine re-adopts live ones and reports ones that finished meanwhile.

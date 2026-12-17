@@ -94,9 +94,6 @@ export function endedReport(ended: Background[], tails: Map<string, string>, lef
 export const endedLabel = (ended: Background[]) => (ended.length === 1 ? `background: command ${ended[0].id} ended` : `background: ${ended.length} commands ended`);
 
 const TAIL_BYTES = 8000;
-const PROGRESS_FILE_BYTES = 4096;
-const PROGRESS_LOG_BYTES = 16_384;
-const PROGRESS_SEP = "\x1ePINE_PROG_SEP\x1e";
 
 /** Parsed progress event emitted by a running background process (zero LLM tokens). */
 export interface ParsedBackgroundProgress {
@@ -154,57 +151,6 @@ export function parseProgressStream(text: string, now = Date.now()): ParsedBackg
 		}
 	}
 	return latest;
-}
-
-/**
- * Parse the dedicated `$PINE_PROGRESS_FILE` (newline-delimited JSON or single JSON object, or `PINE_PROGRESS <json>`).
- * The last valid non-empty line wins.
- */
-export function parseProgressFile(text: string, now = Date.now()): ParsedBackgroundProgress | undefined {
-	if (!text) return undefined;
-	const lines = text.split(/\r?\n/);
-	for (let i = lines.length - 1; i >= 0; i--) {
-		const line = lines[i].trim();
-		if (!line) continue;
-		const body = line.startsWith("PINE_PROGRESS ") ? line.slice("PINE_PROGRESS ".length) : line;
-		const parsed = parseProgressPayload(body, now);
-		if (parsed) return parsed;
-	}
-	return undefined;
-}
-
-/** Combine `$PINE_PROGRESS_FILE` (authoritative when non-empty) with stdout/stderr log tail parsing. */
-export function parseBackgroundProgress(progressFileText: string, logTail: string, now = Date.now()): ParsedBackgroundProgress | undefined {
-	const fromFile = parseProgressFile(progressFileText, now);
-	if (fromFile !== undefined) return fromFile;
-	return parseProgressStream(logTail, now);
-}
-
-/**
- * Read a running background command's `$PINE_PROGRESS_FILE` and output tail inside the agent's
- * restricted sandbox (Rule 2 & Rule 12: the daemon never opens agent-writable paths directly).
- */
-export async function readBackgroundProgress(cfg: PineConfig, agent: AgentConfig, job: Pick<Background, "output" | "progressFile">): Promise<{ progressFile: string; logTail: string }> {
-	const roots = rootsFor(cfg, agent);
-	const script = `if [ -n "$1" ] && [ -r "$1" ]; then tail -c ${PROGRESS_FILE_BYTES} "$1" 2>/dev/null || true; fi; printf '\\036PINE_PROG_SEP\\036'; if [ -r "$2" ]; then tail -c ${PROGRESS_LOG_BYTES} "$2" 2>/dev/null || true; fi`;
-	const argv = ["bash", "-c", script, "pine-progress", job.progressFile ?? "", job.output];
-	try {
-		let stdout = "";
-		if (sandboxAvailable()) {
-			const r = await sandboxExec({ cwd: roots.workspace, prefix: () => sandboxArgv(cfg, agent, roots, "restricted"), env: () => shellEnv(agent, roots, {}) }, argv, { timeoutMs: 4000 });
-			if (r.code !== 0) return { progressFile: "", logTail: "" };
-			stdout = r.stdout.toString("utf8");
-		} else {
-			stdout = await new Promise<string>((resolve) =>
-				execFile(bin(argv[0]), argv.slice(1), { cwd: roots.workspace, env: shellEnv(agent, roots, {}), timeout: 4000, maxBuffer: (PROGRESS_FILE_BYTES + PROGRESS_LOG_BYTES) * 2 }, (error, out) => resolve(error ? "" : String(out))),
-			);
-		}
-		const idx = stdout.indexOf(PROGRESS_SEP);
-		if (idx < 0) return { progressFile: "", logTail: stdout };
-		return { progressFile: stdout.slice(0, idx), logTail: stdout.slice(idx + PROGRESS_SEP.length) };
-	} catch {
-		return { progressFile: "", logTail: "" };
-	}
 }
 
 /**

@@ -13,7 +13,7 @@ not indexed by the `manual` tool.
   `PROGRESS_UNIT_CHARS` 24, `PROGRESS_LABEL_CHARS` 120, `MAX_ITEMS` 500, `MAX_BOARDS` 200. `board_post` cuts a longer task or note; a pool call refuses it.
 - `src/tools.ts`: the board tools (including `board_progress`), `workPool`, `shown()` (every place that hands board text to a
   model marks the run; rule 14 in `AGENTS.md`).
-- `src/agents.ts`: `boardsAfter` (settles or reopens what a run held when it ends, keeping claims alive in `bgClaims` while daemon-tracked `background: true` commands are running and adopting them on the follow-up wake turn), `pollBgProgress` (reads sandboxed background log + `$PINE_PROGRESS_FILE` via `readBackgroundProgress` to update task progress with zero LLM tokens), `boardChanged`
+- `src/agents.ts`: `boardsAfter` (settles or reopens what a run held when it ends, keeping claims alive in `bgClaims` while daemon-tracked `background: true` commands are running and adopting them on the follow-up wake turn), `pollBgProgress` (reads sandboxed background log via `tailOf` + `parseProgressStream` to update task progress with zero LLM tokens), `boardChanged`
   (the `pine/board` event for UIs, the `board/<name>/...` events for routes), `boardBrief`,
   `boardAct`, `boardRemove`, `startBoardTask`, retries of a sub-agent the server refused for now
   (`MAX_RETRIES` 2, `retryPauseMs` 4000 times the try).

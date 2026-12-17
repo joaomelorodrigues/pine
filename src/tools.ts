@@ -4001,7 +4001,7 @@ ${found.description}`,
 			defineTool({
 				name: "board_progress",
 				label: "Update task progress",
-				description: 'Update live numeric progress in place on a task you hold (no note spam). For long-running background: true commands, the command itself can also emit progress with zero LLM tokens via OSC 9;4, `PINE_PROGRESS {...}` on stdout/stderr, or writing JSON to `$PINE_PROGRESS_FILE`.',
+				description: 'Update live numeric progress in place on a task you hold (no note spam). For long-running background: true commands, the command itself can also emit progress with zero LLM tokens via OSC 9;4 or `PINE_PROGRESS {...}` lines on stdout/stderr.',
 				parameters: Type.Object({
 					id: Type.Number({ description: "The task's number (must be held by you)" }),
 					current: Type.Number({ description: "Completed or current count (>= 0)" }),

@@ -43,10 +43,9 @@ Board actions live in the `pine_board` tool family (`boards` is in `pine_list`; 
 A `taken` task can carry optional in-place numeric progress: `{ current, total?, unit?, label?, etaSec?, updatedAt }`. Progress is cleared automatically when a task is settled `done` or reopened, and preserved on `failed`/`blocked` for inspection.
 
 - **From an agent**: call `pine_board` with `action: "board_progress"` (holder run only).
-- **From a `background: true` command (zero LLM tokens)**: while a conversation holds a claimed task and runs a `background: true` command, the daemon polls its sandboxed log and `$PINE_PROGRESS_FILE` without waking the model and propagates updates to the held task (also exposed via `PINE_BOARD_TASK` / `PINE_BOARD_ID` env vars):
+- **From a `background: true` command (zero LLM tokens)**: while a conversation holds a claimed task and runs a `background: true` command, the daemon polls its sandboxed log without waking the model and propagates updates to the held task (also exposed via `PINE_BOARD_TASK` / `PINE_BOARD_ID` env vars):
   - **OSC `9;4`**: standard terminal progress sequences (`\x1b]9;4;1;<0-100>\x07` or ST `\x1b\\`; state `0` clears).
   - **Structured stdout/stderr line**: `PINE_PROGRESS {"current":42,"total":100,"unit":"frames","label":"Rendering","etaSec":18}` (or `PINE_PROGRESS clear`).
-  - **Progress file**: write JSON (or NDJSON) to `$PINE_PROGRESS_FILE` (overrides log output when non-empty).
 - **Surfaces**: Desktop Board tab, Overview view (numeric-only in views, full detail in the side panel), TUI `/board`, and Mobile Live Activities / Live Updates (iOS receives only phase `"board"` + integer `step`/`total`, never free text).
 
 ## Sub-agent pools
