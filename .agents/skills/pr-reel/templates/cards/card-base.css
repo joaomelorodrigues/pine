@@ -220,8 +220,8 @@ body.card-outro { background: var(--sunk); }
   gap: calc(var(--s) * 0.05);
 }
 .outro-logo {
-  width: calc(var(--s) * 0.52);
-  height: auto;
+  width: calc(var(--s) * 0.19);
+  height: calc(var(--s) * 0.19);
   display: block;
   color: var(--text);
 }
@@ -274,7 +274,7 @@ body.card-outro { background: var(--sunk); }
   .h1 { max-width: 13ch; }
 
   .outro-lockup { grid-column: 1 / -1; }
-  .outro-logo { width: calc(var(--s) * 0.6); }
+  .outro-logo { width: calc(var(--s) * 0.21); height: calc(var(--s) * 0.21); }
 }
 
 /* ---------------------------------------------------------------- Portrait Feed (4:5) & Vertical (9:16) */
@@ -316,7 +316,7 @@ body.card-outro { background: var(--sunk); }
   .sub { max-width: 24ch; }
 
   .outro-lockup { grid-column: 1 / -1; }
-  .outro-logo { width: calc(var(--s) * 0.64); }
+  .outro-logo { width: calc(var(--s) * 0.22); height: calc(var(--s) * 0.22); }
 }
 
 /* Universal 9:16 Vertical Social Organic Safe Box */
