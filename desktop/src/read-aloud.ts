@@ -17,7 +17,7 @@
 //      lock-screen `remoteStop`.
 import type { AskedQuestion } from "./api.ts";
 import { bridge, type SpeechEvent } from "./bridge.ts";
-import { ZERO_INLINE_BARS } from "@/components/inline-meter";
+import { INLINE_BAR_COUNT, ZERO_INLINE_BARS } from "@/components/inline-meter";
 import { store, type Tab } from "./model.ts";
 import { errText } from "./text.ts";
 import {
@@ -546,7 +546,7 @@ class ReadAloudController {
 			if (!this.acceptLiveFrame(ev.id)) return;
 			if (!Array.isArray(ev.bars) || !ev.bars.length) return;
 			this.hasLiveBars = true;
-			this.liveBars = downsampleBars(ev.bars, 5);
+			this.liveBars = downsampleBars(ev.bars, INLINE_BAR_COUNT);
 			this.emitMeter();
 			return;
 		}

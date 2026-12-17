@@ -556,7 +556,7 @@ function addQuote(tab: Tab, raw: string, source: QuoteSource | undefined, reply:
 	store.ask_(reply ? "focus-reply" : "focus-input");
 }
 
-/** Live 5-bar meter bound to the Read Aloud meter store so parent rows never re-render at 10 Hz. */
+/** Live 6-bar meter bound to the Read Aloud meter store so parent rows never re-render at 10 Hz. */
 function ReadAloudInlineBars({ loading = false }: { loading?: boolean }) {
 	const meter = useSyncExternalStore(readAloud.subscribeMeter, readAloud.meterSnapshot);
 	return (

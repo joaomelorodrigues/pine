@@ -15,7 +15,7 @@ import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, sentDesignChipProps } from "@/components/design-chip";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { InlineSoundBars, ZERO_INLINE_BARS } from "@/components/inline-meter";
+import { INLINE_BAR_COUNT, InlineSoundBars, ZERO_INLINE_BARS } from "@/components/inline-meter";
 import { LightboxDialog, type LightboxSlideEntry } from "@/components/image-lightbox";
 import { FooterTipOffset } from "@/components/model-effort-picker";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
@@ -47,10 +47,10 @@ const REAL_MIC_BAR_PLATFORMS = new Set(["darwin", "android", "ios"]);
 
 type MicHoldState = { pointerId: number; startedAt: number; wasActive: boolean; isPtt: boolean; timer?: ReturnType<typeof setTimeout> };
 
-/** Live 5-bar meter inside the Mic button, subscribed directly to the dictation bar store so Composer never re-renders at 10 Hz. */
+/** Live 6-bar meter inside the Mic button, subscribed directly to the dictation bar store so Composer never re-renders at 10 Hz. */
 function DictationMicBars({ active, stopOnHover }: { active: boolean; stopOnHover: boolean }) {
 	const raw = useSyncExternalStore(subscribeDictationBars, getDictationBars);
-	const bars = raw ? downsampleBars(raw, 5) : REAL_MIC_BAR_PLATFORMS.has(store.platform) ? ZERO_INLINE_BARS : null;
+	const bars = raw ? downsampleBars(raw, INLINE_BAR_COUNT) : REAL_MIC_BAR_PLATFORMS.has(store.platform) ? ZERO_INLINE_BARS : null;
 	return <InlineSoundBars bars={bars} loading={!active} stopOnHover={stopOnHover} />;
 }
 

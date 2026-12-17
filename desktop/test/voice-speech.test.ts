@@ -65,10 +65,10 @@ test("detectSpeechLanguage: identifies common Latin and non-Latin languages and 
 	assert.equal(detectSpeechLanguage("12345 67890"), undefined);
 });
 
-test("downsampleBars: maps 24-band spectrum into 5 bucket peaks and clamps values", () => {
+test("downsampleBars: maps 24-band spectrum into 6 bucket peaks and clamps values", () => {
 	const spectrum = Array.from({ length: 24 }, (_, i) => (i === 2 ? 180 : i === 12 ? 300 : i === 23 ? -10 : 10));
-	assert.deepEqual(downsampleBars(spectrum), [180, 10, 255, 10, 10]);
-	assert.deepEqual(downsampleBars([]), [0, 0, 0, 0, 0]);
+	assert.deepEqual(downsampleBars(spectrum), [180, 10, 10, 255, 10, 10]);
+	assert.deepEqual(downsampleBars([]), [0, 0, 0, 0, 0, 0]);
 	assert.deepEqual(downsampleBars([40, 120], 4), [40, 40, 120, 120]);
 	assert.deepEqual(downsampleBars([10, 20, 30], 0), []);
 });

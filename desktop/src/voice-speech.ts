@@ -77,9 +77,10 @@ const LANG_STOPWORDS: ReadonlyArray<readonly [locale: string, words: ReadonlySet
 
 /**
  * Downsample an arbitrary-length FFT bar spectrum (typically 24 bands, 0..255 each) into a compact
- * row of `count` bars (default 5) for inline icon-button meters, preserving bucket peaks.
+ * row of `count` bars (default 6, matching Lucide `audio-lines`) for inline icon-button meters,
+ * preserving bucket peaks.
  */
-export function downsampleBars(bars: readonly number[], count = 5): number[] {
+export function downsampleBars(bars: readonly number[], count = 6): number[] {
 	const n = Math.max(0, Math.floor(count));
 	if (n === 0) return [];
 	if (!bars.length) return Array.from({ length: n }, () => 0);
