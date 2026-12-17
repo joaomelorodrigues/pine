@@ -196,9 +196,9 @@ filters persist per window separately for All agents and each single agent):
 
 ### Header, scrolling, and transcript
 
-- **Breadcrumb header**: Displays a clickable path (`parent branch › title`), bookmark
-  count, and context usage. Where a conversation works (folder, branch, and worktree actions) lives
-  in the permanent footer bar below the composer.
+- **Breadcrumb header**: Displays a clickable path (`parent branch › title`), **Read aloud** toggle,
+  bookmark count, and context usage. Where a conversation works (folder, branch, and worktree
+  actions) lives in the permanent footer bar below the composer.
 - **First-prompt hover card**: Hovering or focusing the conversation title opens a HoverCard with
   the full opening prompt, timestamp, quotes, and attachments whenever it contains unseen text or
   media; clicking jumps back to the first message.
@@ -208,10 +208,10 @@ filters persist per window separately for All agents and each single agent):
 - **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, code panel, hover cards)
   apply soft edge scroll fades and auto-hiding custom scrollbars (native overlay scrollbar on
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
-- **Message actions**: Hover/focus your messages for timestamp, **Go back to before this message**
-  (undoes to draft; `⇧⌘Z` undoes last message), **Branch from here** (or into a worktree), and
-  **Copy**. Tool calls collapse per turn (`ui.toolCalls`: `compact`, `standard`, `extended`);
-  `↳ … ↗` opens sub-agent/delegated work.
+- **Message actions**: Hover/focus messages for timestamp, **Read aloud** (one-shot playback of that
+  message), **Go back to before this message** (undoes to draft; `⇧⌘Z` undoes last message),
+  **Branch from here** (or into a worktree), and **Copy**. Tool calls collapse per turn
+  (`ui.toolCalls`: `compact`, `standard`, `extended`); `↳ … ↗` opens sub-agent/delegated work.
 - **Inline compaction summaries**: Compaction boundaries show live progress while shortening, then
   collapse to **Conversation summarised** with before/after token counts; click to load and render
   the Markdown summary inline.
@@ -238,8 +238,8 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 | Permanent footer bar (left) | **Folder** (`Agent workspace`, known folders, `Browse…`, `Copy path`, `Show in Finder`/`Explorer`/`Files`, `Open terminal`) and, in a Git repo, checkout mode (`Local` or `Worktree` with `Branch from` before sending; `Copy branch`, `Copy repository path`, worktree actions, or `Move into a worktree` once active). |
 | Permanent footer bar (right) | `ModelEffortPicker` (searchable list of signed-in, non-hidden models with a **Show all providers** toggle, flagged in-use hidden/signed-out models, segmented reasoning effort, **Connect a model**) and **Mode** menu (`auto`, `plan`, `safe`, `manual`, `bypass`; `⇧⇥` cycles when empty; includes **Trust thread** when tainted). |
 | **Stash** (`⇧⌘S` / `/stash`) | Saves current draft, quotes, replies, conversation references, and attachments as a badge above the input. Click to restore (auto-stashing current text). Clears on app quit. |
-| **Dictate** (`⌃R` / `/voice [lang]`) | Local on-device speech-to-text into the composer (`↩` or typing stops; `esc` discards). Uses this computer's microphone even on remote pines. |
-| **Voice mode** | Hands-free spoken turn loop while the app is open: speech auto-sends on completion, replies stream sentence-by-sentence via local OS TTS (`say` on macOS, `System.Speech` on Windows, `spd-say`/`espeak-ng`/`espeak` on Linux), and listening resumes automatically. The composer stays intact underneath; **Interrupt** stops speech and re-arms the mic, and open tool approvals leave the mic unarmed until settled. |
+| **Dictate** (`⌃R` / `/voice [lang]`) | Local on-device speech-to-text into the composer: tap `Mic` to toggle, or press and hold (> 300 ms) for push-to-talk (`never auto-sent`; releasing leaves text in the draft; `↩` or typing stops; `esc` discards). Shows an inline 5-bar meter inside `Mic` and keeps the 24-band strip above the composer with `Undo`/`Redo`. Starting dictation or sending silences active Read Aloud playback without turning continuous mode off. Uses this computer's microphone even on remote pines. |
+| **Read aloud** | Toggle in the conversation header (exclusive to one conversation per device across tabs and windows) to stream replies sentence-by-sentence via local OS TTS (`say` on macOS, `System.Speech` on Windows, `spd-say`/`espeak-ng`/`espeak` on Linux), plus remote messages with a speaker prefix, `Question` cards, and a short alert on blocking approvals (tool calls and thinking are skipped). Click **Read aloud** on any message bubble for one-shot playback. Active buttons show an inline 5-bar meter that switches to Stop on pointer hover. |
 | **Send** / **Stop** / **Queued** | `↩` sends (steers active run with **send now**, **edit**, **cancel** before read); `⌥↩` queues for after current run; `⇧↩` newline; `↑`/`↓` input history; `esc` or Stop cancels active work; `/` commands; `@` files and conversations. When waiting for a free agent/model slot, a live queued indicator shows position in line and busy slots (on tab, sidebar, and composer) and can be cancelled or withdrawn immediately. |
 
 ### Question cards and approvals

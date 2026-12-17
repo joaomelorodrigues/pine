@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, AudioLinesIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -15,15 +15,16 @@ import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, sentDesignChipProps } from "@/components/design-chip";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { InlineSoundBars } from "@/components/inline-meter";
 import { LightboxDialog, type LightboxSlideEntry } from "@/components/image-lightbox";
 import { FooterTipOffset } from "@/components/model-effort-picker";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { ScrollContent } from "@/components/scroll-content";
 import { StashChip } from "@/components/stash-chip";
-import { pushDictationBars, resetDictationMeter, VoiceStrip } from "@/components/voice-strip";
+import { DictationStrip, getDictationBars, pushDictationBars, resetDictationMeter, subscribeDictationBars } from "@/components/voice-strip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ComposerCardSlot } from "@/components/question-card";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "@/lib/utils";
@@ -34,11 +35,21 @@ import { copyPngBlob } from "./image-copy.ts";
 import { type Attachment, attachmentMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
 import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
-import { voiceMode } from "./voice-mode.ts";
+import { readAloud } from "./read-aloud.ts";
+import { downsampleBars } from "./voice-speech.ts";
 import { heldDrag, takeDrag } from "./sidebar/drag.ts";
 import { enterInsertsNewline, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
+
+const PTT_HOLD_MS = 300;
+
+/** Live 5-bar meter inside the Mic button, subscribed directly to the dictation bar store so Composer never re-renders at 10 Hz. */
+function DictationMicBars({ active, stopOnHover }: { active: boolean; stopOnHover: boolean }) {
+	const raw = useSyncExternalStore(subscribeDictationBars, getDictationBars);
+	const bars = raw ? downsampleBars(raw, 5) : null;
+	return <InlineSoundBars bars={bars} idle={!active} stopOnHover={stopOnHover} />;
+}
 
 /** Narrow wrapper so loading a referenced conversation's preview only re-renders this chip, not the whole composer. */
 function ComposerReferenceChip({ reference, onOpen, onRemove }: { reference: SentReference; onOpen: () => void; onRemove: () => void }) {
@@ -300,11 +311,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	const voiceUndoRef = useRef<(() => void) | undefined>(undefined);
 	const voiceRedoRef = useRef<(() => void) | undefined>(undefined);
 	const voiceRestarting = useRef(false);
-	const voiceSnap = useSyncExternalStore(
-		(cb) => voiceMode.subscribe(cb),
-		() => voiceMode.snapshot(),
-	);
-	const voiceModeOn = voiceSnap.tab === tab && voiceSnap.phase !== "off";
+	const [dictateMode, setDictateMode] = useState<"tap" | "ptt">("tap");
+	const micHold = useRef<{ pointerId: number; startedAt: number; wasActive: boolean; isPtt: boolean; timer?: ReturnType<typeof setTimeout>; consumeClick: boolean } | null>(null);
 	const typed = useRef("");
 	const text = tab.draft;
 	const isPeer = tab.kind === "peer-chat";
@@ -385,10 +393,15 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		if (hard) dictating.release();
 		void bridge.voiceStop(hard);
 	};
-	const dictate = async () => {
+	const clearMicHold = () => {
+		if (micHold.current?.timer) clearTimeout(micHold.current.timer);
+		micHold.current = null;
+	};
+	const dictate = async (mode: "tap" | "ptt" = "tap") => {
 		if (dictating?.tab === tab) return endVoice(false);
 		if (!DICTATES.includes(store.platform)) return store.flash("Voice input needs the Pine app on macOS, Windows, Linux, Android or iOS, which recognise speech on the device itself.");
-		if (voiceMode.isActive()) await voiceMode.stop();
+		// Silence active Read Aloud playback immediately without disarming continuous mode in the header.
+		readAloud.interrupt();
 		dictating?.release();
 		typed.current = tab.draft;
 		voiceCheckpoints.current = [tab.draft];
@@ -397,6 +410,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		voicePauseTimer.current = undefined;
 		setCanUndoVoice(false);
 		setCanRedoVoice(false);
+		setDictateMode(mode);
 		resetDictationMeter();
 		setVoice("starting");
 		let ignoringNative = false;
@@ -414,6 +428,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			unsubscribe();
 			dictating = undefined;
 			resetDictationMeter();
+			setDictateMode("tap");
 			setVoice("off");
 			setVoiceNote("");
 		};
@@ -511,15 +526,71 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			store.flash(String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""), "bad", 9000);
 		}
 	};
-	useEffect(() => {
-		voiceMode.registerDictationRelease(async () => {
-			if (!dictating) return;
-			dictating.release();
-			await bridge.voiceStop(true).catch(() => {});
-			await new Promise<void>((r) => setTimeout(r, 200));
-		});
-	}, []);
-	useEffect(() => () => endVoice(true), [tab]);
+	const onMicPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+		if (e.pointerType === "mouse" && e.button !== 0) return;
+		try {
+			e.currentTarget.setPointerCapture(e.pointerId);
+		} catch {
+			// Synthetic or unsupported pointer capture
+		}
+		clearMicHold();
+		const wasActive = dictating?.tab === tab;
+		const state: { pointerId: number; startedAt: number; wasActive: boolean; isPtt: boolean; timer?: ReturnType<typeof setTimeout>; consumeClick: boolean } = {
+			pointerId: e.pointerId,
+			startedAt: Date.now(),
+			wasActive,
+			isPtt: false,
+			consumeClick: true,
+		};
+		micHold.current = state;
+		if (!wasActive) {
+			void dictate("tap");
+			state.timer = setTimeout(() => {
+				if (micHold.current !== state) return;
+				state.isPtt = true;
+				state.timer = undefined;
+				setDictateMode("ptt");
+			}, PTT_HOLD_MS);
+		}
+	};
+	const onMicPointerEnd = (e: ReactPointerEvent<HTMLButtonElement>, cancelled: boolean) => {
+		const state = micHold.current;
+		if (!state || state.pointerId !== e.pointerId) return;
+		if (state.timer) {
+			clearTimeout(state.timer);
+			state.timer = undefined;
+		}
+		try {
+			if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+		} catch {
+			// Capture already released
+		}
+		if (state.wasActive) {
+			if (!cancelled) endVoice(false);
+		} else {
+			const held = state.isPtt || Date.now() - state.startedAt >= PTT_HOLD_MS;
+			// Release in Push-to-Talk mode stops recording and leaves the text in the composer draft (never auto-sent).
+			if (held || cancelled) endVoice(false);
+		}
+		if (cancelled) {
+			micHold.current = null;
+		} else {
+			setTimeout(() => {
+				if (micHold.current === state) micHold.current = null;
+			}, 0);
+		}
+	};
+	const onMicClick = () => {
+		if (micHold.current?.consumeClick) {
+			micHold.current = null;
+			return;
+		}
+		void dictate("tap");
+	};
+	useEffect(() => () => {
+		clearMicHold();
+		endVoice(true);
+	}, [tab]);
 
 	// Signals reach every visible split. Only the active conversation takes the command.
 	useSignal("voice", () => { if (store.active === tab) void dictate(); });
@@ -853,6 +924,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			store.revealReconnecting();
 			return;
 		}
+		readAloud.interrupt();
 		const value = text.trim();
 		const skillRun = !isPeer && isSkillInvocation(value);
 		const command = !isPeer && value.startsWith("/") && !value.startsWith("//") && !skillRun;
@@ -1111,8 +1183,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					</ScrollArea>
 				) : null}
 				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", dropState && "ring-2 ring-info/70")}>
-					<VoiceStrip
-						tab={tab}
+					<DictationStrip
 						dictation={
 							voice !== "off"
 								? {
@@ -1563,21 +1634,32 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								</TooltipContent>
 							</HoverTooltip>
 							{DICTATES.includes(store.platform) ? (
-								<>
-									<HoverTooltip>
-										<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voice !== "off" ? "secondary" : "ghost"} aria-pressed={voice !== "off"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>
-										<TooltipContent side="bottom" sideOffset={toolOffset}>
-											{voice === "off" ? "Dictate the message" : "Stop listening"}
-											{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
-										</TooltipContent>
-									</HoverTooltip>
-									<HoverTooltip>
-										<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voiceModeOn ? "secondary" : "ghost"} aria-pressed={voiceModeOn} onClick={() => voiceMode.toggle(tab)} data-action="voice-mode" aria-label={voiceModeOn ? "Exit voice mode" : "Voice mode"} />}><AudioLinesIcon /></TooltipTrigger>
-										<TooltipContent side="bottom" sideOffset={toolOffset}>
-											{voiceModeOn ? "Exit voice mode" : "Voice mode"}
-										</TooltipContent>
-									</HoverTooltip>
-								</>
+								<HoverTooltip>
+									<TooltipTrigger
+										render={
+											<InputGroupButton
+												size="icon-sm"
+												className={cn("@max-sm/bar:size-7 touch-none select-none", voice !== "off" && "group/audio text-primary")}
+												variant={voice !== "off" ? "secondary" : "ghost"}
+												aria-pressed={voice !== "off"}
+												data-action="dictate"
+												data-mode={voice !== "off" ? dictateMode : undefined}
+												onPointerDown={onMicPointerDown}
+												onPointerUp={(e) => onMicPointerEnd(e, false)}
+												onPointerCancel={(e) => onMicPointerEnd(e, true)}
+												onContextMenu={(e) => e.preventDefault()}
+												onClick={onMicClick}
+												aria-label={voice === "off" ? "Dictate the message (tap or hold)" : dictateMode === "ptt" ? "Release to stop dictating" : "Stop listening"}
+											/>
+										}
+									>
+										{voice !== "off" ? <DictationMicBars active={voice === "listening"} stopOnHover={dictateMode === "tap"} /> : <MicIcon />}
+									</TooltipTrigger>
+									<TooltipContent side="bottom" sideOffset={toolOffset}>
+										{voice === "off" ? "Tap to dictate, or hold to talk" : dictateMode === "ptt" ? "Release to stop" : "Stop listening"}
+										{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
+									</TooltipContent>
+								</HoverTooltip>
 							) : null}
 							{(tab.busy || tab.isQueued) && !hasMessage ? (
 								<HoverTooltip>

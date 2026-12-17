@@ -60,6 +60,7 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 		onInitLine: never,
 		onVoice: never,
 		onSpeech: never,
+		onSpeechClaimed: never,
 		onTermData: never,
 		onTermExit: never,
 		onTermRun: never,
@@ -117,6 +118,8 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 			throw new Error("Voice playback is in the Pine app only.");
 		},
 		speakStop: async () => {},
+		speechSession: async () => {},
+		speechClaim: async () => {},
 		pickFolder: async () => undefined,
 		pathOf: () => "",
 		termOpen: async () => {

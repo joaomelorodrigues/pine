@@ -1,41 +1,9 @@
 // Pure streaming text-to-speech preparation: strips markdown, fenced code blocks, URLs, and pine
-// control directives, then splits live assistant `delta` chunks into speakable sentences so the
-// first utterance begins before a turn finishes.
+// control directives, splits live assistant `delta` chunks and full bubbles into speakable
+// sentences, detects spoken language, and formats remote messages, questions, and approval alerts.
 
 const MIN_SENTENCE_CHARS = 18;
 const MAX_CHUNK_CHARS = 240;
-
-const TRAILING_CONNECTORS = new Set([
-	// French
-	"et", "ou", "mais", "donc", "car", "ni", "que", "qui", "quoi", "dont", "où", "de", "du", "des",
-	"d'", "l'", "qu'", "le", "la", "les", "un", "une", "au", "aux", "en", "dans", "sur", "sous",
-	"avec", "sans", "pour", "par", "entre", "vers", "chez", "si", "quand", "comme", "puis", "alors",
-	"parce", "pendant", "avant", "après", "euh", "ben", "bah",
-	// English
-	"and", "or", "but", "so", "yet", "nor", "that", "which", "who", "what", "where", "when", "while",
-	"if", "because", "since", "unless", "of", "to", "for", "with", "without", "in", "on", "at", "by",
-	"from", "into", "about", "between", "the", "a", "an", "this", "these", "those", "my", "your",
-	"uh", "um", "like",
-]);
-
-/**
- * Adaptive silence timeout (ms) before Voice Mode auto-commits a paused transcript.
- * Shorter when the phrase looks complete; longer when the speaker trails off on a hesitation,
- * connector, preposition, or very short fragment so mid-sentence pauses do not cut them off.
- */
-export function silenceDelayFor(raw: string): number {
-	const text = raw.trim();
-	if (!text) return 3000;
-	// Explicit trailing pause punctuation (comma, colon, dash, ellipsis).
-	if (/[,;:\-–—]$|\.{2,}$|…$/.test(text)) return 3000;
-	// Explicit sentence-ending punctuation.
-	if (/[.!?]$/.test(text)) return 1600;
-	const words = text.toLowerCase().match(/[a-zà-öø-ÿœæ']+$/);
-	const lastWord = words?.[0] ?? "";
-	if (TRAILING_CONNECTORS.has(lastWord) || lastWord.endsWith("'")) return 3000;
-	const wordCount = text.split(/\s+/).filter(Boolean).length;
-	return wordCount < 3 ? 2600 : 1900;
-}
 
 const LANG_STOPWORDS: ReadonlyArray<readonly [locale: string, words: ReadonlySet<string>, exclusiveAccents?: RegExp, softAccents?: RegExp]> = [
 	[
@@ -67,7 +35,7 @@ const LANG_STOPWORDS: ReadonlyArray<readonly [locale: string, words: ReadonlySet
 		new Set([
 			"el", "la", "los", "las", "un", "una", "de", "del", "y", "es", "son", "que", "por", "para",
 			"con", "en", "no", "sí", "pero", "como", "muy", "hola", "gracias", "está", "están", "también",
-			"esto", "esta", "eso", "quiero", "puedo", "hola",
+			"esto", "esta", "eso", "quiero", "puedo",
 		]),
 		/[ñ¿¡]/i,
 		/[áéíóúü]/i,
@@ -108,29 +76,37 @@ const LANG_STOPWORDS: ReadonlyArray<readonly [locale: string, words: ReadonlySet
 ];
 
 /**
- * Detect short, explicit spoken commands asking to exit Voice Mode (FR and EN, tolerant of
- * common STT spellings such as "live voice" / "life voice") so the user can close Voice Mode
- * immediately without waiting for a model turn.
+ * Downsample an arbitrary-length FFT bar spectrum (typically 24 bands, 0..255 each) into a compact
+ * row of `count` bars (default 5) for inline icon-button meters, preserving bucket peaks.
  */
-export function isVoiceExitCommand(raw: string): boolean {
-	const cleaned = raw
-		.toLowerCase()
-		.normalize("NFD")
-		.replace(/[\u0300-\u036f]/g, "")
-		.replace(/[^\p{L}\p{N}\s']/gu, " ")
-		.replace(/\s+/g, " ")
-		.trim();
-	if (!cleaned) return false;
-	const words = cleaned.split(" ");
-	if (words.length > 10) return false;
-	return (
-		/^(?:ok\s+|merci\s+|bon\s+|s'il te plait\s+|stp\s+)?(?:coupe|arrete|quitte|ferme|desactive|eteins|stop|stoppe)(?:\s+moi)?(?:\s+le|\s+la)?\s+(?:mode\s+)?(?:vocal|voix|live\s+voice|life\s+voice|voice\s+mode|voice)(?:\s+s'il te plait|\s+stp|\s+merci)?$/.test(cleaned) ||
-		/^(?:ok\s+|okay\s+|please\s+|thanks\s+)?(?:stop|exit|quit|close|end|disable|turn off|shut off)(?:\s+the)?\s+(?:voice\s+mode|live\s+voice|life\s+voice|voice)(?:\s+please|\s+thanks)?$/.test(cleaned)
-	);
+export function downsampleBars(bars: readonly number[], count = 5): number[] {
+	const n = Math.max(0, Math.floor(count));
+	if (n === 0) return [];
+	if (!bars.length) return Array.from({ length: n }, () => 0);
+	const clamp = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round(v))) : 0);
+	const out = new Array<number>(n);
+	if (bars.length <= n) {
+		for (let i = 0; i < n; i++) {
+			const idx = Math.min(bars.length - 1, Math.floor((i * bars.length) / n));
+			out[i] = clamp(bars[idx]);
+		}
+		return out;
+	}
+	for (let i = 0; i < n; i++) {
+		const start = Math.floor((i * bars.length) / n);
+		const end = Math.max(start + 1, Math.floor(((i + 1) * bars.length) / n));
+		let peak = 0;
+		for (let j = start; j < end; j++) {
+			const v = clamp(bars[j]);
+			if (v > peak) peak = v;
+		}
+		out[i] = peak;
+	}
+	return out;
 }
 
 /**
- * Lightweight, synchronous, on-device language guess for a spoken assistant reply so TTS selects a
+ * Lightweight, synchronous, on-device language guess for a spoken message so TTS selects a
  * matching voice even when the phone or computer UI runs in another language (e.g. English OS,
  * French reply). Returns undefined when the text is too short or ambiguous.
  */
@@ -177,10 +153,9 @@ export function stripForSpeech(raw: string): string {
 	const trimmed = raw.trim();
 	if (!trimmed || trimmed === "NO_REPLY") return "";
 
-	let s = trimmed
+	const s = trimmed
 		// Strip pine's control directives.
 		.replace(/<pine-next>[\s\S]*?<\/pine-next>/gi, " ")
-		.replace(/<pine-voice-stop\s*\/?>/gi, " ")
 		// Strip complete fenced code blocks.
 		.replace(/```[\s\S]*?```/g, " ")
 		// Images: drop completely (paths/URLs are noise aloud).
@@ -209,6 +184,54 @@ export function stripForSpeech(raw: string): string {
 }
 
 /**
+ * Clean a complete message bubble into ordered speakable chunks using the same fence/markdown/URL
+ * stripper and length limits as live streaming. Returns an empty array when nothing is speakable.
+ */
+export function prepareBubbleSpeech(text: string): string[] {
+	if (!text.trim()) return [];
+	const chunker = new SpeechChunker();
+	return [...chunker.push(text), ...chunker.flush()];
+}
+
+function isFrench(language?: string): boolean {
+	return Boolean(language && /^fr(?:\b|[-_])/i.test(language.trim()));
+}
+
+/**
+ * Format an incoming remote user or peer message with a short localized speaker prefix so the
+ * listener can distinguish it from the agent's own replies.
+ */
+export function formatRemoteMessageSpeech(text: string, sender?: string, language?: string): string {
+	const cleaned = stripForSpeech(text);
+	if (!cleaned) return "";
+	const lang = language || detectSpeechLanguage(cleaned);
+	const name = sender?.trim();
+	if (name && name.toLowerCase() !== "elsewhere") {
+		return isFrench(lang) ? `${name} : ${cleaned}` : `${name}: ${cleaned}`;
+	}
+	return isFrench(lang) ? `Toi : ${cleaned}` : `You: ${cleaned}`;
+}
+
+/** Extract clean, ordered spoken lines from structured `question` tool cards. */
+export function formatQuestionsSpeech(asked: ReadonlyArray<{ question: string; header?: string }>): string {
+	const parts: string[] = [];
+	for (const item of asked) {
+		if (!item) continue;
+		const q = stripForSpeech(item.question ?? "");
+		if (!q) continue;
+		const header = item.header ? stripForSpeech(item.header) : "";
+		const line = header && !q.toLowerCase().startsWith(header.toLowerCase()) ? `${header}: ${q}` : q;
+		parts.push(/[.!?…]$/.test(line) ? line : `${line}.`);
+	}
+	return parts.join(" ");
+}
+
+/** Short localized spoken alert when a blocking approval card opens on the active Read Aloud tab. */
+export function approvalAlertSpeech(language?: string): string {
+	return isFrench(language) ? "Validation requise." : "Approval needed.";
+}
+
+/**
  * Stateful incremental chunker fed with live `delta` text from an assistant turn.
  * Tracks fenced code blocks (` ``` `) and `<pine-next>` tags across arbitrary token boundaries so
  * code blocks and control directives are never spoken aloud.
@@ -220,7 +243,6 @@ export class SpeechChunker {
 	private lineStart = true;
 	private pendingFence = "";
 	private spoken = "";
-	voiceStopRequested = false;
 
 	reset(): void {
 		this.inCodeFence = false;
@@ -229,7 +251,6 @@ export class SpeechChunker {
 		this.lineStart = true;
 		this.pendingFence = "";
 		this.spoken = "";
-		this.voiceStopRequested = false;
 	}
 
 	/** Feed a streamed `delta` token; returns 0..N complete cleaned sentences ready to queue. */
@@ -245,10 +266,8 @@ export class SpeechChunker {
 			if (!this.inCodeFence && !this.inPineNext) this.spoken += this.pendingFence;
 			this.pendingFence = "";
 		}
-		const sawStop = this.voiceStopRequested;
 		const out = this.drain(true);
 		this.reset();
-		this.voiceStopRequested = sawStop;
 		return out;
 	}
 
@@ -305,9 +324,6 @@ export class SpeechChunker {
 						this.spoken = this.spoken.slice(0, -"<pine-next>".length);
 						this.pineNextBuf = "";
 						this.inPineNext = true;
-					} else if (/<pine-voice-stop\s*\/?>$/i.test(this.spoken)) {
-						this.spoken = this.spoken.replace(/<pine-voice-stop\s*\/?>$/i, "");
-						this.voiceStopRequested = true;
 					}
 				}
 			}
@@ -318,10 +334,10 @@ export class SpeechChunker {
 	private drain(final: boolean): string[] {
 		const emitted: string[] = [];
 
-		// Never flush a half-typed `<pine-next>` or `<pine-voice-stop/>` directive before final flush.
+		// Never flush a half-typed `<pine-next>` directive before final flush.
 		let hold = "";
 		if (!final && !this.inPineNext) {
-			const partialTag = /<p(?:i(?:n(?:e(?:-(?:n(?:e(?:x(?:t)?)?)?|v(?:o(?:i(?:c(?:e(?:-(?:s(?:t(?:o(?:p(?:\s*\/?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?$/i.exec(this.spoken);
+			const partialTag = /<p(?:i(?:n(?:e(?:-(?:n(?:e(?:x(?:t)?)?)?)?)?)?)?)?$/i.exec(this.spoken);
 			if (partialTag) {
 				hold = partialTag[0];
 				this.spoken = this.spoken.slice(0, -hold.length);

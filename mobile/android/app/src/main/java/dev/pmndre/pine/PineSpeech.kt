@@ -58,6 +58,17 @@ internal class PineSpeech(
 	private var focusRequest: AudioFocusRequest? = null
 	private var hasFocus = false
 	private var destroyed = false
+	private var sessionActive = false
+	private var sessionTitle: String? = null
+	private var sessionSubtitle: String? = null
+	private var serviceActive = false
+
+	private val isSpeaking: Boolean
+		get() = currentItem != null || queue.isNotEmpty()
+
+	private val remoteStopCallback: () -> Unit = {
+		main.post { handleRemoteStopOnMain() }
+	}
 
 	@Volatile
 	private var activeTrack: AudioTrack? = null
@@ -75,6 +86,7 @@ internal class PineSpeech(
 			}
 			val item = Pending(uttId, clean, language?.trim()?.takeIf { it.isNotEmpty() })
 			queue.addLast(item)
+			if (sessionActive && !serviceActive) startOrUpdatePlaybackService()
 			if (!ready) {
 				ensureEngineOnMain()
 				return@post
@@ -83,18 +95,39 @@ internal class PineSpeech(
 		}
 	}
 
+	fun setSession(active: Boolean, title: String?, subtitle: String?) {
+		main.post {
+			if (destroyed) return@post
+			sessionActive = active
+			if (active) {
+				sessionTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+				sessionSubtitle = subtitle?.trim()?.takeIf { it.isNotEmpty() }
+				startOrUpdatePlaybackService()
+			} else if (!isSpeaking) {
+				stopPlaybackService()
+			}
+		}
+	}
+
 	fun stop() {
 		main.post { stopOnMain(notifyActive = true) }
 	}
 
 	fun stopFromLifecycle() {
-		main.post { stopOnMain(notifyActive = true) }
+		main.post {
+			// Keep Read Aloud playback alive across screen-off / background transitions.
+			if (sessionActive || isSpeaking) return@post
+			stopOnMain(notifyActive = true)
+			stopPlaybackService()
+		}
 	}
 
 	fun shutdown() {
-		main.post {
+		val teardown: () -> Unit = {
 			destroyed = true
+			sessionActive = false
 			stopOnMain(notifyActive = false)
+			stopPlaybackService()
 			val engine = tts
 			tts = null
 			ready = false
@@ -102,6 +135,7 @@ internal class PineSpeech(
 			runCatching { engine?.shutdown() }
 			runCatching { playerExecutor.shutdownNow() }
 		}
+		if (Looper.myLooper() == Looper.getMainLooper()) teardown() else main.post(teardown)
 	}
 
 	private fun ensureEngineOnMain() {
@@ -114,6 +148,7 @@ internal class PineSpeech(
 					val pending = queue.toList()
 					queue.clear()
 					for (item in pending) emitDone(item.id, "On-device text-to-speech could not be initialised.")
+					if (!sessionActive) stopPlaybackService()
 					return@post
 				}
 				val instance = tts ?: return@post
@@ -216,6 +251,7 @@ internal class PineSpeech(
 			if (speakDirectOnMain(item)) return
 		}
 		abandonAudioFocus()
+		if (!sessionActive) stopPlaybackService()
 	}
 
 	private fun speakDirectOnMain(item: Pending): Boolean {
@@ -401,6 +437,7 @@ internal class PineSpeech(
 			pumpOnMain()
 		} else {
 			abandonAudioFocus()
+			if (!sessionActive) stopPlaybackService()
 		}
 	}
 
@@ -421,9 +458,42 @@ internal class PineSpeech(
 		while (queue.isNotEmpty()) pending.add(queue.removeFirst().id)
 		runCatching { tts?.stop() }
 		abandonAudioFocus()
+		if (!sessionActive) stopPlaybackService()
 		if (notifyActive) {
 			for (id in pending) emitDone(id, null)
 		}
+	}
+
+	private fun startOrUpdatePlaybackService() {
+		PinePlaybackService.onRemoteStop = remoteStopCallback
+		serviceActive = PinePlaybackService.startOrUpdate(
+			context = context,
+			title = sessionTitle,
+			subtitle = sessionSubtitle,
+			playing = true,
+		)
+	}
+
+	private fun stopPlaybackService() {
+		if (PinePlaybackService.onRemoteStop === remoteStopCallback) {
+			PinePlaybackService.onRemoteStop = null
+		}
+		if (serviceActive) {
+			serviceActive = false
+			PinePlaybackService.stop(context)
+		}
+	}
+
+	private fun handleRemoteStopOnMain() {
+		if (destroyed) {
+			stopPlaybackService()
+			return
+		}
+		val wasActive = sessionActive || isSpeaking || serviceActive
+		sessionActive = false
+		stopOnMain(notifyActive = true)
+		stopPlaybackService()
+		if (wasActive) emit(JSObject().put("type", "remoteStop"))
 	}
 
 	private fun cleanupCurrentFile() {

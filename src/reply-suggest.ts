@@ -9,8 +9,6 @@ import { silent } from "./silent.ts";
 
 export const REPLY_TAG_OPEN = "<pine-next>";
 export const REPLY_TAG_CLOSE = "</pine-next>";
-export const VOICE_STOP_TAG = "<pine-voice-stop/>";
-const VOICE_STOP_RE = /^<pine-voice-stop\s*\/?>$/i;
 
 const MAX_SUGGESTION_CHARS = 160;
 const MAX_OPEN_HOLD_CHARS = 260;
@@ -106,63 +104,32 @@ function splitAtFence(
 	initialFence: FenceState,
 	initialAtLineStart: boolean,
 	initialPartialLine = "",
-): { text: string; suggestion?: string; voiceStop?: boolean } {
-	if (!text.includes(REPLY_TAG_OPEN) && !/<pine-voice-stop/i.test(text)) return { text };
+): { text: string; suggestion?: string } {
+	if (!text.includes(REPLY_TAG_OPEN)) return { text };
 	const fence: FenceState = { ...initialFence };
 	const spans = splitLines(text, initialAtLineStart);
-	for (let i = 0; i < spans.length; i++) {
-		const span = spans[i];
+	for (const span of spans) {
 		if (!span.atLineStart) {
 			if (span.hasNewline) advanceFence(fence, initialPartialLine + span.text);
 			continue;
 		}
 		if (!fence.char) {
 			const trimmed = span.text.replace(/^[ \t]*/, "");
-			if (trimmed.startsWith(REPLY_TAG_OPEN) || VOICE_STOP_RE.test(trimmed.trim())) {
-				// Parse one or more trailing directive lines (`<pine-next>...</pine-next>` and/or `<pine-voice-stop/>`).
-				let suggestion: string | undefined;
-				let voiceStop = false;
-				let ok = true;
-				let j = i;
-				while (j < spans.length) {
-					const cur = spans[j].text.trim();
-					if (!cur) {
-						j++;
-						continue;
+			if (trimmed.startsWith(REPLY_TAG_OPEN)) {
+				const tagOffset = span.start + (span.text.length - trimmed.length);
+				const rest = text.slice(tagOffset);
+				const closeIdx = rest.indexOf(REPLY_TAG_CLOSE, REPLY_TAG_OPEN.length);
+				if (closeIdx >= 0) {
+					const after = rest.slice(closeIdx + REPLY_TAG_CLOSE.length);
+					if (after.trim() === "") {
+						const cleaned = text.slice(0, span.start).replace(/(?:\r?\n[ \t]*)+$/, "");
+						const inner = rest.slice(REPLY_TAG_OPEN.length, closeIdx);
+						return { text: cleaned, suggestion: normalizeReplySuggestion(inner) };
 					}
-					if (VOICE_STOP_RE.test(cur)) {
-						voiceStop = true;
-						j++;
-						continue;
-					}
-					if (cur.startsWith(REPLY_TAG_OPEN)) {
-						const tagOffset = spans[j].start + (spans[j].text.length - spans[j].text.replace(/^[ \t]*/, "").length);
-						const rest = text.slice(tagOffset);
-						const closeIdx = rest.indexOf(REPLY_TAG_CLOSE, REPLY_TAG_OPEN.length);
-						if (closeIdx >= 0) {
-							const after = rest.slice(closeIdx + REPLY_TAG_CLOSE.length).trim();
-							if (!after || VOICE_STOP_RE.test(after)) {
-								suggestion = normalizeReplySuggestion(rest.slice(REPLY_TAG_OPEN.length, closeIdx));
-								if (VOICE_STOP_RE.test(after)) voiceStop = true;
-								j = spans.length;
-								break;
-							}
-							ok = false;
-							break;
-						}
-						if (rest.length <= MAX_OPEN_HOLD_CHARS) {
-							j = spans.length;
-							break;
-						}
-						ok = false;
-						break;
-					}
-					ok = false;
-					break;
-				}
-				if (ok && (suggestion !== undefined || voiceStop || trimmed.startsWith(REPLY_TAG_OPEN))) {
+				} else if (rest.length <= MAX_OPEN_HOLD_CHARS) {
+					// Truncated/unclosed trailing tag at end of stream: drop it rather than leaking markup.
 					const cleaned = text.slice(0, span.start).replace(/(?:\r?\n[ \t]*)+$/, "");
-					return { text: cleaned, ...(suggestion ? { suggestion } : {}), ...(voiceStop ? { voiceStop: true } : {}) };
+					return { text: cleaned };
 				}
 			}
 		}
@@ -172,10 +139,10 @@ function splitAtFence(
 }
 
 /**
- * Strip trailing `<pine-next>...</pine-next>` and/or `<pine-voice-stop/>` directive lines outside
- * fenced code blocks and return the cleaned answer alongside the extracted metadata.
+ * Strip a trailing `<pine-next>...</pine-next>` line outside fenced code blocks and return
+ * the cleaned answer alongside the normalized reply suggestion (if valid).
  */
-export function splitReplySuggestion(text: string): { text: string; suggestion?: string; voiceStop?: boolean } {
+export function splitReplySuggestion(text: string): { text: string; suggestion?: string } {
 	return splitAtFence(text, { char: "", len: 0 }, true);
 }
 
@@ -196,7 +163,7 @@ export function fallbackReplySuggestion(input: {
 
 export interface ReplyStreamFilter {
 	push(delta: string): void;
-	take(ended: boolean): { emit: string; suggestion?: string; voiceStop?: boolean };
+	take(ended: boolean): { emit: string; suggestion?: string };
 	reset(): void;
 }
 
@@ -279,18 +246,13 @@ export function createReplyStreamFilter(): ReplyStreamFilter {
 				continue;
 			}
 
-			if (VOICE_STOP_RE.test(trimmed.trim())) {
-				holdCandidate ??= newlineStartBefore(span.start);
-				continue;
-			}
-
 			if (trimmed.startsWith(REPLY_TAG_OPEN)) {
 				const tagOffset = span.start + (span.text.length - trimmed.length);
 				const rest = buf.slice(tagOffset);
 				const closeIdx = rest.indexOf(REPLY_TAG_CLOSE, REPLY_TAG_OPEN.length);
 				if (closeIdx >= 0) {
-					const after = rest.slice(closeIdx + REPLY_TAG_CLOSE.length).trim();
-					if (after === "" || VOICE_STOP_RE.test(after) || VOICE_STOP_TAG.startsWith(after.toLowerCase())) {
+					const after = rest.slice(closeIdx + REPLY_TAG_CLOSE.length);
+					if (after.trim() === "") {
 						return holdCandidate ?? newlineStartBefore(span.start);
 					}
 					// Non-whitespace followed the close tag: not a trailing sentinel.
@@ -306,7 +268,7 @@ export function createReplyStreamFilter(): ReplyStreamFilter {
 				continue;
 			}
 
-			if (isLast && (REPLY_TAG_OPEN.startsWith(trimmed) || VOICE_STOP_TAG.startsWith(trimmed.toLowerCase()))) {
+			if (isLast && REPLY_TAG_OPEN.startsWith(trimmed)) {
 				return holdCandidate ?? newlineStartBefore(span.start);
 			}
 
@@ -341,7 +303,7 @@ export function createReplyStreamFilter(): ReplyStreamFilter {
 				fence = { char: "", len: 0 };
 				atLineStart = true;
 				partialLine = "";
-				return { emit: res.text, ...(res.suggestion ? { suggestion: res.suggestion } : {}), ...(res.voiceStop ? { voiceStop: true } : {}) };
+				return { emit: res.text, suggestion: res.suggestion };
 			}
 			// Mid-line deltas cannot start a tag or change the fence until a newline arrives.
 			if (!atLineStart && !buf.includes("\n") && !buf.endsWith("\r")) {

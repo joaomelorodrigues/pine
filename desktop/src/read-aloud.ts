@@ -1,0 +1,518 @@
+// Read Aloud controller: per-conversation continuous TTS + one-shot message bubble playback.
+//
+// Strict separation from Dictation (`Composer.tsx`):
+// - Dictation (`Mic`) handles speech-to-text into the composer draft and NEVER auto-sends.
+// - Read Aloud (`Mouth` / `MouthOff`) is output-only on-device TTS (`bridge.speak`):
+//   1. Continuous mode (`ConvHead`): exclusive to one conversation per device (and across open
+//      Desktop windows via `bridge.speechClaim` / `bridge.onSpeechClaimed`). Streams live assistant
+//      `delta` replies via `SpeechChunker`, speaks incoming remote user/peer messages with a short
+//      localized speaker prefix (skipping locally sent echoes via a 15 s TTL filter), speaks
+//      structured `Question` cards, and alerts on blocking `Approval` cards.
+//   2. One-shot bubble playback (`AnswerActions` / `OwnerActions`): speaks any single message
+//      immediately without changing `continuousTab`.
+//   3. Pressing `Mic` or sending a message calls `interrupt()` to silence active TTS without
+//      disarming continuous mode.
+//   4. On Android/iOS, `bridge.speechSession` keeps background/lock-screen audio active and honors
+//      lock-screen `remoteStop`.
+import type { Approval, AskedQuestion } from "./api.ts";
+import { bridge, type SpeechEvent } from "./bridge.ts";
+import { store, type Tab } from "./model.ts";
+import {
+	approvalAlertSpeech,
+	detectSpeechLanguage,
+	downsampleBars,
+	formatQuestionsSpeech,
+	formatRemoteMessageSpeech,
+	prepareBubbleSpeech,
+	SpeechChunker,
+} from "./voice-speech.ts";
+
+export type ReadAloudSpeakingSource = "none" | "continuous" | "bubble";
+
+export interface ReadAloudSnapshot {
+	continuousTab?: Tab;
+	speakingSource: ReadAloudSpeakingSource;
+	speakingBubbleId?: string;
+	speaking: boolean;
+}
+
+export interface ReadAloudMeterSnapshot {
+	/** Live 5-bar downsampled FFT levels (0..255 each) when provided natively, else null. */
+	bars: readonly number[] | null;
+	/** Timestamp (ms) of the latest real TTS word/range pulse (iOS fallback without FFT playback). */
+	speechPulseAt: number;
+	/** Monotonic counter incremented on each TTS word/range pulse. */
+	speechPulseSeq: number;
+	/** True once the active platform's native TTS engine has emitted real word pulses. */
+	hasSpeechPulse: boolean;
+}
+
+const READ_ALOUD_PLATFORMS = ["darwin", "win32", "linux", "android", "ios"];
+const LOCAL_SEND_TTL_MS = 15_000;
+const ZERO_BARS: readonly number[] = Object.freeze([0, 0, 0, 0, 0]);
+
+export function supportsReadAloud(platform: string): boolean {
+	return READ_ALOUD_PLATFORMS.includes(platform);
+}
+
+function normalizeEcho(text: string): string {
+	return text.trim().replace(/\s+/g, " ");
+}
+
+function defaultUiLanguage(): string | undefined {
+	return typeof navigator !== "undefined" && typeof navigator.language === "string" && navigator.language
+		? navigator.language
+		: undefined;
+}
+
+function formatBridgeError(e: unknown): string {
+	return String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+}
+
+class ReadAloudController {
+	private continuousTab?: Tab;
+	private speakingSource: ReadAloudSpeakingSource = "none";
+	private speakingBubbleId?: string;
+	private listeners = new Set<() => void>();
+	private meterListeners = new Set<() => void>();
+	private offSpeech?: () => void;
+	private offClaimed?: () => void;
+	private chunker = new SpeechChunker();
+	private activeTask?: number;
+	private interruptedTask?: number;
+	private replyLanguage?: string;
+	private lastLanguage?: string;
+	private spokenIds = new Set<string>();
+	private uttSeq = 0;
+	private speechGen = 0;
+	private localSends = new Map<string, Array<{ text: string; at: number }>>();
+	private sessionActive = false;
+	private sessionTitle = "";
+	private sessionSubtitle = "";
+	private liveBars: readonly number[] | null = null;
+	private hasLiveBars = false;
+	private speechPulseAt = 0;
+	private speechPulseSeq = 0;
+	private hasSpeechPulse = false;
+	private cachedSnapshot: ReadAloudSnapshot = {
+		continuousTab: undefined,
+		speakingSource: "none",
+		speakingBubbleId: undefined,
+		speaking: false,
+	};
+	private cachedMeter: ReadAloudMeterSnapshot = {
+		bars: null,
+		speechPulseAt: 0,
+		speechPulseSeq: 0,
+		hasSpeechPulse: false,
+	};
+
+	constructor() {
+		store.readAloudHooks = {
+			onDelta: (tab, task, text) => this.handleDelta(tab, task, text),
+			onMessageEnd: (tab, task, stopReason) => this.handleMessageEnd(tab, task, stopReason),
+			onLocalSend: (tab, text) => this.markLocalSend(tab, text),
+			onRemoteUserMessage: (tab, text, sender) => this.handleRemoteUserMessage(tab, text, sender),
+			onQuestions: (tab, task, asked) => this.handleQuestions(tab, task, asked),
+			onApproval: (tab, req) => this.handleApproval(tab, req),
+			onTabClosed: (tab) => this.handleTabClosed(tab),
+		};
+	}
+
+	subscribe(fn: () => void): () => void {
+		this.listeners.add(fn);
+		return () => this.listeners.delete(fn);
+	}
+
+	snapshot(): ReadAloudSnapshot {
+		return this.cachedSnapshot;
+	}
+
+	/** High-frequency meter subscription (~10 Hz) isolated so only active inline bars re-render. */
+	subscribeMeter(fn: () => void): () => void {
+		this.meterListeners.add(fn);
+		return () => this.meterListeners.delete(fn);
+	}
+
+	meterSnapshot(): ReadAloudMeterSnapshot {
+		return this.cachedMeter;
+	}
+
+	/** Toggle continuous Read Aloud ON/OFF for a conversation tab (exclusive across tabs & windows). */
+	toggleContinuous(tab: Tab): void {
+		if (this.continuousTab === tab) {
+			this.stopContinuous();
+			return;
+		}
+		if (!supportsReadAloud(store.platform)) {
+			store.flash("Read aloud needs the Pine app on macOS, Windows, Linux, Android or iOS, which run speech on the device itself.");
+			return;
+		}
+		// Claim exclusivity across Electron windows before starting or switching playback.
+		this.claimAcrossWindows();
+		this.clearPlayback(true);
+		this.continuousTab = tab;
+		this.lastLanguage = undefined;
+		this.ensureListeners();
+		this.syncSession();
+		this.emit();
+	}
+
+	/** Turn continuous Read Aloud OFF (and stop continuous playback if active). */
+	stopContinuous(): void {
+		if (!this.continuousTab) return;
+		this.continuousTab = undefined;
+		this.lastLanguage = undefined;
+		this.chunker.reset();
+		this.activeTask = undefined;
+		this.interruptedTask = undefined;
+		this.replyLanguage = undefined;
+		if (this.speakingSource === "continuous") {
+			this.clearPlayback(true);
+		}
+		this.syncSession();
+		this.maybeDetachListeners();
+		this.emit();
+	}
+
+	/** Play or stop a single message bubble without altering continuous Read Aloud state. */
+	toggleBubble(tab: Tab, bubbleId: string, text: string): void {
+		if (this.speakingSource === "bubble" && this.speakingBubbleId === bubbleId) {
+			this.clearPlayback(true);
+			this.syncSession();
+			this.maybeDetachListeners();
+			this.emit();
+			return;
+		}
+		if (!supportsReadAloud(store.platform)) {
+			store.flash("Read aloud needs the Pine app on macOS, Windows, Linux, Android or iOS, which run speech on the device itself.");
+			return;
+		}
+		const chunks = prepareBubbleSpeech(text);
+		if (!chunks.length) {
+			store.flash("Nothing to read aloud in this message.", "muted", 3000);
+			return;
+		}
+		// Suppress any in-flight streamed continuous reply while this bubble plays.
+		if (this.activeTask !== undefined) this.interruptedTask = this.activeTask;
+		this.activeTask = undefined;
+		this.replyLanguage = undefined;
+		this.chunker.reset();
+
+		// Claim exclusive audio across Electron windows BEFORE calling bridge.speak.
+		this.claimAcrossWindows();
+		this.speechGen++;
+		this.spokenIds.clear();
+		this.resetMeter();
+		this.speakingSource = "bubble";
+		this.speakingBubbleId = bubbleId;
+		this.ensureListeners();
+
+		const lang = detectSpeechLanguage(chunks.join(" ")) ?? store.voiceLanguage;
+		const gen = this.speechGen;
+		for (let i = 0; i < chunks.length; i++) {
+			const id = `b${gen}-${++this.uttSeq}`;
+			this.spokenIds.add(id);
+			void bridge
+				.speak(chunks[i], {
+					id,
+					...(lang ? { language: lang } : {}),
+					...(i === 0 ? { flush: true } : {}),
+				})
+				.catch((e) => this.handleSpeakError(gen, id, e));
+		}
+		this.syncSession(tab);
+		this.emit();
+	}
+
+	/** Immediately silence active TTS playback (e.g. on Mic press or Send) without disarming continuous mode. */
+	interrupt(): void {
+		const hadPlayback = this.speakingSource !== "none" || this.spokenIds.size > 0 || this.activeTask !== undefined;
+		if (!hadPlayback) return;
+		if (this.activeTask !== undefined) this.interruptedTask = this.activeTask;
+		this.clearPlayback(true);
+		this.syncSession();
+		this.maybeDetachListeners();
+		this.emit();
+	}
+
+	private claimAcrossWindows(): void {
+		if (typeof bridge?.speechClaim === "function") {
+			void bridge.speechClaim().catch(() => {});
+		}
+	}
+
+	private clearPlayback(stopNative: boolean): void {
+		this.speechGen++;
+		this.spokenIds.clear();
+		this.chunker.reset();
+		this.activeTask = undefined;
+		this.replyLanguage = undefined;
+		this.speakingSource = "none";
+		this.speakingBubbleId = undefined;
+		this.resetMeter();
+		if (stopNative && typeof bridge?.speakStop === "function") {
+			void bridge.speakStop().catch(() => {});
+		}
+	}
+
+	private ensureListeners(): void {
+		if (!this.offSpeech && typeof bridge?.onSpeech === "function") {
+			this.offSpeech = bridge.onSpeech((ev: SpeechEvent) => this.handleSpeechEvent(ev));
+		}
+		if (!this.offClaimed && typeof bridge?.onSpeechClaimed === "function") {
+			this.offClaimed = bridge.onSpeechClaimed(() => this.handleExternalClaim());
+		}
+	}
+
+	private maybeDetachListeners(): void {
+		if (this.continuousTab || this.speakingSource !== "none") return;
+		this.offSpeech?.();
+		this.offSpeech = undefined;
+		this.offClaimed?.();
+		this.offClaimed = undefined;
+	}
+
+	private handleExternalClaim(): void {
+		if (!this.continuousTab && this.speakingSource === "none" && this.spokenIds.size === 0) return;
+		this.continuousTab = undefined;
+		this.lastLanguage = undefined;
+		this.interruptedTask = undefined;
+		this.clearPlayback(false);
+		this.syncSession();
+		this.maybeDetachListeners();
+		this.emit();
+	}
+
+	private handleTabClosed(tab: Tab): void {
+		this.localSends.delete(tab.key);
+		if (this.continuousTab === tab) {
+			this.stopContinuous();
+		}
+	}
+
+	private markLocalSend(tab: Tab, text: string): void {
+		const norm = normalizeEcho(text);
+		if (!norm) return;
+		const now = Date.now();
+		const list = (this.localSends.get(tab.key) ?? []).filter((e) => now - e.at < LOCAL_SEND_TTL_MS);
+		list.push({ text: norm, at: now });
+		this.localSends.set(tab.key, list);
+	}
+
+	private consumeLocalSend(tab: Tab, text: string): boolean {
+		const norm = normalizeEcho(text);
+		if (!norm) return false;
+		const prev = this.localSends.get(tab.key);
+		if (!prev?.length) return false;
+		const now = Date.now();
+		const fresh = prev.filter((e) => now - e.at < LOCAL_SEND_TTL_MS);
+		const idx = fresh.findIndex((e) => e.text === norm);
+		if (idx < 0) {
+			if (fresh.length) this.localSends.set(tab.key, fresh);
+			else this.localSends.delete(tab.key);
+			return false;
+		}
+		fresh.splice(idx, 1);
+		if (fresh.length) this.localSends.set(tab.key, fresh);
+		else this.localSends.delete(tab.key);
+		return true;
+	}
+
+	private handleDelta(tab: Tab, task: number, text: string): void {
+		if (this.continuousTab !== tab || this.interruptedTask === task) return;
+		if (this.speakingSource === "bubble") return;
+		if (this.activeTask !== task) {
+			this.interruptedTask = undefined;
+			this.activeTask = task;
+			this.replyLanguage = undefined;
+			this.chunker.reset();
+		}
+		const sentences = this.chunker.push(text);
+		this.enqueueContinuous(sentences);
+	}
+
+	private handleMessageEnd(tab: Tab, task: number, stopReason?: string): void {
+		if (this.continuousTab !== tab) return;
+		if (this.interruptedTask === task) {
+			this.interruptedTask = undefined;
+			return;
+		}
+		if (this.activeTask === task) {
+			if (stopReason === "cancelled") {
+				this.chunker.reset();
+			} else {
+				const remaining = this.chunker.flush();
+				this.enqueueContinuous(remaining);
+			}
+			this.activeTask = undefined;
+			this.replyLanguage = undefined;
+		}
+	}
+
+	private handleRemoteUserMessage(tab: Tab, text: string, sender?: string): void {
+		if (this.continuousTab !== tab) return;
+		if (!sender && this.consumeLocalSend(tab, text)) return;
+		if (this.speakingSource === "bubble") return;
+		const detected = detectSpeechLanguage(text);
+		if (detected) this.lastLanguage = detected;
+		const lang = store.voiceLanguage ?? detected ?? this.lastLanguage ?? defaultUiLanguage();
+		const formatted = formatRemoteMessageSpeech(text, sender, lang);
+		if (!formatted) return;
+		this.enqueueContinuous(prepareBubbleSpeech(formatted), lang);
+	}
+
+	private handleQuestions(tab: Tab, _task: number, asked: AskedQuestion[]): void {
+		if (this.continuousTab !== tab || this.speakingSource === "bubble") return;
+		const spoken = formatQuestionsSpeech(asked);
+		if (!spoken) return;
+		const detected = detectSpeechLanguage(spoken);
+		if (detected) this.lastLanguage = detected;
+		const lang = detected ?? store.voiceLanguage ?? this.lastLanguage;
+		this.enqueueContinuous(prepareBubbleSpeech(spoken), lang);
+	}
+
+	private handleApproval(tab: Tab, _req: Approval): void {
+		if (this.continuousTab !== tab || this.speakingSource === "bubble") return;
+		const lang = store.voiceLanguage ?? this.lastLanguage ?? defaultUiLanguage();
+		this.enqueueContinuous([approvalAlertSpeech(lang)], lang);
+	}
+
+	private enqueueContinuous(sentences: string[], explicitLang?: string): void {
+		if (!sentences.length || !this.continuousTab || this.speakingSource === "bubble") return;
+		const gen = this.speechGen;
+		for (const sentence of sentences) {
+			if (!explicitLang && !this.replyLanguage) {
+				const detected = detectSpeechLanguage(sentence);
+				if (detected) {
+					this.replyLanguage = detected;
+					this.lastLanguage = detected;
+				}
+			}
+			const lang = explicitLang ?? this.replyLanguage ?? store.voiceLanguage;
+			const id = `c${gen}-${++this.uttSeq}`;
+			this.spokenIds.add(id);
+			if (this.speakingSource !== "continuous") {
+				this.speakingSource = "continuous";
+				this.speakingBubbleId = undefined;
+				this.syncSession();
+				this.emit();
+			}
+			void bridge
+				.speak(sentence, { id, ...(lang ? { language: lang } : {}) })
+				.catch((e) => this.handleSpeakError(gen, id, e));
+		}
+	}
+
+	private handleSpeakError(gen: number, id: string, e: unknown): void {
+		if (this.speechGen !== gen) return;
+		this.spokenIds.delete(id);
+		store.flash(formatBridgeError(e), "bad", 9000);
+		if (this.spokenIds.size === 0) {
+			this.finishPlayback();
+		}
+	}
+
+	private handleSpeechEvent(ev: SpeechEvent): void {
+		if (ev.type === "remoteStop") {
+			this.continuousTab = undefined;
+			this.lastLanguage = undefined;
+			this.interruptedTask = undefined;
+			this.clearPlayback(true);
+			this.syncSession();
+			this.maybeDetachListeners();
+			this.emit();
+			return;
+		}
+		if (this.speakingSource === "none") return;
+		if (ev.type === "start") {
+			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			this.liveBars = this.hasLiveBars ? ZERO_BARS : null;
+			this.speechPulseAt = Date.now();
+			this.speechPulseSeq++;
+			this.emitMeter();
+			return;
+		}
+		if (ev.type === "bars") {
+			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			if (!Array.isArray(ev.bars) || !ev.bars.length) return;
+			this.hasLiveBars = true;
+			this.liveBars = downsampleBars(ev.bars, 5);
+			this.emitMeter();
+			return;
+		}
+		if (ev.type === "pulse") {
+			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			this.hasSpeechPulse = true;
+			this.speechPulseAt = Date.now();
+			this.speechPulseSeq++;
+			this.emitMeter();
+			return;
+		}
+		if (ev.type === "done" || ev.type === "error") {
+			if (ev.id) {
+				if (!this.spokenIds.delete(ev.id)) return;
+			} else {
+				this.spokenIds.clear();
+			}
+			if (ev.error) store.flash(ev.error, "bad", 7000);
+			if (this.spokenIds.size === 0) {
+				this.finishPlayback();
+			}
+		}
+	}
+
+	private finishPlayback(): void {
+		this.speakingSource = "none";
+		this.speakingBubbleId = undefined;
+		this.liveBars = null;
+		this.emitMeter();
+		this.syncSession();
+		this.maybeDetachListeners();
+		this.emit();
+	}
+
+	private syncSession(bubbleTab?: Tab): void {
+		if (typeof bridge?.speechSession !== "function") return;
+		const active = Boolean(this.continuousTab) || this.speakingSource !== "none";
+		const target = this.continuousTab ?? bubbleTab;
+		const title = active && target ? store.titleOf(target.agent, target.session) : "";
+		const subtitle = active && target ? target.agent : "";
+		if (active === this.sessionActive && title === this.sessionTitle && subtitle === this.sessionSubtitle) return;
+		this.sessionActive = active;
+		this.sessionTitle = title;
+		this.sessionSubtitle = subtitle;
+		void bridge
+			.speechSession(active ? { active: true, title, subtitle } : { active: false })
+			.catch(() => {});
+	}
+
+	private resetMeter(): void {
+		this.liveBars = null;
+		this.speechPulseAt = 0;
+		this.speechPulseSeq = 0;
+		this.emitMeter();
+	}
+
+	private emitMeter(): void {
+		this.cachedMeter = {
+			bars: this.liveBars,
+			speechPulseAt: this.speechPulseAt,
+			speechPulseSeq: this.speechPulseSeq,
+			hasSpeechPulse: this.hasSpeechPulse,
+		};
+		for (const fn of this.meterListeners) fn();
+	}
+
+	private emit(): void {
+		this.cachedSnapshot = {
+			continuousTab: this.continuousTab,
+			speakingSource: this.speakingSource,
+			speakingBubbleId: this.speakingBubbleId,
+			speaking: this.speakingSource !== "none",
+		};
+		for (const fn of this.listeners) fn();
+	}
+}
+
+export const readAloud = new ReadAloudController();

@@ -2466,6 +2466,16 @@ function wire(): void {
 		if (w !== speech?.window) return;
 		speech.speaker.stop();
 	});
+	handle("pine:speech-claim", (w) => {
+		if (speech) {
+			const prev = speech;
+			speech = undefined;
+			prev.speaker.stop();
+		}
+		for (const other of windows.values()) {
+			if (other !== w && !other.win.isDestroyed()) sendTo(other, "pine:speech-claimed");
+		}
+	});
 	// The owner's terminal beside a conversation. What is written into it comes from the page's
 	// keyboard, or from a code block of an answer that the owner ran with its button.
 	handle("pine:term-open", (w, id: string, cwd?: string, cols?: number, rows?: number) => terminals.open(String(id), cwd, cols, rows, w.id));

@@ -697,6 +697,16 @@ class PinePlugin : Plugin() {
 	}
 
 	@PluginMethod
+	fun speechSession(call: PluginCall) {
+		speech.setSession(
+			active = call.getBoolean("active") == true,
+			title = call.getString("title"),
+			subtitle = call.getString("subtitle"),
+		)
+		call.resolve()
+	}
+
+	@PluginMethod
 	fun pushRequestPermission(call: PluginCall) {
 		PineNotifier.ensureChannels(context)
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&

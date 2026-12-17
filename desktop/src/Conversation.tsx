@@ -3,8 +3,9 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, MouthIcon, MouthOffIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { InlineSoundBars } from "@/components/inline-meter";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
@@ -61,6 +62,7 @@ import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, type Where
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
 import { type Bookmark, type DesignTouch, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { readAloud, supportsReadAloud } from "./read-aloud.ts";
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
@@ -487,7 +489,7 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 				<OwnerTurnDetails text={text} files={files} images={images} references={references} onOpenReference={onOpenReference} designChips={designChips} onOpenDesignChip={onOpenDesignChip} quotes={quotes} onQuote={onQuote} where={where} />
 				{footer ? <MessageFooter>{footer}</MessageFooter> : null}
 				{actions ? (
-					<MessageFooter data-part="actions" className="gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
+					<MessageFooter data-part="actions" className="gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
 						{actions}
 					</MessageFooter>
 				) : null}
@@ -554,26 +556,110 @@ function addQuote(tab: Tab, raw: string, source: QuoteSource | undefined, reply:
 	store.ask_(reply ? "focus-reply" : "focus-input");
 }
 
+/** Live 5-bar meter bound to the Read Aloud meter store so parent rows never re-render at 10 Hz. */
+function ReadAloudInlineBars({ stopOnHover = false }: { stopOnHover?: boolean }) {
+	const meter = useSyncExternalStore(
+		(cb) => readAloud.subscribeMeter(cb),
+		() => readAloud.meterSnapshot(),
+	);
+	return (
+		<InlineSoundBars
+			bars={meter.bars}
+			pulse={{ at: meter.speechPulseAt, seq: meter.speechPulseSeq, active: meter.hasSpeechPulse }}
+			stopOnHover={stopOnHover}
+		/>
+	);
+}
+
+/** One-shot Read Aloud trigger inside a message bubble's action row. */
+function SpeakMessageButton({ tab, bubbleId, text }: { tab: Tab; bubbleId: string; text: string }) {
+	const button = useRef<HTMLButtonElement>(null);
+	const snap = useSyncExternalStore(
+		(cb) => readAloud.subscribe(cb),
+		() => readAloud.snapshot(),
+	);
+	if (!supportsReadAloud(store.platform)) return null;
+	const speaking = snap.speakingSource === "bubble" && snap.speakingBubbleId === bubbleId;
+	return (
+		<HoverTooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						ref={button}
+						variant={speaking ? "secondary" : "ghost"}
+						size="icon-xs"
+						className={cn(speaking && "group/audio text-primary")}
+						data-action="speak"
+						data-audio={speaking ? "playing" : undefined}
+						aria-pressed={speaking}
+						aria-label={speaking ? "Stop reading" : "Read aloud"}
+						onClick={() => readAloud.toggleBubble(tab, bubbleId, text)}
+					/>
+				}
+			>
+				{speaking ? <ReadAloudInlineBars stopOnHover /> : <MouthIcon />}
+			</TooltipTrigger>
+			<TooltipContent side="bottom" sideOffset={messageTipOffset(button)}>
+				{speaking ? "Stop reading" : "Read aloud"}
+			</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+/** Continuous Read Aloud toggle in `ConvHead` (exclusive to one conversation across tabs & windows). */
+function ReadAloudHeaderButton({ tab }: { tab: Tab }) {
+	const snap = useSyncExternalStore(
+		(cb) => readAloud.subscribe(cb),
+		() => readAloud.snapshot(),
+	);
+	if (!supportsReadAloud(store.platform)) return null;
+	const on = snap.continuousTab === tab;
+	const speaking = on && snap.speakingSource === "continuous";
+	return (
+		<HoverTooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						variant={on ? "secondary" : "ghost"}
+						size="icon-xs"
+						className={cn(on && "text-primary", speaking && "group/audio")}
+						data-action="read-aloud"
+						data-state={speaking ? "speaking" : on ? "armed" : "off"}
+						aria-pressed={on}
+						aria-label={on ? "Stop read aloud" : "Read aloud"}
+						onClick={() => readAloud.toggleContinuous(tab)}
+					/>
+				}
+			>
+				{speaking ? <ReadAloudInlineBars stopOnHover /> : on ? <MouthIcon /> : <MouthOffIcon />}
+			</TooltipTrigger>
+			<TooltipContent>{on ? "Stop read aloud" : "Read aloud"}</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
 /**
  * Under a message of the owner's that the daemon can take back: when it was sent, going back to before it (it and
  * everything after it are taken back, and it returns to the message box), and copying it. `last`: the owner's last
  * message, which the shortcut takes back.
  */
-export function OwnerActions({ at, text, last, onRewind, onBranch }: { at?: number; text?: string; last?: boolean; onRewind: () => void; onBranch?: () => void }) {
+export function OwnerActions({ at, text, last, tab, bubbleId, onRewind, onBranch }: { at?: number; text?: string; last?: boolean; tab?: Tab; bubbleId?: string; onRewind?: () => void; onBranch?: () => void }) {
 	// How long ago, said again each minute: "just now" must not stay so (shares one timer across all messages).
 	useTick(60_000, Boolean(at));
 	// As stock's Message footer: a value in font-normal beside ghost icon buttons, the footer's gap-2 between them.
 	return (
 		<>
 			{at ? <time dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()} className="font-normal">{ago(at)}</time> : null}
-			{/* The three buttons together, tighter than the time is to them: no gap of their own. */}
+			{/* The buttons together, tighter than the time is to them: no gap of their own. */}
 			<div className="flex">
-				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="rewind" aria-label="Go back to before this message" onClick={onRewind} />}>
-						<Undo2Icon />
-					</TooltipTrigger>
-					<UndoTip last={last} />
-				</HoverTooltip>
+				{onRewind ? (
+					<HoverTooltip>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="rewind" aria-label="Go back to before this message" onClick={onRewind} />}>
+							<Undo2Icon />
+						</TooltipTrigger>
+						<UndoTip last={last} />
+					</HoverTooltip>
+				) : null}
 				{onBranch ? (
 					<HoverTooltip>
 						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="branch" aria-label="Branch from here" onClick={onBranch} />}>
@@ -584,16 +670,17 @@ export function OwnerActions({ at, text, last, onRewind, onBranch }: { at?: numb
 				) : null}
 				{text?.trim() ? <CopyMessageButton text={text} /> : null}
 				{text?.trim() ? <ShareMessageButton text={text} /> : null}
+				{tab && bubbleId && text?.trim() ? <SpeakMessageButton tab={tab} bubbleId={bubbleId} text={text} /> : null}
 			</div>
 		</>
 	);
 }
 
 /**
- * Under a settled answer of the agent's: copying it, sharing it, quoting it into the composer, quoting it with a dedicated
+ * Under a settled answer of the agent's: copying it, sharing it, reading it aloud, quoting it into the composer, quoting it with a dedicated
  * reply box, and when it arrived. Mirrors `OwnerActions` on the start side.
  */
-export function AnswerActions({ at, text, onQuote, onReply }: { at?: number; text?: string; onQuote?: () => void; onReply?: () => void }) {
+export function AnswerActions({ at, text, tab, bubbleId, onQuote, onReply }: { at?: number; text?: string; tab?: Tab; bubbleId?: string; onQuote?: () => void; onReply?: () => void }) {
 	useTick(60_000, Boolean(at));
 	const actions = useRef<HTMLDivElement>(null);
 	const hasText = Boolean(text?.trim());
@@ -604,6 +691,7 @@ export function AnswerActions({ at, text, onQuote, onReply }: { at?: number; tex
 				<div ref={actions} className="flex">
 					<CopyMessageButton text={text!} />
 					<ShareMessageButton text={text!} />
+					{tab && bubbleId ? <SpeakMessageButton tab={tab} bubbleId={bubbleId} text={text!} /> : null}
 					{onQuote ? (
 						<HoverTooltip>
 							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="quote" aria-label="Quote the message" onClick={onQuote} />}>
@@ -861,13 +949,15 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 		>
 			{card}
 			{showFooter ? (
-				<MessageFooter data-part="actions" className="justify-end gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
+				<MessageFooter data-part="actions" className="justify-end gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
 					{answer.from ? <span className="font-normal">via {answer.from}</span> : null}
 					{task !== undefined ? (
 						<OwnerActions
 							at={answer.at}
 							text={answer.text}
 							last={last}
+							tab={tab}
+							bubbleId={`u:${tab.id}:${answer.id}`}
 							onRewind={() => void store.undo(tab, false, task)}
 							onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))}
 						/>
@@ -1057,7 +1147,21 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			const userActions =
+				task !== undefined ? (
+					<OwnerActions
+						at={item.at}
+						text={item.text}
+						last={last}
+						tab={tab}
+						bubbleId={`u:${tab.id}:${item.id}`}
+						onRewind={() => void store.undo(tab, false, task)}
+						onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))}
+					/>
+				) : tab.kind === "peer-chat" && item.text.trim() ? (
+					<OwnerActions at={item.at} text={item.text} tab={tab} bubbleId={`u:${tab.id}:${item.id}`} />
+				) : undefined;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={userActions} />;
 		}
 		case "answer": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
@@ -1101,10 +1205,12 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 							</AttachmentGroup>
 						) : null}
 						{hasActions ? (
-							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
+							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
 								<AnswerActions
 									at={item.at}
 									text={item.text}
+									tab={tab}
+									bubbleId={`a:${tab.id}:${item.id}`}
 									onQuote={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, false) : undefined}
 									onReply={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, true) : undefined}
 								/>
@@ -1873,6 +1979,7 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 			</Breadcrumb>
 			<div className="flex max-w-2/3 shrink-0 items-center gap-1 @max-xs:[&_[data-slot=bookmarks-button]_[data-slot=badge]]:hidden">
 				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} /> : null}
+				{chat ? <ReadAloudHeaderButton tab={tab} /> : null}
 				{peer ? (
 					<Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => store.openSettings("pair")} title="Manage in Settings > Pair">
 						<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-add" : "bg-muted-foreground/50")} />

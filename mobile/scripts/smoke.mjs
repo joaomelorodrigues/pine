@@ -189,6 +189,8 @@ try {
 			`permission: ${own}`,
 			`uses-permission: name='${own}'`,
 			"uses-permission: name='android.permission.ACCESS_NETWORK_STATE'",
+			"uses-permission: name='android.permission.FOREGROUND_SERVICE'",
+			"uses-permission: name='android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK'",
 			"uses-permission: name='android.permission.INTERNET'",
 			"uses-permission: name='android.permission.POST_NOTIFICATIONS'",
 			"uses-permission: name='android.permission.POST_PROMOTED_NOTIFICATIONS'",

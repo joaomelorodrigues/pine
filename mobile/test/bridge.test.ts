@@ -358,7 +358,7 @@ test("voice: forwards start/stop to the native plugin and cleans control charact
 	]);
 });
 
-test("speech: forwards speak/speakStop to the native plugin and cleans control characters from speech events", async () => {
+test("speech: forwards speak/speakStop/speechSession to the native plugin and cleans control characters from speech events", async () => {
 	const { plugin, calls, emit } = fakePlugin();
 	const b = mobileBridge(plugin, "android");
 	const got: unknown[] = [];
@@ -366,22 +366,32 @@ test("speech: forwards speak/speakStop to the native plugin and cleans control c
 	await b.speak("hello\x00 world", { id: "u1", language: " fr-FR ", flush: true });
 	await b.speak("   ");
 	await b.speakStop();
+	await b.speechSession({ active: true, title: "Fix\x00 bug", subtitle: " dev " });
+	await b.speechSession({ active: false });
+	await b.speechClaim();
+	b.onSpeechClaimed(() => {})();
 	emit("speech", { type: "start", id: "u1\x07" });
 	emit("speech", { type: "pulse", id: "u1\x00" });
 	emit("speech", { type: "bars", id: "u1", bars: Array.from({ length: 24 }, () => 128) });
 	emit("speech", { type: "done", id: "u1", error: "tts\x1f  failed" });
+	emit("speech", { type: "error", id: "u1", error: "audio\x07 error" });
+	emit("speech", { type: "remoteStop" });
 	emit("speech", { type: "unknown" });
 	off();
 	assert.deepEqual(calls, [
 		["addListener", "speech"],
 		["speak", { text: "hello world", id: "u1", language: "fr-FR", flush: true }],
 		["speakStop"],
+		["speechSession", { active: true, title: "Fix bug", subtitle: "dev" }],
+		["speechSession", { active: false }],
 	]);
 	assert.deepEqual(got, [
 		{ type: "start", id: "u1" },
 		{ type: "pulse", id: "u1" },
 		{ type: "bars", id: "u1", bars: Array.from({ length: 24 }, () => 128) },
 		{ type: "done", id: "u1", error: "tts failed" },
+		{ type: "error", id: "u1", error: "audio error" },
+		{ type: "remoteStop" },
 	]);
 });
 

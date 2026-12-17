@@ -74,7 +74,7 @@ export interface Prefs {
 	sidebarLayout?: SidebarLayout;
 	/** Whether hovering a conversation in the sidebar opens a preview card. Absent: on. */
 	hoverPreviews?: boolean;
-	/** Optional BCP-47 speech language override for dictation and Voice Mode (unset = OS default / Android 14+ auto-switch). */
+	/** Optional BCP-47 speech language override for dictation and Read Aloud (unset = OS default / Android 14+ auto-switch). */
 	voiceLanguage?: string;
 	/** Whether the app downloads a newer release and installs it on a restart or a quit (the desktop app's own; the others leave it out). */
 	autoUpdate?: boolean;
@@ -90,6 +90,15 @@ export interface Prefs {
 }
 
 export type { NotifyAction, NotifyOptions } from "../electron/notifications.ts";
+
+/** Progress event emitted by on-device text-to-speech across desktop and mobile bridges. */
+export type SpeechEvent =
+	| { type: "start"; id?: string }
+	| { type: "pulse"; id?: string }
+	| { type: "bars"; id?: string; bars: number[] }
+	| { type: "done"; id?: string; error?: string }
+	| { type: "error"; id?: string; error?: string }
+	| { type: "remoteStop" };
 export type { OutgoingShare, OutgoingShareDownload, OutgoingShareFile, ShareAnchor, ShareOutcome, ShareSupport } from "../electron/share.ts";
 export type { Update, UpdaterState } from "../electron/updates.ts";
 export type { WindowAppearance, WindowAppearanceSupport, WindowMaterial } from "../electron/window-appearance.ts";

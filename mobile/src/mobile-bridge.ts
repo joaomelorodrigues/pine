@@ -104,6 +104,7 @@ function cleanVoiceEvent(raw: unknown): VoiceEvent | undefined {
 function cleanSpeechEvent(raw: unknown): SpeechEvent | undefined {
 	if (!raw || typeof raw !== "object") return undefined;
 	const d = raw as Record<string, unknown>;
+	if (d.type === "remoteStop") return { type: "remoteStop" };
 	const id = cleanVoiceText(d.id).slice(0, 128) || undefined;
 	if (d.type === "start") return { type: "start", ...(id ? { id } : {}) };
 	if (d.type === "pulse") return { type: "pulse", ...(id ? { id } : {}) };
@@ -114,6 +115,10 @@ function cleanSpeechEvent(raw: unknown): SpeechEvent | undefined {
 	if (d.type === "done") {
 		const error = cleanVoiceText(d.error);
 		return { type: "done", ...(id ? { id } : {}), ...(error ? { error } : {}) };
+	}
+	if (d.type === "error") {
+		const error = cleanVoiceText(d.error);
+		return { type: "error", ...(id ? { id } : {}), ...(error ? { error } : {}) };
 	}
 	return undefined;
 }
@@ -283,6 +288,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		onInitLine: never,
 		onVoice: on("voice", (d) => cleanVoiceEvent(d), (v) => !v),
 		onSpeech: on("speech", (d) => cleanSpeechEvent(d), (v) => !v),
+		onSpeechClaimed: never,
 		onTermData: never,
 		onTermExit: never,
 		onTermRun: never,
@@ -517,6 +523,16 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 			});
 		},
 		speakStop: () => plugin.speakStop(),
+		speechSession: (opts?: { active: boolean; title?: string; subtitle?: string }) => {
+			const title = cleanVoiceText(opts?.title).slice(0, 128) || undefined;
+			const subtitle = cleanVoiceText(opts?.subtitle).slice(0, 128) || undefined;
+			return plugin.speechSession({
+				active: Boolean(opts?.active),
+				...(title ? { title } : {}),
+				...(subtitle ? { subtitle } : {}),
+			});
+		},
+		speechClaim: async () => {},
 		pickFolder: async () => undefined,
 		pathOf: () => "",
 		termOpen: async () => {

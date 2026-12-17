@@ -32,7 +32,7 @@ import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar, usePendi
 import { Editor } from "./Editor.tsx";
 import { resultKeys } from "./lists.tsx";
 import { DISK, Model, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
-import { supportsVoiceMode } from "./voice-mode.ts";
+import { supportsReadAloud } from "./read-aloud.ts";
 import { SignInRun } from "./sign-in.ts";
 import { AcpPrograms, limitText, progressText, progressValue } from "./acp-programs.ts";
 
@@ -531,14 +531,14 @@ function General() {
 						</FieldContent>
 						<Switch id={`${field}-question-cards`} checked={s.prefs.questionCards !== false} onCheckedChange={(questionCards) => void setPref({ questionCards })} />
 					</Field>
-					{supportsVoiceMode(s.platform) ? (
+					{supportsReadAloud(s.platform) ? (
 						<Field orientation="responsive" data-find="voice-language">
 							<FieldContent>
-								<FieldLabel htmlFor={`${field}-voice-language`}>Voice language</FieldLabel>
+								<FieldLabel htmlFor={`${field}-voice-language`}>Speech language</FieldLabel>
 								<FieldDescription>
 									{s.platform === "android"
-										? "Auto switches between installed on-device languages (Android 14+). Pick a language to lock speech recognition."
-										: "Auto follows the system language. Pick a language to dictate or talk in another language."}
+										? "Auto switches between installed on-device languages (Android 14+). Pick a language to lock dictation and read aloud."
+										: "Auto follows the system language. Pick a language for dictation and read aloud."}
 								</FieldDescription>
 							</FieldContent>
 							<Control>

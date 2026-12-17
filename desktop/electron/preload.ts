@@ -89,6 +89,10 @@ const bridge = {
 	speak: (text: string, options?: { id?: string; language?: string; flush?: boolean }) => ipcRenderer.invoke("pine:speak", text, options),
 	/** Immediately interrupt and clear any queued on-device speech playback. */
 	speakStop: () => ipcRenderer.invoke("pine:speak-stop"),
+	/** Notify native mobile background playback session state (no-op on desktop). */
+	speechSession: (_opts?: { active: boolean; title?: string; subtitle?: string }) => Promise.resolve(),
+	/** Claim exclusive Read Aloud playback across open desktop windows. */
+	speechClaim: () => ipcRenderer.invoke("pine:speech-claim") as Promise<void>,
 	/** Where a file that was dropped on the window lies: a folder is opened by its path, not read. */
 	// By the path the daemon knows it under (under /mnt where it runs in WSL).
 	pathOf: (file: File) => String(ipcRenderer.sendSync("pine:daemon-path", webUtils.getPathForFile(file)) ?? ""),
@@ -144,6 +148,8 @@ const bridge = {
 	onInitLine: on("pine:init-line"),
 	onVoice: on("pine:voice"),
 	onSpeech: on("pine:speech"),
+	/** Pushed when another desktop window claims Read Aloud playback. */
+	onSpeechClaimed: on("pine:speech-claimed") as (fn: () => void) => () => void,
 };
 
 contextBridge.exposeInMainWorld("pine", bridge);
