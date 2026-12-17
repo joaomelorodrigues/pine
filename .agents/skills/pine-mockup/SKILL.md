@@ -33,4 +33,5 @@ Mount temporary files inside `desktop/` (for example `desktop/mockup-<slug>.html
 ## 3. Design canvas and implementation hand-off
 
 - Place Mobile + Desktop captures side by side in HTML artboards in Pine's Design workspace (`design` tool) and export at `scale: 2`.
+- Style the HTML artboard wrapper via `:root` custom properties (or import `pmndre/brand`'s W3C DTCG 2025.10 `tokens/pine.{dark,light}.tokens.json` in Pine Design's **Tokens** tab for live theming and Figma Variables export) instead of hardcoded colors; keep the X-Ray diff overlay on its own orthogonal colors.
 - Mockups are exploratory only: when implementing the feature, follow `desktop/AGENTS.md` and rationalize every control, spacing, and token against `desktop/DESIGN.md`.
