@@ -22,6 +22,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Android default digital assistant app (Settings > Apps > Default apps > Digital
+                 assistant app): long-press power or corner-swipe opens Pine directly into on-device
+                 dictation (never auto-sent). -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+
             <!-- A pairing link of Pine's own meeting service (the QR code the Pine app shows, read by the
                  phone's camera): opened by this app, once Android checked the statement the service serves
                  (/.well-known/assetlinks.json, naming the release key). Otherwise it opens the browser. The

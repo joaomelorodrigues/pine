@@ -163,3 +163,14 @@ test("the Android app opens the official service's address, https only, verified
 	const data = [...body.matchAll(/<data\s([^>]*?)\/>/g)].map((m) => Object.fromEntries([...m[1].matchAll(/android:(\w+)="([^"]*)"/g)].map(([, k, v]) => [k, v])));
 	assert.deepEqual(data, [{ scheme: "https", host: new URL(OFFICIAL_SERVICE).host, path: "/" }]);
 });
+
+test("the Android app registers as an Android digital assistant app (ACTION_ASSIST + CATEGORY_DEFAULT on MainActivity)", () => {
+	const mainActivity = manifest.match(/<activity\b[^>]*android:name="\.MainActivity"[^>]*>([\s\S]*?)<\/activity>/)?.[0];
+	assert.ok(mainActivity, "MainActivity block missing from AndroidManifest.xml");
+	assert.match(mainActivity, /android:exported="true"/);
+	const filters = [...mainActivity.matchAll(/<intent-filter\b[^>]*>([\s\S]*?)<\/intent-filter>/g)].filter((m) =>
+		m[1].includes("android.intent.action.ASSIST"),
+	);
+	assert.equal(filters.length, 1);
+	assert.match(filters[0][1], /android\.intent\.category\.DEFAULT/);
+});

@@ -2210,6 +2210,54 @@ export class Store extends Model {
 	}
 
 	private pendingNotificationTap?: NotificationTap;
+	private pendingAssistUntil = 0;
+
+	/**
+	 * Android Digital Assistant (`ACTION_ASSIST`) launch: dismiss overlays, focus a chat tab, and
+	 * start on-device dictation once its composer is mounted (never auto-sent).
+	 */
+	handleAssist(): void {
+		this.pendingAssistUntil = Date.now() + 15_000;
+		if (this.sheet) this.sheet = undefined;
+		if (this.attentionOpen) this.attentionOpen = false;
+		if (this.palette) this.palette = false;
+		if (this.active?.kind !== "chat") {
+			const existing = this.tabs.find((t) => t.kind === "chat");
+			if (existing) this.activate(existing);
+		}
+		this.touch();
+		if (this.active?.kind === "chat") this.ask_("assist");
+		else if (this.service.status === "ready") this.flushPendingAssist();
+	}
+
+	/** Consume a pending assistant dictation request if it has not expired. */
+	takePendingAssist(): boolean {
+		if (!this.pendingAssistUntil) return false;
+		const fresh = Date.now() <= this.pendingAssistUntil;
+		this.pendingAssistUntil = 0;
+		return fresh;
+	}
+
+	private flushPendingAssist(): void {
+		if (!this.pendingAssistUntil) return;
+		if (Date.now() > this.pendingAssistUntil) {
+			this.pendingAssistUntil = 0;
+			return;
+		}
+		if (this.service.status !== "ready") return;
+		if (this.active?.kind === "chat") {
+			this.ask_("assist");
+			return;
+		}
+		const existing = this.tabs.find((t) => t.kind === "chat");
+		if (existing) {
+			this.activate(existing);
+			this.ask_("assist");
+			return;
+		}
+		const agent = this.agents.find((a) => a.id === "main")?.id ?? this.agents[0]?.id;
+		if (agent) void this.openTab(agent, "main", true);
+	}
 
 	/** Handles a tap on a mobile push notification (switches paired machine if needed, then opens the tab). */
 	handleNotificationTap(tap: NotificationTap): void {
@@ -8630,6 +8678,7 @@ export class Store extends Model {
 		void bridge.pushSync?.().catch(() => {});
 		if (!this.pushPrimerDismissed && !this.pushStatus) void this.refreshPushStatus();
 		this.flushPendingNotificationTap();
+		this.flushPendingAssist();
 		if (this.hasGit() && Date.now() - this.gitLastAt > 3000) void this.refreshGit();
 	}
 
@@ -11253,6 +11302,8 @@ export class Store extends Model {
 			case "voice":
 			case "focus-input":
 				return this.ask_(name);
+			case "assist":
+				return this.handleAssist();
 		}
 		if (!chat) return name === "stop" && tab?.kind === "task" ? this.stop(tab) : undefined;
 		switch (name) {

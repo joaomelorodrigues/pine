@@ -125,7 +125,9 @@ class PinePlugin : Plugin() {
 		PineNotifier.ensureChannels(context)
 		voice = PineVoice(context) { event -> notifyListeners("voice", event) }
 		speech = PineSpeech(context) { event -> notifyListeners("speech", event) }
-		activity.intent?.let { captureNotificationTap(it) }
+		activity.intent?.let {
+			if (!captureNotificationTap(it)) captureAssist(it)
+		}
 		val known = KnownHosts(vault)
 		pines = Pines(Remote(device, known, LibWebRtc(context)), known, shelf, object : Page {
 			override fun service(state: JSONObject) = notifyListeners("service", JSObject().put("state", state))
@@ -315,6 +317,7 @@ class PinePlugin : Plugin() {
 	override fun handleOnNewIntent(intent: Intent) {
 		super.handleOnNewIntent(intent)
 		if (captureNotificationTap(intent)) return
+		if (captureAssist(intent)) return
 		if (intent.action == Intent.ACTION_VIEW) {
 			val link = openedLink(intent.dataString) ?: return
 			notifyListeners("link", JSObject().put("link", link), true)
@@ -836,6 +839,13 @@ class PinePlugin : Plugin() {
 		if (intent === activity.intent) activity.intent = Intent(Intent.ACTION_MAIN)
 		pendingTap = payload
 		notifyListeners("notificationTap", payload, true)
+		return true
+	}
+
+	private fun captureAssist(intent: Intent): Boolean {
+		if (intent.action != Intent.ACTION_ASSIST) return false
+		if (intent === activity.intent) activity.intent = Intent(Intent.ACTION_MAIN)
+		notifyListeners("menu", JSObject().put("command", "assist"), true)
 		return true
 	}
 

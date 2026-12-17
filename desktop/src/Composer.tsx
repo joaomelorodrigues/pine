@@ -393,8 +393,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		if (micHold.current?.timer) clearTimeout(micHold.current.timer);
 		micHold.current = null;
 	};
-	const dictate = async () => {
-		if (dictating?.tab === tab) return endVoice(false);
+	const dictate = async (startOnly = false) => {
+		if (dictating?.tab === tab) return startOnly ? undefined : endVoice(false);
 		if (!supportsSpeech(store.platform)) return store.flash("Voice input needs the Pine app on macOS, Windows, Linux, Android or iOS, which recognise speech on the device itself.");
 		// Silence active Read Aloud playback immediately without disarming continuous mode in the header.
 		readAloud.interrupt();
@@ -589,6 +589,10 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 
 	// Signals reach every visible split. Only the active conversation takes the command.
 	useSignal("voice", () => { if (store.active === tab) void dictate(); });
+	useSignal("assist", () => { if (store.active === tab && store.takePendingAssist()) void dictate(true); });
+	useEffect(() => {
+		if (store.active === tab && store.takePendingAssist()) void dictate(true);
+	}, [tab, store.active]);
 	useSignal("attach", () => { if (store.active === tab) picker.current?.click(); });
 	useSignal("focus-input", () => { if (store.active === tab) area.current?.focus(); });
 	useSignal("focus-reply", () => { if (store.active === tab) replyArea.current?.focus(); });
