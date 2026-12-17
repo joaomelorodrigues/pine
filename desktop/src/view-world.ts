@@ -137,6 +137,7 @@ export interface BoardRow {
 		state: "open" | "waiting" | "taken" | "blocked" | "done" | "failed";
 		after: number[];
 		run?: number;
+		holder?: string;
 		/** Who posted it (an agent's id, or "owner"), when (the daemon's clock), and since when it stands as it does. */
 		by: string;
 		created: number;
@@ -144,6 +145,7 @@ export interface BoardRow {
 		/** How many notes are about it, whether it asked something ("open") and was answered, and whether it carries outside content. */
 		notes: number;
 		asked?: "open" | "answered";
+		progress?: { current: number; total?: number; etaSec?: number; updatedAt: number };
 		outside: boolean;
 	}>;
 }
@@ -407,11 +409,22 @@ export class World {
 						state: t.state === "open" && t.waits === true ? ("waiting" as const) : (t.state as BoardRow["tasks"][number]["state"]),
 						after: (Array.isArray(t.after) ? t.after : []).filter((a: unknown): a is number => typeof a === "number").slice(0, 20),
 						...(typeof t.run === "number" ? { run: t.run } : {}),
+						...(typeof t.holder === "string" && t.holder ? { holder: t.holder.slice(0, 80) } : {}),
 						by: typeof t.by === "string" ? t.by.slice(0, 80) : "",
 						created: n(t.created),
 						updated: n(t.updated),
 						notes: Math.min(999, n(t.notes)),
 						...(t.asked === "open" || t.asked === "answered" ? { asked: t.asked } : {}),
+						...(t.progress && typeof t.progress === "object" && typeof t.progress.current === "number" && Number.isFinite(t.progress.current) && t.progress.current >= 0
+							? {
+									progress: {
+										current: t.progress.current,
+										...(typeof t.progress.total === "number" && Number.isFinite(t.progress.total) && t.progress.total > 0 ? { total: t.progress.total } : {}),
+										...(typeof t.progress.etaSec === "number" && Number.isFinite(t.progress.etaSec) && t.progress.etaSec >= 0 ? { etaSec: Math.round(t.progress.etaSec) } : {}),
+										updatedAt: n(t.progress.updatedAt),
+									},
+								}
+							: {}),
 						outside: t.outside === true,
 					})),
 			}));

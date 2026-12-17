@@ -445,6 +445,7 @@ export interface TodoEntry {
 	agent: string;
 	session: string;
 	items: Todo[];
+	updated?: number;
 }
 
 /** Ongoing work across every agent: boards, step lists, goals and swarms. */
@@ -465,6 +466,16 @@ export interface BoardBrief {
 	counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
 }
 
+/** In-place numeric progress on a board task (updated by `board_progress`, control API, or background command output). */
+export interface BoardProgress {
+	current: number;
+	total?: number;
+	unit?: string;
+	label?: string;
+	etaSec?: number;
+	updatedAt: number;
+}
+
 /** A task or a note of a board. Its text is an agent's (or the owner's) and is drawn as plain text. */
 export interface BoardItem {
 	id: number;
@@ -478,6 +489,7 @@ export interface BoardItem {
 	/** A sub-agent has it. */
 	sub: boolean;
 	result?: string;
+	progress?: BoardProgress;
 	after: number[];
 	/** The tasks an open task still waits for. */
 	waits: number[];
@@ -1256,7 +1268,7 @@ export const api = {
 	},
 	boardPost: (where: number | { agent: string; session: string }, text: string, kind: "task" | "note" = "task") =>
 		typeof where === "number" ? post<{ board: number; id: number }>(`/boards/${where}/post`, { text, kind }) : post<{ board: number; id: number }>(`${a(where.agent)}/boards/post`, { session: where.session, text, kind }),
-	boardAct: (item: number, action: "reopen" | "answer" | "done" | "remove", text?: string) => post<{ ok: boolean }>(`/boards/items/${item}`, { action, text }),
+	boardAct: (item: number, action: "reopen" | "answer" | "done" | "remove" | "progress", text?: string, progress?: Omit<BoardProgress, "updatedAt"> | null) => post<{ ok: boolean }>(`/boards/items/${item}`, { action, text, ...(progress !== undefined ? { progress } : {}) }),
 	boardRemove: (id: number) => post<{ removed: boolean }>(`/boards/${id}/remove`),
 	history: (agent: string, session: string, limit = 40) => get<Task[]>(`/tasks${qs({ agent, session, limit })}`),
 	tasks: (agent?: string, limit = 50) => get<Task[]>(`/tasks${qs({ agent, limit })}`),

@@ -5024,6 +5024,7 @@ export class Store extends Model {
 			scope: this.scope,
 			order: this.scopedAgents().map((a) => a.id),
 			filters: view.filters,
+			lastOf: (a, s) => this.convOf(a, s)?.last,
 			...(q ? { match: (w) => matchesWorkItem(w, q, (a, s) => this.titleOf(a, s)) } : {}),
 		});
 	}

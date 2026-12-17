@@ -17,9 +17,10 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Progress } from "@/components/ui/progress";
 import { Pulse } from "@/components/pulse";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, type BoardBrief, type BoardItem, type BoardView } from "./api.ts";
+import { api, type BoardBrief, type BoardItem, type BoardProgress, type BoardView } from "./api.ts";
 import { store, type Tab, useModel } from "./model.ts";
 import { plural } from "./text.ts";
 import { useLoad } from "./use-load.ts";
@@ -34,6 +35,50 @@ export function taskLine(t: BoardItem): string {
 	if (t.state === "taken") return t.sub ? `A sub-agent of ${t.holder ?? "the agent"} is working on it` : `${t.holder ?? "An agent"} is working on it`;
 	if (t.state === "open") return t.waits.length ? `Waiting for ${t.waits.map((w) => `#${w}`).join(", ")}` : "Open";
 	return t.state === "done" ? "Done" : t.state === "failed" ? "Failed" : "Waiting for an answer";
+}
+
+/** Determinate percentage (0–100) for a task's progress, or undefined when indeterminate. */
+export function boardProgressPercent(p: Pick<BoardProgress, "current" | "total">): number | undefined {
+	if (p.total === undefined || p.total <= 0) return undefined;
+	return Math.max(0, Math.min(100, Math.round((p.current / p.total) * 100)));
+}
+
+/** Format an ETA in seconds concisely ("18s", "4m 12s", "1h 20m"). */
+export function formatBoardEta(sec: number): string {
+	const s = Math.max(0, Math.round(sec));
+	if (s < 60) return `${s}s`;
+	const m = Math.floor(s / 60);
+	const rem = s % 60;
+	if (m < 60) return rem ? `${m}m ${rem}s` : `${m}m`;
+	const h = Math.floor(m / 60);
+	const mins = m % 60;
+	return mins ? `${h}h ${mins}m` : `${h}h`;
+}
+
+/** Single-line progress summary (`42/100 frames · 42% · Rendering · ETA 18s`). Plain text only. */
+export function formatBoardProgress(p: Pick<BoardProgress, "current" | "total" | "unit" | "label" | "etaSec">): string {
+	const count = p.total !== undefined ? `${p.current}/${p.total}` : `${p.current}`;
+	const amount = p.unit ? `${count} ${p.unit}` : count;
+	const pct = boardProgressPercent(p);
+	const parts = [amount];
+	if (pct !== undefined) parts.push(`${pct}%`);
+	if (p.label) parts.push(p.label);
+	if (p.etaSec !== undefined) parts.push(`ETA ${formatBoardEta(p.etaSec)}`);
+	return parts.join(" · ");
+}
+
+/** Slim live progress bar and summary for a board task. Drawn as plain text (never markup). */
+export function TaskProgress({ progress, className }: { progress?: BoardProgress; className?: string }) {
+	if (!progress) return null;
+	const pct = boardProgressPercent(progress);
+	return (
+		<div data-slot="task-progress" className={cn("flex w-full flex-col gap-1 pt-0.5", className)}>
+			{pct !== undefined ? <Progress value={pct} aria-label={formatBoardProgress(progress)} className="w-full" /> : null}
+			<span className="truncate text-xs text-muted-foreground tabular-nums select-text" title={formatBoardProgress(progress)}>
+				{formatBoardProgress(progress)}
+			</span>
+		</div>
+	);
 }
 
 function TaskIcon({ task }: { task: BoardItem }) {
@@ -166,6 +211,7 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 											{t.by === "owner" ? " · yours" : null}
 											{about.length ? ` · ${plural(about.length, "note")}` : null}
 										</ItemDescription>
+										{t.progress ? <TaskProgress progress={t.progress} /> : null}
 										{t.outside ? <Badge variant="secondary">from outside content</Badge> : null}
 										<CollapsibleContent className="flex flex-col gap-1">
 											<Fields data={t.data} />

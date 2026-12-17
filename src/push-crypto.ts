@@ -73,7 +73,7 @@ export interface PushLiveRunItem {
 	/** Resolved human-readable conversation title (never a raw `s<base36>` key). */
 	sessionTitle?: string;
 	status: "running" | "approval" | "question";
-	phase?: "goal" | "swarm";
+	phase?: "goal" | "swarm" | "board";
 	step?: number;
 	total?: number;
 	detail?: string;
@@ -93,7 +93,7 @@ export interface PushLivePayload {
 	/** Resolved human-readable conversation title (never a raw `s<base36>` key). */
 	sessionTitle?: string;
 	status: "running" | "approval" | "question" | "done" | "error";
-	phase?: "goal" | "swarm";
+	phase?: "goal" | "swarm" | "board";
 	step?: number;
 	total?: number;
 	/** Short sanitized status line (e.g. "Step 2 of 5 · Running tests"). Never sent unencrypted to iOS. */
@@ -119,7 +119,7 @@ export interface IosLiveActivityRun {
 	agentInitials?: string;
 	accentHex?: string;
 	status: "running" | "approval" | "question";
-	phase?: "goal" | "swarm";
+	phase?: "goal" | "swarm" | "board";
 	step?: number;
 	total?: number;
 	startedAt: number;
@@ -135,7 +135,7 @@ export interface IosLiveActivityState {
 	agentInitials?: string;
 	accentHex?: string;
 	status: "running" | "approval" | "question" | "done" | "error";
-	phase?: "goal" | "swarm";
+	phase?: "goal" | "swarm" | "board";
 	step?: number;
 	total?: number;
 	startedAt: number;

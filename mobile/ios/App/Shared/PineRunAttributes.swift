@@ -69,6 +69,7 @@ public struct PineRunAttributes: ActivityAttributes {
 				if total > 0, step >= 0 { return "\(min(step, total))/\(total)" }
 				if phase == "goal" { return "Goal" }
 				if phase == "swarm" { return "Swarm" }
+				if phase == "board" { return "Board" }
 				return "Working…"
 			}
 		}
@@ -80,7 +81,7 @@ public struct PineRunAttributes: ActivityAttributes {
 		public var accentHex: String
 		/// `"running" | "approval" | "question" | "done" | "error"` (also tolerates legacy `"working"` / `"waiting"`).
 		public var status: String
-		/// Optional short generic phase (`"goal" | "swarm"`).
+		/// Optional short generic phase (`"goal" | "swarm" | "board"`).
 		public var phase: String
 		public var step: Int
 		public var total: Int
@@ -160,6 +161,7 @@ public struct PineRunAttributes: ActivityAttributes {
 			default:
 				if phase == "goal" { return "Goal" }
 				if phase == "swarm" { return "Swarm" }
+				if phase == "board" { return "Board" }
 				if !phase.isEmpty { return phase }
 				return "Working…"
 			}

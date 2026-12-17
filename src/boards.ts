@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS boards (
 CREATE TABLE IF NOT EXISTS board_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT, board INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, data TEXT,
   state TEXT NOT NULL DEFAULT '', by TEXT NOT NULL, trust TEXT NOT NULL DEFAULT 'owner', tainted TEXT,
-  holder TEXT, run INTEGER, result TEXT, after TEXT, about INTEGER, created INTEGER NOT NULL, updated INTEGER NOT NULL
+  holder TEXT, run INTEGER, result TEXT, after TEXT, about INTEGER, progress TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS board_items_board ON board_items(board, id);
 CREATE INDEX IF NOT EXISTS board_items_run ON board_items(run);
@@ -43,6 +43,22 @@ export interface Board {
 	created: number;
 }
 
+/** Live in-place numeric progress on a board task (avoids append-only note spam). */
+export interface BoardProgress {
+	/** Completed or current value (>= 0). */
+	current: number;
+	/** Target total (> 0). Omit for open-ended counters. */
+	total?: number;
+	/** Short unit label, e.g. "frames", "tests", "MB", "%". */
+	unit?: string;
+	/** Short current phase or step description. */
+	label?: string;
+	/** Estimated seconds remaining (>= 0). */
+	etaSec?: number;
+	/** Epoch ms when progress was last updated. */
+	updatedAt: number;
+}
+
 export interface BoardItem {
 	id: number;
 	board: number;
@@ -59,7 +75,7 @@ export interface BoardItem {
 	tainted?: string;
 	/** Who has the task: an agent's id. */
 	holder?: string;
-	/** The run (a task of pine's task list) that holds it. The claim ends with that run. */
+	/** The run (a task of pine's task list) that holds it. The claim ends with that run (or its conversation's active background commands). */
 	run?: number;
 	/** What became of the task: its result, why it failed, or the question it waits on. */
 	result?: string;
@@ -67,6 +83,8 @@ export interface BoardItem {
 	after: number[];
 	/** For a note: the task it is about. */
 	about?: number;
+	/** Live in-place numeric progress for this task. */
+	progress?: BoardProgress;
 	created: number;
 	updated: number;
 }
@@ -95,8 +113,108 @@ export const NOTE_CHARS = 2000;
 export const JOB_NOTE_CHARS = 8000;
 export const RESULT_CHARS = 4000;
 export const DATA_CHARS = 2000;
+export const PROGRESS_UNIT_CHARS = 24;
+export const PROGRESS_LABEL_CHARS = 120;
 export const MAX_ITEMS = 500;
 export const MAX_BOARDS = 200;
+
+const cleanProgressText = (v: unknown, max: number): string | undefined => {
+	if (typeof v !== "string") return undefined;
+	const cleaned = v
+		.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+		.replace(/[\x00-\x1f\x7f]/g, " ")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, max);
+	return cleaned || undefined;
+};
+
+const roundMetric = (n: number): number => (Number.isInteger(n) ? n : Math.round(n * 100) / 100);
+
+/** Validate and normalize a board task's live progress payload. */
+export function normalizeProgress(input: unknown, now = Date.now()): BoardProgress {
+	if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("progress must be an object with a numeric \"current\" field");
+	const raw = input as Record<string, unknown>;
+	const current = Number(raw.current);
+	if (typeof raw.current !== "number" || !Number.isFinite(current) || current < 0) throw new Error('"current" must be a non-negative finite number');
+	let total: number | undefined;
+	if (raw.total !== undefined && raw.total !== null) {
+		const n = Number(raw.total);
+		if (typeof raw.total !== "number" || !Number.isFinite(n) || n <= 0) throw new Error('"total" must be a positive finite number');
+		total = roundMetric(n);
+	}
+	let etaSec: number | undefined;
+	if (raw.etaSec !== undefined && raw.etaSec !== null) {
+		const n = Number(raw.etaSec);
+		if (typeof raw.etaSec !== "number" || !Number.isFinite(n) || n < 0) throw new Error('"etaSec" must be a non-negative finite number');
+		etaSec = Math.round(n);
+	}
+	const unit = cleanProgressText(raw.unit, PROGRESS_UNIT_CHARS);
+	const label = cleanProgressText(raw.label, PROGRESS_LABEL_CHARS);
+	const updatedAt = typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0 ? Math.floor(raw.updatedAt) : now;
+	return {
+		current: roundMetric(current),
+		...(total !== undefined ? { total } : {}),
+		...(unit ? { unit } : {}),
+		...(label ? { label } : {}),
+		...(etaSec !== undefined ? { etaSec } : {}),
+		updatedAt,
+	};
+}
+
+/** Whether two progress snapshots carry identical values (ignoring `updatedAt`). */
+export function sameProgress(a: BoardProgress | undefined, b: BoardProgress | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return a.current === b.current && a.total === b.total && a.unit === b.unit && a.label === b.label && a.etaSec === b.etaSec;
+}
+
+/** Integer percentage (0..100) for determinate progress, or undefined when `total` is absent. */
+export function progressPercent(p: Pick<BoardProgress, "current" | "total">): number | undefined {
+	if (p.total === undefined || p.total <= 0) return undefined;
+	return Math.max(0, Math.min(100, Math.round((p.current / p.total) * 100)));
+}
+
+/** Concise ETA string ("45s", "2m 15s", "1h 12m"). */
+export function formatEta(sec: number): string {
+	const s = Math.max(0, Math.round(sec));
+	if (s < 60) return `${s}s`;
+	if (s < 3600) {
+		const m = Math.floor(s / 60);
+		const r = s % 60;
+		return r ? `${m}m ${r}s` : `${m}m`;
+	}
+	const h = Math.floor(s / 3600);
+	const m = Math.floor((s % 3600) / 60);
+	return m ? `${h}h ${m}m` : `${h}h`;
+}
+
+/** Human-readable single-line progress summary: `120/300 frames · 40% · Rendering · ETA 1m 20s`. */
+export function formatProgress(p: Pick<BoardProgress, "current" | "total" | "unit" | "label" | "etaSec">, opts: { includeLabel?: boolean } = {}): string {
+	const parts: string[] = [];
+	const pct = progressPercent(p);
+	if (p.unit === "%" && p.total === 100 && pct !== undefined) {
+		parts.push(`${pct}%`);
+	} else if (p.total !== undefined && p.total > 0) {
+		parts.push(`${p.current}/${p.total}${p.unit ? ` ${p.unit}` : ""}`);
+		if (pct !== undefined) parts.push(`${pct}%`);
+	} else {
+		parts.push(`${p.current}${p.unit ? ` ${p.unit}` : ""}`);
+	}
+	if (opts.includeLabel !== false && p.label) parts.push(p.label);
+	if (p.etaSec !== undefined) parts.push(`ETA ${formatEta(p.etaSec)}`);
+	return parts.join(" · ");
+}
+
+const parseProgress = (s: unknown): BoardProgress | undefined => {
+	const raw = parse(s);
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	try {
+		return normalizeProgress(raw);
+	} catch {
+		return undefined;
+	}
+};
 
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 /** A result that is longer than a board holds says so where it ends: a bare "…" reads like the end of what the sub-agent wrote, or like a fault of whoever shows it. */
@@ -158,11 +276,14 @@ export function boardName(wanted: unknown): string {
 export class Boards {
 	private db: DatabaseSync;
 	/** Told after every change, with the board and what happened: the daemon publishes it. */
-	onChange?: (board: Board, what: "posted" | "taken" | "released" | "settled" | "removed", item?: BoardItem, cause?: unknown) => void;
+	onChange?: (board: Board, what: "posted" | "taken" | "released" | "settled" | "removed" | "progress", item?: BoardItem, cause?: unknown) => void;
 
 	constructor(db: DatabaseSync) {
 		this.db = db;
 		db.exec(BOARD_SCHEMA);
+		// Migrate existing databases that predate the live progress column.
+		const cols = this.db.prepare("PRAGMA table_info(board_items)").all() as Array<{ name: string }>;
+		if (!cols.some((c) => c.name === "progress")) this.db.exec("ALTER TABLE board_items ADD COLUMN progress TEXT");
 	}
 
 	// ---- boards -------------------------------------------------------------------------------------
@@ -346,12 +467,39 @@ export class Boards {
 		if (o.run !== undefined && !(item.state === "taken" && item.run === o.run)) throw new Error(item.state === "taken" ? `task #${id} is taken by ${item.holder ?? "another run"}, not by you` : `task #${id} is ${item.state}: take it first (board_claim) and then say what became of it`);
 		// What a run that read outside content wrote as the result is marked like a post of its own.
 		this.db
-			.prepare("UPDATE board_items SET state = ?, result = ?, run = NULL, tainted = COALESCE(tainted, ?), trust = CASE WHEN ? THEN 'untrusted' ELSE trust END, updated = ? WHERE id = ?")
-			.run(outcome, cutResult(String(result ?? "").trim()) || null, o.tainted ?? null, o.untrusted ? 1 : 0, Date.now(), id);
+			.prepare("UPDATE board_items SET state = ?, result = ?, run = NULL, progress = CASE WHEN ? = 'done' THEN NULL ELSE progress END, tainted = COALESCE(tainted, ?), trust = CASE WHEN ? THEN 'untrusted' ELSE trust END, updated = ? WHERE id = ?")
+			.run(outcome, cutResult(String(result ?? "").trim()) || null, outcome, o.tainted ?? null, o.untrusted ? 1 : 0, Date.now(), id);
 		const settled = this.item(id)!;
 		const board = this.get(item.board);
 		if (board) this.onChange?.(board, "settled", settled, o.cause);
 		return settled;
+	}
+
+	/**
+	 * Update or clear live numeric progress in place on a task without posting append-only notes.
+	 * When `run` is supplied, only the run holding the task may update it.
+	 */
+	setProgress(id: number, progress: BoardProgress | null, o: { run?: number; tainted?: string; untrusted?: boolean; cause?: unknown } = {}): BoardItem {
+		const item = this.item(id);
+		if (!item || item.kind !== "task") throw new Error(`there is no task #${id}`);
+		if (o.run !== undefined && !(item.state === "taken" && item.run === o.run)) {
+			throw new Error(item.state === "taken" ? `task #${id} is taken by ${item.holder ?? "another run"}, not by you` : `task #${id} is ${item.state}: take it first (board_claim) before reporting progress`);
+		}
+		const normalized = progress === null ? null : normalizeProgress(progress);
+		const now = normalized?.updatedAt ?? Date.now();
+		this.db
+			.prepare("UPDATE board_items SET progress = ?, tainted = COALESCE(tainted, ?), trust = CASE WHEN ? THEN 'untrusted' ELSE trust END, updated = ? WHERE id = ?")
+			.run(normalized ? JSON.stringify(normalized) : null, normalized ? (o.tainted ?? null) : null, normalized && o.untrusted ? 1 : 0, now, id);
+		const updated = this.item(id)!;
+		const board = this.get(item.board);
+		if (board) this.onChange?.(board, "progress", updated, o.cause);
+		return updated;
+	}
+
+	/** Transfer an already-taken claim to a follow-up run of the same conversation (e.g. background wake-up turn). */
+	transferClaim(id: number, run: number): boolean {
+		const done = this.db.prepare("UPDATE board_items SET run = ? WHERE id = ? AND state = 'taken'").run(run, id);
+		return Number(done.changes) > 0;
 	}
 
 	/** Put a task back for anyone to take: given up by the run that had it, taken back by the owner, or answered after it was blocked. */
@@ -359,7 +507,7 @@ export class Boards {
 		const item = this.item(id);
 		if (!item || item.kind !== "task") throw new Error(`there is no task #${id}`);
 		if (o.run !== undefined && !(item.state === "taken" && item.run === o.run)) throw new Error(`task #${id} is not yours to give back`);
-		this.db.prepare("UPDATE board_items SET state = 'open', holder = NULL, run = NULL, result = NULL, updated = ? WHERE id = ?").run(Date.now(), id);
+		this.db.prepare("UPDATE board_items SET state = 'open', holder = NULL, run = NULL, result = NULL, progress = NULL, updated = ? WHERE id = ?").run(Date.now(), id);
 		const open = this.item(id)!;
 		const board = this.get(item.board);
 		if (board) this.onChange?.(board, "released", open, o.cause);
@@ -467,7 +615,7 @@ export class Boards {
 	/** Take a secret out of what is on the boards (see Bus.scrub). */
 	scrub(secret: string): void {
 		if (secret.length < 8) return;
-		for (const col of ["text", "data", "result"]) this.db.prepare(`UPDATE board_items SET ${col} = replace(${col}, ?, '[redacted]') WHERE instr(${col}, ?) > 0`).run(secret, secret);
+		for (const col of ["text", "data", "result", "progress"]) this.db.prepare(`UPDATE board_items SET ${col} = replace(${col}, ?, '[redacted]') WHERE instr(${col}, ?) > 0`).run(secret, secret);
 	}
 
 	private boardOf(r: any): Board {
@@ -476,10 +624,11 @@ export class Boards {
 
 	private itemOf(r: any): BoardItem {
 		const after = parse(r.after);
+		const progress = parseProgress(r.progress);
 		return {
 			id: r.id, board: r.board, kind: r.kind, text: r.text, data: parse(r.data), state: r.state, by: r.by, trust: r.trust === "untrusted" ? "untrusted" : "owner",
 			tainted: r.tainted ?? undefined, holder: r.holder ?? undefined, run: r.run ?? undefined, result: r.result ?? undefined,
-			after: Array.isArray(after) ? after.map(Number) : [], about: r.about ?? undefined, created: r.created, updated: r.updated,
+			after: Array.isArray(after) ? after.map(Number) : [], about: r.about ?? undefined, ...(progress ? { progress } : {}), created: r.created, updated: r.updated,
 		};
 	}
 }

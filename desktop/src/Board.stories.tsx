@@ -28,7 +28,7 @@ export const Working: Story = {
 			board: { id: 1, scope: "local", agent: "main", session: "main", name: "", counts: { open: 2, taken: 1, done: 1, failed: 1, blocked: 1, notes: 3 } },
 			tasks: [
 				item(1, { text: "Check spacing and colors in src/components/a", state: "done", result: "Three places use gap-3 where the rest uses gap-4: Card.tsx:14, List.tsx:8, Row.tsx:21." }),
-				item(2, { text: "Check spacing and colors in src/components/b", state: "taken", holder: "main", sub: true, run: 41 }),
+				item(2, { text: "Check spacing and colors in src/components/b", state: "taken", holder: "main", sub: true, run: 41, progress: { current: 42, total: 100, unit: "files", label: "Checking spacing tokens", etaSec: 18, updatedAt: 0 } }),
 				item(3, { text: "Check spacing and colors in src/components/c", state: "failed", result: "the model did not answer (timeout)" }),
 				item(4, { text: "Decide which accent color the buttons take", state: "blocked", holder: "main", result: "Two accents are in use, teal and blue. Which one is meant?" }),
 				item(5, { text: "Write the summary of what was found, grouped by kind", after: [2, 3], waits: [2, 3] }),

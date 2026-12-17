@@ -49,7 +49,7 @@ import { pruneOldDesigns, readDesignWorkspace, readWorkspaceTextFile, resolveDes
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
-import { asksAtEnd, type Board, type BoardItem, type Boards, verdictOf } from "./boards.ts";
+import { asksAtEnd, type Board, type BoardItem, type BoardProgress, type Boards, formatProgress, normalizeProgress, sameProgress, verdictOf } from "./boards.ts";
 import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
 import { fetchToFile, hostMatches, localTarget, normalizeHost } from "./net.ts";
 import { matchPermission, type PermissionRule, type PersistOffer, samePermissionRule, suggestBashTarget } from "./permissions.ts";
@@ -71,7 +71,7 @@ import { chromeConnected, chromeFile } from "./chrome.ts";
 import { Goals } from "./goals.ts";
 import { Swarms } from "./swarm.ts";
 import { INTRODUCE, introducedKey, ONBOARDED_KEY } from "./hatch.ts";
-import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefused, endedLabel, endedNotice, endedReport, startedText, tailOf, terminalNotice, terminalReport, type TerminalRun, TIMEOUT_HINT } from "./background.ts";
+import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefused, endedLabel, endedNotice, endedReport, parseBackgroundProgress, readBackgroundProgress, startedText, tailOf, terminalNotice, terminalReport, type TerminalRun, TIMEOUT_HINT } from "./background.ts";
 import { Snapshots } from "./snapshots.ts";
 import * as worktrees from "./worktrees.ts";
 import { detectTargetAt, extractBashWritePaths, mergeCandidate, type WorktreeNudge, type WorktreeNudgeCandidate } from "./worktree-nudge.ts";
@@ -865,6 +865,13 @@ export class AgentManager {
 	tasks: TaskStore;
 	/** Tasks and notes that several runs share (src/boards.ts). */
 	boards: Boards;
+	/** Board task IDs kept claimed across turns while a conversation has active background commands, keyed by `"agent:session"`. */
+	private bgClaims = new Map<string, Set<number>>();
+	private bgProgressTimer?: NodeJS.Timeout;
+	private bgProgressPolling = false;
+	private bgProgressLast = new Map<string, string>();
+	/** Poll interval (ms) for zero-LLM-token background command progress updates. */
+	bgProgressEveryMs = 1000;
 	approvals: Approvals;
 	limiter: Limiter;
 	/** Daemon-wide cap on concurrent background event runs so bursts never starve interactive chats. */
@@ -1294,9 +1301,155 @@ export class AgentManager {
 	 * conversation is told when it has ended (`tellEnded`).
 	 */
 	private startBackground(agent: AgentConfig, live: Live, roots: Roots, command: string, prefix: string[]) {
-		const job = this.programs.start({ conversation: live.perm, agent: agent.id, command, prefix, cwd: roots.cwd, env: shellEnv(agent, roots, {}, live.wide()), dir: path.join(roots.sandboxHome, "tmp", "background"), reply: live.current?.task.reply, tainted: live.tainted });
+		const held = this.heldTasksForConversation(live.perm);
+		const extraEnv: Record<string, string> = {};
+		if (held.length) {
+			extraEnv.PINE_BOARD_TASK = String(held[0].id);
+			extraEnv.PINE_BOARD_ID = String(held[0].board);
+		}
+		const job = this.programs.start({ conversation: live.perm, agent: agent.id, command, prefix, cwd: roots.cwd, env: { ...shellEnv(agent, roots, {}, live.wide()), ...extraEnv }, dir: path.join(roots.sandboxHome, "tmp", "background"), reply: live.current?.task.reply, tainted: live.tainted, boardTask: held[0]?.id });
 		this.log.info(`conversation ${live.perm}: started the background command ${job.id} (${truncate(command, 80)})`);
+		this.syncBgProgressWatcher();
 		return { content: [{ type: "text" as const, text: startedText(job) }], details: {} };
+	}
+
+	/** Whether a conversation currently has non-stopped daemon-tracked background commands running or awaiting delivery. */
+	private hasActiveBackground(conversation: string): boolean {
+		return this.programs.running(conversation).some((j) => !j.stopped) || this.programs.ended(conversation).some((j) => !j.stopped);
+	}
+
+	/** Board tasks currently held by a conversation (either in its active turn or kept alive across background commands). */
+	private heldTasksForConversation(conversation: string): BoardItem[] {
+		const byId = new Map<number, BoardItem>();
+		for (const id of this.bgClaims.get(conversation) ?? []) {
+			const item = this.boards.item(id);
+			if (item && item.kind === "task" && item.state === "taken") byId.set(item.id, item);
+		}
+		for (const r of this.running.values()) {
+			if (r.task.kind === "subagent" || r.task.session.startsWith("_t")) continue;
+			if (`${r.task.agent}:${r.task.session}` !== conversation) continue;
+			for (const item of this.boards.heldBy(r.task.id)) byId.set(item.id, item);
+		}
+		return [...byId.values()].sort((a, b) => a.id - b.id);
+	}
+
+	/** Resolve the owning conversation (`{ agent, session }`) of a currently-taken board task, if any. */
+	boardHolderSession(itemId: number): { agent: string; session: string } | undefined {
+		for (const [conv, ids] of this.bgClaims) {
+			if (!ids.has(itemId)) continue;
+			const sep = conv.indexOf(":");
+			if (sep > 0) return { agent: conv.slice(0, sep), session: conv.slice(sep + 1) };
+		}
+		const item = this.boards.item(itemId);
+		if (!item || item.state !== "taken" || item.run === undefined) return undefined;
+		const task = this.tasks.get(item.run);
+		if (!task || task.kind === "subagent" || task.session.startsWith("_t")) return undefined;
+		return { agent: task.agent, session: task.session };
+	}
+
+	/** Short formatted progress summary for E2E-encrypted mobile notifications (never sent to unencrypted iOS Live Activities). */
+	boardProgressSummary(itemId: number): string | undefined {
+		const item = this.boards.item(itemId);
+		return item?.progress ? formatProgress(item.progress) : undefined;
+	}
+
+	/** Hand background-held claims over to the conversation's newly started turn so `board_done` / `board_progress` / `boardsAfter` work seamlessly. */
+	private adoptBgClaims(conversation: string, runId: number): void {
+		const ids = this.bgClaims.get(conversation);
+		if (!ids?.size) return;
+		this.bgClaims.delete(conversation);
+		for (const id of ids) this.boards.transferClaim(id, runId);
+	}
+
+	/** Release any board claims held across background commands for a conversation. */
+	private releaseBgClaims(conversation: string): void {
+		const ids = this.bgClaims.get(conversation);
+		if (!ids?.size) return;
+		this.bgClaims.delete(conversation);
+		for (const id of ids) {
+			const item = this.boards.item(id);
+			if (item && item.kind === "task" && item.state === "taken") {
+				try {
+					this.boards.reopen(id);
+				} catch (e) {
+					this.log.warn(`could not release background-held board task #${id}`, errText(e));
+				}
+			}
+		}
+		this.syncBgProgressWatcher();
+	}
+
+	/** Start or stop the lightweight background-progress poll timer so zero CPU is used when idle. */
+	private syncBgProgressWatcher(): void {
+		if (this.stopping) {
+			clearInterval(this.bgProgressTimer);
+			this.bgProgressTimer = undefined;
+			return;
+		}
+		const need = this.programs.active().some((j) => this.heldTasksForConversation(j.conversation).length > 0);
+		if (need && !this.bgProgressTimer) {
+			this.bgProgressTimer = setInterval(() => void this.pollBgProgress(), this.bgProgressEveryMs);
+			this.bgProgressTimer.unref?.();
+		} else if (!need && this.bgProgressTimer) {
+			clearInterval(this.bgProgressTimer);
+			this.bgProgressTimer = undefined;
+		}
+	}
+
+	/** Poll running background jobs that belong to conversations holding board tasks and propagate live progress in place. */
+	async pollBgProgress(): Promise<void> {
+		if (this.stopping || this.bgProgressPolling) return;
+		const active = this.programs.active();
+		if (!active.length) return this.syncBgProgressWatcher();
+		this.bgProgressPolling = true;
+		try {
+			const activeTokens = new Set(active.map((j) => j.token));
+			for (const key of [...this.bgProgressLast.keys()]) {
+				const token = key.split(":")[0];
+				if (!activeTokens.has(token)) this.bgProgressLast.delete(key);
+			}
+			for (const job of active) {
+				if (this.stopping) break;
+				const held = this.heldTasksForConversation(job.conversation);
+				if (!held.length) continue;
+				const agent = this.cfg.agents[job.agent];
+				if (!agent) continue;
+				const { progressFile, logTail } = await readBackgroundProgress(this.cfg, agent, job);
+				if (this.stopping) break;
+				const parsed = parseBackgroundProgress(progressFile, logTail);
+				if (parsed === undefined) continue;
+				// Re-check held tasks after async read so a settled/reopened task is never overwritten.
+				const stillHeld = this.heldTasksForConversation(job.conversation);
+				if (!stillHeld.length) continue;
+				const targets = parsed.task !== undefined
+					? stillHeld.filter((t) => t.id === parsed.task)
+					: job.boardTask !== undefined && stillHeld.some((t) => t.id === job.boardTask)
+						? stillHeld.filter((t) => t.id === job.boardTask)
+						: stillHeld;
+				for (const target of targets) {
+					const sig = parsed.progress === null ? "null" : JSON.stringify([parsed.progress.current, parsed.progress.total, parsed.progress.unit, parsed.progress.label, parsed.progress.etaSec]);
+					const cacheKey = `${job.token}:${target.id}`;
+					if (this.bgProgressLast.get(cacheKey) === sig) continue;
+					if (parsed.progress === null && !target.progress) {
+						this.bgProgressLast.set(cacheKey, sig);
+						continue;
+					}
+					if (parsed.progress !== null && sameProgress(target.progress, parsed.progress)) {
+						this.bgProgressLast.set(cacheKey, sig);
+						continue;
+					}
+					this.bgProgressLast.set(cacheKey, sig);
+					try {
+						this.boards.setProgress(target.id, parsed.progress, { tainted: job.tainted });
+					} catch (e) {
+						this.log.warn(`could not update background progress on board task #${target.id}`, errText(e));
+					}
+				}
+			}
+		} finally {
+			this.bgProgressPolling = false;
+			this.syncBgProgressWatcher();
+		}
 	}
 
 	/** Tell connected UIs when a conversation's active background commands change. */
@@ -1317,6 +1470,10 @@ export class AgentManager {
 			},
 			{ persist: false, source: "pine" },
 		);
+		if (this.bgClaims.has(conversation) && !this.lanes.has(conversation) && !this.tellingEnded.has(conversation) && !this.hasActiveBackground(conversation)) {
+			this.releaseBgClaims(conversation);
+		}
+		this.syncBgProgressWatcher();
 	}
 
 	/**
@@ -2821,6 +2978,7 @@ export class AgentManager {
 		this.dropGrants(`${agentId}:${key}`);
 		this.stopPool(agentId, key);
 		this.poolAt.delete(`${agentId}:${key}`);
+		this.releaseBgClaims(`${agentId}:${key}`);
 		this.boards.dropConversation(agentId, key);
 		// What the conversation left running goes with it.
 		this.programs.stopAll(`${agentId}:${key}`);
@@ -4839,7 +4997,7 @@ export class AgentManager {
 				fs.rmSync(path.join(root, name), { recursive: true, force: true });
 				removed = true;
 			}
-			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss"])) removed = true;
+			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "timedOut", "branch", "visited", "chrome", "bookmarks", "todos", "todos-at", "design", "folder", "model", "thinking", "mode", "name", "refgrant", "nudge", "nudge-dismiss"])) removed = true;
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
 			this.shares?.removeSession(agentId, key);
 		}
@@ -4976,6 +5134,7 @@ export class AgentManager {
 		for (const s of (this.schedules?.available(agentId) ?? []).filter((x) => x.scope === agentId)) this.schedules!.remove(agentId, s.name);
 		for (const live of [...this.lives.values()]) if (live.agent.id === agentId) await this.dispose(live, "end");
 		for (const key of ["main", "main~u"]) {
+			this.releaseBgClaims(`${agentId}:${key}`);
 			this.programs.stopAll(`${agentId}:${key}`);
 			this.goals.drop(agentId, key);
 			this.swarms.drop(agentId, key);
@@ -5160,12 +5319,12 @@ export class AgentManager {
 				map.delete(was);
 				if (had !== undefined) map.set(now, had);
 			}
-			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "timedOut", "visited", "bookmarks", "todos", "design", "name", "refgrant"]) {
+			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "timedOut", "visited", "bookmarks", "todos", "todos-at", "design", "name", "refgrant"]) {
 				const had = this.kv.get(`${mark}:${agentId}:${a}${end}`);
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
 			}
-			for (const map of [this.allowed, this.grants] as Array<Map<string, any>>) {
+			for (const map of [this.allowed, this.grants, this.bgClaims] as Array<Map<string, any>>) {
 				const had = map.get(`${agentId}:${a}${end}`);
 				map.delete(`${agentId}:${a}${end}`);
 				if (had !== undefined) map.set(`${agentId}:${b}${end}`, had);
@@ -6545,6 +6704,10 @@ export class AgentManager {
 		this.prPending.clear();
 		clearTimeout(this.modelsWatchTimer);
 		this.modelsWatchTimer = undefined;
+		clearInterval(this.bgProgressTimer);
+		this.bgProgressTimer = undefined;
+		this.bgClaims.clear();
+		this.bgProgressLast.clear();
 		this.modelsWatcher?.close();
 		this.modelsWatcher = undefined;
 		for (const t of this.warmTimers.values()) clearTimeout(t);
@@ -6583,6 +6746,9 @@ export class AgentManager {
 			this.lanes.delete(lane);
 			// The conversation has nothing left to do: now it hears which of its background commands have ended meanwhile.
 			this.programs.nudge(lane);
+			if (this.bgClaims.has(lane) && !this.tellingEnded.has(lane) && !this.hasActiveBackground(lane)) {
+				this.releaseBgClaims(lane);
+			}
 		});
 	}
 
@@ -6663,6 +6829,7 @@ export class AgentManager {
 		// written or an event that cannot go out would keep the place and leave the task running for good.
 		try {
 			this.tasks.update(task.id, { status: "running", started, meta: task.meta });
+			if (task.kind !== "subagent" && !task.session.startsWith("_t")) this.adoptBgClaims(`${agent.id}:${task.session}`, task.id);
 			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), ...(usedModel ? { model: usedModel } : {}), thinking: usedThinking, prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, designChips: task.meta.designChips, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
 		} catch (e) {
 			slot.release();
@@ -7509,6 +7676,8 @@ export class AgentManager {
 		}
 		const cause = this.causeOf(task);
 		const tainted = this.resultOf(task).tainted;
+		const conv = `${task.agent}:${task.session}`;
+		const keepBg = task.status === "done" && !this.stopping && task.kind !== "subagent" && !task.session.startsWith("_t") && this.hasActiveBackground(conv);
 		for (const item of held) {
 			if (item.id === task.meta.boardTask && task.status !== "cancelled") {
 				const ok = task.status === "done";
@@ -7548,6 +7717,11 @@ export class AgentManager {
 				// A check that failed gives the work it checked out again, with what it found, and waits for it once more.
 				// Here, in the step that settles the check: nothing that waits for the check starts in between.
 				if (outcome === "done" && verdictOf(settled.result) === "fail") this.boards.rework(settled, { by: task.agent, trust: task.meta.trust === "untrusted" ? "untrusted" : "owner", tainted, cause });
+			} else if (keepBg) {
+				let set = this.bgClaims.get(conv);
+				if (!set) this.bgClaims.set(conv, (set = new Set()));
+				set.add(item.id);
+				this.syncBgProgressWatcher();
 			} else this.boards.reopen(item.id, { cause });
 		}
 		// A run of its own that was no conversation leaves no board behind.
@@ -7561,8 +7735,20 @@ export class AgentManager {
 	 * trust is that of whoever wrote it, and a post from a run that read outside content counts as
 	 * coming from outside.
 	 */
-	private boardChanged(board: Board, what: "posted" | "taken" | "released" | "settled" | "removed", item?: BoardItem, cause?: PineEvent | null): void {
-		if (item && (what === "released" || what === "settled" || what === "removed")) this.retryCancel.get(item.id)?.();
+	private boardChanged(board: Board, what: "posted" | "taken" | "released" | "settled" | "removed" | "progress", item?: BoardItem, cause?: PineEvent | null): void {
+		if (item && (what === "released" || what === "settled" || what === "removed")) {
+			this.retryCancel.get(item.id)?.();
+			for (const [conv, ids] of this.bgClaims) {
+				if (ids.delete(item.id) && ids.size === 0) this.bgClaims.delete(conv);
+			}
+		}
+		if (what === "removed" && !item) {
+			for (const [conv, ids] of this.bgClaims) {
+				for (const id of [...ids]) if (!this.boards.item(id)) ids.delete(id);
+				if (ids.size === 0) this.bgClaims.delete(conv);
+			}
+		}
+		if (what === "taken" || what === "released" || what === "settled" || what === "removed") this.syncBgProgressWatcher();
 		if (what === "removed") {
 			if (item) {
 				this.poolTold.get(board.id)?.delete(item.id);
@@ -7579,9 +7765,36 @@ export class AgentManager {
 				if (!item || pool.only?.size === 0) this.poolAt.delete(key);
 			}
 		}
-		// (Which post changed and how it stands now, for a UI that moves it: a number and a state, nothing of what it says.)
-		this.bus.publish("pine/board", { board: board.id, scope: board.scope, agent: board.agent, session: board.session, name: board.name, change: what, ...(item ? { item: item.id, kind: item.kind, ...(item.kind === "task" && what !== "removed" ? { state: item.state } : {}) } : {}) }, { persist: false, source: "pine" });
-		if (board.scope === "local" || !board.name || !item || what === "removed" || what === "taken") return;
+		// (Which post changed and how it stands now, for a UI that moves it: numbers and states, never any free text.)
+		const numericProgress = item?.progress
+			? {
+					current: item.progress.current,
+					...(item.progress.total !== undefined ? { total: item.progress.total } : {}),
+					...(item.progress.etaSec !== undefined ? { etaSec: item.progress.etaSec } : {}),
+				}
+			: undefined;
+		this.bus.publish(
+			"pine/board",
+			{
+				board: board.id,
+				scope: board.scope,
+				agent: board.agent,
+				session: board.session,
+				name: board.name,
+				change: what,
+				...(item
+					? {
+							item: item.id,
+							kind: item.kind,
+							...(item.kind === "task" && what !== "removed" ? { state: item.state } : {}),
+							...(item.kind === "task" && what !== "removed" && item.holder ? { holder: item.holder } : {}),
+							...(item.kind === "task" && what !== "removed" && numericProgress ? { progress: numericProgress } : {}),
+						}
+					: {}),
+			},
+			{ persist: false, source: "pine" },
+		);
+		if (board.scope === "local" || !board.name || !item || what === "removed" || what === "taken" || what === "progress") return;
 		// A task that can be taken (new, or open again), a note, or what became of a task.
 		const kind = what === "settled" ? item.state : item.kind === "note" ? "note" : this.boards.ready(item) ? "task" : undefined;
 		if (!kind) return;
@@ -7628,7 +7841,30 @@ export class AgentManager {
 			...b,
 			counts: this.boards.counts(b.id),
 			runs: all.flatMap((t) => (t.state === "taken" && t.run !== undefined ? [t.run] : [])),
-			tasks: all.slice(-200).map((t) => ({ id: t.id, state: t.state, after: t.after, waits: t.state === "open" && this.boards.waitsFor(t, byId).length > 0, ...(t.state === "taken" && t.run !== undefined ? { run: t.run } : {}), ...(t.state === "taken" && t.holder ? { holder: t.holder } : {}), by: t.by, created: t.created, updated: t.updated, notes: about.get(t.id)?.notes ?? 0, ...(t.state === "blocked" ? { asked: "open" } : about.get(t.id)?.answered ? { asked: "answered" } : {}), outside: Boolean(t.tainted) || t.trust === "untrusted" })),
+			tasks: all.slice(-200).map((t) => ({
+				id: t.id,
+				state: t.state,
+				after: t.after,
+				waits: t.state === "open" && this.boards.waitsFor(t, byId).length > 0,
+				...(t.state === "taken" && t.run !== undefined ? { run: t.run } : {}),
+				...(t.state === "taken" && t.holder ? { holder: t.holder } : {}),
+				...(t.progress
+					? {
+							progress: {
+								current: t.progress.current,
+								...(t.progress.total !== undefined ? { total: t.progress.total } : {}),
+								...(t.progress.etaSec !== undefined ? { etaSec: t.progress.etaSec } : {}),
+								updatedAt: t.progress.updatedAt,
+							},
+						}
+					: {}),
+				by: t.by,
+				created: t.created,
+				updated: t.updated,
+				notes: about.get(t.id)?.notes ?? 0,
+				...(t.state === "blocked" ? { asked: "open" } : about.get(t.id)?.answered ? { asked: "answered" } : {}),
+				outside: Boolean(t.tainted) || t.trust === "untrusted",
+			})),
 		};
 	}
 
@@ -7656,6 +7892,7 @@ export class AgentManager {
 			// (Whether a sub-agent has it: the run is one of the pool's.)
 			sub: x.run !== undefined && this.tasks.get(x.run)?.kind === "subagent",
 			result: x.result, after: x.after, waits: x.kind === "task" && x.state === "open" ? this.boards.waitsFor(x, byId) : [], about: x.about,
+			...(x.progress ? { progress: x.progress } : {}),
 			outside: Boolean(x.tainted) || x.trust === "untrusted", created: x.created, updated: x.updated,
 		}));
 		return { board: this.boardBrief(board, byId), tasks: all.filter((x) => x.kind === "task"), notes: all.filter((x) => x.kind === "note") };
@@ -7750,7 +7987,7 @@ export class AgentManager {
 		}
 	}
 
-	boardAct(itemId: number, action: unknown, text?: unknown): { ok: true } {
+	boardAct(itemId: number, action: unknown, text?: unknown, body?: Record<string, unknown>): { ok: true; progress?: BoardProgress } {
 		const item = this.boards.item(itemId);
 		if (!item) throw new Error("there is nothing with that number on a board");
 		// A sub-agent that was started for this task alone is stopped when the task is taken from it, after the board
@@ -7761,6 +7998,15 @@ export class AgentManager {
 		};
 		if (action === "remove") return this.boards.removeItem(itemId), stopWorker(), { ok: true };
 		if (item.kind !== "task") throw new Error("that is a note: it can only be removed");
+		if (action === "progress") {
+			const raw = body && "progress" in body ? body.progress : body;
+			if (raw === null) {
+				this.boards.setProgress(itemId, null);
+				return { ok: true };
+			}
+			const updated = this.boards.setProgress(itemId, normalizeProgress(raw));
+			return { ok: true, ...(updated.progress ? { progress: updated.progress } : {}) };
+		}
 		if (action === "reopen" || action === "answer") {
 			if (action === "answer" && !String(text ?? "").trim()) throw new Error("give the answer");
 			if (action === "answer") this.boards.answer(itemId, String(text), { by: "owner", trust: "owner" });
@@ -7769,7 +8015,7 @@ export class AgentManager {
 			return { ok: true };
 		}
 		if (action === "done") return this.boards.settle(itemId, "done", String(text ?? "").trim() || "settled by the owner"), stopWorker(), { ok: true };
-		throw new Error('"action" is one of reopen, answer, done, remove');
+		throw new Error('"action" is one of reopen, answer, done, progress, remove');
 	}
 
 	/**
@@ -8504,9 +8750,18 @@ export class AgentManager {
 		return this.todos(`${agentId}:${sessionKey(session)}`);
 	}
 
-	/** Every non-empty step list currently kept across owner conversations. */
-	allTodos(): Array<{ agent: string; session: string; items: Todo[] }> {
-		const out: Array<{ agent: string; session: string; items: Todo[] }> = [];
+	/** Every non-empty step list currently kept across owner conversations, active/in-progress first and most recently active first. */
+	allTodos(): Array<{ agent: string; session: string; items: Todo[]; updated?: number }> {
+		const out: Array<{ agent: string; session: string; items: Todo[]; updated?: number }> = [];
+		const lastByAgent = new Map<string, Map<string, number>>();
+		const lastOf = (agent: string, session: string): number => {
+			let map = lastByAgent.get(agent);
+			if (!map) {
+				map = new Map(this.tasks.sessions(agent).map((s) => [s.session, s.last]));
+				lastByAgent.set(agent, map);
+			}
+			return map.get(session) ?? 0;
+		};
 		for (const key of this.kv.keys("todos:")) {
 			const rest = key.slice("todos:".length);
 			const colon = rest.indexOf(":");
@@ -8515,8 +8770,13 @@ export class AgentManager {
 			const session = rest.slice(colon + 1);
 			if (!this.cfg.agents[agent] || !session || session.endsWith("~u")) continue;
 			const items = this.todos(rest);
-			if (items.length) out.push({ agent, session, items });
+			if (!items.length) continue;
+			const kvAt = this.kv.get<number>(`todos-at:${rest}`);
+			const updated = Math.max(typeof kvAt === "number" && Number.isFinite(kvAt) ? kvAt : 0, lastOf(agent, session));
+			out.push({ agent, session, items, ...(updated > 0 ? { updated } : {}) });
 		}
+		const tier = (items: Todo[]) => (items.some((i) => i.status === "in_progress") ? 0 : items.some((i) => i.status !== "done") ? 1 : 2);
+		out.sort((a, b) => tier(a.items) - tier(b.items) || (b.updated ?? 0) - (a.updated ?? 0) || `${a.agent}:${a.session}`.localeCompare(`${b.agent}:${b.session}`));
 		return out;
 	}
 
@@ -8539,6 +8799,7 @@ export class AgentManager {
 	setTodos(live: Live, task: Task, items: Todo[]): Todo[] {
 		const list = items.slice(0, 30).map((t) => ({ text: truncate(String(t.text ?? "").replace(/\s+/g, " ").trim(), 200), status: t.status === "done" || t.status === "in_progress" ? t.status : ("pending" as const) })).filter((t) => t.text);
 		this.kv.set(`todos:${live.perm}`, list);
+		this.kv.set(`todos-at:${live.perm}`, list.length ? Date.now() : null);
 		const ev = this.bus.publish(`agent/${live.agent.id}/todos`, { task: task.meta.root ?? task.id, root: task.meta.root ?? task.id, agent: live.agent.id, session: live.perm.slice(live.agent.id.length + 1), depth: 0, items: list }, { persist: false, source: `agent:${live.agent.id}` });
 		this.appendLive(this.liveTurns.has(task.id) ? task.id : (task.meta.root ?? task.id), ev);
 		if (this.programs.running(live.perm).length) this.backgroundChanged(live.perm);
@@ -8548,6 +8809,7 @@ export class AgentManager {
 	/** An abandoned list of steps goes, and the owner's UI is told so with an empty one. */
 	private dropSteps(live: Live, task: Task): void {
 		this.kv.set(`todos:${live.perm}`, []);
+		this.kv.set(`todos-at:${live.perm}`, null);
 		const ev = this.bus.publish(`agent/${live.agent.id}/todos`, { task: task.meta.root ?? task.id, root: task.meta.root ?? task.id, agent: live.agent.id, session: live.perm.slice(live.agent.id.length + 1), depth: 0, items: [] }, { persist: false, source: `agent:${live.agent.id}` });
 		this.appendLive(this.liveTurns.has(task.id) ? task.id : (task.meta.root ?? task.id), ev);
 		if (this.programs.running(live.perm).length) this.backgroundChanged(live.perm);

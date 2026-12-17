@@ -51,6 +51,10 @@ export interface Background {
 	command: string;
 	/** Where its output goes. The agent's file: the daemon reads it only through the agent's sandbox. */
 	output: string;
+	/** Optional dedicated progress file path inside the agent's temp folder (`PINE_PROGRESS_FILE`). */
+	progressFile?: string;
+	/** Optional board task ID held by the conversation when this command started. */
+	boardTask?: number;
 	started: number;
 	/** Where the answer of the task that started it goes. The answer about its end goes there too. */
 	reply?: ReplyTarget;
@@ -426,17 +430,18 @@ export class Programs {
 	 * group of its own, and the daemon notes that group itself, from what the system said when
 	 * it started the shell. Returns at once.
 	 */
-	start(o: { conversation: string; agent: string; command: string; prefix: string[]; cwd: string; env: NodeJS.ProcessEnv; dir: string; reply?: ReplyTarget; tainted?: string }): Background {
+	start(o: { conversation: string; agent: string; command: string; prefix: string[]; cwd: string; env: NodeJS.ProcessEnv; dir: string; reply?: ReplyTarget; tainted?: string; boardTask?: number }): Background {
 		if (this.running(o.conversation).length >= MAX_BACKGROUND) throw new Error(`${MAX_BACKGROUND} commands of this conversation are running in the background already. Stop one with stop_program, or go on when one has ended.`);
 		const token = `${Date.now().toString(36)}${(this.count++).toString(36)}`;
 		const shell = bin("bash");
-		const child = spawn(shell, ["-c", WINDOWS ? WATCH_WIN : WATCH, "pine-background", forShell(this.record(token, "exit")), ...o.prefix, shell, "-c", RUN, shell, forShell(o.dir), `${token}.log`, o.command], { cwd: o.cwd, env: this.env(o.env), detached: true, stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+		const progressFile = path.join(o.dir, `${token}.progress`);
+		const child = spawn(shell, ["-c", WINDOWS ? WATCH_WIN : WATCH, "pine-background", forShell(this.record(token, "exit")), ...o.prefix, shell, "-c", RUN, shell, forShell(o.dir), `${token}.log`, o.command], { cwd: o.cwd, env: { ...this.env(o.env), PINE_PROGRESS_FILE: progressFile }, detached: true, stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
 		child.on("error", () => {});
 		child.stdin.on("error", () => {});
 		if (!child.pid) throw new Error(`the command could not be started in ${o.cwd}`);
 		// The daemon does not wait for it, and it goes on when the daemon stops.
 		child.unref();
-		const job: Background = { id: child.pid, token, conversation: o.conversation, agent: o.agent, command: o.command, output: path.join(o.dir, `${token}.log`), started: Date.now(), reply: o.reply, tainted: o.tainted };
+		const job: Background = { id: child.pid, token, conversation: o.conversation, agent: o.agent, command: o.command, output: path.join(o.dir, `${token}.log`), progressFile, ...(o.boardTask !== undefined ? { boardTask: o.boardTask } : {}), started: Date.now(), reply: o.reply, tainted: o.tainted };
 		try {
 			this.save(job);
 			fs.appendFileSync(this.file(o.conversation), `${child.pid} ${Math.floor(job.started / 1000)}\n`);
@@ -458,9 +463,11 @@ export class Programs {
 		return [...this.jobs.values()].filter((j) => !j.ended && !j.stopped).map((j) => ({ ...j, ports: this.jobPorts.get(j.token) ?? [] }));
 	}
 
-	/** The files that an agent's background commands which are still being run write their output to. */
+	/** The files that an agent's background commands which are still being run write their output or progress to. */
 	outputs(agent: string): string[] {
-		return [...this.jobs.values()].filter((j) => j.agent === agent && !j.ended).map((j) => j.output);
+		return [...this.jobs.values()]
+			.filter((j) => j.agent === agent && !j.ended)
+			.flatMap((j) => (j.progressFile ? [j.output, j.progressFile] : [j.output]));
 	}
 
 	/** The background commands of a conversation that are still being run. */

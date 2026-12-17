@@ -9,7 +9,7 @@ import { type AgentManager, type Live, parseSessionKey, type Profile, type Revie
 import { HAND_BYTES, HAND_FILES, HAND_TOTAL, type HandedFile, handedText, handList, placeFiles } from "./handover.ts";
 import { taskState, type Worktree, worktreeName } from "./worktrees.ts";
 import { NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, SUBAGENTS_LATER, serverTool } from "./catalogue.ts";
-import { type Board, type BoardItem, boardName, type BoardScope, MAX_FAILED_FINALS, MAX_REWORK, verdictOf, type Who, JOB_NOTE_CHARS, TASK_CHARS } from "./boards.ts";
+import { type Board, type BoardItem, boardName, type BoardScope, formatProgress, MAX_FAILED_FINALS, MAX_REWORK, normalizeProgress, verdictOf, type Who, JOB_NOTE_CHARS, TASK_CHARS } from "./boards.ts";
 import type { AskedQuestion, PineEvent, TaskResult } from "./types.ts";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { addServer, findServer, mcpEnvName, piMcp, removeServer, splitCommand, validateServer } from "./mcp-config.ts";
@@ -274,7 +274,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 	const flat = (s: string, n: number) => truncate(s.replace(/\s+/g, " ").trim(), n);
 	const stateOf = (t: BoardItem) => {
 		const waits = t.state === "open" ? boards.waitsFor(t) : [];
-		return t.state === "taken" ? `taken by ${t.holder ?? "a run"}` : waits.length ? `open, waits for ${waits.map((w) => `#${w}`).join(", ")}` : t.state;
+		const base = t.state === "taken" ? `taken by ${t.holder ?? "a run"}` : waits.length ? `open, waits for ${waits.map((w) => `#${w}`).join(", ")}` : t.state;
+		return t.progress ? `${base} · ${formatProgress(t.progress)}` : base;
 	};
 	const taskLine = (t: BoardItem, n = 200) => `#${t.id} [${stateOf(t)}] ${flat(t.text, n)}${t.result ? `\n    ${t.state === "blocked" ? "waits for an answer to" : t.state === "failed" ? "failed" : "result"}: ${flat(t.result, n)}` : ""}`;
 	/** The question a note answers, if it is an answer. */
@@ -3982,7 +3983,7 @@ ${found.description}`,
 			defineTool({
 				name: "board_claim",
 				label: "Take a task",
-				description: 'Take a task from a board, so that nobody else does it: the one with the number you give, or without a number the oldest that is ready. The answer is the task in full. It is yours until you say what became of it (board_done) or this turn of yours ends, when it is open again. Take one task at a time.',
+				description: 'Take a task from a board, so that nobody else does it: the one with the number you give, or without a number the oldest that is ready. The answer is the task in full. It is yours until you say what became of it (board_done), or until this turn ends (or any background: true commands you started finish and their follow-up turn ends). Take one task at a time.',
 				parameters: Type.Object({
 					id: Type.Optional(Type.Number({ description: "The task's number. Leave out for the oldest task that is ready" })),
 					board: boardParam,
@@ -3995,6 +3996,26 @@ ${found.description}`,
 					const about = boards.items(board.id, { about: got.id });
 					shown(board, [got, ...about]);
 					return ok([`You have task #${got.id} of ${boardLabel(board)}, posted by ${got.by}:`, got.text, ...(got.data ? [`Fields: ${JSON.stringify(got.data)}`] : []), ...(about.length ? ["Notes about it:", ...about.map((x) => noteLine(x, 2000))] : []), `When it is done, call board_done with id ${got.id} and the result.`].join("\n") + news(board, got.id));
+				},
+			}),
+			defineTool({
+				name: "board_progress",
+				label: "Update task progress",
+				description: 'Update live numeric progress in place on a task you hold (no note spam). For long-running background: true commands, the command itself can also emit progress with zero LLM tokens via OSC 9;4, `PINE_PROGRESS {...}` on stdout/stderr, or writing JSON to `$PINE_PROGRESS_FILE`.',
+				parameters: Type.Object({
+					id: Type.Number({ description: "The task's number (must be held by you)" }),
+					current: Type.Number({ description: "Completed or current count (>= 0)" }),
+					total: Type.Optional(Type.Number({ description: "Target total (> 0). Leave out for open-ended counters" })),
+					unit: Type.Optional(Type.String({ description: 'Short unit label, e.g. "frames", "tests", "MB", "%"' })),
+					label: Type.Optional(Type.String({ description: "Short current phase or step description" })),
+					etaSec: Type.Optional(Type.Number({ description: "Estimated seconds remaining (>= 0)" })),
+				}),
+				execute: async (_id, p) => {
+					const r = run();
+					const { item, board } = itemOf(p.id);
+					const progress = normalizeProgress({ current: p.current, total: p.total, unit: p.unit, label: p.label, etaSec: p.etaSec });
+					const updated = boards.setProgress(item.id, progress, { run: r.task.id, tainted: live.tainted, untrusted: live.trust === "untrusted", cause: causeOf() });
+					return ok(`Updated progress on task #${item.id}: ${formatProgress(updated.progress!)}.${news(board)}`);
 				},
 			}),
 			defineTool({

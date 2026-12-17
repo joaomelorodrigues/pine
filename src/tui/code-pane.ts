@@ -1,5 +1,6 @@
 import path from "node:path";
 import { type Component, ScrollView, truncateToWidth, visibleWidth, VStack, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { formatProgress, progressPercent } from "../boards.ts";
 import type { TranscriptEntry } from "../types.ts";
 import { errText, programName, since } from "../util.ts";
 import type { BoardItem, BoardView, Client } from "./client.ts";
@@ -471,7 +472,10 @@ export class CodePane {
 			rows.push({ text: `${c.bold(boardTitle(v))} ${c.gray(all ? `${n.done} of ${all} done` : "no tasks")}` });
 			const parts = [n.taken ? c.yellow(`${n.taken} in progress`) : "", n.blocked ? c.yellow(`${n.blocked} waiting for an answer`) : "", n.open ? `${n.open} to do` : "", n.failed ? c.red(`${n.failed} failed`) : "", n.notes ? c.gray(`${n.notes} note${n.notes === 1 ? "" : "s"}`) : ""].filter(Boolean);
 			if (parts.length) rows.push({ text: `  ${parts.join(c.gray(" · "))}` });
-			for (const t of v.tasks.slice(-200)) rows.push({ text: `${taskMark(t)} ${c.gray(`#${t.id}`)} ${oneLine(t.text)}`, run: () => this.go((x) => (x.task = t.id)) }, { text: c.gray(`    ${taskState(t)}`) });
+			for (const t of v.tasks.slice(-200)) {
+				rows.push({ text: `${taskMark(t)} ${c.gray(`#${t.id}`)} ${oneLine(t.text)}`, run: () => this.go((x) => (x.task = t.id)) }, { text: c.gray(`    ${taskState(t)}`) });
+				if (t.progress) rows.push({ text: `    ${progressLine(t.progress)}` });
+			}
 			if (v.tasks.length > 200) rows.push({ text: c.gray(`  the newest 200 of ${v.tasks.length} tasks`) });
 			const notes = v.notes.filter((x) => x.about === undefined).slice(-12);
 			if (notes.length) rows.push({ text: c.gray("  notes for all") });
@@ -484,6 +488,7 @@ export class CodePane {
 	private taskRows(v: BoardView, t: BoardItem, rows: Row[]): void {
 		rows.push(this.back(`task #${t.id}`, (x) => (x.task = undefined)));
 		rows.push({ text: c.gray(`${plain(boardTitle(v))} · posted by ${plain(who(t))} · ${plain(taskState(t))}${t.outside ? " · holds outside content" : ""}`), wrap: true });
+		if (t.progress) rows.push({ text: progressLine(t.progress), wrap: true });
 		rows.push({ text: "" });
 		for (const line of plain(t.text).split("\n")) rows.push({ text: line, wrap: true });
 		if (t.result) {
@@ -629,6 +634,17 @@ function taskState(t: BoardItem): string {
 		: t.state === "failed" ? "failed"
 		: "";
 	return [check, state].filter(Boolean).join(" · ");
+}
+
+/** Compact ASCII bar + sanitized progress summary for TUI `/board`. */
+function progressLine(p: NonNullable<BoardItem["progress"]>): string {
+	const pct = progressPercent(p);
+	const summary = plain(formatProgress(p));
+	if (pct === undefined) return c.cyan(summary);
+	const width = 12;
+	const filled = Math.round((pct / 100) * width);
+	const bar = `${"█".repeat(filled)}${"░".repeat(width - filled)}`;
+	return `${c.cyan(`[${bar}]`)} ${c.gray(summary)}`;
 }
 
 const STATUS: Record<string, string> = { M: "changed", A: "added", D: "deleted", R: "renamed", "?": "new, not tracked by git yet" };

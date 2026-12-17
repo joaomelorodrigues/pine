@@ -4,6 +4,7 @@
 // decided in src/agents.ts.
 import { execFile } from "node:child_process";
 import os from "node:os";
+import { type BoardProgress, normalizeProgress } from "./boards.ts";
 import type { AgentConfig, PineConfig } from "./config.ts";
 import type { Background } from "./programs.ts";
 import { sandboxExec } from "./sandbox-fs.ts";
@@ -56,6 +57,7 @@ export function quoted(output: string, lines: number): string {
 		.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
 		.split("\n")
 		.map((l) => l.trimEnd())
+		.filter((l) => !/^\s*PINE_PROGRESS(?:\s|$)/.test(l))
 		.filter((l, i, all) => l || (i > 0 && all[i - 1]));
 	while (clean.length && !clean.at(-1)) clean.pop();
 	return clean
@@ -92,6 +94,118 @@ export function endedReport(ended: Background[], tails: Map<string, string>, lef
 export const endedLabel = (ended: Background[]) => (ended.length === 1 ? `background: command ${ended[0].id} ended` : `background: ${ended.length} commands ended`);
 
 const TAIL_BYTES = 8000;
+const PROGRESS_FILE_BYTES = 4096;
+const PROGRESS_LOG_BYTES = 16_384;
+const PROGRESS_SEP = "\x1ePINE_PROG_SEP\x1e";
+
+/** Parsed progress event emitted by a running background process (zero LLM tokens). */
+export interface ParsedBackgroundProgress {
+	/** Normalized progress, or `null` when explicitly cleared (OSC 9;4;0, `null`, `clear`, or `{"clear": true}`). */
+	progress: BoardProgress | null;
+	/** Optional explicit target board task ID (`{"task": 42, ...}`). */
+	task?: number;
+}
+
+function parseProgressPayload(raw: string, now: number): ParsedBackgroundProgress | undefined {
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	if (trimmed === "clear" || trimmed === "null") return { progress: null };
+	if (!trimmed.startsWith("{")) return undefined;
+	try {
+		const obj = JSON.parse(trimmed) as Record<string, unknown>;
+		if (!obj || typeof obj !== "object" || Array.isArray(obj)) return undefined;
+		const task = typeof obj.task === "number" && Number.isInteger(obj.task) && obj.task > 0 ? obj.task : undefined;
+		if (obj.clear === true) return { progress: null, ...(task !== undefined ? { task } : {}) };
+		return { progress: normalizeProgress(obj, now), ...(task !== undefined ? { task } : {}) };
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Parse a background command's stdout/stderr chunk for live progress signals, in order of appearance:
+ * - Standard OSC `9;4` terminal progress (`\x1b]9;4;<state>[;<0..100>]\x07` or `ST`)
+ * - Structured `PINE_PROGRESS <json|clear|null>` lines
+ * Returns the latest valid update found, or `undefined` if none.
+ */
+export function parseProgressStream(text: string, now = Date.now()): ParsedBackgroundProgress | undefined {
+	if (!text) return undefined;
+	let latest: ParsedBackgroundProgress | undefined;
+	const tokenRe = /\x1b\]9;4;(\d+)(?:;([^;\x07\x1b]*))?(?:\x07|\x1b\\)|(?:^|[\r\n])[ \t]*PINE_PROGRESS[ \t]+([^\r\n]+)/g;
+	let m: RegExpExecArray | null;
+	while ((m = tokenRe.exec(text)) !== null) {
+		if (m[1] !== undefined) {
+			const state = Number(m[1]);
+			const rawPct = m[2]?.trim();
+			const pct = rawPct !== undefined && rawPct !== "" && /^\d+(?:\.\d+)?$/.test(rawPct) ? Math.max(0, Math.min(100, Math.round(Number(rawPct)))) : undefined;
+			if (state === 0) {
+				latest = { progress: null };
+			} else if (state === 1 && pct !== undefined) {
+				latest = { progress: normalizeProgress({ current: pct, total: 100, unit: "%" }, now) };
+			} else if (state === 2 && pct !== undefined) {
+				latest = { progress: normalizeProgress({ current: pct, total: 100, unit: "%", label: "error" }, now) };
+			} else if (state === 4 && pct !== undefined) {
+				latest = { progress: normalizeProgress({ current: pct, total: 100, unit: "%", label: "paused" }, now) };
+			}
+			// state === 3 is indeterminate; keep any richer numeric progress already present.
+		} else if (m[3] !== undefined) {
+			const parsed = parseProgressPayload(m[3], now);
+			if (parsed) latest = parsed;
+		}
+	}
+	return latest;
+}
+
+/**
+ * Parse the dedicated `$PINE_PROGRESS_FILE` (newline-delimited JSON or single JSON object, or `PINE_PROGRESS <json>`).
+ * The last valid non-empty line wins.
+ */
+export function parseProgressFile(text: string, now = Date.now()): ParsedBackgroundProgress | undefined {
+	if (!text) return undefined;
+	const lines = text.split(/\r?\n/);
+	for (let i = lines.length - 1; i >= 0; i--) {
+		const line = lines[i].trim();
+		if (!line) continue;
+		const body = line.startsWith("PINE_PROGRESS ") ? line.slice("PINE_PROGRESS ".length) : line;
+		const parsed = parseProgressPayload(body, now);
+		if (parsed) return parsed;
+	}
+	return undefined;
+}
+
+/** Combine `$PINE_PROGRESS_FILE` (authoritative when non-empty) with stdout/stderr log tail parsing. */
+export function parseBackgroundProgress(progressFileText: string, logTail: string, now = Date.now()): ParsedBackgroundProgress | undefined {
+	const fromFile = parseProgressFile(progressFileText, now);
+	if (fromFile !== undefined) return fromFile;
+	return parseProgressStream(logTail, now);
+}
+
+/**
+ * Read a running background command's `$PINE_PROGRESS_FILE` and output tail inside the agent's
+ * restricted sandbox (Rule 2 & Rule 12: the daemon never opens agent-writable paths directly).
+ */
+export async function readBackgroundProgress(cfg: PineConfig, agent: AgentConfig, job: Pick<Background, "output" | "progressFile">): Promise<{ progressFile: string; logTail: string }> {
+	const roots = rootsFor(cfg, agent);
+	const script = `if [ -n "$1" ] && [ -r "$1" ]; then tail -c ${PROGRESS_FILE_BYTES} "$1" 2>/dev/null || true; fi; printf '\\036PINE_PROG_SEP\\036'; if [ -r "$2" ]; then tail -c ${PROGRESS_LOG_BYTES} "$2" 2>/dev/null || true; fi`;
+	const argv = ["bash", "-c", script, "pine-progress", job.progressFile ?? "", job.output];
+	try {
+		let stdout = "";
+		if (sandboxAvailable()) {
+			const r = await sandboxExec({ cwd: roots.workspace, prefix: () => sandboxArgv(cfg, agent, roots, "restricted"), env: () => shellEnv(agent, roots, {}) }, argv, { timeoutMs: 4000 });
+			if (r.code !== 0) return { progressFile: "", logTail: "" };
+			stdout = r.stdout.toString("utf8");
+		} else {
+			stdout = await new Promise<string>((resolve) =>
+				execFile(bin(argv[0]), argv.slice(1), { cwd: roots.workspace, env: shellEnv(agent, roots, {}), timeout: 4000, maxBuffer: (PROGRESS_FILE_BYTES + PROGRESS_LOG_BYTES) * 2 }, (error, out) => resolve(error ? "" : String(out))),
+			);
+		}
+		const idx = stdout.indexOf(PROGRESS_SEP);
+		if (idx < 0) return { progressFile: "", logTail: stdout };
+		return { progressFile: stdout.slice(0, idx), logTail: stdout.slice(idx + PROGRESS_SEP.length) };
+	} catch {
+		return { progressFile: "", logTail: "" };
+	}
+}
 
 /**
  * The end of a background command's output. The file lies in the agent's folder, where the

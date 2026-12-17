@@ -105,16 +105,27 @@ function boards(world: World): { rows: ViewBoard[]; boardOf: Map<number, number>
 				// Each task: a number, one of six words, the numbers it comes after, and the work that has it.
 				tasks: b.tasks.map((t) => {
 					const job = t.run !== undefined ? world.jobs.get(t.run) : undefined;
+					const holderAgent = job && world.places.has(job.agent) ? job.agent : t.holder && world.places.has(t.holder) ? t.holder : undefined;
 					// Who posted it is said only as a name the view knows already: an agent of pine's, or "you".
 					const by = t.by === "owner" ? "you" : world.places.has(t.by) ? t.by : undefined;
+					const progress =
+						t.progress && typeof t.progress.current === "number" && Number.isFinite(t.progress.current) && t.progress.current >= 0
+							? {
+									current: t.progress.current,
+									...(typeof t.progress.total === "number" && Number.isFinite(t.progress.total) && t.progress.total > 0 ? { total: t.progress.total } : {}),
+									...(typeof t.progress.etaSec === "number" && Number.isFinite(t.progress.etaSec) && t.progress.etaSec >= 0 ? { etaSec: Math.round(t.progress.etaSec) } : {}),
+								}
+							: undefined;
 					return {
 						id: t.id, state: t.state, after: t.after,
-						...(job ? { worker: job.id, ...(world.places.has(job.agent) ? { agent: job.agent } : {}) } : {}),
+						...(job ? { worker: job.id } : {}),
+						...(holderAgent ? { agent: holderAgent } : {}),
 						...(by ? { by } : {}),
 						...(t.created ? { posted: t.created - world.skew } : {}),
 						...(t.updated ? { since: t.updated - world.skew } : {}),
 						notes: t.notes,
 						...(t.asked ? { asked: t.asked } : {}),
+						...(progress ? { progress } : {}),
 						outside: t.outside,
 					};
 				}),

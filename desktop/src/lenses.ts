@@ -952,14 +952,32 @@ export function matchesWorkItem(w: WorkItem, q: string, titleOf: (agent: string,
 	return has(w.swarm.objective) || has(w.swarm.note) || has(titleOf(w.swarm.agent, w.swarm.session));
 }
 
+/** Rank a step list by activity: in-progress first, then incomplete, then all-done. */
+function todoRank(t: TodoEntry): number {
+	if (t.items.some((i) => i.status === "in_progress")) return 0;
+	if (t.items.some((i) => i.status !== "done")) return 1;
+	return 2;
+}
+
+/** Order step lists so active/incomplete lists sit above completed `all done` ones, most recently active first. */
+export function compareTodoEntries(a: TodoEntry, b: TodoEntry, lastOf?: (agent: string, session: string) => number | undefined): number {
+	const rankDiff = todoRank(a) - todoRank(b);
+	if (rankDiff !== 0) return rankDiff;
+	const atA = Math.max(a.updated ?? 0, lastOf?.(a.agent, a.session) ?? 0);
+	const atB = Math.max(b.updated ?? 0, lastOf?.(b.agent, b.session) ?? 0);
+	if (atA !== atB) return atB - atA;
+	return `${a.agent}:${a.session}`.localeCompare(`${b.agent}:${b.session}`);
+}
+
 /**
  * The Work lens's sections for its group-by (single or nested): boards, step lists, goals and swarms.
  * Global boards appear in every scope. `active` and `needs` narrow the list when enabled.
  */
-export function workSections(group: GroupBy | readonly GroupBy[], lists: WorkLists, input: { scope: string[]; order: string[]; filters: readonly Filter[]; match?: (w: WorkItem) => boolean }): WorkSection[] {
+export function workSections(group: GroupBy | readonly GroupBy[], lists: WorkLists, input: { scope: string[]; order: string[]; filters: readonly Filter[]; match?: (w: WorkItem) => boolean; lastOf?: (agent: string, session: string) => number | undefined }): WorkSection[] {
+	const sortedTodos = lists.todos.filter((t) => t.items.length > 0).sort((a, b) => compareTodoEntries(a, b, input.lastOf));
 	const all: WorkItem[] = [
 		...lists.boards.map((board) => ({ kind: "board" as const, board })),
-		...lists.todos.filter((t) => t.items.length > 0).map((todos) => ({ kind: "todos" as const, todos })),
+		...sortedTodos.map((todos) => ({ kind: "todos" as const, todos })),
 		...lists.goals.map((goal) => ({ kind: "goal" as const, goal })),
 		...lists.swarms.map((swarm) => ({ kind: "swarm" as const, swarm })),
 	];

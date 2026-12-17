@@ -1276,7 +1276,7 @@ export class HttpServer {
 			if ((parts[0] === "boards" && parts.length === 3) || (parts[0] === "agents" && parts[2] === "boards" && parts[3] === "post" && parts.length === 4)) {
 				try {
 					if (parts[0] === "agents") return send(200, this.manager.boardPost({ agent: parts[1], session: typeof body.session === "string" ? body.session : "main" }, body));
-					if (parts[1] === "items") return send(200, this.manager.boardAct(Number(parts[2]), body.action, body.text));
+					if (parts[1] === "items") return send(200, this.manager.boardAct(Number(parts[2]), body.action, body.text, body));
 					if (parts[2] === "post") return send(200, this.manager.boardPost({ board: Number(parts[1]) }, body));
 					if (parts[2] === "remove") return send(200, this.manager.boardRemove(Number(parts[1])));
 				} catch (e) {

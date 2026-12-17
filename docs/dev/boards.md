@@ -5,21 +5,21 @@ not indexed by the `manual` tool.
 
 ## Where it lives
 
-- `src/boards.ts`: the tables, `boardName()`, claims, `settle`, `answer`, `rework()` (a failed
+- `src/boards.ts`: the tables, `boardName()`, claims, `transferClaim`, `setProgress` (`progress` JSON column + pure normalization/formatting helpers), `settle`, `answer`, `rework()` (a failed
   check gives its work out again, `MAX_REWORK` 1), `MAX_FAILED_FINALS` (3), `verdictOf()` (PASS or
   FAIL on a line of its own, the last such line counts), `asksAtEnd()` (an answer whose last line
   is a question is settled as blocked). Limits: `TASK_CHARS`, `RESULT_CHARS` 4000, `NOTE_CHARS`
   2000, `JOB_NOTE_CHARS` 8000, `LONG_TASK_CHARS` 16 000 (the swarm's check of the answer),
-  `MAX_ITEMS` 500, `MAX_BOARDS` 200. `board_post` cuts a longer task or note; a pool call refuses it.
-- `src/tools.ts`: the board tools, `workPool`, `shown()` (every place that hands board text to a
+  `PROGRESS_UNIT_CHARS` 24, `PROGRESS_LABEL_CHARS` 120, `MAX_ITEMS` 500, `MAX_BOARDS` 200. `board_post` cuts a longer task or note; a pool call refuses it.
+- `src/tools.ts`: the board tools (including `board_progress`), `workPool`, `shown()` (every place that hands board text to a
   model marks the run; rule 14 in `AGENTS.md`).
-- `src/agents.ts`: `boardsAfter` (settles or reopens what a run held when it ends), `boardChanged`
+- `src/agents.ts`: `boardsAfter` (settles or reopens what a run held when it ends, keeping claims alive in `bgClaims` while daemon-tracked `background: true` commands are running and adopting them on the follow-up wake turn), `pollBgProgress` (reads sandboxed background log + `$PINE_PROGRESS_FILE` via `readBackgroundProgress` to update task progress with zero LLM tokens), `boardChanged`
   (the `pine/board` event for UIs, the `board/<name>/...` events for routes), `boardBrief`,
   `boardAct`, `boardRemove`, `startBoardTask`, retries of a sub-agent the server refused for now
   (`MAX_RETRIES` 2, `retryPauseMs` 4000 times the try).
 - `src/swarm.ts`: the swarm. `MAX_CHECKS` 2; the check task quotes the lead's answer up to 12 000
   characters, else its first and last 6 000 (`excerpt`).
-- `src/actions.ts`: `board_post`, `board_claim`, `board_done`, `board_answer` are `look` on the
+- `src/actions.ts`: `board_post`, `board_claim`, `board_progress`, `board_done`, `board_answer` are `look` on the
   conversation's own board and `local` with `board`; `board_remove` is always `local`.
 
 ## The benchmark

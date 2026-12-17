@@ -1,6 +1,6 @@
 # Boards and swarms
 
-A board is a shared SQLite list of **tasks** and **notes** for an agent and its sub-agents, or across multiple agents. One run holds a task at a time; claims belong to a daemon task run and release automatically when that run ends or pine restarts. View boards in the Pine app's Board tab ([desktop.md](desktop.md)), with `/board` in the TUI ([tui.md](tui.md)), or through the control API.
+A board is a shared SQLite list of **tasks** and **notes** for an agent and its sub-agents, or across multiple agents. One run holds a task at a time; claims belong to a daemon task run, stay held while that conversation has daemon-tracked `background: true` command(s) running, and release automatically once the run (or its background follow-up wake turn) ends unsettled or pine restarts. View boards in the Pine app's Board tab ([desktop.md](desktop.md)), with `/board` in the TUI ([tui.md](tui.md)), or through the control API.
 
 ## Scopes
 
@@ -22,7 +22,8 @@ Board actions live in the `pine_board` tool family (`boards` is in `pine_list`; 
 | `boards` | — | Lists visible boards with scope and `open`/`taken`/`done`/`failed`/`blocked`/`notes` counts. Marks nobody as tainted. |
 | `board_read` | `board?`, `id?` | Reads the last 80 tasks and last 30 notes on a board. With `id`, reads one task or note in full with `data` fields, result/failure/question, and all notes about it. |
 | `board_post` | `text`, `type`, `board?`, `on?`, `after?`, `scope?` | Posts a `"task"` or `"note"` (`on`: task ID a note belongs to; `after`: task IDs that must finish before a task is ready). |
-| `board_claim` | `id?`, `board?` | Claims one task atomically (by `id`, or oldest ready task) until `board_done` or turn end. |
+| `board_claim` | `id?`, `board?` | Claims one task atomically (by `id`, or oldest ready task) until `board_done` or turn end (stays held while the conversation has active `background: true` commands running). |
+| `board_progress` | `id`, `current?`, `total?`, `unit?`, `label?`, `etaSec?`, `clear?` | Updates numeric progress in place on a task this run holds (no append-only note spam). Pass `clear: true` to remove progress. |
 | `board_done` | `id`, `result?`, `outcome?` | Settles a claimed task as `done` (default), `failed`, `blocked` (question in `result`), or `open` (release). A non-leaf conversation can also settle an unheld `open`/`blocked` task on its own unnamed `local` board as `done` or `failed`. |
 | `board_answer` | `id`, `text`, `all?` | Answers a `blocked` task's question (adds a note with `data.question`) and reopens it. With `all: true`, reopens all other `blocked` tasks on that board and posts a job note for remaining `open`/`taken` tasks. Refused for sub-agents. |
 | `board_remove` | `board?`, `id?` | Permanently removes a board or one item (and notes `about` it, stripping its ID from other tasks' `after` lists). Stops any pool sub-agent on removed items; refuses removing a board with an active pool call from this conversation. Main agent only for `global` boards. Omitted for sub-agents and untrusted runs. |
@@ -32,10 +33,21 @@ Board actions live in the `pine_board` tool family (`boards` is in `pine_list`; 
 | State | Meaning |
 |---|---|
 | `open` | Unclaimed. *Ready* once every task in `after` is `done`. |
-| `taken` | Held by one active daemon run; reopened automatically if the run ends unsettled or pine restarts. |
+| `taken` | Held by one active daemon run (or by a conversation with active `background: true` commands, handing off to its wake turn); reopened automatically if the run ends unsettled, the conversation stops/resets/deletes, or pine restarts. |
 | `done` | Settled with a result. |
 | `failed` | Settled with a reason; tasks waiting on it stay blocked until it is reopened or removed. |
 | `blocked` | Waiting for an answer from the coordinator (`board_answer`) or the owner (Board tab / API). |
+
+## Live progress
+
+A `taken` task can carry optional in-place numeric progress: `{ current, total?, unit?, label?, etaSec?, updatedAt }`. Progress is cleared automatically when a task is settled `done` or reopened, and preserved on `failed`/`blocked` for inspection.
+
+- **From an agent**: call `pine_board` with `action: "board_progress"` (holder run only).
+- **From a `background: true` command (zero LLM tokens)**: while a conversation holds a claimed task and runs a `background: true` command, the daemon polls its sandboxed log and `$PINE_PROGRESS_FILE` without waking the model and propagates updates to the held task (also exposed via `PINE_BOARD_TASK` / `PINE_BOARD_ID` env vars):
+  - **OSC `9;4`**: standard terminal progress sequences (`\x1b]9;4;1;<0-100>\x07` or ST `\x1b\\`; state `0` clears).
+  - **Structured stdout/stderr line**: `PINE_PROGRESS {"current":42,"total":100,"unit":"frames","label":"Rendering","etaSec":18}` (or `PINE_PROGRESS clear`).
+  - **Progress file**: write JSON (or NDJSON) to `$PINE_PROGRESS_FILE` (overrides log output when non-empty).
+- **Surfaces**: Desktop Board tab, Overview view (numeric-only in views, full detail in the side panel), TUI `/board`, and Mobile Live Activities / Live Updates (iOS receives only phase `"board"` + integer `step`/`total`, never free text).
 
 ## Sub-agent pools
 
@@ -87,7 +99,7 @@ Named `agent` and `global` boards publish events on pine's bus (`local` and unna
 | `board/<name>/done` | A task is settled as `done`. |
 | `board/<name>/failed` | A task is settled as `failed`. |
 | `board/<name>/blocked` | A task is settled as `blocked`. |
-| `pine/board` | Unpersisted UI notification on every board change (`board`, `scope`, `agent`, `session`, `name`, `change`, `item?`, `kind?`, `state?`); never carries text. |
+| `pine/board` | Unpersisted UI notification on every board change (`board`, `scope`, `agent`, `session`, `name`, `change`, `item?`, `kind?`, `state?`, `holder?`, numeric `progress?`); never carries text. |
 
 Event payload for `board/<name>/*`: `{ board, scope, owner?, id, by, holder?, text }`. Trust is `"owner"` only when the item and every included note have `trust: "owner"` and no taint mark; otherwise `"untrusted"`.
 
@@ -128,7 +140,7 @@ Authenticated with the owner token ([api.md](api.md)); posts are recorded with `
 | `GET /agents/<id>/boards` | `?session=` | Boards visible to that conversation (unnamed own board first). |
 | `POST /agents/<id>/boards/post` | `{ session?, text, kind?, after?, on? }` | Posts a task (or `"note"`) on the conversation's unnamed board (`session` defaults to `"main"`). |
 | `POST /boards/<id>/post` | `{ text, kind?, after?, on? }` | Posts a task or note on board `<id>`. |
-| `POST /boards/items/<n>` | `{ action, text? }` | `action`: `reopen`, `answer` (`text`), `done` (`text`), or `remove`; cancels any pool sub-agent on it. |
+| `POST /boards/items/<n>` | `{ action, text?, progress? }` | `action`: `reopen`, `answer` (`text`), `done` (`text`), `remove` (cancels any pool sub-agent on it), or `progress` (`progress` object or top-level `current`/`total`/`unit`/`label`/`etaSec`, `null` to clear). |
 | `POST /boards/<id>/remove` | — | Removes board `<id>` and cancels active pool sub-agents. |
 | `GET /agents/<id>/swarm` | `?session=` | Returns current swarm state for the conversation. |
 | `POST /agents/<id>/swarm` | `{ session?, objective }` or `{ session?, action }` | Starts a swarm (`objective`) or runs `action`: `pause`, `resume`, or `clear`. |

@@ -153,11 +153,13 @@ interface ActiveRun {
 	session: string;
 	startedAt: number;
 	status: "running" | "approval" | "question";
-	phase?: "goal" | "swarm";
+	phase?: "goal" | "swarm" | "board";
+	boardId?: string;
+	boardItemId?: number;
 	step?: number;
 	total?: number;
 	detail?: string;
-	/** True once past the start delay (or immediately for goals/swarms) and included in the live snapshot. */
+	/** True once past the start delay (or immediately for goals/swarms/board progress) and included in the live snapshot. */
 	ready: boolean;
 	startTimer?: ReturnType<typeof setTimeout>;
 }
@@ -190,6 +192,7 @@ function isPromotableRun(r: ActiveRun): boolean {
 		r.status === "question" ||
 		r.phase === "goal" ||
 		r.phase === "swarm" ||
+		r.phase === "board" ||
 		(r.step !== undefined && r.total !== undefined && r.total > 0)
 	);
 }
@@ -214,7 +217,7 @@ function sanitizeIosLiveRun(input: {
 	agentInitials?: string;
 	accentHex?: string;
 	status: IosLiveActivityRun["status"];
-	phase?: "goal" | "swarm";
+	phase?: "goal" | "swarm" | "board";
 	step?: number;
 	total?: number;
 	startedAt: number;
@@ -229,7 +232,7 @@ function sanitizeIosLiveRun(input: {
 		if (initials) out.agentInitials = initials;
 	}
 	if (input.accentHex && /^#[0-9a-f]{6}$/i.test(input.accentHex)) out.accentHex = input.accentHex.toLowerCase();
-	if (input.phase === "goal" || input.phase === "swarm") out.phase = input.phase;
+	if (input.phase === "goal" || input.phase === "swarm" || input.phase === "board") out.phase = input.phase;
 	if (typeof input.step === "number" && Number.isFinite(input.step) && input.step >= 0) out.step = Math.floor(input.step);
 	if (typeof input.total === "number" && Number.isFinite(input.total) && input.total > 0) out.total = Math.floor(input.total);
 	return out;
@@ -245,7 +248,7 @@ export function buildIosLiveActivityState(input: {
 	agentInitials?: string;
 	accentHex?: string;
 	status: IosLiveActivityState["status"];
-	phase?: "goal" | "swarm";
+	phase?: "goal" | "swarm" | "board";
 	step?: number;
 	total?: number;
 	startedAt: number;
@@ -255,7 +258,7 @@ export function buildIosLiveActivityState(input: {
 		agentInitials?: string;
 		accentHex?: string;
 		status: IosLiveActivityRun["status"];
-		phase?: "goal" | "swarm";
+		phase?: "goal" | "swarm" | "board";
 		step?: number;
 		total?: number;
 		startedAt: number;
@@ -271,7 +274,7 @@ export function buildIosLiveActivityState(input: {
 		if (initials) out.agentInitials = initials;
 	}
 	if (input.accentHex && /^#[0-9a-f]{6}$/i.test(input.accentHex)) out.accentHex = input.accentHex.toLowerCase();
-	if (input.phase === "goal" || input.phase === "swarm") out.phase = input.phase;
+	if (input.phase === "goal" || input.phase === "swarm" || input.phase === "board") out.phase = input.phase;
 	if (typeof input.step === "number" && Number.isFinite(input.step) && input.step >= 0) out.step = Math.floor(input.step);
 	if (typeof input.total === "number" && Number.isFinite(input.total) && input.total > 0) out.total = Math.floor(input.total);
 	if (typeof input.activeCount === "number" && Number.isFinite(input.activeCount) && input.activeCount > 1) {
@@ -362,7 +365,7 @@ export class PushService {
 		if (this.unsub) return;
 		this.stopped = false;
 		this.unsub = this.bus.subscribe(
-			["approval/+", "question/+", "agent/+/started", "agent/+/done", "agent/+/failed", "agent/+/todos", "agent/+/goal", "agent/+/swarm"],
+			["approval/+", "question/+", "pine/board", "agent/+/started", "agent/+/done", "agent/+/failed", "agent/+/todos", "agent/+/goal", "agent/+/swarm"],
 			(event) => this.onEvent(event),
 			"push",
 		);
@@ -709,6 +712,10 @@ export class PushService {
 			if (id !== undefined) this.onAlertResolved(`question:${id}`, typeof p.agent === "string" ? p.agent : undefined);
 			return;
 		}
+		if (event.topic === "pine/board") {
+			this.onBoardEvent(p);
+			return;
+		}
 
 		const parts = event.topic.split("/");
 		if (parts[0] === "agent" && parts.length === 3) {
@@ -958,6 +965,70 @@ export class PushService {
 			this.dispatchLiveSnapshot(true);
 		} else if (run && run.phase === phase) {
 			this.finishLiveRun(key, status === "failed" ? "error" : "done");
+		}
+	}
+
+	private onBoardEvent(p: Record<string, unknown>): void {
+		const change = typeof p.change === "string" ? p.change : "";
+		const boardId = typeof p.board === "string" ? p.board : undefined;
+		const itemId = typeof p.item === "number" ? p.item : undefined;
+
+		if (change === "progress" && itemId !== undefined) {
+			const prog = p.progress && typeof p.progress === "object" ? (p.progress as Record<string, unknown>) : undefined;
+			const rawCurrent = typeof prog?.current === "number" && Number.isFinite(prog.current) ? prog.current : undefined;
+			const rawTotal = typeof prog?.total === "number" && Number.isFinite(prog.total) && prog.total > 0 ? prog.total : undefined;
+			if (rawCurrent === undefined || rawCurrent < 0 || rawTotal === undefined) return;
+			const owner =
+				this.agents.boardHolderSession?.(itemId) ??
+				(p.scope === "local" && typeof p.agent === "string" && typeof p.session === "string"
+					? { agent: p.agent, session: p.session }
+					: undefined);
+			if (!owner || !ownerSession(owner.session)) return;
+			if (!this.agentNotifyEnabled(owner.agent)) return;
+
+			const key = `${owner.agent}:${owner.session}`;
+			let run = this.activeRuns.get(key);
+			const wasPromotable = run ? isPromotableRun(run) : false;
+			if (!run) {
+				run = {
+					key,
+					agent: owner.agent,
+					session: owner.session,
+					startedAt: this.now(),
+					status: "running",
+					phase: "board",
+					boardId,
+					boardItemId: itemId,
+					ready: true,
+				};
+				this.activeRuns.set(key, run);
+			} else {
+				if (!run.phase) run.phase = "board";
+				run.boardId = boardId;
+				run.boardItemId = itemId;
+			}
+			const total = Math.max(1, Math.round(rawTotal));
+			run.step = Math.max(0, Math.min(total, Math.round(rawCurrent)));
+			run.total = total;
+			const summary = this.agents.boardProgressSummary?.(itemId);
+			if (summary) run.detail = cleanText(summary, 80);
+			if (run.startTimer) {
+				clearTimeout(run.startTimer);
+				run.startTimer = undefined;
+			}
+			run.ready = true;
+			this.dispatchLiveSnapshot(!wasPromotable || !this.livePromoted);
+			return;
+		}
+
+		if (change === "settled" || change === "released" || change === "removed") {
+			const endStatus = p.state === "failed" ? "error" : "done";
+			for (const run of [...this.activeRuns.values()]) {
+				if (run.phase !== "board") continue;
+				const match =
+					itemId !== undefined ? run.boardItemId === itemId : boardId !== undefined && run.boardId === boardId;
+				if (match) this.finishLiveRun(run.key, endStatus);
+			}
 		}
 	}
 

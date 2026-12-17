@@ -811,9 +811,11 @@ opts in; such a run makes no board beyond its own conversation, and neither does
 Removing a shared board or item (`board_remove` with scope `"agent"` or `"global"`) asks the
 owner in every mode. A task is held by a run of pine's, never by an agent's word: `boardsAfter`
 settles
-or gives back what a run still holds when it ends, and `init` gives back everything after a
-restart. Do not add a claim that outlives its run, and do not let a tool settle a task for
-another run. Two things are no exception to that, since they touch nobody's claim: the owner's
+or gives back what a run still holds when it ends — except while that conversation has active
+daemon-tracked `background: true` commands (`bgClaims`), in which case the claim transfers to the
+follow-up wake turn and releases if stopped, reset, deleted, drained unsettled, or when `init`
+gives back everything after a restart. Do not add a claim that outlives its daemon-tracked work,
+and do not let a tool settle or update progress on a task for another run. Two things are no exception to that, since they touch nobody's claim: the owner's
 hand through the control API, and the conversation that gave out the work closing a task of
 its own board that no run holds (a question it can settle itself: `board_done`). A question on a
 board is answered by whoever gave out the work, never by a sub-agent (`board_answer` refuses
@@ -822,8 +824,9 @@ call that started them (it comes back when one asks) and the turn, but not their
 `stopPool` ends them when it is stopped. A board holds
 text and opens no file; whatever is kept by agent or by conversation goes with it
 (`dropConversation`, `dropAgent` from `eraseAgent`, the renames). A UI is told on `pine/board`
-which board changed and which post, by its number and how a task stands, never a word of what
-is on it; and a view of the owner's is told numbers, states, times, a board's name and who posted
+which board changed and which post, by its number, how a task stands, and numeric-only progress
+(`current`, `total`, `etaSec`), never a word of what
+is on it (`label` and `unit` stay out of `pine/board`, `boardBrief`, and views); and a view of the owner's is told numbers, states, times, numeric progress, a board's name and who posted
 a task (an agent's name or "you") and nothing else (`boards` in `desktop/src/view-state.ts`, from the
 task list without texts that `boardBrief` makes). What a task says is shown by the panel under the
 view when the view names a board and a task by their numbers (`knownTarget`, `BoardDetail` in

@@ -57,6 +57,16 @@ export interface BoardBrief {
 	name: string;
 	counts: { open: number; taken: number; done: number; failed: number; blocked: number; notes: number };
 }
+/** In-place numeric progress on a board task. */
+export interface BoardProgress {
+	current: number;
+	total?: number;
+	unit?: string;
+	label?: string;
+	etaSec?: number;
+	updatedAt: number;
+}
+
 /** A task or a note of a board. Its text is an agent's or the owner's: shown as plain text, never taken for anything else. */
 export interface BoardItem {
 	id: number;
@@ -69,6 +79,7 @@ export interface BoardItem {
 	/** A sub-agent has it. */
 	sub: boolean;
 	result?: string;
+	progress?: BoardProgress;
 	after: number[];
 	/** The tasks an open task still waits for. */
 	waits: number[];

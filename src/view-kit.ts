@@ -140,6 +140,8 @@ export interface ViewTask {
 	notes?: number;
 	/** It asked something: "open" while it waits for the answer, "answered" once it had one. */
 	asked?: "open" | "answered";
+	/** Numeric progress on the task (counts and ETA only, never free text). */
+	progress?: { current: number; total?: number; etaSec?: number };
 	/** It was posted by work that had read outside content. */
 	outside?: boolean;
 }

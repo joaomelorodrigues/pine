@@ -28,7 +28,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { ViewHappening, ViewTarget } from "../../src/view-kit.ts";
 import { api } from "./api.ts";
-import { boardLabel, taskLine } from "./Board.tsx";
+import { boardLabel, taskLine, TaskProgress } from "./Board.tsx";
 import { Entry } from "./Conversation.tsx";
 import { useLoad } from "./use-load.ts";
 import { ROOM, store, useModel } from "./model.ts";
@@ -765,8 +765,8 @@ function JobLineLive({ j, now, pick }: { j: Job; now: number; pick: (s: Sel) => 
 function BoardDetail({ id, task, pick }: { id: number; task?: number; pick: (s: Sel) => void }) {
 	const w = useWorld();
 	const row = w.boards.find((b) => b.id === id);
-	// Read again whenever the board changes: the counts the world keeps of it say when.
-	const stamp = row ? JSON.stringify([row.counts, row.tasks.map((t) => t.state)]) : "";
+	// Read again whenever the board changes: the counts, states and progress timestamps the world keeps say when.
+	const stamp = row ? JSON.stringify([row.counts, row.tasks.map((t) => [t.state, t.progress?.current, t.progress?.total, t.progress?.etaSec, t.progress?.updatedAt])]) : "";
 	const view = useLoad(() => api.board(id), [id, stamp]);
 	const v = view.data?.board.id === id ? view.data : undefined;
 	const t = v && task !== undefined ? v.tasks.find((x) => x.id === task) : undefined;
@@ -805,6 +805,7 @@ function BoardDetail({ id, task, pick }: { id: number; task?: number; pick: (s: 
 				<dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 select-text">
 					<dt className="text-muted-foreground">Now</dt>
 					<dd className={cn(t.state === "blocked" && "text-warn", t.state === "failed" && "text-destructive")}>{taskLine(t)}</dd>
+					{t.progress ? <><dt className="text-muted-foreground">Progress</dt><dd><TaskProgress progress={t.progress} /></dd></> : null}
 					<dt className="text-muted-foreground">Posted by</dt>
 					<dd>{t.by === "owner" ? "you" : t.by}{t.outside ? " · after reading outside content" : ""}</dd>
 					{t.after.length ? <><dt className="text-muted-foreground">Comes after</dt><dd>{t.after.map((a) => <button key={a} type="button" data-action-row className="mr-1.5 min-h-6 rounded-sm hover:underline" onClick={() => pick({ k: "board", id, task: a })}>#{a}</button>)}</dd></> : null}
@@ -823,9 +824,12 @@ function BoardDetail({ id, task, pick }: { id: number; task?: number; pick: (s: 
 					{v.tasks.map((x) => (
 						<button key={x.id} type="button" data-action-row className="col-span-2 grid min-h-6 grid-cols-subgrid items-baseline rounded-sm py-1 text-start" onClick={() => pick({ k: "board", id, task: x.id })}>
 							<span className="text-muted-foreground tabular-nums">#{x.id}</span>
-							<span className="flex min-w-0 flex-wrap gap-x-2">
-								<span className="min-w-0 flex-1 basis-40 truncate">{x.text}</span>
-								<span className={cn("text-pretty text-muted-foreground", x.state === "blocked" && "text-warn", x.state === "failed" && "text-destructive")}>{taskLine(x)}</span>
+							<span className="flex min-w-0 flex-col gap-0.5">
+								<span className="flex min-w-0 flex-wrap gap-x-2">
+									<span className="min-w-0 flex-1 basis-40 truncate">{x.text}</span>
+									<span className={cn("text-pretty text-muted-foreground", x.state === "blocked" && "text-warn", x.state === "failed" && "text-destructive")}>{taskLine(x)}</span>
+								</span>
+								{x.progress ? <TaskProgress progress={x.progress} /> : null}
 							</span>
 						</button>
 					))}

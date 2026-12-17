@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { classify } from "../src/actions.ts";
-import { asksAtEnd, boardName, Boards, JOB_NOTE_CHARS, MAX_REWORK, NOTE_CHARS, TASK_CHARS, verdictOf } from "../src/boards.ts";
+import { asksAtEnd, boardName, Boards, formatEta, formatProgress, JOB_NOTE_CHARS, MAX_REWORK, normalizeProgress, NOTE_CHARS, progressPercent, sameProgress, TASK_CHARS, verdictOf } from "../src/boards.ts";
+import { sandboxAvailable } from "../src/security.ts";
 import { harness, mockMsg, until } from "./support/harness.ts";
 
 const owner = { trust: "owner" as const };
@@ -833,3 +836,317 @@ test("boards: board_remove scopes, approvals, sub-agent/untrusted refusal and st
 	stop = true;
 	await h.close();
 });
+
+test("boards: progress normalization, formatting, transferClaim, lifecycle, scrub and SQLite migration", () => {
+	assert.throws(() => normalizeProgress(null));
+	assert.throws(() => normalizeProgress({ current: -1 }));
+	assert.throws(() => normalizeProgress({ current: Number.NaN }));
+	const norm = normalizeProgress({ current: 42, total: 100, unit: "  frames\n", label: "Rendering\tpass 2", etaSec: 18.4 }, 1234);
+	assert.deepEqual(norm, { current: 42, total: 100, unit: "frames", label: "Rendering pass 2", etaSec: 18, updatedAt: 1234 });
+	assert.equal(progressPercent(norm!), 42);
+	assert.equal(formatEta(18), "18s");
+	assert.equal(formatEta(125), "2m 5s");
+	assert.equal(formatEta(3660), "1h 1m");
+	assert.equal(formatProgress(norm!), "42/100 frames · 42% · Rendering pass 2 · ETA 18s");
+	assert.equal(sameProgress(norm, { ...norm!, updatedAt: 9999 }), true);
+	assert.equal(sameProgress(norm, { ...norm!, current: 43 }), false);
+
+	// Migration: pre-existing board_items table without `progress` column migrates cleanly.
+	const db = new DatabaseSync(":memory:");
+	db.exec(`
+		CREATE TABLE boards (id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, agent TEXT NOT NULL DEFAULT '', session TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+		CREATE TABLE board_items (id INTEGER PRIMARY KEY AUTOINCREMENT, board INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, data TEXT, state TEXT NOT NULL DEFAULT 'open', by TEXT NOT NULL, holder TEXT, run INTEGER, sub INTEGER NOT NULL DEFAULT 0, result TEXT, after TEXT, about INTEGER, trust TEXT NOT NULL DEFAULT 'owner', tainted TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL);
+	`);
+	const boards = new Boards(db);
+	const events: string[] = [];
+	boards.onChange = (_b, what) => void events.push(what);
+	const b = boards.ensure("local", "main", "main", "");
+	const task = boards.post(b, { kind: "task", text: "render video", by: "main", trust: "owner" });
+	const claimed = boards.claim(b, { id: task.id, holder: "main", run: 10 });
+	assert.equal(typeof claimed, "object");
+
+	// Only holder run can update progress when `run` is passed.
+	assert.throws(() => boards.setProgress(task.id, { current: 5, total: 10, updatedAt: 1000 }, { run: 99 }));
+	const updated = boards.setProgress(task.id, { current: 5, total: 10, unit: "steps", label: "secret-step-123", updatedAt: 1000 }, { run: 10 });
+	assert.equal(updated.progress?.current, 5);
+	assert.equal(updated.progress?.total, 10);
+	assert.equal(events.at(-1), "progress");
+
+	// Scrub redacts secrets inside progress label/unit too.
+	boards.scrub("secret-step-123");
+	assert.equal(boards.item(task.id)!.progress?.label, "[redacted]");
+
+	// transferClaim hands ownership to the next run cleanly.
+	assert.equal(boards.transferClaim(task.id, 11), true);
+	assert.equal(boards.item(task.id)!.run, 11);
+	boards.setProgress(task.id, { current: 8, total: 10, updatedAt: 1001 }, { run: 11 });
+	assert.equal(boards.item(task.id)!.progress?.current, 8);
+
+	// Settling as failed preserves progress; reopen clears progress; settling as done clears progress.
+	boards.settle(task.id, "failed", "boom", { run: 11 });
+	assert.equal(boards.item(task.id)!.progress?.current, 8);
+	boards.reopen(task.id);
+	assert.equal(boards.item(task.id)!.progress, undefined);
+	boards.claim(b, { id: task.id, holder: "main", run: 12 });
+	boards.setProgress(task.id, { current: 9, total: 10, updatedAt: 1002 }, { run: 12 });
+	boards.settle(task.id, "done", "ok", { run: 12 });
+	assert.equal(boards.item(task.id)!.progress, undefined);
+	const ctx = {} as any;
+	assert.equal(classify("board_progress", {}, ctx).cls, "look");
+	assert.equal(classify("board_progress", { board: "shared" }, ctx).cls, "local");
+});
+
+test("boards: board_progress tool, control API progress, and pine/board numeric-only privacy", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	const boards = h.pine.agents.boards;
+	const events: any[] = [];
+	h.pine.bus.subscribe("pine/board", (e) => void events.push(e.payload));
+
+	// Agent posts, claims, updates progress with board_progress, reads it back, then settles.
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([
+			{ tools: [call("board_post", { type: "task", text: "encode frames" })] },
+			{ tools: [call("board_claim", { id: 1 })] },
+			{ tools: [call("board_progress", { id: 1, current: 25, total: 100, unit: "frames", label: "CONFIDENTIAL_LABEL", etaSec: 40 })] },
+			{ tools: [call("board_read", { id: 1 })] },
+			{ tools: [call("board_done", { id: 1, result: "encoded" })] },
+		]),
+		...owner,
+	});
+
+	// board_read showed the formatted progress; board_done cleared it.
+	const readResult = h.toolResults().find((r) => r.includes("25/100 frames · 25% · CONFIDENTIAL_LABEL · ETA 40s"));
+	assert.ok(readResult, "board_read includes formatted progress");
+	assert.equal(boards.item(1)!.progress, undefined);
+
+	// pine/board progress event carried numeric progress + holder, NEVER label or unit.
+	const progEvt = events.find((e) => e.change === "progress" && e.item === 1);
+	assert.ok(progEvt);
+	assert.equal(progEvt.holder, "main");
+	assert.deepEqual(progEvt.progress, { current: 25, total: 100, etaSec: 40 });
+	assert.ok(!JSON.stringify(progEvt).includes("CONFIDENTIAL_LABEL"));
+	assert.ok(!JSON.stringify(progEvt).includes("frames"));
+
+	// Control API: POST /boards/items/<n> with action: "progress", GET /boards omits label/unit while GET /boards/<id> keeps them.
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const req = async (method: string, url: string, body?: unknown) => {
+		const res = await fetch(base + url, { method, headers: { authorization: `Bearer ${h.pine.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
+		return { status: res.status, body: await res.json() };
+	};
+	const b = boards.find("local", "main", "main", "")!;
+	const t2 = boards.post(b, { kind: "task", text: "api progress task", by: "owner", trust: "owner" });
+	const setRes = await req("POST", `/boards/items/${t2.id}`, { action: "progress", current: 7, total: 20, unit: "shards", label: "PRIVATE_PHASE", etaSec: 12 });
+	assert.equal(setRes.status, 200);
+	const briefs = (await req("GET", "/boards")).body as any[];
+	const briefTask = briefs[0].tasks.find((x: any) => x.id === t2.id);
+	assert.equal(briefTask.progress.current, 7);
+	assert.equal(briefTask.progress.total, 20);
+	assert.equal(briefTask.progress.etaSec, 12);
+	assert.equal(briefTask.progress.label, undefined);
+	assert.equal(briefTask.progress.unit, undefined);
+	const full = (await req("GET", `/boards/${b.id}`)).body as any;
+	const fullTask = full.tasks.find((x: any) => x.id === t2.id);
+	assert.equal(fullTask.progress.label, "PRIVATE_PHASE");
+	assert.equal(fullTask.progress.unit, "shards");
+	const clearRes = await req("POST", `/boards/items/${t2.id}`, { action: "progress", progress: null });
+	assert.equal(clearRes.status, 200);
+	assert.equal(boards.item(t2.id)!.progress, undefined);
+	await h.close();
+});
+
+test("boards: background command keeps claim alive across turns, streams zero-token progress, and releases cleanly", { skip: !sandboxAvailable() }, async (t) => {
+	const h = await harness({ pine: { defaults: { mode: "auto" } }, agents: { main: {} } });
+	const boards = h.pine.agents.boards;
+	const gate1 = path.join(h.workspace("main"), "gate1");
+	const gate2 = path.join(h.workspace("main"), "gate2");
+	const gate3 = path.join(h.workspace("main"), "gate3");
+	const envOut = path.join(h.workspace("main"), "env.txt");
+	t.after(() => {
+		for (const s of ["main", "unsettled", "stopped", "resetme"]) {
+			for (const job of h.pine.agents.programs.running(`main:${s}`)) {
+				try {
+					process.kill(-job.id, "SIGKILL");
+				} catch {
+					// already exited
+				}
+			}
+		}
+	});
+
+	// 1. Claim stays alive across a background command, receives zero-token progress (OSC 9;4, PINE_PROGRESS, $PINE_PROGRESS_FILE),
+	//    and transfers to the follow-up wake turn where board_done settles it without re-claiming.
+	h.mock.state.scripts.wake_settle = [{ tools: [call("board_done", { id: 1, result: "render complete" })] }, { text: "all done" }];
+	const cmd1 = [
+		`printf '%s|%s\\n' "$PINE_BOARD_TASK" "$PINE_BOARD_ID" > '${envOut.replace(/\\/g, "/")}'`,
+		`printf '\\033]9;4;1;30\\007\\n'`,
+		`while [ ! -e '${gate1.replace(/\\/g, "/")}' ]; do sleep 0.05; done`,
+		`printf 'PINE_PROGRESS {"current":60,"total":100,"unit":"frames","label":"Pass 2","etaSec":12}\\n'`,
+		`while [ ! -e '${gate2.replace(/\\/g, "/")}' ]; do sleep 0.05; done`,
+		`printf '{"current":95,"total":100,"unit":"frames","label":"Muxing","etaSec":2}\\n' > "$PINE_PROGRESS_FILE"`,
+		`while [ ! -e '${gate3.replace(/\\/g, "/")}' ]; do sleep 0.05; done`,
+		`echo @@REF:wake_settle@@`,
+	].join("; ");
+
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([
+			{ tools: [call("board_post", { type: "task", text: "long render" })] },
+			{ tools: [call("board_claim", { id: 1 })] },
+			{ tools: [call("bash", { command: cmd1, background: true })] },
+			{ text: "launched render in background" },
+		]),
+		...owner,
+	});
+
+	// Turn ended, but background command is running -> claim stays `taken`!
+	assert.equal(boards.item(1)!.state, "taken");
+	assert.equal(boards.item(1)!.holder, "main");
+	const reqsBeforeProgress = h.mock.state.requests.length;
+
+	// Wait until command wrote env + OSC 9;4, then poll progress directly (zero LLM calls).
+	await until(() => fs.existsSync(envOut) && fs.readFileSync(envOut, "utf8").includes("|"), 5000, "env written");
+	const [envTask, envBoard] = fs.readFileSync(envOut, "utf8").trim().split("|");
+	assert.equal(Number(envTask), 1);
+	assert.equal(Number(envBoard), boards.item(1)!.board);
+
+	await until(async () => {
+		await (h.pine.agents as any).pollBgProgress();
+		return boards.item(1)!.progress?.current === 30;
+	}, 5000, "OSC 9;4 progress propagated");
+	assert.equal(boards.item(1)!.progress?.total, 100);
+	assert.equal(h.mock.state.requests.length, reqsBeforeProgress, "zero LLM tokens consumed for OSC 9;4 progress");
+
+	// Advance to PINE_PROGRESS JSON line.
+	fs.writeFileSync(gate1, "go");
+	await until(async () => {
+		await (h.pine.agents as any).pollBgProgress();
+		return boards.item(1)!.progress?.current === 60;
+	}, 5000, "PINE_PROGRESS propagated");
+	assert.equal(boards.item(1)!.progress?.label, "Pass 2");
+	assert.equal(boards.item(1)!.progress?.etaSec, 12);
+	assert.equal(h.mock.state.requests.length, reqsBeforeProgress, "zero LLM tokens consumed for PINE_PROGRESS");
+
+	// Advance to $PINE_PROGRESS_FILE (overrides stream).
+	fs.writeFileSync(gate2, "go");
+	await until(async () => {
+		await (h.pine.agents as any).pollBgProgress();
+		return boards.item(1)!.progress?.current === 95;
+	}, 5000, "PINE_PROGRESS_FILE propagated");
+	assert.equal(boards.item(1)!.progress?.label, "Muxing");
+	assert.equal(h.mock.state.requests.length, reqsBeforeProgress, "zero LLM tokens consumed for progress file");
+
+	// Release the background command -> wake turn runs @@REF:wake_settle@@ and settles task #1 directly with board_done.
+	fs.writeFileSync(gate3, "go");
+	await until(() => boards.item(1)!.state === "done", 8000, "wake turn settles claimed task");
+	assert.equal(boards.item(1)!.result, "render complete");
+	assert.equal(boards.item(1)!.progress, undefined);
+
+	// 2. If the follow-up wake turn finishes WITHOUT settling, the claim releases cleanly back to open.
+	const gUnsettled = path.join(h.workspace("main"), "g-unsettled");
+	await h.pine.agents.run({
+		agent: "main",
+		session: "unsettled",
+		prompt: mockMsg([
+			{ tools: [call("board_post", { type: "task", text: "drop on wake" })] },
+			{ tools: [call("board_claim")] },
+			{ tools: [call("bash", { command: `while [ ! -e '${gUnsettled.replace(/\\/g, "/")}' ]; do sleep 0.05; done`, background: true })] },
+			{ text: "waiting" },
+		]),
+		...owner,
+	});
+	const unsettledId = boards.items(boards.find("local", "main", "unsettled", "")!.id)[0].id;
+	assert.equal(boards.item(unsettledId)!.state, "taken");
+	fs.writeFileSync(gUnsettled, "go");
+	await until(() => boards.item(unsettledId)!.state === "open", 8000, "claim released when wake turn ends unsettled");
+
+	// 3. Resetting a session stops its background command and releases the held claim immediately.
+	const sharedBoard = boards.ensure("agent", "main", "", "shared");
+	const resetTask = boards.post(sharedBoard, { kind: "task", text: "release on reset", by: "owner", trust: "owner" });
+	await h.pine.agents.run({
+		agent: "main",
+		session: "resetme",
+		prompt: mockMsg([
+			{ tools: [call("board_claim", { board: "shared", id: resetTask.id })] },
+			{ tools: [call("bash", { command: "sleep 30", background: true })] },
+			{ text: "running" },
+		]),
+		...owner,
+	});
+	assert.equal(boards.item(resetTask.id)!.state, "taken");
+	await h.pine.agents.resetSession("main", "resetme");
+	assert.equal(boards.item(resetTask.id)!.state, "open");
+
+	// 4. Stopping the background command releases the claim cleanly, and daemon restart (`boards.init()`) releases any remaining claims.
+	const stopTask = boards.post(sharedBoard, { kind: "task", text: "release on stop", by: "owner", trust: "owner" });
+	await h.pine.agents.run({
+		agent: "main",
+		session: "stopped",
+		prompt: mockMsg([
+			{ tools: [call("board_claim", { board: "shared", id: stopTask.id })] },
+			{ tools: [call("bash", { command: "sleep 30", background: true })] },
+			{ text: "running" },
+		]),
+		...owner,
+	});
+	assert.equal(boards.item(stopTask.id)!.state, "taken");
+	const bgJob = h.pine.agents.programs.running("main:stopped")[0];
+	assert.ok(bgJob);
+	h.pine.agents.stopProgram("main", "stopped", bgJob.id);
+	await until(() => boards.item(stopTask.id)!.state === "open", 5000, "claim released when background command stopped");
+
+	const restartTask = boards.post(sharedBoard, { kind: "task", text: "release on restart", by: "owner", trust: "owner" });
+	await h.pine.agents.run({
+		agent: "main",
+		session: "stopped",
+		prompt: mockMsg([
+			{ tools: [call("board_claim", { board: "shared", id: restartTask.id })] },
+			{ tools: [call("bash", { command: "sleep 30", background: true })] },
+			{ text: "running" },
+		]),
+		...owner,
+	});
+	assert.equal(boards.item(restartTask.id)!.state, "taken");
+	boards.releaseStale(() => false);
+	assert.equal(boards.item(restartTask.id)!.state, "open");
+
+	await h.close();
+});
+
+test("boards: allTodos sorts in-progress and incomplete step lists ahead of all-done lists", async () => {
+	const h = await harness({ agents: { main: {} } });
+	// Create older done list, newer done list, pending list, and in-progress list across conversations.
+	await h.pine.agents.run({
+		agent: "main",
+		session: "a-done-old",
+		prompt: mockMsg([{ tools: [call("todo", { items: [{ text: "old", status: "done" }] })] }]),
+		...owner,
+	});
+	await h.pine.agents.run({
+		agent: "main",
+		session: "b-pending",
+		prompt: mockMsg([{ tools: [call("todo", { items: [{ text: "wait", status: "pending" }] })] }]),
+		...owner,
+	});
+	await h.pine.agents.run({
+		agent: "main",
+		session: "c-working",
+		prompt: mockMsg([{ tools: [call("todo", { items: [{ text: "now", status: "in_progress" }] })] }]),
+		...owner,
+	});
+	await h.pine.agents.run({
+		agent: "main",
+		session: "z-done-new",
+		prompt: mockMsg([{ tools: [call("todo", { items: [{ text: "new", status: "done" }] })] }]),
+		...owner,
+	});
+
+	const listed = h.pine.agents.allTodos();
+	assert.deepEqual(
+		listed.map((t) => t.session),
+		["c-working", "b-pending", "z-done-new", "a-done-old"],
+	);
+	assert.ok(listed.every((t) => typeof t.updated === "number" && t.updated > 0));
+	await h.close();
+});
+

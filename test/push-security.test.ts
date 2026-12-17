@@ -88,6 +88,25 @@ describe("iOS Live Activity privacy boundary", () => {
 			startedAt: 1_700_000_000_123,
 		});
 
+		// Board progress phase is allowed as a fixed enum with integer step/total only (never label/unit/free text).
+		const boardState = buildIosLiveActivityState({
+			agent: "dev",
+			status: "running",
+			phase: "board",
+			step: 42,
+			total: 100,
+			startedAt: 1_700_000_000_000,
+			...({ label: "Rendering secret reel", unit: "frames", detail: "42/100 frames" } as Record<string, unknown>),
+		});
+		assert.deepEqual(boardState, {
+			agent: "dev",
+			status: "running",
+			phase: "board",
+			step: 42,
+			total: 100,
+			startedAt: 1_700_000_000_000,
+		});
+
 		// Consolidated multi-run telemetry also strips any unexpected sensitive fields per run.
 		const multi = buildIosLiveActivityState({
 			agent: "dev",
