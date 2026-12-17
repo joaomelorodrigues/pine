@@ -1734,7 +1734,9 @@ export class Store extends Model {
 			});
 			if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
 				document.addEventListener("visibilitychange", () => {
-					void this.syncFocusSpan(document.visibilityState !== "visible");
+					const visible = document.visibilityState === "visible";
+					void this.syncFocusSpan(!visible);
+					if (visible && this.opened && this.usesHeatSort()) this.refreshHeatOnEnable();
 				});
 			}
 		}
@@ -2495,6 +2497,7 @@ export class Store extends Model {
 		this.refreshes.clear();
 		this.convInFlight.clear();
 		this.convAgain.clear();
+		this.convRefreshHeat.clear();
 		this.briefDetails.clear();
 		this.ephemeralOriginPending.clear();
 		this.clearPreviews();
@@ -3103,6 +3106,7 @@ export class Store extends Model {
 	private forgetAgentLists(id: string): void {
 		this.conversations.delete(id);
 		this.convAgain.delete(id);
+		this.convRefreshHeat.delete(id);
 		this.briefDetails.delete(id);
 		this.clearPreviews(id);
 	}
@@ -5703,26 +5707,22 @@ export class Store extends Model {
 		if (this.focusSpan && (!next || next.agent !== this.focusSpan.agent || next.session !== this.focusSpan.session)) {
 			const span = this.focusSpan;
 			this.focusSpan = undefined;
+			// Persist attention silently without re-sorting the sidebar mid-click; displayed heat refreshes at calm boundaries.
 			if (this.opened && now > span.started) {
-				const epoch = this.loadEpoch;
 				pending = api
 					.recordAttention(span.agent, span.session, span.started, now)
-					.then((r) => {
-						if (epoch !== this.loadEpoch || !Number.isFinite(r?.heat)) return;
-						const list = this.conversations.get(span.agent);
-						if (!list) return;
-						const idx = list.findIndex((c) => c.session === span.session);
-						if (idx < 0 || list[idx].heat === r.heat) return;
-						const copy = [...list];
-						copy[idx] = { ...copy[idx], heat: r.heat };
-						this.conversations.set(span.agent, copy);
-						this.touch();
-					})
+					.then(() => {})
 					.catch(() => {});
 			}
 		}
 		if (next && !this.focusSpan) this.focusSpan = { agent: next.agent, session: next.session, started: now };
 		return pending;
+	}
+
+	private usesHeatSort(): boolean {
+		if (this.sort().by.includes("heat")) return true;
+		for (const z of this.zones) if (this.zoneSort(z.id).by.includes("heat")) return true;
+		return false;
 	}
 
 	/** Flush the active tab's focus span and refresh all conversations so Heat reflects up-to-the-second attention. */
@@ -8600,13 +8600,15 @@ export class Store extends Model {
 
 	private convInFlight = new Map<string, Promise<void>>();
 	private convAgain = new Set<string>();
+	private convRefreshHeat = new Set<string>();
 	private gitLastAt = 0;
 	private gitDebounce?: ReturnType<typeof setTimeout>;
 
-	private refreshOneAgent(id: string): Promise<void> {
+	private refreshOneAgent(id: string, preserveHeat = false): Promise<void> {
 		const running = this.convInFlight.get(id);
 		if (running) {
 			this.convAgain.add(id);
+			if (!preserveHeat) this.convRefreshHeat.add(id);
 			return running;
 		}
 		const epoch = this.loadEpoch;
@@ -8614,6 +8616,17 @@ export class Store extends Model {
 			try {
 				const list = await api.sessions(id).catch(() => undefined);
 				if (epoch !== this.loadEpoch || !this.agent(id)) return;
+				// Single-agent refreshes triggered by opening/browsing a tab keep each existing row's heat frozen so rows never jump under the cursor.
+				if (list && preserveHeat) {
+					const prev = this.conversations.get(id);
+					if (prev?.length) {
+						const prevHeat = new Map(prev.map((c) => [c.session, c.heat]));
+						for (const c of list) {
+							const old = prevHeat.get(c.session);
+							if (old !== undefined) c.heat = old;
+						}
+					}
+				}
 				// Not read: the agent shows its main line rather than a skeleton forever, unless it was read before.
 				if (!this.conversations.has(id) || list) this.conversations.set(id, list ?? []);
 				if (list) {
@@ -8629,7 +8642,10 @@ export class Store extends Model {
 			} finally {
 				if (epoch === this.loadEpoch) this.convInFlight.delete(id);
 			}
-			if (this.convAgain.delete(id)) await this.refreshOneAgent(id);
+			if (this.convAgain.delete(id)) {
+				const nextRefreshHeat = this.convRefreshHeat.delete(id);
+				await this.refreshOneAgent(id, !nextRefreshHeat && preserveHeat);
+			}
 		})();
 		this.convInFlight.set(id, run);
 		return run;
@@ -8646,14 +8662,15 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	async refreshConversations(agent?: string): Promise<void> {
+	async refreshConversations(agent?: string, options?: { refreshHeat?: boolean }): Promise<void> {
 		if (agent && this.isPeerTarget(agent)) {
 			await this.refreshPeers();
 			return;
 		}
 		const epoch = this.loadEpoch;
 		const ids = agent ? [agent] : this.agents.map((a) => a.id);
-		await Promise.all([...ids.map((id) => this.refreshOneAgent(id)), ...(agent ? [] : [this.refreshZones()])]);
+		const preserveHeat = Boolean(agent) && !options?.refreshHeat;
+		await Promise.all([...ids.map((id) => this.refreshOneAgent(id, preserveHeat)), ...(agent ? [] : [this.refreshZones()])]);
 		if (epoch !== this.loadEpoch) return;
 		this.titled = true;
 		this.touch();
@@ -9317,7 +9334,7 @@ export class Store extends Model {
 				tab.draftProbe = undefined;
 				void this.syncFocusSpan();
 				this.saveTabs();
-				void this.refreshConversations(tab.agent);
+				void this.refreshConversations(tab.agent, { refreshHeat: true });
 				this.touch();
 			} finally {
 				tab.starting = false;
@@ -9445,7 +9462,7 @@ export class Store extends Model {
 				tab.note(`Not sent: ${errText(e)}`, "bad");
 				tab.touch();
 			}
-			void this.refreshConversations(tab.agent);
+			void this.refreshConversations(tab.agent, { refreshHeat: true });
 		} finally {
 			if (wasDraft) {
 				tab.starting = false;
@@ -12040,7 +12057,7 @@ export class Store extends Model {
 		// A message sent to another conversation runs live in that conversation's own tab (depth 0) AND as a child in the caller tab (depth > 0).
 		const own = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session && t.roots.has(p.task));
 		if (own && allow(own)) this.live(own, kind, p, 0);
-		else if (!own && (kind === "done" || kind === "failed") && isConversationTurn(p)) void this.refreshConversations(p.agent);
+		else if (!own && (kind === "done" || kind === "failed") && isConversationTurn(p)) void this.refreshConversations(p.agent, { refreshHeat: true });
 		const caller = this.tabFor(p);
 		if (caller && caller !== own && allow(caller)) this.live(caller, kind, p, p.depth ?? 0);
 	}
@@ -12655,7 +12672,7 @@ export class Store extends Model {
 				}
 				tab.codeTick++;
 				this.dirty.add(this);
-				void this.refreshConversations(tab.agent);
+				void this.refreshConversations(tab.agent, { refreshHeat: true });
 				break;
 			}
 		}
