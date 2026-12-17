@@ -13,10 +13,10 @@
 //
 // Usage:
 //   node check-variety.mjs --history <state-or-perf.json> [--history <file2>] [--release v0.90.0] --show
-//   node check-variety.mjs --history <state-or-perf.json> --release v0.90.0 --candidate '{"mode":"3d","look":"...","device":"...","theme":"..."}'
+//   node check-variety.mjs --history <state-or-perf.json> --release v0.90.0 [--surfaces mobile,tablet,desktop] --candidate '{"mode":"3d","look":"...","device":"...","theme":"..."}'
 //   node check-variety.mjs --history <state-or-perf.json> --candidate-file brief.json
 //
-// Exits 0 when valid (or --show), 1 when any parameter violates its cooldown or release lock.
+// Exits 0 when valid (or --show), 1 when any parameter violates its cooldown, release lock, or device mix.
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { MODELS } from "./ensure-model.mjs";
@@ -112,6 +112,39 @@ export function inferPalette(raw) {
 	return null;
 }
 
+// Canonical device classes for per-release balancing (start releases on mobile, then pan across tablet & desktop).
+export const CANONICAL_DEVICE_CLASSES = ["mobile", "tablet", "desktop"];
+
+const FORM_FACTOR_TO_DEVICE_CLASS = {
+	phone: "mobile",
+	foldable: "mobile",
+	mobile: "mobile",
+	tablet: "tablet",
+	laptop: "desktop",
+	display: "desktop",
+	desktop: "desktop",
+};
+
+/** Infers the canonical device class ("mobile" | "tablet" | "desktop") from a record's device/formFactor. */
+export function inferDeviceClass(raw) {
+	if (!raw || typeof raw !== "object") return null;
+	if (raw.deviceClass && String(raw.deviceClass).trim()) {
+		const mapped = FORM_FACTOR_TO_DEVICE_CLASS[norm(raw.deviceClass)];
+		if (mapped) return mapped;
+	}
+	if (raw.formFactor && String(raw.formFactor).trim()) {
+		const mapped = FORM_FACTOR_TO_DEVICE_CLASS[norm(raw.formFactor)];
+		if (mapped) return mapped;
+	}
+	if (raw.device && String(raw.device).trim()) {
+		const model = MODELS[raw.device] ?? MODELS[norm(raw.device)];
+		if (model?.category) {
+			return FORM_FACTOR_TO_DEVICE_CLASS[norm(model.category)] ?? null;
+		}
+	}
+	return null;
+}
+
 // Default cooldown windows:
 // - For release-scoped studio keys (when --release is set): measured in number of prior RELEASES.
 // - For per-reel keys (device, theme, brand, formFactor, cameraMove, etc.): measured in prior REELS.
@@ -127,6 +160,8 @@ const DEFAULT_COOLDOWNS = {
 	brand: 2,
 	// Only 2 desktop form factors exist (laptop/display); cooldown 1 alternates them without blocking desktop PRs.
 	formFactor: 1,
+	// Balanced per release via releaseDeviceMix rather than a hard cross-reel cooldown.
+	deviceClass: 0,
 };
 
 // Low-cardinality parameters use max consecutive streak instead of a long value ban.
@@ -188,7 +223,7 @@ export function extractParams(raw) {
 		if (!s || norm(s) === "none" || norm(s) === "n/a") continue;
 		params[key] = typeof val === "boolean" ? String(val) : s;
 	}
-	// Derive brand & formFactor from device catalog when not explicitly stored.
+	// Derive brand, formFactor & deviceClass from device catalog when not explicitly stored.
 	if (params.device) {
 		const model = MODELS[params.device] ?? MODELS[norm(params.device)];
 		if (model) {
@@ -196,6 +231,8 @@ export function extractParams(raw) {
 			if (!params.formFactor && model.category) params.formFactor = model.category;
 		}
 	}
+	const inferredClass = inferDeviceClass(params);
+	if (inferredClass) params.deviceClass = inferredClass;
 	// Derive light/dark polarity from theme name when not explicitly stored.
 	if (params.theme && !params.polarity) {
 		params.polarity = LIGHT_THEME_RE.test(params.theme) ? "light" : "dark";
@@ -292,12 +329,62 @@ function groupValuesByRelease(history, key, excludeRelease = null) {
 	return [...byRel.values()].sort(compareReleaseOrder);
 }
 
-/** Evaluates cooldowns, streaks, and per-release studio locks generically across every parameter key. */
+/** Evaluates per-release mobile/tablet/desktop device mix and recommends the next class. */
+export function evaluateReleaseDeviceMix(history, targetRelease, supportedSurfaces = null) {
+	if (!targetRelease) return null;
+	const sameRelease = history.filter((h) => h._release && norm(h._release) === norm(targetRelease));
+	const counts = { mobile: 0, tablet: 0, desktop: 0 };
+	let lastClass = null;
+	for (const entry of sameRelease) {
+		const cls = entry.deviceClass ?? inferDeviceClass(entry);
+		if (cls && cls in counts) {
+			counts[cls]++;
+			lastClass = cls;
+		}
+	}
+	const firstReelOfRelease = sameRelease.length === 0;
+	const missing = CANONICAL_DEVICE_CLASSES.filter((c) => counts[c] === 0);
+	const present = CANONICAL_DEVICE_CLASSES.filter((c) => counts[c] > 0).sort((a, b) => {
+		if (counts[a] !== counts[b]) return counts[a] - counts[b];
+		if (lastClass && a === lastClass && b !== lastClass) return 1;
+		if (lastClass && b === lastClass && a !== lastClass) return -1;
+		return CANONICAL_DEVICE_CLASSES.indexOf(a) - CANONICAL_DEVICE_CLASSES.indexOf(b);
+	});
+	const recommendedNext = [...missing, ...present];
+	let normalizedSurfaces = null;
+	if (Array.isArray(supportedSurfaces) && supportedSurfaces.length > 0) {
+		const seen = new Set();
+		for (const s of supportedSurfaces) {
+			const mapped = FORM_FACTOR_TO_DEVICE_CLASS[norm(s)];
+			if (mapped) seen.add(mapped);
+		}
+		if (seen.size > 0) {
+			normalizedSurfaces = CANONICAL_DEVICE_CLASSES.filter((c) => seen.has(c));
+		}
+	}
+	return {
+		counts,
+		firstReelOfRelease,
+		lastClass,
+		missing,
+		recommendedNext,
+		...(normalizedSurfaces
+			? {
+					supportedSurfaces: normalizedSurfaces,
+					recommendedForSurfaces: recommendedNext.filter((c) => normalizedSurfaces.includes(c)),
+				}
+			: {}),
+	};
+}
+
+/** Evaluates cooldowns, streaks, release locks, and per-release device mix generically across every parameter key. */
 export function evaluateVariety(history, candidate = null, overrides = {}) {
 	const cooldowns = { ...DEFAULT_COOLDOWNS, ...overrides.cooldowns };
 	const defaultCooldown = overrides.defaultCooldown ?? DEFAULT_COOLDOWN;
 	const releaseScoped = new Set(overrides.releaseScopedParams ?? DEFAULT_RELEASE_SCOPED_PARAMS);
 	const targetRelease = overrides.release ?? candidate?._release ?? null;
+	const supportedSurfaces = overrides.surfaces ?? null;
+	const releaseDeviceMix = evaluateReleaseDeviceMix(history, targetRelease, supportedSurfaces);
 
 	const allKeys = new Set();
 	for (const entry of history) {
@@ -466,6 +553,51 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 				});
 			}
 		}
+		// Enforce per-release mobile/tablet/desktop mix when --surfaces is specified.
+		if (releaseDeviceMix?.supportedSurfaces && candidate.deviceClass) {
+			const allowed = releaseDeviceMix.supportedSurfaces;
+			const candClass = candidate.deviceClass;
+			const { counts, firstReelOfRelease, recommendedForSurfaces } = releaseDeviceMix;
+			const missingEligible = allowed.filter((c) => counts[c] === 0);
+			if (!allowed.includes(candClass)) {
+				violations.push({
+					param: "deviceClass",
+					value: candClass,
+					rule: `allowed surfaces (${allowed.join(", ")})`,
+					reason: `deviceClass "${candClass}" is not in supported surfaces (${allowed.join(", ")})`,
+				});
+			} else if ((firstReelOfRelease || counts.mobile === 0) && allowed.includes("mobile") && candClass !== "mobile") {
+				violations.push({
+					param: "deviceClass",
+					value: candClass,
+					rule: `start release ${targetRelease} on mobile`,
+					recommended: "mobile",
+					reason: firstReelOfRelease
+						? `first reel of release ${targetRelease} should start on mobile when supported (allowed surfaces: ${allowed.join(", ")})`
+						: `release ${targetRelease} still has 0 mobile reels; prioritize mobile next when supported (current counts: mobile=${counts.mobile}, tablet=${counts.tablet}, desktop=${counts.desktop})`,
+				});
+			} else if (missingEligible.length > 0 && !missingEligible.includes(candClass)) {
+				violations.push({
+					param: "deviceClass",
+					value: candClass,
+					rule: "per-release mobile/tablet/desktop mix",
+					recommended: recommendedForSurfaces[0],
+					reason: `release ${targetRelease} is still missing ${missingEligible.join("/")} in its device mix (recommended next: ${recommendedForSurfaces[0]}; current counts: mobile=${counts.mobile}, tablet=${counts.tablet}, desktop=${counts.desktop})`,
+				});
+			} else if (allowed.length > 1) {
+				const minCount = Math.min(...allowed.map((c) => counts[c]));
+				if (counts[candClass] > minCount) {
+					const underRepresented = allowed.filter((c) => counts[c] === minCount);
+					violations.push({
+						param: "deviceClass",
+						value: candClass,
+						rule: "balanced per-release device mix",
+						recommended: recommendedForSurfaces[0],
+						reason: `release ${targetRelease} device mix would become unbalanced (${candClass}=${counts[candClass] + 1} while ${underRepresented.join("/")}=${minCount}); pick ${recommendedForSurfaces[0]}`,
+					});
+				}
+			}
+		}
 	}
 
 	const blockedPalettes = new Set((blockedByParam.palette ?? []).map(norm));
@@ -480,6 +612,7 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 		defaultCooldown,
 		lockedByRelease,
 		availablePalettes,
+		...(releaseDeviceMix ? { releaseDeviceMix } : {}),
 		blockedByParam,
 		blockedByReleaseParam,
 		streakByParam,
@@ -493,6 +626,7 @@ function parseCli(argv) {
 	let candidateJson = null;
 	let candidateFile = null;
 	let release = null;
+	let surfaces = null;
 	let show = false;
 	let defaultCooldown = DEFAULT_COOLDOWN;
 	let cooldowns = {};
@@ -509,7 +643,12 @@ function parseCli(argv) {
 		} else if (a === "--candidate" && argv[i + 1]) candidateJson = argv[++i];
 		else if (a === "--candidate-file" && argv[i + 1]) candidateFile = argv[++i];
 		else if (a === "--release" && argv[i + 1]) release = argv[++i];
-		else if (a === "--cooldowns" && argv[i + 1]) cooldowns = JSON.parse(argv[++i]);
+		else if (a === "--surfaces" && argv[i + 1]) {
+			surfaces = argv[++i]
+				.split(",")
+				.map((s) => s.trim())
+				.filter(Boolean);
+		} else if (a === "--cooldowns" && argv[i + 1]) cooldowns = JSON.parse(argv[++i]);
 		else if (a === "--default-cooldown" && argv[i + 1]) defaultCooldown = Number(argv[++i]);
 		else if (a === "--release-params" && argv[i + 1]) {
 			releaseScopedParams = argv[++i]
@@ -520,10 +659,10 @@ function parseCli(argv) {
 		else if (a === "--help" || a === "-h") {
 			console.log(
 				"Usage:\n" +
-					"  node check-variety.mjs --history <file.json> [--history <file2.json>] [--release v0.90.0] [--ignore-pr 511] --show\n" +
-					"  node check-variety.mjs --history <file.json> --release v0.90.0 [--ignore-pr 511] --candidate '<json>'\n" +
+					"  node check-variety.mjs --history <file.json> [--history <file2.json>] [--release v0.90.0] [--surfaces mobile,tablet,desktop] [--ignore-pr 511] --show\n" +
+					"  node check-variety.mjs --history <file.json> --release v0.90.0 [--surfaces mobile,tablet,desktop] [--ignore-pr 511] --candidate '<json>'\n" +
 					"  node check-variety.mjs --history <file.json> --candidate-file <brief.json>\n" +
-					"Optional: --ignore-pr <N[,M]> --cooldowns '{\"palette\":4,\"look\":6,\"camera\":3}' --default-cooldown 3 --release-params palette,look,surface,lighting,backdrop",
+					"Optional: --surfaces mobile,tablet,desktop --ignore-pr <N[,M]> --cooldowns '{\"palette\":4,\"look\":6,\"camera\":3}' --default-cooldown 3 --release-params palette,look,surface,lighting,backdrop",
 			);
 			process.exit(0);
 		}
@@ -534,6 +673,7 @@ function parseCli(argv) {
 		candidateJson,
 		candidateFile,
 		release,
+		surfaces,
 		show,
 		defaultCooldown,
 		cooldowns,
@@ -556,6 +696,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 	}
 	const result = evaluateVariety(history, candidate, {
 		release: opts.release,
+		surfaces: opts.surfaces,
 		cooldowns: opts.cooldowns,
 		defaultCooldown: opts.defaultCooldown,
 		releaseScopedParams: opts.releaseScopedParams ?? undefined,
