@@ -116,10 +116,6 @@ function cleanSpeechEvent(raw: unknown): SpeechEvent | undefined {
 		const error = cleanVoiceText(d.error);
 		return { type: "done", ...(id ? { id } : {}), ...(error ? { error } : {}) };
 	}
-	if (d.type === "error") {
-		const error = cleanVoiceText(d.error);
-		return { type: "error", ...(id ? { id } : {}), ...(error ? { error } : {}) };
-	}
 	return undefined;
 }
 
@@ -288,7 +284,6 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		onInitLine: never,
 		onVoice: on("voice", (d) => cleanVoiceEvent(d), (v) => !v),
 		onSpeech: on("speech", (d) => cleanSpeechEvent(d), (v) => !v),
-		onSpeechClaimed: never,
 		onTermData: never,
 		onTermExit: never,
 		onTermRun: never,
@@ -532,7 +527,6 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 				...(subtitle ? { subtitle } : {}),
 			});
 		},
-		speechClaim: async () => {},
 		pickFolder: async () => undefined,
 		pathOf: () => "",
 		termOpen: async () => {

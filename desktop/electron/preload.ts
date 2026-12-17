@@ -89,8 +89,6 @@ const bridge = {
 	speak: (text: string, options?: { id?: string; language?: string; flush?: boolean }) => ipcRenderer.invoke("pine:speak", text, options),
 	/** Immediately interrupt and clear any queued on-device speech playback. */
 	speakStop: () => ipcRenderer.invoke("pine:speak-stop"),
-	/** Notify native mobile background playback session state (no-op on desktop). */
-	speechSession: (_opts?: { active: boolean; title?: string; subtitle?: string }) => Promise.resolve(),
 	/** Claim exclusive Read Aloud playback across open desktop windows. */
 	speechClaim: () => ipcRenderer.invoke("pine:speech-claim") as Promise<void>,
 	/** Where a file that was dropped on the window lies: a folder is opened by its path, not read. */

@@ -15,7 +15,7 @@ import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, sentDesignChipProps } from "@/components/design-chip";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { InlineSoundBars } from "@/components/inline-meter";
+import { InlineSoundBars, ZERO_INLINE_BARS } from "@/components/inline-meter";
 import { LightboxDialog, type LightboxSlideEntry } from "@/components/image-lightbox";
 import { FooterTipOffset } from "@/components/model-effort-picker";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
@@ -35,21 +35,22 @@ import { copyPngBlob } from "./image-copy.ts";
 import { type Attachment, attachmentMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
 import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
-import { readAloud } from "./read-aloud.ts";
+import { readAloud, supportsSpeech } from "./read-aloud.ts";
 import { downsampleBars } from "./voice-speech.ts";
 import { heldDrag, takeDrag } from "./sidebar/drag.ts";
-import { enterInsertsNewline, shortcut, size, submitsOnEnter } from "./text.ts";
+import { enterInsertsNewline, errText, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
 
 const PTT_HOLD_MS = 300;
 const REAL_MIC_BAR_PLATFORMS = new Set(["darwin", "android", "ios"]);
-const ZERO_MIC_BARS: readonly number[] = Object.freeze([0, 0, 0, 0, 0]);
+
+type MicHoldState = { pointerId: number; startedAt: number; wasActive: boolean; isPtt: boolean; timer?: ReturnType<typeof setTimeout> };
 
 /** Live 5-bar meter inside the Mic button, subscribed directly to the dictation bar store so Composer never re-renders at 10 Hz. */
 function DictationMicBars({ active, stopOnHover }: { active: boolean; stopOnHover: boolean }) {
 	const raw = useSyncExternalStore(subscribeDictationBars, getDictationBars);
-	const bars = raw ? downsampleBars(raw, 5) : REAL_MIC_BAR_PLATFORMS.has(store.platform) ? ZERO_MIC_BARS : null;
+	const bars = raw ? downsampleBars(raw, 5) : REAL_MIC_BAR_PLATFORMS.has(store.platform) ? ZERO_INLINE_BARS : null;
 	return <InlineSoundBars bars={bars} loading={!active} stopOnHover={stopOnHover} />;
 }
 
@@ -77,13 +78,6 @@ const NOTICE_ACTIONS = "static col-start-2 flex items-center gap-1 pt-1 @md/noti
 
 const MAX_FILE = 20 * 1024 * 1024;
 const MAX_FILES = 10;
-/**
- * The systems on which the app listens (src/tui/voice.ts on desktop, PineVoice on mobile): not the
- * web client. Where a piece is missing there (whisper.cpp on Linux, a recogniser for the language
- * on Windows or an offline pack on a phone), the press says in a sentence what to install, and
- * nothing is started.
- */
-const DICTATES = ["darwin", "win32", "linux", "android", "ios"];
 // The bridge has one recogniser per window. Starting in another split replaces it without a done event.
 let dictating: { tab: Tab; release: () => void } | undefined;
 /** For a composer with no card host (a story). */
@@ -314,7 +308,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	const voiceRedoRef = useRef<(() => void) | undefined>(undefined);
 	const voiceRestarting = useRef(false);
 	const [dictateMode, setDictateMode] = useState<"tap" | "ptt">("tap");
-	const micHold = useRef<{ pointerId: number; startedAt: number; wasActive: boolean; isPtt: boolean; timer?: ReturnType<typeof setTimeout>; consumeClick: boolean } | null>(null);
+	const micHold = useRef<MicHoldState | null>(null);
 	const typed = useRef("");
 	const text = tab.draft;
 	const isPeer = tab.kind === "peer-chat";
@@ -399,9 +393,9 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		if (micHold.current?.timer) clearTimeout(micHold.current.timer);
 		micHold.current = null;
 	};
-	const dictate = async (mode: "tap" | "ptt" = "tap") => {
+	const dictate = async () => {
 		if (dictating?.tab === tab) return endVoice(false);
-		if (!DICTATES.includes(store.platform)) return store.flash("Voice input needs the Pine app on macOS, Windows, Linux, Android or iOS, which recognise speech on the device itself.");
+		if (!supportsSpeech(store.platform)) return store.flash("Voice input needs the Pine app on macOS, Windows, Linux, Android or iOS, which recognise speech on the device itself.");
 		// Silence active Read Aloud playback immediately without disarming continuous mode in the header.
 		readAloud.interrupt();
 		dictating?.release();
@@ -412,7 +406,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		voicePauseTimer.current = undefined;
 		setCanUndoVoice(false);
 		setCanRedoVoice(false);
-		setDictateMode(mode);
+		setDictateMode("tap");
 		resetDictationMeter();
 		setVoice("starting");
 		let ignoringNative = false;
@@ -469,7 +463,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					} catch (e) {
 						if (dictating?.release !== release || restartSeq !== seq) return;
 						release();
-						store.flash(String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""), "bad", 9000);
+						store.flash(errText(e), "bad", 9000);
 					}
 				});
 		};
@@ -525,7 +519,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		} catch (e) {
 			if (dictating?.release !== release) return;
 			release();
-			store.flash(String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""), "bad", 9000);
+			store.flash(errText(e), "bad", 9000);
 		}
 	};
 	const onMicPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
@@ -537,16 +531,15 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		}
 		clearMicHold();
 		const wasActive = dictating?.tab === tab;
-		const state: { pointerId: number; startedAt: number; wasActive: boolean; isPtt: boolean; timer?: ReturnType<typeof setTimeout>; consumeClick: boolean } = {
+		const state: MicHoldState = {
 			pointerId: e.pointerId,
 			startedAt: Date.now(),
 			wasActive,
 			isPtt: false,
-			consumeClick: true,
 		};
 		micHold.current = state;
 		if (!wasActive) {
-			void dictate("tap");
+			void dictate();
 			state.timer = setTimeout(() => {
 				if (micHold.current !== state) return;
 				state.isPtt = true;
@@ -583,11 +576,11 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		}
 	};
 	const onMicClick = () => {
-		if (micHold.current?.consumeClick) {
+		if (micHold.current) {
 			micHold.current = null;
 			return;
 		}
-		void dictate("tap");
+		void dictate();
 	};
 	useEffect(() => () => {
 		clearMicHold();
@@ -1184,21 +1177,17 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					</ScrollArea>
 				) : null}
 				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", dropState && "ring-2 ring-info/70")}>
-					<DictationStrip
-						dictation={
-							voice !== "off"
-								? {
-										phase: voice,
-										note: voiceNote,
-										canUndo: canUndoVoice,
-										canRedo: canRedoVoice,
-										onUndo: () => voiceUndoRef.current?.(),
-										onRedo: () => voiceRedoRef.current?.(),
-										onStop: () => endVoice(false),
-									}
-								: null
-						}
-					/>
+					{voice !== "off" ? (
+						<DictationStrip
+							phase={voice}
+							note={voiceNote}
+							canUndo={canUndoVoice}
+							canRedo={canRedoVoice}
+							onUndo={() => voiceUndoRef.current?.()}
+							onRedo={() => voiceRedoRef.current?.()}
+							onStop={() => endVoice(false)}
+						/>
+					) : null}
 					{questionChips.length || tab.attachments.length || tab.quotes.length || tab.references.length || tab.designRefs.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || dropState ? (
 						<InputGroupAddon align="block-start" className={cn("flex-col items-stretch", replying && "[@media(max-height:32rem)]:gap-1 [@media(max-height:32rem)]:py-0!")}>
 							{/* Question answers, design pins/selection, quotes, references and files, as a stock row of attachments; the reply being written under them. */}
@@ -1634,7 +1623,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 									<Kbd>{shortcut("⇧⌘S")}</Kbd>
 								</TooltipContent>
 							</HoverTooltip>
-							{DICTATES.includes(store.platform) ? (
+							{supportsSpeech(store.platform) ? (
 								<HoverTooltip>
 									<TooltipTrigger
 										render={

@@ -26,7 +26,6 @@ class PinePlaybackService : Service() {
 	private var mediaSession: MediaSession? = null
 	private var currentTitle: String = DEFAULT_TITLE
 	private var currentSubtitle: String = DEFAULT_SUBTITLE
-	private var currentPlaying: Boolean = true
 	private var foregroundStarted: Boolean = false
 	private var stopping: Boolean = false
 
@@ -55,11 +54,7 @@ class PinePlaybackService : Service() {
 			handleRemoteStop()
 			return START_NOT_STICKY
 		}
-		stopping = false
-		currentTitle = intent?.getStringExtra(EXTRA_TITLE)?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_TITLE
-		currentSubtitle = intent?.getStringExtra(EXTRA_SUBTITLE)?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_SUBTITLE
-		currentPlaying = intent?.getBooleanExtra(EXTRA_PLAYING, true) ?: true
-		updateSessionAndNotification(promote = !foregroundStarted)
+		updateInPlace(intent?.getStringExtra(EXTRA_TITLE), intent?.getStringExtra(EXTRA_SUBTITLE))
 		return START_NOT_STICKY
 	}
 
@@ -90,11 +85,10 @@ class PinePlaybackService : Service() {
 		super.onDestroy()
 	}
 
-	private fun updateInPlace(title: String?, subtitle: String?, playing: Boolean) {
+	private fun updateInPlace(title: String?, subtitle: String?) {
 		stopping = false
 		currentTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_TITLE
 		currentSubtitle = subtitle?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_SUBTITLE
-		currentPlaying = playing
 		updateSessionAndNotification(promote = !foregroundStarted)
 	}
 
@@ -106,8 +100,6 @@ class PinePlaybackService : Service() {
 				.putString(MediaMetadata.METADATA_KEY_ARTIST, currentSubtitle)
 				.build(),
 		)
-		val state = if (currentPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
-		val speed = if (currentPlaying) 1f else 0f
 		session.setPlaybackState(
 			PlaybackState.Builder()
 				.setActions(
@@ -115,7 +107,7 @@ class PinePlaybackService : Service() {
 						PlaybackState.ACTION_PAUSE or
 						PlaybackState.ACTION_PLAY_PAUSE,
 				)
-				.setState(state, PlaybackState.PLAYBACK_POSITION_UNKNOWN, speed)
+				.setState(PlaybackState.STATE_PLAYING, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
 				.build(),
 		)
 		session.isActive = true
@@ -194,23 +186,17 @@ class PinePlaybackService : Service() {
 		if (stopping) return
 		stopping = true
 		onRemoteStop?.invoke()
-		if (foregroundStarted) {
-			runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-			foregroundStarted = false
-		}
 		stopSelf()
 	}
 
 	companion object {
-		const val CHANNEL_ID = "pine_read_aloud"
+		private const val CHANNEL_ID = "pine_read_aloud"
 		private const val NOTIFICATION_ID = 610_001
 		private const val REQ_OPEN = 610_002
 		private const val REQ_STOP = 610_003
-		private const val ACTION_UPDATE = "dev.pmndre.pine.action.PLAYBACK_UPDATE"
 		private const val ACTION_STOP = "dev.pmndre.pine.action.PLAYBACK_STOP"
 		private const val EXTRA_TITLE = "title"
 		private const val EXTRA_SUBTITLE = "subtitle"
-		private const val EXTRA_PLAYING = "playing"
 		private const val DEFAULT_TITLE = "Pine"
 		private const val DEFAULT_SUBTITLE = "Reading aloud"
 
@@ -220,7 +206,7 @@ class PinePlaybackService : Service() {
 		@Volatile
 		private var activeInstance: PinePlaybackService? = null
 
-		fun ensureChannel(context: Context) {
+		private fun ensureChannel(context: Context) {
 			val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 			val channel = NotificationChannel(CHANNEL_ID, "Read aloud", NotificationManager.IMPORTANCE_LOW).apply {
 				description = "Background and lock-screen playback controls for Read Aloud"
@@ -232,18 +218,16 @@ class PinePlaybackService : Service() {
 			nm.createNotificationChannel(channel)
 		}
 
-		fun startOrUpdate(context: Context, title: String?, subtitle: String?, playing: Boolean = true): Boolean {
+		fun startOrUpdate(context: Context, title: String?, subtitle: String?): Boolean {
 			val instance = activeInstance
 			if (instance != null && instance.foregroundStarted && !instance.stopping) {
-				instance.updateInPlace(title, subtitle, playing)
+				instance.updateInPlace(title, subtitle)
 				return true
 			}
 			val appContext = context.applicationContext
 			val intent = Intent(appContext, PinePlaybackService::class.java).apply {
-				action = ACTION_UPDATE
 				putExtra(EXTRA_TITLE, title)
 				putExtra(EXTRA_SUBTITLE, subtitle)
-				putExtra(EXTRA_PLAYING, playing)
 			}
 			return try {
 				appContext.startForegroundService(intent)

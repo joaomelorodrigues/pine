@@ -6,7 +6,6 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,7 +20,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * On-device text-to-speech for Android Voice Mode (`TextToSpeech` + `AudioTrack`).
+ * On-device text-to-speech for Android Read Aloud (`TextToSpeech` + `AudioTrack`).
  *
  * - Strictly prefers offline/local voices (`!voice.isNetworkConnectionRequired`) so spoken replies
  *   stay on the device.
@@ -115,10 +114,9 @@ internal class PineSpeech(
 
 	fun stopFromLifecycle() {
 		main.post {
-			// Keep Read Aloud playback alive across screen-off / background transitions.
-			if (sessionActive || isSpeaking) return@post
+			// Keep Read Aloud playback alive across screen-off / background transitions while a session is active.
+			if (sessionActive) return@post
 			stopOnMain(notifyActive = true)
-			stopPlaybackService()
 		}
 	}
 
@@ -127,7 +125,6 @@ internal class PineSpeech(
 			destroyed = true
 			sessionActive = false
 			stopOnMain(notifyActive = false)
-			stopPlaybackService()
 			val engine = tts
 			tts = null
 			ready = false
@@ -272,6 +269,12 @@ internal class PineSpeech(
 	}
 
 	private fun playSynthesisedWav(item: Pending, wavFile: File, gen: Int) {
+		fun fallbackDirect() {
+			main.post {
+				if (playbackGen.get() == gen && currentItem?.id == item.id) speakDirectOnMain(item)
+			}
+		}
+
 		val bytes = try {
 			wavFile.readBytes()
 		} catch (_: Exception) {
@@ -282,9 +285,7 @@ internal class PineSpeech(
 		if (playbackGen.get() != gen || destroyed) return
 		val wav = bytes?.let { PineSoundMeter.parseWav(it) }
 		if (bytes == null || wav == null || wav.dataLength <= 0) {
-			main.post {
-				if (playbackGen.get() == gen && currentItem?.id == item.id) speakDirectOnMain(item)
-			}
+			fallbackDirect()
 			return
 		}
 
@@ -294,9 +295,7 @@ internal class PineSpeech(
 		val totalFrames = wav.dataLength / frameBytes
 		val minBuf = AudioTrack.getMinBufferSize(wav.sampleRate, channelOut, AudioFormat.ENCODING_PCM_16BIT)
 		if (minBuf <= 0) {
-			main.post {
-				if (playbackGen.get() == gen && currentItem?.id == item.id) speakDirectOnMain(item)
-			}
+			fallbackDirect()
 			return
 		}
 		val bufBytes = max(minBuf, wav.sampleRate * frameBytes / 5) // ~200 ms playback buffer
@@ -319,18 +318,12 @@ internal class PineSpeech(
 				.setTransferMode(AudioTrack.MODE_STREAM)
 				.build()
 		} catch (_: Exception) {
-			main.post {
-				if (playbackGen.get() == gen && currentItem?.id == item.id) speakDirectOnMain(item)
-			}
+			fallbackDirect()
 			return
 		}
 		if (track.state != AudioTrack.STATE_INITIALIZED) {
 			runCatching { track.release() }
-			if (playbackGen.get() == gen) {
-				main.post {
-					if (playbackGen.get() == gen && currentItem?.id == item.id) speakDirectOnMain(item)
-				}
-			}
+			if (playbackGen.get() == gen) fallbackDirect()
 			return
 		}
 		if (playbackGen.get() != gen) {
@@ -394,13 +387,8 @@ internal class PineSpeech(
 		}
 
 		if (playbackGen.get() == gen) {
-			if (playFailed && !startedPlayback) {
-				main.post {
-					if (playbackGen.get() == gen && currentItem?.id == item.id) speakDirectOnMain(item)
-				}
-			} else {
-				main.post { finishOnMain(item.id, null) }
-			}
+			if (playFailed && !startedPlayback) fallbackDirect()
+			else main.post { finishOnMain(item.id, null) }
 		}
 	}
 
@@ -470,7 +458,6 @@ internal class PineSpeech(
 			context = context,
 			title = sessionTitle,
 			subtitle = sessionSubtitle,
-			playing = true,
 		)
 	}
 
@@ -492,7 +479,6 @@ internal class PineSpeech(
 		val wasActive = sessionActive || isSpeaking || serviceActive
 		sessionActive = false
 		stopOnMain(notifyActive = true)
-		stopPlaybackService()
 		if (wasActive) emit(JSObject().put("type", "remoteStop"))
 	}
 
@@ -510,38 +496,28 @@ internal class PineSpeech(
 	private fun requestAudioFocus() {
 		if (hasFocus) return
 		val am = audioManager ?: return
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-			val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-				.setAudioAttributes(
-					AudioAttributes.Builder()
-						.setUsage(AudioAttributes.USAGE_ASSISTANT)
-						.setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-						.build(),
-				)
-				.setOnAudioFocusChangeListener { change ->
-					if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-						main.post { stopOnMain(notifyActive = true) }
-					}
+		val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+			.setAudioAttributes(
+				AudioAttributes.Builder()
+					.setUsage(AudioAttributes.USAGE_ASSISTANT)
+					.setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+					.build(),
+			)
+			.setOnAudioFocusChangeListener { change ->
+				if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+					main.post { stopOnMain(notifyActive = true) }
 				}
-				.build()
-			focusRequest = req
-			hasFocus = am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-		} else {
-			@Suppress("DEPRECATION")
-			hasFocus = am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-		}
+			}
+			.build()
+		focusRequest = req
+		hasFocus = am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
 	}
 
 	private fun abandonAudioFocus() {
 		if (!hasFocus) return
 		hasFocus = false
 		val am = audioManager ?: return
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-			focusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
-			focusRequest = null
-		} else {
-			@Suppress("DEPRECATION")
-			runCatching { am.abandonAudioFocus(null) }
-		}
+		focusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+		focusRequest = null
 	}
 }

@@ -305,6 +305,9 @@ export interface Stash {
 
 let stashIds = 0;
 
+const remoteSender = (p: { kind?: unknown; from?: { agent?: string; label?: string } }): string | undefined =>
+	p.kind === "prompt" ? undefined : p.kind === "thread" ? p.from?.agent || p.from?.label || undefined : typeof p.kind === "string" ? p.kind : undefined;
+
 /**
  * What the owner wrote, as it is shown: quotes apart from what was typed after them, and where pine put a
  * frame of its own around the owner's words (the first message of a goal or a swarm), those words alone.
@@ -1228,8 +1231,8 @@ export class Store extends Model {
 		onMessageEnd: (tab: Tab, task: number, stopReason?: string) => void;
 		onLocalSend: (tab: Tab, text: string) => void;
 		onRemoteUserMessage: (tab: Tab, text: string, sender?: string) => void;
-		onQuestions: (tab: Tab, task: number, asked: AskedQuestion[]) => void;
-		onApproval: (tab: Tab, req: Approval) => void;
+		onQuestions: (tab: Tab, asked: AskedQuestion[]) => void;
+		onApproval: (tab: Tab) => void;
 		onTabClosed: (tab: Tab) => void;
 	};
 	/** Desktop-only: unique identifier of this window. */
@@ -7872,7 +7875,7 @@ export class Store extends Model {
 		if (fresh) this.endWork(tab);
 		tab.approvals.set(req.id, tab.add({ t: "approval", req, state: "open" }));
 		if (fresh) {
-			this.readAloudHooks?.onApproval(tab, req);
+			this.readAloudHooks?.onApproval(tab);
 			const n = formatApprovalNotification(req, this.notificationContext(tab));
 			this.attention(n.title, n.body, tab, n.options, req.agent);
 			// Reveal a folded rail when a fresh request arrives, without yanking focus off another item already expanded.
@@ -10463,7 +10466,7 @@ export class Store extends Model {
 		const existed = Boolean(item.asked[at]);
 		item.asked[at] = question;
 		item.v++;
-		if (!replay && !existed) this.readAloudHooks?.onQuestions(tab, task, [question]);
+		if (!replay && !existed) this.readAloudHooks?.onQuestions(tab, [question]);
 		if (at === 0 && tab.dockFolded && tab.approvals.size === 0) {
 			tab.dockFolded = false;
 			tab.folded = undefined;
@@ -11896,8 +11899,7 @@ export class Store extends Model {
 					this.endWork(tab);
 					const ot = ownerText(p);
 					tab.add({ t: "user", ...ot, ...(images.length ? { images } : {}), from: p.kind });
-					const sender = p.kind === "thread" ? (p.from?.agent || p.from?.label || undefined) : (typeof p.kind === "string" ? p.kind : undefined);
-					if (ot.text) this.readAloudHooks?.onRemoteUserMessage(tab, ot.text, sender);
+					if (ot.text) this.readAloudHooks?.onRemoteUserMessage(tab, ot.text, remoteSender(p));
 				}
 			}
 			this.dirty.add(tab);
@@ -11963,8 +11965,7 @@ export class Store extends Model {
 					} else {
 						const ot = ownerText(p);
 						own.add({ t: "user", ...ot, ...(images.length ? { images } : {}), from: p.kind === "prompt" ? "elsewhere" : p.kind === "thread" ? threadFrom(p.from, p.agent) : p.kind });
-						const sender = p.kind === "prompt" ? undefined : p.kind === "thread" ? (p.from?.agent || p.from?.label || undefined) : (typeof p.kind === "string" ? p.kind : undefined);
-						if (ot.text) this.readAloudHooks?.onRemoteUserMessage(own, ot.text, sender);
+						if (ot.text) this.readAloudHooks?.onRemoteUserMessage(own, ot.text, remoteSender(p));
 					}
 				}
 				own.roots.add(p.task);

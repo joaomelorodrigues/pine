@@ -10,9 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import { heights, type Levels, levelsOf } from "../../src/tui/levels.ts";
 
-export type SpeechEvent =
+type SpeechEvent =
 	| { type: "start"; id?: string }
-	| { type: "pulse"; id?: string }
 	| { type: "bars"; id?: string; bars: number[] }
 	| { type: "done"; id?: string; error?: string };
 
@@ -28,12 +27,38 @@ interface QueuedUtterance {
 	language?: string;
 }
 
+interface SpeechCommand {
+	file: string;
+	args: string[];
+	stdin: string;
+}
+
+interface PreparedMacAudio {
+	wav: string;
+	levels?: Levels;
+}
+
+interface PendingSynth {
+	item: QueuedUtterance;
+	child: ChildProcess;
+	wav: string;
+	promise: Promise<PreparedMacAudio>;
+}
+
+interface ActiveSlot {
+	id?: string;
+	child?: ChildProcess;
+	barTimer?: ReturnType<typeof setInterval>;
+	wav?: string;
+	playing?: boolean;
+}
+
 const LOCALE_RE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 const MAX_SPEECH_CHARS = 4_000;
 const NOT_HERE = "On-device speech synthesis is not available on this system.";
 
 /** Strip control characters and collapse runs of whitespace before passing text to the OS speech engine. */
-export function cleanSpeechText(raw: unknown): string {
+function cleanSpeechText(raw: unknown): string {
 	if (typeof raw !== "string") return "";
 	return raw.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_SPEECH_CHARS);
 }
@@ -65,7 +90,7 @@ function macVoices(): Array<{ name: string; locale: string }> {
 }
 
 /** Pick a clean system voice on macOS matching `language` (exact locale first, then base language; avoids novelty voices with parentheses). */
-export function pickMacVoice(language: string | undefined, voices: Array<{ name: string; locale: string }>): string | undefined {
+function pickMacVoice(language: string | undefined, voices: Array<{ name: string; locale: string }>): string | undefined {
 	if (!language) return undefined;
 	const wanted = language.toLowerCase();
 	const base = wanted.split("-")[0];
@@ -76,12 +101,6 @@ export function pickMacVoice(language: string | undefined, voices: Array<{ name:
 		voices.find((v) => v.locale.split("-")[0] === base && natural(v))?.name ??
 		voices.find((v) => v.locale.split("-")[0] === base)?.name
 	);
-}
-
-export interface SpeechCommand {
-	file: string;
-	args: string[];
-	stdin: string;
 }
 
 function findLinuxCommand(): string | undefined {
@@ -96,23 +115,19 @@ function findLinuxCommand(): string | undefined {
 	return undefined;
 }
 
-/** Resolve the OS-native command and stdin payload for one utterance. */
-export function resolveSpeechCommand(text: string, language?: string, platform = process.platform): SpeechCommand {
+/** Resolve the OS-native command and stdin payload for non-metered platforms (or `PINE_DESKTOP_SPEECH` override). */
+function resolveSpeechCommand(text: string, language?: string): SpeechCommand {
 	const override = process.env.PINE_DESKTOP_SPEECH;
 	if (override) {
 		const argv = override.startsWith("[") ? (JSON.parse(override) as string[]).map(String) : [override];
 		return { file: argv[0], args: argv.slice(1), stdin: text };
 	}
-	if (platform === "darwin") {
-		const voice = pickMacVoice(language, macVoices());
-		return { file: "/usr/bin/say", args: [...(voice ? ["-v", voice] : []), "-f", "-"], stdin: text };
-	}
-	if (platform === "win32") {
+	if (process.platform === "win32") {
 		const langFilter = language ? `$l='${language}'; $v=$s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -like "$l*" } | Select-Object -First 1; if ($v) { $s.SelectVoice($v.VoiceInfo.Name) };` : "";
 		const script = `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ${langFilter} $t = [Console]::In.ReadToEnd(); if ($t) { $s.Speak($t) }`;
 		return { file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", script], stdin: text };
 	}
-	if (platform === "linux") {
+	if (process.platform === "linux") {
 		const bin = findLinuxCommand();
 		if (!bin) throw new Error("Voice playback on Linux needs speech-dispatcher (spd-say) or espeak-ng installed.");
 		if (bin === "spd-say") {
@@ -123,20 +138,6 @@ export function resolveSpeechCommand(text: string, language?: string, platform =
 	throw new Error(NOT_HERE);
 }
 
-interface PreparedMacAudio {
-	wav: string;
-	levels?: Levels;
-}
-
-interface PendingSynth {
-	item: QueuedUtterance;
-	child?: ChildProcess;
-	wav: string;
-	promise: Promise<PreparedMacAudio>;
-}
-
-const ZERO_BARS_24 = Array.from({ length: 24 }, () => 0);
-
 function unlinkQuiet(file: string): void {
 	try {
 		fs.rmSync(file, { force: true });
@@ -146,6 +147,7 @@ function unlinkQuiet(file: string): void {
 }
 
 function killChild(child: ChildProcess): void {
+	if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
 	try {
 		child.kill("SIGTERM");
 	} catch {
@@ -162,33 +164,42 @@ function killChild(child: ChildProcess): void {
 	child.once("exit", () => clearTimeout(killer));
 }
 
+function collectStderr(child: ChildProcess): () => string {
+	let buf = "";
+	child.stderr?.on("data", (chunk: Buffer) => {
+		if (buf.length < 512) buf += chunk.toString("utf8");
+	});
+	return () => buf.trim();
+}
+
+function watchChild(child: ChildProcess, label: string, stderr: () => string, finish: (error?: string) => void): void {
+	child.once("error", (err) => finish(err.message));
+	child.once("exit", (code, signal) => {
+		if (signal === "SIGTERM" || signal === "SIGKILL") finish();
+		else if (code && code !== 0) finish(stderr() || `${label} exited with code ${code}.`);
+		else finish();
+	});
+}
+
 export class DesktopSpeaker {
 	private queue: QueuedUtterance[] = [];
-	private active?: {
-		id?: string;
-		child?: ChildProcess;
-		barTimer?: ReturnType<typeof setInterval>;
-		wav?: string;
-		playing?: boolean;
-	};
+	private active?: ActiveSlot;
 	private prefetched?: PendingSynth;
 	private generation = 0;
 	private wavSeq = 0;
 	private readonly onEvent: (event: SpeechEvent) => void;
-	private readonly resolveCmd: (text: string, language?: string) => SpeechCommand;
 	private readonly meteredMac: boolean;
 
-	constructor(onEvent: (event: SpeechEvent) => void, resolveCmd: (text: string, language?: string) => SpeechCommand = resolveSpeechCommand) {
+	constructor(onEvent: (event: SpeechEvent) => void) {
 		this.onEvent = onEvent;
-		this.resolveCmd = resolveCmd;
-		this.meteredMac = resolveCmd === resolveSpeechCommand && process.platform === "darwin" && !process.env.PINE_DESKTOP_SPEECH;
+		this.meteredMac = process.platform === "darwin" && !process.env.PINE_DESKTOP_SPEECH;
 	}
 
 	speak(rawText: string, options?: SpeakOptions): void {
 		const text = cleanSpeechText(rawText);
 		const id = cleanSpeechText(options?.id).slice(0, 128) || undefined;
 		if (!text) {
-			if (id) this.onEvent({ type: "done", id });
+			if (id) this.emitDone(id);
 			return;
 		}
 		const language = cleanSpeechLanguage(options?.language);
@@ -208,10 +219,7 @@ export class DesktopSpeaker {
 					() => {
 						if (this.generation !== mine || this.active !== oldSlot) return;
 						this.active = undefined;
-						if (oldSlot.barTimer) clearInterval(oldSlot.barTimer);
-						if (oldSlot.child) killChild(oldSlot.child);
-						if (oldSlot.wav) unlinkQuiet(oldSlot.wav);
-						this.onEvent({ type: "done", ...(oldSlot.id ? { id: oldSlot.id } : {}) });
+						this.teardownActive(oldSlot);
 						this.pump();
 					},
 					() => {},
@@ -232,17 +240,25 @@ export class DesktopSpeaker {
 		const current = this.active;
 		if (!current) return;
 		this.active = undefined;
-		if (current.barTimer) clearInterval(current.barTimer);
-		if (current.child) killChild(current.child);
-		if (current.wav) unlinkQuiet(current.wav);
-		this.onEvent({ type: "done", ...(current.id ? { id: current.id } : {}) });
+		this.teardownActive(current);
+	}
+
+	private emitDone(id?: string, error?: string): void {
+		this.onEvent({ type: "done", ...(id ? { id } : {}), ...(error ? { error } : {}) });
+	}
+
+	private teardownActive(slot: ActiveSlot, error?: string): void {
+		if (slot.barTimer) clearInterval(slot.barTimer);
+		if (slot.child) killChild(slot.child);
+		if (slot.wav) unlinkQuiet(slot.wav);
+		this.emitDone(slot.id, error);
 	}
 
 	private cancelPrefetch(): void {
 		const p = this.prefetched;
 		if (!p) return;
 		this.prefetched = undefined;
-		if (p.child) killChild(p.child);
+		killChild(p.child);
 		unlinkQuiet(p.wav);
 	}
 
@@ -250,22 +266,15 @@ export class DesktopSpeaker {
 		const wav = path.join(os.tmpdir(), `pine-speech-${process.pid}-${++this.wavSeq}.wav`);
 		const voice = pickMacVoice(item.language, macVoices());
 		const args = [...(voice ? ["-v", voice] : []), "-o", wav, "--file-format=WAVE", "--data-format=LEI16@22050", "-f", "-"];
-		const pending: PendingSynth = { item, wav, promise: Promise.resolve({ wav }) };
-		pending.promise = new Promise<PreparedMacAudio>((resolve, reject) => {
-			const child = spawn("/usr/bin/say", args, { stdio: ["pipe", "ignore", "pipe"] });
-			pending.child = child;
-			let stderr = "";
-			child.stderr?.on("data", (chunk: Buffer) => {
-				if (stderr.length < 512) stderr += chunk.toString("utf8");
-			});
+		const child = spawn("/usr/bin/say", args, { stdio: ["pipe", "ignore", "pipe"] });
+		const stderr = collectStderr(child);
+		const promise = new Promise<PreparedMacAudio>((resolve, reject) => {
 			child.stdin?.end(item.text, "utf8");
 			child.once("error", (err) => {
-				pending.child = undefined;
 				unlinkQuiet(wav);
 				reject(err);
 			});
 			child.once("exit", (code, signal) => {
-				pending.child = undefined;
 				if (this.generation !== gen || signal === "SIGTERM" || signal === "SIGKILL") {
 					unlinkQuiet(wav);
 					reject(new Error("cancelled"));
@@ -273,31 +282,24 @@ export class DesktopSpeaker {
 				}
 				if (code && code !== 0) {
 					unlinkQuiet(wav);
-					reject(new Error(stderr.trim() || `Speech synthesiser exited with code ${code}.`));
+					reject(new Error(stderr() || `Speech synthesiser exited with code ${code}.`));
 					return;
 				}
 				void levelsOf(fs.createReadStream(wav))
-					.then((lv) => {
+					.catch(() => undefined)
+					.then((levels) => {
 						if (this.generation !== gen) {
 							unlinkQuiet(wav);
 							reject(new Error("cancelled"));
 							return;
 						}
-						resolve({ wav, levels: lv });
-					})
-					.catch(() => {
-						if (this.generation !== gen) {
-							unlinkQuiet(wav);
-							reject(new Error("cancelled"));
-							return;
-						}
-						resolve({ wav });
+						resolve(levels ? { wav, levels } : { wav });
 					});
 			});
 		});
 		// Prevent unhandled rejection when cancelled via stop().
-		pending.promise.catch(() => {});
-		return pending;
+		promise.catch(() => {});
+		return { item, child, wav, promise };
 	}
 
 	private maybePrefetchNext(): void {
@@ -316,34 +318,24 @@ export class DesktopSpeaker {
 		const mine = this.generation;
 		let cmd: SpeechCommand;
 		try {
-			cmd = this.resolveCmd(next.text, next.language);
+			cmd = resolveSpeechCommand(next.text, next.language);
 		} catch (e) {
-			this.onEvent({ type: "done", ...(next.id ? { id: next.id } : {}), error: e instanceof Error ? e.message : String(e) });
+			this.emitDone(next.id, e instanceof Error ? e.message : String(e));
 			this.pump();
 			return;
 		}
 		const child = spawn(cmd.file, cmd.args, { stdio: ["pipe", "ignore", "pipe"] });
-		let stderr = "";
-		child.stderr?.on("data", (chunk: Buffer) => {
-			if (stderr.length < 512) stderr += chunk.toString("utf8");
-		});
+		const stderr = collectStderr(child);
 		this.active = { id: next.id, child };
 		this.onEvent({ type: "start", ...(next.id ? { id: next.id } : {}) });
 		if (cmd.stdin) child.stdin?.end(cmd.stdin, "utf8");
 		else child.stdin?.end();
 
-		const finish = (error?: string) => {
+		watchChild(child, "Speech synthesiser", stderr, (error) => {
 			if (this.generation !== mine || this.active?.child !== child) return;
 			this.active = undefined;
-			this.onEvent({ type: "done", ...(next.id ? { id: next.id } : {}), ...(error ? { error } : {}) });
+			this.emitDone(next.id, error);
 			this.pump();
-		};
-
-		child.once("error", (err) => finish(err.message));
-		child.once("exit", (code, signal) => {
-			if (signal === "SIGTERM" || signal === "SIGKILL") finish();
-			else if (code && code !== 0) finish(stderr.trim() || `Speech synthesiser exited with code ${code}.`);
-			else finish();
 		});
 	}
 
@@ -357,7 +349,7 @@ export class DesktopSpeaker {
 			this.cancelPrefetch();
 			synth = this.startMacSynth(next, mine);
 		}
-		const slot: { id?: string; child?: ChildProcess; barTimer?: ReturnType<typeof setInterval>; wav?: string; playing?: boolean } = {
+		const slot: ActiveSlot = {
 			id: next.id,
 			child: synth.child,
 			wav: synth.wav,
@@ -374,7 +366,7 @@ export class DesktopSpeaker {
 			if (this.generation !== mine || this.active !== slot) return;
 			this.active = undefined;
 			const msg = e instanceof Error ? e.message : String(e);
-			this.onEvent({ type: "done", ...(next.id ? { id: next.id } : {}), ...(msg && msg !== "cancelled" ? { error: msg } : {}) });
+			this.emitDone(next.id, msg && msg !== "cancelled" ? msg : undefined);
 			this.pump();
 			return;
 		}
@@ -386,37 +378,24 @@ export class DesktopSpeaker {
 		const player = spawn("/usr/bin/afplay", [prepared.wav], { stdio: ["ignore", "ignore", "pipe"] });
 		slot.child = player;
 		slot.playing = true;
-		let stderr = "";
-		player.stderr?.on("data", (chunk: Buffer) => {
-			if (stderr.length < 512) stderr += chunk.toString("utf8");
-		});
+		const stderr = collectStderr(player);
 		const startedAt = Date.now();
 		this.onEvent({ type: "start", ...(next.id ? { id: next.id } : {}) });
 		if (prepared.levels) {
 			const lv = prepared.levels;
-			this.onEvent({ type: "bars", ...(next.id ? { id: next.id } : {}), bars: heights(lv, 0) });
+			const idPart = next.id ? { id: next.id } : {};
+			this.onEvent({ type: "bars", ...idPart, bars: heights(lv, 0) });
 			slot.barTimer = setInterval(() => {
 				if (this.generation !== mine || this.active !== slot) return;
-				this.onEvent({ type: "bars", ...(next.id ? { id: next.id } : {}), bars: heights(lv, (Date.now() - startedAt) / 1000) });
+				this.onEvent({ type: "bars", ...idPart, bars: heights(lv, (Date.now() - startedAt) / 1000) });
 			}, 60);
-		} else {
-			this.onEvent({ type: "bars", ...(next.id ? { id: next.id } : {}), bars: ZERO_BARS_24 });
 		}
 
-		const finish = (error?: string) => {
+		watchChild(player, "Audio player", stderr, (error) => {
 			if (this.generation !== mine || this.active !== slot) return;
-			if (slot.barTimer) clearInterval(slot.barTimer);
 			this.active = undefined;
-			unlinkQuiet(prepared.wav);
-			this.onEvent({ type: "done", ...(next.id ? { id: next.id } : {}), ...(error ? { error } : {}) });
+			this.teardownActive(slot, error);
 			this.pump();
-		};
-
-		player.once("error", (err) => finish(err.message));
-		player.once("exit", (code, signal) => {
-			if (signal === "SIGTERM" || signal === "SIGKILL") finish();
-			else if (code && code !== 0) finish(stderr.trim() || `Audio player exited with code ${code}.`);
-			else finish();
 		});
 	}
 }

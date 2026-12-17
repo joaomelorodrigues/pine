@@ -72,7 +72,6 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		Task { @MainActor [weak self] in
 			guard let self else { return }
 			self.voice = PineVoice { [weak self] event in self?.notifyListeners("voice", data: event) }
-			self.speech = PineSpeech { [weak self] event in self?.notifyListeners("speech", data: event) }
 		}
 		DispatchQueue.global(qos: .utility).async { IncomingShare.pruneStale() }
 		// Background keeps nothing on purpose: iOS may cut the link there. On the return the pine in
@@ -83,9 +82,6 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 			self?.focusCheck?.cancel()
 			MainActor.assumeIsolated {
 				self?.voice?.cancelFromLifecycle()
-				if self?.speech?.sessionActive != true {
-					self?.speech?.stopFromLifecycle()
-				}
 			}
 			self?.browser?.pause()
 			self?.pines?.pause()

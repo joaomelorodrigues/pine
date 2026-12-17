@@ -7,8 +7,8 @@
 
 import { silent } from "./silent.ts";
 
-export const REPLY_TAG_OPEN = "<pine-next>";
-export const REPLY_TAG_CLOSE = "</pine-next>";
+const REPLY_TAG_OPEN = "<pine-next>";
+const REPLY_TAG_CLOSE = "</pine-next>";
 
 const MAX_SUGGESTION_CHARS = 160;
 const MAX_OPEN_HOLD_CHARS = 260;
@@ -80,7 +80,7 @@ function advanceFence(fence: FenceState, line: string): void {
  * Clean and validate a candidate pre-drafted reply before showing it in the composer.
  * Rejects slash commands so untrusted/tainted content can never steer Tab+Enter into a client command.
  */
-export function normalizeReplySuggestion(raw: string | undefined): string | undefined {
+function normalizeReplySuggestion(raw: string | undefined): string | undefined {
 	if (!raw) return undefined;
 	let s = raw
 		.replace(/[\x00-\x1f\x7f]/g, " ")
@@ -250,25 +250,9 @@ export function createReplyStreamFilter(): ReplyStreamFilter {
 				const tagOffset = span.start + (span.text.length - trimmed.length);
 				const rest = buf.slice(tagOffset);
 				const closeIdx = rest.indexOf(REPLY_TAG_CLOSE, REPLY_TAG_OPEN.length);
-				if (closeIdx >= 0) {
-					const after = rest.slice(closeIdx + REPLY_TAG_CLOSE.length);
-					if (after.trim() === "") {
-						return holdCandidate ?? newlineStartBefore(span.start);
-					}
-					// Non-whitespace followed the close tag: not a trailing sentinel.
-					holdCandidate = undefined;
-					if (span.hasNewline) advanceFence(curFence, span.text);
-					continue;
-				}
-				if (rest.length <= MAX_OPEN_HOLD_CHARS) {
-					return holdCandidate ?? newlineStartBefore(span.start);
-				}
-				holdCandidate = undefined;
-				if (span.hasNewline) advanceFence(curFence, span.text);
-				continue;
-			}
-
-			if (isLast && REPLY_TAG_OPEN.startsWith(trimmed)) {
+				const shouldHold = closeIdx >= 0 ? rest.slice(closeIdx + REPLY_TAG_CLOSE.length).trim() === "" : rest.length <= MAX_OPEN_HOLD_CHARS;
+				if (shouldHold) return holdCandidate ?? newlineStartBefore(span.start);
+			} else if (isLast && REPLY_TAG_OPEN.startsWith(trimmed)) {
 				return holdCandidate ?? newlineStartBefore(span.start);
 			}
 
@@ -284,25 +268,25 @@ export function createReplyStreamFilter(): ReplyStreamFilter {
 		return buf.length;
 	};
 
+	const reset = () => {
+		buf = "";
+		fence = { char: "", len: 0 };
+		atLineStart = true;
+		partialLine = "";
+	};
+
 	return {
 		push(delta: string) {
 			if (delta) buf += delta;
 		},
 		take(ended: boolean) {
 			if (!buf) {
-				if (ended) {
-					fence = { char: "", len: 0 };
-					atLineStart = true;
-					partialLine = "";
-				}
+				if (ended) reset();
 				return { emit: "" };
 			}
 			if (ended) {
 				const res = splitAtFence(buf, fence, atLineStart, partialLine);
-				buf = "";
-				fence = { char: "", len: 0 };
-				atLineStart = true;
-				partialLine = "";
+				reset();
 				return { emit: res.text, suggestion: res.suggestion };
 			}
 			// Mid-line deltas cannot start a tag or change the fence until a newline arrives.
@@ -319,11 +303,6 @@ export function createReplyStreamFilter(): ReplyStreamFilter {
 			buf = buf.slice(holdAt);
 			return { emit };
 		},
-		reset() {
-			buf = "";
-			fence = { char: "", len: 0 };
-			atLineStart = true;
-			partialLine = "";
-		},
+		reset,
 	};
 }

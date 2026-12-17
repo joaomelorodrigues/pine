@@ -62,7 +62,7 @@ import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, type Where
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
 import { type Bookmark, type DesignTouch, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
-import { isBubbleReadGlobally, readAloud, supportsReadAloud } from "./read-aloud.ts";
+import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
@@ -557,17 +557,14 @@ function addQuote(tab: Tab, raw: string, source: QuoteSource | undefined, reply:
 }
 
 /** Live 5-bar meter bound to the Read Aloud meter store so parent rows never re-render at 10 Hz. */
-function ReadAloudInlineBars({ loading = false, stopOnHover = false }: { loading?: boolean; stopOnHover?: boolean }) {
-	const meter = useSyncExternalStore(
-		(cb) => readAloud.subscribeMeter(cb),
-		() => readAloud.meterSnapshot(),
-	);
+function ReadAloudInlineBars({ loading = false }: { loading?: boolean }) {
+	const meter = useSyncExternalStore(readAloud.subscribeMeter, readAloud.meterSnapshot);
 	return (
 		<InlineSoundBars
 			bars={meter.bars}
 			pulse={{ at: meter.speechPulseAt, seq: meter.speechPulseSeq, active: meter.hasSpeechPulse }}
 			loading={loading}
-			stopOnHover={stopOnHover}
+			stopOnHover
 		/>
 	);
 }
@@ -575,13 +572,11 @@ function ReadAloudInlineBars({ loading = false, stopOnHover = false }: { loading
 /** One-shot Read Aloud trigger inside a message bubble's action row. */
 function SpeakMessageButton({ tab, bubbleId, text, task }: { tab: Tab; bubbleId: string; text: string; task?: number }) {
 	const button = useRef<HTMLButtonElement>(null);
-	const snap = useSyncExternalStore(
-		(cb) => readAloud.subscribe(cb),
-		() => readAloud.snapshot(),
-	);
-	if (!supportsReadAloud(store.platform)) return null;
+	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
+	if (!supportsSpeech(store.platform)) return null;
 	const speaking = snap.speakingSource === "bubble" && snap.speakingBubbleId === bubbleId;
 	const readingGlobally = !speaking && isBubbleReadGlobally(snap, tab, { task, text });
+	const label = speaking ? "Stop reading" : readingGlobally ? "Already reading aloud" : "Read aloud";
 	return (
 		<HoverTooltip>
 			<TooltipTrigger
@@ -595,17 +590,17 @@ function SpeakMessageButton({ tab, bubbleId, text, task }: { tab: Tab; bubbleId:
 						data-audio={speaking ? "playing" : undefined}
 						aria-pressed={speaking}
 						aria-disabled={readingGlobally || undefined}
-						aria-label={speaking ? "Stop reading" : readingGlobally ? "Already reading aloud" : "Read aloud"}
+						aria-label={label}
 						onClick={() => {
 							if (!readingGlobally) readAloud.toggleBubble(tab, bubbleId, text);
 						}}
 					/>
 				}
 			>
-				{speaking ? <ReadAloudInlineBars loading={snap.speakingPhase === "loading"} stopOnHover /> : <MouthIcon />}
+				{speaking ? <ReadAloudInlineBars loading={snap.speakingPhase === "loading"} /> : <MouthIcon />}
 			</TooltipTrigger>
 			<TooltipContent side="bottom" sideOffset={messageTipOffset(button)}>
-				{speaking ? "Stop reading" : readingGlobally ? "Already reading aloud" : "Read aloud"}
+				{label}
 			</TooltipContent>
 		</HoverTooltip>
 	);
@@ -613,13 +608,11 @@ function SpeakMessageButton({ tab, bubbleId, text, task }: { tab: Tab; bubbleId:
 
 /** Continuous Read Aloud toggle in `ConvHead` (exclusive to one conversation across tabs & windows). */
 function ReadAloudHeaderButton({ tab }: { tab: Tab }) {
-	const snap = useSyncExternalStore(
-		(cb) => readAloud.subscribe(cb),
-		() => readAloud.snapshot(),
-	);
-	if (!supportsReadAloud(store.platform)) return null;
+	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
+	if (!supportsSpeech(store.platform)) return null;
 	const on = snap.continuousTab === tab;
 	const speaking = on && snap.speakingSource === "continuous";
+	const label = on ? "Stop read aloud" : "Read aloud";
 	return (
 		<HoverTooltip>
 			<TooltipTrigger
@@ -631,14 +624,14 @@ function ReadAloudHeaderButton({ tab }: { tab: Tab }) {
 						data-action="read-aloud"
 						data-state={speaking ? "speaking" : on ? "armed" : "off"}
 						aria-pressed={on}
-						aria-label={on ? "Stop read aloud" : "Read aloud"}
+						aria-label={label}
 						onClick={() => readAloud.toggleContinuous(tab)}
 					/>
 				}
 			>
-				{speaking ? <ReadAloudInlineBars loading={snap.speakingPhase === "loading"} stopOnHover /> : on ? <MouthIcon /> : <MouthOffIcon />}
+				{speaking ? <ReadAloudInlineBars loading={snap.speakingPhase === "loading"} /> : on ? <MouthIcon /> : <MouthOffIcon />}
 			</TooltipTrigger>
-			<TooltipContent>{on ? "Stop read aloud" : "Read aloud"}</TooltipContent>
+			<TooltipContent>{label}</TooltipContent>
 		</HoverTooltip>
 	);
 }
@@ -1153,18 +1146,16 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
 			const userActions =
-				task !== undefined ? (
+				task !== undefined || (tab.kind === "peer-chat" && item.text.trim()) ? (
 					<OwnerActions
 						at={item.at}
 						text={item.text}
-						last={last}
+						last={task !== undefined ? last : undefined}
 						tab={tab}
 						bubbleId={`u:${tab.id}:${item.id}`}
-						onRewind={() => void store.undo(tab, false, task)}
-						onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))}
+						onRewind={task !== undefined ? () => void store.undo(tab, false, task) : undefined}
+						onBranch={task !== undefined ? () => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task)) : undefined}
 					/>
-				) : tab.kind === "peer-chat" && item.text.trim() ? (
-					<OwnerActions at={item.at} text={item.text} tab={tab} bubbleId={`u:${tab.id}:${item.id}`} />
 				) : undefined;
 			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={userActions} />;
 		}

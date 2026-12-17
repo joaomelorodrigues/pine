@@ -32,7 +32,7 @@ import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar, usePendi
 import { Editor } from "./Editor.tsx";
 import { resultKeys } from "./lists.tsx";
 import { DISK, Model, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
-import { supportsReadAloud } from "./read-aloud.ts";
+import { supportsSpeech } from "./read-aloud.ts";
 import { SignInRun } from "./sign-in.ts";
 import { AcpPrograms, limitText, progressText, progressValue } from "./acp-programs.ts";
 
@@ -531,7 +531,7 @@ function General() {
 						</FieldContent>
 						<Switch id={`${field}-question-cards`} checked={s.prefs.questionCards !== false} onCheckedChange={(questionCards) => void setPref({ questionCards })} />
 					</Field>
-					{supportsReadAloud(s.platform) ? (
+					{supportsSpeech(s.platform) ? (
 						<Field orientation="responsive" data-find="voice-language">
 							<FieldContent>
 								<FieldLabel htmlFor={`${field}-voice-language`}>Speech language</FieldLabel>

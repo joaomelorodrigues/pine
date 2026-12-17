@@ -11,7 +11,7 @@ import { BANDS } from "../../../src/tui/levels.ts";
 
 const FLAT_BARS: readonly number[] = Object.freeze(Array.from({ length: BANDS }, () => 0));
 
-export interface DictationStripProps {
+interface DictationStripProps {
 	phase: "starting" | "listening";
 	note: string;
 	canUndo: boolean;
@@ -65,9 +65,9 @@ function fallbackEnvelope(tick: number): number[] {
 	return out;
 }
 
-export function DictationStrip({ dictation }: { dictation?: DictationStripProps | null }) {
+export function DictationStrip({ phase, note, canUndo, canRedo, onUndo, onRedo, onStop }: DictationStripProps) {
 	const dictBars = useSyncExternalStore(subscribeDictationBars, getDictationBars);
-	const animated = Boolean(dictation && dictation.phase === "listening");
+	const animated = phase === "listening";
 	const hasLiveBars = Boolean(dictBars);
 	const [tick, setTick] = useState(0);
 
@@ -77,17 +77,14 @@ export function DictationStrip({ dictation }: { dictation?: DictationStripProps 
 		return () => clearInterval(id);
 	}, [animated, hasLiveBars]);
 
-	if (!dictation) return null;
-
 	const bars = animated ? (dictBars ?? fallbackEnvelope(tick)) : FLAT_BARS;
-	const label = dictation.note || (dictation.phase === "starting" ? "Starting mic…" : "Dictating");
+	const label = note || (phase === "starting" ? "Starting mic…" : "Dictating");
 
 	return (
 		<InputGroupAddon
 			align="block-start"
 			data-slot="voice-strip"
-			data-mode="dictation"
-			data-phase={dictation.phase}
+			data-phase={phase}
 			className="justify-between gap-2.5 border-b border-border/80 bg-muted/35 px-2.5 py-1.5 text-foreground @max-sm/bar:px-2"
 		>
 			<div className="flex min-w-0 items-center gap-2">
@@ -96,14 +93,14 @@ export function DictationStrip({ dictation }: { dictation?: DictationStripProps 
 			</div>
 
 			<div className="flex shrink-0 items-center gap-1">
-				{dictation.canUndo || dictation.canRedo ? (
+				{canUndo || canRedo ? (
 					<>
 						<Button
 							size="xs"
 							variant="outline"
 							className="h-6 gap-1 px-2 text-xs"
-							disabled={!dictation.canUndo}
-							onClick={dictation.onUndo}
+							disabled={!canUndo}
+							onClick={onUndo}
 							aria-label="Undo last spoken phrase"
 							data-action="dictation-undo"
 						>
@@ -114,8 +111,8 @@ export function DictationStrip({ dictation }: { dictation?: DictationStripProps 
 							size="icon-xs"
 							variant="outline"
 							className="size-6"
-							disabled={!dictation.canRedo}
-							onClick={dictation.onRedo}
+							disabled={!canRedo}
+							onClick={onRedo}
 							aria-label="Redo spoken phrase"
 							data-action="dictation-redo"
 						>
@@ -127,7 +124,7 @@ export function DictationStrip({ dictation }: { dictation?: DictationStripProps 
 					size="icon-xs"
 					variant="ghost"
 					className="size-6 text-muted-foreground hover:text-foreground"
-					onClick={dictation.onStop}
+					onClick={onStop}
 					aria-label="Stop dictation"
 					data-action="dictation-stop"
 				>

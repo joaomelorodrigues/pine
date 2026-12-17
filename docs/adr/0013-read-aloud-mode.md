@@ -95,7 +95,7 @@ the lock screen or a headset:
 **Swappable on-device TTS contract for neural packs.**
 Every native host exposes the same output-only speech contract (`speak`, `speakStop`,
 `speechSession`, `speechClaim` / `onSpeechClaimed`, and `onSpeech` emitting
-`start | done | error | pulse | bars | remoteStop`):
+`start | done | pulse | bars | remoteStop`):
 - **Desktop**: `desktop/electron/speech.ts` (macOS `say`, Windows `System.Speech`, Linux
   `spd-say`/`espeak-ng`/`espeak`).
 - **Android**: `PineSpeech.kt` (`TextToSpeech` + `AudioTrack` + `PineSoundMeter.kt` 24-band bars).

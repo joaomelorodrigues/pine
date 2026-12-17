@@ -97,7 +97,6 @@ export type SpeechEvent =
 	| { type: "pulse"; id?: string }
 	| { type: "bars"; id?: string; bars: number[] }
 	| { type: "done"; id?: string; error?: string }
-	| { type: "error"; id?: string; error?: string }
 	| { type: "remoteStop" };
 export type { OutgoingShare, OutgoingShareDownload, OutgoingShareFile, ShareAnchor, ShareOutcome, ShareSupport } from "../electron/share.ts";
 export type { Update, UpdaterState } from "../electron/updates.ts";
@@ -266,7 +265,7 @@ export type UpdateCalls = "installUpdate" | "onUpdate";
 export type BrowserCalls = "browserShow" | "browserFocus" | "browserPicture" | "onBrowserPreempted";
 
 /** Multi-window lifecycle and coordination calls: only the desktop app's bridge provides these. */
-export type WindowCalls = "newWindow" | "closeWindow" | "computerFloat" | "onComputerFloat" | "windowLayout" | "onOpenHosts" | "onPrefs" | "tabDrag" | "tabDragEnd" | "tabDrop" | "onTabDrag" | "onTabGone";
+export type WindowCalls = "newWindow" | "closeWindow" | "computerFloat" | "onComputerFloat" | "windowLayout" | "onOpenHosts" | "onPrefs" | "tabDrag" | "tabDragEnd" | "tabDrop" | "onTabDrag" | "onTabGone" | "speechClaim" | "onSpeechClaimed";
 
 /** A file handed in by the OS share sheet (Android `ACTION_SEND` / iOS Share Extension). */
 export interface SharedFile {
@@ -420,6 +419,8 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	clearShare?: (shareId: string) => Promise<void>;
 	/** Publish recent conversations and agents as Direct Share targets in the OS share sheet (Android). */
 	setShareTargets?: (targets: ShareTarget[]) => Promise<void>;
+	/** Notify native mobile background playback session state (Android / iOS only). */
+	speechSession?: (opts: { active: boolean; title?: string; subtitle?: string }) => Promise<void>;
 	/** Native mobile push notifications (Android / iOS only). */
 	pushStatus?: () => Promise<PushStatus>;
 	pushEnable?: (enabled: boolean) => Promise<PushStatus>;

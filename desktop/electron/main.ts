@@ -113,7 +113,7 @@ interface Prefs {
 	worktreeNudges: boolean;
 	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */
 	sidebarLayout: "curved" | "tree" | "flush";
-	/** Optional BCP-47 speech language override for dictation & Voice Mode (unset = OS default / Android 14+ auto-switch). */
+	/** Optional BCP-47 speech language override for dictation & Read Aloud (unset = OS default / Android 14+ auto-switch). */
 	voiceLanguage?: string;
 	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > General and the sidebar view menu). */
 	hoverPreviews: boolean;
@@ -450,6 +450,11 @@ type Dictation = { window: ManagedWindow; listening?: Listening };
 let voice: Dictation | undefined;
 type SpeechSession = { window: ManagedWindow; speaker: DesktopSpeaker };
 let speech: SpeechSession | undefined;
+const stopSpeech = () => {
+	const prev = speech;
+	speech = undefined;
+	prev?.speaker.stop();
+};
 
 /** The owner's terminal of each conversation (terminal.ts): their own shell, which ends with the app. */
 // A block run with a Run button reports how it went to the page, which tells the conversation through the daemon.
@@ -1431,10 +1436,7 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 			voice.listening?.cancel();
 			voice = undefined;
 		}
-		if (speech?.window === w) {
-			speech.speaker.stop();
-			speech = undefined;
-		}
+		if (speech?.window === w) stopSpeech();
 		pruneStreams();
 		broadcastOpenHosts();
 		syncPushFocus();
@@ -2446,11 +2448,7 @@ function wire(): void {
 		else voice.listening.stop();
 	});
 	handle("pine:speak", (w, text: string, options?: SpeakOptions) => {
-		if (speech && speech.window !== w) {
-			const prev = speech;
-			speech = undefined;
-			prev.speaker.stop();
-		}
+		if (speech && speech.window !== w) stopSpeech();
 		if (!speech) {
 			const session: SpeechSession = {
 				window: w,
@@ -2467,11 +2465,7 @@ function wire(): void {
 		speech.speaker.stop();
 	});
 	handle("pine:speech-claim", (w) => {
-		if (speech) {
-			const prev = speech;
-			speech = undefined;
-			prev.speaker.stop();
-		}
+		stopSpeech();
 		for (const other of windows.values()) {
 			if (other !== w && !other.win.isDestroyed()) sendTo(other, "pine:speech-claimed");
 		}
@@ -2804,8 +2798,7 @@ else {
 		notifications.dismissAll();
 		voice?.listening?.cancel();
 		voice = undefined;
-		speech?.speaker.stop();
-		speech = undefined;
+		stopSpeech();
 		terminals.closeAll();
 		browsers.close();
 		announcer.stop();

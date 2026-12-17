@@ -85,13 +85,6 @@ export function downsampleBars(bars: readonly number[], count = 5): number[] {
 	if (!bars.length) return Array.from({ length: n }, () => 0);
 	const clamp = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round(v))) : 0);
 	const out = new Array<number>(n);
-	if (bars.length <= n) {
-		for (let i = 0; i < n; i++) {
-			const idx = Math.min(bars.length - 1, Math.floor((i * bars.length) / n));
-			out[i] = clamp(bars[idx]);
-		}
-		return out;
-	}
 	for (let i = 0; i < n; i++) {
 		const start = Math.floor((i * bars.length) / n);
 		const end = Math.max(start + 1, Math.floor(((i + 1) * bars.length) / n));

@@ -144,9 +144,6 @@ test("the page has no machine of its own and refuses what only the desktop app d
 	await assert.rejects(page.voiceStart());
 	await assert.rejects(page.speak("hi"));
 	await assert.rejects(page.restart());
-	await page.speechSession({ active: true });
-	await page.speechClaim();
-	page.onSpeechClaimed(() => {})();
 	assert.deepEqual(calls, []);
 });
 

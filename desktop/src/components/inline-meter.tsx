@@ -7,16 +7,14 @@ import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 
 const COUNT = 5;
-const FLAT: readonly number[] = Object.freeze([0, 0, 0, 0, 0]);
+export const ZERO_INLINE_BARS: readonly number[] = Object.freeze([0, 0, 0, 0, 0]);
 const CENTER_WEIGHTS: readonly number[] = [0.58, 0.88, 1, 0.88, 0.58];
 
-export interface InlineSoundBarsProps {
+interface InlineSoundBarsProps {
 	/** 5-bar levels (0..255 each) from live FFT, or null to run a gentle fallback animation. */
 	bars?: readonly number[] | null;
 	/** Optional real TTS word-pulse metadata (iOS fallback when live FFT bars are unavailable). */
 	pulse?: { at: number; seq: number; active: boolean };
-	/** Render flat dots with no animation. */
-	idle?: boolean;
 	/** Animate the 5 resting dots (`.....`) while speech is loading; wins over live histogram bars. */
 	loading?: boolean;
 	/** Swap bars (or loading dots) to a filled Stop square when the parent `.group/audio` button is hovered on hover-capable pointers. */
@@ -27,7 +25,7 @@ export interface InlineSoundBarsProps {
 function pulseLevels(at: number, seq: number, tick: number): readonly number[] {
 	const elapsed = Math.max(0, Date.now() - at);
 	const energy = elapsed < 850 ? Math.exp(-elapsed / 220) : 0;
-	if (energy < 0.04) return FLAT;
+	if (energy < 0.04) return ZERO_INLINE_BARS;
 	const seed = seq * 2.1 + tick * 0.25;
 	const out = new Array<number>(COUNT);
 	for (let i = 0; i < COUNT; i++) {
@@ -47,25 +45,20 @@ function fallbackLevels(tick: number): readonly number[] {
 	return out;
 }
 
-export function InlineSoundBars({ bars, pulse, idle = false, loading = false, stopOnHover = false, className }: InlineSoundBarsProps) {
-	const animated = !idle && !loading;
-	const hasLive = Boolean(bars && bars.length === COUNT);
+export function InlineSoundBars({ bars, pulse, loading = false, stopOnHover = false, className }: InlineSoundBarsProps) {
+	const liveBars = bars?.length === COUNT ? bars : null;
 	const [tick, setTick] = useState(0);
 
 	useEffect(() => {
-		if (!animated || hasLive) return;
+		if (loading || liveBars) return;
 		const ms = pulse?.active ? 60 : 110;
 		const id = setInterval(() => setTick((n) => (n + 1) % 10_000), ms);
 		return () => clearInterval(id);
-	}, [animated, hasLive, pulse?.active]);
+	}, [loading, liveBars, pulse?.active]);
 
-	const levels = !animated
-		? FLAT
-		: hasLive && bars
-			? bars
-			: pulse?.active
-				? pulseLevels(pulse.at, pulse.seq, tick)
-				: fallbackLevels(tick);
+	const levels = loading
+		? ZERO_INLINE_BARS
+		: liveBars ?? (pulse?.active ? pulseLevels(pulse.at, pulse.seq, tick) : fallbackLevels(tick));
 
 	return (
 		<>

@@ -105,7 +105,7 @@ class PinePlugin : Plugin() {
 	private lateinit var browser: NearbyBrowser
 	/** On-device dictation, started only when the owner taps the microphone in the composer. */
 	private lateinit var voice: PineVoice
-	/** On-device text-to-speech for Voice Mode. */
+	/** On-device text-to-speech for Read Aloud. */
 	private lateinit var speech: PineSpeech
 	/** Whether the page asks to look: looking stops while the app is in the back, and starts again on its return. */
 	private var looking = false

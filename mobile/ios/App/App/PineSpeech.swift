@@ -33,11 +33,10 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 	private let synthesizer = AVSpeechSynthesizer()
 	private var ids = [ObjectIdentifier: String]()
 	private var seq = 0
-	private var audioActive = false
 	private var audioSessionMode: AudioSessionMode?
 	private var lastPulseAt: CFAbsoluteTime = 0
 
-	private(set) var sessionActive = false
+	private var sessionActive = false
 	private var sessionTitle: String?
 	private var sessionSubtitle: String?
 	private var inBackground = false
@@ -45,12 +44,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 
 	private var keepAliveEngine: AVAudioEngine?
 	private var keepAlivePlayer: AVAudioPlayerNode?
-	private var keepAliveRunning = false
-
-	private var remoteCommandsInstalled = false
-	private var pauseTarget: Any?
-	private var stopTarget: Any?
-	private var toggleTarget: Any?
+	private var remoteTargets: [(MPRemoteCommand, Any)] = []
 	private var observers: [NSObjectProtocol] = []
 
 	init(emit: @escaping ([String: Any]) -> Void) {
@@ -71,21 +65,10 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 			activateAudioSession()
 			installRemoteCommands()
 			updateNowPlaying()
-			if inBackground {
-				startKeepAlive()
-				resetIdleTimer()
-			}
+			syncBackgroundKeepAlive()
 		} else {
-			sessionActive = false
-			sessionTitle = nil
-			sessionSubtitle = nil
-			cancelIdleTimer()
-			stopKeepAlive()
-			clearNowPlaying()
-			teardownRemoteCommands()
-			if ids.isEmpty {
-				deactivateAudioSession()
-			}
+			clearSession()
+			if ids.isEmpty { deactivateAudioSession() }
 		}
 	}
 
@@ -106,10 +89,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		activateAudioSession()
 		if sessionActive {
 			updateNowPlaying()
-			if inBackground {
-				startKeepAlive()
-				resetIdleTimer()
-			}
+			syncBackgroundKeepAlive()
 		}
 		synthesizer.speak(utterance)
 	}
@@ -118,17 +98,26 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		stop(deactivateIfIdle: true)
 	}
 
-	func stopFromLifecycle() {
-		guard !sessionActive else { return }
-		stop()
-	}
-
 	func shutdown() {
-		for obs in observers {
-			NotificationCenter.default.removeObserver(obs)
-		}
+		for obs in observers { NotificationCenter.default.removeObserver(obs) }
 		observers.removeAll()
 		endSessionAndStop(emitRemoteStop: false)
+	}
+
+	private func clearSession() {
+		sessionActive = false
+		sessionTitle = nil
+		sessionSubtitle = nil
+		cancelIdleTimer()
+		stopKeepAlive()
+		MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+		teardownRemoteCommands()
+	}
+
+	private func syncBackgroundKeepAlive() {
+		guard sessionActive, inBackground else { return }
+		startKeepAlive()
+		resetIdleTimer()
 	}
 
 	private func stop(deactivateIfIdle: Bool) {
@@ -146,17 +135,10 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 	}
 
 	private func endSessionAndStop(emitRemoteStop: Bool) {
-		let wasActive = sessionActive
-		let hadUtterances = !ids.isEmpty
-		sessionActive = false
-		sessionTitle = nil
-		sessionSubtitle = nil
-		cancelIdleTimer()
-		stopKeepAlive()
-		clearNowPlaying()
-		teardownRemoteCommands()
+		let wasActive = sessionActive || !ids.isEmpty
+		clearSession()
 		stop(deactivateIfIdle: true)
-		if emitRemoteStop && (wasActive || hadUtterances) {
+		if emitRemoteStop && wasActive {
 			emit(["type": "remoteStop"])
 		}
 	}
@@ -168,18 +150,14 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 			object: nil,
 			queue: .main
 		) { [weak self] _ in
-			MainActor.assumeIsolated {
-				self?.handleDidEnterBackground()
-			}
+			MainActor.assumeIsolated { self?.handleDidEnterBackground() }
 		})
 		observers.append(center.addObserver(
 			forName: UIApplication.willEnterForegroundNotification,
 			object: nil,
 			queue: .main
 		) { [weak self] _ in
-			MainActor.assumeIsolated {
-				self?.handleWillEnterForeground()
-			}
+			MainActor.assumeIsolated { self?.handleWillEnterForeground() }
 		})
 		observers.append(center.addObserver(
 			forName: AVAudioSession.interruptionNotification,
@@ -188,7 +166,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		) { [weak self] note in
 			let rawType = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
 			let rawOptions = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
-			Task { @MainActor [weak self] in
+			MainActor.assumeIsolated {
 				self?.handleAudioInterruption(rawType: rawType, rawOptions: rawOptions)
 			}
 		})
@@ -198,7 +176,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 			queue: .main
 		) { [weak self] note in
 			let source = note.object as? AVAudioEngine
-			Task { @MainActor [weak self] in
+			MainActor.assumeIsolated {
 				self?.handleEngineConfigChange(source: source)
 			}
 		})
@@ -209,8 +187,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		if sessionActive {
 			activateAudioSession()
 			updateNowPlaying()
-			startKeepAlive()
-			resetIdleTimer()
+			syncBackgroundKeepAlive()
 		} else {
 			stop()
 		}
@@ -230,14 +207,10 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		case .ended:
 			let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions ?? 0)
 			if options.contains(.shouldResume) && sessionActive {
-				audioActive = false
 				audioSessionMode = nil
 				activateAudioSession()
 				updateNowPlaying()
-				if inBackground {
-					startKeepAlive()
-					resetIdleTimer()
-				}
+				syncBackgroundKeepAlive()
 			}
 		@unknown default:
 			break
@@ -245,15 +218,10 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 	}
 
 	private func handleEngineConfigChange(source: AVAudioEngine?) {
-		guard keepAliveRunning, sessionActive, inBackground else { return }
+		guard keepAliveEngine != nil, sessionActive, inBackground else { return }
 		if let source, source !== keepAliveEngine { return }
 		stopKeepAlive()
 		startKeepAlive()
-	}
-
-	private func handleRemoteStop() {
-		guard sessionActive || !ids.isEmpty else { return }
-		endSessionAndStop(emitRemoteStop: true)
 	}
 
 	private func resetIdleTimer() {
@@ -283,7 +251,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 	}
 
 	private func startKeepAlive() {
-		guard sessionActive, inBackground, !keepAliveRunning else { return }
+		guard sessionActive, inBackground, keepAliveEngine == nil else { return }
 		activateAudioSession()
 		guard let format = AVAudioFormat(standardFormatWithSampleRate: Self.keepAliveSampleRate, channels: 1),
 			let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: Self.keepAliveFrameCount)
@@ -305,20 +273,18 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 			player.play()
 			keepAliveEngine = engine
 			keepAlivePlayer = player
-			keepAliveRunning = true
 		} catch {
 			engine.stop()
 		}
 	}
 
 	private func stopKeepAlive() {
-		guard keepAliveRunning || keepAliveEngine != nil || keepAlivePlayer != nil else { return }
+		guard keepAliveEngine != nil || keepAlivePlayer != nil else { return }
 		keepAlivePlayer?.stop()
 		keepAliveEngine?.stop()
 		keepAliveEngine?.reset()
 		keepAlivePlayer = nil
 		keepAliveEngine = nil
-		keepAliveRunning = false
 	}
 
 	private func updateNowPlaying() {
@@ -335,41 +301,28 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		MPNowPlayingInfoCenter.default().nowPlayingInfo = info
 	}
 
-	private func clearNowPlaying() {
-		MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-	}
-
 	private func installRemoteCommands() {
-		guard !remoteCommandsInstalled else { return }
+		guard remoteTargets.isEmpty else { return }
 		let center = MPRemoteCommandCenter.shared()
 		let handler: (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus = { [weak self] _ in
 			Task { @MainActor [weak self] in
-				self?.handleRemoteStop()
+				self?.endSessionAndStop(emitRemoteStop: true)
 			}
 			return .success
 		}
-		center.pauseCommand.isEnabled = true
-		pauseTarget = center.pauseCommand.addTarget(handler: handler)
-		center.stopCommand.isEnabled = true
-		stopTarget = center.stopCommand.addTarget(handler: handler)
-		center.togglePlayPauseCommand.isEnabled = true
-		toggleTarget = center.togglePlayPauseCommand.addTarget(handler: handler)
-		remoteCommandsInstalled = true
+		for command in [center.pauseCommand, center.stopCommand, center.togglePlayPauseCommand] {
+			command.isEnabled = true
+			remoteTargets.append((command, command.addTarget(handler: handler)))
+		}
 	}
 
 	private func teardownRemoteCommands() {
-		guard remoteCommandsInstalled else { return }
-		let center = MPRemoteCommandCenter.shared()
-		if let pauseTarget { center.pauseCommand.removeTarget(pauseTarget) }
-		if let stopTarget { center.stopCommand.removeTarget(stopTarget) }
-		if let toggleTarget { center.togglePlayPauseCommand.removeTarget(toggleTarget) }
-		center.pauseCommand.isEnabled = false
-		center.stopCommand.isEnabled = false
-		center.togglePlayPauseCommand.isEnabled = false
-		pauseTarget = nil
-		stopTarget = nil
-		toggleTarget = nil
-		remoteCommandsInstalled = false
+		guard !remoteTargets.isEmpty else { return }
+		for (command, target) in remoteTargets {
+			command.removeTarget(target)
+			command.isEnabled = false
+		}
+		remoteTargets.removeAll()
 	}
 
 	private static func resolveVoice(language: String?, text: String) -> AVSpeechSynthesisVoice? {
@@ -394,13 +347,12 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 
 	private func activateAudioSession() {
 		let desired: AudioSessionMode = sessionActive ? .session : .oneShot
-		if audioActive && audioSessionMode == desired { return }
+		if audioSessionMode == desired { return }
 		let session = AVAudioSession.sharedInstance()
 		let options: AVAudioSession.CategoryOptions = desired == .session ? [] : [.duckOthers]
 		do {
 			try session.setCategory(.playback, mode: .spokenAudio, options: options)
 			try session.setActive(true)
-			audioActive = true
 			audioSessionMode = desired
 		} catch {
 			// Best effort: AVSpeechSynthesizer still speaks if another session category is already active.
@@ -408,10 +360,16 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 	}
 
 	private func deactivateAudioSession() {
-		guard audioActive else { return }
-		audioActive = false
+		guard audioSessionMode != nil else { return }
 		audioSessionMode = nil
 		try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+	}
+
+	private func finishUtterance(_ key: ObjectIdentifier, resetIdle: Bool) {
+		guard let id = ids.removeValue(forKey: key) else { return }
+		if ids.isEmpty && !sessionActive { deactivateAudioSession() }
+		if resetIdle && sessionActive && inBackground { resetIdleTimer() }
+		emit(["type": "done", "id": id])
 	}
 
 	nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
@@ -419,9 +377,7 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 		Task { @MainActor [weak self] in
 			guard let self, let id = self.ids[key] else { return }
 			self.lastPulseAt = 0
-			if self.sessionActive && self.inBackground {
-				self.resetIdleTimer()
-			}
+			if self.sessionActive && self.inBackground { self.resetIdleTimer() }
 			self.emit(["type": "start", "id": id])
 		}
 	}
@@ -439,20 +395,11 @@ final class PineSpeech: NSObject, AVSpeechSynthesizerDelegate {
 
 	nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
 		let key = ObjectIdentifier(utterance)
-		Task { @MainActor [weak self] in
-			guard let self, let id = self.ids.removeValue(forKey: key) else { return }
-			if self.ids.isEmpty && !self.sessionActive { self.deactivateAudioSession() }
-			if self.sessionActive && self.inBackground { self.resetIdleTimer() }
-			self.emit(["type": "done", "id": id])
-		}
+		Task { @MainActor [weak self] in self?.finishUtterance(key, resetIdle: true) }
 	}
 
 	nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
 		let key = ObjectIdentifier(utterance)
-		Task { @MainActor [weak self] in
-			guard let self, let id = self.ids.removeValue(forKey: key) else { return }
-			if self.ids.isEmpty && !self.sessionActive { self.deactivateAudioSession() }
-			self.emit(["type": "done", "id": id])
-		}
+		Task { @MainActor [weak self] in self?.finishUtterance(key, resetIdle: false) }
 	}
 }
