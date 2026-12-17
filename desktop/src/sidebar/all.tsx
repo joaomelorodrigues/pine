@@ -7,7 +7,6 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton } from "@/components/ui/sidebar";
-import { Kbd } from "@/components/ui/kbd";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { SectionColorPicker } from "@/components/section-color-picker";
@@ -19,7 +18,7 @@ import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { sectionTintStyle, zoneSectionKey } from "../section-colors.ts";
 import { shortcut } from "../text.ts";
-import { oneAgent } from "./add-menu.tsx";
+import { oneAgent, StartWith } from "./add-menu.tsx";
 import { AgentSection } from "./agents.tsx";
 import { useAnyZoneDragActive, useArchiveDragActive, useArchiveDrop, useDragScroll, useMainListDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDrop, useZoneReorderStack, type ZoneReorderItem } from "./drag.ts";
 import { SIDEBAR_LAYOUTS } from "./header.tsx";
@@ -27,16 +26,24 @@ import { ProjectLine } from "./projects.tsx";
 import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, REVEAL_ACTION, ROW_ACTION, ROW_SLOT, rowsPick, UNDER_ACTIONS, WideSlot, ZoneAppearance, ZoneId, ZoneLayout } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
-/** Like the empty state, start a draft whose agent can still be changed before sending. */
+/**
+ * What the Agents lens starts from its toolbar: a new conversation draft. With one agent shown it is with that agent;
+ * with several (or All agents) the button opens a menu of them first (`StartWith`), so no conversation starts with an
+ * agent unseen.
+ */
 export function AllNew() {
-	const agent = oneAgent()?.id;
+	const s = store;
 	return (
-		<HoverTooltip>
-			<TooltipTrigger render={<SidebarMenuButton data-lens-action="conversation" disabled={store.loadingWorkspace} className="w-8 flex-none" aria-label="New conversation" onClick={() => void store.newConversation(agent)} />}>
-				<PlusIcon />
-			</TooltipTrigger>
-			<TooltipContent side="bottom">{agent ? `New conversation with ${agent}` : "New conversation"}<Kbd>{shortcut("⌘T")}</Kbd></TooltipContent>
-		</HoverTooltip>
+		<StartWith
+			includePeers
+			render={<SidebarMenuButton data-lens-action="conversation" disabled={s.loadingWorkspace} className="w-8 flex-none" aria-label="New conversation" />}
+			label="New conversation with"
+			tooltip={(agent) => (agent ? `New conversation with ${agent}` : "New conversation: pick the agent")}
+			kbd={shortcut("⌘T")}
+			onPick={(agent) => void s.openDraft({ agent })}
+		>
+			<PlusIcon />
+		</StartWith>
 	);
 }
 
@@ -78,7 +85,7 @@ export function AllBody() {
 							</>
 						) : (
 							<>
-								<Button size="sm" data-empty-action="new-conversation" onClick={() => void s.newConversation(oneAgent()?.id)}><MessageSquarePlusIcon data-icon="inline-start" />New conversation</Button>
+								<Button size="sm" data-empty-action="new-conversation" onClick={() => void s.newConversation(oneAgent(true)?.id)}><MessageSquarePlusIcon data-icon="inline-start" />New conversation</Button>
 								{openable && !s.isPeerTarget(openable.id) ? <Button variant="outline" size="sm" data-empty-action="open-agent" onClick={() => void s.openTab(openable.id, "main")}>Open {openable.id}</Button> : null}
 								{scoped && !sole ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
 							</>
