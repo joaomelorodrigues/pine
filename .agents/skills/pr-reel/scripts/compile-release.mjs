@@ -430,6 +430,7 @@ export async function compileReleaseVideo({
 	seed = null,
 	secondary = null,
 	neutral = null,
+	neutralVariant = null,
 	tertiary = null,
 	look = null,
 	history = null,
@@ -437,6 +438,7 @@ export async function compileReleaseVideo({
 	fromMedia = null,
 	scheme = null,
 	contrast = 0.25,
+	colorMatch = false,
 	brandMode = "harmonized",
 	brandDir = process.env.PINE_BRAND_DIR || null,
 	keepCardsDir = null,
@@ -483,15 +485,17 @@ export async function compileReleaseVideo({
 		seed,
 		secondary,
 		neutral,
+		neutralVariant,
 		tertiary,
 		palette,
 		look,
 		release: tag || null,
 		historyPaths: resolvedHistoryPaths,
-		mediaPath: fromMedia,
-		fallbackMediaPath: normalizedClips[0]?.path || null,
+		mediaPaths: Array.isArray(fromMedia) ? fromMedia : fromMedia ? [fromMedia] : [],
+		fallbackMediaPaths: normalizedClips.map((c) => c.path),
 		scheme,
 		contrast,
+		colorMatch,
 		brandMode,
 	});
 	const activeTokens = derivedPalette.tokens[resolvedTheme];
@@ -702,6 +706,7 @@ function collectPositional(args) {
 		"--seed",
 		"--secondary",
 		"--neutral",
+		"--neutral-variant",
 		"--tertiary",
 		"--look",
 		"--history",
@@ -746,16 +751,18 @@ Options:
   --card-sec <sec>       Per-feature intertitle duration (default: 1.7; 0 to skip)
   --outro-sec <sec>      Outro card duration (default: 2.4; 0 to skip)
   --no-titles            Skip all title cards (transitions between clips only)
-  --palette <name>       auto (default: infer from history/look/clip), pmndre (canonical), or studio palette slug
+  --palette <name>       auto (default: infer from history/look/clips), pmndre (canonical), pmndre-mtb, or studio palette slug
   --seed <hex>           Explicit primary seed hex (#rrggbb) for material-theme-builder
   --secondary <hex>      Optional secondary seed hex
   --neutral <hex>        Optional neutral surface seed hex
+  --neutral-variant <h>  Optional neutralVariant hex (muted text & hairlines, per pmndre/pine 4a63623)
   --tertiary <hex>       Optional tertiary seed hex
   --look <slug>          Studio look name to infer seed (e.g. sage-plaster-atelier, nocturne-desk)
   --history <path>       History JSON (reel-performance.json / pr-reels-state.json); repeatable
-  --from-media <path>    Image or MP4 to sample peripheral studio border seed
+  --from-media <path>    Image or MP4 to sample via MCU QuantizerCelebi + Score; repeatable
   --scheme <name>        M3 scheme: tonalSpot | content | neutral | fidelity | monochrome | vibrant | expressive
-  --contrast <num>       M3 contrast in [-1, 1] (default: 0.25)
+  --contrast <num>       M3 contrast in [-1, 1] (default: 0.25; 0 for desktop-app parity)
+  --color-match          Enable M3 content colorMatch (default off, per pmndre/pine 4a63623)
   --brand-mode <mode>    harmonized (default: release accent) | locked (pmndre mint)
   --brand-dir <dir>      Optional local pmndre/brand checkout to override fonts/baseline tokens
   --keep-cards <dir>     Save rendered card PNGs (+ declined tokens.css) to <dir> for QA inspection`;
@@ -782,6 +789,13 @@ async function runCli() {
 	const cliHistory = argValues(args, "--history");
 	const historyPaths =
 		cliHistory.length > 0 ? cliHistory : Array.isArray(manifest.historyPaths) ? manifest.historyPaths : [];
+	const cliFromMedia = argValues(args, "--from-media");
+	const fromMedia =
+		cliFromMedia.length > 0
+			? cliFromMedia
+			: Array.isArray(manifest.fromMedia)
+				? manifest.fromMedia
+				: manifest.fromMedia ?? null;
 
 	const transitionSecArg = argValue(args, "--transition-sec") ?? argValue(args, "--fade");
 
@@ -805,12 +819,14 @@ async function runCli() {
 		seed: argValue(args, "--seed") ?? manifest.seed ?? null,
 		secondary: argValue(args, "--secondary") ?? manifest.secondary ?? null,
 		neutral: argValue(args, "--neutral") ?? manifest.neutral ?? null,
+		neutralVariant: argValue(args, "--neutral-variant") ?? manifest.neutralVariant ?? null,
 		tertiary: argValue(args, "--tertiary") ?? manifest.tertiary ?? null,
 		look: argValue(args, "--look") ?? manifest.look ?? null,
 		historyPaths,
-		fromMedia: argValue(args, "--from-media") ?? manifest.fromMedia ?? null,
+		fromMedia,
 		scheme: argValue(args, "--scheme") ?? manifest.scheme ?? null,
 		contrast: numOr("--contrast", manifest.contrast ?? 0.25),
+		colorMatch: args.includes("--color-match") || Boolean(manifest.colorMatch),
 		brandMode: argValue(args, "--brand-mode") ?? manifest.brandMode ?? "harmonized",
 		brandDir: argValue(args, "--brand-dir") ?? manifest.brandDir ?? process.env.PINE_BRAND_DIR ?? null,
 		keepCardsDir: argValue(args, "--keep-cards") ?? null,

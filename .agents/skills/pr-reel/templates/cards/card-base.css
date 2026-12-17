@@ -87,15 +87,17 @@ body.card-outro { background: var(--sunk); }
 .crop {
   grid-column: 1 / -1;
   position: relative;
-  height: calc(var(--s) * 0.24);
-  overflow: clip;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  overflow: visible;
 }
 .crop svg {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  width: 100%;
+  width: auto;
+  max-width: 100%;
   height: auto;
+  max-height: 40vh;
+  aspect-ratio: 3280 / 800;
   display: block;
   color: var(--text);
 }
@@ -251,7 +253,6 @@ body.card-outro { background: var(--sunk); }
   }
   .guides > i:nth-child(n + 9) { display: none; }
 
-  .crop { height: calc(var(--s) * 0.19); }
   .intro-lead { align-content: end; row-gap: calc(var(--s) * 0.04); }
   .intro-tag-col { grid-column: 1 / -1; }
   .intro-meta-col {
@@ -292,7 +293,6 @@ body.card-outro { background: var(--sunk); }
   }
   .guides > i:nth-child(n + 7) { display: none; }
 
-  .crop { height: calc(var(--s) * 0.2); }
   .intro-lead { align-content: end; row-gap: calc(var(--s) * 0.04); }
   .intro-tag-col { grid-column: 1 / -1; }
   .intro-meta-col {

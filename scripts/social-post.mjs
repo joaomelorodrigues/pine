@@ -335,6 +335,7 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 				seed: compileOpts.seed || null,
 				secondary: compileOpts.secondary || null,
 				neutral: compileOpts.neutral || null,
+				neutralVariant: compileOpts.neutralVariant || null,
 				tertiary: compileOpts.tertiary || null,
 				look: compileOpts.look || null,
 				historyPaths: compileOpts.history
@@ -343,6 +344,7 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 				fromMedia: compileOpts.fromMedia || null,
 				scheme: compileOpts.scheme || null,
 				contrast: compileOpts.contrast ?? 0.25,
+				colorMatch: Boolean(compileOpts.colorMatch),
 				brandMode: compileOpts.brandMode || "harmonized",
 				titles: true,
 				brandDir: compileOpts.brandDir || process.env.PINE_BRAND_DIR || null,
@@ -1310,10 +1312,12 @@ async function main() {
 	const compileSeedFlag = argValue(args, "--compile-seed");
 	const compileSecondaryFlag = argValue(args, "--compile-secondary");
 	const compileNeutralFlag = argValue(args, "--compile-neutral");
+	const compileNeutralVariantFlag = argValue(args, "--compile-neutral-variant");
 	const compileTertiaryFlag = argValue(args, "--compile-tertiary");
 	const compileLookFlag = argValue(args, "--compile-look");
 	const compileSchemeFlag = argValue(args, "--compile-scheme");
 	const compileContrastFlag = argValue(args, "--compile-contrast");
+	const compileColorMatchFlag = args.includes("--compile-color-match");
 	const compileBrandModeFlag = argValue(args, "--compile-brand-mode");
 	const compileTransitionFlag = argValue(args, "--compile-transition");
 	const compileTransitionSecFlag = argValue(args, "--compile-transition-sec");
@@ -1338,10 +1342,12 @@ async function main() {
 					seed: compileSeedFlag || plan.compile?.seed || null,
 					secondary: compileSecondaryFlag || plan.compile?.secondary || null,
 					neutral: compileNeutralFlag || plan.compile?.neutral || null,
+					neutralVariant: compileNeutralVariantFlag || plan.compile?.neutralVariant || null,
 					tertiary: compileTertiaryFlag || plan.compile?.tertiary || null,
 					look: compileLookFlag || plan.compile?.look || null,
 					scheme: compileSchemeFlag || plan.compile?.scheme || null,
 					contrast: compileContrastFlag != null ? Number(compileContrastFlag) : (plan.compile?.contrast ?? 0.25),
+					colorMatch: compileColorMatchFlag || Boolean(plan.compile?.colorMatch),
 					brandMode: compileBrandModeFlag || plan.compile?.brandMode || "harmonized",
 					transition: compileTransitionFlag || plan.compile?.transition || "fade",
 					transitionSec:

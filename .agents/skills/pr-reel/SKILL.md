@@ -123,14 +123,14 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
 
 **Default boundary:** individual PR reels stay **title-free** (product UI from frame 0 for immediate visual hooks on GitHub PRs, `preview.gif`, Pine *What's new*, X thread replies, and clean composability without double cards). Add brand title cards at **release compilation** time via `.agents/skills/pr-reel/scripts/compile-release.mjs` (or pass `--compile-titles` to `scripts/social-post.mjs` / set `"compile": { "titles": true, ... }` in the social plan JSON):
 
-- **Pine brand system (`pmndre/brand`)**: subtractive avant-garde minimalism — zero headers/footers/decorative icons, zero color gradients, strict square-pixel `240/40` Pine wordmark + negative space, 1px Swiss guides & razor hairline rules, `Archivo` variable + `JetBrains Mono` typography, and **Dark & Light** modes (`--theme dark|light`).
-- **Declined release palette via `abernier/material-theme-builder` (`derive-palette.mjs`)**: because every Pine release rotates its architectural studio `palette` & `look`, title cards automatically decline the `pmndre` Dark & Light tokens from the release's dominant studio seed (via `material-theme-builder`, 1-step M3 `surfaceContainer` shift, `contrast: 0.25` for WCAG AA/AAA compliance across Dark & Light, `tonalSpot` for chromatic studios and `neutral` for `cool-concrete`). Inference cascade (`--palette auto`):
-  1. Explicit `--seed` (`--secondary` / `--neutral` / `--tertiary`)
-  2. Explicit `--palette <slug>` (one of the 8 canonical palettes in `check-variety.mjs`, or `pmndre` for static baseline)
+- **Pine brand system (`pmndre/brand`)**: subtractive avant-garde minimalism — zero headers/footers/decorative icons, zero color gradients, 100% intact square-pixel `240/40` Pine wordmark (`3280×800`, zero vertical clipping on static cards) + negative space, 1px Swiss guides & razor hairline rules, `Archivo` variable + `JetBrains Mono` typography, and **Dark & Light** modes (`--theme dark|light`).
+- **Declined release palette via `abernier/material-theme-builder` & Google MCU (`derive-palette.mjs`)**: aligned with `pmndre/pine`'s historical MTB setup (`4a63623` / `5d55393~1`: `scheme: "tonalSpot"`, `colorMatch: false` so `tonalSpot` keeps neutral chroma instead of dividing by 8 under `content`, explicit `neutral` + `neutralVariant`, `blend: false` semantic `customColors` `warn`/`info`/`plan`, `contrast: 0.25` for WCAG AA/AAA across Dark & Light, `--bg = surface-container-low` Dark, `--line = surface-container-high` Dark / `surface-container-highest` Light). Because every release rotates its studio `palette` & `look`, title cards automatically infer the release's `seed` / `neutral` / `neutralVariant` via a deterministic cascade (`--palette auto`):
+  1. Explicit `--seed` (`--secondary` / `--neutral` / `--neutral-variant` / `--tertiary`)
+  2. Explicit `--palette <slug>` (one of the 8 canonical studio palettes, `pmndre` static baseline, or `pmndre-mtb` historical MTB config)
   3. Explicit `--look <slug>`
-  4. Release history (`--history reel-performance.json` matching `--tag`)
-  5. Explicit `--from-media <path>` (peripheral 12% studio-border sampling, ignoring dark inner UI)
-  6. First input clip's peripheral studio border (auto fallback)
+  4. Explicit repeatable `--from-media <path>` — SOTA Google Material Color Utilities (`QuantizerCelebi` + two-pass `Score.score` + `Hct` + `Blend.harmonize`) pooled equally across all images/clips over the outer 12% peripheral studio border with tone gating (`Y ∈ [110, 235]`) and `C < 5` pale-plaster guard against MCU's `#4285f4` fallback
+  5. Release history (`--history reel-performance.json` matching `--tag`)
+  6. All input release clips' peripheral studio borders (pooled MCU auto fallback)
   7. Static `pmndre` baseline
 - **Brand-aligned transitions (`--transition`)**: curated flat/architectural transitions aligned with `pmndre/brand` (zero glows, blurs, or cheesy bounces):
   - `fade` (`0.42s`, **default**): quiet optical cross-fade
@@ -147,12 +147,14 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
 | --- | --- | --- | --- |
 | `--theme` | `--compile-theme` | `dark` | `dark` \| `light` |
 | `--format` | `--compile-format` | `auto` | `auto`, preset (`16:9`, `9:16`, `1:1`, `4:5`, ...), or `WxH` |
-| `--palette` | `--compile-palette` | `auto` | `auto`, `pmndre` (static baseline), or canonical studio slug |
-| `--seed` | `--compile-seed` | inferred | `#rrggbb` dominant studio seed (optional `--secondary`, `--neutral`, `--tertiary`) |
+| `--palette` | `--compile-palette` | `auto` | `auto`, `pmndre` (baseline), `pmndre-mtb`, or canonical studio slug |
+| `--seed` | `--compile-seed` | inferred | `#rrggbb` dominant studio seed (optional `--secondary`, `--neutral`, `--neutral-variant`, `--tertiary`) |
 | `--look` | `--compile-look` | inferred | Studio look slug (e.g. `terracotta-atelier`, `nocturne-desk`) |
 | `--history` | `--compile-history` | — | Path to `reel-performance.json` (used with `--tag` for `auto`) |
+| `--from-media` | `plan.compile.fromMedia` | all clips fallback | Repeatable image/MP4 path(s) for pooled MCU `QuantizerCelebi` + `Score` extraction |
 | `--scheme` | `--compile-scheme` | `tonalSpot` | `tonalSpot` (`neutral` for `cool-concrete`), `fidelity`, `content`, `expressive`, `vibrant`, `monochrome` |
-| `--contrast` | `--compile-contrast` | `0.25` | `-1.0`..`1.0` (`0.25` guarantees WCAG AA+ across Dark & Light) |
+| `--contrast` | `--compile-contrast` | `0.25` | `-1.0`..`1.0` (`0.25` guarantees WCAG AA+ on video cards; `0` for desktop-app parity) |
+| `--color-match` | `--compile-color-match` | `false` | Off by default per `4a63623` (enabling switches to M3 `content`, dividing neutral chroma by 8) |
 | `--brand-mode` | `--compile-brand-mode` | `harmonized` | `harmonized` (release-tinted accent) \| `locked` (`#5de4c7` / `#00765e`) |
 | `--transition` | `--compile-transition` | `fade` | `fade` \| `dip` \| `pixel` \| `wipe` \| `cover` \| `cut` |
 | `--transition-sec` | `--compile-transition-sec` | preset (`0.42` / `0.36` / `0`) | Transition duration in seconds (`--fade` kept as alias) |
