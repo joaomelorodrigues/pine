@@ -190,6 +190,7 @@ try {
 			`uses-permission: name='${own}'`,
 			"uses-permission: name='android.permission.ACCESS_NETWORK_STATE'",
 			"uses-permission: name='android.permission.INTERNET'",
+			"uses-permission: name='android.permission.MODIFY_AUDIO_SETTINGS'",
 			"uses-permission: name='android.permission.POST_NOTIFICATIONS'",
 			"uses-permission: name='android.permission.POST_PROMOTED_NOTIFICATIONS'",
 			"uses-permission: name='android.permission.RECORD_AUDIO'",
@@ -197,7 +198,7 @@ try {
 			"uses-permission: name='com.google.android.c2dm.permission.RECEIVE'",
 		].sort();
 		const ok = JSON.stringify(asked) === JSON.stringify(wanted);
-		console.log(`  ${ok ? "ok" : "NOT OK"}  permissions: the APK asks only for the expected network, push, and microphone permissions${ok ? "" : ` (asked: ${asked.join(" | ")})`}`);
+		console.log(`  ${ok ? "ok" : "NOT OK"}  permissions: the APK asks only for the expected network, push, microphone, and audio routing permissions${ok ? "" : ` (asked: ${asked.join(" | ")})`}`);
 		if (!ok) throw new Error("the APK asks for unexpected permissions: find what brought them in (app/build/intermediates/merged_manifests)");
 	}
 
