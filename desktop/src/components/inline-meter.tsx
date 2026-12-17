@@ -1,9 +1,9 @@
 // Compact 5-bar centered live audio meter for icon buttons (Read Aloud header, bubble speaker,
-// and active Mic button). Matches Pine's `<SoundBars />` visual grammar (`src/components/sound.tsx`)
-// and optionally swaps to a Stop square on desktop pointer hover only (`@media(hover:hover)`).
+// and active Mic button). Matches Pine's `<SoundBars />` visual grammar (`src/components/sound.tsx`),
+// animates its 5 resting dots (`.....`) as a loading wave while audio is preparing, and optionally
+// swaps to a Stop square on desktop pointer hover only (`@media(hover:hover)`).
 import { SquareIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 const COUNT = 5;
@@ -15,11 +15,11 @@ export interface InlineSoundBarsProps {
 	bars?: readonly number[] | null;
 	/** Optional real TTS word-pulse metadata (iOS fallback when live FFT bars are unavailable). */
 	pulse?: { at: number; seq: number; active: boolean };
-	/** Render flat bars with no animation. */
+	/** Render flat dots with no animation. */
 	idle?: boolean;
-	/** Show a compact spinner while the speech engine is preparing the first audio frame. */
+	/** Animate the 5 resting dots (`.....`) while speech is loading; wins over live histogram bars. */
 	loading?: boolean;
-	/** Swap bars (or spinner) to a filled Stop square when the parent `.group/audio` button is hovered on hover-capable pointers. */
+	/** Swap bars (or loading dots) to a filled Stop square when the parent `.group/audio` button is hovered on hover-capable pointers. */
 	stopOnHover?: boolean;
 	className?: string;
 }
@@ -69,35 +69,29 @@ export function InlineSoundBars({ bars, pulse, idle = false, loading = false, st
 
 	return (
 		<>
-			{loading ? (
-				<Spinner
-					aria-hidden
-					className={cn(
-						"size-3",
-						stopOnHover && "[@media(hover:hover)]:group-hover/audio:hidden",
-						className,
-					)}
-				/>
-			) : (
-				<span
-					data-slot="inline-sound-bars"
-					aria-hidden
-					className={cn(
-						"inline-flex h-3.5 items-center justify-center gap-[1.5px]",
-						stopOnHover && "[@media(hover:hover)]:group-hover/audio:hidden",
-						className,
-					)}
-				>
-					{levels.map((level, i) => (
-						<span
-							key={i}
-							data-level={level}
-							className="min-h-[2px] w-[2px] rounded-full bg-current transition-[height] duration-100 ease-linear"
-							style={{ height: `${((1 + (level / 255) * 7) / 8) * 100}%` }}
-						/>
-					))}
-				</span>
-			)}
+			<span
+				data-slot="inline-sound-bars"
+				data-loading={loading ? "true" : undefined}
+				aria-hidden
+				className={cn(
+					"inline-flex h-3.5 items-center justify-center gap-[1.5px]",
+					stopOnHover && "[@media(hover:hover)]:group-hover/audio:hidden",
+					className,
+				)}
+			>
+				{levels.map((level, i) => (
+					<span
+						key={i}
+						data-level={loading ? 0 : level}
+						className="min-h-[2px] w-[2px] rounded-full bg-current transition-[height] duration-100 ease-linear"
+						style={
+							loading
+								? { height: "2px", animationDelay: `${i * 100}ms` }
+								: { height: `${((1 + (level / 255) * 7) / 8) * 100}%` }
+						}
+					/>
+				))}
+			</span>
 			{stopOnHover ? (
 				<SquareIcon
 					aria-hidden

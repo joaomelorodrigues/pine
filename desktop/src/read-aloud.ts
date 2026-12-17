@@ -95,6 +95,8 @@ class ReadAloudController {
 	private speakingPhase: ReadAloudSpeakingPhase = "none";
 	private speakingBubbleId?: string;
 	private playingId?: string;
+	/** Replacement utterance currently synthesizing while an older utterance finishes playing; loading UI wins until it starts. */
+	private pendingHandoffId?: string;
 	private flushNextContinuous = false;
 	private listeners = new Set<() => void>();
 	private meterListeners = new Set<() => void>();
@@ -281,6 +283,7 @@ class ReadAloudController {
 		this.uttSource.clear();
 		this.continuousTarget = undefined;
 		this.playingId = undefined;
+		this.pendingHandoffId = undefined;
 		this.flushNextContinuous = false;
 		this.chunker.reset();
 		this.activeTask = undefined;
@@ -453,18 +456,27 @@ class ReadAloudController {
 			this.spokenIds.add(id);
 			this.uttSource.set(id, "continuous");
 			if (target) this.uttTargets.set(id, target);
-			// Keep an actively playing one-shot bubble visible on its button until the native handoff to the continuous utterance starts.
-			const holdingPlayingBubble =
-				this.speakingSource === "bubble" && this.playingId !== undefined && this.spokenIds.has(this.playingId);
-			if (this.speakingSource !== "continuous" && !holdingPlayingBubble) {
+			// When replacing an actively playing utterance (continuous or bubble), loading UI immediately
+			// wins over the outgoing audio's histogram until the new utterance actually starts playing.
+			const replacingActive = flush && this.playingId !== undefined && this.spokenIds.has(this.playingId);
+			if (replacingActive) this.pendingHandoffId = id;
+			let changed = false;
+			if (this.speakingSource !== "continuous") {
 				this.speakingSource = "continuous";
-				this.speakingPhase = "loading";
 				this.speakingBubbleId = undefined;
 				this.continuousTarget = target;
 				this.resetMeter();
 				this.syncSession();
-				this.emit();
+				changed = true;
+			} else if (replacingActive && (target?.task !== this.continuousTarget?.task || target?.text !== this.continuousTarget?.text)) {
+				this.continuousTarget = target;
+				changed = true;
 			}
+			if (this.speakingPhase !== "loading" && (replacingActive || !this.playingId)) {
+				this.speakingPhase = "loading";
+				changed = true;
+			}
+			if (changed) this.emit();
 			void bridge
 				.speak(sentence, { id, ...(lang ? { language: lang } : {}), ...(flush ? { flush: true } : {}) })
 				.catch((e) => this.handleSpeakError(gen, id, e));
@@ -476,6 +488,13 @@ class ReadAloudController {
 		this.spokenIds.delete(id);
 		this.uttTargets.delete(id);
 		this.uttSource.delete(id);
+		if (this.pendingHandoffId === id) {
+			this.pendingHandoffId = undefined;
+			if (this.playingId && this.spokenIds.has(this.playingId) && this.speakingPhase !== "playing") {
+				this.speakingPhase = "playing";
+				this.emit();
+			}
+		}
 		store.flash(formatBridgeError(e), "bad", 9000);
 		if (this.spokenIds.size === 0) {
 			this.finishPlayback();
@@ -497,6 +516,9 @@ class ReadAloudController {
 		if (ev.type === "start") {
 			if (ev.id && !this.spokenIds.has(ev.id)) return;
 			this.playingId = ev.id;
+			if (this.pendingHandoffId && (!ev.id || ev.id === this.pendingHandoffId)) {
+				this.pendingHandoffId = undefined;
+			}
 			let changed = false;
 			const nextSource = ev.id ? this.uttSource.get(ev.id) : undefined;
 			if (nextSource && nextSource !== this.speakingSource) {
@@ -504,7 +526,7 @@ class ReadAloudController {
 				if (nextSource === "continuous") this.speakingBubbleId = undefined;
 				changed = true;
 			}
-			if (this.speakingPhase !== "playing") {
+			if (!this.pendingHandoffId && this.speakingPhase !== "playing") {
 				this.speakingPhase = "playing";
 				changed = true;
 			}
@@ -516,6 +538,7 @@ class ReadAloudController {
 				}
 			}
 			if (changed) this.emit();
+			if (this.pendingHandoffId) return;
 			this.liveBars = this.hasLiveBars || REAL_BAR_PLATFORMS.has(store.platform) ? ZERO_BARS : null;
 			this.speechPulseAt = Date.now();
 			this.speechPulseSeq++;
@@ -524,6 +547,11 @@ class ReadAloudController {
 		}
 		if (ev.type === "bars") {
 			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			// While a replacement utterance is loading, loading dots win over the outgoing utterance's bars.
+			if (this.pendingHandoffId) {
+				if (ev.id !== this.pendingHandoffId) return;
+				this.pendingHandoffId = undefined;
+			}
 			if (this.speakingPhase !== "playing") {
 				this.speakingPhase = "playing";
 				this.playingId = ev.id ?? this.playingId;
@@ -537,6 +565,10 @@ class ReadAloudController {
 		}
 		if (ev.type === "pulse") {
 			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			if (this.pendingHandoffId) {
+				if (ev.id !== this.pendingHandoffId) return;
+				this.pendingHandoffId = undefined;
+			}
 			if (this.speakingPhase !== "playing") {
 				this.speakingPhase = "playing";
 				this.playingId = ev.id ?? this.playingId;
@@ -554,11 +586,13 @@ class ReadAloudController {
 				this.uttTargets.delete(ev.id);
 				this.uttSource.delete(ev.id);
 				if (this.playingId === ev.id) this.playingId = undefined;
+				if (this.pendingHandoffId === ev.id) this.pendingHandoffId = undefined;
 			} else {
 				this.spokenIds.clear();
 				this.uttTargets.clear();
 				this.uttSource.clear();
 				this.playingId = undefined;
+				this.pendingHandoffId = undefined;
 			}
 			if (ev.error) store.flash(ev.error, "bad", 7000);
 			if (this.spokenIds.size === 0) {
@@ -580,6 +614,9 @@ class ReadAloudController {
 					changed = true;
 				}
 				if (changed) this.emit();
+			} else if (!this.pendingHandoffId && this.speakingPhase !== "playing") {
+				this.speakingPhase = "playing";
+				this.emit();
 			}
 		}
 	}
@@ -589,6 +626,7 @@ class ReadAloudController {
 		this.speakingPhase = "none";
 		this.speakingBubbleId = undefined;
 		this.playingId = undefined;
+		this.pendingHandoffId = undefined;
 		this.flushNextContinuous = false;
 		this.continuousTarget = undefined;
 		this.uttTargets.clear();
