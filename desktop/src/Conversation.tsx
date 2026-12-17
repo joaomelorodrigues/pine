@@ -62,7 +62,7 @@ import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, type Where
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
 import { type Bookmark, type DesignTouch, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
-import { readAloud, supportsReadAloud } from "./read-aloud.ts";
+import { isBubbleReadGlobally, readAloud, supportsReadAloud } from "./read-aloud.ts";
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
@@ -572,7 +572,7 @@ function ReadAloudInlineBars({ stopOnHover = false }: { stopOnHover?: boolean })
 }
 
 /** One-shot Read Aloud trigger inside a message bubble's action row. */
-function SpeakMessageButton({ tab, bubbleId, text }: { tab: Tab; bubbleId: string; text: string }) {
+function SpeakMessageButton({ tab, bubbleId, text, task }: { tab: Tab; bubbleId: string; text: string; task?: number }) {
 	const button = useRef<HTMLButtonElement>(null);
 	const snap = useSyncExternalStore(
 		(cb) => readAloud.subscribe(cb),
@@ -580,6 +580,7 @@ function SpeakMessageButton({ tab, bubbleId, text }: { tab: Tab; bubbleId: strin
 	);
 	if (!supportsReadAloud(store.platform)) return null;
 	const speaking = snap.speakingSource === "bubble" && snap.speakingBubbleId === bubbleId;
+	const readingGlobally = !speaking && isBubbleReadGlobally(snap, tab, { task, text });
 	return (
 		<HoverTooltip>
 			<TooltipTrigger
@@ -592,15 +593,18 @@ function SpeakMessageButton({ tab, bubbleId, text }: { tab: Tab; bubbleId: strin
 						data-action="speak"
 						data-audio={speaking ? "playing" : undefined}
 						aria-pressed={speaking}
-						aria-label={speaking ? "Stop reading" : "Read aloud"}
-						onClick={() => readAloud.toggleBubble(tab, bubbleId, text)}
+						aria-disabled={readingGlobally || undefined}
+						aria-label={speaking ? "Stop reading" : readingGlobally ? "Already reading aloud" : "Read aloud"}
+						onClick={() => {
+							if (!readingGlobally) readAloud.toggleBubble(tab, bubbleId, text);
+						}}
 					/>
 				}
 			>
 				{speaking ? <ReadAloudInlineBars stopOnHover /> : <MouthIcon />}
 			</TooltipTrigger>
 			<TooltipContent side="bottom" sideOffset={messageTipOffset(button)}>
-				{speaking ? "Stop reading" : "Read aloud"}
+				{speaking ? "Stop reading" : readingGlobally ? "Already reading aloud" : "Read aloud"}
 			</TooltipContent>
 		</HoverTooltip>
 	);
@@ -680,7 +684,7 @@ export function OwnerActions({ at, text, last, tab, bubbleId, onRewind, onBranch
  * Under a settled answer of the agent's: copying it, sharing it, reading it aloud, quoting it into the composer, quoting it with a dedicated
  * reply box, and when it arrived. Mirrors `OwnerActions` on the start side.
  */
-export function AnswerActions({ at, text, tab, bubbleId, onQuote, onReply }: { at?: number; text?: string; tab?: Tab; bubbleId?: string; onQuote?: () => void; onReply?: () => void }) {
+export function AnswerActions({ at, text, tab, bubbleId, task, onQuote, onReply }: { at?: number; text?: string; tab?: Tab; bubbleId?: string; task?: number; onQuote?: () => void; onReply?: () => void }) {
 	useTick(60_000, Boolean(at));
 	const actions = useRef<HTMLDivElement>(null);
 	const hasText = Boolean(text?.trim());
@@ -691,7 +695,7 @@ export function AnswerActions({ at, text, tab, bubbleId, onQuote, onReply }: { a
 				<div ref={actions} className="flex">
 					<CopyMessageButton text={text!} />
 					<ShareMessageButton text={text!} />
-					{tab && bubbleId ? <SpeakMessageButton tab={tab} bubbleId={bubbleId} text={text!} /> : null}
+					{tab && bubbleId ? <SpeakMessageButton tab={tab} bubbleId={bubbleId} text={text!} task={task} /> : null}
 					{onQuote ? (
 						<HoverTooltip>
 							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="quote" aria-label="Quote the message" onClick={onQuote} />}>
@@ -1211,6 +1215,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 									text={item.text}
 									tab={tab}
 									bubbleId={`a:${tab.id}:${item.id}`}
+									task={item.task}
 									onQuote={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, false) : undefined}
 									onReply={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, true) : undefined}
 								/>

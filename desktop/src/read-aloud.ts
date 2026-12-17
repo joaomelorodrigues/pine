@@ -34,6 +34,22 @@ export interface ReadAloudSnapshot {
 	speakingSource: ReadAloudSpeakingSource;
 	speakingBubbleId?: string;
 	speaking: boolean;
+	/** Task id of the assistant answer currently being spoken by continuous Read Aloud (when applicable). */
+	continuousTask?: number;
+	/** Normalized text of the message currently being spoken by continuous Read Aloud (remote user / peer reply). */
+	continuousText?: string;
+}
+
+interface ContinuousTarget {
+	task?: number;
+	text?: string;
+}
+
+export function isBubbleReadGlobally(snap: ReadAloudSnapshot, tab: Tab, opts: { task?: number; text?: string }): boolean {
+	if (snap.speakingSource !== "continuous" || snap.continuousTab !== tab) return false;
+	if (opts.task !== undefined && opts.task > 0 && snap.continuousTask === opts.task) return true;
+	if (opts.text && snap.continuousText && normalizeEcho(opts.text) === snap.continuousText) return true;
+	return false;
 }
 
 export interface ReadAloudMeterSnapshot {
@@ -80,10 +96,13 @@ class ReadAloudController {
 	private offClaimed?: () => void;
 	private chunker = new SpeechChunker();
 	private activeTask?: number;
+	private activeText?: string;
 	private interruptedTask?: number;
 	private replyLanguage?: string;
 	private lastLanguage?: string;
 	private spokenIds = new Set<string>();
+	private uttTargets = new Map<string, ContinuousTarget>();
+	private continuousTarget?: ContinuousTarget;
 	private uttSeq = 0;
 	private speechGen = 0;
 	private localSends = new Map<string, Array<{ text: string; at: number }>>();
@@ -246,8 +265,11 @@ class ReadAloudController {
 	private clearPlayback(stopNative: boolean): void {
 		this.speechGen++;
 		this.spokenIds.clear();
+		this.uttTargets.clear();
+		this.continuousTarget = undefined;
 		this.chunker.reset();
 		this.activeTask = undefined;
+		this.activeText = undefined;
 		this.replyLanguage = undefined;
 		this.speakingSource = "none";
 		this.speakingBubbleId = undefined;
@@ -326,11 +348,14 @@ class ReadAloudController {
 		if (this.activeTask !== task) {
 			this.interruptedTask = undefined;
 			this.activeTask = task;
+			this.activeText = task > 0 ? undefined : "";
 			this.replyLanguage = undefined;
 			this.chunker.reset();
 		}
+		if (task <= 0) this.activeText = (this.activeText ?? "") + text;
+		const target: ContinuousTarget | undefined = task > 0 ? { task } : this.activeText ? { text: normalizeEcho(this.activeText) } : undefined;
 		const sentences = this.chunker.push(text);
-		this.enqueueContinuous(sentences);
+		this.enqueueContinuous(sentences, undefined, target);
 	}
 
 	private handleMessageEnd(tab: Tab, task: number, stopReason?: string): void {
@@ -343,10 +368,12 @@ class ReadAloudController {
 			if (stopReason === "cancelled") {
 				this.chunker.reset();
 			} else {
+				const target: ContinuousTarget | undefined = task > 0 ? { task } : this.activeText ? { text: normalizeEcho(this.activeText) } : undefined;
 				const remaining = this.chunker.flush();
-				this.enqueueContinuous(remaining);
+				this.enqueueContinuous(remaining, undefined, target);
 			}
 			this.activeTask = undefined;
+			this.activeText = undefined;
 			this.replyLanguage = undefined;
 		}
 	}
@@ -360,7 +387,7 @@ class ReadAloudController {
 		const lang = store.voiceLanguage ?? detected ?? this.lastLanguage ?? defaultUiLanguage();
 		const formatted = formatRemoteMessageSpeech(text, sender, lang);
 		if (!formatted) return;
-		this.enqueueContinuous(prepareBubbleSpeech(formatted), lang);
+		this.enqueueContinuous(prepareBubbleSpeech(formatted), lang, { text: normalizeEcho(text) });
 	}
 
 	private handleQuestions(tab: Tab, _task: number, asked: AskedQuestion[]): void {
@@ -379,7 +406,7 @@ class ReadAloudController {
 		this.enqueueContinuous([approvalAlertSpeech(lang)], lang);
 	}
 
-	private enqueueContinuous(sentences: string[], explicitLang?: string): void {
+	private enqueueContinuous(sentences: string[], explicitLang?: string, target?: ContinuousTarget): void {
 		if (!sentences.length || !this.continuousTab || this.speakingSource === "bubble") return;
 		const gen = this.speechGen;
 		for (const sentence of sentences) {
@@ -393,9 +420,11 @@ class ReadAloudController {
 			const lang = explicitLang ?? this.replyLanguage ?? store.voiceLanguage;
 			const id = `c${gen}-${++this.uttSeq}`;
 			this.spokenIds.add(id);
+			if (target) this.uttTargets.set(id, target);
 			if (this.speakingSource !== "continuous") {
 				this.speakingSource = "continuous";
 				this.speakingBubbleId = undefined;
+				this.continuousTarget = target;
 				this.resetMeter();
 				this.syncSession();
 				this.emit();
@@ -409,6 +438,7 @@ class ReadAloudController {
 	private handleSpeakError(gen: number, id: string, e: unknown): void {
 		if (this.speechGen !== gen) return;
 		this.spokenIds.delete(id);
+		this.uttTargets.delete(id);
 		store.flash(formatBridgeError(e), "bad", 9000);
 		if (this.spokenIds.size === 0) {
 			this.finishPlayback();
@@ -429,6 +459,13 @@ class ReadAloudController {
 		if (this.speakingSource === "none") return;
 		if (ev.type === "start") {
 			if (ev.id && !this.spokenIds.has(ev.id)) return;
+			if (this.speakingSource === "continuous" && ev.id) {
+				const nextTarget = this.uttTargets.get(ev.id);
+				if (nextTarget?.task !== this.continuousTarget?.task || nextTarget?.text !== this.continuousTarget?.text) {
+					this.continuousTarget = nextTarget;
+					this.emit();
+				}
+			}
 			this.liveBars = this.hasLiveBars || REAL_BAR_PLATFORMS.has(store.platform) ? ZERO_BARS : null;
 			this.speechPulseAt = Date.now();
 			this.speechPulseSeq++;
@@ -454,8 +491,10 @@ class ReadAloudController {
 		if (ev.type === "done" || ev.type === "error") {
 			if (ev.id) {
 				if (!this.spokenIds.delete(ev.id)) return;
+				this.uttTargets.delete(ev.id);
 			} else {
 				this.spokenIds.clear();
+				this.uttTargets.clear();
 			}
 			if (ev.error) store.flash(ev.error, "bad", 7000);
 			if (this.spokenIds.size === 0) {
@@ -467,6 +506,8 @@ class ReadAloudController {
 	private finishPlayback(): void {
 		this.speakingSource = "none";
 		this.speakingBubbleId = undefined;
+		this.continuousTarget = undefined;
+		this.uttTargets.clear();
 		this.resetMeter();
 		this.syncSession();
 		this.maybeDetachListeners();
@@ -513,6 +554,8 @@ class ReadAloudController {
 			speakingSource: this.speakingSource,
 			speakingBubbleId: this.speakingBubbleId,
 			speaking: this.speakingSource !== "none",
+			continuousTask: this.continuousTarget?.task,
+			continuousText: this.continuousTarget?.text,
 		};
 		for (const fn of this.listeners) fn();
 	}
