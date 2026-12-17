@@ -305,6 +305,9 @@ export interface Stash {
 
 let stashIds = 0;
 
+const remoteSender = (p: { kind?: unknown; from?: { agent?: string; label?: string } }): string | undefined =>
+	p.kind === "prompt" ? undefined : p.kind === "thread" ? p.from?.agent || p.from?.label || undefined : typeof p.kind === "string" ? p.kind : undefined;
+
 /**
  * What the owner wrote, as it is shown: quotes apart from what was typed after them, and where pine put a
  * frame of its own around the owner's words (the first message of a goal or a swarm), those words alone.
@@ -1224,10 +1227,14 @@ export class Store extends Model {
 	set voiceLanguage(lang: string | undefined) {
 		this.sessionVoiceLanguage = lang;
 	}
-	/** Optional live hooks registered by Voice Mode (`voice-mode.ts`) to stream TTS on assistant deltas. */
-	voiceHooks?: {
+	/** Optional live hooks registered by Read Aloud (`read-aloud.ts`) to stream TTS on live events. */
+	readAloudHooks?: {
 		onDelta: (tab: Tab, task: number, text: string) => void;
-		onMessageEnd: (tab: Tab, task: number, stopReason?: string, voiceStop?: boolean) => void;
+		onMessageEnd: (tab: Tab, task: number, stopReason?: string) => void;
+		onLocalSend: (tab: Tab, text: string) => void;
+		onRemoteUserMessage: (tab: Tab, text: string, sender?: string) => void;
+		onQuestions: (tab: Tab, asked: AskedQuestion[]) => void;
+		onApproval: (tab: Tab) => void;
 		onTabClosed: (tab: Tab) => void;
 	};
 	/** Desktop-only: unique identifier of this window. */
@@ -3278,9 +3285,14 @@ export class Store extends Model {
 				streamed.live = false;
 				streamed.at = reply.ts;
 				streamed.v++;
+				this.readAloudHooks?.onMessageEnd(tab, streamed.task, "stop");
 			} else {
 				const touches = [...tab.designTouchesByTask.values()].at(-1);
 				tab.items.push({ id: uid(), v: 1, t: "answer", task: 0, agent: tab.agent, text: replyText, live: false, ...(touches?.length ? { designTouches: touches } : {}), at: reply.ts });
+				if (reply.text) {
+					this.readAloudHooks?.onDelta(tab, 0, reply.text);
+					this.readAloudHooks?.onMessageEnd(tab, 0, "stop");
+				}
 			}
 		}
 		tab.said = undefined;
@@ -3562,6 +3574,7 @@ export class Store extends Model {
 			at: now,
 		};
 		tab.items.push(userItem);
+		if (typed) this.readAloudHooks?.onLocalSend(tab, typed);
 		this.resetPeerTurnState(tab);
 		tab.peerCanceled = false;
 		tab.peerPendingSend = true;
@@ -7848,7 +7861,7 @@ export class Store extends Model {
 			if (this.loadingWorkspace) this.settingsAgent = undefined;
 		}
 		for (const tab of tabs) {
-			this.voiceHooks?.onTabClosed(tab);
+			this.readAloudHooks?.onTabClosed(tab);
 			if (tab.computerUse) {
 				tab.computerUse = undefined;
 				this.computerFloatDismissed.delete(tab.key);
@@ -7887,6 +7900,7 @@ export class Store extends Model {
 		if (fresh) this.endWork(tab);
 		tab.approvals.set(req.id, tab.add({ t: "approval", req, state: "open" }));
 		if (fresh) {
+			this.readAloudHooks?.onApproval(tab);
 			const n = formatApprovalNotification(req, this.notificationContext(tab));
 			this.attention(n.title, n.body, tab, n.options, req.agent);
 			// Reveal a folded rail when a fresh request arrives, without yanking focus off another item already expanded.
@@ -9178,7 +9192,7 @@ export class Store extends Model {
 		return { ok: true, rollback };
 	}
 
-	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false, voice = false): Promise<void> {
+	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
 		if (tab.starting) return;
 		if (tab.kind === "peer-chat") {
 			await this.sendPeerChat(tab, raw);
@@ -9244,6 +9258,7 @@ export class Store extends Model {
 			}
 			const mine = tab.add({ t: "user", text: loopTyped, at: Date.now() });
 			tab.awaiting.push(loopTyped);
+			this.readAloudHooks?.onLocalSend(tab, loopTyped);
 			const titleKey = `${tab.agent}:${tab.session}`;
 			const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
 			const setTitle = Boolean(loopTyped && !conv?.name && !conv?.topic && !this.titles.has(titleKey));
@@ -9310,6 +9325,7 @@ export class Store extends Model {
 		if (tab.said) tab.said = undefined;
 		if (files.length) this.sentFiles.set(mine, files);
 		tab.awaiting.push(text);
+		if (typed) this.readAloudHooks?.onLocalSend(tab, typed);
 		const titleKey = `${tab.agent}:${tab.session}`;
 		const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
 		const firstLine = (typed || text).trim();
@@ -9357,7 +9373,7 @@ export class Store extends Model {
 				const busy = tab.busy;
 				const attached = new Set(files.map((f) => f.name));
 				const mentions = [...typed.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1]).filter((m) => !attached.has(m) && tab.files.has(m.split("#")[0]));
-				const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs, sentDesignChips, voice);
+				const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs, sentDesignChips);
 				tab.roots.add(task);
 				// A sign-in's choice the owner folded away is set aside by what they wrote: it is closed without an answer, so that
 				// the agent goes on and reads the message, which was given to its work first (a message after it would wait for the choice).
@@ -10463,7 +10479,7 @@ export class Store extends Model {
 	}
 
 	/** A question a turn asked, live: it joins the turn's questions, at its place, after the work before it. */
-	private noteAsked(tab: Tab, task: number, asked: AskedQuestion & { at: number }): void {
+	private noteAsked(tab: Tab, task: number, asked: AskedQuestion & { at: number }, replay = false): void {
 		const { at, ...question } = asked;
 		let item = tab.items.findLast((it): it is Of<"questions"> => it.t === "questions" && it.task === task);
 		if (!item) {
@@ -10472,8 +10488,10 @@ export class Store extends Model {
 		} else if (tab.said?.task === task) {
 			tab.said = undefined;
 		}
+		const existed = Boolean(item.asked[at]);
 		item.asked[at] = question;
 		item.v++;
+		if (!replay && !existed) this.readAloudHooks?.onQuestions(tab, [question]);
 		if (at === 0 && tab.dockFolded && tab.approvals.size === 0) {
 			tab.dockFolded = false;
 			tab.folded = undefined;
@@ -11652,6 +11670,7 @@ export class Store extends Model {
 						if (u && !open.peerPendingSend && (!u.id || !open.peerMessageIds.has(u.id))) {
 							if (u.id) open.peerMessageIds.add(u.id);
 							open.items.push({ id: uid(), v: 1, t: "user", text: u.text, ...(u.files?.length ? { files: u.files } : {}), at: u.ts });
+							if (u.text) this.readAloudHooks?.onRemoteUserMessage(open, u.text, undefined);
 						}
 						open.touch();
 					}
@@ -11891,7 +11910,9 @@ export class Store extends Model {
 				const images = Array.from({ length: Number(p.images ?? 0) }, (_, n) => ({ name: `picture ${n + 1}`, url: media.task(Number(p.by), n) }));
 				if (p.kind === "prompt") {
 					const waits = tab.running.has(steer.into) ? { waits: steer.task } : {};
-					tab.add({ t: "user", ...ownerText(p), ...(images.length ? { images } : {}), from: "elsewhere", steer, ...waits });
+					const ot = ownerText(p);
+					tab.add({ t: "user", ...ot, ...(images.length ? { images } : {}), from: "elsewhere", steer, ...waits });
+					if (ot.text) this.readAloudHooks?.onRemoteUserMessage(tab, ot.text, undefined);
 				} else if (p.kind === "event") {
 					this.endWork(tab);
 					const rawPrompt = String(p.prompt ?? "");
@@ -11903,7 +11924,9 @@ export class Store extends Model {
 					for (const img of images) tab.add({ t: "media", kind: "image", ...img });
 				} else {
 					this.endWork(tab);
-					tab.add({ t: "user", ...ownerText(p), ...(images.length ? { images } : {}), from: p.kind });
+					const ot = ownerText(p);
+					tab.add({ t: "user", ...ot, ...(images.length ? { images } : {}), from: p.kind });
+					if (ot.text) this.readAloudHooks?.onRemoteUserMessage(tab, ot.text, remoteSender(p));
 				}
 			}
 			this.dirty.add(tab);
@@ -11967,7 +11990,9 @@ export class Store extends Model {
 						if (!isGoalRound(p.kind, p.label)) own.add({ ...pineNote(p.label, p.body), at: Number(e.ts) || Date.now() });
 						for (const img of images) own.add({ t: "media", kind: "image", ...img });
 					} else {
-						own.add({ t: "user", ...ownerText(p), ...(images.length ? { images } : {}), from: p.kind === "prompt" ? "elsewhere" : p.kind === "thread" ? threadFrom(p.from, p.agent) : p.kind });
+						const ot = ownerText(p);
+						own.add({ t: "user", ...ot, ...(images.length ? { images } : {}), from: p.kind === "prompt" ? "elsewhere" : p.kind === "thread" ? threadFrom(p.from, p.agent) : p.kind });
+						if (ot.text) this.readAloudHooks?.onRemoteUserMessage(own, ot.text, remoteSender(p));
 					}
 				}
 				own.roots.add(p.task);
@@ -12256,7 +12281,7 @@ export class Store extends Model {
 			if (existing) {
 				existing.text += p.text;
 				existing.v++;
-				if (typeof p.text === "string") this.voiceHooks?.onDelta(tab, p.task, p.text);
+				if (typeof p.text === "string") this.readAloudHooks?.onDelta(tab, p.task, p.text);
 				this.streamDirty.add(tab.streamModel);
 				return;
 			}
@@ -12356,7 +12381,7 @@ export class Store extends Model {
 				}
 				item.text += p.text;
 				item.v++;
-				if (!replay && depth === 0 && typeof p.text === "string") this.voiceHooks?.onDelta(tab, p.task, p.text);
+				if (!replay && depth === 0 && typeof p.text === "string") this.readAloudHooks?.onDelta(tab, p.task, p.text);
 				break;
 			}
 			case "message": {
@@ -12369,7 +12394,7 @@ export class Store extends Model {
 					if (!replay && tab === this.active) item.arrived = { heard: false };
 				}
 				this.endAnswer(tab, p.task, at);
-				if (!replay && depth === 0) this.voiceHooks?.onMessageEnd(tab, p.task, typeof p.stopReason === "string" ? p.stopReason : undefined, p.voiceStop === true);
+				if (!replay && depth === 0) this.readAloudHooks?.onMessageEnd(tab, p.task, typeof p.stopReason === "string" ? p.stopReason : undefined);
 				// A finished reply (not accompanied by tool calls) closes prior work and stays an answer even if steered work continues.
 				if (typeof p.stopReason === "string" && p.stopReason !== "toolUse") this.endWork(tab, at);
 				tab.tokens = { input: p.input ?? 0, output: p.output ?? 0, cached: p.cached ?? 0, reasoning: p.reasoning ?? 0 };
@@ -12434,7 +12459,7 @@ export class Store extends Model {
 					// with the call's start or its end, whichever the daemon says it on; a call that failed gets
 					// its line at its end.
 					if (p.tool === "question" && depth === 0) {
-						if (typeof p.asked?.question === "string") this.noteAsked(tab, p.task, p.asked);
+						if (typeof p.asked?.question === "string") this.noteAsked(tab, p.task, p.asked, replay);
 						break;
 					}
 					if (!replay && depth === 0 && tab.kind === "chat" && COMPUTER_USE_TOOL.test(String(p.tool))) {
@@ -12452,7 +12477,7 @@ export class Store extends Model {
 					let part = tab.tools.get(key);
 					// A question has no line of its own (above); one asked before this tab was opened is in the turn's record.
 					if (!part && p.tool === "question" && depth === 0) {
-						if (typeof p.asked?.question === "string") this.noteAsked(tab, p.task, p.asked);
+						if (typeof p.asked?.question === "string") this.noteAsked(tab, p.task, p.asked, replay);
 						if (p.asked || p.ok !== false) break;
 					}
 					// A call that began before this tab was opened has no line of its own yet.
@@ -12573,7 +12598,7 @@ export class Store extends Model {
 					}
 					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) {
 						tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
-						if (!replay && depth === 0) this.voiceHooks?.onDelta(tab, p.task, p.text);
+						if (!replay && depth === 0) this.readAloudHooks?.onDelta(tab, p.task, p.text);
 					}
 					if (!tab.busy) tab.suggestedReply = typeof p.suggestedReply === "string" && p.suggestedReply ? p.suggestedReply : undefined;
 				} else if (p.status === "cancelled") {
@@ -12593,7 +12618,7 @@ export class Store extends Model {
 				// while `waits` stays until its requeued turn starts so it lands right above its own answer.
 				for (const it of tab.items) if (it.t === "user" && it.steer && it.steer.into === p.task && !it.steer.read) it.v++;
 				tab.streamed.delete(p.task);
-				if (!replay && depth === 0) this.voiceHooks?.onMessageEnd(tab, p.task, typeof p.status === "string" ? p.status : undefined, p.voiceStop === true);
+				if (!replay && depth === 0) this.readAloudHooks?.onMessageEnd(tab, p.task, typeof p.status === "string" ? p.status : undefined);
 				if (tab.kind === "task") tab.add({ t: "divider", text: taskSummary(p.status, p.stats) });
 				else void this.refreshTaints();
 				const loopActive = tab.goal?.status === "active" || tab.swarm?.status === "active";

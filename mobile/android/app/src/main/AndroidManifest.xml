@@ -100,6 +100,11 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".PinePlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <receiver
             android:name=".PineNotifyActionReceiver"
             android:exported="false" />
@@ -126,4 +131,7 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- On-device dictation, asked only when the owner taps the microphone in the composer. WebView getUserMedia stays denied. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Background and lock-screen media playback for Read Aloud mode (output-only). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 </manifest>

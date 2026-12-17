@@ -1,6 +1,6 @@
 # 0010: Voice Mode (open-app conversational loop)
 
-Status: accepted.
+Status: superseded by [0013-read-aloud-mode.md](0013-read-aloud-mode.md).
 
 ## Context
 

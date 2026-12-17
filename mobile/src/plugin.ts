@@ -9,7 +9,8 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { CallResult } from "../../desktop/electron/daemon.ts";
 import type { PineEvent } from "../../desktop/src/api.ts";
-import type { IncomingShare, NotificationTap, Prefs, PushStatus, ServiceState, ShareTarget } from "../../desktop/src/bridge.ts";
+import type { IncomingShare, NotificationTap, Prefs, PushStatus, ServiceState, ShareTarget, SpeechEvent } from "../../desktop/src/bridge.ts";
+export type { SpeechEvent };
 
 /** The name the plugin is registered under, on both sides. */
 export const PLUGIN_NAME = "Pine";
@@ -67,13 +68,6 @@ export type VoiceEvent =
 	| { type: "partial"; text: string }
 	| { type: "model"; state: string }
 	| { type: "done"; text?: string; error?: string };
-
-/** Progress from on-device text-to-speech, matching desktop's `pine:speech` channel. */
-export type SpeechEvent =
-	| { type: "start"; id?: string }
-	| { type: "pulse"; id?: string }
-	| { type: "bars"; id?: string; bars: number[] }
-	| { type: "done"; id?: string; error?: string };
 
 /**
  * The Kotlin plugin. Every method rejects with an error whose message the page can show as it is
@@ -212,6 +206,8 @@ export interface PinePlugin {
 	speak(options: { text: string; id?: string; language?: string; flush?: boolean }): Promise<void>;
 	/** Immediately interrupt and clear any queued on-device TTS playback. */
 	speakStop(): Promise<void>;
+	/** Activate or deactivate the native background playback session (lock-screen media controls & audio focus). */
+	speechSession(options: { active: boolean; title?: string; subtitle?: string }): Promise<void>;
 
 	/** The page's state of the connection changed (as `pine:service` on the desktop). */
 	addListener(event: "service", fn: (data: { state: ServiceState }) => void): Promise<PluginListenerHandle>;
@@ -251,6 +247,6 @@ export interface PinePlugin {
 	addListener(event: "notificationTap", fn: (data: NotificationTap) => void): Promise<PluginListenerHandle>;
 	/** On-device dictation progress (`ready`, `partial`, `model`, `done`), matching desktop's `pine:voice`. */
 	addListener(event: "voice", fn: (data: VoiceEvent) => void): Promise<PluginListenerHandle>;
-	/** On-device TTS progress (`start`, `done`), matching desktop's `pine:speech`. */
+	/** On-device TTS progress (`start`, `pulse`, `bars`, `done`, `error`, `remoteStop`), matching desktop's `pine:speech`. */
 	addListener(event: "speech", fn: (data: SpeechEvent) => void): Promise<PluginListenerHandle>;
 }

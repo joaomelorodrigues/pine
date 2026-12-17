@@ -18,8 +18,8 @@ import kotlin.math.sin
  * Exact Kotlin port of Pine's 24-band audio spectrum meter (`src/tui/levels.ts`).
  *
  * Computes 24 logarithmically spaced frequency bands from 80 Hz to 8 kHz every 100 ms (`STEP = 0.1 s`)
- * using a Hann-windowed radix-2 FFT, `RANGE = 42 dB`, and `FALL = 56` per 100 ms so Voice Mode bars
- * match `<Sound />` playback everywhere in Pine.
+ * using a Hann-windowed radix-2 FFT, `RANGE = 42 dB`, and `FALL = 56` per 100 ms so Read Aloud and
+ * dictation bars match `<Sound />` playback everywhere in Pine.
  */
 internal object PineSoundMeter {
 	const val BANDS = 24
@@ -32,7 +32,6 @@ internal object PineSoundMeter {
 	data class WavPcm(
 		val sampleRate: Int,
 		val channels: Int,
-		val bitsPerSample: Int,
 		val dataOffset: Int,
 		val dataLength: Int,
 	)
@@ -66,7 +65,7 @@ internal object PineSoundMeter {
 				}
 				val available = max(0, bytes.size - bodyStart)
 				val dataLen = if (chunkSize == 0 || chunkSize > available) available else chunkSize
-				return WavPcm(sampleRate, channels, bitsPerSample, bodyStart, dataLen - (dataLen % (channels * 2)))
+				return WavPcm(sampleRate, channels, bodyStart, dataLen - (dataLen % (channels * 2)))
 			}
 			at = bodyStart + chunkSize + (chunkSize and 1)
 		}
