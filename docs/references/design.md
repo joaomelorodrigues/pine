@@ -63,7 +63,19 @@ All frames of the active workspace render together on one pan/zoom canvas.
     (`class`, `src`, `alt`, `href`, `target`, `placeholder`, `type`), **Layout & Spacing**,
     **Typography**, **Fill & Background**, and **Border & Radius**.
   - **Layers**: DOM tree for the focused HTML frame (reorder, duplicate, delete).
-  - **Tokens**: live editor for `:root` CSS custom properties (`--*`).
+  - **Tokens**: live editor for `:root` CSS custom properties (`--*`) with W3C DTCG 2025.10
+    `.tokens.json` **Import** and **Export** (natively compatible with Figma Variables JSON):
+    - **Export** downloads `<frame-or-workspace>.tokens.json` with `srgb` color objects
+      (`components`, `alpha`, 6-digit `hex`), `dimension` (`{ value, unit }`), `duration`
+      normalized to seconds (`s`), single-string `fontFamily`, `number`, and `string` fallback,
+      plus `$extensions["com.figma.codeSyntax"].WEB` (`var(--<name>)`) for lossless Figma Dev Mode
+      and CSS round-trips.
+    - **Import** (also available from the empty "No CSS tokens" state) accepts W3C DTCG 2025.10
+      and 2022 draft `.tokens.json` / `.json` files, resolves `{group.token}` aliases, maps each
+      token by `com.figma.codeSyntax.WEB` → existing `--<path-kebab>` / unique `--<leaf>` →
+      new `--<path-kebab>`, preserves existing CSS font fallback stacks when the primary family
+      already matches, and applies all changes atomically (creating `:root` / `<style>` when
+      missing) as a single Undo/Redo step.
   - **Notes**: numbered pins across the workspace. Pins and the current selection appear as chips
     above the composer; sending a message delivers them to the agent and clears the pins.
 - **Frame presets**:

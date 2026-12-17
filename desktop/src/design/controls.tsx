@@ -20,6 +20,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { HtmlNode } from "../../../src/design.ts";
+import { parseCssColor } from "../../../src/design-tokens.ts";
 import { isHexColor, normalizeHex } from "./types.ts";
 
 const CHECKER_TILE = "color-mix(in srgb, var(--muted-foreground) 28%, transparent)";
@@ -191,7 +192,7 @@ export const ColorInput = memo(function ColorInput({
 				tabIndex={-1}
 				aria-hidden="true"
 				className="pointer-events-none absolute bottom-1.5 left-1.5 size-4 opacity-0"
-				value={isHexColor(draft) ? normalizeHex(draft) : "#000000"}
+				value={parseCssColor(draft)?.hex ?? (isHexColor(draft) ? normalizeHex(draft) : "#000000")}
 				onChange={(e) => {
 					const next = e.target.value;
 					setDraft(next);

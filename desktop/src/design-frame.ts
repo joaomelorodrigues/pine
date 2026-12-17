@@ -11,7 +11,8 @@ type PatchDomMsg =
 	| { type: "patch-dom"; op: "setStyle"; nodeId: string; styles: Record<string, string | null> }
 	| { type: "patch-dom"; op: "setText"; nodeId: string; text: string }
 	| { type: "patch-dom"; op: "setAttr"; nodeId: string; name: string; value: string | null }
-	| { type: "patch-dom"; op: "setToken"; name: string; value: string };
+	| { type: "patch-dom"; op: "setToken"; name: string; value: string }
+	| { type: "patch-dom"; op: "setTokens"; tokens: Array<{ name: string; value: string }> };
 
 type InMsg =
 	| {
@@ -880,19 +881,30 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 	}
 }
 
+function applyTokenToDom(name: string, value: string) {
+	const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const re = new RegExp(`(${escaped}\\s*:\\s*)([^;{}]+)(;)`);
+	for (const styleEl of document.head.querySelectorAll("style[data-pine-design-head]")) {
+		const raw = styleEl.textContent ?? "";
+		if (re.test(raw)) {
+			styleEl.textContent = raw.replace(re, `$1${value}$3`);
+			break;
+		}
+	}
+	document.documentElement.style.setProperty(name, value);
+}
+
 /** Applies a surgical direct edit in place (works on both static and scripted pages with zero flicker). */
 function applyPatchDom(m: PatchDomMsg) {
 	if (m.op === "setToken") {
-		const escaped = m.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-		const re = new RegExp(`(${escaped}\\s*:\\s*)([^;{}]+)(;)`);
-		for (const styleEl of document.head.querySelectorAll("style[data-pine-design-head]")) {
-			const raw = styleEl.textContent ?? "";
-			if (re.test(raw)) {
-				styleEl.textContent = raw.replace(re, `$1${m.value}$3`);
-				break;
-			}
-		}
-		document.documentElement.style.setProperty(m.name, m.value);
+		applyTokenToDom(m.name, m.value);
+		const selEl = findEl(selectedId);
+		if (selEl) tell({ type: "selected", selection: describeElement(selEl), silent: true });
+		emitRects();
+		return;
+	}
+	if (m.op === "setTokens") {
+		for (const tok of m.tokens) applyTokenToDom(tok.name, tok.value);
 		const selEl = findEl(selectedId);
 		if (selEl) tell({ type: "selected", selection: describeElement(selEl), silent: true });
 		emitRects();

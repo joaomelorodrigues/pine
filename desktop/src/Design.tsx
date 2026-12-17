@@ -9,6 +9,7 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import {
+	type CssTokenUpdate,
 	DESIGN_IMAGE_RE,
 	DESIGN_PRESETS,
 	type DesignFrameLayout,
@@ -22,9 +23,12 @@ import {
 	isDesignHtmlFile,
 	isDesignImageFile,
 	patchCssToken,
+	patchCssTokens,
 	patchHtml,
+	patchHtmlTokens,
 	selectorOf,
 } from "../../src/design.ts";
+import { importDtcgTokens, serializeDtcgTokens } from "../../src/design-tokens.ts";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -348,8 +352,9 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const [frameKeys, setFrameKeys] = useState<Record<string, number>>({});
 	const [bootTick, setBootTick] = useState(0);
 
-	// Per-frame undo/redo history.
-	const [historyByFile, setHistoryByFile] = useState<Record<string, { past: string[]; future: string[] }>>({});
+	// Per-frame undo/redo history (captures inline HTML and any linked CSS asset touched by a token edit/import).
+	type FrameHistoryEntry = { html: string; assets?: Record<string, string> };
+	const [historyByFile, setHistoryByFile] = useState<Record<string, { past: FrameHistoryEntry[]; future: FrameHistoryEntry[] }>>({});
 	const historyByFileRef = useRef(historyByFile);
 	historyByFileRef.current = historyByFile;
 
@@ -1108,7 +1113,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			if (pushUndo) {
 				setHistoryByFile((h) => {
 					const entry = h[file] ?? { past: [], future: [] };
-					return { ...h, [file]: { past: [...entry.past.slice(-39), prevHtml], future: [] } };
+					return { ...h, [file]: { past: [...entry.past.slice(-39), { html: prevHtml }], future: [] } };
 				});
 			}
 			const nextBundle: FrameBundle = preBuiltBundle ?? { ...cur, html: nextHtml, etag: undefined };
@@ -1141,8 +1146,16 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				const cssFile = op.file;
 				const ws = workspaceRef.current;
 				if (!ws) return;
-				const patched = patchCssToken(decodeBase64Text(cur.assets[cssFile].data), op.name, op.value);
+				const prevCss = decodeBase64Text(cur.assets[cssFile].data);
+				const patched = patchCssToken(prevCss, op.name, op.value);
 				if (!patched.changed) return;
+				setHistoryByFile((h) => {
+					const entry = h[file] ?? { past: [], future: [] };
+					return {
+						...h,
+						[file]: { past: [...entry.past.slice(-39), { html: cur.html, assets: { [cssFile]: prevCss } }], future: [] },
+					};
+				});
 				const nextAsset = {
 					mime: cur.assets[cssFile].mime,
 					data: arrayBufferToBase64(new TextEncoder().encode(patched.css).buffer),
@@ -1200,6 +1213,70 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		[clearSelection, commitHtml, sendToFrame],
 	);
 
+	const applyHistoryEntry = useCallback(
+		async (file: string, target: FrameHistoryEntry) => {
+			const ws = workspaceRef.current;
+			const cur = bundlesRef.current[file];
+			if (!ws || !cur) return;
+			const writes: Array<Promise<unknown>> = [];
+			const nextByFrame: Record<string, FrameBundle> = {};
+
+			if (target.assets && Object.keys(target.assets).length) {
+				const encodedAssets: Record<string, { mime: string; data: string }> = {};
+				for (const [cssFile, cssText] of Object.entries(target.assets)) {
+					const mime = cur.assets[cssFile]?.mime ?? "text/css; charset=utf-8";
+					encodedAssets[cssFile] = {
+						mime,
+						data: arrayBufferToBase64(new TextEncoder().encode(cssText).buffer),
+					};
+					writes.push(api.writeDesignFrame(agent, ws.slug, cssFile, cssText));
+				}
+				for (const [frameFile, b] of Object.entries(bundlesRef.current)) {
+					let touched = false;
+					const nextAssets = { ...b.assets };
+					for (const [cssFile, asset] of Object.entries(encodedAssets)) {
+						if (!b.assets[cssFile]) continue;
+						nextAssets[cssFile] = asset;
+						touched = true;
+					}
+					if (touched) {
+						nextByFrame[frameFile] = { ...b, assets: nextAssets, etag: undefined };
+					}
+				}
+			}
+
+			const baseActive = nextByFrame[file] ?? cur;
+			if (target.html !== cur.html) {
+				nextByFrame[file] = { ...baseActive, html: target.html, etag: undefined };
+				writes.push(api.writeDesignFrame(agent, ws.slug, file, target.html));
+			}
+
+			if (!writes.length) return;
+			setBundles((prev) => ({ ...prev, ...nextByFrame }));
+			setSaving(true);
+			try {
+				await Promise.all(writes);
+				selfCodeTickRef.current = tab.codeTick + 1;
+				tab.codeTick++;
+				tab.touch();
+			} catch (e) {
+				store.flash(`Could not save design edit: ${errText(e)}`, "bad");
+			} finally {
+				setSaving(false);
+			}
+		},
+		[agent, tab],
+	);
+
+	const captureHistoryFor = (cur: FrameBundle, template: FrameHistoryEntry): FrameHistoryEntry => {
+		if (!template.assets) return { html: cur.html };
+		const assets: Record<string, string> = {};
+		for (const cssFile of Object.keys(template.assets)) {
+			if (cur.assets[cssFile]) assets[cssFile] = decodeBase64Text(cur.assets[cssFile].data);
+		}
+		return Object.keys(assets).length ? { html: cur.html, assets } : { html: cur.html };
+	};
+
 	const activeHistory = resolvedActiveFile ? historyByFile[resolvedActiveFile] : undefined;
 
 	const undo = useCallback(() => {
@@ -1209,12 +1286,13 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		const entry = historyByFileRef.current[file];
 		if (!curBundle || !entry?.past.length) return;
 		const prev = entry.past[entry.past.length - 1];
+		const reverse = captureHistoryFor(curBundle, prev);
 		setHistoryByFile((h) => ({
 			...h,
-			[file]: { past: entry.past.slice(0, -1), future: [curBundle.html, ...entry.future.slice(0, 39)] },
+			[file]: { past: entry.past.slice(0, -1), future: [reverse, ...entry.future.slice(0, 39)] },
 		}));
-		void commitHtml(file, prev, false);
-	}, [commitHtml]);
+		void applyHistoryEntry(file, prev);
+	}, [applyHistoryEntry]);
 
 	const redo = useCallback(() => {
 		const file = activeFileRef.current ?? workspaceRef.current?.frames[0]?.file;
@@ -1223,12 +1301,187 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		const entry = historyByFileRef.current[file];
 		if (!curBundle || !entry?.future.length) return;
 		const next = entry.future[0];
+		const reverse = captureHistoryFor(curBundle, next);
 		setHistoryByFile((h) => ({
 			...h,
-			[file]: { past: [...entry.past.slice(-39), curBundle.html], future: entry.future.slice(1) },
+			[file]: { past: [...entry.past.slice(-39), reverse], future: entry.future.slice(1) },
 		}));
-		void commitHtml(file, next, false);
-	}, [commitHtml]);
+		void applyHistoryEntry(file, next);
+	}, [applyHistoryEntry]);
+
+	const exportTokens = useCallback((file: string) => {
+		const cur = bundlesRef.current[file];
+		const ws = workspaceRef.current;
+		const tokens = cur ? analyzeBundle(cur).tokens : [];
+		if (!tokens.length) {
+			store.flash("No CSS tokens to export.", "bad", 3000);
+			return;
+		}
+		const frameStem = basenameOf(file).replace(/\.html?$/i, "");
+		const rawStem = frameStem && frameStem.toLowerCase() !== "index" ? frameStem : (ws?.slug || frameStem || "design");
+		const safeStem = rawStem.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "design";
+		const filename = `${safeStem}.tokens.json`;
+		const json = serializeDtcgTokens(tokens, {
+			description: `${ws?.name || safeStem} design tokens (W3C DTCG 2025.10, Figma Variables compatible)`,
+		});
+		downloadBlob(new Blob([json], { type: "application/json; charset=utf-8" }), filename);
+		store.flash(`Exported ${filename}`, "good", 2000);
+	}, []);
+
+	const importTokens = useCallback(
+		(file: string, rawJson: string, filename: string): { ok: boolean; error?: string } => {
+			const ws = workspaceRef.current;
+			const cur = bundlesRef.current[file];
+			if (!ws || !cur) {
+				const error = "Open an HTML artboard before importing tokens.";
+				store.flash(error, "bad", 5000);
+				return { ok: false, error };
+			}
+			const existingTokens = analyzeBundle(cur).tokens;
+			const parsed = importDtcgTokens(rawJson, existingTokens);
+			if (!parsed.ok) {
+				store.flash(parsed.error, "bad", 6000);
+				return { ok: false, error: parsed.error };
+			}
+
+			const existingByName = new Map(existingTokens.map((t) => [t.name, t]));
+			const linkedFiles = [...new Set(existingTokens.map((t) => t.file).filter((f): f is string => Boolean(f)))];
+			const hasInlineTokens = existingTokens.some((t) => !t.file);
+			const defaultExternalCss = !hasInlineTokens && linkedFiles.length === 1 && cur.assets[linkedFiles[0]]
+				? linkedFiles[0]
+				: undefined;
+
+			const htmlUpdates: CssTokenUpdate[] = [];
+			const cssUpdatesByFile = new Map<string, CssTokenUpdate[]>();
+			for (const tok of parsed.tokens) {
+				const existing = existingByName.get(tok.name);
+				const targetCss = existing?.file && cur.assets[existing.file]
+					? existing.file
+					: !existing && defaultExternalCss
+						? defaultExternalCss
+						: undefined;
+				if (targetCss) {
+					const list = cssUpdatesByFile.get(targetCss) ?? [];
+					list.push({ name: tok.name, value: tok.value });
+					cssUpdatesByFile.set(targetCss, list);
+				} else {
+					htmlUpdates.push({ name: tok.name, value: tok.value });
+				}
+			}
+
+			const htmlRes = htmlUpdates.length
+				? patchHtmlTokens(cur.html, htmlUpdates)
+				: { html: cur.html, changed: false, updated: 0, added: 0 };
+
+			const prevCssByFile: Record<string, string> = {};
+			const nextCssByFile: Record<string, string> = {};
+			let totalUpdated = htmlRes.updated;
+			let totalAdded = htmlRes.added;
+
+			for (const [cssFile, updates] of cssUpdatesByFile) {
+				const asset = cur.assets[cssFile];
+				if (!asset) continue;
+				const prevCss = decodeBase64Text(asset.data);
+				const cssRes = patchCssTokens(prevCss, updates);
+				if (!cssRes.changed) continue;
+				prevCssByFile[cssFile] = prevCss;
+				nextCssByFile[cssFile] = cssRes.css;
+				totalUpdated += cssRes.updated;
+				totalAdded += cssRes.added;
+			}
+
+			const changedCssFiles = Object.keys(nextCssByFile);
+			if (!htmlRes.changed && !changedCssFiles.length) {
+				store.flash(`Imported ${parsed.tokens.length} tokens from ${filename} (already up to date)`, "good", 2400);
+				return { ok: true };
+			}
+
+			// Push a single atomic undo entry for the whole import.
+			const prevEntry: FrameHistoryEntry = changedCssFiles.length
+				? { html: cur.html, assets: prevCssByFile }
+				: { html: cur.html };
+			setHistoryByFile((h) => {
+				const entry = h[file] ?? { past: [], future: [] };
+				return { ...h, [file]: { past: [...entry.past.slice(-39), prevEntry], future: [] } };
+			});
+
+			const prevBundles = bundlesRef.current;
+			const nextByFrame: Record<string, FrameBundle> = {};
+			const encodedAssets: Record<string, { mime: string; data: string }> = {};
+			for (const cssFile of changedCssFiles) {
+				encodedAssets[cssFile] = {
+					mime: cur.assets[cssFile].mime,
+					data: arrayBufferToBase64(new TextEncoder().encode(nextCssByFile[cssFile]).buffer),
+				};
+			}
+
+			for (const [frameFile, b] of Object.entries(prevBundles)) {
+				let touchedCss = false;
+				let nextAssets = b.assets;
+				if (changedCssFiles.length) {
+					const copied = { ...b.assets };
+					for (const cssFile of changedCssFiles) {
+						if (!b.assets[cssFile]) continue;
+						copied[cssFile] = encodedAssets[cssFile];
+						touchedCss = true;
+					}
+					if (touchedCss) nextAssets = copied;
+				}
+				const isActive = frameFile === file && htmlRes.changed;
+				if (!isActive && !touchedCss) continue;
+				const nextBundle: FrameBundle = {
+					...b,
+					html: isActive ? htmlRes.html : b.html,
+					assets: nextAssets,
+					etag: undefined,
+				};
+				nextByFrame[frameFile] = nextBundle;
+
+				const conn = portsRef.current.get(frameFile);
+				if (conn?.ready && conn.rendered) {
+					const nextAnalysis = analyzeBundle(nextBundle);
+					conn.rendered = { html: nextAnalysis.instrumentedHtml, assets: nextAssets };
+					const domTokens: Array<{ name: string; value: string }> = [];
+					if (isActive) domTokens.push(...htmlUpdates);
+					for (const cssFile of changedCssFiles) {
+						if (!b.assets[cssFile]) continue;
+						domTokens.push(...(cssUpdatesByFile.get(cssFile) ?? []));
+					}
+					if (domTokens.length) {
+						sendToFrame(frameFile, { type: "patch-dom", op: "setTokens", tokens: domTokens });
+					}
+				}
+			}
+
+			setBundles((prev) => ({ ...prev, ...nextByFrame }));
+			setSaving(true);
+
+			const writes: Array<Promise<unknown>> = [];
+			if (htmlRes.changed) writes.push(api.writeDesignFrame(agent, ws.slug, file, htmlRes.html));
+			for (const cssFile of changedCssFiles) {
+				writes.push(api.writeDesignFrame(agent, ws.slug, cssFile, nextCssByFile[cssFile]));
+			}
+			void Promise.all(writes)
+				.then(() => {
+					selfCodeTickRef.current = tab.codeTick + 1;
+					tab.codeTick++;
+					tab.touch();
+				})
+				.catch((e) => {
+					store.flash(`Could not save imported tokens: ${errText(e)}`, "bad", 6000);
+				})
+				.finally(() => setSaving(false));
+
+			const parts: string[] = [];
+			if (totalUpdated) parts.push(`${totalUpdated} updated`);
+			if (totalAdded) parts.push(`${totalAdded} added`);
+			if (parsed.skipped.length) parts.push(`${parsed.skipped.length} skipped`);
+			const summary = parts.length ? ` (${parts.join(", ")})` : "";
+			store.flash(`Imported ${parsed.tokens.length} tokens from ${filename}${summary}`, "good", 3000);
+			return { ok: true };
+		},
+		[agent, sendToFrame, tab],
+	);
 
 	// Persist frame layout updates (`x`, `y`, `width`, `height`, `label`, `preset`).
 	const persistFrames = useCallback(
@@ -2848,6 +3101,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 								onLiveStyle={liveStyle}
 								onCommitStyles={commitStyles}
 								onApplyPatch={applyPatch}
+								onImportTokens={importTokens}
+								onExportTokens={exportTokens}
 								onSelectLayerNode={selectLayerNode}
 								onFocusPin={onFocusPin}
 								onRemovePin={onRemovePin}

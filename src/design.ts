@@ -793,34 +793,309 @@ export function selectorOf(node: HtmlNode, byId: Map<string, HtmlNode>): string 
 	return parts.join(" > ");
 }
 
+export interface CssTokenUpdate {
+	name: string;
+	value: string;
+}
+
+export interface PatchCssTokensResult {
+	css: string;
+	changed: boolean;
+	updated: number;
+	added: number;
+}
+
+export interface PatchHtmlTokensResult {
+	html: string;
+	changed: boolean;
+	updated: number;
+	added: number;
+}
+
+interface CssRootBlock {
+	openBrace: number;
+	closeBrace: number;
+}
+
+function skipCssComment(css: string, i: number): number {
+	const close = css.indexOf("*/", i + 2);
+	return close < 0 ? css.length : close + 2;
+}
+
+function skipCssString(css: string, i: number): number {
+	const quote = css.charCodeAt(i);
+	let j = i + 1;
+	while (j < css.length) {
+		const ch = css.charCodeAt(j);
+		if (ch === 92) {
+			j += 2;
+			continue;
+		}
+		if (ch === quote) return j + 1;
+		j++;
+	}
+	return css.length;
+}
+
+function stripCssComments(text: string): string {
+	let out = "";
+	let i = 0;
+	while (i < text.length) {
+		const ch = text.charCodeAt(i);
+		if (ch === 47 && text.charCodeAt(i + 1) === 42) {
+			i = skipCssComment(text, i);
+			continue;
+		}
+		if (ch === 34 || ch === 39) {
+			const end = skipCssString(text, i);
+			out += text.slice(i, end);
+			i = end;
+			continue;
+		}
+		out += text[i++];
+	}
+	return out;
+}
+
+function splitSelectorList(selector: string): string[] {
+	const parts: string[] = [];
+	let start = 0;
+	let parens = 0;
+	let brackets = 0;
+	let i = 0;
+	while (i < selector.length) {
+		const ch = selector.charCodeAt(i);
+		if (ch === 34 || ch === 39) {
+			i = skipCssString(selector, i);
+			continue;
+		}
+		if (ch === 40) parens++;
+		else if (ch === 41 && parens > 0) parens--;
+		else if (ch === 91) brackets++;
+		else if (ch === 93 && brackets > 0) brackets--;
+		else if (ch === 44 && parens === 0 && brackets === 0) {
+			parts.push(selector.slice(start, i).trim());
+			start = i + 1;
+		}
+		i++;
+	}
+	parts.push(selector.slice(start).trim());
+	return parts;
+}
+
+/** Finds top-level CSS rule blocks whose selector list includes `:root` or `html`. */
+function findRootBlocks(css: string): CssRootBlock[] {
+	const blocks: CssRootBlock[] = [];
+	const n = css.length;
+	let i = 0;
+	let ruleStart = 0;
+	while (i < n) {
+		const ch = css.charCodeAt(i);
+		if (ch === 47 && css.charCodeAt(i + 1) === 42) {
+			i = skipCssComment(css, i);
+			continue;
+		}
+		if (ch === 34 || ch === 39) {
+			i = skipCssString(css, i);
+			continue;
+		}
+		if (ch === 59) {
+			ruleStart = i + 1;
+			i++;
+			continue;
+		}
+		if (ch === 123) {
+			const openBrace = i;
+			const rawSelector = stripCssComments(css.slice(ruleStart, openBrace)).trim();
+			let depth = 1;
+			i++;
+			while (i < n && depth > 0) {
+				const c = css.charCodeAt(i);
+				if (c === 47 && css.charCodeAt(i + 1) === 42) {
+					i = skipCssComment(css, i);
+					continue;
+				}
+				if (c === 34 || c === 39) {
+					i = skipCssString(css, i);
+					continue;
+				}
+				if (c === 123) depth++;
+				else if (c === 125) depth--;
+				if (depth > 0) i++;
+			}
+			const closeBrace = i;
+			if (depth === 0) {
+				if (rawSelector && !rawSelector.startsWith("@")) {
+					const items = splitSelectorList(rawSelector);
+					if (items.some((item) => /^(?::root|html)$/i.test(item))) {
+						blocks.push({ openBrace, closeBrace });
+					}
+				}
+				i++;
+				ruleStart = i;
+			}
+			continue;
+		}
+		i++;
+	}
+	return blocks;
+}
+
 /** Extracts `:root` / `html` CSS custom properties (`--name: value;`) from a CSS stylesheet string. */
 export function extractCssTokens(css: string, file?: string): DesignToken[] {
 	const lineStarts = buildLineIndex(css);
 	const tokens: DesignToken[] = [];
 	const seen = new Set<string>();
-	const blockRe = /(?::root|html)\s*\{([^}]*)\}/gi;
-	let bm: RegExpExecArray | null;
-	while ((bm = blockRe.exec(css))) {
-		const bodyOffset = bm.index + bm[0].indexOf("{") + 1;
-		const body = bm[1];
-		const propRe = /(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]+);/g;
-		let pm: RegExpExecArray | null;
-		while ((pm = propRe.exec(body))) {
-			const name = pm[1].trim();
-			if (seen.has(name)) continue;
+	for (const block of findRootBlocks(css)) {
+		let i = block.openBrace + 1;
+		while (i < block.closeBrace) {
+			const ch = css.charCodeAt(i);
+			if (isWsCode(ch) || ch === 59) {
+				i++;
+				continue;
+			}
+			if (ch === 47 && css.charCodeAt(i + 1) === 42) {
+				i = skipCssComment(css, i);
+				continue;
+			}
+			const declStart = i;
+			let colonAt = -1;
+			let parens = 0;
+			while (i < block.closeBrace) {
+				const c = css.charCodeAt(i);
+				if (c === 47 && css.charCodeAt(i + 1) === 42) {
+					i = skipCssComment(css, i);
+					continue;
+				}
+				if (c === 34 || c === 39) {
+					i = skipCssString(css, i);
+					continue;
+				}
+				if (c === 40) parens++;
+				else if (c === 41 && parens > 0) parens--;
+				else if (c === 58 && colonAt < 0 && parens === 0) colonAt = i;
+				else if (c === 59 && parens === 0) break;
+				i++;
+			}
+			const declEnd = i;
+			if (i < block.closeBrace && css.charCodeAt(i) === 59) i++;
+			if (colonAt < 0) continue;
+			const name = stripCssComments(css.slice(declStart, colonAt)).trim();
+			if (!/^--[A-Za-z0-9_-]+$/.test(name) || seen.has(name)) continue;
+			// Find exact value span (excluding leading/trailing whitespace and trailing CSS comments).
+			let vs = colonAt + 1;
+			while (vs < declEnd) {
+				if (isWsCode(css.charCodeAt(vs))) {
+					vs++;
+					continue;
+				}
+				if (css.charCodeAt(vs) === 47 && css.charCodeAt(vs + 1) === 42) {
+					vs = skipCssComment(css, vs);
+					continue;
+				}
+				break;
+			}
+			let ve = declEnd;
+			while (ve > vs) {
+				if (isWsCode(css.charCodeAt(ve - 1))) {
+					ve--;
+					continue;
+				}
+				if (ve - 2 >= vs && css.charCodeAt(ve - 2) === 42 && css.charCodeAt(ve - 1) === 47) {
+					const open = css.lastIndexOf("/*", ve - 2);
+					if (open >= vs) {
+						ve = open;
+						continue;
+					}
+				}
+				break;
+			}
+			const value = css.slice(vs, ve).trim();
+			if (!value) continue;
 			seen.add(name);
-			const valRaw = pm[2];
-			const leading = valRaw.length - valRaw.trimStart().length;
-			const trimmed = valRaw.trim();
-			const colonPos = pm[0].indexOf(":");
-			const afterColon = bodyOffset + pm.index + colonPos + 1;
-			const spaceAfterColon = pm[0].slice(colonPos + 1).indexOf(valRaw);
-			const valueStart = afterColon + Math.max(0, spaceAfterColon) + leading;
-			const valueEnd = valueStart + trimmed.length;
-			tokens.push({ name, value: trimmed, valueStart, valueEnd, line: lineAt(lineStarts, valueStart), ...(file ? { file } : {}) });
+			tokens.push({ name, value, valueStart: vs, valueEnd: ve, line: lineAt(lineStarts, vs), ...(file ? { file } : {}) });
 		}
 	}
 	return tokens;
+}
+
+function cleanTokenUpdates(updates: ReadonlyArray<CssTokenUpdate>): Array<[string, string]> {
+	const map = new Map<string, string>();
+	for (const u of updates) {
+		const name = u.name.trim();
+		if (!/^--[A-Za-z0-9_-]+$/.test(name)) continue;
+		const cleanVal = u.value.replace(/[;{}<>]/g, "").trim();
+		if (!cleanVal) continue;
+		map.set(name, cleanVal);
+	}
+	return [...map.entries()];
+}
+
+function applyTextEdits(source: string, edits: Array<{ start: number; end: number; text: string }>): string {
+	if (!edits.length) return source;
+	const sorted = edits.slice().sort((a, b) => b.start - a.start || b.end - a.end);
+	let out = source;
+	for (const e of sorted) out = out.slice(0, e.start) + e.text + out.slice(e.end);
+	return out;
+}
+
+function formatRootBlockAppend(css: string, block: CssRootBlock, added: Array<[string, string]>): { start: number; end: number; text: string } {
+	const body = css.slice(block.openBrace + 1, block.closeBrace);
+	const multiline = body.includes("\n") || body.trim().length === 0;
+	const declIndent = /\n([ \t]+)--[A-Za-z0-9_-]/.exec(body)?.[1] ?? "  ";
+	const lastNl = body.lastIndexOf("\n");
+	const closeIndent = lastNl >= 0 && /^[ \t]*$/.test(body.slice(lastNl + 1)) ? body.slice(lastNl + 1) : "";
+	// Check whether the last meaningful character before `}` is missing a semicolon.
+	const trimmedRight = stripCssComments(body).trimEnd();
+	const needsSemi = trimmedRight.length > 0 && !trimmedRight.endsWith(";");
+
+	if (!multiline) {
+		const prefix = needsSemi ? "; " : body.endsWith(" ") ? "" : " ";
+		const lines = added.map(([n, v]) => `${n}: ${v};`).join(" ");
+		return { start: block.closeBrace, end: block.closeBrace, text: `${prefix}${lines} ` };
+	}
+
+	// Trim trailing whitespace right before `}` so inserted lines align cleanly.
+	let insertAt = block.closeBrace;
+	while (insertAt > block.openBrace + 1 && isWsCode(css.charCodeAt(insertAt - 1))) insertAt--;
+	const hasContent = insertAt > block.openBrace + 1;
+	const semi = hasContent && needsSemi ? ";" : "";
+	const lines = added.map(([n, v]) => `${declIndent}${n}: ${v};`).join("\n");
+	const text = `${semi}\n${lines}\n${closeIndent}`;
+	return { start: insertAt, end: block.closeBrace, text };
+}
+
+function formatNewRootBlock(added: Array<[string, string]>, indent = "  "): string {
+	const lines = added.map(([n, v]) => `${indent}${n}: ${v};`).join("\n");
+	return `:root {\n${lines}\n}`;
+}
+
+function findCssRuleInsertOffset(css: string): number {
+	// Place new `:root` after leading `@charset` / `@import` statements so CSS stays valid.
+	let i = 0;
+	let afterAt = 0;
+	while (i < css.length) {
+		while (i < css.length && isWsCode(css.charCodeAt(i))) i++;
+		if (css.charCodeAt(i) === 47 && css.charCodeAt(i + 1) === 42) {
+			i = skipCssComment(css, i);
+			continue;
+		}
+		if (/^@(?:charset|import)\b/i.test(css.slice(i))) {
+			while (i < css.length) {
+				const c = css.charCodeAt(i);
+				if (c === 34 || c === 39) {
+					i = skipCssString(css, i);
+					continue;
+				}
+				i++;
+				if (c === 59) break;
+			}
+			afterAt = i;
+			continue;
+		}
+		break;
+	}
+	return afterAt;
 }
 
 function replaceTokenValue(
@@ -841,6 +1116,121 @@ function replaceTokenValue(
 export function patchCssToken(css: string, name: string, value: string): { css: string; changed: boolean } {
 	const res = replaceTokenValue(css, extractCssTokens(css), name, value);
 	return { css: res.text, changed: res.changed };
+}
+
+/**
+ * Atomically updates existing `:root` / `html` custom properties and adds missing ones inside a
+ * standalone CSS stylesheet, creating a `:root` block when none exists.
+ */
+export function patchCssTokens(css: string, updates: ReadonlyArray<CssTokenUpdate>): PatchCssTokensResult {
+	const clean = cleanTokenUpdates(updates);
+	if (!clean.length) return { css, changed: false, updated: 0, added: 0 };
+	const existing = new Map(extractCssTokens(css).map((t) => [t.name, t]));
+	const edits: Array<{ start: number; end: number; text: string }> = [];
+	const toAdd: Array<[string, string]> = [];
+	let updated = 0;
+
+	for (const [name, value] of clean) {
+		const hit = existing.get(name);
+		if (hit) {
+			if (hit.value !== value) {
+				edits.push({ start: hit.valueStart, end: hit.valueEnd, text: value });
+				updated++;
+			}
+		} else {
+			toAdd.push([name, value]);
+		}
+	}
+
+	if (toAdd.length) {
+		const rootBlocks = findRootBlocks(css);
+		if (rootBlocks.length) {
+			edits.push(formatRootBlockAppend(css, rootBlocks[0], toAdd));
+		} else {
+			const at = findCssRuleInsertOffset(css);
+			const block = formatNewRootBlock(toAdd);
+			const before = at > 0 ? "\n\n" : "";
+			const rest = css.slice(at);
+			const after = rest.trim().length > 0 ? "\n\n" : "\n";
+			let end = at;
+			while (end < css.length && isWsCode(css.charCodeAt(end))) end++;
+			edits.push({ start: at, end, text: `${before}${block}${after}` });
+		}
+	}
+
+	if (!edits.length) return { css, changed: false, updated: 0, added: 0 };
+	return { css: applyTextEdits(css, edits), changed: true, updated, added: toAdd.length };
+}
+
+/**
+ * Atomically updates existing `:root` / `html` custom properties and adds missing ones inside an
+ * HTML document's `<style>` block (creating `:root` or `<style>` inside `<head>` when missing).
+ */
+export function patchHtmlTokens(html: string, updates: ReadonlyArray<CssTokenUpdate>): PatchHtmlTokensResult {
+	const clean = cleanTokenUpdates(updates);
+	if (!clean.length) return { html, changed: false, updated: 0, added: 0 };
+	const parsed = parseHtmlSource(html);
+	const existing = new Map(extractTokens(html, parsed).map((t) => [t.name, t]));
+	const edits: Array<{ start: number; end: number; text: string }> = [];
+	const toAdd: Array<[string, string]> = [];
+	let updated = 0;
+
+	for (const [name, value] of clean) {
+		const hit = existing.get(name);
+		if (hit) {
+			if (hit.value !== value) {
+				edits.push({ start: hit.valueStart, end: hit.valueEnd, text: value });
+				updated++;
+			}
+		} else {
+			toAdd.push([name, value]);
+		}
+	}
+
+	if (toAdd.length) {
+		const styleNodes = parsed.nodes.filter((n) => n.tag === "style" && n.closeStart !== undefined);
+		let appended = false;
+		for (const styleNode of styleNodes) {
+			const cssStart = styleNode.openEnd;
+			const css = html.slice(cssStart, styleNode.closeStart!);
+			const rootBlocks = findRootBlocks(css);
+			if (rootBlocks.length) {
+				const edit = formatRootBlockAppend(css, rootBlocks[0], toAdd);
+				edits.push({ start: cssStart + edit.start, end: cssStart + edit.end, text: edit.text });
+				appended = true;
+				break;
+			}
+		}
+		if (!appended && styleNodes.length) {
+			const styleNode = styleNodes[0];
+			const cssStart = styleNode.openEnd;
+			const cssEnd = styleNode.closeStart!;
+			const css = html.slice(cssStart, cssEnd);
+			const block = formatNewRootBlock(toAdd);
+			const lead = css.trim().length > 0 ? (css.endsWith("\n") ? "\n" : "\n\n") : "\n";
+			edits.push({ start: cssEnd, end: cssEnd, text: `${lead}${block}\n` });
+			appended = true;
+		}
+		if (!appended) {
+			const styleTag = `<style>\n${formatNewRootBlock(toAdd)}\n</style>`;
+			const headNode = parsed.nodes.find((n) => n.tag === "head" && n.closeStart !== undefined);
+			if (headNode) {
+				const beforeClose = html.slice(headNode.openEnd, headNode.closeStart!);
+				const prefix = beforeClose.length > 0 && !beforeClose.endsWith("\n") ? "\n" : "";
+				edits.push({ start: headNode.closeStart!, end: headNode.closeStart!, text: `${prefix}${styleTag}\n` });
+			} else {
+				const htmlNode = parsed.nodes.find((n) => n.tag === "html");
+				if (htmlNode) {
+					edits.push({ start: htmlNode.openEnd, end: htmlNode.openEnd, text: `\n<head>\n${styleTag}\n</head>` });
+				} else {
+					edits.push({ start: 0, end: 0, text: `${styleTag}\n` });
+				}
+			}
+		}
+	}
+
+	if (!edits.length) return { html, changed: false, updated: 0, added: 0 };
+	return { html: applyTextEdits(html, edits), changed: true, updated, added: toAdd.length };
 }
 
 /** Extracts `:root` / `html` CSS custom properties (`--name: value;`) from `<style>` blocks. */

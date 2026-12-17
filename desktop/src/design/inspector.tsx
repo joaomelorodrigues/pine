@@ -1,4 +1,5 @@
 import {
+	AlertCircleIcon,
 	AlignCenterIcon,
 	AlignJustifyIcon,
 	AlignLeftIcon,
@@ -6,6 +7,7 @@ import {
 	ArrowDownIcon,
 	ArrowUpIcon,
 	CopyIcon,
+	DownloadIcon,
 	ItalicIcon,
 	LayersIcon,
 	MessageSquarePlusIcon,
@@ -16,15 +18,17 @@ import {
 	StrikethroughIcon,
 	Trash2Icon,
 	UnderlineIcon,
+	UploadIcon,
 	XIcon,
 } from "lucide-react";
-import { memo, type ReactNode, useMemo } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useFileTabStrip } from "../AgentFiles.tsx";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { ScrollContent } from "@/components/scroll-content";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -41,6 +45,7 @@ import {
 	type ParsedHtml,
 	parseInlineStyle,
 } from "../../../src/design.ts";
+import { isCssColor } from "../../../src/design-tokens.ts";
 import {
 	AffixInput,
 	ColorInput,
@@ -66,7 +71,6 @@ import {
 	FLEX_WRAP_ITEMS,
 	IMAGE_NODE_ID,
 	type InspectorTab,
-	isHexColor,
 	JUSTIFY_ITEMS,
 	OBJECT_FIT_ITEMS,
 	OVERFLOW_ITEMS,
@@ -97,6 +101,8 @@ export interface DesignInspectorProps {
 	onLiveStyle: (prop: string, value: string) => void;
 	onCommitStyles: (styles: Record<string, string | null>) => void;
 	onApplyPatch: (file: string, op: DesignPatchOp) => void;
+	onImportTokens: (file: string, rawJson: string, filename: string) => { ok: boolean; error?: string };
+	onExportTokens: (file: string) => void;
 	onSelectLayerNode: (node: HtmlNode) => void;
 	onFocusPin: (file: string, nodeId?: string) => void;
 	onRemovePin: (id: string) => void;
@@ -123,6 +129,8 @@ export const DesignInspector = memo(function DesignInspector({
 	onLiveStyle,
 	onCommitStyles,
 	onApplyPatch,
+	onImportTokens,
+	onExportTokens,
 	onSelectLayerNode,
 	onFocusPin,
 	onRemovePin,
@@ -130,6 +138,16 @@ export const DesignInspector = memo(function DesignInspector({
 	onSendAllPins,
 }: DesignInspectorProps) {
 	const strip = useFileTabStrip(inspectorTab, true);
+	const tokenInputRef = useRef<HTMLInputElement>(null);
+	const [tokenImportError, setTokenImportError] = useState<string | undefined>(undefined);
+	useEffect(() => {
+		setTokenImportError(undefined);
+	}, [activeFile]);
+	const canEditTokens = Boolean(activeFile && activeFrame?.kind === "html");
+	const openTokenPicker = () => {
+		if (!canEditTokens) return;
+		tokenInputRef.current?.click();
+	};
 	const isImageSelection = selection?.nodeId === IMAGE_NODE_ID;
 	const selectedDynamic = Boolean(!isImageSelection && selection?.nodeId && (selection.nodeId.startsWith("dyn") || !selectedNode));
 	const selectedIdAttr = selectedNode?.attrs.find((a) => a.name === "id")?.value ?? selection?.id ?? "";
@@ -996,86 +1014,165 @@ export const DesignInspector = memo(function DesignInspector({
 							</Empty>
 						)
 					) : inspectorTab === "tokens" ? (
-						activeTokens.length && activeFile ? (
-							(() => {
-								const colorTokens = activeTokens.filter((t) => isHexColor(t.value));
-								const otherTokens = activeTokens.filter((t) => !isHexColor(t.value));
-								const showGroupLabels = colorTokens.length > 0 && otherTokens.length > 0;
-								const sourceFiles = [...new Set(activeTokens.map((t) => t.file ?? activeFile))];
-								return (
-									<div className="flex flex-col gap-3">
-										<p className="text-xs wrap-anywhere text-muted-foreground">
-											Theme variables in <code className="font-mono">:root</code> of{" "}
-											{sourceFiles.map((f, i) => (
-												<span key={f}>
-													{i > 0 ? ", " : null}
-													<code className="font-mono">{f}</code>
-												</span>
-											))}
-											.
-										</p>
-										{colorTokens.length ? (
-											<div className="flex flex-col gap-1.5">
-												{showGroupLabels ? (
-													<span className="text-[11px] font-medium text-muted-foreground">Colors</span>
-												) : null}
-												<div className="grid grid-cols-1 gap-2 @[250px]/inspector:grid-cols-2 @md/inspector:grid-cols-3 @2xl/inspector:grid-cols-4">
-													{colorTokens.map((tok) => (
-														<ColorInput
-															key={`${tok.file ?? ""}:${tok.name}`}
-															label={tok.name}
-															value={tok.value}
-															onCommit={(v) =>
-																v &&
-																onApplyPatch(activeFile, {
-																	op: "setToken",
-																	name: tok.name,
-																	value: v,
-																	...(tok.file ? { file: tok.file } : {}),
-																})
-															}
-														/>
+						<div className="flex flex-col gap-3">
+							<input
+								ref={tokenInputRef}
+								type="file"
+								accept=".tokens.json,.json,application/json"
+								className="hidden"
+								onChange={(e) => {
+									const picked = e.currentTarget.files?.[0];
+									e.currentTarget.value = "";
+									if (!picked || !activeFile) return;
+									void picked
+										.text()
+										.then((raw) => {
+											const res = onImportTokens(activeFile, raw, picked.name);
+											setTokenImportError(res.ok ? undefined : (res.error ?? "Could not import tokens."));
+										})
+										.catch((err) => {
+											setTokenImportError(err instanceof Error ? err.message : "Could not read tokens file.");
+										});
+								}}
+							/>
+							{tokenImportError ? (
+								<Alert variant="destructive">
+									<AlertCircleIcon />
+									<AlertDescription className="text-xs wrap-anywhere">{tokenImportError}</AlertDescription>
+									<AlertAction>
+										<Button
+											variant="ghost"
+											size="icon-xs"
+											aria-label="Dismiss token import error"
+											onClick={() => setTokenImportError(undefined)}
+										>
+											<XIcon />
+										</Button>
+									</AlertAction>
+								</Alert>
+							) : null}
+							{activeTokens.length && activeFile ? (
+								(() => {
+									const colorTokens = activeTokens.filter((t) => isCssColor(t.value));
+									const otherTokens = activeTokens.filter((t) => !isCssColor(t.value));
+									const showGroupLabels = colorTokens.length > 0 && otherTokens.length > 0;
+									const sourceFiles = [...new Set(activeTokens.map((t) => t.file ?? activeFile))];
+									return (
+										<>
+											<div className="flex flex-wrap items-center justify-between gap-2">
+												<p className="min-w-0 flex-1 text-xs wrap-anywhere text-muted-foreground">
+													Theme variables in <code className="font-mono">:root</code> of{" "}
+													{sourceFiles.map((f, i) => (
+														<span key={f}>
+															{i > 0 ? ", " : null}
+															<code className="font-mono">{f}</code>
+														</span>
 													))}
+													.
+												</p>
+												<div className="flex items-center gap-1.5">
+													{canEditTokens ? (
+														<Button
+															size="xs"
+															variant="outline"
+															data-action="tokens-import"
+															title="Import W3C DTCG .tokens.json"
+															onClick={openTokenPicker}
+														>
+															<UploadIcon data-icon="inline-start" />
+															Import
+														</Button>
+													) : null}
+													<Button
+														size="xs"
+														variant="outline"
+														data-action="tokens-export"
+														title="Export W3C DTCG .tokens.json (Figma Variables compatible)"
+														onClick={() => onExportTokens(activeFile)}
+													>
+														<DownloadIcon data-icon="inline-start" />
+														Export
+													</Button>
 												</div>
 											</div>
-										) : null}
-										{otherTokens.length ? (
-											<div className="flex flex-col gap-1.5">
-												{showGroupLabels ? (
-													<span className="text-[11px] font-medium text-muted-foreground">Values</span>
-												) : null}
-												<div className="grid grid-cols-1 gap-2 @sm/inspector:grid-cols-2 @xl/inspector:grid-cols-3">
-													{otherTokens.map((tok) => (
-														<PropInput
-															key={`${tok.file ?? ""}:${tok.name}`}
-															label={tok.name}
-															value={tok.value}
-															onCommit={(v) =>
-																v &&
-																onApplyPatch(activeFile, {
-																	op: "setToken",
-																	name: tok.name,
-																	value: v,
-																	...(tok.file ? { file: tok.file } : {}),
-																})
-															}
-														/>
-													))}
+											{colorTokens.length ? (
+												<div className="flex flex-col gap-1.5">
+													{showGroupLabels ? (
+														<span className="text-[11px] font-medium text-muted-foreground">Colors</span>
+													) : null}
+													<div className="grid grid-cols-1 gap-2 @[250px]/inspector:grid-cols-2 @md/inspector:grid-cols-3 @2xl/inspector:grid-cols-4">
+														{colorTokens.map((tok) => (
+															<ColorInput
+																key={`${tok.file ?? ""}:${tok.name}`}
+																label={tok.name}
+																value={tok.value}
+																onCommit={(v) =>
+																	v &&
+																	onApplyPatch(activeFile, {
+																		op: "setToken",
+																		name: tok.name,
+																		value: v,
+																		...(tok.file ? { file: tok.file } : {}),
+																	})
+																}
+															/>
+														))}
+													</div>
 												</div>
-											</div>
-										) : null}
-									</div>
-								);
-							})()
-						) : (
-							<Empty className="py-10">
-								<EmptyHeader>
-									<EmptyMedia variant="icon"><PaletteIcon /></EmptyMedia>
-									<EmptyTitle>No CSS tokens</EmptyTitle>
-									<EmptyDescription>Define custom properties inside <code className="font-mono">:root {"{ --accent: ... }"}</code> to edit colors and fonts globally here.</EmptyDescription>
-								</EmptyHeader>
-							</Empty>
-						)
+											) : null}
+											{otherTokens.length ? (
+												<div className="flex flex-col gap-1.5">
+													{showGroupLabels ? (
+														<span className="text-[11px] font-medium text-muted-foreground">Values</span>
+													) : null}
+													<div className="grid grid-cols-1 gap-2 @sm/inspector:grid-cols-2 @xl/inspector:grid-cols-3">
+														{otherTokens.map((tok) => (
+															<PropInput
+																key={`${tok.file ?? ""}:${tok.name}`}
+																label={tok.name}
+																value={tok.value}
+																onCommit={(v) =>
+																	v &&
+																	onApplyPatch(activeFile, {
+																		op: "setToken",
+																		name: tok.name,
+																		value: v,
+																		...(tok.file ? { file: tok.file } : {}),
+																	})
+																}
+															/>
+														))}
+													</div>
+												</div>
+											) : null}
+										</>
+									);
+								})()
+							) : (
+								<Empty className="py-10">
+									<EmptyHeader>
+										<EmptyMedia variant="icon"><PaletteIcon /></EmptyMedia>
+										<EmptyTitle>No CSS tokens</EmptyTitle>
+										<EmptyDescription>
+											Define custom properties inside <code className="font-mono">:root {"{ --accent: ... }"}</code> or import a W3C DTCG <code className="font-mono">.tokens.json</code> file.
+										</EmptyDescription>
+									</EmptyHeader>
+									{canEditTokens ? (
+										<EmptyContent>
+											<Button
+												size="sm"
+												variant="outline"
+												data-action="tokens-import"
+												onClick={openTokenPicker}
+											>
+												<UploadIcon data-icon="inline-start" />
+												Import .tokens.json
+											</Button>
+										</EmptyContent>
+									) : null}
+								</Empty>
+							)}
+						</div>
 					) : workspacePins.length ? (
 						<div className="flex flex-col gap-2.5">
 							<div className="flex flex-wrap items-center justify-between gap-2">
