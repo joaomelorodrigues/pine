@@ -186,8 +186,11 @@ export class DesktopSpeaker {
 
 	speak(rawText: string, options?: SpeakOptions): void {
 		const text = cleanSpeechText(rawText);
-		if (!text) return;
 		const id = cleanSpeechText(options?.id).slice(0, 128) || undefined;
+		if (!text) {
+			if (id) this.onEvent({ type: "done", id });
+			return;
+		}
 		const language = cleanSpeechLanguage(options?.language);
 		if (options?.flush) {
 			if (this.meteredMac && this.active?.playing) {
