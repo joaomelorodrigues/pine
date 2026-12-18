@@ -16,7 +16,7 @@
 //   4. On Android/iOS, `bridge.speechSession` keeps background/lock-screen audio active and honors
 //      lock-screen `remoteStop`.
 import type { AskedQuestion } from "./api.ts";
-import { bridge, type SpeechEvent } from "./bridge.ts";
+import { bridge, type SpeechEvent, type VoiceModelsState } from "./bridge.ts";
 import { INLINE_BAR_COUNT, ZERO_INLINE_BARS } from "@/components/inline-meter";
 import { store, type Tab } from "./model.ts";
 import { errText } from "./text.ts";
@@ -26,6 +26,8 @@ import {
 	downsampleBars,
 	formatQuestionsSpeech,
 	formatRemoteMessageSpeech,
+	needsNeuralTextNormalization,
+	normalizeForNeuralTts,
 	prepareBubbleSpeech,
 	SpeechChunker,
 } from "./voice-speech.ts";
@@ -108,6 +110,9 @@ class ReadAloudController {
 	private meterListeners = new Set<() => void>();
 	private offSpeech?: () => void;
 	private offClaimed?: () => void;
+	private offVoiceModels?: () => void;
+	private voiceModels?: VoiceModelsState;
+	private voiceModelsWatched = false;
 	private chunker = new SpeechChunker();
 	private activeTask?: number;
 	private activeText?: string;
@@ -150,6 +155,7 @@ class ReadAloudController {
 			onApproval: (tab) => this.handleApproval(tab),
 			onTabClosed: (tab) => this.handleTabClosed(tab),
 		};
+		this.ensureVoiceModels();
 	}
 
 	subscribe = (fn: () => void): (() => void) => {
@@ -213,16 +219,24 @@ class ReadAloudController {
 
 		const lang = detectSpeechLanguage(chunks.join(" ")) ?? store.voiceLanguage;
 		const gen = this.speechGen;
-		for (let i = 0; i < chunks.length; i++) {
+		let first = true;
+		for (const chunk of chunks) {
+			const spoken = this.prepareUtterance(chunk, lang);
+			if (!spoken) continue;
 			const id = `b${gen}-${++this.uttSeq}`;
 			this.utts.set(id, { source: "bubble" });
 			void bridge
-				.speak(chunks[i], {
+				.speak(spoken, {
 					id,
 					...(lang ? { language: lang } : {}),
-					...(i === 0 ? { flush: true } : {}),
+					...(first ? { flush: true } : {}),
 				})
 				.catch((e) => this.handleSpeakError(gen, id, e));
+			first = false;
+		}
+		if (first) {
+			this.finishPlayback();
+			return;
 		}
 		this.syncSession(tab);
 		this.emit();
@@ -312,7 +326,30 @@ class ReadAloudController {
 		this.emit();
 	}
 
+	private ensureVoiceModels(): void {
+		if (this.voiceModelsWatched) return;
+		if (typeof bridge?.voiceModelsStatus !== "function") return;
+		this.voiceModelsWatched = true;
+		void bridge
+			.voiceModelsStatus()
+			.then((st) => {
+				this.voiceModels = st;
+			})
+			.catch(() => {});
+		if (!this.offVoiceModels && typeof bridge?.onVoiceModels === "function") {
+			this.offVoiceModels = bridge.onVoiceModels((st) => {
+				this.voiceModels = st;
+			});
+		}
+	}
+
+	private prepareUtterance(text: string, lang?: string): string {
+		if (!needsNeuralTextNormalization(this.voiceModels, lang)) return text;
+		return normalizeForNeuralTts(text, lang ?? defaultUiLanguage());
+	}
+
 	private ensureListeners(): void {
+		this.ensureVoiceModels();
 		if (!this.offSpeech && typeof bridge?.onSpeech === "function") {
 			this.offSpeech = bridge.onSpeech((ev: SpeechEvent) => this.handleSpeechEvent(ev));
 		}
@@ -435,6 +472,8 @@ class ReadAloudController {
 				}
 			}
 			const lang = explicitLang ?? this.replyLanguage ?? store.voiceLanguage;
+			const spoken = this.prepareUtterance(sentence, lang);
+			if (!spoken) continue;
 			const flush = this.flushNextContinuous || (this.speakingSource === "bubble" && this.utts.size > 0);
 			if (flush) {
 				this.flushNextContinuous = false;
@@ -467,7 +506,7 @@ class ReadAloudController {
 			}
 			if (changed) this.emit();
 			void bridge
-				.speak(sentence, { id, ...(lang ? { language: lang } : {}), ...(flush ? { flush: true } : {}) })
+				.speak(spoken, { id, ...(lang ? { language: lang } : {}), ...(flush ? { flush: true } : {}) })
 				.catch((e) => this.handleSpeakError(gen, id, e));
 		}
 	}
