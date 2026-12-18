@@ -844,7 +844,7 @@ const worktreeNote = (made: WorktreeMade) =>
 	`This conversation now works in the worktree ${made.branch} at ${tilde(made.path)}${made.base ? `, made from ${made.base}` : ""}. A worktree is a separate checkout, so the files of other conversations are not touched. Uncommitted changes stayed in the original folder.${made.copied.length ? ` Copied from .worktreeinclude: ${made.copied.join(", ")}.` : ""} To merge it back, use the folder chip.`;
 
 /** Where the app's update of a newer release stands (`Store.updatePhase`), with what a view of it says. */
-export type UpdatePhase = { phase: "waiting" | "ready" | "downloading" | "link"; version: string; mine: string; url: string; reason?: string };
+export type UpdatePhase = { phase: "waiting" | "ready" | "downloading" | "installing" | "link"; version: string; mine: string; url: string; reason?: string; interrupted?: boolean };
 
 /** `loading`: the dialog is open while what it lists is still asked for, and draws skeleton lines. */
 export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone; /** Not shown: more it is found by in the search (`narrow`). */ words?: string }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean; /** With `free`: the text it starts with, and how much of it is selected (a file's name without its extension). */ initial?: string; selected?: number };
@@ -2035,15 +2035,17 @@ export class Store extends Model {
 	/**
 	 * Where the app's update of a newer release stands, the one place every view of it reads:
 	 * `waiting` ready and installed once no conversation is at work, `ready` for a restart or a quit,
-	 * `downloading`, or `link` to the release's page (the app does not update itself, or the download
-	 * failed: `reason`). None: no newer release.
+	 * `installing` while a background install from a previous quit finishes, `downloading`, or `link`
+	 * to the release's page (the app does not update itself, or the download failed: `reason`). None:
+	 * no newer release.
 	 */
 	get updatePhase(): UpdatePhase | undefined {
 		const u = this.update;
 		if (u?.status !== "newer") return undefined;
 		const shown = { version: u.version, mine: u.mine, url: u.url };
 		const state = u.updater?.state;
-		if (state === "ready") return { phase: this.updateWhenDone ? "waiting" : "ready", ...shown };
+		if (state === "ready") return { phase: this.updateWhenDone ? "waiting" : "ready", ...shown, ...(u.updater?.state === "ready" && u.updater.interrupted ? { interrupted: true } : {}) };
+		if (state === "installing") return { phase: "installing", ...shown };
 		if (state === "downloading") return { phase: "downloading", ...shown };
 		return { phase: "link", ...shown, reason: u.updater?.state === "failed" ? u.updater.reason : undefined };
 	}

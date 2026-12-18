@@ -5178,7 +5178,8 @@ function Pair() {
 /** What Settings > General says of a newer app, by where its update stands (`Store.updatePhase`). */
 const UPDATE_TEXT: Record<UpdatePhase["phase"], (u: UpdatePhase) => string> = {
 	waiting: () => "The new version is downloaded. Pine will restart to install it as soon as your agents finish what they're doing. Cancel the wait to restart or quit on your own time. Your Pine data stays safe.",
-	ready: () => "The new version is ready to install. Restart now, or it'll install automatically next time you quit Pine. Your Pine data stays safe.",
+	ready: (u) => `${u.interrupted ? "The previous update was interrupted because Pine reopened before it finished. " : ""}The new version is ready to install. Restart now and wait a moment for Pine to reopen, or it'll install automatically next time you quit Pine. Your Pine data stays safe.`,
+	installing: () => "Finishing the update in the background…",
 	downloading: () => "Downloading the new version of Pine…",
 	link: (u) => `${u.reason ? `${u.reason} ` : ""}You can get the new version (${newApp().what}) on GitHub: ${newApp().how}. Your Pine data stays safe.`,
 };

@@ -1862,14 +1862,16 @@ function Help({ close }: { close: () => void }) {
 	);
 }
 
-/** The foot of the side bar for a newer app (`Store.updatePhase`): the wait and its call-off, Restart to update, the download, or the release's page. */
+/** The foot of the side bar for a newer app (`Store.updatePhase`): the wait and its call-off, Restart to update, installing/downloading, or the release's page. */
 function UpdateButton({ update: u }: { update: UpdatePhase }) {
 	const s = useModel(store);
 	switch (u.phase) {
 		case "waiting":
 			return <HoverTooltip><TooltipTrigger render={<SidebarMenuButton data-update={u.phase} data-version={u.version} onClick={() => s.cancelUpdateWait()} />}><HourglassIcon /><span className="min-w-0 flex-1 truncate">Restarts when the work is done</span><XIcon /></TooltipTrigger><TooltipContent>{`Pine ${u.version} will be installed once no conversation is working. Click to cancel the wait. The update stays ready for the next restart or quit.`}</TooltipContent></HoverTooltip>;
 		case "ready":
-			return <HoverTooltip><TooltipTrigger render={<SidebarMenuButton variant="outline" data-update={u.phase} data-version={u.version} onClick={() => void s.restartToUpdate()} />}><RotateCwIcon /><span className="min-w-0 flex-1 truncate">Restart to update</span></TooltipTrigger><TooltipContent>{`Pine ${u.version} is downloaded. Pine will quit, replace this app (${u.mine}) with the new one and reopen, along with the pine it started.`}</TooltipContent></HoverTooltip>;
+			return <HoverTooltip><TooltipTrigger render={<SidebarMenuButton variant="outline" data-update={u.phase} data-version={u.version} onClick={() => void s.restartToUpdate()} />}><RotateCwIcon /><span className="min-w-0 flex-1 truncate">Restart to update</span></TooltipTrigger><TooltipContent>{`${u.interrupted ? "The previous update was interrupted because Pine reopened before it finished. " : ""}Pine ${u.version} is downloaded. Pine will quit, replace this app (${u.mine}) in the background and reopen when ready.`}</TooltipContent></HoverTooltip>;
+		case "installing":
+			return <SidebarMenuButton disabled data-update={u.phase} data-version={u.version}><HourglassIcon /><span className="min-w-0 flex-1 truncate">Installing Pine {u.version}…</span></SidebarMenuButton>;
 		case "downloading":
 			return <SidebarMenuButton disabled data-update={u.phase} data-version={u.version}><DownloadIcon /><span className="min-w-0 flex-1 truncate">Downloading Pine {u.version}…</span></SidebarMenuButton>;
 		case "link":
@@ -1879,7 +1881,7 @@ function UpdateButton({ update: u }: { update: UpdatePhase }) {
 
 /**
  * After "Check for Updates…" found a newer app: ready to install with a restart, waiting for the
- * work to end before it restarts (the wait can be called off there), being downloaded, or
+ * work to end before it restarts (the wait can be called off there), installing/downloading, or
  * where it is when the app does not update itself (the setting off, a checkout, a download that failed).
  */
 function UpdateAsk() {
@@ -1887,11 +1889,12 @@ function UpdateAsk() {
 	const u = s.updatePhase;
 	const close = () => ((s.updateAsk = false), s.touch());
 	if (!u) return null;
-	const title = { link: `Pine ${u.version} is available`, waiting: `Pine ${u.version} is ready`, ready: `Pine ${u.version} is ready`, downloading: `Downloading Pine ${u.version}` }[u.phase];
+	const title = { link: `Pine ${u.version} is available`, waiting: `Pine ${u.version} is ready`, ready: `Pine ${u.version} is ready`, installing: `Installing Pine ${u.version}`, downloading: `Downloading Pine ${u.version}` }[u.phase];
 	const text = {
 		link: `This is Pine ${u.mine}. The new app is ${newApp().what} on the release page on GitHub: ${newApp().how}.`,
 		waiting: `This is Pine ${u.mine}. Pine will restart to update once no conversation is working. Cancel the wait to keep working on this version. The update stays ready for the next restart or quit.`,
-		ready: `This is Pine ${u.mine}. When you restart to update, Pine quits, replaces this app with the new one and reopens, along with the pine it started. You can also quit whenever you like, and the update is installed then.`,
+		ready: `${u.interrupted ? "The previous update was interrupted because Pine reopened before it finished. " : ""}This is Pine ${u.mine}. When you restart to update, Pine quits, replaces this app in the background and reopens when ready — wait a moment instead of reopening it manually. You can also quit whenever you like, and the update is installed then.`,
+		installing: `This is Pine ${u.mine}. Pine ${u.version} is still being installed in the background.`,
 		downloading: `This is Pine ${u.mine}. The new app is downloading in the background. "Restart to update" appears at the bottom of the sidebar when it is ready.`,
 	}[u.phase];
 	return (
