@@ -370,7 +370,7 @@ test("compileReleaseVideo preserves stereo audio tracks when any clip carries au
 	}
 });
 
-test("resolveArtDirection and listArtDirections resolve N:M directions/looks from builtin snapshots, live brand-dir, and local paths", () => {
+test("resolveArtDirection and listArtDirections resolve N:M directions/looks from @pmndre/brand, live --brand-dir overrides, and local paths", () => {
 	assert.equal(resolveArtDirection(null), null);
 	assert.equal(resolveArtDirection(""), null);
 
@@ -388,11 +388,14 @@ test("resolveArtDirection and listArtDirections resolve N:M directions/looks fro
 	// Default look of `sculptural` is `basalt`; compatible looks are `basalt` and `alabaster`
 	const basalt = resolveArtDirection("sculptural", { brandDir: null });
 	assert.equal(basalt.slug, "sculptural");
-	assert.equal(basalt.source, "builtin");
+	assert.equal(basalt.source, "brand");
 	assert.equal(basalt.polarity, "dark");
 	assert.equal(basalt.defaultTransition, "dip");
 	assert.equal(basalt.look, "basalt");
 	assert.deepEqual(basalt.looks, ["basalt", "alabaster"]);
+	assert.ok(basalt.rendererPath && basalt.rendererPath.endsWith(path.join("templates", "cards", "render-card.py")));
+	assert.ok(basalt.studioModule && basalt.studioModule.endsWith(path.join("directions", "sculptural", "studio.py")));
+	assert.ok(basalt.wallpaper?.rendererPath && basalt.wallpaper.rendererPath.endsWith(path.join("directions", "sculptural", "studio.py")));
 	assert.ok(basalt.lookFile && basalt.lookFile.endsWith("basalt.md") && fs.existsSync(basalt.lookFile));
 	assert.ok(basalt.lookJsonPath && basalt.lookJsonPath.endsWith("look.json") && fs.existsSync(basalt.lookJsonPath));
 	assert.deepEqual(basalt.engine, { draft: "eevee", final: "cycles" });
@@ -448,7 +451,7 @@ test("resolveArtDirection and listArtDirections resolve N:M directions/looks fro
 			}),
 		);
 		const fromBrand = resolveArtDirection("sculptural", { brandDir: liveBrand });
-		assert.equal(fromBrand.source, "brand-dir");
+		assert.equal(fromBrand.source, "brand");
 		assert.equal(fromBrand.name, "Live Sculptural");
 		assert.equal(fromBrand.defaultTransition, "wipe");
 

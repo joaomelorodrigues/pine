@@ -1,0 +1,128 @@
+# QA Gate, PR Attachment, Gallery & Reconciliation Reference
+
+Post-render verification, GitHub PR embedding, shared gallery Gist conventions, and intra-release reconciliation for [`pr-reel`](../SKILL.md).
+
+---
+
+## 1. Mandatory post-render QA gate
+
+Never publish a Gist or edit a PR until the **final assembled `<slug>.mp4`** (not just pre-render test stills) passes every check below.
+
+### Visual inspection (`sheet.jpg` + >= 2 full-resolution frames from `<slug>.mp4`)
+
+Extract at least 2 full-resolution frames (`3840x2160` or target `--resolution`) directly from `<slug>.mp4` — tiny contact-sheet tiles hide glare and text defects:
+
+- **No blank or uniform frames:** Verify the device is in frame and facing the camera (no all-black/all-white frames, back casing, or empty backdrop).
+- **No distracting glare or milky veil:** Subtle glass reflection is fine, but reject and adjust lighting/shader if any reflection band washes out contrast or hurts legibility (especially on dark themes).
+- **Tight UI fill (~75-90%+) with anchored hardware context:**
+  - Reject wide shots where bezels/chassis/walls consume >25-30% of the frame or shrink UI text.
+  - Reject crops so tight they collapse into a frameless 2D crop with zero hardware cue; keep at least one bezel edge/corner + thin studio sliver (~8-12%) + OS chrome anchored in every shot.
+- **Upright, unmirrored, legible text:** Read real words on screen across first, middle, and last frames to catch flipped UVs (`v` inverted), mirrored text, clipped modals/tooltips, or aspect-ratio stretching.
+- **Clean, realistic UI & authentic OS chrome:** Every beat of the PR change is sharp, with zero personal data, placeholder stubs, startup onboarding banners, or leaked temp paths (`/private/var/folders/...`, `/tmp/pine-reel-home-...`). Reject hand-drawn/cartoonish OS chrome AND any invented HTML/SVG OS dialogs, mocked native share sheets, or fabricated third-party pickers (Slack/Mail/Messages/Quick Share/AirDrop).
+
+### Technical sanity (`ffprobe` + file size)
+
+- Target `--resolution` (default **`3840x2160`**) and constant `--fps` (default **`60 fps`**).
+- Expected duration (`6-10 s` single-beat, `11-13 s` multi-step workflows).
+- Audio track: **AAC 48 kHz stereo** without clipping when `--audio` is active, or silent when `--audio none`.
+- Non-trivial bitrate/file size (`< 300 KB` on a 3D reel is a strong red flag for frozen or blank frames) and genuine mid-transition motion on animated UI features (no snapped/missing transitions).
+- Animated `preview.gif` is strictly **`< 5 MB`** (GitHub Camo limit).
+
+If any check fails, fix orientation, UVs, framing, or capture and re-render before publishing.
+
+---
+
+## 2. Attach to the PR (`## Screenshots`)
+
+1. **Choose the PR thumbnail** (rendered at `210px` wide in GitHub Releases and `CHANGELOG.md` via `scripts/changelog.mjs`). Default to whichever communicates the PR best:
+   - Compact 16:9 animated `preview.gif` (`< 5 MB`) when motion tells the story:
+     ```bash
+     ffmpeg -y -v error -i <slug>.mp4 \
+       -vf "fps=10,scale=420:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" \
+       -loop 0 preview.gif
+     ```
+   - Or a single crisp hero frame (`poster.png` / `.jpg`) when one frame reads more clearly.
+   - Reserve `sheet.jpg` for internal cut review unless asked (its tiles shrink to ~70px in release notes).
+
+2. **Host media:** Push `<slug>.mp4` and the thumbnail to a GitHub Gist (`gh gist create` + `git push` of binary files) for immutable raw commit URLs — unless the contributor prefers local files for manual GitHub drag-and-drop.
+
+3. **Update the PR body** under `## Screenshots` (or `## Evidence`) via `gh pr edit`, wrapped in `<!-- pr-reel --> ... <!-- /pr-reel -->`. Verify both URLs start with `https://` (never `undefined` or empty) right after editing:
+
+```markdown
+<!-- pr-reel -->
+[![<short description> — click to watch HD MP4](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<thumbnail>)](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<slug>.mp4)
+<!-- /pr-reel -->
+```
+
+4. **Deliver** the local MP4 path, PR link, asset credits from `brief.json`, and (unless skipped) a 1-sentence lowercase builder-to-builder English X post draft.
+
+---
+
+## 3. Shared reels gallery Gist (when maintained)
+
+### Dependency boundary
+
+The shared gallery Gist is strictly human-facing (linked from `REELS_GALLERY_URL` in `scripts/changelog.mjs`). Pine's *What's new* (`src/releases.ts`) never parses it and depends exclusively on `<!-- pr-reel -->` PR embeds and each PR's individual media Gist (`preview.gif` + `.mp4`).
+
+### File structure & ordering
+
+Use zero-padded rank prefixes so GitHub Gist's ascending ASCII sort displays reverse-chronological order top-to-bottom, updated together in a single atomic Gist PATCH:
+
+- **`00-README.md`** — General index only (renders first). Contains **only** the reverse-chronological `## Releases` table `| File | Release | Direction | Reels | Date | Social |` linking `#file-01-next-md`, each `#file-02-vX-Y-Z-md`, the release's locked art direction slug (or `swiss-flat`), and release-level X/LinkedIn posts. No `PRs` column and no `All PRs` list.
+- **`01-next.md`** — Unreleased PRs on `origin/next`, H1 `# next (unreleased)`.
+- **`02-<latestTag>.md`, `03-<prevTag>.md`, ...** — Shipped releases, re-indexed atomically via native Gist `filename` renames on each new release so the newest release is always `02-`, with H1 `# [<tag>](https://github.com/pmndre/pine/releases/tag/<tag>) (YYYY-MM-DD)`.
+
+### Per-file layout (`01-next.md` and `<NN>-<tag>.md`)
+
+- Directly under the H1, place a collapsible TOC `<details><summary>Table of contents (K PRs)</summary>` using GFM task-list checkboxes (`- [x]` released / `- [ ]` unreleased, hiding `<li>` bullets to avoid double-dot collision). No filler intro paragraph, `← Gallery index` back-link, or duplicate release social links.
+- List PR entries in reverse chronological order, formatted **video-first** with zero redundant `Date`/`Release`/`PR`/`HD MP4` bullets:
+  1. **Linked heading:** `## [PR #<N>](https://github.com/pmndre/pine/pull/<N>) — <title>` with zero emojis. Preserves uniform anchor slugs (`heading.toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu, "").replace(/ /g, "-")` -> `#pr-<N>--...`) when moving from `01-next.md` into `02-<tag>.md`.
+  2. **Clickable preview GIF -> HD MP4 embed** immediately under the heading (GitHub Gist strips `<video>` tags and renders raw `.mp4` URLs as plain text links; clicking the preview opens the HD MP4 directly).
+  3. **Blockquote with em-dash citation** for the X post copy (strip any redundant trailing PR URL) and social links:
+     ```markdown
+     > <1-sentence lowercase English description>
+     >
+     > — [X](<x-url>) · [LinkedIn](<linkedin-url>)
+     ```
+     Use `> — X draft` before publication, and preserve existing social links on re-renders.
+  4. **Compact 2-column parameter table (`| Parameter | Value |`)** containing:
+     - `Date` *(only in `01-next.md`)*
+     - `Author` / `Authors` (linking `[@<login>](https://github.com/<login>)`, excluding bots/AI co-authors)
+     - `Gist` (short-id link)
+     - `Prompt` (concise beat-by-beat English scenario driving `/pr-reel`)
+     - `Direction` (`direction`, `direction-mode`)
+     - `Mode` (`mode`, `engine`, `samples`, `--no-raytracing`)
+     - `Device` (`device`, `brand`, `form-factor`)
+     - `Theme` (`theme`, `polarity`)
+     - `Wallpaper` (`wallpaper-source`, `wallpaper` — `"full screen"` on phone/tablet app-only shots, or resolved OS/generated wallpaper on desktop/home)
+     - `Studio` (`palette`, `look`, `surface`, `lighting`, `backdrop`)
+     - `Camera` (`camera-move`)
+     - `Output` (`resolution`, `fps`, `duration`)
+  5. **Reproducible command block:** Fenced `bash` block with the complete `/pr-reel --pr <N> --direction <slug> --look <slug> --direction-mode <full|soft> --wallpaper-source <source> --mode ...` command (1-click copy on GitHub). Never pass `--release` to `/pr-reel` (a PR reel is created before any release tag is known; `--release` belongs only to `check-variety.mjs`).
+  6. **Version history (only when needed):**
+     - Omit `<details>` on clean 1-shot reels (1 version, no notable review round-trip).
+     - With `>= 2` versions, append `<details><summary>Versions & review round-trips (N versions)</summary>` keeping every prior version (`v1`, `v2`, ...) with UTC timestamp, immutable raw MP4 link, file size, and QA verdicts / owner critiques.
+     - For a 1-version reel with a notable pre-render QA fix or post-release critique, use `<details><summary>Review round-trips</summary>` without duplicating the `v1` MP4 link.
+
+---
+
+## 4. Intra-release reconciliation (upcoming release only)
+
+Applies **only** to PRs within `<latest-stable-tag>..origin/next`. Never touch PRs already shipped in past stable releases.
+
+### Retire
+
+Retire an earlier unreleased reel `#A` when a later PR `#B` in the same cycle reverts `#A`, removes its feature/UI, or replaces/contradicts its UX:
+
+1. Remove the `<!-- pr-reel --> ... <!-- /pr-reel -->` block from PR `#A`'s body and leave `<!-- pr-reel-retired: #<B> (<short reason>) -->` (`scripts/changelog.mjs` ignores any PR containing `<!-- pr-reel-retired ... -->`), keeping manual screenshots intact.
+2. Remove `#A` from `01-next.md` and refresh `00-README.md`'s `next` reel count.
+3. Mark `#A` as `status: "retired"` in state/performance history so `check-variety.mjs` excludes it from cooldowns and release locks.
+
+### Refilm
+
+Refilm an earlier unreleased reel `#A` when a later follow-up PR `#B` visibly changes `#A`'s UI, copy, layout, ordering, or behavior while `#A` remains the canonical feature PR:
+
+1. Checkout `#B`'s merge commit (`--detach`).
+2. Pass `--ignore-pr <A>` to `check-variety.mjs` while keeping the release's locked direction and studio backdrop/palette.
+3. Push the updated MP4 + thumbnail as a new commit on `#A`'s existing Gist.
+4. Replace the `<!-- pr-reel -->` URLs on PR `#A`, and update `#A` in place in `01-next.md` with a new `v2+` row inside `<details><summary>Versions & review round-trips (N versions)</summary>` noting `Refilmed at #<B>`.

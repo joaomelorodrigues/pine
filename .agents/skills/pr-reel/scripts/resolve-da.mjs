@@ -16,6 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveBrandDir } from "./brand.mjs";
 import { listArtDirections, listLooks, resolveArtDirection } from "./compile-release.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -317,7 +318,7 @@ function renderSolidWallpaper(outPath, hex, width, height) {
  * Renders or selects a DA-harmonized desktop wallpaper PNG (`outPath`).
  *
  * `source` strategy (defaults to `bundle.wallpaper.source` or `"auto"`):
- *   - `"generate"`: render dynamically via the direction's Cycles `render-card.py` (`template: "wallpaper"`), falling back to solid matte
+ *   - `"generate"`: render dynamically via the direction's Cycles `studio.py` (`--jobs`), falling back to solid matte
  *   - `"library"`: pick the closest perceptual color/polarity match from `wallpaperDir`
  *   - `"system"`: pick the closest match from OS default wallpapers (`/System/Library/Desktop Pictures`, etc.), falling back to solid matte
  *   - `"solid"`: write a flat matte PNG matching `wallpaper.color`
@@ -360,7 +361,7 @@ export function renderDaWallpaper(
 			const payload = {
 				width: w,
 				height: h,
-				brandDir: brandDir || null,
+				brandDir: resolveBrandDir(brandDir),
 				polarity,
 				look: bundle.look || null,
 				lookJson: bundle.lookJsonPath || null,

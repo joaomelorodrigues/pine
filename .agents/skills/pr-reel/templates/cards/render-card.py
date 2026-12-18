@@ -1,13 +1,14 @@
-"""Dynamic Blender Cycles title-card renderer for sculptural Poimandre directions.
+"""Pine-specific Blender Cycles title-card renderer for sculptural directions.
 
-Renders one or more `intro` / `feature` / `outro` cards in a single Blender process
-using `studio.py` (exact same mineral slab, zero-bevel 90-degree extrusions, and
-grazing E->W physical sunlight as 3D `device-reel` shots).
+Owns ONLY Pine's video card templates (`intro.html`, `feature.html`, `outro.html`)
+and imports generic mineral/lighting primitives dynamically from `@pmndre/brand`'s
+`directions/sculptural/studio.py` (`--studio-module <path>` / `PINE_DA_STUDIO_MODULE`).
 
 Usage:
-  blender -b --python render-card.py -- --jobs jobs.json [--samples 48] [--engine CYCLES]
+  blender -b --python render-card.py -- --jobs jobs.json [--studio-module .../studio.py] [--samples 48] [--engine CYCLES]
 """
 
+import importlib.util
 import json
 import os
 import shutil
@@ -17,10 +18,26 @@ import textwrap
 import bpy
 
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
-if THIS_DIR not in sys.path:
-    sys.path.insert(0, THIS_DIR)
 
-import studio  # noqa: E402
+
+def _load_studio_module(studio_path=None, brand_dir=None):
+    candidates = [
+        studio_path,
+        os.environ.get("PINE_DA_STUDIO_MODULE"),
+        os.path.join(brand_dir, "directions", "sculptural", "studio.py") if brand_dir else None,
+        os.path.expanduser("~/code/pmndre/brand/directions/sculptural/studio.py"),
+        os.path.expanduser("~/.cache/pmndre-brand/directions/sculptural/studio.py"),
+    ]
+    resolved = next((p for p in candidates if p and os.path.isfile(p)), None)
+    if not resolved:
+        raise SystemExit("render-card.py: studio.py not found (pass --studio-module or --brand-dir)")
+    spec = importlib.util.spec_from_file_location("pmndre_brand_studio", resolved)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod, os.path.dirname(os.path.abspath(resolved))
+
+
+studio = None
 
 
 # Exact pixel-grid Pine chevron (`logos/pine-mark-centered-*.svg`, viewBox 280 0 520 520)
@@ -68,10 +85,8 @@ def _find_brand_font_woff2(filename, brand_dir=None):
     candidates = []
     if brand_dir:
         candidates.append(os.path.join(brand_dir, "fonts", filename))
-    # Inside pmndre/brand checkout (directions/<slug>/../../fonts/)
-    candidates.append(os.path.normpath(os.path.join(THIS_DIR, "..", "..", "fonts", filename)))
-    # Inside pr-reel offline snapshot (templates/cards/directions/<slug>/../../fonts/)
-    candidates.append(os.path.normpath(os.path.join(THIS_DIR, "..", "..", "fonts", filename)))
+    candidates.append(os.path.expanduser(os.path.join("~/code/pmndre/brand/fonts", filename)))
+    candidates.append(os.path.expanduser(os.path.join("~/.cache/pmndre-brand/fonts", filename)))
     for p in candidates:
         if os.path.isfile(p):
             return p
@@ -141,15 +156,13 @@ def _add_rect_block(scene, name, x, y, w, h, *, z0=0.0, height=0.08, material=No
 
 def _add_wordmark(scene, material, *, x0, y0, target_w, relief_h):
     scale = target_w / 3280.0
-    primary_h = relief_h
-    secondary_h = relief_h * 0.62
     for idx, poly in enumerate(WORDMARK_PRIMARY):
         pts = _svg_poly_to_world(poly, origin_x=x0, origin_y=y0, scale=scale, vb_h=800.0)
-        studio.extrude_polygon_2d(scene, f"WordmarkP_{idx}", pts, z0=0.0, height=primary_h, material=material)
+        studio.extrude_polygon_2d(scene, f"WordmarkP_{idx}", pts, z0=0.0, height=relief_h, material=material)
     for idx, (rx, ry, rw, rh) in enumerate(WORDMARK_SECONDARY):
         poly = [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh)]
         pts = _svg_poly_to_world(poly, origin_x=x0, origin_y=y0, scale=scale, vb_h=800.0)
-        studio.extrude_polygon_2d(scene, f"WordmarkS_{idx}", pts, z0=0.0, height=secondary_h, material=material)
+        studio.extrude_polygon_2d(scene, f"WordmarkS_{idx}", pts, z0=0.0, height=relief_h, material=material)
     return 800.0 * scale
 
 
@@ -180,10 +193,11 @@ def _add_text(
 ):
     if not body:
         return None
+    extrude_val = float(extrude)
     curve = bpy.data.curves.new(name, type="FONT")
     curve.body = str(body)
     curve.size = float(size)
-    curve.extrude = float(extrude) * 0.5
+    curve.extrude = extrude_val * 0.5 if extrude_val > 0.0 else 0.0
     curve.bevel_depth = 0.0
     curve.align_x = align_x
     curve.align_y = align_y
@@ -192,7 +206,12 @@ def _add_text(
     if font is not None:
         curve.font = font
     obj = bpy.data.objects.new(name, curve)
-    obj.location = (x, y, z0 + float(extrude) * 0.5)
+    if extrude_val > 0.0:
+        obj.location = (x, y, z0 + extrude_val * 0.5)
+    else:
+        # Flush printed ink on the mineral slab: razor-sharp small mono/subtitles with zero soft shadow halo
+        obj.location = (x, y, z0 + 0.0005)
+        obj.visible_shadow = False
     obj.data.materials.append(material)
     scene.collection.objects.link(obj)
     return obj
@@ -293,7 +312,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
                 x=meta_x,
                 y=meta_y + S * 0.052,
                 size=S * 0.036,
-                extrude=S * 0.003,
+                extrude=0.0,
                 material=mat_ink,
                 font=f_mono,
                 align_x=meta_align,
@@ -308,7 +327,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
                 x=meta_x,
                 y=meta_y,
                 size=S * 0.034,
-                extrude=S * 0.003,
+                extrude=0.0,
                 material=mat_dim,
                 font=f_mono,
                 align_x=meta_align,
@@ -399,7 +418,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
                 x=copy_x,
                 y=title_top_y + S * 0.065,
                 size=S * 0.036,
-                extrude=S * 0.003,
+                extrude=0.0,
                 material=mat_dim,
                 font=f_mono,
                 align_x="LEFT",
@@ -425,18 +444,20 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
 
         if subtitle:
             sub_y = title_top_y - lines * headline_size * 1.12 - S * 0.03
+            sub_wrapped = "\n".join(textwrap.wrap(subtitle, width=38 if aspect >= 1.1 else 26)[:2])
             _add_text(
                 scene,
                 "FeatSub",
-                subtitle,
+                sub_wrapped,
                 x=copy_x,
                 y=sub_y,
                 size=S * 0.042,
-                extrude=S * 0.002,
+                extrude=0.0,
                 material=mat_dim,
                 font=f_reg,
                 align_x="LEFT",
                 align_y="TOP",
+                space_line=1.24,
             )
 
     elif template in ("wallpaper", "wallpaper.png", "wallpaper.html"):
@@ -602,7 +623,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
             x=0.0,
             y=-S * 0.255,
             size=S * 0.038,
-            extrude=S * 0.003,
+            extrude=0.0,
             material=mat_dim,
             font=f_mono,
             align_x="CENTER",
@@ -616,7 +637,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
 
 def _parse_args(argv):
     args = argv[argv.index("--") + 1 :] if "--" in argv else []
-    out = {"jobs": None, "samples": None, "engine": None, "brand_dir": None, "polarity": None, "look": None}
+    out = {"jobs": None, "samples": None, "engine": None, "brand_dir": None, "polarity": None, "look": None, "studio_module": None}
     i = 0
     while i < len(args):
         k = args[i]
@@ -639,22 +660,29 @@ def _parse_args(argv):
         elif k == "--look":
             out["look"] = v
             i += 2
+        elif k == "--studio-module":
+            out["studio_module"] = v
+            i += 2
         else:
             i += 1
     return out
 
 
 def main():
+    global studio
     opts = _parse_args(sys.argv)
     if not opts["jobs"]:
         raise SystemExit("render-card.py: --jobs <jobs.json> is required")
     with open(opts["jobs"], "r", encoding="utf-8") as fh:
         payload = json.load(fh)
 
-    manifest = studio.load_direction_manifest(THIS_DIR)
+    brand_dir = opts["brand_dir"] or payload.get("brandDir")
+    studio_path = opts["studio_module"] or payload.get("studioModule")
+    studio, studio_dir = _load_studio_module(studio_path, brand_dir=brand_dir)
+
+    manifest = studio.load_direction_manifest(studio_dir)
     width = int(payload.get("width") or 1280)
     height = int(payload.get("height") or 720)
-    brand_dir = opts["brand_dir"] or payload.get("brandDir")
     polarity = opts["polarity"] or payload.get("polarity")
     look_spec = (
         opts["look"]
@@ -664,7 +692,7 @@ def main():
         or os.environ.get("PINE_DA_LOOK")
         or ("alabaster" if polarity == "light" else manifest.get("defaultLook"))
     )
-    look_manifest = studio.load_look_manifest(look_spec, direction_dir=THIS_DIR, brand_dir=brand_dir)
+    look_manifest = studio.load_look_manifest(look_spec, direction_dir=studio_dir, brand_dir=brand_dir)
     cfg = studio.preset_from_manifest(manifest, polarity_override=polarity, look_manifest=look_manifest or None)
 
     # Auto-scale samples for small preview renders unless explicitly overridden

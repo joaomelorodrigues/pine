@@ -1,0 +1,187 @@
+# Release Compilation, `@pmndre/brand` Directions & Palette Reference
+
+Brand title cards, N:M art directions and shared looks, wallpaper strategies, perceptual HCT palette derivation, transitions, and MP4 chapters for [`pr-reel`](../SKILL.md).
+
+---
+
+## 1. Default boundary
+
+Individual PR reels stay **title-free** (product UI from frame 0 for immediate hooks on GitHub PRs, `preview.gif`, Pine *What's new*, X thread replies, and clean composability without double cards).
+
+Add brand title cards at **release compilation** time via `.agents/skills/pr-reel/scripts/compile-release.mjs`, `scripts/social-post.mjs --compile-titles`, or `"compile": { "titles": true, ... }` in a social plan JSON.
+
+---
+
+## 2. `@pmndre/brand` consumption & N:M Directions <-> Looks
+
+`pmndre/pine` carries **no duplicated brand snapshot**. `.agents/skills/pr-reel/scripts/brand.mjs` loads `@pmndre/brand/index.mjs` directly from:
+
+1. Explicit `--brand-dir <path>` or `PINE_BRAND_DIR`
+2. Sibling local checkout (`../brand` or `~/code/pmndre/brand`)
+3. On-demand shallow cache (`~/.cache/pmndre-brand`, cloned once from `https://github.com/pmndre/brand.git`)
+
+Pine owns only its product-specific video card templates under `.agents/skills/pr-reel/templates/cards/` (`intro.html`, `feature.html`, `outro.html`, `card-base.css`, `formats.json`, and `render-card.py`, which dynamically imports `studio.py` from `@pmndre/brand`).
+
+### N:M model
+
+- **Directions** (`@pmndre/brand/directions/<slug>/`: `swiss-flat`, `sculptural`) define visual grammar, render pipeline (`direction.json`, `cards.css`, optional Cycles `studio.py`), and compatible `looks` + `defaultLook`.
+- **Shared looks** (`@pmndre/brand/looks/<slug>/`: `basalt`, `alabaster`, `slate`, `paper`) define finish, polarity, palette, material, lighting, wallpaper (`look.json`), and the `device-reel` `REEL_LOOKS` file (`<slug>.md`).
+- **Cardinality:** One direction accepts multiple looks (`sculptural` -> `basalt`, `alabaster`; `swiss-flat` -> `slate`, `paper`, `basalt`, `alabaster`), and one look can be shared across multiple directions (`basalt`/`alabaster` work in both).
+- **Per-release locking:** `direction` is release-scoped in `check-variety.mjs` (`lockedByRelease.direction`, cooldown `0` across releases so you can keep a brand direction across consecutive releases while rotating looks). Recording `"direction"` + `"look"` on a release's first PR reel locks subsequent PR reels in that release, and `compile-release.mjs --history reel-performance.json --tag <vX.Y.Z>` inherits both automatically.
+
+### End-to-end `resolve-da.mjs` workflow
+
+```bash
+# 1. Inspect canonical directions and shared looks from @pmndre/brand
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --list
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --list-looks
+
+# 2. Apply engine (eevee/cycles) + look + desktop wallpaper to brief.json and wire REEL_LOOKS + PINE_DA_*
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --apply-brief reel/<slug>/brief.json
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt \
+  --render-wallpaper reel/<slug>/assets/wallpaper.png --wallpaper-source auto --width 2560 --height 1600
+eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --env)"
+reel-brief-check reel/<slug>/brief.json
+
+# 3. Compile release video with the same direction + look (shorthand `sculptural/basalt` also supported)
+node .agents/skills/pr-reel/scripts/compile-release.mjs \
+  --direction sculptural --look basalt --direction-mode full --out compiled.mp4 ...
+```
+
+**Wallpaper sources (`--wallpaper-source`):** `auto` (explicit `--wallpaper-dir` library -> Cycles `studio.py` generator -> OS system wallpapers -> solid matte), `generate`, `system`, `library`, `solid`.
+
+```mermaid
+block-beta
+  columns 3
+
+  block:ideation:3
+    columns 3
+    i1["1. Ideation (dotagents/visual-ideation)"]
+    i2["Diverge in real-world context"]
+    i3["Converge 2+1 + Pine Design pins"]
+  end
+
+  space down1<["lock direction + look"]>(down) space
+
+  block:brand:3
+    columns 3
+    b0["2. @pmndre/brand (single source of truth)"]
+    b1["directions/<slug>/\ndirection.json, cards.css, studio.py"]
+    b2["looks/<slug>/\nlook.json, <slug>.md (REEL_LOOKS)"]
+  end
+
+  down2<["resolve-da.mjs"]>(down) space down3<["brand.mjs -> index.mjs"]>(down)
+
+  block:scene3d:2
+    columns 2
+    s1["3a. 3D Shots (device-reel + Blender)"]
+    s2["brief.json + studio.py\n+ wallpaper (auto/generate/system/library/solid)"]
+  end
+
+  block:cards2d:1
+    columns 1
+    c1["3b. Pine Cards & Compile\ntemplates/cards/{html,render-card.py}\ncompile-release.mjs (full Cycles / soft CSS)"]
+  end
+
+  space down4<["ffmpeg + chapters + @pmndre/brand SFX"]>(down) space
+
+  block:publish:3
+    columns 3
+    p1["4. Delivery (social-post.mjs)"]
+    p2["X / LinkedIn / YouTube"]
+    p3["PR reel + Release compilation"]
+  end
+```
+
+---
+
+## 3. Brand visual system, typography & video formats
+
+- **Visual grammar:** Subtractive avant-garde minimalism — zero headers/footers/decorative icons, zero color gradients, 100% intact square-pixel `240/40` `PINE` wordmark (`3280x800`, zero vertical clipping) on Intro, canonical **Pine** solid chevron mark (`M560 0H280V240H560V520H800V0H560Z`, distinct from the `pmndre` 4-shape pixel `P` mark) on Outro, 1px Swiss guides & razor hairline rules, `Archivo` variable + `JetBrains Mono` typography.
+- **Dark & Light polarity (`--theme auto|dark|light`):** In `auto`, fixed-polarity directions win first; otherwise polarity contrast (double inversion) picks against measured studio backdrop luminance: bright studio `Y >= 128` -> `dark` cards (matching dark app UI), dark studio `Y < 128` -> `light` cards (matching light app UI), static `pmndre` baseline -> `dark`.
+- **Video typography & safe areas:** All type scales off the short side `S = min(W, H)` with a `>= 0.035 x S` floor (`>= 25px @ 720p`, `>= 38px @ 1080p`) so every label reads on mobile feeds. Safe boxes: `90%` on `16:9`, `6%` margins on `1:1` / `4:5`, and universal vertical organic box (`top 11.5%`, `bottom 22%`, `left 6%`, `right 12%`) on `9:16`.
+- **Supported formats (`--format`):** `auto` (matches first input clip via `ffprobe`), `16:9` (`1280x720`), `16:9-hd` (`1920x1080`), `16:9-4k` (`3840x2160`), `16:10` (`1440x900`), `4:3` (`1440x1080`), `21:9` (`1680x720`), `1:1` (`1080x1080` / `720x720`), `4:5` (`1080x1350`), `9:16` (`1080x1920` / `720x1280`), or any arbitrary `WxH`.
+
+---
+
+## 4. Declined release palette & HCT harmony (`derive-palette.mjs`)
+
+Powered by `abernier/material-theme-builder` & Google MCU (`QuantizerCelebi` + two-pass `Score.score` + `Hct` + `Blend.harmonize`), aligned with `pmndre/pine`'s historical MTB setup (`4a63623` / `5d55393~1`: `colorMatch: false`, studio-aligned `neutral` within `<= 12 deg` HCT of the wall `seed` + `neutralVariant`, `blend: false` semantic `customColors` `warn`/`info`/`plan`, `contrast: 0.25` for WCAG AA/AAA across Dark & Light, `--bg = surface-container-low` Dark, `--line = surface-container-high` Dark / `surface-container-highest` Light).
+
+### Perceptual HCT harmony modes (`--harmony`)
+
+- `auto`: `C < 10` achromatic studios -> `aligned`; `10 <= C < 42` mineral/plaster studios -> `expressive` (studio-anchored ground + M3 `H+240 deg` counterpoint accent, preventing monochrome wash-out); `C >= 42` saturated studios -> `analogous` (`+30 deg`).
+- Explicit overrides: `aligned`, `analogous`, `expressive`, `split-complementary`, `complementary`, `complementary-full`, `triadic`.
+
+### Deterministic seed cascade (`--palette auto`)
+
+1. Explicit `--seed` (`--secondary` / `--neutral` / `--neutral-variant` / `--tertiary`)
+2. Explicit `--palette <slug>` (8 canonical studio palettes, `pmndre` static baseline, or `pmndre-mtb`)
+3. Explicit `--look <slug>`
+4. Explicit repeatable `--from-media <path>` — pooled MCU `QuantizerCelebi` + two-pass `Score.score` over the outer 12% peripheral studio border with tone gating (`Y in [110, 235]`) and `C < 5` pale-plaster guard against MCU's `#4285f4` fallback
+5. Release history (`--history reel-performance.json` matching `--tag`)
+6. Input release clips' peripheral studio borders (pooled MCU fallback)
+7. Static `pmndre` baseline
+
+---
+
+## 5. Brand-aligned transitions (`--transition`)
+
+Zero glows, blurs, or bounces:
+
+| Preset | Default duration | Effect |
+| --- | --- | --- |
+| `fade` | `0.42s` *(default)* | Quiet optical cross-fade |
+| `dip` | `0.42s` | Dip through dark/light ground (`fadeblack`/`fadewhite`, zero text-over-bezel ghosting) |
+| `pixel` | `0.42s` | Square-block pixel dissolve echoing Pine's `240x240` pixel wordmark |
+| `wipe` | `0.36s` | Razor-straight horizontal Swiss rule wipe (`wipeleft`) |
+| `cover` | `0.36s` | Flat editorial plate slide (`coverleft`) |
+| `cut` | `0s` | Dry brutalist hard cut (`concat`) |
+
+---
+
+## 6. CLI options & standalone example
+
+| Option (`compile-release.mjs`) | `social-post.mjs` flag | Default | Values / Notes |
+| --- | --- | --- | --- |
+| `--theme` | `--compile-theme` | `auto` | `auto` (fixed-polarity DA first, else polarity contrast) \| `dark` \| `light` |
+| `--direction` | `--compile-direction` | `swiss-flat` (implicit) | `@pmndre/brand` slug (`swiss-flat`, `sculptural`, or `sculptural/alabaster`), or local dir / `.css` (alias `--da`; list with `--list-directions`) |
+| `--direction-mode` | `--compile-direction-mode` | `full` | `full` (Pine Cycles `render-card.py` + `@pmndre/brand` `studio.py` + enforce DA polarity/palette/transition) \| `soft` (CSS `cards.css` only; alias `--da-mode`) |
+| `--look` | `--compile-look` | DA `defaultLook` or inferred | Shared look slug from `@pmndre/brand/looks/` compatible with `--direction` (`basalt`, `alabaster`, `slate`, `paper`; list with `--list-looks`) or custom look slug |
+| `--format` | `--compile-format` | `auto` | `auto`, preset (`16:9`, `9:16`, `1:1`, `4:5`, ...), or `WxH` |
+| `--palette` | `--compile-palette` | `auto` | `auto`, `pmndre`, `pmndre-mtb`, or canonical studio slug |
+| `--harmony` | `--compile-harmony` | `auto` | `auto` \| `aligned` \| `analogous` \| `expressive` \| `split-complementary` \| `complementary` \| `complementary-full` \| `triadic` |
+| `--seed` | `--compile-seed` | inferred | `#rrggbb` seed (+ optional `--secondary`, `--neutral`, `--neutral-variant`, `--tertiary`) |
+| `--history` | `--compile-history` | — | Path to `reel-performance.json` (used with `--tag` for `auto`) |
+| `--from-media` | `plan.compile.fromMedia` | clips fallback | Repeatable image/MP4 path(s) for pooled MCU extraction |
+| `--scheme` | `--compile-scheme` | `tonalSpot` | `tonalSpot` (`neutral` for `cool-concrete`), `fidelity`, `content`, `expressive`, `vibrant`, `monochrome` |
+| `--contrast` | `--compile-contrast` | `0.25` | `-1.0..1.0` (`0.25` for WCAG AA+ on video cards; `0` for desktop-app parity) |
+| `--color-match` | `--compile-color-match` | `false` | Off by default per `4a63623` (enabling switches to M3 `content`, dividing neutral chroma by 8) |
+| `--brand-mode` | `--compile-brand-mode` | `harmonized` | `harmonized` (release-tinted accent) \| `locked` (`#5de4c7` / `#00765e`) |
+| `--transition` | `--compile-transition` | DA default or `fade` | `fade` \| `dip` \| `pixel` \| `wipe` \| `cover` \| `cut` |
+| `--transition-sec` | `--compile-transition-sec` | preset (`0.42`/`0.36`/`0`) | Duration in seconds (`--fade` alias) |
+| `--fps` | `--fps` | `60` | Constant output framerate |
+| `--brand-dir` | `PINE_BRAND_DIR` | auto-resolved | Explicit local `pmndre/brand` checkout override |
+
+```bash
+node .agents/skills/pr-reel/scripts/compile-release.mjs \
+  --out release-v0.98.0.mp4 \
+  --tag v0.98.0 \
+  --direction sculptural \
+  --look basalt \
+  --direction-mode full \
+  --format auto \
+  --history reel-performance.json \
+  --manifest clips.json
+```
+
+---
+
+## 7. MP4 chapters & clickable timestamps (`{{CHAPTERS}}`)
+
+`compile-release.mjs` embeds standard MP4 chapter metadata via `;FFMETADATA1` (`-map_chapters`):
+
+- Chapter 1 always starts at `0:00` covering Intro + Feature 1 (never a `< 10s` standalone intro chapter, which would disable YouTube chapters).
+- Chapters 2..N start at each feature's intertitle card using exact `xfade`-adjusted offsets.
+- Returns `chapters`, `chaptersText`, and `youtubeChaptersEligible` (`>= 3` chapters, each `>= 10s`).
+- Include `{{CHAPTERS}}` in LinkedIn or X copy inside the social plan JSON: `scripts/social-post.mjs` expands it automatically, keeping X clickable timestamps whenever they fit within the 280 weighted-char budget and stripping the placeholder cleanly otherwise. YouTube descriptions use `chaptersText` directly for native seek-bar chapters.
