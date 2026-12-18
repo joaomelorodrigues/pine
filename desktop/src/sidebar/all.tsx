@@ -460,13 +460,16 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 	const keepEmpty = !entries.length && !s.zoneUsesGlobal("archive") && s.zoneFilters("archive").length > 0 && !searching && s.zoneRawEntries("archive").length > 0;
 	const drop = useArchiveDrop();
 	const archiveDrag = useArchiveDragActive();
+	const color = s.sectionColor("archive");
 	const [menuOpen, setMenuOpen] = useState(false);
+	const [coloring, setColoring] = useState(false);
 	if (!entries.length && !keepEmpty) {
 		if (!archiveDrag) return null;
 		return (
 			<EmptyZoneDropWell
 				section="archive"
 				kind="archive"
+				color={color}
 				icon={<CircleCheckIcon data-slot="archive-icon" className="size-3.5!" />}
 				label="Archive"
 				labelSlot="archive-label"
@@ -485,8 +488,9 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 		"data-section": "archive",
 		"data-zone-reorder": "archive",
 		"data-sidebar-layout": s.zoneLayout("archive"),
+		"data-section-tinted": color ? "" : undefined,
 		"data-dragging": reorder.isDragging ? "" : undefined,
-		style: reorder.wellStyle,
+		style: { ...sectionTintStyle(color), ...reorder.wellStyle },
 		...drop,
 		className: zoneWellClass(reorder),
 	};
@@ -499,6 +503,14 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 				setMenuOpen(true);
 			}}
 		>
+			<SectionColorPicker
+				label="Archive"
+				color={color}
+				open={coloring}
+				onOpenChange={setColoring}
+				onChange={(next) => s.setSectionColor("archive", next)}
+				trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />}
+			/>
 			<SidebarGroupLabel
 				render={searching || empty ? undefined : <CollapsibleTrigger />}
 				className={cn(
@@ -522,11 +534,17 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 			<ZoneMoreMenu
 				zoneId="archive"
 				title="Archive"
-				tip="Archive display options or empty Archive"
+				tip="Display options, color, or empty Archive"
 				open={menuOpen}
 				onOpenChange={setMenuOpen}
 				actionAttr={{ "data-archive-action": "more" }}
 			>
+				<DropdownMenuGroup>
+					<DropdownMenuItem onClick={() => (setMenuOpen(false), requestAnimationFrame(() => setColoring(true)))}>
+						Color…
+					</DropdownMenuItem>
+				</DropdownMenuGroup>
+				<DropdownMenuSeparator />
 				<DropdownMenuGroup>
 					<DropdownMenuItem variant="destructive" onClick={() => void s.emptyArchive()}>
 						Empty Archive…
