@@ -95,10 +95,10 @@ Use zero-padded rank prefixes so GitHub Gist's ascending ASCII sort displays rev
      - `Device` (`device`, `brand`, `form-factor`)
      - `Theme` (`theme`, `polarity`)
      - `Wallpaper` (`wallpaper-source`, `wallpaper` — `"full screen"` on phone/tablet app-only shots, or resolved OS/generated wallpaper on desktop/home)
-     - `Studio` (`palette`, `look`, `surface`, `lighting`, `backdrop`)
+     - `Studio` (`palette`, `look`, `surface`, `lighting`, `backdrop` — where `lighting` is the release-locked studio profile from `layered-gradient-scrim`, `darkfield-rim-hero`, `swiss-industrial-tabletop`, `architectural-chiaroscuro`, `north-window-editorial`, persisted in `pr-reels-state.json`, validated against look polarity / `@pmndre/brand` `look.lighting.allowedProfiles`, and applied via `studio.setup_world_and_light(..., lighting_profile=...)` / `reel.lighting.apply_lighting_profile(...)` + `configure_screen_material`)
      - `Camera` (`camera`, `camera-move` — release-locked optical profile from `alexa35-master-macro`, `hasselblad-xcd-120-macro`, `leica-apo-75`, `cooke-s4-vision3` + per-reel camera motion; pure physical optics/film finish, never alters camera movement)
      - `Output` (`resolution`, `fps`, `duration`)
-  5. **Reproducible command block:** Fenced `bash` block with the complete `/pr-reel --pr <N> --direction <slug> --look <slug> --camera <slug> --direction-mode <full|soft> --wallpaper-source <source> --mode ...` command (1-click copy on GitHub). Never pass `--release` to `/pr-reel` (a PR reel is created before any release tag is known; `--release` belongs only to `check-variety.mjs`).
+  5. **Reproducible command block:** Fenced `bash` block with the complete `/pr-reel --pr <N> --direction <slug> --look <slug> --lighting <slug> --camera <slug> --direction-mode <full|soft> --wallpaper-source <source> --mode ...` command (1-click copy on GitHub). Never pass `--release` to `/pr-reel` (a PR reel is created before any release tag is known; `--release` belongs only to `check-variety.mjs`).
   6. **Version history (only when needed):**
      - Omit `<details>` on clean 1-shot reels (1 version, no notable review round-trip).
      - With `>= 2` versions, append `<details><summary>Versions & review round-trips (N versions)</summary>` keeping every prior version (`v1`, `v2`, ...) with UTC timestamp, immutable raw MP4 link, file size, and QA verdicts / owner critiques.
@@ -123,6 +123,6 @@ Retire an earlier unreleased reel `#A` when a later PR `#B` in the same cycle re
 Refilm an earlier unreleased reel `#A` when a later follow-up PR `#B` visibly changes `#A`'s UI, copy, layout, ordering, or behavior while `#A` remains the canonical feature PR:
 
 1. Checkout `#B`'s merge commit (`--detach`).
-2. Pass `--ignore-pr <A>` to `check-variety.mjs` while keeping the release's locked direction, studio backdrop/palette, and camera profile.
+2. Pass `--ignore-pr <A>` to `check-variety.mjs` while keeping the release's locked direction, studio backdrop/palette, lighting profile, and camera profile.
 3. Push the updated MP4 + thumbnail as a new commit on `#A`'s existing Gist.
 4. Replace the `<!-- pr-reel -->` URLs on PR `#A`, and update `#A` in place in `01-next.md` with a new `v2+` row inside `<details><summary>Versions & review round-trips (N versions)</summary>` noting `Refilmed at #<B>`.

@@ -684,7 +684,7 @@ test("resolve-da applies 3D engine + N:M look onto brief.json and wires REEL_LOO
 							palette: "cool-concrete",
 							look: "basalt",
 							surface: "monolithic-basalt",
-							lighting: "grazing-ew",
+							lighting: "architectural-chiaroscuro",
 							backdrop: "basalt-monolith",
 							device: "iphone-17-pro",
 							theme: "github-dark",
@@ -717,7 +717,7 @@ test("resolve-da applies 3D engine + N:M look onto brief.json and wires REEL_LOO
 					palette: "cool-concrete",
 					look: "basalt",
 					surface: "monolithic-basalt",
-					lighting: "grazing-ew",
+					lighting: "architectural-chiaroscuro",
 					backdrop: "basalt-monolith",
 				}),
 			]);

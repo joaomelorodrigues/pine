@@ -1,7 +1,7 @@
 ---
 name: pr-reel
 description: Record a short demo reel of a Pine feature (2D or 3D via pinned device-reel) for a pull request description and release changelog. Use when a contributor asks for a PR demo video, mini-reel, or animated showcase of a UI change.
-argument-hint: "--pr <N> [--direction <slug|slug/look|path>] [--look <slug>] [--camera <slug>] [--direction-mode <full|soft>] [--wallpaper-source <auto|generate|system|library|solid>] [--wallpaper-dir <dir>] [--resolution <3840x2160|1920x1080|1280x720>] [--fps <60|30>] [--audio <auto|none|capture|sfx|capture+sfx>] [--mode <3d|2d>] [--device <id>] [--theme <name>]"
+argument-hint: "--pr <N> [--direction <slug|slug/look|path>] [--look <slug>] [--lighting <slug>] [--camera <slug>] [--direction-mode <full|soft>] [--wallpaper-source <auto|generate|system|library|solid>] [--wallpaper-dir <dir>] [--resolution <3840x2160|1920x1080|1280x720>] [--fps <60|30>] [--audio <auto|none|capture|sfx|capture+sfx>] [--mode <3d|2d>] [--device <id>] [--theme <name>]"
 ---
 
 # Pine PR Reel
@@ -38,22 +38,22 @@ Choose mode, devices, direction/look, and theme to fit the feature rather than r
 - **Output defaults:** `--resolution 3840x2160` (4K for high-bitrate YouTube VP9/AV1), `--fps 60` end-to-end (capture, `brief.json`, `cuts.json`, Blender, compilation), `--audio auto` (real app/TTS audio and/or `@pmndre/brand` SFX). Duration: `6-10 s` single-beat, `11-13 s` multi-step workflows.
 - **UI-first tight framing:** Active UI fills **~75-90%+** of the frame so text reads on mobile feeds. Keep one bezel edge/corner + thin studio sliver (~8-12%) + real OS chrome — never pull back to show the full chassis, stand, keyboard, or large walls.
 - **Per-release device mix (start with `mobile`):** Balance `mobile`, `tablet`, and `desktop` across each release rather than defaulting cross-platform UI to desktop. Start every release on a phone (`iphone-17-pro`, `galaxy-s25-ultra`, `galaxy-z-fold-7`, `galaxy-z-flip-7`) unless the first PR is strictly desktop-only (then take `mobile` on the next compatible PR), and cover tablets (`ipad-pro-13-m4`, `galaxy-tab-s8-ultra`) and desktops (`macbook-pro-16`, `dell-xps-laptop`, `lenovo-thinkpad-t14`, `apple-studio-display`, `apple-pro-display-xdr`) while rotating brands and form factors. Avoid ultrawides (`samsung-odyssey-oled-g9`, `dell-ultrasharp`) and retired phones (`google-pixel-7-pro`).
-- **Per-release direction, studio & camera lock:** All PR reels targeting the same release share one locked `direction`, studio backdrop (`palette`, `look`, `surface`, `lighting`, `backdrop` — mid-light room `Y ~ 150-195` contrasting dark UIs, or the chosen `@pmndre/brand` look), and iconic camera+lens optical profile (`camera` — one of `alexa35-master-macro`, `hasselblad-xcd-120-macro`, `leica-apo-75`, `cooke-s4-vision3`). Camera profiles govern pure physical optics and film finish (sensor/lens, DoF, glare, vignette, grain) without changing camera motion (`cameraMove` stays per-reel); set `"camera"` in `brief.json`, apply `apply_camera_profile` in `reel.camera.py`, and pass `--camera <slug>` to `reel-assemble`. On a new release, rotate to a distinct chromatic `palette` family (`warm-ochre`, `nordic-blue`, `sage-mineral`, `dusty-rose`, `teal-ceramic`, `lavender-stone`, `olive-brass`, `cool-concrete`; avoid washed-out looks like `slate-atelier`) and an off-cooldown `camera` profile.
+- **Per-release direction, studio, lighting & camera lock:** All PR reels targeting the same release share one locked `direction`, studio backdrop (`palette`, `look`, `surface`, `backdrop` — mid-light room `Y ~ 150-195` contrasting dark UIs, or the chosen `@pmndre/brand` look), canonical studio lighting profile (`lighting` — one of `layered-gradient-scrim`, `darkfield-rim-hero`, `swiss-industrial-tabletop`, `architectural-chiaroscuro`, `north-window-editorial`), and iconic camera+lens optical profile (`camera` — one of `alexa35-master-macro`, `hasselblad-xcd-120-macro`, `leica-apo-75`, `cooke-s4-vision3`). Record both `"lighting"` and `"camera"` as release-locked fields in `pr-reels-state.json` and `brief.json`: wire `"lighting"` through `studio.setup_world_and_light(..., lighting_profile=...)` / `reel.lighting.apply_lighting_profile(...)` alongside `configure_screen_material` (for glare-safe dark-UI screens), and wire `"camera"` through `apply_camera_profile` in `reel.camera.py` + `reel-assemble --camera <slug>` (pure physical optics/film finish; `cameraMove` stays per-reel). On a new release, rotate to a distinct chromatic `palette` family (`warm-ochre`, `nordic-blue`, `sage-mineral`, `dusty-rose`, `teal-ceramic`, `lavender-stone`, `olive-brass`, `cool-concrete`; avoid washed-out looks like `slate-atelier`), an off-cooldown `lighting` profile compatible with the look (`@pmndre/brand` `look.lighting.allowedProfiles`, falling back by polarity: dark `basalt`/`slate` disallows `swiss-industrial-tabletop`, light `alabaster`/`paper` disallows `darkfield-rim-hero`), and an off-cooldown `camera` profile.
 - **Pine UI theme:** Prefer dark themes (`tokyo-night`, `catppuccin-mocha`, `dracula`, `nord`, `gruvbox-dark`, `rose-pine`, `kanagawa`, `one-dark-pro`), varying across consecutive PRs; use light themes only for light-mode PRs.
 - **Mandatory variety gate (`check-variety.mjs`):** Before locking `brief.json`, inspect locked release state and validate your candidate:
 
 ```bash
 node .agents/skills/pr-reel/scripts/check-variety.mjs \
-  --history <state-or-perf.json> --release <vX.Y.Z> --show
+  --history <state-or-perf.json> --release <vX.Y.Z> [--look <slug>] --show
 
 node .agents/skills/pr-reel/scripts/check-variety.mjs \
   --history <state-or-perf.json> --release <vX.Y.Z> \
   --surfaces mobile,tablet,desktop --candidate '<json>'
 ```
 
-  - Exits non-zero on any cooldown or device-mix violation.
+  - Exits non-zero on any cooldown, look-compatibility, or device-mix violation.
   - Retired reels (`status: "retired"`) are excluded automatically. Pass `--ignore-pr <N>` when refilming an unreleased PR `#<N>`.
-  - Default cooldowns: `direction` 0 releases (locked within same release), `palette` 4 releases, `look` 6 releases, `surface`/`lighting`/`backdrop` 3 releases, `camera` 2 releases (locked within same release; optional on historical entries), `device` 4 reels, `theme` 4 reels, `brand` 2 reels, `formFactor` 1 reel, `polarity` unlimited dark / max 2 consecutive light, `mode` never 2 consecutive `2d`, all other keys (including per-reel `cameraMove`) 3.
+  - Default cooldowns: `direction` 0 releases (locked within same release), `palette` 4 releases, `look` 6 releases, `surface`/`backdrop` 3 releases, `lighting` 2 releases (locked within same release; canonical profile validated against `@pmndre/brand` `look.lighting.allowedProfiles` / look polarity; optional on historical entries), `camera` 2 releases (locked within same release; optional on historical entries), `device` 4 reels, `theme` 4 reels, `brand` 2 reels, `formFactor` 1 reel, `polarity` unlimited dark / max 2 consecutive light, `mode` never 2 consecutive `2d`, all other keys (including per-reel `cameraMove`) 3.
 
 ## 3. End-to-end workflow
 
@@ -71,7 +71,7 @@ node .agents/skills/pr-reel/scripts/check-variety.mjs \
    - Full capture recipes, animation stepping, audio/SFX rules, and 3D shader rules: [references/capture.md](references/capture.md).
 
 3. **Render & assemble (`device-reel`)**:
-   - Follow `.agents/skills/device-reel/SKILL.md` (`reel-brief-check`, `reel-render-shot`, `reel-contact-sheet`, `reel-assemble --camera <slug>`), wiring the release's locked optical profile via `brief.json` `"camera"` and `reel.camera.py` `apply_camera_profile`.
+   - Follow `.agents/skills/device-reel/SKILL.md` (`reel-brief-check`, `reel-render-shot`, `reel-contact-sheet`, `reel-assemble --camera <slug>`), wiring the release's locked studio lighting profile (`brief.json` `"lighting"`, `studio.setup_world_and_light(..., lighting_profile=...)` / `reel.lighting.apply_lighting_profile(...)`, and `configure_screen_material`) and optical camera profile (`brief.json` `"camera"`, `reel.camera.py` `apply_camera_profile`).
    - Individual PR reels stay **title-free** (product UI from frame 0).
 
 4. **Run the mandatory post-render QA gate**:

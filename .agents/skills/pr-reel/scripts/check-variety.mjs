@@ -3,22 +3,23 @@
 // Works across ANY creative parameter (look, device, brand, formFactor, theme, polarity,
 // mode, camera, lighting, surface, backdrop, or any custom key recorded in history).
 //
-// Studio backdrop & camera optical parameters (direction, palette, look, surface, lighting, backdrop, camera)
+// Studio backdrop, lighting & camera optical parameters (direction, palette, look, surface, lighting, backdrop, camera)
 // are scoped PER RELEASE when --release <vX.Y.Z> (or candidate.release) is provided:
 //   - Within the same release: all reels MUST reuse the same direction, studio backdrop, chromatic
-//     palette, and camera+lens optical profile for visual homogeneity (cameraMove stays per-reel).
-//   - Across releases: the studio backdrop, chromatic palette family, and camera profile MUST rotate
+//     palette, studio lighting profile, and camera+lens optical profile for visual homogeneity (cameraMove stays per-reel).
+//   - Across releases: the studio backdrop, chromatic palette family, lighting profile, and camera profile MUST rotate
 //     between releases, with cooldown measured in releases (so two consecutive releases never land in
-//     the same hue wedge such as warm ochre followed by warm travertine, or repeat the same camera kit).
+//     the same hue wedge such as warm ochre followed by warm travertine, or repeat the same lighting rig or camera kit).
 //
 // Usage:
-//   node check-variety.mjs --history <state-or-perf.json> [--history <file2>] [--release v0.90.0] --show
-//   node check-variety.mjs --history <state-or-perf.json> --release v0.90.0 [--surfaces mobile,tablet,desktop] --candidate '{"mode":"3d","look":"...","device":"...","theme":"..."}'
+//   node check-variety.mjs --history <state-or-perf.json> [--history <file2>] [--release v0.90.0] [--look basalt] --show
+//   node check-variety.mjs --history <state-or-perf.json> --release v0.90.0 [--surfaces mobile,tablet,desktop] --candidate '{"mode":"3d","look":"...","lighting":"...","device":"...","theme":"..."}'
 //   node check-variety.mjs --history <state-or-perf.json> --candidate-file brief.json
 //
-// Exits 0 when valid (or --show), 1 when any parameter violates its cooldown, release lock, or device mix.
+// Exits 0 when valid (or --show), 1 when any parameter violates its cooldown, release lock, look compatibility, or device mix.
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
+import { loadBrand } from "./brand.mjs";
 import { MODELS } from "./ensure-model.mjs";
 
 const META_KEYS = new Set([
@@ -82,6 +83,32 @@ export const CANONICAL_CAMERAS = [
 	"leica-apo-75",
 	"cooke-s4-vision3",
 ];
+
+// Canonical studio lighting profiles from device-reel (physical rig geometry, key/fill/rim/cyclorama, AgX exposure; never changes camera motion or lens optics).
+export const CANONICAL_LIGHTING = [
+	"layered-gradient-scrim",
+	"darkfield-rim-hero",
+	"swiss-industrial-tabletop",
+	"architectural-chiaroscuro",
+	"north-window-editorial",
+];
+
+const CANONICAL_LIGHTING_SET = new Set(CANONICAL_LIGHTING.map((v) => v.toLowerCase()));
+
+// Fallback lighting incompatibility by look polarity when @pmndre/brand look.json does not declare lighting.allowedProfiles.
+const POLARITY_DISALLOWED_LIGHTING = {
+	dark: new Set(["swiss-industrial-tabletop"]),
+	light: new Set(["darkfield-rim-hero"]),
+};
+
+const KNOWN_LOOK_POLARITIES = {
+	dark: "dark",
+	basalt: "dark",
+	slate: "dark",
+	light: "light",
+	alabaster: "light",
+	paper: "light",
+};
 
 // Canonical architectural studio chromatic families (spaced across the color wheel).
 export const CANONICAL_PALETTES = [
@@ -171,8 +198,9 @@ const DEFAULT_COOLDOWNS = {
 	palette: 4,
 	look: 6,
 	surface: 3,
-	lighting: 3,
 	backdrop: 3,
+	// Locked per release across the 5 canonical studio lighting profiles (4 allowed per look polarity); 2-release cooldown rotates cleanly without blocking.
+	lighting: 2,
 	// Locked per release across the 4 iconic camera+lens optical profiles; 2-release cooldown rotates cleanly without blocking.
 	camera: 2,
 	device: 4,
@@ -196,6 +224,62 @@ const LIGHT_THEME_RE = /(light|latte|dawn|day|paper|snow|ivory|cream|solarized-l
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/i;
 
 const norm = (v) => String(v).trim().toLowerCase();
+
+function extractLookSlug(lookSpec) {
+	if (!lookSpec || !String(lookSpec).trim()) return null;
+	const raw = String(lookSpec).trim();
+	if (!raw.startsWith(".") && !raw.startsWith("/") && !raw.startsWith("~/") && raw.includes("/")) {
+		const parts = raw.split("/").filter(Boolean);
+		return parts[parts.length - 1] ?? raw;
+	}
+	return raw;
+}
+
+/**
+ * Resolves allowed canonical lighting profiles for a given look (or polarity keyword).
+ * Reads `look.lighting.allowedProfiles` from `@pmndre/brand` via `brand.mjs` when present,
+ * falling back cleanly by look polarity (`dark`/`basalt`/`slate` disallows `swiss-industrial-tabletop`;
+ * `light`/`alabaster`/`paper` disallows `darkfield-rim-hero`).
+ */
+export function resolveAllowedLightingForLook(lookSpec, { brandDir = null } = {}) {
+	if (!lookSpec || !String(lookSpec).trim()) return null;
+	const raw = String(lookSpec).trim();
+	const slugOrSpec = extractLookSlug(raw);
+	const nSpec = norm(slugOrSpec);
+
+	let lookObj = null;
+	if (nSpec !== "dark" && nSpec !== "light") {
+		try {
+			const brand = loadBrand(brandDir);
+			lookObj = brand.resolveLook(slugOrSpec, { rootDir: brand.brandDir, strict: false });
+		} catch (err) {
+			if (brandDir) throw err;
+		}
+	}
+
+	const explicitAllowed = lookObj?.lighting?.allowedProfiles ?? lookObj?.manifest?.lighting?.allowedProfiles;
+	if (Array.isArray(explicitAllowed) && explicitAllowed.length > 0) {
+		const allowedSet = new Set(explicitAllowed.map(norm));
+		const allowedProfiles = CANONICAL_LIGHTING.filter((p) => allowedSet.has(norm(p)));
+		return {
+			look: lookObj.slug ?? slugOrSpec,
+			polarity: lookObj.polarity ? norm(lookObj.polarity) : null,
+			allowedProfiles: allowedProfiles.length > 0 ? allowedProfiles : explicitAllowed.map((p) => String(p).trim()),
+			source: "brand",
+		};
+	}
+
+	const polarity = lookObj?.polarity ? norm(lookObj.polarity) : (KNOWN_LOOK_POLARITIES[nSpec] ?? null);
+	if (!polarity || !(polarity in POLARITY_DISALLOWED_LIGHTING)) return null;
+
+	const disallowed = POLARITY_DISALLOWED_LIGHTING[polarity];
+	return {
+		look: lookObj?.slug ?? slugOrSpec,
+		polarity,
+		allowedProfiles: CANONICAL_LIGHTING.filter((p) => !disallowed.has(norm(p))),
+		source: "polarity-fallback",
+	};
+}
 
 function parseSemver(rel) {
 	const m = SEMVER_RE.exec(String(rel ?? "").trim());
@@ -404,6 +488,7 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 	const releaseScoped = new Set(overrides.releaseScopedParams ?? DEFAULT_RELEASE_SCOPED_PARAMS);
 	const targetRelease = overrides.release ?? candidate?._release ?? null;
 	const supportedSurfaces = overrides.surfaces ?? null;
+	const brandDir = overrides.brandDir ?? null;
 	const releaseDeviceMix = evaluateReleaseDeviceMix(history, targetRelease, supportedSurfaces);
 
 	const allKeys = new Set();
@@ -480,6 +565,9 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 		blockedByParam[key] = [...seen.values()];
 	}
 
+	const effectiveLook = candidate?.look ?? overrides.look ?? lockedByRelease.look ?? null;
+	const lookLightingRule = resolveAllowedLightingForLook(effectiveLook, { brandDir });
+
 	const violations = [];
 	if (candidate) {
 		// Require a chromatic palette family whenever a release-scoped studio candidate is checked.
@@ -498,6 +586,30 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 		}
 		for (const [key, val] of Object.entries(candidate)) {
 			const nVal = norm(val);
+
+			if (key === "lighting") {
+				if (!CANONICAL_LIGHTING_SET.has(nVal)) {
+					violations.push({
+						param: "lighting",
+						value: val,
+						rule: "canonical lighting profile",
+						allowed: CANONICAL_LIGHTING,
+						reason: `unknown lighting profile "${val}"; expected one of: ${CANONICAL_LIGHTING.join(", ")}`,
+					});
+					continue;
+				}
+				if (lookLightingRule && !lookLightingRule.allowedProfiles.some((p) => norm(p) === nVal)) {
+					violations.push({
+						param: "lighting",
+						value: val,
+						rule: `compatible with look "${lookLightingRule.look}"`,
+						look: lookLightingRule.look,
+						...(lookLightingRule.polarity ? { lookPolarity: lookLightingRule.polarity } : {}),
+						allowed: lookLightingRule.allowedProfiles,
+						reason: `lighting profile "${val}" is not compatible with look "${lookLightingRule.look}"${lookLightingRule.polarity ? ` (${lookLightingRule.polarity})` : ""}; allowed: ${lookLightingRule.allowedProfiles.join(", ")}`,
+					});
+				}
+			}
 
 			// Release-scoped studio/backdrop enforcement
 			if (targetRelease && releaseScoped.has(key)) {
@@ -630,6 +742,20 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 		? [lockedByRelease.camera]
 		: CANONICAL_CAMERAS.filter((c) => !blockedCameras.has(norm(c)));
 
+	const blockedLighting = new Set((blockedByParam.lighting ?? []).map(norm));
+	const offCooldownLighting = lockedByRelease.lighting
+		? [lockedByRelease.lighting]
+		: CANONICAL_LIGHTING.filter((l) => !blockedLighting.has(norm(l)));
+	const availableLighting = lockedByRelease.lighting
+		? [lockedByRelease.lighting]
+		: lookLightingRule
+			? offCooldownLighting.filter((l) => lookLightingRule.allowedProfiles.some((p) => norm(p) === norm(l)))
+			: offCooldownLighting;
+	const availableLightingByPolarity = {
+		dark: offCooldownLighting.filter((l) => !POLARITY_DISALLOWED_LIGHTING.dark.has(norm(l))),
+		light: offCooldownLighting.filter((l) => !POLARITY_DISALLOWED_LIGHTING.light.has(norm(l))),
+	};
+
 	return {
 		ok: violations.length === 0,
 		historyCount: history.length,
@@ -638,6 +764,18 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 		lockedByRelease,
 		availablePalettes,
 		availableCameras,
+		availableLighting,
+		availableLightingByPolarity,
+		...(lookLightingRule
+			? {
+					lightingLookFilter: {
+						look: lookLightingRule.look,
+						polarity: lookLightingRule.polarity,
+						allowedProfiles: lookLightingRule.allowedProfiles,
+						source: lookLightingRule.source,
+					},
+				}
+			: {}),
 		...(releaseDeviceMix ? { releaseDeviceMix } : {}),
 		blockedByParam,
 		blockedByReleaseParam,
@@ -652,6 +790,8 @@ function parseCli(argv) {
 	let candidateJson = null;
 	let candidateFile = null;
 	let release = null;
+	let look = null;
+	let brandDir = null;
 	let surfaces = null;
 	let show = false;
 	let defaultCooldown = DEFAULT_COOLDOWN;
@@ -669,6 +809,8 @@ function parseCli(argv) {
 		} else if (a === "--candidate" && argv[i + 1]) candidateJson = argv[++i];
 		else if (a === "--candidate-file" && argv[i + 1]) candidateFile = argv[++i];
 		else if (a === "--release" && argv[i + 1]) release = argv[++i];
+		else if (a === "--look" && argv[i + 1]) look = argv[++i];
+		else if (a === "--brand-dir" && argv[i + 1]) brandDir = argv[++i];
 		else if (a === "--surfaces" && argv[i + 1]) {
 			surfaces = argv[++i]
 				.split(",")
@@ -685,10 +827,10 @@ function parseCli(argv) {
 		else if (a === "--help" || a === "-h") {
 			console.log(
 				"Usage:\n" +
-					"  node check-variety.mjs --history <file.json> [--history <file2.json>] [--release v0.90.0] [--surfaces mobile,tablet,desktop] [--ignore-pr 511] --show\n" +
+					"  node check-variety.mjs --history <file.json> [--history <file2.json>] [--release v0.90.0] [--look basalt] [--surfaces mobile,tablet,desktop] [--ignore-pr 511] --show\n" +
 					"  node check-variety.mjs --history <file.json> --release v0.90.0 [--surfaces mobile,tablet,desktop] [--ignore-pr 511] --candidate '<json>'\n" +
 					"  node check-variety.mjs --history <file.json> --candidate-file <brief.json>\n" +
-					"Optional: --surfaces mobile,tablet,desktop --ignore-pr <N[,M]> --cooldowns '{\"palette\":4,\"look\":6,\"camera\":2}' --default-cooldown 3 --release-params direction,palette,look,surface,lighting,backdrop,camera",
+					"Optional: --look <slug> --brand-dir <path> --surfaces mobile,tablet,desktop --ignore-pr <N[,M]> --cooldowns '{\"palette\":4,\"look\":6,\"lighting\":2,\"camera\":2}' --default-cooldown 3 --release-params direction,palette,look,surface,lighting,backdrop,camera",
 			);
 			process.exit(0);
 		}
@@ -699,6 +841,8 @@ function parseCli(argv) {
 		candidateJson,
 		candidateFile,
 		release,
+		look,
+		brandDir,
 		surfaces,
 		show,
 		defaultCooldown,
@@ -722,6 +866,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 	}
 	const result = evaluateVariety(history, candidate, {
 		release: opts.release,
+		look: opts.look,
+		brandDir: opts.brandDir,
 		surfaces: opts.surfaces,
 		cooldowns: opts.cooldowns,
 		defaultCooldown: opts.defaultCooldown,

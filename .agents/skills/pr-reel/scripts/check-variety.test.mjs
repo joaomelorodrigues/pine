@@ -4,7 +4,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { CANONICAL_CAMERAS, evaluateVariety, extractParams } from "./check-variety.mjs";
+import {
+	CANONICAL_CAMERAS,
+	CANONICAL_LIGHTING,
+	evaluateVariety,
+	extractParams,
+	resolveAllowedLightingForLook,
+} from "./check-variety.mjs";
 
 const makeEntry = (fields) => extractParams(fields);
 
@@ -17,7 +23,7 @@ test("camera is release-scoped: locks within the same release and exposes availa
 			palette: "cool-concrete",
 			look: "basalt",
 			surface: "monolithic-basalt",
-			lighting: "grazing-ew",
+			lighting: "architectural-chiaroscuro",
 			backdrop: "basalt-monolith",
 			camera: "alexa35-master-macro",
 			cameraMove: "slow-orbit-right",
@@ -40,7 +46,7 @@ test("camera is release-scoped: locks within the same release and exposes availa
 			palette: "cool-concrete",
 			look: "basalt",
 			surface: "monolithic-basalt",
-			lighting: "grazing-ew",
+			lighting: "architectural-chiaroscuro",
 			backdrop: "basalt-monolith",
 			camera: "alexa35-master-macro",
 			cameraMove: "dolly-push-in",
@@ -61,7 +67,7 @@ test("camera is release-scoped: locks within the same release and exposes availa
 			palette: "cool-concrete",
 			look: "basalt",
 			surface: "monolithic-basalt",
-			lighting: "grazing-ew",
+			lighting: "architectural-chiaroscuro",
 			backdrop: "basalt-monolith",
 			camera: "leica-apo-75",
 			cameraMove: "dolly-push-in",
@@ -175,7 +181,7 @@ test("camera remains optional on historical entries and callers omitting camera"
 			palette: "nordic-blue",
 			look: "fjord-atelier",
 			surface: "slate-desk",
-			lighting: "overcast-sky",
+			lighting: "north-window-editorial",
 			backdrop: "fjord-wall",
 			device: "galaxy-s25-ultra",
 			theme: "tokyo-night",
@@ -193,7 +199,7 @@ test("camera remains optional on historical entries and callers omitting camera"
 			palette: "nordic-blue",
 			look: "fjord-atelier",
 			surface: "slate-desk",
-			lighting: "overcast-sky",
+			lighting: "north-window-editorial",
 			backdrop: "fjord-wall",
 			camera: "cooke-s4-vision3",
 			device: "galaxy-s25-ultra",
@@ -213,7 +219,7 @@ test("camera remains optional on historical entries and callers omitting camera"
 			palette: "nordic-blue",
 			look: "fjord-atelier",
 			surface: "slate-desk",
-			lighting: "overcast-sky",
+			lighting: "north-window-editorial",
 			backdrop: "fjord-wall",
 			camera: "cooke-s4-vision3",
 			device: "galaxy-s25-ultra",
@@ -227,7 +233,7 @@ test("camera remains optional on historical entries and callers omitting camera"
 			palette: "nordic-blue",
 			look: "fjord-atelier",
 			surface: "slate-desk",
-			lighting: "overcast-sky",
+			lighting: "north-window-editorial",
 			backdrop: "fjord-wall",
 			device: "dell-xps-laptop",
 			theme: "kanagawa",
@@ -342,6 +348,442 @@ test("check-variety CLI exits 0 on valid release camera and 1 on camera violatio
 				{ encoding: "utf8", stdio: "pipe" },
 			);
 		});
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test("lighting is release-scoped: locks within the same release and exposes availableLighting", () => {
+	assert.deepEqual(CANONICAL_LIGHTING, [
+		"layered-gradient-scrim",
+		"darkfield-rim-hero",
+		"swiss-industrial-tabletop",
+		"architectural-chiaroscuro",
+		"north-window-editorial",
+	]);
+
+	const history = [
+		makeEntry({
+			pr: 701,
+			release: "v0.98.0",
+			direction: "sculptural",
+			palette: "cool-concrete",
+			look: "basalt",
+			surface: "monolithic-basalt",
+			lighting: "darkfield-rim-hero",
+			backdrop: "basalt-monolith",
+			camera: "alexa35-master-macro",
+			device: "iphone-17-pro",
+			theme: "tokyo-night",
+			mode: "3d",
+		}),
+	];
+
+	const show = evaluateVariety(history, null, { release: "v0.98.0" });
+	assert.equal(show.lockedByRelease.lighting, "darkfield-rim-hero");
+	assert.deepEqual(show.availableLighting, ["darkfield-rim-hero"]);
+
+	// Matching lighting in the same release passes
+	const matching = evaluateVariety(
+		history,
+		makeEntry({
+			release: "v0.98.0",
+			direction: "sculptural",
+			palette: "cool-concrete",
+			look: "basalt",
+			surface: "monolithic-basalt",
+			lighting: "darkfield-rim-hero",
+			backdrop: "basalt-monolith",
+			camera: "alexa35-master-macro",
+			device: "galaxy-tab-s8-ultra",
+			theme: "catppuccin-mocha",
+			mode: "3d",
+		}),
+		{ release: "v0.98.0" },
+	);
+	assert.equal(matching.ok, true, `expected matching lighting to pass, got: ${JSON.stringify(matching.violations)}`);
+
+	// Mismatched lighting in the same release is rejected
+	const mismatched = evaluateVariety(
+		history,
+		makeEntry({
+			release: "v0.98.0",
+			direction: "sculptural",
+			palette: "cool-concrete",
+			look: "basalt",
+			surface: "monolithic-basalt",
+			lighting: "architectural-chiaroscuro",
+			backdrop: "basalt-monolith",
+			camera: "alexa35-master-macro",
+			device: "galaxy-tab-s8-ultra",
+			theme: "catppuccin-mocha",
+			mode: "3d",
+		}),
+		{ release: "v0.98.0" },
+	);
+	assert.equal(mismatched.ok, false);
+	assert.equal(mismatched.violations.length, 1);
+	assert.equal(mismatched.violations[0].param, "lighting");
+	assert.equal(mismatched.violations[0].required, "darkfield-rim-hero");
+	assert.match(mismatched.violations[0].rule, /locked for release v0\.98\.0/);
+});
+
+test("lighting enforces 2-release cooldown across releases and rotates cleanly", () => {
+	const history = [
+		makeEntry({
+			pr: 701,
+			release: "v0.98.0",
+			lighting: "darkfield-rim-hero",
+		}),
+		makeEntry({
+			pr: 702,
+			release: "v0.98.0",
+			lighting: "darkfield-rim-hero",
+		}),
+		makeEntry({
+			pr: 710,
+			release: "v0.99.0",
+			lighting: "layered-gradient-scrim",
+		}),
+	];
+
+	// v0.100.0: prior 2 releases used darkfield-rim-hero and layered-gradient-scrim -> both on cooldown
+	const show100 = evaluateVariety(history, null, { release: "v0.100.0" });
+	assert.equal(show100.lockedByRelease.lighting, undefined);
+	assert.deepEqual(show100.blockedByReleaseParam.lighting, {
+		cooldownReleases: 2,
+		values: ["darkfield-rim-hero", "layered-gradient-scrim"],
+	});
+	assert.deepEqual(show100.availableLighting, [
+		"swiss-industrial-tabletop",
+		"architectural-chiaroscuro",
+		"north-window-editorial",
+	]);
+	assert.deepEqual(show100.availableLightingByPolarity, {
+		dark: ["architectural-chiaroscuro", "north-window-editorial"],
+		light: ["swiss-industrial-tabletop", "architectural-chiaroscuro", "north-window-editorial"],
+	});
+
+	// Reusing v0.98.0's lighting on v0.100.0 (2 releases ago) is blocked
+	const blocked = evaluateVariety(history, makeEntry({ lighting: "darkfield-rim-hero" }), {
+		release: "v0.100.0",
+	});
+	assert.equal(blocked.ok, false);
+	assert.equal(blocked.violations[0].param, "lighting");
+	assert.equal(blocked.violations[0].rule, "cooldown 2 release(s)");
+	assert.equal(blocked.violations[0].releasesAgo, 2);
+
+	// Picking an off-cooldown profile on v0.100.0 passes
+	const allowed = evaluateVariety(history, makeEntry({ lighting: "architectural-chiaroscuro" }), {
+		release: "v0.100.0",
+	});
+	assert.equal(allowed.ok, true);
+
+	// v0.101.0: after v0.100.0 used architectural-chiaroscuro, darkfield-rim-hero (3 releases ago) unlocks again
+	const historyWith100 = [
+		...history,
+		makeEntry({ pr: 720, release: "v0.100.0", lighting: "architectural-chiaroscuro" }),
+	];
+	const show101 = evaluateVariety(historyWith100, null, { release: "v0.101.0" });
+	assert.deepEqual(show101.availableLighting, [
+		"darkfield-rim-hero",
+		"swiss-industrial-tabletop",
+		"north-window-editorial",
+	]);
+
+	const unlocked = evaluateVariety(historyWith100, makeEntry({ lighting: "darkfield-rim-hero" }), {
+		release: "v0.101.0",
+	});
+	assert.equal(unlocked.ok, true);
+});
+
+test("lighting rejects unknown profile slugs", () => {
+	const res = evaluateVariety([], makeEntry({ lighting: "neon-ring-light" }), {
+		release: "v0.100.0",
+	});
+	assert.equal(res.ok, false);
+	assert.equal(res.violations.length, 1);
+	assert.equal(res.violations[0].param, "lighting");
+	assert.equal(res.violations[0].rule, "canonical lighting profile");
+	assert.deepEqual(res.violations[0].allowed, CANONICAL_LIGHTING);
+	assert.match(res.violations[0].reason, /unknown lighting profile "neon-ring-light"/);
+});
+
+test("lighting enforces look polarity compatibility (alabaster rejects darkfield-rim-hero, basalt rejects swiss-industrial-tabletop)", () => {
+	// Light look (alabaster) rejects darkfield-rim-hero even when UI theme is dark (tokyo-night)
+	const darkfieldOnAlabaster = evaluateVariety(
+		[],
+		makeEntry({
+			direction: "sculptural",
+			palette: "warm-ochre",
+			look: "alabaster",
+			lighting: "darkfield-rim-hero",
+			theme: "tokyo-night",
+		}),
+		{ release: "v0.100.0" },
+	);
+	assert.equal(darkfieldOnAlabaster.ok, false);
+	assert.equal(darkfieldOnAlabaster.violations.length, 1);
+	assert.equal(darkfieldOnAlabaster.violations[0].param, "lighting");
+	assert.equal(darkfieldOnAlabaster.violations[0].rule, 'compatible with look "alabaster"');
+	assert.equal(darkfieldOnAlabaster.violations[0].lookPolarity, "light");
+	assert.equal(darkfieldOnAlabaster.violations[0].allowed.includes("darkfield-rim-hero"), false);
+
+	// Light look (alabaster) allows swiss-industrial-tabletop
+	const tabletopOnAlabaster = evaluateVariety(
+		[],
+		makeEntry({
+			direction: "sculptural",
+			palette: "warm-ochre",
+			look: "alabaster",
+			lighting: "swiss-industrial-tabletop",
+			theme: "tokyo-night",
+		}),
+		{ release: "v0.100.0" },
+	);
+	assert.equal(tabletopOnAlabaster.ok, true);
+
+	// Dark look (basalt) rejects swiss-industrial-tabletop
+	const tabletopOnBasalt = evaluateVariety(
+		[],
+		makeEntry({
+			direction: "sculptural",
+			palette: "cool-concrete",
+			look: "basalt",
+			lighting: "swiss-industrial-tabletop",
+			theme: "tokyo-night",
+		}),
+		{ release: "v0.100.0" },
+	);
+	assert.equal(tabletopOnBasalt.ok, false);
+	assert.equal(tabletopOnBasalt.violations.length, 1);
+	assert.equal(tabletopOnBasalt.violations[0].param, "lighting");
+	assert.equal(tabletopOnBasalt.violations[0].rule, 'compatible with look "basalt"');
+	assert.equal(tabletopOnBasalt.violations[0].lookPolarity, "dark");
+	assert.equal(tabletopOnBasalt.violations[0].allowed.includes("swiss-industrial-tabletop"), false);
+
+	// Dark look (basalt) allows darkfield-rim-hero
+	const darkfieldOnBasalt = evaluateVariety(
+		[],
+		makeEntry({
+			direction: "sculptural",
+			palette: "cool-concrete",
+			look: "basalt",
+			lighting: "darkfield-rim-hero",
+			theme: "tokyo-night",
+		}),
+		{ release: "v0.100.0" },
+	);
+	assert.equal(darkfieldOnBasalt.ok, true);
+
+	// Paper (light) & slate (dark) polarity fallbacks match alabaster & basalt
+	assert.equal(resolveAllowedLightingForLook("paper").allowedProfiles.includes("darkfield-rim-hero"), false);
+	assert.equal(resolveAllowedLightingForLook("slate").allowedProfiles.includes("swiss-industrial-tabletop"), false);
+});
+
+test("lighting reads explicit look.lighting.allowedProfiles from @pmndre/brand when present", () => {
+	const tmpBrand = fs.mkdtempSync(path.join(os.tmpdir(), "pine-brand-lighting-"));
+	try {
+		const lookDir = path.join(tmpBrand, "looks", "obsidian");
+		fs.mkdirSync(lookDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(lookDir, "look.json"),
+			JSON.stringify(
+				{
+					schemaVersion: 1,
+					slug: "obsidian",
+					name: "Obsidian",
+					polarity: "dark",
+					lighting: {
+						allowedProfiles: ["darkfield-rim-hero", "architectural-chiaroscuro"],
+					},
+				},
+				null,
+				2,
+			),
+		);
+
+		const rule = resolveAllowedLightingForLook("obsidian", { brandDir: tmpBrand });
+		assert.equal(rule.source, "brand");
+		assert.deepEqual(rule.allowedProfiles, ["darkfield-rim-hero", "architectural-chiaroscuro"]);
+
+		// Profile not listed in look.lighting.allowedProfiles is rejected even though polarity is dark
+		const rejected = evaluateVariety(
+			[],
+			makeEntry({
+				palette: "cool-concrete",
+				look: "obsidian",
+				lighting: "north-window-editorial",
+			}),
+			{ release: "v0.100.0", brandDir: tmpBrand },
+		);
+		assert.equal(rejected.ok, false);
+		assert.equal(rejected.violations[0].param, "lighting");
+		assert.deepEqual(rejected.violations[0].allowed, ["darkfield-rim-hero", "architectural-chiaroscuro"]);
+
+		// Listed profile passes
+		const allowed = evaluateVariety(
+			[],
+			makeEntry({
+				palette: "cool-concrete",
+				look: "obsidian",
+				lighting: "darkfield-rim-hero",
+			}),
+			{ release: "v0.100.0", brandDir: tmpBrand },
+		);
+		assert.equal(allowed.ok, true);
+	} finally {
+		fs.rmSync(tmpBrand, { recursive: true, force: true });
+	}
+});
+
+test("check-variety CLI --show displays lighting options filtered by look polarity and rejects violations", () => {
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-variety-lighting-"));
+	try {
+		const histPath = path.join(tmpDir, "pr-reels-state.json");
+		fs.writeFileSync(
+			histPath,
+			JSON.stringify(
+				{
+					recentStyles: [
+						{
+							pr: 701,
+							release: "v0.98.0",
+							look: "basalt",
+							lighting: "darkfield-rim-hero",
+						},
+						{
+							pr: 710,
+							release: "v0.99.0",
+							look: "alabaster",
+							lighting: "layered-gradient-scrim",
+						},
+					],
+				},
+				null,
+				2,
+			),
+		);
+		const script = path.resolve(path.dirname(new URL(import.meta.url).pathname), "check-variety.mjs");
+
+		// --show without --look reports off-cooldown lighting + per-polarity breakdown
+		const showAll = JSON.parse(
+			execFileSync("node", [script, "--history", histPath, "--release", "v0.100.0", "--show"], {
+				encoding: "utf8",
+			}),
+		);
+		assert.deepEqual(showAll.availableLighting, [
+			"swiss-industrial-tabletop",
+			"architectural-chiaroscuro",
+			"north-window-editorial",
+		]);
+		assert.deepEqual(showAll.availableLightingByPolarity, {
+			dark: ["architectural-chiaroscuro", "north-window-editorial"],
+			light: ["swiss-industrial-tabletop", "architectural-chiaroscuro", "north-window-editorial"],
+		});
+
+		// --show with --look basalt filters out swiss-industrial-tabletop
+		const showBasalt = JSON.parse(
+			execFileSync(
+				"node",
+				[script, "--history", histPath, "--release", "v0.100.0", "--look", "basalt", "--show"],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.deepEqual(showBasalt.availableLighting, ["architectural-chiaroscuro", "north-window-editorial"]);
+		assert.equal(showBasalt.lightingLookFilter.look, "basalt");
+		assert.equal(showBasalt.lightingLookFilter.polarity, "dark");
+
+		// --show on locked release v0.98.0 reports locked lighting
+		const showLocked = JSON.parse(
+			execFileSync("node", [script, "--history", histPath, "--release", "v0.98.0", "--show"], {
+				encoding: "utf8",
+			}),
+		);
+		assert.equal(showLocked.lockedByRelease.lighting, "darkfield-rim-hero");
+		assert.deepEqual(showLocked.availableLighting, ["darkfield-rim-hero"]);
+
+		// CLI exits 0 on valid look + lighting candidate (paper is off look cooldown and light-polarized)
+		const okOut = JSON.parse(
+			execFileSync(
+				"node",
+				[
+					script,
+					"--history",
+					histPath,
+					"--release",
+					"v0.100.0",
+					"--candidate",
+					JSON.stringify({
+						palette: "sage-mineral",
+						look: "paper",
+						lighting: "swiss-industrial-tabletop",
+					}),
+				],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.equal(okOut.ok, true);
+
+		// CLI exits 1 on incompatible lighting x look (darkfield-rim-hero on paper/light)
+		assert.throws(
+			() => {
+				execFileSync(
+					"node",
+					[
+						script,
+						"--history",
+						histPath,
+						"--release",
+						"v0.100.0",
+						"--candidate",
+						JSON.stringify({
+							palette: "sage-mineral",
+							look: "paper",
+							lighting: "darkfield-rim-hero",
+						}),
+					],
+					{ encoding: "utf8", stdio: "pipe" },
+				);
+			},
+			(err) => {
+				const parsed = JSON.parse(err.stdout);
+				assert.equal(parsed.ok, false);
+				assert.equal(parsed.violations.some((v) => v.param === "lighting" && /compatible with look/.test(v.rule)), true);
+				return true;
+			},
+		);
+
+		// CLI exits 1 on unknown lighting profile
+		assert.throws(
+			() => {
+				execFileSync(
+					"node",
+					[
+						script,
+						"--history",
+						histPath,
+						"--release",
+						"v0.100.0",
+						"--candidate",
+						JSON.stringify({
+							palette: "sage-mineral",
+							look: "slate",
+							lighting: "unknown-rig",
+						}),
+					],
+					{ encoding: "utf8", stdio: "pipe" },
+				);
+			},
+			(err) => {
+				const parsed = JSON.parse(err.stdout);
+				assert.equal(parsed.ok, false);
+				assert.equal(parsed.violations.length, 1);
+				assert.equal(parsed.violations[0].param, "lighting");
+				assert.equal(parsed.violations[0].rule, "canonical lighting profile");
+				return true;
+			},
+		);
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
