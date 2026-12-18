@@ -64,7 +64,7 @@ node .agents/skills/pr-reel/scripts/check-variety.mjs \
    node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --apply-brief reel/<slug>/brief.json
    eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --env)"
    ```
-   Optional Pine-local looks live in `.agents/skills/pr-reel/looks/` (`reel-config add looks <repo>/.agents/skills/pr-reel/looks`). Full direction, wallpaper, and palette details: [references/compilation.md](references/compilation.md).
+   Full direction, wallpaper, and palette details: [references/compilation.md](references/compilation.md).
 
 2. **Capture Pine & fetch 3D hardware model**:
    - Capture on throwaway state only (Desktop preview/Electron via `pine-driver`, headless iOS/iPadOS Simulator, headless Android Emulator, or Web/TUI) and fetch verified `.glb` models via `scripts/ensure-model.mjs`.
