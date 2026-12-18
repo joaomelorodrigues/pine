@@ -6860,7 +6860,13 @@ export class AgentManager {
 		// Whether the agent meets its owner in this turn (src/hatch.ts).
 		let introducing = false;
 		let stepsBefore: string | undefined;
-		const timeoutSec = isBg ? Math.min(agent.taskTimeoutSec, this.cfg.limits.backgroundTimeoutSec) : agent.taskTimeoutSec;
+		// Unattended background events keep a hard wall-clock cap; all other runs use taskTimeoutSec as an inactivity timeout (0 = off).
+		const timeoutSec = isBg
+			? agent.taskTimeoutSec > 0
+				? Math.min(agent.taskTimeoutSec, this.cfg.limits.backgroundTimeoutSec)
+				: this.cfg.limits.backgroundTimeoutSec
+			: agent.taskTimeoutSec;
+		const timeoutError = () => (isBg ? `timed out after ${timeoutSec} s` : `timed out after ${timeoutSec} s with no activity`);
 		try {
 			await this.ensureModelsFresh();
 			if (ctx.cancelled) throw new Error("cancelled");
@@ -6952,10 +6958,55 @@ export class AgentManager {
 				}, ms);
 				streamTimer.unref();
 			};
+			let taskTimer: NodeJS.Timeout | undefined;
+			let taskTimerPaused = false;
+			const clearTaskTimer = () => {
+				clearTimeout(taskTimer);
+				taskTimer = undefined;
+			};
+			const armTaskTimer = () => {
+				clearTaskTimer();
+				if (!(timeoutSec > 0) || taskTimerPaused || ctx.cancelled || ctx.timedOut) return;
+				taskTimer = setTimeout(() => {
+					taskTimer = undefined;
+					if (ctx.cancelled || ctx.timedOut) return;
+					ctx.timedOut = true;
+					ctx.slot.cancel();
+					void live!.session.abort().catch(() => {});
+				}, timeoutSec * 1000);
+			};
+			// Active turns (streaming, thinking, tool calls, compaction, retries) reset the inactivity timer;
+			// unattended background events keep a single wall-clock timer so they cannot hold a slot indefinitely.
+			const touchTaskTimer = () => {
+				if (!isBg) armTaskTimer();
+			};
+			if (!isBg && timeoutSec > 0) {
+				slot.onSuspend = (suspended) => {
+					taskTimerPaused = suspended;
+					if (suspended) clearTaskTimer();
+					else armTaskTimer();
+				};
+			}
 			let replyBeforeSteer: string | undefined;
 			const assistantTextOf = (m: any): string => (Array.isArray(m?.content) ? m.content : typeof m?.content === "string" ? [{ type: "text", text: m.content }] : []).filter((c: any) => c?.type === "text" && typeof c.text === "string").map((c: any) => c.text).join("");
 			const unsubscribe = live.session.subscribe((e: any) => {
 				if (e.type === "agent_start" && (ctx.cancelled || ctx.timedOut)) void live!.session.abort().catch(() => {});
+				if (
+					e.type === "turn_start" ||
+					e.type === "turn_end" ||
+					e.type === "message_start" ||
+					e.type === "message_update" ||
+					e.type === "message_end" ||
+					e.type === "tool_execution_start" ||
+					e.type === "tool_execution_update" ||
+					e.type === "tool_execution_end" ||
+					e.type === "compaction_start" ||
+					e.type === "compaction_end" ||
+					e.type === "auto_retry_start" ||
+					e.type === "auto_retry_end"
+				) {
+					touchTaskTimer();
+				}
 				if (e.type === "turn_start") {
 					callAt = Date.now();
 					firstAt = 0;
@@ -7126,11 +7177,7 @@ export class AgentManager {
 					this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "end", tool: e.toolName, ok: !e.isError, ms: e.durationMs, preview: truncate(out, 400), ...(images.length ? { images } : {}) }, live_);
 				}
 			});
-			const timer = setTimeout(() => {
-				ctx.timedOut = true;
-				ctx.slot.cancel();
-				void live!.session.abort().catch(() => {});
-			}, timeoutSec * 1000);
+			armTaskTimer();
 			try {
 				if (task.meta.compact) {
 					// The owner asked for a shorter conversation. It waits its turn like a message, so nothing else works in the session meanwhile.
@@ -7174,7 +7221,7 @@ export class AgentManager {
 					const timedOutName = `timedOut:${agent.id}:${live.key}`;
 					const timedOutSec = !live.ephemeral ? (this.kv.get<number>(timedOutName) ?? undefined) : undefined;
 					if (timedOutSec !== undefined) this.kv.set(timedOutName, null);
-					const timedOutNote = timedOutSec !== undefined ? [`Your previous turn was stopped after ${timedOutSec} s (the task time limit). A step you were taking was cut off: take it again if it is still needed.`] : [];
+					const timedOutNote = timedOutSec !== undefined ? [`Your previous turn was stopped after ${timedOutSec} s (the task inactivity limit). A step you were taking was cut off: take it again if it is still needed.`] : [];
 					// The owner's first message to this agent: it introduces itself in its answer, once (src/hatch.ts). Said in the same note.
 					const said = [...news, ...timedOutNote, ...(introducing ? [INTRODUCE] : [])];
 					if (note.key !== live.noteKey) {
@@ -7193,6 +7240,7 @@ export class AgentManager {
 					// work goes on with that message, in pine's words, so that it is answered and not only read.
 					while (ctx.interrupted && !ctx.cancelled && !ctx.timedOut && !streamStalled) {
 						ctx.interrupted = false;
+						touchTaskTimer();
 						const now = live.steering.filter((x) => !x.read);
 						for (const x of now) {
 							const before = replyBeforeSteer;
@@ -7205,14 +7253,15 @@ export class AgentManager {
 					}
 				}
 			} finally {
+				slot.onSuspend = undefined;
 				clearStreamWatch();
-				clearTimeout(timer);
+				clearTaskTimer();
 				unsubscribe();
 				flush(true);
 			}
 			const last = live.session.messages.findLast((m: any) => m.role === "assistant");
 			if (ctx.cancelled) (status = "cancelled"), (error = "cancelled");
-			else if (ctx.timedOut) (status = "failed"), (error = `timed out after ${timeoutSec} s`);
+			else if (ctx.timedOut) (status = "failed"), (error = timeoutError());
 			else if (streamStalled) (status = "failed"), (error = streamStalled);
 			else if (compacted) text = compacted;
 			else if (!last) (status = "failed"), (error = "the model returned nothing");
@@ -7239,7 +7288,7 @@ export class AgentManager {
 			}
 		} catch (e) {
 			status = ctx.cancelled ? "cancelled" : "failed";
-			error = ctx.cancelled ? "cancelled" : ctx.timedOut ? `timed out after ${timeoutSec} s` : (streamStalled ?? errText(e));
+			error = ctx.cancelled ? "cancelled" : ctx.timedOut ? timeoutError() : (streamStalled ?? errText(e));
 		} finally {
 			slot.release();
 			releaseBg();

@@ -96,7 +96,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `defaults.standardSkills` | Boolean; load read-only skills from `~/.agents/skills` and opened-folder `.agents/skills` / `.claude/skills` (default `true`) |
 | `defaults.subagentWait` | `agent`, `always`, or `never` (overridden by `subagents.wait`) |
 | `defaults.bashTimeoutSec` | Max shell command duration in seconds *(restart)* |
-| `defaults.taskTimeoutSec` | Max task duration in seconds *(restart)* |
+| `defaults.taskTimeoutSec` | Max idle seconds with no task activity (`0` = off) *(restart)* |
 | `limits.maxConcurrentRuns` | Max active agents and sub-agents across all conversations |
 | `limits.maxSubagents` | Max parallel sub-agents per conversation |
 | `limits.maxPoolTasks` | Max tasks per sub-agent pool batch |

@@ -110,6 +110,8 @@ export class Slot {
 	private waiters = 0;
 	private reacquiring?: Promise<void>;
 	private resume?: AbortController;
+	/** Called when this slot enters or leaves a suspended wait (sub-agents, delegates, approvals). */
+	onSuspend?: (suspended: boolean) => void;
 
 	constructor(limiter: Limiter, priority: number) {
 		this.limiter = limiter;
@@ -119,7 +121,8 @@ export class Slot {
 	/** Give the place up while `fn` runs (a delegated task, sub-agents), then take one again before returning. */
 	async suspend<T>(fn: () => Promise<T>): Promise<T> {
 		while (this.reacquiring) await this.reacquiring;
-		this.waiters++;
+		const was = this.waiters++;
+		if (was === 0) this.onSuspend?.(true);
 		if (this.held && !this.done) {
 			this.held = false;
 			this.limiter.free();
@@ -133,6 +136,7 @@ export class Slot {
 				this.reacquiring = this.reacquire();
 			}
 			while (this.reacquiring) await this.reacquiring;
+			if (this.waiters === 0) this.onSuspend?.(false);
 		}
 	}
 

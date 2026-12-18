@@ -82,7 +82,7 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 | `defaults.standardSkills` | `true` | Load read-only skills from `~/.agents/skills` and from `.agents/skills` and `.claude/skills` inside an opened project folder. Overridden per agent by `standardSkills`. |
 | `defaults.subagentWait` | `agent` | Sub-agent wait default: `agent` (per-call `wait`), `always`, `never` (plain `tasks` returns immediately and delivers answers later; pools, `worktree`, swarms, goals, and non-owner runs still wait). Overridden by `subagents.wait`. |
 | `defaults.bashTimeoutSec` | `900` | Max seconds per shell command (15 min; range 5–86400; restart required). Models cannot raise it; background commands are exempt ([coding.md](coding.md)). |
-| `defaults.taskTimeoutSec` | `7200` | Max seconds per task (2 h; range 30–604800; restart required). |
+| `defaults.taskTimeoutSec` | `7200` | Max seconds a task can sit idle with no activity (no streaming, tool calls, or turn progress) before stopping (2 h; range 0–604800, `0` = off; restart required). Active tasks keep running, and waiting on sub-agents or approvals doesn't count. |
 | `defaults.idleMs` | `15m` | Duration before closing an idle live session (resumes from disk later). |
 | `defaults.settings` | `{}` | pi settings merged into every agent, e.g. `{ "compaction": { "reserveTokens": 8000 } }`. |
 
@@ -92,7 +92,7 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 |---|---|---|
 | `limits.maxConcurrentRuns` | `8` | Shared limit on active runs for models without a `limits.models` entry (`pine.json`: any positive integer; `set_setting`: 1–64). Waiting runs release their slot. Match `-np` on local servers. |
 | `limits.maxBackgroundPerAgent` | `2` | Max concurrent unattended background event runs per agent (daemon-wide cap is `max(1, floor(maxConcurrentRuns / 2))`). |
-| `limits.backgroundTimeoutSec` | `600` | Max seconds for unattended background event runs (further capped by `taskTimeoutSec`). |
+| `limits.backgroundTimeoutSec` | `600` | Hard wall-clock cap in seconds for unattended background event runs (further capped by `taskTimeoutSec` when non-zero). |
 | `limits.models` | `{}` | Per-model concurrency `{ "provider/model-id": <1..64> }`, each with its own queue. Also edited via `configure_model` (`runs`) or Settings > Models; dropped when the model or server is removed. |
 | `limits.maxSubagents` | `4` | Default `subagents.maxParallel` per conversation (`pine.json`: any positive integer; `set_setting`: 1–32). |
 | `limits.maxPoolTasks` | `100` | Maximum tasks per `subagent` [pool call](boards.md#sub-agent-pools) (`pine.json`: any positive integer; `set_setting`: 1–1000). |
@@ -187,7 +187,7 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 | `model` | from `defaults` | Agent model (`provider/model-id`). |
 | `thinking` | from `defaults` | Reasoning level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). |
 | `settings` | from `defaults` | pi settings merged over `defaults.settings`; overrides `agents/<id>/settings.json`. |
-| `taskTimeoutSec` | from `defaults` | Max seconds per task. |
+| `taskTimeoutSec` | from `defaults` | Max idle seconds with no activity before stopping (`0` = off). |
 | `idleMs` | from `defaults` | Duration before closing an idle live session. |
 
 ### Tools and extensions

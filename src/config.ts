@@ -547,14 +547,13 @@ export interface PineConfig {
 		maxQueuedPerAgent: number;
 		/** Maximum concurrent background event runs (e.g. fresh/new-session subscriptions) per agent. */
 		maxBackgroundPerAgent: number;
-		/** Maximum seconds a background event turn may hold a model slot (capped by agent.taskTimeoutSec). */
+		/** Maximum seconds a background event turn may hold a model slot (capped by agent.taskTimeoutSec when non-zero). */
 		backgroundTimeoutSec: number;
 		maxEventChars: number;
 		/**
 		 * Goal mode (src/goals.ts): how many rounds a goal gets before it stops and the owner has to
-		 * say that it goes on. A round is a whole task with as many tool calls as it takes, bounded
-		 * by taskTimeoutSec, so twenty of them are hours on a local model; and a small model that has
-		 * not got there in twenty turns is more often stuck than nearly done.
+		 * say that it goes on. A round is a whole task with as many tool calls as it takes, and a
+		 * small model that has not got there in twenty turns is more often stuck than nearly done.
 		 */
 		goalRounds: number;
 		/** Goal mode: after this many rounds in a row that ended "not met" without a tool call, the goal is paused. 0: never. */
