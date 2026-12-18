@@ -82,7 +82,7 @@ test("squirrel: when ShipIt is already running, download waits without calling c
 	const h = harness({ current: "0.57.0", disk: "0.57.0", shipIt: true, pollMs: 15 });
 	h.updater.download(FEED, "0.58.0");
 	assert.deepEqual(h.calls, []);
-	assert.deepEqual(h.updater.state(), { state: "downloading", version: "0.58.0" });
+	assert.deepEqual(h.updater.state(), { state: "installing", version: "0.58.0" });
 
 	// A second download call while waiting does not trigger checkForUpdates either.
 	h.updater.download(FEED, "0.58.0");
@@ -102,17 +102,18 @@ test("squirrel: when ShipIt is already running, download waits without calling c
 	assert.deepEqual(h.calls, ["relaunch", "quit"]);
 });
 
-test("squirrel: when ShipIt exits without replacing the app on disk, download proceeds safely with checkForUpdates", async () => {
+test("squirrel: when ShipIt exits without replacing the app on disk, download proceeds safely with checkForUpdates and marks interrupted", async () => {
 	const h = harness({ current: "0.57.0", disk: "0.57.0", shipIt: true, pollMs: 15 });
 	h.updater.download(FEED, "0.58.0");
 	assert.deepEqual(h.calls, []);
+	assert.deepEqual(h.updater.state(), { state: "installing", version: "0.58.0" });
 
 	h.setShipIt(false);
 	await until(() => h.calls.length >= 2);
 
 	assert.deepEqual(h.calls, [`setFeedURL:${FEED}`, "checkForUpdates"]);
 	h.emitter.emit("update-downloaded");
-	assert.deepEqual(h.updater.state(), { state: "ready", version: "0.58.0" });
+	assert.deepEqual(h.updater.state(), { state: "ready", version: "0.58.0", interrupted: true });
 	h.updater.install();
 	assert.deepEqual(h.calls, [`setFeedURL:${FEED}`, "checkForUpdates", "quitAndInstall"]);
 });

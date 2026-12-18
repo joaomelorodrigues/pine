@@ -1694,8 +1694,9 @@ const updater = makeUpdater((now) => {
 	// The install failed after the app's pine was stopped for it: that pine is started again, and the page shows the failure with the release's link.
 	if (installing && now.state === "failed") {
 		installing = false;
-		// Installation suspended every environment's event stream, not just the primary one.
+		// Installation suspended every environment's event stream and browser access.
 		for (const w of windows.values()) void startService(w);
+		if (access) accessStarted = access.start();
 	}
 	broadcast("pine:update-state", withUpdater(known));
 });
@@ -1722,21 +1723,45 @@ async function askForUpdate(): Promise<Update> {
 }
 
 /**
- * "Restart to update": every pine this app started on this computer in this run is stopped first,
- * one that was to be kept running too (it would go on with the old version), and none it only
- * attached to. The connections to other machines end with the quit, as at any quit. Then the
- * updater quits and installs.
+ * "Restart to update": snapshot open windows and stop every daemon, remote connection, terminal,
+ * and browser access host before calling `updater.install()` so `before-quit` never has to cancel
+ * `autoUpdater.quitAndInstall()` with `e.preventDefault()`. On macOS, post a silent notification
+ * so the owner knows ShipIt is installing in the background while Pine is closed.
  */
 async function installUpdate(): Promise<void> {
 	if (!updater || !prefs.autoUpdate || updater.state().state !== "ready") throw new Error("There is no update ready to install.");
 	if (installing) return;
 	installing = true;
+	const targetVersion = known?.status === "newer" ? known.version : undefined;
+	// Electron's `autoUpdater.quitAndInstall()` closes windows before emitting `before-quit`.
+	clearBoundsSaveTimer();
+	if (windows.size > 0) persistOpenWindows();
 	connecting.clear();
 	for (const entry of streams.values()) entry.abort.abort();
 	streams.clear();
+	terminals.closeAll();
+	browsers.close();
+	announcer.stop();
 	const ours = [...held.entries()].filter(([, s]) => s.started && !isRemoteService(s));
-	for (const [key] of ours) held.delete(key);
-	await Promise.all(ours.map(([, s]) => s.stop(true)));
+	const others = [...held.entries()].filter(([, s]) => !s.started || isRemoteService(s));
+	held.clear();
+	const stopping: Array<Promise<unknown>> = [
+		...ours.map(([, s]) => s.stop(true)),
+		...others.map(([, s]) => letGo(s)),
+	];
+	if (access) stopping.push(access.stop());
+	await Promise.allSettled(stopping);
+	if (isMac && targetVersion && Notification.isSupported()) {
+		try {
+			new Notification({
+				title: `Updating Pine to ${targetVersion}`,
+				body: "Installing in the background. Pine will reopen when ready.",
+				silent: true,
+			}).show();
+		} catch {
+			// notification is best-effort
+		}
+	}
 	updater.install();
 }
 
@@ -2846,7 +2871,9 @@ else {
 		// The connections to other machines end with the app, and a pine one started there with it.
 		const going = [...held.values()].map(letGo);
 		// Browser access can still own peers when the app only attached to a daemon.
-		if (access) going.push(access.stop());
+		// `installUpdate()` already stopped it before calling `updater.install()` so `before-quit`
+		// never prevents `autoUpdater.quitAndInstall()`.
+		if (access && !installing) going.push(access.stop());
 		if (!going.length) return;
 		// A daemon this app started ends with it, as the terminal UI's does: its agents are stopped
 		// and its database closed before the app is gone.

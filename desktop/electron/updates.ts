@@ -22,11 +22,17 @@ export type Update =
 	| { status: "unknown"; mine: string };
 
 /**
- * The app's own update of a newer release (electron/updater.ts): not begun, being downloaded, ready
- * to install with the version it brings, or failed. A failure's `reason` is a fixed line of the
- * app's, never what the system's updater said.
+ * The app's own update of a newer release (electron/updater.ts): not begun, being downloaded,
+ * finishing a previous background install (`installing`), ready to install with the version it
+ * brings (optionally noting that a previous install was `interrupted` when Pine reopened early),
+ * or failed. A failure's `reason` is a fixed line of the app's, never what the system's updater said.
  */
-export type UpdaterState = { state: "idle" } | { state: "downloading"; version: string } | { state: "ready"; version: string } | { state: "failed"; version: string; reason: string };
+export type UpdaterState =
+	| { state: "idle" }
+	| { state: "downloading"; version: string }
+	| { state: "installing"; version: string }
+	| { state: "ready"; version: string; interrupted?: boolean }
+	| { state: "failed"; version: string; reason: string };
 
 /** Where a release's files are downloaded from: pine's own GitHub releases, by tag (scripts/update-feed.ts makes the release's feed with it too). */
 export const DOWNLOADS = `${RELEASES}/download`;

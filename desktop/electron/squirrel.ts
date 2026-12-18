@@ -78,6 +78,8 @@ export function createSquirrelUpdater(changed: (state: UpdaterState) => void, op
 	let version = "";
 	let startedHere = false;
 	let installedOnDisk = false;
+	let interrupted = false;
+	let sawShipItAtStart = ops.shipItRunning();
 	let pendingFeed = "";
 	let poll: ReturnType<typeof setInterval> | undefined;
 	const pollMs = ops.pollMs ?? 1500;
@@ -93,6 +95,7 @@ export function createSquirrelUpdater(changed: (state: UpdaterState) => void, op
 	};
 	const startDownload = (feed: string) => {
 		startedHere = true;
+		set({ state: "downloading", version });
 		try {
 			// The feed is a file on the release ({ url, name, pub_date }), served as Squirrel.Mac's default server would answer.
 			// Its requests say no more of this Mac than the update check's do.
@@ -102,7 +105,7 @@ export function createSquirrelUpdater(changed: (state: UpdaterState) => void, op
 			set({ state: "failed", version, reason: FAILED });
 		}
 	};
-	ops.autoUpdater.on("update-downloaded", () => set({ state: "ready", version }));
+	ops.autoUpdater.on("update-downloaded", () => set(interrupted ? { state: "ready", version, interrupted: true } : { state: "ready", version }));
 	// The feed names a release, so "nothing newer" means Squirrel.Mac would not take it: a failure, not a download that never ends.
 	ops.autoUpdater.on("update-not-available", () => set({ state: "failed", version, reason: FAILED }));
 	// Squirrel.Mac's own words are not shown; only whether it is the place the app runs from that is the trouble.
@@ -117,12 +120,14 @@ export function createSquirrelUpdater(changed: (state: UpdaterState) => void, op
 			if (onDisk) {
 				stopPolling();
 				installedOnDisk = true;
+				interrupted = false;
+				sawShipItAtStart = false;
 				version = onDisk;
 				set({ state: "ready", version: onDisk });
 				return;
 			}
-			set({ state: "downloading", version });
 			if (!startedHere && ops.shipItRunning()) {
+				set({ state: "installing", version });
 				if (!poll) {
 					poll = setInterval(() => {
 						if (ops.shipItRunning()) return;
@@ -130,9 +135,13 @@ export function createSquirrelUpdater(changed: (state: UpdaterState) => void, op
 						const replaced = alreadyOnDisk();
 						if (replaced) {
 							installedOnDisk = true;
+							interrupted = false;
+							sawShipItAtStart = false;
 							version = replaced;
 							set({ state: "ready", version: replaced });
 						} else {
+							interrupted = true;
+							sawShipItAtStart = false;
 							startDownload(pendingFeed);
 						}
 					}, pollMs);
@@ -140,11 +149,16 @@ export function createSquirrelUpdater(changed: (state: UpdaterState) => void, op
 				}
 				return;
 			}
+			if (!startedHere && sawShipItAtStart) {
+				interrupted = true;
+				sawShipItAtStart = false;
+			}
 			stopPolling();
 			startDownload(feed);
 		},
 		install() {
 			stopPolling();
+			interrupted = false;
 			try {
 				if (installedOnDisk) {
 					ops.relaunch();
