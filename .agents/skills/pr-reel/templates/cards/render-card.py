@@ -151,7 +151,20 @@ def _svg_poly_to_world(poly, *, origin_x, origin_y, scale, vb_x=0.0, vb_y=0.0, v
 
 def _add_rect_block(scene, name, x, y, w, h, *, z0=0.0, height=0.08, material=None):
     pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
-    return studio.extrude_polygon_2d(scene, name, pts, z0=z0, height=height, material=material)
+    height_val = float(height)
+    if height_val <= 0.0:
+        # Flush hairline/rule on the mineral slab: zero shadow cast
+        mesh = bpy.data.meshes.new(name)
+        verts = [(px, py, z0 + 0.0005) for (px, py) in pts]
+        mesh.from_pydata(verts, [], [(0, 1, 2, 3)])
+        mesh.update()
+        obj = bpy.data.objects.new(name, mesh)
+        obj.visible_shadow = False
+        if material is not None:
+            obj.data.materials.append(material)
+        scene.collection.objects.link(obj)
+        return obj
+    return studio.extrude_polygon_2d(scene, name, pts, z0=z0, height=height_val, material=material)
 
 
 def _add_wordmark(scene, material, *, x0, y0, target_w, relief_h):
@@ -277,9 +290,9 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
         wm_y = safe_t - wm_h
         _add_wordmark(scene, mat_slab, x0=wm_x, y0=wm_y, target_w=wm_w, relief_h=S * 0.095)
 
-        # Hairline architectural relief rule
+        # Hairline architectural rule (flush level 0, zero shadow)
         rule_y = wm_y - S * 0.055
-        _add_rect_block(scene, "Rule", safe_l, rule_y, safe_w, S * 0.0022, z0=0.0, height=S * 0.004, material=mat_dim)
+        _add_rect_block(scene, "Rule", safe_l, rule_y, safe_w, S * 0.0022, z0=0.0, height=0.0, material=mat_dim)
 
         # Release tag (bottom-left) — shallow 3D sculpted mineral ink so it catches light AND reads crisp
         tag = str(params.get("tag") or "pine").upper()
@@ -381,9 +394,9 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
                     material=mat_ink if is_on else mat_dim,
                 )
 
-            # Vertical divider hairline + right copy block
+            # Vertical divider hairline (flush level 0) + right copy block
             div_x = safe_l + safe_w * 0.30
-            _add_rect_block(scene, "FeatDivider", div_x, -S * 0.26, S * 0.0022, S * 0.52, z0=0.0, height=S * 0.004, material=mat_dim)
+            _add_rect_block(scene, "FeatDivider", div_x, -S * 0.26, S * 0.0022, S * 0.52, z0=0.0, height=0.0, material=mat_dim)
             copy_x = div_x + S * 0.065
             wrap_chars = 15
             headline_size = S * 0.102
@@ -525,23 +538,23 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
         bot_rule_y = safe_b + S * 0.076
         bot_bar_y = safe_b + S * 0.018
 
-        # Top metadata bar + full-width architectural hairline
+        # Top metadata bar + full-width architectural hairline (flush level 0, zero shadow)
         _add_text(
             scene, "PrevTopL", top_left,
-            x=safe_l, y=top_bar_y, size=S * 0.025, extrude=S * 0.002,
+            x=safe_l, y=top_bar_y, size=S * 0.025, extrude=0.0,
             material=mat_dim, font=f_mono, align_x="LEFT", align_y="BOTTOM", space_char=1.08,
         )
         _add_text(
             scene, "PrevTopR", top_right,
-            x=safe_r, y=top_bar_y, size=S * 0.025, extrude=S * 0.002,
+            x=safe_r, y=top_bar_y, size=S * 0.025, extrude=0.0,
             material=mat_dim, font=f_mono, align_x="RIGHT", align_y="BOTTOM", space_char=1.08,
         )
-        _add_rect_block(scene, "PrevRuleTop", safe_l, top_rule_y, safe_w, S * 0.002, z0=0.0, height=S * 0.003, material=mat_dim)
+        _add_rect_block(scene, "PrevRuleTop", safe_l, top_rule_y, safe_w, S * 0.002, z0=0.0, height=0.0, material=mat_dim)
 
-        # Left editorial column: kicker + sculpted Archivo Wide display title + descriptor + mineral swatches
+        # Left editorial column: flush kicker + sculpted Archivo Wide display title + flush descriptor + mineral swatches
         _add_text(
             scene, "PrevKicker", kicker_text,
-            x=safe_l, y=S * 0.270, size=S * 0.028, extrude=S * 0.0025,
+            x=safe_l, y=S * 0.270, size=S * 0.028, extrude=0.0,
             material=mat_dim, font=f_mono, align_x="LEFT", align_y="BOTTOM", space_char=1.08,
         )
         _add_text(
@@ -551,11 +564,11 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
         )
         _add_text(
             scene, "PrevSub", subtitle_text,
-            x=safe_l, y=-S * 0.088, size=S * 0.036, extrude=S * 0.002,
+            x=safe_l, y=-S * 0.088, size=S * 0.036, extrude=0.0,
             material=mat_dim, font=f_reg, align_x="LEFT", align_y="TOP", space_line=1.34,
         )
 
-        # 4 tactile mineral palette swatches (clean sculpted relief with generous spacing for grazing micro-shadows)
+        # 4 tactile mineral palette swatches (clean sculpted relief with flush labels)
         sw_size = S * 0.056
         sw_gap = S * 0.072
         sw_y = -S * 0.278
@@ -578,7 +591,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
             _add_rect_block(scene, f"Swatch_{idx_sw}", sx, sw_y, sw_size, sw_size, z0=0.0, height=S * 0.011, material=sw_mat)
             _add_text(
                 scene, f"SwatchLbl_{idx_sw}", sw_lbl,
-                x=sx, y=sw_y - S * 0.028, size=S * 0.019, extrude=S * 0.0015,
+                x=sx, y=sw_y - S * 0.028, size=S * 0.019, extrude=0.0,
                 material=mat_dim, font=f_mono, align_x="LEFT", align_y="BOTTOM", space_char=1.06,
             )
 
@@ -587,24 +600,24 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
         relief_h = mark_size * 0.576
         _add_chevron(scene, mat_slab, cx=frame_w * 0.27, cy=S * 0.01, size=mark_size, relief_h=relief_h)
 
-        # Subtle drafting spec callout top-right of monolith zone (aligned with kicker baseline)
+        # Subtle drafting spec callout top-right of monolith zone (flush level 0, aligned with kicker baseline)
         spec_callout = f"H 0.58x  ·  AZ {int(round(cfg['azimuth_deg']))}°  ·  EL {elev_str}"
         _add_text(
             scene, "PrevSpec", spec_callout,
-            x=safe_r, y=S * 0.270, size=S * 0.023, extrude=S * 0.002,
+            x=safe_r, y=S * 0.270, size=S * 0.023, extrude=0.0,
             material=mat_dim, font=f_mono, align_x="RIGHT", align_y="BOTTOM", space_char=1.08,
         )
 
-        # Bottom hairline + footer metadata bar
-        _add_rect_block(scene, "PrevRuleBot", safe_l, bot_rule_y, safe_w, S * 0.002, z0=0.0, height=S * 0.003, material=mat_dim)
+        # Bottom hairline + footer metadata bar (flush level 0, zero shadow)
+        _add_rect_block(scene, "PrevRuleBot", safe_l, bot_rule_y, safe_w, S * 0.002, z0=0.0, height=0.0, material=mat_dim)
         _add_text(
             scene, "PrevBotL", bot_left,
-            x=safe_l, y=bot_bar_y, size=S * 0.023, extrude=S * 0.002,
+            x=safe_l, y=bot_bar_y, size=S * 0.023, extrude=0.0,
             material=mat_dim, font=f_mono, align_x="LEFT", align_y="BOTTOM", space_char=1.08,
         )
         _add_text(
             scene, "PrevBotR", bot_right,
-            x=safe_r, y=bot_bar_y, size=S * 0.023, extrude=S * 0.002,
+            x=safe_r, y=bot_bar_y, size=S * 0.023, extrude=0.0,
             material=mat_dim, font=f_mono, align_x="RIGHT", align_y="BOTTOM", space_char=1.08,
         )
 
@@ -613,7 +626,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
         mark_size = S * 0.34
         _add_chevron(scene, mat_slab, cx=0.0, cy=S * 0.075, size=mark_size, relief_h=mark_size * 0.42)
 
-        _add_rect_block(scene, "OutroRule", -S * 0.055, -S * 0.175, S * 0.11, S * 0.0022, z0=0.0, height=S * 0.004, material=mat_dim)
+        _add_rect_block(scene, "OutroRule", -S * 0.055, -S * 0.175, S * 0.11, S * 0.0022, z0=0.0, height=0.0, material=mat_dim)
 
         url = str(params.get("url") or "pine.pmnd.re").upper()
         _add_text(
