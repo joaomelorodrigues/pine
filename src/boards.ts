@@ -169,6 +169,63 @@ export function sameProgress(a: BoardProgress | undefined, b: BoardProgress | un
 	return a.current === b.current && a.total === b.total && a.unit === b.unit && a.label === b.label && a.etaSec === b.etaSec;
 }
 
+/** Weighted global progress summary for a board's tasks. */
+export interface BoardOverallProgress {
+	done: number;
+	total: number;
+	/** Weighted percentage (0..100): done = 1, taken with bounded progress = clamp(current/total, 0, 1), others = 0. */
+	pct: number;
+}
+
+/**
+ * Weighted overall progress for a board's tasks, or undefined when the board has no tasks.
+ * Reduces cleanly to `done / total` when no active task reports bounded progress.
+ */
+export function boardOverallProgress(
+	tasks: readonly { state: string; progress?: Pick<BoardProgress, "current" | "total"> }[],
+): BoardOverallProgress | undefined {
+	const total = tasks.length;
+	if (!total) return undefined;
+	let done = 0;
+	let weighted = 0;
+	for (const t of tasks) {
+		if (t.state === "done") {
+			done++;
+			weighted += 1;
+		} else if (
+			t.state === "taken" &&
+			t.progress &&
+			t.progress.total !== undefined &&
+			Number.isFinite(t.progress.current) &&
+			Number.isFinite(t.progress.total) &&
+			t.progress.total > 0
+		) {
+			weighted += Math.max(0, Math.min(1, t.progress.current / t.progress.total));
+		}
+	}
+	return { done, total, pct: Math.round((weighted / total) * 100) };
+}
+
+const TASK_STATE_RANK: Record<string, number> = {
+	taken: 0,
+	blocked: 1,
+	open: 2,
+	failed: 3,
+	done: 4,
+};
+
+/**
+ * Order board tasks active-first (`taken` -> `blocked` -> `open` -> `failed` -> `done`),
+ * preserving ascending task `id` within each state group. Returns a new array without mutating input.
+ */
+export function sortBoardTasks<T extends { id: number; state: string }>(tasks: readonly T[]): T[] {
+	return [...tasks].sort((a, b) => {
+		const ra = TASK_STATE_RANK[a.state] ?? 5;
+		const rb = TASK_STATE_RANK[b.state] ?? 5;
+		return ra !== rb ? ra - rb : a.id - b.id;
+	});
+}
+
 /** Integer percentage (0..100) for determinate progress, or undefined when `total` is absent. */
 export function progressPercent(p: Pick<BoardProgress, "current" | "total">): number | undefined {
 	if (p.total === undefined || p.total <= 0) return undefined;

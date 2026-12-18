@@ -1,6 +1,6 @@
 import path from "node:path";
 import { type Component, ScrollView, truncateToWidth, visibleWidth, VStack, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { formatProgress, progressPercent } from "../boards.ts";
+import { boardOverallProgress, formatProgress, progressPercent, sortBoardTasks } from "../boards.ts";
 import type { TranscriptEntry } from "../types.ts";
 import { errText, programName, since } from "../util.ts";
 import type { BoardItem, BoardView, Client } from "./client.ts";
@@ -468,15 +468,16 @@ export class CodePane {
 		if (shown) return this.taskRows(shown.v, shown.t, rows);
 		for (const v of s.boards) {
 			const n = v.board.counts;
-			const all = n.open + n.taken + n.done + n.failed + n.blocked;
-			rows.push({ text: `${c.bold(boardTitle(v))} ${c.gray(all ? `${n.done} of ${all} done` : "no tasks")}` });
+			const overall = boardOverallProgress(v.tasks);
+			rows.push({ text: `${c.bold(boardTitle(v))} ${c.gray(overall ? `${overall.done}/${overall.total} · ${overall.pct}%` : "no tasks")}` });
 			const parts = [n.taken ? c.yellow(`${n.taken} in progress`) : "", n.blocked ? c.yellow(`${n.blocked} waiting for an answer`) : "", n.open ? `${n.open} to do` : "", n.failed ? c.red(`${n.failed} failed`) : "", n.notes ? c.gray(`${n.notes} note${n.notes === 1 ? "" : "s"}`) : ""].filter(Boolean);
 			if (parts.length) rows.push({ text: `  ${parts.join(c.gray(" · "))}` });
-			for (const t of v.tasks.slice(-200)) {
+			const tasks = sortBoardTasks(v.tasks);
+			for (const t of tasks.slice(0, 200)) {
 				rows.push({ text: `${taskMark(t)} ${c.gray(`#${t.id}`)} ${oneLine(t.text)}`, run: () => this.go((x) => (x.task = t.id)) }, { text: c.gray(`    ${taskState(t)}`) });
 				if (t.progress) rows.push({ text: `    ${progressLine(t.progress)}` });
 			}
-			if (v.tasks.length > 200) rows.push({ text: c.gray(`  the newest 200 of ${v.tasks.length} tasks`) });
+			if (tasks.length > 200) rows.push({ text: c.gray(`  showing 200 of ${tasks.length} tasks`) });
 			const notes = v.notes.filter((x) => x.about === undefined).slice(-12);
 			if (notes.length) rows.push({ text: c.gray("  notes for all") });
 			for (const x of notes) rows.push({ text: `${oneLine(x.text, 600)}`, gutter: c.gray(`  ${plain(who(x))}: `), wrap: true });

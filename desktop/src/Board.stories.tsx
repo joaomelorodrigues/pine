@@ -1,14 +1,19 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import type { BoardItem } from "./api.ts";
-import { BoardList } from "./Board.tsx";
+import { BoardList, BoardProgressBar } from "./Board.tsx";
 
 // The Board tab's list, at the width of the panel beside a conversation: a task in every state, and notes.
 const meta = {
 	component: BoardList,
 	parameters: { layout: "fullscreen" },
 	decorators: [
-		(Story) => (
+		(Story, { args }) => (
 			<div className="flex h-150 max-w-130 flex-col border-r">
+				{args.view.tasks.length ? (
+					<div className="border-b border-line-soft px-2.5 py-1.5" data-slot="board-bar">
+						<BoardProgressBar tasks={args.view.tasks} />
+					</div>
+				) : null}
 				<Story />
 			</div>
 		),

@@ -17,15 +17,17 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Progress } from "@/components/ui/progress";
+import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { Pulse } from "@/components/pulse";
 import { Skeleton } from "@/components/ui/skeleton";
+import { boardOverallProgress, sortBoardTasks } from "../../src/boards.ts";
 import { api, type BoardBrief, type BoardItem, type BoardProgress, type BoardView } from "./api.ts";
 import { store, type Tab, useModel } from "./model.ts";
 import { plural } from "./text.ts";
 import { useLoad } from "./use-load.ts";
 
-const SUB = "flex min-h-9 flex-none items-center gap-1.5 border-b border-line-soft px-2.5 py-1.5 text-sm text-muted-foreground";
+const SUB = "flex min-h-9 flex-none flex-col justify-center gap-2 border-b border-line-soft px-2.5 py-1.5 text-sm text-muted-foreground";
+const PROGRESS_STYLE = "**:data-[slot=progress-track]:bg-foreground/15 **:data-[slot=progress-indicator]:rounded-full";
 
 /** A board as the owner calls it. */
 export const boardLabel = (b: BoardBrief) => (b.scope === "global" ? `${b.name} · all agents` : b.scope === "agent" ? `${b.name} · all of ${b.agent}'s conversations` : b.name || "This conversation");
@@ -65,6 +67,18 @@ export function formatBoardProgress(p: Pick<BoardProgress, "current" | "total" |
 	if (p.label) parts.push(p.label);
 	if (p.etaSec !== undefined) parts.push(`ETA ${formatBoardEta(p.etaSec)}`);
 	return parts.join(" · ");
+}
+
+/** Slim weighted global progress bar for a board (reuses StepsCapsule's Progress grammar). */
+export function BoardProgressBar({ tasks, className }: { tasks: readonly Pick<BoardItem, "state" | "progress">[]; className?: string }) {
+	const summary = boardOverallProgress(tasks);
+	if (!summary) return null;
+	return (
+		<Progress value={summary.pct} className={cn("w-full gap-1.5 text-foreground", PROGRESS_STYLE, className)}>
+			<ProgressLabel className="text-xs">Progress</ProgressLabel>
+			<ProgressValue className="text-xs">{() => `${summary.done}/${summary.total} · ${summary.pct}%`}</ProgressValue>
+		</Progress>
+	);
 }
 
 /** Slim live progress bar and summary for a board task. Drawn as plain text (never markup). */
@@ -186,14 +200,15 @@ export interface BoardActions {
 export function BoardList({ view, actions }: { view: BoardView; actions: BoardActions }) {
 	const [open, setOpen] = useState<Set<number>>(new Set());
 	const toggle = (id: number) => setOpen((was) => new Set(was.has(id) ? [...was].filter((x) => x !== id) : [...was, id]));
+	const tasks = sortBoardTasks(view.tasks);
 	const notesOf = (task: number) => view.notes.filter((n) => n.about === task);
 	const loose = view.notes.filter((n) => n.about === undefined || !view.tasks.some((t) => t.id === n.about));
 	return (
 		<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 			<ScrollContent className="flex min-h-full flex-col gap-3 p-2 wrap-anywhere">
-				{view.tasks.length ? (
+				{tasks.length ? (
 					<ItemGroup data-slot="board-tasks" className="has-data-[size=sm]:gap-3">
-						{view.tasks.map((t) => {
+						{tasks.map((t) => {
 							const shown = open.has(t.id) || t.state === "blocked";
 							const about = notesOf(t.id);
 							const result = t.result ? <p className="whitespace-pre-wrap text-muted-foreground select-text">{t.result}</p> : null;
@@ -329,38 +344,41 @@ export function BoardTab({ tab }: { tab: Tab }) {
 	return (
 		<>
 			<div className={SUB} data-slot="board-bar">
-				<div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-					{tab.boards.length > 1 ? (
-						<Select items={items} value={String(board.id)} onValueChange={(v) => setPicked(Number(v))}>
-							<SelectTrigger size="sm" aria-label="Which board" className="max-w-full min-w-0">
-								<SelectValue><span className="truncate">{boardLabel(board)}</span></SelectValue>
-							</SelectTrigger>
-							<SelectContent alignItemWithTrigger={false} align="start" className="w-max max-w-[min(24rem,var(--available-width))]">
-								<SelectGroup>
-									{items.map((o) => (
-										<SelectItem key={o.value} value={o.value}>
-											<span className="min-w-0 wrap-anywhere whitespace-normal">{o.label}</span>
-										</SelectItem>
-									))}
-								</SelectGroup>
-							</SelectContent>
-						</Select>
-					) : (
-						<span className="wrap-anywhere text-foreground">{boardLabel(board)}</span>
-					)}
-					<span className="min-w-0 truncate" title={countsLine(board)}>{countsLine(board)}</span>
+				<div className="flex min-w-0 items-center gap-1.5">
+					<div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+						{tab.boards.length > 1 ? (
+							<Select items={items} value={String(board.id)} onValueChange={(v) => setPicked(Number(v))}>
+								<SelectTrigger size="sm" aria-label="Which board" className="max-w-full min-w-0">
+									<SelectValue><span className="truncate">{boardLabel(board)}</span></SelectValue>
+								</SelectTrigger>
+								<SelectContent alignItemWithTrigger={false} align="start" className="w-max max-w-[min(24rem,var(--available-width))]">
+									<SelectGroup>
+										{items.map((o) => (
+											<SelectItem key={o.value} value={o.value}>
+												<span className="min-w-0 wrap-anywhere whitespace-normal">{o.label}</span>
+											</SelectItem>
+										))}
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						) : (
+							<span className="wrap-anywhere text-foreground">{boardLabel(board)}</span>
+						)}
+						<span className="min-w-0 truncate" title={countsLine(board)}>{countsLine(board)}</span>
+					</div>
+					<ConfirmButton
+						key={board.id}
+						disabled={!current}
+						label="Clear"
+						size="xs"
+						action="clear"
+						title={`Remove the board “${boardLabel(board)}”?`}
+						description="This also deletes the board's tasks, results and notes. A sub-agent still working on one of the tasks finishes without the board."
+						confirmLabel="Remove"
+						onConfirm={() => store.attempt(() => api.boardRemove(board.id)).then(done)}
+					/>
 				</div>
-				<ConfirmButton
-					key={board.id}
-					disabled={!current}
-					label="Clear"
-					size="xs"
-					action="clear"
-					title={`Remove the board “${boardLabel(board)}”?`}
-					description="This also deletes the board's tasks, results and notes. A sub-agent still working on one of the tasks finishes without the board."
-					confirmLabel="Remove"
-					onConfirm={() => store.attempt(() => api.boardRemove(board.id)).then(done)}
-				/>
+				{current && current.tasks.length > 0 ? <BoardProgressBar tasks={current.tasks} /> : null}
 			</div>
 			{current ? <BoardList key={board.id} view={current} actions={actions} /> : view.error && !view.loading ? (
 				<Empty><EmptyHeader><EmptyMedia variant="icon"><ClipboardListIcon /></EmptyMedia><EmptyTitle>Could not load the board</EmptyTitle><EmptyDescription>{view.error}</EmptyDescription></EmptyHeader></Empty>
