@@ -334,6 +334,8 @@ export function renderDaWallpaper(
 		samples = null,
 		source = null,
 		wallpaperDir = null,
+		bg = null,
+		palette = null,
 		brandDir = process.env.PINE_BRAND_DIR || null,
 	} = {},
 ) {
@@ -346,7 +348,12 @@ export function renderDaWallpaper(
 	}
 	const resolvedOut = path.resolve(outPath);
 	fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
-	const targetHex = bundle.wallpaper?.color || (bundle.polarity === "light" ? bundle.compileDefaults.bgLight : bundle.compileDefaults.bgDark) || "#1b1e28";
+	const paletteOverride = palette ? { ...palette, ...(bg ? { bg } : {}) } : bg ? { bg } : null;
+	const targetHex =
+		paletteOverride?.bg ||
+		bundle.wallpaper?.color ||
+		(bundle.polarity === "light" ? bundle.compileDefaults.bgLight : bundle.compileDefaults.bgDark) ||
+		"#1b1e28";
 	const polarity = bundle.polarity === "light" ? "light" : "dark";
 	const w = Number(width);
 	const h = Number(height);
@@ -365,6 +372,7 @@ export function renderDaWallpaper(
 				polarity,
 				look: bundle.look || null,
 				lookJson: bundle.lookJsonPath || null,
+				...(paletteOverride ? { palette: paletteOverride } : {}),
 				...(samples != null ? { samples: Number(samples) } : {}),
 				jobs: [{ template: "wallpaper", params: {}, outPath: resolvedOut }],
 			};
@@ -527,6 +535,7 @@ function runCli() {
 		const samples = samplesRaw != null ? Number(samplesRaw) : null;
 		const source = argValue(args, "--wallpaper-source") ?? argValue(args, "--wp-source");
 		const wallpaperDir = argValue(args, "--wallpaper-dir") ?? argValue(args, "--wp-dir");
+		const bg = argValue(args, "--bg");
 		const res = renderDaWallpaper(renderWallpaperPath, daSpec, {
 			look,
 			width,
@@ -534,6 +543,7 @@ function runCli() {
 			samples,
 			source,
 			wallpaperDir,
+			bg,
 			brandDir,
 		});
 		console.log(

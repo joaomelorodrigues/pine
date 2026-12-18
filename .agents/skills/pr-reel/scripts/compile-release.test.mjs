@@ -400,8 +400,8 @@ test("resolveArtDirection and listArtDirections resolve N:M directions/looks fro
 	assert.ok(basalt.lookJsonPath && basalt.lookJsonPath.endsWith("look.json") && fs.existsSync(basalt.lookJsonPath));
 	assert.deepEqual(basalt.engine, { draft: "eevee", final: "cycles" });
 	assert.deepEqual(basalt.samples, { draft: 16, test: 32, final: 64 });
-	assert.equal(basalt.palette, "pmndre");
-	assert.equal(basalt.harmony, "aligned");
+	assert.equal(basalt.palette, null);
+	assert.equal(basalt.harmony, "auto");
 
 	// Explicit --look override, shorthand `direction/look`, shared look across multiple DAs, and legacy alias
 	const alabaster = resolveArtDirection("sculptural", { brandDir: null, look: "alabaster" });
@@ -479,7 +479,8 @@ test("compileReleaseVideo applies --direction + --look (polarity, default transi
 		const clip = path.join(tmpDir, "clip.mp4");
 		makeSyntheticClip(clip, { width: 640, height: 360, durationSec: 1.4, color: "0x232633" });
 
-		// 1. Canonical sculptural + basalt in full mode: uses Blender Cycles renderer (when available), fixes theme -> dark, transition -> dip
+		// 1. Canonical sculptural + basalt in full mode: uses Blender Cycles renderer (when available),
+		// keeps polarity -> dark and transition -> dip, while letting /pr-reel (MTB) derive a release palette
 		const outBasalt = path.join(tmpDir, "basalt.mp4");
 		const cardsBasalt = path.join(tmpDir, "cards-basalt");
 		const rBasalt = await compileReleaseVideo({
@@ -489,6 +490,7 @@ test("compileReleaseVideo applies --direction + --look (polarity, default transi
 			theme: "auto",
 			da: "sculptural",
 			look: "basalt",
+			palette: "warm-ochre",
 			daMode: "full",
 			daSamples: 8,
 			format: "640x360",
@@ -505,8 +507,10 @@ test("compileReleaseVideo applies --direction + --look (polarity, default transi
 		assert.ok(["blender", "css-fallback"].includes(rBasalt.da.cardRenderer));
 		assert.equal(rBasalt.da.look, "basalt");
 		assert.deepEqual(rBasalt.da.engine, { draft: "eevee", final: "cycles" });
-		assert.equal(rBasalt.palette.name, "pmndre");
+		assert.equal(rBasalt.palette.name, "warm-ochre");
+		assert.notEqual(rBasalt.palette.bg, "#14161b");
 		assert.ok(fs.existsSync(path.join(cardsBasalt, "00-intro.png")));
+		assert.ok(fs.existsSync(path.join(cardsBasalt, "tokens.css")));
 		assert.ok(fs.existsSync(path.join(cardsBasalt, "da-sculptural.css")));
 
 		// 1b. Soft mode skips Blender (fast CSS cards) and lets auto palette/polarity resolve naturally

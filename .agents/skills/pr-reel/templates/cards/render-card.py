@@ -706,7 +706,10 @@ def main():
         or ("alabaster" if polarity == "light" else manifest.get("defaultLook"))
     )
     look_manifest = studio.load_look_manifest(look_spec, direction_dir=studio_dir, brand_dir=brand_dir)
+    palette_override = payload.get("palette") or None
     cfg = studio.preset_from_manifest(manifest, polarity_override=polarity, look_manifest=look_manifest or None)
+    if palette_override and hasattr(studio, "apply_palette_override"):
+        cfg = studio.apply_palette_override(cfg, palette_override)
 
     # Auto-scale samples for small preview renders unless explicitly overridden
     default_samples = int((manifest.get("reel") or {}).get("samples", {}).get("final", 48))

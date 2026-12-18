@@ -553,7 +553,17 @@ function findChromeBinary() {
  */
 export async function renderCards(
 	jobs,
-	{ width, height, brandDir = null, tokensCss = null, direction = null, daMode = "full", polarity = null, samples = null },
+	{
+		width,
+		height,
+		brandDir = null,
+		tokensCss = null,
+		direction = null,
+		daMode = "full",
+		polarity = null,
+		palette = null,
+		samples = null,
+	},
 ) {
 	if (jobs.length === 0) return { rendererUsed: "none" };
 
@@ -574,6 +584,7 @@ export async function renderCards(
 						polarity: polarity || null,
 						look: direction.look || null,
 						lookJson: direction.lookJsonPath || null,
+						...(palette ? { palette } : {}),
 						...(samples != null ? { samples: Number(samples) } : {}),
 						jobs,
 					}),
@@ -884,8 +895,17 @@ export async function compileReleaseVideo({
 				? tr.defaultSec
 				: Number(fadeSec ?? tr.defaultSec);
 	const activeTokens = derivedPalette.tokens[resolvedTheme];
+	const derivedCardPalette =
+		derivedPalette.seed && derivedPalette.source !== "baseline" && activeTokens
+			? {
+					bg: activeTokens.bg,
+					ink: activeTokens.text,
+					dim: activeTokens.dim,
+					accent: activeTokens.brand,
+				}
+			: null;
 	const directionBg = resolvedTheme === "light" ? resolvedDirection?.bgLight : resolvedDirection?.bgDark;
-	const padColor = directionBg || activeTokens?.bg || THEME_BG[resolvedTheme];
+	const padColor = (derivedCardPalette ? activeTokens?.bg : directionBg) || activeTokens?.bg || THEME_BG[resolvedTheme];
 
 	const target = resolveTargetDimensions(
 		format,
@@ -987,6 +1007,7 @@ export async function compileReleaseVideo({
 				direction: resolvedDirection,
 				daMode: resolvedDaMode,
 				polarity: resolvedTheme,
+				palette: derivedCardPalette,
 				samples: daSamples,
 			});
 			cardRendererUsed = renderMeta?.rendererUsed || "css";
