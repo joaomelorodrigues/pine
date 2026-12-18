@@ -25,7 +25,7 @@ Pine owns only its product-specific video card templates under `.agents/skills/p
 ### N:M model
 
 - **Directions** (`@pmndre/brand/directions/<slug>/`: `swiss-flat`, `sculptural`) define visual grammar, render pipeline (`direction.json`, `cards.css`, optional Cycles `studio.py`), and compatible `looks` + `defaultLook`.
-- **Shared looks** (`@pmndre/brand/looks/<slug>/`: `basalt`, `alabaster`, `slate`, `paper`) define finish, polarity, palette, material, lighting, wallpaper (`look.json`), and the `device-reel` `REEL_LOOKS` file (`<slug>.md`).
+- **Shared looks** (`@pmndre/brand/looks/<slug>/`: `basalt`, `alabaster`, `slate`, `paper`) define finish, polarity, default palette, material, lighting, wallpaper (`look.json`), and the `device-reel` `REEL_LOOKS` file (`<slug>.md`). A look's palette is a default baseline — `/pr-reel` (`derive-palette.mjs` / `material-theme-builder`) decides whether to keep it (`--palette pmndre`) or derive a release palette that tints both `swiss-flat` CSS cards and `sculptural` Cycles cards (`studio.py` luminance-preserving tint).
 - **Cardinality:** One direction accepts multiple looks (`sculptural` -> `basalt`, `alabaster`; `swiss-flat` -> `slate`, `paper`, `basalt`, `alabaster`), and one look can be shared across multiple directions (`basalt`/`alabaster` work in both).
 - **Per-release locking:** `direction` is release-scoped in `check-variety.mjs` (`lockedByRelease.direction`, cooldown `0` across releases so you can keep a brand direction across consecutive releases while rotating looks). Recording `"direction"` + `"look"` on a release's first PR reel locks subsequent PR reels in that release, and `compile-release.mjs --history reel-performance.json --tag <vX.Y.Z>` inherits both automatically.
 
