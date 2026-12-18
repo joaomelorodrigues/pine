@@ -87,22 +87,6 @@ final class PineVoiceModels: @unchecked Sendable {
 
 	static let catalog: [PackSpec] = [
 		PackSpec(
-			id: "supertonic-2",
-			name: "Supertonic 2 (Multilingual)",
-			engine: "supertonic",
-			languages: ["fr", "en", "es", "pt", "ko"],
-			sizeBytes: 84_692_981,
-			estimatedDiskBytes: 100_000_000,
-			license: "OpenRAIL-M",
-			licenseNote: "Model weights carry Supertone OpenRAIL-M use restrictions; downloaded on demand.",
-			url: "\(releaseBase)/sherpa-onnx-supertonic-tts-int8-2026-03-06.tar.bz2",
-			sha256: "8c74359f63edd5045d47747f65331f0f6dbcbc91d7e898dd756d631295fe3259",
-			requiredFiles: supertonicRequiredFiles,
-			speakerId: 0,
-			numSteps: 5,
-			speed: 1.05
-		),
-		PackSpec(
 			id: "supertonic-3",
 			name: "Supertonic 3 (31 languages)",
 			engine: "supertonic",
@@ -117,6 +101,22 @@ final class PineVoiceModels: @unchecked Sendable {
 			licenseNote: "Model weights carry Supertone OpenRAIL-M use restrictions; downloaded on demand.",
 			url: "\(releaseBase)/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2",
 			sha256: "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427",
+			requiredFiles: supertonicRequiredFiles,
+			speakerId: 0,
+			numSteps: 5,
+			speed: 1.05
+		),
+		PackSpec(
+			id: "supertonic-2",
+			name: "Supertonic 2 (Multilingual)",
+			engine: "supertonic",
+			languages: ["fr", "en", "es", "pt", "ko"],
+			sizeBytes: 84_692_981,
+			estimatedDiskBytes: 100_000_000,
+			license: "OpenRAIL-M",
+			licenseNote: "Model weights carry Supertone OpenRAIL-M use restrictions; downloaded on demand.",
+			url: "\(releaseBase)/sherpa-onnx-supertonic-tts-int8-2026-03-06.tar.bz2",
+			sha256: "8c74359f63edd5045d47747f65331f0f6dbcbc91d7e898dd756d631295fe3259",
 			requiredFiles: supertonicRequiredFiles,
 			speakerId: 0,
 			numSteps: 5,

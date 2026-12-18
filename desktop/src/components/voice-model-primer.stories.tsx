@@ -17,7 +17,7 @@ type Story = StoryObj<typeof meta>;
 /** One-click contextual suggestion when Read Aloud starts on System TTS with no neural pack installed. */
 export const Default: Story = {};
 
-/** Live download progress while Supertonic 2 is fetched and verified in the background. */
+/** Live download progress while Supertonic 3 is fetched and verified in the background. */
 export const Downloading: Story = {
 	args: {
 		downloading: true,

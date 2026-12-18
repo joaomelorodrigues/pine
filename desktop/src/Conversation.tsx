@@ -2289,7 +2289,7 @@ function PushPrimerSlot() {
 	);
 }
 
-/** One-time contextual strip suggesting Supertonic 2 when Read Aloud starts on System TTS with no neural pack installed. */
+/** One-time contextual strip suggesting Supertonic 3 when Read Aloud starts on System TTS with no neural pack installed. */
 function VoiceModelPrimerSlot({ tab }: { tab: Tab }) {
 	useModel(store);
 	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
@@ -2323,7 +2323,7 @@ function VoiceModelPrimerSlot({ tab }: { tab: Tab }) {
 	if (!watch || !status) return null;
 	if (status.active !== "system") return null;
 	if (status.models.some((m) => m.status === "installed")) return null;
-	const recommended = status.models.find((m) => m.id === "supertonic-2") ?? status.models[0];
+	const recommended = status.models.find((m) => m.id === "supertonic-3") ?? status.models[0];
 	if (!recommended) return null;
 
 	const downloading = recommended.status === "downloading";
