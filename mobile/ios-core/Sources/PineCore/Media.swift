@@ -4,8 +4,18 @@
 // only what is drawn or played.
 import Foundation
 
+private let PEER_PREFIX = #"(?:/peers/proxy/[^/]+)?"#
+private let AGENT_PATH = "\(PEER_PREFIX)/agents/[^/]+"
+
 /** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
-public let MEDIA = [#"/media/tool/[^/]+"#, #"/tasks/\d+/images/\d+"#, #"/agents/[^/]+/image"#, #"/agents/[^/]+/browser/frame"#, #"/agents/[^/]+/design/asset"#, #"/home/media"#]
+public let MEDIA = [
+	"\(PEER_PREFIX)/media/tool/[^/]+",
+	"\(PEER_PREFIX)/tasks/\\d+/images/\\d+",
+	"\(AGENT_PATH)/image",
+	"\(AGENT_PATH)/browser/frame",
+	"\(AGENT_PATH)/design/asset",
+	"/home/media",
+]
 
 /** Whether a request of the page is asked of the daemon at all; any other is answered 404 "not found" without leaving the phone. */
 public func mediaAsked(method: String, path: String, search: String) -> Bool {

@@ -20,7 +20,7 @@ import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media 
 import { AgentView } from "./AgentView.tsx";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
-import { Markdown, type Where } from "./markdown.tsx";
+import { Markdown, Video, type Where } from "./markdown.tsx";
 import { isMarkdownFile } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
 import { bridge } from "./bridge.ts";
@@ -171,7 +171,7 @@ export function MediaFile({ kind, src, name, fill }: { kind: "image" | "video" |
 			{kind === "image" ? (
 				<img className={fill ? "block max-h-full max-w-full rounded-lg border object-contain" : PICTURE} src={src} alt={name} onContextMenu={onMediaContextMenu("image", src)} />
 			) : kind === "video" ? (
-				<video className={cn("block rounded-lg bg-black", fill ? "max-h-full max-w-full" : "max-h-90 max-w-[min(100%,var(--container-lg))]")} src={src} controls onContextMenu={onMediaContextMenu("video", src)} />
+				<Video className={cn("block rounded-lg bg-black", fill ? "max-h-full max-w-full" : "max-h-90 max-w-[min(100%,var(--container-lg))]")} src={src} onContextMenu={onMediaContextMenu("video", src)} />
 			) : (
 				<audio className="block w-full max-w-md" src={src} controls onContextMenu={onMediaContextMenu("audio", src)} />
 			)}
