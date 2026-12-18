@@ -3,13 +3,13 @@
 // Works across ANY creative parameter (look, device, brand, formFactor, theme, polarity,
 // mode, camera, lighting, surface, backdrop, or any custom key recorded in history).
 //
-// Studio backdrop parameters (palette, look, surface, lighting, backdrop) are scoped PER RELEASE
-// when --release <vX.Y.Z> (or candidate.release) is provided:
-//   - Within the same release: all reels MUST reuse the same studio backdrop & chromatic palette
-//     for visual homogeneity.
-//   - Across releases: the studio backdrop AND chromatic palette family MUST rotate between
-//     releases, with cooldown measured in releases (so two consecutive releases never land in the
-//     same hue wedge such as warm ochre followed by warm travertine).
+// Studio backdrop & camera optical parameters (direction, palette, look, surface, lighting, backdrop, camera)
+// are scoped PER RELEASE when --release <vX.Y.Z> (or candidate.release) is provided:
+//   - Within the same release: all reels MUST reuse the same direction, studio backdrop, chromatic
+//     palette, and camera+lens optical profile for visual homogeneity (cameraMove stays per-reel).
+//   - Across releases: the studio backdrop, chromatic palette family, and camera profile MUST rotate
+//     between releases, with cooldown measured in releases (so two consecutive releases never land in
+//     the same hue wedge such as warm ochre followed by warm travertine, or repeat the same camera kit).
 //
 // Usage:
 //   node check-variety.mjs --history <state-or-perf.json> [--history <file2>] [--release v0.90.0] --show
@@ -65,7 +65,23 @@ const META_KEYS = new Set([
 ]);
 
 // Parameters locked within a release and rotated/cooled down per release (when --release is set).
-const DEFAULT_RELEASE_SCOPED_PARAMS = new Set(["direction", "palette", "look", "surface", "lighting", "backdrop"]);
+const DEFAULT_RELEASE_SCOPED_PARAMS = new Set([
+	"direction",
+	"palette",
+	"look",
+	"surface",
+	"lighting",
+	"backdrop",
+	"camera",
+]);
+
+// Canonical iconic camera+lens optical profiles from device-reel (physical sensor/lens/DoF/glare/vignette/grain; never changes camera motion).
+export const CANONICAL_CAMERAS = [
+	"alexa35-master-macro",
+	"hasselblad-xcd-120-macro",
+	"leica-apo-75",
+	"cooke-s4-vision3",
+];
 
 // Canonical architectural studio chromatic families (spaced across the color wheel).
 export const CANONICAL_PALETTES = [
@@ -157,6 +173,8 @@ const DEFAULT_COOLDOWNS = {
 	surface: 3,
 	lighting: 3,
 	backdrop: 3,
+	// Locked per release across the 4 iconic camera+lens optical profiles; 2-release cooldown rotates cleanly without blocking.
+	camera: 2,
 	device: 4,
 	theme: 4,
 	brand: 2,
@@ -515,7 +533,7 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 						value: val,
 						rule: `cooldown ${windowSize} release(s)`,
 						releasesAgo,
-						reason: `"${val}" was used ${releasesAgo} release(s) ago${relLabel} (cooldown ${windowSize} releases; wait ${waitMore} more or pick a fresh backdrop for ${targetRelease})`,
+						reason: `"${val}" was used ${releasesAgo} release(s) ago${relLabel} (cooldown ${windowSize} releases; wait ${waitMore} more or pick a fresh ${key} for ${targetRelease})`,
 					});
 				}
 				continue;
@@ -607,6 +625,11 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 		? [lockedByRelease.palette]
 		: CANONICAL_PALETTES.filter((p) => !blockedPalettes.has(norm(p)));
 
+	const blockedCameras = new Set((blockedByParam.camera ?? []).map(norm));
+	const availableCameras = lockedByRelease.camera
+		? [lockedByRelease.camera]
+		: CANONICAL_CAMERAS.filter((c) => !blockedCameras.has(norm(c)));
+
 	return {
 		ok: violations.length === 0,
 		historyCount: history.length,
@@ -614,6 +637,7 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 		defaultCooldown,
 		lockedByRelease,
 		availablePalettes,
+		availableCameras,
 		...(releaseDeviceMix ? { releaseDeviceMix } : {}),
 		blockedByParam,
 		blockedByReleaseParam,
@@ -664,7 +688,7 @@ function parseCli(argv) {
 					"  node check-variety.mjs --history <file.json> [--history <file2.json>] [--release v0.90.0] [--surfaces mobile,tablet,desktop] [--ignore-pr 511] --show\n" +
 					"  node check-variety.mjs --history <file.json> --release v0.90.0 [--surfaces mobile,tablet,desktop] [--ignore-pr 511] --candidate '<json>'\n" +
 					"  node check-variety.mjs --history <file.json> --candidate-file <brief.json>\n" +
-					"Optional: --surfaces mobile,tablet,desktop --ignore-pr <N[,M]> --cooldowns '{\"palette\":4,\"look\":6,\"camera\":3}' --default-cooldown 3 --release-params palette,look,surface,lighting,backdrop",
+					"Optional: --surfaces mobile,tablet,desktop --ignore-pr <N[,M]> --cooldowns '{\"palette\":4,\"look\":6,\"camera\":2}' --default-cooldown 3 --release-params direction,palette,look,surface,lighting,backdrop,camera",
 			);
 			process.exit(0);
 		}
