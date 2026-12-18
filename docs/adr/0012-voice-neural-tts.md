@@ -50,12 +50,12 @@ behind a single **Speech voice** setting (`Settings > General`, directly below `
   `TextToSpeech` / `AVSpeechSynthesizer`). Remains the permanent, automatic fallback whenever a
   neural pack is not installed, does not cover the detected reply language, or fails at
   load/synthesis time.
-- **`supertonic-2`** (*Supertonic 2 · Multilingual*, 84.7 MB download, 44.1 kHz, OpenRAIL-M):
-  66M-parameter flow-matching int8 model (`en`, `fr`, `es`, `pt`, `ko`), **zero G2P** (native
-  Unicode character frontend handling numbers, dates, and abbreviations directly).
 - **`supertonic-3`** (*Supertonic 3 · 31 languages*, 128.8 MB download, 44.1 kHz, OpenRAIL-M):
   99M-parameter int8 model covering 31 languages (`en`, `fr`, `de`, `it`, `es`, `pt`, `nl`, `ja`,
   `ko`, and more), zero G2P.
+- **`supertonic-2`** (*Supertonic 2 · Multilingual*, 84.7 MB download, 44.1 kHz, OpenRAIL-M):
+  66M-parameter flow-matching int8 model (`en`, `fr`, `es`, `pt`, `ko`), **zero G2P** (native
+  Unicode character frontend handling numbers, dates, and abbreviations directly).
 
 Because Supertonic operates directly on Unicode characters without `espeak-ng`, `piper-phonemize`,
 or custom per-language G2P lexicons, the catalog stays uniform, permissive, and GPL-free across all
@@ -78,7 +78,7 @@ changes to `ReadAloudController`, the audio playback layer, or the Settings UI.
   active).
 - **100% offline synthesis**: once downloaded, no text or audio ever leaves the device.
 - **One-time contextual primer**: when Read Aloud starts on `system` TTS with no neural pack
-  installed, a non-blocking strip above the composer offers a one-click download of Supertonic 2
+  installed, a non-blocking strip above the composer offers a one-click download of Supertonic 3
   (dismissable permanently per device).
 
 ### 4. Output-only PCM wiring behind Read Aloud (`PineSpeech` / `DesktopSpeaker`)

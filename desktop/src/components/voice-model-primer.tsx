@@ -16,11 +16,11 @@ export interface VoiceModelPrimerBarProps {
 
 /**
  * One-time non-blocking strip shown above the composer when Read Aloud starts on System TTS
- * with no neural voice pack installed, letting the owner download Supertonic 2 in one click.
+ * with no neural voice pack installed, letting the owner download Supertonic 3 in one click.
  */
 export function VoiceModelPrimerBar({
-	packName = "Supertonic 2",
-	sizeLabel = "85 MB",
+	packName = "Supertonic 3",
+	sizeLabel = "123 MB",
 	downloading = false,
 	progress = 0,
 	error,
