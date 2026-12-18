@@ -6,25 +6,35 @@ package pine.mobile.core
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /** Whether a daemon still answers: `GET /health`, which needs no token, within `timeoutMs`. */
 fun answers(daemon: Daemon, timeoutMs: Long = 2_500): Boolean {
-	val conn = try {
-		daemon.open()
-	} catch (e: Exception) {
-		return false
-	}
+	val conn = AtomicReference<Duplex?>()
+	val done = AtomicBoolean()
 	val asked = CompletableFuture.supplyAsync {
-		send(daemon, conn, "GET", "/health", authorized = false)
-		readResponse(conn.input).status in 200..299
+		val opened = daemon.open()
+		if (done.get()) {
+			opened.close()
+			return@supplyAsync false
+		}
+		conn.set(opened)
+		if (done.get()) {
+			conn.getAndSet(null)?.close()
+			return@supplyAsync false
+		}
+		send(daemon, opened, "GET", "/health", authorized = false)
+		readResponse(opened.input).status in 200..299
 	}
 	return try {
 		asked.get(timeoutMs, TimeUnit.MILLISECONDS)
 	} catch (e: Exception) {
 		false
 	} finally {
-		conn.close()
+		done.set(true)
+		conn.getAndSet(null)?.close()
 	}
 }
 

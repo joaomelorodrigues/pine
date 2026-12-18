@@ -74,6 +74,7 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
@@ -215,7 +216,9 @@ class PinePlugin : Plugin() {
 			val headers = answer.headers.filterKeys { !it.equals("content-type", ignoreCase = true) && !it.equals("content-length", ignoreCase = true) }
 			val skipStart = if (answer.status == 206) answer.headers["content-range"]?.let { RANGE_START.find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: 0L else 0L
 			val bodyLength = answer.headers["content-length"]?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
-			val body = if (skipStart > 0L || bodyLength != null) MediaInputStream(answer.body, skipStart, bodyLength) else answer.body
+			val body = MediaInputStream(answer.body, skipStart, bodyLength) { close ->
+				runCatching { work.execute(close) }
+			}
 			return WebResourceResponse(type.substringBefore(';').trim(), charset, answer.status, reason, headers, body)
 		}
 
@@ -1005,7 +1008,10 @@ class PinePlugin : Plugin() {
 		input: java.io.InputStream,
 		private var virtualSkip: Long,
 		private var remaining: Long?,
+		private val closeAsync: (() -> Unit) -> Unit,
 	) : java.io.FilterInputStream(input) {
+		private val closed = AtomicBoolean()
+
 		override fun skip(n: Long): Long {
 			if (n <= 0L) return 0L
 			if (virtualSkip > 0L) {
@@ -1033,6 +1039,14 @@ class PinePlugin : Plugin() {
 		// Chromium's AndroidStreamReaderURLLoader calls available() before skip(rangeStart) to
 		// compute byte-range bounds and Content-Length, expecting the total stream length from byte 0.
 		override fun available(): Int = remaining?.let { minOf(virtualSkip + it, Int.MAX_VALUE.toLong()).toInt() } ?: super.available()
+
+		// Chromium calls InputStreamUtil.close() synchronously on Chrome_IOThread; offload close
+		// so a slow or stalled stream never freezes Viz BeginFrame and ANRs the UI.
+		override fun close() {
+			if (!closed.compareAndSet(false, true)) return
+			if (`in` is java.io.ByteArrayInputStream) return
+			closeAsync { runCatching { super.close() } }
+		}
 	}
 
 	companion object {

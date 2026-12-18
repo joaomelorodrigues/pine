@@ -21,8 +21,13 @@ import java.io.OutputStream
 import java.net.SocketTimeoutException
 import java.security.PublicKey
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+
+/** Daemon pool for closing SSH channels off caller threads (e.g. WebView's Chrome_IOThread). */
+private val CHANNEL_CLOSER = Executors.newCachedThreadPool { r -> Thread(r, "pine-channel-close").apply { isDaemon = true } }
 
 /** What runs on the other machine: src/remote.ts's `remoteCommand()`, character for character. */
 val REMOTE_COMMAND: String = Remote::class.java.getResource("remote-command.txt")!!.readText()
@@ -54,11 +59,20 @@ class RemoteService internal constructor(
 
 	override fun open(): Duplex {
 		val channel = ssh.newDirectConnection(end.host, end.port)
+		val closing = AtomicBoolean()
 		return object : Duplex {
 			// Buffered once here: what reads it (heads, bodies, the event stream) reads a byte at a time.
 			override val input: InputStream = channel.inputStream.buffered()
 			override val output: OutputStream = channel.outputStream
-			override fun close() = channel.close()
+			override fun close() {
+				if (!closing.compareAndSet(false, true)) return
+				// Signal local readers immediately (in-memory EOF, no network I/O).
+				runCatching { channel.inputStream.close() }
+				// sshj's AbstractChannel.close() waits up to the transport timeout (30s) for a remote
+				// SSH_MSG_CHANNEL_CLOSE reply; never block the caller (such as WebView's Chrome_IOThread,
+				// health probes, or reconnect teardown) on a stalled or dropped link.
+				CHANNEL_CLOSER.execute { runCatching { channel.close() } }
+			}
 		}
 	}
 
@@ -67,9 +81,13 @@ class RemoteService internal constructor(
 
 	/** Ends the session: its stdin first, so that a daemon it started stops, then the connection. */
 	fun stop() {
-		runCatching { command.outputStream.close() }
-		runCatching { command.join(2, TimeUnit.SECONDS) }
-		runCatching { session.close() }
+		if (ssh.isConnected) {
+			runCatching { command.outputStream.close() }
+			runCatching { command.join(2, TimeUnit.SECONDS) }
+			// If the command did not exit (dead link), skip session.close()'s 30s remote ACK wait
+			// and tear down the transport directly.
+			if (!command.isOpen) runCatching { session.close() }
+		}
 		runCatching { ssh.disconnect() }
 		runCatching { transport?.close() }
 	}
