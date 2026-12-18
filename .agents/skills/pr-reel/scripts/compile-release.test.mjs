@@ -17,7 +17,11 @@ import {
 	resolveTargetDimensions,
 	resolveTransition,
 } from "./compile-release.mjs";
-import { expandChaptersPlaceholder, xWeightedLength } from "../../../../scripts/social-post.mjs";
+import {
+	buildYoutubeMetadata,
+	expandChaptersPlaceholder,
+	xWeightedLength,
+} from "../../../../scripts/social-post.mjs";
 
 test("parseFormat resolves all pr-reel/device-reel presets and custom WxH", () => {
 	assert.equal(parseFormat("auto"), null);
@@ -284,6 +288,73 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 		assert.equal(r3.transitionSec, 0);
 		assert.equal(r3.palette.name, "pmndre");
 		assert.equal(r3.palette.bg, "#1b1e28");
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test("buildYoutubeMetadata expands {{CHAPTERS}}, sanitizes angle brackets, enforces limits, and defaults safely", () => {
+	const meta = buildYoutubeMetadata(
+		{
+			title: "pine v0.97.0 — supertonic tts, settings > pair & more",
+			description: "what shipped in pine v0.97.0.\n\n{{CHAPTERS}}\n\nrelease notes: https://github.com/pmndre/pine/releases/tag/v0.97.0",
+			tags: ["pine", "ai agents"],
+		},
+		"0:00 pine v0.97.0 — supertonic tts\n0:14 qr pairing in settings > pair <mobile>",
+	);
+	assert.equal(meta.snippet.title, "pine v0.97.0 — supertonic tts, settings › pair & more");
+	assert.match(
+		meta.snippet.description,
+		/^what shipped in pine v0\.97\.0\.\n\n0:00 pine v0\.97\.0 — supertonic tts\n0:14 qr pairing in settings › pair ‹mobile›\n\nrelease notes:/,
+	);
+	assert.equal(meta.snippet.categoryId, "28");
+	assert.equal(meta.snippet.defaultLanguage, "en");
+	assert.deepEqual(meta.snippet.tags, ["pine", "ai agents"]);
+	assert.equal(meta.status.privacyStatus, "public");
+	assert.equal(meta.status.selfDeclaredMadeForKids, false);
+
+	assert.throws(() => buildYoutubeMetadata({ title: "" }), /non-empty title/);
+	assert.throws(() => buildYoutubeMetadata({ title: "a".repeat(101) }), /exceeds 100/);
+	assert.throws(() => buildYoutubeMetadata({ title: "ok", privacyStatus: "secret" }), /Invalid YouTube privacyStatus/);
+});
+
+test("compileReleaseVideo preserves stereo audio tracks when any clip carries audio", async () => {
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-compile-audio-"));
+	try {
+		const audioClip = path.join(tmpDir, "clip-audio.mp4");
+		const silentClip = path.join(tmpDir, "clip-silent.mp4");
+		execFileSync("ffmpeg", [
+			"-y", "-loglevel", "error",
+			"-f", "lavfi", "-i", "color=c=#242938:s=640x360:r=30:d=1.6",
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.6",
+			"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2",
+			audioClip,
+		]);
+		execFileSync("ffmpeg", [
+			"-y", "-loglevel", "error",
+			"-f", "lavfi", "-i", "color=c=#1b1e28:s=640x360:r=30:d=1.6",
+			"-c:v", "libx264", "-pix_fmt", "yuv420p", "-an",
+			silentClip,
+		]);
+		assert.equal(probeVideo(audioClip).hasAudio, true);
+		assert.equal(probeVideo(silentClip).hasAudio, false);
+
+		const outAudio = path.join(tmpDir, "compiled-with-audio.mp4");
+		const res = await compileReleaseVideo({
+			clips: [
+				{ path: audioClip, title: "supertonic voice" },
+				{ path: silentClip, title: "inline diff" },
+			],
+			outputPath: outAudio,
+			tag: "v0.97.0",
+			titles: false,
+			format: "640x360",
+			transition: "fade",
+			transitionSec: 0.25,
+			fps: 30,
+		});
+		assert.equal(res.hasAudio, true);
+		assert.equal(probeVideo(outAudio).hasAudio, true);
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}

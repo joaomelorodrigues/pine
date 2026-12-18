@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Automated X (threaded reels) and LinkedIn (single compiled HD video) publisher for Pine releases.
+// Automated X (threaded reels), LinkedIn (single compiled HD video), and YouTube (resumable 4K/HD upload with chapters) publisher for Pine releases.
 //
 // Zero external dependencies (Node built-ins + gh + ffmpeg). Credentials are loaded from
 // ~/.config/pine-social/.env (or PINE_SOCIAL_ENV).
@@ -7,7 +7,7 @@
 // Usage:
 //   node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]
 //   node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv] [--exclude login1,login2]
-//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-format auto|16:9|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]
+//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|youtube|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--keep-youtube out-yt.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-format auto|16:9|16:9-hd|16:9-4k|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]
 //   node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]
 //   node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]
 //   node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]
@@ -19,7 +19,14 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { fetchPrsMedia, repoSlugOf } from "./changelog.mjs";
-import { DEFAULT_LINKEDIN_VERSION, linkedinFetch, loadSocialEnv, resolveLinkedinAuthorUrn, xFetch } from "./social-auth.mjs";
+import {
+	DEFAULT_LINKEDIN_VERSION,
+	linkedinFetch,
+	loadSocialEnv,
+	resolveLinkedinAuthorUrn,
+	xFetch,
+	youtubeFetch,
+} from "./social-auth.mjs";
 import {
 	buildChapterList,
 	compileReleaseVideo,
@@ -50,11 +57,16 @@ function saveState(statePath, state) {
  * Collects every PR number ever posted on a given platform across ALL releases in state.
  * Prevents reposting a PR even if it changes later or reappears in another release.
  * @param {{ releases?: Record<string, Record<string, unknown>> }} state
- * @param {"x" | "linkedin"} platform
+ * @param {"x" | "linkedin" | "youtube"} platform
  * @returns {Map<number, string>} map of prNumber -> releaseTag where it was posted
  */
 function globalPostedPrs(state, platform) {
-	const field = platform === "x" ? "xPostedPrs" : "linkedinPostedPrs";
+	const field =
+		platform === "x"
+			? "xPostedPrs"
+			: platform === "linkedin"
+				? "linkedinPostedPrs"
+				: "youtubePostedPrs";
 	/** @type {Map<number, string>} */
 	const seen = new Map();
 	for (const [relTag, entry] of Object.entries(state.releases || {})) {
@@ -903,6 +915,182 @@ async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled, urlCa
 }
 
 /**
+ * Sanitizes characters forbidden by YouTube metadata validation (`<` and `>`).
+ * @param {string} text
+ */
+function sanitizeYoutubeText(text) {
+	return String(text || "")
+		.replaceAll("<", "‹")
+		.replaceAll(">", "›");
+}
+
+/**
+ * Builds the YouTube Data API v3 `videos.insert` request body with expanded chapters and length validation.
+ * @param {{ title: string; description?: string; tags?: string[]; categoryId?: string; defaultLanguage?: string; privacyStatus?: string; madeForKids?: boolean }} ytPlan
+ * @param {string} [chaptersText]
+ */
+export function buildYoutubeMetadata(ytPlan, chaptersText = "") {
+	const title = sanitizeYoutubeText(ytPlan?.title).trim();
+	if (!title) throw new Error("YouTube plan requires a non-empty title");
+	if ([...title].length > 100) {
+		throw new Error(`YouTube title exceeds 100 characters (${[...title].length}): "${title}"`);
+	}
+	const description = sanitizeYoutubeText(
+		expandChaptersPlaceholder(String(ytPlan?.description || ""), chaptersText),
+	).trim();
+	if ([...description].length > 5000) {
+		throw new Error(`YouTube description exceeds 5000 characters (${[...description].length})`);
+	}
+	const privacyStatus = String(ytPlan?.privacyStatus || "public").toLowerCase();
+	if (!["public", "unlisted", "private"].includes(privacyStatus)) {
+		throw new Error(`Invalid YouTube privacyStatus "${privacyStatus}" (expected public, unlisted, or private)`);
+	}
+	const tags = Array.isArray(ytPlan?.tags) ? ytPlan.tags.map((t) => String(t).trim()).filter(Boolean) : [];
+	return {
+		snippet: {
+			title,
+			description,
+			categoryId: String(ytPlan?.categoryId || "28"),
+			defaultLanguage: String(ytPlan?.defaultLanguage || "en"),
+			...(tags.length > 0 ? { tags } : {}),
+		},
+		status: {
+			privacyStatus,
+			selfDeclaredMadeForKids: Boolean(ytPlan?.madeForKids),
+		},
+	};
+}
+
+/**
+ * Uploads an MP4 video to YouTube via Data API v3 resumable upload.
+ * @param {string} videoPath
+ * @param {ReturnType<typeof buildYoutubeMetadata>} metadata
+ * @param {{ env: Record<string, string> }} ctx
+ */
+async function uploadVideoToYoutube(videoPath, metadata, { env }) {
+	const data = await fs.openAsBlob(videoPath, { type: "video/mp4" });
+	const initRes = await youtubeFetch(
+		"https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+		{
+			env,
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json; charset=UTF-8",
+				"X-Upload-Content-Length": String(data.size),
+				"X-Upload-Content-Type": "video/mp4",
+			},
+			body: JSON.stringify(metadata),
+		},
+	);
+	if (!initRes.ok) {
+		const errText = await initRes.text();
+		throw new Error(`YouTube resumable init failed (${initRes.status}): ${errText}`);
+	}
+	const uploadUrl = initRes.headers.get("location");
+	await initRes.body?.cancel();
+	if (!uploadUrl) {
+		throw new Error("YouTube resumable init response missing Location header");
+	}
+
+	const putRes = await fetch(uploadUrl, {
+		method: "PUT",
+		headers: {
+			"Content-Type": "video/mp4",
+			"Content-Length": String(data.size),
+		},
+		body: data,
+		signal: AbortSignal.timeout(900_000),
+	});
+	const putJson = await putRes.json().catch(() => ({}));
+	if (!putRes.ok || !putJson?.id) {
+		throw new Error(`YouTube video upload failed (${putRes.status}): ${JSON.stringify(putJson)}`);
+	}
+	const videoId = String(putJson.id);
+	return {
+		videoId,
+		url: `https://youtu.be/${videoId}`,
+		studioUrl: `https://studio.youtube.com/video/${videoId}/edit`,
+		privacyStatus: putJson.status?.privacyStatus || metadata.status.privacyStatus,
+		title: putJson.snippet?.title || metadata.snippet.title,
+	};
+}
+
+/**
+ * Compiles (or reuses) a release video and uploads it to YouTube with embedded MP4 chapters and description timestamps.
+ * @param {{ title: string; description?: string; videoUrls?: string[]; videoUrl?: string; videoPath?: string; prNumbers?: number[]; format?: string; privacyStatus?: string; categoryId?: string; defaultLanguage?: string; tags?: string[]; madeForKids?: boolean }} ytPlan
+ * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepYoutube?: string | null; urlCache?: Map<string, string>; compiledCache?: Map<string, any>; fps?: number; compileOpts?: any }} opts
+ */
+async function postToYoutube(
+	ytPlan,
+	{ env, tmpDir, dryRun, keepYoutube = null, urlCache = new Map(), compiledCache = new Map(), fps = 60, compileOpts = null },
+) {
+	if (!ytPlan || !ytPlan.title) return { skipped: true, reason: "no youtube video in plan" };
+	const videoUrls = Array.isArray(ytPlan.videoUrls)
+		? ytPlan.videoUrls.filter(Boolean)
+		: ytPlan.videoUrl
+			? [ytPlan.videoUrl]
+			: [];
+	let finalVideoPath = ytPlan.videoPath ? path.resolve(ytPlan.videoPath) : null;
+	let chapters = [];
+	let chaptersText = "";
+	if (!finalVideoPath && videoUrls.length > 0) {
+		const ytCompileOpts = compileOpts
+			? { ...compileOpts, ...(ytPlan.format ? { format: ytPlan.format } : {}) }
+			: null;
+		const resolved = await resolveVideoMedia(videoUrls, {
+			tmpDir,
+			urlCache,
+			compiledCache,
+			fps,
+			isCompilation: true,
+			compileOpts: ytCompileOpts,
+		});
+		finalVideoPath = resolved.path;
+		chapters = resolved.chapters;
+		chaptersText = resolved.chaptersText;
+	}
+	if (!finalVideoPath || !fs.existsSync(finalVideoPath)) {
+		throw new Error("YouTube plan requires at least one video URL or existing videoPath");
+	}
+	if (keepYoutube) {
+		fs.mkdirSync(path.dirname(path.resolve(keepYoutube)), { recursive: true });
+		fs.copyFileSync(finalVideoPath, keepYoutube);
+	}
+
+	const metadata = buildYoutubeMetadata(ytPlan, chaptersText);
+	if (dryRun) {
+		return {
+			dryRun: true,
+			title: metadata.snippet.title,
+			description: metadata.snippet.description,
+			descriptionChars: [...metadata.snippet.description].length,
+			privacyStatus: metadata.status.privacyStatus,
+			categoryId: metadata.snippet.categoryId,
+			clipCount: videoUrls.length || 1,
+			videoBytes: fs.statSync(finalVideoPath).size,
+			durationSec: probeDurationSec(finalVideoPath),
+			compiledPath: keepYoutube || null,
+			...(chapters.length > 0 ? { chapters, chaptersText } : {}),
+		};
+	}
+
+	try {
+		const uploaded = await uploadVideoToYoutube(finalVideoPath, metadata, { env });
+		return {
+			ok: true,
+			...uploaded,
+			postedPrs: ytPlan.prNumbers || [],
+			...(chapters.length > 0 ? { chapters, chaptersText } : {}),
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			error: err instanceof Error ? err.message : String(err),
+		};
+	}
+}
+
+/**
  * Edits the text commentary of an existing LinkedIn post in place (LinkedIn does not allow editing
  * attached media/video, only commentary). Never creates a duplicate post.
  * @param {string} postUrn
@@ -1368,7 +1556,7 @@ async function main() {
 			"Usage:\n" +
 				"  node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]\n" +
 				"  node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv]\n" +
-				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-format auto|16:9|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]\n" +
+				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|youtube|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--keep-youtube out-yt.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-format auto|16:9|16:9-hd|16:9-4k|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]\n" +
 				"  node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]\n" +
 				"  node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]\n" +
 				"  node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]",
@@ -1377,14 +1565,15 @@ async function main() {
 	}
 
 	const platform = (argValue(args, "--platform") || "all").toLowerCase();
-	if (!["x", "linkedin", "all"].includes(platform)) {
-		throw new Error(`Invalid --platform "${platform}" (expected x, linkedin, or all)`);
+	if (!["x", "linkedin", "youtube", "all"].includes(platform)) {
+		throw new Error(`Invalid --platform "${platform}" (expected x, linkedin, youtube, or all)`);
 	}
 	const dryRun = args.includes("--dry-run");
 	const force = args.includes("--force");
 	const allowPrerelease = args.includes("--allow-prerelease");
 	const allowTextOnly = args.includes("--allow-text-only");
 	const keepCompiled = argValue(args, "--keep-compiled");
+	const keepYoutube = argValue(args, "--keep-youtube");
 	const compileTitlesFlag = args.includes("--compile-titles");
 	const compileThemeFlag = argValue(args, "--compile-theme");
 	const compileFormatFlag = argValue(args, "--compile-format");
@@ -1466,6 +1655,17 @@ async function main() {
 				);
 			}
 		}
+		if ((platform === "youtube" || platform === "all") && plan.youtube?.title) {
+			const hasYtReel =
+				Boolean(plan.youtube.videoPath) ||
+				Boolean(plan.youtube.videoUrl) ||
+				(Array.isArray(plan.youtube.videoUrls) && plan.youtube.videoUrls.some(Boolean));
+			if (!hasYtReel) {
+				throw new Error(
+					`Refusing video-less YouTube plan${tag ? ` for ${tag}` : ""}: no reel videos included`,
+				);
+			}
+		}
 	}
 
 	const state = loadState(statePath);
@@ -1503,6 +1703,21 @@ async function main() {
 			}
 			if (relState && reqPrs.length === 0 && relState.linkedinPostUrn) {
 				throw new Error(`Refusing duplicate LinkedIn post for ${tag}: already posted (${relState.linkedinPostUrn})`);
+			}
+		}
+		if ((platform === "youtube" || platform === "all") && plan.youtube?.title) {
+			const postedGlobal = globalPostedPrs(state, "youtube");
+			const reqPrs = plan.youtube.prNumbers || [];
+			const dupes = reqPrs
+				.filter((n) => postedGlobal.has(Number(n)))
+				.map((n) => `#${n} (${postedGlobal.get(Number(n))})`);
+			if (dupes.length > 0) {
+				throw new Error(
+					`Refusing duplicate YouTube upload: PR(s) ${dupes.join(", ")} already uploaded (never repost the same PR)`,
+				);
+			}
+			if (relState && relState.youtubeVideoId) {
+				throw new Error(`Refusing duplicate YouTube upload for ${tag}: already uploaded (${relState.youtubeVideoId})`);
 			}
 		}
 	}
@@ -1566,9 +1781,40 @@ async function main() {
 				saveState(statePath, state);
 			}
 		}
+		if ((platform === "youtube" || platform === "all") && plan.youtube?.title) {
+			out.youtube = await postToYoutube(plan.youtube, {
+				env,
+				tmpDir,
+				dryRun,
+				keepYoutube,
+				urlCache,
+				compiledCache,
+				fps,
+				compileOpts,
+			});
+			if (!dryRun && statePath && relState && !out.youtube.skipped) {
+				if (out.youtube.ok) {
+					if (!relState.youtubeVideoId) relState.youtubeVideoId = out.youtube.videoId;
+					relState.youtubeUrl = out.youtube.url;
+					relState.youtubePrivacyStatus = out.youtube.privacyStatus;
+					relState.youtubePostedPrs = [
+						...new Set([...(relState.youtubePostedPrs || []), ...(out.youtube.postedPrs || [])]),
+					];
+					relState.youtubeUpdatedAt = new Date().toISOString();
+					delete relState.youtubeLastError;
+				} else if (out.youtube.error) {
+					relState.youtubeLastError = out.youtube.error;
+				}
+				saveState(statePath, state);
+			}
+		}
 
 		console.log(JSON.stringify(out, null, 2));
-		if ((out.x && out.x.ok === false) || (out.linkedin && out.linkedin.ok === false)) {
+		if (
+			(out.x && out.x.ok === false) ||
+			(out.linkedin && out.linkedin.ok === false) ||
+			(out.youtube && out.youtube.ok === false)
+		) {
 			process.exitCode = 1;
 		}
 	} finally {

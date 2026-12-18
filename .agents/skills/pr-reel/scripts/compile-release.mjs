@@ -121,10 +121,8 @@ export function probeVideo(videoPath) {
 		[
 			"-v",
 			"error",
-			"-select_streams",
-			"v:0",
 			"-show_entries",
-			"stream=width,height,r_frame_rate:format=duration",
+			"stream=codec_type,width,height,r_frame_rate:format=duration",
 			"-of",
 			"json",
 			videoPath,
@@ -132,7 +130,9 @@ export function probeVideo(videoPath) {
 		{ encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
 	);
 	const data = JSON.parse(out);
-	const stream = data.streams?.[0] ?? {};
+	const streams = Array.isArray(data.streams) ? data.streams : [];
+	const stream = streams.find((s) => s.codec_type === "video") ?? streams[0] ?? {};
+	const hasAudio = streams.some((s) => s.codec_type === "audio");
 	const width = Number(stream.width) || 1280;
 	const height = Number(stream.height) || 720;
 	const durationSec = Number(data.format?.duration) || 0;
@@ -141,7 +141,7 @@ export function probeVideo(videoPath) {
 		const [num, den] = stream.r_frame_rate.split("/").map(Number);
 		if (num > 0 && den > 0) fps = Math.round((num / den) * 100) / 100;
 	}
-	return { width: toEven(width), height: toEven(height), durationSec, fps };
+	return { width: toEven(width), height: toEven(height), durationSec, fps, hasAudio };
 }
 
 /**
@@ -242,17 +242,27 @@ export function buildXfadeFilterGraph(
 ) {
 	if (segments.length === 0) throw new Error("buildXfadeFilterGraph: at least one segment is required");
 
+	const includeAudio = segments.some((s) => Boolean(s.hasAudio));
 	const normFilters = segments.map(
 		(_, i) =>
 			`[${i}:v]fps=${fps},scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos,` +
 			`pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=${padColor},` +
 			`setsar=1,format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[v${i}]`,
 	);
+	const audioNormFilters = includeAudio
+		? segments.map((s, i) => {
+				const dur = Math.max(0.01, Number(s.durationSec) || 0.01).toFixed(3);
+				return s.hasAudio
+					? `[${i}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,apad,atrim=duration=${dur},asetpts=PTS-STARTPTS[a${i}]`
+					: `anullsrc=r=48000:cl=stereo:d=${dur}[a${i}]`;
+			})
+		: [];
 
 	if (segments.length === 1) {
 		return {
-			filterComplex: normFilters[0],
+			filterComplex: includeAudio ? `${normFilters[0]};${audioNormFilters[0]}` : normFilters[0],
 			outputLabel: "[v0]",
+			audioOutputLabel: includeAudio ? "[a0]" : null,
 			totalDurationSec: segments[0].durationSec,
 			segmentOffsets: [0],
 		};
@@ -269,9 +279,13 @@ export function buildXfadeFilterGraph(
 			segmentOffsets.push(acc);
 			acc += s.durationSec;
 		}
+		const audioParts = includeAudio
+			? `;${audioNormFilters.join(";")};${segments.map((_, i) => `[a${i}]`).join("")}concat=n=${segments.length}:v=0:a=1[aout]`
+			: "";
 		return {
-			filterComplex: `${normFilters.join(";")};${concatInputs}concat=n=${segments.length}:v=1:a=0[vout]`,
+			filterComplex: `${normFilters.join(";")};${concatInputs}concat=n=${segments.length}:v=1:a=0[vout]${audioParts}`,
 			outputLabel: "[vout]",
+			audioOutputLabel: includeAudio ? "[aout]" : null,
 			totalDurationSec: acc,
 			segmentOffsets,
 			transition: tr.name,
@@ -280,8 +294,10 @@ export function buildXfadeFilterGraph(
 	}
 
 	const chain = [];
+	const audioChain = [];
 	const segmentOffsets = [0];
 	let currentLabel = "[v0]";
+	let currentAudioLabel = "[a0]";
 	let runningDuration = segments[0].durationSec;
 
 	for (let i = 1; i < segments.length; i++) {
@@ -294,12 +310,21 @@ export function buildXfadeFilterGraph(
 			`${currentLabel}[v${i}]xfade=transition=${tr.xfade}:duration=${safeDur.toFixed(3)}:offset=${offset.toFixed(3)}${outLabel}`,
 		);
 		currentLabel = outLabel;
+		if (includeAudio) {
+			const aOutLabel = i === segments.length - 1 ? "[aout]" : `[axf${i}]`;
+			audioChain.push(
+				`${currentAudioLabel}[a${i}]acrossfade=d=${safeDur.toFixed(3)}:c1=tri:c2=tri${aOutLabel}`,
+			);
+			currentAudioLabel = aOutLabel;
+		}
 		runningDuration = offset + nextDur;
 	}
 
+	const audioGraph = includeAudio ? `;${audioNormFilters.join(";")};${audioChain.join(";")}` : "";
 	return {
-		filterComplex: `${normFilters.join(";")};${chain.join(";")}`,
+		filterComplex: `${normFilters.join(";")};${chain.join(";")}${audioGraph}`,
 		outputLabel: currentLabel,
+		audioOutputLabel: includeAudio ? currentAudioLabel : null,
 		totalDurationSec: runningDuration,
 		segmentOffsets,
 		transition: tr.name,
@@ -683,6 +708,7 @@ export async function compileReleaseVideo({
 				kind: "video",
 				path: clip.path,
 				durationSec: clip.probe.durationSec,
+				hasAudio: Boolean(clip.probe.hasAudio),
 				...(hasCard ? {} : { chapterTitle: clip.title, prNumber: clip.prNumber }),
 			});
 		}
@@ -723,7 +749,7 @@ export async function compileReleaseVideo({
 			}
 		}
 
-		const { filterComplex, outputLabel, totalDurationSec, segmentOffsets } = buildXfadeFilterGraph(segments, {
+		const { filterComplex, outputLabel, audioOutputLabel, totalDurationSec, segmentOffsets } = buildXfadeFilterGraph(segments, {
 			width: target.width,
 			height: target.height,
 			fps,
@@ -776,7 +802,9 @@ export async function compileReleaseVideo({
 			"yuv420p",
 			"-movflags",
 			"+faststart",
-			"-an",
+			...(audioOutputLabel
+				? ["-map", audioOutputLabel, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+				: ["-an"]),
 			partial,
 		);
 
@@ -797,6 +825,7 @@ export async function compileReleaseVideo({
 			width: finalProbe.width,
 			height: finalProbe.height,
 			fps,
+			hasAudio: Boolean(finalProbe.hasAudio),
 			durationSec: finalProbe.durationSec || totalDurationSec,
 			themeMode,
 			theme: resolvedTheme,
