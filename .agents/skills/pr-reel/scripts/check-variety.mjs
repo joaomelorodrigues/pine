@@ -65,7 +65,7 @@ const META_KEYS = new Set([
 ]);
 
 // Parameters locked within a release and rotated/cooled down per release (when --release is set).
-const DEFAULT_RELEASE_SCOPED_PARAMS = new Set(["palette", "look", "surface", "lighting", "backdrop"]);
+const DEFAULT_RELEASE_SCOPED_PARAMS = new Set(["direction", "palette", "look", "surface", "lighting", "backdrop"]);
 
 // Canonical architectural studio chromatic families (spaced across the color wheel).
 export const CANONICAL_PALETTES = [
@@ -150,6 +150,8 @@ export function inferDeviceClass(raw) {
 // - For per-reel keys (device, theme, brand, formFactor, cameraMove, etc.): measured in prior REELS.
 const DEFAULT_COOLDOWN = 3;
 const DEFAULT_COOLDOWNS = {
+	// Locked across all reels of the same release, but allowed across consecutive releases (intentional brand identity).
+	direction: 0,
 	palette: 4,
 	look: 6,
 	surface: 3,

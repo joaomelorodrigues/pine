@@ -7,7 +7,7 @@
 // Usage:
 //   node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]
 //   node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv] [--exclude login1,login2]
-//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|youtube|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--keep-youtube out-yt.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-format auto|16:9|16:9-hd|16:9-4k|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]
+//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|youtube|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--keep-youtube out-yt.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-da <slug|path>] [--compile-format auto|16:9|16:9-hd|16:9-4k|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]
 //   node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]
 //   node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]
 //   node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]
@@ -369,9 +369,11 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 				date: compileOpts.date,
 				surfaces: compileOpts.surfaces,
 				theme: compileOpts.theme || "auto",
+				da: compileOpts.direction || compileOpts.da || null,
+				daMode: compileOpts.directionMode || compileOpts.daMode || "full",
 				format: compileOpts.format || "auto",
 				fps,
-				transition: compileOpts.transition || "fade",
+				transition: compileOpts.transition || null,
 				transitionSec: compileOpts.transitionSec ?? null,
 				fadeSec: compileOpts.fadeSec ?? 0.42,
 				introSec: compileOpts.introSec ?? 2.2,
@@ -392,7 +394,7 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 				scheme: compileOpts.scheme || null,
 				contrast: compileOpts.contrast ?? 0.25,
 				colorMatch: Boolean(compileOpts.colorMatch),
-				brandMode: compileOpts.brandMode || "harmonized",
+				brandMode: compileOpts.brandMode || null,
 				titles: true,
 				brandDir: compileOpts.brandDir || process.env.PINE_BRAND_DIR || null,
 			});
@@ -1556,7 +1558,7 @@ async function main() {
 			"Usage:\n" +
 				"  node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]\n" +
 				"  node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv]\n" +
-				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|youtube|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--keep-youtube out-yt.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-format auto|16:9|16:9-hd|16:9-4k|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]\n" +
+				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|youtube|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--keep-youtube out-yt.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-da <slug|path>] [--compile-format auto|16:9|16:9-hd|16:9-4k|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]\n" +
 				"  node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]\n" +
 				"  node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]\n" +
 				"  node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]",
@@ -1576,6 +1578,8 @@ async function main() {
 	const keepYoutube = argValue(args, "--keep-youtube");
 	const compileTitlesFlag = args.includes("--compile-titles");
 	const compileThemeFlag = argValue(args, "--compile-theme");
+	const compileDaFlag = argValue(args, "--compile-direction") ?? argValue(args, "--compile-da");
+	const compileDaModeFlag = argValue(args, "--compile-direction-mode") ?? argValue(args, "--compile-da-mode");
 	const compileFormatFlag = argValue(args, "--compile-format");
 	const compilePaletteFlag = argValue(args, "--compile-palette");
 	const compileHarmonyFlag = argValue(args, "--compile-harmony");
@@ -1607,6 +1611,8 @@ async function main() {
 					titles: true,
 					tag: plan.compile?.tag || tag || "",
 					theme: compileThemeFlag || plan.compile?.theme || "auto",
+					da: compileDaFlag || plan.compile?.direction || plan.compile?.da || null,
+					daMode: compileDaModeFlag || plan.compile?.directionMode || plan.compile?.daMode || "full",
 					format: compileFormatFlag || plan.compile?.format || "auto",
 					palette: compilePaletteFlag || plan.compile?.palette || "auto",
 					harmony: compileHarmonyFlag || plan.compile?.harmony || "auto",
@@ -1619,8 +1625,8 @@ async function main() {
 					scheme: compileSchemeFlag || plan.compile?.scheme || null,
 					contrast: compileContrastFlag != null ? Number(compileContrastFlag) : (plan.compile?.contrast ?? 0.25),
 					colorMatch: compileColorMatchFlag || Boolean(plan.compile?.colorMatch),
-					brandMode: compileBrandModeFlag || plan.compile?.brandMode || "harmonized",
-					transition: compileTransitionFlag || plan.compile?.transition || "fade",
+					brandMode: compileBrandModeFlag || plan.compile?.brandMode || null,
+					transition: compileTransitionFlag || plan.compile?.transition || null,
 					transitionSec:
 						compileTransitionSecFlag != null
 							? Number(compileTransitionSecFlag)

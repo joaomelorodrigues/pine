@@ -1,0 +1,104 @@
+/* Art Direction: sculptural-basalt
+ * Monolithic matte basalt slab with pure 90-degree relief, same-material ink/slab
+ * relationship, and quiet horizontal E->W grazing light falloff (zero neon).
+ */
+
+:root,
+[data-theme="dark"],
+[data-theme="light"] {
+  --bg: #14161b;
+  --sunk: #0f1116;
+  --surface: #181b21;
+  --raised: #1e222a;
+  --text: #e4e7ec;
+  --dim: #8c929f;
+  --faint: #5c616d;
+  --line: rgba(228, 231, 236, 0.12);
+  --brand: #cfd4dd;
+  --on-brand: #14161b;
+}
+
+html,
+body {
+  background:
+    radial-gradient(120% 100% at 96% 48%, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0) 62%),
+    linear-gradient(270deg, #1a1d24 0%, #14161b 52%, #0e1015 100%);
+}
+
+body.card-outro {
+  background:
+    radial-gradient(110% 100% at 94% 50%, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0) 60%),
+    linear-gradient(270deg, #171a20 0%, #111318 55%, #0c0e12 100%);
+}
+
+.frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.045;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  mix-blend-mode: overlay;
+}
+
+.frame > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* Strip Swiss column guides and colored accent bars */
+.guides {
+  display: none;
+}
+
+.rule {
+  background: var(--line);
+}
+.rule::before {
+  display: none;
+}
+
+.accent-rule {
+  height: 1px;
+  width: calc(var(--s) * 0.11);
+  background: rgba(228, 231, 236, 0.24);
+}
+
+/* Grazing E->W monochromatic relief shadows (long quiet penumbra, zero glow) */
+.crop svg,
+.outro-logo {
+  filter:
+    drop-shadow(-14px 4px 10px rgba(0, 0, 0, 0.42))
+    drop-shadow(-34px 8px 26px rgba(0, 0, 0, 0.26));
+}
+
+.wide,
+.idx-mega,
+.h1 {
+  text-shadow:
+    -10px 3px 12px rgba(0, 0, 0, 0.36),
+    -26px 6px 24px rgba(0, 0, 0, 0.2);
+}
+
+.idx-mega {
+  color: rgba(228, 231, 236, 0.26);
+}
+
+.idx-bar i {
+  height: 1px;
+  background: rgba(228, 231, 236, 0.14);
+}
+.idx-bar i.on {
+  height: 2px;
+  background: var(--text);
+}
+
+.kicker {
+  color: var(--dim);
+  letter-spacing: 0.11em;
+}
+
+.copy-wrap {
+  border-left-color: var(--line);
+}

@@ -1,7 +1,7 @@
 ---
 name: pr-reel
 description: Record a short demo reel of a Pine feature (2D or 3D via pinned device-reel) for a pull request description and release changelog. Use when a contributor asks for a PR demo video, mini-reel, or animated showcase of a UI change.
-argument-hint: "--pr <N> [--resolution <3840x2160|1920x1080|1280x720>] [--fps <60|30>] [--audio <auto|none|capture|sfx|capture+sfx>] [--mode <3d|2d>] [--device <id>] [--theme <name>]"
+argument-hint: "--pr <N> [--direction <slug|path>] [--direction-mode <full|soft>] [--wallpaper-source <auto|generate|system|library|solid>] [--wallpaper-dir <dir>] [--resolution <3840x2160|1920x1080|1280x720>] [--fps <60|30>] [--audio <auto|none|capture|sfx|capture+sfx>] [--mode <3d|2d>] [--device <id>] [--theme <name>]"
 ---
 
 # Pine PR Reel
@@ -101,11 +101,11 @@ After `device-reel` finishes and `sheet.jpg` passes local review:
 ```
 
 4. **Deliver** the local MP4 path, PR link, asset credits from `brief.json`, and — if useful and not skipped — a 1-sentence lowercase builder-to-builder English X post draft.
-5. **Log to the reels gallery (when maintaining a shared gallery Gist/index)**: organize the Gist as multiple files with zero-padded rank prefixes so GitHub Gist's ascending ASCII sort displays true reverse-chronological order top-to-bottom — a file-only `00-README.md` general index (renders first, containing ONLY the reverse-chronological `## Releases` table `| File | Release | Reels | Date | Social |` linking `#file-01-next-md`, each `#file-02-vX-Y-Z-md`, and release-level X/LinkedIn posts — no `PRs` column and no `All PRs` list), `01-next.md` for unreleased PRs on `origin/next` (right after `00-README.md`), then `02-<latestTag>.md`, `03-<prevTag>.md`, ... (re-indexed atomically via native Gist `filename` renames on each new release so the newest release is always `02-`, with H1 `# [<tag>](https://github.com/pmndre/pine/releases/tag/<tag>) (YYYY-MM-DD)` and `# next (unreleased)` on `01-next.md`) — updated together in a single atomic Gist PATCH. Inside `01-next.md` and each `<NN>-<tag>.md`, keep entries in reverse chronological order directly under the H1 and per-file collapsible `<details><summary>Table of contents (K PRs)</summary>` (no filler intro paragraph, `← Gallery index` back-link, or duplicate release social links) using GFM task-list checkboxes (`- [x]` released / `- [ ]` unreleased, hiding `<li>` bullets so there is no double-dot collision). Format each PR entry video-first with zero redundant `Date`/`Release`/`PR`/`HD MP4` bullets:
+5. **Log to the reels gallery (when maintaining a shared gallery Gist/index)**: organize the Gist as multiple files with zero-padded rank prefixes so GitHub Gist's ascending ASCII sort displays true reverse-chronological order top-to-bottom — a file-only `00-README.md` general index (renders first, containing ONLY the reverse-chronological `## Releases` table `| File | Release | Direction | Reels | Date | Social |` linking `#file-01-next-md`, each `#file-02-vX-Y-Z-md`, the release's locked art direction slug or `swiss-flat`, and release-level X/LinkedIn posts — no `PRs` column and no `All PRs` list), `01-next.md` for unreleased PRs on `origin/next` (right after `00-README.md`), then `02-<latestTag>.md`, `03-<prevTag>.md`, ... (re-indexed atomically via native Gist `filename` renames on each new release so the newest release is always `02-`, with H1 `# [<tag>](https://github.com/pmndre/pine/releases/tag/<tag>) (YYYY-MM-DD)` and `# next (unreleased)` on `01-next.md`) — updated together in a single atomic Gist PATCH. Inside `01-next.md` and each `<NN>-<tag>.md`, keep entries in reverse chronological order directly under the H1 and per-file collapsible `<details><summary>Table of contents (K PRs)</summary>` (no filler intro paragraph, `← Gallery index` back-link, or duplicate release social links) using GFM task-list checkboxes (`- [x]` released / `- [ ]` unreleased, hiding `<li>` bullets so there is no double-dot collision). Format each PR entry video-first with zero redundant `Date`/`Release`/`PR`/`HD MP4` bullets:
    - Linked heading `## [PR #<N>](https://github.com/pmndre/pine/pull/<N>) — <title>` with zero emojis (GitHub renders a native PR hovercard and preserves uniform anchor slugs `heading.toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu, "").replace(/ /g, "-")` -> `#pr-<N>--...` when moving from `01-next.md` into `02-<tag>.md`).
    - Clickable preview GIF -> HD MP4 embed immediately under the heading (GitHub Gist strips `<video>` tags and renders raw `.mp4` URLs as plain text links; clicking the preview opens the HD MP4 directly, making a separate `- HD MP4:` line obsolete).
    - Blockquote with em-dash citation for the X post copy (stripping any redundant trailing PR URL) and social links: `> <1-sentence lowercase English description>` followed by `>` and `> — [X](<x-url>) · [LinkedIn](<linkedin-url>)` (or `> — X draft` beforehand, preserving existing social links on re-renders).
-   - Compact 2-column Markdown parameter table (`| Parameter | Value |`) preserving `Date` (only in `01-next.md`), `Author`/`Authors` (linking `[@<login>](https://github.com/<login>)`, excluding bots/AI co-authors), `Gist` (short-id link), `Prompt` (concise beat-by-beat English scenario passed to drive `/pr-reel`), `Mode` (`mode`, `engine`, `samples`, `--no-raytracing`), `Device` (`device`, `brand`, `form-factor`), `Theme` (`theme`, `polarity`), `Studio` (`palette`, `look`, `surface`, `lighting`, `backdrop`), `Camera` (`camera-move`), and `Output` (`resolution`, `fps`, `duration`), followed directly by a fenced `bash` code block holding the complete `/pr-reel --pr <N> --mode ...` command (1-click copy button on GitHub — never pass `--release` to `/pr-reel`, since a PR reel is created independently before any release tag is known; `--release` belongs only to `check-variety.mjs`).
+   - Compact 2-column Markdown parameter table (`| Parameter | Value |`) preserving `Date` (only in `01-next.md`), `Author`/`Authors` (linking `[@<login>](https://github.com/<login>)`, excluding bots/AI co-authors), `Gist` (short-id link), `Prompt` (concise beat-by-beat English scenario passed to drive `/pr-reel`), `Direction` (`direction`, `direction-mode`), `Mode` (`mode`, `engine`, `samples`, `--no-raytracing`), `Device` (`device`, `brand`, `form-factor`), `Theme` (`theme`, `polarity`), `Wallpaper` (`wallpaper-source`, `wallpaper` — `"full screen"` on phone/tablet app-only shots, or resolved OS/generated wallpaper on desktop/home), `Studio` (`palette`, `look`, `surface`, `lighting`, `backdrop`), `Camera` (`camera-move`), and `Output` (`resolution`, `fps`, `duration`), followed directly by a fenced `bash` code block holding the complete `/pr-reel --pr <N> --direction <slug> --direction-mode <full|soft> --wallpaper-source <source> --mode ...` command (1-click copy button on GitHub — never pass `--release` to `/pr-reel`, since a PR reel is created independently before any release tag is known; `--release` belongs only to `check-variety.mjs`).
    - **Dependency boundary**: this gallery Gist is strictly human-facing (linked from `REELS_GALLERY_URL` in `scripts/changelog.mjs`); Pine's *What's new* (`src/releases.ts`) never parses it and depends exclusively on `<!-- pr-reel -->` PR embeds and each PR's individual media Gist (`preview.gif` + `.mp4`).
    - Omit `<details>` on clean 1-shot reels (1 published version, no notable review round-trip); when `>= 2` versions exist, append to `<details><summary>Versions & review round-trips (N versions)</summary>` preserving every prior version (`v1`, `v2`, ...) with UTC timestamp, immutable raw MP4 link, file size, and QA reviewer sub-agent verdicts / owner critiques (or `<details><summary>Review round-trips</summary>` when a 1-version reel had a notable pre-render QA fix or post-release critique, without duplicating the `v1` MP4 link).
 
@@ -145,7 +145,9 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
 
 | Option (`compile-release.mjs`) | `social-post.mjs` flag | Default | Values / Notes |
 | --- | --- | --- | --- |
-| `--theme` | `--compile-theme` | `auto` | `auto` (polarity contrast: bright studio `Y >= 128` -> `dark`, dark studio `Y < 128` -> `light`, baseline -> `dark`) \| `dark` \| `light` |
+| `--theme` | `--compile-theme` | `auto` | `auto` (honors fixed-polarity `--da` first, else polarity contrast: bright studio `Y >= 128` -> `dark`, dark studio `Y < 128` -> `light`, baseline -> `dark`) \| `dark` \| `light` |
+| `--direction` | `--compile-direction` | `swiss-flat` (implicit) | Art direction pack slug from `pmndre/brand/directions/` or offline snapshot (`swiss-flat`, `sculptural-basalt`, `sculptural-alabaster`), or a local directory / `.css` path (alias `--da`; inspect with `--list-directions`) |
+| `--direction-mode` | `--compile-direction-mode` | `full` | `full` (dynamic Blender Cycles `render-card.py` when present + enforce DA polarity/palette/transition) \| `soft` (fast CSS `cards.css` only, keep auto palette/polarity; alias `--da-mode`) |
 | `--format` | `--compile-format` | `auto` | `auto`, preset (`16:9`, `9:16`, `1:1`, `4:5`, ...), or `WxH` |
 | `--palette` | `--compile-palette` | `auto` | `auto`, `pmndre` (baseline), `pmndre-mtb`, or canonical studio slug |
 | `--harmony` | `--compile-harmony` | `auto` | `auto` (`expressive` for mineral studios `10<=C<42`, `aligned` for `C<10`, `analogous` for `C>=42`) \| `aligned` \| `analogous` \| `expressive` \| `split-complementary` \| `complementary` \| `complementary-full` \| `triadic` |
@@ -157,7 +159,7 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
 | `--contrast` | `--compile-contrast` | `0.25` | `-1.0`..`1.0` (`0.25` guarantees WCAG AA+ on video cards; `0` for desktop-app parity) |
 | `--color-match` | `--compile-color-match` | `false` | Off by default per `4a63623` (enabling switches to M3 `content`, dividing neutral chroma by 8) |
 | `--brand-mode` | `--compile-brand-mode` | `harmonized` | `harmonized` (release-tinted accent) \| `locked` (`#5de4c7` / `#00765e`) |
-| `--transition` | `--compile-transition` | `fade` | `fade` \| `dip` \| `pixel` \| `wipe` \| `cover` \| `cut` |
+| `--transition` | `--compile-transition` | DA default or `fade` | `fade` \| `dip` \| `pixel` \| `wipe` \| `cover` \| `cut` |
 | `--transition-sec` | `--compile-transition-sec` | preset (`0.42` / `0.36` / `0`) | Transition duration in seconds (`--fade` kept as alias) |
 | `--fps` | `--fps` | `60` | Constant output framerate |
 
@@ -177,7 +179,70 @@ node .agents/skills/pr-reel/scripts/compile-release.mjs \
   --manifest clips.json
 ```
 
-Pass `--brand-dir /path/to/pmndre/brand` (or `PINE_BRAND_DIR`) to pull live `tokens/pine.css` and `fonts/` from a local `pmndre/brand` checkout; otherwise the synced offline snapshot under `.agents/skills/pr-reel/templates/cards/` (or the generated `derive-palette.mjs` CSS) is used automatically.
+Pass `--brand-dir /path/to/pmndre/brand` (or `PINE_BRAND_DIR`) to pull live `tokens/pine.css`, `fonts/`, and `directions/<slug>/` from a local `pmndre/brand` checkout; otherwise the synced offline snapshot under `.agents/skills/pr-reel/templates/cards/` (including `templates/cards/directions/`) is used automatically.
+
+- **Per-release art direction locking**: `direction` is release-scoped in `check-variety.mjs` (`lockedByRelease.direction` — cooldown `0` across releases so you can keep a brand direction across consecutive releases if desired). Recording `"direction": "<slug>"` on the first PR reel of a release locks every subsequent PR reel targeting that same release to the same direction, and `compile-release.mjs --history reel-performance.json --tag <vX.Y.Z>` automatically inherits it when `--direction` is omitted.
+- **Art direction packs (`--direction <slug|path>` / `--da`, `--direction-mode full|soft` — full 3D + 2D pipeline)**: Each direction under `pmndre/brand/directions/<slug>/` (or synced snapshot `templates/cards/directions/<slug>/`) is a complete pack: `direction.json` (polarity, 3D `engine: { draft, final }` `eevee`/`cycles`, `samples`, `palette`, `harmony`, `transition`, `soundKit`), a shared Blender Cycles studio module (`studio.py`, importable by both 3D `device-reel` shots and title cards), a dynamic `render-card.py` card renderer (`full` mode, auto-falling back to `cards.css` when Blender is absent or `--direction-mode soft` is passed), and a `device-reel`-compatible `<slug>.md` look file.
+  - Apply a direction end-to-end from one slug or local path (e.g. straight out of `visual-ideation`):
+
+```bash
+# 1. Inspect available directions
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --list
+
+# 2. Apply engine (eevee/cycles) + look + desktop wallpaper to the 3D brief and wire REEL_LOOKS + PINE_DA_STUDIO_MODULE
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --apply-brief reel/<slug>/brief.json
+# Wallpaper strategy: --wallpaper-source auto|generate|system|library|solid (default from direction.json)
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --render-wallpaper reel/<slug>/assets/wallpaper.png --wallpaper-source auto --width 2560 --height 1600
+eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --env)"
+reel-brief-check reel/<slug>/brief.json
+
+# 3. Compile release video with the same direction (full = real Cycles cards; soft = fast CSS cards)
+node .agents/skills/pr-reel/scripts/compile-release.mjs --direction sculptural-basalt --direction-mode full --out compiled.mp4 ...
+```
+
+```mermaid
+block-beta
+  columns 3
+
+  block:ideation:3
+    columns 3
+    i1["1. Ideation (dotagents/visual-ideation)"]
+    i2["Diverge in real-world context"]
+    i3["Converge 2+1 + Pine Design pins"]
+  end
+
+  space down1<["lock direction"]>(down) space
+
+  block:brand:3
+    columns 4
+    b0["2. Brand Pack (pmndre/brand/directions/<slug>/)"]
+    b1["direction.json\npolarity, engine, samples, wallpaper"]
+    b2["studio.py + <slug>.md\nCycles shader, lighting, REEL_LOOKS"]
+    b3["render-card.py + cards.css\nDynamic 3D/2D cards + wallpaper"]
+  end
+
+  down2<["resolve-da.mjs"]>(down) space down3<["--direction / --direction-mode"]>(down)
+
+  block:scene3d:2
+    columns 2
+    s1["3a. 3D Shots (device-reel + Blender)"]
+    s2["brief.json engine/look + studio.py\n+ wallpaper (generate/system/library/solid)"]
+  end
+
+  block:cards2d:1
+    columns 1
+    c1["3b. Release Compile\ncompile-release.mjs\nCycles full or CSS soft + xfade"]
+  end
+
+  space down4<["ffmpeg + chapters + SFX"]>(down) space
+
+  block:publish:3
+    columns 3
+    p1["4. Delivery (social-post.mjs)"]
+    p2["X / LinkedIn / YouTube"]
+    p3["PR reel + Release compilation"]
+  end
+```
 
 For PR-reel UI/keyboard SFX, consume the same `pmndre/brand` repository (`sound/pine-sound.mjs` and `sound/wav/*.wav`, generated from `tokens/pine.json` `"sound"`):
 

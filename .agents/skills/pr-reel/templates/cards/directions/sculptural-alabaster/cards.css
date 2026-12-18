@@ -1,0 +1,103 @@
+/* Art Direction: sculptural-alabaster
+ * Monolithic matte alabaster plaster slab (pmnd.re light twin) with pure
+ * 90-degree relief and low horizontal grazing E->W penumbra.
+ */
+
+:root,
+[data-theme="light"],
+[data-theme="dark"] {
+  --bg: #f4f4f2;
+  --sunk: #ecece8;
+  --surface: #efefe9;
+  --raised: #e6e6e1;
+  --text: #171922;
+  --dim: #5d6272;
+  --faint: #848996;
+  --line: rgba(23, 25, 34, 0.12);
+  --brand: #262934;
+  --on-brand: #f4f4f2;
+}
+
+html,
+body {
+  background:
+    radial-gradient(120% 100% at 96% 48%, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0) 60%),
+    linear-gradient(270deg, #f8f8f6 0%, #f4f4f2 52%, #e9e9e5 100%);
+}
+
+body.card-outro {
+  background:
+    radial-gradient(110% 100% at 94% 50%, rgba(255, 255, 255, 0.6) 0%, rgba(255, 255, 255, 0) 58%),
+    linear-gradient(270deg, #f3f3f0 0%, #ecece8 55%, #e3e3de 100%);
+}
+
+.frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.032;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  mix-blend-mode: multiply;
+}
+
+.frame > * {
+  position: relative;
+  z-index: 1;
+}
+
+.guides {
+  display: none;
+}
+
+.rule {
+  background: var(--line);
+}
+.rule::before {
+  display: none;
+}
+
+.accent-rule {
+  height: 1px;
+  width: calc(var(--s) * 0.11);
+  background: rgba(23, 25, 34, 0.22);
+}
+
+/* Soft horizontal E->W grazing relief penumbra on alabaster plaster */
+.crop svg,
+.outro-logo {
+  filter:
+    drop-shadow(-14px 4px 10px rgba(23, 25, 34, 0.14))
+    drop-shadow(-34px 8px 24px rgba(23, 25, 34, 0.08));
+}
+
+.wide,
+.idx-mega,
+.h1 {
+  text-shadow:
+    -10px 3px 10px rgba(23, 25, 34, 0.11),
+    -24px 6px 20px rgba(23, 25, 34, 0.06);
+}
+
+.idx-mega {
+  color: rgba(23, 25, 34, 0.2);
+}
+
+.idx-bar i {
+  height: 1px;
+  background: rgba(23, 25, 34, 0.14);
+}
+.idx-bar i.on {
+  height: 2px;
+  background: var(--text);
+}
+
+.kicker {
+  color: var(--dim);
+  letter-spacing: 0.11em;
+}
+
+.copy-wrap {
+  border-left-color: var(--line);
+}
