@@ -25,7 +25,7 @@
 // it draws, its controls) and run the desktop suite: its markdown test fails without each of the three.
 import { createCodePlugin } from "@streamdown/code";
 import type { HighlightResult } from "@streamdown/code";
-import { ArrowRightIcon, ChevronRightIcon, FileCodeIcon, PlayIcon } from "lucide-react";
+import { ArrowRightIcon, ChevronRightIcon, FileCodeIcon, FilmIcon, PlayIcon, RotateCwIcon } from "lucide-react";
 import { Children, createContext, Fragment, isValidElement, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
@@ -56,7 +56,7 @@ import { type Heard, Sound } from "@/components/sound";
 import { cn } from "@/lib/utils";
 import { api, bytesOf, media } from "./api.ts";
 import { bridge } from "./bridge.ts";
-import { mediaKind, store } from "./model.ts";
+import { mediaKind, store, useSignal } from "./model.ts";
 import { SHELLS } from "./runnable.ts";
 import { canShareText, shareUrl } from "./share.ts";
 import { baseName, errText, localAddress, short, splitLinks } from "./text.ts";
@@ -295,12 +295,81 @@ export function ImageLightbox({ src, alt = "", ariaLabel, draggable }: { src: st
 	);
 }
 
+/**
+ * Inline video player with mobile-safe defaults (`playsInline`) and recovery: a transient
+ * disconnect or app-resume race leaves `<video>` stuck in `MEDIA_ERR_SRC_NOT_SUPPORTED`, so it
+ * shows a retry card instead of Android WebView's broken poster and reloads automatically when
+ * the daemon connection returns.
+ */
+export function Video({ src, className = MEDIA.video, preload = "metadata", onContextMenu }: { src: string; className?: string; preload?: "none" | "metadata" | "auto"; onContextMenu?: React.MouseEventHandler<HTMLElement> }) {
+	const [failed, setFailed] = useState(false);
+	const [attempt, setAttempt] = useState(0);
+	const [prevSrc, setPrevSrc] = useState(src);
+	const ref = useRef<HTMLVideoElement>(null);
+	if (src !== prevSrc) {
+		setPrevSrc(src);
+		setFailed(false);
+		setAttempt(0);
+	}
+
+	const retry = useCallback(() => {
+		setFailed(false);
+		setAttempt((n) => n + 1);
+	}, []);
+
+	useSignal("reconnected", () => {
+		if (failed || ref.current?.error) retry();
+	});
+
+	if (failed) {
+		const offline = !store.connected;
+		return (
+			<span
+				data-slot="video-error"
+				onContextMenu={onContextMenu}
+				className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+			>
+				<FilmIcon className="size-4 shrink-0" />
+				<span>{offline ? "Waiting to reconnect…" : "Could not play video"}</span>
+				{offline ? null : (
+					<Button
+						variant="outline"
+						size="xs"
+						onClick={(e) => {
+							e.stopPropagation();
+							retry();
+						}}
+					>
+						<RotateCwIcon data-icon="inline-start" />
+						Retry
+					</Button>
+				)}
+			</span>
+		);
+	}
+
+	return (
+		<video
+			ref={ref}
+			key={attempt}
+			className={className}
+			src={src}
+			controls
+			playsInline
+			preload={preload}
+			onLoadedMetadata={() => setFailed(false)}
+			onError={() => setFailed(true)}
+			onContextMenu={onContextMenu}
+		/>
+	);
+}
+
 function Player({ kind, src, alt, sound }: { kind: "image" | "video" | "audio"; src: string; alt: string; sound?: { id?: string; name: string; bytes: () => Promise<ArrayBuffer>; auto?: Heard } }) {
 	// A sound says its name in its own line.
 	if (kind === "audio") return <span className={cn("my-2.5", MEDIA.box.audio)}><Sound src={src} name={alt || sound?.name || "sound"} id={sound?.id} bytes={sound?.bytes} auto={sound?.auto} onContextMenu={onMediaContextMenu("audio", src)} /></span>;
 	return (
 		<span className={cn("my-2.5", MEDIA.box[kind])}>
-			{kind === "image" ? <ImageLightbox src={src} alt={alt} draggable={false} /> : <video className={MEDIA.video} src={src} controls preload="metadata" onContextMenu={onMediaContextMenu("video", src)} />}
+			{kind === "image" ? <ImageLightbox src={src} alt={alt} draggable={false} /> : <Video className={MEDIA.video} src={src} onContextMenu={onMediaContextMenu("video", src)} />}
 			{alt ? <span className={MEDIA.cap}>{alt}</span> : null}
 		</span>
 	);

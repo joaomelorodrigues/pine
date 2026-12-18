@@ -9,8 +9,18 @@ import java.io.ByteArrayInputStream
 import java.io.FilterInputStream
 import java.io.InputStream
 
+private const val PEER_PREFIX = "(?:/peers/proxy/[^/]+)?"
+private const val AGENT_PATH = "$PEER_PREFIX/agents/[^/]+"
+
 /** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
-val MEDIA: List<Regex> = listOf(Regex("^/media/tool/[^/]+$"), Regex("^/tasks/\\d+/images/\\d+$"), Regex("^/agents/[^/]+/image$"), Regex("^/agents/[^/]+/browser/frame$"), Regex("^/agents/[^/]+/design/asset$"), Regex("^/home/media$"))
+val MEDIA: List<Regex> = listOf(
+	Regex("^$PEER_PREFIX/media/tool/[^/]+$"),
+	Regex("^$PEER_PREFIX/tasks/\\d+/images/\\d+$"),
+	Regex("^$AGENT_PATH/image$"),
+	Regex("^$AGENT_PATH/browser/frame$"),
+	Regex("^$AGENT_PATH/design/asset$"),
+	Regex("^/home/media$"),
+)
 
 /** An answer for the page: its status, its headers by lower-case name, and its body, read as it arrives (close it when done). */
 class MediaAnswer(val status: Int, val headers: Map<String, String>, val body: InputStream)

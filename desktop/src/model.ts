@@ -1674,7 +1674,10 @@ export class Store extends Model {
 				hideNotice();
 			}
 			// A pine that was started again may read other files than before.
-			if (back) void this.checkSkills();
+			if (back) {
+				void this.checkSkills();
+				this.ask_("reconnected");
+			}
 			this.touch();
 		});
 		bridge.onMenu((command: string) => void this.command(command));
@@ -1692,6 +1695,7 @@ export class Store extends Model {
 			this.focused = f;
 			if (f && this.active) this.seen(this.active);
 			if (f) void this.refreshAgents();
+			if (f && this.connected) this.ask_("reconnected");
 			// Said at once: the view draws seldom while the window is behind, and often again when it comes to the front.
 			this.touch();
 		});

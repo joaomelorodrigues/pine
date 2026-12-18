@@ -60,7 +60,7 @@ import { Composer, dropFiles, isFileDrag } from "./Composer.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { fileIconOf } from "@/components/file-icon";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
-import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, type Where } from "./markdown.tsx";
+import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, Video, type Where } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
 import { type Bookmark, type DesignTouch, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
@@ -1271,7 +1271,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 				<Picture url={item.url} name={item.name} />
 			) : (
 				<div className={MEDIA.box[item.kind]}>
-					{item.kind === "video" ? <video className={MEDIA.video} src={item.url} controls preload="metadata" onContextMenu={onMediaContextMenu("video", item.url)} /> : <Sound src={item.url} name={item.name} onContextMenu={onMediaContextMenu("audio", item.url)} />}
+					{item.kind === "video" ? <Video className={MEDIA.video} src={item.url} onContextMenu={onMediaContextMenu("video", item.url)} /> : <Sound src={item.url} name={item.name} onContextMenu={onMediaContextMenu("audio", item.url)} />}
 					{item.kind === "audio" ? null : <div className={MEDIA.cap}>{item.name}</div>}
 				</div>
 			);
