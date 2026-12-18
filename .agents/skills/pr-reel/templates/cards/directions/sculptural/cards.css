@@ -1,0 +1,61 @@
+/* Art Direction: sculptural (supports dark/basalt and light/alabaster looks)
+ * Monolithic mineral slab with pure 90-degree relief, same-material ink/slab
+ * relationship, and quiet horizontal E->W grazing light falloff (zero neon).
+ * Used as CSS fallback when --direction-mode soft is requested or Blender is unavailable.
+ */
+
+:root,
+[data-theme="dark"] {
+  --bg: #14161b;
+  --sunk: #0f1116;
+  --surface: #181b21;
+  --raised: #1e222a;
+  --text: #e4e7ec;
+  --dim: #8c929f;
+  --faint: #5c616d;
+  --line: rgba(228, 231, 236, 0.12);
+  --brand: #cfd4dd;
+  --on-brand: #14161b;
+}
+
+[data-theme="light"] {
+  --bg: #f4f4f2;
+  --sunk: #ecece9;
+  --surface: #efefe9;
+  --raised: #e6e6e1;
+  --text: #171922;
+  --dim: #666c7c;
+  --faint: #9297a3;
+  --line: rgba(23, 25, 34, 0.12);
+  --brand: #232633;
+  --on-brand: #f4f4f2;
+}
+
+[data-theme="dark"] body,
+html[data-theme="dark"] {
+  background:
+    radial-gradient(120% 100% at 96% 48%, rgba(255, 255, 255, 0.045) 0%, rgba(255, 255, 255, 0) 62%),
+    linear-gradient(270deg, #1a1d24 0%, #14161b 52%, #0e1015 100%);
+}
+
+[data-theme="light"] body,
+html[data-theme="light"] {
+  background:
+    radial-gradient(120% 100% at 96% 48%, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0) 62%),
+    linear-gradient(270deg, #f8f8f6 0%, #f4f4f2 52%, #e9e9e5 100%);
+}
+
+.guides,
+.rule {
+  display: none !important;
+}
+
+.wordmark,
+.brand-mark {
+  filter: drop-shadow(-14px 4px 10px rgba(0, 0, 0, 0.34));
+}
+
+[data-theme="light"] .wordmark,
+[data-theme="light"] .brand-mark {
+  filter: drop-shadow(-14px 4px 10px rgba(23, 25, 34, 0.16));
+}

@@ -13,9 +13,11 @@ import {
 	formatFfmetadataChapters,
 	formatTimestamp,
 	listArtDirections,
+	listLooks,
 	parseFormat,
 	probeVideo,
 	resolveArtDirection,
+	resolveLook,
 	resolveTargetDimensions,
 	resolveTransition,
 } from "./compile-release.mjs";
@@ -368,50 +370,86 @@ test("compileReleaseVideo preserves stereo audio tracks when any clip carries au
 	}
 });
 
-test("resolveArtDirection and listArtDirections resolve builtin snapshots, live brand-dir, and local paths", () => {
+test("resolveArtDirection and listArtDirections resolve N:M directions/looks from builtin snapshots, live brand-dir, and local paths", () => {
 	assert.equal(resolveArtDirection(null), null);
 	assert.equal(resolveArtDirection(""), null);
 
 	const builtins = listArtDirections({ brandDir: null });
 	const slugs = builtins.map((d) => d.slug);
-	assert.ok(slugs.includes("swiss-flat"));
-	assert.ok(slugs.includes("sculptural-basalt"));
-	assert.ok(slugs.includes("sculptural-alabaster"));
+	assert.deepEqual(slugs, ["sculptural", "swiss-flat"]);
 
-	const basalt = resolveArtDirection("sculptural-basalt", { brandDir: null });
-	assert.equal(basalt.slug, "sculptural-basalt");
+	const looks = listLooks({ brandDir: null });
+	assert.deepEqual(
+		looks.map((l) => l.slug),
+		["alabaster", "basalt", "paper", "slate"],
+	);
+	assert.equal(resolveLook("basalt", { brandDir: null }).palette.bg, "#14161b");
+
+	// Default look of `sculptural` is `basalt`; compatible looks are `basalt` and `alabaster`
+	const basalt = resolveArtDirection("sculptural", { brandDir: null });
+	assert.equal(basalt.slug, "sculptural");
 	assert.equal(basalt.source, "builtin");
 	assert.equal(basalt.polarity, "dark");
 	assert.equal(basalt.defaultTransition, "dip");
-	assert.equal(basalt.look, "sculptural-basalt");
-	assert.ok(basalt.lookFile && fs.existsSync(basalt.lookFile));
+	assert.equal(basalt.look, "basalt");
+	assert.deepEqual(basalt.looks, ["basalt", "alabaster"]);
+	assert.ok(basalt.lookFile && basalt.lookFile.endsWith("basalt.md") && fs.existsSync(basalt.lookFile));
+	assert.ok(basalt.lookJsonPath && basalt.lookJsonPath.endsWith("look.json") && fs.existsSync(basalt.lookJsonPath));
 	assert.deepEqual(basalt.engine, { draft: "eevee", final: "cycles" });
 	assert.deepEqual(basalt.samples, { draft: 16, test: 32, final: 64 });
 	assert.equal(basalt.palette, "pmndre");
 	assert.equal(basalt.harmony, "aligned");
 
+	// Explicit --look override, shorthand `direction/look`, shared look across multiple DAs, and legacy alias
+	const alabaster = resolveArtDirection("sculptural", { brandDir: null, look: "alabaster" });
+	assert.equal(alabaster.slug, "sculptural");
+	assert.equal(alabaster.look, "alabaster");
+	assert.equal(alabaster.polarity, "light");
+	assert.equal(alabaster.wallpaper.color, "#f4f4f2");
+
+	const shorthand = resolveArtDirection("sculptural/alabaster", { brandDir: null });
+	assert.equal(shorthand.slug, "sculptural");
+	assert.equal(shorthand.look, "alabaster");
+
+	const legacyAlias = resolveArtDirection("sculptural-basalt", { brandDir: null });
+	assert.equal(legacyAlias.slug, "sculptural");
+	assert.equal(legacyAlias.look, "basalt");
+
+	// Shared look `basalt` also works with `swiss-flat` (N:M)
+	const swissBasalt = resolveArtDirection("swiss-flat", { brandDir: null, look: "basalt" });
+	assert.equal(swissBasalt.slug, "swiss-flat");
+	assert.equal(swissBasalt.look, "basalt");
+	assert.equal(swissBasalt.polarity, "dark");
+
+	// Incompatible look rejected cleanly
+	assert.throws(
+		() => resolveArtDirection("sculptural", { brandDir: null, look: "slate" }),
+		/not compatible with art direction "sculptural"/,
+	);
 	assert.throws(() => resolveArtDirection("nonexistent-da", { brandDir: null }), /Unknown art direction/);
 
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-da-resolve-"));
 	try {
 		// Live --brand-dir takes precedence over builtin snapshot
 		const liveBrand = path.join(tmpDir, "brand");
-		const liveBasalt = path.join(liveBrand, "directions", "sculptural-basalt");
-		fs.mkdirSync(liveBasalt, { recursive: true });
-		fs.writeFileSync(path.join(liveBasalt, "cards.css"), "html { background: #101216; }\n");
+		const liveSculptural = path.join(liveBrand, "directions", "sculptural");
+		fs.mkdirSync(liveSculptural, { recursive: true });
+		fs.writeFileSync(path.join(liveSculptural, "cards.css"), "html { background: #101216; }\n");
 		fs.writeFileSync(
-			path.join(liveBasalt, "direction.json"),
+			path.join(liveSculptural, "direction.json"),
 			JSON.stringify({
 				schemaVersion: 1,
-				slug: "sculptural-basalt",
-				name: "Live Basalt",
-				polarity: "dark",
+				slug: "sculptural",
+				name: "Live Sculptural",
+				polarity: "dual",
+				looks: ["basalt", "alabaster"],
+				defaultLook: "basalt",
 				cards: { stylesheet: "cards.css", defaultTheme: "dark", defaultTransition: "wipe" },
 			}),
 		);
-		const fromBrand = resolveArtDirection("sculptural-basalt", { brandDir: liveBrand });
+		const fromBrand = resolveArtDirection("sculptural", { brandDir: liveBrand });
 		assert.equal(fromBrand.source, "brand-dir");
-		assert.equal(fromBrand.name, "Live Basalt");
+		assert.equal(fromBrand.name, "Live Sculptural");
 		assert.equal(fromBrand.defaultTransition, "wipe");
 
 		// Local ad-hoc directory & single .css file
@@ -432,13 +470,13 @@ test("resolveArtDirection and listArtDirections resolve builtin snapshots, live 
 	}
 });
 
-test("compileReleaseVideo applies --da art directions (polarity, default transition, and card CSS)", async () => {
+test("compileReleaseVideo applies --direction + --look (polarity, default transition, and card CSS)", async () => {
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-compile-da-"));
 	try {
 		const clip = path.join(tmpDir, "clip.mp4");
 		makeSyntheticClip(clip, { width: 640, height: 360, durationSec: 1.4, color: "0x232633" });
 
-		// 1. Canonical sculptural-basalt in full mode: uses Blender Cycles renderer (when available), fixes theme -> dark, transition -> dip
+		// 1. Canonical sculptural + basalt in full mode: uses Blender Cycles renderer (when available), fixes theme -> dark, transition -> dip
 		const outBasalt = path.join(tmpDir, "basalt.mp4");
 		const cardsBasalt = path.join(tmpDir, "cards-basalt");
 		const rBasalt = await compileReleaseVideo({
@@ -446,7 +484,8 @@ test("compileReleaseVideo applies --da art directions (polarity, default transit
 			outputPath: outBasalt,
 			tag: "v0.98.0",
 			theme: "auto",
-			da: "sculptural-basalt",
+			da: "sculptural",
+			look: "basalt",
 			daMode: "full",
 			daSamples: 8,
 			format: "640x360",
@@ -458,14 +497,14 @@ test("compileReleaseVideo applies --da art directions (polarity, default transit
 		});
 		assert.equal(rBasalt.theme, "dark");
 		assert.equal(rBasalt.transition, "dip");
-		assert.equal(rBasalt.da.slug, "sculptural-basalt");
+		assert.equal(rBasalt.da.slug, "sculptural");
 		assert.equal(rBasalt.da.mode, "full");
 		assert.ok(["blender", "css-fallback"].includes(rBasalt.da.cardRenderer));
-		assert.equal(rBasalt.da.look, "sculptural-basalt");
+		assert.equal(rBasalt.da.look, "basalt");
 		assert.deepEqual(rBasalt.da.engine, { draft: "eevee", final: "cycles" });
 		assert.equal(rBasalt.palette.name, "pmndre");
 		assert.ok(fs.existsSync(path.join(cardsBasalt, "00-intro.png")));
-		assert.ok(fs.existsSync(path.join(cardsBasalt, "da-sculptural-basalt.css")));
+		assert.ok(fs.existsSync(path.join(cardsBasalt, "da-sculptural.css")));
 
 		// 1b. Soft mode skips Blender (fast CSS cards) and lets auto palette/polarity resolve naturally
 		const outSoft = path.join(tmpDir, "basalt-soft.mp4");
@@ -474,7 +513,7 @@ test("compileReleaseVideo applies --da art directions (polarity, default transit
 			outputPath: outSoft,
 			tag: "v0.98.0",
 			theme: "auto",
-			da: "sculptural-basalt",
+			da: "sculptural/basalt",
 			daMode: "soft",
 			palette: "warm-ochre",
 			transition: "cut",
@@ -514,7 +553,7 @@ test("compileReleaseVideo applies --da art directions (polarity, default transit
 	}
 });
 
-test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS for device-reel", () => {
+test("resolve-da applies 3D engine + N:M look onto brief.json and wires REEL_LOOKS for device-reel", () => {
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-resolve-da-"));
 	try {
 		const briefPath = path.join(tmpDir, "brief.json");
@@ -542,18 +581,22 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 			),
 		);
 
-		const { brief, bundle } = applyDaToBrief(briefPath, "sculptural-basalt", { brandDir: null });
+		const { brief, bundle } = applyDaToBrief(briefPath, "sculptural", { look: "basalt", brandDir: null });
 		assert.deepEqual(brief.engine, { draft: "eevee", final: "cycles" });
-		assert.equal(brief.look, "sculptural-basalt");
+		assert.equal(brief.look, "basalt");
 		assert.match(brief.devices[0].wallpaper, /basalt mineral/i);
 		assert.equal(brief.devices[1].wallpaper, "the app, full screen");
 		assert.equal(bundle.samples.final, 64);
 		assert.equal(bundle.wallpaper.color, "#14161b");
-		assert.ok(bundle.lookFile.endsWith("sculptural-basalt.md"));
+		assert.ok(bundle.lookFile.endsWith("basalt.md"));
+		assert.ok(bundle.lookJsonPath.endsWith("look.json"));
 		assert.ok(fs.existsSync(bundle.lookFile));
 
 		const envText = formatDaEnv(bundle);
-		assert.match(envText, /export PINE_DA='sculptural-basalt'/);
+		assert.match(envText, /export PINE_DA='sculptural'/);
+		assert.match(envText, /export PINE_DA_LOOK='basalt'/);
+		assert.match(envText, /export PINE_DA_LOOK_JSON='/);
+		assert.match(envText, /export PINE_DA_LOOKS='basalt,alabaster'/);
 		assert.match(envText, /export REEL_LOOKS='/);
 		assert.match(envText, /export PINE_DA_ENGINE_FINAL='cycles'/);
 		assert.match(envText, /export PINE_DA_SAMPLES_FINAL='64'/);
@@ -561,12 +604,13 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 		assert.match(envText, /export PINE_DA_WALLPAPER_SOURCE='generate'/);
 		assert.match(envText, /export PINE_DA_WALLPAPER_COLOR='#14161b'/);
 
-		// Verify persisted brief.json matches and that swiss-flat switches final engine to eevee
+		// Verify persisted brief.json matches and that swiss-flat switches final engine to eevee with default look `slate`
 		const persisted = JSON.parse(fs.readFileSync(briefPath, "utf8"));
 		assert.deepEqual(persisted.engine, { draft: "eevee", final: "cycles" });
 		const swissBundle = resolveDaBundle("swiss-flat", { brandDir: null });
 		assert.deepEqual(swissBundle.engine, { draft: "eevee", final: "eevee" });
-		assert.equal(swissBundle.look, "swiss-flat");
+		assert.equal(swissBundle.look, "slate");
+		assert.deepEqual(swissBundle.looks, ["slate", "paper", "basalt", "alabaster"]);
 
 		// Verify configurable wallpaper sources: library picker (closest color/polarity match) & solid
 		const wpLib = path.join(tmpDir, "wp-library");
@@ -580,7 +624,8 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 		}
 
 		const basaltWp = path.join(tmpDir, "out-basalt-wp.png");
-		const rLibDark = renderDaWallpaper(basaltWp, "sculptural-basalt", {
+		const rLibDark = renderDaWallpaper(basaltWp, "sculptural", {
+			look: "basalt",
 			width: 160,
 			height: 100,
 			source: "library",
@@ -592,7 +637,7 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 		assert.ok(fs.existsSync(basaltWp));
 
 		const alabasterWp = path.join(tmpDir, "out-alabaster-wp.png");
-		const rLibLight = renderDaWallpaper(alabasterWp, "sculptural-alabaster", {
+		const rLibLight = renderDaWallpaper(alabasterWp, "sculptural/alabaster", {
 			width: 160,
 			height: 100,
 			source: "library",
@@ -618,7 +663,7 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 			/Invalid wallpaper source/,
 		);
 
-		// Verify release-wide direction lock in check-variety.mjs + auto-inheritance in compileReleaseVideo
+		// Verify release-wide direction lock in check-variety.mjs
 		const histPath = path.join(tmpDir, "reel-performance.json");
 		fs.writeFileSync(
 			histPath,
@@ -628,9 +673,9 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 						{
 							pr: 601,
 							release: "v0.98.0",
-							direction: "sculptural-basalt",
+							direction: "sculptural",
 							palette: "cool-concrete",
-							look: "sculptural-basalt",
+							look: "basalt",
 							surface: "monolithic-basalt",
 							lighting: "grazing-ew",
 							backdrop: "basalt-monolith",
@@ -650,7 +695,7 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 				encoding: "utf8",
 			}),
 		);
-		assert.equal(showOut.lockedByRelease.direction, "sculptural-basalt");
+		assert.equal(showOut.lockedByRelease.direction, "sculptural");
 		let rejected = false;
 		try {
 			execFileSync("node", [
@@ -661,9 +706,9 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 				"v0.98.0",
 				"--candidate",
 				JSON.stringify({
-					direction: "sculptural-alabaster",
+					direction: "swiss-flat",
 					palette: "cool-concrete",
-					look: "sculptural-basalt",
+					look: "basalt",
 					surface: "monolithic-basalt",
 					lighting: "grazing-ew",
 					backdrop: "basalt-monolith",

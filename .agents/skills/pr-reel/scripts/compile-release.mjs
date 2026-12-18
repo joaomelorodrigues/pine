@@ -80,7 +80,132 @@ const MIME_TYPES = {
 };
 
 const BUILTIN_DIRECTIONS_DIR = path.join(CARDS_DIR, "directions");
+const BUILTIN_LOOKS_DIR = path.join(CARDS_DIR, "looks");
 export const VALID_DA_MODES = ["full", "soft"];
+
+const LEGACY_DIRECTION_ALIASES = {
+	"sculptural-basalt": { da: "sculptural", look: "basalt" },
+	"sculptural-alabaster": { da: "sculptural", look: "alabaster" },
+};
+
+/**
+ * Splits a combined `--direction` spec (`sculptural/alabaster`, `sculptural:alabaster`,
+ * or legacy alias `sculptural-basalt`) into `{ da, look }`.
+ */
+export function parseDirectionAndLookSpec(daSpec, lookOverride = null) {
+	const rawLook = lookOverride && String(lookOverride).trim() ? String(lookOverride).trim() : null;
+	if (!daSpec || !String(daSpec).trim()) {
+		return { da: null, look: rawLook };
+	}
+	const raw = String(daSpec).trim();
+	const expanded = expandHome(raw);
+	const isLocalPath =
+		raw.startsWith(".") ||
+		raw.startsWith("/") ||
+		raw.startsWith("~/") ||
+		raw.endsWith(".css") ||
+		fs.existsSync(expanded);
+	if (isLocalPath) {
+		return { da: raw, look: rawLook };
+	}
+	if (raw in LEGACY_DIRECTION_ALIASES) {
+		const mapped = LEGACY_DIRECTION_ALIASES[raw];
+		return { da: mapped.da, look: rawLook || mapped.look };
+	}
+	const sepMatch = /^([a-z0-9-]+)[/:]([a-z0-9-]+)$/i.exec(raw);
+	if (sepMatch) {
+		return { da: sepMatch[1], look: rawLook || sepMatch[2] };
+	}
+	return { da: raw, look: rawLook };
+}
+
+function readLookFromDir(dirPath, source, fallbackSlug = null) {
+	const resolvedDir = path.resolve(dirPath);
+	const manifestPath = path.join(resolvedDir, "look.json");
+	if (!fs.existsSync(manifestPath)) {
+		throw new Error(`Look "${fallbackSlug || path.basename(resolvedDir)}" is missing look.json in ${resolvedDir}`);
+	}
+	const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+	const slug = manifest.slug || fallbackSlug || path.basename(resolvedDir);
+	const lookFileName = manifest.lookFile || (fs.existsSync(path.join(resolvedDir, `${slug}.md`)) ? `${slug}.md` : null);
+	const lookFile =
+		lookFileName && !lookFileName.includes("..") && !path.isAbsolute(lookFileName) && fs.existsSync(path.join(resolvedDir, lookFileName))
+			? path.join(resolvedDir, lookFileName)
+			: null;
+	return {
+		slug,
+		name: manifest.name || slug,
+		summary: manifest.summary || "",
+		source,
+		dir: resolvedDir,
+		manifestPath,
+		polarity: manifest.polarity || "dark",
+		lookFile,
+		palette: manifest.palette || null,
+		material: manifest.material || null,
+		light: manifest.light || null,
+		wallpaper: manifest.wallpaper || null,
+		manifest,
+	};
+}
+
+/**
+ * Lists all discoverable shared looks from `--brand-dir` (live `pmndre/brand/looks/`)
+ * merged with the synced offline snapshot under `templates/cards/looks/`.
+ */
+export function listLooks({ brandDir = process.env.PINE_BRAND_DIR || null } = {}) {
+	const bySlug = new Map();
+	const scanDir = (rootDir, source) => {
+		if (!rootDir || !fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) return;
+		for (const entry of fs.readdirSync(rootDir).sort()) {
+			if (entry.startsWith(".")) continue;
+			const full = path.join(rootDir, entry);
+			if (!fs.statSync(full).isDirectory()) continue;
+			if (!fs.existsSync(path.join(full, "look.json"))) continue;
+			bySlug.set(entry, readLookFromDir(full, source, entry));
+		}
+	};
+
+	scanDir(BUILTIN_LOOKS_DIR, "builtin");
+	if (brandDir) {
+		scanDir(path.join(path.resolve(expandHome(brandDir)), "looks"), "brand-dir");
+	}
+	return [...bySlug.values()].sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+/**
+ * Resolves a shared look (`looks/<slug>/`) from `--brand-dir` or offline snapshot.
+ * Returns `null` when `lookSpec` is omitted or not in the shared look registry (e.g. ad-hoc look slugs).
+ */
+export function resolveLook(lookSpec, { brandDir = process.env.PINE_BRAND_DIR || null, strict = false } = {}) {
+	if (!lookSpec || !String(lookSpec).trim()) return null;
+	const raw = String(lookSpec).trim();
+	const expanded = expandHome(raw);
+	if (raw.startsWith(".") || raw.startsWith("/") || raw.startsWith("~/")) {
+		const target = path.resolve(expanded);
+		if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
+			return readLookFromDir(target, "local-dir");
+		}
+		if (strict) throw new Error(`Look path not found: ${raw}`);
+		return null;
+	}
+	if (brandDir) {
+		const brandCandidate = path.join(path.resolve(expandHome(brandDir)), "looks", raw);
+		if (fs.existsSync(brandCandidate) && fs.statSync(brandCandidate).isDirectory() && fs.existsSync(path.join(brandCandidate, "look.json"))) {
+			return readLookFromDir(brandCandidate, "brand-dir", raw);
+		}
+	}
+	const builtinCandidate = path.join(BUILTIN_LOOKS_DIR, raw);
+	if (fs.existsSync(builtinCandidate) && fs.statSync(builtinCandidate).isDirectory() && fs.existsSync(path.join(builtinCandidate, "look.json"))) {
+		return readLookFromDir(builtinCandidate, "builtin", raw);
+	}
+	if (strict) {
+		const available = listLooks({ brandDir }).map((l) => l.slug);
+		const hint = available.length > 0 ? ` Available: ${available.join(", ")}.` : "";
+		throw new Error(`Unknown look "${raw}".${hint}`);
+	}
+	return null;
+}
 
 const BLENDER_CANDIDATES = [
 	process.env.BLENDER_PATH,
@@ -110,7 +235,7 @@ function expandHome(p) {
 	return p;
 }
 
-function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
+function readDirectionFromDir(dirPath, source, fallbackSlug = null, { brandDir = null, lookOverride = null } = {}) {
 	const resolvedDir = path.resolve(dirPath);
 	const manifestPath = path.join(resolvedDir, "direction.json");
 	let manifest = null;
@@ -139,39 +264,69 @@ function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
 		rendererPath = candidate;
 	}
 	const reel = manifest?.reel || {};
-	const look = reel.look || reel.preferredLook || null;
-	const lookFileName = reel.lookFile || (look && fs.existsSync(path.join(resolvedDir, `${look}.md`)) ? `${look}.md` : null);
-	let lookFile = null;
-	if (lookFileName) {
-		if (lookFileName.includes("..") || path.isAbsolute(lookFileName)) {
-			throw new Error(`Art direction "${slug}" has an invalid reel.lookFile path: ${lookFileName}`);
-		}
-		const candidate = path.join(resolvedDir, lookFileName);
-		if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
-			throw new Error(`Art direction "${slug}" is missing look file "${lookFileName}" in ${resolvedDir}`);
-		}
-		lookFile = candidate;
+	const compatibleLooks = Array.isArray(manifest?.looks) ? [...manifest.looks] : null;
+	const defaultLook = manifest?.defaultLook || reel.look || reel.preferredLook || (compatibleLooks ? compatibleLooks[0] : null);
+	const selectedLookSlug = lookOverride || defaultLook || null;
+	if (lookOverride && compatibleLooks && !compatibleLooks.includes(lookOverride)) {
+		throw new Error(
+			`Look "${lookOverride}" is not compatible with art direction "${slug}". Supported looks: ${compatibleLooks.join(", ")}.`,
+		);
 	}
+
+	// Resolve shared N:M look (`looks/<slug>/`) first, falling back to co-located `<look>.md` for legacy local dirs.
+	const resolvedLook = selectedLookSlug ? resolveLook(selectedLookSlug, { brandDir }) : null;
+	let lookFile = resolvedLook?.lookFile || null;
+	let lookDir = resolvedLook?.dir || null;
+	let lookJsonPath = resolvedLook?.manifestPath || null;
+	if (!lookFile) {
+		const lookFileName =
+			reel.lookFile ||
+			(selectedLookSlug && fs.existsSync(path.join(resolvedDir, `${selectedLookSlug}.md`)) ? `${selectedLookSlug}.md` : null);
+		if (lookFileName) {
+			if (lookFileName.includes("..") || path.isAbsolute(lookFileName)) {
+				throw new Error(`Art direction "${slug}" has an invalid reel.lookFile path: ${lookFileName}`);
+			}
+			const candidate = path.join(resolvedDir, lookFileName);
+			if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+				throw new Error(`Art direction "${slug}" is missing look file "${lookFileName}" in ${resolvedDir}`);
+			}
+			lookFile = candidate;
+			lookDir = resolvedDir;
+		}
+	}
+
 	const studioModuleName = reel.studioModule || null;
 	const studioModule =
 		studioModuleName && !studioModuleName.includes("..") && fs.existsSync(path.join(resolvedDir, studioModuleName))
 			? path.join(resolvedDir, studioModuleName)
 			: null;
+
+	const effectivePolarity =
+		resolvedLook?.polarity || (manifest?.polarity === "dark" || manifest?.polarity === "light" ? manifest.polarity : "dual");
+	const lookBg = resolvedLook?.palette?.bg || null;
+	const bgDark =
+		(resolvedLook?.polarity === "dark" ? lookBg : null) || manifest?.cards?.bgDark || null;
+	const bgLight =
+		(resolvedLook?.polarity === "light" ? lookBg : null) || manifest?.cards?.bgLight || null;
+
 	let wallpaper = null;
-	if (reel.wallpaper && typeof reel.wallpaper === "object") {
-		const wpRendererName = reel.wallpaper.renderer || null;
+	if (reel.wallpaper || resolvedLook?.wallpaper) {
+		const daWp = reel.wallpaper && typeof reel.wallpaper === "object" ? reel.wallpaper : {};
+		const lkWp = resolvedLook?.wallpaper && typeof resolvedLook.wallpaper === "object" ? resolvedLook.wallpaper : {};
+		const wpRendererName = daWp.renderer || null;
 		const wpRendererPath =
 			wpRendererName && !wpRendererName.includes("..") && !path.isAbsolute(wpRendererName) && fs.existsSync(path.join(resolvedDir, wpRendererName))
 				? path.join(resolvedDir, wpRendererName)
 				: null;
 		wallpaper = {
-			description: reel.wallpaper.description || null,
-			source: reel.wallpaper.source || "auto",
-			color: reel.wallpaper.color || null,
+			description: lkWp.description || daWp.description || null,
+			source: daWp.source || "auto",
+			color: lkWp.color || daWp.color || lookBg || null,
 			renderer: wpRendererName,
 			rendererPath: wpRendererPath,
 		};
 	}
+
 	return {
 		slug,
 		name: manifest?.name || slug,
@@ -183,16 +338,22 @@ function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
 		renderer: rendererName,
 		rendererPath,
 		manifestPath: manifest ? manifestPath : null,
-		polarity: manifest?.polarity || "dual",
-		defaultTheme: manifest?.cards?.defaultTheme || null,
+		polarity: effectivePolarity,
+		directionPolarity: manifest?.polarity || "dual",
+		looks: compatibleLooks || (selectedLookSlug ? [selectedLookSlug] : []),
+		defaultLook,
+		defaultTheme: resolvedLook?.polarity || manifest?.cards?.defaultTheme || null,
 		defaultTransition: reel.transition || manifest?.cards?.defaultTransition || null,
-		bgDark: manifest?.cards?.bgDark || null,
-		bgLight: manifest?.cards?.bgLight || null,
-		look,
+		bgDark,
+		bgLight,
+		look: selectedLookSlug,
+		lookDir,
 		lookFile,
+		lookJsonPath,
+		lookManifest: resolvedLook?.manifest || null,
 		studioModule,
 		wallpaper,
-		preferredLook: look,
+		preferredLook: selectedLookSlug,
 		engine: reel.engine || null,
 		samples: reel.samples || null,
 		palette: reel.palette ?? reel.preferredPalette ?? null,
@@ -219,7 +380,7 @@ export function listArtDirections({ brandDir = process.env.PINE_BRAND_DIR || nul
 			if (!fs.existsSync(path.join(full, "direction.json")) && !fs.existsSync(path.join(full, "cards.css"))) {
 				continue;
 			}
-			bySlug.set(entry, readDirectionFromDir(full, source, entry));
+			bySlug.set(entry, readDirectionFromDir(full, source, entry, { brandDir }));
 		}
 	};
 
@@ -231,15 +392,17 @@ export function listArtDirections({ brandDir = process.env.PINE_BRAND_DIR || nul
 }
 
 /**
- * Resolves an art direction (`--da <slug|path>`) from:
+ * Resolves an art direction (`--direction <slug|slug/look|path>`) plus optional `--look <slug>` from:
  *   1. An explicit local directory (containing `cards.css` and optional `direction.json`) or single `.css` file
  *   2. A named slug in `<brandDir>/directions/<slug>` (live `pmndre/brand`)
  *   3. A named slug in the synced offline snapshot (`templates/cards/directions/<slug>`)
  * Returns `null` when `daSpec` is omitted.
  */
-export function resolveArtDirection(daSpec, { brandDir = process.env.PINE_BRAND_DIR || null } = {}) {
+export function resolveArtDirection(daSpec, { brandDir = process.env.PINE_BRAND_DIR || null, look = null } = {}) {
 	if (!daSpec || !String(daSpec).trim()) return null;
-	const raw = String(daSpec).trim();
+	const parsed = parseDirectionAndLookSpec(daSpec, look);
+	const raw = parsed.da;
+	const lookOverride = parsed.look;
 	const expanded = expandHome(raw);
 	const looksLikePath =
 		raw.startsWith(".") ||
@@ -259,6 +422,7 @@ export function resolveArtDirection(daSpec, { brandDir = process.env.PINE_BRAND_
 				throw new Error(`Art direction file must be a .css stylesheet or a directory: ${raw}`);
 			}
 			const slug = path.basename(target, path.extname(target));
+			const resolvedLook = lookOverride ? resolveLook(lookOverride, { brandDir }) : null;
 			return {
 				slug,
 				name: slug,
@@ -270,16 +434,22 @@ export function resolveArtDirection(daSpec, { brandDir = process.env.PINE_BRAND_
 				renderer: null,
 				rendererPath: null,
 				manifestPath: null,
-				polarity: "dual",
-				defaultTheme: null,
+				polarity: resolvedLook?.polarity || "dual",
+				directionPolarity: "dual",
+				looks: resolvedLook ? [resolvedLook.slug] : [],
+				defaultLook: resolvedLook?.slug || null,
+				defaultTheme: resolvedLook?.polarity || null,
 				defaultTransition: null,
-				bgDark: null,
-				bgLight: null,
-				look: null,
-				lookFile: null,
+				bgDark: resolvedLook?.polarity === "dark" ? resolvedLook.palette?.bg || null : null,
+				bgLight: resolvedLook?.polarity === "light" ? resolvedLook.palette?.bg || null : null,
+				look: lookOverride || null,
+				lookDir: resolvedLook?.dir || null,
+				lookFile: resolvedLook?.lookFile || null,
+				lookJsonPath: resolvedLook?.manifestPath || null,
+				lookManifest: resolvedLook?.manifest || null,
 				studioModule: null,
-				wallpaper: null,
-				preferredLook: null,
+				wallpaper: resolvedLook?.wallpaper ? { ...resolvedLook.wallpaper, source: "auto", renderer: null, rendererPath: null } : null,
+				preferredLook: lookOverride || null,
 				engine: null,
 				samples: null,
 				palette: null,
@@ -290,19 +460,19 @@ export function resolveArtDirection(daSpec, { brandDir = process.env.PINE_BRAND_
 				manifest: null,
 			};
 		}
-		return readDirectionFromDir(target, "local-dir");
+		return readDirectionFromDir(target, "local-dir", null, { brandDir, lookOverride });
 	}
 
 	if (brandDir) {
 		const brandCandidate = path.join(path.resolve(expandHome(brandDir)), "directions", raw);
 		if (fs.existsSync(brandCandidate) && fs.statSync(brandCandidate).isDirectory()) {
-			return readDirectionFromDir(brandCandidate, "brand-dir", raw);
+			return readDirectionFromDir(brandCandidate, "brand-dir", raw, { brandDir, lookOverride });
 		}
 	}
 
 	const builtinCandidate = path.join(BUILTIN_DIRECTIONS_DIR, raw);
 	if (fs.existsSync(builtinCandidate) && fs.statSync(builtinCandidate).isDirectory()) {
-		return readDirectionFromDir(builtinCandidate, "builtin", raw);
+		return readDirectionFromDir(builtinCandidate, "builtin", raw, { brandDir, lookOverride });
 	}
 
 	const available = listArtDirections({ brandDir }).map((d) => d.slug);
@@ -709,6 +879,8 @@ export async function renderCards(
 						height,
 						brandDir: brandDir || null,
 						polarity: polarity || null,
+						look: direction.look || null,
+						lookJson: direction.lookJsonPath || null,
 						...(samples != null ? { samples: Number(samples) } : {}),
 						jobs,
 					}),
@@ -827,8 +999,10 @@ function defaultDateLabel() {
 	return `${months[d.getMonth()]} ${d.getFullYear()}`;
 }
 
-function inferDirectionFromHistory(historyPaths, releaseTag) {
-	if (!releaseTag || !Array.isArray(historyPaths) || historyPaths.length === 0) return null;
+function inferDirectionAndLookFromHistory(historyPaths, releaseTag) {
+	if (!releaseTag || !Array.isArray(historyPaths) || historyPaths.length === 0) {
+		return { direction: null, look: null };
+	}
 	const normTag = String(releaseTag).trim().toLowerCase().replace(/^v/, "");
 	for (const p of historyPaths) {
 		if (!p || !fs.existsSync(p)) continue;
@@ -852,10 +1026,16 @@ function inferDirectionFromHistory(historyPaths, releaseTag) {
 			const recRel = String(rec.release || rec.targetRelease || "").trim().toLowerCase().replace(/^v/, "");
 			if (!recRel || recRel !== normTag) continue;
 			const dir = rec.direction || rec.da || null;
-			if (dir && String(dir).trim()) return String(dir).trim();
+			const recLook = rec.look || null;
+			if (dir && String(dir).trim()) {
+				return {
+					direction: String(dir).trim(),
+					look: recLook && String(recLook).trim() ? String(recLook).trim() : null,
+				};
+			}
 		}
 	}
-	return null;
+	return { direction: null, look: null };
 }
 
 /**
@@ -916,8 +1096,10 @@ export async function compileReleaseVideo({
 		...(Array.isArray(history) ? history : history ? [history] : []),
 	].filter(Boolean);
 
-	const effectiveDaSpec = da || inferDirectionFromHistory(resolvedHistoryPaths, tag);
-	const resolvedDirection = resolveArtDirection(effectiveDaSpec, { brandDir });
+	const historyDa = inferDirectionAndLookFromHistory(resolvedHistoryPaths, tag);
+	const effectiveDaSpec = da || historyDa.direction;
+	const effectiveLookArg = look || (!da ? historyDa.look : null);
+	const resolvedDirection = resolveArtDirection(effectiveDaSpec, { brandDir, look: effectiveLookArg });
 	const strictDa = Boolean(resolvedDirection && resolvedDaMode === "full");
 
 	const normalizedClips = clips.map((c, idx) => {
@@ -1224,7 +1406,11 @@ export async function compileReleaseVideo({
 						polarity: resolvedDirection.polarity,
 						defaultTransition: resolvedDirection.defaultTransition,
 						look: resolvedDirection.look,
+						looks: resolvedDirection.looks,
+						defaultLook: resolvedDirection.defaultLook,
+						lookDir: resolvedDirection.lookDir,
 						lookFile: resolvedDirection.lookFile,
+						lookJsonPath: resolvedDirection.lookJsonPath,
 						preferredLook: resolvedDirection.look,
 						engine: resolvedDirection.engine,
 						samples: resolvedDirection.samples,
@@ -1340,10 +1526,11 @@ Options:
   --summary <text>       Short intro kicker (default: "<N> features")
   --date <text>          Intro date label (e.g. "dec 2026")
   --theme <auto|dark|light> Card polarity (default: auto polarity contrast — bright studio Y >= 128 -> dark, dark studio Y < 128 -> light)
-  --direction <slug|path> Art direction pack (e.g. swiss-flat, sculptural-basalt, sculptural-alabaster, or local dir / .css path; alias --da)
+  --direction <slug|path> Art direction pack (e.g. swiss-flat, sculptural, sculptural/alabaster, or local dir / .css path; alias --da)
   --direction-mode <full|soft> full (default: use DA Cycles renderer if present + enforce DA polarity/palette/transition) | soft (fast CSS cards only, keep auto palette/polarity; alias --da-mode)
   --da-samples <n>       Override Cycles samples for sculptural card rendering (default: auto 32 for <=720p, else DA final)
   --list-directions      List available art directions from --brand-dir and synced offline snapshot, then exit (alias --list-da)
+  --list-looks           List available shared looks from --brand-dir and synced offline snapshot, then exit
   --format <preset|WxH>  auto (match first clip), 16:9, 16:9-hd, 16:9-4k, 16:10, 4:3, 21:9, 1:1, 1:1-sd, 4:5, 9:16, 9:16-sd, or WxH
   --fps <n>              Output frame rate (default: 60)
   --transition <preset>  fade (default), dip, pixel, wipe, cover, cut
@@ -1377,12 +1564,23 @@ async function runCli() {
 	}
 
 	const cliBrandDir = argValue(args, "--brand-dir") ?? process.env.PINE_BRAND_DIR ?? null;
+	if (args.includes("--list-looks")) {
+		const directions = listArtDirections({ brandDir: cliBrandDir });
+		for (const item of listLooks({ brandDir: cliBrandDir })) {
+			const owners = directions.filter((d) => d.looks.includes(item.slug)).map((d) => d.slug).join(",") || "-";
+			console.log(
+				`${item.slug}\t[${item.source}] polarity=${item.polarity} bg=${item.palette?.bg || "-"} directions=${owners}\t${item.summary}`,
+			);
+		}
+		return;
+	}
 	if (args.includes("--list-da") || args.includes("--list-directions")) {
 		const list = listArtDirections({ brandDir: cliBrandDir });
 		for (const item of list) {
 			const eng = item.engine ? `${item.engine.draft}/${item.engine.final}` : "-";
+			const looksStr = item.looks?.length ? item.looks.join(",") : item.look || "-";
 			console.log(
-				`${item.slug}\t[${item.source}] polarity=${item.polarity} engine=${eng} look=${item.look || "-"} palette=${item.palette || "auto"} transition=${item.defaultTransition || "fade"}\t${item.summary}`,
+				`${item.slug}\t[${item.source}] polarity=${item.directionPolarity || item.polarity} engine=${eng} looks=${looksStr} default=${item.defaultLook || item.look || "-"} transition=${item.defaultTransition || "fade"}\t${item.summary}`,
 			);
 		}
 		return;

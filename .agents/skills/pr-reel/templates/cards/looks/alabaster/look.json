@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "slug": "alabaster",
+  "name": "Alabaster",
+  "summary": "Raw carved light mineral plaster slab (pmnd.re twin) with grazing E->W sunlight.",
+  "polarity": "light",
+  "lookFile": "alabaster.md",
+  "palette": {
+    "bg": "#f4f4f2",
+    "raised": "#e8e8e4",
+    "ink": "#171922",
+    "dim": "#666c7c",
+    "accent": "#14967c"
+  },
+  "material": {
+    "label": "matte alabaster plaster",
+    "rgb": [0.87, 0.87, 0.855],
+    "grainVar": 0.015,
+    "roughness": 0.9,
+    "specular": 0.09,
+    "noiseScale": 180.0,
+    "bumpStrength": 0.018,
+    "inkRgb": [0.04, 0.045, 0.055],
+    "dimRgb": [0.26, 0.28, 0.32]
+  },
+  "light": {
+    "direction": "E->W",
+    "elevationDeg": 8.0,
+    "azimuthDeg": 106,
+    "angularSpreadDeg": 16.5,
+    "sunEnergy": 4.6,
+    "sunColor": [1.0, 0.993, 0.982],
+    "worldRgb": [0.9, 0.905, 0.92],
+    "worldStrength": 0.52,
+    "exposure": 0.72,
+    "colorManagement": "AgX - Medium High Contrast"
+  },
+  "wallpaper": {
+    "color": "#f4f4f2",
+    "description": "Monolithic matte alabaster plaster wallpaper (rendered from studio.py, no logo clutter, tidy light menu bar)"
+  }
+}

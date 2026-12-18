@@ -2,17 +2,19 @@
   "schemaVersion": 1,
   "slug": "swiss-flat",
   "name": "Swiss Flat",
-  "summary": "Baseline Poimandre Swiss-grid direction: flat dark/light ground, 12-column architectural guides, 1px hairline rules, and zero gradients or shadows.",
+  "summary": "Baseline Poimandre Swiss-grid direction: flat ground, 12-column architectural guides, 1px hairline rules, and zero gradients or shadows.",
   "polarity": "dual",
+  "looks": ["slate", "paper", "basalt", "alabaster"],
+  "defaultLook": "slate",
   "surface": {
     "kind": "flat-grid",
-    "material": "matte ink on paper / pmndre slate",
     "bevel": false,
     "sameMaterialRelief": false,
-    "light": null
+    "lightDirection": null
   },
   "cards": {
     "stylesheet": "cards.css",
+    "renderer": null,
     "defaultTheme": "dark",
     "defaultTransition": "fade",
     "bgDark": "#1b1e28",
@@ -21,8 +23,7 @@
     "rule": true
   },
   "reel": {
-    "look": "swiss-flat",
-    "lookFile": "swiss-flat.md",
+    "studioModule": null,
     "engine": {
       "draft": "eevee",
       "final": "eevee"
@@ -38,9 +39,7 @@
     "transition": "fade",
     "soundKit": "muted",
     "wallpaper": {
-      "description": "Flat matte pmndre slate (#1b1e28) or warm paper (#ededeb) wallpaper, tidy menu bar",
       "source": "auto",
-      "color": "#1b1e28",
       "renderer": null
     }
   }

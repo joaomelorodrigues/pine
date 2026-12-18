@@ -5,17 +5,18 @@
 //
 // Usage:
 //   node .agents/skills/pr-reel/scripts/resolve-da.mjs --list [--brand-dir <dir>]
-//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt [--brand-dir <dir>]
-//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --apply-brief reel/pr-580/brief.json
-//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --render-wallpaper assets/wallpaper.png [--wallpaper-source auto|generate|system|library|solid] [--wallpaper-dir <dir>] [--width 2560 --height 1600 --samples 32]
-//   eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --env)"
+//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --list-looks [--brand-dir <dir>]
+//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural [--look basalt|alabaster] [--brand-dir <dir>]
+//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural/alabaster --apply-brief reel/pr-580/brief.json
+//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --render-wallpaper assets/wallpaper.png [--wallpaper-source auto|generate|system|library|solid] [--wallpaper-dir <dir>] [--width 2560 --height 1600 --samples 32]
+//   eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --env)"
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { listArtDirections, resolveArtDirection } from "./compile-release.mjs";
+import { listArtDirections, listLooks, resolveArtDirection } from "./compile-release.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -42,14 +43,18 @@ function buildReelLooksEnv(daDir, existing = process.env.REEL_LOOKS || "") {
 }
 
 /**
- * Resolves a DA into a complete 3D (`device-reel`) + 2D (`compile-release`) runtime bundle.
+ * Resolves an art direction (`--direction <slug|slug/look|path>`) + optional `--look <slug>`
+ * into a complete 3D (`device-reel`) + 2D (`compile-release`) runtime bundle.
  */
-export function resolveDaBundle(daSpec, { brandDir = process.env.PINE_BRAND_DIR || null, existingReelLooks = process.env.REEL_LOOKS || "" } = {}) {
-	const da = resolveArtDirection(daSpec, { brandDir });
+export function resolveDaBundle(
+	daSpec,
+	{ look = null, brandDir = process.env.PINE_BRAND_DIR || null, existingReelLooks = process.env.REEL_LOOKS || "" } = {},
+) {
+	const da = resolveArtDirection(daSpec, { brandDir, look });
 	if (!da) {
-		throw new Error("--da <slug|path> is required");
+		throw new Error("--direction <slug|path> is required");
 	}
-	const reelLooksDir = da.lookFile ? da.dir : null;
+	const reelLooksDir = da.lookDir || (da.lookFile ? path.dirname(da.lookFile) : null);
 	const reelLooksEnv = reelLooksDir ? buildReelLooksEnv(reelLooksDir, existingReelLooks) : existingReelLooks;
 	return {
 		slug: da.slug,
@@ -58,10 +63,15 @@ export function resolveDaBundle(daSpec, { brandDir = process.env.PINE_BRAND_DIR 
 		source: da.source,
 		dir: da.dir,
 		polarity: da.polarity,
+		directionPolarity: da.directionPolarity || da.polarity,
+		looks: da.looks || (da.look ? [da.look] : []),
+		defaultLook: da.defaultLook || da.look || null,
 		stylesheet: da.cssPath,
 		cardRenderer: da.rendererPath,
 		look: da.look,
+		lookDir: da.lookDir || null,
 		lookFile: da.lookFile,
+		lookJsonPath: da.lookJsonPath || null,
 		studioModule: da.studioModule,
 		wallpaper: da.wallpaper || null,
 		reelLooksDir,
@@ -75,12 +85,12 @@ export function resolveDaBundle(daSpec, { brandDir = process.env.PINE_BRAND_DIR 
 		},
 		compileDefaults: {
 			da: da.slug,
+			look: da.look,
 			theme: da.polarity === "dark" || da.polarity === "light" ? da.polarity : "auto",
 			palette: da.palette || "auto",
 			harmony: da.harmony || "auto",
 			brandMode: da.brandMode || "harmonized",
 			transition: da.defaultTransition || "fade",
-			look: da.look,
 			bgDark: da.bgDark,
 			bgLight: da.bgLight,
 		},
@@ -317,6 +327,7 @@ export function renderDaWallpaper(
 	outPath,
 	daSpec,
 	{
+		look = null,
 		width = 2560,
 		height = 1600,
 		samples = null,
@@ -325,7 +336,7 @@ export function renderDaWallpaper(
 		brandDir = process.env.PINE_BRAND_DIR || null,
 	} = {},
 ) {
-	const bundle = resolveDaBundle(daSpec, { brandDir });
+	const bundle = resolveDaBundle(daSpec, { look, brandDir });
 	const resolvedSource = String(source || bundle.wallpaper?.source || "auto").trim().toLowerCase();
 	if (!VALID_WALLPAPER_SOURCES.includes(resolvedSource)) {
 		throw new Error(
@@ -334,7 +345,7 @@ export function renderDaWallpaper(
 	}
 	const resolvedOut = path.resolve(outPath);
 	fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
-	const targetHex = bundle.wallpaper?.color || bundle.compileDefaults.bgDark || "#1b1e28";
+	const targetHex = bundle.wallpaper?.color || (bundle.polarity === "light" ? bundle.compileDefaults.bgLight : bundle.compileDefaults.bgDark) || "#1b1e28";
 	const polarity = bundle.polarity === "light" ? "light" : "dark";
 	const w = Number(width);
 	const h = Number(height);
@@ -351,6 +362,8 @@ export function renderDaWallpaper(
 				height: h,
 				brandDir: brandDir || null,
 				polarity,
+				look: bundle.look || null,
+				lookJson: bundle.lookJsonPath || null,
 				...(samples != null ? { samples: Number(samples) } : {}),
 				jobs: [{ template: "wallpaper", params: {}, outPath: resolvedOut }],
 			};
@@ -442,7 +455,10 @@ export function formatDaEnv(bundle) {
 		lines.push(`export REEL_LOOKS=${shellQuote(bundle.reelLooksEnv)}`);
 	}
 	if (bundle.look) lines.push(`export PINE_DA_LOOK=${shellQuote(bundle.look)}`);
+	if (bundle.lookDir) lines.push(`export PINE_DA_LOOK_DIR=${shellQuote(bundle.lookDir)}`);
+	if (bundle.lookJsonPath) lines.push(`export PINE_DA_LOOK_JSON=${shellQuote(bundle.lookJsonPath)}`);
 	if (bundle.lookFile) lines.push(`export PINE_DA_LOOK_FILE=${shellQuote(bundle.lookFile)}`);
+	if (bundle.looks?.length) lines.push(`export PINE_DA_LOOKS=${shellQuote(bundle.looks.join(","))}`);
 	if (bundle.studioModule) lines.push(`export PINE_DA_STUDIO_MODULE=${shellQuote(bundle.studioModule)}`);
 	if (bundle.cardRenderer) lines.push(`export PINE_DA_CARD_RENDERER=${shellQuote(bundle.cardRenderer)}`);
 	if (bundle.wallpaper?.description) lines.push(`export PINE_DA_WALLPAPER=${shellQuote(bundle.wallpaper.description)}`);
@@ -463,11 +479,12 @@ function argValue(args, name) {
 
 const HELP = `Usage:
   resolve-da.mjs --list [--brand-dir <dir>]
-  resolve-da.mjs --da <slug|path> [--brand-dir <dir>] [--apply-brief <brief.json>] [--env]
-  resolve-da.mjs --da <slug|path> --render-wallpaper <out.png> [--wallpaper-source auto|generate|system|library|solid] [--wallpaper-dir <dir>] [--width 2560 --height 1600 --samples 32]
+  resolve-da.mjs --list-looks [--brand-dir <dir>]
+  resolve-da.mjs --direction <slug|slug/look|path> [--look <slug>] [--brand-dir <dir>] [--apply-brief <brief.json>] [--env]
+  resolve-da.mjs --direction <slug|slug/look|path> [--look <slug>] --render-wallpaper <out.png> [--wallpaper-source auto|generate|system|library|solid] [--wallpaper-dir <dir>] [--width 2560 --height 1600 --samples 32]
 
-Resolves a Poimandre art direction into end-to-end 3D (device-reel engine/look/samples/wallpaper/REEL_LOOKS)
-and 2D (compile-release cards/palette/transition) settings.`;
+Resolves a Poimandre art direction + compatible shared look (N:M) into end-to-end 3D
+(device-reel engine/look/samples/wallpaper/REEL_LOOKS) and 2D (compile-release) settings.`;
 
 function runCli() {
 	const args = process.argv.slice(2);
@@ -476,18 +493,30 @@ function runCli() {
 		return;
 	}
 	const brandDir = argValue(args, "--brand-dir") ?? process.env.PINE_BRAND_DIR ?? null;
-	if (args.includes("--list")) {
-		for (const item of listArtDirections({ brandDir })) {
-			const eng = item.engine ? `${item.engine.draft}/${item.engine.final}` : "-";
+	if (args.includes("--list-looks")) {
+		const directions = listArtDirections({ brandDir });
+		for (const item of listLooks({ brandDir })) {
+			const owners = directions.filter((d) => d.looks.includes(item.slug)).map((d) => d.slug).join(",") || "-";
 			console.log(
-				`${item.slug}\t[${item.source}] polarity=${item.polarity} engine=${eng} look=${item.look || "-"} palette=${item.palette || "auto"} transition=${item.defaultTransition || "fade"}\t${item.summary}`,
+				`${item.slug}\t[${item.source}] polarity=${item.polarity} bg=${item.palette?.bg || "-"} directions=${owners}\t${item.summary}`,
 			);
 		}
 		return;
 	}
-	const daSpec = argValue(args, "--da") ?? argValue(args, "--direction");
+	if (args.includes("--list")) {
+		for (const item of listArtDirections({ brandDir })) {
+			const eng = item.engine ? `${item.engine.draft}/${item.engine.final}` : "-";
+			const looksStr = item.looks?.length ? item.looks.join(",") : item.look || "-";
+			console.log(
+				`${item.slug}\t[${item.source}] polarity=${item.directionPolarity || item.polarity} engine=${eng} looks=${looksStr} default=${item.defaultLook || item.look || "-"} transition=${item.defaultTransition || "fade"}\t${item.summary}`,
+			);
+		}
+		return;
+	}
+	const daSpec = argValue(args, "--direction") ?? argValue(args, "--da");
+	const look = argValue(args, "--look");
 	if (!daSpec) {
-		throw new Error("--da <slug|path> is required (or pass --list)");
+		throw new Error("--direction <slug|path> is required (or pass --list / --list-looks)");
 	}
 	const renderWallpaperPath = argValue(args, "--render-wallpaper");
 	if (renderWallpaperPath) {
@@ -497,7 +526,15 @@ function runCli() {
 		const samples = samplesRaw != null ? Number(samplesRaw) : null;
 		const source = argValue(args, "--wallpaper-source") ?? argValue(args, "--wp-source");
 		const wallpaperDir = argValue(args, "--wallpaper-dir") ?? argValue(args, "--wp-dir");
-		const res = renderDaWallpaper(renderWallpaperPath, daSpec, { width, height, samples, source, wallpaperDir, brandDir });
+		const res = renderDaWallpaper(renderWallpaperPath, daSpec, {
+			look,
+			width,
+			height,
+			samples,
+			source,
+			wallpaperDir,
+			brandDir,
+		});
 		console.log(
 			JSON.stringify(
 				{
@@ -508,6 +545,7 @@ function runCli() {
 					width: res.width,
 					height: res.height,
 					da: res.bundle.slug,
+					look: res.bundle.look,
 				},
 				null,
 				2,
@@ -518,8 +556,8 @@ function runCli() {
 
 	const briefPath = argValue(args, "--apply-brief");
 	const bundle = briefPath
-		? applyDaToBrief(briefPath, daSpec, { brandDir }).bundle
-		: resolveDaBundle(daSpec, { brandDir });
+		? applyDaToBrief(briefPath, daSpec, { look, brandDir }).bundle
+		: resolveDaBundle(daSpec, { look, brandDir });
 
 	if (args.includes("--env")) {
 		process.stdout.write(formatDaEnv(bundle));

@@ -1,20 +1,16 @@
 {
   "schemaVersion": 1,
-  "slug": "sculptural-basalt",
-  "name": "Sculptural Basalt",
-  "summary": "Monolithic dark mineral slab with pure 90-degree relief, zero bevel, same-material surface, and low horizontal grazing E->W light.",
-  "polarity": "dark",
+  "slug": "sculptural",
+  "name": "Sculptural",
+  "summary": "Monolithic mineral slab with pure 90-degree extrusion, zero bevel, same-material relief, and low horizontal grazing E->W Cycles sunlight.",
+  "polarity": "dual",
+  "looks": ["basalt", "alabaster"],
+  "defaultLook": "basalt",
   "surface": {
     "kind": "sculptural-3d",
-    "material": "matte dark basalt",
     "bevel": false,
     "sameMaterialRelief": true,
-    "light": {
-      "direction": "E->W",
-      "elevationDeg": 10,
-      "angularSpreadDeg": 13.5,
-      "colorManagement": "AgX - Medium High Contrast"
-    }
+    "lightDirection": "E->W"
   },
   "cards": {
     "stylesheet": "cards.css",
@@ -22,13 +18,11 @@
     "defaultTheme": "dark",
     "defaultTransition": "dip",
     "bgDark": "#14161b",
-    "bgLight": "#14161b",
+    "bgLight": "#f4f4f2",
     "guides": false,
     "rule": false
   },
   "reel": {
-    "look": "sculptural-basalt",
-    "lookFile": "sculptural-basalt.md",
     "studioModule": "studio.py",
     "engine": {
       "draft": "eevee",
@@ -45,9 +39,7 @@
     "transition": "dip",
     "soundKit": "muted",
     "wallpaper": {
-      "description": "Monolithic matte dark basalt mineral wallpaper (rendered from studio.py, no logo clutter, tidy dark menu bar)",
       "source": "generate",
-      "color": "#14161b",
       "renderer": "render-card.py"
     }
   }

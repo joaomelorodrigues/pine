@@ -1,7 +1,7 @@
 ---
 name: pr-reel
 description: Record a short demo reel of a Pine feature (2D or 3D via pinned device-reel) for a pull request description and release changelog. Use when a contributor asks for a PR demo video, mini-reel, or animated showcase of a UI change.
-argument-hint: "--pr <N> [--direction <slug|path>] [--direction-mode <full|soft>] [--wallpaper-source <auto|generate|system|library|solid>] [--wallpaper-dir <dir>] [--resolution <3840x2160|1920x1080|1280x720>] [--fps <60|30>] [--audio <auto|none|capture|sfx|capture+sfx>] [--mode <3d|2d>] [--device <id>] [--theme <name>]"
+argument-hint: "--pr <N> [--direction <slug|slug/look|path>] [--look <slug>] [--direction-mode <full|soft>] [--wallpaper-source <auto|generate|system|library|solid>] [--wallpaper-dir <dir>] [--resolution <3840x2160|1920x1080|1280x720>] [--fps <60|30>] [--audio <auto|none|capture|sfx|capture+sfx>] [--mode <3d|2d>] [--device <id>] [--theme <name>]"
 ---
 
 # Pine PR Reel
@@ -146,13 +146,13 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
 | Option (`compile-release.mjs`) | `social-post.mjs` flag | Default | Values / Notes |
 | --- | --- | --- | --- |
 | `--theme` | `--compile-theme` | `auto` | `auto` (honors fixed-polarity `--da` first, else polarity contrast: bright studio `Y >= 128` -> `dark`, dark studio `Y < 128` -> `light`, baseline -> `dark`) \| `dark` \| `light` |
-| `--direction` | `--compile-direction` | `swiss-flat` (implicit) | Art direction pack slug from `pmndre/brand/directions/` or offline snapshot (`swiss-flat`, `sculptural-basalt`, `sculptural-alabaster`), or a local directory / `.css` path (alias `--da`; inspect with `--list-directions`) |
+| `--direction` | `--compile-direction` | `swiss-flat` (implicit) | Art direction slug from `pmndre/brand/directions/` or offline snapshot (`swiss-flat`, `sculptural`, or shorthand `sculptural/alabaster`), or a local directory / `.css` path (alias `--da`; inspect with `--list-directions`) |
 | `--direction-mode` | `--compile-direction-mode` | `full` | `full` (dynamic Blender Cycles `render-card.py` when present + enforce DA polarity/palette/transition) \| `soft` (fast CSS `cards.css` only, keep auto palette/polarity; alias `--da-mode`) |
 | `--format` | `--compile-format` | `auto` | `auto`, preset (`16:9`, `9:16`, `1:1`, `4:5`, ...), or `WxH` |
 | `--palette` | `--compile-palette` | `auto` | `auto`, `pmndre` (baseline), `pmndre-mtb`, or canonical studio slug |
 | `--harmony` | `--compile-harmony` | `auto` | `auto` (`expressive` for mineral studios `10<=C<42`, `aligned` for `C<10`, `analogous` for `C>=42`) \| `aligned` \| `analogous` \| `expressive` \| `split-complementary` \| `complementary` \| `complementary-full` \| `triadic` |
 | `--seed` | `--compile-seed` | inferred | `#rrggbb` dominant studio seed (optional `--secondary`, `--neutral`, `--neutral-variant`, `--tertiary`) |
-| `--look` | `--compile-look` | inferred | Studio look slug (e.g. `terracotta-atelier`, `nocturne-desk`) |
+| `--look` | `--compile-look` | DA `defaultLook` or inferred | Shared look slug from `pmndre/brand/looks/` compatible with `--direction` (`basalt`, `alabaster`, `slate`, `paper`; inspect with `--list-looks`) or custom studio look slug |
 | `--history` | `--compile-history` | — | Path to `reel-performance.json` (used with `--tag` for `auto`) |
 | `--from-media` | `plan.compile.fromMedia` | all clips fallback | Repeatable image/MP4 path(s) for pooled MCU `QuantizerCelebi` + `Score` extraction |
 | `--scheme` | `--compile-scheme` | `tonalSpot` | `tonalSpot` (`neutral` for `cool-concrete`), `fidelity`, `content`, `expressive`, `vibrant`, `monochrome` |
@@ -179,25 +179,26 @@ node .agents/skills/pr-reel/scripts/compile-release.mjs \
   --manifest clips.json
 ```
 
-Pass `--brand-dir /path/to/pmndre/brand` (or `PINE_BRAND_DIR`) to pull live `tokens/pine.css`, `fonts/`, and `directions/<slug>/` from a local `pmndre/brand` checkout; otherwise the synced offline snapshot under `.agents/skills/pr-reel/templates/cards/` (including `templates/cards/directions/`) is used automatically.
+Pass `--brand-dir /path/to/pmndre/brand` (or `PINE_BRAND_DIR`) to pull live `tokens/pine.css`, `fonts/`, `directions/<slug>/`, and `looks/<slug>/` from a local `pmndre/brand` checkout; otherwise the synced offline snapshot under `.agents/skills/pr-reel/templates/cards/` (`directions/` + `looks/`) is used automatically.
 
-- **Per-release art direction locking**: `direction` is release-scoped in `check-variety.mjs` (`lockedByRelease.direction` — cooldown `0` across releases so you can keep a brand direction across consecutive releases if desired). Recording `"direction": "<slug>"` on the first PR reel of a release locks every subsequent PR reel targeting that same release to the same direction, and `compile-release.mjs --history reel-performance.json --tag <vX.Y.Z>` automatically inherits it when `--direction` is omitted.
-- **Art direction packs (`--direction <slug|path>` / `--da`, `--direction-mode full|soft` — full 3D + 2D pipeline)**: Each direction under `pmndre/brand/directions/<slug>/` (or synced snapshot `templates/cards/directions/<slug>/`) is a complete pack: `direction.json` (polarity, 3D `engine: { draft, final }` `eevee`/`cycles`, `samples`, `palette`, `harmony`, `transition`, `soundKit`), a shared Blender Cycles studio module (`studio.py`, importable by both 3D `device-reel` shots and title cards), a dynamic `render-card.py` card renderer (`full` mode, auto-falling back to `cards.css` when Blender is absent or `--direction-mode soft` is passed), and a `device-reel`-compatible `<slug>.md` look file.
-  - Apply a direction end-to-end from one slug or local path (e.g. straight out of `visual-ideation`):
+- **Per-release art direction locking**: `direction` is release-scoped in `check-variety.mjs` (`lockedByRelease.direction` — cooldown `0` across releases so you can keep a brand direction across consecutive releases while rotating looks). Recording `"direction": "<slug>"` + `"look": "<slug>"` on the first PR reel of a release locks subsequent PR reels targeting that release, and `compile-release.mjs --history reel-performance.json --tag <vX.Y.Z>` automatically inherits both when omitted.
+- **N:M Art Directions & Shared Looks (`--direction <slug|slug/look|path>` + `--look <slug>`, `--direction-mode full|soft`)**: Directions (`pmndre/brand/directions/<slug>/`: `swiss-flat`, `sculptural`) define the visual grammar and render pipeline (`direction.json`, `cards.css`, optional Cycles `studio.py` + `render-card.py`) and list compatible `looks` + `defaultLook`. Shared looks (`pmndre/brand/looks/<slug>/`: `basalt`, `alabaster`, `slate`, `paper`) define the finish (`look.json` polarity/palette/material/light/wallpaper + `<slug>.md` for `REEL_LOOKS`). One direction accepts multiple looks, and one look can be shared across multiple directions.
+  - Apply a direction + look end-to-end from one command (e.g. straight out of `visual-ideation`):
 
 ```bash
-# 1. Inspect available directions
+# 1. Inspect available directions and shared looks
 node .agents/skills/pr-reel/scripts/resolve-da.mjs --list
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --list-looks
 
-# 2. Apply engine (eevee/cycles) + look + desktop wallpaper to the 3D brief and wire REEL_LOOKS + PINE_DA_STUDIO_MODULE
-node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --apply-brief reel/<slug>/brief.json
+# 2. Apply engine (eevee/cycles) + look + desktop wallpaper to the 3D brief and wire REEL_LOOKS + PINE_DA_STUDIO_MODULE + PINE_DA_LOOK_JSON
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --apply-brief reel/<slug>/brief.json
 # Wallpaper strategy: --wallpaper-source auto|generate|system|library|solid (default from direction.json)
-node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --render-wallpaper reel/<slug>/assets/wallpaper.png --wallpaper-source auto --width 2560 --height 1600
-eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --env)"
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --render-wallpaper reel/<slug>/assets/wallpaper.png --wallpaper-source auto --width 2560 --height 1600
+eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --env)"
 reel-brief-check reel/<slug>/brief.json
 
-# 3. Compile release video with the same direction (full = real Cycles cards; soft = fast CSS cards)
-node .agents/skills/pr-reel/scripts/compile-release.mjs --direction sculptural-basalt --direction-mode full --out compiled.mp4 ...
+# 3. Compile release video with the same direction + look (shorthand `sculptural/basalt` or `--direction sculptural --look basalt`)
+node .agents/skills/pr-reel/scripts/compile-release.mjs --direction sculptural --look basalt --direction-mode full --out compiled.mp4 ...
 ```
 
 ```mermaid
@@ -211,17 +212,17 @@ block-beta
     i3["Converge 2+1 + Pine Design pins"]
   end
 
-  space down1<["lock direction"]>(down) space
+  space down1<["lock direction + look"]>(down) space
 
   block:brand:3
     columns 4
-    b0["2. Brand Pack (pmndre/brand/directions/<slug>/)"]
-    b1["direction.json\npolarity, engine, samples, wallpaper"]
-    b2["studio.py + <slug>.md\nCycles shader, lighting, REEL_LOOKS"]
-    b3["render-card.py + cards.css\nDynamic 3D/2D cards + wallpaper"]
+    b0["2. Brand N:M Registry (pmndre/brand)"]
+    b1["directions/<slug>/\ndirection.json, studio.py, render-card.py"]
+    b2["looks/<slug>/\nlook.json, <slug>.md (REEL_LOOKS)"]
+    b3["1 DA -> N looks\n1 Look -> N DAs"]
   end
 
-  down2<["resolve-da.mjs"]>(down) space down3<["--direction / --direction-mode"]>(down)
+  down2<["resolve-da.mjs"]>(down) space down3<["--direction + --look"]>(down)
 
   block:scene3d:2
     columns 2

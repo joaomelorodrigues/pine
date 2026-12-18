@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "slug": "paper",
+  "name": "Paper",
+  "summary": "Canonical Poimandre warm light paper studio finish (#ededeb) with even diffused daylight.",
+  "polarity": "light",
+  "lookFile": "paper.md",
+  "palette": {
+    "bg": "#ededeb",
+    "raised": "#d7d7d3",
+    "ink": "#171922",
+    "dim": "#50566b",
+    "accent": "#14967c"
+  },
+  "material": {
+    "label": "matte warm paper",
+    "rgb": [0.84, 0.84, 0.825],
+    "grainVar": 0.0,
+    "roughness": 0.88,
+    "specular": 0.16,
+    "noiseScale": 0.0,
+    "bumpStrength": 0.0,
+    "inkRgb": [0.01, 0.012, 0.018],
+    "dimRgb": [0.08, 0.095, 0.145]
+  },
+  "light": null,
+  "wallpaper": {
+    "color": "#ededeb",
+    "description": "Flat matte warm paper (#ededeb) wallpaper, tidy light menu bar"
+  }
+}
