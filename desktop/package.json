@@ -67,6 +67,7 @@
     "lucide-react": "^1.89.0",
     "mermaid": "^12.4.1",
     "motion": "^14.14.0",
+    "n2words": "^6.4.0",
     "node-turn": "^0.0.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
