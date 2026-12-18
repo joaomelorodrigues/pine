@@ -293,6 +293,7 @@ export interface UiSidebar {
 	pinnedOnlyHere?: boolean;
 	onlyShowInZones?: boolean;
 	zoneViews?: Record<string, UiZoneView>;
+	foldedZones?: string[];
 	grouped?: Record<string, string>;
 	sorted?: Record<string, string>;
 }
@@ -374,6 +375,10 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 		if (Object.keys(out).length) zoneViews = out;
 	}
 
+	const foldedZones = Array.isArray(r.foldedZones)
+		? [...new Set(r.foldedZones.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 80 && !v.includes("\0") && !v.includes("/")))].slice(0, 50)
+		: [];
+
 	const grouped = cleanUiViewMap(r.grouped);
 	const sorted = cleanUiViewMap(r.sorted);
 	return {
@@ -383,6 +388,7 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(zoneViews ? { zoneViews } : {}),
+		...(foldedZones.length ? { foldedZones } : {}),
 		...(grouped ? { grouped } : {}),
 		...(sorted ? { sorted } : {}),
 	};
@@ -4672,6 +4678,12 @@ export class AgentManager {
 				const { [id]: _, ...rest } = sidebar.zoneViews;
 				if (Object.keys(rest).length) sidebar.zoneViews = rest;
 				else delete sidebar.zoneViews;
+				dirty = true;
+			}
+			if (sidebar.foldedZones?.includes(id)) {
+				const rest = sidebar.foldedZones.filter((z) => z !== id);
+				if (rest.length) sidebar.foldedZones = rest;
+				else delete sidebar.foldedZones;
 				dirty = true;
 			}
 			if (dirty) {

@@ -854,6 +854,20 @@ const storedLens = (value: string | null | undefined): Lens => (isLens(value) ? 
 /** A section's fold among the folded keys the window keeps. */
 const sectionFold = (lens: Lens, key: string) => `section:${lens}:${key}`;
 
+const ZONE_FOLD_PREFIX = "section:all:zone:";
+/** Fold key in `Store.folded` for a top-level sidebar zone (`"pinned"`, `"archive"`, or a custom zone id). */
+const zoneFoldKey = (id: string) => (id === "pinned" || id === "archive" ? sectionFold("all", id) : `${ZONE_FOLD_PREFIX}${id}`);
+/** Zone id (`"pinned"`, `"archive"`, or custom zone id) when `key` is a top-level zone fold key, else `undefined`. */
+const zoneIdFromFoldKey = (key: string): string | undefined => {
+	if (key === "section:all:pinned") return "pinned";
+	if (key === "section:all:archive") return "archive";
+	if (key.startsWith(ZONE_FOLD_PREFIX)) {
+		const id = key.slice(ZONE_FOLD_PREFIX.length);
+		if (id && !id.includes("/")) return id;
+	}
+	return undefined;
+};
+
 /** Ephemeral sections (`"ephemeral"` or `".../ephemeral"`) start folded; `folded` records keys toggled away from their default. */
 const isEphemeralSection = (key: string) => key === "ephemeral" || key.endsWith("/ephemeral");
 
@@ -1467,9 +1481,19 @@ export class Store extends Model {
 	private sidebarSaving = 0;
 	private sidebarGen = 0;
 
+	private savedFoldedZones(): string[] | undefined {
+		const ids: string[] = [];
+		for (const key of this.folded) {
+			const id = zoneIdFromFoldKey(key);
+			if (id) ids.push(id);
+		}
+		return ids.length ? ids.sort() : undefined;
+	}
+
 	private captureDaemonSidebar(): UiSidebar {
 		const side = this.sideView();
 		const zoneViews = this.savedZoneViews();
+		const foldedZones = this.savedFoldedZones();
 		return {
 			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 			...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
@@ -1477,6 +1501,7 @@ export class Store extends Model {
 			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 			...(zoneViews ? { zoneViews } : {}),
+			...(foldedZones ? { foldedZones } : {}),
 			...(side.grouped ? { grouped: side.grouped } : {}),
 			...(side.sorted ? { sorted: side.sorted } : {}),
 		};
@@ -1494,6 +1519,15 @@ export class Store extends Model {
 		this.pinnedOnlyHere = remote.pinnedOnlyHere === true;
 		this.onlyShowInZones = remote.onlyShowInZones !== false;
 		this.zoneViews = this.loadZoneViews(remote.zoneViews);
+		// Sync top-level zone fold state while keeping local non-zone section folds intact.
+		for (const key of [...this.folded]) {
+			if (zoneIdFromFoldKey(key) !== undefined) this.folded.delete(key);
+		}
+		for (const id of remote.foldedZones ?? []) {
+			if (typeof id === "string" && id && id.length <= 80 && !id.includes("\0") && !id.includes("/")) {
+				this.folded.add(zoneFoldKey(id));
+			}
+		}
 		const remoteLensViews = storedLensViews({ grouped: remote.grouped, sorted: remote.sorted });
 		const keys = new Set([...Object.keys(this.lensViews), ...Object.keys(remoteLensViews)]);
 		const nextLensViews: Record<string, LensView> = {};
@@ -3848,7 +3882,7 @@ export class Store extends Model {
 	toggleFold(key: string): void {
 		if (this.folded.has(key)) this.folded.delete(key);
 		else this.folded.add(key);
-		this.keepSidebar();
+		this.keepSidebar(true, zoneIdFromFoldKey(key) !== undefined);
 		this.touch();
 	}
 
