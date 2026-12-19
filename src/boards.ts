@@ -169,6 +169,16 @@ export function sameProgress(a: BoardProgress | undefined, b: BoardProgress | un
 	return a.current === b.current && a.total === b.total && a.unit === b.unit && a.label === b.label && a.etaSec === b.etaSec;
 }
 
+/** Input shape accepted by `boardOverallProgress` (all fields beyond `state` are optional for minimal callers). */
+export interface BoardOverallTask {
+	id?: number;
+	state: string;
+	progress?: Pick<BoardProgress, "current" | "total">;
+	after?: readonly number[];
+	created?: number;
+	updated?: number;
+}
+
 /** Weighted global progress summary for a board's tasks. */
 export interface BoardOverallProgress {
 	done: number;
@@ -177,18 +187,57 @@ export interface BoardOverallProgress {
 	pct: number;
 }
 
+const isTimestamp = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+
 /**
- * Weighted overall progress for a board's tasks, or undefined when the board has no tasks.
- * Reduces cleanly to `done / total` when no active task reports bounded progress.
+ * Weighted overall progress for a board's current active wave (or all tasks when all are `done`),
+ * or undefined when the board has no tasks.
+ *
+ * When any task is non-`done` (`open`, `taken`, `blocked`, `failed`), historical `done` tasks
+ * finished before the earliest active task was created are excluded unless linked into the wave
+ * via `after` (transitively). When timestamps are absent on minimal inputs, no `done` tasks are
+ * dropped. Reduces cleanly to `done / total` when no active task reports bounded progress.
  */
-export function boardOverallProgress(
-	tasks: readonly { state: string; progress?: Pick<BoardProgress, "current" | "total"> }[],
-): BoardOverallProgress | undefined {
-	const total = tasks.length;
-	if (!total) return undefined;
+export function boardOverallProgress(tasks: readonly BoardOverallTask[]): BoardOverallProgress | undefined {
+	if (!tasks.length) return undefined;
+	const active = tasks.filter((t) => t.state !== "done");
+	let scoped: readonly BoardOverallTask[];
+	if (!active.length) {
+		scoped = tasks;
+	} else {
+		const earliestActiveCreated = active.every((t) => isTimestamp(t.created))
+			? Math.min(...active.map((t) => t.created!))
+			: undefined;
+		const inWave = new Set<BoardOverallTask>();
+		const queue: BoardOverallTask[] = [];
+		const add = (t: BoardOverallTask) => {
+			if (inWave.has(t)) return;
+			inWave.add(t);
+			queue.push(t);
+		};
+		for (const t of tasks) {
+			if (t.state !== "done" || earliestActiveCreated === undefined || !isTimestamp(t.updated) || t.updated >= earliestActiveCreated) {
+				add(t);
+			}
+		}
+		const byId = new Map<number, BoardOverallTask>();
+		for (const t of tasks) {
+			if (typeof t.id === "number" && Number.isFinite(t.id)) byId.set(t.id, t);
+		}
+		for (let i = 0; i < queue.length; i++) {
+			const deps = queue[i]!.after;
+			if (!deps?.length) continue;
+			for (const depId of deps) {
+				const dep = byId.get(depId);
+				if (dep) add(dep);
+			}
+		}
+		scoped = [...inWave];
+	}
+	const total = scoped.length;
 	let done = 0;
 	let weighted = 0;
-	for (const t of tasks) {
+	for (const t of scoped) {
 		if (t.state === "done") {
 			done++;
 			weighted += 1;
@@ -216,13 +265,15 @@ const TASK_STATE_RANK: Record<string, number> = {
 
 /**
  * Order board tasks active-first (`taken` -> `blocked` -> `open` -> `failed` -> `done`),
- * preserving ascending task `id` within each state group. Returns a new array without mutating input.
+ * ascending `id` within active/non-done groups and descending `id` (newest-first) within `done`.
+ * Returns a new array without mutating input.
  */
 export function sortBoardTasks<T extends { id: number; state: string }>(tasks: readonly T[]): T[] {
 	return [...tasks].sort((a, b) => {
 		const ra = TASK_STATE_RANK[a.state] ?? 5;
 		const rb = TASK_STATE_RANK[b.state] ?? 5;
-		return ra !== rb ? ra - rb : a.id - b.id;
+		if (ra !== rb) return ra - rb;
+		return a.state === "done" ? b.id - a.id : a.id - b.id;
 	});
 }
 

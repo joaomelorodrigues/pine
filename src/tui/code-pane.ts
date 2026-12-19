@@ -469,7 +469,7 @@ export class CodePane {
 		for (const v of s.boards) {
 			const n = v.board.counts;
 			const overall = boardOverallProgress(v.tasks);
-			rows.push({ text: `${c.bold(boardTitle(v))} ${c.gray(overall ? `${overall.done}/${overall.total} · ${overall.pct}%` : "no tasks")}` });
+			rows.push({ text: `${c.bold(boardTitle(v))} ${c.gray(overall ? `${overall.done} of ${overall.total} done` : "no tasks")}` });
 			const parts = [n.taken ? c.yellow(`${n.taken} in progress`) : "", n.blocked ? c.yellow(`${n.blocked} waiting for an answer`) : "", n.open ? `${n.open} to do` : "", n.failed ? c.red(`${n.failed} failed`) : "", n.notes ? c.gray(`${n.notes} note${n.notes === 1 ? "" : "s"}`) : ""].filter(Boolean);
 			if (parts.length) rows.push({ text: `  ${parts.join(c.gray(" · "))}` });
 			const tasks = sortBoardTasks(v.tasks);

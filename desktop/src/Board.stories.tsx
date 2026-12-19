@@ -48,6 +48,22 @@ export const Working: Story = {
 	},
 };
 
+export const SingleActiveWithHistory: Story = {
+	args: {
+		actions,
+		view: {
+			board: { id: 2, scope: "agent", agent: "pine-social", session: "", name: "pr-reels", counts: { open: 0, taken: 1, done: 3, failed: 0, blocked: 0, notes: 0 } },
+			tasks: [
+				item(159, { text: "Record PR #551 reel (v0.97.0)", state: "done", created: 1000, updated: 1100 }),
+				item(160, { text: "Record PR #560 reel (v0.97.0)", state: "done", created: 1010, updated: 1200 }),
+				item(170, { text: "Record PR #579 reel (v0.97.0)", state: "done", created: 1020, updated: 1500 }),
+				item(220, { text: "Record PR #595 reel (lighting profiles)", state: "taken", holder: "pine-social", created: 5000, updated: 5010, progress: { current: 2, total: 8, unit: "steps", label: "Rendering Blender takes", updatedAt: 5010 } }),
+			],
+			notes: [],
+		},
+	},
+};
+
 export const Empty: Story = {
 	args: { actions, view: { board: { id: 1, scope: "local", agent: "main", session: "main", name: "", counts: { open: 0, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 } }, tasks: [], notes: [] } },
 };

@@ -20,7 +20,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { Pulse } from "@/components/pulse";
 import { Skeleton } from "@/components/ui/skeleton";
-import { boardOverallProgress, sortBoardTasks } from "../../src/boards.ts";
+import { type BoardOverallTask, boardOverallProgress, sortBoardTasks } from "../../src/boards.ts";
 import { api, type BoardBrief, type BoardItem, type BoardProgress, type BoardView } from "./api.ts";
 import { store, type Tab, useModel } from "./model.ts";
 import { plural } from "./text.ts";
@@ -69,14 +69,14 @@ export function formatBoardProgress(p: Pick<BoardProgress, "current" | "total" |
 	return parts.join(" · ");
 }
 
-/** Slim weighted global progress bar for a board (reuses StepsCapsule's Progress grammar). */
-export function BoardProgressBar({ tasks, className }: { tasks: readonly Pick<BoardItem, "state" | "progress">[]; className?: string }) {
+/** Slim weighted global progress bar for a board's active wave (reuses StepsCapsule's Progress grammar). */
+export function BoardProgressBar({ tasks, className }: { tasks: readonly BoardOverallTask[]; className?: string }) {
 	const summary = boardOverallProgress(tasks);
 	if (!summary) return null;
 	return (
 		<Progress value={summary.pct} className={cn("w-full gap-1.5 text-foreground", PROGRESS_STYLE, className)}>
 			<ProgressLabel className="text-xs">Progress</ProgressLabel>
-			<ProgressValue className="text-xs">{() => `${summary.done}/${summary.total} · ${summary.pct}%`}</ProgressValue>
+			<ProgressValue className="text-xs">{() => `${summary.done} of ${summary.total} done`}</ProgressValue>
 		</Progress>
 	);
 }
@@ -378,7 +378,7 @@ export function BoardTab({ tab }: { tab: Tab }) {
 						onConfirm={() => store.attempt(() => api.boardRemove(board.id)).then(done)}
 					/>
 				</div>
-				{current && current.tasks.length > 0 ? <BoardProgressBar tasks={current.tasks} /> : null}
+				{current ? <BoardProgressBar tasks={current.tasks} /> : null}
 			</div>
 			{current ? <BoardList key={board.id} view={current} actions={actions} /> : view.error && !view.loading ? (
 				<Empty><EmptyHeader><EmptyMedia variant="icon"><ClipboardListIcon /></EmptyMedia><EmptyTitle>Could not load the board</EmptyTitle><EmptyDescription>{view.error}</EmptyDescription></EmptyHeader></Empty>
