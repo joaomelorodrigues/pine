@@ -5945,7 +5945,7 @@ function WakeWordField({ field }: { field: string }) {
 						{badge ? <Badge variant={badge.variant}>{badge.label}</Badge> : null}
 					</FieldTitle>
 					<FieldDescription>
-						Listen on-device while a Pine window is open and start dictation when you say the wake phrase (never auto-sent). Pauses during dictation and Read Aloud.
+						Listen on-device while Pine is open and start dictation when you say the wake phrase (never auto-sent). Pauses during dictation and Read Aloud.
 					</FieldDescription>
 					{state.modelStatus === "downloading" ? (
 						<div className="flex w-full items-center gap-2 pt-1">

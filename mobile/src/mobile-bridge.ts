@@ -4,7 +4,7 @@
 // other machines. What only the desktop app can do refuses or does nothing, as the preview's
 // stand-in does (desktop/src/preview-bridge.ts).
 import { cleanShareFileName, validateSharePayload } from "../../desktop/electron/share.ts";
-import type { AppState, IncomingShare, NotificationTap, OutgoingShare, PageBridge, Prefs, PushStatus, SharedFile, ShareOutcome, ShareTarget, VoiceModelInfo, VoiceModelsState, VoiceModelStatus } from "../../desktop/src/bridge.ts";
+import type { AppState, IncomingShare, NotificationTap, OutgoingShare, PageBridge, Prefs, PushStatus, SharedFile, ShareOutcome, ShareTarget, VoiceModelInfo, VoiceModelsState, VoiceModelStatus, WakeWordModelStatus, WakeWordPauseReason, WakeWordPhrase, WakeWordRuntimeState, WakeWordState, WakeWordTriggerEvent } from "../../desktop/src/bridge.ts";
 import { isPaired, MACHINE_ID, type NearbyComputer, type NearbyFound, readPairLink } from "../../desktop/src/machines.ts";
 import { cleanLook, type Look } from "../../desktop/src/theme.ts";
 import { ORIGINS, type PagePrefs, type PinePlugin, type Platform, type SpeechEvent, type VoiceEvent } from "./plugin.ts";
@@ -123,6 +123,60 @@ const VOICE_MODEL_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const VOICE_MODEL_STATUS = new Set<VoiceModelStatus>(["not_installed", "downloading", "installed", "error"]);
 const EMPTY_VOICE_MODELS: VoiceModelsState = { active: "system", totalBytes: 0, maxBytes: 300 * 1024 * 1024, models: [] };
 
+const WAKE_WORD_MODEL_STATUS = new Set<WakeWordModelStatus>(["not_installed", "downloading", "installed", "error"]);
+const WAKE_WORD_RUNTIME_STATE = new Set<WakeWordRuntimeState>(["off", "downloading", "starting", "listening", "paused", "error"]);
+const WAKE_WORD_PAUSE_REASON = new Set<WakeWordPauseReason>(["dictating", "speaking", "hidden", "sleep"]);
+const EMPTY_WAKE_WORD: WakeWordState = {
+	supported: false,
+	enabled: false,
+	phrase: "hey-pine",
+	modelSizeBytes: 32_885_699,
+	installedBytes: 0,
+	license: "Apache-2.0",
+	modelStatus: "not_installed",
+	state: "off",
+};
+
+/** Normalise and sanitise a native wake-word status snapshot. */
+function cleanWakeWordState(raw: unknown): WakeWordState | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const d = raw as Record<string, unknown>;
+	const supported = d.supported === true;
+	const enabled = supported && d.enabled === true;
+	const phrase: WakeWordPhrase = d.phrase === "pine" ? "pine" : "hey-pine";
+	const modelSizeBytes = typeof d.modelSizeBytes === "number" && Number.isFinite(d.modelSizeBytes) && d.modelSizeBytes >= 0 ? Math.round(d.modelSizeBytes) : EMPTY_WAKE_WORD.modelSizeBytes;
+	const installedBytes = typeof d.installedBytes === "number" && Number.isFinite(d.installedBytes) && d.installedBytes >= 0 ? Math.round(d.installedBytes) : 0;
+	const license = typeof d.license === "string" && d.license.trim() ? d.license.trim() : EMPTY_WAKE_WORD.license;
+	const modelStatus = typeof d.modelStatus === "string" && WAKE_WORD_MODEL_STATUS.has(d.modelStatus as WakeWordModelStatus) ? (d.modelStatus as WakeWordModelStatus) : "not_installed";
+	const state: WakeWordRuntimeState = typeof d.state === "string" && WAKE_WORD_RUNTIME_STATE.has(d.state as WakeWordRuntimeState) ? (d.state as WakeWordRuntimeState) : "off";
+	const pauseReason = typeof d.pauseReason === "string" && WAKE_WORD_PAUSE_REASON.has(d.pauseReason as WakeWordPauseReason) ? (d.pauseReason as WakeWordPauseReason) : undefined;
+	const progress = typeof d.progress === "number" && Number.isFinite(d.progress) ? Math.max(0, Math.min(1, d.progress)) : undefined;
+	const error = cleanVoiceText(d.error) || undefined;
+	return {
+		supported,
+		enabled,
+		phrase,
+		modelSizeBytes,
+		installedBytes,
+		license,
+		modelStatus,
+		state,
+		...(pauseReason ? { pauseReason } : {}),
+		...(modelStatus === "downloading" && progress !== undefined ? { progress } : {}),
+		...(error ? { error } : {}),
+	};
+}
+
+/** Normalise a native wake-word trigger event. */
+function cleanWakeWordTrigger(raw: unknown): WakeWordTriggerEvent | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const d = raw as Record<string, unknown>;
+	const phrase: WakeWordPhrase = d.phrase === "pine" ? "pine" : "hey-pine";
+	const keyword = cleanVoiceText(d.keyword) || (phrase === "pine" ? "PINE" : "HEY_PINE");
+	const at = typeof d.at === "number" && Number.isFinite(d.at) ? Math.round(d.at) : Date.now();
+	return { phrase, keyword, at };
+}
+
 /** Normalise and sanitise a native voice-model catalog/status snapshot. */
 function cleanVoiceModelsState(raw: unknown): VoiceModelsState | undefined {
 	if (!raw || typeof raw !== "object") return undefined;
@@ -215,7 +269,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 	// What reaches the page's listeners of a kind: from the plugin, or from the bridge itself.
 	const emit = (event: string, value: unknown) => heard.get(event)?.forEach((fn) => fn(value));
 	// `own` takes a message for the bridge itself, which the page then never hears (the back button).
-	const on = (event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share" | "notificationTap" | "voice" | "speech" | "voiceModels", unwrap: (data: any) => unknown, own?: (value: unknown) => boolean) => {
+	const on = (event: "service" | "events" | "connection" | "focus" | "menu" | "link" | "nearby" | "share" | "notificationTap" | "voice" | "speech" | "voiceModels" | "wakeWord" | "wakeWordTriggered", unwrap: (data: any) => unknown, own?: (value: unknown) => boolean) => {
 		const set = new Set<Listener>();
 		heard.set(event, set);
 		let listening = false;
@@ -330,6 +384,8 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		onVoice: on("voice", (d) => cleanVoiceEvent(d), (v) => !v),
 		onSpeech: on("speech", (d) => cleanSpeechEvent(d), (v) => !v),
 		onVoiceModels: on("voiceModels", (d) => cleanVoiceModelsState(d), (v) => !v),
+		onWakeWord: on("wakeWord", (d) => cleanWakeWordState(d), (v) => !v),
+		onWakeWordTriggered: on("wakeWordTriggered", (d) => cleanWakeWordTrigger(d), (v) => !v),
 		onTermData: never,
 		onTermExit: never,
 		onTermRun: never,
@@ -590,6 +646,14 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 			if (!VOICE_MODEL_ID.test(id)) throw new Error("Invalid voice model identifier.");
 			return cleanVoiceModelsState(await plugin.voiceModelDelete({ id })) ?? EMPTY_VOICE_MODELS;
 		},
+		wakeWordStatus: async () => cleanWakeWordState(await plugin.wakeWordStatus()) ?? EMPTY_WAKE_WORD,
+		wakeWordSetEnabled: async (enabled: boolean) => cleanWakeWordState(await plugin.wakeWordSetEnabled({ enabled: Boolean(enabled) })) ?? EMPTY_WAKE_WORD,
+		wakeWordSetPhrase: async (phrase: WakeWordPhrase) => {
+			const clean: WakeWordPhrase = phrase === "pine" ? "pine" : "hey-pine";
+			return cleanWakeWordState(await plugin.wakeWordSetPhrase({ phrase: clean })) ?? EMPTY_WAKE_WORD;
+		},
+		wakeWordCancelDownload: async () => cleanWakeWordState(await plugin.wakeWordCancelDownload()) ?? EMPTY_WAKE_WORD,
+		wakeWordDeleteModel: async () => cleanWakeWordState(await plugin.wakeWordDeleteModel()) ?? EMPTY_WAKE_WORD,
 		pickFolder: async () => undefined,
 		pathOf: () => "",
 		termOpen: async () => {

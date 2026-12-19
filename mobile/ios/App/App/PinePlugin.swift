@@ -6,6 +6,7 @@
 // iOS glue around it (the Keychain, the app's defaults, Safari, the share sheet, the status bar,
 // the app's life). PineViewController registers it and hardens the web view.
 import ActivityKit
+import AVFoundation
 import Capacitor
 import Foundation
 import Network
@@ -26,6 +27,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		"pushStatus", "pushRequestPermission", "pushConfigure", "pushOpenSettings", "pushConsumeTap", "pushClearAll",
 		"voiceStart", "voiceStop", "speak", "speakStop", "speechSession",
 		"voiceModelsStatus", "voiceModelSelect", "voiceModelDownload", "voiceModelCancel", "voiceModelDelete",
+		"wakeWordStatus", "wakeWordSetEnabled", "wakeWordSetPhrase", "wakeWordCancelDownload", "wakeWordDeleteModel",
 	].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
 	private(set) var pines: Pines?
@@ -53,6 +55,8 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	private var voice: PineVoice?
 	/** On-device text-to-speech for Read Aloud. */
 	private var speech: PineSpeech?
+	/** On-device wake-word spotter ("Hey Pine" / "Pine"). */
+	private var wakeWord: PineWakeWord?
 
 	override public func load() {
 		phone = deviceName(UIDevice.current.model)
@@ -82,11 +86,26 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 			}
 		)
 		let neural = PineNeuralTts(models: models)
+		let wake = PineWakeWord(
+			onState: { [weak self] status in self?.notifyListeners("wakeWord", data: status) },
+			onTriggered: { [weak self] event in self?.notifyListeners("wakeWordTriggered", data: event) }
+		)
 		voiceModels = models
 		neuralTts = neural
+		wakeWord = wake
+		wake.startIfEnabled()
 		Task { @MainActor [weak self] in
 			guard let self else { return }
-			self.voice = PineVoice { [weak self] event in self?.notifyListeners("voice", data: event) }
+			self.voice = PineVoice { [weak self] event in
+				if let type = event["type"] as? String {
+					if type == "done" {
+						self?.wakeWord?.setPaused("dictating", paused: false)
+					} else if type == "ready" || type == "partial" || type == "model" {
+						self?.wakeWord?.setPaused("dictating", paused: true)
+					}
+				}
+				self?.notifyListeners("voice", data: event)
+			}
 		}
 		DispatchQueue.global(qos: .utility).async { IncomingShare.pruneStale() }
 		// Background keeps nothing on purpose: iOS may cut the link there. On the return the pine in
@@ -95,12 +114,20 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		observers.append(centre.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
 			// Looking for computers stops in the back, and starts again on the return if the page still asks.
 			self?.focusCheck?.cancel()
+			self?.wakeWord?.setPaused("hidden", paused: true)
 			MainActor.assumeIsolated {
 				self?.voice?.cancelFromLifecycle()
 			}
 			self?.browser?.pause()
 			self?.pines?.pause()
 			self?.notifyListeners("focus", data: ["focused": false])
+		})
+		observers.append(centre.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+			self?.wakeWord?.setPaused("hidden", paused: true)
+		})
+		observers.append(centre.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+			self?.wakeWord?.setPaused("hidden", paused: false)
+			self?.wakeWord?.startIfEnabled()
 		})
 		observers.append(centre.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
 			guard let self, let pines = self.pines else { return }
@@ -120,7 +147,9 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		let s = speech
 		let models = voiceModels
 		let neural = neuralTts
+		let wake = wakeWord
 		models?.shutdown()
+		wake?.shutdown()
 		Task { @MainActor in
 			v?.cancelFromLifecycle()
 			s?.shutdown()
@@ -556,8 +585,18 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		let language = call.getString("language")
 		Task { @MainActor [weak self] in
 			guard let self else { return call.reject("The app is closing.") }
+			self.wakeWord?.setPaused("dictating", paused: true)
 			let v = self.voice ?? {
-				let created = PineVoice { [weak self] event in self?.notifyListeners("voice", data: event) }
+				let created = PineVoice { [weak self] event in
+					if let type = event["type"] as? String {
+						if type == "done" {
+							self?.wakeWord?.setPaused("dictating", paused: false)
+						} else if type == "ready" || type == "partial" || type == "model" {
+							self?.wakeWord?.setPaused("dictating", paused: true)
+						}
+					}
+					self?.notifyListeners("voice", data: event)
+				}
 				self.voice = created
 				return created
 			}()
@@ -565,6 +604,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 				try await v.start(language: language)
 				call.resolve()
 			} catch {
+				self.wakeWord?.setPaused("dictating", paused: false)
 				call.reject(error.localizedDescription)
 			}
 		}
@@ -574,6 +614,9 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		let cancel = call.getBool("cancel") ?? false
 		Task { @MainActor [weak self] in
 			self?.voice?.stop(cancel: cancel)
+			if cancel {
+				self?.wakeWord?.setPaused("dictating", paused: false)
+			}
 			call.resolve()
 		}
 	}
@@ -581,7 +624,16 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	@MainActor
 	private func ensureSpeech() -> PineSpeech {
 		if let existing = speech { return existing }
-		let created = PineSpeech(neuralTts: neuralTts) { [weak self] event in self?.notifyListeners("speech", data: event) }
+		let created = PineSpeech(neuralTts: neuralTts) { [weak self] event in
+			if let type = event["type"] as? String {
+				if type == "start" {
+					self?.wakeWord?.setPaused("speaking", paused: true)
+				} else if type == "done" || type == "remoteStop" {
+					self?.wakeWord?.setPaused("speaking", paused: false)
+				}
+			}
+			self?.notifyListeners("speech", data: event)
+		}
 		speech = created
 		return created
 	}
@@ -593,6 +645,9 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		let flush = call.getBool("flush") ?? false
 		Task { @MainActor [weak self] in
 			guard let self else { return call.reject("The app is closing.") }
+			if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+				self.wakeWord?.setPaused("speaking", paused: true)
+			}
 			self.ensureSpeech().speak(text: text, id: id, language: language, flush: flush)
 			call.resolve()
 		}
@@ -601,6 +656,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 	@objc func speakStop(_ call: CAPPluginCall) {
 		Task { @MainActor [weak self] in
 			self?.speech?.stop()
+			self?.wakeWord?.setPaused("speaking", paused: false)
 			call.resolve()
 		}
 	}
@@ -670,6 +726,45 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 			} catch {
 				call.reject(error.localizedDescription)
 			}
+		}
+	}
+
+	@objc func wakeWordStatus(_ call: CAPPluginCall) {
+		guard let wake = wakeWord else { return call.reject("Wake word is not initialised.") }
+		call.resolve(wake.statusDict())
+	}
+
+	@objc func wakeWordSetEnabled(_ call: CAPPluginCall) {
+		guard let wake = wakeWord else { return call.reject("Wake word is not initialised.") }
+		let enabled = call.getBool("enabled") ?? false
+		if !enabled {
+			call.resolve(wake.setEnabled(false))
+			return
+		}
+		Task {
+			let granted = await AVAudioApplication.requestRecordPermission()
+			guard granted else {
+				call.reject("Pine may not use the microphone. Allow Microphone in Settings > Pine > Microphone, then try again.")
+				return
+			}
+			call.resolve(wake.setEnabled(true))
+		}
+	}
+
+	@objc func wakeWordSetPhrase(_ call: CAPPluginCall) {
+		guard let wake = wakeWord else { return call.reject("Wake word is not initialised.") }
+		call.resolve(wake.setPhrase(call.getString("phrase")))
+	}
+
+	@objc func wakeWordCancelDownload(_ call: CAPPluginCall) {
+		guard let wake = wakeWord else { return call.reject("Wake word is not initialised.") }
+		call.resolve(wake.cancelDownload())
+	}
+
+	@objc func wakeWordDeleteModel(_ call: CAPPluginCall) {
+		guard let wake = wakeWord else { return call.reject("Wake word is not initialised.") }
+		Task.detached(priority: .utility) {
+			call.resolve(wake.deleteModel())
 		}
 	}
 

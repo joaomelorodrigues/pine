@@ -350,7 +350,7 @@ final class PineVoiceModels: @unchecked Sendable {
 
 			try Task.checkCancellation()
 			let partUrl = staging.appendingPathComponent("download.part")
-			let digest = try await downloadAndHash(urlString: spec.url, dest: partUrl) { bytes in
+			let digest = try await Self.downloadAndHash(urlString: spec.url, dest: partUrl) { bytes in
 				let frac = (Double(bytes) / Double(totalBytes)) * 0.90
 				reportProgress(frac)
 			}
@@ -576,19 +576,25 @@ final class PineVoiceModels: @unchecked Sendable {
 		}
 	}
 
-	private func downloadAndHash(
+	static func downloadAndHash(
 		urlString: String,
 		dest: URL,
+		maxBytes: Int64 = PineVoiceModels.maxDownloadBytes,
 		onBytes: @escaping (Int64) -> Void
 	) async throws -> String {
 		guard urlString.hasPrefix("https://"), let url = URL(string: urlString) else {
 			throw VoiceModelError.message("Only HTTPS downloads are allowed.")
 		}
-		let delegate = ChunkedDownloadDelegate(dest: dest, maxBytes: Self.maxDownloadBytes, onBytes: onBytes)
+		let delegate = ChunkedDownloadDelegate(dest: dest, maxBytes: maxBytes, onBytes: onBytes)
 		return try await delegate.start(url: url)
 	}
 
-	private static func extractTarBz2Safely(archive: URL, destDir: URL) throws {
+	static func extractTarBz2Safely(
+		archive: URL,
+		destDir: URL,
+		allowedFiles: Set<String>? = nil,
+		maxUnpackedBytes: Int64 = PineVoiceModels.maxUnpackedBytes
+	) throws {
 		guard let file = fopen(archive.path, "rb") else {
 			throw VoiceModelError.message("Could not open downloaded voice archive.")
 		}
@@ -661,6 +667,10 @@ final class PineVoiceModels: @unchecked Sendable {
 
 			let isRegularFile = (typeFlag == 0 || typeFlag == UInt8(ascii: "0"))
 			if !isRegularFile || stripped.isEmpty {
+				try reader.skip(padded)
+				continue
+			}
+			if let allowedFiles, !allowedFiles.contains(stripped) {
 				try reader.skip(padded)
 				continue
 			}

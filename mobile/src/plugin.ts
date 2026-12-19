@@ -9,7 +9,7 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { CallResult } from "../../desktop/electron/daemon.ts";
 import type { PineEvent } from "../../desktop/src/api.ts";
-import type { IncomingShare, NotificationTap, Prefs, PushStatus, ServiceState, ShareTarget, SpeechEvent, VoiceModelsState } from "../../desktop/src/bridge.ts";
+import type { IncomingShare, NotificationTap, Prefs, PushStatus, ServiceState, ShareTarget, SpeechEvent, VoiceModelsState, WakeWordPhrase, WakeWordState, WakeWordTriggerEvent } from "../../desktop/src/bridge.ts";
 export type { SpeechEvent };
 
 /** The name the plugin is registered under, on both sides. */
@@ -218,6 +218,16 @@ export interface PinePlugin {
 	voiceModelCancel(options: { id: string }): Promise<VoiceModelsState>;
 	/** Delete an installed voice pack from device storage (falls back to `"system"` if active). */
 	voiceModelDelete(options: { id: string }): Promise<VoiceModelsState>;
+	/** Current on-device wake-word state ("Hey Pine" / "Pine"). */
+	wakeWordStatus(): Promise<WakeWordState>;
+	/** Enable or disable on-device wake-word listening (downloads model on demand when enabled). */
+	wakeWordSetEnabled(options: { enabled: boolean }): Promise<WakeWordState>;
+	/** Select the wake phrase (`"hey-pine"` or `"pine"`). */
+	wakeWordSetPhrase(options: { phrase: WakeWordPhrase }): Promise<WakeWordState>;
+	/** Cancel an in-progress wake-word model download. */
+	wakeWordCancelDownload(): Promise<WakeWordState>;
+	/** Delete the downloaded wake-word model from device storage and disable listening. */
+	wakeWordDeleteModel(): Promise<WakeWordState>;
 
 	/** The page's state of the connection changed (as `pine:service` on the desktop). */
 	addListener(event: "service", fn: (data: { state: ServiceState }) => void): Promise<PluginListenerHandle>;
@@ -261,4 +271,8 @@ export interface PinePlugin {
 	addListener(event: "speech", fn: (data: SpeechEvent) => void): Promise<PluginListenerHandle>;
 	/** On-device neural voice pack status and download progress updates. */
 	addListener(event: "voiceModels", fn: (data: VoiceModelsState) => void): Promise<PluginListenerHandle>;
+	/** On-device wake-word status and download progress updates. */
+	addListener(event: "wakeWord", fn: (data: WakeWordState) => void): Promise<PluginListenerHandle>;
+	/** Fired when the wake word is spotted natively (capture is already stopped before firing). */
+	addListener(event: "wakeWordTriggered", fn: (data: WakeWordTriggerEvent) => void): Promise<PluginListenerHandle>;
 }
