@@ -207,7 +207,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
   - TOOLS.md: your own tool defaults and setup notes (overrides shared TOOLS.md).
   - MEMORY.md: brief cross-conversation facts, decisions, preferences; write right away and prune or move details to other files as it grows.
 - ${ownerFiles}
-- Save long plans, designs, specs, or detailed breakdowns in full as a .md file in the current folder${ownerTurn ? ", open it with open_file," : ""} and send only a brief summary and path in chat. Show workspace images, video, or audio once with ![caption](path) (no extra link; never play audio via shell). Download remote media first; do not re-embed images already returned by a tool. Fold short optional snippets in <details><summary>label</summary>...</details>.
+- Save long plans, designs, specs, or detailed breakdowns in full as a .md file in the current folder${ownerTurn ? ", open it with open_file," : ""} and send only a brief summary and path in chat. Show local images, video, or audio once with ![caption](path) (no extra link; never play audio via shell; in safe/manual modes only files inside your workspace, designs/, or the open folder render, so save or copy there first). Download remote media first; do not re-embed images already returned by a tool. Fold short optional snippets in <details><summary>label</summary>...</details>.
 </working>
 
 <limits>
@@ -2700,17 +2700,54 @@ export class AgentManager {
 		return ref.path ? readPicture(ref.path) : undefined;
 	}
 
+	private imageSessionLevel(agent: AgentConfig, session?: string): { level: Level; untrusted: boolean } {
+		if (!session) return { level: levelOf(agent), untrusted: false };
+		if (isUntrustedSession(session)) return { level: "safe", untrusted: true };
+		if (session.startsWith("_t")) {
+			const taskId = Number(session.slice(2));
+			const task = Number.isInteger(taskId) ? this.tasks.get(taskId) : undefined;
+			if (!task || task.meta.trust !== "owner") return { level: "safe", untrusted: true };
+			return { level: stricter(this.sessionLevel(agent, this.permSession(task)), task.meta.level), untrusted: false };
+		}
+		const parsed = parseSessionKey(session);
+		const cap = parsed.level && (parsed.level as string) !== "plan" ? parsed.level : undefined;
+		return { level: stricter(this.sessionLevel(agent, session), cap), untrusted: false };
+	}
+
 	private workspaceImageFile(agentId: string, file: string, session?: string): string | undefined {
 		const agent = this.cfg.agents[agentId];
 		if (!agent || !file || file.includes("\0")) return undefined;
 		const workspace = realish(agent.workspace);
 		const designs = realish(agentDesignsDir(agent));
+		const { level, untrusted } = this.imageSessionLevel(agent, session);
+		const wide = !untrusted && unsandboxed(level);
 		// In a conversation with a folder, a relative path is tried there first, then in the workspace
 		// (where prompts tell agents to put pictures) and finally `designs/...` in the agent's designs
-		// folder; absolute and `~/` paths work in any of those three roots.
-		const rawFolder = session ? this.folderOf(agentId, session) : undefined;
+		// folder. In sandboxed modes (`safe`/`manual`) and untrusted runs (`~u`), paths stay confined
+		// to those three roots; in unsandboxed owner modes (`auto`/`bypass`), absolute and `~/` paths
+		// also reach media files across the owner's account while strictly blocking pine's home
+		// (outside those three roots), dataDir, pine's own code, and other agents' folders.
+		const rawFolder = !untrusted && session ? this.folderOf(agentId, session) : undefined;
 		const folder = rawFolder ? realish(rawFolder) : undefined;
-		const allowed = (target: string) => isInside(workspace, target) || isInside(designs, target) || Boolean(folder && isInside(folder, target));
+		const inOwnRoot = (target: string) => isInside(workspace, target) || isInside(designs, target) || Boolean(folder && isInside(folder, target));
+		let blockedRoots: { home: string; dataDir: string; pineCode: string; others: string[] } | undefined;
+		const isBlocked = (target: string) => {
+			blockedRoots ??= {
+				home: realish(this.cfg.home),
+				dataDir: realish(this.cfg.dataDir),
+				pineCode: realish(PINE_ROOT),
+				others: Object.values(this.cfg.agents)
+					.filter((a) => a.id !== agent.id)
+					.flatMap((a) => [realish(a.dir), realish(a.workspace), realish(agentDesignsDir(a))]),
+			};
+			return (
+				isInside(blockedRoots.home, target) ||
+				isInside(blockedRoots.dataDir, target) ||
+				isInside(blockedRoots.pineCode, target) ||
+				blockedRoots.others.some((o) => isInside(o, target))
+			);
+		};
+		const allowed = (target: string) => inOwnRoot(target) || (wide && !isBlocked(target));
 		const expanded = /^~(?:\/|\\)/.test(file) ? path.join(os.homedir(), file.slice(2)) : file;
 		if (path.isAbsolute(expanded)) {
 			const target = realish(expanded);
@@ -2742,9 +2779,11 @@ export class AgentManager {
 	}
 
 	/**
-	 * A picture, video or sound in an agent's workspace, designs folder, or conversation folder, which
-	 * the agent refers to in an answer. Only real image, video and sound files inside those roots are
-	 * served: the path comes from model output, and this endpoint must not become a way to read other files.
+	 * A picture, video or sound that an agent refers to in an answer. In sandboxed modes (`safe`/
+	 * `manual`) and untrusted runs (`~u`), only real media inside the agent's workspace, designs
+	 * folder, or conversation folder are served; in unsandboxed owner modes (`auto`/`bypass`), real
+	 * media across the user account are also served while pine's home (outside those roots),
+	 * dataDir, pine's own code, and other agents' folders stay closed.
 	 */
 	workspaceImage(agentId: string, file: string, session?: string): Picture | undefined {
 		const target = this.workspaceImageFile(agentId, file, session);

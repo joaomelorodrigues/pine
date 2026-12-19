@@ -4,6 +4,7 @@ import { AttachmentGroup } from "@/components/ui/attachment";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Message, MessageContent } from "@/components/ui/message";
+import { store } from "@/model";
 import {
 	ImageLightboxAttachment,
 	ImageLightboxTrigger,
@@ -56,6 +57,14 @@ export const Small: Story = {
 	args: {
 		src: svgDataUrl(220, 160, "Icon", 1),
 		alt: "Small preview",
+	},
+};
+
+/** Inline error fallback when an image fails to load, with Retry button instead of a broken image icon. */
+export const BrokenImage: Story = {
+	render: (args) => {
+		store.connected = true;
+		return <ImageLightboxTrigger {...args} src="data:image/png;base64,not-a-valid-image" alt="missing-frame.png" />;
 	},
 };
 

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { PINE_ROOT } from "../src/config.ts";
 import { Client } from "../src/tui/client.ts";
 import { BANDS, bandEdges, bars, levelsOf } from "../src/tui/levels.ts";
 import { halfBlocks, parseBmp, picturesIn, prepare } from "../src/tui/picture.ts";
@@ -352,5 +353,190 @@ test("pictures: relative paths in a folder conversation fall back to the agent w
 	// Symlink escapes and traversal from either root remain refused.
 	for (const bad of ["../outside/secret.png", "escape-folder.png", "escape-ws.png", path.join(outside, "secret.png")]) {
 		assert.equal(await client.workspaceImage("main", bad, "work"), undefined, `refused: ${bad}`);
+	}
+});
+
+test("pictures: safe, manual, and untrusted (~u) sessions stay confined to workspace, designs, and folder", async (t) => {
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".pine-test-pic-confined-")));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+	const outsidePng = png(10, 10);
+	const ownPng = png(4, 4);
+	const folderPng = png(6, 6);
+	const outsideFile = path.join(dir, "outside.png");
+	const tildeFile = `~/${path.basename(dir)}/outside.png`;
+	const folder = path.join(dir, "repo");
+	fs.mkdirSync(folder);
+	fs.writeFileSync(outsideFile, outsidePng);
+	fs.writeFileSync(path.join(folder, "in-folder.png"), folderPng);
+
+	const h = await harness({
+		pine: { http: { port: 0 } },
+		agents: {
+			safe_a: { agent: { mode: "safe" } },
+			manual_a: { agent: { mode: "manual" } },
+			auto_a: { agent: { mode: "auto" } },
+			bypass_a: { agent: { mode: "bypass" } },
+		},
+	});
+	t.after(() => h.close());
+
+	for (const id of ["safe_a", "manual_a", "auto_a", "bypass_a"]) {
+		const ws = h.workspace(id);
+		fs.writeFileSync(path.join(ws, "own.png"), ownPng);
+		fs.symlinkSync(outsideFile, path.join(ws, "link.png"));
+	}
+	await h.pine.agents.setFolder("auto_a", "work", folder);
+
+	const client = new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token);
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const mediaStatus = async (agent: string, file: string, session?: string) => {
+		const q = new URLSearchParams({ path: file, ...(session ? { session } : {}) });
+		const target = `/agents/${agent}/image?${q.toString()}`;
+		return (await fetch(`${base}/media/path?target=${encodeURIComponent(target)}`, { headers: { authorization: `Bearer ${h.pine.token}` } })).status;
+	};
+
+	// Safe and manual modes refuse outside files and symlinks out of {workspace, designs, folder}.
+	for (const id of ["safe_a", "manual_a"]) {
+		const own = await client.workspaceImage(id, "own.png", "main");
+		assert.ok(own && own.bytes.equals(ownPng), `${id} serves workspace image`);
+		for (const bad of [outsideFile, tildeFile, "link.png"]) {
+			assert.equal(await client.workspaceImage(id, bad), undefined, `${id} (no session) refuses ${bad}`);
+			assert.equal(await client.workspaceImage(id, bad, "main"), undefined, `${id} (main) refuses ${bad}`);
+			assert.equal(await mediaStatus(id, bad, "main"), 404, `${id} /media/path refuses ${bad}`);
+		}
+	}
+
+	// Untrusted (~u) sessions stay strictly confined even when the agent is in auto or bypass mode.
+	for (const id of ["auto_a", "bypass_a"]) {
+		const own = await client.workspaceImage(id, "own.png", "main~u");
+		assert.ok(own && own.bytes.equals(ownPng), `${id} ~u still serves own workspace image`);
+		for (const bad of [outsideFile, tildeFile, "link.png"]) {
+			assert.equal(await client.workspaceImage(id, bad, "main~u"), undefined, `${id} ~u refuses ${bad}`);
+			assert.equal(await mediaStatus(id, bad, "main~u"), 404, `${id} ~u /media/path refuses ${bad}`);
+		}
+	}
+	// An untrusted ~u thread must not inherit the owner's open conversation folder either.
+	assert.equal(await client.workspaceImage("auto_a", "in-folder.png", "work~u"), undefined, "work~u refuses owner folder image");
+
+	// Per-session stricter mode caps (work~safe, work~manual) and untrusted ephemeral tasks (_t<id>) stay confined.
+	for (const capped of ["work~safe", "work~manual"]) {
+		for (const bad of [outsideFile, tildeFile, "link.png"]) {
+			assert.equal(await client.workspaceImage("auto_a", bad, capped), undefined, `${capped} refuses ${bad}`);
+		}
+	}
+	const untrustedTask = h.pine.agents.submit({ agent: "auto_a", prompt: mockMsg([{ text: "hi" }]), session: "new", trust: "untrusted" });
+	await h.pine.agents.wait(untrustedTask.id);
+	for (const bad of [outsideFile, tildeFile, "link.png"]) {
+		assert.equal(await client.workspaceImage("auto_a", bad, `_t${untrustedTask.id}`), undefined, `untrusted _t task refuses ${bad}`);
+	}
+});
+
+test("pictures: auto and bypass owner sessions serve account media while blocking pine home, dataDir, PINE_ROOT, other agents, symlinks, and non-media", async (t) => {
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".pine-test-pic-wide-")));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+	const outsidePng = png(12, 12);
+	const secretPng = png(6, 6);
+	const outsideFile = path.join(dir, "outside.png");
+	const tildeFile = `~/${path.basename(dir)}/outside.png`;
+	const notesFile = path.join(dir, "notes.txt");
+	const fakeFile = path.join(dir, "fake.png");
+	const customOtherWs = path.join(dir, "custom-other-ws");
+	fs.mkdirSync(customOtherWs);
+	fs.writeFileSync(outsideFile, outsidePng);
+	fs.writeFileSync(notesFile, "private notes outside workspace");
+	fs.writeFileSync(fakeFile, "not a png at all");
+	fs.writeFileSync(path.join(customOtherWs, "custom-secret.png"), secretPng);
+
+	const h = await harness({
+		pine: { http: { port: 0 } },
+		agents: {
+			dev: { agent: { mode: "auto" } },
+			fast: { agent: { mode: "bypass" } },
+			other: { agent: { mode: "auto" } },
+			custom: { agent: { mode: "auto", workspace: customOtherWs } },
+		},
+	});
+	t.after(() => h.close());
+
+	const pineHomeEnv = path.join(h.home, ".env");
+	const pineHomeJson = path.join(h.home, "pine.json");
+	const pineHomePic = path.join(h.home, "home-pic.png");
+	const dataDirPic = path.join(h.home, "data", "data-pic.png");
+	const otherWsPic = path.join(h.workspace("other"), "other-pic.png");
+	const otherDesignsDir = path.join(h.home, "agents", "other", "designs");
+	const otherDesignsPic = path.join(otherDesignsDir, "other-design.png");
+	const pineRootPic = path.join(PINE_ROOT, "docs", "images", "logo.png");
+	assert.ok(fs.existsSync(pineRootPic), "fixture PNG exists in PINE_ROOT");
+
+	fs.writeFileSync(pineHomeEnv, "SECRET=1\n");
+	fs.writeFileSync(pineHomePic, secretPng);
+	fs.writeFileSync(dataDirPic, secretPng);
+	fs.writeFileSync(otherWsPic, secretPng);
+	fs.mkdirSync(otherDesignsDir, { recursive: true });
+	fs.writeFileSync(otherDesignsPic, secretPng);
+
+	// Symlinks pointing into blocked paths (both inside workspace and outside).
+	const outsideLinkOther = path.join(dir, "ext-link-other.png");
+	const outsideLinkHome = path.join(dir, "ext-link-home.png");
+	fs.symlinkSync(otherWsPic, outsideLinkOther);
+	fs.symlinkSync(pineHomePic, outsideLinkHome);
+
+	for (const id of ["dev", "fast"]) {
+		const ws = h.workspace(id);
+		fs.symlinkSync(pineHomeJson, path.join(ws, "link-pine-json.png"));
+		fs.symlinkSync(pineHomeEnv, path.join(ws, "link-env.png"));
+		fs.symlinkSync(pineHomePic, path.join(ws, "link-home-pic.png"));
+		fs.symlinkSync(dataDirPic, path.join(ws, "link-data-pic.png"));
+		fs.symlinkSync(otherWsPic, path.join(ws, "link-other-ws.png"));
+		fs.symlinkSync(path.join(customOtherWs, "custom-secret.png"), path.join(ws, "link-custom-other.png"));
+		fs.symlinkSync(pineRootPic, path.join(ws, "link-pine-root.png"));
+	}
+
+	const client = new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token);
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const askMediaPath = (agent: string, file: string, session = "main") => {
+		const q = new URLSearchParams({ path: file, session });
+		const target = `/agents/${agent}/image?${q.toString()}`;
+		return fetch(`${base}/media/path?target=${encodeURIComponent(target)}`, { headers: { authorization: `Bearer ${h.pine.token}` } });
+	};
+
+	const blocked = [
+		pineHomeJson,
+		pineHomeEnv,
+		pineHomePic,
+		dataDirPic,
+		otherWsPic,
+		otherDesignsPic,
+		path.join(customOtherWs, "custom-secret.png"),
+		pineRootPic,
+		outsideLinkOther,
+		outsideLinkHome,
+		"link-pine-json.png",
+		"link-env.png",
+		"link-home-pic.png",
+		"link-data-pic.png",
+		"link-other-ws.png",
+		"link-custom-other.png",
+		"link-pine-root.png",
+		"../../pine.json",
+		notesFile,
+		fakeFile,
+	];
+
+	for (const id of ["dev", "fast"]) {
+		// Real media outside workspace is served via absolute and ~/ paths, and resolves via /media/path.
+		const absGot = await client.workspaceImage(id, outsideFile, "main");
+		assert.ok(absGot && absGot.mime === "image/png" && absGot.bytes.equals(outsidePng), `${id} serves absolute outside.png`);
+		const tildeGot = await client.workspaceImage(id, tildeFile, "main");
+		assert.ok(tildeGot && tildeGot.mime === "image/png" && tildeGot.bytes.equals(outsidePng), `${id} serves ~/ outside.png`);
+		const mediaRes = await askMediaPath(id, outsideFile, "main");
+		assert.equal(mediaRes.status, 200, `${id} /media/path resolves outside.png`);
+		assert.equal(((await mediaRes.json()) as { path: string }).path, outsideFile);
+
+		// Pine home internals, dataDir, PINE_ROOT, other agents (Rule 15), symlinks into them, and non-media are strictly refused.
+		for (const bad of blocked) {
+			assert.equal(await client.workspaceImage(id, bad, "main"), undefined, `${id} refuses ${bad}`);
+			assert.equal((await askMediaPath(id, bad, "main")).status, 404, `${id} /media/path refuses ${bad}`);
+		}
 	}
 });
