@@ -24,10 +24,10 @@ Pine owns only its product-specific video card templates under `.agents/skills/p
 
 ### N:M model
 
-- **Directions** (`@pmndre/brand/directions/<slug>/`: `swiss-flat`, `sculptural`) define visual grammar, render pipeline (`direction.json`, `cards.css`, optional Cycles `studio.py`), and compatible `looks` + `defaultLook`.
-- **Shared looks** (`@pmndre/brand/looks/<slug>/`: `basalt`, `alabaster`, `slate`, `paper`) define finish, polarity, default palette, material, lighting, wallpaper (`look.json`), and the `device-reel` `REEL_LOOKS` file (`<slug>.md`). `/pr-reel` defaults to canonical `--palette pmndre` (keeping Poimandre brand colors intact across releases), while opt-in `--palette <slug>` / `--from-media` / `--seed` overrides via `derive-palette.mjs` remain available to tint both `swiss-flat` CSS cards and `sculptural` Cycles cards (`studio.py` luminance-preserving tint).
-- **Cardinality:** One direction accepts multiple looks (`sculptural` -> `basalt`, `alabaster`; `swiss-flat` -> `slate`, `paper`, `basalt`, `alabaster`), and one look can be shared across multiple directions (`basalt`/`alabaster` work in both).
-- **Per-release locking:** `direction` is release-scoped in `check-variety.mjs` (`lockedByRelease.direction`, cooldown `0` across releases so you can keep a brand direction across consecutive releases while rotating looks). Recording `"direction"` + `"look"` on a release's first PR reel locks subsequent PR reels in that release, and `compile-release.mjs --history reel-performance.json --tag <vX.Y.Z>` inherits both automatically.
+- **Directions** (`@pmndre/brand/directions/<slug>/`, listed via `resolve-da.mjs --list`) define visual grammar, render pipeline (`direction.json`, `cards.css`, optional `studio.py`), default `wallpaper.source`, and compatible `looks` + `defaultLook`.
+- **Shared looks** (`@pmndre/brand/looks/<slug>/`, listed via `resolve-da.mjs --list-looks`) define finish, polarity, default palette, material, curated `lighting.allowedProfiles`, wallpaper tone (`look.json`), and the `device-reel` `REEL_LOOKS` file (`<slug>.md`).
+- **Palette default vs opt-in:** `/pr-reel` defaults to canonical `--palette pmndre` (keeping Poimandre brand colors intact across releases), while opt-in `--palette <slug>` / `--from-media` / `--seed` overrides via `derive-palette.mjs` remain available to tint both CSS and Cycles (`studio.py`) cards.
+- **Per-release locking:** `direction` is release-scoped in `check-variety.mjs` (`lockedByRelease.direction`, cooldown `0` across releases). Recording `"direction"` + `"look"` on a release's first PR reel locks subsequent PR reels in that release, and `compile-release.mjs --history reel-performance.json --tag <vX.Y.Z>` inherits both automatically.
 
 ### End-to-end `resolve-da.mjs` workflow
 
@@ -48,7 +48,7 @@ node .agents/skills/pr-reel/scripts/compile-release.mjs \
   --direction sculptural --look basalt --direction-mode full --out compiled.mp4 ...
 ```
 
-**Wallpaper sources (`--wallpaper-source`):** `auto` (explicit `--wallpaper-dir` library -> Cycles `studio.py` generator -> OS system wallpapers -> solid matte), `generate`, `system`, `library`, `solid`.
+**Wallpaper sources (`--wallpaper-source`):** Defaults to the active direction's `reel.wallpaper.source` (or `auto`). Options: `auto` (`--wallpaper-dir` library -> `studio.py` generator -> OS system wallpapers -> solid), `system` (OS wallpapers matched by look/palette color & polarity, skipping `Solid Colors/` and thumbnails), `generate` (opt-in `studio.py` render), `library` (`--wallpaper-dir`), `solid`.
 
 ```mermaid
 block-beta
@@ -95,12 +95,11 @@ block-beta
 
 ---
 
-## 3. Brand visual system, typography & video formats
+## 3. Pine card templates, polarity & video formats
 
-- **Visual grammar:** Subtractive avant-garde minimalism — zero headers/footers/decorative icons, zero color gradients, canonical **Pine** solid chevron mark (`M560 0H280V240H560V520H800V0H560Z`, distinct from the `pmndre` 4-shape pixel `P` mark) as the sole Pine logo across both Intro (asymmetric 2-column layout with pure negative-space separation, zero vertical divider, paired with `PINE · N FEATURES` mono kicker, monumental `Archivo Wide` release tag, and mono date) and Outro (centered chevron + `pine.pmnd.re`), 1px Swiss guides, `Archivo` variable + `JetBrains Mono` typography.
-- **Sculptural 3D relief hierarchy:** Under `sculptural`, 3D extrusion and grazing E->W shadows are reserved strictly for centerpieces (Pine chevron monolith, monumental index, display titles). All extruded logo geometry stays coplanar at uniform height (zero self-shadowing across top faces), and all secondary text (metadata, kickers, subtitles) plus hairline rules stay flush at level 0 (`visible_shadow = False`, zero shadow halo).
-- **Dark & Light polarity (`--theme auto|dark|light`):** In `auto`, fixed-polarity directions win first; otherwise polarity contrast (double inversion) picks against measured studio backdrop luminance: bright studio `Y >= 128` -> `dark` cards (matching dark app UI), dark studio `Y < 128` -> `light` cards (matching light app UI), static `pmndre` baseline -> `dark`.
-- **Video typography & safe areas:** All type scales off the short side `S = min(W, H)` with a `>= 0.035 x S` floor (`>= 25px @ 720p`, `>= 38px @ 1080p`) so every label reads on mobile feeds. Safe boxes: `90%` on `16:9`, `6%` margins on `1:1` / `4:5`, and universal vertical organic box (`top 11.5%`, `bottom 22%`, `left 6%`, `right 12%`) on `9:16`.
+- **Brand assets & relief grammar:** Consumed directly from `@pmndre/brand` (`tokens/pine.json`, `logos/`, `fonts/`, `directions/*/direction.json`, `studio.py`) — Pine's templates (`templates/cards/{intro,feature,outro}.html`, `card-base.css`, `render-card.py`) assemble the Pine chevron-only asymmetric intro (chevron left, zero vertical divider, mono kicker + release tag + date right) and centered chevron outro without duplicating brand tokens or relief geometry.
+- **Dark & Light polarity (`--theme auto|dark|light`):** In `auto`, fixed-polarity directions win first; otherwise polarity contrast (double inversion) picks against measured studio backdrop luminance: bright studio `Y >= 128` -> `dark` cards, dark studio `Y < 128` -> `light` cards, static `pmndre` baseline -> `dark`.
+- **Video typography & safe areas:** Type scales off the short side `S = min(W, H)` with a `>= 0.035 x S` floor so labels stay readable on mobile feeds. Safe boxes: `90%` on `16:9`, `6%` margins on `1:1` / `4:5`, and vertical organic box (`top 11.5%`, `bottom 22%`, `left 6%`, `right 12%`) on `9:16`.
 - **Supported formats (`--format`):** `auto` (matches first input clip via `ffprobe`), `16:9` (`1280x720`), `16:9-hd` (`1920x1080`), `16:9-4k` (`3840x2160`), `16:10` (`1440x900`), `4:3` (`1440x1080`), `21:9` (`1680x720`), `1:1` (`1080x1080` / `720x720`), `4:5` (`1080x1350`), `9:16` (`1080x1920` / `720x1280`), or any arbitrary `WxH`.
 
 ---

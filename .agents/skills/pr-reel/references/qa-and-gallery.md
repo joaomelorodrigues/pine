@@ -95,8 +95,8 @@ Use zero-padded rank prefixes so GitHub Gist's ascending ASCII sort displays rev
      - `Device` (`device`, `brand`, `form-factor`)
      - `Theme` (`theme`, `polarity`)
      - `Wallpaper` (`wallpaper-source`, `wallpaper` — `"full screen"` on phone/tablet app-only shots, or resolved OS/generated wallpaper on desktop/home)
-     - `Studio` (`palette`, `look`, `surface`, `lighting`, `backdrop` — where `lighting` is the release-locked studio profile from `layered-gradient-scrim`, `darkfield-rim-hero`, `swiss-industrial-tabletop`, `architectural-chiaroscuro`, `north-window-editorial`, persisted in `pr-reels-state.json`, validated against look polarity / `@pmndre/brand` `look.lighting.allowedProfiles`, and applied via `studio.setup_world_and_light(..., lighting_profile=...)` / `reel.lighting.apply_lighting_profile(...)` + `configure_screen_material`)
-     - `Camera` (`camera`, `camera-move` — release-locked optical profile from `alexa35-master-macro`, `hasselblad-xcd-120-macro`, `leica-apo-75`, `cooke-s4-vision3` + per-reel camera motion; pure physical optics/film finish, never alters camera movement)
+     - `Studio` (`palette`, `look`, `surface`, `lighting`, `backdrop` — release-locked fields validated by `check-variety.mjs` against `@pmndre/brand` `look.lighting.allowedProfiles`)
+     - `Camera` (`camera`, `camera-move` — release-locked `device-reel` optical profile + per-reel camera motion)
      - `Output` (`resolution`, `fps`, `duration`)
   5. **Reproducible command block:** Fenced `bash` block with the complete `/pr-reel --pr <N> --direction <slug> --look <slug> --lighting <slug> --camera <slug> --direction-mode <full|soft> --wallpaper-source <source> --mode ...` command (1-click copy on GitHub). Never pass `--release` to `/pr-reel` (a PR reel is created before any release tag is known; `--release` belongs only to `check-variety.mjs`).
   6. **Version history (only when needed):**

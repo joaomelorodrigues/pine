@@ -103,7 +103,7 @@ node .agents/skills/pr-reel/scripts/ensure-model.mjs --device <id>   # default: 
 
 - Copy the printed `credit` object into `<film>/brief.json`'s `credits`.
 - Bind captured footage using the returned `screenMaterial` / `screenMesh` (and `outerScreenMaterial` for foldables).
-- **Restrained screen reflections:** `Emission Strength = 1`, low `Specular IOR Level ~0.05-0.12`, `Coat Weight <= 0.1`, studio lights angled away from the screen normal, and heavy reflective glass overlays disabled — screens must stay crisp without casting a milky glare band over dark UIs.
+- **Glare-safe screen wiring:** Wire every device screen through `device-reel`'s `configure_screen_material(mat_or_obj, lighting_info)` alongside the active `lighting` profile (`studio.setup_world_and_light(..., lighting_profile=...)` / `reel.lighting.apply_lighting_profile(...)`) so dark UIs stay crisp without milky glare bands.
 - **Licensing:** Models flagged `nonCommercial: true` (`CC-BY-NC` / `CC-BY-NC-SA`) are fine for open-source PR/release demos; stick to `nonCommercial: false` models for commercial promotional assets.
 - Build Blender scenes directly from `brief.json` and the chosen look `.md` per `device-reel` steps 5-6.
 
@@ -122,5 +122,5 @@ node "${PINE_BRAND_DIR:-$HOME/code/pmndre/brand}/sound/pine-sound.mjs" \
 ```
 
 - **Never** hand-roll ad-hoc per-reel `make_sfx.mjs` generators or apply auto-gaining limiters (`ffmpeg alimiter` `level=true`) on SFX-only stems.
-- `@pmndre/brand` (`tokens/pine.json` `"sound"`, `sound/pine-sound.mjs`, `sound/wav/*.wav`) enforces Pine's muted, damped, low-pitched felt timbre (`<= 850 Hz` 4th-order Butterworth LPF, `-22 dBFS` peak inside `[-24, -20] dBFS`, raised-cosine attack `>= 4 ms`, zero sharp/bright/metallic clicks).
+- `@pmndre/brand` (`tokens/pine.json` `"sound"`, `sound/pine-sound.mjs`, `sound/wav/*.wav`) is the single source of truth for Pine's muted felt audio timbre and calibration.
 - Mix to **AAC 48 kHz stereo** (never overpowering speech). `compile-release.mjs` preserves audio tracks automatically across multi-PR compilations whenever any clip carries audio.
