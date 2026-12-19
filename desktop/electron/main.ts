@@ -28,6 +28,7 @@ import { connect, connectSsh, expandHomePath, findPine, hostOf, type Launch, lis
 import { isPeerHost, localHomeLabel, localHomeOf, peerNameOf } from "../src/machines.ts";
 import { fromWsl, initCommand, install as installIntoWsl, toWsl } from "./wsl.ts";
 import { reconnectBackoff, wslDistros } from "../../src/remote.ts";
+import type { RemoteSpeechOwner } from "../src/bridge.ts";
 import { cleanSpeechLanguage, DesktopSpeaker, type SpeakOptions } from "./speech.ts";
 import { DesktopNeuralTts } from "./neural-tts.ts";
 import { VoiceModelManager } from "./voice-models.ts";
@@ -453,7 +454,9 @@ let quitting = false;
 type Dictation = { window: ManagedWindow; listening?: Listening };
 let voice: Dictation | undefined;
 type SpeechSession = { window: ManagedWindow; speaker: DesktopSpeaker };
+type SpeechOwnerEntry = { window: ManagedWindow; info: RemoteSpeechOwner };
 let speech: SpeechSession | undefined;
+let speechOwner: SpeechOwnerEntry | undefined;
 let voiceModels: VoiceModelManager | undefined;
 let neuralTts: DesktopNeuralTts | undefined;
 let wakeWord: WakeWordManager | undefined;
@@ -463,6 +466,30 @@ const stopSpeech = () => {
 	prev?.speaker.dispose();
 	wakeWord?.setPaused("speaking", false);
 };
+const broadcastSpeechOwner = () => {
+	for (const w of windows.values()) {
+		if (w.win.isDestroyed()) continue;
+		sendTo(w, "pine:speech-owner", speechOwner && speechOwner.window !== w ? speechOwner.info : null);
+	}
+};
+const clearSpeechOwner = (onlyWindow?: ManagedWindow) => {
+	if (!speechOwner) return;
+	if (onlyWindow && speechOwner.window !== onlyWindow) return;
+	speechOwner = undefined;
+	broadcastSpeechOwner();
+};
+function parseSpeechOwner(raw: unknown): RemoteSpeechOwner | null {
+	if (!raw || typeof raw !== "object") return null;
+	const o = raw as Record<string, unknown>;
+	if (typeof o.agent !== "string" || !o.agent || typeof o.session !== "string" || !o.session) return null;
+	return {
+		agent: o.agent.slice(0, 120),
+		session: o.session.slice(0, 120),
+		title: typeof o.title === "string" ? o.title.slice(0, 200) : "",
+		speaking: o.speaking === true,
+		...(o.loading === true ? { loading: true } : {}),
+	};
+}
 
 function hasVisibleWindow(): boolean {
 	for (const w of windows.values()) {
@@ -1528,6 +1555,7 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 			wakeWord?.setPaused("dictating", false);
 		}
 		if (speech?.window === w) stopSpeech();
+		clearSpeechOwner(w);
 		syncWakeWordVisibility();
 		pruneStreams();
 		broadcastOpenHosts();
@@ -2607,9 +2635,35 @@ function wire(): void {
 	});
 	handle("pine:speech-claim", (w) => {
 		stopSpeech();
+		if (speechOwner && speechOwner.window !== w) clearSpeechOwner();
 		for (const other of windows.values()) {
 			if (other !== w && !other.win.isDestroyed()) sendTo(other, "pine:speech-claimed");
 		}
+	});
+	handle("pine:speech-state", (w, raw: unknown) => {
+		const info = parseSpeechOwner(raw);
+		if (!info) {
+			clearSpeechOwner(w);
+			return;
+		}
+		speechOwner = { window: w, info };
+		broadcastSpeechOwner();
+	});
+	handle("pine:speech-owner", (w) => (speechOwner && speechOwner.window !== w ? speechOwner.info : null));
+	handle("pine:speech-focus", () => {
+		const target = speechOwner?.window;
+		if (!target || target.win.isDestroyed()) return;
+		if (target.win.isMinimized()) target.win.restore();
+		target.win.show();
+		target.win.focus();
+		sendTo(target, "pine:speech-focus");
+	});
+	handle("pine:speech-stop-remote", (w) => {
+		const owner = speechOwner?.window;
+		if (!owner || owner === w) return;
+		if (speech?.window === owner) stopSpeech();
+		clearSpeechOwner(owner);
+		if (!owner.win.isDestroyed()) sendTo(owner, "pine:speech-claimed");
 	});
 	handle("pine:voice-models-status", () => ensureVoiceModels().models.status());
 	handle("pine:voice-model-select", (_w, id: unknown) => ensureVoiceModels().models.select(typeof id === "string" ? id : ""));

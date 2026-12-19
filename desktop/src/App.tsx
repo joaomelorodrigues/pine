@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
+import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, MouthIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,7 @@ import { ButtonGroup } from "@/components/ui/button-group";
 import { Field, FieldGroup } from "@/components/ui/field";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { type Layout, usePanelRef } from "react-resizable-panels";
-import { Component, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { cn } from "cn";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -20,7 +20,9 @@ import { bridge } from "./bridge.ts";
 import { CodePanel } from "./CodePanel.tsx";
 import { COMMANDS } from "./commands.ts";
 import { TabMenu, type TabMenuAction } from "@/components/tab-menu";
-import { Conversation, ConversationSkeleton } from "./Conversation.tsx";
+import { InlineSoundBars } from "@/components/inline-meter";
+import { Conversation, ConversationSkeleton, ReadAloudInlineBars } from "./Conversation.tsx";
+import { readAloud, type ReadAloudSnapshot } from "./read-aloud.ts";
 import { GuestConversation } from "./GuestConversation.tsx";
 import { Events } from "./Events.tsx";
 import { type Beside, PANE, paneOf, ROOM, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
@@ -798,6 +800,16 @@ function PaneLabel({ which }: { which: Beside }) {
 	return <>Code panel{tab ? <> · {!s.hasTitle(tab.agent, tab.session) ? tab.agent : <>{tab.agent} · <Title agent={tab.agent} session={tab.session} /></>}</> : null}</>;
 }
 
+/** Continuous Read Aloud audio state for a chat tab (local window or matching sibling window). */
+function tabAudioState(tab: { kind: string; agent: string; session: string } | undefined, snap: ReadAloudSnapshot): "speaking" | "remote-speaking" | "armed" | undefined {
+	if (!tab) return undefined;
+	if (snap.continuousTab === tab) return snap.speakingSource === "continuous" ? "speaking" : "armed";
+	if ((tab.kind === "chat" || tab.kind === "peer-chat") && snap.remoteOwner && snap.remoteOwner.agent === tab.agent && snap.remoteOwner.session === tab.session) {
+		return snap.remoteOwner.speaking ? "remote-speaking" : "armed";
+	}
+	return undefined;
+}
+
 /**
  * What a tab shows of itself: its icon (or what calls for the owner: a question, work, something unread) and its name.
  * Drawn on the tab and on its line in the tab list.
@@ -806,12 +818,14 @@ function TabFace({ item }: { item: string }) {
 	const s = store;
 	const tab = s.tabOf(item);
 	useModel(tab ?? s);
+	const speech = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
 	const pane = paneOf(item);
 	if (!tab && !pane) return null;
+	const audio = tabAudioState(tab, speech);
 	return (
 		<>
 			<span data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
-				{!tab ? (pane === "code" ? <CodeXmlIcon /> : <RadarIcon />) : s.waits(tab) ? <StatusMark standing="waits" data-waiting="" /> : s.isWorking(tab) ? <StatusMark standing="working" /> : tab.isQueued ? <StatusMark standing="queued" /> : tab.kind === "chat" && s.standing(tab.agent, [tab.session]) === "failed" ? <StatusMark standing="failed" /> : tab.unread ? <StatusMark standing="unread" /> : tab.kind === "events" ? <AudioLinesIcon /> : tab.kind === "settings" ? <SettingsIcon /> : tab.kind === "manual" ? <BookOpenIcon /> : tab.kind === "files" ? <FolderTreeIcon /> : tab.kind === "task" ? <ListIcon /> : <AgentAvatar agent={s.sidebarAgent(tab.agent) ?? { id: tab.agent }} size="sm" className="data-[size=sm]:size-5" />}
+				{!tab ? (pane === "code" ? <CodeXmlIcon /> : <RadarIcon />) : s.waits(tab) ? <StatusMark standing="waits" data-waiting="" /> : audio === "speaking" ? <ReadAloudInlineBars loading={speech.speakingPhase === "loading"} stopOnHover={false} className="size-4 text-primary" /> : audio === "remote-speaking" ? <InlineSoundBars loading={Boolean(speech.remoteOwner?.loading)} className="size-4 text-primary" /> : s.isWorking(tab) ? <StatusMark standing="working" /> : tab.isQueued ? <StatusMark standing="queued" /> : tab.kind === "chat" && s.standing(tab.agent, [tab.session]) === "failed" ? <StatusMark standing="failed" /> : audio === "armed" ? <MouthIcon className="size-4 text-primary" /> : tab.unread ? <StatusMark standing="unread" /> : tab.kind === "events" ? <AudioLinesIcon /> : tab.kind === "settings" ? <SettingsIcon /> : tab.kind === "manual" ? <BookOpenIcon /> : tab.kind === "files" ? <FolderTreeIcon /> : tab.kind === "task" ? <ListIcon /> : <AgentAvatar agent={s.sidebarAgent(tab.agent) ?? { id: tab.agent }} size="sm" className="data-[size=sm]:size-5" />}
 			</span>
 			<span data-slot="tab-name" className="flex-1 truncate">
 				{pane ? <PaneLabel which={pane} /> : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
@@ -1038,6 +1052,8 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 				? s.tabs.find((t) => t.kind === "task" && t.task === entry.task)
 				: undefined;
 	useModel(openTab ?? s);
+	const speech = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
+	const audio = tabAudioState(openTab ?? (entry.kind === "chat" ? { kind: "chat", agent: entry.agent, session: entry.session } : undefined), speech);
 	return (
 		<>
 			<span data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
@@ -1053,12 +1069,18 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 					<ListIcon />
 				) : openTab && s.waits(openTab) ? (
 					<StatusMark standing="waits" data-waiting="" />
+				) : audio === "speaking" ? (
+					<ReadAloudInlineBars loading={speech.speakingPhase === "loading"} stopOnHover={false} className="size-4 text-primary" />
+				) : audio === "remote-speaking" ? (
+					<InlineSoundBars loading={Boolean(speech.remoteOwner?.loading)} className="size-4 text-primary" />
 				) : openTab && s.isWorking(openTab) ? (
 					<StatusMark standing="working" />
 				) : openTab?.isQueued ? (
 					<StatusMark standing="queued" />
 				) : s.standing(entry.agent, [entry.session]) === "failed" ? (
 					<StatusMark standing="failed" />
+				) : audio === "armed" ? (
+					<MouthIcon className="size-4 text-primary" />
 				) : openTab?.unread ? (
 					<StatusMark standing="unread" />
 				) : (

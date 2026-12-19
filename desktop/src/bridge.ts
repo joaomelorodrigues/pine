@@ -265,7 +265,16 @@ export type UpdateCalls = "installUpdate" | "onUpdate";
 export type BrowserCalls = "browserShow" | "browserFocus" | "browserPicture" | "onBrowserPreempted";
 
 /** Multi-window lifecycle and coordination calls: only the desktop app's bridge provides these. */
-export type WindowCalls = "newWindow" | "closeWindow" | "computerFloat" | "onComputerFloat" | "windowLayout" | "onOpenHosts" | "onPrefs" | "tabDrag" | "tabDragEnd" | "tabDrop" | "onTabDrag" | "onTabGone" | "speechClaim" | "onSpeechClaimed";
+export type WindowCalls = "newWindow" | "closeWindow" | "computerFloat" | "onComputerFloat" | "windowLayout" | "onOpenHosts" | "onPrefs" | "tabDrag" | "tabDragEnd" | "tabDrop" | "onTabDrag" | "onTabGone" | "speechClaim" | "speechState" | "speechOwner" | "speechFocus" | "speechStopRemote" | "onSpeechClaimed" | "onSpeechOwner" | "onSpeechFocus";
+
+/** Continuous Read Aloud state held by another desktop window, shown in sibling windows' `ConvHead`. */
+export interface RemoteSpeechOwner {
+	agent: string;
+	session: string;
+	title: string;
+	speaking: boolean;
+	loading?: boolean;
+}
 
 /** On-device neural TTS voice pack calls: provided by desktop and mobile apps; web client and preview leave them out. */
 export type VoiceModelCalls = "voiceModelsStatus" | "voiceModelSelect" | "voiceModelDownload" | "voiceModelCancel" | "voiceModelDelete" | "onVoiceModels";
