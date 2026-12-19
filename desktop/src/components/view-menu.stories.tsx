@@ -47,6 +47,7 @@ function Held(args: Args) {
 	const [up, setUp] = useState(false);
 	const [layout, setLayout] = useState("curved");
 	const [onlyHere, setOnlyHere] = useState<boolean | "mixed">("mixed");
+	const [showArchive, setShowArchive] = useState(true);
 	const toggleGroup = (g: string) => {
 		args.onToggleGroup(g);
 		setGroup((cur) => (cur.includes(g) ? cur.filter((x) => x !== g) : [...cur, g]));
@@ -72,6 +73,7 @@ function Held(args: Args) {
 						onToggle={(v) => (args.onToggle(v), setActive(active.includes(v) ? active.filter((x) => x !== v) : [...active, v]))}
 						layout={{ options: LAYOUTS, value: layout, onChange: setLayout }}
 						onlyHere={{ label: "Only show in zones", checked: onlyHere, onChange: setOnlyHere }}
+						showArchive={{ checked: showArchive, onChange: setShowArchive }}
 						atDefault={group.length === 1 && group[0] === "agent" && by.length === 1 && by[0] === "last" && !up && active.length === 0}
 						onReset={() => (args.onReset?.(), setGroup(["agent"]), setBy(["last"]), setUp(false), setActive([]))}
 					/>

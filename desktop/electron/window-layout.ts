@@ -88,6 +88,8 @@ export interface WindowLayout {
 	pinnedOnlyHere?: boolean;
 	/** Default `onlyHere` for newly created custom zones, updated when toggling the global "Only show in zones" master control (default true). */
 	onlyShowInZones?: boolean;
+	/** Whether the populated Archive zone is shown at rest in the sidebar (default true; the drag-reveal drop target stays active when false). */
+	showArchive?: boolean;
 	/** Per-zone view overrides ("pinned", "archive", or custom zone ids) when "Global defaults" is unchecked. */
 	zoneViews?: Record<string, ZoneViewSaved>;
 }
@@ -158,10 +160,10 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere" | "onlyShowInZones" | "zoneViews">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "zoneViews">;
 
 /** Per-environment sidebar configuration kept separately for each pine environment (`host ?? ""`). */
-export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere" | "onlyShowInZones" | "zoneViews">;
+export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "zoneViews">;
 
 /** Options for opening a new desktop window via `bridge.newWindow`. */
 export interface NewWindowOptions {
@@ -451,6 +453,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(shown ? { shown } : {}),
 		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
+		...(r.showArchive === false ? { showArchive: false } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 	};
 }
@@ -490,6 +493,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		...(shown ? { shown } : {}),
 		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
+		...(r.showArchive === false ? { showArchive: false } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 	};
 }
@@ -515,6 +519,7 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		...(layout.shown ? { shown: [...layout.shown] } : {}),
 		...(layout.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 		...(layout.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
+		...(layout.showArchive === false ? { showArchive: false } : {}),
 		...(cloneZoneViews(layout.zoneViews) ? { zoneViews: cloneZoneViews(layout.zoneViews) } : {}),
 	};
 }
@@ -533,6 +538,7 @@ export function sidebarOf(layout: Pick<ChromeLayout, keyof EnvSidebar>): EnvSide
 		...(layout.shown?.length ? { shown: [...layout.shown] } : {}),
 		...(layout.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 		...(layout.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
+		...(layout.showArchive === false ? { showArchive: false } : {}),
 		...(cloneZoneViews(layout.zoneViews) ? { zoneViews: cloneZoneViews(layout.zoneViews) } : {}),
 	};
 }
@@ -577,6 +583,7 @@ export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 		...(shown ? { shown } : {}),
 		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
+		...(r.showArchive === false ? { showArchive: false } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 	};
 }

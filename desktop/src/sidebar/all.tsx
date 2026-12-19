@@ -64,6 +64,7 @@ export function AllBody() {
 	const scoped = s.scope.length > 0;
 	const openable = sole ?? s.agents.find((a) => a.main) ?? s.agents[0];
 	const { empty } = s.lensEmpty();
+	const hiddenArchive = !s.showArchive && s.archiveEntries().length > 0;
 	const nodes = empty ? [] : s.conversationTree();
 	return (
 		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={groups.join(",")} data-sidebar-layout={s.sidebarLayout} className="flex min-h-full flex-col">
@@ -77,17 +78,20 @@ export function AllBody() {
 								<Button variant="outline" size="sm" data-empty-action="clear-search" onClick={() => s.closeSearch()}>Clear search</Button>
 								{filtered ? <Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("all")}>Clear filters</Button> : null}
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
 							</>
 						) : filtered ? (
 							<>
 								<Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("all")}>Clear filters</Button>
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
 							</>
 						) : (
 							<>
 								<Button size="sm" data-empty-action="new-conversation" onClick={() => void s.newConversation(oneAgent(true)?.id)}><MessageSquarePlusIcon data-icon="inline-start" />New conversation</Button>
 								{openable && !s.isPeerTarget(openable.id) ? <Button variant="outline" size="sm" data-empty-action="open-agent" onClick={() => void s.openTab(openable.id, "main")}>Open {openable.id}</Button> : null}
 								{scoped && !sole ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
 							</>
 						)
 					}
@@ -284,6 +288,7 @@ function EmptyZoneDropWell({
 	label,
 	labelSlot,
 	labelClassName,
+	count = 0,
 	drop,
 }: {
 	section: string;
@@ -294,6 +299,7 @@ function EmptyZoneDropWell({
 	label: string;
 	labelSlot: string;
 	labelClassName?: string;
+	count?: number;
 	drop: ReturnType<typeof usePinDrop>;
 }) {
 	return (
@@ -303,7 +309,7 @@ function EmptyZoneDropWell({
 			data-zone-id={zoneId}
 			data-zone-kind={kind}
 			data-section-tinted={color ? "" : undefined}
-			data-empty=""
+			data-empty={count === 0 ? "" : undefined}
 			data-drag-reveal=""
 			style={sectionTintStyle(color)}
 			{...drop}
@@ -316,7 +322,7 @@ function EmptyZoneDropWell({
 						<span data-slot={labelSlot} className="truncate">{label}</span>
 					</span>
 				</SidebarGroupLabel>
-				<SidebarMenuBadge className="top-1.5 right-1.5 text-faint">0</SidebarMenuBadge>
+				<SidebarMenuBadge className="top-1.5 right-1.5 text-faint">{count}</SidebarMenuBadge>
 			</div>
 		</SidebarGroup>
 	);
@@ -448,10 +454,10 @@ function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder
 }
 
 /**
- * Built-in Archive zone: hidden at rest when empty, revealed as a translucent empty Archive drop well (with a green check
- * icon and green drag-over ring) during drags of unarchived conversations. Once populated, sits as a calm subdued gray
- * collapsible well with a green check icon; its conversations are hidden from the main list and auto-cleaned after
- * `cleanup.archiveDays` (default 7 days).
+ * Built-in Archive zone: hidden at rest when empty or when `showArchive` is off, revealed as a translucent Archive drop
+ * well (with a green check icon and green drag-over ring) during drags of unarchived conversations. When `showArchive`
+ * is on and populated, sits as a calm subdued gray collapsible well with a green check icon; its conversations are hidden
+ * from the main list and auto-cleaned after `cleanup.archiveDays` (default 7 days).
  */
 function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorder: ZoneReorderItem }) {
 	const s = store;
@@ -463,7 +469,7 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 	const color = s.sectionColor("archive");
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [coloring, setColoring] = useState(false);
-	if (!entries.length && !keepEmpty) {
+	if (!s.showArchive || (!entries.length && !keepEmpty)) {
 		if (!archiveDrag) return null;
 		return (
 			<EmptyZoneDropWell
@@ -474,6 +480,7 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 				label="Archive"
 				labelSlot="archive-label"
 				labelClassName="text-faint"
+				count={entries.length}
 				drop={drop}
 			/>
 		);
@@ -583,7 +590,7 @@ function ZonesStack() {
 	const archiveDrag = useArchiveDragActive();
 	const searching = s.isSearching();
 	const pinnedVisible = s.pinnedEntries().length > 0 || (!s.zoneUsesGlobal("pinned") && s.zoneFilters("pinned").length > 0 && !searching && s.zoneRawEntries("pinned").length > 0);
-	const archiveVisible = s.archiveEntries().length > 0 || (!s.zoneUsesGlobal("archive") && s.zoneFilters("archive").length > 0 && !searching && s.zoneRawEntries("archive").length > 0);
+	const archiveVisible = s.showArchive && (s.archiveEntries().length > 0 || (!s.zoneUsesGlobal("archive") && s.zoneFilters("archive").length > 0 && !searching && s.zoneRawEntries("archive").length > 0));
 	const visible = s.visibleZones();
 	const byId = new Map(visible.map((z) => [z.id, z]));
 	const allById = new Map(s.zones.map((z) => [z.id, z]));

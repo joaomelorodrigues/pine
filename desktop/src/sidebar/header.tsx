@@ -211,10 +211,11 @@ function LensToolbar() {
 								}
 							: undefined
 					}
+					showArchive={lens === "all" ? { checked: s.showArchive, onChange: (next) => s.setShowArchive(next) } : undefined}
 					hoverPreviews={lens === "all" && canHover ? { checked: s.hoverPreviews, onChange: (next) => void s.setHoverPreviews(next) } : undefined}
 					atDefault={atDefault}
 					onReset={() => s.resetView()}
-					disabled={empty && unfilteredEmpty && atDefault}
+					disabled={empty && unfilteredEmpty && atDefault && (lens !== "all" || s.showArchive)}
 				/>
 			</SidebarMenuItem>
 		</SidebarMenu>

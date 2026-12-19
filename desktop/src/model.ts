@@ -1067,6 +1067,8 @@ export class Store extends Model {
 	pinnedOnlyHere = localStorage.getItem("pine.pinnedOnlyHere") === "true";
 	/** Global default for newly created custom zones' `onlyHere` flag (updated when toggling "Only show in zones"; default true). */
 	onlyShowInZones = localStorage.getItem("pine.onlyShowInZones") !== "false";
+	/** Whether the populated Archive zone is shown at rest in the sidebar (default true; the drag-reveal drop well stays active when false). */
+	showArchive = localStorage.getItem("pine.showArchive") !== "false";
 	/** Latest native mobile push status (Android/iOS only), used by the one-time contextual opt-in primer. */
 	pushStatus?: PushStatus;
 	/** True while the mobile notification primer is requesting OS permission and registering the device. */
@@ -1422,6 +1424,7 @@ export class Store extends Model {
 			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
+			...(this.showArchive ? {} : { showArchive: false }),
 			...(zoneViews ? { zoneViews } : {}),
 			...this.sideView(),
 		};
@@ -1441,6 +1444,7 @@ export class Store extends Model {
 		);
 		this.pinnedOnlyHere = saved?.pinnedOnlyHere === true;
 		this.onlyShowInZones = saved?.onlyShowInZones !== false;
+		this.showArchive = saved?.showArchive !== false;
 		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
 	}
 
@@ -1454,6 +1458,7 @@ export class Store extends Model {
 			localStorage.setItem("pine.sectionColors", JSON.stringify(Object.fromEntries(this.sectionColors)));
 			localStorage.setItem("pine.pinnedOnlyHere", this.pinnedOnlyHere ? "true" : "false");
 			localStorage.setItem("pine.onlyShowInZones", this.onlyShowInZones ? "true" : "false");
+			localStorage.setItem("pine.showArchive", this.showArchive ? "true" : "false");
 			localStorage.setItem("pine.zoneViews", JSON.stringify(this.savedZoneViews() ?? {}));
 		} catch {
 			// No writable storage here (e.g. private browsing).
@@ -1500,6 +1505,7 @@ export class Store extends Model {
 			...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
 			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
+			...(this.showArchive ? {} : { showArchive: false }),
 			...(zoneViews ? { zoneViews } : {}),
 			...(foldedZones ? { foldedZones } : {}),
 			...(side.grouped ? { grouped: side.grouped } : {}),
@@ -1518,6 +1524,7 @@ export class Store extends Model {
 		this.lensPins = new Set(remote.pinned ?? []);
 		this.pinnedOnlyHere = remote.pinnedOnlyHere === true;
 		this.onlyShowInZones = remote.onlyShowInZones !== false;
+		this.showArchive = remote.showArchive !== false;
 		this.zoneViews = this.loadZoneViews(remote.zoneViews);
 		// Sync top-level zone fold state while keeping local non-zone section folds intact.
 		for (const key of [...this.folded]) {
@@ -3911,6 +3918,14 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Show or hide the populated Archive zone at rest (the drag-reveal drop target always stays active). */
+	setShowArchive(show: boolean): void {
+		if (this.showArchive === show) return;
+		this.showArchive = show;
+		this.keepSidebar(true, true);
+		this.touch();
+	}
+
 	/** Aggregate state of "Only show in zone" across populated toggleable zones (Pinned + custom zones); `undefined` when none exist. */
 	onlyShowInZonesState(): "all" | "none" | "mixed" | undefined {
 		const values: boolean[] = [];
@@ -4999,8 +5014,9 @@ export class Store extends Model {
 		if (m.lensEmpty) return m.lensEmpty;
 		if (this.agents.length > 0 && this.conversations.size === 0) return (m.lensEmpty = { empty: true, unfilteredEmpty: true });
 		const hasZoneMatch = this.zones.some((z) => this.zoneEntries(z.id).length > 0);
-		const empty = this.pinnedEntries().length === 0 && !hasZoneMatch && this.archiveEntries().length === 0 && this.conversationTree().length === 0;
-		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.isSearching() ? empty : this.scopedEntries().length === 0;
+		const hasVisibleArchive = this.showArchive && this.archiveEntries().length > 0;
+		const empty = this.pinnedEntries().length === 0 && !hasZoneMatch && !hasVisibleArchive && this.conversationTree().length === 0;
+		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.isSearching() && this.showArchive ? empty : this.scopedEntries().length === 0;
 		return (m.lensEmpty = { empty, unfilteredEmpty });
 	}
 
@@ -6587,6 +6603,7 @@ export class Store extends Model {
 				...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 				...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 				...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
+				...(this.showArchive ? {} : { showArchive: false }),
 				...(this.savedZoneViews() ? { zoneViews: this.savedZoneViews() } : {}),
 				...this.sideView(),
 			};
