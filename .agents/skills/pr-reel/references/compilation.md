@@ -185,3 +185,53 @@ node .agents/skills/pr-reel/scripts/compile-release.mjs \
 - Chapters 2..N start at each feature's intertitle card using exact `xfade`-adjusted offsets.
 - Returns `chapters`, `chaptersText`, and `youtubeChaptersEligible` (`>= 3` chapters, each `>= 10s`).
 - Include `{{CHAPTERS}}` in LinkedIn or X copy inside the social plan JSON: `scripts/social-post.mjs` expands it automatically, keeping X clickable timestamps whenever they fit within the 280 weighted-char budget and stripping the placeholder cleanly otherwise. YouTube descriptions use `chaptersText` directly for native seek-bar chapters.
+
+---
+
+## 8. Rolling pre-release compilation preview (`preview-next-compilation.mjs`)
+
+Preview the full upcoming release compilation (intro, feature intertitles, transitions, audio, and chapters) **before** cutting a stable release — and reuse that exact 4K60 MP4 at release time via `scripts/social-post.mjs --compiled-video` (zero double compilation).
+
+### Priority rules (PR reels always win)
+
+1. **Drain-first:** trigger a rolling preview **only** when `origin/next` is idle (no untriaged commits left and no other PR reel in flight). Back-to-back PRs render individually first, then compile once at the end.
+2. **Immediate preemption:** `preview-next-compilation.mjs` runs its Blender/ffmpeg worker in a detached process group recorded in `--lock <path>` (kept strictly separate from the PR-reel lock and release hard-gate). Whenever a new eligible PR lands (or a release starts), cancel any in-flight preview immediately:
+   ```bash
+   node .agents/skills/pr-reel/scripts/preview-next-compilation.mjs --cancel --lock next-compilation.lock
+   ```
+   Cancellation sends `SIGTERM` (then `SIGKILL`) to the worker's process group, cleans its temp directory, and removes the lockfile in under two seconds.
+
+### Compile, publish preview & verify release reuse
+
+```bash
+# 1. Build rolling 4K60 preview (auto-predicts next tag from -next.* or minor bump)
+node .agents/skills/pr-reel/scripts/preview-next-compilation.mjs \
+  --state pr-reels-state.json \
+  --perf-db reel-performance.json \
+  --repo-dir . \
+  --out previews/next-compilation.mp4 \
+  --lock next-compilation.lock
+
+# 2. Generate canonical 01-next.md preview block (clickable GIF -> 4K60 MP4 + chapters)
+node .agents/skills/pr-reel/scripts/preview-next-compilation.mjs \
+  --markdown \
+  --meta previews/next-compilation.mp4.meta.json \
+  --gif-url "<raw-gif-url>" \
+  --mp4-url "<raw-mp4-url>" \
+  --gist-url "<rolling-preview-gist-url>"
+
+# 3. At release time: verify exact match (tag, PR order, direction/look, clip fingerprints)
+node .agents/skills/pr-reel/scripts/preview-next-compilation.mjs \
+  --check-reuse \
+  --meta previews/next-compilation.mp4.meta.json \
+  --tag v0.99.0 \
+  --prs 574,571 \
+  --direction sculptural/basalt \
+  --palette pmndre \
+  --format 16:9-4k \
+  --fps 60 \
+  --state pr-reels-state.json
+```
+
+If `--check-reuse` exits `0`, pass `--compiled-video previews/next-compilation.mp4` directly to `scripts/social-post.mjs` (which loads `previews/next-compilation.mp4.chapters.json` natively). Any tag change, PR addition/removal, direction change, or clip refilm invalidates the fingerprint and falls back to a fresh compile.
+

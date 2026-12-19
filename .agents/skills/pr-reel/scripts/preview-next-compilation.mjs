@@ -1,0 +1,989 @@
+#!/usr/bin/env node
+/**
+ * Builds, cancels, and validates a rolling pre-release compilation preview for unreleased PR reels
+ * on `origin/next`, allowing visual review before cutting a stable release — and direct reuse via
+ * `scripts/social-post.mjs --compiled-video` at release time (zero double compilation).
+ *
+ * Priority rules:
+ *   - Drain-first: callers only trigger this once `origin/next` has no queued/active PR reels.
+ *   - Preemptible: runs the heavy Blender/ffmpeg worker in its own detached process group recorded
+ *     in `--lock <path>` so `--cancel --lock <path>` terminates it cleanly in <1s when a new PR lands.
+ */
+
+import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+	compileReleaseVideo,
+	formatChapterTimestamps,
+	parseDirectionAndLookSpec,
+	probeVideo,
+} from "./compile-release.mjs";
+
+const __filename = fileURLToPath(import.meta.url);
+
+const STABLE_TAG_RE = /^v(\d+)\.(\d+)\.(\d+)$/;
+const NEXT_TAG_RE = /^v(\d+)\.(\d+)\.(\d+)-next\.\d+$/;
+const MIN_VIDEO_BYTES = 1024;
+const TMP_PREFIX = "pine-next-compile-";
+const CAMO_MAX_GIF_BYTES = 4_800_000;
+
+export const PREVIEW_BLOCK_OPEN = "<!-- next-compilation-preview -->";
+export const PREVIEW_BLOCK_CLOSE = "<!-- /next-compilation-preview -->";
+
+function compareSemver(a, b) {
+	for (let i = 0; i < 3; i++) {
+		if (a[i] !== b[i]) return a[i] - b[i];
+	}
+	return 0;
+}
+
+/**
+ * Predicts the upcoming stable release tag from git tags.
+ * Prefers the highest `vX.Y.Z-next.*` tag strictly newer than the latest stable `vA.B.C`,
+ * falling back to a minor bump `vA.(B+1).0`.
+ * @param {string[]} tags
+ * @returns {{ latestStableTag: string | null; predictedTag: string; basis: "next-prerelease" | "minor-bump" | "initial" }}
+ */
+export function predictNextReleaseTag(tags = []) {
+	let bestStable = null;
+	let bestStableTag = null;
+	let bestNext = null;
+	let bestNextTag = null;
+
+	for (const raw of tags) {
+		const tag = String(raw || "").trim();
+		const sm = tag.match(STABLE_TAG_RE);
+		if (sm) {
+			const v = [Number(sm[1]), Number(sm[2]), Number(sm[3])];
+			if (!bestStable || compareSemver(v, bestStable) > 0) {
+				bestStable = v;
+				bestStableTag = tag;
+			}
+			continue;
+		}
+		const nm = tag.match(NEXT_TAG_RE);
+		if (nm) {
+			const v = [Number(nm[1]), Number(nm[2]), Number(nm[3])];
+			if (!bestNext || compareSemver(v, bestNext) > 0) {
+				bestNext = v;
+				bestNextTag = `v${v[0]}.${v[1]}.${v[2]}`;
+			}
+		}
+	}
+
+	if (bestNext && (!bestStable || compareSemver(bestNext, bestStable) > 0)) {
+		return { latestStableTag: bestStableTag, predictedTag: bestNextTag, basis: "next-prerelease" };
+	}
+	if (bestStable) {
+		return {
+			latestStableTag: bestStableTag,
+			predictedTag: `v${bestStable[0]}.${bestStable[1] + 1}.0`,
+			basis: "minor-bump",
+		};
+	}
+	return { latestStableTag: null, predictedTag: "v0.1.0", basis: "initial" };
+}
+
+const PRESERVE_UPPER_PREFIX_RE = /^(?:iOS|iPadOS|macOS|Android|Linux|Windows|TUI|MCP|API|CLI|SSH|PR|UI|UX|AI|TTS|PDF|PNG|GIF|MP4|JSON|HTTP|URL|USB|NFC|BLE|GPS|SMS|OTP|2FA|3D|4K|W3C|DTCG|OAuth|GitHub|Pine|YouTube|LinkedIn)\b/;
+
+/**
+ * Strips conventional-commit prefixes, `[skip release]`, and trailing `(#N)` from a PR title
+ * for lowercase builder-to-builder intertitle display.
+ * @param {string} rawTitle
+ * @returns {{ title: string; surface: string }}
+ */
+export function cleanPrFeatureTitle(rawTitle) {
+	let s = String(rawTitle || "").trim();
+	let surface = "";
+	const conv = s.match(/^[a-z]+(?:\(([^)]+)\))?!?:\s*(.+)$/i);
+	if (conv) {
+		surface = (conv[1] || "").split(",")[0].trim().toLowerCase();
+		s = conv[2].trim();
+	}
+	s = s.replace(/\s*\[skip release\]\s*/gi, " ").replace(/\s*\(#\d+\)\s*$/g, "").trim();
+	if (s.length > 0 && !PRESERVE_UPPER_PREFIX_RE.test(s)) {
+		s = s[0].toLowerCase() + s.slice(1);
+	}
+	return { title: s || "feature update", surface };
+}
+
+/**
+ * Lists git tags in `repoDir`.
+ * @param {string} repoDir
+ */
+export function listGitTags(repoDir) {
+	const out = execFileSync("git", ["tag", "--sort=-v:refname"], {
+		cwd: repoDir,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	return out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * Lists unreleased first-parent PR commits in reverse-chronological order (newest first),
+ * matching `scripts/changelog.mjs` and `scripts/social-post.mjs` ordering.
+ * @param {string} repoDir
+ * @param {string | null} latestStableTag
+ * @param {string} [ref="origin/next"]
+ * @returns {{ refSha: string; commits: Array<{ sha: string; subject: string; prNumber: number }> }}
+ */
+export function listUnreleasedPrCommits(repoDir, latestStableTag, ref = "origin/next") {
+	const refSha = execFileSync("git", ["rev-parse", ref], {
+		cwd: repoDir,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	}).trim();
+	const range = latestStableTag ? `${latestStableTag}..${refSha}` : refSha;
+	const out = execFileSync("git", ["log", "--first-parent", "--format=%H%x1f%s", range], {
+		cwd: repoDir,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	const seen = new Set();
+	const commits = [];
+	for (const line of out.split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		const [sha, subject = ""] = line.split("\x1f");
+		const m = subject.match(/\(#(\d+)\)\s*$/);
+		if (!m) continue;
+		const prNumber = Number(m[1]);
+		if (!prNumber || seen.has(prNumber)) continue;
+		seen.add(prNumber);
+		commits.push({ sha: sha.trim(), subject: subject.trim(), prNumber });
+	}
+	return { refSha, commits };
+}
+
+/**
+ * Fast content fingerprint for local MP4 files (size + SHA-256 of head 64KB + tail 64KB).
+ * Catches any refilm/re-encode without reading an entire 40MB 4K60 file.
+ * @param {string} filePath
+ */
+export function computeFileFingerprint(filePath) {
+	const stat = fs.statSync(filePath);
+	const size = stat.size;
+	const chunk = Math.min(size, 65536);
+	const fd = fs.openSync(filePath, "r");
+	const h = crypto.createHash("sha256");
+	try {
+		h.update(String(size));
+		if (chunk > 0) {
+			const headBuf = Buffer.alloc(chunk);
+			fs.readSync(fd, headBuf, 0, chunk, 0);
+			h.update(headBuf);
+			if (size > chunk) {
+				const tailLen = Math.min(size - chunk, 65536);
+				const tailBuf = Buffer.alloc(tailLen);
+				fs.readSync(fd, tailBuf, 0, tailLen, size - tailLen);
+				h.update(tailBuf);
+			}
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+	return {
+		bytes: size,
+		fingerprint: `sha256:${h.digest("hex").slice(0, 24)}`,
+	};
+}
+
+function isUsableLocalVideo(p) {
+	if (!p || typeof p !== "string") return false;
+	try {
+		const st = fs.statSync(p);
+		return st.isFile() && st.size >= MIN_VIDEO_BYTES;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Collects ordered unreleased PR reels (`status === "done"`) and infers their release-locked
+ * direction/look/palette from `pr-reels-state.json` (and optional `reel-performance.json`).
+ * @param {{ state: any; commits: Array<{ prNumber: number; subject?: string }>; perfDb?: any }} opts
+ */
+export function collectUnreleasedReels({ state = {}, commits = [], perfDb = null }) {
+	const processed = state?.processedPrs || {};
+	const perfReels = Array.isArray(perfDb?.reels) ? perfDb.reels : [];
+	const perfByPr = new Map();
+	for (const r of perfReels) {
+		const n = Number(r?.pr ?? r?.prNumber);
+		if (n > 0) perfByPr.set(n, r);
+	}
+
+	const clips = [];
+	let direction = null;
+	let look = null;
+	let directionMode = null;
+	let palette = null;
+
+	for (const c of commits) {
+		const n = Number(c.prNumber);
+		const entry = processed[String(n)] || processed[n];
+		if (!entry || entry.status !== "done") continue;
+
+		const perf = perfByPr.get(n) || null;
+		const localPath = entry.localMp4 || perf?.localMp4 || null;
+		const remoteUrl = entry.mp4Url || perf?.mp4Url || null;
+		const hasLocal = isUsableLocalVideo(localPath);
+		const source = hasLocal ? path.resolve(localPath) : remoteUrl;
+		if (!source) continue;
+
+		const cleaned = cleanPrFeatureTitle(entry.title || c.subject || `PR #${n}`);
+		clips.push({
+			prNumber: n,
+			title: cleaned.title,
+			kicker: cleaned.surface,
+			surface: cleaned.surface,
+			device: entry.device || perf?.device || "",
+			localPath: hasLocal ? path.resolve(localPath) : null,
+			mp4Url: remoteUrl || null,
+			source,
+		});
+
+		if (!direction && (entry.direction || perf?.direction)) {
+			direction = entry.direction || perf.direction;
+		}
+		if (!look && (entry.look || perf?.look)) {
+			look = entry.look || perf.look;
+		}
+		if (!directionMode && (entry.directionMode || perf?.directionMode)) {
+			directionMode = entry.directionMode || perf.directionMode;
+		}
+		if (!palette && (entry.palette || perf?.palette)) {
+			palette = entry.palette || perf.palette;
+		}
+	}
+
+	return {
+		clips,
+		direction,
+		look,
+		directionMode: directionMode || "full",
+		palette: palette || "pmndre",
+	};
+}
+
+/**
+ * Checks whether an existing pre-release compilation preview can be reused directly at release
+ * time (via `social-post.mjs --compiled-video`) without recompiling.
+ * @param {any} meta
+ * @param {{
+ *   tag?: string | null;
+ *   prs?: number[] | null;
+ *   direction?: string | null;
+ *   look?: string | null;
+ *   palette?: string | null;
+ *   format?: string | null;
+ *   fps?: number | null;
+ *   videoPath?: string | null;
+ *   state?: any;
+ *   brandDir?: string | null;
+ * }} expected
+ */
+export function canReusePreviewCompilation(meta, expected = {}) {
+	const reasons = [];
+	if (!meta || typeof meta !== "object") {
+		return { reusable: false, reasons: ["metadata missing or invalid"], videoPath: null, chaptersPath: null };
+	}
+	const videoPath = expected.videoPath ? path.resolve(expected.videoPath) : (meta.outputPath ? path.resolve(meta.outputPath) : null);
+	const chaptersPath = videoPath ? `${videoPath}.chapters.json` : null;
+
+	if (!videoPath || !isUsableLocalVideo(videoPath)) {
+		reasons.push(`compiled video missing or too small: ${videoPath || "(none)"}`);
+	}
+	if (chaptersPath && !fs.existsSync(chaptersPath)) {
+		reasons.push(`chapters sidecar missing: ${chaptersPath}`);
+	}
+	if (expected.tag && meta.tag !== expected.tag) {
+		reasons.push(`tag mismatch: preview=${meta.tag || "(none)"} vs release=${expected.tag}`);
+	}
+	if (Array.isArray(expected.prs)) {
+		const expPrs = expected.prs.map(Number).filter((n) => n > 0);
+		const gotPrs = Array.isArray(meta.prs) ? meta.prs.map(Number) : [];
+		if (expPrs.length !== gotPrs.length || expPrs.some((n, i) => n !== gotPrs[i])) {
+			reasons.push(`PR list mismatch: preview=[${gotPrs.join(",")}] vs release=[${expPrs.join(",")}]`);
+		}
+	}
+	if (expected.direction || expected.look) {
+		const expParsed = parseDirectionAndLookSpec(expected.direction || null, expected.look || null, {
+			brandDir: expected.brandDir || null,
+		});
+		const gotParsed = parseDirectionAndLookSpec(meta.direction || null, meta.look || null, {
+			brandDir: expected.brandDir || null,
+		});
+		if (expParsed.da && gotParsed.da !== expParsed.da) {
+			reasons.push(`direction mismatch: preview=${gotParsed.da || "(none)"} vs release=${expParsed.da}`);
+		}
+		if (expParsed.look && gotParsed.look !== expParsed.look) {
+			reasons.push(`look mismatch: preview=${gotParsed.look || "(none)"} vs release=${expParsed.look}`);
+		}
+	}
+	if (expected.palette && meta.palette && meta.palette !== expected.palette) {
+		reasons.push(`palette mismatch: preview=${meta.palette} vs release=${expected.palette}`);
+	}
+	if (expected.format && meta.format && meta.format !== expected.format) {
+		reasons.push(`format mismatch: preview=${meta.format} vs release=${expected.format}`);
+	}
+	if (expected.fps != null && meta.fps != null && Number(meta.fps) !== Number(expected.fps)) {
+		reasons.push(`fps mismatch: preview=${meta.fps} vs release=${expected.fps}`);
+	}
+
+	// Verify clip fingerprints against current state/disk so any refilm invalidates reuse.
+	if (expected.state && Array.isArray(meta.clips)) {
+		const processed = expected.state?.processedPrs || {};
+		for (const clip of meta.clips) {
+			const cur = processed[String(clip.prNumber)] || processed[clip.prNumber];
+			if (!cur || cur.status !== "done") {
+				reasons.push(`PR #${clip.prNumber} is no longer status=done in state`);
+				continue;
+			}
+			if (clip.mp4Url && cur.mp4Url && clip.mp4Url !== cur.mp4Url) {
+				reasons.push(`PR #${clip.prNumber} mp4Url changed (refilmed)`);
+				continue;
+			}
+			const localPath = cur.localMp4 || clip.localPath;
+			if (clip.fingerprint && localPath && isUsableLocalVideo(localPath)) {
+				const fp = computeFileFingerprint(localPath);
+				if (fp.fingerprint !== clip.fingerprint) {
+					reasons.push(`PR #${clip.prNumber} local MP4 fingerprint changed (refilmed)`);
+				}
+			}
+		}
+	}
+
+	return {
+		reusable: reasons.length === 0,
+		reasons,
+		videoPath,
+		chaptersPath,
+	};
+}
+
+function isPidAlive(pid) {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return err?.code === "EPERM";
+	}
+}
+
+function safeRemoveTmpDir(tmpDir) {
+	if (!tmpDir || typeof tmpDir !== "string") return false;
+	const resolved = path.resolve(tmpDir);
+	const tmpRoot = path.resolve(os.tmpdir());
+	const base = path.basename(resolved);
+	if (!resolved.startsWith(`${tmpRoot}${path.sep}`) || !base.startsWith(TMP_PREFIX)) {
+		return false;
+	}
+	try {
+		fs.rmSync(resolved, { recursive: true, force: true });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function sleepSync(ms) {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Cleanly cancels an in-flight rolling compilation preview (preemption when a new PR lands).
+ * Kills the detached worker process group first (terminating Blender/ffmpeg/Chromium descendants),
+ * then the parent wrapper PID if still alive, removes its temp directory, and unlinks the lock.
+ * @param {string} lockPath
+ */
+export function cancelPreviewCompilation(lockPath) {
+	const resolvedLock = path.resolve(lockPath);
+	if (!fs.existsSync(resolvedLock)) {
+		return { cancelled: false, pid: null, workerPid: null, cleanedTmp: false, reason: "no-lock" };
+	}
+	let lock = null;
+	try {
+		lock = JSON.parse(fs.readFileSync(resolvedLock, "utf8"));
+	} catch {
+		try {
+			fs.unlinkSync(resolvedLock);
+		} catch {}
+		return { cancelled: false, pid: null, workerPid: null, cleanedTmp: false, reason: "corrupt-lock-removed" };
+	}
+
+	const pid = Number(lock?.pid) || null;
+	const workerPid = Number(lock?.workerPid) || null;
+	const workerPgid = Number(lock?.workerPgid) || null;
+	let signalled = false;
+
+	const sendSignal = (sig) => {
+		// Only signal a process group when workerPgid === workerPid (guaranteed detached leader).
+		if (workerPgid && workerPid && workerPgid === workerPid && isPidAlive(workerPid)) {
+			try {
+				process.kill(-workerPgid, sig);
+				signalled = true;
+			} catch {
+				try {
+					process.kill(workerPid, sig);
+					signalled = true;
+				} catch {}
+			}
+		} else if (workerPid && isPidAlive(workerPid)) {
+			try {
+				process.kill(workerPid, sig);
+				signalled = true;
+			} catch {}
+		}
+		if (pid && pid !== process.pid && isPidAlive(pid)) {
+			try {
+				process.kill(pid, sig);
+				signalled = true;
+			} catch {}
+		}
+	};
+
+	sendSignal("SIGTERM");
+	if (signalled) {
+		const deadline = Date.now() + 1500;
+		while (Date.now() < deadline) {
+			const wAlive = workerPid ? isPidAlive(workerPid) : false;
+			const pAlive = pid && pid !== process.pid ? isPidAlive(pid) : false;
+			if (!wAlive && !pAlive) break;
+			sleepSync(80);
+		}
+		sendSignal("SIGKILL");
+	}
+
+	const cleanedTmp = safeRemoveTmpDir(lock?.tmpDir);
+	try {
+		fs.unlinkSync(resolvedLock);
+	} catch {}
+
+	return {
+		cancelled: signalled,
+		pid,
+		workerPid,
+		cleanedTmp,
+		reason: signalled ? "preempted" : "stale-lock-removed",
+	};
+}
+
+/**
+ * Generates a `< 5 MB` GitHub Camo-safe preview GIF from a compiled MP4.
+ * Samples evenly across the whole compilation so intro + every feature clip appear in ~10s.
+ * @param {string} mp4Path
+ * @param {string} gifPath
+ * @param {{ maxBytes?: number; tmpDir: string }} opts
+ */
+export function renderPreviewGif(mp4Path, gifPath, { maxBytes = CAMO_MAX_GIF_BYTES, tmpDir }) {
+	const info = probeVideo(mp4Path);
+	const dur = Math.max(1, Number(info?.durationSec) || 10);
+	// Speed up long compilations so the preview GIF stays crisp (~10-12s) and < 5 MB.
+	const targetGifSec = Math.min(dur, 12);
+	const speed = dur > targetGifSec ? dur / targetGifSec : 1;
+
+	const attempts = [
+		{ width: 640, fps: 10, colors: 128 },
+		{ width: 540, fps: 8, colors: 96 },
+		{ width: 480, fps: 6, colors: 64 },
+	];
+
+	const tmpGif = path.join(tmpDir, "preview.gif");
+	for (const cfg of attempts) {
+		const setpts = speed > 1.05 ? `setpts=PTS/${speed.toFixed(4)},` : "";
+		const filter =
+			`${setpts}fps=${cfg.fps},scale=${cfg.width}:-2:flags=lanczos,split[s0][s1];` +
+			`[s0]palettegen=max_colors=${cfg.colors}:stats_mode=diff[p];` +
+			`[s1][p]paletteuse=dither=bayer:bayer_scale=4`;
+		execFileSync("ffmpeg", ["-y", "-v", "error", "-i", mp4Path, "-vf", filter, "-loop", "0", tmpGif], {
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		const size = fs.statSync(tmpGif).size;
+		if (size <= maxBytes || cfg === attempts[attempts.length - 1]) {
+			fs.mkdirSync(path.dirname(path.resolve(gifPath)), { recursive: true });
+			const staged = `${gifPath}.tmp.${process.pid}`;
+			fs.copyFileSync(tmpGif, staged);
+			fs.renameSync(staged, gifPath);
+			return { path: path.resolve(gifPath), bytes: size, width: cfg.width, fps: cfg.fps };
+		}
+	}
+	return null;
+}
+
+/**
+ * Formats the canonical top-of-file Markdown block for `01-next.md` in the reels gallery Gist.
+ * @param {{ meta: any; gifUrl: string; mp4Url: string; gistUrl?: string | null }} opts
+ */
+export function formatCompilationPreviewMarkdown({ meta, gifUrl, mp4Url, gistUrl = null }) {
+	const tag = meta?.tag || "next";
+	const prs = Array.isArray(meta?.prs) ? meta.prs : [];
+	const dirLabel = meta?.direction
+		? (meta?.look ? `\`${meta.direction}/${meta.look}\`` : `\`${meta.direction}\``)
+		: "—";
+	const palette = meta?.palette || "pmndre";
+	const res = meta?.width && meta?.height ? `${meta.width}x${meta.height}` : (meta?.format || "16:9-4k");
+	const fps = meta?.fps || 60;
+	const dur = meta?.durationSec != null ? `${Number(meta.durationSec).toFixed(2)}s` : "—";
+	const prList = prs.map((n) => `[#${n}](https://github.com/pmndre/pine/pull/${n})`).join(" · ") || "—";
+	const gistRow = gistUrl ? `| **Gist** | [${gistUrl.split("/").pop().slice(0, 7)}](${gistUrl}) |\n` : "";
+	const chaptersBlock = meta?.chaptersText
+		? `\n<details><summary>Chapters (${(meta.chapters || []).length})</summary>\n\n\`\`\`text\n${meta.chaptersText}\n\`\`\`\n\n</details>\n`
+		: "";
+
+	return [
+		PREVIEW_BLOCK_OPEN,
+		`## Compilation preview (draft \`${tag}\`)`,
+		"",
+		`[![Draft ${tag} compilation preview — click to watch 4K60 MP4](${gifUrl})](${mp4Url})`,
+		"",
+		"> pre-release rolling compilation preview — rebuilt automatically when `origin/next` is idle and reused on release cut if unchanged.",
+		"",
+		"| Parameter | Value |",
+		"| --- | --- |",
+		`| **Draft tag** | \`${tag}\` |`,
+		`| **Included PRs** | ${prList} |`,
+		gistRow.trimEnd(),
+		`| **Direction** | ${dirLabel} · \`${meta?.directionMode || "full"}\` |`,
+		`| **Palette** | \`${palette}\` |`,
+		`| **Output** | \`${res}\` · \`${fps} fps\` · \`${dur}\` |`,
+		chaptersBlock.trimEnd(),
+		PREVIEW_BLOCK_CLOSE,
+	]
+		.filter((line, idx, arr) => {
+			if (line !== "") return true;
+			return idx > 0 && arr[idx - 1] !== "";
+		})
+		.join("\n")
+		.trimEnd();
+}
+
+/**
+ * Upserts or removes the `<!-- next-compilation-preview -->` block right below the H1 of `01-next.md`.
+ * @param {string} markdown
+ * @param {string | null} previewBlock
+ */
+export function upsertCompilationPreviewInNextMd(markdown, previewBlock) {
+	const existing = String(markdown || "");
+	const blockRe = new RegExp(
+		`\\n*${PREVIEW_BLOCK_OPEN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]*?${PREVIEW_BLOCK_CLOSE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n*`,
+		"g",
+	);
+	const stripped = existing.replace(blockRe, "\n\n").replace(/\n{3,}/g, "\n\n").trim();
+	if (!previewBlock || !previewBlock.trim()) {
+		return `${stripped}\n`;
+	}
+	const h1Match = stripped.match(/^(#[^\n]*)\n*([\s\S]*)$/);
+	if (h1Match) {
+		const h1 = h1Match[1].trimEnd();
+		const rest = h1Match[2].trimStart();
+		return rest ? `${h1}\n\n${previewBlock.trim()}\n\n${rest}\n` : `${h1}\n\n${previewBlock.trim()}\n`;
+	}
+	return `${previewBlock.trim()}\n\n${stripped}\n`;
+}
+
+async function downloadRemoteClip(url, destPath) {
+	const res = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+	if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
+	const buf = Buffer.from(await res.arrayBuffer());
+	fs.writeFileSync(destPath, buf);
+	return destPath;
+}
+
+function defaultMonthLabel(now = new Date()) {
+	const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+	return `${months[now.getUTCMonth()]} ${now.getUTCFullYear()}`;
+}
+
+function writeAtomicJson(targetPath, payload) {
+	const resolved = path.resolve(targetPath);
+	fs.mkdirSync(path.dirname(resolved), { recursive: true });
+	const tmp = `${resolved}.tmp.${process.pid}`;
+	fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+	fs.renameSync(tmp, resolved);
+}
+
+/**
+ * Executes the actual compilation inside the worker process and writes atomic outputs.
+ * @param {any} spec
+ */
+export async function runWorkerCompile(spec) {
+	const {
+		outPath,
+		gifPath,
+		metaPath,
+		tmpDir,
+		tag,
+		latestStableTag,
+		refSha,
+		clips,
+		direction,
+		look,
+		directionMode,
+		palette,
+		format,
+		fps,
+		transition,
+		daSamples,
+		historyPaths,
+		brandDir,
+		date,
+	} = spec;
+
+	const resolvedClips = [];
+	for (let i = 0; i < clips.length; i++) {
+		const c = clips[i];
+		let localPath = c.localPath;
+		if (!localPath || !isUsableLocalVideo(localPath)) {
+			if (!c.mp4Url) throw new Error(`Clip for PR #${c.prNumber} has no readable localMp4 or mp4Url`);
+			localPath = path.join(tmpDir, `pr-${c.prNumber}.mp4`);
+			await downloadRemoteClip(c.mp4Url, localPath);
+		}
+		const fp = computeFileFingerprint(localPath);
+		resolvedClips.push({
+			...c,
+			path: localPath,
+			bytes: fp.bytes,
+			fingerprint: fp.fingerprint,
+		});
+	}
+
+	const tmpOut = path.join(tmpDir, "compiled.mp4");
+	const summary = `${resolvedClips.length} feature${resolvedClips.length === 1 ? "" : "s"}`;
+	const compiled = await compileReleaseVideo({
+		clips: resolvedClips.map((c) => ({
+			path: c.path,
+			title: c.title,
+			kicker: c.kicker || "",
+			surface: c.surface || "",
+			prNumber: c.prNumber,
+			device: c.device || "",
+		})),
+		outputPath: tmpOut,
+		tag,
+		summary,
+		date: date || defaultMonthLabel(),
+		da: direction || null,
+		daMode: directionMode || "full",
+		look: look || null,
+		palette: palette || "pmndre",
+		format: format || "16:9-4k",
+		fps: Number(fps || 60),
+		transition: transition || null,
+		daSamples: daSamples != null ? Number(daSamples) : null,
+		historyPaths: historyPaths || [],
+		titles: true,
+		brandDir: brandDir || process.env.PINE_BRAND_DIR || null,
+	});
+
+	const chapters = compiled.chapters || [];
+	const chaptersText = compiled.chaptersText || formatChapterTimestamps(chapters);
+	const probed = probeVideo(tmpOut);
+
+	// Atomic move of compiled MP4 + chapters sidecar.
+	const finalOut = path.resolve(outPath);
+	fs.mkdirSync(path.dirname(finalOut), { recursive: true });
+	const stagedMp4 = `${finalOut}.tmp.${process.pid}`;
+	fs.copyFileSync(tmpOut, stagedMp4);
+	fs.renameSync(stagedMp4, finalOut);
+
+	const chaptersPath = `${finalOut}.chapters.json`;
+	writeAtomicJson(chaptersPath, { chapters, chaptersText });
+
+	let gifInfo = null;
+	if (gifPath) {
+		gifInfo = renderPreviewGif(finalOut, gifPath, { tmpDir });
+	}
+
+	const dirParsed = parseDirectionAndLookSpec(direction || null, look || null, {
+		brandDir: brandDir || process.env.PINE_BRAND_DIR || null,
+	});
+
+	const meta = {
+		version: 1,
+		tag,
+		latestStableTag: latestStableTag || null,
+		refSha: refSha || null,
+		prs: resolvedClips.map((c) => c.prNumber),
+		clips: resolvedClips.map((c) => ({
+			prNumber: c.prNumber,
+			title: c.title,
+			localPath: c.localPath || null,
+			mp4Url: c.mp4Url || null,
+			bytes: c.bytes,
+			fingerprint: c.fingerprint,
+		})),
+		direction: dirParsed.da || direction || null,
+		look: dirParsed.look || look || null,
+		directionMode: directionMode || "full",
+		palette: palette || "pmndre",
+		format: format || "16:9-4k",
+		fps: Number(fps || 60),
+		width: probed?.width || compiled.width || null,
+		height: probed?.height || compiled.height || null,
+		durationSec: probed?.durationSec ?? compiled.durationSec ?? null,
+		outputPath: finalOut,
+		chaptersPath,
+		gifPath: gifInfo?.path || null,
+		gifBytes: gifInfo?.bytes || null,
+		chapters,
+		chaptersText,
+		generatedAt: new Date().toISOString(),
+	};
+	writeAtomicJson(metaPath, meta);
+	return meta;
+}
+
+function argValue(args, flag) {
+	const i = args.indexOf(flag);
+	return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
+}
+
+function usage() {
+	return `Usage:
+  preview-next-compilation.mjs --state <pr-reels-state.json> --out <preview.mp4> [options]
+  preview-next-compilation.mjs --cancel --lock <next-compilation.lock>
+  preview-next-compilation.mjs --check-reuse --meta <preview.mp4.meta.json> --tag <vX.Y.Z> --prs <n1,n2,...> [options]
+  preview-next-compilation.mjs --markdown --meta <preview.mp4.meta.json> --gif-url <url> --mp4-url <url> [--gist-url <url>]
+
+Options (compile mode):
+  --repo-dir <dir>         Git worktree directory (default: cwd)
+  --ref <git-ref>          Target git ref for unreleased PRs (default: origin/next)
+  --tag <vX.Y.Z>           Override predicted next release tag
+  --perf-db <path>         Optional reel-performance.json for fallback metadata
+  --lock <path>            Lockfile path for preemption (e.g. next-compilation.lock)
+  --gif <path>             Preview GIF output path (default: <out-base>-preview.gif; pass --no-gif to skip)
+  --meta <path>            Metadata JSON path (default: <out>.meta.json)
+  --direction <slug>       Override release art direction (e.g. sculptural/basalt)
+  --look <slug>            Override shared look slug
+  --direction-mode <mode>  full (default) | soft
+  --palette <name>         Palette (default: pmndre)
+  --format <preset>        Output format (default: 16:9-4k)
+  --fps <n>                Output fps (default: 60)
+  --transition <preset>    Transition override
+  --da-samples <n>         Override Cycles samples for sculptural cards
+  --history <path>         History JSON for compile-release.mjs
+  --brand-dir <dir>        Local @pmndre/brand override
+  --date <label>           Intro date label (default: current UTC "mon YYYY")
+  --json                   Print JSON summary`;
+}
+
+async function main() {
+	const args = process.argv.slice(2);
+	if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
+		console.log(usage());
+		process.exit(0);
+	}
+
+	// Internal detached worker mode (keeps Blender/ffmpeg in an isolated process group).
+	if (args.includes("--internal-worker")) {
+		const specPath = argValue(args, "--spec");
+		if (!specPath) throw new Error("--internal-worker requires --spec <file>");
+		const spec = JSON.parse(fs.readFileSync(specPath, "utf8"));
+		const meta = await runWorkerCompile(spec);
+		process.stdout.write(`${JSON.stringify(meta)}\n`);
+		return;
+	}
+
+	if (args.includes("--cancel")) {
+		const lockPath = argValue(args, "--lock");
+		if (!lockPath) throw new Error("--cancel requires --lock <path>");
+		const res = cancelPreviewCompilation(lockPath);
+		console.log(JSON.stringify(res, null, 2));
+		return;
+	}
+
+	if (args.includes("--check-reuse")) {
+		const metaPath = argValue(args, "--meta");
+		if (!metaPath) throw new Error("--check-reuse requires --meta <path>");
+		const meta = fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, "utf8")) : null;
+		const prsRaw = argValue(args, "--prs");
+		const prs = prsRaw ? prsRaw.split(",").map((s) => Number(s.trim())).filter((n) => n > 0) : null;
+		const statePath = argValue(args, "--state");
+		const state = statePath && fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")) : null;
+		const res = canReusePreviewCompilation(meta, {
+			tag: argValue(args, "--tag"),
+			prs,
+			direction: argValue(args, "--direction"),
+			look: argValue(args, "--look"),
+			palette: argValue(args, "--palette"),
+			format: argValue(args, "--format"),
+			fps: argValue(args, "--fps") ? Number(argValue(args, "--fps")) : null,
+			videoPath: argValue(args, "--video"),
+			state,
+			brandDir: argValue(args, "--brand-dir"),
+		});
+		console.log(JSON.stringify({ ...res, meta: res.reusable ? meta : null }, null, 2));
+		process.exit(res.reusable ? 0 : 1);
+	}
+
+	if (args.includes("--markdown")) {
+		const metaPath = argValue(args, "--meta");
+		const gifUrl = argValue(args, "--gif-url");
+		const mp4Url = argValue(args, "--mp4-url");
+		if (!metaPath || !gifUrl || !mp4Url) {
+			throw new Error("--markdown requires --meta, --gif-url, and --mp4-url");
+		}
+		const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+		console.log(
+			formatCompilationPreviewMarkdown({
+				meta,
+				gifUrl,
+				mp4Url,
+				gistUrl: argValue(args, "--gist-url"),
+			}),
+		);
+		return;
+	}
+
+	const statePath = argValue(args, "--state");
+	const outPath = argValue(args, "--out");
+	if (!statePath || !outPath) {
+		throw new Error("Compile mode requires --state <path> and --out <path>");
+	}
+
+	const repoDir = path.resolve(argValue(args, "--repo-dir") || process.cwd());
+	const ref = argValue(args, "--ref") || "origin/next";
+	const lockPath = argValue(args, "--lock") ? path.resolve(argValue(args, "--lock")) : null;
+	const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+	const perfDbPath = argValue(args, "--perf-db");
+	const perfDb = perfDbPath && fs.existsSync(perfDbPath) ? JSON.parse(fs.readFileSync(perfDbPath, "utf8")) : null;
+
+	const tags = listGitTags(repoDir);
+	const predicted = predictNextReleaseTag(tags);
+	const tag = argValue(args, "--tag") || predicted.predictedTag;
+	const { refSha, commits } = listUnreleasedPrCommits(repoDir, predicted.latestStableTag, ref);
+	const collected = collectUnreleasedReels({ state, commits, perfDb });
+
+	if (collected.clips.length === 0) {
+		const emptyResult = {
+			compiled: false,
+			reason: "no-unreleased-reels",
+			tag,
+			latestStableTag: predicted.latestStableTag,
+			refSha,
+			prs: [],
+		};
+		console.log(JSON.stringify(emptyResult, null, 2));
+		return;
+	}
+
+	// If a previous rolling preview is still running on the same lock, cancel it first.
+	if (lockPath) {
+		cancelPreviewCompilation(lockPath);
+	}
+
+	const resolvedOut = path.resolve(outPath);
+	const noGif = args.includes("--no-gif");
+	const gifPath = noGif
+		? null
+		: path.resolve(argValue(args, "--gif") || resolvedOut.replace(/\.mp4$/i, "") + "-preview.gif");
+	const metaPath = path.resolve(argValue(args, "--meta") || `${resolvedOut}.meta.json`);
+
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), TMP_PREFIX));
+	const specPath = path.join(tmpDir, "spec.json");
+	const spec = {
+		outPath: resolvedOut,
+		gifPath,
+		metaPath,
+		tmpDir,
+		tag,
+		latestStableTag: predicted.latestStableTag,
+		refSha,
+		clips: collected.clips,
+		direction: argValue(args, "--direction") || collected.direction || null,
+		look: argValue(args, "--look") || collected.look || null,
+		directionMode: argValue(args, "--direction-mode") || collected.directionMode || "full",
+		palette: argValue(args, "--palette") || collected.palette || "pmndre",
+		format: argValue(args, "--format") || "16:9-4k",
+		fps: Number(argValue(args, "--fps") || 60),
+		transition: argValue(args, "--transition") || null,
+		daSamples: argValue(args, "--da-samples") != null ? Number(argValue(args, "--da-samples")) : null,
+		historyPaths: argValue(args, "--history") ? [argValue(args, "--history")] : [],
+		brandDir: argValue(args, "--brand-dir") || null,
+		date: argValue(args, "--date") || defaultMonthLabel(),
+	};
+	fs.writeFileSync(specPath, JSON.stringify(spec, null, 2), "utf8");
+
+	const worker = spawn(process.execPath, [__filename, "--internal-worker", "--spec", specPath], {
+		cwd: repoDir,
+		detached: true,
+		stdio: ["ignore", "pipe", "inherit"],
+	});
+
+	if (lockPath) {
+		writeAtomicJson(lockPath, {
+			pid: process.pid,
+			workerPid: worker.pid,
+			workerPgid: worker.pid,
+			tmpDir,
+			tag,
+			prs: collected.clips.map((c) => c.prNumber),
+			startedAt: new Date().toISOString(),
+		});
+	}
+
+	let cleaned = false;
+	const cleanup = (killWorker = false) => {
+		if (cleaned) return;
+		cleaned = true;
+		if (killWorker && worker.pid && isPidAlive(worker.pid)) {
+			try {
+				process.kill(-worker.pid, "SIGTERM");
+			} catch {
+				try {
+					process.kill(worker.pid, "SIGTERM");
+				} catch {}
+			}
+		}
+		safeRemoveTmpDir(tmpDir);
+		if (lockPath) {
+			try {
+				const cur = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+				if (Number(cur?.pid) === process.pid) fs.unlinkSync(lockPath);
+			} catch {}
+		}
+	};
+
+	const onSignal = (sig) => {
+		cleanup(true);
+		process.exit(sig === "SIGINT" ? 130 : 143);
+	};
+	process.on("SIGTERM", onSignal);
+	process.on("SIGINT", onSignal);
+
+	let stdout = "";
+	worker.stdout.on("data", (d) => {
+		stdout += d.toString();
+	});
+
+	const exitCode = await new Promise((resolve) => {
+		worker.on("exit", (code, sig) => {
+			if (sig) resolve(143);
+			else resolve(code ?? 1);
+		});
+		worker.on("error", () => resolve(1));
+	});
+
+	cleanup(false);
+	process.off("SIGTERM", onSignal);
+	process.off("SIGINT", onSignal);
+
+	if (exitCode !== 0) {
+		process.exit(exitCode);
+	}
+
+	const meta = JSON.parse(stdout.trim());
+	console.log(JSON.stringify({ compiled: true, ...meta }, null, 2));
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+	main().catch((err) => {
+		console.error(err instanceof Error ? err.message : String(err));
+		process.exit(1);
+	});
+}

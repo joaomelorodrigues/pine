@@ -1,0 +1,391 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { loadCompiledVideo } from "../../../../scripts/social-post.mjs";
+import {
+	canReusePreviewCompilation,
+	cancelPreviewCompilation,
+	cleanPrFeatureTitle,
+	collectUnreleasedReels,
+	computeFileFingerprint,
+	formatCompilationPreviewMarkdown,
+	predictNextReleaseTag,
+	upsertCompilationPreviewInNextMd,
+} from "./preview-next-compilation.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(__dirname, "preview-next-compilation.mjs");
+
+function mkClip(destPath, { color = "0x111827", sec = 1.2, width = 640, height = 360, fps = 30 } = {}) {
+	execFileSync(
+		"ffmpeg",
+		[
+			"-y",
+			"-v",
+			"error",
+			"-f",
+			"lavfi",
+			"-i",
+			`color=c=${color}:s=${width}x${height}:r=${fps}:d=${sec}`,
+			"-f",
+			"lavfi",
+			"-i",
+			`anullsrc=r=48000:cl=stereo:d=${sec}`,
+			"-c:v",
+			"libx264",
+			"-pix_fmt",
+			"yuv420p",
+			"-c:a",
+			"aac",
+			"-shortest",
+			destPath,
+		],
+		{ stdio: ["ignore", "pipe", "pipe"] },
+	);
+	return destPath;
+}
+
+test("predictNextReleaseTag prefers newer -next.* tag, falls back to minor bump", () => {
+	assert.deepEqual(
+		predictNextReleaseTag(["v0.99.0-next.1", "v0.98.1-next.1", "v0.98.0", "v0.97.0"]),
+		{ latestStableTag: "v0.98.0", predictedTag: "v0.99.0", basis: "next-prerelease" },
+	);
+	assert.deepEqual(
+		predictNextReleaseTag(["v0.98.0-next.15", "v0.98.0", "v0.97.0"]),
+		{ latestStableTag: "v0.98.0", predictedTag: "v0.99.0", basis: "minor-bump" },
+	);
+	assert.deepEqual(
+		predictNextReleaseTag(["v1.10.0-next.2", "v1.9.3", "v1.9.2"]),
+		{ latestStableTag: "v1.9.3", predictedTag: "v1.10.0", basis: "next-prerelease" },
+	);
+	assert.deepEqual(predictNextReleaseTag([]), {
+		latestStableTag: null,
+		predictedTag: "v0.1.0",
+		basis: "initial",
+	});
+});
+
+test("cleanPrFeatureTitle strips prefixes and preserves acronyms", () => {
+	assert.deepEqual(
+		cleanPrFeatureTitle("feat(mobile): Add on-device Android & iOS wake word (#574)"),
+		{ title: "add on-device Android & iOS wake word", surface: "mobile" },
+	);
+	assert.deepEqual(
+		cleanPrFeatureTitle("feat(tui,desktop): TUI progress bar [skip release] (#600)"),
+		{ title: "TUI progress bar", surface: "tui" },
+	);
+});
+
+test("collectUnreleasedReels preserves commit order and infers release-locked metadata", () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-preview-collect-"));
+	try {
+		const mp4A = path.join(tmp, "a.mp4");
+		const mp4B = path.join(tmp, "b.mp4");
+		fs.writeFileSync(mp4A, Buffer.alloc(2048, 1));
+		fs.writeFileSync(mp4B, Buffer.alloc(2048, 2));
+
+		const state = {
+			processedPrs: {
+				574: {
+					status: "done",
+					title: "feat(mobile): add wake word",
+					localMp4: mp4A,
+					direction: "sculptural",
+					look: "basalt",
+					palette: "pmndre",
+				},
+				573: { status: "skipped", title: "chore: internal" },
+				571: {
+					status: "done",
+					title: "feat(voice): add desktop wake word",
+					localMp4: mp4B,
+					direction: "sculptural",
+					look: "basalt",
+				},
+			},
+		};
+		const commits = [
+			{ prNumber: 574, subject: "feat(mobile): add wake word (#574)" },
+			{ prNumber: 573, subject: "chore: internal (#573)" },
+			{ prNumber: 571, subject: "feat(voice): add desktop wake word (#571)" },
+		];
+
+		const res = collectUnreleasedReels({ state, commits });
+		assert.deepEqual(res.clips.map((c) => c.prNumber), [574, 571]);
+		assert.equal(res.direction, "sculptural");
+		assert.equal(res.look, "basalt");
+		assert.equal(res.palette, "pmndre");
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("canReusePreviewCompilation validates tag, PR list, direction/look, and refilm fingerprints", () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-preview-reuse-"));
+	try {
+		const outMp4 = path.join(tmp, "next-compilation.mp4");
+		const clipMp4 = path.join(tmp, "pr-574.mp4");
+		fs.writeFileSync(outMp4, Buffer.alloc(4096, 3));
+		fs.writeFileSync(`${outMp4}.chapters.json`, JSON.stringify({ chapters: [], chaptersText: "" }));
+		fs.writeFileSync(clipMp4, Buffer.alloc(4096, 7));
+		const fp = computeFileFingerprint(clipMp4);
+
+		const meta = {
+			tag: "v0.99.0",
+			prs: [574, 571],
+			direction: "sculptural",
+			look: "basalt",
+			palette: "pmndre",
+			format: "16:9-4k",
+			fps: 60,
+			outputPath: outMp4,
+			clips: [{ prNumber: 574, localPath: clipMp4, fingerprint: fp.fingerprint, bytes: fp.bytes }],
+		};
+		const state = {
+			processedPrs: {
+				574: { status: "done", localMp4: clipMp4 },
+			},
+		};
+
+		const ok = canReusePreviewCompilation(meta, {
+			tag: "v0.99.0",
+			prs: [574, 571],
+			direction: "sculptural/basalt",
+			palette: "pmndre",
+			format: "16:9-4k",
+			fps: 60,
+			state,
+		});
+		assert.equal(ok.reusable, true);
+		assert.deepEqual(ok.reasons, []);
+
+		const wrongTag = canReusePreviewCompilation(meta, { tag: "v0.99.1", prs: [574, 571] });
+		assert.equal(wrongTag.reusable, false);
+		assert.match(wrongTag.reasons[0], /tag mismatch/);
+
+		const wrongOrder = canReusePreviewCompilation(meta, { tag: "v0.99.0", prs: [571, 574] });
+		assert.equal(wrongOrder.reusable, false);
+		assert.match(wrongOrder.reasons[0], /PR list mismatch/);
+
+		// Simulate a refilm overwriting clipMp4.
+		fs.writeFileSync(clipMp4, Buffer.alloc(4096, 9));
+		const refilmed = canReusePreviewCompilation(meta, { tag: "v0.99.0", prs: [574, 571], state });
+		assert.equal(refilmed.reusable, false);
+		assert.match(refilmed.reasons[0], /fingerprint changed/);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("cancelPreviewCompilation preempts detached worker process group and cleans temp dir + lock", () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-preview-cancel-"));
+	const workerTmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-next-compile-test-"));
+	const lockPath = path.join(tmp, "next-compilation.lock");
+	try {
+		const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+			detached: true,
+			stdio: "ignore",
+		});
+		child.unref();
+
+		fs.writeFileSync(
+			lockPath,
+			JSON.stringify({
+				pid: process.pid, // current test process must NOT be killed
+				workerPid: child.pid,
+				workerPgid: child.pid,
+				tmpDir: workerTmp,
+				tag: "v0.99.0",
+				prs: [574],
+			}),
+		);
+
+		const res = cancelPreviewCompilation(lockPath);
+		assert.equal(res.cancelled, true);
+		assert.equal(res.reason, "preempted");
+		assert.equal(res.cleanedTmp, true);
+		assert.equal(fs.existsSync(lockPath), false);
+		assert.equal(fs.existsSync(workerTmp), false);
+
+		// Repeated cancel on absent lock is a safe no-op.
+		const noop = cancelPreviewCompilation(lockPath);
+		assert.equal(noop.cancelled, false);
+		assert.equal(noop.reason, "no-lock");
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+		fs.rmSync(workerTmp, { recursive: true, force: true });
+	}
+});
+
+test("formatCompilationPreviewMarkdown and upsertCompilationPreviewInNextMd upsert and clear cleanly", () => {
+	const block = formatCompilationPreviewMarkdown({
+		meta: {
+			tag: "v0.99.0",
+			prs: [574, 571],
+			direction: "sculptural",
+			look: "basalt",
+			directionMode: "full",
+			palette: "pmndre",
+			width: 3840,
+			height: 2160,
+			fps: 60,
+			durationSec: 28.4,
+			chapters: [{ title: "pine v0.99.0" }, { title: "wake word" }],
+			chaptersText: "0:00 pine v0.99.0\n0:02 wake word",
+		},
+		gifUrl: "https://gist.githubusercontent.com/abernier/abc/raw/rev/preview.gif",
+		mp4Url: "https://gist.githubusercontent.com/abernier/abc/raw/rev/next-compilation.mp4",
+		gistUrl: "https://gist.github.com/abernier/abc",
+	});
+	assert.match(block, /## Compilation preview \(draft `v0\.99\.0`\)/);
+	assert.match(block, /`sculptural\/basalt`/);
+
+	const initial = "# next (unreleased)\n\n## [PR #574](https://github.com/pmndre/pine/pull/574) — wake word\n";
+	const inserted = upsertCompilationPreviewInNextMd(initial, block);
+	assert.ok(inserted.startsWith("# next (unreleased)\n\n<!-- next-compilation-preview -->"));
+	assert.match(inserted, /## \[PR #574\]/);
+
+	// Upsert again replaces in place (no duplicate block).
+	const replaced = upsertCompilationPreviewInNextMd(inserted, block.replace("v0.99.0", "v0.99.1"));
+	assert.equal(replaced.match(/<!-- next-compilation-preview -->/g)?.length, 1);
+	assert.match(replaced, /v0\.99\.1/);
+
+	// Passing null removes the block cleanly.
+	const cleared = upsertCompilationPreviewInNextMd(replaced, null);
+	assert.equal(cleared.includes("next-compilation-preview"), false);
+	assert.match(cleared, /^# next \(unreleased\)\n\n## \[PR #574\]/);
+});
+
+test("preview-next-compilation CLI builds atomic compilation + chapters sidecar reusable by social-post.mjs", () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-preview-e2e-"));
+	try {
+		const repo = path.join(tmp, "repo");
+		fs.mkdirSync(repo, { recursive: true });
+		const git = (args) =>
+			execFileSync("git", args, {
+				cwd: repo,
+				encoding: "utf8",
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: "Test",
+					GIT_AUTHOR_EMAIL: "test@example.com",
+					GIT_COMMITTER_NAME: "Test",
+					GIT_COMMITTER_EMAIL: "test@example.com",
+				},
+			});
+		git(["init", "-b", "next"]);
+		fs.writeFileSync(path.join(repo, "a.txt"), "base\n");
+		git(["add", "a.txt"]);
+		git(["commit", "-m", "chore: base"]);
+		git(["tag", "v0.98.0"]);
+
+		fs.writeFileSync(path.join(repo, "b.txt"), "one\n");
+		git(["add", "b.txt"]);
+		git(["commit", "-m", "feat(voice): add desktop wake word (#571)"]);
+		git(["tag", "v0.99.0-next.1"]);
+
+		fs.writeFileSync(path.join(repo, "c.txt"), "two\n");
+		git(["add", "c.txt"]);
+		git(["commit", "-m", "feat(mobile): add Android wake word (#574)"]);
+
+		const clip1 = mkClip(path.join(tmp, "pr-571.mp4"), { color: "0x1b263b" });
+		const clip2 = mkClip(path.join(tmp, "pr-574.mp4"), { color: "0x264653" });
+		const statePath = path.join(tmp, "pr-reels-state.json");
+		fs.writeFileSync(
+			statePath,
+			JSON.stringify({
+				processedPrs: {
+					571: {
+						status: "done",
+						title: "feat(voice): add desktop wake word",
+						localMp4: clip1,
+						direction: "swiss-flat",
+						look: "slate",
+						palette: "pmndre",
+					},
+					574: {
+						status: "done",
+						title: "feat(mobile): add Android wake word",
+						localMp4: clip2,
+						direction: "swiss-flat",
+						look: "slate",
+						palette: "pmndre",
+					},
+				},
+			}),
+		);
+
+		const outMp4 = path.join(tmp, "previews", "next-compilation.mp4");
+		const lockPath = path.join(tmp, "next-compilation.lock");
+		const raw = execFileSync(
+			process.execPath,
+			[
+				CLI,
+				"--state",
+				statePath,
+				"--repo-dir",
+				repo,
+				"--ref",
+				"HEAD",
+				"--out",
+				outMp4,
+				"--lock",
+				lockPath,
+				"--format",
+				"640x360",
+				"--fps",
+				"30",
+			],
+			{ encoding: "utf8", timeout: 120_000 },
+		);
+		const result = JSON.parse(raw);
+		assert.equal(result.compiled, true);
+		assert.equal(result.tag, "v0.99.0");
+		assert.deepEqual(result.prs, [574, 571]);
+		assert.equal(fs.existsSync(outMp4), true);
+		assert.equal(fs.existsSync(`${outMp4}.chapters.json`), true);
+		assert.equal(fs.existsSync(result.gifPath), true);
+		assert.ok(fs.statSync(result.gifPath).size < 4_800_000);
+		assert.equal(fs.existsSync(lockPath), false);
+
+		// Confirm social-post.mjs loadCompiledVideo reads our MP4 + chapters sidecar natively.
+		const loaded = loadCompiledVideo(outMp4);
+		assert.equal(loaded.path, outMp4);
+		assert.ok(loaded.chapters.length >= 2);
+		assert.match(loaded.chaptersText, /^0:00 add Android wake word/);
+
+		// Confirm --check-reuse passes cleanly for matching release parameters.
+		const checkRaw = execFileSync(
+			process.execPath,
+			[
+				CLI,
+				"--check-reuse",
+				"--meta",
+				`${outMp4}.meta.json`,
+				"--tag",
+				"v0.99.0",
+				"--prs",
+				"574,571",
+				"--direction",
+				"swiss-flat/slate",
+				"--palette",
+				"pmndre",
+				"--format",
+				"640x360",
+				"--fps",
+				"30",
+				"--state",
+				statePath,
+			],
+			{ encoding: "utf8" },
+		);
+		const checkRes = JSON.parse(checkRaw);
+		assert.equal(checkRes.reusable, true);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});

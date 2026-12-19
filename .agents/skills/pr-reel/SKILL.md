@@ -16,7 +16,7 @@ All film mechanics (`brief.json`, look resolution, lighting rigs, camera optics,
 | --- | --- | --- |
 | Brand | [`pmndre/brand`](https://github.com/pmndre/brand) (`@pmndre/brand`) | Logos, fonts, CSS tokens, SFX kit, N:M `directions/` & shared `looks/` (`lighting.allowedProfiles`, default `wallpaper.source`) |
 | Film engine | `.agents/skills/device-reel/` | Brief checks, Blender rendering, studio lighting rigs (`lighting.json`), camera optics (`cameras.json`), assembly |
-| Pine adapter | `.agents/skills/pr-reel/` | Pine capture harnesses, 3D model catalog, `check-variety.mjs`, `resolve-da.mjs`, Pine card templates, `compile-release.mjs`, PR/gallery conventions |
+| Pine adapter | `.agents/skills/pr-reel/` | Pine capture harnesses, 3D model catalog, `check-variety.mjs`, `resolve-da.mjs`, Pine card templates, `compile-release.mjs`, `preview-next-compilation.mjs`, PR/gallery conventions |
 
 Never hardcode upstream brand/film catalogs here — query `resolve-da.mjs --list/--list-looks`, `check-variety.mjs --show`, and `ensure-model.mjs --list`. `scripts/brand.mjs` resolves `@pmndre/brand` with zero snapshots (`--brand-dir` -> `PINE_BRAND_DIR` -> `../brand` -> `~/.cache/pmndre-brand`).
 
@@ -84,7 +84,7 @@ node .agents/skills/pr-reel/scripts/compile-release.mjs \
   --out release-<tag>.mp4 --tag <tag> --manifest clips.json
 ```
 
-Full CLI flags, wallpaper sources, opt-in palette derivation, and chapters: [references/compilation.md](references/compilation.md).
+Full CLI flags, wallpaper sources, opt-in palette derivation, MP4 chapters, and rolling pre-release preview (`preview-next-compilation.mjs`, drain-first + preemptible + reusable via `--compiled-video`): [references/compilation.md](references/compilation.md).
 
 ## Reference files
 
@@ -92,4 +92,4 @@ Full CLI flags, wallpaper sources, opt-in palette derivation, and chapters: [ref
 | --- | --- |
 | [references/capture.md](references/capture.md) | Desktop, headless iOS/iPadOS & Android capture, Web/TUI, 3D models (`ensure-model.mjs`), `@pmndre/brand` SFX |
 | [references/qa-and-gallery.md](references/qa-and-gallery.md) | Visual & `ffprobe` QA gate, PR embed, Gist gallery layout, intra-release retire/refilm reconciliation |
-| [references/compilation.md](references/compilation.md) | `compile-release.mjs` & `resolve-da.mjs` workflows, wallpaper sources, opt-in `derive-palette.mjs`, transitions, MP4 chapters |
+| [references/compilation.md](references/compilation.md) | `compile-release.mjs`, `preview-next-compilation.mjs` & `resolve-da.mjs` workflows, wallpaper sources, opt-in `derive-palette.mjs`, transitions, MP4 chapters |
