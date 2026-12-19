@@ -88,7 +88,7 @@ export function resolveDaBundle(
 			da: da.slug,
 			look: da.look,
 			theme: da.polarity === "dark" || da.polarity === "light" ? da.polarity : "auto",
-			palette: da.palette || "auto",
+			palette: da.palette || "pmndre",
 			harmony: da.harmony || "auto",
 			brandMode: da.brandMode || "harmonized",
 			transition: da.defaultTransition || "fade",

@@ -766,7 +766,7 @@ export async function compileReleaseVideo({
 	cardSec = 1.7,
 	outroSec = 2.4,
 	titles = true,
-	palette = "auto",
+	palette = null,
 	harmony = "auto",
 	seed = null,
 	secondary = null,
@@ -828,8 +828,12 @@ export async function compileReleaseVideo({
 	});
 
 	const clipPaths = normalizedClips.map((c) => c.path);
+	const explicitMediaPaths = Array.isArray(fromMedia) ? fromMedia : fromMedia ? [fromMedia] : [];
+	const requestedPalette = palette ?? (seed || explicitMediaPaths.length > 0 ? "auto" : "pmndre");
 	const effectivePalette =
-		strictDa && palette === "auto" && !seed && resolvedDirection?.palette ? resolvedDirection.palette : palette;
+		strictDa && requestedPalette === "auto" && !seed && resolvedDirection?.palette
+			? resolvedDirection.palette
+			: requestedPalette;
 	const effectiveHarmony =
 		strictDa && harmony === "auto" && resolvedDirection?.harmony && resolvedDirection.harmony !== "auto"
 			? resolvedDirection.harmony
@@ -848,7 +852,7 @@ export async function compileReleaseVideo({
 		look: effectiveLook,
 		release: tag || null,
 		historyPaths: resolvedHistoryPaths,
-		mediaPaths: Array.isArray(fromMedia) ? fromMedia : fromMedia ? [fromMedia] : [],
+		mediaPaths: explicitMediaPaths,
 		fallbackMediaPaths: clipPaths,
 		scheme,
 		contrast,
@@ -920,9 +924,10 @@ export async function compileReleaseVideo({
 
 		if (titles && introSec > 0) {
 			const introPng = path.join(tmpDir, "00-intro.png");
-			const introKicker =
+			const rawIntroKicker =
 				summary ||
 				`${normalizedClips.length} ${normalizedClips.length === 1 ? "feature" : "features"}`;
+			const introKicker = /^pine\b/i.test(rawIntroKicker) ? rawIntroKicker : `pine · ${rawIntroKicker}`;
 			cardJobs.push({
 				template: "intro.html",
 				outPath: introPng,
@@ -1253,7 +1258,7 @@ Options:
   --card-sec <sec>       Per-feature intertitle duration (default: 1.7; 0 to skip)
   --outro-sec <sec>      Outro card duration (default: 2.4; 0 to skip)
   --no-titles            Skip all title cards (transitions between clips only)
-  --palette <name>       auto (default: infer from history/look/clips), pmndre (canonical), pmndre-mtb, or studio palette slug
+  --palette <name>       pmndre (default: canonical brand colors), auto (infer from history/look/clips), pmndre-mtb, or opt-in studio palette slug
   --harmony <mode>       auto (default: expressive for chromatic studios) | aligned | analogous | expressive | split-complementary | complementary | complementary-full | triadic
   --seed <hex>           Explicit primary seed hex (#rrggbb) for material-theme-builder
   --secondary <hex>      Optional secondary seed hex
@@ -1349,7 +1354,7 @@ async function runCli() {
 		cardSec: numOr("--card-sec", manifest.cardSec ?? 1.7),
 		outroSec: numOr("--outro-sec", manifest.outroSec ?? 2.4),
 		titles: !args.includes("--no-titles") && manifest.titles !== false,
-		palette: argValue(args, "--palette") ?? manifest.palette ?? "auto",
+		palette: argValue(args, "--palette") ?? manifest.palette ?? null,
 		harmony: argValue(args, "--harmony") ?? manifest.harmony ?? "auto",
 		seed: argValue(args, "--seed") ?? manifest.seed ?? null,
 		secondary: argValue(args, "--secondary") ?? manifest.secondary ?? null,

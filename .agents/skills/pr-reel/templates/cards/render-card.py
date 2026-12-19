@@ -50,36 +50,6 @@ CHEVRON_POLY = [
     (280, 240),
 ]
 
-# Exact pixel-grid PINE wordmark (`logos/pine-wordmark-*.svg`, viewBox 0 0 3280 800)
-WORDMARK_PRIMARY = [
-    # P chevron
-    [(280, 0), (800, 0), (800, 520), (560, 520), (560, 240), (280, 240)],
-    # I chevron
-    [(920, 280), (1440, 280), (1440, 800), (1200, 800), (1200, 520), (920, 520)],
-    # N chevron
-    [(1840, 0), (2360, 0), (2360, 520), (2120, 520), (2120, 240), (1840, 240)],
-    # E lower L
-    [(2480, 280), (2720, 280), (2720, 560), (3000, 560), (3000, 800), (2480, 800)],
-]
-
-WORDMARK_SECONDARY = [
-    # P secondary blocks
-    (280, 560, 240, 240),
-    (280, 280, 240, 240),
-    (0, 280, 240, 240),
-    # I secondary block
-    (1200, 0, 240, 240),
-    # N secondary blocks
-    (1560, 280, 240, 240),
-    (1560, 560, 240, 240),
-    (2120, 560, 240, 240),
-    # E secondary blocks
-    (2760, 0, 240, 240),
-    (3040, 0, 240, 240),
-    (2760, 280, 240, 240),
-    (3040, 560, 240, 240),
-]
-
 
 def _find_brand_font_woff2(filename, brand_dir=None):
     candidates = []
@@ -165,18 +135,6 @@ def _add_rect_block(scene, name, x, y, w, h, *, z0=0.0, height=0.08, material=No
         scene.collection.objects.link(obj)
         return obj
     return studio.extrude_polygon_2d(scene, name, pts, z0=z0, height=height_val, material=material)
-
-
-def _add_wordmark(scene, material, *, x0, y0, target_w, relief_h):
-    scale = target_w / 3280.0
-    for idx, poly in enumerate(WORDMARK_PRIMARY):
-        pts = _svg_poly_to_world(poly, origin_x=x0, origin_y=y0, scale=scale, vb_h=800.0)
-        studio.extrude_polygon_2d(scene, f"WordmarkP_{idx}", pts, z0=0.0, height=relief_h, material=material)
-    for idx, (rx, ry, rw, rh) in enumerate(WORDMARK_SECONDARY):
-        poly = [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh)]
-        pts = _svg_poly_to_world(poly, origin_x=x0, origin_y=y0, scale=scale, vb_h=800.0)
-        studio.extrude_polygon_2d(scene, f"WordmarkS_{idx}", pts, z0=0.0, height=relief_h, material=material)
-    return 800.0 * scale
 
 
 def _add_chevron(scene, material, *, cx, cy, size, relief_h):
@@ -283,70 +241,113 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
     f_mono = _load_font(fonts.get("mono"))
 
     if template == "intro.html":
-        # Monumental pure same-material 3D PINE wordmark (inset slightly right so West shadow breathes)
-        wm_w = min(safe_w * 0.88, safe_h * 0.44 * (3280.0 / 800.0))
-        wm_h = wm_w * (800.0 / 3280.0)
-        wm_x = safe_l + (safe_w - wm_w) * 0.65
-        wm_y = safe_t - wm_h
-        _add_wordmark(scene, mat_slab, x0=wm_x, y0=wm_y, target_w=wm_w, relief_h=S * 0.095)
-
-        # Hairline architectural rule (flush level 0, zero shadow)
-        rule_y = wm_y - S * 0.055
-        _add_rect_block(scene, "Rule", safe_l, rule_y, safe_w, S * 0.0022, z0=0.0, height=0.0, material=mat_dim)
-
-        # Release tag (bottom-left) — shallow 3D sculpted mineral ink so it catches light AND reads crisp
         tag = str(params.get("tag") or "pine").upper()
-        _add_text(
-            scene,
-            "IntroTag",
-            tag,
-            x=safe_l,
-            y=safe_b,
-            size=S * 0.145,
-            extrude=S * 0.018,
-            material=mat_ink,
-            font=f_wide,
-            align_x="LEFT",
-            align_y="BOTTOM",
-            space_char=0.96,
-        )
-
-        # Kicker + date (bottom-right)
         kicker = str(params.get("kicker") or "").upper()
         meta4 = str(params.get("meta4") or "").upper()
-        meta_x = safe_r if aspect >= 1.1 else safe_l
-        meta_align = "RIGHT" if aspect >= 1.1 else "LEFT"
-        meta_y = safe_b if aspect >= 1.1 else safe_b + S * 0.19
-        if kicker:
+
+        if aspect >= 1.1:
+            # Asymmetric 2-column intro (pure negative space, zero vertical divider)
+            chev_size = S * 0.42
+            chev_cx = safe_l + safe_w * 0.175
+            _add_chevron(scene, mat_slab, cx=chev_cx, cy=0.0, size=chev_size, relief_h=S * 0.115)
+
+            copy_x = safe_l + safe_w * 0.39
+            if kicker:
+                _add_text(
+                    scene,
+                    "IntroKicker",
+                    kicker,
+                    x=copy_x,
+                    y=S * 0.115,
+                    size=S * 0.036,
+                    extrude=0.0,
+                    material=mat_dim,
+                    font=f_mono,
+                    align_x="LEFT",
+                    align_y="BOTTOM",
+                    space_char=1.08,
+                )
             _add_text(
                 scene,
-                "IntroKicker",
-                kicker,
-                x=meta_x,
-                y=meta_y + S * 0.052,
-                size=S * 0.036,
-                extrude=0.0,
+                "IntroTag",
+                tag,
+                x=copy_x,
+                y=-S * 0.068,
+                size=S * 0.165,
+                extrude=S * 0.022,
                 material=mat_ink,
-                font=f_mono,
-                align_x=meta_align,
+                font=f_wide,
+                align_x="LEFT",
                 align_y="BOTTOM",
-                space_char=1.08,
+                space_char=0.96,
             )
-        if meta4:
+            if meta4:
+                _add_text(
+                    scene,
+                    "IntroDate",
+                    meta4,
+                    x=copy_x,
+                    y=-S * 0.145,
+                    size=S * 0.034,
+                    extrude=0.0,
+                    material=mat_dim,
+                    font=f_mono,
+                    align_x="LEFT",
+                    align_y="BOTTOM",
+                    space_char=1.08,
+                )
+        else:
+            # Portrait / square stacked intro (pure negative space, zero divider)
+            chev_size = S * 0.36
+            chev_cx = safe_l + chev_size * 0.5 + S * 0.06
+            chev_cy = S * 0.24
+            _add_chevron(scene, mat_slab, cx=chev_cx, cy=chev_cy, size=chev_size, relief_h=S * 0.095)
+
+            copy_x = safe_l
+            if kicker:
+                _add_text(
+                    scene,
+                    "IntroKicker",
+                    kicker,
+                    x=copy_x,
+                    y=-S * 0.05,
+                    size=S * 0.036,
+                    extrude=0.0,
+                    material=mat_dim,
+                    font=f_mono,
+                    align_x="LEFT",
+                    align_y="BOTTOM",
+                    space_char=1.08,
+                )
             _add_text(
                 scene,
-                "IntroDate",
-                meta4,
-                x=meta_x,
-                y=meta_y,
-                size=S * 0.034,
-                extrude=0.0,
-                material=mat_dim,
-                font=f_mono,
-                align_x=meta_align,
+                "IntroTag",
+                tag,
+                x=copy_x,
+                y=-S * 0.23,
+                size=S * 0.145,
+                extrude=S * 0.02,
+                material=mat_ink,
+                font=f_wide,
+                align_x="LEFT",
                 align_y="BOTTOM",
-                space_char=1.08,
+                space_char=0.96,
             )
+            if meta4:
+                _add_text(
+                    scene,
+                    "IntroDate",
+                    meta4,
+                    x=copy_x,
+                    y=-S * 0.31,
+                    size=S * 0.034,
+                    extrude=0.0,
+                    material=mat_dim,
+                    font=f_mono,
+                    align_x="LEFT",
+                    align_y="BOTTOM",
+                    space_char=1.08,
+                )
 
     elif template == "feature.html":
         idx_num = max(1, int(params.get("index") or 1))

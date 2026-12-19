@@ -110,7 +110,11 @@ const KNOWN_LOOK_POLARITIES = {
 	paper: "light",
 };
 
-// Canonical architectural studio chromatic families (spaced across the color wheel).
+// Canonical brand baseline palette (exempt from cross-release chromatic cooldown).
+export const BRAND_PALETTE = "pmndre";
+const BRAND_PALETTE_SET = new Set(["pmndre", "pmndre-mtb"]);
+
+// Canonical opt-in architectural studio chromatic families (spaced across the color wheel).
 export const CANONICAL_PALETTES = [
 	"warm-ochre",
 	"nordic-blue",
@@ -521,6 +525,7 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 			const seen = new Map();
 			for (const bucket of recentReleases) {
 				for (const [nk, origVal] of bucket.values.entries()) {
+					if (key === "palette" && BRAND_PALETTE_SET.has(nk)) continue;
 					seen.set(nk, origVal);
 				}
 			}
@@ -570,7 +575,7 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 
 	const violations = [];
 	if (candidate) {
-		// Require a chromatic palette family whenever a release-scoped studio candidate is checked.
+		// Require a palette whenever a release-scoped studio candidate is checked (canonical "pmndre" default, or an off-cooldown chromatic family).
 		if (
 			targetRelease &&
 			releaseScoped.has("palette") &&
@@ -581,7 +586,7 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 				param: "palette",
 				value: null,
 				rule: "required for release-scoped studio",
-				reason: `missing chromatic palette family for release ${targetRelease}; set "palette" to a canonical family off cooldown (${CANONICAL_PALETTES.join(", ")})`,
+				reason: `missing palette for release ${targetRelease}; set "palette" to "${BRAND_PALETTE}" (default brand palette) or an off-cooldown chromatic family (${CANONICAL_PALETTES.join(", ")})`,
 			});
 		}
 		for (const [key, val] of Object.entries(candidate)) {
@@ -628,6 +633,7 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 				}
 				const windowSize = cooldowns[key] ?? defaultCooldown;
 				if (windowSize <= 0) continue;
+				if (key === "palette" && BRAND_PALETTE_SET.has(nVal)) continue;
 				const recentReleases = groupValuesByRelease(history, key, targetRelease).slice(-windowSize);
 				let matchIdx = -1;
 				for (let i = recentReleases.length - 1; i >= 0; i--) {

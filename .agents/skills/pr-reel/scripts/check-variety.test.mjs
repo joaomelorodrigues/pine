@@ -788,3 +788,59 @@ test("check-variety CLI --show displays lighting options filtered by look polari
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
 });
+
+test("canonical pmndre palette is exempt from cross-release cooldown while staying release-locked", () => {
+	const history = [
+		makeEntry({
+			pr: 700,
+			release: "v0.98.0",
+			direction: "sculptural",
+			palette: "pmndre",
+			look: "alabaster",
+			surface: "monolithic-alabaster",
+			lighting: "north-window-editorial",
+			backdrop: "alabaster-monolith",
+			camera: "alexa35-master-macro",
+			device: "iphone-17-pro",
+			theme: "dracula",
+		}),
+	];
+
+	// Next release can reuse canonical "pmndre" with zero cooldown violation
+	const nextRelease = evaluateVariety(
+		history,
+		makeEntry({
+			direction: "sculptural",
+			palette: "pmndre",
+			look: "basalt",
+			surface: "monolithic-basalt",
+			lighting: "darkfield-rim-hero",
+			backdrop: "basalt-monolith",
+			camera: "leica-apo-75",
+			device: "dell-xps-15",
+			theme: "nord",
+		}),
+		{ release: "v0.99.0" },
+	);
+	assert.equal(nextRelease.ok, true, `pmndre should not trigger cooldown: ${JSON.stringify(nextRelease.violations)}`);
+	assert.equal((nextRelease.blockedByParam.palette || []).includes("pmndre"), false);
+
+	// Within the same release, mixing pmndre with a chromatic palette is still rejected
+	const mixedSameRelease = evaluateVariety(
+		history,
+		makeEntry({
+			direction: "sculptural",
+			palette: "warm-ochre",
+			look: "alabaster",
+			surface: "monolithic-alabaster",
+			lighting: "north-window-editorial",
+			backdrop: "alabaster-monolith",
+			camera: "alexa35-master-macro",
+			device: "macbook-pro-16",
+			theme: "nord",
+		}),
+		{ release: "v0.98.0" },
+	);
+	assert.equal(mixedSameRelease.ok, false);
+	assert.ok(mixedSameRelease.violations.some((v) => v.param === "palette" && v.rule.includes("locked")));
+});

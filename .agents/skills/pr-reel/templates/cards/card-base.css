@@ -1,7 +1,7 @@
 /* Pine Video Card System — Avant-Garde Minimalism & SOTA Multi-Format Motion Typography
  *
  * Subtractive principle: no headers, no footers, no decorative icons, no gradients.
- * Only negative space, the pixel-square Pine wordmark, one razor hairline, and SOTA type
+ * Only negative space, the canonical Pine chevron mark, one razor hairline, and SOTA type
  * scaled off the short side `--s: 100vmin` (floor >= 0.036s = >= 26px @ 720p, >= 39px @ 1080p).
  *
  * Safe areas:
@@ -84,63 +84,40 @@ body.card-outro { background: var(--sunk); }
 .kicker:empty { display: none; }
 
 /* ---------------------------------------------------------------- Intro */
-.crop {
-  grid-column: 1 / -1;
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  justify-content: flex-start;
-  overflow: visible;
+.intro-main {
+  flex: 1;
+  align-items: center;
 }
-.crop svg {
-  width: auto;
-  max-width: 100%;
-  height: auto;
-  max-height: 40vh;
-  aspect-ratio: 3280 / 800;
+.intro-mark-col {
+  grid-column: 1 / 5;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+.intro-chevron {
+  width: calc(var(--s) * 0.38);
+  height: calc(var(--s) * 0.38);
   display: block;
   color: var(--text);
 }
-
-.rule {
-  grid-column: 1 / -1;
-  position: relative;
-  height: 1px;
-  background: var(--line);
-  margin-top: calc(var(--s) * 0.045);
-}
-.rule::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: -1px;
-  width: 18%;
-  height: 3px;
-  background: var(--brand);
-}
-
-.intro-lead {
-  flex: 1;
-  align-items: end;
-  padding-bottom: calc(var(--s) * 0.02);
-}
-.intro-tag-col { grid-column: 1 / 9; }
-.intro-meta-col {
-  grid-column: 9 / 13;
+.intro-copy-col {
+  grid-column: 6 / 13;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: calc(var(--s) * 0.018);
-  padding-bottom: calc(var(--s) * 0.014);
-  text-align: right;
+  justify-content: center;
+  gap: calc(var(--s) * 0.036);
+  padding-block: calc(var(--s) * 0.04);
+}
+.intro-tag {
+  font-size: calc(var(--s) * 0.165);
 }
 
 .wide {
-  font: 820 var(--t1) / 0.86 var(--sans);
-  font-stretch: 125%;
+  font: 820 var(--t1) / 0.88 var(--sans);
+  font-stretch: 122%;
   text-transform: uppercase;
   letter-spacing: -0.045em;
-  margin-left: -0.035em;
+  margin-left: -0.03em;
   color: var(--text);
 }
 .meta-line {
@@ -253,13 +230,11 @@ body.card-outro { background: var(--sunk); }
   }
   .guides > i:nth-child(n + 9) { display: none; }
 
-  .intro-lead { align-content: end; row-gap: calc(var(--s) * 0.04); }
-  .intro-tag-col { grid-column: 1 / -1; }
-  .intro-meta-col {
-    grid-column: 1 / -1;
-    align-items: flex-start;
-    text-align: left;
-  }
+  .intro-main { align-content: center; row-gap: calc(var(--s) * 0.075); }
+  .intro-mark-col { grid-column: 1 / -1; }
+  .intro-chevron { width: calc(var(--s) * 0.30); height: calc(var(--s) * 0.30); }
+  .intro-copy-col { grid-column: 1 / -1; padding-block: 0; }
+  .intro-tag { font-size: var(--t1); }
 
   .feat-main { align-content: center; row-gap: calc(var(--s) * 0.055); }
   .idx-wrap { grid-column: 1 / -1; }
@@ -293,13 +268,11 @@ body.card-outro { background: var(--sunk); }
   }
   .guides > i:nth-child(n + 7) { display: none; }
 
-  .intro-lead { align-content: end; row-gap: calc(var(--s) * 0.04); }
-  .intro-tag-col { grid-column: 1 / -1; }
-  .intro-meta-col {
-    grid-column: 1 / -1;
-    align-items: flex-start;
-    text-align: left;
-  }
+  .intro-main { align-content: center; row-gap: calc(var(--s) * 0.085); }
+  .intro-mark-col { grid-column: 1 / -1; }
+  .intro-chevron { width: calc(var(--s) * 0.32); height: calc(var(--s) * 0.32); }
+  .intro-copy-col { grid-column: 1 / -1; padding-block: 0; }
+  .intro-tag { font-size: var(--t1); }
 
   .feat-main { align-content: center; row-gap: calc(var(--s) * 0.055); }
   .idx-wrap { grid-column: 1 / -1; }

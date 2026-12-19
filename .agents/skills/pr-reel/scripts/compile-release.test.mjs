@@ -729,3 +729,56 @@ test("resolve-da applies 3D engine + N:M look onto brief.json and wires REEL_LOO
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
 });
+
+test("compileReleaseVideo defaults to canonical pmndre palette and renders chevron-only intro", async () => {
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-pmndre-default-"));
+	try {
+		const clipPath = path.join(tmpDir, "clip.mp4");
+		makeSyntheticClip(clipPath, { width: 1280, height: 720, color: "0xa9865e", durationSec: 2.0 });
+
+		const outMp4 = path.join(tmpDir, "out.mp4");
+		const res = await compileReleaseVideo({
+			clips: [{ path: clipPath, title: "sample feature" }],
+			outputPath: outMp4,
+			tag: "v0.99.0",
+			date: "dec 2026",
+			da: "swiss-flat",
+			daMode: "soft",
+			format: "16:9",
+			introSec: 1.0,
+			cardSec: 0.8,
+			outroSec: 1.0,
+		});
+		assert.equal(res.palette.name, "pmndre");
+		assert.equal(res.palette.source, "baseline");
+		assert.equal(res.palette.bg, "#1b1e28");
+
+		// Explicit opt-in --from-media still derives a palette when requested
+		const outOptIn = path.join(tmpDir, "out-optin.mp4");
+		const resOptIn = await compileReleaseVideo({
+			clips: [{ path: clipPath, title: "sample feature" }],
+			outputPath: outOptIn,
+			tag: "v0.99.0",
+			date: "dec 2026",
+			da: "swiss-flat",
+			daMode: "soft",
+			format: "16:9",
+			fromMedia: clipPath,
+			introSec: 1.0,
+			cardSec: 0.8,
+			outroSec: 1.0,
+		});
+		assert.equal(resOptIn.palette.source, "media");
+
+		// Intro card template uses chevron mark only (no 3280x800 block-font wordmark)
+		const introHtml = fs.readFileSync(
+			path.resolve(path.dirname(new URL(import.meta.url).pathname), "../templates/cards/intro.html"),
+			"utf8",
+		);
+		assert.match(introHtml, /M560 0H280V240H560V520H800V0H560Z/);
+		assert.doesNotMatch(introHtml, /3280 800/);
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
