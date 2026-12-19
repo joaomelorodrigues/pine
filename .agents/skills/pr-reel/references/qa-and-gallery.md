@@ -91,14 +91,17 @@ Use zero-padded rank prefixes so GitHub Gist's ascending ASCII sort displays rev
      - `Gist` (short-id link)
      - `Prompt` (concise beat-by-beat English scenario driving `/pr-reel`)
      - `Direction` (`direction`, `direction-mode`)
-     - `Mode` (`mode`, `engine`, `samples`, `--no-raytracing`)
+     - `Mode` (`mode`, `engine`, `samples`)
      - `Device` (`device`, `brand`, `form-factor`)
      - `Theme` (`theme`, `polarity`)
      - `Wallpaper` (`wallpaper-source`, `wallpaper` — `"full screen"` on phone/tablet app-only shots, or resolved OS/generated wallpaper on desktop/home)
      - `Studio` (`palette`, `look`, `surface`, `lighting`, `backdrop` — release-locked fields validated by `check-variety.mjs` against `@pmndre/brand` `look.lighting.allowedProfiles`)
      - `Camera` (`camera`, `camera-move` — release-locked `device-reel` optical profile + per-reel camera motion)
      - `Output` (`resolution`, `fps`, `duration`)
-  5. **Reproducible command block:** Fenced `bash` block with the complete `/pr-reel --pr <N> --direction <slug> --look <slug> --lighting <slug> --camera <slug> --direction-mode <full|soft> --wallpaper-source <source> --mode ...` command (1-click copy on GitHub). Never pass `--release` to `/pr-reel` (a PR reel is created before any release tag is known; `--release` belongs only to `check-variety.mjs`).
+  5. **Reproducible command block:** Fenced `bash` block with a clean `/pr-reel` command matching `SKILL.md` (1-click copy on GitHub):
+     - Standard flags: `/pr-reel --pr <N> --direction <da/look> --lighting <slug> --camera <slug> --mode <3d|2d> --device <id> --theme <name>`
+     - Append optional overrides **only when non-default**: `--palette <slug>` (omit when default `pmndre`), `--wallpaper-source <source>` (omit when direction default), `--resolution <WxH>` (omit when `3840x2160`), `--fps <N>` (omit when `60`), `--audio <auto|none|capture|sfx|capture+sfx>` (omit when `auto`).
+     - Never invent or dump pseudo-flags (`--release`, `--brand`, `--form-factor`, `--polarity`, `--surface`, `--backdrop`, `--engine`, `--samples`, `--no-raytracing`, `--camera-move`, `--duration`, or descriptive `--audio` labels) — those belong in the parameter table or `brief.json`.
   6. **Version history (only when needed):**
      - Omit `<details>` on clean 1-shot reels (1 version, no notable review round-trip).
      - With `>= 2` versions, append `<details><summary>Versions & review round-trips (N versions)</summary>` keeping every prior version (`v1`, `v2`, ...) with UTC timestamp, immutable raw MP4 link, file size, and QA verdicts / owner critiques.
