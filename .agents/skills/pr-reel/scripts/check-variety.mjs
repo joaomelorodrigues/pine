@@ -93,6 +93,7 @@ export const CANONICAL_LIGHTING = [
 	"north-window-editorial",
 ];
 
+const CANONICAL_CAMERAS_SET = new Set(CANONICAL_CAMERAS.map((v) => v.toLowerCase()));
 const CANONICAL_LIGHTING_SET = new Set(CANONICAL_LIGHTING.map((v) => v.toLowerCase()));
 
 // Fallback lighting incompatibility by look polarity when @pmndre/brand look.json does not declare lighting.allowedProfiles.
@@ -316,6 +317,95 @@ function attachRelease(target, release) {
 		configurable: true,
 	});
 	return target;
+}
+
+const VALID_REEL_MODES = new Set(["3d", "2d"]);
+const VALID_AUDIO_MODES = new Set(["auto", "none", "capture", "sfx", "capture+sfx"]);
+const VALID_WALLPAPER_SOURCES = new Set(["auto", "generate", "system", "library", "solid"]);
+
+/**
+ * Formats a canonical, strictly validated `/pr-reel` command string from a
+ * candidate/brief/state record. Only emits real `SKILL.md` flags and omits
+ * defaults (`palette=pmndre`, `resolution=3840x2160`, `fps=60`, `audio=auto`,
+ * and direction-default `wallpaperSource`). Ignores pseudo-flags (`release`,
+ * `brand`, `formFactor`, `polarity`, `surface`, `backdrop`, `engine`,
+ * `samples`, `cameraMove`, `duration`, descriptive audio labels).
+ */
+export function formatPrReelCommand(raw, { pr = null, brandDir = null } = {}) {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const src = raw.style && typeof raw.style === "object" ? { ...raw, ...raw.style } : raw;
+	const parts = ["/pr-reel"];
+
+	const prVal = String(pr ?? src.pr ?? "").trim().replace(/^#/, "");
+	if (prVal && /^\d+$/.test(prVal)) parts.push("--pr", prVal);
+
+	const rawDir = String(src.direction ?? "").trim();
+	const rawLook = String(src.look ?? "").trim();
+	let resolvedDirSlug = rawDir;
+	if (rawDir) {
+		if (rawDir.includes("/")) {
+			parts.push("--direction", rawDir);
+			resolvedDirSlug = rawDir.split("/")[0];
+		} else if (rawLook) {
+			parts.push("--direction", `${rawDir}/${rawLook}`);
+		} else {
+			parts.push("--direction", rawDir);
+		}
+	} else if (rawLook) {
+		parts.push("--look", rawLook);
+	}
+
+	const lighting = norm(src.lighting ?? "");
+	if (lighting && CANONICAL_LIGHTING_SET.has(lighting)) parts.push("--lighting", lighting);
+
+	const camera = norm(src.camera ?? "");
+	if (camera && CANONICAL_CAMERAS_SET.has(camera)) parts.push("--camera", camera);
+
+	const mode = norm(src.mode ?? "");
+	if (mode && VALID_REEL_MODES.has(mode)) parts.push("--mode", mode);
+
+	const device = String(src.device ?? "").trim();
+	if (device) parts.push("--device", device);
+
+	const theme = String(src.theme ?? "").trim();
+	if (theme) parts.push("--theme", theme);
+
+	const palette = norm(src.palette ?? "");
+	if (palette && palette !== BRAND_PALETTE && palette !== "auto") {
+		parts.push("--palette", palette);
+	}
+
+	const wpSource = norm(src.wallpaperSource ?? src["wallpaper-source"] ?? "");
+	if (wpSource && VALID_WALLPAPER_SOURCES.has(wpSource) && wpSource !== "auto") {
+		let dirDefaultWp = null;
+		if (resolvedDirSlug) {
+			try {
+				const brand = loadBrand(brandDir);
+				const resolved = brand.resolveDirection(resolvedDirSlug, { rootDir: brand.brandDir, strict: false });
+				dirDefaultWp = norm(resolved?.wallpaper?.source ?? resolved?.reel?.wallpaper?.source ?? "");
+			} catch {
+				// brand unavailable; keep explicit non-auto wallpaperSource
+			}
+		}
+		if (wpSource !== dirDefaultWp) parts.push("--wallpaper-source", wpSource);
+	}
+
+	const resolution = String(src.resolution ?? "").trim();
+	if (resolution && /^\d+x\d+$/i.test(resolution) && resolution.toLowerCase() !== "3840x2160") {
+		parts.push("--resolution", resolution.toLowerCase());
+	}
+
+	const fpsNum = Number(src.fps);
+	if (Number.isFinite(fpsNum) && fpsNum > 0 && fpsNum !== 60) {
+		parts.push("--fps", String(Math.round(fpsNum)));
+	}
+
+	const audio = norm(src.audio ?? "");
+	if (audio && VALID_AUDIO_MODES.has(audio) && audio !== "auto") {
+		parts.push("--audio", audio);
+	}
+
+	return parts.length > 1 ? parts.join(" ") : null;
 }
 
 /** Extracts a flat creative-parameter map from a history or candidate record. */
@@ -783,6 +873,14 @@ export function evaluateVariety(history, candidate = null, overrides = {}) {
 				}
 			: {}),
 		...(releaseDeviceMix ? { releaseDeviceMix } : {}),
+		...(candidate || overrides.rawCandidate
+			? {
+					command: formatPrReelCommand(overrides.rawCandidate ?? candidate, {
+						pr: overrides.pr ?? null,
+						brandDir: overrides.brandDir ?? null,
+					}),
+				}
+			: {}),
 		blockedByParam,
 		blockedByReleaseParam,
 		streakByParam,
@@ -795,6 +893,7 @@ function parseCli(argv) {
 	const ignorePrs = [];
 	let candidateJson = null;
 	let candidateFile = null;
+	let pr = null;
 	let release = null;
 	let look = null;
 	let brandDir = null;
@@ -814,6 +913,7 @@ function parseCli(argv) {
 			}
 		} else if (a === "--candidate" && argv[i + 1]) candidateJson = argv[++i];
 		else if (a === "--candidate-file" && argv[i + 1]) candidateFile = argv[++i];
+		else if (a === "--pr" && argv[i + 1]) pr = argv[++i];
 		else if (a === "--release" && argv[i + 1]) release = argv[++i];
 		else if (a === "--look" && argv[i + 1]) look = argv[++i];
 		else if (a === "--brand-dir" && argv[i + 1]) brandDir = argv[++i];
@@ -834,9 +934,9 @@ function parseCli(argv) {
 			console.log(
 				"Usage:\n" +
 					"  node check-variety.mjs --history <file.json> [--history <file2.json>] [--release v0.90.0] [--look basalt] [--surfaces mobile,tablet,desktop] [--ignore-pr 511] --show\n" +
-					"  node check-variety.mjs --history <file.json> --release v0.90.0 [--surfaces mobile,tablet,desktop] [--ignore-pr 511] --candidate '<json>'\n" +
+					"  node check-variety.mjs --history <file.json> --release v0.90.0 [--pr 605] [--surfaces mobile,tablet,desktop] [--ignore-pr 511] --candidate '<json>'\n" +
 					"  node check-variety.mjs --history <file.json> --candidate-file <brief.json>\n" +
-					"Optional: --look <slug> --brand-dir <path> --surfaces mobile,tablet,desktop --ignore-pr <N[,M]> --cooldowns '{\"palette\":4,\"look\":6,\"lighting\":2,\"camera\":2}' --default-cooldown 3 --release-params direction,palette,look,surface,lighting,backdrop,camera",
+					"Optional: --pr <N> --look <slug> --brand-dir <path> --surfaces mobile,tablet,desktop --ignore-pr <N[,M]> --cooldowns '{\"palette\":4,\"look\":6,\"lighting\":2,\"camera\":2}' --default-cooldown 3 --release-params direction,palette,look,surface,lighting,backdrop,camera",
 			);
 			process.exit(0);
 		}
@@ -846,6 +946,7 @@ function parseCli(argv) {
 		ignorePrs,
 		candidateJson,
 		candidateFile,
+		pr,
 		release,
 		look,
 		brandDir,
@@ -864,13 +965,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 		process.exit(2);
 	}
 	const history = loadHistory(opts.historyPaths, { ignorePrs: opts.ignorePrs });
+	let rawCandidate = null;
 	let candidate = null;
 	if (opts.candidateJson) {
-		candidate = extractParams(JSON.parse(opts.candidateJson));
+		rawCandidate = JSON.parse(opts.candidateJson);
+		candidate = extractParams(rawCandidate);
 	} else if (opts.candidateFile) {
-		candidate = extractParams(JSON.parse(fs.readFileSync(opts.candidateFile, "utf8")));
+		rawCandidate = JSON.parse(fs.readFileSync(opts.candidateFile, "utf8"));
+		candidate = extractParams(rawCandidate);
 	}
 	const result = evaluateVariety(history, candidate, {
+		pr: opts.pr,
+		rawCandidate,
 		release: opts.release,
 		look: opts.look,
 		brandDir: opts.brandDir,

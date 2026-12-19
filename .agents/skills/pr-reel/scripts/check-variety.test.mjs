@@ -9,6 +9,7 @@ import {
 	CANONICAL_LIGHTING,
 	evaluateVariety,
 	extractParams,
+	formatPrReelCommand,
 	resolveAllowedLightingForLook,
 } from "./check-variety.mjs";
 
@@ -850,4 +851,110 @@ test("canonical pmndre palette is exempt from cross-release cooldown while stayi
 	);
 	assert.equal(mixedSameRelease.ok, false);
 	assert.ok(mixedSameRelease.violations.some((v) => v.param === "palette" && v.rule.includes("locked")));
+});
+
+test("formatPrReelCommand emits only real SKILL.md flags and CLI returns command verbatim", () => {
+	// Default values (palette=pmndre, wallpaperSource=system on sculptural, 3840x2160, 60fps, audio=auto)
+	// and pseudo-flags (release, brand, formFactor, polarity, surface, backdrop, engine, samples, cameraMove, duration)
+	// are stripped cleanly.
+	const clean = formatPrReelCommand({
+		pr: 605,
+		release: "v0.99.0",
+		direction: "sculptural",
+		look: "basalt",
+		lighting: "darkfield-rim-hero",
+		camera: "leica-apo-75",
+		mode: "3d",
+		device: "iphone-17-pro",
+		brand: "Apple",
+		formFactor: "phone",
+		theme: "tokyo-night",
+		polarity: "dark",
+		palette: "pmndre",
+		wallpaperSource: "system",
+		surface: "monolithic-basalt",
+		backdrop: "basalt-monolith",
+		engine: "CYCLES",
+		samples: 24,
+		cameraMove: "hero-arc",
+		resolution: "3840x2160",
+		fps: 60,
+		duration: "12.0s",
+		audio: "auto",
+	});
+	assert.equal(
+		clean,
+		"/pr-reel --pr 605 --direction sculptural/basalt --lighting darkfield-rim-hero --camera leica-apo-75 --mode 3d --device iphone-17-pro --theme tokyo-night",
+	);
+
+	// Non-default overrides are emitted; bogus descriptive audio strings are dropped.
+	const custom = formatPrReelCommand({
+		pr: "#583",
+		direction: "sculptural/alabaster",
+		lighting: "layered-gradient-scrim",
+		camera: "alexa35-master-macro",
+		mode: "3d",
+		device: "lenovo-thinkpad-t14",
+		theme: "gruvbox-dark",
+		palette: "warm-ochre",
+		wallpaperSource: "generate",
+		resolution: "1920x1080",
+		fps: 30,
+		audio: "sfx",
+	});
+	assert.equal(
+		custom,
+		"/pr-reel --pr 583 --direction sculptural/alabaster --lighting layered-gradient-scrim --camera alexa35-master-macro --mode 3d --device lenovo-thinkpad-t14 --theme gruvbox-dark --palette warm-ochre --wallpaper-source generate --resolution 1920x1080 --fps 30 --audio sfx",
+	);
+
+	const badAudio = formatPrReelCommand({
+		pr: 583,
+		direction: "sculptural",
+		look: "basalt",
+		mode: "3d",
+		audio: "aac-48khz-stereo-brand-felt-cues",
+	});
+	assert.equal(badAudio, "/pr-reel --pr 583 --direction sculptural/basalt --mode 3d");
+
+	// CLI --candidate includes `command` in its JSON output
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-variety-cmd-"));
+	try {
+		const histPath = path.join(tmpDir, "history.json");
+		fs.writeFileSync(histPath, JSON.stringify({ reels: [] }), "utf8");
+		const script = path.resolve(path.dirname(new URL(import.meta.url).pathname), "check-variety.mjs");
+		const out = JSON.parse(
+			execFileSync(
+				"node",
+				[
+					script,
+					"--history",
+					histPath,
+					"--release",
+					"v0.99.0",
+					"--candidate",
+					JSON.stringify({
+						pr: 610,
+						direction: "sculptural",
+						look: "basalt",
+						lighting: "darkfield-rim-hero",
+						camera: "leica-apo-75",
+						mode: "3d",
+						device: "iphone-17-pro",
+						theme: "nord",
+						palette: "pmndre",
+						brand: "Apple",
+						cameraMove: "ignored-move",
+					}),
+				],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.equal(out.ok, true);
+		assert.equal(
+			out.command,
+			"/pr-reel --pr 610 --direction sculptural/basalt --lighting darkfield-rim-hero --camera leica-apo-75 --mode 3d --device iphone-17-pro --theme nord",
+		);
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
 });
