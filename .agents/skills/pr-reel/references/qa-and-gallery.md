@@ -22,7 +22,7 @@ Extract at least 2 full-resolution frames (`3840x2160` or target `--resolution`)
 
 ### Technical sanity (`ffprobe` + file size)
 
-- Target `--resolution` (default **`3840x2160`**) and constant `--fps` (default **`60 fps`**).
+- Target `--resolution` and constant `--fps`: **`1280x720` @ `30 fps`** for P1 fast previews (`quality: "preview"`), and **`3840x2160` @ `60 fps`** for P2 final reels (`quality: "max"`, required before release compilation and social posting).
 - Expected duration (`6-10 s` single-beat, `11-13 s` multi-step workflows).
 - Audio track: **AAC 48 kHz stereo** without clipping when `--audio` is active, or silent when `--audio none`.
 - Non-trivial bitrate/file size (`< 300 KB` on a 3D reel is a strong red flag for frozen or blank frames) and genuine mid-transition motion on animated UI features (no snapped/missing transitions).
@@ -97,7 +97,7 @@ Use zero-padded rank prefixes so GitHub Gist's ascending ASCII sort displays rev
      - `Wallpaper` (`wallpaper-source`, `wallpaper` — `"full screen"` on phone/tablet app-only shots, or resolved OS/generated wallpaper on desktop/home)
      - `Studio` (`palette`, `look`, `surface`, `lighting`, `backdrop` — release-locked fields validated by `check-variety.mjs` against `@pmndre/brand` `look.lighting.allowedProfiles`)
      - `Camera` (`camera`, `camera-move` — release-locked `device-reel` optical profile + per-reel camera motion)
-     - `Output` (`resolution`, `fps`, `duration`)
+     - `Output` (`resolution`, `fps`, `duration`, plus `preview` tag while awaiting P2 `max` 4K60 upgrade)
   5. **Reproducible command block:** Fenced `bash` block pasting the `command` string returned verbatim by `check-variety.mjs --candidate '<json>'` (1-click copy on GitHub; strictly emits only real `SKILL.md` flags and non-default overrides, never pseudo-flags such as `--release`, `--brand`, `--form-factor`, `--polarity`, `--surface`, `--backdrop`, `--no-raytracing`, `--camera-move`, or `--duration`).
   6. **Version history (only when needed):**
      - Omit `<details>` on clean 1-shot reels (1 version, no notable review round-trip).

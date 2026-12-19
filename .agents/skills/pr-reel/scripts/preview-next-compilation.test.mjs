@@ -13,6 +13,7 @@ import {
 	collectUnreleasedReels,
 	computeFileFingerprint,
 	formatCompilationPreviewMarkdown,
+	normalizeReelQuality,
 	predictNextReleaseTag,
 	upsertCompilationPreviewInNextMd,
 } from "./preview-next-compilation.mjs";
@@ -385,6 +386,127 @@ test("preview-next-compilation CLI builds atomic compilation + chapters sidecar 
 		);
 		const checkRes = JSON.parse(checkRaw);
 		assert.equal(checkRes.reusable, true);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("preview-tier reels are listed by --list-pending-upgrades, defer P3 compile, and block release reuse", () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-preview-quality-"));
+	try {
+		assert.equal(normalizeReelQuality({ status: "done" }), "max");
+		assert.equal(normalizeReelQuality({ status: "done", quality: "preview" }), "preview");
+		assert.equal(normalizeReelQuality({ status: "done", quality: "max" }), "max");
+
+		const repo = path.join(tmp, "repo");
+		fs.mkdirSync(repo, { recursive: true });
+		const git = (args) =>
+			execFileSync("git", args, {
+				cwd: repo,
+				encoding: "utf8",
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: "Test",
+					GIT_AUTHOR_EMAIL: "test@example.com",
+					GIT_COMMITTER_NAME: "Test",
+					GIT_COMMITTER_EMAIL: "test@example.com",
+				},
+			});
+		git(["init", "-b", "next"]);
+		fs.writeFileSync(path.join(repo, "a.txt"), "base\n");
+		git(["add", "a.txt"]);
+		git(["commit", "-m", "chore: base"]);
+		git(["tag", "v0.98.0"]);
+
+		fs.writeFileSync(path.join(repo, "b.txt"), "one\n");
+		git(["add", "b.txt"]);
+		git(["commit", "-m", "feat(ui): fast preview item (#610)"]);
+
+		fs.writeFileSync(path.join(repo, "c.txt"), "two\n");
+		git(["add", "c.txt"]);
+		git(["commit", "-m", "feat(ui): already max item (#611)"]);
+
+		const clipPrev = path.join(tmp, "pr-610-preview.mp4");
+		const clipMax = path.join(tmp, "pr-611-max.mp4");
+		fs.writeFileSync(clipPrev, Buffer.alloc(4096, 1));
+		fs.writeFileSync(clipMax, Buffer.alloc(4096, 2));
+
+		const statePath = path.join(tmp, "pr-reels-state.json");
+		const state = {
+			processedPrs: {
+				610: {
+					status: "done",
+					quality: "preview",
+					title: "feat(ui): fast preview item",
+					localMp4: clipPrev,
+					direction: "swiss-flat",
+					look: "slate",
+				},
+				611: {
+					status: "done",
+					quality: "max",
+					title: "feat(ui): already max item",
+					localMp4: clipMax,
+					direction: "swiss-flat",
+					look: "slate",
+				},
+			},
+		};
+		fs.writeFileSync(statePath, JSON.stringify(state));
+
+		// --list-pending-upgrades surfaces only preview-tier unreleased reels.
+		const listed = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[CLI, "--list-pending-upgrades", "--state", statePath, "--repo-dir", repo, "--ref", "HEAD"],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.deepEqual(listed.pendingMaxUpgradePrs, [610]);
+		assert.equal(listed.pending.length, 1);
+		assert.equal(listed.pending[0].prNumber, 610);
+
+		// Default compile mode defers cleanly until P2 finishes max upgrades.
+		const outMp4 = path.join(tmp, "previews", "next-compilation.mp4");
+		const deferred = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[CLI, "--state", statePath, "--repo-dir", repo, "--ref", "HEAD", "--out", outMp4],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.equal(deferred.compiled, false);
+		assert.equal(deferred.reason, "pending-max-upgrades");
+		assert.deepEqual(deferred.pendingMaxUpgradePrs, [610]);
+		assert.equal(fs.existsSync(outMp4), false);
+
+		// canReusePreviewCompilation rejects both meta-level preview clips and state-level preview clips.
+		fs.mkdirSync(path.dirname(outMp4), { recursive: true });
+		fs.writeFileSync(outMp4, Buffer.alloc(4096, 5));
+		fs.writeFileSync(`${outMp4}.chapters.json`, JSON.stringify({ chapters: [], chaptersText: "" }));
+		const fp610 = computeFileFingerprint(clipPrev);
+		const fp611 = computeFileFingerprint(clipMax);
+		const previewMeta = {
+			tag: "v0.99.0",
+			prs: [611, 610],
+			direction: "swiss-flat",
+			look: "slate",
+			palette: "pmndre",
+			format: "16:9-4k",
+			fps: 60,
+			outputPath: outMp4,
+			clips: [
+				{ prNumber: 611, quality: "max", localPath: clipMax, fingerprint: fp611.fingerprint },
+				{ prNumber: 610, quality: "preview", localPath: clipPrev, fingerprint: fp610.fingerprint },
+			],
+		};
+		const reuseCheck = canReusePreviewCompilation(previewMeta, {
+			tag: "v0.99.0",
+			prs: [611, 610],
+			state,
+		});
+		assert.equal(reuseCheck.reusable, false);
+		assert.ok(reuseCheck.reasons.some((r) => /quality=preview/.test(r)));
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}

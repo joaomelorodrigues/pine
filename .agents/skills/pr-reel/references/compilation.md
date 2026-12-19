@@ -192,10 +192,13 @@ node .agents/skills/pr-reel/scripts/compile-release.mjs \
 
 Preview the full upcoming release compilation (intro, feature intertitles, transitions, audio, and chapters) **before** cutting a stable release — and reuse that exact 4K60 MP4 at release time via `scripts/social-post.mjs --compiled-video` (zero double compilation).
 
-### Priority rules (PR reels always win)
+### Priority rules (P1 preview > P2 max upgrade > P3 compilation)
 
-1. **Drain-first:** trigger a rolling preview **only** when `origin/next` is idle (no untriaged commits left and no other PR reel in flight). Back-to-back PRs render individually first, then compile once at the end.
-2. **Immediate preemption:** `preview-next-compilation.mjs` runs its Blender/ffmpeg worker in a detached process group recorded in `--lock <path>` (kept strictly separate from the PR-reel lock and release hard-gate). Whenever a new eligible PR lands (or a release starts), cancel any in-flight preview immediately:
+1. **Drain-first (`P1 -> P2 -> P3`):**
+   - **P1** (new PRs on `origin/next`): capture 4K60, render fast `720p30` Cycles 16-sample preview (`quality: "preview"`), publish immediately.
+   - **P2** (idle, preemptible & frame-resumable): upgrade unreleased `quality: "preview"` reels (`preview-next-compilation.mjs --list-pending-upgrades`) to full 4K60 Cycles 64 samples (`quality: "max"`).
+   - **P3** (idle, preemptible): trigger `preview-next-compilation.mjs` **only** once P1 is drained and every unreleased reel is `quality: "max"` (by default, `preview-next-compilation.mjs` exits cleanly with `reason: "pending-max-upgrades"` if any unreleased reel is still `quality: "preview"`).
+2. **Immediate preemption:** `preview-next-compilation.mjs` runs its Blender/ffmpeg worker in a detached process group recorded in `--lock <path>` (kept strictly separate from the PR-reel lock and release hard-gate). Whenever a new eligible PR lands (or a release starts), cancel any in-flight compilation immediately:
    ```bash
    node .agents/skills/pr-reel/scripts/preview-next-compilation.mjs --cancel --lock next-compilation.lock
    ```
@@ -204,7 +207,14 @@ Preview the full upcoming release compilation (intro, feature intertitles, trans
 ### Compile, publish preview & verify release reuse
 
 ```bash
-# 1. Build rolling 4K60 preview (auto-predicts next tag from -next.* or minor bump)
+# 0. List unreleased reels still awaiting P2 max 4K60 upgrade
+node .agents/skills/pr-reel/scripts/preview-next-compilation.mjs \
+  --list-pending-upgrades \
+  --state pr-reels-state.json \
+  --perf-db reel-performance.json \
+  --repo-dir .
+
+# 1. Build rolling 4K60 preview (auto-predicts next tag; defers while any reel is quality=preview)
 node .agents/skills/pr-reel/scripts/preview-next-compilation.mjs \
   --state pr-reels-state.json \
   --perf-db reel-performance.json \

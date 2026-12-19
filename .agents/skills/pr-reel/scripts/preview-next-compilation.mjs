@@ -203,8 +203,21 @@ function isUsableLocalVideo(p) {
 }
 
 /**
+ * Normalizes a reel's render quality tier (`"preview"` vs `"max"`).
+ * Legacy entries without an explicit `quality` field are treated as `"max"`.
+ * @param {any} entry
+ * @param {any} [perf]
+ * @returns {"preview" | "max"}
+ */
+export function normalizeReelQuality(entry, perf = null) {
+	const raw = entry?.quality ?? perf?.quality;
+	return raw === "preview" ? "preview" : "max";
+}
+
+/**
  * Collects ordered unreleased PR reels (`status === "done"`) and infers their release-locked
  * direction/look/palette from `pr-reels-state.json` (and optional `reel-performance.json`).
+ * Also reports `pendingMaxUpgradePrs` for any unreleased reel still at `quality: "preview"`.
  * @param {{ state: any; commits: Array<{ prNumber: number; subject?: string }>; perfDb?: any }} opts
  */
 export function collectUnreleasedReels({ state = {}, commits = [], perfDb = null }) {
@@ -217,6 +230,7 @@ export function collectUnreleasedReels({ state = {}, commits = [], perfDb = null
 	}
 
 	const clips = [];
+	const pendingMaxUpgradePrs = [];
 	let direction = null;
 	let look = null;
 	let directionMode = null;
@@ -228,11 +242,14 @@ export function collectUnreleasedReels({ state = {}, commits = [], perfDb = null
 		if (!entry || entry.status !== "done") continue;
 
 		const perf = perfByPr.get(n) || null;
+		const quality = normalizeReelQuality(entry, perf);
 		const localPath = entry.localMp4 || perf?.localMp4 || null;
 		const remoteUrl = entry.mp4Url || perf?.mp4Url || null;
 		const hasLocal = isUsableLocalVideo(localPath);
 		const source = hasLocal ? path.resolve(localPath) : remoteUrl;
 		if (!source) continue;
+
+		if (quality === "preview") pendingMaxUpgradePrs.push(n);
 
 		const cleaned = cleanPrFeatureTitle(entry.title || c.subject || `PR #${n}`);
 		clips.push({
@@ -241,6 +258,7 @@ export function collectUnreleasedReels({ state = {}, commits = [], perfDb = null
 			kicker: cleaned.surface,
 			surface: cleaned.surface,
 			device: entry.device || perf?.device || "",
+			quality,
 			localPath: hasLocal ? path.resolve(localPath) : null,
 			mp4Url: remoteUrl || null,
 			source,
@@ -262,6 +280,7 @@ export function collectUnreleasedReels({ state = {}, commits = [], perfDb = null
 
 	return {
 		clips,
+		pendingMaxUpgradePrs,
 		direction,
 		look,
 		directionMode: directionMode || "full",
@@ -334,13 +353,26 @@ export function canReusePreviewCompilation(meta, expected = {}) {
 		reasons.push(`fps mismatch: preview=${meta.fps} vs release=${expected.fps}`);
 	}
 
-	// Verify clip fingerprints against current state/disk so any refilm invalidates reuse.
+	// Never reuse a compilation containing preview-tier clips at release time.
+	if (Array.isArray(meta.clips)) {
+		for (const clip of meta.clips) {
+			if (clip?.quality === "preview") {
+				reasons.push(`PR #${clip.prNumber} in preview compilation was rendered at quality=preview (needs max 4K60 upgrade)`);
+			}
+		}
+	}
+
+	// Verify clip quality & fingerprints against current state/disk so any refilm or pending upgrade invalidates reuse.
 	if (expected.state && Array.isArray(meta.clips)) {
 		const processed = expected.state?.processedPrs || {};
 		for (const clip of meta.clips) {
 			const cur = processed[String(clip.prNumber)] || processed[clip.prNumber];
 			if (!cur || cur.status !== "done") {
 				reasons.push(`PR #${clip.prNumber} is no longer status=done in state`);
+				continue;
+			}
+			if (normalizeReelQuality(cur) !== "max") {
+				reasons.push(`PR #${clip.prNumber} is still quality=preview in state (needs max 4K60 upgrade)`);
 				continue;
 			}
 			if (clip.mp4Url && cur.mp4Url && clip.mp4Url !== cur.mp4Url) {
@@ -712,6 +744,7 @@ export async function runWorkerCompile(spec) {
 		clips: resolvedClips.map((c) => ({
 			prNumber: c.prNumber,
 			title: c.title,
+			quality: c.quality || "max",
 			localPath: c.localPath || null,
 			mp4Url: c.mp4Url || null,
 			bytes: c.bytes,
@@ -746,6 +779,7 @@ function argValue(args, flag) {
 function usage() {
 	return `Usage:
   preview-next-compilation.mjs --state <pr-reels-state.json> --out <preview.mp4> [options]
+  preview-next-compilation.mjs --list-pending-upgrades --state <pr-reels-state.json> [options]
   preview-next-compilation.mjs --cancel --lock <next-compilation.lock>
   preview-next-compilation.mjs --check-reuse --meta <preview.mp4.meta.json> --tag <vX.Y.Z> --prs <n1,n2,...> [options]
   preview-next-compilation.mjs --markdown --meta <preview.mp4.meta.json> --gif-url <url> --mp4-url <url> [--gist-url <url>]
@@ -755,6 +789,7 @@ Options (compile mode):
   --ref <git-ref>          Target git ref for unreleased PRs (default: origin/next)
   --tag <vX.Y.Z>           Override predicted next release tag
   --perf-db <path>         Optional reel-performance.json for fallback metadata
+  --allow-preview          Allow compiling while unreleased reels are still quality=preview (default: wait for P2 max upgrades)
   --lock <path>            Lockfile path for preemption (e.g. next-compilation.lock)
   --gif <path>             Preview GIF output path (default: <out-base>-preview.gif; pass --no-gif to skip)
   --meta <path>            Metadata JSON path (default: <out>.meta.json)
@@ -840,6 +875,44 @@ async function main() {
 		return;
 	}
 
+	if (args.includes("--list-pending-upgrades")) {
+		const statePath = argValue(args, "--state");
+		if (!statePath) throw new Error("--list-pending-upgrades requires --state <path>");
+		const repoDir = path.resolve(argValue(args, "--repo-dir") || process.cwd());
+		const ref = argValue(args, "--ref") || "origin/next";
+		const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+		const perfDbPath = argValue(args, "--perf-db");
+		const perfDb = perfDbPath && fs.existsSync(perfDbPath) ? JSON.parse(fs.readFileSync(perfDbPath, "utf8")) : null;
+		const tags = listGitTags(repoDir);
+		const predicted = predictNextReleaseTag(tags);
+		const tag = argValue(args, "--tag") || predicted.predictedTag;
+		const { refSha, commits } = listUnreleasedPrCommits(repoDir, predicted.latestStableTag, ref);
+		const collected = collectUnreleasedReels({ state, commits, perfDb });
+		const pending = collected.clips
+			.filter((c) => c.quality === "preview")
+			.map((c) => ({
+				prNumber: c.prNumber,
+				title: c.title,
+				quality: c.quality,
+				localPath: c.localPath,
+				mp4Url: c.mp4Url,
+			}));
+		console.log(
+			JSON.stringify(
+				{
+					tag,
+					latestStableTag: predicted.latestStableTag,
+					refSha,
+					pendingMaxUpgradePrs: collected.pendingMaxUpgradePrs,
+					pending,
+				},
+				null,
+				2,
+			),
+		);
+		return;
+	}
+
 	const statePath = argValue(args, "--state");
 	const outPath = argValue(args, "--out");
 	if (!statePath || !outPath) {
@@ -849,6 +922,7 @@ async function main() {
 	const repoDir = path.resolve(argValue(args, "--repo-dir") || process.cwd());
 	const ref = argValue(args, "--ref") || "origin/next";
 	const lockPath = argValue(args, "--lock") ? path.resolve(argValue(args, "--lock")) : null;
+	const allowPreview = args.includes("--allow-preview");
 	const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
 	const perfDbPath = argValue(args, "--perf-db");
 	const perfDb = perfDbPath && fs.existsSync(perfDbPath) ? JSON.parse(fs.readFileSync(perfDbPath, "utf8")) : null;
@@ -869,6 +943,20 @@ async function main() {
 			prs: [],
 		};
 		console.log(JSON.stringify(emptyResult, null, 2));
+		return;
+	}
+
+	if (!allowPreview && collected.pendingMaxUpgradePrs.length > 0) {
+		const deferredResult = {
+			compiled: false,
+			reason: "pending-max-upgrades",
+			tag,
+			latestStableTag: predicted.latestStableTag,
+			refSha,
+			prs: collected.clips.map((c) => c.prNumber),
+			pendingMaxUpgradePrs: collected.pendingMaxUpgradePrs,
+		};
+		console.log(JSON.stringify(deferredResult, null, 2));
 		return;
 	}
 

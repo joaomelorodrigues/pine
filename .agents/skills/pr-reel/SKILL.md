@@ -65,11 +65,13 @@ node .agents/skills/pr-reel/scripts/check-variety.mjs \
 2. **Capture Pine & fetch 3D model:**
    Use throwaway state (Desktop `pine-driver`, headless iOS/iPadOS Simulator, headless Android Emulator, Web/TUI) and `scripts/ensure-model.mjs`. Recipes & audio: [references/capture.md](references/capture.md).
 
-3. **Render & assemble (`device-reel`):**
+3. **Render & assemble (`device-reel` — two-tier autonomous `preview` -> `max`):**
    Follow `device-reel/SKILL.md` (`reel-brief-check`, `reel-render-shot`, `reel-contact-sheet`, `reel-assemble --camera <slug>`), wiring locked `lighting` + `configure_screen_material` and `camera` (`apply_camera_profile`). Keep PR reels **title-free** (UI from frame 0).
+   - **P1 — Fast preview (`quality: "preview"`):** after Stage A stills pass, render a fast draft from the 4K60 `shot.blend` (`reel-render-shot --percent 33 --samples 16 --step 2` + `reel-assemble --step 2` -> `1280x720 @ 30 fps`), verify motion/audio QA, publish immediately to the PR Gist + PR `<!-- pr-reel -->` + `01-next.md`, and remove the draft `shots/<name>/graded/` PNGs (preserving `edit/`, `shot.blend`, `cuts.json`, `brief.json`, and `audio/`). Never pause for human approval.
+   - **P2 — Idle max upgrade (`quality: "max"`, drain-first & preemptible):** once no untriaged/unrendered P1 PRs remain on `origin/next`, render full 4K60 (`reel-render-shot --percent 100 --samples 64` + `reel-assemble`, resumable frame-by-frame if preempted by a new P1 PR), verify full 4K60 QA, push updated media to the same Gist, refresh PR + `01-next.md`, and mark `quality: "max"`.
 
 4. **Post-render QA gate:**
-   Inspect `sheet.jpg` + **>= 2 full-res frames** from `<slug>.mp4`, and verify `ffprobe` / `preview.gif < 5 MB`. Checklist: [references/qa-and-gallery.md](references/qa-and-gallery.md).
+   Inspect `sheet.jpg` + **>= 2 full-res frames** from `<slug>.mp4` (at `1280x720` for P1 preview, `3840x2160` for P2 max), and verify `ffprobe` / `preview.gif < 5 MB`. Checklist: [references/qa-and-gallery.md](references/qa-and-gallery.md).
 
 5. **Attach, log & reconcile:**
    Host on a GitHub Gist, wrap in `<!-- pr-reel --> ... <!-- /pr-reel -->` under `## Screenshots`, update the gallery Gist, and retire/refilm superseded unreleased reels before tagging. Spec: [references/qa-and-gallery.md](references/qa-and-gallery.md).
