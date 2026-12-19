@@ -576,8 +576,15 @@ test("lighting enforces look polarity compatibility (alabaster rejects darkfield
 	);
 	assert.equal(darkfieldOnBasalt.ok, true);
 
-	// Paper (light) & slate (dark) polarity fallbacks match alabaster & basalt
-	assert.equal(resolveAllowedLightingForLook("paper").allowedProfiles.includes("darkfield-rim-hero"), false);
+	// Paper (light) & alabaster (light) curate neutral rigs only; basalt & slate (dark) disallow swiss-industrial-tabletop
+	assert.deepEqual(resolveAllowedLightingForLook("alabaster").allowedProfiles, [
+		"layered-gradient-scrim",
+		"swiss-industrial-tabletop",
+	]);
+	assert.deepEqual(resolveAllowedLightingForLook("paper").allowedProfiles, [
+		"layered-gradient-scrim",
+		"swiss-industrial-tabletop",
+	]);
 	assert.equal(resolveAllowedLightingForLook("slate").allowedProfiles.includes("swiss-industrial-tabletop"), false);
 });
 
@@ -798,7 +805,7 @@ test("canonical pmndre palette is exempt from cross-release cooldown while stayi
 			palette: "pmndre",
 			look: "alabaster",
 			surface: "monolithic-alabaster",
-			lighting: "north-window-editorial",
+			lighting: "layered-gradient-scrim",
 			backdrop: "alabaster-monolith",
 			camera: "alexa35-master-macro",
 			device: "iphone-17-pro",
@@ -833,7 +840,7 @@ test("canonical pmndre palette is exempt from cross-release cooldown while stayi
 			palette: "warm-ochre",
 			look: "alabaster",
 			surface: "monolithic-alabaster",
-			lighting: "north-window-editorial",
+			lighting: "layered-gradient-scrim",
 			backdrop: "alabaster-monolith",
 			camera: "alexa35-master-macro",
 			device: "macbook-pro-16",

@@ -24,8 +24,11 @@ const __filename = fileURLToPath(import.meta.url);
 export const VALID_WALLPAPER_SOURCES = ["auto", "generate", "system", "library", "solid"];
 
 const WALLPAPER_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".heic"]);
+const SKIP_WALLPAPER_DIRS = new Set(["solid colors", "solid color", "thumbnails", "thumbnail"]);
+const SKIP_WALLPAPER_FILE_RE = /(?:^|[\s._-])(?:thumbnail|calibrate)(?:$|[\s._@-])/i;
 const DEFAULT_SYSTEM_WALLPAPER_DIRS = [
 	"/System/Library/Desktop Pictures",
+	"/System/Library/Desktop Pictures/.wallpapers",
 	"/Library/Desktop Pictures",
 	"/usr/share/backgrounds",
 ];
@@ -170,7 +173,7 @@ function perceptualRgbDistance(a, b) {
 	);
 }
 
-function listWallpaperCandidates(dirs, maxDepth = 2) {
+export function listWallpaperCandidates(dirs, maxDepth = 2) {
 	const found = [];
 	const walk = (dir, depth) => {
 		if (!dir || depth > maxDepth || !fs.existsSync(dir)) return;
@@ -184,10 +187,14 @@ function listWallpaperCandidates(dirs, maxDepth = 2) {
 			if (entry.name.startsWith(".")) continue;
 			const full = path.join(dir, entry.name);
 			if (entry.isDirectory()) {
+				if (SKIP_WALLPAPER_DIRS.has(entry.name.toLowerCase())) continue;
 				walk(full, depth + 1);
 			} else if (entry.isFile()) {
 				const ext = path.extname(entry.name).toLowerCase();
-				if (WALLPAPER_IMAGE_EXTS.has(ext)) found.push(full);
+				if (!WALLPAPER_IMAGE_EXTS.has(ext)) continue;
+				const stem = path.basename(entry.name, ext);
+				if (SKIP_WALLPAPER_FILE_RE.test(stem)) continue;
+				found.push(full);
 			}
 		}
 	};

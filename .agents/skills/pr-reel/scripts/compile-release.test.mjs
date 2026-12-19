@@ -24,6 +24,7 @@ import {
 import {
 	applyDaToBrief,
 	formatDaEnv,
+	listWallpaperCandidates,
 	renderDaWallpaper,
 	resolveDaBundle,
 } from "./resolve-da.mjs";
@@ -608,7 +609,7 @@ test("resolve-da applies 3D engine + N:M look onto brief.json and wires REEL_LOO
 		assert.match(envText, /export PINE_DA_ENGINE_FINAL='cycles'/);
 		assert.match(envText, /export PINE_DA_SAMPLES_FINAL='64'/);
 		assert.match(envText, /export PINE_DA_WALLPAPER='Monolithic matte dark basalt/);
-		assert.match(envText, /export PINE_DA_WALLPAPER_SOURCE='generate'/);
+		assert.match(envText, /export PINE_DA_WALLPAPER_SOURCE='system'/);
 		assert.match(envText, /export PINE_DA_WALLPAPER_COLOR='#14161b'/);
 
 		// Verify persisted brief.json matches and that swiss-flat switches final engine to eevee with default look `slate`
@@ -629,6 +630,18 @@ test("resolve-da applies 3D engine + N:M look onto brief.json and wires REEL_LOO
 		]) {
 			execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", `color=c=${hex}:s=64x40:d=1`, "-frames:v", "1", path.join(wpLib, name)]);
 		}
+
+		// Verify Solid Colors, thumbnail, and calibration files are skipped by listWallpaperCandidates
+		const solidDir = path.join(wpLib, "Solid Colors");
+		const thumbDir = path.join(wpLib, ".thumbnails");
+		fs.mkdirSync(solidDir, { recursive: true });
+		fs.mkdirSync(thumbDir, { recursive: true });
+		fs.writeFileSync(path.join(solidDir, "Silver.png"), "stub");
+		fs.writeFileSync(path.join(thumbDir, "Sonoma.heic"), "stub");
+		fs.writeFileSync(path.join(wpLib, "Sonoma Horizon Thumbnail@2x.png"), "stub");
+		fs.writeFileSync(path.join(wpLib, "Calibrate 5120x2880.jpg"), "stub");
+		const candidates = listWallpaperCandidates([wpLib]).map((p) => path.basename(p));
+		assert.deepEqual(candidates, ["bright-yellow.png", "deep-basalt.png", "soft-alabaster.png"]);
 
 		const basaltWp = path.join(tmpDir, "out-basalt-wp.png");
 		const rLibDark = renderDaWallpaper(basaltWp, "sculptural", {
