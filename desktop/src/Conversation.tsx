@@ -31,6 +31,7 @@ import { parseQuestionAnswer } from "./questions.ts";
 import { WorktreeNudgeBar } from "@/components/worktree-nudge";
 import { PushPrimerBar } from "@/components/push-primer";
 import { VoiceModelPrimerBar } from "@/components/voice-model-primer";
+import { WakeWordPrimerBar } from "@/components/wake-word-primer";
 import { ComputerUseBar } from "@/components/computer-use-bar";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
@@ -55,7 +56,7 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
 import { type AgentDetail, type AskedQuestion, media, peerOf, type TranscriptEntry } from "./api.ts";
-import { bridge, type VoiceModelsState } from "./bridge.ts";
+import { bridge, type VoiceModelsState, type WakeWordState } from "./bridge.ts";
 import { Composer, dropFiles, isFileDrag } from "./Composer.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { fileIconOf } from "@/components/file-icon";
@@ -2357,6 +2358,90 @@ function VoiceModelPrimerSlot({ tab }: { tab: Tab }) {
 	);
 }
 
+/** One-time contextual strip suggesting "Hey Pine" wake word after using dictation while wake word is off and uninstalled. */
+function WakeWordPrimerSlot({ tab }: { tab: Tab }) {
+	useModel(store);
+	const [status, setStatus] = useState<WakeWordState | undefined>();
+	const [busy, setBusy] = useState(false);
+	const [startedHere, setStartedHere] = useState(false);
+	const [localError, setLocalError] = useState<string | undefined>();
+
+	const supported = supportsSpeech(store.platform) && typeof bridge.wakeWordStatus === "function";
+	const activeOnTab = store.wakeWordPrimerTabKey === tab.key;
+	const watch = supported && activeOnTab && !store.wakeWordPrimerDismissed;
+
+	useEffect(() => {
+		if (!watch) return;
+		let live = true;
+		void bridge.wakeWordStatus?.()
+			.then((next) => {
+				if (live && next) setStatus(next);
+			})
+			.catch(() => {});
+		const off = bridge.onWakeWord?.((next) => {
+			if (live) {
+				setStatus(next);
+				setLocalError(undefined);
+			}
+		});
+		return () => {
+			live = false;
+			off?.();
+		};
+	}, [watch]);
+
+	useEffect(() => {
+		if (!startedHere || !status) return;
+		if (status.enabled && status.modelStatus === "installed" && (status.state === "listening" || status.state === "paused")) {
+			const phraseLabel = status.phrase === "pine" ? "Pine" : "Hey Pine";
+			store.dismissWakeWordPrimer();
+			store.flash(`Wake word enabled — say "${phraseLabel}" anytime while Pine is open.`);
+		}
+	}, [startedHere, status]);
+
+	if (!watch || !status || !status.supported) return null;
+	const downloading = status.modelStatus === "downloading";
+	if (!downloading) {
+		if (status.enabled && status.state !== "starting" && !(startedHere && status.state === "error")) return null;
+		if (!status.enabled && status.modelStatus === "installed") return null;
+	}
+
+	const phraseLabel = status.phrase === "pine" ? "Pine" : "Hey Pine";
+	const sizeMb = Math.max(1, Math.round(status.modelSizeBytes / (1024 * 1024)));
+	const error = localError ?? (status.modelStatus === "error" || status.state === "error" ? status.error : undefined);
+
+	return (
+		<WakeWordPrimerBar
+			phraseLabel={phraseLabel}
+			sizeLabel={`${sizeMb} MB`}
+			downloading={downloading}
+			starting={!downloading && (busy || status.state === "starting")}
+			progress={status.progress ?? 0}
+			error={error}
+			onEnable={() => {
+				setLocalError(undefined);
+				setStartedHere(true);
+				setBusy(true);
+				void Promise.resolve(bridge.wakeWordSetEnabled?.(true))
+					.then((next) => {
+						if (next) setStatus(next);
+					})
+					.catch((e) => setLocalError(e instanceof Error ? e.message : String(e)))
+					.finally(() => setBusy(false));
+			}}
+			onCancel={() => {
+				setStartedHere(false);
+				void bridge.wakeWordCancelDownload?.()
+					?.then((next) => {
+						if (next) setStatus(next);
+					})
+					.catch(() => {});
+			}}
+			onDismiss={() => store.dismissWakeWordPrimer()}
+		/>
+	);
+}
+
 /**
  * The column of the transcript, and the size of what is said in it, set once here: messages and the owner's
  * bubbles read at the reading size (text-read, with its relaxed line height), larger than the stock parts' text-sm, which the lines of
@@ -2686,6 +2771,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					)}
 				>
 					{chat && !above ? <VoiceModelPrimerSlot tab={tab} /> : null}
+					{chat && !above ? <WakeWordPrimerSlot tab={tab} /> : null}
 					{chat && !above ? <PushPrimerSlot /> : null}
 					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (

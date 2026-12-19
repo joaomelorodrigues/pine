@@ -226,6 +226,21 @@ the owner put it, and follows three tests:
   in the empty state and offer a direct action to switch instead of switching on the owner's
   behalf.
 
+## Surface opt-in upgrades in context
+
+Don't hide high-impact, low-cost optional capabilities solely inside Settings. When an opt-in
+feature materially improves the workflow at little cost (e.g. an on-device neural voice pack,
+`"Hey Pine"` wake word, mobile push alerts, or attaching an edited worktree), offer a one-time,
+non-blocking contextual primer above the composer (`Item` `variant="outline"` `size="xs"`,
+`@container/nudge bg-card`) at the natural moment the owner uses the related workflow:
+
+- **Trigger in context, never on cold start** unless the platform itself requires an upfront
+  permission (like mobile push on first connect).
+- **One click to enable, one click to dismiss.** Perform the enable or download inline with live
+  progress and error recovery rather than bouncing the owner into Settings.
+- **Quiet and one-time.** Never block typing or sending, never re-show once dismissed or once the
+  capability is already installed/enabled, and never render on platforms that don't support it.
+
 ## When a request and stock disagree
 
 Stock wins, unless one of the reasons above covers the request. Build the stock version and name
@@ -447,7 +462,7 @@ inspector. The dock has its own drag and sizing logic in `App:TabRow`. The same 
 | `AttachmentGroup` and chips | `Attachment sm` r14, padding 6, gap 10, media 32 r10 with icon 16, text 12/16, detail 2 below title, actions 24 with icon 12. Usually 46–47 high. File min 160; quote, reference and stash ≤288, all bounded by their lane. Row gap 12, vertical padding 4. `C/stash-chip` rows 6 apart, 8 before input, list ≤`min(9.625rem, 22dvh)`, tip preview ≤240. Preserve drop, progress, error and reply cues. Use `C/quote-chip` and `C/conversation-chip` before and after sending. Reveal the full chip and its actions at either end by Tab, Shift+Tab and swipe. |
 | `C/composer-footer-bar` | Height 24, sides and gap 4. `xs` 12/16, r8, glyph 12. Folder ≤176; checkout and model ≤224. Below @576 hide branch detail, @512 collapse checkout, @448 collapse mode and hide effort detail, @384 collapse folder, @240 hide model name. Keep accessible names. Board task guidance can wrap. |
 | Pickers (`C/model-effort-picker`) | Folder/repository 288, mode/checkout 304, model 384, fit to the window. Branch list ≤208, model list ≤224. Reasoning and checkout section padding 8, gap 6, label 12/16, joined choices 28. Reserve these before sizing results. Check the current model, badge the default and keep unavailable options distinct from the moving highlight. |
-| Draft mode, worktree and notices | Goal/Swarm/Board task Alert 10/8, 14/20, joined 28 choices, Close 24. `C/worktree-nudge` uses `Item xs`, Select ≤208, controls 28. Both put actions below the text under @512 in their own containers. `C/model-notice` uses an Alert with a 24 action below the message under @448. Keep voice and trust warnings clear of actions too. |
+| Draft mode, worktree and notices | Goal/Swarm/Board task Alert 10/8, 14/20, joined 28 choices, Close 24. Contextual primers (`C/worktree-nudge`, `C/push-primer`, `C/voice-model-primer`, `C/wake-word-primer`) use `Item xs` (`@container/nudge bg-card`), Select ≤208, controls 28. All put actions below the text under @512 in their own containers. `C/model-notice` uses an Alert with a 24 action below the message under @448. Keep voice and trust warnings clear of actions too. |
 
 ## Questions, approvals and setup
 

@@ -516,6 +516,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		dictating = { tab, release };
 		try {
 			await bridge.voiceStart(store.voiceLanguage);
+			if (dictating?.release === release) store.noteDictationUsed(tab.key);
 		} catch (e) {
 			if (dictating?.release !== release) return;
 			release();

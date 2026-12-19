@@ -1077,6 +1077,10 @@ export class Store extends Model {
 	pushPrimerDismissed = localStorage.getItem("pine.push.primer.dismissed") === "1";
 	/** True once the owner dismissed the one-time neural voice pack primer on this device. */
 	voiceModelPrimerDismissed = localStorage.getItem("pine.voice.primer.dismissed") === "1";
+	/** True once the owner dismissed or completed the one-time wake-word ("Hey Pine") primer on this device. */
+	wakeWordPrimerDismissed = localStorage.getItem("pine.wakeword.primer.dismissed") === "1";
+	/** Chat tab key where the owner used dictation in this session, making the wake-word primer eligible. */
+	wakeWordPrimerTabKey?: string;
 	/** Per-zone view settings ("pinned", "archive", or custom zone ids); absent defaults to flat (`none`) + `flush` with Global defaults off. */
 	zoneViews = new Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>(
 		Object.entries(localJson("pine.zoneViews", {} as Record<string, ZoneViewSaved>, (v): v is Record<string, ZoneViewSaved> => Boolean(v && typeof v === "object" && !Array.isArray(v)))).flatMap(([id, raw]) => {
@@ -10439,6 +10443,22 @@ export class Store extends Model {
 		if (this.voiceModelPrimerDismissed) return;
 		this.voiceModelPrimerDismissed = true;
 		localStorage.setItem("pine.voice.primer.dismissed", "1");
+		this.touch();
+	}
+
+	/** Marks a chat tab as having used dictation in this session so the one-time wake-word primer can appear in context. */
+	noteDictationUsed(tabKey: string): void {
+		if (this.wakeWordPrimerDismissed || this.wakeWordPrimerTabKey === tabKey) return;
+		this.wakeWordPrimerTabKey = tabKey;
+		this.touch();
+	}
+
+	/** Permanently dismisses the one-time wake-word ("Hey Pine") primer on this device. */
+	dismissWakeWordPrimer(): void {
+		if (this.wakeWordPrimerDismissed) return;
+		this.wakeWordPrimerDismissed = true;
+		this.wakeWordPrimerTabKey = undefined;
+		localStorage.setItem("pine.wakeword.primer.dismissed", "1");
 		this.touch();
 	}
 
