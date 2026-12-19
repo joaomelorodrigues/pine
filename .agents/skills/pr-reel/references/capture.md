@@ -121,6 +121,8 @@ node "${PINE_BRAND_DIR:-$HOME/code/pmndre/brand}/sound/pine-sound.mjs" \
   --out sfx.wav
 ```
 
+- **Natural spoken voice (Supertonic 3, never robotic OS `say`):** Whenever a reel needs synthesized speech (wake phrases like `"Hey Pine"`, dictated commands, or Read Aloud playback), synthesize it offline at 44.1 kHz via **`sherpa-onnx-node` + Pine's installed Supertonic 3 neural voice pack** (`~/Library/Application Support/Pine/voices/supertonic-3`, `numSteps: 8–10`, `speed: 1.04`, spelling acronyms like `"mac O S"` for character-level accuracy) and normalize to `-16 LUFS`. Do **not** use robotic OS TTS (`macOS say`, `espeak`) when Supertonic 3 is available locally.
+
 - **Never** hand-roll ad-hoc per-reel `make_sfx.mjs` generators or apply auto-gaining limiters (`ffmpeg alimiter` `level=true`) on SFX-only stems.
 - `@pmndre/brand` (`tokens/pine.json` `"sound"`, `sound/pine-sound.mjs`, `sound/wav/*.wav`) is the single source of truth for Pine's muted felt audio timbre and calibration.
 - Mix to **AAC 48 kHz stereo** (never overpowering speech). `compile-release.mjs` preserves audio tracks automatically across multi-PR compilations whenever any clip carries audio.

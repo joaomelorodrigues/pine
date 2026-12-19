@@ -35,6 +35,7 @@ Work inside `<repo>/reel/<slug>/` (gitignored). `device-reel` CLIs live in `.age
 - **3D vs 2D mix:** ~2/3 **3D** (multi-pane, layouts, mobile/tablet, full workflows) and ~1/3 **2D** (`reel-assemble --stage edit` for tight micro-interactions, dense text/hovercards).
 - **Output defaults:** `3840x2160` @ `60 fps` end-to-end, `--audio auto` (app/TTS audio and/or `@pmndre/brand` SFX), `6-10 s` single-beat or `11-13 s` multi-step.
 - **UI-first framing:** Active UI fills **~75-90%+** with one bezel edge/corner, thin studio sliver (~8-12%), and authentic OS chrome — never pull back to full chassis or large walls.
+- **Direct aha-moment scenario:** Start directly in the live app at rest and trigger the feature's core interaction right away. Do **not** pad reels with Settings toggles, model-download progress, or contextual nudge banners unless the PR itself is specifically about that setup or nudge UI.
 - **Device mix:** Start every release on `mobile` (or the next mobile-compatible PR), cover `mobile`/`tablet`/`desktop`, rotate brand & form factor (`ensure-model.mjs --list`). Ban ultrawides and `google-pixel-7-pro`.
 - **Pine UI theme:** Dark default, rotated across consecutive PRs; light only for light-mode PRs.
 - **Release-locked axes** (`brief.json` + `pr-reels-state.json`):
