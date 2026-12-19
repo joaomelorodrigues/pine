@@ -7,7 +7,7 @@
 // Usage:
 //   node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]
 //   node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv] [--exclude login1,login2]
-//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|youtube|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--keep-youtube out-yt.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-da <slug|path>] [--compile-format auto|16:9|16:9-hd|16:9-4k|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]
+//   node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|youtube|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--compiled-video precompiled.mp4] [--keep-compiled out.mp4] [--keep-youtube out-yt.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-da <slug|path>] [--compile-format auto|16:9|16:9-hd|16:9-4k|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]
 //   node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]
 //   node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]
 //   node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]
@@ -17,10 +17,11 @@ import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { fetchPrsMedia, repoSlugOf } from "./changelog.mjs";
 import {
 	DEFAULT_LINKEDIN_VERSION,
+	DEFAULT_UPLOAD_TIMEOUT_MS,
 	linkedinFetch,
 	loadSocialEnv,
 	resolveLinkedinAuthorUrn,
@@ -36,6 +37,7 @@ import {
 const X_CHUNK_BYTES = 4 * 1024 * 1024;
 const X_TCO_URL_LEN = 23;
 const X_MAX_CHARS = 280;
+const MIN_VIDEO_BYTES = 1024;
 const STABLE_TAG_RE = /^v\d+\.\d+\.\d+$/;
 
 function loadState(statePath) {
@@ -185,14 +187,16 @@ async function downloadFile(url, destPath, { attempts = 4 } = {}) {
 	let lastErr;
 	for (let i = 0; i < attempts; i++) {
 		try {
-			const res = await fetch(url, { signal: AbortSignal.timeout(180_000) });
+			const res = await fetch(url, { signal: AbortSignal.timeout(DEFAULT_UPLOAD_TIMEOUT_MS) });
 			if (!res.ok || !res.body) {
 				await res.body?.cancel();
 				throw new Error(`HTTP ${res.status} downloading ${url}`);
 			}
 			const file = fs.createWriteStream(destPath);
 			await pipeline(res.body, file);
-			if (file.bytesWritten < 1024) throw new Error(`Downloaded file too small (${file.bytesWritten} bytes): ${url}`);
+			if (file.bytesWritten < MIN_VIDEO_BYTES) {
+				throw new Error(`Downloaded file too small (${file.bytesWritten} bytes): ${url}`);
+			}
 			return destPath;
 		} catch (err) {
 			lastErr = err;
@@ -200,6 +204,114 @@ async function downloadFile(url, destPath, { attempts = 4 } = {}) {
 		}
 	}
 	throw lastErr;
+}
+
+/**
+ * Returns the companion chapters JSON path for a compiled video (`<videoPath>.chapters.json`).
+ * @param {string} videoPath
+ */
+export function chaptersSidecarPath(videoPath) {
+	return `${path.resolve(videoPath)}.chapters.json`;
+}
+
+/**
+ * Writes a companion `<videoPath>.chapters.json` file when chapters exist.
+ * @param {string} videoPath
+ * @param {{ chapters?: Array<Record<string, unknown>>; chaptersText?: string }} [meta]
+ * @returns {string | null}
+ */
+export function writeChaptersSidecar(videoPath, { chapters = [], chaptersText = "" } = {}) {
+	const list = Array.isArray(chapters) ? chapters : [];
+	const text = typeof chaptersText === "string" ? chaptersText : "";
+	if (list.length === 0 && !text) return null;
+	const sidecar = chaptersSidecarPath(videoPath);
+	fs.mkdirSync(path.dirname(sidecar), { recursive: true });
+	const tmp = `${sidecar}.tmp.${process.pid}`;
+	fs.writeFileSync(tmp, `${JSON.stringify({ chapters: list, chaptersText: text }, null, 2)}\n`, "utf8");
+	fs.renameSync(tmp, sidecar);
+	return sidecar;
+}
+
+/**
+ * Loads companion chapters metadata from `<videoPath>.chapters.json` if it exists.
+ * @param {string} videoPath
+ * @returns {{ chapters: Array<{ index: number; startSec: number; endSec: number; timestamp: string; title: string; prNumber: number | null }>; chaptersText: string }}
+ */
+export function readChaptersSidecar(videoPath) {
+	const sidecar = chaptersSidecarPath(videoPath);
+	if (!fs.existsSync(sidecar)) return { chapters: [], chaptersText: "" };
+	let parsed;
+	try {
+		parsed = JSON.parse(fs.readFileSync(sidecar, "utf8"));
+	} catch (err) {
+		throw new Error(`Failed to parse chapters sidecar ${sidecar}: ${err instanceof Error ? err.message : String(err)}`);
+	}
+	const chapters = Array.isArray(parsed?.chapters) ? parsed.chapters : [];
+	let chaptersText = typeof parsed?.chaptersText === "string" ? parsed.chaptersText : "";
+	if (!chaptersText && chapters.length > 0) {
+		chaptersText = formatChapterTimestamps(chapters);
+	}
+	return { chapters, chaptersText };
+}
+
+function saveKeepCompiled(srcPath, destPath, { chapters = [], chaptersText = "" } = {}) {
+	const resolvedSrc = path.resolve(srcPath);
+	const resolvedDest = path.resolve(destPath);
+	fs.mkdirSync(path.dirname(resolvedDest), { recursive: true });
+	if (resolvedSrc !== resolvedDest) {
+		fs.copyFileSync(resolvedSrc, resolvedDest);
+	}
+	writeChaptersSidecar(resolvedDest, { chapters, chaptersText });
+}
+
+function isRemoteHttpUrl(source) {
+	return /^https?:\/\//i.test(String(source));
+}
+
+function resolveLocalVideoPath(source) {
+	const raw = String(source || "").trim();
+	if (!raw) throw new Error("Local video path is empty");
+	const localPath = raw.startsWith("file://") ? fileURLToPath(raw) : path.resolve(raw);
+	if (!fs.existsSync(localPath)) {
+		throw new Error(`Local video file not found: ${localPath}`);
+	}
+	const stat = fs.statSync(localPath);
+	if (!stat.isFile()) {
+		throw new Error(`Local video path is not a file: ${localPath}`);
+	}
+	if (stat.size < MIN_VIDEO_BYTES) {
+		throw new Error(`Local video file too small (${stat.size} bytes, minimum ${MIN_VIDEO_BYTES}): ${localPath}`);
+	}
+	return localPath;
+}
+
+/**
+ * Resolves either a local file path / `file://` URL directly (validating existence and size >= 1024 bytes)
+ * or downloads an `http(s)://` video to `destPath`.
+ * @param {string} source
+ * @param {string} [destPath]
+ * @returns {Promise<string>}
+ */
+export async function resolveLocalOrRemoteVideo(source, destPath) {
+	const raw = String(source || "").trim();
+	if (!raw) throw new Error("Video source is empty");
+	if (!isRemoteHttpUrl(raw)) {
+		return resolveLocalVideoPath(raw);
+	}
+	if (!destPath) {
+		throw new Error(`Destination path is required to download remote video: ${raw}`);
+	}
+	return downloadFile(raw, destPath);
+}
+
+/**
+ * Validates a precompiled local video file and loads its companion `<path>.chapters.json` if present.
+ * @param {string} source
+ */
+export function loadCompiledVideo(source) {
+	const resolvedPath = resolveLocalVideoPath(source);
+	const { chapters, chaptersText } = readChaptersSidecar(resolvedPath);
+	return { path: resolvedPath, chapters, chaptersText };
 }
 
 /**
@@ -211,7 +323,7 @@ function probeDurationSec(videoPath) {
 		const out = execFileSync(
 			"ffprobe",
 			["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", videoPath],
-			{ encoding: "utf8" },
+			{ encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
 		).trim();
 		const n = Number(out);
 		return Number.isFinite(n) ? Number(n.toFixed(2)) : null;
@@ -307,22 +419,35 @@ export function expandChaptersPlaceholder(text, chaptersText, { maxChars = null,
  * @param {{ tmpDir: string; urlCache: Map<string, string>; compiledCache: Map<string, { path: string; chapters: Array<{ index: number; startSec: number; endSec: number; timestamp: string; title: string; prNumber: number | null }>; chaptersText: string }>; fps?: number; isCompilation?: boolean; compileOpts?: { titles?: boolean; theme?: string; format?: string; tag?: string; summary?: string; date?: string; surfaces?: string; transition?: string; transitionSec?: number | null; fadeSec?: number; introSec?: number; cardSec?: number; outroSec?: number; palette?: string; harmony?: string; seed?: string | null; secondary?: string | null; neutral?: string | null; neutralVariant?: string | null; tertiary?: string | null; look?: string | null; history?: string | null; fromMedia?: string | null; scheme?: string | null; contrast?: number; colorMatch?: boolean; brandMode?: string; brandDir?: string | null; items?: Array<{ videoUrl?: string; title?: string; subtitle?: string; kicker?: string; prNumber?: number; device?: string; surface?: string }> } | null }} ctx
  * @returns {Promise<{ path: string; chapters: Array<{ index: number; startSec: number; endSec: number; timestamp: string; title: string; prNumber: number | null }>; chaptersText: string }>}
  */
-async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 60, isCompilation = false, compileOpts = null }) {
+async function resolveVideoMedia(
+	urls,
+	{ tmpDir, urlCache, compiledCache, fps = 60, isCompilation = false, compileOpts = null, compiledVideo = null },
+) {
 	const clean = urls.filter(Boolean);
 	if (clean.length === 0) return { path: "", chapters: [], chaptersText: "" };
+	if (isCompilation && compiledVideo?.path) {
+		return {
+			path: compiledVideo.path,
+			chapters: compiledVideo.chapters || [],
+			chaptersText: compiledVideo.chaptersText || "",
+		};
+	}
 	/** @type {string[]} */
 	const clipPaths = [];
-	for (const url of clean) {
-		let localPath = urlCache.get(url);
+	for (const source of clean) {
+		let localPath = urlCache.get(source);
 		if (!localPath) {
-			localPath = path.join(tmpDir, `clip-${urlCache.size + 1}.mp4`);
-			await downloadFile(url, localPath);
-			urlCache.set(url, localPath);
+			const destPath = path.join(tmpDir, `clip-${urlCache.size + 1}.mp4`);
+			localPath = await resolveLocalOrRemoteVideo(source, destPath);
+			urlCache.set(source, localPath);
 		}
 		clipPaths.push(localPath);
 	}
 	const useTitles = Boolean(isCompilation && compileOpts?.titles);
-	if (!useTitles && clipPaths.length === 1) return { path: clipPaths[0], chapters: [], chaptersText: "" };
+	if (!useTitles && clipPaths.length === 1) {
+		const sidecar = readChaptersSidecar(clipPaths[0]);
+		return { path: clipPaths[0], chapters: sidecar.chapters, chaptersText: sidecar.chaptersText };
+	}
 	const cacheSig = useTitles
 		? [
 				"titled",
@@ -440,7 +565,7 @@ async function appendXVideo(data, mediaId, env, legacyUrl) {
 		}
 		form.append("segment_index", String(index));
 		form.append("media", data.slice(offset, offset + X_CHUNK_BYTES, "video/mp4"), `chunk-${index}.mp4`);
-		const res = await xFetch(url, { env, method: "POST", body: form });
+		const res = await xFetch(url, { env, method: "POST", body: form, timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS });
 		if (!res.ok) throw new Error(`X ${legacyUrl ? "v1.1" : "v2"} media append segment ${index} failed (${res.status}): ${await res.text()}`);
 		await res.body?.cancel();
 	}
@@ -494,6 +619,7 @@ async function uploadVideoToX(videoPath, env) {
 		const finRes = await xFetch(`https://api.x.com/2/media/upload/${encodeURIComponent(mediaId)}/finalize`, {
 			env,
 			method: "POST",
+			timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
 		});
 		const finJson = await finRes.json().catch(() => ({}));
 		if (!finRes.ok) {
@@ -540,6 +666,7 @@ async function uploadVideoToX(videoPath, env) {
 		headers: { "Content-Type": "application/x-www-form-urlencoded" },
 		formParams: finParams,
 		body: new URLSearchParams(finParams),
+		timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
 	});
 	const v1FinJson = await v1FinRes.json().catch(() => ({}));
 	if (!v1FinRes.ok) {
@@ -550,12 +677,47 @@ async function uploadVideoToX(videoPath, env) {
 }
 
 /**
- * Posts a thread (or appends to an existing thread via replyToId) on X.
- * Supports either a single `videoUrl` (per-PR reply) or `videoUrls` (compiled multi-reel lead video).
- * @param {{ replyToId?: string | null; posts: Array<{ text: string; videoUrl?: string; videoUrls?: string[]; prNumber?: number }> }} xPlan
- * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; urlCache?: Map<string, string>; compiledCache?: Map<string, string>; fps?: number }} opts
+ * Records a single published X tweet into `relState` incrementally so an interruption mid-thread
+ * never loses already-published tweets or creates duplicates on retry.
+ * @param {Record<string, any> | null} relState
+ * @param {{ tweetId: string; url: string; prNumber: number | null; index: number; isRoot: boolean }} event
+ * @param {{ replyToId?: string | null }} [opts]
  */
-async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compiledCache = new Map(), fps = 60, compileOpts = null }) {
+export function recordXPostedTweet(relState, { tweetId, url, prNumber, isRoot }, { replyToId = null } = {}) {
+	if (!relState) return;
+	if (!relState.xRootTweetId) {
+		relState.xRootTweetId = isRoot ? tweetId : replyToId || tweetId;
+	}
+	relState.xLastTweetId = tweetId;
+	relState.xUrls = [...new Set([...(relState.xUrls || []), url])];
+	if (prNumber) {
+		relState.xPostedPrs = [...new Set([...(relState.xPostedPrs || []), prNumber])];
+	}
+	relState.xUpdatedAt = new Date().toISOString();
+}
+
+/**
+ * Posts a thread (or appends to an existing thread via replyToId) on X.
+ * Supports `videoPath` (local video), single `videoUrl` (per-PR reply), or `videoUrls` (compiled multi-reel lead video).
+ * @param {{ replyToId?: string | null; posts: Array<{ text: string; videoPath?: string; videoUrl?: string; videoUrls?: string[]; prNumber?: number }> }} xPlan
+ * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null; urlCache?: Map<string, string>; compiledCache?: Map<string, any>; fps?: number; compileOpts?: any; compiledVideo?: { path: string; chapters: any[]; chaptersText: string } | null; onTweetPosted?: ((event: { tweetId: string; url: string; prNumber: number | null; index: number; isRoot: boolean }) => void | Promise<void>) | null; tweetDelayMs?: number }} opts
+ */
+async function postToX(
+	xPlan,
+	{
+		env,
+		tmpDir,
+		dryRun,
+		keepCompiled = null,
+		urlCache = new Map(),
+		compiledCache = new Map(),
+		fps = 60,
+		compileOpts = null,
+		compiledVideo = null,
+		onTweetPosted = null,
+		tweetDelayMs = 1500,
+	},
+) {
 	const posts = xPlan?.posts || [];
 	if (posts.length === 0) return { skipped: true, reason: "no x posts in plan" };
 
@@ -566,19 +728,33 @@ async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compi
 	/** @type {Array<{ chapters: Array<Record<string, unknown>>; chaptersText: string }>} */
 	const mediaChapters = [];
 	for (let i = 0; i < posts.length; i++) {
-		const isCompilation = Array.isArray(posts[i].videoUrls) && posts[i].videoUrls.length > 0;
-		const urls = isCompilation
-			? posts[i].videoUrls
-			: posts[i].videoUrl
-				? [posts[i].videoUrl]
-				: [];
-		clipCounts.push(urls.length);
-		if (urls.length === 0) {
+		const hasVideoPath = Boolean(posts[i].videoPath);
+		const isCompilation = !hasVideoPath && Array.isArray(posts[i].videoUrls) && posts[i].videoUrls.length > 0;
+		const sources = hasVideoPath
+			? [posts[i].videoPath]
+			: isCompilation
+				? posts[i].videoUrls
+				: posts[i].videoUrl
+					? [posts[i].videoUrl]
+					: [];
+		clipCounts.push(sources.length);
+		if (sources.length === 0) {
 			downloadedPaths.push("");
 			mediaChapters.push({ chapters: [], chaptersText: "" });
 			continue;
 		}
-		const resolved = await resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps, isCompilation, compileOpts });
+		const resolved = await resolveVideoMedia(sources, {
+			tmpDir,
+			urlCache,
+			compiledCache,
+			fps,
+			isCompilation,
+			compileOpts,
+			compiledVideo,
+		});
+		if (isCompilation && keepCompiled && resolved.path) {
+			saveKeepCompiled(resolved.path, keepCompiled, resolved);
+		}
 		downloadedPaths.push(resolved.path);
 		mediaChapters.push({ chapters: resolved.chapters, chaptersText: resolved.chaptersText });
 	}
@@ -607,6 +783,7 @@ async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compi
 				chars: xWeightedLength(resolvedTexts[i]),
 				text: resolvedTexts[i],
 				clipCount: clipCounts[i],
+				videoPath: downloadedPaths[i] || null,
 				videoBytes: downloadedPaths[i] ? fs.statSync(downloadedPaths[i]).size : 0,
 				durationSec: downloadedPaths[i] ? probeDurationSec(downloadedPaths[i]) : null,
 				...(mediaChapters[i].chapters.length > 0
@@ -647,11 +824,22 @@ async function postToX(xPlan, { env, tmpDir, dryRun, urlCache = new Map(), compi
 				throw new Error(`X POST /2/tweets failed on item ${i + 1} (${res.status}): ${JSON.stringify(json)}`);
 			}
 			const id = String(json.data.id);
+			const url = `https://x.com/i/status/${id}`;
+			const isRoot = !xPlan.replyToId && i === 0;
 			tweetIds.push(id);
-			urls.push(`https://x.com/i/status/${id}`);
+			urls.push(url);
 			if (post.prNumber) postedPrs.push(post.prNumber);
 			prevId = id;
-			if (i + 1 < posts.length) await sleep(1500);
+			if (typeof onTweetPosted === "function") {
+				await onTweetPosted({
+					tweetId: id,
+					url,
+					prNumber: post.prNumber ?? null,
+					index: i,
+					isRoot,
+				});
+			}
+			if (i + 1 < posts.length && tweetDelayMs > 0) await sleep(tweetDelayMs);
 		}
 		return {
 			ok: true,
@@ -759,6 +947,7 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
 			method: "PUT",
 			headers: { "Content-Type": "application/octet-stream" },
 			body: slice,
+			signal: AbortSignal.timeout(DEFAULT_UPLOAD_TIMEOUT_MS),
 		});
 		if (!putRes.ok) {
 			const errText = await putRes.text();
@@ -782,6 +971,7 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
 					uploadedPartIds,
 				},
 			}),
+			timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
 		},
 		ctx,
 	);
@@ -813,16 +1003,40 @@ async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
 
 /**
  * Posts a single compiled-video update on LinkedIn.
- * @param {{ text: string; title?: string; videoUrls?: string[]; prNumbers?: number[] }} liPlan
- * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null; urlCache?: Map<string, string>; compiledCache?: Map<string, string>; fps?: number }} opts
+ * @param {{ text: string; title?: string; videoPath?: string; videoUrl?: string; videoUrls?: string[]; prNumbers?: number[]; authorUrn?: string }} liPlan
+ * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null; urlCache?: Map<string, string>; compiledCache?: Map<string, any>; fps?: number; compileOpts?: any; compiledVideo?: { path: string; chapters: any[]; chaptersText: string } | null }} opts
  */
-async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled, urlCache = new Map(), compiledCache = new Map(), fps = 60, compileOpts = null }) {
+async function postToLinkedin(
+	liPlan,
+	{
+		env,
+		tmpDir,
+		dryRun,
+		keepCompiled,
+		urlCache = new Map(),
+		compiledCache = new Map(),
+		fps = 60,
+		compileOpts = null,
+		compiledVideo = null,
+	},
+) {
 	if (!liPlan || !liPlan.text) return { skipped: true, reason: "no linkedin post in plan" };
-	const videoUrls = (liPlan.videoUrls || []).filter(Boolean);
+	const videoUrls = Array.isArray(liPlan.videoUrls)
+		? liPlan.videoUrls.filter(Boolean)
+		: liPlan.videoUrl
+			? [liPlan.videoUrl]
+			: [];
 	let finalVideoPath = null;
 	let chapters = [];
 	let chaptersText = "";
-	if (videoUrls.length > 0) {
+	let clipCount = 0;
+	if (liPlan.videoPath) {
+		finalVideoPath = resolveLocalVideoPath(liPlan.videoPath);
+		const sidecar = readChaptersSidecar(finalVideoPath);
+		chapters = sidecar.chapters;
+		chaptersText = sidecar.chaptersText;
+		clipCount = 1;
+	} else if (videoUrls.length > 0) {
 		const resolved = await resolveVideoMedia(videoUrls, {
 			tmpDir,
 			urlCache,
@@ -830,14 +1044,15 @@ async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled, urlCa
 			fps,
 			isCompilation: true,
 			compileOpts,
+			compiledVideo,
 		});
 		finalVideoPath = resolved.path;
 		chapters = resolved.chapters;
 		chaptersText = resolved.chaptersText;
-		if (keepCompiled) {
-			fs.mkdirSync(path.dirname(path.resolve(keepCompiled)), { recursive: true });
-			fs.copyFileSync(finalVideoPath, keepCompiled);
-		}
+		clipCount = videoUrls.length;
+	}
+	if (finalVideoPath && keepCompiled) {
+		saveKeepCompiled(finalVideoPath, keepCompiled, { chapters, chaptersText });
 	}
 
 	const finalText = expandChaptersPlaceholder(liPlan.text, chaptersText);
@@ -849,7 +1064,8 @@ async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled, urlCa
 			chars: [...finalText].length,
 			text: finalText,
 			title: liPlan.title || null,
-			clipCount: videoUrls.length,
+			clipCount,
+			videoPath: finalVideoPath || null,
 			videoBytes: finalVideoPath ? fs.statSync(finalVideoPath).size : 0,
 			durationSec: finalVideoPath ? probeDurationSec(finalVideoPath) : null,
 			compiledPath: keepCompiled || null,
@@ -982,6 +1198,7 @@ async function uploadVideoToYoutube(videoPath, metadata, { env }) {
 				"X-Upload-Content-Type": "video/mp4",
 			},
 			body: JSON.stringify(metadata),
+			timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
 		},
 	);
 	if (!initRes.ok) {
@@ -1001,7 +1218,7 @@ async function uploadVideoToYoutube(videoPath, metadata, { env }) {
 			"Content-Length": String(data.size),
 		},
 		body: data,
-		signal: AbortSignal.timeout(900_000),
+		signal: AbortSignal.timeout(DEFAULT_UPLOAD_TIMEOUT_MS),
 	});
 	const putJson = await putRes.json().catch(() => ({}));
 	if (!putRes.ok || !putJson?.id) {
@@ -1024,7 +1241,17 @@ async function uploadVideoToYoutube(videoPath, metadata, { env }) {
  */
 async function postToYoutube(
 	ytPlan,
-	{ env, tmpDir, dryRun, keepYoutube = null, urlCache = new Map(), compiledCache = new Map(), fps = 60, compileOpts = null },
+	{
+		env,
+		tmpDir,
+		dryRun,
+		keepYoutube = null,
+		urlCache = new Map(),
+		compiledCache = new Map(),
+		fps = 60,
+		compileOpts = null,
+		compiledVideo = null,
+	},
 ) {
 	if (!ytPlan || !ytPlan.title) return { skipped: true, reason: "no youtube video in plan" };
 	const videoUrls = Array.isArray(ytPlan.videoUrls)
@@ -1032,10 +1259,15 @@ async function postToYoutube(
 		: ytPlan.videoUrl
 			? [ytPlan.videoUrl]
 			: [];
-	let finalVideoPath = ytPlan.videoPath ? path.resolve(ytPlan.videoPath) : null;
+	let finalVideoPath = null;
 	let chapters = [];
 	let chaptersText = "";
-	if (!finalVideoPath && videoUrls.length > 0) {
+	if (ytPlan.videoPath) {
+		finalVideoPath = resolveLocalVideoPath(ytPlan.videoPath);
+		const sidecar = readChaptersSidecar(finalVideoPath);
+		chapters = sidecar.chapters;
+		chaptersText = sidecar.chaptersText;
+	} else if (videoUrls.length > 0) {
 		const ytCompileOpts = compileOpts
 			? { ...compileOpts, ...(ytPlan.format ? { format: ytPlan.format } : {}) }
 			: null;
@@ -1046,6 +1278,7 @@ async function postToYoutube(
 			fps,
 			isCompilation: true,
 			compileOpts: ytCompileOpts,
+			compiledVideo,
 		});
 		finalVideoPath = resolved.path;
 		chapters = resolved.chapters;
@@ -1055,8 +1288,7 @@ async function postToYoutube(
 		throw new Error("YouTube plan requires at least one video URL or existing videoPath");
 	}
 	if (keepYoutube) {
-		fs.mkdirSync(path.dirname(path.resolve(keepYoutube)), { recursive: true });
-		fs.copyFileSync(finalVideoPath, keepYoutube);
+		saveKeepCompiled(finalVideoPath, keepYoutube, { chapters, chaptersText });
 	}
 
 	const metadata = buildYoutubeMetadata(ytPlan, chaptersText);
@@ -1069,6 +1301,7 @@ async function postToYoutube(
 			privacyStatus: metadata.status.privacyStatus,
 			categoryId: metadata.snippet.categoryId,
 			clipCount: videoUrls.length || 1,
+			videoPath: finalVideoPath,
 			videoBytes: fs.statSync(finalVideoPath).size,
 			durationSec: probeDurationSec(finalVideoPath),
 			compiledPath: keepYoutube || null,
@@ -1480,6 +1713,51 @@ function resolveReleaseContributors(
 	return { releaseTag: rel.tagName, releaseUrl: rel.url, contributors, unresolved, unresolvedX };
 }
 
+/**
+ * Guardrail 2: refuses text-only plans with zero reels unless `allowTextOnly` is set.
+ * Accepts `videoPath`, `videoUrl`, or non-empty `videoUrls` across X, LinkedIn, and YouTube.
+ * @param {Record<string, any>} plan
+ * @param {{ platform?: string; allowTextOnly?: boolean; tag?: string | null }} [opts]
+ */
+export function validatePlanMedia(plan, { platform = "all", allowTextOnly = false, tag = null } = {}) {
+	if (allowTextOnly) return;
+	if ((platform === "x" || platform === "all") && plan.x?.posts?.length) {
+		const hasXReel = plan.x.posts.some(
+			(p) =>
+				Boolean(p.videoPath) ||
+				Boolean(p.videoUrl) ||
+				(Array.isArray(p.videoUrls) && p.videoUrls.some(Boolean)),
+		);
+		if (!hasXReel) {
+			throw new Error(
+				`Refusing text-only X plan${tag ? ` for ${tag}` : ""}: no reel videos included (pass --allow-text-only to override)`,
+			);
+		}
+	}
+	if ((platform === "linkedin" || platform === "all") && plan.linkedin?.text) {
+		const hasLiReel =
+			Boolean(plan.linkedin.videoPath) ||
+			Boolean(plan.linkedin.videoUrl) ||
+			(Array.isArray(plan.linkedin.videoUrls) && plan.linkedin.videoUrls.some(Boolean));
+		if (!hasLiReel) {
+			throw new Error(
+				`Refusing text-only LinkedIn plan${tag ? ` for ${tag}` : ""}: no reel videos included (pass --allow-text-only to override)`,
+			);
+		}
+	}
+	if ((platform === "youtube" || platform === "all") && plan.youtube?.title) {
+		const hasYtReel =
+			Boolean(plan.youtube.videoPath) ||
+			Boolean(plan.youtube.videoUrl) ||
+			(Array.isArray(plan.youtube.videoUrls) && plan.youtube.videoUrls.some(Boolean));
+		if (!hasYtReel) {
+			throw new Error(
+				`Refusing video-less YouTube plan${tag ? ` for ${tag}` : ""}: no reel videos included`,
+			);
+		}
+	}
+}
+
 function argValue(args, flag) {
 	const idx = args.indexOf(flag);
 	return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : null;
@@ -1558,7 +1836,7 @@ async function main() {
 			"Usage:\n" +
 				"  node scripts/social-post.mjs --extract --tag v0.87.0 [--repo pmndre/pine]\n" +
 				"  node scripts/social-post.mjs --contributors --tag v0.87.0 [--repo pmndre/pine] [--state state.json] [--contributors-csv contributors.csv]\n" +
-				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|youtube|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--keep-compiled out.mp4] [--keep-youtube out-yt.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-da <slug|path>] [--compile-format auto|16:9|16:9-hd|16:9-4k|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]\n" +
+				"  node scripts/social-post.mjs --plan plan.json [--platform x|linkedin|youtube|all] [--state state.json] [--fps 60] [--dry-run] [--allow-text-only] [--compiled-video precompiled.mp4] [--keep-compiled out.mp4] [--keep-youtube out-yt.mp4] [--compile-titles] [--compile-theme auto|dark|light] [--compile-da <slug|path>] [--compile-format auto|16:9|16:9-hd|16:9-4k|9:16|1:1|4:5|WxH] [--compile-palette auto|pmndre|<slug>] [--compile-harmony auto|aligned|analogous|expressive|split-complementary|complementary|complementary-full|triadic] [--compile-seed #rrggbb] [--compile-look <slug>] [--compile-scheme tonalSpot|neutral|...] [--compile-contrast 0.25] [--compile-brand-mode harmonized|locked] [--compile-transition fade|dip|pixel|wipe|cover|cut] [--compile-transition-sec 0.42] [--compile-history reel-performance.json]\n" +
 				"  node scripts/social-post.mjs --edit-linkedin <postUrn> (--text <text> | --text-file <path>) [--dry-run]\n" +
 				"  node scripts/social-post.mjs --comment-linkedin <postUrn> (--text <text> | --text-file <path>) [--author <urn>] [--dry-run]\n" +
 				"  node scripts/social-post.mjs --reply-x <tweetId> (--text <text> | --text-file <path>) [--dry-run]",
@@ -1574,6 +1852,7 @@ async function main() {
 	const force = args.includes("--force");
 	const allowPrerelease = args.includes("--allow-prerelease");
 	const allowTextOnly = args.includes("--allow-text-only");
+	const compiledVideoArg = argValue(args, "--compiled-video");
 	const keepCompiled = argValue(args, "--keep-compiled");
 	const keepYoutube = argValue(args, "--keep-youtube");
 	const compileTitlesFlag = args.includes("--compile-titles");
@@ -1642,37 +1921,9 @@ async function main() {
 
 	// Guardrail 2: refuse text-only plans with zero reels (reels map to features; skip
 	// fix/chore-only releases instead of publishing without video unless explicitly overridden).
-	if (!allowTextOnly) {
-		if ((platform === "x" || platform === "all") && plan.x?.posts?.length) {
-			const hasXReel = plan.x.posts.some(
-				(p) => Boolean(p.videoUrl) || (Array.isArray(p.videoUrls) && p.videoUrls.some(Boolean)),
-			);
-			if (!hasXReel) {
-				throw new Error(
-					`Refusing text-only X plan${tag ? ` for ${tag}` : ""}: no reel videos included (pass --allow-text-only to override)`,
-				);
-			}
-		}
-		if ((platform === "linkedin" || platform === "all") && plan.linkedin?.text) {
-			const hasLiReel = Array.isArray(plan.linkedin.videoUrls) && plan.linkedin.videoUrls.some(Boolean);
-			if (!hasLiReel) {
-				throw new Error(
-					`Refusing text-only LinkedIn plan${tag ? ` for ${tag}` : ""}: no reel videos included (pass --allow-text-only to override)`,
-				);
-			}
-		}
-		if ((platform === "youtube" || platform === "all") && plan.youtube?.title) {
-			const hasYtReel =
-				Boolean(plan.youtube.videoPath) ||
-				Boolean(plan.youtube.videoUrl) ||
-				(Array.isArray(plan.youtube.videoUrls) && plan.youtube.videoUrls.some(Boolean));
-			if (!hasYtReel) {
-				throw new Error(
-					`Refusing video-less YouTube plan${tag ? ` for ${tag}` : ""}: no reel videos included`,
-				);
-			}
-		}
-	}
+	validatePlanMedia(plan, { platform, allowTextOnly, tag });
+
+	const compiledVideo = compiledVideoArg ? loadCompiledVideo(compiledVideoArg) : null;
 
 	const state = loadState(statePath);
 	const relState = tag ? (state.releases[tag] ||= {}) : null;
@@ -1751,9 +2002,27 @@ async function main() {
 			dryRun,
 			...(linkedinTokenWarning ? { linkedinTokenWarning } : {}),
 		};
-		// Save the X thread before attempting LinkedIn, which can fail independently.
+		// Save the X thread incrementally per tweet and after completion before attempting LinkedIn.
 		if (platform === "x" || platform === "all") {
-			out.x = await postToX(plan.x, { env, tmpDir, dryRun, urlCache, compiledCache, fps, compileOpts });
+			const xReplyToId = plan.x?.replyToId || null;
+			out.x = await postToX(plan.x, {
+				env,
+				tmpDir,
+				dryRun,
+				keepCompiled,
+				urlCache,
+				compiledCache,
+				fps,
+				compileOpts,
+				compiledVideo,
+				onTweetPosted:
+					!dryRun && statePath && relState
+						? (event) => {
+								recordXPostedTweet(relState, event, { replyToId: xReplyToId });
+								saveState(statePath, state);
+							}
+						: null,
+			});
 			if (!dryRun && statePath && relState && !out.x.skipped) {
 				if (out.x.rootTweetId && !relState.xRootTweetId) relState.xRootTweetId = out.x.rootTweetId;
 				if (out.x.lastTweetId) relState.xLastTweetId = out.x.lastTweetId;
@@ -1766,7 +2035,17 @@ async function main() {
 			}
 		}
 		if (platform === "linkedin" || platform === "all") {
-			out.linkedin = await postToLinkedin(plan.linkedin, { env, tmpDir, dryRun, keepCompiled, urlCache, compiledCache, fps, compileOpts });
+			out.linkedin = await postToLinkedin(plan.linkedin, {
+				env,
+				tmpDir,
+				dryRun,
+				keepCompiled,
+				urlCache,
+				compiledCache,
+				fps,
+				compileOpts,
+				compiledVideo,
+			});
 			if (!dryRun && statePath && relState && !out.linkedin.skipped) {
 				if (out.linkedin.ok) {
 					if (!relState.linkedinPostUrn) relState.linkedinPostUrn = out.linkedin.postUrn;
@@ -1797,6 +2076,7 @@ async function main() {
 				compiledCache,
 				fps,
 				compileOpts,
+				compiledVideo,
 			});
 			if (!dryRun && statePath && relState && !out.youtube.skipped) {
 				if (out.youtube.ok) {
@@ -1828,7 +2108,17 @@ async function main() {
 	}
 }
 
-export { loadContributorsCsv, resolveReleaseContributors, saveContributorsCsv };
+export {
+	loadContributorsCsv,
+	loadState,
+	postToLinkedin,
+	postToX,
+	postToYoutube,
+	resolveReleaseContributors,
+	resolveVideoMedia,
+	saveContributorsCsv,
+	saveState,
+};
 
 const isEntry =
 	Boolean(process.argv[1]) &&

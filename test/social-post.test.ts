@@ -1,0 +1,313 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+// @ts-ignore: plain script without .d.ts
+import { linkedinFetch, xFetch, youtubeFetch } from "../scripts/social-auth.mjs";
+import {
+	chaptersSidecarPath,
+	loadState,
+	postToX,
+	recordXPostedTweet,
+	resolveLocalOrRemoteVideo,
+	saveState,
+	validatePlanMedia,
+	writeChaptersSidecar,
+// @ts-ignore: plain script without .d.ts
+} from "../scripts/social-post.mjs";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+
+function makeTempDir(t: test.TestContext): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-social-test-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	return dir;
+}
+
+function writeFakeVideo(filePath: string, bytes = 2048): string {
+	fs.mkdirSync(path.dirname(filePath), { recursive: true });
+	fs.writeFileSync(filePath, Buffer.alloc(bytes, 0x42));
+	return filePath;
+}
+
+test("social-post: resolveLocalOrRemoteVideo resolves local paths and file:// URLs without fetch and validates size", async (t) => {
+	const dir = makeTempDir(t);
+	const validVideo = writeFakeVideo(path.join(dir, "clip.mp4"), 2048);
+	const tinyVideo = writeFakeVideo(path.join(dir, "tiny.mp4"), 512);
+	const missingVideo = path.join(dir, "missing.mp4");
+
+	const originalFetch = globalThis.fetch;
+	let fetchCalls = 0;
+	globalThis.fetch = (async () => {
+		fetchCalls++;
+		throw new Error("fetch must not be called for local files");
+	}) as typeof fetch;
+	t.after(() => {
+		globalThis.fetch = originalFetch;
+	});
+
+	assert.equal(await resolveLocalOrRemoteVideo(validVideo), validVideo);
+	assert.equal(await resolveLocalOrRemoteVideo(pathToFileURL(validVideo).href), validVideo);
+	assert.equal(fetchCalls, 0);
+
+	await assert.rejects(() => resolveLocalOrRemoteVideo(missingVideo), /Local video file not found/);
+	await assert.rejects(() => resolveLocalOrRemoteVideo(tinyVideo), /Local video file too small \(512 bytes/);
+	await assert.rejects(
+		() => resolveLocalOrRemoteVideo(pathToFileURL(tinyVideo).href),
+		/Local video file too small \(512 bytes/,
+	);
+	assert.equal(fetchCalls, 0);
+});
+
+test("social-post: --compiled-video reuses precompiled video and chapters sidecar in --dry-run without downloading or recompiling", (t) => {
+	const dir = makeTempDir(t);
+	const compiledPath = writeFakeVideo(path.join(dir, "release-compiled.mp4"), 4096);
+	const replyClipPath = writeFakeVideo(path.join(dir, "reply-pr-102.mp4"), 2048);
+	const keepCompiledPath = path.join(dir, "kept", "out.mp4");
+
+	const chapters = [
+		{ index: 1, startSec: 2.2, endSec: 12.0, timestamp: "0:02", title: "Fast local reels", prNumber: 101 },
+		{ index: 2, startSec: 12.0, endSec: 24.5, timestamp: "0:12", title: "Incremental thread state", prNumber: 102 },
+	];
+	const chaptersText = "0:02 Fast local reels (#101)\n0:12 Incremental thread state (#102)";
+	const sidecar = writeChaptersSidecar(compiledPath, { chapters, chaptersText });
+	assert.equal(sidecar, chaptersSidecarPath(compiledPath));
+
+	const planPath = path.join(dir, "plan.json");
+	const plan = {
+		releaseTag: "v0.99.0",
+		compile: { titles: true, theme: "dark" },
+		x: {
+			posts: [
+				{
+					text: "Pine v0.99.0 is out.\n\n{{CHAPTERS}}",
+					videoUrls: [
+						"https://example.invalid/clip-101.mp4",
+						"https://example.invalid/clip-102.mp4",
+					],
+					prNumber: 101,
+				},
+				{
+					text: "Details on PR #102",
+					videoPath: replyClipPath,
+					prNumber: 102,
+				},
+			],
+		},
+		linkedin: {
+			title: "Pine v0.99.0",
+			text: "Pine v0.99.0 highlights:\n\n{{CHAPTERS}}",
+			videoUrls: [
+				"https://example.invalid/clip-101.mp4",
+				"https://example.invalid/clip-102.mp4",
+			],
+			prNumbers: [101, 102],
+		},
+	};
+	fs.writeFileSync(planPath, JSON.stringify(plan, null, 2));
+
+	const stdout = execFileSync(
+		process.execPath,
+		[
+			path.join(REPO_ROOT, "scripts", "social-post.mjs"),
+			"--plan",
+			planPath,
+			"--compiled-video",
+			compiledPath,
+			"--keep-compiled",
+			keepCompiledPath,
+			"--dry-run",
+		],
+		{
+			encoding: "utf8",
+			cwd: REPO_ROOT,
+			env: { ...process.env, PINE_SOCIAL_ENV: path.join(dir, "empty.env") },
+		},
+	);
+
+	const result = JSON.parse(stdout);
+	assert.equal(result.dryRun, true);
+	assert.equal(result.x.dryRun, true);
+	assert.equal(result.x.posts.length, 2);
+	assert.equal(result.x.posts[0].videoPath, compiledPath);
+	assert.equal(result.x.posts[0].videoBytes, 4096);
+	assert.match(result.x.posts[0].text, /0:02 Fast local reels \(#101\)/);
+	assert.match(result.x.posts[0].text, /0:12 Incremental thread state \(#102\)/);
+	assert.doesNotMatch(result.x.posts[0].text, /\{\{CHAPTERS\}\}/);
+	// Per-PR reply with explicit videoPath must keep its own file, not the compiled video.
+	assert.equal(result.x.posts[1].videoPath, replyClipPath);
+	assert.equal(result.x.posts[1].videoBytes, 2048);
+
+	assert.equal(result.linkedin.dryRun, true);
+	assert.equal(result.linkedin.videoPath, compiledPath);
+	assert.equal(result.linkedin.videoBytes, 4096);
+	assert.match(result.linkedin.text, /0:02 Fast local reels \(#101\)/);
+	assert.match(result.linkedin.text, /0:12 Incremental thread state \(#102\)/);
+	assert.doesNotMatch(result.linkedin.text, /\{\{CHAPTERS\}\}/);
+
+	// --keep-compiled must copy the video and write its companion chapters sidecar.
+	assert.equal(fs.statSync(keepCompiledPath).size, 4096);
+	const keptSidecar = JSON.parse(fs.readFileSync(chaptersSidecarPath(keepCompiledPath), "utf8"));
+	assert.deepEqual(keptSidecar.chapters, chapters);
+	assert.equal(keptSidecar.chaptersText, chaptersText);
+});
+
+test("social-post: Guardrail 2 accepts videoPath on X and LinkedIn and rejects text-only plans", () => {
+	assert.doesNotThrow(() =>
+		validatePlanMedia(
+			{
+				x: { posts: [{ text: "hello", videoPath: "/tmp/clip.mp4" }] },
+				linkedin: { text: "hello", videoPath: "/tmp/compiled.mp4" },
+			},
+			{ platform: "all", tag: "v0.99.0" },
+		),
+	);
+
+	assert.throws(
+		() =>
+			validatePlanMedia(
+				{ x: { posts: [{ text: "text only" }] } },
+				{ platform: "x", tag: "v0.99.0" },
+			),
+		/Refusing text-only X plan/,
+	);
+
+	assert.throws(
+		() =>
+			validatePlanMedia(
+				{ linkedin: { text: "text only" } },
+				{ platform: "linkedin", tag: "v0.99.0" },
+			),
+		/Refusing text-only LinkedIn plan/,
+	);
+
+	assert.doesNotThrow(() =>
+		validatePlanMedia(
+			{
+				x: { posts: [{ text: "text only" }] },
+				linkedin: { text: "text only" },
+			},
+			{ platform: "all", allowTextOnly: true, tag: "v0.99.0" },
+		),
+	);
+});
+
+test("social-post: postToX persists each published tweet incrementally via onTweetPosted before attempting the next tweet", async (t) => {
+	const dir = makeTempDir(t);
+	const statePath = path.join(dir, "state.json");
+	const state: { version: number; releases: Record<string, Record<string, unknown>> } = {
+		version: 1,
+		releases: { "v0.99.0": {} },
+	};
+	const relState = state.releases["v0.99.0"];
+
+	const env = {
+		X_API_KEY: "key",
+		X_API_SECRET: "secret",
+		X_ACCESS_TOKEN: "token",
+		X_ACCESS_TOKEN_SECRET: "token-secret",
+	};
+
+	const originalFetch = globalThis.fetch;
+	let tweetCall = 0;
+	const observed: { beforeSecondTweet: Record<string, unknown> | null } = { beforeSecondTweet: null };
+	globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+		const href = String(url);
+		assert.equal(href, "https://api.x.com/2/tweets");
+		assert.ok(init?.signal instanceof AbortSignal, "xFetch must pass an AbortSignal timeout");
+		tweetCall++;
+		if (tweetCall === 1) {
+			return new Response(JSON.stringify({ data: { id: "1001" } }), {
+				status: 201,
+				headers: { "Content-Type": "application/json" },
+			});
+		}
+		// Inspect state.json on disk BEFORE failing tweet #2 to prove tweet #1 was already persisted.
+		observed.beforeSecondTweet = loadState(statePath).releases["v0.99.0"] ?? null;
+		throw new Error("simulated TCP reset on tweet 2");
+	}) as typeof fetch;
+	t.after(() => {
+		globalThis.fetch = originalFetch;
+	});
+
+	const events: Array<Record<string, unknown>> = [];
+	const res = await postToX(
+		{
+			posts: [
+				{ text: "Root tweet for v0.99.0", prNumber: 101 },
+				{ text: "Reply tweet for PR #102", prNumber: 102 },
+			],
+		},
+		{
+			env,
+			tmpDir: dir,
+			dryRun: false,
+			tweetDelayMs: 0,
+			onTweetPosted: (event: any) => {
+				events.push(event);
+				recordXPostedTweet(relState, event, { replyToId: null });
+				saveState(statePath, state);
+			},
+		},
+	);
+
+	assert.equal(res.ok, false);
+	assert.match(String(res.error), /simulated TCP reset on tweet 2/);
+	assert.deepEqual(events, [
+		{
+			tweetId: "1001",
+			url: "https://x.com/i/status/1001",
+			prNumber: 101,
+			index: 0,
+			isRoot: true,
+		},
+	]);
+	const persisted = observed.beforeSecondTweet;
+	assert.ok(persisted, "tweet 1 must already be written to state.json before tweet 2 starts");
+	assert.equal(persisted.xRootTweetId, "1001");
+	assert.equal(persisted.xLastTweetId, "1001");
+	assert.deepEqual(persisted.xUrls, ["https://x.com/i/status/1001"]);
+	assert.deepEqual(persisted.xPostedPrs, [101]);
+	assert.equal(typeof persisted.xUpdatedAt, "string");
+});
+
+test("social-auth: xFetch, linkedinFetch, and youtubeFetch attach a default AbortSignal timeout and preserve caller signals", async (t) => {
+	const originalFetch = globalThis.fetch;
+	const seenSignals: Array<AbortSignal | null | undefined> = [];
+	globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+		seenSignals.push(init?.signal);
+		return new Response(JSON.stringify({ ok: true }), {
+			status: 200,
+			headers: { "Content-Type": "application/json" },
+		});
+	}) as typeof fetch;
+	t.after(() => {
+		globalThis.fetch = originalFetch;
+	});
+
+	const env = {
+		X_API_KEY: "k",
+		X_API_SECRET: "s",
+		X_ACCESS_TOKEN: "t",
+		X_ACCESS_TOKEN_SECRET: "ts",
+		LINKEDIN_ACCESS_TOKEN: "li-tok",
+		YOUTUBE_ACCESS_TOKEN: "yt-tok",
+		YOUTUBE_EXPIRES_AT: new Date(Date.now() + 3_600_000).toISOString(),
+	};
+
+	await xFetch("https://api.x.com/2/users/me", { env });
+	await linkedinFetch("https://api.linkedin.com/rest/posts", { env });
+	await youtubeFetch("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", { env });
+
+	const customController = new AbortController();
+	await xFetch("https://api.x.com/2/users/me", { env, signal: customController.signal });
+
+	assert.equal(seenSignals.length, 4);
+	assert.ok(seenSignals[0] instanceof AbortSignal);
+	assert.ok(seenSignals[1] instanceof AbortSignal);
+	assert.ok(seenSignals[2] instanceof AbortSignal);
+	assert.equal(seenSignals[3], customController.signal);
+});

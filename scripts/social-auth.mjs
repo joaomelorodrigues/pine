@@ -21,6 +21,17 @@ import { pathToFileURL } from "node:url";
 
 export const DEFAULT_ENV_PATH = path.join(os.homedir(), ".config", "pine-social", ".env");
 export const DEFAULT_LINKEDIN_VERSION = "202504";
+export const DEFAULT_FETCH_TIMEOUT_MS = 60_000;
+export const DEFAULT_UPLOAD_TIMEOUT_MS = 180_000;
+
+/**
+ * Returns the caller's AbortSignal or a fresh timeout signal so network stalls fail cleanly.
+ * @param {AbortSignal | null | undefined} signal
+ * @param {number} [timeoutMs]
+ */
+function resolveFetchSignal(signal, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
+	return signal ?? AbortSignal.timeout(timeoutMs);
+}
 
 export function socialEnvPath() {
 	return process.env.PINE_SOCIAL_ENV || DEFAULT_ENV_PATH;
@@ -146,7 +157,7 @@ export function buildOAuth1Header(opts) {
 /**
  * Signed X API fetch using OAuth 1.0a credentials from ~/.config/pine-social/.env.
  * @param {string} url
- * @param {RequestInit & { formParams?: Record<string, string>; env?: Record<string, string> }} [init]
+ * @param {RequestInit & { formParams?: Record<string, string>; env?: Record<string, string>; timeoutMs?: number }} [init]
  */
 export async function xFetch(url, init = {}) {
 	const env = init.env ?? loadSocialEnv();
@@ -166,14 +177,19 @@ export async function xFetch(url, init = {}) {
 	});
 	const headers = new Headers(init.headers);
 	headers.set("Authorization", auth);
-	const { formParams: _fp, env: _env, ...fetchInit } = init;
-	return fetch(url, { ...fetchInit, method, headers });
+	const { formParams: _fp, env: _env, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, ...fetchInit } = init;
+	return fetch(url, {
+		...fetchInit,
+		method,
+		headers,
+		signal: resolveFetchSignal(fetchInit.signal, timeoutMs),
+	});
 }
 
 /**
  * Authenticated LinkedIn API fetch with required REST headers.
  * @param {string} url
- * @param {RequestInit & { env?: Record<string, string>; rest?: boolean; linkedinVersion?: string }} [init]
+ * @param {RequestInit & { env?: Record<string, string>; rest?: boolean; linkedinVersion?: string; timeoutMs?: number }} [init]
  */
 export async function linkedinFetch(url, init = {}) {
 	const env = init.env ?? loadSocialEnv();
@@ -187,17 +203,24 @@ export async function linkedinFetch(url, init = {}) {
 		headers.set("Linkedin-Version", init.linkedinVersion ?? env.LINKEDIN_API_VERSION ?? DEFAULT_LINKEDIN_VERSION);
 		headers.set("X-Restli-Protocol-Version", "2.0.0");
 	}
-	const { env: _env, rest: _rest, linkedinVersion: _lv, ...fetchInit } = init;
-	return fetch(url, { ...fetchInit, headers });
+	const { env: _env, rest: _rest, linkedinVersion: _lv, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, ...fetchInit } = init;
+	return fetch(url, {
+		...fetchInit,
+		headers,
+		signal: resolveFetchSignal(fetchInit.signal, timeoutMs),
+	});
 }
 
 /**
  * Refreshes the YouTube OAuth 2.0 access token using YOUTUBE_REFRESH_TOKEN.
  * Updates `env` in place and persists to ~/.config/pine-social/.env when `save` is true.
  * @param {Record<string, string>} env
- * @param {{ save?: boolean }} [opts]
+ * @param {{ save?: boolean; timeoutMs?: number }} [opts]
  */
-export async function refreshYoutubeAccessToken(env = loadSocialEnv(), { save = true } = {}) {
+export async function refreshYoutubeAccessToken(
+	env = loadSocialEnv(),
+	{ save = true, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {},
+) {
 	const clientId = env.YOUTUBE_CLIENT_ID;
 	const clientSecret = env.YOUTUBE_CLIENT_SECRET;
 	const refreshToken = env.YOUTUBE_REFRESH_TOKEN;
@@ -216,6 +239,7 @@ export async function refreshYoutubeAccessToken(env = loadSocialEnv(), { save = 
 		method: "POST",
 		headers: { "Content-Type": "application/x-www-form-urlencoded" },
 		body,
+		signal: AbortSignal.timeout(timeoutMs),
 	});
 	const json = await res.json().catch(() => ({}));
 	if (!res.ok || !json.access_token) {
@@ -238,7 +262,7 @@ export async function refreshYoutubeAccessToken(env = loadSocialEnv(), { save = 
  * Authenticated YouTube Data API v3 fetch. Automatically refreshes expired access tokens when
  * YOUTUBE_REFRESH_TOKEN is configured.
  * @param {string} url
- * @param {RequestInit & { env?: Record<string, string> }} [init]
+ * @param {RequestInit & { env?: Record<string, string>; timeoutMs?: number }} [init]
  */
 export async function youtubeFetch(url, init = {}) {
 	const env = init.env ?? loadSocialEnv();
@@ -252,10 +276,14 @@ export async function youtubeFetch(url, init = {}) {
 	if (!env.YOUTUBE_ACCESS_TOKEN) {
 		throw new Error(`Missing YOUTUBE_ACCESS_TOKEN in ${socialEnvPath()} — run: node scripts/social-auth.mjs youtube`);
 	}
-	const { env: _env, ...fetchInit } = init;
+	const { env: _env, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, ...fetchInit } = init;
 	const headers = new Headers(fetchInit.headers);
 	headers.set("Authorization", `Bearer ${env.YOUTUBE_ACCESS_TOKEN}`);
-	let res = await fetch(url, { ...fetchInit, headers });
+	let res = await fetch(url, {
+		...fetchInit,
+		headers,
+		signal: resolveFetchSignal(fetchInit.signal, timeoutMs),
+	});
 	if (
 		res.status === 401 &&
 		env.YOUTUBE_REFRESH_TOKEN &&
@@ -267,7 +295,11 @@ export async function youtubeFetch(url, init = {}) {
 		await refreshYoutubeAccessToken(env);
 		const retryHeaders = new Headers(fetchInit.headers);
 		retryHeaders.set("Authorization", `Bearer ${env.YOUTUBE_ACCESS_TOKEN}`);
-		res = await fetch(url, { ...fetchInit, headers: retryHeaders });
+		res = await fetch(url, {
+			...fetchInit,
+			headers: retryHeaders,
+			signal: resolveFetchSignal(fetchInit.signal, timeoutMs),
+		});
 	}
 	return res;
 }
@@ -373,6 +405,7 @@ async function runLinkedinAuth({ port = 8789, noOpen = false, orgId = null, pers
 		method: "POST",
 		headers: { "Content-Type": "application/x-www-form-urlencoded" },
 		body: tokenBody,
+		signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
 	});
 	const tokenJson = await tokenRes.json();
 	if (!tokenRes.ok || !tokenJson.access_token) {
@@ -386,6 +419,7 @@ async function runLinkedinAuth({ port = 8789, noOpen = false, orgId = null, pers
 	if (hasOpenId || !effectiveOrgId) {
 		const userRes = await fetch("https://api.linkedin.com/v2/userinfo", {
 			headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+			signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
 		});
 		const userJson = await userRes.json().catch(() => ({}));
 		if (userRes.ok && userJson.sub) {
@@ -463,6 +497,7 @@ async function runLinkedinRefresh() {
 		method: "POST",
 		headers: { "Content-Type": "application/x-www-form-urlencoded" },
 		body,
+		signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
 	});
 	const json = await res.json().catch(() => ({}));
 	if (!res.ok || !json.access_token) {
@@ -576,6 +611,7 @@ async function runYoutubeAuth({ port = 8789, noOpen = false, scopeOverride = nul
 		method: "POST",
 		headers: { "Content-Type": "application/x-www-form-urlencoded" },
 		body: tokenBody,
+		signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
 	});
 	const tokenJson = await tokenRes.json().catch(() => ({}));
 	if (!tokenRes.ok || !tokenJson.access_token) {
@@ -594,6 +630,7 @@ async function runYoutubeAuth({ port = 8789, noOpen = false, scopeOverride = nul
 
 	const chRes = await fetch("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", {
 		headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+		signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
 	});
 	const chJson = await chRes.json().catch(() => ({}));
 	const channel = Array.isArray(chJson.items) ? chJson.items[0] : null;
@@ -696,6 +733,7 @@ async function runCheck() {
 						client_secret: env.LINKEDIN_CLIENT_SECRET,
 						token: env.LINKEDIN_ACCESS_TOKEN,
 					}),
+					signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
 				});
 				const json = await res.json().catch(() => ({}));
 				report.linkedin.status = res.status;
@@ -782,7 +820,11 @@ async function exchangeXAccessToken({ apiKey, apiSecret, requestToken, requestTo
 		accessTokenSecret: requestTokenSecret,
 		extraOAuthParams: { oauth_verifier: verifier },
 	});
-	const res = await fetch(url, { method: "POST", headers: { Authorization: auth } });
+	const res = await fetch(url, {
+		method: "POST",
+		headers: { Authorization: auth },
+		signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
+	});
 	const raw = await res.text();
 	if (!res.ok) {
 		throw new Error(`X oauth/access_token failed (${res.status}): ${raw}`);
@@ -847,7 +889,11 @@ async function runXAuth({ oob = false, initOnly = false, pin = null, noOpen = fa
 		apiSecret: X_API_SECRET,
 		extraOAuthParams: { oauth_callback: callback },
 	});
-	const reqRes = await fetch(reqUrl, { method: "POST", headers: { Authorization: reqAuth } });
+	const reqRes = await fetch(reqUrl, {
+		method: "POST",
+		headers: { Authorization: reqAuth },
+		signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
+	});
 	const reqRaw = await reqRes.text();
 	if (!reqRes.ok) {
 		throw new Error(`X oauth/request_token failed (${reqRes.status}): ${reqRaw}`);
