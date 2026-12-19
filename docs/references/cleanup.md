@@ -19,7 +19,8 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Workspace tidying | Agent workspace | Released by agent + conversation consensus + main-agent `clean_workspace` + unused for `idleDays` | `cleanup.tidy`, `cleanup.idleDays`, `cleanup.reviewDays` |
 | Pine trash | `~/.pine/trash/<agent>/` (metadata in `data/trash.json`) | Days after trashing (`0`: permanent deletion immediately) | `cleanup.trashDays` |
 | Received source files | `data/sources/<name>/` | Days kept (even if source is stopped; source's own `keepDays` takes precedence; deleting source removes files at once) | `cleanup.receivedDays` |
-| Event log, tool media, reset copies, one-off tasks, answered questions | `data/pine.db`, `data/media/` | Older than event retention window | `cleanup.eventDays` |
+| Event log, tool media, reset copies, one-off tasks, answered questions | `data/pine.db`, `data/media/tool/` | Older than event retention window | `cleanup.eventDays` |
+| Image thumbnails | `data/media/thumbs/` | Cached responsive `?w=` image variants capped at 128 MB and 14 days (oldest evicted first on periodic tidy) | Fixed |
 | Daemon log | `data/pine.log` | Drops older half when size exceeds cap | `cleanup.logMb` |
 | Abandoned worktrees | `.pine/worktrees/` | Removed once merged and clean; unmerged folded after threshold | `cleanup.worktreeDays` |
 | Undo snapshots | `data/snapshots/` | Removed when no conversation message references them | Fixed |
@@ -102,7 +103,7 @@ Calling `cleanup` with no mutating arguments reads current settings (classified 
 ## Storage inspection and CLI
 
 `storage` and `pine storage` break down disk usage into:
-- **pine itself**: `database` (`pine.db`, `-wal`, `-shm`), `log`, `media` (tool images), `snapshots` (`/undo`), `sources` (received files), `peers` (direct peer chat transcripts in `data/peers/chats/`).
+- **pine itself**: `database` (`pine.db`, `-wal`, `-shm`), `log`, `media` (tool images), `thumbs` (cached responsive image thumbnails in `data/media/thumbs/`), `snapshots` (`/undo`), `sources` (received files), `peers` (direct peer chat transcripts in `data/peers/chats/`).
 - **Per agent**: `conversations`, `runs` (sub-agent logs), `workspace`, `designs` (`agents/<id>/designs`), `trash`, `temp` (`scratch`), `caches`, and rest of private `home`.
 - **Abandoned worktrees**: unowned/unmerged worktrees under `.pine/worktrees/`.
 

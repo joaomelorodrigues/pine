@@ -1727,6 +1727,7 @@ function StoragePage() {
 		["Database", st?.pine.database, "Saved events, tasks, and shared data that agents pass around."],
 		["Log", st?.pine.log, "Pine's behind-the-scenes activity log."],
 		["Pictures from tools", st?.pine.media, "Screenshots and images from tools, kept as long as the event log."],
+		["Image thumbnails", st?.pine.thumbs, "Cached resized image thumbnails for faster loading (capped at 128 MB)."],
 		["Undo history", st?.pine.snapshots, "Saved backups of your folders so /undo can roll changes back."],
 		["Received files", st?.pine.sources, "Files sent in through your sources, like email attachments, photos, and uploads."],
 		["Shared links", st?.pine.shares, "Active read-only conversation share links and paired guest browsers."],

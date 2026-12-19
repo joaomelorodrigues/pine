@@ -16,7 +16,7 @@ import { useMediaQuery } from "usehooks-ts";
 import { DiffBlock } from "@/components/diff-block";
 import { Printed } from "@/components/printed";
 import { SideSheet } from "@/components/side-sheet";
-import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media } from "./api.ts";
+import { agentBasePath, api, type Change, type GitBrief, type GitPrBrief, media, mediaSrcSet } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
@@ -166,10 +166,19 @@ function ChangeRowSkeleton() {
  * tab, whose parent has a height); else it keeps the size it has in the pane beside a conversation.
  */
 export function MediaFile({ kind, src, name, fill }: { kind: "image" | "video" | "audio"; src: string; name: string; fill?: boolean }) {
+	const srcSet = kind === "image" ? mediaSrcSet(src) : undefined;
 	return (
 		<div data-slot="media-file" data-kind={kind} className={fill ? "flex min-h-0 min-w-0 flex-1 items-center justify-center p-3.5" : "p-3.5"}>
 			{kind === "image" ? (
-				<img className={fill ? "block max-h-full max-w-full rounded-lg border object-contain" : PICTURE} src={src} alt={name} onContextMenu={onMediaContextMenu("image", src)} />
+				<img
+					className={fill ? "block max-h-full max-w-full rounded-lg border object-contain" : PICTURE}
+					src={src}
+					srcSet={srcSet}
+					sizes={srcSet ? (fill ? "(max-width: 768px) 95vw, 70vw" : "(max-width: 480px) 92vw, 448px") : undefined}
+					loading="lazy"
+					alt={name}
+					onContextMenu={onMediaContextMenu("image", src)}
+				/>
 			) : kind === "video" ? (
 				<Video className={cn("block rounded-lg bg-black", fill ? "max-h-full max-w-full" : "max-h-90 max-w-[min(100%,var(--container-lg))]")} src={src} onContextMenu={onMediaContextMenu("video", src)} />
 			) : (

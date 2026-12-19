@@ -54,7 +54,7 @@ import { Table, TableBody, TableCaption, TableCell, TableFooter, TableHead, Tabl
 import { Pulse } from "@/components/pulse";
 import { type Heard, Sound } from "@/components/sound";
 import { cn } from "@/lib/utils";
-import { api, bytesOf, media } from "./api.ts";
+import { api, bytesOf, media, mediaSrcSet } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { mediaKind, store, useSignal } from "./model.ts";
 import { SHELLS } from "./runnable.ts";
@@ -264,9 +264,12 @@ export const MEDIA = {
 export function ImageAttachment({ src, alt = "", ariaLabel, size, orientation = "vertical", className }: { src: string; alt?: string; ariaLabel?: string; size?: "default" | "sm" | "xs"; orientation?: "horizontal" | "vertical"; className?: string }) {
 	const where = useContext(WhereContext);
 	const actions = lightboxActions(src, where);
+	const srcSet = mediaSrcSet(src);
 	return (
 		<ImageLightboxAttachment
 			src={src}
+			srcSet={srcSet}
+			sizes={srcSet ? (size === "xs" ? "auto, 48px" : size === "sm" ? "auto, 96px" : "auto, 120px") : undefined}
 			alt={alt}
 			ariaLabel={ariaLabel}
 			size={size}
@@ -282,9 +285,12 @@ export function ImageAttachment({ src, alt = "", ariaLabel, size, orientation = 
 export function ImageLightbox({ src, alt = "", ariaLabel, draggable }: { src: string; alt?: string; ariaLabel?: string; draggable?: boolean }) {
 	const where = useContext(WhereContext);
 	const actions = lightboxActions(src, where);
+	const srcSet = mediaSrcSet(src);
 	return (
 		<ImageLightboxTrigger
 			src={src}
+			srcSet={srcSet}
+			sizes={srcSet ? "(max-width: 480px) 92vw, 448px" : undefined}
 			alt={alt}
 			ariaLabel={ariaLabel}
 			draggable={draggable}

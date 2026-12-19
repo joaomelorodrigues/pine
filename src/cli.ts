@@ -1106,6 +1106,7 @@ async function main(): Promise<void> {
 					num("sources") && `${num("sources")} received files`,
 					num("events") && `${num("events")} old events`,
 					num("media") && `${num("media")} tool pictures`,
+					num("thumbs") && `${num("thumbs")} cached thumbnails`,
 					t.logRolled && "log rolled",
 				].filter(Boolean);
 				return out(`Tidied: ${num("conversations")} conversations, what ${num("runs")} sub-agent runs did, ${num("scratch")} temp files, ${mb(num("caches"))} of caches, ${num("folders")} files in swept workspace folders, ${num("trash")} trashed items, ${num("designs")} design workspaces, ${num("worktrees")} worktrees${extra.length ? `, ${extra.join(", ")}` : ""}.`);
@@ -1128,7 +1129,7 @@ async function main(): Promise<void> {
 			if (sub) throw new Error("usage: pine storage [tidy | review | clear <agent> caches|temp|trash|designs | fold <folder> | discard <folder>]");
 			const st = (await api.get("/storage")) as import("./agents.ts").Storage;
 			out(`pine's home holds ${mb(st.total)}.`);
-			out(`  pine itself  database ${mb(st.pine.database)} · log ${mb(st.pine.log)} · tool pictures ${mb(st.pine.media)} · folder states for undo ${mb(st.pine.snapshots)} · files sources received ${mb(st.pine.sources)} · peers ${mb(st.pine.peers)}`);
+			out(`  pine itself  database ${mb(st.pine.database)} · log ${mb(st.pine.log)} · tool pictures ${mb(st.pine.media)} · image thumbnails ${mb(st.pine.thumbs)} · folder states for undo ${mb(st.pine.snapshots)} · files sources received ${mb(st.pine.sources)} · peers ${mb(st.pine.peers)}`);
 			for (const a of st.agents) {
 				const c = a.cleanup;
 				const own = (k: string) => (a.own.includes(k) ? "*" : "");

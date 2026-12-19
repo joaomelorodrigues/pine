@@ -27,7 +27,7 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { api, bytesOf, media } from "../api.ts";
+import { api, bytesOf, media, mediaSrcSet } from "../api.ts";
 import { assetPlaceholderMap, basenameOf, downloadBlob } from "../design/types.ts";
 
 export type DesignChipVariant = "artboard" | "zone" | "pin" | "shared" | "export" | "selection";
@@ -379,15 +379,22 @@ function DesignPreviewBody({
 
 			{hasVisual ? <Separator /> : null}
 
-			{isImage && workspace && file ? (
-				<div data-slot="preview-media" className="flex max-h-52 items-center justify-center overflow-hidden bg-muted/30 p-2">
-					<img
-						src={media.designAsset(agent, workspace, file, version)}
-						alt=""
-						className="max-h-48 w-auto max-w-full rounded object-contain"
-					/>
-				</div>
-			) : isHtml ? (
+			{isImage && workspace && file ? (() => {
+				const url = media.designAsset(agent, workspace, file, version);
+				const srcSet = mediaSrcSet(url);
+				return (
+					<div data-slot="preview-media" className="flex max-h-52 items-center justify-center overflow-hidden bg-muted/30 p-2">
+						<img
+							src={url}
+							sizes={srcSet ? "340px" : undefined}
+							srcSet={srcSet}
+							loading="lazy"
+							alt=""
+							className="max-h-48 w-auto max-w-full rounded object-contain"
+						/>
+					</div>
+				);
+			})() : isHtml ? (
 				<div data-slot="preview-media" className="relative w-full overflow-hidden bg-muted/25" style={{ height: PREVIEW_H }}>
 					{!bundle && !loadError ? (
 						<div className="flex size-full items-center justify-center p-3">
@@ -589,11 +596,15 @@ export function DesignChip({
 			) : (
 				trigger
 			)}
-			{showImageThumb && workspace && file ? (
-				<AttachmentMedia variant="image">
-					<img src={media.designAsset(agent, workspace, file, version)} alt="" loading="lazy" />
-				</AttachmentMedia>
-			) : (
+			{showImageThumb && workspace && file ? (() => {
+				const thumbUrl = media.designAsset(agent, workspace, file, version);
+				const thumbSrcSet = mediaSrcSet(thumbUrl);
+				return (
+					<AttachmentMedia variant="image">
+						<img src={thumbUrl} srcSet={thumbSrcSet} sizes={thumbSrcSet ? "auto, 40px" : undefined} alt="" loading="lazy" />
+					</AttachmentMedia>
+				);
+			})() : (
 				<AttachmentMedia className="bg-primary/15 text-primary">
 					<Icon />
 				</AttachmentMedia>

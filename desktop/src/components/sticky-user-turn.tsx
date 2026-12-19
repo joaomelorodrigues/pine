@@ -5,6 +5,7 @@ import { opening } from "@/components/quote-chip";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { mediaSrcSet } from "@/lib/media-variant";
 import { LinkedText, type Where } from "../markdown.tsx";
 import type { OwnerImage, SentQuote, SentReference } from "../model.ts";
 import { plural } from "../text.ts";
@@ -596,11 +597,14 @@ export function StickyUserTurn({
 									{statusBadge}
 									{shownImages.length > 0 ? (
 										<span className="inline-flex shrink-0 items-center" aria-hidden>
-											{shownImages.map((img, i) => (
-												<span key={`${img.url}:${i}`} className={cn("block size-5 shrink-0 overflow-hidden rounded-[5px] border border-border bg-background shadow-xs", i > 0 && "-ml-1.5")}>
-													<img src={img.url} alt="" className="size-full object-cover" draggable={false} />
-												</span>
-											))}
+											{shownImages.map((img, i) => {
+												const thumbSrcSet = mediaSrcSet(img.url);
+												return (
+													<span key={`${img.url}:${i}`} className={cn("block size-5 shrink-0 overflow-hidden rounded-[5px] border border-border bg-background shadow-xs", i > 0 && "-ml-1.5")}>
+														<img src={img.url} srcSet={thumbSrcSet} sizes={thumbSrcSet ? "auto, 24px" : undefined} loading="lazy" alt="" className="size-full object-cover" draggable={false} />
+													</span>
+												);
+											})}
 											{hiddenImagesCount > 0 ? (
 												<Badge variant="secondary" className="ml-1 h-5 shrink-0 rounded-md bg-background/80 px-1 text-[10px] text-muted-foreground tabular-nums">
 													+{hiddenImagesCount}

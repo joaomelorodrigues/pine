@@ -9,6 +9,7 @@ import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acp
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
+import { MediaThumbs, parseThumbWidth } from "./media-thumbs.ts";
 import { latestRelease, recentReleases, releaseByTag, releaseMedia } from "./releases.ts";
 import type { Notices } from "./notices.ts";
 import type { AgentManager } from "./agents.ts";
@@ -146,11 +147,13 @@ export class HttpServer {
 	private push?: PushService;
 	private shares?: ShareManager;
 	private notices?: Notices;
+	private thumbs: MediaThumbs;
 	/** What the owner changes about pine's setup with their own hand (src/owner.ts). */
 	private owner: OwnerApi;
 
 	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; shares?: ShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
 		this.notices = deps.notices;
+		this.thumbs = new MediaThumbs(deps.cfg.dataDir);
 		this.sources = deps.sources;
 		this.peers = deps.peers;
 		this.push = deps.push;
@@ -226,8 +229,11 @@ export class HttpServer {
 			res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
 			res.end(json);
 		};
-		const sendPicture = (p: { mime: string; bytes: Buffer } | undefined) => {
+		const sendPicture = async (p: { mime: string; bytes: Buffer } | undefined, widthRaw?: string | null) => {
 			if (!p) return send(404, { error: "no such picture" });
+			const width = parseThumbWidth(widthRaw);
+			if (width) p = await this.thumbs.variant(p, width);
+			if (res.headersSent || res.destroyed) return;
 			const headers = { "content-type": p.mime, "accept-ranges": "bytes", "cache-control": "no-store", "x-content-type-options": "nosniff" };
 			// A player that seeks in a sound or a video asks for a part of it. Over a slow road (the
 			// phone's SSH channel) sending the whole file again for each seek is what makes it stall.
@@ -431,7 +437,7 @@ export class HttpServer {
 				if (url.pathname === "/releases/latest") return send(200, { release: await latestRelease(this.cfg.home, { fresh: q.get("fresh") === "1" }) });
 				if (url.pathname === "/releases/media") {
 					const target = q.get("url") ?? "";
-					return sendPicture(await releaseMedia(this.cfg.home, target));
+					return sendPicture(await releaseMedia(this.cfg.home, target), q.get("w"));
 				}
 				if (url.pathname === "/agents") {
 					// (`modelProblem` only where there is one: why that agent's model cannot answer.)
@@ -484,13 +490,13 @@ export class HttpServer {
 					const file = this.manager.mediaFile(q.get("target") ?? "");
 					return file ? send(200, { path: file }) : send(404, { error: "not found" });
 				}
-				if (parts[0] === "media" && parts[1] === "tool" && parts.length === 3) return sendPicture(this.manager.toolImage(parts[2]));
-				if (parts[0] === "tasks" && parts[2] === "images" && parts.length === 4) return sendPicture(this.manager.taskImage(Number(parts[1]), Number(parts[3])));
+				if (parts[0] === "media" && parts[1] === "tool" && parts.length === 3) return sendPicture(this.manager.toolImage(parts[2]), q.get("w"));
+				if (parts[0] === "tasks" && parts[2] === "images" && parts.length === 4) return sendPicture(this.manager.taskImage(Number(parts[1]), Number(parts[3])), q.get("w"));
 				if (parts[0] === "agents" && parts.length >= 3) {
 					const agentId = parts[1];
 					const sub = parts[2];
 					const session = q.get("session") ?? "main";
-					if (sub === "image" && parts.length === 3) return sendPicture(this.manager.workspaceImage(agentId, q.get("path") ?? "", q.get("session") ?? undefined));
+					if (sub === "image" && parts.length === 3) return sendPicture(this.manager.workspaceImage(agentId, q.get("path") ?? "", q.get("session") ?? undefined), q.get("w"));
 					const needAgent = () => {
 						if (!this.cfg.agents[agentId]) throw new HttpError(404, "no such agent");
 						return agentId;
@@ -568,12 +574,12 @@ export class HttpServer {
 								if (!exported) throw new HttpError(404, "no such design file");
 								return send(200, exported);
 							}
-							if (parts[3] === "asset") return sendPicture(readWorkspaceAsset(designsRoot, q.get("workspace") ?? "", q.get("file") ?? ""));
+							if (parts[3] === "asset") return sendPicture(readWorkspaceAsset(designsRoot, q.get("workspace") ?? "", q.get("file") ?? ""), q.get("w"));
 						}
 					}
 				}
 				// pine's home for the owner's file browser: a folder, a file. What holds a secret is listed, never shown.
-				if (parts[0] === "home" && parts[1] === "media" && parts.length === 2) return sendPicture(this.manager.homeMedia(q.get("path") ?? ""));
+				if (parts[0] === "home" && parts[1] === "media" && parts.length === 2) return sendPicture(this.manager.homeMedia(q.get("path") ?? ""), q.get("w"));
 				if (parts[0] === "home" && parts.length === 2 && (parts[1] === "tree" || parts[1] === "file")) {
 					const rel = q.get("path") ?? "";
 					const found = parts[1] === "tree" ? homeTree(this.cfg.home, rel) : homeFile(homePlaces(this.cfg), rel, q.has("max") ? Math.max(1, Math.min(MAX_EDIT, Math.floor(num("max") || 0))) : undefined);

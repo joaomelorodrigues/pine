@@ -1,5 +1,6 @@
 // The control API, typed. Every call goes through the main process, which holds the token.
 import { bridge, MEDIA_BASE } from "./bridge.ts";
+import { MEDIA_THUMB_WIDTHS, mediaSrcSet as buildMediaSrcSet, mediaVariant as buildMediaVariant, type MediaThumbWidth } from "./lib/media-variant.ts";
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
@@ -673,7 +674,7 @@ export type Tidy = "auto" | "ask" | "off";
 /** What pine's home holds, in bytes, by what it is (GET /storage). */
 export interface Storage {
 	total: number;
-	pine: { database: number; log: number; media: number; snapshots: number; sources: number; shares?: number };
+	pine: { database: number; log: number; media: number; thumbs?: number; snapshots: number; sources: number; shares?: number };
 	agents: Array<{ id: string; conversations: number; runs: number; workspace: number; designs: number; trash: number; scratch: number; caches: number; home: number }>;
 	/** Worktrees no conversation works in any more. */
 	orphans: Array<{ path: string; branch: string; repo: string; bytes: number; left?: number }>;
@@ -1728,3 +1729,11 @@ export const media = {
 	designAsset: (agent: string, workspace: string, file: string, v?: number) =>
 		`${MEDIA_BASE}${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${v ? `&v=${v}` : ""}`,
 };
+
+export { MEDIA_THUMB_WIDTHS, type MediaThumbWidth };
+
+/** Append `?w=320|640|960|1280|1920` to a daemon raster image URL; leaves non-daemon, video, audio, and SVG URLs unchanged. */
+export const mediaVariant = (url: string, w: MediaThumbWidth): string => buildMediaVariant(url, w, MEDIA_BASE);
+
+/** Build a responsive `srcSet` (`320w, 640w, 960w, 1280w, 1920w`) for a daemon raster image URL, or undefined otherwise. */
+export const mediaSrcSet = (url: string): string | undefined => buildMediaSrcSet(url, MEDIA_BASE);

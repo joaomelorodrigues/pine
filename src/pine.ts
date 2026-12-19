@@ -288,6 +288,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			t.worktrees && `${t.worktrees} worktree${t.worktrees === 1 ? "" : "s"} no conversation worked in`,
 			events && `${events} old event${events === 1 ? "" : "s"}`,
 			media && `${media} old tool picture${media === 1 ? "" : "s"}`,
+			t.thumbs && `${t.thumbs} cached image thumbnail${t.thumbs === 1 ? "" : "s"}`,
 			logRolled && "rolled the log",
 		].filter(Boolean);
 		if (said.length) log.info(`tidied: ${said.join(", ")}`);

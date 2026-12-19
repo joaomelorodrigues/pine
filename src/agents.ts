@@ -76,6 +76,7 @@ import { Snapshots } from "./snapshots.ts";
 import * as worktrees from "./worktrees.ts";
 import { detectTargetAt, extractBashWritePaths, mergeCandidate, type WorktreeNudge, type WorktreeNudgeCandidate } from "./worktree-nudge.ts";
 import { caches, capCaches, clearCaches, deleteFromTrash, emptyAllTrash, emptyTrash, listTrash, listWorkspace, nameIn, removeAll, removeOld, restoreFromTrash, restoreSessionFromTrash, scanMinutes, scanned, type Size, sizeOf, sizeText, toTrash, type TrashEntry, type TrashKind, trashKindOf, trashSession, type WorkspaceEntry } from "./cleanup.ts";
+import { pruneThumbCache, thumbCacheDir } from "./media-thumbs.ts";
 import type { Notices } from "./notices.ts";
 import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat, worktreeDiffStat } from "./workspace-view.ts";
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
@@ -569,8 +570,8 @@ export interface CleanPlan {
 /** What pine's home holds, by what it is: for the owner's storage page and `pine storage`. */
 export interface Storage {
 	total: number;
-	/** What is pine's own: its database, its log, what it keeps of tool pictures, of folders for undo, of files its sources received, and peer metadata/direct chats. */
-	pine: { database: number; log: number; media: number; snapshots: number; sources: number; peers: number; shares: number };
+	/** What is pine's own: its database, its log, what it keeps of tool pictures, cached image thumbnails, folders for undo, files its sources received, and peer metadata/direct chats. */
+	pine: { database: number; log: number; media: number; thumbs: number; snapshots: number; sources: number; peers: number; shares: number };
 	agents: Array<{
 		id: string;
 		/** What was said in its conversations, and the copies kept of reset ones. */
@@ -5955,13 +5956,13 @@ export class AgentManager {
 	 * (`pruneConversations`), then what each agent left behind, then the worktrees that are nobody's.
 	 * One step that fails says so and does not stop the others.
 	 */
-	async tidy(): Promise<{ conversations: number; ephemeral: number; runs: number; scratch: number; caches: number; folders: number; trash: number; designs: number; worktrees: number; sources: number }> {
+	async tidy(): Promise<{ conversations: number; ephemeral: number; runs: number; scratch: number; caches: number; folders: number; trash: number; designs: number; worktrees: number; sources: number; thumbs: number }> {
 		// One at a time: a second call waits for the one that runs, then does its own pass.
 		const before = this.tidying;
 		let done!: () => void;
 		this.tidying = new Promise<void>((r) => (done = r));
 		await before;
-		const out = { conversations: 0, ephemeral: 0, runs: 0, scratch: 0, caches: 0, folders: 0, trash: 0, designs: 0, worktrees: 0, sources: 0 };
+		const out = { conversations: 0, ephemeral: 0, runs: 0, scratch: 0, caches: 0, folders: 0, trash: 0, designs: 0, worktrees: 0, sources: 0, thumbs: 0 };
 		if (this.stopping) {
 			done();
 			return out;
@@ -6024,6 +6025,11 @@ export class AgentManager {
 				} catch (e) {
 					this.log.warn(`could not tidy the worktrees: ${errText(e)}`);
 				}
+				try {
+					out.thumbs = (await pruneThumbCache(this.cfg.dataDir)).removed;
+				} catch (e) {
+					this.log.warn(`could not tidy cached image thumbnails: ${errText(e)}`);
+				}
 			}
 		} finally {
 			done();
@@ -6036,7 +6042,9 @@ export class AgentManager {
 		const data = this.cfg.dataDir;
 		const of = async (p: string) => (await sizeOf(p)).bytes;
 		const database = (await Promise.all(["pine.db", "pine.db-wal", "pine.db-shm"].map((f) => of(path.join(data, f))))).reduce((a, b) => a + b, 0);
-		const pine = { database, log: await of(path.join(data, "pine.log")), media: await of(path.join(data, "media")), snapshots: await of(path.join(data, "snapshots")), sources: await of(path.join(data, "sources")), peers: await of(path.join(data, "peers")), shares: await of(path.join(data, "shares")) };
+		const thumbsDir = thumbCacheDir(data);
+		const media = (await sizeOf(path.join(data, "media"), (f) => f === thumbsDir)).bytes;
+		const pine = { database, log: await of(path.join(data, "pine.log")), media, thumbs: await of(thumbsDir), snapshots: await of(path.join(data, "snapshots")), sources: await of(path.join(data, "sources")), peers: await of(path.join(data, "peers")), shares: await of(path.join(data, "shares")) };
 		const agents: Storage["agents"] = [];
 		for (const agent of Object.values(this.cfg.agents)) {
 			const home = path.join(this.cfg.home, "sandbox", agent.id);
