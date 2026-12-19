@@ -5,7 +5,7 @@ import type { AccessChange, AccessState } from "./access/control.ts";
 import type { NotifyOptions } from "./notifications.ts";
 import type { OutgoingShare, ShareOutcome } from "./share.ts";
 import type { LocalDaemon } from "./service.ts";
-import type { VoiceModelsState } from "../src/bridge.ts";
+import type { VoiceModelsState, WakeWordPhrase, WakeWordState, WakeWordTriggerEvent } from "../src/bridge.ts";
 import type { NewWindowOptions, TabDrag, TabDragEnd, WindowLayout } from "./window-layout.ts";
 
 const windowIdArg = process.argv.find((a) => a.startsWith("--pine-window-id="));
@@ -102,6 +102,16 @@ const bridge = {
 	voiceModelCancel: (id: string) => ipcRenderer.invoke("pine:voice-model-cancel", id) as Promise<VoiceModelsState>,
 	/** Delete an installed voice pack from disk (falls back to `"system"` if active). */
 	voiceModelDelete: (id: string) => ipcRenderer.invoke("pine:voice-model-delete", id) as Promise<VoiceModelsState>,
+	/** Inspect on-device wake-word ("Hey Pine" / "Pine") status and model state. */
+	wakeWordStatus: () => ipcRenderer.invoke("pine:wake-word-status") as Promise<WakeWordState>,
+	/** Enable or disable on-device wake-word listening (downloads the KWS model on first enable). */
+	wakeWordSetEnabled: (enabled: boolean) => ipcRenderer.invoke("pine:wake-word-set-enabled", enabled) as Promise<WakeWordState>,
+	/** Select the wake phrase (`"hey-pine"` or `"pine"`). */
+	wakeWordSetPhrase: (phrase: WakeWordPhrase) => ipcRenderer.invoke("pine:wake-word-set-phrase", phrase) as Promise<WakeWordState>,
+	/** Cancel an in-progress wake-word model download. */
+	wakeWordCancelDownload: () => ipcRenderer.invoke("pine:wake-word-cancel-download") as Promise<WakeWordState>,
+	/** Delete the installed wake-word model from disk (also disables wake-word listening). */
+	wakeWordDeleteModel: () => ipcRenderer.invoke("pine:wake-word-delete-model") as Promise<WakeWordState>,
 	/** Where a file that was dropped on the window lies: a folder is opened by its path, not read. */
 	// By the path the daemon knows it under (under /mnt where it runs in WSL).
 	pathOf: (file: File) => String(ipcRenderer.sendSync("pine:daemon-path", webUtils.getPathForFile(file)) ?? ""),
@@ -161,6 +171,10 @@ const bridge = {
 	onSpeechClaimed: on("pine:speech-claimed") as (fn: () => void) => () => void,
 	/** On-device neural voice pack status and download progress updates. */
 	onVoiceModels: on("pine:voice-models") as (fn: (state: VoiceModelsState) => void) => () => void,
+	/** On-device wake-word status and download progress updates. */
+	onWakeWord: on("pine:wake-word") as (fn: (state: WakeWordState) => void) => () => void,
+	/** Emitted when the on-device wake-word spotter detects the configured phrase. */
+	onWakeWordTriggered: on("pine:wake-word-triggered") as (fn: (event: WakeWordTriggerEvent) => void) => () => void,
 };
 
 contextBridge.exposeInMainWorld("pine", bridge);

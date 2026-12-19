@@ -28,6 +28,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | ACP session map | `acp/<id>/sessions.json` | Keeps 200 most recent entries (the ACP program manages `acp/<id>/home` itself; [acp.md](acp.md)) | Fixed |
 | Mobile push devices | `data/push-devices.json` | Max 32 devices; removes devices inactive for 90 days or reporting invalid tokens (`410`) | Fixed |
 | On-device neural voice packs | App-private storage (`<userData>/voices/` on Desktop, `filesDir/voice-models/` on Android, `Application Support/pine/voice-models/` on iOS) | On-demand downloads capped at 300 MB total; stale partial files pruned on startup; delete individual packs in **Settings > General > Speech voice** | Fixed |
+| On-device wake-word model | App-private storage (`<userData>/voices/wake-word/` on Desktop) | On-demand download (~5 MB on disk); stale staging folders pruned on startup; delete in **Settings > General > Wake word** | Fixed |
 
 ## Settings
 

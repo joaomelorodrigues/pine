@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { csc } from "../../src/csharp.ts";
 import { handleReleaseFallback } from "../../src/releases.ts";
 import { buildVoice, buildVoiceWindows, Listening, NO_CSC, NOT_HERE, voiceTools } from "../../src/tui/voice.ts";
+import { findProgram, RECORDERS, thisComputer } from "../../src/tui/voice-linux.ts";
 import { BROWSER_SWITCHES, type Bounds, BrowserHost } from "./browser-host.ts";
 import { type AccessChange, type AccessControl, type AccessPrefs, type AccessState, createAccessControl, readAccessPrefs } from "./access/control.ts";
 import type { Cipher } from "./access/host.ts";
@@ -30,6 +31,7 @@ import { reconnectBackoff, wslDistros } from "../../src/remote.ts";
 import { cleanSpeechLanguage, DesktopSpeaker, type SpeakOptions } from "./speech.ts";
 import { DesktopNeuralTts } from "./neural-tts.ts";
 import { VoiceModelManager } from "./voice-models.ts";
+import { WakeWordManager } from "./wake-word.ts";
 import { shellKeeps, Terminals } from "./terminal.ts";
 import { DEFAULT_BADGE_COLOR, renderTrayIconPng, staysOpenWithoutWindows, TrayController, trayIconSizes } from "./tray.ts";
 import { makeUpdater } from "./updater.ts";
@@ -454,11 +456,72 @@ type SpeechSession = { window: ManagedWindow; speaker: DesktopSpeaker };
 let speech: SpeechSession | undefined;
 let voiceModels: VoiceModelManager | undefined;
 let neuralTts: DesktopNeuralTts | undefined;
+let wakeWord: WakeWordManager | undefined;
 const stopSpeech = () => {
 	const prev = speech;
 	speech = undefined;
 	prev?.speaker.dispose();
+	wakeWord?.setPaused("speaking", false);
 };
+
+function hasVisibleWindow(): boolean {
+	for (const w of windows.values()) {
+		if (!w.win.isDestroyed() && w.win.isVisible() && !w.win.isMinimized()) return true;
+	}
+	return false;
+}
+
+function syncWakeWordVisibility(): void {
+	wakeWord?.setPaused("hidden", !hasVisibleWindow());
+}
+
+async function resolveWakePcmCommand(): Promise<string[]> {
+	if (process.env.PINE_DESKTOP_WAKE_PCM) {
+		return process.env.PINE_DESKTOP_WAKE_PCM.startsWith("[")
+			? (JSON.parse(process.env.PINE_DESKTOP_WAKE_PCM) as string[]).map(String)
+			: [process.env.PINE_DESKTOP_WAKE_PCM];
+	}
+	if (isMac) {
+		launch ??= await findPine(APP_ROOT, RESOURCES);
+		const source = path.join(pineRoot(launch) ?? "", "src", "tui", "voice.swift");
+		if (!fs.existsSync(source)) throw new Error("Wake word could not start because the macOS voice helper source was not found. Update pine.");
+		return [await buildVoice(path.join(app.getPath("userData"), "voice"), source), "--pcm"];
+	}
+	if (process.platform === "linux") {
+		const dirs = [...new Set([...(process.env.PATH ?? "").split(":").filter((d) => path.isAbsolute(d)), "/usr/local/bin", "/usr/bin", "/bin"])];
+		const rec = findProgram(["parecord", "arecord"], dirs, thisComputer());
+		if (!rec) throw new Error("Wake word on Linux needs parecord (PulseAudio/PipeWire) or arecord (ALSA) installed.");
+		const args = RECORDERS[path.basename(rec)] ?? [];
+		return [rec, ...args];
+	}
+	throw new Error("On-device wake word is currently available on macOS and Linux.");
+}
+
+function ensureWakeWord(): WakeWordManager {
+	if (!wakeWord) {
+		wakeWord = new WakeWordManager(path.join(app.getPath("userData"), "voices", "wake-word"), {
+			resolvePcmCommand: resolveWakePcmCommand,
+			onState: (state) => {
+				for (const w of windows.values()) sendTo(w, "pine:wake-word", state);
+			},
+			onTriggered: (event) => {
+				const target =
+					focusedWindow() ??
+					[...windows.values()].find((w) => !w.win.isDestroyed() && w.win.isVisible() && !w.win.isMinimized()) ??
+					[...windows.values()].find((w) => !w.win.isDestroyed());
+				if (!target) return;
+				if (target.win.isMinimized()) target.win.restore();
+				target.win.show();
+				target.win.focus();
+				sendTo(target, "pine:wake-word-triggered", event);
+			},
+		});
+		wakeWord.setPaused("hidden", !hasVisibleWindow());
+		if (voice) wakeWord.setPaused("dictating", true);
+		if (speech) wakeWord.setPaused("speaking", true);
+	}
+	return wakeWord;
+}
 
 function ensureVoiceModels(): { models: VoiceModelManager; neural: DesktopNeuralTts } {
 	if (!voiceModels) {
@@ -1447,6 +1510,10 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 		sendTo(w, "pine:focus", false);
 		syncPushFocus();
 	});
+	win.on("show", () => syncWakeWordVisibility());
+	win.on("hide", () => syncWakeWordVisibility());
+	win.on("minimize", () => syncWakeWordVisibility());
+	win.on("restore", () => syncWakeWordVisibility());
 	win.on("closed", () => {
 		clearReconnect(w);
 		notifications.dismissWindow(w.id);
@@ -1458,8 +1525,10 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 		if (voice?.window === w) {
 			voice.listening?.cancel();
 			voice = undefined;
+			wakeWord?.setPaused("dictating", false);
 		}
 		if (speech?.window === w) stopSpeech();
+		syncWakeWordVisibility();
 		pruneStreams();
 		broadcastOpenHosts();
 		syncPushFocus();
@@ -2439,6 +2508,7 @@ function wire(): void {
 		const prev = voice;
 		const mine: Dictation = { window: w };
 		voice = mine;
+		wakeWord?.setPaused("dictating", true);
 		prev?.listening?.cancel();
 		if (prev && prev.window !== w) sendTo(prev.window, "pine:voice", { type: "done" });
 		const lang = typeof language === "string" && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(language) ? language : undefined;
@@ -2472,9 +2542,16 @@ function wire(): void {
 		} catch (e) {
 			if (voice !== mine) return;
 			voice = undefined;
+			wakeWord?.setPaused("dictating", false);
 			throw e;
 		}
-		if (w.win.isDestroyed() || voice !== mine) return;
+		if (w.win.isDestroyed() || voice !== mine) {
+			if (voice === mine) {
+				voice = undefined;
+				wakeWord?.setPaused("dictating", false);
+			}
+			return;
+		}
 		mine.listening = new Listening(command, lang, {
 			ready: () => voice === mine && sendTo(w, "pine:voice", { type: "ready" }),
 			bars: (bars) => voice === mine && sendTo(w, "pine:voice", { type: "bars", bars }),
@@ -2483,6 +2560,7 @@ function wire(): void {
 			done: (text, error) => {
 				if (voice !== mine) return;
 				voice = undefined;
+				wakeWord?.setPaused("dictating", false);
 				sendTo(w, "pine:voice", { type: "done", text, error });
 			},
 		});
@@ -2491,6 +2569,7 @@ function wire(): void {
 		if (w !== voice?.window) return;
 		if (!voice.listening) {
 			voice = undefined;
+			wakeWord?.setPaused("dictating", false);
 			sendTo(w, "pine:voice", { type: "done" });
 		} else if (cancel) voice.listening.cancel();
 		else voice.listening.stop();
@@ -2504,7 +2583,11 @@ function wire(): void {
 				window: w,
 				speaker: new DesktopSpeaker(
 					(event) => {
-						if (speech === session) sendTo(w, "pine:speech", event);
+						if (speech === session) {
+							if (event.type === "start") wakeWord?.setPaused("speaking", true);
+							else if (event.type === "done") wakeWord?.setPaused("speaking", false);
+							sendTo(w, "pine:speech", event);
+						}
 					},
 					undefined,
 					neural,
@@ -2514,11 +2597,13 @@ function wire(): void {
 			};
 			speech = session;
 		}
+		wakeWord?.setPaused("speaking", true);
 		speech.speaker.speak(text, options);
 	});
 	handle("pine:speak-stop", (w) => {
 		if (w !== speech?.window) return;
 		speech.speaker.stop();
+		wakeWord?.setPaused("speaking", false);
 	});
 	handle("pine:speech-claim", (w) => {
 		stopSpeech();
@@ -2531,6 +2616,11 @@ function wire(): void {
 	handle("pine:voice-model-download", (_w, id: unknown) => ensureVoiceModels().models.startDownload(typeof id === "string" ? id : ""));
 	handle("pine:voice-model-cancel", (_w, id: unknown) => ensureVoiceModels().models.cancelDownload(typeof id === "string" ? id : ""));
 	handle("pine:voice-model-delete", (_w, id: unknown) => ensureVoiceModels().models.deletePack(typeof id === "string" ? id : ""));
+	handle("pine:wake-word-status", () => ensureWakeWord().status());
+	handle("pine:wake-word-set-enabled", (_w, enabled: unknown) => ensureWakeWord().setEnabled(enabled === true));
+	handle("pine:wake-word-set-phrase", (_w, phrase: unknown) => ensureWakeWord().setPhrase(phrase));
+	handle("pine:wake-word-cancel-download", () => ensureWakeWord().cancelDownload());
+	handle("pine:wake-word-delete-model", () => ensureWakeWord().deleteModel());
 	// The owner's terminal beside a conversation. What is written into it comes from the page's
 	// keyboard, or from a code block of an answer that the owner ran with its button.
 	handle("pine:term-open", (w, id: string, cwd?: string, cols?: number, rows?: number) => terminals.open(String(id), cwd, cols, rows, w.id));
@@ -2765,9 +2855,19 @@ else {
 		session.defaultSession.setPermissionRequestHandler((wc, permission, done, details) => done(permits(wc, permission, details)));
 		wire();
 		setInterval(() => void refreshEmbeddedHost(), 30_000).unref();
+		powerMonitor.on("suspend", () => {
+			wakeWord?.setPaused("sleep", true);
+		});
+		powerMonitor.on("lock-screen", () => {
+			wakeWord?.setPaused("sleep", true);
+		});
 		powerMonitor.on("resume", () => {
+			wakeWord?.setPaused("sleep", false);
 			void refreshEmbeddedHost();
 			void wakeRemotes();
+		});
+		powerMonitor.on("unlock-screen", () => {
+			wakeWord?.setPaused("sleep", false);
 		});
 		ipcMain.on("pine:term-focus", (e, focused) => {
 			const w = windowFromEvent(e);
@@ -2807,6 +2907,7 @@ else {
 		sweepStaleShareTemps();
 		// Restore every saved window from the previous quit or last close; otherwise open one window seeded from /ui/tabs.
 		reopenSavedWindows();
+		ensureWakeWord().startIfEnabled();
 		appStarted = true;
 		for (const dir of startupFolders.splice(0)) openFolder(dir);
 		// Off a Mac a folder the app was started with comes as an argument of this first start, not as an event.
@@ -2859,6 +2960,7 @@ else {
 		notifications.dismissAll();
 		voice?.listening?.cancel();
 		voice = undefined;
+		wakeWord?.dispose();
 		stopSpeech();
 		void neuralTts?.dispose();
 		voiceModels?.shutdown();

@@ -1795,6 +1795,8 @@ export class Store extends Model {
 		bridge.onShare?.((share) => this.receiveShare(share));
 		// Tapping a delivered mobile push notification switches machine (if needed) and opens the conversation.
 		bridge.onNotificationTap?.((tap) => this.handleNotificationTap(tap));
+		// On-device wake word ("Hey Pine" / "Pine"): bring up a chat tab and start dictation (never auto-sent).
+		bridge.onWakeWordTriggered?.(() => this.handleAssist());
 		void this.lookForUpdate();
 		if (this.local) void this.refreshLocalDaemons();
 		bridge.ready();

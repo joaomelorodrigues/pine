@@ -11,7 +11,9 @@
 //   {"type":"error","code":"...","message":"..."}   it cannot; the message says what to do
 //
 // It listens until its input is closed, which is how the UI says "that was all".
-// `--check` only says what is there; `--file <audio>` reads a recording instead of the microphone.
+// `--check` only says what is there; `--file <audio>` reads a recording instead of the microphone;
+// `--pcm` streams raw 16 kHz mono signed 16-bit little-endian PCM to stdout (with JSON status and
+// error lines on stderr) for on-device wake-word detection.
 //
 // Nothing leaves the machine: on macOS 26 and later the system's own transcriber is used, which
 // works on the device; before that the older recogniser, told to work on the device or not at all.
@@ -21,10 +23,16 @@ import AVFoundation
 import Foundation
 import Speech
 
+let pcmMode = CommandLine.arguments.contains("--pcm")
+
 func out(_ o: [String: Any]) {
     guard let d = try? JSONSerialization.data(withJSONObject: o), let s = String(data: d, encoding: .utf8) else { return }
-    print(s)
-    fflush(stdout)
+    if pcmMode {
+        FileHandle.standardError.write(Data((s + "\n").utf8))
+    } else {
+        print(s)
+        fflush(stdout)
+    }
 }
 
 func fail(_ code: String, _ message: String) -> Never {
@@ -337,7 +345,146 @@ func transcribeClassic(_ locale: Locale) async {
     finish(nil)
 }
 
+// ---- raw 16 kHz mono PCM16LE stream for on-device wake-word spotting --------------------------
+
+func writeStdout(_ data: Data) -> Bool {
+    return data.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return true }
+        var written = 0
+        while written < data.count {
+            let n = Darwin.write(STDOUT_FILENO, base.advanced(by: written), data.count - written)
+            if n > 0 {
+                written += n
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+func convertToPcm16(_ converter: AVAudioConverter, _ input: AVAudioPCMBuffer, _ target: AVAudioFormat) -> Data? {
+    let ratio = target.sampleRate / input.format.sampleRate
+    let capacity = AVAudioFrameCount(ceil(Double(input.frameLength) * ratio)) + 64
+    guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
+    var given = false
+    var problem: NSError?
+    let status = converter.convert(to: converted, error: &problem) { _, outStatus in
+        if given {
+            outStatus.pointee = .noDataNow
+            return nil
+        }
+        given = true
+        outStatus.pointee = .haveData
+        return input
+    }
+    guard problem == nil, status != .error, converted.frameLength > 0, let ptr = converted.int16ChannelData?[0] else { return nil }
+    return Data(bytes: ptr, count: Int(converted.frameLength) * MemoryLayout<Int16>.size)
+}
+
+func streamPcm() async {
+    signal(SIGPIPE, SIG_IGN)
+    guard let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true) else {
+        fail("audio", "16 kHz mono PCM format is unavailable.")
+    }
+    if let file = file {
+        let audio: AVAudioFile
+        do { audio = try AVAudioFile(forReading: URL(fileURLWithPath: file)) } catch {
+            fail("audio", "the recording could not be read (\(error.localizedDescription)).")
+        }
+        let from = audio.processingFormat
+        guard let converter = AVAudioConverter(from: from, to: target) else {
+            fail("audio", "the recording's sound cannot be converted to 16 kHz PCM.")
+        }
+        out(["type": "ready"])
+        let chunkFrames: AVAudioFrameCount = 4096
+        guard let buf = AVAudioPCMBuffer(pcmFormat: from, frameCapacity: chunkFrames) else {
+            fail("audio", "could not allocate audio buffer.")
+        }
+        while audio.framePosition < audio.length {
+            buf.frameLength = 0
+            do { try audio.read(into: buf) } catch {
+                fail("audio", "the recording could not be read (\(error.localizedDescription)).")
+            }
+            if buf.frameLength == 0 { break }
+            if let pcm = convertToPcm16(converter, buf, target), !writeStdout(pcm) { break }
+        }
+        exit(0)
+    }
+
+    await microphone()
+    let engine = AVAudioEngine()
+    let input = engine.inputNode
+    let from = input.outputFormat(forBus: 0)
+    if from.sampleRate == 0 {
+        fail("microphone", "this Mac has no microphone to listen with. Connect one, or choose one in System Settings > Sound > Input.")
+    }
+    guard let converter = AVAudioConverter(from: from, to: target) else {
+        fail("audio", "the microphone's sound cannot be converted to 16 kHz PCM.")
+    }
+
+    let writeQueue = DispatchQueue(label: "dev.pine.voice.pcm")
+    let stopSignal = DispatchSemaphore(value: 0)
+    let stateLock = NSLock()
+    var stopped = false
+    let signalStop: () -> Void = {
+        stateLock.lock()
+        let first = !stopped
+        stopped = true
+        stateLock.unlock()
+        if first { stopSignal.signal() }
+    }
+
+    let configObserver = NotificationCenter.default.addObserver(
+        forName: .AVAudioEngineConfigurationChange,
+        object: engine,
+        queue: nil
+    ) { _ in
+        out(["type": "error", "code": "device_changed", "message": "audio input device changed"])
+        signalStop()
+    }
+
+    input.installTap(onBus: 0, bufferSize: 4096, format: from) { buffer, _ in
+        guard let pcm = convertToPcm16(converter, buffer, target) else { return }
+        writeQueue.async {
+            if !writeStdout(pcm) { signalStop() }
+        }
+    }
+
+    engine.prepare()
+    do { try engine.start() } catch {
+        NotificationCenter.default.removeObserver(configObserver)
+        fail("microphone", "the microphone could not be started (\(error.localizedDescription)).")
+    }
+    out(["type": "ready"])
+
+    DispatchQueue.global().async {
+        while true {
+            let d = FileHandle.standardInput.availableData
+            if d.isEmpty { break }
+        }
+        signalStop()
+    }
+    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global().async {
+            stopSignal.wait()
+            c.resume()
+        }
+    }
+
+    NotificationCenter.default.removeObserver(configObserver)
+    engine.stop()
+    input.removeTap(onBus: 0)
+    writeQueue.sync {}
+    exit(0)
+}
+
 Task {
+    if pcmMode {
+        await streamPcm()
+    }
     if #available(macOS 26.0, *), SpeechTranscriber.isAvailable {
         let supported = await SpeechTranscriber.supportedLocale(equivalentTo: wanted)
         if args.contains("--check") {

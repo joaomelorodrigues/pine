@@ -25,7 +25,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
-import { bridge, type PushStatus, type VoiceModelInfo, type VoiceModelsState, type WindowMaterial } from "./bridge.ts";
+import { bridge, type PushStatus, type VoiceModelInfo, type VoiceModelsState, type WakeWordPhrase, type WakeWordState, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { useInterval } from "usehooks-ts";
 import { AgentFiles, changedFiles, FilesSkeleton, FileTabs, UnsavedBar, usePendingEdits } from "./AgentFiles.tsx";
@@ -569,6 +569,9 @@ function General() {
 					) : null}
 					{supportsSpeech(s.platform) && bridge.voiceModelsStatus ? (
 						<VoiceModelsField field={field} voiceLanguage={s.prefs.voiceLanguage} />
+					) : null}
+					{supportsSpeech(s.platform) && bridge.wakeWordStatus ? (
+						<WakeWordField field={field} />
 					) : null}
 					{bridge.pushStatus ? (
 						<MobilePushFields field={field} connected={s.connected} onSyncNotify={(notify) => void setPref({ notify })} />
@@ -5867,6 +5870,141 @@ function VoiceModelsField({
 							);
 						})}
 					</ItemGroup>
+				</Field>
+			) : null}
+		</>
+	);
+}
+
+function wakeWordBadge(state: WakeWordState): { label: string; variant: "default" | "secondary" | "destructive" } | undefined {
+	if (state.state === "listening") return { label: "Listening", variant: "default" };
+	if (state.state === "starting") return { label: "Starting…", variant: "secondary" };
+	if (state.state === "downloading") return { label: "Downloading…", variant: "secondary" };
+	if (state.state === "paused") {
+		const why =
+			state.pauseReason === "dictating"
+				? "Paused · dictating"
+				: state.pauseReason === "speaking"
+					? "Paused · reading aloud"
+					: state.pauseReason === "sleep"
+						? "Paused · sleep"
+						: "Paused";
+		return { label: why, variant: "secondary" };
+	}
+	if (state.state === "error") return { label: "Error", variant: "destructive" };
+	return undefined;
+}
+
+function WakeWordField({ field }: { field: string }) {
+	const [state, setState] = useState<WakeWordState | undefined>();
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | undefined>();
+
+	useEffect(() => {
+		let live = true;
+		void bridge.wakeWordStatus?.().then((next) => {
+			if (live && next) setState(next);
+		}).catch((e) => {
+			if (live) setError(errText(e));
+		});
+		const off = bridge.onWakeWord?.((next) => {
+			if (live) setState(next);
+		});
+		return () => {
+			live = false;
+			off?.();
+		};
+	}, []);
+
+	if (!state?.supported) return null;
+
+	const run = async (fn: () => Promise<WakeWordState> | undefined) => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			const next = await fn();
+			if (next) setState(next);
+		} catch (e) {
+			setError(errText(e));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const badge = wakeWordBadge(state);
+	const pct = Math.round((state.progress ?? 0) * 100);
+	const shownError = error ?? state.error;
+	const sizeLabel = formatVoiceMb(state.installedBytes > 0 ? state.installedBytes : state.modelSizeBytes);
+
+	return (
+		<>
+			<Field orientation="horizontal" data-find="wake-word">
+				<FieldContent className="min-w-0">
+					<FieldTitle>
+						<FieldLabel htmlFor={`${field}-wake-word`}>Wake word</FieldLabel>
+						{badge ? <Badge variant={badge.variant}>{badge.label}</Badge> : null}
+					</FieldTitle>
+					<FieldDescription>
+						Listen on-device while a Pine window is open and start dictation when you say the wake phrase (never auto-sent). Pauses during dictation and Read Aloud.
+					</FieldDescription>
+					{state.modelStatus === "downloading" ? (
+						<div className="flex w-full items-center gap-2 pt-1">
+							<Progress value={pct} className="w-full">
+								<ProgressValue />
+							</Progress>
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={busy}
+								onClick={() => void run(() => bridge.wakeWordCancelDownload?.())}
+							>
+								<XIcon data-icon="inline-start" />
+								Cancel
+							</Button>
+						</div>
+					) : null}
+					{shownError ? <FieldDescription>{shownError}</FieldDescription> : null}
+				</FieldContent>
+				<Switch
+					id={`${field}-wake-word`}
+					checked={state.enabled}
+					disabled={busy}
+					onCheckedChange={(on) => void run(() => bridge.wakeWordSetEnabled?.(on))}
+				/>
+			</Field>
+			{state.enabled || state.modelStatus === "installed" ? (
+				<Field orientation="responsive" data-find="wake-word-phrase">
+					<FieldContent className="min-w-0">
+						<FieldLabel htmlFor={`${field}-wake-word-phrase`}>Wake phrase</FieldLabel>
+						<FieldDescription>
+							{state.phrase === "pine"
+								? `Shorter to say, but may trigger more often during normal speech. Zipformer KWS 3M · ${state.license} · ${sizeLabel}.`
+								: `Two syllables for fewer false triggers. Zipformer KWS 3M · ${state.license} · ${sizeLabel}.`}
+						</FieldDescription>
+					</FieldContent>
+					<Control>
+						<Choose
+							id={`${field}-wake-word-phrase`}
+							row
+							value={state.phrase}
+							items={[
+								{ value: "hey-pine", label: "Hey Pine" },
+								{ value: "pine", label: "Pine" },
+							]}
+							onChange={(val) => void run(() => bridge.wakeWordSetPhrase?.((val === "pine" ? "pine" : "hey-pine") as WakeWordPhrase))}
+						/>
+						{state.modelStatus === "installed" ? (
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								disabled={busy}
+								aria-label="Delete wake-word model"
+								onClick={() => void run(() => bridge.wakeWordDeleteModel?.())}
+							>
+								<Trash2Icon />
+							</Button>
+						) : null}
+					</Control>
 				</Field>
 			) : null}
 		</>

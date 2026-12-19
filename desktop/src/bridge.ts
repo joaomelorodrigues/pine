@@ -270,6 +270,9 @@ export type WindowCalls = "newWindow" | "closeWindow" | "computerFloat" | "onCom
 /** On-device neural TTS voice pack calls: provided by desktop and mobile apps; web client and preview leave them out. */
 export type VoiceModelCalls = "voiceModelsStatus" | "voiceModelSelect" | "voiceModelDownload" | "voiceModelCancel" | "voiceModelDelete" | "onVoiceModels";
 
+/** On-device wake-word spotter ("Hey Pine" / "Pine") calls: desktop app only for now. */
+export type WakeWordCalls = "wakeWordStatus" | "wakeWordSetEnabled" | "wakeWordSetPhrase" | "wakeWordCancelDownload" | "wakeWordDeleteModel" | "onWakeWord" | "onWakeWordTriggered";
+
 /** A file handed in by the OS share sheet (Android `ACTION_SEND` / iOS Share Extension). */
 export interface SharedFile {
 	/** Opaque per-share file id used to fetch bytes via `bridge.readSharedFile`. */
@@ -347,6 +350,41 @@ export interface VoiceModelsState {
 	models: VoiceModelInfo[];
 }
 
+/** Supported on-device wake phrases. */
+export type WakeWordPhrase = "hey-pine" | "pine";
+
+/** Download/install state of the on-device wake-word model. */
+export type WakeWordModelStatus = "not_installed" | "downloading" | "installed" | "error";
+
+/** Why wake-word microphone capture is currently paused. */
+export type WakeWordPauseReason = "dictating" | "speaking" | "hidden" | "sleep";
+
+/** Live runtime state of the on-device wake-word spotter. */
+export type WakeWordRuntimeState = "off" | "downloading" | "starting" | "listening" | "paused" | "error";
+
+/** On-device wake-word status snapshot sent from the native host to the page. */
+export interface WakeWordState {
+	supported: boolean;
+	enabled: boolean;
+	phrase: WakeWordPhrase;
+	modelStatus: WakeWordModelStatus;
+	/** Download / extraction progress in `0..1` while `modelStatus === "downloading"`. */
+	progress?: number;
+	modelSizeBytes: number;
+	installedBytes: number;
+	license: string;
+	state: WakeWordRuntimeState;
+	pauseReason?: WakeWordPauseReason;
+	error?: string;
+}
+
+/** Emitted when the on-device wake-word spotter hears the configured phrase. */
+export interface WakeWordTriggerEvent {
+	phrase: WakeWordPhrase;
+	keyword: string;
+	at: number;
+}
+
 /** Deep-link target delivered when the owner taps a mobile system notification. */
 export interface NotificationTap {
 	machineId?: string;
@@ -372,7 +410,7 @@ export function orderShareAgents<T extends { id: string }>(agents: readonly T[],
  * The bridge as the page sees it: the preload script's, or a stand-in of the same shape (the
  * preview's, the mobile app's, the web client's).
  */
-export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls>> & {
+export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls>> & {
 	state: () => Promise<AppState>;
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
 	/** Read-only shared conversation updates (web client share links only). */
