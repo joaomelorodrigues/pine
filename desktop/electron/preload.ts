@@ -5,7 +5,7 @@ import type { AccessChange, AccessState } from "./access/control.ts";
 import type { NotifyOptions } from "./notifications.ts";
 import type { OutgoingShare, ShareOutcome } from "./share.ts";
 import type { LocalDaemon } from "./service.ts";
-import type { VoiceModelsState, WakeWordPhrase, WakeWordState, WakeWordTriggerEvent } from "../src/bridge.ts";
+import type { RemoteSpeechOwner, VoiceModelsState, WakeWordPhrase, WakeWordState, WakeWordTriggerEvent } from "../src/bridge.ts";
 import type { NewWindowOptions, TabDrag, TabDragEnd, WindowLayout } from "./window-layout.ts";
 
 const windowIdArg = process.argv.find((a) => a.startsWith("--pine-window-id="));
@@ -92,6 +92,14 @@ const bridge = {
 	speakStop: () => ipcRenderer.invoke("pine:speak-stop"),
 	/** Claim exclusive Read Aloud playback across open desktop windows. */
 	speechClaim: () => ipcRenderer.invoke("pine:speech-claim") as Promise<void>,
+	/** Publish this window's continuous Read Aloud state (or `null` when disarmed) to sibling desktop windows. */
+	speechState: (owner: RemoteSpeechOwner | null) => ipcRenderer.invoke("pine:speech-state", owner) as Promise<void>,
+	/** Query whether another desktop window currently holds continuous Read Aloud. */
+	speechOwner: () => ipcRenderer.invoke("pine:speech-owner") as Promise<RemoteSpeechOwner | null>,
+	/** Bring the desktop window holding continuous Read Aloud to the front and activate its tab. */
+	speechFocus: () => ipcRenderer.invoke("pine:speech-focus") as Promise<void>,
+	/** Stop and disarm continuous Read Aloud held by another desktop window. */
+	speechStopRemote: () => ipcRenderer.invoke("pine:speech-stop-remote") as Promise<void>,
 	/** Inspect installed/available on-device neural TTS voice packs and active selection. */
 	voiceModelsStatus: () => ipcRenderer.invoke("pine:voice-models-status") as Promise<VoiceModelsState>,
 	/** Select `"system"` or an installed neural voice pack id. */
@@ -169,6 +177,10 @@ const bridge = {
 	onSpeech: on("pine:speech"),
 	/** Pushed when another desktop window claims Read Aloud playback. */
 	onSpeechClaimed: on("pine:speech-claimed") as (fn: () => void) => () => void,
+	/** Pushed when another desktop window starts, updates, or disarms continuous Read Aloud. */
+	onSpeechOwner: on("pine:speech-owner") as (fn: (owner: RemoteSpeechOwner | null) => void) => () => void,
+	/** Pushed when another desktop window asks this window to focus its active Read Aloud tab. */
+	onSpeechFocus: on("pine:speech-focus") as (fn: () => void) => () => void,
 	/** On-device neural voice pack status and download progress updates. */
 	onVoiceModels: on("pine:voice-models") as (fn: (state: VoiceModelsState) => void) => () => void,
 	/** On-device wake-word status and download progress updates. */

@@ -16,7 +16,7 @@
 //   4. On Android/iOS, `bridge.speechSession` keeps background/lock-screen audio active and honors
 //      lock-screen `remoteStop`.
 import type { AskedQuestion } from "./api.ts";
-import { bridge, type SpeechEvent, type VoiceModelsState } from "./bridge.ts";
+import { bridge, type RemoteSpeechOwner, type SpeechEvent, type VoiceModelsState } from "./bridge.ts";
 import { INLINE_BAR_COUNT, ZERO_INLINE_BARS } from "@/components/inline-meter";
 import { store, type Tab } from "./model.ts";
 import { errText } from "./text.ts";
@@ -45,8 +45,10 @@ interface UttEntry {
 	target?: ContinuousTarget;
 }
 
-interface ReadAloudSnapshot {
+export interface ReadAloudSnapshot {
 	continuousTab?: Tab;
+	/** Continuous Read Aloud state held by another desktop window, when this window does not hold it. */
+	remoteOwner?: RemoteSpeechOwner;
 	speakingSource: ReadAloudSpeakingSource;
 	speakingPhase: ReadAloudSpeakingPhase;
 	speakingBubbleId?: string;
@@ -99,6 +101,8 @@ function sameTarget(a?: ContinuousTarget, b?: ContinuousTarget): boolean {
 
 class ReadAloudController {
 	private continuousTab?: Tab;
+	private remoteOwner?: RemoteSpeechOwner;
+	private lastPublishedOwner = "";
 	private speakingSource: ReadAloudSpeakingSource = "none";
 	private speakingPhase: ReadAloudSpeakingPhase = "none";
 	private speakingBubbleId?: string;
@@ -134,6 +138,7 @@ class ReadAloudController {
 	private hasSpeechPulse = false;
 	private cachedSnapshot: ReadAloudSnapshot = {
 		continuousTab: undefined,
+		remoteOwner: undefined,
 		speakingSource: "none",
 		speakingPhase: "none",
 		speakingBubbleId: undefined,
@@ -156,6 +161,7 @@ class ReadAloudController {
 			onTabClosed: (tab) => this.handleTabClosed(tab),
 		};
 		this.ensureVoiceModels();
+		this.ensureCrossWindowListeners();
 	}
 
 	subscribe = (fn: () => void): (() => void) => {
@@ -184,10 +190,35 @@ class ReadAloudController {
 		this.claimAcrossWindows();
 		this.clearPlayback(true);
 		this.continuousTab = tab;
+		this.remoteOwner = undefined;
 		this.lastLanguage = undefined;
 		this.ensureListeners();
 		this.syncSession();
 		this.emit();
+	}
+
+	/** Jump to the conversation currently holding continuous Read Aloud (local tab or sibling Electron window). */
+	focusContinuous(): void {
+		if (this.continuousTab) {
+			store.activate(this.continuousTab);
+			return;
+		}
+		if (this.remoteOwner) {
+			void bridge?.speechFocus?.().catch(() => {});
+		}
+	}
+
+	/** Stop and disarm continuous Read Aloud wherever it is active (local tab or sibling Electron window). */
+	stopContinuousAny(): void {
+		if (this.continuousTab) {
+			this.stopContinuous();
+			return;
+		}
+		if (this.remoteOwner) {
+			this.remoteOwner = undefined;
+			this.emit();
+			void bridge?.speechStopRemote?.().catch(() => {});
+		}
 	}
 
 	/** Play or stop a single message bubble without altering continuous Read Aloud state. */
@@ -324,6 +355,50 @@ class ReadAloudController {
 		this.syncSession();
 		this.maybeDetachListeners();
 		this.emit();
+	}
+
+	private ensureCrossWindowListeners(): void {
+		if (typeof bridge?.onSpeechOwner === "function") {
+			bridge.onSpeechOwner((owner) => {
+				const next = this.continuousTab ? undefined : (owner ?? undefined);
+				if (sameRemoteOwner(this.remoteOwner, next)) return;
+				this.remoteOwner = next;
+				this.emit();
+			});
+		}
+		if (typeof bridge?.onSpeechFocus === "function") {
+			bridge.onSpeechFocus(() => {
+				if (this.continuousTab) store.activate(this.continuousTab);
+			});
+		}
+		if (typeof bridge?.speechOwner === "function") {
+			void bridge
+				.speechOwner()
+				.then((owner) => {
+					const next = this.continuousTab ? undefined : (owner ?? undefined);
+					if (sameRemoteOwner(this.remoteOwner, next)) return;
+					this.remoteOwner = next;
+					this.emit();
+				})
+				.catch(() => {});
+		}
+	}
+
+	private publishOwner(): void {
+		if (typeof bridge?.speechState !== "function") return;
+		const payload: RemoteSpeechOwner | null = this.continuousTab
+			? {
+					agent: this.continuousTab.agent,
+					session: this.continuousTab.session,
+					title: store.titleOf(this.continuousTab.agent, this.continuousTab.session),
+					speaking: this.speakingSource === "continuous",
+					...(this.speakingSource === "continuous" && this.speakingPhase === "loading" ? { loading: true } : {}),
+				}
+			: null;
+		const key = payload ? JSON.stringify(payload) : "";
+		if (key === this.lastPublishedOwner) return;
+		this.lastPublishedOwner = key;
+		void bridge.speechState(payload).catch(() => {});
 	}
 
 	private ensureVoiceModels(): void {
@@ -660,14 +735,22 @@ class ReadAloudController {
 	private emit(): void {
 		this.cachedSnapshot = {
 			continuousTab: this.continuousTab,
+			remoteOwner: this.continuousTab ? undefined : this.remoteOwner,
 			speakingSource: this.speakingSource,
 			speakingPhase: this.speakingPhase,
 			speakingBubbleId: this.speakingBubbleId,
 			continuousTask: this.continuousTarget?.task,
 			continuousText: this.continuousTarget?.text,
 		};
+		this.publishOwner();
 		for (const fn of this.listeners) fn();
 	}
+}
+
+function sameRemoteOwner(a?: RemoteSpeechOwner, b?: RemoteSpeechOwner): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return a.agent === b.agent && a.session === b.session && a.title === b.title && a.speaking === b.speaking && Boolean(a.loading) === Boolean(b.loading);
 }
 
 export const readAloud = new ReadAloudController();
