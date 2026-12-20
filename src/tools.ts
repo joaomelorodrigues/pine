@@ -2511,7 +2511,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						run();
 						const mine = sched.available(agent.id);
 						if (!mine.length) return ok("Nothing is scheduled. With add_schedule you can do something at a set time, again and again or once, when your owner asks you to (\"every morning at seven\", \"remind me at five\", \"in twenty minutes\").");
-						return ok(`${mine.length} schedule${mine.length === 1 ? "" : "s"}.\n${mine.map((s) => `${s.name} (${whereOf(s)}): ${s.when}${s.next ? ` · next ${localTime(s.next).replace("T", " ")}` : ""}\n    Task: ${s.task}`).join("\n")}`);
+						return ok(`${mine.length} schedule${mine.length === 1 ? "" : "s"}.\n${mine.map((s) => `${s.name} (${whereOf(s)}): ${s.when}${s.paused ? " · paused" : s.next ? ` · next ${localTime(s.next).replace("T", " ")}` : ""}\n    Task: ${s.task}`).join("\n")}`);
 					},
 				}),
 				defineTool({

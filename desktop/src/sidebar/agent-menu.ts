@@ -24,9 +24,14 @@ export function agentItems(a: AgentInfo, inline = false): MenuEntry[] {
 		{ id: "new", label: inline ? "New conversation" : `New Conversation with ${a.id}` },
 		{ id: "folder", label: inline ? "Open a folder…" : `Open a Folder with ${a.id}…` },
 	];
-	if (a.subscriptions) {
+	if (a.subscriptions || a.schedules) {
 		const action = a.subscriptionsPaused ? "Resume" : "Pause";
-		items.push({ id: "subscriptions", enabled: !store.pausingSubscriptions.has(a.id), label: inline ? `${action} subscriptions` : `${action} Event Subscriptions` });
+		const what = a.subscriptions && a.schedules
+			? (inline ? "subscriptions & schedules" : "Subscriptions & Schedules")
+			: a.schedules
+				? (inline ? "schedules" : "Schedules")
+				: (inline ? "subscriptions" : "Event Subscriptions");
+		items.push({ id: "subscriptions", enabled: !store.pausingSubscriptions.has(a.id), label: `${action} ${what}` });
 	}
 	const notify = a.notify === false ? (inline ? "Turn on notifications" : "Turn On Notifications") : (inline ? "Mute notifications" : "Mute Notifications");
 	items.push(

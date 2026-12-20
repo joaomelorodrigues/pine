@@ -6,28 +6,32 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { plural } from "../text.ts";
 
 /**
- * Compact pill beside an agent's name when it has active event subscriptions: shows a live dot and
- * pause icon while listening, or a yellow "paused" pill with a play icon while paused. Clicking it
- * pauses or resumes without removing sources or asking again.
+ * Compact pill beside an agent's name when it has active event subscriptions or schedules: shows a
+ * live dot and pause icon while active, or a yellow "paused" pill with a play icon while paused.
+ * Clicking it pauses or resumes without removing sources or schedules or asking again.
  */
 export function SubscriptionPill({
 	agent,
-	count,
+	count = 0,
+	schedules = 0,
 	paused,
 	disabled = false,
 	onToggle,
 	className,
 }: {
 	agent: string;
-	count: number;
+	count?: number;
+	schedules?: number;
 	paused: boolean;
 	disabled?: boolean;
 	onToggle: () => void;
 	className?: string;
 }) {
-	const label = paused
-		? `Resume ${agent}'s ${plural(count, "event subscription")}`
-		: `Pause ${agent}'s ${plural(count, "event subscription")}`;
+	const parts: string[] = [];
+	if (count > 0) parts.push(plural(count, "event subscription"));
+	if (schedules > 0) parts.push(plural(schedules, "schedule"));
+	const what = parts.join(" and ") || plural(count, "event subscription");
+	const label = paused ? `Resume ${agent}'s ${what}` : `Pause ${agent}'s ${what}`;
 	return (
 		<HoverTooltip>
 			<TooltipTrigger

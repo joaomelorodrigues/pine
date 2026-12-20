@@ -246,7 +246,7 @@ function AgentDetails({ tab }: { tab: Tab }) {
 
 				<AgentSection title="Schedules" part="schedules" manage={manage("schedules")} {...state(schedules)} empty={timed.length ? undefined : `Nothing is scheduled. Ask ${id}, for example “every morning at seven…”.`}>
 					<ItemGroup>
-						{timed.map((x) => <AgentRow key={`${x.scope}:${x.name}`} media={<ClockIcon />} title={x.name} about={`${whenShort(x)}${x.task ? ` · ${oneLine(x.task)}` : ""}`} tag={forWhom(x.scope, x.session)} onOpen={() => openThing({ kind: "schedule", schedule: x })} />)}
+						{timed.map((x) => <AgentRow key={`${x.scope}:${x.name}`} media={<ClockIcon />} title={x.name} about={`${whenShort(x)}${x.paused ? " · paused" : ""}${x.task ? ` · ${oneLine(x.task)}` : ""}`} tag={forWhom(x.scope, x.session)} onOpen={() => openThing({ kind: "schedule", schedule: x })} />)}
 					</ItemGroup>
 				</AgentSection>
 

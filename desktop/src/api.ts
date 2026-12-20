@@ -245,7 +245,9 @@ export interface AgentInfo {
 	delegates: string[];
 	/** Number of enabled event subscriptions reaching this agent (its own plus global ones), when > 0. */
 	subscriptions?: number;
-	/** True while the owner has paused this agent's event subscriptions. */
+	/** Number of schedules reaching this agent (its own plus global task schedules), when > 0. */
+	schedules?: number;
+	/** True while the owner has paused this agent's event subscriptions and schedules. */
 	subscriptionsPaused?: boolean;
 	/** Why its model cannot answer, where the daemon can tell: no sign-in, or the stand-in's command is missing. */
 	modelProblem?: string;
@@ -785,6 +787,8 @@ export interface Schedule {
 	when: string;
 	task?: string;
 	next?: number;
+	/** True while the owning agent's subscriptions and schedules are paused. */
+	paused?: boolean;
 	topic: string;
 	/** Its times as the form takes them: one of the four. */
 	cron?: string;
@@ -1465,7 +1469,7 @@ export const api = {
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
 	createAgent: (body: { id: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
 	updateAgent: (agent: string, change: Record<string, unknown>) => post<{ lines: string[]; warnings: string[] }>(`${a(agent)}/update`, change),
-	setSubscriptionsPaused: (agent: string, paused: boolean) => post<{ subscriptions: number; subscriptionsPaused: boolean }>(`${a(agent)}/subscriptions`, { paused }),
+	setSubscriptionsPaused: (agent: string, paused: boolean) => post<{ subscriptions: number; schedules?: number; subscriptionsPaused: boolean }>(`${a(agent)}/subscriptions`, { paused }),
 	// Another id for an agent: its own address, with the agent's name once more ("rename" is a conversation's).
 	renameAgent: (agent: string, to: string) => post<{ id: string; routes: string[]; addresses: string[]; problem?: string }>(`${a(agent)}/id`, { agent, to }),
 	eraseAgent: (agent: string, keepFiles: boolean) => post<{ kept?: string; problem?: string }>(`${a(agent)}/erase`, { agent, keepFiles }),

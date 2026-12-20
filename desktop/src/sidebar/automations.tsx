@@ -206,7 +206,7 @@ function AutomationsBodyLoaded() {
 		}
 		if (a.kind === "schedule") {
 			const x = a.schedule;
-			const trail = x.next ? until(x.next) : x.start ? "at start" : undefined;
+			const trail = x.paused ? "paused" : x.next ? until(x.next) : x.start ? "at start" : undefined;
 			return (
 				<AutomationRow
 					key={automationKey(a)}

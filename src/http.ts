@@ -144,6 +144,7 @@ export class HttpServer {
 	port = 0;
 
 	private sources?: SourceHost;
+	private schedules?: Scheduler;
 	private peers?: PeerManager;
 	private push?: PushService;
 	private shares?: ShareManager;
@@ -156,6 +157,7 @@ export class HttpServer {
 		this.notices = deps.notices;
 		this.thumbs = new MediaThumbs(deps.cfg.dataDir);
 		this.sources = deps.sources;
+		this.schedules = deps.schedules;
 		this.peers = deps.peers;
 		this.push = deps.push;
 		this.shares = deps.shares;
@@ -447,8 +449,9 @@ export class HttpServer {
 					const onboarded = this.manager.onboarded();
 					return send(200, Object.values(this.cfg.agents).map((a) => {
 						const subs = this.sources?.subscriptionSummary(a.id);
+						const scheds = this.schedules?.countFor(a.id) ?? 0;
 						const lastFolder = this.manager.lastFolderOf(a.id);
-						return { id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, ...(lastFolder ? { lastFolder } : {}), model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(subs?.count ? { subscriptions: subs.count } : {}), ...(subs?.paused ? { subscriptionsPaused: true } : {}), ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) };
+						return { id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, ...(lastFolder ? { lastFolder } : {}), model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(subs?.count ? { subscriptions: subs.count } : {}), ...(scheds ? { schedules: scheds } : {}), ...(subs?.paused || a.subscriptionsPaused ? { subscriptionsPaused: true } : {}), ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) };
 					}));
 				}
 				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, limit: num("limit") }));
@@ -900,11 +903,14 @@ export class HttpServer {
 				}
 			}
 			if (parts[0] === "agents" && parts[2] === "subscriptions" && parts.length === 3) {
-				if (!this.sources) throw new HttpError(404, "not found");
+				if (!this.sources && !this.schedules) throw new HttpError(404, "not found");
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				if (typeof body.paused !== "boolean") throw new HttpError(400, "paused (boolean) required");
-				const res = await this.sources.setSubscriptionsPaused(parts[1], body.paused);
-				return send(200, { subscriptions: res.count, subscriptionsPaused: res.paused });
+				const res = this.sources
+					? await this.sources.setSubscriptionsPaused(parts[1], body.paused)
+					: { count: 0, paused: this.schedules!.setPausedStandalone(parts[1], body.paused) };
+				const scheds = this.schedules?.countFor(parts[1]) ?? 0;
+				return send(200, { subscriptions: res.count, ...(scheds ? { schedules: scheds } : {}), subscriptionsPaused: res.paused });
 			}
 			if (parts[0] === "agents" && (parts[2] === "subscribe" || parts[2] === "unsubscribe") && parts.length === 3) {
 				if (!this.sources) throw new HttpError(404, "not found");

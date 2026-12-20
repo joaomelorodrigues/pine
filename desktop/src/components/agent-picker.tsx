@@ -17,7 +17,7 @@ import { StatusMark } from "@/components/status-mark";
 import type { Standing } from "@/standing";
 import { macKeys, plural } from "@/text";
 
-export type PickerAgent = { id: string; color?: string; main?: boolean; description?: string; model?: string; subscriptionsPaused?: boolean };
+export type PickerAgent = { id: string; color?: string; main?: boolean; description?: string; model?: string; subscriptions?: number; schedules?: number; subscriptionsPaused?: boolean };
 export type PickerPeerAgent = { target: string; agent: string; peer: string; description?: string; online: boolean; trust: "owner" | "untrusted"; files: boolean };
 
 type MenuPoint = { x: number; y: number };
@@ -70,7 +70,14 @@ export function AgentPicker({ agents, peerAgents, scope, standing, onPick, onPic
 				? `${plural(picked.length, "agent")}: ${picked.map((a) => a.id).join(", ")}`
 				: `All agents (${plural(agents.length, "agent")})`);
 	const paused = picked.length === 1 && picked[0].subscriptionsPaused;
-	const ariaLabel = `Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. ${paused ? "Event subscriptions paused. " : ""}Pick others`;
+	const pausedLabel = paused
+		? picked[0].subscriptions && picked[0].schedules
+			? "Subscriptions and schedules paused"
+			: picked[0].schedules && !picked[0].subscriptions
+				? "Schedules paused"
+				: "Event subscriptions paused"
+		: undefined;
+	const ariaLabel = `Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. ${pausedLabel ? `${pausedLabel}. ` : ""}Pick others`;
 	const shownContent = <Shown picked={picked} />;
 	const defaultTrigger =
 		variant === "outline" ? (
@@ -96,7 +103,7 @@ export function AgentPicker({ agents, peerAgents, scope, standing, onPick, onPic
 		<Popover modal open={shown} onOpenChange={show} onOpenChangeComplete={(opened) => !opened && onClosed?.()}>
 			<HoverTooltip disabled={shown}>
 				<TooltipTrigger render={<PopoverTrigger render={trigger ?? defaultTrigger} />} />
-				<TooltipContent side={trigger ? undefined : "bottom"}>{tip}{paused ? " · Event subscriptions paused" : null}</TooltipContent>
+				<TooltipContent side={trigger ? undefined : "bottom"}>{tip}{pausedLabel ? ` · ${pausedLabel}` : null}</TooltipContent>
 			</HoverTooltip>
 			<PopoverContent
 				ref={popup}

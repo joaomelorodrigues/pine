@@ -2004,7 +2004,7 @@ export class Store extends Model {
 	/** Agents whose subscription pause/resume request is in flight, preventing racing double-clicks. */
 	pausingSubscriptions = new Set<string>();
 
-	/** Pause or resume an agent's event subscriptions without removing sources or asking again. */
+	/** Pause or resume an agent's event subscriptions and schedules without removing them or asking again. */
 	async setSubscriptionsPaused(id: string, paused: boolean): Promise<void> {
 		if (this.pausingSubscriptions.has(id)) return;
 		const prev = this.agents.find((a) => a.id === id);
@@ -2015,9 +2015,9 @@ export class Store extends Model {
 		try {
 			const res = await this.attempt(() => api.setSubscriptionsPaused(id, paused));
 			if (!res) {
-				this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptions: prev.subscriptions, subscriptionsPaused: prev.subscriptionsPaused } : a));
+				this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptions: prev.subscriptions, schedules: prev.schedules, subscriptionsPaused: prev.subscriptionsPaused } : a));
 			} else {
-				this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptions: res.subscriptions || undefined, subscriptionsPaused: res.subscriptionsPaused || undefined } : a));
+				this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptions: res.subscriptions || undefined, schedules: res.schedules || undefined, subscriptionsPaused: res.subscriptionsPaused || undefined } : a));
 				LISTS.touch();
 			}
 		} finally {

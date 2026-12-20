@@ -854,10 +854,10 @@ async function main(): Promise<void> {
 	}
 
 	if (cmd === "schedules") {
-		const list = [...cfg.schedules.map((s) => ({ s, whom: s.task ? "all agents" : `event ${s.topic} only` })), ...Object.values(cfg.agents).flatMap((a) => a.schedules.map((s) => ({ s, whom: s.session ? `conversation ${s.session} of ${a.id}` : `agent ${a.id}` })))];
+		const list = [...cfg.schedules.map((s) => ({ s, whom: s.task ? "all agents" : `event ${s.topic} only`, paused: false })), ...Object.values(cfg.agents).flatMap((a) => a.schedules.map((s) => ({ s, whom: s.session ? `conversation ${s.session} of ${a.id}` : `agent ${a.id}`, paused: a.subscriptionsPaused })))];
 		if (!list.length) return out("nothing is scheduled. An agent schedules something when you ask it to (\"every morning at seven ...\", \"remind me at five\"), or write it under \"schedules\"; see docs/references/events.md");
-		for (const { s, whom } of list) {
-			out(`${s.name}  ${whom}  ${whenText(s)}`);
+		for (const { s, whom, paused } of list) {
+			out(`${s.name}  ${whom}  ${whenText(s)}${paused ? "  [paused]" : ""}`);
 			if (s.task) out(`    ${s.task}`);
 		}
 		return;

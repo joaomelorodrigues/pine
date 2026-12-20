@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { loadConfig, type PineConfig, type RouteConfig, type ScheduleConfig } from "./config.ts";
+import { loadConfig, type PineConfig, type RouteConfig, type ScheduleConfig, scheduleCountFor, subscriptionCountFor } from "./config.ts";
 import { editJson } from "./mcp-config.ts";
 import { automationsChanged, type Router } from "./router.ts";
 import type { Bus, Kv } from "./store.ts";
@@ -118,6 +118,8 @@ export interface ScheduleInfo {
 	task?: string;
 	/** The next time it fires, if that can be said. */
 	next?: number;
+	/** True while the owning agent's subscriptions and schedules are paused. */
+	paused?: boolean;
 	topic: string;
 	/** Its times as a form takes them again: exactly one of the four. */
 	cron?: string;
@@ -169,6 +171,57 @@ export class Scheduler {
 		return [...this.cfg.schedules.map((s) => ({ key: s.name, name: s.name, scope: "global", s })), ...Object.values(this.cfg.agents).flatMap((a) => a.schedules.map((s) => ({ key: scheduleKey(s.name, a.id), name: s.name, scope: a.id, s })))];
 	}
 
+	/** An agent's own schedule is paused while that agent is paused. Global schedules still fire for unpaused agents and routes, while paused agents are omitted in `wire()`. */
+	private isPaused(e: Entry): boolean {
+		return e.scope !== "global" && Boolean(this.cfg.agents[e.scope]?.subscriptionsPaused);
+	}
+
+	/** How many schedules apply to an agent (its own plus global task schedules). */
+	countFor(agentId: string): number {
+		return scheduleCountFor(this.cfg, agentId);
+	}
+
+	/** Clear `subscriptionsPaused` once an agent has no remaining subscriptions or schedules, so future ones start live. */
+	private clearPausedIfEmpty(agentId: string): void {
+		const agent = this.cfg.agents[agentId];
+		if (!agent?.subscriptionsPaused || subscriptionCountFor(this.cfg, agentId) > 0 || scheduleCountFor(this.cfg, agentId) > 0) return;
+		agent.subscriptionsPaused = false;
+		editJson(path.join(agent.dir, "agent.json"), (json) => {
+			delete json.subscriptionsPaused;
+		});
+	}
+
+	/** Re-wire and re-arm schedules after an agent's pause state changed. */
+	setPaused(agentId: string, paused: boolean): void {
+		if (!paused) {
+			const agent = this.cfg.agents[agentId];
+			const nowMin = minuteOf(Date.now());
+			// Advance last-fired minute for previously run crons so a later restart does not catch up runs skipped while paused.
+			for (const s of agent?.schedules ?? []) {
+				if (!s.cron) continue;
+				const k = `timer:${scheduleKey(s.name, agentId)}`;
+				if (this.kv.get<number | null>(k) != null) this.kv.set(k, nowMin);
+			}
+		}
+		this.wire();
+		this.arm();
+	}
+
+	/** Pause or resume directly when no SourceHost is mounted. */
+	setPausedStandalone(agentId: string, paused: boolean): boolean {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		if (agent.subscriptionsPaused === paused) return agent.subscriptionsPaused;
+		editJson(path.join(agent.dir, "agent.json"), (json) => {
+			if (paused) json.subscriptionsPaused = true;
+			else delete json.subscriptionsPaused;
+		});
+		agent.subscriptionsPaused = paused;
+		this.setPaused(agentId, paused);
+		automationsChanged(this.bus);
+		return agent.subscriptionsPaused;
+	}
+
 	private match(expr: string): (d: Date) => boolean {
 		let m = this.crons.get(expr);
 		if (!m) this.crons.set(expr, (m = parseCron(expr)));
@@ -182,7 +235,7 @@ export class Scheduler {
 		this.wire();
 		const now = minuteOf(Date.now());
 		for (const e of this.all()) {
-			if (!e.s.cron || !e.s.catchUp) continue;
+			if (!e.s.cron || !e.s.catchUp || this.isPaused(e)) continue;
 			const last = this.kv.get<number | null>(`timer:${e.key}`);
 			if (last == null) continue;
 			const matches = this.match(e.s.cron);
@@ -201,7 +254,7 @@ export class Scheduler {
 	 * once by what starts pine, and by nothing else: a schedule added while pine runs waits for the next start.
 	 */
 	started(): void {
-		for (const e of this.all()) if (e.s.start) this.fire(e, Date.now(), false);
+		for (const e of this.all()) if (e.s.start && !this.isPaused(e)) this.fire(e, Date.now(), false);
 		// And what pine does itself every so many days: looked at now, and every hour from here on.
 		this.choresDue();
 		this.choreClock = setInterval(() => this.choresDue(), 3_600_000);
@@ -256,6 +309,7 @@ export class Scheduler {
 		for (const e of this.all()) {
 			if (!e.s.task) continue;
 			for (const agent of e.scope === "global" ? Object.keys(this.cfg.agents) : [e.scope]) {
+				if (this.cfg.agents[agent]?.subscriptionsPaused) continue;
 				const route: RouteConfig = {
 					name: `schedule:${agent}:${e.key}`,
 					on: [e.s.topic],
@@ -277,12 +331,12 @@ export class Scheduler {
 	/** Set the clocks: one look every quarter minute for the cron times, an interval for each "every", a timeout for each "at". */
 	private arm(): void {
 		this.disarm();
-		const entries = this.all();
+		const entries = this.all().filter((e) => !this.isPaused(e));
 		const tick = () => {
 			const now = Date.now();
 			const date = new Date(now);
 			for (const e of this.all()) {
-				if (!e.s.cron || !this.match(e.s.cron)(date) || this.kv.get<number>(`timer:${e.key}`) === minuteOf(now)) continue;
+				if (this.isPaused(e) || !e.s.cron || !this.match(e.s.cron)(date) || this.kv.get<number>(`timer:${e.key}`) === minuteOf(now)) continue;
 				this.fire(e, now, false);
 			}
 		};
@@ -325,15 +379,16 @@ export class Scheduler {
 	}
 
 	/** The next time a schedule fires. */
-	private next(e: Entry): number | undefined {
+	private next(e: Entry, paused = this.isPaused(e)): number | undefined {
+		if (paused) return undefined;
 		if (e.s.start) return undefined;
 		if (e.s.at !== undefined) return e.s.at;
 		if (e.s.every) return this.intervals.get(e.key) ?? Date.now() + e.s.every;
 		return nextCronTime(e.s.cron!, Date.now());
 	}
 
-	private info(e: Entry): ScheduleInfo {
-		return { name: e.name, scope: e.scope, session: e.scope === "global" ? undefined : (e.s.session ?? "main"), when: whenText(e.s), task: e.s.task, next: this.next(e), topic: e.s.topic, ...(e.s.start ? { start: true } : e.s.cron ? { cron: e.s.cron } : e.s.every ? { every: span(e.s.every) } : e.s.at !== undefined ? { at: localTime(e.s.at).replace("T", " ").slice(0, 16) } : {}) };
+	private info(e: Entry, paused = this.isPaused(e)): ScheduleInfo {
+		return { name: e.name, scope: e.scope, session: e.scope === "global" ? undefined : (e.s.session ?? "main"), when: whenText(e.s), task: e.s.task, next: this.next(e, paused), ...(paused ? { paused: true } : {}), topic: e.s.topic, ...(e.s.start ? { start: true } : e.s.cron ? { cron: e.s.cron } : e.s.every ? { every: span(e.s.every) } : e.s.at !== undefined ? { at: localTime(e.s.at).replace("T", " ").slice(0, 16) } : {}) };
 	}
 
 	list(): ScheduleInfo[] {
@@ -342,7 +397,8 @@ export class Scheduler {
 
 	/** What one agent has: its own schedules, in whichever conversation, and those for all agents that carry a task. */
 	available(agentId: string): ScheduleInfo[] {
-		return this.all().filter((e) => e.scope === agentId || (e.scope === "global" && e.s.task)).map((e) => this.info(e));
+		const agentPaused = Boolean(this.cfg.agents[agentId]?.subscriptionsPaused);
+		return this.all().filter((e) => e.scope === agentId || (e.scope === "global" && e.s.task)).map((e) => this.info(e, agentPaused || this.isPaused(e)));
 	}
 
 	/** Check a schedule that is to be added, before anybody is asked: its name, and that its times can be read. Returns it as it goes into the file. */
@@ -413,6 +469,8 @@ export class Scheduler {
 		});
 		list.splice(at, 1);
 		this.kv.delete(`timer:${scheduleKey(name, agentId)}`);
+		if (agentId) this.clearPausedIfEmpty(agentId);
+		else for (const a of Object.values(this.cfg.agents)) this.clearPausedIfEmpty(a.id);
 		this.wire();
 		return true;
 	}

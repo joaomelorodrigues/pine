@@ -16,7 +16,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `POST /notices/<id>` | `{ answer: "later" \| "seen" }`: dismiss or acknowledge a notice; returns updated `{ notices }` |
 | `GET /chrome` | Browser extension state (`browsers`, `connected`, `store`, etc.) |
 | `POST /chrome` | `{ connect: true \| false }`: register or unregister native messaging host for Chrome/Brave/Edge |
-| `GET /agents` | Agent list: `id`, `main`, `description`, `color?`, `initials?`, `scroll`, `notify`, `workspace`, `model`, `ownModel?`, `onboarded?` (on main), `thinking`, `mode`, `delegates`, `subscriptions?`, `subscriptionsPaused?`, `modelProblem?` |
+| `GET /agents` | Agent list: `id`, `main`, `description`, `color?`, `initials?`, `scroll`, `notify`, `workspace`, `model`, `ownModel?`, `onboarded?` (on main), `thinking`, `mode`, `delegates`, `subscriptions?`, `schedules?`, `subscriptionsPaused?`, `modelProblem?` |
 | `GET /approvals` | Pending approvals (including `details`, `critical`, `tainted`, `holds`, `remember`, `persist`, `inputs`) |
 | `GET /permissions` | Ordered saved permission rules: `{ global, agents }` ([security.md](security.md)) |
 | `GET /work` | Active and queued work summary across agents |
@@ -221,7 +221,7 @@ Controls the bundled browser of an owner conversation ([mcp.md](mcp.md)).
 |---|---|
 | `GET /sources`, `GET /agents/<id>/sources?session=` | All sources with state, or sources available to `<id>` with subscription scope (`agent`, `global`, `local`) |
 | `POST /agents/<id>/subscribe`, `POST /agents/<id>/unsubscribe` | `{ source, session?, note?, when?, throttle?, debounce?, separate? }` / `{ source, session? }` |
-| `POST /agents/<id>/subscriptions` | `{ paused: boolean }`: pause or resume all event subscriptions of `<id>` without removing them or asking again (`{ subscriptions, subscriptionsPaused }`) |
+| `POST /agents/<id>/subscriptions` | `{ paused: boolean }`: pause or resume all event subscriptions and schedules of `<id>` without removing them or asking again (`{ subscriptions, schedules?, subscriptionsPaused }`) |
 | `POST /subscribe`, `POST /unsubscribe` | `{ source, … }` / `{ source }`: subscribe or unsubscribe all agents |
 | `GET /media/path?target=` | Resolve a media target URL to its local file path `{ path }` (`404` if not found) |
 | `GET /media/tool/<id>` | Image returned by a tool (`images` ids in tool events/transcripts) |

@@ -181,10 +181,11 @@ function LensToolbar() {
 							</AgentPicker>
 						</ButtonGroup>
 					)}
-					{sole?.subscriptions && !renaming ? (
+					{(sole?.subscriptions || sole?.schedules) && !renaming ? (
 						<SubscriptionPill
 							agent={sole.id}
-							count={sole.subscriptions}
+							count={sole.subscriptions ?? 0}
+							schedules={sole.schedules ?? 0}
 							paused={Boolean(sole.subscriptionsPaused)}
 							disabled={s.pausingSubscriptions.has(sole.id)}
 							onToggle={() => void s.setSubscriptionsPaused(sole.id, !sole.subscriptionsPaused)}

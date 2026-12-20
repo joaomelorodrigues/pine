@@ -7,7 +7,7 @@ An enabled source runs while any of these holds:
 - a route names `source/<key>/...` in `on` ([events.md](events.md)), or
 - `start` is `"always"`.
 
-You can pause and resume an agent's event subscriptions (`subscriptionsPaused` in `agent.json`, toggled from the pill beside the agent's name in the Pine app or via `POST /agents/<id>/subscriptions`) without removing its sources or confirming again. While paused, the agent receives no subscription events and sources with no other active listener stop until resumed.
+You can pause and resume an agent's event subscriptions and schedules (`subscriptionsPaused` in `agent.json`, toggled from the pill beside the agent's name in the Pine app or via `POST /agents/<id>/subscriptions`) without removing them or confirming again. While paused, the agent receives no subscription or scheduled runs, its own schedules stop firing, and sources with no other active listener stop until resumed.
 
 `send` and `read_source` also start a stopped enabled source on demand. Use schedules for timed tasks.
 

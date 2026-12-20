@@ -4131,7 +4131,7 @@ export function Schedules({ agent }: { agent?: string }) {
 							title={<>
 									{x.name}
 									<OnlyIn session={x.session} />
-									{x.next ? <Badge variant="secondary">next {new Date(x.next).toLocaleString("sv-SE").slice(0, 16)}</Badge> : null}
+									{x.paused ? <Badge variant="outline">paused</Badge> : x.next ? <Badge variant="secondary">next {new Date(x.next).toLocaleString("sv-SE").slice(0, 16)}</Badge> : null}
 								</>}
 							description={[
 								<><span className="font-medium text-foreground">When</span> {x.when}</>,

@@ -4,7 +4,7 @@ import { StringDecoder } from "node:string_decoder";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { cleanupOf, EXT, loadConfig, mainAgentId, type PineConfig, rawSubscriptions, type RouteConfig, type SourceConfig, sourceFor, SOURCE_TYPES, type SubscriptionConfig, subscriptionFrom } from "./config.ts";
+import { cleanupOf, EXT, loadConfig, mainAgentId, type PineConfig, rawSubscriptions, type RouteConfig, scheduleCountFor, type SourceConfig, sourceFor, SOURCE_TYPES, type SubscriptionConfig, subscriptionCountFor, subscriptionFrom } from "./config.ts";
 import crypto from "node:crypto";
 import os from "node:os";
 import { Value } from "typebox/value";
@@ -246,6 +246,8 @@ export class SourceHost {
 	private off?: () => void;
 	private offOut?: () => void;
 	private approvals?: Approvals;
+	/** Called after an agent's pause state changes, so the scheduler can pause or resume its schedules too. */
+	onSubscriptionsPaused?: (agentId: string, paused: boolean) => void;
 	/** Where the owner's reply to a relayed question goes: the conversation that asked. */
 	private questions?: Pick<AgentManager, "answerQuestion">;
 	private globalRoutes = new Map<string, { sub: SubscriptionConfig; source: SourceConfig; trust: Trust }>();
@@ -342,22 +344,13 @@ export class SourceHost {
 	subscriptionSummary(agentId: string): { count: number; paused: boolean } {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) return { count: 0, paused: false };
-		const keys = new Set<string>();
-		for (const sub of agent.subscribe) {
-			const found = sourceFor(this.cfg, agentId, sub.source);
-			if (found?.source.enabled) keys.add(`${found.key}:${sub.session}`);
-		}
-		for (const sub of this.cfg.subscribe) {
-			const found = sourceFor(this.cfg, agentId, sub.source);
-			if (found?.scope === "global" && found.source.enabled) keys.add(`${found.key}:${sub.session}`);
-		}
-		return { count: keys.size, paused: agent.subscriptionsPaused };
+		return { count: subscriptionCountFor(this.cfg, agentId), paused: agent.subscriptionsPaused };
 	}
 
-	/** Clear `subscriptionsPaused` once an agent has no remaining subscriptions, so a future subscription starts live. */
+	/** Clear `subscriptionsPaused` once an agent has no remaining subscriptions or schedules, so future ones start live. */
 	private clearPausedIfEmpty(agentId: string): void {
 		const agent = this.cfg.agents[agentId];
-		if (!agent?.subscriptionsPaused || this.subscriptionSummary(agentId).count > 0) return;
+		if (!agent?.subscriptionsPaused || subscriptionCountFor(this.cfg, agentId) > 0 || scheduleCountFor(this.cfg, agentId) > 0) return;
 		agent.subscriptionsPaused = false;
 		editJson(path.join(agent.dir, "agent.json"), (json) => {
 			delete json.subscriptionsPaused;
@@ -365,9 +358,9 @@ export class SourceHost {
 	}
 
 	/**
-	 * Pause or resume an agent's event subscriptions without removing them or asking again.
-	 * While paused, its subscription routes are taken off the router and sources with no other
-	 * active listener stop; on resume, the routes are wired again and its sources start back up.
+	 * Pause or resume an agent's event subscriptions and schedules without removing them or asking again.
+	 * While paused, its subscription and schedule routes are taken off the router, sources with no other
+	 * active listener stop, and its own schedules do not fire; on resume, everything starts back up.
 	 */
 	async setSubscriptionsPaused(agentId: string, paused: boolean): Promise<{ count: number; paused: boolean }> {
 		const agent = this.cfg.agents[agentId];
@@ -398,8 +391,9 @@ export class SourceHost {
 				if (entry && this.shouldRun(key, entry.source)) await this.ensure(key);
 			}
 		}
+		this.onSubscriptionsPaused?.(agentId, paused);
 		automationsChanged(this.bus);
-		this.log.info(`${agentId} event subscriptions ${paused ? "paused" : "resumed"}`);
+		this.log.info(`${agentId} subscriptions and schedules ${paused ? "paused" : "resumed"}`);
 		return this.subscriptionSummary(agentId);
 	}
 

@@ -132,11 +132,12 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 		if (picked?.startsWith("conv:")) return conversationPicked(a.id, only, picked.slice("conv:".length));
 		await agentPicked(a, picked, undefined, undefined, draftZone);
 	};
-	const hasSubs = Boolean(a.subscriptions);
+	const hasSubs = Boolean(a.subscriptions || a.schedules);
 	const pill = hasSubs ? (
 		<SubscriptionPill
 			agent={a.id}
-			count={a.subscriptions!}
+			count={a.subscriptions ?? 0}
+			schedules={a.schedules ?? 0}
 			paused={Boolean(a.subscriptionsPaused)}
 			disabled={s.pausingSubscriptions.has(a.id)}
 			onToggle={() => void s.setSubscriptionsPaused(a.id, !a.subscriptionsPaused)}

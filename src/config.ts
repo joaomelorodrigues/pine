@@ -1490,6 +1490,29 @@ export function sourceFor(cfg: PineConfig, agentId: string, name: string): { sou
 	return undefined;
 }
 
+/** How many enabled event subscriptions apply to an agent (its own plus inherited global ones). */
+export function subscriptionCountFor(cfg: PineConfig, agentId: string): number {
+	const agent = Object.hasOwn(cfg.agents, agentId) ? cfg.agents[agentId] : undefined;
+	if (!agent) return 0;
+	const keys = new Set<string>();
+	for (const sub of agent.subscribe) {
+		const found = sourceFor(cfg, agentId, sub.source);
+		if (found?.source.enabled) keys.add(`${found.key}:${sub.session}`);
+	}
+	for (const sub of cfg.subscribe) {
+		const found = sourceFor(cfg, agentId, sub.source);
+		if (found?.scope === "global" && found.source.enabled) keys.add(`${found.key}:${sub.session}`);
+	}
+	return keys.size;
+}
+
+/** How many schedules apply to an agent (its own plus global task schedules). */
+export function scheduleCountFor(cfg: PineConfig, agentId: string): number {
+	const agent = Object.hasOwn(cfg.agents, agentId) ? cfg.agents[agentId] : undefined;
+	if (!agent) return 0;
+	return agent.schedules.length + cfg.schedules.filter((s) => Boolean(s.task)).length;
+}
+
 export const mcpTaints = (server: McpServerConfig) => server.taints ?? (server.pine && Object.hasOwn(BUNDLED, server.pine) ? (BUNDLED[server.pine]?.taints ?? false) : false);
 
 /** Whom an agent may hand work to, in words: "*" said as what it means. */

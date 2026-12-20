@@ -250,6 +250,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	startup.defer(() => sources.stop());
 	await sources.start();
 	const timers = new Scheduler(cfg, bus, kv, log.child("timers"), router);
+	sources.onSubscriptionsPaused = (agentId, paused) => timers.setPaused(agentId, paused);
 	agents.schedules = timers;
 	startup.defer(() => timers.stop());
 	timers.start();

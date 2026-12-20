@@ -12,7 +12,7 @@ A schedule runs repeatedly, once, or on each pine startup. It uses the same thre
 | Agent (main conversation or "as an agent") | `agent.json` | Agent's `main` conversation | Stays until removed |
 | All agents (main agent only) | `pine.json` | Every agent's `main` conversation (when `task` is set) | Stays until removed |
 
-Scheduled tasks count as the owner's own instructions: the agent runs with its normal tools and no outside-content taint.
+Scheduled tasks count as the owner's own instructions: the agent runs with its normal tools and no outside-content taint. Pausing an agent (`subscriptionsPaused` in `agent.json`, the sidebar pause pill, or `POST /agents/<id>/subscriptions`) pauses its schedules too. Its own timers and startup runs don't fire, global task schedules skip it, and cron catch-up skips the paused window.
 
 ### Tools, API, CLI, and config keys
 
