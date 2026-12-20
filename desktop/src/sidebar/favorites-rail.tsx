@@ -34,6 +34,7 @@ import { store, useModel } from "../model.ts";
 import { SECTION_COLORS } from "../section-colors.ts";
 import { isHex } from "../theme.ts";
 import { tilde } from "../text.ts";
+import { usePointerReorderStack } from "./drag.ts";
 
 /** Fixed width of the favorites icon rail in CSS pixels (matches `w-[52px]`). */
 export const FAVORITES_RAIL_WIDTH = 52;
@@ -97,9 +98,11 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 	const s = useModel(store);
 	const items = s.resolvedFavorites();
 	const activeId = s.activeFavoriteId();
-	const [dragId, setDragId] = useState<string>();
-	const [dropId, setDropId] = useState<string>();
 	const [editing, setEditing] = useState<SidebarFavorite>();
+	const reorderItem = usePointerReorderStack(
+		items.map((f) => f.id),
+		(fromId, toId, edge) => s.reorderFavorites(fromId, toId, edge),
+	);
 
 	const onTileContextMenu = async (e: React.MouseEvent, fav: SidebarFavorite, index: number) => {
 		e.preventDefault();
@@ -183,55 +186,37 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 								: undefined;
 						const ViewIcon = fav.kind === "view" ? VIEW_ICONS[fav.icon ?? "bookmark"] ?? BookmarkIcon : undefined;
 
+						const reorder = reorderItem(fav.id);
+
 						return (
 							<div
 								key={fav.id}
+								ref={reorder.ref}
 								data-slot="favorite-tile"
 								data-favorite-id={fav.id}
 								data-favorite-kind={fav.kind}
 								data-active={active || undefined}
+								data-dragging={reorder.isDragging || undefined}
+								style={reorder.wellStyle}
 								className={cn(
 									"relative flex w-full items-center justify-center",
-									dropId === fav.id && dragId && dragId !== fav.id && "before:absolute before:-top-1 before:right-2.5 before:left-2.5 before:h-0.5 before:rounded-full before:bg-selection-mark before:content-['']",
+									reorder.stackDragging && !reorder.isDragging && "transition-transform duration-150 ease-out",
+									reorder.isDragging && "z-20",
 								)}
-								draggable
-								onDragStart={(e) => {
-									setDragId(fav.id);
-									e.dataTransfer.effectAllowed = "move";
-									e.dataTransfer.setData("text/plain", fav.id);
-								}}
-								onDragOver={(e) => {
-									if (!dragId || dragId === fav.id) return;
-									e.preventDefault();
-									e.dataTransfer.dropEffect = "move";
-									if (dropId !== fav.id) setDropId(fav.id);
-								}}
-								onDragLeave={() => {
-									if (dropId === fav.id) setDropId(undefined);
-								}}
-								onDrop={(e) => {
-									e.preventDefault();
-									if (dragId && dragId !== fav.id) s.reorderFavorites(dragId, fav.id);
-									setDragId(undefined);
-									setDropId(undefined);
-								}}
-								onDragEnd={() => {
-									setDragId(undefined);
-									setDropId(undefined);
-								}}
 							>
-								{active ? <span className="pointer-events-none absolute left-0 h-5 w-[3px] rounded-r-full bg-selection-mark" /> : null}
-								<HoverTooltip>
+								{active && !reorder.isDragging ? <span className="pointer-events-none absolute left-0 h-5 w-[3px] rounded-r-full bg-selection-mark" /> : null}
+								<HoverTooltip disabled={reorder.stackDragging}>
 									<TooltipTrigger
 										render={
 											<button
 												type="button"
 												aria-label={tip.title}
 												aria-pressed={active}
+												{...reorder.headerProps}
 												className={cn(
-													"relative flex size-8 items-center justify-center rounded-lg transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
+													"relative flex size-8 items-center justify-center rounded-lg transition-[background-color,color,transform,box-shadow] outline-none focus-visible:ring-1 focus-visible:ring-ring",
 													active ? "bg-active-fill text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
-													dragId === fav.id && "opacity-50",
+													reorder.isDragging && "scale-105 cursor-grabbing shadow-md ring-1 ring-ring/40",
 												)}
 												onClick={() => {
 													s.activateFavorite(fav);
@@ -268,7 +253,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 						);
 					})}
 
-					{items.length > 0 ? <Separator className="my-0.5 w-5" /> : null}
+					{items.length > 0 ? <Separator className="my-0.5 w-5!" /> : null}
 					<AddFavoritePopover pinned={items} />
 				</div>
 			</ScrollArea>

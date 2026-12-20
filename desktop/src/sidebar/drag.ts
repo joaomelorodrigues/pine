@@ -131,18 +131,21 @@ export interface ZoneReorderItem {
 }
 
 /**
- * Pointer-based physical drag-to-reorder for the zones stack (`Pinned`, custom zones, `Archive`), matching
- * `ViewMenu`'s `OrderedCheckItems`: the dragged zone tracks the pointer via `translate3d` while siblings slide
- * smoothly out of the way, with Escape to cancel and `Alt+↑/↓` keyboard reordering.
+ * Pointer-based physical drag-to-reorder for a vertical stack (zones, favorites rail), matching
+ * `ViewMenu`'s `OrderedCheckItems`: the dragged item tracks the pointer via `translate3d` while siblings
+ * slide smoothly out of the way, with Escape to cancel and `Alt+↑/↓` keyboard reordering.
  */
-export function useZoneReorderStack(ids: readonly string[]): (id: string, opts?: { disabled?: boolean }) => ZoneReorderItem {
+export function usePointerReorderStack(
+	ids: readonly string[],
+	onCommit: (fromId: string, toId: string, edge: "before" | "after") => void,
+): (id: string, opts?: { disabled?: boolean }) => ZoneReorderItem {
 	const [holding, setHolding] = useState<string | undefined>();
 	const [drag, setDrag] = useState<ZonePointerDrag | undefined>();
 	const itemRefs = useRef(new Map<string, HTMLElement>());
 	const suppressClick = useRef(false);
 	const stopDrag = useRef<(() => void) | undefined>(undefined);
-	const latest = useRef({ ids });
-	latest.current = { ids };
+	const latest = useRef({ ids, onCommit });
+	latest.current = { ids, onCommit };
 
 	useEffect(() => () => stopDrag.current?.(), []);
 
@@ -294,7 +297,7 @@ export function useZoneReorderStack(ids: readonly string[]): (id: string, opts?:
 			if (!wasActive || !snap) return;
 			silenceNextClick();
 			if (target !== snap.fromIndex) {
-				commitZoneReorder(id, snap.order[target], target < snap.fromIndex ? "before" : "after");
+				latest.current.onCommit(id, snap.order[target], target < snap.fromIndex ? "before" : "after");
 			}
 		};
 
@@ -354,12 +357,17 @@ export function useZoneReorderStack(ids: readonly string[]): (id: string, opts?:
 							if (targetIndex < 0 || targetIndex >= ids.length) return;
 							e.preventDefault();
 							e.stopPropagation();
-							commitZoneReorder(id, ids[targetIndex], e.key === "ArrowUp" ? "before" : "after");
+							latest.current.onCommit(id, ids[targetIndex], e.key === "ArrowUp" ? "before" : "after");
 						}
 					: undefined,
 			},
 		};
 	};
+}
+
+/** Pointer-based physical drag-to-reorder for the zones stack (`Pinned`, custom zones, `Archive`). */
+export function useZoneReorderStack(ids: readonly string[]): (id: string, opts?: { disabled?: boolean }) => ZoneReorderItem {
+	return usePointerReorderStack(ids, commitZoneReorder);
 }
 
 /**

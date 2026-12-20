@@ -11328,25 +11328,14 @@ export class Store extends Model {
 		return (letters.slice(0, 2) || name.slice(0, 2) || "FD").toUpperCase();
 	}
 
-	/** Favorites displayed in the icon rail: owner's persisted list, or smart workspace defaults before first customization. */
+	/** Favorites displayed in the icon rail: owner's persisted list (empty on first run until items are pinned). */
 	resolvedFavorites(): SidebarFavorite[] {
-		if (this.favorites !== undefined) return this.favorites;
-		const out: SidebarFavorite[] = [];
-		const orderedAgents = [...this.agents].sort((a, b) => Number(Boolean(b.main)) - Number(Boolean(a.main)));
-		for (const a of orderedAgents.slice(0, 3)) {
-			out.push({ id: `agent:${a.id}`, kind: "agent", agent: a.id });
-		}
-		for (const dir of this.knownFolders().slice(0, 2)) {
-			out.push({ id: `folder:${dir}`, kind: "folder", folder: dir });
-		}
-		out.push({ id: "view:unread", kind: "view", label: "Unread", icon: "inbox", lens: "all", filters: ["unread"] });
-		out.push({ id: "view:work", kind: "view", label: "Work", icon: "layers", lens: "work" });
-		return out;
+		return this.favorites ?? [];
 	}
 
-	/** Materializes defaults on first edit so removing/reordering a starter item persists the full list cleanly. */
+	/** Ensures `this.favorites` is an array before mutating. */
 	private ensureCustomFavorites(): SidebarFavorite[] {
-		if (this.favorites === undefined) this.favorites = this.resolvedFavorites().map((f) => ({ ...f }));
+		if (this.favorites === undefined) this.favorites = [];
 		return this.favorites;
 	}
 
@@ -11394,15 +11383,18 @@ export class Store extends Model {
 		this.saveFavorites();
 	}
 
-	/** Moves a favorite shortcut to a new position in the rail (`before` target id, or by relative delta). */
-	reorderFavorites(fromId: string, toId: string): void {
+	/** Moves a favorite shortcut to a new position in the rail relative to `toId` (`"before"` or `"after"`). */
+	reorderFavorites(fromId: string, toId: string, edge?: "before" | "after"): void {
 		if (fromId === toId) return;
 		const list = [...this.ensureCustomFavorites()];
 		const from = list.findIndex((f) => f.id === fromId);
-		const to = list.findIndex((f) => f.id === toId);
-		if (from < 0 || to < 0) return;
+		const target = list.findIndex((f) => f.id === toId);
+		if (from < 0 || target < 0) return;
+		let dest = edge === "after" ? target + 1 : target;
+		if (from < dest) dest -= 1;
+		if (dest === from) return;
 		const [moved] = list.splice(from, 1);
-		list.splice(to, 0, moved);
+		list.splice(dest, 0, moved);
 		this.favorites = list;
 		this.saveFavorites();
 	}
