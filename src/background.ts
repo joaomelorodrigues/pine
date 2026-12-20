@@ -22,12 +22,15 @@ export function startedText(job: Background): string {
 
 /** Added to what the shell tool says when a command ran into the time limit and was stopped. */
 export const TIMEOUT_HINT = "The command was stopped. If it needs longer, run it again with background: true. pine then tells you when it has ended.";
+/** Added to what the shell tool says when a command timed out in a run that cannot use background: true. */
+export const TIMEOUT_HINT_FOREGROUND = "The foreground command was stopped; background jobs it started are still running. If it needs longer, pass a larger timeout (seconds) or run it detached (nohup CMD > /tmp/name.log 2>&1 &).";
 
 /** Why a run may not start a command in the background, or undefined when it may. `session` is the conversation's, not a sub-agent's own. */
-export function backgroundRefused(owner: boolean, session: string): string | undefined {
+export function backgroundRefused(owner: boolean, session: string, unattended = false): string | undefined {
 	if (!owner) return "This run was started by an event from outside, and such a run cannot put commands into the background. Run the command without background.";
 	// A run of its own (a task another agent handed over, a sub-agent of one) has no conversation that could be told.
 	if (session.startsWith("_t")) return "This is a single run, not a conversation: nobody could be told when the command ends. Run the command without background, and wait for it.";
+	if (unattended) return "This run is unattended, so nobody can be woken later when a background command ends. Run the command without background, or start a detached daemon with nohup CMD > /tmp/name.log 2>&1 &.";
 	return undefined;
 }
 

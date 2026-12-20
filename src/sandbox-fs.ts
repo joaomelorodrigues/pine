@@ -2,7 +2,29 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { createEditToolDefinition, createReadToolDefinition, createWriteToolDefinition, defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { easeCodingArgs } from "./catalogue.ts";
 import { bin, tilde } from "./security.ts";
+
+function withCodingAliases(tool: any): any {
+	const prev = tool.prepareArguments;
+	return {
+		...tool,
+		prepareArguments: (args: unknown) => {
+			const eased = easeCodingArgs(tool.name, args);
+			return prev ? prev(eased) : eased;
+		},
+	};
+}
+
+/** Unsandboxed read, write, and edit tools with coding-argument aliasing. */
+export function plainFileTools(cwd: string, enabled: string[]): any[] {
+	const tools: Record<string, () => any> = {
+		read: () => withCodingAliases(createReadToolDefinition(cwd)),
+		write: () => withCodingAliases(createWriteToolDefinition(cwd)),
+		edit: () => withCodingAliases(createEditToolDefinition(cwd)),
+	};
+	return enabled.filter((name) => tools[name]).map((name) => tools[name]());
+}
 
 /**
  * File tools whose every read and write happens inside the agent's sandbox.
@@ -216,5 +238,5 @@ export function sandboxedFileTools(fs: SandboxFs, enabled: string[]): any[] {
 				},
 			}),
 	};
-	return enabled.filter((name) => tools[name]).map((name) => tools[name]());
+	return enabled.filter((name) => tools[name]).map((name) => withCodingAliases(tools[name]()));
 }
