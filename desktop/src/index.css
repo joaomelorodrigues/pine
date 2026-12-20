@@ -1701,45 +1701,109 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 		opacity 220ms cubic-bezier(0.22, 1, 0.36, 1) 40ms,
 		transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-/* Notification Center agent stacks: mirrors ComposerDockShell's Sonner-style stacked peek downward
-   (same scale/opacity steps and cubic-bezier(0.22, 1, 0.36, 1) spring curve, 100% GPU transform/opacity). */
-[data-slot="notification-stack-peek"] {
+/* Notification Center stacks: mirrors components/ui/toast.tsx (Base UI / Sonner) physics downward.
+   Every card of an agent stack stays mounted so expand/collapse fans real cards out and folds them
+   back smoothly in 500ms cubic-bezier(0.22, 1, 0.36, 1) while pushing sibling stacks down in sync. */
+[data-slot="notification-stack"] {
+	--peek: 9px;
+}
+[data-slot="notification-stack"]:not([data-expanded]):hover,
+[data-slot="notification-stack"]:not([data-expanded]):focus-within {
+	--peek: 11px;
+}
+[data-slot="notification-stack-header"] {
+	display: grid;
+	grid-template-rows: 0fr;
+	opacity: 0;
+	margin-bottom: 0;
+	pointer-events: none;
+}
+[data-slot="notification-stack"][data-stack-ready] [data-slot="notification-stack-header"] {
+	transition:
+		grid-template-rows 420ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
+		margin-bottom 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="notification-stack"][data-expanded] [data-slot="notification-stack-header"] {
+	grid-template-rows: 1fr;
+	opacity: 1;
+	margin-bottom: 0.5rem;
+	pointer-events: auto;
+}
+[data-slot="notification-stack-stage"] {
+	position: relative;
+}
+[data-slot="notification-stack"][data-stack-ready] [data-slot="notification-stack-stage"] {
+	transition: height 500ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="notification-stack-item"] {
+	--scale: calc(max(0, 1 - (var(--toast-index, 0) * 0.05)));
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	z-index: calc(100 - var(--toast-index, 0));
 	transform-origin: bottom center;
+	height: var(--toast-frontmost-height, auto);
+	transform: translate3d(0, calc(var(--toast-index, 0) * var(--peek)), 0) scale(var(--scale));
+	will-change: transform, opacity, height;
+}
+[data-slot="notification-stack"][data-stack-ready] [data-slot="notification-stack-item"] {
+	transition:
+		transform 500ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 500ms cubic-bezier(0.22, 1, 0.36, 1),
+		height 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="notification-stack"]:not([data-expanded]) [data-slot="notification-stack-item"][data-stack-pos="1"] {
+	opacity: 0.84;
+}
+[data-slot="notification-stack"]:not([data-expanded]) [data-slot="notification-stack-item"][data-stack-pos="2"] {
+	opacity: 0.56;
+}
+[data-slot="notification-stack"]:not([data-expanded]) [data-slot="notification-stack-item"][data-limited] {
+	opacity: 0;
+	pointer-events: none;
+}
+[data-slot="notification-stack"]:not([data-expanded]) [data-slot="notification-stack-item"][data-behind] {
+	overflow: hidden;
+	border-radius: 20px;
+	pointer-events: none;
+}
+[data-slot="notification-stack"][data-expanded] [data-slot="notification-stack-item"] {
+	height: var(--toast-height, auto);
+	transform: translate3d(0, var(--toast-offset-y, 0px), 0) scale(1);
+	opacity: 1;
+	pointer-events: auto;
+}
+[data-slot="notification-card-body"] {
+	transition: opacity 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="notification-stack"]:not([data-expanded]) [data-slot="notification-stack-item"][data-behind] [data-slot="notification-card-body"] {
+	opacity: 0;
+}
+/* Pointer/touch swipe-right to dismiss (mirrors Base UI Toast swipe-right physics). */
+[data-slot="notification-swipe"] {
+	transform: translate3d(var(--swipe-x, 0px), 0, 0);
 	will-change: transform, opacity;
 	transition:
 		transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
 		opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-[data-slot="notification-stack-peek"][data-peek-index="1"] {
-	transform: translate3d(0, 6px, 0) scale(0.96);
-	opacity: 0.78;
+[data-slot="notification-swipe"][data-swipeable] {
+	touch-action: pan-y;
 }
-[data-slot="notification-stack-peek"][data-peek-index="2"] {
-	transform: translate3d(0, 11px, 0) scale(0.92);
-	opacity: 0.42;
+[data-slot="notification-swipe"][data-swiping] {
+	transition: none;
+	user-select: none;
+	cursor: grabbing;
 }
-.group\/notif:hover [data-slot="notification-stack-peek"][data-peek-index="1"],
-.group\/notif:focus-within [data-slot="notification-stack-peek"][data-peek-index="1"] {
-	transform: translate3d(0, 8px, 0) scale(0.965);
-	opacity: 0.86;
-}
-.group\/notif:hover [data-slot="notification-stack-peek"][data-peek-index="2"],
-.group\/notif:focus-within [data-slot="notification-stack-peek"][data-peek-index="2"] {
-	transform: translate3d(0, 14px, 0) scale(0.925);
-	opacity: 0.52;
-}
-@keyframes notification-stack-fan-in {
-	from {
-		opacity: 0;
-		transform: translate3d(0, -10px, 0) scale(0.96);
-	}
-	to {
-		opacity: 1;
-		transform: translate3d(0, 0, 0) scale(1);
-	}
-}
-[data-slot="notification-group-expanded"] > [data-attention-item] {
-	animation: notification-stack-fan-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+[data-slot="notification-swipe"][data-swiping-out] {
+	transform: translate3d(calc(var(--swipe-x, 0px) + 120%), 0, 0);
+	opacity: 0;
+	pointer-events: none;
+	transition:
+		transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 200ms ease;
 }
 @media (prefers-reduced-motion: reduce) {
 	[data-last-user-anchor],
@@ -1754,11 +1818,13 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-body"],
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-dense"],
 	[data-slot="composer-dock-morph"][data-morph-ready][data-morph-dense] [data-slot="composer-dock-dense"],
-	[data-slot="notification-stack-peek"] {
+	[data-slot="notification-stack"][data-stack-ready] [data-slot="notification-stack-header"],
+	[data-slot="notification-stack"][data-stack-ready] [data-slot="notification-stack-stage"],
+	[data-slot="notification-stack"][data-stack-ready] [data-slot="notification-stack-item"],
+	[data-slot="notification-card-body"],
+	[data-slot="notification-swipe"],
+	[data-slot="notification-swipe"][data-swiping-out] {
 		transition: none;
-	}
-	[data-slot="notification-group-expanded"] > [data-attention-item] {
-		animation: none;
 	}
 	[data-slot="pulse"], [data-slot="avatar-badge"][data-standing="working"],
 	[data-slot="spinner"], [data-slot="toast-icon"] .animate-spin,

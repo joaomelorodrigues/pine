@@ -7,7 +7,7 @@ import {
 	ShieldAlertIcon,
 	XIcon,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { type CSSProperties, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -19,6 +19,7 @@ import { Questionnaire, QuestionnaireChoice, QuestionnaireChoiceDescription, Que
 import { Separator } from "@/components/ui/separator";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { FROSTED_POPOVER_SURFACE } from "@/components/conversation-preview";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { useIsMobile } from "@/hooks/use-mobile";
 import type { Approval, KeptQuestion } from "./api.ts";
@@ -469,13 +470,155 @@ export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 	);
 }
 
+// ---- Swipe-right to dismiss (mirrors Base UI Toast / Sonner pointer physics) -----------------
+
+const SWIPE_START_PX = 6;
+const SWIPE_DISMISS_PX = 84;
+const SWIPE_VELOCITY_PX_MS = 0.45;
+const SWIPE_OUT_MS = 220;
+
+function useSwipeRightDismiss(onDismiss?: () => void) {
+	const elRef = useRef<HTMLDivElement>(null);
+	const [swiping, setSwiping] = useState(false);
+	const [swipingOut, setSwipingOut] = useState(false);
+	const suppressClickRef = useRef(false);
+	const outTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const dragRef = useRef<{
+		pointerId: number;
+		startX: number;
+		startY: number;
+		startTime: number;
+		lastX: number;
+		engaged: boolean;
+		aborted: boolean;
+	} | null>(null);
+
+	useEffect(() => () => {
+		if (outTimerRef.current) clearTimeout(outTimerRef.current);
+	}, []);
+
+	const resetStyle = useCallback(() => {
+		const el = elRef.current;
+		if (!el) return;
+		el.style.removeProperty("--swipe-x");
+		el.style.removeProperty("opacity");
+	}, []);
+
+	const onPointerDown = useCallback(
+		(e: ReactPointerEvent<HTMLDivElement>) => {
+			if (!onDismiss || swipingOut) return;
+			if (e.pointerType === "mouse" && e.button !== 0) return;
+			const target = e.target instanceof Element ? e.target : null;
+			// Allow starting a swipe from anywhere on the card body, including its backdrop click button,
+			// but never hijack nested controls (Allow/Deny buttons, inputs, links, dismiss ×).
+			if (target?.closest('button:not([data-slot="card-open-hit"]), input, textarea, select, a, [contenteditable="true"]')) {
+				return;
+			}
+			dragRef.current = {
+				pointerId: e.pointerId,
+				startX: e.clientX,
+				startY: e.clientY,
+				startTime: e.timeStamp || performance.now(),
+				lastX: e.clientX,
+				engaged: false,
+				aborted: false,
+			};
+		},
+		[onDismiss, swipingOut],
+	);
+
+	const onPointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+		const d = dragRef.current;
+		if (!d || d.pointerId !== e.pointerId || d.aborted) return;
+		const dx = e.clientX - d.startX;
+		const dy = e.clientY - d.startY;
+		if (!d.engaged) {
+			if (Math.abs(dx) < SWIPE_START_PX && Math.abs(dy) < SWIPE_START_PX) return;
+			if (Math.abs(dy) >= Math.abs(dx)) {
+				d.aborted = true;
+				return;
+			}
+			d.engaged = true;
+			setSwiping(true);
+			try {
+				e.currentTarget.setPointerCapture(e.pointerId);
+			} catch {}
+		}
+		d.lastX = e.clientX;
+		const el = elRef.current;
+		if (!el) return;
+		// 1:1 follow to the right; gentle damped resistance to the left (matching Base UI Toast).
+		const offset = dx >= 0 ? dx : dx * 0.14;
+		el.style.setProperty("--swipe-x", `${offset.toFixed(1)}px`);
+		el.style.opacity = dx > 0 ? String(Math.max(0.22, 1 - dx / 260)) : "1";
+	}, []);
+
+	const finish = useCallback(
+		(e: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
+			const d = dragRef.current;
+			if (!d || d.pointerId !== e.pointerId) return;
+			dragRef.current = null;
+			if (!d.engaged) return;
+			setSwiping(false);
+			try {
+				if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+			} catch {}
+			// Suppress the trailing click fired right after releasing a pointer drag.
+			suppressClickRef.current = true;
+			queueMicrotask(() => {
+				suppressClickRef.current = false;
+			});
+
+			const dx = e.clientX - d.startX;
+			const elapsed = Math.max(1, (e.timeStamp || performance.now()) - d.startTime);
+			const vx = dx / elapsed;
+			const shouldDismiss = !cancelled && Boolean(onDismiss) && (dx >= SWIPE_DISMISS_PX || (vx >= SWIPE_VELOCITY_PX_MS && dx > 24));
+
+			if (shouldDismiss && onDismiss) {
+				const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+				if (reduced) {
+					resetStyle();
+					onDismiss();
+					return;
+				}
+				const el = elRef.current;
+				if (el) el.style.removeProperty("opacity");
+				setSwipingOut(true);
+				outTimerRef.current = setTimeout(() => {
+					outTimerRef.current = undefined;
+					onDismiss();
+				}, SWIPE_OUT_MS);
+				return;
+			}
+			resetStyle();
+		},
+		[onDismiss, resetStyle],
+	);
+
+	const onPointerUp = useCallback((e: ReactPointerEvent<HTMLDivElement>) => finish(e, false), [finish]);
+	const onPointerCancel = useCallback((e: ReactPointerEvent<HTMLDivElement>) => finish(e, true), [finish]);
+
+	return {
+		ref: elRef,
+		swiping,
+		swipingOut,
+		swipeable: Boolean(onDismiss),
+		suppressClickRef,
+		handlers: onDismiss
+			? { onPointerDown, onPointerMove, onPointerUp, onPointerCancel }
+			: undefined,
+	};
+}
+
 // ---- Notification Card -----------------------------------------------------------------------
 
 function NotificationCard({
 	item,
 	variant,
 	now,
-	stackDepth = 0,
+	stacked = false,
+	fillHeight = false,
+	contentRef,
 	moreLabel,
 	dismissLabel,
 	onCardClick,
@@ -486,9 +629,13 @@ function NotificationCard({
 	/** `"stacked"` shows agent as title + session subtitle; `"expanded"` shows session as title; `"standalone"` shows `agent · session`. */
 	variant: "stacked" | "expanded" | "standalone";
 	now: number;
-	stackDepth?: number;
+	stacked?: boolean;
+	/** Stretches card shell to fill its stack slot when clamped to frontmost height while collapsed. */
+	fillHeight?: boolean;
+	/** Ref attached to the natural-height inner content wrapper for stack height measurement. */
+	contentRef?: (el: HTMLDivElement | null) => void;
 	moreLabel?: string;
-	/** When set, shows the macOS top-left hover/focus `×` button and mobile swipe-left calling `onDismiss`. */
+	/** When set, shows the macOS top-left hover/focus `×` button and pointer/touch swipe-right calling `onDismiss`. */
 	dismissLabel?: string;
 	onCardClick: () => void;
 	onDismiss?: () => void;
@@ -498,7 +645,7 @@ function NotificationCard({
 	const agentInfo = s.agent(item.avatarAgent);
 	const [detailsOpen, setDetailsOpen] = useState(defaultExpanded);
 	const [busy, setBusy] = useState(false);
-	const touchStart = useRef<{ x: number; y: number } | undefined>(undefined);
+	const swipe = useSwipeRightDismiss(onDismiss);
 
 	useEffect(() => {
 		if (defaultExpanded) setDetailsOpen(true);
@@ -570,14 +717,15 @@ function NotificationCard({
 
 	const left = expiresText(req?.expires, now);
 	const canInlineExpand =
-		stackDepth === 0 &&
+		!stacked &&
 		(item.kind === "token" ||
 			item.kind === "perm" ||
 			(item.kind === "choice" && !quickSignInChoices) ||
 			(item.kind === "question" && !quickChoices));
 
 	const handleClick = () => {
-		if (stackDepth > 0) {
+		if (swipe.suppressClickRef.current) return;
+		if (stacked) {
 			onCardClick();
 			return;
 		}
@@ -588,55 +736,34 @@ function NotificationCard({
 		onCardClick();
 	};
 
-	const cardAriaLabel = stackDepth > 0
+	const cardAriaLabel = stacked
 		? `Expand ${item.agent} notifications`
 		: `Open ${title}`;
 
 	return (
 		<div
+			ref={swipe.ref}
+			data-slot="notification-swipe"
 			data-attention-item={item.key}
 			data-kind={item.kind}
-			className={cn("group/notif relative", stackDepth > 0 && (stackDepth > 1 ? "pb-3" : "pb-1.5"))}
-			onTouchStart={onDismiss ? (e) => {
-				const t = e.touches[0];
-				if (t) touchStart.current = { x: t.clientX, y: t.clientY };
-			} : undefined}
-			onTouchEnd={onDismiss ? (e) => {
-				const start = touchStart.current;
-				touchStart.current = undefined;
-				const t = e.changedTouches[0];
-				if (!start || !t) return;
-				const dx = t.clientX - start.x;
-				const dy = Math.abs(t.clientY - start.y);
-				if (dx < -56 && Math.abs(dx) > dy * 1.5) onDismiss();
-			} : undefined}
+			data-swipeable={swipe.swipeable ? "" : undefined}
+			data-swiping={swipe.swiping ? "" : undefined}
+			data-swiping-out={swipe.swipingOut ? "" : undefined}
+			className={cn("group/notif relative", fillHeight && "h-full")}
+			{...swipe.handlers}
 		>
-			<div className="relative">
-				{stackDepth > 1 ? (
-					<div
-						aria-hidden
-						data-slot="notification-stack-peek"
-						data-peek-index="2"
-						className="pointer-events-none absolute inset-x-0 bottom-0 h-10 rounded-[20px] border border-foreground/10 bg-popover/90 dark:[--popover:var(--raised)] shadow-md backdrop-blur-xl"
-					/>
-				) : null}
-				{stackDepth > 0 ? (
-					<div
-						aria-hidden
-						data-slot="notification-stack-peek"
-						data-peek-index="1"
-						className="pointer-events-none absolute inset-x-0 bottom-0 h-10 rounded-[20px] border border-foreground/10 bg-popover/90 dark:[--popover:var(--raised)] shadow-lg backdrop-blur-xl"
-					/>
-				) : null}
-				<div
-					className={cn(
-						"relative z-10 rounded-[20px] border bg-popover/88 dark:[--popover:var(--raised)] px-3.5 py-3 text-left text-popover-foreground shadow-xl backdrop-blur-2xl backdrop-saturate-140 transition-colors hover:bg-popover/96",
-						item.guarded ? "border-destructive/55" : "border-border/75",
-					)}
-				>
+			<div
+				className={cn(
+					"relative rounded-[20px] text-left text-popover-foreground transition-colors",
+					FROSTED_POPOVER_SURFACE,
+					fillHeight && "h-full",
+					item.guarded && "ring-1 ring-destructive/65",
+				)}
+			>
 				{/* Stretched accessible card action layer (sibling to inline controls — avoids nested interactive elements). */}
 				<button
 					type="button"
+					data-slot="card-open-hit"
 					aria-label={cardAriaLabel}
 					onClick={handleClick}
 					className="absolute inset-0 cursor-pointer rounded-[20px] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
@@ -649,13 +776,16 @@ function NotificationCard({
 						title={dismissLabel}
 						data-action="dismiss-notification"
 						onClick={onDismiss}
-						className="pointer-events-auto absolute -top-2 -left-2 z-20 flex size-5 items-center justify-center rounded-full border border-border bg-popover dark:[--popover:var(--raised)] text-muted-foreground opacity-0 shadow-md transition-opacity outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/notif:opacity-100 group-focus-within/notif:opacity-100 [@media(hover:none)]:opacity-100"
+						className={cn(
+							"pointer-events-auto absolute -top-2 -left-2 z-20 flex size-5 items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/notif:opacity-100 group-focus-within/notif:opacity-100 [@media(hover:none)]:opacity-100",
+							FROSTED_POPOVER_SURFACE,
+						)}
 					>
 						<XIcon className="size-3" />
 					</button>
 				) : null}
 
-				<div className="pointer-events-none relative flex items-start gap-3">
+				<div ref={contentRef} data-slot="notification-card-body" className="pointer-events-none relative flex items-start gap-3 px-3.5 py-3">
 					<div className="relative mt-0.5 shrink-0">
 						<AgentAvatar
 							agent={{
@@ -731,7 +861,7 @@ function NotificationCard({
 									<Button size="xs" variant="ghost" className="h-6 rounded-full px-2 text-[11px] text-destructive" data-action="deny" disabled={busy} onClick={() => void decide(false)}>
 										Deny
 									</Button>
-									{stackDepth === 0 ? (
+									{!stacked ? (
 										<Button
 											size="xs"
 											variant="ghost"
@@ -830,7 +960,6 @@ function NotificationCard({
 						{detailsOpen && item.kind === "question" && turn ? <QuestionTurnBody turn={turn} /> : null}
 					</div>
 				</div>
-				</div>
 			</div>
 		</div>
 	);
@@ -838,8 +967,9 @@ function NotificationCard({
 
 // ---- Floating Notification Center & Closed-Center Alert/Banner --------------------------------
 
-const PILL_CLASS =
-	"rounded-full border-border/75 bg-popover/85 dark:[--popover:var(--raised)] text-foreground shadow-lg backdrop-blur-xl hover:bg-popover";
+const PILL_CLASS = cn("rounded-full border-transparent text-foreground hover:bg-popover", FROSTED_POPOVER_SURFACE);
+const STACK_GAP_PX = 8;
+const STACK_PEEK_PX = 9;
 
 function AgentStack({
 	group,
@@ -856,8 +986,46 @@ function AgentStack({
 	onExpand: () => void;
 	onCollapse: () => void;
 }) {
-	const isSingle = group.items.length === 1;
-	if (isSingle) {
+	const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+	const [heights, setHeights] = useState<Record<string, number>>({});
+	const [ready, setReady] = useState(false);
+
+	const keysSig = group.items.map((it) => it.key).join("\0");
+
+	const measureAll = useCallback(() => {
+		setHeights((prev) => {
+			let changed = false;
+			const next: Record<string, number> = { ...prev };
+			for (const [key, el] of itemRefs.current) {
+				const h = Math.ceil(el.getBoundingClientRect().height);
+				if (h > 0 && next[key] !== h) {
+					next[key] = h;
+					changed = true;
+				}
+			}
+			return changed ? next : prev;
+		});
+	}, []);
+
+	useLayoutEffect(() => {
+		if (group.items.length <= 1) return;
+		measureAll();
+		const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measureAll) : undefined;
+		for (const el of itemRefs.current.values()) ro?.observe(el);
+		return () => ro?.disconnect();
+	}, [group.items.length, keysSig, measureAll]);
+
+	// Enable transitions only after first measured paint so initial mount never animates from 0.
+	useEffect(() => {
+		if (group.items.length <= 1) {
+			setReady(false);
+			return;
+		}
+		const raf = requestAnimationFrame(() => setReady(true));
+		return () => cancelAnimationFrame(raf);
+	}, [group.items.length]);
+
+	if (group.items.length === 1) {
 		const item = group.lead;
 		const dismissible = isDismissibleKind(item.kind);
 		return (
@@ -873,77 +1041,141 @@ function AgentStack({
 		);
 	}
 
-	if (!expanded) {
-		const moreCount = group.items.length - 1;
-		return (
-			<NotificationCard
-				item={group.lead}
-				variant="stacked"
-				now={now}
-				stackDepth={Math.min(2, moreCount)}
-				moreLabel={`${moreCount} more in ${group.agent}`}
-				onCardClick={onExpand}
-			/>
-		);
-	}
-
 	const groupSafePermIds = group.items
 		.filter((it) => it.kind === "perm" && !it.guarded && it.req)
 		.map((it) => it.req!.id);
+	const allDismissible = group.dismissibleKeys.length === group.items.length;
+	const moreCount = group.items.length - 1;
+
+	const frontKey = group.items[0]!.key;
+	const frontH = heights[frontKey] ?? 0;
+	const measured = frontH > 0;
+	const offsets: number[] = [];
+	let acc = 0;
+	for (const it of group.items) {
+		offsets.push(acc);
+		const h = heights[it.key] ?? frontH;
+		acc += h + STACK_GAP_PX;
+	}
+	const expandedH = Math.max(0, acc - STACK_GAP_PX);
+	const collapsedH = frontH + Math.min(2, moreCount) * STACK_PEEK_PX;
 
 	return (
-		<div className="flex flex-col gap-2" data-slot="notification-group-expanded" data-agent={group.avatarAgent}>
-			{/* Pure macOS right-aligned header: Show less + optional group bulk-allow / clear (×) */}
-			<div className="flex items-center justify-end gap-1.5 px-0.5 pb-0.5">
-				{groupSafePermIds.length >= 2 ? (
-					<Button
-						size="xs"
-						variant="outline"
-						data-action="allow-group-safe"
-						onClick={() => void store.decideMany(groupSafePermIds, true)}
-						className={cn(PILL_CLASS, "h-6 px-2.5 text-[11px] font-medium")}
-					>
-						Allow {groupSafePermIds.length}
-					</Button>
-				) : null}
-				<Button
-					size="xs"
-					variant="outline"
-					onClick={onCollapse}
-					className={cn(PILL_CLASS, "h-6 gap-1 px-2.5 text-[11px] font-medium")}
-				>
-					<ChevronUpIcon className="size-3" />
-					Show less
-				</Button>
-				{group.dismissibleKeys.length > 0 ? (
-					<Button
-						size="icon-xs"
-						variant="outline"
-						aria-label={`Clear ${group.agent} notifications`}
-						title={`Clear ${group.agent} notifications`}
-						onClick={() => store.clearDismissibleNotifications(group.avatarAgent)}
-						className={cn(PILL_CLASS, "size-6 text-muted-foreground hover:text-foreground")}
-					>
-						<XIcon className="size-3" />
-					</Button>
-				) : null}
+		<div
+			data-slot="notification-stack"
+			data-agent={group.avatarAgent}
+			data-expanded={expanded ? "" : undefined}
+			data-stack-ready={ready && measured ? "" : undefined}
+			className="flex flex-col"
+		>
+			{/* Smoothly collapsible macOS right-aligned header: Show less + optional bulk allow / clear (×) */}
+			<div data-slot="notification-stack-header" aria-hidden={!expanded || undefined}>
+				<div className="overflow-hidden">
+					<div className="flex items-center justify-end gap-1.5 px-0.5 py-0.5">
+						{groupSafePermIds.length >= 2 ? (
+							<Button
+								size="xs"
+								variant="outline"
+								tabIndex={expanded ? 0 : -1}
+								data-action="allow-group-safe"
+								onClick={() => void store.decideMany(groupSafePermIds, true)}
+								className={cn(PILL_CLASS, "h-6 px-2.5 text-[11px] font-medium")}
+							>
+								Allow {groupSafePermIds.length}
+							</Button>
+						) : null}
+						<Button
+							size="xs"
+							variant="outline"
+							tabIndex={expanded ? 0 : -1}
+							onClick={onCollapse}
+							className={cn(PILL_CLASS, "h-6 gap-1 px-2.5 text-[11px] font-medium")}
+						>
+							<ChevronUpIcon className="size-3" />
+							Show less
+						</Button>
+						{group.dismissibleKeys.length > 0 ? (
+							<Button
+								size="icon-xs"
+								variant="outline"
+								tabIndex={expanded ? 0 : -1}
+								aria-label={`Clear ${group.agent} notifications`}
+								title={`Clear ${group.agent} notifications`}
+								onClick={() => store.clearDismissibleNotifications(group.avatarAgent)}
+								className={cn(PILL_CLASS, "size-6 text-muted-foreground hover:text-foreground")}
+							>
+								<XIcon className="size-3" />
+							</Button>
+						) : null}
+					</div>
+				</div>
 			</div>
 
-			{group.items.map((item) => {
-				const dismissible = isDismissibleKind(item.kind);
-				return (
-					<NotificationCard
-						key={item.key}
-						item={item}
-						variant="expanded"
-						now={now}
-						defaultExpanded={item.key === focusKey}
-						dismissLabel={dismissible ? "Dismiss notification" : undefined}
-						onDismiss={dismissible ? () => store.dismissNotification(item) : undefined}
-						onCardClick={() => void store.openNotification(item)}
-					/>
-				);
-			})}
+			{/* Real cards stay mounted in one stage so expand fans them out and collapse folds them back (Sonner physics). */}
+			<div
+				data-slot="notification-stack-stage"
+				data-expanded={expanded ? "" : undefined}
+				style={measured ? { height: expanded ? expandedH : collapsedH } : undefined}
+			>
+				{group.items.map((item, idx) => {
+					const isLead = idx === 0;
+					const dismissible = isDismissibleKind(item.kind);
+					const behind = !isLead && !expanded;
+					const itemH = heights[item.key] ?? frontH;
+					const style = {
+						"--toast-index": idx,
+						"--toast-height": itemH > 0 ? `${itemH}px` : undefined,
+						"--toast-frontmost-height": frontH > 0 ? `${frontH}px` : undefined,
+						"--toast-offset-y": `${offsets[idx]}px`,
+					} as CSSProperties;
+
+					return (
+						<div
+							key={item.key}
+							data-slot="notification-stack-item"
+							data-stack-pos={idx <= 2 ? idx : undefined}
+							data-limited={idx > 2 ? "" : undefined}
+							data-behind={idx > 0 ? "" : undefined}
+							aria-hidden={behind || undefined}
+							inert={behind || undefined}
+							style={measured ? style : isLead ? { position: "relative" } : { position: "absolute", top: 0, left: 0, right: 0, opacity: 0, pointerEvents: "none" }}
+						>
+							<NotificationCard
+								item={item}
+								variant={!expanded && isLead ? "stacked" : "expanded"}
+								stacked={!expanded && isLead}
+								fillHeight={!expanded && !isLead}
+								contentRef={(el) => {
+									if (el) itemRefs.current.set(item.key, el);
+									else itemRefs.current.delete(item.key);
+								}}
+								now={now}
+									moreLabel={!expanded && isLead ? `${moreCount} more in ${group.agent}` : undefined}
+									defaultExpanded={expanded && item.key === focusKey}
+									dismissLabel={
+										expanded
+											? dismissible
+												? "Dismiss notification"
+												: undefined
+											: isLead && allDismissible
+												? `Clear ${group.agent} notifications`
+												: undefined
+									}
+									onDismiss={
+										expanded
+											? dismissible
+												? () => store.dismissNotification(item)
+												: undefined
+											: isLead && allDismissible
+												? () => store.clearDismissibleNotifications(group.avatarAgent)
+												: undefined
+									}
+									onCardClick={expanded ? () => void store.openNotification(item) : onExpand}
+								/>
+						</div>
+					);
+				})}
+			</div>
 		</div>
 	);
 }
