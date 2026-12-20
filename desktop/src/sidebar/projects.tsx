@@ -43,14 +43,14 @@ export function ProjectLine({ project, sectionKey, agent, children }: { project:
 	const isRepo = project.entries.some((e) => e.c.repo || e.c.worktree);
 	const git = s.folderGit(project.folder);
 	const gitSummary = git ? gitTitle(git, "folder") : "";
-	const showAgent = s.rowShowsAgent();
+	const zoneId = useContext(ZoneId);
+	const showAgent = !agent && s.rowShowsAgent("all", zoneId);
 	// Keep the Git rail aligned with mixed-agent rows when the two actions already fit.
 	const pad = showAgent
 		? `${PAIR_ROOM} @[190px]/row:pr-16!`
 		: `${PAIR_ROOM} @[190px]/row:group-has-data-[sidebar=menu-action]/menu-item:pr-10`;
 	const [coloring, setColoring] = useState(false);
 	const color = s.sectionColor(pinKey);
-	const zoneId = useContext(ZoneId);
 	const draftZone = zoneId && zoneId !== "archive" ? zoneId : undefined;
 	const fresh = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: false, ...(draftZone ? { zone: draftZone } : {}) });
 	const inWorktree = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: true, ...(draftZone ? { zone: draftZone } : {}) });
@@ -139,7 +139,7 @@ export function ProjectLine({ project, sectionKey, agent, children }: { project:
 				</SidebarMenuItem>
 			</SidebarMenu>
 			<CollapsibleContent data-rail={layout !== "flush" || undefined} className={cn("flex flex-col", wide ? agentRail(layout, false, false, Boolean(children)) : treeRail(layout, false, Boolean(children)))}>
-				{children ?? (project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} /> : null)}
+				{children ?? (project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} showAgent={showAgent} /> : null)}
 			</CollapsibleContent>
 		</Collapsible>
 	);

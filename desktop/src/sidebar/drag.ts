@@ -153,6 +153,8 @@ export function usePointerReorderStack(
 
 	const startPointer = (id: string, e: ReactPointerEvent<HTMLElement>) => {
 		if (!canDrag || e.button !== 0) return;
+		// Ignore React synthetic events bubbling out of portaled menus/popovers mounted inside the header.
+		if (!e.currentTarget.contains(e.target as Node)) return;
 		if ((e.target as HTMLElement | null)?.closest("input,textarea,[data-action],[data-pinned-action],[data-zone-action],[data-archive-action]")) return;
 		stopDrag.current?.();
 		const targetEl = e.currentTarget;
@@ -344,14 +346,20 @@ export function usePointerReorderStack(
 			wellStyle: drag && index >= 0 ? { transform: `translate3d(0, ${shiftY}px, 0)` } : undefined,
 			headerProps: {
 				onPointerDown: enabled ? (e) => startPointer(id, e) : undefined,
-				onDragStart: enabled ? (e) => e.preventDefault() : undefined,
+				onDragStart: enabled
+					? (e) => {
+							if (!e.currentTarget.contains(e.target as Node)) return;
+							e.preventDefault();
+						}
+					: undefined,
 				onClickCapture: (e) => {
-					if (!suppressClick.current) return;
+					if (!suppressClick.current || !e.currentTarget.contains(e.target as Node)) return;
 					e.preventDefault();
 					e.stopPropagation();
 				},
 				onKeyDown: enabled
 					? (e) => {
+							if (!e.currentTarget.contains(e.target as Node)) return;
 							if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
 							const targetIndex = e.key === "ArrowUp" ? index - 1 : index + 1;
 							if (targetIndex < 0 || targetIndex >= ids.length) return;

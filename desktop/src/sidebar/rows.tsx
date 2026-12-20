@@ -670,11 +670,13 @@ export function rowsPick() {
 	};
 }
 
-/** A cross-agent list of conversation rows with arrow-key navigation, each with its agent's avatar where the lens shows several agents in one list (`showAgent` says so for a list that is across agents whatever the grouping: Pinned). */
-export function EntryRows({ label, entries, showAgent = store.rowShowsAgent(), inPinned = false }: { label: string; entries: Entry[]; showAgent?: boolean; inPinned?: boolean }) {
+/** A cross-agent list of conversation rows with arrow-key navigation, each with its agent's avatar where the list shows several agents without an agent grouping (`showAgent` overrides when a parent already scoped the agent). */
+export function EntryRows({ label, entries, showAgent, inPinned = false }: { label: string; entries: Entry[]; showAgent?: boolean; inPinned?: boolean }) {
+	const zoneId = useContext(ZoneId);
+	const resolvedShowAgent = showAgent ?? store.rowShowsAgent(undefined, zoneId);
 	return (
 		<Listbox aria-label={label} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
-			{entries.map((e) => <ConversationRow key={conversationKey(e.agent, e.c.session)} agent={e.agent} c={e.c} showAgent={showAgent} inPinned={inPinned} />)}
+			{entries.map((e) => <ConversationRow key={conversationKey(e.agent, e.c.session)} agent={e.agent} c={e.c} showAgent={resolvedShowAgent} inPinned={inPinned} />)}
 		</Listbox>
 	);
 }

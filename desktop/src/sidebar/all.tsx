@@ -386,6 +386,7 @@ function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder
 			className={zoneHeaderClass(canReorder, reorder)}
 			{...reorder.headerProps}
 			onContextMenu={(e) => {
+				if (!e.currentTarget.contains(e.target as Node)) return;
 				e.preventDefault();
 				setMenuOpen(true);
 			}}
@@ -515,6 +516,7 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 			className={zoneHeaderClass(canReorder, reorder)}
 			{...reorder.headerProps}
 			onContextMenu={(e) => {
+				if (!e.currentTarget.contains(e.target as Node)) return;
 				e.preventDefault();
 				setMenuOpen(true);
 			}}
@@ -734,6 +736,7 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 			className={zoneHeaderClass(!renaming && canReorder, reorder)}
 			{...reorder.headerProps}
 			onContextMenu={(e) => {
+				if (!e.currentTarget.contains(e.target as Node)) return;
 				e.preventDefault();
 				setMenuOpen(true);
 			}}

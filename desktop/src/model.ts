@@ -4697,8 +4697,9 @@ export class Store extends Model {
 	}
 
 	/** Whether a row shows its agent's avatar: not when the side bar shows one agent, nor when grouped by agent at any level. */
-	rowShowsAgent(lens: Lens = this.lens): boolean {
-		return !this.soleAgent() && !this.groupBys(lens).includes("agent");
+	rowShowsAgent(lens: Lens = this.lens, zoneId?: string): boolean {
+		const groups = zoneId ? this.zoneGroupBys(zoneId) : this.groupBys(lens);
+		return !this.soleAgent() && !groups.includes("agent");
 	}
 
 	/** Check the sidebar snapshot once per list, not for each row and sort comparison. */
