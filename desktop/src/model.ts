@@ -11328,14 +11328,16 @@ export class Store extends Model {
 		return (letters.slice(0, 2) || name.slice(0, 2) || "FD").toUpperCase();
 	}
 
-	/** Favorites displayed in the icon rail: owner's persisted list (empty on first run until items are pinned). */
+	/** Favorites displayed in the icon rail: owner's persisted list, or just the main agent on first run until customized. */
 	resolvedFavorites(): SidebarFavorite[] {
-		return this.favorites ?? [];
+		if (this.favorites !== undefined) return this.favorites;
+		const main = this.agents.find((a) => a.main) ?? this.agents[0];
+		return main ? [{ id: `agent:${main.id}`, kind: "agent", agent: main.id }] : [];
 	}
 
-	/** Ensures `this.favorites` is an array before mutating. */
+	/** Materializes the default list on first edit so pinning or unpinning persists cleanly. */
 	private ensureCustomFavorites(): SidebarFavorite[] {
-		if (this.favorites === undefined) this.favorites = [];
+		if (this.favorites === undefined) this.favorites = this.resolvedFavorites().map((f) => ({ ...f }));
 		return this.favorites;
 	}
 
