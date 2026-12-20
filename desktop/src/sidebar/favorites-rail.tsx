@@ -25,6 +25,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { StandingBadge } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
@@ -176,7 +177,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 				<div className="flex w-full flex-col items-center gap-2 pt-1 pb-1">
 					{items.map((fav, index) => {
 						const active = activeId === fav.id;
-						const { count, working } = s.favoriteBadge(fav);
+						const { count, standing } = s.favoriteBadge(fav);
 						const badge = count > 9 ? "9+" : count > 0 ? String(count) : undefined;
 						const tip = tooltipOf(fav);
 						const agentInfo = fav.kind === "agent" ? (s.sidebarAgent(fav.agent) ?? { id: fav.agent }) : undefined;
@@ -240,8 +241,8 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 												{badge}
 											</span>
 										) : null}
-										{working && !badge ? (
-											<span className="pointer-events-none absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-primary ring-2 ring-muted" />
+										{standing && !badge ? (
+											<StandingBadge standing={standing} size="default" className="pointer-events-none size-2.5" />
 										) : null}
 									</TooltipTrigger>
 									<TooltipContent side="right">

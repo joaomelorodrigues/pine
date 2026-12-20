@@ -11583,38 +11583,37 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Live unread/attention count and working indicator for a favorites rail tile. */
-	favoriteBadge(fav: SidebarFavorite): { count: number; working: boolean } {
+	/** Live unread/attention count and work standing (`working` over `queued`) for a favorites rail tile. */
+	favoriteBadge(fav: SidebarFavorite): { count: number; standing?: "working" | "queued" } {
 		const m = this.sideState();
 		const { bySession } = this.standingMaps(m);
 		const isAttention = (st?: Standing) => st === "unread" || st === "waits" || st === "failed";
-		const isWork = (st?: Standing) => st === "working" || st === "queued";
+		let count = 0;
+		let standing: "working" | "queued" | undefined;
+		const noteWork = (st?: Standing) => {
+			if (st === "working") standing = "working";
+			else if (st === "queued" && !standing) standing = "queued";
+		};
 		if (fav.kind === "agent") {
-			let count = 0;
-			let working = false;
 			for (const e of this.allEntries()) {
 				if (e.agent !== fav.agent) continue;
 				const st = bySession.get(conversationKey(e.agent, e.c.session));
 				if (isAttention(st)) count++;
-				if (isWork(st)) working = true;
+				noteWork(st);
 			}
-			return { count, working };
+			return { count, standing };
 		}
 		if (fav.kind === "folder") {
-			let count = 0;
-			let working = false;
 			for (const e of this.allEntries()) {
 				const dir = e.c.worktree?.repo ?? e.c.folder;
 				if (dir !== fav.folder) continue;
 				const st = bySession.get(conversationKey(e.agent, e.c.session));
 				if (isAttention(st)) count++;
-				if (isWork(st)) working = true;
+				noteWork(st);
 			}
-			return { count, working };
+			return { count, standing };
 		}
 		if (fav.lens === "all") {
-			let count = 0;
-			let working = false;
 			const scope = fav.scope ?? [];
 			const filters = (fav.filters ?? []) as Filter[];
 			for (const e of this.allEntries()) {
@@ -11624,16 +11623,16 @@ export class Store extends Model {
 				if (filters.length && !passes(filters, e.c.pinned, st)) continue;
 				if (filters.includes("unread")) count++;
 				else if (isAttention(st)) count++;
-				if (isWork(st)) working = true;
+				noteWork(st);
 			}
-			return { count, working };
+			return { count, standing };
 		}
 		if (fav.lens === "work") {
 			const counts = this.filterCounts("work");
-			return { count: counts.needs ?? 0, working: (counts.active ?? 0) > 0 };
+			return { count: counts.needs ?? 0, standing: (counts.active ?? 0) > 0 ? "working" : undefined };
 		}
 		const counts = this.filterCounts("automations");
-		return { count: counts.errors ?? 0, working: false };
+		return { count: counts.errors ?? 0 };
 	}
 
 	/** Whether a pane can be drawn at all: code needs a conversation, view needs a view. */
