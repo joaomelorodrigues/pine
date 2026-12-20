@@ -228,10 +228,11 @@ function LensToolbar() {
 							: undefined
 					}
 					showArchive={lens === "all" ? { checked: s.showArchive, onChange: (next) => s.setShowArchive(next) } : undefined}
+					showEphemeral={lens === "all" ? { checked: s.showEphemeral, onChange: (next) => s.setShowEphemeral(next) } : undefined}
 					hoverPreviews={lens === "all" && canHover ? { checked: s.hoverPreviews, onChange: (next) => void s.setHoverPreviews(next) } : undefined}
 					atDefault={atDefault}
 					onReset={() => s.resetView()}
-					disabled={empty && unfilteredEmpty && atDefault && (lens !== "all" || s.showArchive)}
+					disabled={empty && unfilteredEmpty && atDefault && (lens !== "all" || (s.showArchive && s.showEphemeral))}
 				/>
 			</SidebarMenuItem>
 		</SidebarMenu>

@@ -302,6 +302,7 @@ export interface UiSidebar {
 	pinnedOnlyHere?: boolean;
 	onlyShowInZones?: boolean;
 	showArchive?: boolean;
+	showEphemeral?: boolean;
 	zoneViews?: Record<string, UiZoneView>;
 	foldedZones?: string[];
 	grouped?: Record<string, string>;
@@ -458,6 +459,7 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
+		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 		...(foldedZones.length ? { foldedZones } : {}),
 		...(grouped ? { grouped } : {}),

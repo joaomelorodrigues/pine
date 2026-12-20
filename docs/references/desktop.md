@@ -174,12 +174,13 @@ filters persist per window separately for All agents and each single agent):
   with Pinned and Archive, default to **Only show in zone**
   (configurable independently in each zone's menu, including Pinned, or toggled across all zones at
   once via the tri-state **Only show in zones** master toggle in the sidebar's `≡` menu; toggle
-  **Show Archive** there to hide the Archive zone at rest while keeping its drag drop target active),
+  **Show Archive** there to hide the Archive zone at rest while keeping its drag drop target active,
+  and **Show Ephemeral** to hide ephemeral `_t...` sessions from the sidebar list),
   support optional section colors, and keep
   conversations intact when removed. Reorder zones (including Pinned and Archive) by dragging their
   headers or pressing `Alt+↑`/`Alt+↓`. Section colors, custom folder names, pinned folders,
   per-zone view settings, zone fold state (Pinned, Archive, and custom zones), Pinned/default
-  **Only show in zone** flags, **Show Archive**, and group/sort preferences sync across devices through the daemon
+  **Only show in zone** flags, **Show Archive**, **Show Ephemeral**, and group/sort preferences sync across devices through the daemon
   (`/ui/sidebar`); ephemeral navigation state (active lens, non-zone folded sections, active
   filters, and agent scope) stays local to each window/device.
 

@@ -93,7 +93,7 @@ const meta = {
 	component: SidebarFrame,
 	parameters: { layout: "padded" },
 	beforeEach: () => {
-		const { agents, conversations, sectionColors, titled, scope, lens, lensViews, folded, lensPins, pins, zones, zoneOrderRaw, archived, showArchive, gitFolders, gitWorktrees, prefs, service, connected } = store;
+		const { agents, conversations, sectionColors, titled, scope, lens, lensViews, folded, lensPins, pins, zones, zoneOrderRaw, archived, showArchive, showEphemeral, gitFolders, gitWorktrees, prefs, service, connected } = store;
 		store.agents = AGENTS;
 		store.conversations = CONVERSATIONS;
 		store.sectionColors = new Map();
@@ -106,6 +106,7 @@ const meta = {
 		store.zoneOrderRaw = [];
 		store.archived = new Map();
 		store.showArchive = true;
+		store.showEphemeral = true;
 		store.gitFolders = new Map(FOLDERS);
 		store.gitWorktrees = new Map(WORKTREES);
 		store.prefs = { ...prefs, sidebarLayout: "curved" };
@@ -113,7 +114,7 @@ const meta = {
 		store.connected = true;
 		return () => {
 			takeDrag();
-			Object.assign(store, { agents, conversations, sectionColors, titled, scope, lens, lensViews, folded, lensPins, pins, zones, zoneOrderRaw, archived, showArchive, gitFolders, gitWorktrees, prefs, service, connected });
+			Object.assign(store, { agents, conversations, sectionColors, titled, scope, lens, lensViews, folded, lensPins, pins, zones, zoneOrderRaw, archived, showArchive, showEphemeral, gitFolders, gitWorktrees, prefs, service, connected });
 		};
 	},
 } satisfies Meta<typeof SidebarFrame>;

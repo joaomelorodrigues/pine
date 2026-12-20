@@ -92,6 +92,8 @@ export interface WindowLayout {
 	onlyShowInZones?: boolean;
 	/** Whether the populated Archive zone is shown at rest in the sidebar (default true; the drag-reveal drop target stays active when false). */
 	showArchive?: boolean;
+	/** Whether ephemeral `_t...` sessions are shown in the sidebar list (default true). */
+	showEphemeral?: boolean;
 	/** Per-zone view overrides ("pinned", "archive", or custom zone ids) when "Global defaults" is unchecked. */
 	zoneViews?: Record<string, ZoneViewSaved>;
 	/** Pinned shortcuts shown in the favorites icon rail (agents, folders, and saved sidebar views). */
@@ -173,10 +175,10 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "favoritesRail" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "zoneViews" | "favorites">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "favoritesRail" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "zoneViews" | "favorites">;
 
 /** Per-environment sidebar configuration kept separately for each pine environment (`host ?? ""`). */
-export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "zoneViews" | "favorites">;
+export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere" | "onlyShowInZones" | "showArchive" | "showEphemeral" | "zoneViews" | "favorites">;
 
 /** Options for opening a new desktop window via `bridge.newWindow`. */
 export interface NewWindowOptions {
@@ -537,6 +539,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
+		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
 	};
@@ -580,6 +583,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
+		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
 	};
@@ -608,6 +612,7 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		...(layout.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 		...(layout.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(layout.showArchive === false ? { showArchive: false } : {}),
+		...(layout.showEphemeral === false ? { showEphemeral: false } : {}),
 		...(cloneZoneViews(layout.zoneViews) ? { zoneViews: cloneZoneViews(layout.zoneViews) } : {}),
 		...(layout.favorites !== undefined ? { favorites: cloneFavorites(layout.favorites) } : {}),
 	};
@@ -628,6 +633,7 @@ export function sidebarOf(layout: Pick<ChromeLayout, keyof EnvSidebar>): EnvSide
 		...(layout.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 		...(layout.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(layout.showArchive === false ? { showArchive: false } : {}),
+		...(layout.showEphemeral === false ? { showEphemeral: false } : {}),
 		...(cloneZoneViews(layout.zoneViews) ? { zoneViews: cloneZoneViews(layout.zoneViews) } : {}),
 		...(layout.favorites !== undefined ? { favorites: cloneFavorites(layout.favorites) } : {}),
 	};
@@ -676,6 +682,7 @@ export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
+		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
 		...(zoneViews ? { zoneViews } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
 	};

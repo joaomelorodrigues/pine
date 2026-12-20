@@ -48,6 +48,7 @@ function Held(args: Args) {
 	const [layout, setLayout] = useState("curved");
 	const [onlyHere, setOnlyHere] = useState<boolean | "mixed">("mixed");
 	const [showArchive, setShowArchive] = useState(true);
+	const [showEphemeral, setShowEphemeral] = useState(true);
 	const toggleGroup = (g: string) => {
 		args.onToggleGroup(g);
 		setGroup((cur) => (cur.includes(g) ? cur.filter((x) => x !== g) : [...cur, g]));
@@ -74,6 +75,7 @@ function Held(args: Args) {
 						layout={{ options: LAYOUTS, value: layout, onChange: setLayout }}
 						onlyHere={{ label: "Only show in zones", checked: onlyHere, onChange: setOnlyHere }}
 						showArchive={{ checked: showArchive, onChange: setShowArchive }}
+						showEphemeral={{ checked: showEphemeral, onChange: setShowEphemeral }}
 						atDefault={group.length === 1 && group[0] === "agent" && by.length === 1 && by[0] === "last" && !up && active.length === 0}
 						onReset={() => (args.onReset?.(), setGroup(["agent"]), setBy(["last"]), setUp(false), setActive([]))}
 					/>

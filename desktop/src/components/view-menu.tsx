@@ -70,6 +70,8 @@ export type ViewMenuItemsProps<G extends string, S extends string, F extends str
 	onlyHere?: { label: string; checked: boolean | "mixed"; onChange: (checked: boolean) => void };
 	/** Global ViewMenu toggle ("Show Archive"): shows or hides the populated Archive zone at rest while keeping its drag-reveal drop target active. */
 	showArchive?: { checked: boolean; onChange: (checked: boolean) => void };
+	/** Global ViewMenu toggle ("Show Ephemeral"): shows or hides ephemeral `_t...` sessions in the sidebar list. */
+	showEphemeral?: { checked: boolean; onChange: (checked: boolean) => void };
 	/** Sidebar hover preview preference, synced with Settings and independent of `atDefault` / `onReset`. */
 	hoverPreviews?: { checked: boolean; onChange: (checked: boolean) => void };
 	/** Per-zone mode: checked uses global sidebar settings and disables the options above; unchecked enables per-zone overrides. */
@@ -89,10 +91,10 @@ const labelOf = <T extends string>(options: Option<T>[], value: T) => options.fi
 
 /**
  * Shared menu body for both the sidebar toolbar `ViewMenu` and per-zone `⋯` menus: Group by, Sort by, Show, Layout,
- * optional global toggles (`Only show in zones`, `Show Archive`, `Hover previews`), then either `Global defaults` (when
- * `globalDefaults` is provided) or `Reset to defaults`.
+ * optional global toggles (`Only show in zones`, `Show Archive`, `Show Ephemeral`, `Hover previews`), then either
+ * `Global defaults` (when `globalDefaults` is provided) or `Reset to defaults`.
  */
-export function ViewMenuItems<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onToggleGroup, onReorderGroup, sort, filters, active, count, onToggle, layout, onlyHere, showArchive, hoverPreviews, globalDefaults, atDefault = true, onReset }: ViewMenuItemsProps<G, S, F, L>) {
+export function ViewMenuItems<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onToggleGroup, onReorderGroup, sort, filters, active, count, onToggle, layout, onlyHere, showArchive, showEphemeral, hoverPreviews, globalDefaults, atDefault = true, onReset }: ViewMenuItemsProps<G, S, F, L>) {
 	const { checked: checkedGroups, unchecked: uncheckedGroups } = splitChecked(groups, group);
 	const groupValue = checkedGroups.length ? checkedGroups.map((o) => o.label).join(" › ") : "None";
 	const splitSort = sort ? splitChecked(sort.options, sort.by) : undefined;
@@ -163,6 +165,16 @@ export function ViewMenuItems<G extends string, S extends string, F extends stri
 						data-view-toggle="show-archive"
 					>
 						Show Archive
+					</DropdownMenuCheckboxItem>
+				) : null}
+				{showEphemeral ? (
+					<DropdownMenuCheckboxItem
+						closeOnClick={false}
+						checked={showEphemeral.checked}
+						onCheckedChange={(checked) => showEphemeral.onChange(Boolean(checked))}
+						data-view-toggle="show-ephemeral"
+					>
+						Show Ephemeral
 					</DropdownMenuCheckboxItem>
 				) : null}
 				{hoverPreviews ? (

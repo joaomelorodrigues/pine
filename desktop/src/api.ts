@@ -305,6 +305,7 @@ export interface UiSidebar {
 	pinnedOnlyHere?: boolean;
 	onlyShowInZones?: boolean;
 	showArchive?: boolean;
+	showEphemeral?: boolean;
 	zoneViews?: Record<string, { global?: boolean; group?: string; sort?: string; filters?: string[]; layout?: "flush" | "tree" | "curved" }>;
 	foldedZones?: string[];
 	grouped?: Record<string, string>;

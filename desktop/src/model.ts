@@ -27,7 +27,7 @@ import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-co
 import * as dock from "./dock.ts";
 import { isWorkingBackground, STANDING_WEIGHT, type Standing } from "./standing.ts";
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
-import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
+import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isEphemeral, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
 import { type NavEntry, NavHistory, type NavHistoryItem } from "./nav-history.ts";
@@ -1073,6 +1073,8 @@ export class Store extends Model {
 	onlyShowInZones = localStorage.getItem("pine.onlyShowInZones") !== "false";
 	/** Whether the populated Archive zone is shown at rest in the sidebar (default true; the drag-reveal drop well stays active when false). */
 	showArchive = localStorage.getItem("pine.showArchive") !== "false";
+	/** Whether ephemeral `_t...` sessions are shown in the sidebar list (default true). */
+	showEphemeral = localStorage.getItem("pine.showEphemeral") !== "false";
 	/** Latest native mobile push status (Android/iOS only), used by the one-time contextual opt-in primer. */
 	pushStatus?: PushStatus;
 	/** True while the mobile notification primer is requesting OS permission and registering the device. */
@@ -1446,6 +1448,7 @@ export class Store extends Model {
 			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 			...(this.showArchive ? {} : { showArchive: false }),
+			...(this.showEphemeral ? {} : { showEphemeral: false }),
 			...(zoneViews ? { zoneViews } : {}),
 			...(this.favorites !== undefined ? { favorites: this.favorites } : {}),
 			...this.sideView(),
@@ -1467,6 +1470,7 @@ export class Store extends Model {
 		this.pinnedOnlyHere = saved?.pinnedOnlyHere === true;
 		this.onlyShowInZones = saved?.onlyShowInZones !== false;
 		this.showArchive = saved?.showArchive !== false;
+		this.showEphemeral = saved?.showEphemeral !== false;
 		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
 		this.favorites = saved?.favorites !== undefined ? cleanFavorites(saved.favorites) : undefined;
 		this.folderFilter = undefined;
@@ -1483,6 +1487,7 @@ export class Store extends Model {
 			localStorage.setItem("pine.pinnedOnlyHere", this.pinnedOnlyHere ? "true" : "false");
 			localStorage.setItem("pine.onlyShowInZones", this.onlyShowInZones ? "true" : "false");
 			localStorage.setItem("pine.showArchive", this.showArchive ? "true" : "false");
+			localStorage.setItem("pine.showEphemeral", this.showEphemeral ? "true" : "false");
 			localStorage.setItem("pine.zoneViews", JSON.stringify(this.savedZoneViews() ?? {}));
 			if (this.favorites !== undefined) localStorage.setItem("pine.favorites", JSON.stringify(this.favorites));
 			else localStorage.removeItem("pine.favorites");
@@ -1532,6 +1537,7 @@ export class Store extends Model {
 			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 			...(this.showArchive ? {} : { showArchive: false }),
+			...(this.showEphemeral ? {} : { showEphemeral: false }),
 			...(zoneViews ? { zoneViews } : {}),
 			...(foldedZones ? { foldedZones } : {}),
 			...(side.grouped ? { grouped: side.grouped } : {}),
@@ -1552,6 +1558,7 @@ export class Store extends Model {
 		this.pinnedOnlyHere = remote.pinnedOnlyHere === true;
 		this.onlyShowInZones = remote.onlyShowInZones !== false;
 		this.showArchive = remote.showArchive !== false;
+		this.showEphemeral = remote.showEphemeral !== false;
 		this.zoneViews = this.loadZoneViews(remote.zoneViews);
 		if (remote.favorites !== undefined) this.favorites = cleanFavorites(remote.favorites);
 		// Sync top-level zone fold state while keeping local non-zone section folds intact.
@@ -3957,6 +3964,14 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Show or hide ephemeral `_t...` sessions in the sidebar list. */
+	setShowEphemeral(show: boolean): void {
+		if (this.showEphemeral === show) return;
+		this.showEphemeral = show;
+		this.keepSidebar(true, true);
+		this.touch();
+	}
+
 	/** Aggregate state of "Only show in zone" across populated toggleable zones (Pinned + custom zones); `undefined` when none exist. */
 	onlyShowInZonesState(): "all" | "none" | "mixed" | undefined {
 		const values: boolean[] = [];
@@ -4600,6 +4615,7 @@ export class Store extends Model {
 			const out = { unread: 0, working: 0, pinned: 0 };
 			const singles = FILTERS.all.map((f) => [f] as const);
 			for (const e of this.scopedEntries()) {
+				if (!this.showEphemeral && isEphemeral(e.c) && !isPinned(e.c) && !this.zoneOf(e.agent, e.c.session, m) && !this.isArchived(e.agent, e.c.session)) continue;
 				const state = standing(e);
 				for (const filter of singles) if (passes(filter, e.c.pinned, state)) out[filter[0]]++;
 			}
@@ -4800,7 +4816,8 @@ export class Store extends Model {
 		if (this.isPeerTarget(id)) return undefined;
 		const rows = this.agentRows(id);
 		const only = rows.get("main");
-		return rows.size === 1 && only && !only.tasks && !only.name && !only.topic && !only.folder && !only.pinned && !this.zoneOf(id, "main") && !this.isArchived(id, "main") && !this.titles.has(`${id}:main`) ? only : undefined;
+		const visibleCount = this.showEphemeral ? rows.size : [...rows.values()].filter((c) => !isEphemeral(c)).length;
+		return visibleCount === 1 && only && !only.tasks && !only.name && !only.topic && !only.folder && !only.pinned && !this.zoneOf(id, "main") && !this.isArchived(id, "main") && !this.titles.has(`${id}:main`) ? only : undefined;
 	}
 
 	/** The custom zone id a conversation (or unsent draft) belongs to, if any (O(1) via sidebar memo). */
@@ -4843,7 +4860,7 @@ export class Store extends Model {
 		const all = [...this.agentRows(id, m).values()];
 		const hiddenZones = this.hiddenByZoneKeys(m);
 		const pinnedOnly = this.zoneOnlyHere("pinned");
-		const rows = all.filter((c) => !(pinnedOnly && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`));
+		const rows = all.filter((c) => (this.showEphemeral || !isEphemeral(c)) && !(pinnedOnly && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`));
 		const filters = this.lensView("all").filters;
 		const { bySession } = this.standingMaps(m);
 		const standing = (c: Conversation) => bySession.get(conversationKey(id, c.session));
@@ -4867,6 +4884,7 @@ export class Store extends Model {
 			const hiddenZones = this.hiddenByZoneKeys();
 			const pinnedOnly = this.zoneOnlyHere("pinned");
 			const entries = this.scopedEntries().filter((e) => {
+				if (!this.showEphemeral && isEphemeral(e.c)) return false;
 				if (pinnedOnly && isPinned(e.c)) return false;
 				if (hiddenZones.has(`${e.agent}:${e.c.session}`)) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
@@ -5053,6 +5071,23 @@ export class Store extends Model {
 		return m.folderView;
 	}
 
+	/** Whether hidden ephemeral conversations exist that match the current scope/filters/search while `showEphemeral` is off. */
+	hasHiddenEphemeral(): boolean {
+		if (this.showEphemeral) return false;
+		const filters = this.lensView("all").filters;
+		const standing = this.entryStandings();
+		const q = this.searchQuery.trim().toLowerCase();
+		const matches = this.conversationMatcher(q);
+		const hiddenZones = this.hiddenByZoneKeys();
+		const pinnedOnly = this.zoneOnlyHere("pinned");
+		return this.scopedEntries().some((e) => {
+			if (!isEphemeral(e.c)) return false;
+			if (pinnedOnly && isPinned(e.c)) return false;
+			if (hiddenZones.has(`${e.agent}:${e.c.session}`)) return false;
+			return (!filters.length || passes(filters, e.c.pinned, standing(e))) && matches(e.agent, e.c);
+		});
+	}
+
 	/** Whether the Agents lens shows no rows (`empty`), and whether it also has nothing before filters (`unfilteredEmpty`). */
 	lensEmpty(): { empty: boolean; unfilteredEmpty: boolean } {
 		const m = this.sideState();
@@ -5061,7 +5096,7 @@ export class Store extends Model {
 		const hasZoneMatch = this.zones.some((z) => this.zoneEntries(z.id).length > 0);
 		const hasVisibleArchive = this.showArchive && this.archiveEntries().length > 0;
 		const empty = this.pinnedEntries().length === 0 && !hasZoneMatch && !hasVisibleArchive && this.conversationTree().length === 0;
-		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.folderFilter && !this.isSearching() && this.showArchive ? empty : this.allEntries().filter((e) => inScope(this.scope, e.agent)).length === 0;
+		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.folderFilter && !this.isSearching() && this.showArchive && this.showEphemeral ? empty : this.allEntries().filter((e) => inScope(this.scope, e.agent)).length === 0;
 		return (m.lensEmpty = { empty, unfilteredEmpty });
 	}
 
@@ -6650,6 +6685,7 @@ export class Store extends Model {
 				...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 				...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 				...(this.showArchive ? {} : { showArchive: false }),
+				...(this.showEphemeral ? {} : { showEphemeral: false }),
 				...(this.savedZoneViews() ? { zoneViews: this.savedZoneViews() } : {}),
 				...(this.favorites !== undefined ? { favorites: this.favorites } : {}),
 				...this.sideView(),

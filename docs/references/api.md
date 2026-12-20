@@ -86,7 +86,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `GET /agents/<id>/bookmarks?session=` | Conversation bookmarks (≤ 200 items, `text` ≤ 10,000 chars) |
 | `POST /agents/<id>/bookmarks` | `{ session, action: "add", text, source, start, end }` or `{ session, action: "remove", id }` |
 | `GET /ui/tabs`, `POST /ui/tabs` | Get or save terminal UI tabs (`{ tabs, active, code?, notify? }`, ≤ 50 tabs) |
-| `GET /ui/sidebar`, `POST /ui/sidebar` | Get (`{ sidebar: UiSidebar \| null }`) or save durable cross-device sidebar preferences (`colored`, `named`, `pinned`, `pinnedOnlyHere`, `onlyShowInZones`, `showArchive`, `zoneViews`, `foldedZones`, `grouped`, `sorted`); publishes `pine/sidebar` |
+| `GET /ui/sidebar`, `POST /ui/sidebar` | Get (`{ sidebar: UiSidebar \| null }`) or save durable cross-device sidebar preferences (`colored`, `named`, `pinned`, `pinnedOnlyHere`, `onlyShowInZones`, `showArchive`, `showEphemeral`, `zoneViews`, `foldedZones`, `grouped`, `sorted`); publishes `pine/sidebar` |
 
 ## Tasks and approvals
 

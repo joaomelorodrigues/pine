@@ -65,6 +65,7 @@ export function AllBody() {
 	const openable = sole ?? s.agents.find((a) => a.main) ?? s.agents[0];
 	const { empty } = s.lensEmpty();
 	const hiddenArchive = !s.showArchive && s.archiveEntries().length > 0;
+	const hiddenEphemeral = empty && s.hasHiddenEphemeral();
 	const nodes = empty ? [] : s.conversationTree();
 	return (
 		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={groups.join(",")} data-sidebar-layout={s.sidebarLayout} className="flex min-h-full flex-col">
@@ -79,12 +80,14 @@ export function AllBody() {
 								{filtered ? <Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => (s.clearLensFilters("all"), s.setFolderFilter(undefined))}>Clear filters</Button> : null}
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
 								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
+								{hiddenEphemeral ? <Button variant="outline" size="sm" data-empty-action="show-ephemeral" onClick={() => s.setShowEphemeral(true)}>Show Ephemeral</Button> : null}
 							</>
 						) : filtered ? (
 							<>
 								<Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => (s.clearLensFilters("all"), s.setFolderFilter(undefined))}>Clear filters</Button>
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
 								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
+								{hiddenEphemeral ? <Button variant="outline" size="sm" data-empty-action="show-ephemeral" onClick={() => s.setShowEphemeral(true)}>Show Ephemeral</Button> : null}
 							</>
 						) : (
 							<>
@@ -92,6 +95,7 @@ export function AllBody() {
 								{openable && !s.isPeerTarget(openable.id) ? <Button variant="outline" size="sm" data-empty-action="open-agent" onClick={() => void s.openTab(openable.id, "main")}>Open {openable.id}</Button> : null}
 								{scoped && !sole ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
 								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
+								{hiddenEphemeral ? <Button variant="outline" size="sm" data-empty-action="show-ephemeral" onClick={() => s.setShowEphemeral(true)}>Show Ephemeral</Button> : null}
 							</>
 						)
 					}
@@ -887,7 +891,7 @@ function ConversationNodes({ nodes, depth, ctx = {}, inZone = false }: { nodes: 
 			if (!a) return null;
 			const children = childNodes(node, { ...ctx, agent: node.agent }) ?? (inZone ? <AgentEntryRows agent={node.agent} entries={node.entries} /> : undefined);
 			return (
-				<AgentSection key={node.key} sectionKey={inZone ? node.key : undefined} inZone={inZone} a={a} sessions={inZone || filtered || searching ? node.entries.map((e) => e.c.session) : undefined}>
+				<AgentSection key={node.key} sectionKey={inZone ? node.key : undefined} inZone={inZone} a={a} sessions={inZone || filtered || searching || !s.showEphemeral ? node.entries.map((e) => e.c.session) : undefined}>
 					{children}
 				</AgentSection>
 			);
