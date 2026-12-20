@@ -19,7 +19,7 @@ import {
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
-import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { easeCodingArgs, families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverLine, serverTool } from "./catalogue.ts";
@@ -293,7 +293,7 @@ export interface UiZoneView {
 export type UiSidebarFavorite =
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
-	| { id: string; kind: "view"; label: string; icon?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
+	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
 
 /** Durable owner sidebar configuration synced across devices via `/ui/sidebar` (ephemeral navigation stays local). */
 export interface UiSidebar {
@@ -315,6 +315,14 @@ export interface UiSidebar {
 const UI_FAV_ICONS = new Set(["inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"]);
 const UI_FAV_GROUPS = new Set(["agent", "folder", "time", "none", "kind"]);
 const UI_FAV_FILTERS = new Set(["unread", "working", "pinned", "active", "needs", "errors"]);
+const uiFavGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function cleanUiFolderCode(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed.length > 32 || /[\p{White_Space}\p{Cc}]/u.test(trimmed)) return undefined;
+	return [...uiFavGraphemes.segment(trimmed)].slice(0, 3).map((g) => g.segment).join("") || undefined;
+}
 
 function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 	if (!Array.isArray(raw)) return undefined;
@@ -334,7 +342,7 @@ function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 		} else if (r.kind === "folder") {
 			const folder = typeof r.folder === "string" && r.folder.trim() && r.folder.length <= 400 && !r.folder.includes("\0") ? r.folder.trim() : undefined;
 			if (!folder) continue;
-			const code = typeof r.code === "string" && r.code.trim() && !r.code.includes("\0") ? r.code.trim().slice(0, 3) : undefined;
+			const code = cleanUiFolderCode(r.code);
 			const color = typeof r.color === "string" && UI_HEX_COLOR.test(r.color) ? r.color.toLowerCase() : undefined;
 			seen.add(id);
 			out.push({ id, kind: "folder", folder, ...(label ? { label } : {}), ...(code ? { code } : {}), ...(color ? { color } : {}) });
@@ -342,6 +350,8 @@ function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 			const lens = r.lens === "all" || r.lens === "work" || r.lens === "automations" ? r.lens : undefined;
 			if (!lens || !label) continue;
 			const icon = typeof r.icon === "string" && UI_FAV_ICONS.has(r.icon) ? r.icon : undefined;
+			const initials = typeof r.initials === "string" && isInitials(r.initials.trim()) ? r.initials.trim() : undefined;
+			const color = typeof r.color === "string" && UI_HEX_COLOR.test(r.color) ? r.color.toLowerCase() : undefined;
 			const scope = Array.isArray(r.scope)
 				? [...new Set(r.scope.filter((x): x is string => typeof x === "string" && x.trim().length > 0 && x.length <= 80 && !x.includes("\0")))].slice(0, 20)
 				: undefined;
@@ -358,6 +368,8 @@ function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
 				kind: "view",
 				label,
 				...(icon ? { icon } : {}),
+				...(initials ? { initials } : {}),
+				...(color ? { color } : {}),
 				lens,
 				...(scope?.length ? { scope } : {}),
 				...(folder ? { folder } : {}),

@@ -1,6 +1,7 @@
 import {
 	BookmarkIcon,
 	BotIcon,
+	CheckIcon,
 	ClockIcon,
 	FilterIcon,
 	FolderGit2Icon,
@@ -14,26 +15,28 @@ import {
 	StarIcon,
 	ZapIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { type CSSProperties, useId, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldContent, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { StandingBadge } from "@/components/activity-row";
+import { TileBadges } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
-import { SIDEBAR_FAVORITE_ICONS, type SidebarFavorite, type SidebarFavoriteIcon } from "../../electron/window-layout.ts";
+import { isFavoriteInitials, SIDEBAR_FAVORITE_ICONS, type SidebarFavorite, type SidebarFavoriteIcon } from "../../electron/window-layout.ts";
 import { LENS_LABEL, projectKey } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
 import { SECTION_COLORS } from "../section-colors.ts";
-import { isHex } from "../theme.ts";
+import { tileStatusSummary } from "../standing.ts";
+import { AGENT_COLORS, isHex, onColor } from "../theme.ts";
 import { tilde } from "../text.ts";
 import { usePointerReorderStack } from "./drag.ts";
 
@@ -69,8 +72,11 @@ function fallbackFolderColor(folder: string): string {
 	return FOLDER_FALLBACK_VARS[Math.abs(hash) % FOLDER_FALLBACK_VARS.length];
 }
 
-/** Monogram folder tile with a subtle top folder ear so folder pins read apart from agent avatars. */
+const tileGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** Monogram or emoji folder tile with a subtle top folder ear so folder pins read apart from agent avatars. */
 function FolderTile({ code, accent }: { code: string; accent: string }) {
+	const emojiLike = /[^a-z0-9]/i.test(code);
 	return (
 		<div className="relative flex size-7.5 items-center justify-center">
 			<span
@@ -78,7 +84,10 @@ function FolderTile({ code, accent }: { code: string; accent: string }) {
 				style={{ backgroundColor: `color-mix(in srgb, ${accent} 26%, var(--raised))`, opacity: 0.78 }}
 			/>
 			<div
-				className="relative mt-0.5 flex h-6.5 w-7.5 items-center justify-center rounded-[7px] text-[10.5px] font-semibold tracking-tight"
+				className={cn(
+					"relative mt-0.5 flex h-6.5 w-7.5 items-center justify-center rounded-[7px]",
+					emojiLike ? "text-xs leading-none" : "text-[10.5px] font-semibold tracking-tight",
+				)}
 				style={{
 					backgroundColor: `color-mix(in srgb, ${accent} 22%, var(--raised))`,
 					color: accent,
@@ -87,6 +96,52 @@ function FolderTile({ code, accent }: { code: string; accent: string }) {
 				{code}
 			</div>
 		</div>
+	);
+}
+
+/**
+ * Tile for a pinned sidebar view (and its mini preview inside the color swatches):
+ * mirrors `AgentAvatar` so custom-colored and emoji views sit naturally alongside agent tiles.
+ */
+function ViewTile({
+	icon,
+	initials,
+	color,
+	active,
+	size = "default",
+}: {
+	icon?: SidebarFavoriteIcon;
+	initials?: string;
+	color?: string;
+	active?: boolean;
+	size?: "sm" | "default";
+}) {
+	const safeColor = isHex(color) ? color.toLowerCase() : undefined;
+	const text = typeof initials === "string" && initials.trim() ? initials.trim() : undefined;
+	const pair = Boolean(text && /[^a-z0-9]/i.test(text) && [...tileGraphemes.segment(text)].length === 2);
+	const Icon = VIEW_ICONS[icon ?? "bookmark"] ?? BookmarkIcon;
+	const style = safeColor ? ({ "--tile-bg": safeColor, "--tile-on": onColor(safeColor) } as CSSProperties) : undefined;
+
+	return (
+		<span
+			style={style}
+			className={cn(
+				"relative flex shrink-0 items-center justify-center overflow-hidden whitespace-nowrap select-none",
+				size === "sm" ? "size-6 rounded-[6px] text-xs after:rounded-[6px]" : "size-8 rounded-lg text-sm after:rounded-lg",
+				safeColor
+					? "bg-(--tile-bg) text-(--tile-on) after:pointer-events-none after:absolute after:inset-0 after:border after:border-border after:mix-blend-darken dark:after:mix-blend-lighten"
+					: active
+						? "text-foreground"
+						: "bg-secondary/80 text-muted-foreground",
+				pair && "@container",
+			)}
+		>
+			{text ? (
+				<span className={cn("font-medium leading-none", pair && "text-[min(0.875rem,40cqi)]!")}>{text}</span>
+			) : (
+				<Icon className={size === "sm" ? "size-3.5" : "size-4"} />
+			)}
+		</span>
 	);
 }
 
@@ -112,7 +167,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 			menu.push({ id: "new", label: `New conversation with ${fav.agent}` });
 			menu.push({ id: "sep-a", label: "", separator: true });
 		} else if (fav.kind === "view") {
-			menu.push({ id: "edit", label: "Edit label & icon…" });
+			menu.push({ id: "edit", label: "Edit label, icon & color…" });
 			menu.push({ id: "update-view", label: "Update to current sidebar view" });
 			menu.push({ id: "sep-v", label: "", separator: true });
 		} else {
@@ -174,18 +229,17 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 			)}
 		>
 			<ScrollArea className="-mt-1 min-h-0 w-full flex-1 *:data-[slot=scroll-area-scrollbar]:hidden">
-				<div className="flex w-full flex-col items-center gap-2 pt-1 pb-1">
+				<div className="flex w-full flex-col items-center gap-2 pt-2 pb-1">
 					{items.map((fav, index) => {
 						const active = activeId === fav.id;
-						const { count, standing } = s.favoriteBadge(fav);
-						const badge = count > 9 ? "9+" : count > 0 ? String(count) : undefined;
+						const status = s.favoriteBadge(fav);
+						const statusText = tileStatusSummary(status);
 						const tip = tooltipOf(fav);
 						const agentInfo = fav.kind === "agent" ? (s.sidebarAgent(fav.agent) ?? { id: fav.agent }) : undefined;
 						const folderColor =
 							fav.kind === "folder"
 								? (isHex(fav.color) ? fav.color : s.sectionColor(projectKey(fav.folder)) ?? fallbackFolderColor(fav.folder))
 								: undefined;
-						const ViewIcon = fav.kind === "view" ? VIEW_ICONS[fav.icon ?? "bookmark"] ?? BookmarkIcon : undefined;
 
 						const reorder = reorderItem(fav.id);
 
@@ -211,11 +265,11 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 										render={
 											<button
 												type="button"
-												aria-label={tip.title}
+												aria-label={statusText ? `${tip.title} · ${statusText}` : tip.title}
 												aria-pressed={active}
 												{...reorder.headerProps}
 												className={cn(
-													"relative flex size-8 items-center justify-center rounded-lg transition-[background-color,color,transform,box-shadow] outline-none focus-visible:ring-1 focus-visible:ring-ring",
+													"group/tile relative flex size-8 items-center justify-center rounded-lg transition-[background-color,color,transform,box-shadow] outline-none focus-visible:ring-1 focus-visible:ring-ring",
 													active ? "bg-active-fill text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
 													reorder.isDragging && "scale-105 cursor-grabbing shadow-md ring-1 ring-ring/40",
 												)}
@@ -230,24 +284,18 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 										{fav.kind === "agent" && agentInfo ? (
 											<AgentAvatar agent={agentInfo} size="default" className="size-8" />
 										) : fav.kind === "folder" ? (
-											<FolderTile code={(fav.code || s.defaultFolderCode(fav.folder)).toUpperCase()} accent={folderColor!} />
-										) : ViewIcon ? (
-											<span className={cn("flex size-8 items-center justify-center rounded-lg", active ? "text-foreground" : "bg-secondary/80 text-muted-foreground")}>
-												<ViewIcon className="size-4" />
-											</span>
+											<FolderTile code={/[^a-z0-9]/i.test(fav.code ?? "") ? fav.code! : (fav.code || s.defaultFolderCode(fav.folder)).toUpperCase()} accent={folderColor!} />
+										) : fav.kind === "view" ? (
+											<ViewTile icon={fav.icon} initials={fav.initials} color={fav.color} active={active} />
 										) : null}
-										{badge ? (
-											<span className="pointer-events-none absolute -top-1 -right-1 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-selection-mark px-1 text-[9.5px] leading-none font-semibold text-primary-foreground ring-2 ring-muted tabular-nums">
-												{badge}
-											</span>
-										) : null}
-										{standing && !badge ? (
-											<StandingBadge standing={standing} size="default" className="pointer-events-none size-2.5" />
-										) : null}
+										<TileBadges status={status} size="default" ringClass="ring-muted" />
 									</TooltipTrigger>
 									<TooltipContent side="right">
-										<div className="font-medium">{tip.title}</div>
-										{tip.detail ? <div className="text-xs text-muted-foreground">{tip.detail}</div> : null}
+										<div className="flex flex-col gap-0.5">
+											<div className="font-medium">{tip.title}</div>
+											{tip.detail ? <div className="text-background/75">{tip.detail}</div> : null}
+											{statusText ? <div className="text-background/90">{statusText}</div> : null}
+										</div>
 									</TooltipContent>
 								</HoverTooltip>
 							</div>
@@ -271,6 +319,8 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 	const [savingView, setSavingView] = useState(false);
 	const [viewName, setViewName] = useState("");
 	const [viewIcon, setViewIcon] = useState<SidebarFavoriteIcon>("bookmark");
+	const [viewInitials, setViewInitials] = useState("");
+	const [viewColor, setViewColor] = useState("");
 
 	const snap = s.currentViewSnapshot();
 	const pinnedAgents = new Set(pinned.filter((f): f is Extract<SidebarFavorite, { kind: "agent" }> => f.kind === "agent").map((f) => f.agent));
@@ -289,18 +339,27 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 			),
 	);
 
+	const trimmedInitials = viewInitials.trim();
+	const initialsValid = !viewInitials || isFavoriteInitials(trimmedInitials);
+
 	const beginSaveView = () => {
 		setViewName(snap.defaultLabel);
 		setViewIcon(snap.lens === "work" ? "layers" : snap.lens === "automations" ? "zap" : snap.filters.includes("unread") ? "inbox" : snap.filters.includes("pinned") ? "star" : "bookmark");
+		setViewInitials("");
+		setViewColor("");
 		setSavingView(true);
 	};
 
 	const commitSaveView = () => {
+		if (!initialsValid) return;
 		const label = viewName.trim() || snap.defaultLabel;
+		const safeColor = isHex(viewColor) ? viewColor.toLowerCase() : undefined;
 		s.pinFavorite({
 			kind: "view",
 			label,
 			icon: viewIcon,
+			...(trimmedInitials ? { initials: trimmedInitials } : {}),
+			...(safeColor ? { color: safeColor } : {}),
 			lens: snap.lens,
 			...(snap.scope.length ? { scope: snap.scope } : {}),
 			...(snap.folder ? { folder: snap.folder } : {}),
@@ -342,16 +401,22 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 				<TooltipContent side="right">Pin agent, folder, or view</TooltipContent>
 			</HoverTooltip>
 
-			<PopoverContent side="right" align="end" sideOffset={8} className="w-64 p-1.5" data-slot="favorites-add-popover">
+			<PopoverContent
+				side="right"
+				align="end"
+				sideOffset={8}
+				className={savingView ? "w-auto max-w-(--available-width)" : "w-64 p-1.5"}
+				data-slot="favorites-add-popover"
+			>
 				{savingView ? (
-					<div className="flex flex-col gap-3 p-1.5">
+					<div className="flex flex-col gap-3">
 						<div>
-							<div className="text-xs font-medium text-foreground">Save current sidebar view</div>
-							<div className="truncate text-[11px] text-muted-foreground">{snap.summary}</div>
+							<div className="font-medium text-foreground">Save current sidebar view</div>
+							<div className="truncate text-xs text-muted-foreground">{snap.summary}</div>
 						</div>
-						<FieldGroup className="gap-2.5">
+						<FieldGroup className="gap-3">
 							<Field>
-								<FieldLabel htmlFor="fav-view-name" className="text-xs">Name</FieldLabel>
+								<FieldLabel htmlFor="fav-view-name">Name</FieldLabel>
 								<Input
 									id="fav-view-name"
 									autoFocus
@@ -361,29 +426,22 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 									placeholder={snap.defaultLabel}
 								/>
 							</Field>
-							<Field>
-								<FieldLabel className="text-xs">Icon</FieldLabel>
-								<ToggleGroup
-									variant="outline"
-									size="sm"
-									className="flex-wrap"
-									value={[viewIcon]}
-									onValueChange={(v) => v[0] && setViewIcon(v[0] as SidebarFavoriteIcon)}
-								>
-									{SIDEBAR_FAVORITE_ICONS.map((key) => {
-										const Icon = VIEW_ICONS[key];
-										return (
-											<ToggleGroupItem key={key} value={key} aria-label={key} className="size-7 p-0">
-												<Icon className="size-3.5" />
-											</ToggleGroupItem>
-										);
-									})}
-								</ToggleGroup>
-							</Field>
+							<ViewStyleFields
+								icon={viewIcon}
+								initials={viewInitials}
+								color={viewColor}
+								onIcon={(next) => {
+									setViewIcon(next);
+									setViewInitials("");
+								}}
+								onInitials={setViewInitials}
+								onColor={setViewColor}
+								onSubmit={commitSaveView}
+							/>
 						</FieldGroup>
 						<div className="flex items-center justify-end gap-1.5">
-							<Button variant="ghost" size="xs" onClick={() => setSavingView(false)}>Back</Button>
-							<Button size="xs" onClick={commitSaveView}>Pin view</Button>
+							<Button variant="ghost" size="sm" onClick={() => setSavingView(false)}>Back</Button>
+							<Button size="sm" disabled={!initialsValid} onClick={commitSaveView}>Pin view</Button>
 						</div>
 					</div>
 				) : (
@@ -484,27 +542,147 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 	);
 }
 
-/** Compact dialog for editing a pinned view's label/icon or a pinned folder's label/code/color. */
+/**
+ * Color, custom icon (emoji or 1–2 chars), and preset icon fields for a pinned view,
+ * matching `AgentAvatarPicker`: None + live-preview swatches, Other color picker, and custom text/emoji with None clear.
+ */
+function ViewStyleFields({
+	icon,
+	initials,
+	color,
+	onIcon,
+	onInitials,
+	onColor,
+	onSubmit,
+}: {
+	icon: SidebarFavoriteIcon;
+	initials: string;
+	color: string;
+	onIcon: (icon: SidebarFavoriteIcon) => void;
+	onInitials: (initials: string) => void;
+	onColor: (color: string) => void;
+	onSubmit?: () => void;
+}) {
+	const field = useId();
+	const safeColor = isHex(color) ? color.toLowerCase() : undefined;
+	const colorChoice = !safeColor ? "none" : AGENT_COLORS.some((c) => c.hex === safeColor) ? safeColor : "other";
+	const trimmed = initials.trim();
+	const initialsValid = !initials || isFavoriteInitials(trimmed);
+	const previewInitials = initialsValid && trimmed ? trimmed : undefined;
+
+	return (
+		<>
+			<Field>
+				<FieldLabel>Color</FieldLabel>
+				<ToggleGroup
+					aria-label="Color"
+					variant="outline"
+					size="sm"
+					className="max-w-full flex-wrap"
+					value={[colorChoice]}
+					onValueChange={(v) => v[0] && v[0] !== "other" && onColor(v[0] === "none" ? "" : v[0])}
+				>
+					<ToggleGroupItem value="none" data-color="none">None</ToggleGroupItem>
+					{AGENT_COLORS.map((c) => (
+						<ToggleGroupItem key={c.hex} className="relative" value={c.hex} data-color={c.hex} aria-label={c.name} title={c.name}>
+							{colorChoice === c.hex ? <CheckIcon aria-hidden className="absolute top-0.5 right-0 size-2.5" /> : null}
+							<ViewTile icon={icon} initials={previewInitials} color={c.hex} size="sm" />
+						</ToggleGroupItem>
+					))}
+				</ToggleGroup>
+			</Field>
+			<Field orientation="horizontal">
+				<FieldLabel htmlFor={`${field}-other`}>Other</FieldLabel>
+				<Input
+					id={`${field}-other`}
+					name="color"
+					type="color"
+					className="w-10 shrink-0 p-0.5"
+					value={safeColor ?? "#808080"}
+					onChange={(e) => onColor(e.target.value.toLowerCase())}
+				/>
+			</Field>
+			<Field orientation="horizontal" data-invalid={!initialsValid || undefined}>
+				<FieldContent>
+					<FieldLabel htmlFor={`${field}-initials`}>Custom icon</FieldLabel>
+					{!initialsValid ? <FieldError>One or two characters or an emoji.</FieldError> : null}
+				</FieldContent>
+				<InputGroup className="w-36 shrink-0">
+					<InputGroupInput
+						id={`${field}-initials`}
+						data-field="view-initials"
+						aria-invalid={!initialsValid || undefined}
+						placeholder="Emoji or AB"
+						value={initials}
+						onChange={(e) => onInitials(e.target.value)}
+						onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), onSubmit?.())}
+					/>
+					{initials ? (
+						<InputGroupAddon align="inline-end">
+							<InputGroupButton data-action="initials-none" onClick={() => onInitials("")}>None</InputGroupButton>
+						</InputGroupAddon>
+					) : null}
+				</InputGroup>
+			</Field>
+			<Field>
+				<FieldLabel>Icon</FieldLabel>
+				<ToggleGroup
+					aria-label="Icon"
+					variant="outline"
+					size="sm"
+					className="max-w-full flex-wrap"
+					value={trimmed ? [] : [icon]}
+					onValueChange={(v) => v[0] && onIcon(v[0] as SidebarFavoriteIcon)}
+				>
+					{SIDEBAR_FAVORITE_ICONS.map((key) => {
+						const Icon = VIEW_ICONS[key];
+						return (
+							<ToggleGroupItem key={key} value={key} aria-label={key} className="size-7 p-0">
+								<Icon className="size-3.5" />
+							</ToggleGroupItem>
+						);
+					})}
+				</ToggleGroup>
+			</Field>
+		</>
+	);
+}
+
+/** Dialog for editing a pinned view's label/icon/emoji/color or a pinned folder's label/code/color. */
 function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; onClose: () => void }) {
 	const s = store;
+	const field = useId();
 	const [label, setLabel] = useState(
 		favorite.kind === "folder" ? (favorite.label ?? s.projectName(favorite.folder)) : favorite.kind === "view" ? favorite.label : (favorite.label ?? favorite.agent),
 	);
 	const [code, setCode] = useState(favorite.kind === "folder" ? (favorite.code ?? s.defaultFolderCode(favorite.folder)) : "");
-	const [color, setColor] = useState(favorite.kind === "folder" ? (favorite.color ?? "") : "");
+	const [color, setColor] = useState(favorite.kind === "folder" || favorite.kind === "view" ? (favorite.color ?? "") : "");
 	const [icon, setIcon] = useState<SidebarFavoriteIcon>(favorite.kind === "view" ? (favorite.icon ?? "bookmark") : "bookmark");
+	const [initials, setInitials] = useState(favorite.kind === "view" ? (favorite.initials ?? "") : "");
+
+	const trimmedInitials = initials.trim();
+	const trimmedCode = code.trim();
+	const codeParts = trimmedCode ? [...tileGraphemes.segment(trimmedCode)].map((g) => g.segment) : [];
+	const codeValid = !trimmedCode || (trimmedCode.length <= 32 && !/[\p{White_Space}\p{Cc}]/u.test(trimmedCode) && codeParts.length <= 3);
+	const valid = favorite.kind === "view" ? (!initials || isFavoriteInitials(trimmedInitials)) : favorite.kind === "folder" ? codeValid : true;
+	const safeColor = isHex(color) ? color.toLowerCase() : undefined;
+	const folderColorChoice = !safeColor ? "auto" : SECTION_COLORS.some((c) => c.hex === safeColor) ? safeColor : "other";
 
 	const save = () => {
+		if (!valid) return;
 		if (favorite.kind === "folder") {
+			const cleanCode = trimmedCode ? (/[^a-z0-9]/i.test(trimmedCode) ? trimmedCode : trimmedCode.toUpperCase()) : undefined;
 			s.updateFavorite(favorite.id, {
 				label: label.trim() || undefined,
-				code: code.trim().slice(0, 3).toUpperCase() || undefined,
-				color: isHex(color) ? color : undefined,
+				code: cleanCode,
+				color: safeColor,
 			});
 		} else if (favorite.kind === "view") {
 			s.updateFavorite(favorite.id, {
 				label: label.trim() || favorite.label,
 				icon,
+				initials: trimmedInitials || undefined,
+				color: safeColor,
 			});
 		}
 		onClose();
@@ -512,7 +690,7 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 
 	return (
 		<Dialog open onOpenChange={(open) => open || onClose()}>
-			<DialogContent className="sm:max-w-sm">
+			<DialogContent className={favorite.kind === "view" ? "sm:max-w-lg" : "sm:max-w-sm"}>
 				<DialogHeader>
 					<DialogTitle>{favorite.kind === "folder" ? "Edit folder shortcut" : "Edit view shortcut"}</DialogTitle>
 					<DialogDescription>
@@ -532,15 +710,20 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 					</Field>
 					{favorite.kind === "folder" ? (
 						<>
-							<Field>
-								<FieldLabel htmlFor="edit-fav-code">Tile monogram (1–3 chars)</FieldLabel>
+							<Field data-invalid={!codeValid || undefined}>
+								<FieldLabel htmlFor="edit-fav-code">Tile icon or monogram (1–3 chars)</FieldLabel>
 								<Input
 									id="edit-fav-code"
-									maxLength={3}
-									className="w-24 uppercase"
+									aria-invalid={!codeValid || undefined}
+									className="w-28"
 									value={code}
-									onChange={(e) => setCode(e.target.value.toUpperCase())}
+									onChange={(e) => {
+										const v = e.target.value;
+										setCode(/^[a-z0-9]*$/i.test(v) ? v.toUpperCase() : v);
+									}}
+									onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), save())}
 								/>
+								{!codeValid ? <FieldError>Up to three characters or an emoji.</FieldError> : null}
 							</Field>
 							<Field>
 								<FieldLabel>Color</FieldLabel>
@@ -548,43 +731,48 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 									variant="outline"
 									size="sm"
 									className="flex-wrap"
-									value={[color || "auto"]}
-									onValueChange={(v) => v[0] && setColor(v[0] === "auto" ? "" : v[0])}
+									value={[folderColorChoice]}
+									onValueChange={(v) => v[0] && v[0] !== "other" && setColor(v[0] === "auto" ? "" : v[0])}
 								>
 									<ToggleGroupItem value="auto">Auto</ToggleGroupItem>
 									{SECTION_COLORS.map((c) => (
-										<ToggleGroupItem key={c.hex} value={c.hex} aria-label={c.name} title={c.name} className="size-7 p-0">
+										<ToggleGroupItem key={c.hex} value={c.hex} aria-label={c.name} title={c.name} className="relative size-7 p-0">
+											{folderColorChoice === c.hex ? <CheckIcon aria-hidden className="absolute top-0.5 right-0 size-2.5" /> : null}
 											<span className="size-4 rounded-[4px]" style={{ backgroundColor: c.hex }} />
 										</ToggleGroupItem>
 									))}
 								</ToggleGroup>
 							</Field>
+							<Field orientation="horizontal">
+								<FieldLabel htmlFor={`${field}-folder-other`}>Other</FieldLabel>
+								<Input
+									id={`${field}-folder-other`}
+									name="color"
+									type="color"
+									className="w-10 shrink-0 p-0.5"
+									value={safeColor ?? "#808080"}
+									onChange={(e) => setColor(e.target.value.toLowerCase())}
+								/>
+							</Field>
 						</>
 					) : (
-						<Field>
-							<FieldLabel>Icon</FieldLabel>
-							<ToggleGroup
-								variant="outline"
-								size="sm"
-								className="flex-wrap"
-								value={[icon]}
-								onValueChange={(v) => v[0] && setIcon(v[0] as SidebarFavoriteIcon)}
-							>
-								{SIDEBAR_FAVORITE_ICONS.map((key) => {
-									const Icon = VIEW_ICONS[key];
-									return (
-										<ToggleGroupItem key={key} value={key} aria-label={key} className="size-7 p-0">
-											<Icon className="size-3.5" />
-										</ToggleGroupItem>
-									);
-								})}
-							</ToggleGroup>
-						</Field>
+						<ViewStyleFields
+							icon={icon}
+							initials={initials}
+							color={color}
+							onIcon={(next) => {
+								setIcon(next);
+								setInitials("");
+							}}
+							onInitials={setInitials}
+							onColor={setColor}
+							onSubmit={save}
+						/>
 					)}
 				</FieldGroup>
 				<DialogFooter>
 					<Button variant="outline" onClick={onClose}>Cancel</Button>
-					<Button onClick={save}>Save</Button>
+					<Button disabled={!valid} onClick={save}>Save</Button>
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>

@@ -25,7 +25,7 @@ import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, i
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
-import { isWorkingBackground, STANDING_WEIGHT, type Standing } from "./standing.ts";
+import { EMPTY_TILE_STATUS, isWorkingBackground, STANDING_WEIGHT, type Standing, type TileStatus } from "./standing.ts";
 import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isEphemeral, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
@@ -4653,14 +4653,32 @@ export class Store extends Model {
 		return this.scope.length === 1 ? this.sidebarAgent(this.scope[0]) : undefined;
 	}
 
+	/** Full status counts across every active conversation (and cross-agent approvals) for one agent. */
+	agentTileStatus(agent: string, m = this.sideState()): TileStatus {
+		const { bySession } = this.standingMaps(m);
+		const out: TileStatus = { ...EMPTY_TILE_STATUS };
+		for (const [key, st] of bySession) {
+			const sep = key.indexOf(":");
+			if (sep > 0 && key.slice(0, sep) === agent) out[st]++;
+		}
+		for (const t of this.tabs) {
+			if (t.kind !== "chat" || t.agent === agent) continue;
+			for (const item of t.approvals.values()) {
+				if (item.req.agent === agent) out.waits++;
+			}
+		}
+		return out;
+	}
+
 	/**
 	 * The agents that call for something, the weightiest first (`waits` `!`, `failed`, `unread`, `working`, `queued`):
 	 * what the integrated top-bar activity stack lists.
 	 */
-	activity(): Array<{ agent: AgentInfo; standing: Standing }> {
+	activity(): Array<{ agent: AgentInfo; standing: Standing; status: TileStatus }> {
+		const m = this.sideState();
 		return activity(this.agents.map((a) => a.id), (id) => this.standing(id)).flatMap((c) => {
 			const agent = this.agent(c.agent);
-			return agent ? [{ agent, standing: c.standing }] : [];
+			return agent ? [{ agent, standing: c.standing, status: this.agentTileStatus(c.agent, m) }] : [];
 		});
 	}
 
@@ -11584,35 +11602,20 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Live unread/attention count and work standing (`working` over `queued`) for a favorites rail tile. */
-	favoriteBadge(fav: SidebarFavorite): { count: number; standing?: "working" | "queued" } {
+	/** Full per-state status counts (`waits`, `failed`, `unread`, `working`, `queued`) for a favorites rail tile. */
+	favoriteBadge(fav: SidebarFavorite): TileStatus {
 		const m = this.sideState();
+		if (fav.kind === "agent") return this.agentTileStatus(fav.agent, m);
 		const { bySession } = this.standingMaps(m);
-		const isAttention = (st?: Standing) => st === "unread" || st === "waits" || st === "failed";
-		let count = 0;
-		let standing: "working" | "queued" | undefined;
-		const noteWork = (st?: Standing) => {
-			if (st === "working") standing = "working";
-			else if (st === "queued" && !standing) standing = "queued";
-		};
-		if (fav.kind === "agent") {
-			for (const e of this.allEntries()) {
-				if (e.agent !== fav.agent) continue;
-				const st = bySession.get(conversationKey(e.agent, e.c.session));
-				if (isAttention(st)) count++;
-				noteWork(st);
-			}
-			return { count, standing };
-		}
+		const out: TileStatus = { ...EMPTY_TILE_STATUS };
 		if (fav.kind === "folder") {
 			for (const e of this.allEntries()) {
 				const dir = e.c.worktree?.repo ?? e.c.folder;
 				if (dir !== fav.folder) continue;
 				const st = bySession.get(conversationKey(e.agent, e.c.session));
-				if (isAttention(st)) count++;
-				noteWork(st);
+				if (st) out[st]++;
 			}
-			return { count, standing };
+			return out;
 		}
 		if (fav.lens === "all") {
 			const scope = fav.scope ?? [];
@@ -11622,18 +11625,16 @@ export class Store extends Model {
 				if (fav.folder && (e.c.worktree?.repo ?? e.c.folder) !== fav.folder) continue;
 				const st = bySession.get(conversationKey(e.agent, e.c.session));
 				if (filters.length && !passes(filters, e.c.pinned, st)) continue;
-				if (filters.includes("unread")) count++;
-				else if (isAttention(st)) count++;
-				noteWork(st);
+				if (st) out[st]++;
 			}
-			return { count, standing };
+			return out;
 		}
 		if (fav.lens === "work") {
 			const counts = this.filterCounts("work");
-			return { count: counts.needs ?? 0, standing: (counts.active ?? 0) > 0 ? "working" : undefined };
+			return { ...EMPTY_TILE_STATUS, waits: counts.needs ?? 0, working: counts.active ?? 0 };
 		}
 		const counts = this.filterCounts("automations");
-		return { count: counts.errors ?? 0 };
+		return { ...EMPTY_TILE_STATUS, failed: counts.errors ?? 0 };
 	}
 
 	/** Whether a pane can be drawn at all: code needs a conversation, view needs a view. */

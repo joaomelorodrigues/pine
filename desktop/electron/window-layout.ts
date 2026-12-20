@@ -109,7 +109,7 @@ export type SidebarFavoriteIcon = (typeof SIDEBAR_FAVORITE_ICONS)[number];
 export type SidebarFavorite =
 	| { id: string; kind: "agent"; agent: string; label?: string }
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
-	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; lens: Lens; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
+	| { id: string; kind: "view"; label: string; icon?: SidebarFavoriteIcon; initials?: string; color?: string; lens: Lens; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
 
 /** Per-zone view settings persisted per window/environment; absent means default flat/flush with Global defaults off. */
 export interface ZoneViewSaved {
@@ -419,6 +419,24 @@ function cloneZoneViews(views?: Record<string, ZoneViewSaved>): Record<string, Z
 const FAV_HEX = /^#[0-9a-f]{6}$/i;
 const FAV_GROUPS = new Set(["agent", "folder", "time", "none", "kind"]);
 const FAV_FILTERS = new Set(["unread", "working", "pinned", "active", "needs", "errors"]);
+const favGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/**
+ * Custom text or emoji for a favorites tile: one or two graphemes, each a letter, digit, or emoji,
+ * with no space or control character (matches `isInitials` in `src/config.ts` and `isAgentInitials`).
+ */
+export function isFavoriteInitials(v: unknown): v is string {
+	if (typeof v !== "string" || !v || v.length > 32 || /[\p{White_Space}\p{Cc}]/u.test(v)) return false;
+	const parts = [...favGraphemes.segment(v)].map((g) => g.segment);
+	return parts.length <= 2 && parts.every((g) => /^[\p{L}\p{N}\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(g));
+}
+
+function cleanFolderCode(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed.length > 32 || /[\p{White_Space}\p{Cc}]/u.test(trimmed)) return undefined;
+	return [...favGraphemes.segment(trimmed)].slice(0, 3).map((g) => g.segment).join("") || undefined;
+}
 
 /** Sanitizes a list of pinned sidebar favorites (undefined when omitted so defaults can seed; `[]` when explicitly emptied). */
 export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
@@ -439,7 +457,7 @@ export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
 		} else if (r.kind === "folder") {
 			const folder = typeof r.folder === "string" && r.folder.trim() && r.folder.length <= 400 && !r.folder.includes("\0") ? r.folder.trim() : undefined;
 			if (!folder) continue;
-			const code = typeof r.code === "string" && r.code.trim() && !r.code.includes("\0") ? r.code.trim().slice(0, 3) : undefined;
+			const code = cleanFolderCode(r.code);
 			const color = typeof r.color === "string" && FAV_HEX.test(r.color) ? r.color.toLowerCase() : undefined;
 			seen.add(id);
 			out.push({ id, kind: "folder", folder, ...(label ? { label } : {}), ...(code ? { code } : {}), ...(color ? { color } : {}) });
@@ -447,6 +465,8 @@ export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
 			const lens = isLens(r.lens) ? r.lens : undefined;
 			if (!lens || !label) continue;
 			const icon = typeof r.icon === "string" && (SIDEBAR_FAVORITE_ICONS as readonly string[]).includes(r.icon) ? (r.icon as SidebarFavoriteIcon) : undefined;
+			const initials = typeof r.initials === "string" && isFavoriteInitials(r.initials.trim()) ? r.initials.trim() : undefined;
+			const color = typeof r.color === "string" && FAV_HEX.test(r.color) ? r.color.toLowerCase() : undefined;
 			const scope = Array.isArray(r.scope)
 				? [...new Set(r.scope.filter((x): x is string => typeof x === "string" && x.trim().length > 0 && x.length <= 80 && !x.includes("\0")))].slice(0, 20)
 				: undefined;
@@ -463,6 +483,8 @@ export function cleanFavorites(raw: unknown): SidebarFavorite[] | undefined {
 				kind: "view",
 				label,
 				...(icon ? { icon } : {}),
+				...(initials ? { initials } : {}),
+				...(color ? { color } : {}),
 				lens,
 				...(scope?.length ? { scope } : {}),
 				...(folder ? { folder } : {}),

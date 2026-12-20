@@ -109,10 +109,23 @@
    from where (`--swirl-from`), so that both flow toward the label. */
 @theme {
 	--animate-swirl: swirl 1.4s cubic-bezier(0.22, 1, 0.36, 1);
+	--animate-badge-tick-2: badge-tick-2 3.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+	--animate-badge-tick-3: badge-tick-3 5.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 	@keyframes swirl {
 		from {
 			mask-position: var(--swirl-from) 50%;
 		}
+	}
+	@keyframes badge-tick-2 {
+		0%, 40% { transform: translateY(0%); }
+		50%, 90% { transform: translateY(-33.3333%); }
+		100% { transform: translateY(-66.6667%); }
+	}
+	@keyframes badge-tick-3 {
+		0%, 26% { transform: translateY(0%); }
+		33%, 59% { transform: translateY(-25%); }
+		66%, 92% { transform: translateY(-50%); }
+		100% { transform: translateY(-75%); }
 	}
 }
 
@@ -177,6 +190,8 @@
 	--color-background: var(--background);
 	/* pine's own colors that shadcn has no name for (warnings, diffs, the quietest text), as utilities: text-warn... */
 	--color-warn: var(--warn);
+	--color-on-warn: var(--on-warn);
+	--color-warn-ink: var(--warn-ink);
 	--color-warn-soft: var(--warn-soft);
 	--color-info: var(--info);
 	--color-faint: var(--faint);

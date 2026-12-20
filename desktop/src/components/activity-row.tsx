@@ -11,10 +11,10 @@ import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { pulseDelay } from "@/lib/pulse";
 import { cn } from "@/lib/utils";
 import { activityLayout } from "@/lenses";
-import { type Standing, STANDING_WEIGHT, STANDING_WORD } from "@/standing";
+import { type Standing, STANDING_WEIGHT, STANDING_WORD, type TileStatus, tileStatusOf, tileStatusSummary } from "@/standing";
 import { plural } from "@/text";
 
-export type CallingAgent = { agent: { id: string; color?: string; main?: boolean }; standing: Standing };
+export type CallingAgent = { agent: { id: string; color?: string; main?: boolean }; standing: Standing; status?: TileStatus };
 
 // Reserve the popover insets, header and gap before capping the scrolling grid.
 const ACTIVITY_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-[min(18rem,var(--available-height)-3.5rem)]");
@@ -24,17 +24,115 @@ const STACK_Z = ["z-40", "z-30", "z-20", "z-10"] as const;
 
 /** Semantic text color for a standing label inside the activity popover grid. */
 const STANDING_TEXT: Record<Standing, string> = {
-	waits: "text-destructive",
+	waits: "text-warn-ink",
 	failed: "text-destructive",
 	unread: "text-primary",
 	working: "text-muted-foreground",
 	queued: "text-muted-foreground",
 };
 
+type AttentionItem = { kind: "waits" | "failed" | "unread"; text: string };
+
+const ATTENTION_TONE: Record<AttentionItem["kind"], string> = {
+	waits: "bg-warn text-on-warn",
+	failed: "bg-destructive text-destructive-foreground",
+	unread: "bg-primary text-primary-foreground",
+};
+
+function attentionItems(status: TileStatus): AttentionItem[] {
+	const out: AttentionItem[] = [];
+	const cap = (n: number) => (n > 9 ? "9+" : String(n));
+	if (status.waits > 0) out.push({ kind: "waits", text: status.waits > 1 ? `!${cap(status.waits)}` : "!" });
+	if (status.failed > 0) out.push({ kind: "failed", text: status.failed > 1 ? `×${cap(status.failed)}` : "×" });
+	if (status.unread > 0) out.push({ kind: "unread", text: cap(status.unread) });
+	return out;
+}
+
 /**
- * Corner status badge on an agent's avatar: `!` (needs you) and `×` (failed) in destructive red, a primary dot for a
- * new answer, a stepped pulsing grey dot while working (in step with `Pulse`), and a steady muted dot while queued.
+ * Unified two-corner status badges for Favorites Rail tiles and top-bar Activity avatars:
+ * - Top-right: cycling attention ticker (`waits` amber `!`, `failed` rose-red `×`, `unread` mint count).
+ *   Static when a single attention type is active; smoothly cycles through all active types when mixed (pauses on hover).
+ * - Bottom-right: live work dot (`working` stepped pulsing grey, `queued` steady muted), always independent of top-right.
  */
+export function TileBadges({
+	status,
+	size = "sm",
+	ringClass = "ring-background",
+}: {
+	status: TileStatus;
+	size?: "sm" | "default";
+	ringClass?: string;
+}) {
+	const [animationDelay] = useState(() => pulseDelay());
+	const items = attentionItems(status);
+	const work: "working" | "queued" | undefined = status.working > 0 ? "working" : status.queued > 0 ? "queued" : undefined;
+	const sm = size === "sm";
+
+	return (
+		<>
+			{items.length > 0 ? (
+				<>
+					{items.length > 1 ? (
+						<span
+							aria-hidden
+							className={cn(
+								"pointer-events-none absolute z-10 rounded-full bg-faint/55",
+								sm ? "-top-[5.5px] -right-[2.5px] size-3" : "-top-[7px] -right-[3px] size-3.5",
+							)}
+						/>
+					) : null}
+					<span
+						data-slot="tile-attention"
+						data-standing={items[0].kind}
+						className={cn(
+							"pointer-events-none absolute z-20 overflow-hidden rounded-full ring-2 select-none",
+							ringClass,
+							sm ? "-top-1 -right-1 h-[14px] min-w-[14px]" : "-top-[5px] -right-[5px] h-[16px] min-w-[16px]",
+						)}
+					>
+						<span
+							className={cn(
+								"flex flex-col",
+								items.length === 2 && "animate-badge-tick-2 motion-reduce:animate-none group-hover/tile:[animation-play-state:paused]",
+								items.length === 3 && "animate-badge-tick-3 motion-reduce:animate-none group-hover/tile:[animation-play-state:paused]",
+							)}
+						>
+							{(items.length > 1 ? [...items, items[0]] : items).map((item, idx) => (
+								<span
+									key={`${item.kind}-${idx}`}
+									className={cn(
+										"flex shrink-0 items-center justify-center font-bold tabular-nums",
+										ATTENTION_TONE[item.kind],
+										sm ? "h-[14px] min-w-[14px] px-[3px] text-[8.5px] leading-[14px]" : "h-[16px] min-w-[16px] px-1 text-[9.5px] leading-[16px]",
+									)}
+								>
+									{item.text}
+								</span>
+							))}
+						</span>
+					</span>
+				</>
+			) : null}
+			{work ? (
+				<span
+					data-slot="tile-work"
+					data-standing={work}
+					style={work === "working" ? { animationDelay } : undefined}
+					className={cn(
+						"pointer-events-none absolute z-20 rounded-full ring-2 select-none",
+						ringClass,
+						sm ? "-right-px -bottom-px size-2" : "-right-0.5 -bottom-0.5 size-2.5",
+						work === "working"
+							? "animate-pulse bg-muted-foreground [animation-timing-function:steps(4,jump-none)]"
+							: "bg-faint",
+					)}
+				/>
+			) : null}
+		</>
+	);
+}
+
+/** Single-standing convenience wrapper over `TileBadges` (kept for callers that only hold one `Standing`). */
 export function StandingBadge({ standing, size = "sm", className }: { standing: Standing; size?: "sm" | "default"; className?: string }) {
 	const [animationDelay] = useState(() => pulseDelay());
 	if (standing === "waits" || standing === "failed") {
@@ -42,7 +140,8 @@ export function StandingBadge({ standing, size = "sm", className }: { standing: 
 			<AvatarBadge
 				data-standing={standing}
 				className={cn(
-					"bg-destructive font-bold leading-none text-destructive-foreground",
+					standing === "waits" ? "bg-warn text-on-warn" : "bg-destructive text-destructive-foreground",
+					"font-bold leading-none",
 					size === "sm"
 						? "group-data-[size=sm]/avatar:size-3 text-[9px]"
 						: "group-data-[size=default]/avatar:size-3.5 text-[10px]",
@@ -68,7 +167,12 @@ export function StandingBadge({ standing, size = "sm", className }: { standing: 
 			/>
 		);
 	}
-	return <AvatarBadge data-standing={standing} className={cn("bg-muted-foreground", className)} />;
+	return <AvatarBadge data-standing={standing} className={cn("bg-faint", className)} />;
+}
+
+function callingLabel(c: CallingAgent): string {
+	const detail = c.status ? tileStatusSummary(c.status) : STANDING_WORD[c.standing];
+	return `${c.agent.id} · ${detail || STANDING_WORD[c.standing]}`;
 }
 
 /** Short summary of calling agents by standing priority (`! > failed > unread > working > queued`) for tooltips and aria-labels. */
@@ -142,8 +246,9 @@ export function ActivityRow({
 
 	// Single active agent: 32px icon button aligned directly over the `+` button in the toolbar below.
 	if (sorted.length === 1) {
-		const { agent, standing } = sorted[0];
-		const label = `${agent.id} · ${STANDING_WORD[standing]}`;
+		const item = sorted[0];
+		const { agent, standing, status } = item;
+		const label = callingLabel(item);
 		return (
 			<HoverTooltip disableHoverablePopup={passClicks}>
 				<TooltipTrigger
@@ -155,14 +260,14 @@ export function ActivityRow({
 							data-activity-layout="unstacked"
 							data-standing={standing}
 							aria-label={label}
-							className={cn("shrink-0", dragClass, className)}
+							className={cn("group/tile shrink-0", dragClass, className)}
 							onClick={() => onOpen(agent.id)}
 						/>
 					}
 				>
 					<span data-activity={agent.id} data-standing={standing} className="inline-flex">
 						<AgentAvatar agent={agent} size="sm">
-							<StandingBadge standing={standing} />
+							<TileBadges status={status ?? tileStatusOf(standing)} size="sm" />
 						</AgentAvatar>
 					</span>
 				</TooltipTrigger>
@@ -184,8 +289,9 @@ export function ActivityRow({
 			>
 				{stacked ? (
 					<AvatarGroup className="isolate -space-x-1.5">
-						{shown.map(({ agent, standing }, i) => {
-							const label = `${agent.id} · ${STANDING_WORD[standing]}`;
+						{shown.map((item, i) => {
+							const { agent, standing, status } = item;
+							const label = callingLabel(item);
 							return (
 								<HoverTooltip key={agent.id} disableHoverablePopup={passClicks}>
 									<TooltipTrigger
@@ -196,7 +302,7 @@ export function ActivityRow({
 												data-standing={standing}
 												aria-label={label}
 												className={cn(
-													"relative rounded-[6px] outline-none transition-transform hover:z-50 hover:scale-105 focus-visible:z-50 focus-visible:ring-1 focus-visible:ring-ring",
+													"group/tile relative rounded-[6px] outline-none transition-transform hover:z-50 hover:scale-105 focus-visible:z-50 focus-visible:ring-1 focus-visible:ring-ring",
 													STACK_Z[i] ?? "z-10",
 												)}
 												onClick={() => onOpen(agent.id)}
@@ -204,7 +310,7 @@ export function ActivityRow({
 										}
 									>
 										<AgentAvatar agent={agent} size="sm">
-											<StandingBadge standing={standing} />
+											<TileBadges status={status ?? tileStatusOf(standing)} size="sm" />
 										</AgentAvatar>
 									</TooltipTrigger>
 									<TooltipContent {...avatarHint(i)}>{label}</TooltipContent>
@@ -214,8 +320,9 @@ export function ActivityRow({
 					</AvatarGroup>
 				) : (
 					<div className="flex items-center gap-1">
-						{shown.map(({ agent, standing }, i) => {
-							const label = `${agent.id} · ${STANDING_WORD[standing]}`;
+						{shown.map((item, i) => {
+							const { agent, standing, status } = item;
+							const label = callingLabel(item);
 							return (
 								<HoverTooltip key={agent.id} disableHoverablePopup={passClicks}>
 									<TooltipTrigger
@@ -225,13 +332,13 @@ export function ActivityRow({
 												data-activity={agent.id}
 												data-standing={standing}
 												aria-label={label}
-												className="rounded-[6px] outline-none transition-transform hover:scale-105 focus-visible:ring-1 focus-visible:ring-ring"
+												className="group/tile rounded-[6px] outline-none transition-transform hover:scale-105 focus-visible:ring-1 focus-visible:ring-ring"
 												onClick={() => onOpen(agent.id)}
 											/>
 										}
 									>
 										<AgentAvatar agent={agent} size="sm">
-											<StandingBadge standing={standing} />
+											<TileBadges status={status ?? tileStatusOf(standing)} size="sm" />
 										</AgentAvatar>
 									</TooltipTrigger>
 									<TooltipContent {...avatarHint(i)}>{label}</TooltipContent>
@@ -246,7 +353,7 @@ export function ActivityRow({
 
 	// Overflow (`+N` mode): stacked preview + `+N` trigger opening the full Activity grid popover.
 	const summary = activitySummary(sorted);
-	const unreadCount = sorted.filter((c) => c.standing === "unread").length;
+	const unreadCount = sorted.reduce((n, c) => n + (c.status ? c.status.unread : c.standing === "unread" ? 1 : 0), 0);
 	return (
 		// Modal so Base UI's portal backdrop covers window drag regions and iframes, letting any click outside close it.
 		<Popover modal open={open} onOpenChange={setOpen}>
@@ -262,17 +369,17 @@ export function ActivityRow({
 									data-activity-more={left}
 									data-standing={sorted[0].standing}
 									aria-label={`${summary}. Open activity`}
-									className={cn("h-8 shrink-0 px-1", dragClass, className)}
+									className={cn("group/tile h-8 shrink-0 px-1", dragClass, className)}
 								/>
 							}
 						/>
 					}
 				>
 					<AvatarGroup className="isolate -space-x-1.5">
-						{shown.map(({ agent, standing }, i) => (
+						{shown.map(({ agent, standing, status }, i) => (
 							<span key={agent.id} data-activity={agent.id} data-standing={standing} className={cn("relative inline-flex", STACK_Z[i] ?? "z-10")}>
 								<AgentAvatar agent={agent} size="sm">
-									<StandingBadge standing={standing} />
+									<TileBadges status={status ?? tileStatusOf(standing)} size="sm" />
 								</AgentAvatar>
 							</span>
 						))}
@@ -311,8 +418,10 @@ export function ActivityRow({
 				<ScrollArea data-slot="activity-grid-scroll" className={ACTIVITY_LIST_CLASS}>
 					<ScrollContent>
 						<div data-slot="activity-grid" className="grid grid-cols-3 gap-1">
-							{sorted.map(({ agent, standing }) => {
-								const label = `${agent.id} · ${STANDING_WORD[standing]}`;
+							{sorted.map((item) => {
+								const { agent, standing, status } = item;
+								const label = callingLabel(item);
+								const shortStatus = status ? tileStatusSummary(status) : STANDING_WORD[standing];
 								return (
 									<HoverTooltip key={agent.id}>
 										<TooltipTrigger render={
@@ -321,16 +430,16 @@ export function ActivityRow({
 												data-activity-item={agent.id}
 												data-standing={standing}
 												aria-label={label}
-												className="h-auto min-w-0 flex-col justify-start gap-1 px-1.5 py-2"
+												className="group/tile h-auto min-w-0 flex-col justify-start gap-1 px-1.5 py-2"
 												onClick={() => (setOpen(false), onOpen(agent.id))}
 											/>
 										}>
 											<AgentAvatar agent={agent} size="default">
-												<StandingBadge standing={standing} size="default" />
+												<TileBadges status={status ?? tileStatusOf(standing)} size="default" ringClass="ring-popover" />
 											</AgentAvatar>
 											<span className="w-full text-center text-xs wrap-anywhere whitespace-normal">{agent.id}</span>
 											<span className={cn("w-full truncate text-center text-[11px] font-normal", STANDING_TEXT[standing])}>
-												{STANDING_WORD[standing]}
+												{shortStatus || STANDING_WORD[standing]}
 											</span>
 										</TooltipTrigger>
 										<TooltipContent side="bottom">{label}</TooltipContent>

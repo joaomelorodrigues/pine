@@ -151,6 +151,18 @@ function OverflowInteractive(args: ComponentProps<typeof Row>) {
 	);
 }
 
+/** Mixed multi-state agents: cycling top-right attention ticker (`!` → `×` → count) with independent bottom-right working dot. */
+export const ActivityRowMixedStates: Story = {
+	args: {
+		calling: [
+			{ agent: { id: "dev", color: "#d9534f" }, standing: "waits", status: { waits: 1, failed: 1, unread: 2, working: 1, queued: 0 } },
+			{ agent: { id: "scout", color: "#e0805a" }, standing: "unread", status: { waits: 0, failed: 0, unread: 3, working: 1, queued: 0 } },
+			{ agent: { id: "notes", color: "#4a7fd9" }, standing: "failed", status: { waits: 0, failed: 2, unread: 1, working: 0, queued: 1 } },
+		],
+		availableWidth: 160,
+	},
+};
+
 /** Nobody calls: nothing is drawn. */
 export const ActivityRowQuiet: Story = { args: { calling: [] } };
 
