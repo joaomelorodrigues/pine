@@ -354,6 +354,9 @@ export function canReusePreviewCompilation(meta, expected = {}) {
 	}
 
 	// Never reuse a compilation containing preview-tier clips at release time.
+	if (meta.quality === "preview") {
+		reasons.push("preview compilation was rendered at quality=preview (needs final max 1080p60 compilation)");
+	}
 	if (Array.isArray(meta.clips)) {
 		for (const clip of meta.clips) {
 			if (clip?.quality === "preview") {
@@ -394,6 +397,129 @@ export function canReusePreviewCompilation(meta, expected = {}) {
 		reasons,
 		videoPath,
 		chaptersPath,
+	};
+}
+
+/**
+ * Evaluates whether an existing rolling compilation preview is current for either P2a (fast preview
+ * assembled while P2b max upgrades remain) or P3 (final max 1080p60 compilation), and returns the
+ * deterministic next idle action (`compile-preview` | `upgrade-max` | `compile-final` | `idle`).
+ * @param {any} meta
+ * @param {{ tag: string; collected: ReturnType<typeof collectUnreleasedReels>; brandDir?: string | null }} opts
+ */
+export function evaluatePreviewCompilationStatus(meta, { tag, collected, brandDir = null }) {
+	const clips = Array.isArray(collected?.clips) ? collected.clips : [];
+	const pendingMaxUpgradePrs = Array.isArray(collected?.pendingMaxUpgradePrs)
+		? collected.pendingMaxUpgradePrs
+		: [];
+
+	if (clips.length === 0) {
+		return {
+			previewCompilationQuality: null,
+			previewCompilationCurrent: false,
+			finalCompilationCurrent: false,
+			nextAction: "idle",
+			reasons: ["no unreleased reels"],
+		};
+	}
+
+	const hasMeta = Boolean(meta && typeof meta === "object");
+	const metaPending = hasMeta
+		? (Array.isArray(meta.pendingMaxUpgradePrs)
+			? meta.pendingMaxUpgradePrs
+			: (Array.isArray(meta.clips)
+				? meta.clips.filter((c) => c?.quality === "preview").map((c) => c.prNumber)
+				: []))
+		: [];
+	const metaQuality = hasMeta
+		? (meta.quality === "preview" || metaPending.length > 0 ? "preview" : "max")
+		: null;
+
+	const baseReasons = [];
+	if (!hasMeta) {
+		baseReasons.push("compilation metadata missing");
+	} else {
+		const videoPath = meta.outputPath ? path.resolve(meta.outputPath) : null;
+		const chaptersPath = videoPath ? `${videoPath}.chapters.json` : null;
+		if (!videoPath || !isUsableLocalVideo(videoPath)) {
+			baseReasons.push("compiled video missing or too small");
+		}
+		if (chaptersPath && !fs.existsSync(chaptersPath)) {
+			baseReasons.push("chapters sidecar missing");
+		}
+		if (tag && meta.tag !== tag) {
+			baseReasons.push(`tag mismatch: ${meta.tag || "(none)"} vs ${tag}`);
+		}
+		const expPrs = clips.map((c) => Number(c.prNumber));
+		const gotPrs = Array.isArray(meta.prs) ? meta.prs.map(Number) : [];
+		if (expPrs.length !== gotPrs.length || expPrs.some((n, i) => n !== gotPrs[i])) {
+			baseReasons.push(`PR list mismatch: [${gotPrs.join(",")}] vs [${expPrs.join(",")}]`);
+		}
+		if (collected?.direction || collected?.look) {
+			const expParsed = parseDirectionAndLookSpec(collected.direction || null, collected.look || null, { brandDir });
+			const gotParsed = parseDirectionAndLookSpec(meta.direction || null, meta.look || null, { brandDir });
+			if (expParsed.da && gotParsed.da !== expParsed.da) {
+				baseReasons.push(`direction mismatch: ${gotParsed.da || "(none)"} vs ${expParsed.da}`);
+			}
+			if (expParsed.look && gotParsed.look !== expParsed.look) {
+				baseReasons.push(`look mismatch: ${gotParsed.look || "(none)"} vs ${expParsed.look}`);
+			}
+		}
+		if (collected?.palette && meta.palette && meta.palette !== collected.palette) {
+			baseReasons.push(`palette mismatch: ${meta.palette} vs ${collected.palette}`);
+		}
+	}
+
+	const previewReasons = [...baseReasons];
+	const finalReasons = [...baseReasons];
+	if (pendingMaxUpgradePrs.length > 0) {
+		finalReasons.push(`pending P2 max upgrades: [${pendingMaxUpgradePrs.join(",")}]`);
+	}
+	if (hasMeta && metaQuality !== "max") {
+		finalReasons.push(`compilation quality is ${metaQuality}, not max`);
+	}
+
+	if (hasMeta && baseReasons.length === 0) {
+		const metaByPr = new Map((Array.isArray(meta.clips) ? meta.clips : []).map((c) => [Number(c.prNumber), c]));
+		for (const cur of clips) {
+			const mc = metaByPr.get(Number(cur.prNumber));
+			if (!mc) {
+				previewReasons.push(`PR #${cur.prNumber} missing from compilation metadata`);
+				finalReasons.push(`PR #${cur.prNumber} missing from compilation metadata`);
+				continue;
+			}
+			const urlChanged = Boolean(mc.mp4Url && cur.mp4Url && mc.mp4Url !== cur.mp4Url);
+			let fpChanged = false;
+			if (mc.fingerprint && cur.localPath && isUsableLocalVideo(cur.localPath)) {
+				fpChanged = computeFileFingerprint(cur.localPath).fingerprint !== mc.fingerprint;
+			}
+			// For P2a preview freshness, ignore a preview -> max upgrade mid-P2b so we don't recompile
+			// after every single P2b reel; DO invalidate on a P1 refilm or a max -> max refilm.
+			const isMidQueueUpgrade = mc.quality === "preview" && cur.quality === "max";
+			if (!isMidQueueUpgrade && (urlChanged || fpChanged)) {
+				previewReasons.push(`PR #${cur.prNumber} clip changed (refilmed)`);
+			}
+			if (mc.quality !== "max" || cur.quality !== "max" || urlChanged || fpChanged) {
+				finalReasons.push(`PR #${cur.prNumber} not current at quality=max`);
+			}
+		}
+	}
+
+	const previewCompilationCurrent = previewReasons.length === 0;
+	const finalCompilationCurrent = finalReasons.length === 0;
+	let nextAction = "idle";
+	if (pendingMaxUpgradePrs.length > 0) {
+		nextAction = previewCompilationCurrent ? "upgrade-max" : "compile-preview";
+	} else {
+		nextAction = finalCompilationCurrent ? "idle" : "compile-final";
+	}
+
+	return {
+		previewCompilationQuality: metaQuality,
+		previewCompilationCurrent,
+		finalCompilationCurrent,
+		nextAction,
+		reasons: pendingMaxUpgradePrs.length > 0 ? previewReasons : finalReasons,
 	};
 }
 
@@ -561,17 +687,29 @@ export function formatCompilationPreviewMarkdown({ meta, gifUrl, mp4Url, gistUrl
 	const res = meta?.width && meta?.height ? `${meta.width}x${meta.height}` : (meta?.format || "16:9-hd");
 	const fps = meta?.fps || 60;
 	const resLabel =
-		meta?.height >= 2160 || meta?.format === "16:9-4k"
-			? `4K${fps}`
-			: meta?.height >= 1440
-				? `1440p${fps}`
-				: `1080p${fps}`;
+		meta?.height
+			? (meta.height >= 2160 ? `4K${fps}` : meta.height >= 1440 ? `1440p${fps}` : meta.height >= 1080 ? `1080p${fps}` : `720p${fps}`)
+			: (meta?.format === "16:9-4k" ? `4K${fps}` : meta?.format === "16:9-hd" ? `1080p${fps}` : `720p${fps}`);
+	const pendingPrs = Array.isArray(meta?.pendingMaxUpgradePrs)
+		? meta.pendingMaxUpgradePrs
+		: (Array.isArray(meta?.clips)
+			? meta.clips.filter((c) => c?.quality === "preview").map((c) => c.prNumber)
+			: []);
+	const quality = meta?.quality === "preview" || pendingPrs.length > 0 ? "preview" : "max";
+	const qualityNote =
+		quality === "preview"
+			? `\`preview\` (${pendingPrs.length} P2 upgrade${pendingPrs.length === 1 ? "" : "s"} pending)`
+			: "`max` (release-ready)";
+	const leadQuote =
+		quality === "preview"
+			? `> pre-release rolling compilation preview — assembled from P1 preview clips while ${pendingPrs.length} P2 1080p60 ${pendingPrs.length === 1 ? "upgrade runs" : "upgrades run"} in idle; auto-rebuilds at max 1080p60 once all reels finish.`
+			: "> pre-release rolling compilation preview — rebuilt automatically when `origin/next` is idle and reused on release cut if unchanged.";
 	const dur = meta?.durationSec != null ? `${Number(meta.durationSec).toFixed(2)}s` : "—";
 	const prList = prs.map((n) => `[#${n}](https://github.com/pmndre/pine/pull/${n})`).join(" · ") || "—";
-	const gistRow = gistUrl ? `| **Gist** | [${gistUrl.split("/").pop().slice(0, 7)}](${gistUrl}) |\n` : "";
+	const gistRow = gistUrl ? `| **Gist** | [${gistUrl.split("/").pop().slice(0, 7)}](${gistUrl}) |` : null;
 	const chaptersBlock = meta?.chaptersText
 		? `\n<details><summary>Chapters (${(meta.chapters || []).length})</summary>\n\n\`\`\`text\n${meta.chaptersText}\n\`\`\`\n\n</details>\n`
-		: "";
+		: null;
 
 	return [
 		PREVIEW_BLOCK_OPEN,
@@ -579,17 +717,17 @@ export function formatCompilationPreviewMarkdown({ meta, gifUrl, mp4Url, gistUrl
 		"",
 		`[![Draft ${tag} compilation preview — click to watch ${resLabel} MP4](${gifUrl})](${mp4Url})`,
 		"",
-		"> pre-release rolling compilation preview — rebuilt automatically when `origin/next` is idle and reused on release cut if unchanged.",
+		leadQuote,
 		"",
 		"| Parameter | Value |",
 		"| --- | --- |",
 		`| **Draft tag** | \`${tag}\` |`,
 		`| **Included PRs** | ${prList} |`,
-		gistRow.trimEnd(),
+		...(gistRow ? [gistRow] : []),
 		`| **Direction** | ${dirLabel} · \`${meta?.directionMode || "full"}\` |`,
 		`| **Palette** | \`${palette}\` |`,
-		`| **Output** | \`${res}\` · \`${fps} fps\` · \`${dur}\` |`,
-		chaptersBlock.trimEnd(),
+		`| **Output** | \`${res}\` · \`${fps} fps\` · \`${dur}\` · ${qualityNote} |`,
+		...(chaptersBlock ? [chaptersBlock.trimEnd()] : []),
 		PREVIEW_BLOCK_CLOSE,
 	]
 		.filter((line, idx, arr) => {
@@ -741,11 +879,18 @@ export async function runWorkerCompile(spec) {
 		brandDir: brandDir || process.env.PINE_BRAND_DIR || null,
 	});
 
+	const pendingMaxUpgradePrs = resolvedClips
+		.filter((c) => (c.quality || "max") === "preview")
+		.map((c) => c.prNumber);
+	const quality = pendingMaxUpgradePrs.length > 0 ? "preview" : "max";
+
 	const meta = {
 		version: 1,
 		tag,
 		latestStableTag: latestStableTag || null,
 		refSha: refSha || null,
+		quality,
+		pendingMaxUpgradePrs,
 		prs: resolvedClips.map((c) => c.prNumber),
 		clips: resolvedClips.map((c) => ({
 			prNumber: c.prNumber,
@@ -795,10 +940,10 @@ Options (compile mode):
   --ref <git-ref>          Target git ref for unreleased PRs (default: origin/next)
   --tag <vX.Y.Z>           Override predicted next release tag
   --perf-db <path>         Optional reel-performance.json for fallback metadata
-  --allow-preview          Allow compiling while unreleased reels are still quality=preview (default: wait for P2 max upgrades)
+  --allow-preview          Compile fast preview (default 16:9 720p30, 16 samples) while unreleased reels await P2 max upgrades
   --lock <path>            Lockfile path for preemption (e.g. next-compilation.lock)
   --gif <path>             Preview GIF output path (default: <out-base>-preview.gif; pass --no-gif to skip)
-  --meta <path>            Metadata JSON path (default: <out>.meta.json)
+  --meta <path>            Metadata JSON path (default: <out>.meta.json; also accepted by --list-pending-upgrades for nextAction)
   --direction <slug>       Override release art direction (e.g. sculptural/basalt)
   --look <slug>            Override shared look slug
   --direction-mode <mode>  full (default) | soft
@@ -889,11 +1034,15 @@ async function main() {
 		const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
 		const perfDbPath = argValue(args, "--perf-db");
 		const perfDb = perfDbPath && fs.existsSync(perfDbPath) ? JSON.parse(fs.readFileSync(perfDbPath, "utf8")) : null;
+		const metaPath = argValue(args, "--meta");
+		const meta = metaPath && fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, "utf8")) : null;
+		const brandDir = argValue(args, "--brand-dir") || null;
 		const tags = listGitTags(repoDir);
 		const predicted = predictNextReleaseTag(tags);
 		const tag = argValue(args, "--tag") || predicted.predictedTag;
 		const { refSha, commits } = listUnreleasedPrCommits(repoDir, predicted.latestStableTag, ref);
 		const collected = collectUnreleasedReels({ state, commits, perfDb });
+		const status = evaluatePreviewCompilationStatus(meta, { tag, collected, brandDir });
 		const pending = collected.clips
 			.filter((c) => c.quality === "preview")
 			.map((c) => ({
@@ -909,8 +1058,10 @@ async function main() {
 					tag,
 					latestStableTag: predicted.latestStableTag,
 					refSha,
+					clipsCount: collected.clips.length,
 					pendingMaxUpgradePrs: collected.pendingMaxUpgradePrs,
 					pending,
+					...status,
 				},
 				null,
 				2,
@@ -978,6 +1129,11 @@ async function main() {
 		: path.resolve(argValue(args, "--gif") || resolvedOut.replace(/\.mp4$/i, "") + "-preview.gif");
 	const metaPath = path.resolve(argValue(args, "--meta") || `${resolvedOut}.meta.json`);
 
+	const isPreviewTierCompile = allowPreview && collected.pendingMaxUpgradePrs.length > 0;
+	const defaultFormat = isPreviewTierCompile ? "16:9" : "16:9-hd";
+	const defaultFps = isPreviewTierCompile ? 30 : 60;
+	const defaultDaSamples = isPreviewTierCompile ? 16 : null;
+
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), TMP_PREFIX));
 	const specPath = path.join(tmpDir, "spec.json");
 	const spec = {
@@ -993,10 +1149,10 @@ async function main() {
 		look: argValue(args, "--look") || collected.look || null,
 		directionMode: argValue(args, "--direction-mode") || collected.directionMode || "full",
 		palette: argValue(args, "--palette") || collected.palette || "pmndre",
-		format: argValue(args, "--format") || "16:9-hd",
-		fps: Number(argValue(args, "--fps") || 60),
+		format: argValue(args, "--format") || defaultFormat,
+		fps: Number(argValue(args, "--fps") || defaultFps),
 		transition: argValue(args, "--transition") || null,
-		daSamples: argValue(args, "--da-samples") != null ? Number(argValue(args, "--da-samples")) : null,
+		daSamples: argValue(args, "--da-samples") != null ? Number(argValue(args, "--da-samples")) : defaultDaSamples,
 		historyPaths: argValue(args, "--history") ? [argValue(args, "--history")] : [],
 		brandDir: argValue(args, "--brand-dir") || null,
 		date: argValue(args, "--date") || defaultMonthLabel(),

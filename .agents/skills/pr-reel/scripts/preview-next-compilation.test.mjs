@@ -12,6 +12,7 @@ import {
 	cleanPrFeatureTitle,
 	collectUnreleasedReels,
 	computeFileFingerprint,
+	evaluatePreviewCompilationStatus,
 	formatCompilationPreviewMarkdown,
 	normalizeReelQuality,
 	predictNextReleaseTag,
@@ -507,6 +508,133 @@ test("preview-tier reels are listed by --list-pending-upgrades, defer P3 compile
 		});
 		assert.equal(reuseCheck.reusable, false);
 		assert.ok(reuseCheck.reasons.some((r) => /quality=preview/.test(r)));
+
+		// Preview-first nextAction transitions via --list-pending-upgrades --meta:
+		// 1) No meta yet + preview PRs pending -> compile-preview (P2a).
+		const metaPath = `${outMp4}.meta.json`;
+		const s1 = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[CLI, "--list-pending-upgrades", "--meta", metaPath, "--state", statePath, "--repo-dir", repo, "--ref", "HEAD"],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.equal(s1.nextAction, "compile-preview");
+		assert.equal(s1.previewCompilationCurrent, false);
+
+		// 2) Preview meta written for [611 (max), 610 (preview)] -> upgrade-max (P2b).
+		fs.writeFileSync(
+			metaPath,
+			JSON.stringify({
+				...previewMeta,
+				quality: "preview",
+				pendingMaxUpgradePrs: [610],
+				format: "16:9",
+				fps: 30,
+				width: 1280,
+				height: 720,
+			}),
+		);
+		const s2 = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[CLI, "--list-pending-upgrades", "--meta", metaPath, "--state", statePath, "--repo-dir", repo, "--ref", "HEAD"],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.equal(s2.nextAction, "upgrade-max");
+		assert.equal(s2.previewCompilationCurrent, true);
+		assert.equal(s2.previewCompilationQuality, "preview");
+
+		// 3) Refilming PR #610 while still preview invalidates previewCompilationCurrent -> compile-preview again.
+		fs.writeFileSync(clipPrev, Buffer.alloc(4096, 9));
+		const s3 = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[CLI, "--list-pending-upgrades", "--meta", metaPath, "--state", statePath, "--repo-dir", repo, "--ref", "HEAD"],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.equal(s3.nextAction, "compile-preview");
+		assert.equal(s3.previewCompilationCurrent, false);
+
+		// 4) Once PR #610 finishes P2 max upgrade, nextAction becomes compile-final (P3).
+		state.processedPrs[610].quality = "max";
+		fs.writeFileSync(statePath, JSON.stringify(state));
+		const s4 = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[CLI, "--list-pending-upgrades", "--meta", metaPath, "--state", statePath, "--repo-dir", repo, "--ref", "HEAD"],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.equal(s4.nextAction, "compile-final");
+		assert.equal(s4.finalCompilationCurrent, false);
+
+		// 5) Once final max meta matches all max clips, nextAction becomes idle.
+		const fp610Final = computeFileFingerprint(clipPrev);
+		fs.writeFileSync(
+			metaPath,
+			JSON.stringify({
+				...previewMeta,
+				quality: "max",
+				pendingMaxUpgradePrs: [],
+				format: "16:9-hd",
+				fps: 60,
+				width: 1920,
+				height: 1080,
+				clips: [
+					{ prNumber: 611, quality: "max", localPath: clipMax, fingerprint: fp611.fingerprint },
+					{ prNumber: 610, quality: "max", localPath: clipPrev, fingerprint: fp610Final.fingerprint },
+				],
+			}),
+		);
+		const s5 = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[CLI, "--list-pending-upgrades", "--meta", metaPath, "--state", statePath, "--repo-dir", repo, "--ref", "HEAD"],
+				{ encoding: "utf8" },
+			),
+		);
+		assert.equal(s5.nextAction, "idle");
+		assert.equal(s5.finalCompilationCurrent, true);
+		assert.equal(s5.previewCompilationQuality, "max");
+
+		// Markdown renders clear preview vs max badges and 720p30 label.
+		const mdPreview = formatCompilationPreviewMarkdown({
+			meta: {
+				...previewMeta,
+				quality: "preview",
+				pendingMaxUpgradePrs: [610],
+				width: 1280,
+				height: 720,
+				fps: 30,
+				durationSec: 25.5,
+			},
+			gifUrl: "https://example.com/preview.gif",
+			mp4Url: "https://example.com/next-compilation.mp4",
+		});
+		assert.match(mdPreview, /720p30 MP4/);
+		assert.match(mdPreview, /`preview` \(1 P2 upgrade pending\)/);
+		assert.match(mdPreview, /auto-rebuilds at max 1080p60/);
+
+		const mdMax = formatCompilationPreviewMarkdown({
+			meta: {
+				...previewMeta,
+				quality: "max",
+				pendingMaxUpgradePrs: [],
+				clips: [{ prNumber: 611, quality: "max" }, { prNumber: 610, quality: "max" }],
+				width: 1920,
+				height: 1080,
+				fps: 60,
+				durationSec: 25.5,
+			},
+			gifUrl: "https://example.com/preview.gif",
+			mp4Url: "https://example.com/next-compilation.mp4",
+		});
+		assert.match(mdMax, /1080p60 MP4/);
+		assert.match(mdMax, /`max` \(release-ready\)/);
+		assert.equal(typeof evaluatePreviewCompilationStatus, "function");
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}

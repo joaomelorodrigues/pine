@@ -192,12 +192,13 @@ node .agents/skills/pr-reel/scripts/compile-release.mjs \
 
 Preview the full upcoming release compilation (intro, feature intertitles, transitions, audio, and chapters) **before** cutting a stable release — and reuse that exact `1080p60` MP4 (or `16:9-4k` Lanczos upscale for YouTube VP9/AV1) at release time via `scripts/social-post.mjs --compiled-video` (zero double compilation).
 
-### Priority rules (P1 preview > P2 max upgrade > P3 compilation)
+### Priority rules (P1 preview > P2a compilation preview > P2b max upgrade > P3 final compilation)
 
-1. **Drain-first (`P1 -> P2 -> P3`):**
+1. **Preview-first, drain-first (`P1 -> P2a -> P2b -> P3`):**
    - **P1** (new PRs on `origin/next`): capture `1080p60`+, render fast `~720p30` Cycles 16-sample + GPU OIDN preview (`quality: "preview"`), publish immediately.
-   - **P2** (idle, preemptible & frame-resumable): upgrade unreleased `quality: "preview"` reels (`preview-next-compilation.mjs --list-pending-upgrades`) to full `1080p60` Cycles 24–32 samples + GPU OIDN (`quality: "max"`).
-   - **P3** (idle, preemptible): trigger `preview-next-compilation.mjs` **only** once P1 is drained and every unreleased reel is `quality: "max"` (by default, `preview-next-compilation.mjs` exits cleanly with `reason: "pending-max-upgrades"` if any unreleased reel is still `quality: "preview"`).
+   - **P2a** (idle, fast & preemptible): as soon as P1 is drained and `preview-next-compilation.mjs --list-pending-upgrades --meta previews/next-compilation.mp4.meta.json` reports `nextAction: "compile-preview"`, assemble a fast `720p30` compilation preview (`--allow-preview`, defaults to `16:9` `1280x720 @ 30 fps`, `--da-samples 16`) and publish it into `01-next.md` clearly labeled `preview (N P2 upgrades pending)`. Never reused at release time (`--check-reuse` rejects any `quality: "preview"` compilation or clip).
+   - **P2b** (idle, preemptible & frame-resumable): once the preview compilation is current (`nextAction: "upgrade-max"`), upgrade unreleased `quality: "preview"` reels one at a time to full `1080p60` Cycles 24–32 samples + GPU OIDN (`quality: "max"`). Mid-queue `preview -> max` upgrades do not trigger redundant preview recompilations.
+   - **P3** (idle, preemptible): once P1 is drained and every unreleased reel is `quality: "max"` (`nextAction: "compile-final"`), run `preview-next-compilation.mjs` without `--allow-preview` (`16:9-hd` `1920x1080 @ 60 fps`) to overwrite the preview with the release-ready `max` compilation.
 2. **Immediate preemption:** `preview-next-compilation.mjs` runs its Blender/ffmpeg worker in a detached process group recorded in `--lock <path>` (kept strictly separate from the PR-reel lock and release hard-gate). Whenever a new eligible PR lands (or a release starts), cancel any in-flight compilation immediately:
    ```bash
    node .agents/skills/pr-reel/scripts/preview-next-compilation.mjs --cancel --lock next-compilation.lock
@@ -207,14 +208,24 @@ Preview the full upcoming release compilation (intro, feature intertitles, trans
 ### Compile, publish preview & verify release reuse
 
 ```bash
-# 0. List unreleased reels still awaiting P2 max 1080p60 upgrade
+# 0. Inspect idle nextAction ("compile-preview" | "upgrade-max" | "compile-final" | "idle")
 node .agents/skills/pr-reel/scripts/preview-next-compilation.mjs \
   --list-pending-upgrades \
+  --meta previews/next-compilation.mp4.meta.json \
   --state pr-reels-state.json \
   --perf-db reel-performance.json \
   --repo-dir .
 
-# 1. Build rolling 1080p60 preview (auto-predicts next tag; defers while any reel is quality=preview)
+# 1a. P2a fast 720p30 preview compilation (when P1 is idle and P2b upgrades remain)
+node .agents/skills/pr-reel/scripts/preview-next-compilation.mjs \
+  --allow-preview \
+  --state pr-reels-state.json \
+  --perf-db reel-performance.json \
+  --repo-dir . \
+  --out previews/next-compilation.mp4 \
+  --lock next-compilation.lock
+
+# 1b. P3 final 1080p60 release-ready compilation (once all unreleased reels are quality=max)
 node .agents/skills/pr-reel/scripts/preview-next-compilation.mjs \
   --state pr-reels-state.json \
   --perf-db reel-performance.json \
