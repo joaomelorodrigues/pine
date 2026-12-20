@@ -39,6 +39,31 @@ const FORMATS_SPEC = JSON.parse(fs.readFileSync(FORMATS_PATH, "utf8"));
 
 export const PRESET_FORMATS = FORMATS_SPEC.presets;
 
+export const DEFAULT_INTRO_SEC = 2.8;
+export const DEFAULT_OUTRO_SEC = 2.8;
+export const DEFAULT_CARD_SEC = "auto";
+
+/**
+ * Computes transition-compensated reading duration for a feature intertitle card.
+ * Cross-fades eat `transitionSec` on both sides (`2 * transitionSec`), so a short fixed card
+ * leaves < 1s of opaque text. Hold scales comfortably with word count (~3.5 words/sec + 0.7s
+ * visual acquisition, clamped [1.9s, 3.6s]) plus fade overhead.
+ * @param {string} title
+ * @param {{ subtitle?: string; transitionSec?: number; minHoldSec?: number; maxHoldSec?: number; wordsPerSec?: number }} [opts]
+ * @returns {number}
+ */
+export function computeCardDurationSec(
+	title,
+	{ subtitle = "", transitionSec = 0.42, minHoldSec = 1.9, maxHoldSec = 3.6, wordsPerSec = 3.5 } = {},
+) {
+	const text = [title, subtitle].filter(Boolean).join(" ").trim();
+	const words = text ? text.split(/\s+/).filter(Boolean).length : 0;
+	const rawHold = 0.7 + words / wordsPerSec;
+	const holdSec = Math.min(maxHoldSec, Math.max(minHoldSec, rawHold));
+	const fadeOverhead = 2 * Math.max(0, Number(transitionSec) || 0);
+	return Number((holdSec + fadeOverhead).toFixed(2));
+}
+
 /**
  * Brand-curated transitions aligned with `pmndre/brand` (zero gradients, strict right angles,
  * pixel-square geometry, quiet Swiss rigor).
@@ -762,9 +787,9 @@ export async function compileReleaseVideo({
 	transition = null,
 	transitionSec = null,
 	fadeSec = 0.42,
-	introSec = 2.2,
-	cardSec = 1.7,
-	outroSec = 2.4,
+	introSec = DEFAULT_INTRO_SEC,
+	cardSec = DEFAULT_CARD_SEC,
+	outroSec = DEFAULT_OUTRO_SEC,
 	titles = true,
 	palette = null,
 	harmony = "auto",
@@ -947,7 +972,14 @@ export async function compileReleaseVideo({
 
 		for (let i = 0; i < normalizedClips.length; i++) {
 			const clip = normalizedClips[i];
-			const hasCard = Boolean(titles && cardSec > 0);
+			const isAutoCard = cardSec === "auto" || cardSec === null || cardSec === undefined;
+			const resolvedCardSec = isAutoCard
+				? computeCardDurationSec(clip.title, {
+						subtitle: clip.subtitle,
+						transitionSec: resolvedTransitionSec,
+					})
+				: Number(cardSec);
+			const hasCard = Boolean(titles && resolvedCardSec > 0);
 			if (hasCard) {
 				const cardPng = path.join(tmpDir, `card-${String(i + 1).padStart(2, "0")}.png`);
 				cardJobs.push({
@@ -970,7 +1002,7 @@ export async function compileReleaseVideo({
 				segments.push({
 					kind: "image",
 					path: cardPng,
-					durationSec: cardSec,
+					durationSec: resolvedCardSec,
 					chapterTitle: clip.title,
 					prNumber: clip.prNumber,
 				});
@@ -1254,9 +1286,9 @@ Options:
   --fps <n>              Output frame rate (default: 60)
   --transition <preset>  fade (default), dip, pixel, wipe, cover, cut
   --transition-sec <sec> Transition duration in seconds (default: preset's, e.g. 0.42; alias --fade)
-  --intro-sec <sec>      Intro card duration (default: 2.2; 0 to skip)
-  --card-sec <sec>       Per-feature intertitle duration (default: 1.7; 0 to skip)
-  --outro-sec <sec>      Outro card duration (default: 2.4; 0 to skip)
+  --intro-sec <sec>      Intro card duration (default: 2.8; 0 to skip)
+  --card-sec <auto|sec>  Per-feature intertitle duration (default: auto reading time + 2x transition; 0 to skip)
+  --outro-sec <sec>      Outro card duration (default: 2.8; 0 to skip)
   --no-titles            Skip all title cards (transitions between clips only)
   --palette <name>       pmndre (default: canonical brand colors), auto (infer from history/look/clips), pmndre-mtb, or opt-in studio palette slug
   --harmony <mode>       auto (default: expressive for chromatic studios) | aligned | analogous | expressive | split-complementary | complementary | complementary-full | triadic
@@ -1350,9 +1382,13 @@ async function runCli() {
 		fps: numOr("--fps", manifest.fps ?? 60),
 		transition: argValue(args, "--transition") ?? manifest.transition ?? null,
 		transitionSec: transitionSecArg !== null ? Number(transitionSecArg) : manifest.transitionSec ?? manifest.fadeSec ?? null,
-		introSec: numOr("--intro-sec", manifest.introSec ?? 2.2),
-		cardSec: numOr("--card-sec", manifest.cardSec ?? 1.7),
-		outroSec: numOr("--outro-sec", manifest.outroSec ?? 2.4),
+		introSec: numOr("--intro-sec", manifest.introSec ?? DEFAULT_INTRO_SEC),
+		cardSec: (() => {
+			const raw = argValue(args, "--card-sec");
+			if (raw !== null) return raw.trim().toLowerCase() === "auto" ? "auto" : Number(raw);
+			return manifest.cardSec ?? DEFAULT_CARD_SEC;
+		})(),
+		outroSec: numOr("--outro-sec", manifest.outroSec ?? DEFAULT_OUTRO_SEC),
 		titles: !args.includes("--no-titles") && manifest.titles !== false,
 		palette: argValue(args, "--palette") ?? manifest.palette ?? null,
 		harmony: argValue(args, "--harmony") ?? manifest.harmony ?? "auto",

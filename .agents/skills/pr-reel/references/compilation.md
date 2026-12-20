@@ -4,11 +4,13 @@ Brand title cards, N:M art directions and shared looks, wallpaper strategies, pe
 
 ---
 
-## 1. Default boundary
+## 1. Default boundary & card pacing
 
 Individual PR reels stay **title-free** (product UI from frame 0 for immediate hooks on GitHub PRs, `preview.gif`, Pine *What's new*, X thread replies, and clean composability without double cards).
 
 Add brand title cards at **release compilation** time via `.agents/skills/pr-reel/scripts/compile-release.mjs`, `scripts/social-post.mjs --compile-titles`, or `"compile": { "titles": true, ... }` in a social plan JSON.
+
+- **Readable title-card dwell time (transition-compensated):** cross-fades (`~0.42 s` each side) consume `~0.84 s` of every intertitle. By default (`--card-sec auto`), `compile-release.mjs` sizes each feature card adaptively from headline word count (`clamp(0.7 + words / 3.5, 1.9, 3.6) + 2 * transitionSec`, roughly `2.7–4.4 s` total) and holds intro/outro at `2.8 s` (`~2.4 s` fully opaque after a single fade). Pass `--card-sec <n>` only for an explicit fixed override (`0` skips cards).
 
 ---
 

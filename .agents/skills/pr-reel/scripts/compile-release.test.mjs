@@ -9,6 +9,9 @@ import {
 	buildChapterList,
 	buildXfadeFilterGraph,
 	compileReleaseVideo,
+	computeCardDurationSec,
+	DEFAULT_INTRO_SEC,
+	DEFAULT_OUTRO_SEC,
 	formatChapterTimestamps,
 	formatFfmetadataChapters,
 	formatTimestamp,
@@ -793,5 +796,30 @@ test("compileReleaseVideo defaults to canonical pmndre palette and renders chevr
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
+});
+
+test("computeCardDurationSec scales intertitle duration by word count plus cross-fade overhead", () => {
+	assert.equal(DEFAULT_INTRO_SEC, 2.8);
+	assert.equal(DEFAULT_OUTRO_SEC, 2.8);
+
+	// Short 2-word title hits minimum 1.9s opaque hold + 2 * 0.42s fade = 2.74s
+	assert.equal(computeCardDurationSec("wake word", { transitionSec: 0.42 }), 2.74);
+
+	// Medium 8-word title gets ~3.0s opaque hold + 0.84s fade = ~3.83s
+	const med = computeCardDurationSec("pause and resume agent schedules alongside event subscriptions", {
+		transitionSec: 0.42,
+	});
+	assert.ok(med >= 3.7 && med <= 4.0, `expected medium 8-word card in [3.7, 4.0], got ${med}`);
+
+	// Long 13-word title caps at 3.6s opaque hold + 0.84s fade = 4.44s
+	assert.equal(
+		computeCardDurationSec("show active Read Aloud tab indicator and jump button across tabs and windows", {
+			transitionSec: 0.42,
+		}),
+		4.44,
+	);
+
+	// Hard cut (transitionSec = 0) adds zero fade overhead
+	assert.equal(computeCardDurationSec("wake word", { transitionSec: 0 }), 1.9);
 });
 
