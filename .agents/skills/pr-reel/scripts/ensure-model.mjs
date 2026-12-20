@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Resolves a 3D device model (.glb) for Pine PR reels:
 //   1. --model <path>, PINE_REEL_DEVICE_GLB, or PINE_REEL_LAPTOP_GLB (local override)
-//   2. --device <id> (defaults to "macbook-pro-16"; run --list to inspect all 14 devices)
+//   2. --device <id> (defaults to "macbook-pro-16"; run --list to inspect all 15 devices)
 //   3. Cached <repo>/.scratch/reel-assets/<filename> (SHA-256 verified)
 //   4. One-time download from the pinned public GitHub Gist into .scratch/reel-assets/
 //
@@ -14,6 +14,8 @@ import { pathToFileURL } from "node:url";
 
 const CATALOG_GIST_RAW =
 	"https://gist.githubusercontent.com/abernier/f2adf3d72308682afeda587ac777f6b6/raw/1e89adfd62d85b7a7542d84b0325a2b5445c71d0";
+const CATALOG_GIST_RAW_V2 =
+	"https://gist.githubusercontent.com/abernier/f2adf3d72308682afeda587ac777f6b6/raw/e5bb88a3b864984992d6c6d9d5a6b6870dd30f2d";
 
 export const MODELS = {
 	"macbook-pro-16": {
@@ -98,6 +100,25 @@ export const MODELS = {
 			author: "vmmaniac (https://sketchfab.com/vmmaniac)",
 			source: "https://sketchfab.com/3d-models/samsung-galaxy-s25-ultra-9cdcd5cff5e9496e88820d306acf4455",
 			licence: "CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)",
+		},
+	},
+	"google-pixel-9-pro": {
+		id: "google-pixel-9-pro",
+		category: "phone",
+		brand: "Google",
+		name: "Google Pixel 9 Pro",
+		filename: "google_pixel_9_pro.glb",
+		url: `${CATALOG_GIST_RAW_V2}/google_pixel_9_pro.glb`,
+		sha256: "a973ab25df7e3f85d35978b679caa8f912888bcf744cdb27c2a3a6d7bd8eb2ca",
+		screenMaterial: "Glass.001",
+		screenMesh: "Touch Screen",
+		hideMesh: "Screen Emission",
+		nonCommercial: false,
+		credit: {
+			asset: "Google Pixel 9 Pro (GLB)",
+			author: "Seatla Morake (BlenderKit)",
+			source: "https://www.blenderkit.com/asset-gallery-detail/f2a6e277-dd5c-4d77-bfe9-23ca86575e07/",
+			licence: "Royalty Free (BlenderKit)",
 		},
 	},
 	"google-pixel-7-pro": {

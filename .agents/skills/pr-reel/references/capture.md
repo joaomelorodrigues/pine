@@ -81,7 +81,14 @@ Preferred for Android phones, foldables, tablets, Live Updates, and native inten
 4. **Install, drive, record & cleanup:**
    - Install & launch: `adb -s emulator-5554 install -r ... && adb -s emulator-5554 shell am start -W -n dev.pmndre.pine/.MainActivity`.
    - Connect via `SmokeMachineKt` (`10.0.2.2`), drive the WebView over `adb -s emulator-5554 forward tcp:<port> localabstract:webview_devtools_remote_<pid>` + CDP, and drive native Android UI via `uiautomator dump` + `input tap`/`swipe`.
-   - Record: `adb -s emulator-5554 shell screenrecord --bit-rate 16000000 /sdcard/reel.mp4`, stop with `pkill -2 screenrecord`, wait ~1 s, pull via `adb -s emulator-5554 pull /sdcard/reel.mp4 <shot>.mp4`, then normalize VFR -> CFR `--fps` (default `60`) via `ffmpeg -vf fps=<fps>` before Blender.
+   - Before seeding messages on a fresh daemon home, open a clean conversation tab (`/new <slug>`) and assert the DOM contains no temp paths (`10.0.2.2` / `/var/folders`) so Pine's first-run onboarding banner never leaks into the frame. When driving `DictationStrip` voice fixtures, emit `SoundBars` band heights in the native `0..255` integer range (`BANDS = 24`).
+   - Record via the **host** emulator recorder (never guest `adb shell screenrecord`, which silently downscales and pillarboxes 20:9 Pixel displays to `720x1280` with black left/right gutters):
+     ```bash
+     adb -s emulator-5554 emu screenrecord start --fps 60 --bit-rate 16M --time-limit 25 /tmp/reel.webm
+     # ... run scenario ...
+     adb -s emulator-5554 emu screenrecord stop
+     ```
+     Verify native pixel dimensions (`1280x2856` on `Pixel_9_Pro_API_37.2`) with `ffprobe`, normalize VFR -> CFR `--fps` (default `60`) via `ffmpeg -vf fps=<fps>`, and assert screen-texture aspect-ratio parity (`<= 4%` error) before Blender.
    - Always stop only `emulator-5554` (`adb -s emulator-5554 emu kill`) in cleanup.
 
 ---
@@ -94,7 +101,7 @@ Capture from the real client on a throwaway daemon home using the same privacy, 
 
 ## 5. 3D device models (`ensure-model.mjs`)
 
-Fetch any SHA-256-verified `.glb` from Pine's multi-brand catalog (14 devices: laptops, displays, phones, foldables, and tablets across Apple, Samsung, Google, Lenovo, and Dell) once into gitignored `.scratch/reel-assets/` (or override via `PINE_REEL_DEVICE_GLB` / `PINE_REEL_LAPTOP_GLB` / `--model`):
+Fetch any SHA-256-verified `.glb` from Pine's multi-brand catalog (15 devices: laptops, displays, phones, foldables, and tablets across Apple, Samsung, Google, Lenovo, and Dell) once into gitignored `.scratch/reel-assets/` (or override via `PINE_REEL_DEVICE_GLB` / `PINE_REEL_LAPTOP_GLB` / `--model`):
 
 ```bash
 node .agents/skills/pr-reel/scripts/ensure-model.mjs --list

@@ -36,7 +36,7 @@ Work inside `<repo>/reel/<slug>/` (gitignored). `device-reel` CLIs live in `.age
 - **Output defaults:** `1920x1080` @ `60 fps` (`1080p60`, Cycles `24-32` samples + adaptive sampling + GPU OIDN `denoising_use_gpu = True`) end-to-end, `--audio auto` (app/TTS audio and/or `@pmndre/brand` SFX), `6-10 s` single-beat or `11-13 s` multi-step. For YouTube VP9/AV1, upscale cleanly (`:flags=lanczos`, `16:9-4k` or `2560x1440`) at compilation time rather than raytracing native 4K60 Cycles.
 - **UI-first framing:** Active UI fills **~75-90%+** with one bezel edge/corner, thin studio sliver (~8-12%), and authentic OS chrome — never pull back to full chassis or large walls.
 - **Direct aha-moment scenario:** Start directly in the live app at rest and trigger the feature's core interaction right away. Do **not** pad reels with Settings toggles, model-download progress, or contextual nudge banners unless the PR itself is specifically about that setup or nudge UI.
-- **Device mix:** Start every release on `mobile` (or the next mobile-compatible PR), cover `mobile`/`tablet`/`desktop`, rotate brand & form factor (`ensure-model.mjs --list`). Ban ultrawides and `google-pixel-7-pro`.
+- **Device mix:** Start every release on `mobile` (or the next mobile-compatible PR), cover `mobile`/`tablet`/`desktop`, rotate brand & form factor (`ensure-model.mjs --list`). Prefer `google-pixel-9-pro` for Pixel reels; ban ultrawides and `google-pixel-7-pro`.
 - **Pine UI theme:** Dark default, rotated across consecutive PRs; light only for light-mode PRs.
 - **Release-locked axes** (`brief.json` + `pr-reels-state.json`):
   - `direction` + `look`: `@pmndre/brand` (`resolve-da.mjs --list` / `--list-looks`).
