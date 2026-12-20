@@ -2,6 +2,8 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { GlobeIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { AttentionDrawer, AttentionTrigger } from "../Attention.tsx";
+import { store } from "../model.ts";
 import { SideSheet } from "./side-sheet.tsx";
 
 // A pane of the window: a card in a group of the layout where the window has room, a sheet over the tab in front where it has none.
@@ -51,26 +53,18 @@ export const Card: Story = {
 	},
 };
 
-/** Panel as an overlay sheet at narrow window widths. Close it with Escape or the button, then reopen it. */
+/** Attention at the sheet’s width limit. Close it with Escape or the button, then reopen it with the bell. */
 export const Sheet: Story = {
 	args: { sheet: true },
-	render: (args) => {
-		const [open, setOpen] = useState(true);
-		const close = () => {
-			args.onClose();
-			setOpen(false);
-		};
-		const bar = (
-			<>
-				{args.bar}
-				<Button variant="ghost" size="icon-xs" aria-label="Close the browser" onClick={close}><XIcon /></Button>
-			</>
-		);
-		return (
-			<div className="flex h-12 items-center justify-end px-2">
-				{!open ? <Button variant="outline" onClick={() => setOpen(true)}>Reopen sheet</Button> : null}
-				{open ? <SideSheet {...args} sheet onClose={close} bar={bar} /> : null}
-			</div>
-		);
+	beforeEach: () => {
+		const { attentionOpen, attentionFocus } = store;
+		store.attentionOpen = true;
+		return () => void Object.assign(store, { attentionOpen, attentionFocus });
 	},
+	render: ({ sheet }) => (
+		<div className="flex h-12 items-center justify-end px-2">
+			<AttentionTrigger />
+			<AttentionDrawer sheet={sheet} />
+		</div>
+	),
 };

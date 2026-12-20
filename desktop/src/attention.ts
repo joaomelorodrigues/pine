@@ -1,7 +1,7 @@
 import type { Approval, KeptQuestion } from "./api.ts";
 
 export type AttentionFilter = "all" | "perm" | "token" | "question";
-export type AttentionKind = "perm" | "token" | "choice" | "question" | "failed" | "done";
+export type AttentionKind = "perm" | "token" | "choice" | "question";
 
 export interface AttentionProvenance {
 	agent: string;
@@ -24,23 +24,10 @@ export interface AttentionItem extends AttentionProvenance {
 	guarded: boolean;
 	/** Arrival / creation timestamp (ms) for deterministic ordering. */
 	created: number;
-	/** Concise preview text for `done` and `failed` conversation notifications. */
-	body?: string;
 	/** Present for `perm`, `token`, and `choice`. */
 	req?: Approval;
 	/** Present for `question` (all open questions from one turn, in call order). */
 	turn?: { agent: string; session: string; task: number; questions: KeptQuestion[] };
-}
-
-export interface AttentionGroup {
-	agent: string;
-	avatarAgent: string;
-	items: AttentionItem[];
-	/** Highest-priority (then newest) notification displayed on top of the stack. */
-	lead: AttentionItem;
-	urgentCount: number;
-	readyCount: number;
-	dismissibleKeys: string[];
 }
 
 export interface AttentionAgentSummary {
@@ -60,111 +47,14 @@ export interface AttentionSummary {
 	permCount: number;
 	tokenCount: number;
 	questionCount: number;
-	failedCount: number;
-	doneCount: number;
-	/** Urgent notifications requiring attention (`perm`, `token`, `choice`, `question`, `failed`). */
-	urgentCount: number;
-	/** Non-blocking finished notifications (`done`). */
-	readyCount: number;
 	/** Approval ids of plain, unguarded yes/no permissions (safe for Select All / bulk Allow). */
 	safePermIds: string[];
 	/** Approval ids of flagged (`critical` / `tainted`) permissions held out of Select All. */
 	guardedPermIds: string[];
 	/** Approval ids of all plain yes/no permissions in item order. */
 	allPermIds: string[];
-	/** Keys of dismissible notifications (`done` and `failed`). */
-	dismissibleKeys: string[];
 	/** Waiting counts and provenance grouped by agent (first-seen order) for the trigger hover overview. */
 	byAgent: AttentionAgentSummary[];
-}
-
-/** Whether a notification kind represents an urgent/blocking item vs a non-blocking `done` run. */
-export function isUrgentKind(kind: AttentionKind): boolean {
-	return kind !== "done";
-}
-
-/** Whether a notification can be cleared without an approval/question decision (`done` or `failed`). */
-export function isDismissibleKind(kind: AttentionKind): boolean {
-	return kind === "done" || kind === "failed";
-}
-
-/** Sorting weight: approvals/tokens/choices first, then questions, then failures, then ready runs. */
-export function attentionPriority(kind: AttentionKind): number {
-	switch (kind) {
-		case "perm":
-		case "token":
-		case "choice":
-			return 4;
-		case "question":
-			return 3;
-		case "failed":
-			return 2;
-		case "done":
-			return 1;
-	}
-}
-
-/** Orders notifications by urgency first, then newest first, with a deterministic key tie-breaker. */
-export function sortAttentionItems(items: readonly AttentionItem[]): AttentionItem[] {
-	return [...items].sort((a, b) => {
-		const diff = attentionPriority(b.kind) - attentionPriority(a.kind);
-		if (diff !== 0) return diff;
-		if (b.created !== a.created) return b.created - a.created;
-		return a.key.localeCompare(b.key);
-	});
-}
-
-/**
- * Groups notifications by agent (`avatarAgent`) like macOS notification stacks:
- * items inside each stack and stacks themselves follow urgency-first, newest-first ordering.
- */
-export function groupAttentionByAgent(items: readonly AttentionItem[]): AttentionGroup[] {
-	const sorted = sortAttentionItems(items);
-	const byAgent = new Map<string, AttentionGroup>();
-	for (const item of sorted) {
-		const id = item.avatarAgent || item.agent;
-		let group = byAgent.get(id);
-		if (!group) {
-			group = {
-				agent: item.agent,
-				avatarAgent: id,
-				items: [],
-				lead: item,
-				urgentCount: 0,
-				readyCount: 0,
-				dismissibleKeys: [],
-			};
-			byAgent.set(id, group);
-		}
-		group.items.push(item);
-		if (isUrgentKind(item.kind)) group.urgentCount++;
-		else group.readyCount++;
-		if (isDismissibleKind(item.kind)) group.dismissibleKeys.push(item.key);
-	}
-	return [...byAgent.values()];
-}
-
-/**
- * Picks the next waiting notification to jump to (`⌥⌘N` / Next waiting pill):
- * urgency first, newest first; cycles cleanly across waiting conversations when already viewing one.
- */
-export function nextWaitingItem(
-	items: readonly AttentionItem[],
-	current?: { agent: string; session?: string },
-): AttentionItem | undefined {
-	const sorted = sortAttentionItems(items);
-	if (!sorted.length) return undefined;
-	if (!current) return sorted[0];
-	const sameConv = (it: AttentionItem) =>
-		it.avatarAgent === current.agent &&
-		Boolean(current.session && it.session && it.session === current.session);
-	const currentIdx = sorted.findIndex(sameConv);
-	if (currentIdx < 0) return sorted[0];
-	for (let offset = 1; offset < sorted.length; offset++) {
-		const candidate = sorted[(currentIdx + offset) % sorted.length];
-		if (!sameConv(candidate)) return candidate;
-	}
-	return sorted[0];
 }
 
 /** Whether an approval is a plain yes/no permission (no secret inputs and no sign-in choices). */
@@ -209,12 +99,9 @@ export function summarizeAttention(items: AttentionItem[]): AttentionSummary {
 	let permCount = 0;
 	let tokenCount = 0;
 	let questionCount = 0;
-	let failedCount = 0;
-	let doneCount = 0;
 	const safePermIds: string[] = [];
 	const guardedPermIds: string[] = [];
 	const allPermIds: string[] = [];
-	const dismissibleKeys: string[] = [];
 	const agents = new Map<string, AttentionAgentSummary>();
 
 	for (const item of items) {
@@ -227,12 +114,6 @@ export function summarizeAttention(items: AttentionItem[]): AttentionSummary {
 			}
 		} else if (item.kind === "token") {
 			tokenCount++;
-		} else if (item.kind === "failed") {
-			failedCount++;
-			dismissibleKeys.push(item.key);
-		} else if (item.kind === "done") {
-			doneCount++;
-			dismissibleKeys.push(item.key);
 		} else {
 			questionCount++;
 		}
@@ -254,7 +135,7 @@ export function summarizeAttention(items: AttentionItem[]): AttentionSummary {
 		entry.count++;
 		if (item.kind === "perm") entry.permCount++;
 		else if (item.kind === "token") entry.tokenCount++;
-		else if (item.kind === "question" || item.kind === "choice") entry.questionCount++;
+		else entry.questionCount++;
 		if (item.folderLabel && !entry.folders.includes(item.folderLabel)) entry.folders.push(item.folderLabel);
 	}
 
@@ -263,14 +144,31 @@ export function summarizeAttention(items: AttentionItem[]): AttentionSummary {
 		permCount,
 		tokenCount,
 		questionCount,
-		failedCount,
-		doneCount,
-		urgentCount: permCount + tokenCount + questionCount + failedCount,
-		readyCount: doneCount,
 		safePermIds,
 		guardedPermIds,
 		allPermIds,
-		dismissibleKeys,
 		byAgent: [...agents.values()],
 	};
+}
+
+/**
+ * Picks the next waiting item to jump to (`⌥⌘N` / Next waiting):
+ * cycles cleanly across waiting conversations when already viewing one.
+ */
+export function nextWaitingItem(
+	items: readonly AttentionItem[],
+	current?: { agent: string; session?: string },
+): AttentionItem | undefined {
+	if (!items.length) return undefined;
+	if (!current) return items[0];
+	const sameConv = (it: AttentionItem) =>
+		it.avatarAgent === current.agent &&
+		Boolean(current.session && it.session && it.session === current.session);
+	const currentIdx = items.findIndex(sameConv);
+	if (currentIdx < 0) return items[0];
+	for (let offset = 1; offset < items.length; offset++) {
+		const candidate = items[(currentIdx + offset) % items.length];
+		if (!sameConv(candidate)) return candidate;
+	}
+	return items[0];
 }

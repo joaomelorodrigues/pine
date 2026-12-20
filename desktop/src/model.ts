@@ -9,7 +9,7 @@ import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
-import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isDismissibleKind, isUrgentKind, isYesNoApproval, matchesAttentionFilter, nextWaitingItem, sortAttentionItems } from "./attention.ts";
+import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter, nextWaitingItem } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
@@ -1224,14 +1224,8 @@ export class Store extends Model {
 	allApprovals = new Map<string, { req: Approval; at: number }>();
 	/** Every open agent questionnaire across all agents and conversations (`GET /questions?status=open`). */
 	allQuestions = new Map<number, KeptQuestion>();
-	/** Metadata (timestamp + preview) for `ended` (`done` / `failed`) notifications. */
-	private endedMeta = new Map<string, { at: number; text?: string }>();
-	/** Urgent notification keys manually tucked into the bell while the center is closed. */
+	/** Waiting item keys manually tucked into the bell while the Attention drawer is closed. */
 	tuckedAlerts = new Set<string>();
-	/** Transient 6 s top-right banner for a non-blocking `done` run while the center is closed. */
-	liveBanner?: { key: string; at: number };
-	private liveBannerTimer?: ReturnType<typeof setTimeout>;
-	private liveBannerPaused = false;
 	/** The sign-in choices the owner folded away: their card is not shown until they are opened again. */
 	later = new Set<string>();
 	/** What the app's icon last said, so that it is told only when that changes. */
@@ -1969,7 +1963,7 @@ export class Store extends Model {
 		if (!done) return false;
 		const moved = (key: string) => (key === from ? to : key.startsWith(`${from}:`) ? `${to}${key.slice(from.length)}` : /^section:[a-z]+:agent:/.test(key) && key.endsWith(`:agent:${from}`) ? `${key.slice(0, -from.length)}${to}` : key);
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === from) ((t.agent = to), t.touch());
-		for (const map of [this.conversations, this.taints, this.sessionModes, this.busy, this.busySince, this.ended, this.endedMeta, this.titles, this.codeFiles, this.pendingCodeViews, this.envDrafts()] as Array<Map<string, unknown>>) {
+		for (const map of [this.conversations, this.taints, this.sessionModes, this.busy, this.busySince, this.ended, this.titles, this.codeFiles, this.pendingCodeViews, this.envDrafts()] as Array<Map<string, unknown>>) {
 			for (const [key, value] of [...map]) {
 				if (moved(key) === key) continue;
 				map.delete(key);
@@ -2728,9 +2722,6 @@ export class Store extends Model {
 		this.gitFolders = new Map();
 		this.gitWorktrees = new Map();
 		this.ended = new Map();
-		this.endedMeta.clear();
-		this.tuckedAlerts.clear();
-		this.clearLiveBanner();
 		// A wait for the end of the work was for that pine's work: the next one's would install in the middle of it.
 		this.updateWhenDone = false;
 		this.said = [];
@@ -2743,6 +2734,7 @@ export class Store extends Model {
 		this.attentionFocus = undefined;
 		this.allApprovals.clear();
 		this.allQuestions.clear();
+		this.tuckedAlerts.clear();
 		this.pendingFind = undefined;
 		this.settingsAgent = undefined;
 		this.codeFiles.clear();
@@ -4683,7 +4675,8 @@ export class Store extends Model {
 		let changed = false;
 		for (const [key, kind] of [...this.ended.entries()]) {
 			if (kind === "unread") {
-				if (this.clearEnded(key)) changed = true;
+				this.ended.delete(key);
+				changed = true;
 			}
 		}
 		for (const t of this.tabs) {
@@ -5835,10 +5828,7 @@ export class Store extends Model {
 	}
 
 	private seen(tab: Tab): void {
-		if (tab.kind === "chat") {
-			const key = `${tab.agent}:${tab.session}`;
-			if (this.clearEnded(key)) this.touch();
-		}
+		if (tab.kind === "chat" && this.ended.delete(`${tab.agent}:${tab.session}`)) this.touch();
 		if (tab.unread) {
 			tab.unread = false;
 			this.touch();
@@ -5904,11 +5894,7 @@ export class Store extends Model {
 		// The side bar follows the tab in front, unless the side bar itself brought it there (its row is where the owner is)
 		// or closing/removing a tab had to fall back outside the current agent scope.
 		if (tab.kind === "chat" && this.opened && !this.fromSidebar && options?.reveal !== false) this.revealConversation(tab.agent, tab.session, true);
-		if (tab.kind === "chat" || tab.kind === "peer-chat") {
-			const key = `${tab.agent}:${tab.session}`;
-			this.chatLast = tab;
-			this.clearEnded(key);
-		}
+		if (tab.kind === "chat" || tab.kind === "peer-chat") ((this.chatLast = tab), this.ended.delete(`${tab.agent}:${tab.session}`));
 		this.placeNoModelNotice(tab);
 		this.place(tab);
 		this.dock = dock.setFront(this.dock, tab.item);
@@ -7211,7 +7197,7 @@ export class Store extends Model {
 				if (typeof runningStarted === "number") this.busySince.set(key, runningStarted);
 				else if (!this.busySince.has(key)) this.busySince.set(key, tab.startedAt);
 				tab.unread = false;
-				this.clearEnded(key);
+				this.ended.delete(key);
 				this.dirty.add(this);
 			} else if (opts.refill && this.busy.delete(key)) {
 				this.busySince.delete(key);
@@ -7299,21 +7285,7 @@ export class Store extends Model {
 					tab.unread = true;
 					const key = `${agent}:${session}`;
 					const failed = finished.some((t) => t.status === "failed");
-					const latest = finished[finished.length - 1];
-					const nextState = this.ended.get(key) === "failed" || failed ? "failed" : "unread";
-					const preview =
-						failed
-							? typeof latest?.error === "string" && latest.error.trim()
-								? cleanText(latest.error, 160)
-								: undefined
-							: typeof latest?.result === "string" && latest.result.trim()
-								? cleanText(latest.result, 160)
-								: undefined;
-					this.setEnded(key, nextState, {
-						at: Number(latest?.finished ?? latest?.started) || Date.now(),
-						text: preview,
-						showBanner: !this.isTabVisible(tab),
-					});
+					this.ended.set(key, this.ended.get(key) === "failed" || failed ? "failed" : "unread");
 					this.dirty.add(this);
 				}
 			}
@@ -9017,7 +8989,7 @@ export class Store extends Model {
 				const key = `${r.agent}:${r.session}`;
 				if (!this.busy.has(key)) this.busy.set(key, new Set());
 				this.busy.get(key)!.add(r.task);
-				this.clearEnded(key);
+				this.ended.delete(key);
 				if (typeof r.started === "number") this.busySince.set(key, r.started);
 				else if (!this.busySince.has(key)) this.busySince.set(key, Date.now());
 			}
@@ -10370,7 +10342,7 @@ export class Store extends Model {
 		const key = `${agent}:${session}`;
 		const newer = maxId !== undefined && this.tabs.some((t) => t.kind === "chat" && t.agent === agent && t.session === session && t.id > maxId);
 		if (!newer) {
-			this.clearEnded(key);
+			this.ended.delete(key);
 			this.ephemeralMeta.delete(key);
 			this.titles.delete(key);
 			this.pins.delete(key);
@@ -10977,88 +10949,9 @@ export class Store extends Model {
 
 	// ---- unified Attention notifications & drawer -------------------------------------------------
 
-	private clearLiveBanner(): void {
-		if (this.liveBannerTimer) {
-			clearTimeout(this.liveBannerTimer);
-			this.liveBannerTimer = undefined;
-		}
-		this.liveBannerPaused = false;
-		if (this.liveBanner) this.liveBanner = undefined;
-	}
-
-	/** Immediately tucks the transient `done` banner into the bell without clearing its unread notification. */
-	dismissLiveBanner(): void {
-		if (!this.liveBanner) return;
-		this.clearLiveBanner();
-		this.touch();
-	}
-
-	private scheduleLiveBanner(): void {
-		if (this.liveBannerTimer) clearTimeout(this.liveBannerTimer);
-		if (!this.liveBanner || this.liveBannerPaused) return;
-		this.liveBannerTimer = setTimeout(() => {
-			this.liveBannerTimer = undefined;
-			if (!this.liveBanner) return;
-			this.liveBanner = undefined;
-			this.touch();
-		}, 6000);
-	}
-
-	/** Whether an untucked, off-screen urgent alert is currently pinning the closed-center top-right slot. */
-	private hasActiveClosedUrgentAlert(): boolean {
-		return this.attentionItems().some(
-			(it) => isUrgentKind(it.kind) && !this.tuckedAlerts.has(it.key) && !this.isNotificationOnVisibleTab(it),
-		);
-	}
-
-	private showLiveBanner(key: string, at: number): void {
-		if (this.attentionOpen || this.hasActiveClosedUrgentAlert()) return;
-		this.liveBanner = { key, at };
-		this.liveBannerPaused = false;
-		this.scheduleLiveBanner();
-	}
-
-	/** Keeps `ended`, `endedMeta`, `tuckedAlerts`, and `liveBanner` synchronized when a run finishes or fails. */
-	private setEnded(key: string, nextState: "failed" | "unread", opts?: { at?: number; text?: string; showBanner?: boolean }): void {
-		const ts = opts?.at ?? Date.now();
-		this.ended.set(key, nextState);
-		const prev = this.endedMeta.get(key);
-		this.endedMeta.set(key, { at: ts, text: opts?.text ?? prev?.text });
-		if (nextState === "failed") {
-			this.tuckedAlerts.delete(`f:${key}`);
-			this.clearLiveBanner();
-		} else if (opts?.showBanner) {
-			this.showLiveBanner(`d:${key}`, ts);
-		}
-	}
-
-	/** Clears `ended` together with its cached notification metadata, tuck state, and transient banner. */
-	private clearEnded(key: string): boolean {
-		const had = this.ended.delete(key);
-		this.endedMeta.delete(key);
-		this.tuckedAlerts.delete(`f:${key}`);
-		if (this.liveBanner?.key === `d:${key}`) this.clearLiveBanner();
-		return had;
-	}
-
-	/** Pauses or resumes the 6 s auto-tuck timer while hovering the transient `done` banner. */
-	pauseLiveBanner(paused: boolean): void {
-		if (this.liveBannerPaused === paused) return;
-		this.liveBannerPaused = paused;
-		if (paused) {
-			if (this.liveBannerTimer) {
-				clearTimeout(this.liveBannerTimer);
-				this.liveBannerTimer = undefined;
-			}
-		} else {
-			this.scheduleLiveBanner();
-		}
-	}
-
 	openAttention(focus?: string): void {
 		this.designFullscreen = false;
 		this.attentionOpen = true;
-		this.clearLiveBanner();
 		if (focus !== undefined) {
 			this.attentionFocus = focus;
 			if (this.attentionFilter !== "all") {
@@ -11125,20 +11018,17 @@ export class Store extends Model {
 	}
 
 	/**
-	 * New background approval/question arrivals surface through the top-right Notification Center
-	 * persistent alert card rather than the bottom-right action `<Toaster />`. Clear any lower-priority
-	 * transient `done` banner so the blocking alert takes the top-right slot cleanly.
+	 * New background approval/question arrivals surface through the top-right floating Attention
+	 * alert when the Attention drawer is closed and the item's tab is off-screen.
 	 */
 	private onBackgroundApproval(req: Approval, tab?: Tab): void {
 		if (this.attentionOpen || this.isTabVisible(tab)) return;
 		this.tuckedAlerts.delete(`a:${req.id}`);
-		this.clearLiveBanner();
 	}
 
 	private onBackgroundQuestion(agent: string, session: string, task: number, tab?: Tab): void {
 		if (this.attentionOpen || this.isTabVisible(tab)) return;
 		this.tuckedAlerts.delete(`q:${agent}:${session}:${task}`);
-		this.clearLiveBanner();
 	}
 
 	closeAttention(): void {
@@ -11189,13 +11079,12 @@ export class Store extends Model {
 	}
 
 	/**
-	 * Every waiting notification across all agents and conversations: approvals, token prompts,
-	 * sign-in choices, open questionnaires, failed runs, and unread finished runs — ordered by
-	 * urgency first, then newest first.
+	 * Every waiting item across all agents and conversations: plain permissions, token/secret prompts,
+	 * sign-in choices, and open agent questionnaires (grouped per turn), ordered oldest-first so the
+	 * drawer stays stable while triaging.
 	 */
 	attentionItems(): AttentionItem[] {
 		const out: AttentionItem[] = [];
-		const activeEndedSeen = new Set<string>();
 		for (const { req, at } of this.allApprovals.values()) {
 			const kind = approvalKind(req);
 			const prov = this.attentionProvenance(req.agent, req.session, req);
@@ -11234,109 +11123,18 @@ export class Store extends Model {
 				turn: { agent: turn.agent, session: turn.session, task: turn.task, questions: turn.questions },
 			});
 		}
-
-		const pushEnded = (agent: string, session: string, state: "failed" | "unread") => {
-			const convKey = `${agent}:${session}`;
-			if (activeEndedSeen.has(convKey)) return;
-			if (this.busy.get(convKey)?.size) return;
-			activeEndedSeen.add(convKey);
-			const meta = this.endedMeta.get(convKey);
-			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
-			const conv = this.convOf(agent, session);
-			const lastAnswer = tab?.items.findLast((i) => i.t === "answer" && i.text.trim());
-			const lastError = tab?.items.findLast((i) => i.t === "note" && i.tone === "bad" && i.text.trim());
-			const fallbackBody =
-				state === "failed"
-					? lastError && lastError.t === "note"
-						? cleanText(lastError.text, 160)
-						: "Last run failed"
-					: lastAnswer && lastAnswer.t === "answer"
-						? cleanText(lastAnswer.text, 160)
-						: "Finished replying";
-			const prov = this.attentionProvenance(agent, session);
-			out.push({
-				...prov,
-				key: `${state === "failed" ? "f" : "d"}:${convKey}`,
-				kind: state === "failed" ? "failed" : "done",
-				bulkable: false,
-				guarded: false,
-				created: meta?.at ?? conv?.last ?? 0,
-				body: meta?.text || fallbackBody,
-			});
-		};
-
-		for (const [key, state] of this.ended) {
-			const sep = key.indexOf(":");
-			if (sep <= 0) continue;
-			pushEnded(key.slice(0, sep), key.slice(sep + 1), state);
-		}
-		for (const tab of this.tabs) {
-			if (tab.kind !== "chat" || !tab.unread || tab.busy) continue;
-			pushEnded(tab.agent, tab.session, "unread");
-		}
-		return sortAttentionItems(out);
+		out.sort((a, b) => a.created - b.created || a.key.localeCompare(b.key));
+		return out;
 	}
 
 	attentionCount(): number {
-		return this.attentionItems().length;
+		const turns = new Set<string>();
+		for (const q of this.allQuestions.values()) turns.add(`${q.agent}:${q.session}:${q.task}`);
+		return this.allApprovals.size + turns.size;
 	}
 
-	/** Tucks currently pending urgent alerts into the bell while closed (without denying approvals). */
-	tuckClosedAlerts(): void {
-		for (const item of this.attentionItems()) {
-			if (isUrgentKind(item.kind)) this.tuckedAlerts.add(item.key);
-		}
-		this.clearLiveBanner();
-		this.touch();
-	}
-
-	/** Dismisses a `done`/`failed` notification from the center, or tucks a closed-center urgent alert into the bell. */
-	dismissNotification(item: AttentionItem): void {
-		if (!isDismissibleKind(item.kind)) {
-			this.tuckClosedAlerts();
-			return;
-		}
-		const convKey = item.session ? `${item.avatarAgent}:${item.session}` : undefined;
-		if (convKey) {
-			this.clearEnded(convKey);
-			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === item.avatarAgent && t.session === item.session);
-			if (tab?.unread) tab.unread = false;
-		}
-		this.tuckedAlerts.delete(item.key);
-		if (this.liveBanner?.key === item.key) this.clearLiveBanner();
-		this.touch();
-		this.badge();
-	}
-
-	/** Clears all dismissible (`done` and `failed`) notifications, optionally scoped to one agent stack. */
-	clearDismissibleNotifications(agent?: string): void {
-		let changed = false;
-		for (const item of this.attentionItems()) {
-			if (!isDismissibleKind(item.kind)) continue;
-			if (agent && item.avatarAgent !== agent) continue;
-			const convKey = item.session ? `${item.avatarAgent}:${item.session}` : undefined;
-			if (convKey) {
-				if (this.clearEnded(convKey)) changed = true;
-				const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === item.avatarAgent && t.session === item.session);
-				if (tab?.unread) {
-					tab.unread = false;
-					changed = true;
-				}
-			}
-			this.tuckedAlerts.delete(item.key);
-			if (this.liveBanner?.key === item.key) {
-				this.clearLiveBanner();
-				changed = true;
-			}
-		}
-		if (changed) {
-			this.touch();
-			this.badge();
-		}
-	}
-
-	/** Whether a notification belongs to a conversation currently drawn on screen. */
-	private isNotificationOnVisibleTab(item: AttentionItem): boolean {
+	/** Whether a waiting item belongs to a conversation currently drawn on screen. */
+	private isAttentionOnVisibleTab(item: AttentionItem): boolean {
 		if (item.req) {
 			const tab = this.tabFor(item.req);
 			if (tab && this.isTabVisible(tab)) return true;
@@ -11348,34 +11146,25 @@ export class Store extends Model {
 		return false;
 	}
 
-	/**
-	 * The single closed-center card shown top-right (no halo):
-	 * - Persistent urgent alert (`perm`, `token`, `choice`, `question`, `failed`) if untucked and off-screen
-	 * - Otherwise, the active 6 s transient `done` banner if any
-	 */
-	visibleClosedNotification(): { mode: "alert" | "banner"; item: AttentionItem; totalCount: number; moreCount: number } | undefined {
+	/** Tucks currently pending alerts into the bell while the Attention drawer is closed (without denying). */
+	tuckClosedAlerts(): void {
+		for (const item of this.attentionItems()) this.tuckedAlerts.add(item.key);
+		this.touch();
+	}
+
+	/** The next untucked, off-screen waiting item to surface in the floating top-right alert while closed. */
+	visibleClosedAlert(): { item: AttentionItem; totalCount: number; moreCount: number } | undefined {
 		if (this.attentionOpen) return undefined;
 		const all = this.attentionItems();
 		if (!all.length) return undefined;
-		const urgent = all.find(
-			(it) => isUrgentKind(it.kind) && !this.tuckedAlerts.has(it.key) && !this.isNotificationOnVisibleTab(it),
-		);
-		if (urgent) {
-			return { mode: "alert", item: urgent, totalCount: all.length, moreCount: Math.max(0, all.length - 1) };
-		}
-		if (this.liveBanner) {
-			const bannerItem = all.find((it) => it.key === this.liveBanner!.key && !this.isNotificationOnVisibleTab(it));
-			if (bannerItem) {
-				return { mode: "banner", item: bannerItem, totalCount: all.length, moreCount: Math.max(0, all.length - 1) };
-			}
-		}
-		return undefined;
+		const item = all.find((it) => !this.tuckedAlerts.has(it.key) && !this.isAttentionOnVisibleTab(it));
+		if (!item) return undefined;
+		return { item, totalCount: all.length, moreCount: Math.max(0, all.length - 1) };
 	}
 
-	/** Opens a notification's source conversation directly and closes the center. */
-	async openNotification(item: AttentionItem): Promise<void> {
+	/** Opens a waiting item's source conversation directly (expanding its approval or question card). */
+	async openAttentionItem(item: AttentionItem): Promise<void> {
 		this.closeAttention();
-		if (this.liveBanner?.key === item.key) this.clearLiveBanner();
 		if (item.req) {
 			await this.reviewAttentionApproval(item.req);
 			return;
@@ -11384,25 +11173,15 @@ export class Store extends Model {
 			await this.reviewAttentionQuestion(item.turn.agent, item.turn.session);
 			return;
 		}
-		if (item.session) {
-			await this.openAttentionSource(item.avatarAgent, item.session);
-		}
+		if (item.session) await this.openAttentionSource(item.avatarAgent, item.session);
 	}
 
-	/** Jumps straight to the next waiting conversation (`⌥⌘N` / Next waiting pill): urgent first, then ready. */
+	/** Jumps straight to the next waiting conversation (`⌥⌘N` / Next waiting). */
 	async nextWaiting(): Promise<void> {
 		const current = this.active?.kind === "chat" ? { agent: this.active.agent, session: this.active.session } : undefined;
 		const target = nextWaitingItem(this.attentionItems(), current);
 		if (!target) return;
-		await this.openNotification(target);
-	}
-
-	/** Distinct agent ids currently actively working in the background (for the empty-state subtle line). */
-	workingAgents(): string[] {
-		const { byAgent } = this.standingMaps();
-		const out: string[] = [];
-		for (const [id, st] of byAgent) if (st === "working") out.push(id);
-		return out;
+		await this.openAttentionItem(target);
 	}
 
 	/**
@@ -12593,7 +12372,7 @@ export class Store extends Model {
 				if (!this.busy.has(key)) this.busy.set(key, new Set());
 				this.busy.get(key)!.add(p.task);
 				if (!this.busySince.has(key)) this.busySince.set(key, typeof p.started === "number" ? p.started : e.ts || Date.now());
-				this.clearEnded(key);
+				this.ended.delete(key);
 				if (p.kind === "prompt" && !p.compact && !this.titles.has(key)) {
 					const conv = this.convOf(p.agent, p.session);
 					const rawText = typeof p.body === "string" && p.body.trim() ? p.body : typeof p.prompt === "string" ? p.prompt : "";
@@ -12619,25 +12398,10 @@ export class Store extends Model {
 				const bgActive = status === "done" && this.hasWorkingBackground(p.agent, p.session);
 				const noReply = status === "done" && typeof p.text === "string" && silent(p.text);
 				if (!front && !stillBusy && !loopActive && !bgActive && !noReply && (status === "failed" || status === "done")) {
-					const nextState = this.ended.get(key) === "failed" || status === "failed" ? "failed" : "unread";
-					const ts = Number(e.ts) || Date.now();
-					const rawPreview =
-						status === "failed"
-							? typeof p.error === "string" && p.error.trim()
-								? p.error
-								: typeof p.reason === "string" && p.reason.trim()
-									? p.reason
-									: undefined
-							: typeof p.text === "string" && p.text.trim()
-								? p.text
-								: undefined;
-					this.setEnded(key, nextState, {
-						at: ts,
-						text: rawPreview ? cleanText(rawPreview, 160) : undefined,
-						showBanner: !this.isTabVisible(tab),
-					});
+					this.ended.set(key, this.ended.get(key) === "failed" || status === "failed" ? "failed" : "unread");
 					if (p.session.startsWith("_t")) {
 						const prev = this.ephemeralMeta.get(key);
+						const ts = Number(e.ts) || Date.now();
 						if (!prev?.last) this.ephemeralMeta.set(key, { origin: prev?.origin, last: ts, tasks: prev?.tasks || 1 });
 					}
 				}
@@ -12889,8 +12653,6 @@ export class Store extends Model {
 			}
 			const ended = this.ended.get(`${agent}:${session}`);
 			if (ended) this.ended.delete(`${agent}:${session}`), this.ended.set(`${agent}:${p.to}`, ended);
-			const meta = this.endedMeta.get(`${agent}:${session}`);
-			if (meta) this.endedMeta.delete(`${agent}:${session}`), this.endedMeta.set(`${agent}:${p.to}`, meta);
 			const pendingView = this.pendingCodeViews.get(`${agent}:${session}`);
 			if (pendingView) this.pendingCodeViews.delete(`${agent}:${session}`), this.pendingCodeViews.set(`${agent}:${p.to}`, pendingView);
 			const bg = this.backgrounds.get(`${agent}:${session}`);
@@ -12936,16 +12698,10 @@ export class Store extends Model {
 	private swarmEvent(p: any): void {
 		const key = `${p.agent}:${p.session}`;
 		const active = p.status === "active";
-		if (active) this.clearEnded(key);
+		if (active) this.ended.delete(key);
 		else if (p.event !== "cleared") {
 			const front = this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session;
-			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
-			if (!front) {
-				this.setEnded(key, this.ended.get(key) === "failed" ? "failed" : "unread", {
-					text: typeof p.objective === "string" && p.objective.trim() ? cleanText(p.objective, 160) : undefined,
-					showBanner: !this.isTabVisible(tab),
-				});
-			}
+			if (!front) this.ended.set(key, this.ended.get(key) === "failed" ? "failed" : "unread");
 		}
 		for (const tab of this.tabs) {
 			if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session) continue;
@@ -12967,16 +12723,10 @@ export class Store extends Model {
 	private goalEvent(p: any): void {
 		const key = `${p.agent}:${p.session}`;
 		const active = p.status === "active";
-		if (active) this.clearEnded(key);
+		if (active) this.ended.delete(key);
 		else if (p.event !== "cleared") {
 			const front = this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session;
-			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
-			if (!front) {
-				this.setEnded(key, this.ended.get(key) === "failed" ? "failed" : "unread", {
-					text: typeof p.objective === "string" && p.objective.trim() ? cleanText(p.objective, 160) : undefined,
-					showBanner: !this.isTabVisible(tab),
-				});
-			}
+			if (!front) this.ended.set(key, this.ended.get(key) === "failed" ? "failed" : "unread");
 		}
 		for (const tab of this.tabs) {
 			if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session) continue;

@@ -116,13 +116,6 @@ function seed(open: boolean, empty: boolean) {
 	]);
 	store.allApprovals = empty ? new Map() : new Map(sampleApprovals.map((req, i) => [req.id, { req, at: now - (sampleApprovals.length - i) * 5_000 }]));
 	store.allQuestions = empty ? new Map() : new Map(sampleQuestions.map((q) => [q.id, q]));
-	store.ended = empty
-		? new Map()
-		: new Map([
-				["dev:sess-ui", "unread"],
-				["deploy:sess-rel", "failed"],
-			]);
-	store.tuckedAlerts = new Set();
 	store.attentionOpen = open;
 	store.attentionFocus = undefined;
 	store.attentionFilter = "all";
@@ -149,19 +142,19 @@ const meta = {
 	component: Frame,
 	parameters: { layout: "fullscreen" },
 	beforeEach: () => {
-		const { agents, conversations, allApprovals, allQuestions, ended, tuckedAlerts, attentionOpen, attentionFocus, attentionFilter } = store;
-		return () => void Object.assign(store, { agents, conversations, allApprovals, allQuestions, ended, tuckedAlerts, attentionOpen, attentionFocus, attentionFilter });
+		const { agents, conversations, allApprovals, allQuestions, attentionOpen, attentionFocus, attentionFilter } = store;
+		return () => void Object.assign(store, { agents, conversations, allApprovals, allQuestions, attentionOpen, attentionFocus, attentionFilter });
 	},
 } satisfies Meta<typeof Frame>;
 export default meta;
 
 type Story = StoryObj<typeof meta>;
 
-/** Floating Notification Center stacks showing permissions, critical hold-out, token input, questionnaire, failed, and done runs. */
+/** Docked Attention drawer showing permissions, critical hold-out, token input, and a questionnaire grouped across agents. */
 export const DrawerMixed: Story = { args: { open: true } };
 
-/** Closed center showing the bell trigger and persistent top-right urgent alert card with Next waiting + more pills. */
+/** Closed drawer showing the top-bar `Needs you` trigger with its hover overview card. */
 export const TriggerClosed: Story = { args: { open: false } };
 
-/** Empty Notification Center when nothing is waiting across any agent. */
+/** Empty Attention drawer when nothing is waiting across any agent. */
 export const DrawerEmpty: Story = { args: { open: true, empty: true } };
