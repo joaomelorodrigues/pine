@@ -265,13 +265,16 @@ below the input before sending. Closing an unsent draft leaves no empty session 
   expanded secret inputs save directly to `~/.pine/.env` while blocking pastes into the composer
   below. Question cards can still be turned off in Settings > General, and typing in the composer
   always answers in your own words.
-- **Attention drawer, background toasts, and OS notifications**: Waiting permissions, secret
-  requests, and questionnaires from any conversation collect in the **Attention** drawer (top-bar
-  bell or `⇧⌘N` / `Ctrl+Shift+N`), with bulk allow/deny for safe permissions. While you're looking
-  at a different session and the Attention drawer is closed, a brief corner toast also appears with
-  a **Review** button that jumps straight to that conversation (opening its tab if closed) with the
-  item expanded; nothing pops up for a conversation already visible on screen. Native OS
-  notifications fire when Pine is unfocused.
+- **Notifications center, floating stacks, Next waiting, and OS notifications**: Waiting permissions,
+  secret requests, questionnaires, failed runs, and finished unread runs collect in the floating
+  **Notifications** center under the top-bar bell (`⇧⌘N` / `Ctrl+Shift+N`), grouped into
+  per-agent stacks on a uniform progressive frosted halo (sorted urgent-first, newest-first).
+  Clicking a card jumps straight to its conversation; `Next waiting` (`⌥⌘N` / `Ctrl+Alt+N`) jumps
+  to the next waiting conversation from anywhere. When the center is closed, urgent items
+  (approvals, questions, failures) stay pinned as a single top-right alert card (tuckable into the
+  bell via `×`, with `Next waiting` / `+N more` pills when others wait), while finished `done` runs
+  slide in as a 6-second transient banner before tucking under `N ready`; nothing pops up for a
+  conversation already visible on screen. Native OS notifications fire when Pine is unfocused.
 
 ### Rich media, Mermaid, and image lightbox
 

@@ -975,9 +975,14 @@ function WindowControls() {
 					) : null}
 					<DropdownMenuCheckboxItem data-window-menu="attention" data-toggle="attention" checked={s.attentionOpen} disabled={waiting} closeOnClick onCheckedChange={() => s.toggleAttention()}>
 						<BellIcon />
-						Attention
+						Notifications
 						<DropdownMenuShortcut>{shortcut("⇧⌘N")}</DropdownMenuShortcut>
 					</DropdownMenuCheckboxItem>
+					<DropdownMenuItem data-window-menu="next-waiting" disabled={waiting || s.attentionCount() === 0} onClick={() => void s.nextWaiting()}>
+						<ArrowUpIcon className="rotate-90" />
+						Next waiting
+						<DropdownMenuShortcut>{shortcut("⌥⌘N")}</DropdownMenuShortcut>
+					</DropdownMenuItem>
 					<DropdownMenuItem data-window-menu="events" disabled={waiting} onClick={() => void s.openEvents()}>
 						<AudioLinesIcon />
 						Events
@@ -1373,7 +1378,7 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
  * window's title bar there too: it moves the window, the one at the left carries the side bar's button (or makes room
  * for a Mac's window buttons), the one at the right the window's controls.
  */
-function GroupBar({ g, sides, column, drawer, ref }: { g: dock.Group; sides: dock.Sides; column: boolean; drawer: boolean; ref?: React.Ref<HTMLElement> }) {
+function GroupBar({ g, sides, column, ref }: { g: dock.Group; sides: dock.Sides; column: boolean; ref?: React.Ref<HTMLElement> }) {
 	const s = useModel(store);
 	const items = g.items.filter((i) => !paneOf(i) || (paneOf(i) === "view" ? s.hasView : true));
 	const lead = sides.top && sides.left && !column;
@@ -1388,7 +1393,7 @@ function GroupBar({ g, sides, column, drawer, ref }: { g: dock.Group; sides: doc
 			ref={ref}
 			data-slot="group-bar"
 			data-group={g.id}
-			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-[calc(var(--spacing-window-buttons)-6px)]", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
+			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-[calc(var(--spacing-window-buttons)-6px)]", tail && s.platform !== "darwin" && "pr-window-controls")}
 		>
 			{lead ? <SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" /> : null}
 			{lead ? <HistoryNav noDrag /> : null}
@@ -1662,8 +1667,8 @@ function DockArea({ column, railOnly }: { column: boolean; railOnly: boolean }) 
 		observer.observe(bar);
 		return () => observer.disconnect();
 	}, []);
-	// Measure before Attention takes its share. Measuring the smaller dock instead would make the
-	// drawer alternate between sheet and column. Never rewrite the saved tree for a smaller window.
+	// Never rewrite the saved tree for a smaller window. Notifications float over the workspace
+	// without reserving layout width.
 	const tree = s.tabs.length ? s.dock : NONE;
 	const groups = dock.groupsOf(tree);
 	const leftInset = column ? 0 : showRail ? FAVORITES_RAIL_WIDTH : GAP;
@@ -1672,14 +1677,11 @@ function DockArea({ column, railOnly }: { column: boolean; railOnly: boolean }) 
 	const unit = rem();
 	const compact = { row: 22 * unit, column: 18 * unit + barHeight(true) };
 	const needed = dock.leastOf(tree, "row", compact, GAP) + gutter;
-	const drawerWidth = Math.min(28 * unit, window.innerWidth * 0.44);
 	const single = s.sheets || Boolean(room && tree.kind === "split" && (room.width < needed || room.height - GAP < dock.leastOf(tree, "column", compact, GAP)));
-	const overlay = single || !room || room.width - drawerWidth < needed;
-	const drawer = s.attentionOpen && !overlay ? drawerWidth : 0;
-	const area = !single && room ? { x: leftInset, y: 0, width: room.width - gutter - drawer, height: room.height - GAP } : undefined;
+	const area = !single && room ? { x: leftInset, y: 0, width: room.width - gutter, height: room.height - GAP } : undefined;
 	const at = area ? dock.layout(tree, area, GAP, { row: (PANE_MIN / 16) * unit, column: compact.column }) : undefined;
 	// The last bar also needs the window commands, drag space and (for chats) the picker and Plus.
-	const sheets = single || Boolean(at && !drawer && tree.kind === "split" && groups.some((g) => {
+	const sheets = single || Boolean(at && tree.kind === "split" && groups.some((g) => {
 		const sides = at.sides.get(g.id)!;
 		if (!sides.top || !sides.right) return false;
 		const talks = g.items.some((item) => !paneOf(item));
@@ -1724,7 +1726,7 @@ function DockArea({ column, railOnly }: { column: boolean; railOnly: boolean }) 
 					const barWidth = leadRail ? r.width + (FAVORITES_RAIL_WIDTH - GAP) : r.width;
 					return (
 						<div key={g.id} className="absolute flex flex-col" style={{ left: barLeft, top: r.y, width: barWidth }}>
-							<GroupBar g={g} sides={sides} column={column} drawer={drawer > 0} ref={sides.top && sides.right && !drawer ? measureBar : undefined} />
+							<GroupBar g={g} sides={sides} column={column} ref={sides.top && sides.right ? measureBar : undefined} />
 						</div>
 					);
 				})
@@ -1776,7 +1778,7 @@ function DockArea({ column, railOnly }: { column: boolean; railOnly: boolean }) 
 	return (
 		<div ref={measure} className="relative flex min-h-0 min-w-0 flex-1">
 			{content}
-			<AttentionDrawer sheet={overlay} />
+			<AttentionDrawer />
 		</div>
 	);
 }
@@ -2141,9 +2143,14 @@ function OwnerApp() {
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
 			if (e.defaultPrevented) return;
-			if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") {
+			if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && (e.code === "KeyN" || e.key.toLowerCase() === "n")) {
 				e.preventDefault();
 				s.toggleAttention();
+				return;
+			}
+			if ((e.metaKey || e.ctrlKey) && e.altKey && !e.shiftKey && (e.code === "KeyN" || e.key.toLowerCase() === "n")) {
+				e.preventDefault();
+				void s.nextWaiting();
 				return;
 			}
 			if (macKeys(s.platform)) {

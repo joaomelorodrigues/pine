@@ -1,153 +1,79 @@
 import {
-	ArrowUpRightIcon,
+	ArrowRightIcon,
 	BellIcon,
-	ChevronRightIcon,
-	FolderIcon,
-	KeyRoundIcon,
-	MessageCircleQuestionIcon,
-	MinusIcon,
+	CheckIcon,
+	ChevronDownIcon,
+	ChevronUpIcon,
 	ShieldAlertIcon,
 	XIcon,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "cn";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Input } from "@/components/ui/input";
-import { Item, ItemActions, ItemDescription, ItemFooter, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Kbd } from "@/components/ui/kbd";
 import { Questionnaire, QuestionnaireChoice, QuestionnaireChoiceDescription, QuestionnaireChoices, QuestionnaireItem } from "@/components/ui/questionnaire";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { ScrollContent } from "@/components/scroll-content";
-import { SideSheet } from "@/components/side-sheet";
+import { useIsMobile } from "@/hooks/use-mobile";
 import type { Approval, KeptQuestion } from "./api.ts";
-import { useTabStrip } from "@/hooks/use-tab-strip";
 import { ApprovalBody, labelParts, Why } from "./ApprovalDialog.tsx";
 import { approvalHeadline } from "./approval-view.ts";
 import {
-	type AttentionFilter,
+	type AttentionGroup,
 	type AttentionItem,
-	matchesAttentionFilter,
+	groupAttentionByAgent,
+	isDismissibleKind,
 	summarizeAttention,
 } from "./attention.ts";
 import { store, useModel } from "./model.ts";
 import { oneLine, shortcut } from "./text.ts";
 
-/** How long after a new permission arrives before bulk Allow unlocks so an in-flight click cannot approve it. */
-const SETTLE_MS = 500;
+/** Compact relative timestamp matching macOS Notification Center (`now`, `2m ago`, `3h ago`). */
+function relativeTime(ts: number, now: number): string {
+	if (!ts || ts <= 0) return "";
+	const secs = Math.max(0, Math.floor((now - ts) / 1000));
+	if (secs < 45) return "now";
+	const mins = Math.floor(secs / 60);
+	if (mins < 60) return `${mins}m ago`;
+	const hours = Math.floor(mins / 60);
+	if (hours < 24) return `${hours}h ago`;
+	return `${Math.floor(hours / 24)}d ago`;
+}
 
 /** Remaining minutes/seconds before an unanswered approval times out. */
-function expiresText(expires?: number): string | undefined {
+function expiresText(expires: number | undefined, now: number): string | undefined {
 	if (!expires || expires <= 0) return undefined;
-	const secs = Math.max(0, Math.round((expires - Date.now()) / 1000));
+	const secs = Math.max(0, Math.round((expires - now) / 1000));
 	if (secs < 60) return `${secs}s left`;
 	const mins = Math.ceil(secs / 60);
 	return `${mins}m left`;
 }
 
-/** Shared explanation of why pine asks and what each yes covers. */
-function WhyLines({ req }: { req: Approval }) {
-	return (
-		<div className="flex flex-col gap-1 text-xs text-muted-foreground">
-			<Why req={req} />
-		</div>
-	);
+/** Ticks every 30 s while a notification surface is visible so relative timestamps and expiries stay fresh. */
+function useNowTick(active: boolean): number {
+	const [now, setNow] = useState(() => Date.now());
+	useEffect(() => {
+		if (!active) return;
+		setNow(Date.now());
+		const id = setInterval(() => setNow(Date.now()), 30_000);
+		return () => clearInterval(id);
+	}, [active]);
+	return now;
 }
 
-/** Single-line preview for collapsed drawer rows and the trigger hover overview. */
-function itemPreview(item: AttentionItem): string {
-	if (item.req) return oneLine(approvalHeadline(item.req));
-	return oneLine(item.turn?.questions[0]?.question ?? "Waiting for your answer");
-}
-
-/**
- * Full provenance breadcrumb shown consistently on every toast and drawer item:
- * Agent avatar + name › Folder (branch) › Session ↗
- */
-function ProvenanceLine({
-	item,
-	onJump,
-}: {
-	item: AttentionItem;
-	onJump?: () => void;
-}) {
-	const s = useModel(store);
-	const agentInfo = s.agent(item.avatarAgent);
-	const parts: React.ReactNode[] = [];
-	const push = (node: React.ReactNode, key: string) => {
-		parts.push(
-			<span key={key} className="inline-flex max-w-full min-w-0 items-center gap-1">
-				{parts.length ? <span className="shrink-0 text-faint" aria-hidden="true">›</span> : null}
-				{node}
-			</span>,
-		);
-	};
-
-	push(
-		<>
-			<AgentAvatar agent={{ id: item.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }} size="xs" />
-			<span className="min-w-0 font-medium wrap-anywhere text-foreground">{item.agent}</span>
-		</>,
-		"agent",
-	);
-	if (item.folderLabel) {
-		push(
-			<>
-				<FolderIcon className="size-3 shrink-0 text-muted-foreground" />
-				<span className="min-w-0 font-mono text-xs wrap-anywhere" title={item.folder}>
-					{item.folderLabel}
-					{item.branch ? <span className="text-muted-foreground"> ({item.branch})</span> : null}
-				</span>
-			</>,
-			"folder",
-		);
-	}
-	if (item.sessionTitle) {
-		push(
-			onJump ? (
-				<button
-					type="button"
-					data-action="jump-session"
-					data-action-row
-					className="inline-flex min-w-0 items-center gap-0.5 text-left text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-					title={`Open ${item.avatarAgent} · ${item.sessionTitle}`}
-					onClick={(e) => {
-						e.stopPropagation();
-						onJump();
-					}}
-				>
-					<span className="min-w-0 wrap-anywhere">{item.sessionTitle}</span>
-					<ArrowUpRightIcon className="size-3 shrink-0" />
-				</button>
-			) : (
-				<span className="truncate text-muted-foreground">{item.sessionTitle}</span>
-			),
-			"session",
-		);
-	}
-
-	return <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">{parts}</div>;
-}
-
-/** Inline secret/token input form used inside both toasts and drawer cards. */
+/** Inline secret/token input form used inside expanded notification cards. */
 function TokenBody({ req, onDone }: { req: Approval; onDone?: () => void }) {
 	const fields = req.inputs ?? [];
 	const [values, setValues] = useState<Record<string, string>>({});
 	const [tried, setTried] = useState(false);
 	const [sending, setSending] = useState(false);
 	const prefix = useId();
-	const firstRef = useRef<HTMLInputElement>(null);
 	const missing = (name: string) => tried && !values[name]?.trim();
 
 	const submit = async () => {
@@ -168,23 +94,23 @@ function TokenBody({ req, onDone }: { req: Approval; onDone?: () => void }) {
 	};
 
 	return (
-		<div className="flex flex-col gap-3">
+		<div className="pointer-events-auto relative z-10 mt-2.5 flex flex-col gap-2.5 select-text">
+			<Separator className="bg-border/60" />
 			<ApprovalBody req={req} />
-			<div className="text-xs text-muted-foreground">{req.why}</div>
-			<FieldGroup className="gap-3">
+			{req.why ? <div className="text-xs text-muted-foreground">{req.why}</div> : null}
+			<FieldGroup className="gap-2.5">
 				{fields.map((f, i) => {
 					const [name, about] = labelParts(f.label ?? f.name);
 					const id = `${prefix}-${f.name}`;
 					return (
 						<Field key={f.name} data-invalid={missing(f.name) || undefined}>
-							<FieldLabel htmlFor={id} className="flex-wrap">
+							<FieldLabel htmlFor={id} className="flex-wrap text-xs">
 								<span className="min-w-0 wrap-anywhere">{name}</span>
 								{fields.length > 1 ? <span className="shrink-0 text-muted-foreground">{i + 1} of {fields.length}</span> : null}
 							</FieldLabel>
 							{about ? <FieldDescription>{about}</FieldDescription> : null}
 							<Input
 								id={id}
-								ref={i === 0 ? firstRef : undefined}
 								aria-invalid={missing(f.name) || undefined}
 								type={f.secret !== false ? "password" : "text"}
 								autoComplete="off"
@@ -196,7 +122,7 @@ function TokenBody({ req, onDone }: { req: Approval; onDone?: () => void }) {
 							{i === fields.length - 1 ? (
 								<FieldDescription>
 									{fields.some((x) => x.secret !== false)
-										? "What you type stays hidden. It is saved in pine's .env file and never reaches the agent or the model."
+										? "Saved in pine's .env file and never reaches the agent or the model."
 										: "pine cannot allow this without it."}
 								</FieldDescription>
 							) : null}
@@ -204,11 +130,11 @@ function TokenBody({ req, onDone }: { req: Approval; onDone?: () => void }) {
 					);
 				})}
 			</FieldGroup>
-			<div className="flex flex-wrap items-center justify-end gap-2">
-				<Button size="sm" variant="destructive" data-action="deny" disabled={sending} onClick={() => void store.decide(req.id, false)}>
+			<div className="flex flex-wrap items-center justify-end gap-1.5">
+				<Button size="xs" variant="ghost" className="rounded-full text-destructive" data-action="deny" disabled={sending} onClick={() => void store.decide(req.id, false)}>
 					Deny
 				</Button>
-				<Button size="sm" data-action="allow" disabled={sending} onClick={() => void submit()}>
+				<Button size="xs" className="rounded-full" data-action="allow" disabled={sending} onClick={() => void submit()}>
 					Save and allow
 				</Button>
 			</div>
@@ -216,7 +142,7 @@ function TokenBody({ req, onDone }: { req: Approval; onDone?: () => void }) {
 	);
 }
 
-/** Inline sign-in choice card body (`Approval.choices`). */
+/** Inline sign-in choice form (`Approval.choices`) when there are > 3 choices or expanded. */
 function ChoiceBody({ req }: { req: Approval }) {
 	const choices = req.choices ?? [];
 	const [picked, setPicked] = useState<number>(1);
@@ -233,8 +159,8 @@ function ChoiceBody({ req }: { req: Approval }) {
 	};
 
 	return (
-		<div className="flex flex-col gap-3">
-			<div className="text-sm font-medium text-foreground">{req.summary}</div>
+		<div className="pointer-events-auto relative z-10 mt-2.5 flex flex-col gap-2.5 select-text">
+			<Separator className="bg-border/60" />
 			{req.why ? <div className="text-xs text-muted-foreground">{req.why}</div> : null}
 			<Questionnaire onSubmit={(e) => e.preventDefault()}>
 				<QuestionnaireItem name="choice" aria-label={req.summary}>
@@ -247,11 +173,11 @@ function ChoiceBody({ req }: { req: Approval }) {
 					</QuestionnaireChoices>
 				</QuestionnaireItem>
 			</Questionnaire>
-			<div className="flex flex-wrap items-center justify-end gap-2">
-				<Button size="sm" variant="ghost" data-action="deny" disabled={sending} onClick={() => void store.decide(req.id, false)}>
+			<div className="flex flex-wrap items-center justify-end gap-1.5">
+				<Button size="xs" variant="ghost" className="rounded-full" data-action="deny" disabled={sending} onClick={() => void store.decide(req.id, false)}>
 					Cancel
 				</Button>
-				<Button size="sm" data-action="allow" disabled={sending} onClick={() => void send()}>
+				<Button size="xs" className="rounded-full" data-action="allow" disabled={sending} onClick={() => void send()}>
 					Continue
 				</Button>
 			</div>
@@ -259,7 +185,6 @@ function ChoiceBody({ req }: { req: Approval }) {
 	);
 }
 
-/** Formats multi-question answers consistently with `QuestionsCard` (`Q1: ...\nQ2: ...`). */
 function formatTurnAnswers(questions: KeptQuestion[], answers: string[]): string {
 	if (questions.length === 1) return answers[0]?.trim() ?? "";
 	return questions
@@ -271,7 +196,7 @@ function formatTurnAnswers(questions: KeptQuestion[], answers: string[]): string
 		.join("\n");
 }
 
-/** Inline multi-question / single-question answering body usable from both toasts and the drawer. */
+/** Inline questionnaire form for multi-question turns or custom answers. */
 function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; task: number; questions: KeptQuestion[] } }) {
 	const { questions } = turn;
 	const questionId = useId();
@@ -279,6 +204,18 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 	const [picked, setPicked] = useState<number[][]>(() => questions.map((q) => (q.options?.length && !q.multiSelect ? [0] : [])));
 	const [typed, setTyped] = useState<string[]>(() => questions.map(() => ""));
 	const [sending, setSending] = useState(false);
+
+	// Keep selection arrays aligned if additional questions arrive for the same turn while open.
+	useEffect(() => {
+		setPicked((prev) =>
+			questions.length === prev.length
+				? prev
+				: questions.map((item, i) => prev[i] ?? (item.options?.length && !item.multiSelect ? [0] : [])),
+		);
+		setTyped((prev) =>
+			questions.length === prev.length ? prev : questions.map((_, i) => prev[i] ?? ""),
+		);
+	}, [questions.length]);
 
 	const idx = Math.min(step, Math.max(0, questions.length - 1));
 	const q = questions[idx];
@@ -341,15 +278,16 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 	};
 
 	return (
-		<div className="flex flex-col gap-2.5">
+		<div className="pointer-events-auto relative z-10 mt-2.5 flex flex-col gap-2 select-text">
+			<Separator className="bg-border/60" />
 			{q.header || questions.length > 1 || q.multiSelect ? (
-				<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+				<div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
 					{q.header ? <Badge variant="secondary" className="h-auto max-w-full rounded-lg whitespace-normal">{q.header}</Badge> : null}
 					{questions.length > 1 ? <span className="tabular-nums">Question {idx + 1} of {questions.length}</span> : null}
 					{q.multiSelect ? <span>Pick any</span> : null}
 				</div>
 			) : null}
-			<div id={questionId} className="text-sm font-medium text-foreground">{q.question}</div>
+			<div id={questionId} className="text-xs font-medium text-foreground">{q.question}</div>
 			{q.options?.length ? (
 				<Questionnaire key={idx} onSubmit={(e) => e.preventDefault()}>
 					<QuestionnaireItem name="answer" multiple={q.multiSelect} aria-labelledby={questionId}>
@@ -379,19 +317,19 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 					else void send();
 				}}
 			/>
-			<div className="flex flex-wrap items-center gap-2">
+			<div className="flex flex-wrap items-center gap-1.5">
 				{questions.length > 1 && idx > 0 ? (
-					<Button size="sm" variant="ghost" onClick={() => setStep(idx - 1)}>Back</Button>
+					<Button size="xs" variant="ghost" className="rounded-full" onClick={() => setStep(idx - 1)}>Back</Button>
 				) : null}
-				<Button size="sm" variant="ghost" data-action="dismiss-question" disabled={sending} onClick={() => void store.dismissAttentionQuestion(turn)}>
+				<Button size="xs" variant="ghost" className="rounded-full" data-action="dismiss-question" disabled={sending} onClick={() => void store.dismissAttentionQuestion(turn)}>
 					No answer
 				</Button>
 				<span className="flex-1" />
 				{!isLast ? (
-					<Button size="sm" onClick={() => setStep(idx + 1)}>Next</Button>
+					<Button size="xs" className="rounded-full" onClick={() => setStep(idx + 1)}>Next</Button>
 				) : (
-					<Button size="sm" data-action="send-answer" disabled={sending || !combined} onClick={() => void send()}>
-						Send answer
+					<Button size="xs" className="rounded-full" data-action="send-answer" disabled={sending || !combined} onClick={() => void send()}>
+						Send
 					</Button>
 				)}
 			</div>
@@ -399,538 +337,854 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 	);
 }
 
+/**
+ * Equal-distance 2D progressive frosted halo hugging the floating Notification Center column.
+ * Uses `var(--bg)` via `color-mix()` so translucent windows do not double-thin the tint, and
+ * every Pine light and dark theme renders with identical fade radius (`76 / 52 / 30 px`) on left and bottom.
+ */
+function UniformFrostedHalo({ mobile }: { mobile: boolean }) {
+	const layers = [
+		{ spread: 76, blur: "blur(5px)", mix: 18 },
+		{ spread: 52, blur: "blur(12px)", mix: 26 },
+		{ spread: 30, blur: "blur(22px)", mix: 38 },
+	] as const;
+
+	return (
+		<>
+			{layers.map((l) => {
+				const s = l.spread;
+				const tint = `color-mix(in srgb, var(--bg) ${l.mix}%, transparent)`;
+				const style: React.CSSProperties = mobile
+					? {
+							position: "absolute",
+							top: -10,
+							left: -12,
+							right: -12,
+							bottom: -s,
+							backdropFilter: l.blur,
+							WebkitBackdropFilter: l.blur,
+							backgroundColor: tint,
+							maskImage: `linear-gradient(to bottom, black calc(100% - ${s}px), transparent 100%)`,
+							WebkitMaskImage: `linear-gradient(to bottom, black calc(100% - ${s}px), transparent 100%)`,
+							pointerEvents: "none",
+						}
+					: {
+							position: "absolute",
+							top: -10,
+							right: -16,
+							left: -s,
+							bottom: -s,
+							backdropFilter: l.blur,
+							WebkitBackdropFilter: l.blur,
+							backgroundColor: tint,
+							maskImage: `linear-gradient(to left, black calc(100% - ${s}px), transparent 100%), linear-gradient(to bottom, black calc(100% - ${s}px), transparent 100%)`,
+							WebkitMaskImage: `linear-gradient(to left, black calc(100% - ${s}px), transparent 100%), linear-gradient(to bottom, black calc(100% - ${s}px), transparent 100%)`,
+							maskComposite: "intersect",
+							WebkitMaskComposite: "source-in",
+							pointerEvents: "none",
+						};
+				return <div key={l.spread} aria-hidden style={style} />;
+			})}
+		</>
+	);
+}
+
 // ---- Top-bar trigger -------------------------------------------------------------------------
 
 /**
- * Compact top-bar pill (`BellIcon` + waiting count) reachable from every tab and window layout.
- * Hidden while the Attention drawer is open. Hovering opens an overview card (matching `ContextUsage`)
- * with counts by type and a per-agent breakdown; clicking opens the docked Attention drawer (`⇧⌘N`).
+ * Unified top-bar bell trigger (`⇧⌘N`): always mounted so clicking toggles the floating
+ * Notification Center open/closed. Empty state is an icon-only ghost button; active items show
+ * destructive urgent count and/or primary ready count.
  */
 export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 	const s = useModel(store);
-	if (s.attentionOpen) return null;
+	const mobile = useIsMobile();
 	const items = s.attentionItems();
 	const summary = summarizeAttention(items);
-	const count = summary.total;
-	const label = count > 0 ? `Needs you (${count})` : "Attention";
-	const previewAgents = summary.byAgent.slice(0, 5);
-	const extraAgents = Math.max(0, summary.byAgent.length - previewAgents.length);
+	const empty = summary.total === 0;
+	const label =
+		empty
+			? "Notifications"
+			: summary.urgentCount > 0 && summary.readyCount > 0
+				? `Notifications (${summary.urgentCount} urgent, ${summary.readyCount} ready)`
+				: summary.urgentCount > 0
+					? `Notifications (${summary.urgentCount} waiting)`
+					: `Notifications (${summary.readyCount} ready)`;
 
 	return (
-		<HoverCard>
-			<HoverCardTrigger
-				delay={10}
-				closeDelay={100}
+		<HoverTooltip>
+			<TooltipTrigger
 				render={
 					<Button
-						variant={count > 0 ? "outline" : "ghost"}
-						size={count > 0 ? "sm" : "icon-sm"}
+						variant={s.attentionOpen ? "secondary" : empty ? "ghost" : "outline"}
+						size={empty ? "icon-sm" : "sm"}
 						data-slot="attention-trigger"
-						data-count={count}
+						data-count={summary.total}
+						data-urgent={summary.urgentCount}
+						data-ready={summary.readyCount}
+						data-open={s.attentionOpen || undefined}
 						aria-label={label}
-						className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]")}
-						onClick={() => s.openAttention()}
+						aria-expanded={s.attentionOpen}
+						className={cn(
+							"shrink-0",
+							!empty && "h-7 gap-1.5 px-2 text-xs",
+							s.attentionOpen && "border-primary/45 bg-accent",
+							noDrag && "[-webkit-app-region:no-drag]",
+						)}
+						onClick={() => s.toggleAttention()}
 					/>
 				}
 			>
-				<BellIcon data-icon={count > 0 ? "inline-start" : undefined} className={cn(count > 0 && "text-destructive")} />
-				{count > 0 ? (
-					<>
-						<span className="hidden sm:inline">Needs you</span>
-						<Badge variant="destructive" className="tabular-nums">{count}</Badge>
-					</>
+				<BellIcon
+					data-icon={!empty ? "inline-start" : undefined}
+					className={cn(
+						summary.urgentCount > 0
+							? "text-destructive"
+							: summary.readyCount > 0
+								? "text-primary"
+								: "text-muted-foreground",
+					)}
+				/>
+				{!empty ? (
+					<span className="inline-flex items-center gap-1.5 tabular-nums">
+						{summary.urgentCount > 0 ? (
+							<Badge variant="destructive" className="h-4 px-1.5 text-[10px] tabular-nums">
+								{summary.urgentCount}
+							</Badge>
+						) : null}
+						{summary.readyCount > 0 ? (
+							<span className="inline-flex items-center gap-1 font-medium text-foreground">
+								<span className="size-1.5 shrink-0 rounded-full bg-primary" />
+								<span>{mobile ? summary.readyCount : `${summary.readyCount} ready`}</span>
+							</span>
+						) : null}
+					</span>
 				) : null}
-			</HoverCardTrigger>
-			<HoverCardContent align="end" className="flex w-80 flex-col gap-2.5">
-				<div className="flex items-center gap-2">
-					<BellIcon className={cn("size-3.5 shrink-0", count > 0 ? "text-destructive" : "text-muted-foreground")} />
-					<span className="text-xs font-medium text-foreground">Attention</span>
-					{count > 0 ? <Badge variant="destructive" className="h-4 px-1.5 text-[11px] tabular-nums">{count}</Badge> : null}
-					<Kbd className="ml-auto">{shortcut("⇧⌘N")}</Kbd>
-				</div>
-				{count === 0 ? (
-					<p className="text-xs text-muted-foreground">
-						Nothing waiting. Approvals, token prompts, and questions from all agents show up here.
-					</p>
-				) : (
-					<>
-						<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs tabular-nums">
-							{summary.permCount > 0 ? (
-								<>
-									<dt className="text-muted-foreground">Permissions</dt>
-									<dd className="text-right text-foreground">
-										{summary.permCount}
-										{summary.guardedPermIds.length > 0 ? (
-											<span className="text-destructive"> · {summary.guardedPermIds.length} flagged</span>
-										) : null}
-									</dd>
-								</>
-							) : null}
-							{summary.tokenCount > 0 ? (
-								<>
-									<dt className="text-muted-foreground">Tokens</dt>
-									<dd className="text-right text-foreground">{summary.tokenCount}</dd>
-								</>
-							) : null}
-							{summary.questionCount > 0 ? (
-								<>
-									<dt className="text-muted-foreground">Questions</dt>
-									<dd className="text-right text-foreground">{summary.questionCount}</dd>
-								</>
-							) : null}
-						</dl>
-						<Separator />
-						<div className="flex flex-col gap-1">
-							{previewAgents.map((entry) => {
-								const agentInfo = s.agent(entry.avatarAgent);
-								const contextHint = entry.folders[0] ?? "";
-								return (
-									<button
-										key={entry.agent}
-										type="button"
-										className="-mx-1.5 flex flex-col gap-0.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent"
-										onClick={() => s.openAttention(entry.sample.key)}
-									>
-										<div className="flex items-center gap-1.5 text-xs">
-											<AgentAvatar
-												agent={{ id: entry.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }}
-												size="xs"
-											/>
-											<span className="truncate font-medium text-foreground">{entry.agent}</span>
-											{contextHint ? <span className="truncate text-muted-foreground">· {contextHint}</span> : null}
-											<span className="ml-auto shrink-0 text-muted-foreground tabular-nums">{entry.count}</span>
-										</div>
-										<div className="truncate pl-5 font-mono text-xs text-muted-foreground">
-											{itemPreview(entry.sample)}
-										</div>
-									</button>
-								);
-							})}
-							{extraAgents > 0 ? (
-								<div className="px-0.5 text-xs text-muted-foreground">
-									+{extraAgents} more agent{extraAgents === 1 ? "" : "s"} waiting
-								</div>
-							) : null}
-						</div>
-						<p className="text-xs text-muted-foreground">Click to open Attention.</p>
-					</>
-				)}
-			</HoverCardContent>
-		</HoverCard>
+			</TooltipTrigger>
+			<TooltipContent side="bottom">
+				{s.attentionOpen ? "Close Notifications" : "Notifications"}
+				<Kbd>{shortcut("⇧⌘N")}</Kbd>
+			</TooltipContent>
+		</HoverTooltip>
 	);
 }
 
-// ---- Docked Attention Drawer -----------------------------------------------------------------
+// ---- Notification Card -----------------------------------------------------------------------
 
-function DrawerRow({
+function NotificationCard({
 	item,
-	checked,
-	onToggleCheck,
-	defaultOpen,
+	variant,
+	now,
+	stackDepth = 0,
+	moreLabel,
+	dismissLabel,
+	onCardClick,
+	onDismiss,
+	defaultExpanded = false,
 }: {
 	item: AttentionItem;
-	checked: boolean;
-	onToggleCheck: (id: string, next: boolean) => void;
-	defaultOpen: boolean;
+	/** `"stacked"` shows agent as title + session subtitle; `"expanded"` shows session as title; `"standalone"` shows `agent · session`. */
+	variant: "stacked" | "expanded" | "standalone";
+	now: number;
+	stackDepth?: number;
+	moreLabel?: string;
+	/** When set, shows the macOS top-left hover/focus `×` button and mobile swipe-left calling `onDismiss`. */
+	dismissLabel?: string;
+	onCardClick: () => void;
+	onDismiss?: () => void;
+	defaultExpanded?: boolean;
 }) {
-	const [open, setOpen] = useState(defaultOpen);
-	const req = item.req;
-	const jump = item.session ? () => void store.openAttentionSource(item.avatarAgent, item.session) : undefined;
-	const left = expiresText(req?.expires);
+	const s = useModel(store);
+	const agentInfo = s.agent(item.avatarAgent);
+	const [detailsOpen, setDetailsOpen] = useState(defaultExpanded);
+	const [busy, setBusy] = useState(false);
+	const touchStart = useRef<{ x: number; y: number } | undefined>(undefined);
 
 	useEffect(() => {
-		if (defaultOpen) setOpen(true);
-	}, [defaultOpen]);
+		if (defaultExpanded) setDetailsOpen(true);
+	}, [defaultExpanded]);
+
+	const req = item.req;
+	const turn = item.turn;
+	const time = relativeTime(item.created, now);
+	const sessionLabel = item.sessionTitle && item.sessionTitle !== item.agent ? item.sessionTitle : undefined;
+
+	const title =
+		variant === "stacked"
+			? item.agent
+			: variant === "expanded"
+				? sessionLabel ?? item.agent
+				: sessionLabel
+					? `${item.agent} · ${sessionLabel}`
+					: item.agent;
+	const subtitle = variant === "stacked" ? sessionLabel : undefined;
+
+	const headline = req ? oneLine(approvalHeadline(req)) : undefined;
+	const firstQ = turn?.questions[0];
+	const quickChoices =
+		item.kind === "question" &&
+		turn &&
+		turn.questions.length === 1 &&
+		firstQ &&
+		!firstQ.multiSelect &&
+		firstQ.options &&
+		firstQ.options.length > 0 &&
+		firstQ.options.length <= 3 &&
+		firstQ.options.every((o) => o.label.length <= 24)
+			? firstQ.options
+			: undefined;
+	const quickSignInChoices =
+		item.kind === "choice" && req?.choices && req.choices.length > 0 && req.choices.length <= 3 && req.choices.every((c) => c.length <= 24)
+			? req.choices
+			: undefined;
+
+	const decide = async (allow: boolean, always = false, persist = false) => {
+		if (!req || busy) return;
+		setBusy(true);
+		try {
+			await store.decide(req.id, allow, always, undefined, false, persist);
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const pickQuestionOption = async (label: string) => {
+		if (!turn || busy) return;
+		setBusy(true);
+		try {
+			await store.answerAttentionQuestion(turn, label);
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const pickSignInChoice = async (index1: number) => {
+		if (!req || busy) return;
+		setBusy(true);
+		try {
+			await store.answer(req, [index1]);
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const left = expiresText(req?.expires, now);
+	const canInlineExpand =
+		stackDepth === 0 &&
+		(item.kind === "token" ||
+			item.kind === "perm" ||
+			(item.kind === "choice" && !quickSignInChoices) ||
+			(item.kind === "question" && !quickChoices));
+
+	const handleClick = () => {
+		if (stackDepth > 0) {
+			onCardClick();
+			return;
+		}
+		if (canInlineExpand && !detailsOpen && !item.session) {
+			setDetailsOpen(true);
+			return;
+		}
+		onCardClick();
+	};
+
+	const cardAriaLabel = stackDepth > 0
+		? `Expand ${item.agent} notifications`
+		: `Open ${title}`;
 
 	return (
-		<Collapsible open={open} onOpenChange={setOpen} role="listitem" data-attention-item={item.key} data-kind={item.kind}>
-			<Item variant="outline" size="sm" className={cn("@container/request flex-col flex-nowrap items-stretch gap-2 wrap-anywhere", item.guarded && "border-destructive/45")}>
-				<div className="flex min-w-0 flex-wrap items-start gap-2">
-					{item.kind === "perm" && req ? (
-						<HoverTooltip>
-							<TooltipTrigger
-								render={
-									<span className="inline-flex shrink-0">
-										<Checkbox
-											aria-label={`Select ${req.tool} from ${item.agent}`}
-											checked={checked}
-											onCheckedChange={(v) => onToggleCheck(req.id, v === true)}
-										/>
-									</span>
-								}
-							/>
-							<TooltipContent side="left">
-								{item.guarded ? "Flagged: skipped by Select all. Tick to include." : "Include in bulk Allow/Deny"}
-							</TooltipContent>
-						</HoverTooltip>
-					) : item.kind === "token" ? (
-						<ItemMedia variant="icon" className="size-4 group-has-data-[slot=item-description]/item:translate-y-0">
-							<KeyRoundIcon className="text-warn" />
-						</ItemMedia>
-					) : (
-						<ItemMedia variant="icon" className="size-4 group-has-data-[slot=item-description]/item:translate-y-0">
-							<MessageCircleQuestionIcon className="text-info" />
-						</ItemMedia>
+		<div
+			data-attention-item={item.key}
+			data-kind={item.kind}
+			className={cn("group/notif relative", stackDepth > 0 && (stackDepth > 1 ? "pb-3" : "pb-1.5"))}
+			onTouchStart={onDismiss ? (e) => {
+				const t = e.touches[0];
+				if (t) touchStart.current = { x: t.clientX, y: t.clientY };
+			} : undefined}
+			onTouchEnd={onDismiss ? (e) => {
+				const start = touchStart.current;
+				touchStart.current = undefined;
+				const t = e.changedTouches[0];
+				if (!start || !t) return;
+				const dx = t.clientX - start.x;
+				const dy = Math.abs(t.clientY - start.y);
+				if (dx < -56 && Math.abs(dx) > dy * 1.5) onDismiss();
+			} : undefined}
+		>
+			<div className="relative">
+				{stackDepth > 1 ? (
+					<div
+						aria-hidden
+						data-slot="notification-stack-peek"
+						data-peek-index="2"
+						className="pointer-events-none absolute inset-x-0 bottom-0 h-10 rounded-[20px] border border-foreground/10 bg-popover/90 dark:[--popover:var(--raised)] shadow-md backdrop-blur-xl"
+					/>
+				) : null}
+				{stackDepth > 0 ? (
+					<div
+						aria-hidden
+						data-slot="notification-stack-peek"
+						data-peek-index="1"
+						className="pointer-events-none absolute inset-x-0 bottom-0 h-10 rounded-[20px] border border-foreground/10 bg-popover/90 dark:[--popover:var(--raised)] shadow-lg backdrop-blur-xl"
+					/>
+				) : null}
+				<div
+					className={cn(
+						"relative z-10 rounded-[20px] border bg-popover/88 dark:[--popover:var(--raised)] px-3.5 py-3 text-left text-popover-foreground shadow-xl backdrop-blur-2xl backdrop-saturate-140 transition-colors hover:bg-popover/96",
+						item.guarded ? "border-destructive/55" : "border-border/75",
 					)}
+				>
+				{/* Stretched accessible card action layer (sibling to inline controls — avoids nested interactive elements). */}
+				<button
+					type="button"
+					aria-label={cardAriaLabel}
+					onClick={handleClick}
+					className="absolute inset-0 cursor-pointer rounded-[20px] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+				/>
 
-					<div className="flex min-w-0 flex-1 basis-[min(15rem,100%-2rem)] flex-col gap-1">
-						<ProvenanceLine item={item} onJump={jump} />
-						<CollapsibleTrigger
-							render={
-								<button
-									type="button"
-									data-action-row
-									className="flex min-h-6 min-w-0 flex-col justify-center gap-1 rounded-sm text-left"
-								/>
-							}
+				{onDismiss && dismissLabel ? (
+					<button
+						type="button"
+						aria-label={dismissLabel}
+						title={dismissLabel}
+						data-action="dismiss-notification"
+						onClick={onDismiss}
+						className="pointer-events-auto absolute -top-2 -left-2 z-20 flex size-5 items-center justify-center rounded-full border border-border bg-popover dark:[--popover:var(--raised)] text-muted-foreground opacity-0 shadow-md transition-opacity outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/notif:opacity-100 group-focus-within/notif:opacity-100 [@media(hover:none)]:opacity-100"
+					>
+						<XIcon className="size-3" />
+					</button>
+				) : null}
+
+				<div className="pointer-events-none relative flex items-start gap-3">
+					<div className="relative mt-0.5 shrink-0">
+						<AgentAvatar
+							agent={{
+								id: item.avatarAgent,
+								color: agentInfo?.color,
+								initials: agentInfo?.initials,
+								main: agentInfo?.main,
+							}}
+							size="default"
+							className="size-9"
+						/>
+						<span
+							aria-hidden
+							className={cn(
+								"absolute -right-0.5 -bottom-0.5 flex size-4 items-center justify-center rounded-full text-[9px] font-bold ring-2 ring-popover",
+								item.kind === "done"
+									? "bg-primary text-primary-foreground"
+									: "bg-destructive text-primary-foreground",
+							)}
 						>
-							<ItemTitle className="max-w-full flex-wrap *:data-[slot=badge]:h-auto *:data-[slot=badge]:max-w-full *:data-[slot=badge]:whitespace-normal">
-								<ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
-								{item.kind === "perm" && req ? <Badge variant="secondary">{req.tool}</Badge> : null}
-								{item.kind === "token" && req ? <Badge variant="secondary">token · {req.tool}</Badge> : null}
-								{item.kind === "choice" ? <Badge variant="secondary">sign-in choice</Badge> : null}
-								{item.kind === "question" ? (
-									<Badge variant="secondary">
-										question{item.turn && item.turn.questions.length > 1 ? ` · ${item.turn.questions.length}` : ""}
-									</Badge>
-								) : null}
-								{req?.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
-								{req?.tainted ? <Badge variant="destructive" data-mark="tainted">external origin</Badge> : null}
-								{req?.holds ? <Badge variant="secondary" data-mark="holds">for {req.holds}</Badge> : null}
-							</ItemTitle>
-							{!open ? (
-								<ItemDescription className="max-w-full truncate font-mono text-xs">
-									{itemPreview(item)}
-								</ItemDescription>
-							) : null}
-						</CollapsibleTrigger>
+							{item.kind === "done" ? <CheckIcon className="size-2.5 stroke-[3]" /> : item.kind === "failed" ? "×" : "!"}
+						</span>
 					</div>
 
-					{item.kind === "perm" && req && !open ? (
-						<ItemActions className="ml-auto shrink-0">
-							<Button size="xs" variant="destructive" data-action="deny" onClick={() => void store.decide(req.id, false)}>
-								Deny
-							</Button>
-							<Button size="xs" variant="outline" data-action="allow" onClick={() => void store.decide(req.id, true)}>
-								Allow
-							</Button>
-						</ItemActions>
-					) : null}
-				</div>
+					<div className="min-w-0 flex-1">
+						<div className="flex items-baseline justify-between gap-2">
+							<span className="truncate text-[13px] font-semibold leading-tight text-foreground">{title}</span>
+							{time ? <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{time}</span> : null}
+						</div>
 
-				<CollapsibleContent className="flex min-w-0 flex-col gap-2.5 select-text @xs/request:pl-6">
-					{item.kind === "perm" && req ? (
-						<>
-							<ApprovalBody req={req} />
-							{item.guarded ? (
-								<Alert variant="destructive">
-									<ShieldAlertIcon />
-									<AlertDescription>
-										Held out of Select all by default. Confirm individually or tick the checkbox to include it.
-									</AlertDescription>
-								</Alert>
-							) : null}
-							<WhyLines req={req} />
-							<ItemFooter className="flex-wrap items-center justify-end gap-2">
-								{left ? <span className="mr-auto text-xs text-muted-foreground tabular-nums">{left}</span> : null}
-								<Button size="sm" variant="destructive" data-action="deny" onClick={() => void store.decide(req.id, false)}>
-									Deny
-								</Button>
-								{req.remember ? (
-									<Button size="sm" variant="outline" data-action="always" onClick={() => void store.decide(req.id, true, true)}>
-										Always here
+						{subtitle ? (
+							<div className="truncate text-[12px] font-medium leading-snug text-foreground/85">{subtitle}</div>
+						) : null}
+
+						{req && (req.critical || req.tainted) ? (
+							<div className="mt-1 flex flex-wrap items-center gap-1">
+								{req.critical ? <Badge variant="destructive" data-mark="critical" className="h-4 px-1.5 text-[10px]">critical</Badge> : null}
+								{req.tainted ? <Badge variant="destructive" data-mark="tainted" className="h-4 px-1.5 text-[10px]">external origin</Badge> : null}
+							</div>
+						) : null}
+
+						{(item.kind === "perm" || item.kind === "token") && headline ? (
+							<div className="mt-1 truncate rounded-md bg-muted/75 px-2 py-1 font-mono text-[11px] text-foreground">
+								{headline}
+							</div>
+						) : null}
+
+						{item.kind === "question" && firstQ ? (
+							<p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-muted-foreground">
+								{firstQ.question}
+							</p>
+						) : null}
+
+						{item.kind === "choice" && req ? (
+							<p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-muted-foreground">
+								{req.summary}
+							</p>
+						) : null}
+
+						{(item.kind === "done" || item.kind === "failed") && item.body ? (
+							<p className={cn("mt-0.5 line-clamp-2 text-[12px] leading-snug", item.kind === "failed" ? "text-destructive" : "text-muted-foreground")}>
+								{item.body}
+							</p>
+						) : null}
+
+						{/* Inline actions (only when directly actionable — never a redundant Open button) */}
+						<div className="pointer-events-auto relative z-10 mt-2 flex flex-wrap items-center gap-1.5 empty:hidden">
+							{item.kind === "perm" && req && !item.guarded ? (
+								<>
+									<Button size="xs" variant="default" className="h-6 rounded-full px-2.5 text-[11px]" data-action="allow" disabled={busy} onClick={() => void decide(true)}>
+										Allow
 									</Button>
-								) : null}
-								{req.persist ? (
-									<HoverTooltip>
-										<TooltipTrigger
-											render={
-												<Button size="sm" variant="outline" data-action="persist" onClick={() => void store.decide(req.id, true, false, undefined, false, true)} />
-											}
+									<Button size="xs" variant="ghost" className="h-6 rounded-full px-2 text-[11px] text-destructive" data-action="deny" disabled={busy} onClick={() => void decide(false)}>
+										Deny
+									</Button>
+									{stackDepth === 0 ? (
+										<Button
+											size="xs"
+											variant="ghost"
+											className="h-6 rounded-full px-2 text-[11px] text-muted-foreground"
+											data-action="toggle-details"
+											aria-expanded={detailsOpen}
+											onClick={() => setDetailsOpen((v) => !v)}
 										>
-											Always allow
-										</TooltipTrigger>
-										<TooltipContent side="top">Save rule for {req.persist.label}</TooltipContent>
-									</HoverTooltip>
-								) : null}
-								<Button size="sm" data-action="allow" onClick={() => void store.decide(req.id, true)}>
-									{req.holds ? "Allow" : "Allow once"}
+											{detailsOpen ? "Hide" : "Details"}
+											{detailsOpen ? <ChevronUpIcon className="size-3" /> : <ChevronDownIcon className="size-3" />}
+										</Button>
+									) : null}
+								</>
+							) : null}
+
+							{item.kind === "perm" && req && item.guarded ? (
+								<Button size="xs" variant="outline" className="h-6 rounded-full px-2.5 text-[11px]" data-action="review-guarded" onClick={() => setDetailsOpen((v) => !v)}>
+									{detailsOpen ? "Hide details" : "Review"}
 								</Button>
-							</ItemFooter>
-						</>
-					) : item.kind === "token" && req ? (
-						<TokenBody req={req} />
-					) : item.kind === "choice" && req ? (
-						<ChoiceBody req={req} />
-					) : item.turn ? (
-						<QuestionTurnBody turn={item.turn} />
-					) : null}
-				</CollapsibleContent>
-			</Item>
-		</Collapsible>
+							) : null}
+
+							{item.kind === "token" && req ? (
+								<Button size="xs" variant="outline" className="h-6 rounded-full px-2.5 text-[11px]" data-action="review-token" onClick={() => setDetailsOpen((v) => !v)}>
+									{detailsOpen ? "Hide form" : "Enter secret"}
+								</Button>
+							) : null}
+
+							{quickSignInChoices
+								? quickSignInChoices.map((label, i) => (
+										<Button key={`${i}:${label}`} size="xs" variant="outline" className="h-6 rounded-full px-2.5 text-[11px]" disabled={busy} onClick={() => void pickSignInChoice(i + 1)}>
+											{label}
+										</Button>
+									))
+								: item.kind === "choice" && req ? (
+										<Button size="xs" variant="outline" className="h-6 rounded-full px-2.5 text-[11px]" onClick={() => setDetailsOpen((v) => !v)}>
+											{detailsOpen ? "Hide choices" : "Choose"}
+										</Button>
+									) : null}
+
+							{quickChoices
+								? quickChoices.map((opt, i) => (
+										<Button key={`${i}:${opt.label}`} size="xs" variant="outline" className="h-6 rounded-full px-2.5 text-[11px]" disabled={busy} onClick={() => void pickQuestionOption(opt.label)}>
+											{opt.label}
+										</Button>
+									))
+								: item.kind === "question" && turn && !quickChoices ? (
+										<Button size="xs" variant="outline" className="h-6 rounded-full px-2.5 text-[11px]" onClick={() => setDetailsOpen((v) => !v)}>
+											{detailsOpen ? "Hide question" : "Answer"}
+										</Button>
+									) : null}
+
+							{moreLabel ? (
+								<span className="pointer-events-none ml-auto text-[11px] font-medium text-muted-foreground">{moreLabel}</span>
+							) : null}
+						</div>
+
+						{/* Inline expanded forms for permissions, secret tokens, multi-question turns, or long choice sets */}
+						{detailsOpen && item.kind === "perm" && req ? (
+							<div className="pointer-events-auto relative z-10 mt-2.5 flex flex-col gap-2 select-text">
+								<Separator className="bg-border/60" />
+								<ApprovalBody req={req} />
+								{item.guarded ? (
+									<Alert variant="destructive">
+										<ShieldAlertIcon />
+										<AlertDescription>
+											Confirm carefully before allowing.
+										</AlertDescription>
+									</Alert>
+								) : null}
+								<div className="flex flex-col gap-1 text-xs text-muted-foreground">
+									<Why req={req} />
+								</div>
+								<div className="flex flex-wrap items-center justify-end gap-1.5">
+									{left ? <span className="mr-auto text-[11px] text-muted-foreground tabular-nums">{left}</span> : null}
+									<Button size="xs" variant="destructive" className="rounded-full" data-action="deny" disabled={busy} onClick={() => void decide(false)}>
+										Deny
+									</Button>
+									{req.remember ? (
+										<Button size="xs" variant="outline" className="rounded-full" data-action="always" disabled={busy} onClick={() => void decide(true, true)}>
+											Always here
+										</Button>
+									) : null}
+									{req.persist ? (
+										<Button size="xs" variant="outline" className="rounded-full" data-action="persist" disabled={busy} onClick={() => void decide(true, false, true)}>
+											Always allow
+										</Button>
+									) : null}
+									<Button size="xs" className="rounded-full" data-action="allow" disabled={busy} onClick={() => void decide(true)}>
+										{req.holds ? "Allow" : "Allow once"}
+									</Button>
+								</div>
+							</div>
+						) : null}
+						{detailsOpen && item.kind === "token" && req ? <TokenBody req={req} /> : null}
+						{detailsOpen && item.kind === "choice" && req ? <ChoiceBody req={req} /> : null}
+						{detailsOpen && item.kind === "question" && turn ? <QuestionTurnBody turn={turn} /> : null}
+					</div>
+				</div>
+				</div>
+			</div>
+		</div>
+	);
+}
+
+// ---- Floating Notification Center & Closed-Center Alert/Banner --------------------------------
+
+const PILL_CLASS =
+	"rounded-full border-border/75 bg-popover/85 dark:[--popover:var(--raised)] text-foreground shadow-lg backdrop-blur-xl hover:bg-popover";
+
+function AgentStack({
+	group,
+	now,
+	expanded,
+	focusKey,
+	onExpand,
+	onCollapse,
+}: {
+	group: AttentionGroup;
+	now: number;
+	expanded: boolean;
+	focusKey?: string;
+	onExpand: () => void;
+	onCollapse: () => void;
+}) {
+	const isSingle = group.items.length === 1;
+	if (isSingle) {
+		const item = group.lead;
+		const dismissible = isDismissibleKind(item.kind);
+		return (
+			<NotificationCard
+				item={item}
+				variant="standalone"
+				now={now}
+				defaultExpanded={item.key === focusKey}
+				dismissLabel={dismissible ? "Dismiss notification" : undefined}
+				onDismiss={dismissible ? () => store.dismissNotification(item) : undefined}
+				onCardClick={() => void store.openNotification(item)}
+			/>
+		);
+	}
+
+	if (!expanded) {
+		const moreCount = group.items.length - 1;
+		return (
+			<NotificationCard
+				item={group.lead}
+				variant="stacked"
+				now={now}
+				stackDepth={Math.min(2, moreCount)}
+				moreLabel={`${moreCount} more in ${group.agent}`}
+				onCardClick={onExpand}
+			/>
+		);
+	}
+
+	const groupSafePermIds = group.items
+		.filter((it) => it.kind === "perm" && !it.guarded && it.req)
+		.map((it) => it.req!.id);
+
+	return (
+		<div className="flex flex-col gap-2" data-slot="notification-group-expanded" data-agent={group.avatarAgent}>
+			{/* Pure macOS right-aligned header: Show less + optional group bulk-allow / clear (×) */}
+			<div className="flex items-center justify-end gap-1.5 px-0.5 pb-0.5">
+				{groupSafePermIds.length >= 2 ? (
+					<Button
+						size="xs"
+						variant="outline"
+						data-action="allow-group-safe"
+						onClick={() => void store.decideMany(groupSafePermIds, true)}
+						className={cn(PILL_CLASS, "h-6 px-2.5 text-[11px] font-medium")}
+					>
+						Allow {groupSafePermIds.length}
+					</Button>
+				) : null}
+				<Button
+					size="xs"
+					variant="outline"
+					onClick={onCollapse}
+					className={cn(PILL_CLASS, "h-6 gap-1 px-2.5 text-[11px] font-medium")}
+				>
+					<ChevronUpIcon className="size-3" />
+					Show less
+				</Button>
+				{group.dismissibleKeys.length > 0 ? (
+					<Button
+						size="icon-xs"
+						variant="outline"
+						aria-label={`Clear ${group.agent} notifications`}
+						title={`Clear ${group.agent} notifications`}
+						onClick={() => store.clearDismissibleNotifications(group.avatarAgent)}
+						className={cn(PILL_CLASS, "size-6 text-muted-foreground hover:text-foreground")}
+					>
+						<XIcon className="size-3" />
+					</Button>
+				) : null}
+			</div>
+
+			{group.items.map((item) => {
+				const dismissible = isDismissibleKind(item.kind);
+				return (
+					<NotificationCard
+						key={item.key}
+						item={item}
+						variant="expanded"
+						now={now}
+						defaultExpanded={item.key === focusKey}
+						dismissLabel={dismissible ? "Dismiss notification" : undefined}
+						onDismiss={dismissible ? () => store.dismissNotification(item) : undefined}
+						onCardClick={() => void store.openNotification(item)}
+					/>
+				);
+			})}
+		</div>
 	);
 }
 
 /**
- * Unified Attention drawer: shows every waiting permission, token dialog, sign-in choice, and
- * questionnaire across all agents in one universal format (agent, group, folder/branch, session),
- * with type filter tabs and Select All / Deselect All bulk triage for yes/no permissions.
+ * Floating macOS-style Notification Center overlay + closed-center Alert/Banner host.
+ * Kept exported as `AttentionDrawer` for compatibility with App and stories.
  */
-export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = {}) {
+export function AttentionDrawer({ sheet: _sheet }: { sheet?: boolean } = {}) {
 	const s = useModel(store);
-	const strip = useTabStrip(s.attentionFilter, true);
-	const allItems = s.attentionItems();
-	const allSummary = useMemo(() => summarizeAttention(allItems), [allItems]);
-	const visible = useMemo(() => allItems.filter((it) => matchesAttentionFilter(it, s.attentionFilter)), [allItems, s.attentionFilter]);
-	const visibleSummary = useMemo(() => summarizeAttention(visible), [visible]);
-	const selectAllId = useId();
+	const mobile = useIsMobile();
+	const items = s.attentionItems();
+	const summary = summarizeAttention(items);
+	const groups = groupAttentionByAgent(items);
+	const [expandedAgent, setExpandedAgent] = useState<string | undefined>(undefined);
+	const dialogRef = useRef<HTMLDivElement>(null);
 
-	// Track explicit user checkbox overrides (`id -> checked`). Unflagged permissions default to checked;
-	// flagged (`critical` / `tainted`) default to unchecked so they cannot be rubber-stamped accidentally.
-	const [overrides, setOverrides] = useState<Map<string, boolean>>(() => new Map());
-	const selected = useMemo(() => {
-		const set = new Set<string>();
-		for (const item of visible) {
-			if (item.kind !== "perm" || !item.req) continue;
-			const picked = overrides.has(item.req.id) ? overrides.get(item.req.id)! : !item.guarded;
-			if (picked) set.add(item.req.id);
-		}
-		return set;
-	}, [visible, overrides]);
+	const closed = !s.attentionOpen ? s.visibleClosedNotification() : undefined;
+	const now = useNowTick(s.attentionOpen || Boolean(closed));
 
-	// 500ms settle guard whenever a new plain permission arrives so an in-flight bulk Allow click cannot sweep it in.
-	const permSignature = allSummary.allPermIds.join(",");
-	const [settledSig, setSettledSig] = useState<string>(permSignature);
-	const settled = settledSig === permSignature;
+	const expandedGroupCount = expandedAgent
+		? groups.find((x) => x.avatarAgent === expandedAgent)?.items.length ?? 0
+		: 0;
+
+	// Auto-expand the focused item's agent stack when opened with a specific focus key, and move focus in.
 	useEffect(() => {
-		if (!permSignature) return setSettledSig("");
-		const timer = window.setTimeout(() => setSettledSig(permSignature), SETTLE_MS);
-		return () => window.clearTimeout(timer);
-	}, [permSignature]);
+		if (!s.attentionOpen) {
+			setExpandedAgent(undefined);
+			return;
+		}
+		if (s.attentionFocus) {
+			const hit = store.attentionItems().find((it) => it.key === s.attentionFocus);
+			if (hit) setExpandedAgent(hit.avatarAgent);
+		}
+		dialogRef.current?.focus({ preventScroll: true });
+	}, [s.attentionOpen, s.attentionFocus]);
 
-	const [sending, setSending] = useState(false);
-	const runBulk = (ids: string[], allow: boolean) => {
-		if (sending || !ids.length || (allow && !settled)) return;
-		setSending(true);
-		void s.decideMany(ids, allow).finally(() => setSending(false));
-	};
+	// Collapse expanded agent if it drops to <= 1 notification.
+	useEffect(() => {
+		if (expandedAgent && expandedGroupCount <= 1) setExpandedAgent(undefined);
+	}, [expandedAgent, expandedGroupCount]);
 
-	const toggleCheck = (id: string, next: boolean) => {
-		setOverrides((prev) => {
-			const copy = new Map(prev);
-			copy.set(id, next);
-			return copy;
-		});
-	};
+	// Click-outside catcher (keeps top bar & bell trigger fully interactive without a blocking full-screen layer).
+	useEffect(() => {
+		if (!s.attentionOpen) return;
+		const onPointerDown = (e: PointerEvent) => {
+			const target = e.target instanceof Element ? e.target : undefined;
+			if (!target) return;
+			if (target.closest('[data-slot="attention-drawer"], [data-slot="attention-trigger"], [data-slot="tooltip-content"], [role="listbox"], [role="menu"]')) return;
+			s.closeAttention();
+		};
+		document.addEventListener("pointerdown", onPointerDown, true);
+		return () => document.removeEventListener("pointerdown", onPointerDown, true);
+	}, [s, s.attentionOpen]);
 
-	const selectAllSafe = () => {
-		setOverrides((prev) => {
-			const copy = new Map(prev);
-			for (const id of visibleSummary.safePermIds) copy.set(id, true);
-			return copy;
-		});
-	};
+	// Escape: blur inline form input first; otherwise collapse expanded stack, then close and restore focus to trigger.
+	useEffect(() => {
+		if (!s.attentionOpen) return;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key !== "Escape" || e.defaultPrevented) return;
+			const active = document.activeElement;
+			if (
+				active instanceof HTMLElement &&
+				(active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT" || active.isContentEditable) &&
+				dialogRef.current?.contains(active)
+			) {
+				e.preventDefault();
+				active.blur();
+				return;
+			}
+			e.preventDefault();
+			if (expandedAgent) {
+				setExpandedAgent(undefined);
+			} else {
+				s.closeAttention();
+				const trigger = document.querySelector<HTMLElement>('[data-slot="attention-trigger"]');
+				trigger?.focus();
+			}
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [s, s.attentionOpen, expandedAgent]);
 
-	const deselectAllVisible = () => {
-		setOverrides((prev) => {
-			const copy = new Map(prev);
-			for (const id of visibleSummary.allPermIds) copy.set(id, false);
-			return copy;
-		});
-	};
+	// ---- Closed center: persistent urgent "Next" alert card OR transient 6s `done` banner ----
+	if (!s.attentionOpen) {
+		if (!closed) return null;
+		const isAlert = closed.mode === "alert";
+		const dismissLabel = isAlert ? "Tuck into Notifications" : "Dismiss banner";
 
-	if (!s.attentionOpen) return null;
+		return (
+			<div
+				role={isAlert ? "alert" : "status"}
+				aria-live="polite"
+				data-slot={isAlert ? "notification-alert-next" : "notification-live-banner"}
+				className={cn(
+					"pointer-events-auto fixed z-40 flex flex-col gap-2",
+					mobile ? "inset-x-3 top-[60px]" : "top-[60px] right-4 w-[22.5rem]",
+				)}
+				onMouseEnter={!isAlert ? () => s.pauseLiveBanner(true) : undefined}
+				onMouseLeave={!isAlert ? () => s.pauseLiveBanner(false) : undefined}
+			>
+				<NotificationCard
+					item={closed.item}
+					variant="standalone"
+					now={now}
+					dismissLabel={dismissLabel}
+					onDismiss={() => {
+						if (isAlert) s.tuckClosedAlerts();
+						else s.dismissLiveBanner();
+					}}
+					onCardClick={() => void s.openNotification(closed.item)}
+				/>
 
-	const selectedIds = [...selected];
-	const selectedSafeCount = visibleSummary.safePermIds.filter((id) => selected.has(id)).length;
-	const allSafeSelected = visibleSummary.safePermIds.length > 0 && selectedSafeCount === visibleSummary.safePermIds.length;
-	const heldOutCount = visibleSummary.guardedPermIds.filter((id) => !selected.has(id)).length;
-	const partial = selectedIds.length > 0 && selectedIds.length < visibleSummary.allPermIds.length;
-	const showFilterBar =
-		allSummary.total > 0 ||
-		s.attentionFilter !== "all";
-
-	const bar = (
-		<>
-			<BellIcon className="size-4 shrink-0 text-muted-foreground" />
-			<span className="font-medium text-foreground">Attention</span>
-			{allSummary.total > 0 ? <Badge variant="secondary" className="tabular-nums">{allSummary.total}</Badge> : null}
-			<span className="flex-1" />
-			<HoverTooltip>
-				<TooltipTrigger
-					render={
+				{isAlert && closed.totalCount > 1 ? (
+					<div className="flex items-center justify-end gap-1.5">
 						<Button
-							variant="ghost"
-							size="icon-xs"
-							className="[-webkit-app-region:no-drag]"
-							aria-label="Close Attention"
-							onClick={() => s.closeAttention()}
-						/>
-					}
-				>
-					<XIcon />
-				</TooltipTrigger>
-				<TooltipContent side="left">Close Attention<Kbd>{shortcut("⇧⌘N")}</Kbd></TooltipContent>
-			</HoverTooltip>
-		</>
-	);
-
-	const drawer = (
-		<SideSheet
-			slot="attention-drawer"
-			title="Attention"
-			sheet={sheet}
-			bar={bar}
-			barClassName={!sheet ? cn("[-webkit-app-region:drag]", s.platform !== "darwin" && "pr-window-controls") : undefined}
-			onClose={() => s.closeAttention()}
-		>
-			{showFilterBar ? (
-				<div className="flex flex-none items-center border-b border-line-soft px-3 pt-1.5">
-					<ScrollArea className="flex min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
-						<ScrollContent className="min-w-fit pb-1.5">
-							<Tabs value={s.attentionFilter} onValueChange={(v) => v && s.setAttentionFilter(v as AttentionFilter)}>
-								<TabsList ref={strip} variant="line" aria-label="Filter request type" className="h-8 justify-start gap-1 px-0">
-									<TabsTrigger value="all" className="flex-none px-2 text-xs">
-										All
-										{allSummary.total > 0 ? <Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.total}</Badge> : null}
-									</TabsTrigger>
-									{allSummary.permCount > 0 || s.attentionFilter === "perm" ? (
-										<TabsTrigger value="perm" className="flex-none px-2 text-xs">
-											Permissions
-											<Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.permCount}</Badge>
-										</TabsTrigger>
-									) : null}
-									{allSummary.tokenCount > 0 || s.attentionFilter === "token" ? (
-										<TabsTrigger value="token" className="flex-none px-2 text-xs">
-											Tokens
-											<Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.tokenCount}</Badge>
-										</TabsTrigger>
-									) : null}
-									{allSummary.questionCount > 0 || s.attentionFilter === "question" ? (
-										<TabsTrigger value="question" className="flex-none px-2 text-xs">
-											Questions
-											<Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.questionCount}</Badge>
-										</TabsTrigger>
-									) : null}
-								</TabsList>
-							</Tabs>
-						</ScrollContent>
-					</ScrollArea>
-				</div>
-			) : null}
-
-			{visibleSummary.allPermIds.length > 0 ? (
-				<div className="flex flex-none items-center gap-2 border-b border-line-soft px-3 py-1.5" data-slot="attention-select-bar">
-					{visibleSummary.safePermIds.length > 0 ? (
-						<span className="relative grid shrink-0 place-items-center">
-							<Checkbox
-								id={selectAllId}
-								aria-label={allSafeSelected ? "Deselect all permissions" : "Select all safe permissions"}
-								checked={allSafeSelected && !partial}
-								indeterminate={partial}
-								className="data-indeterminate:*:hidden"
-								onCheckedChange={() => allSafeSelected ? deselectAllVisible() : selectAllSafe()}
-							/>
-							{partial ? <MinusIcon aria-hidden className="pointer-events-none absolute size-3.5" /> : null}
-						</span>
-					) : null}
-					<label htmlFor={visibleSummary.safePermIds.length ? selectAllId : undefined} className="min-w-0 flex-1 text-xs text-muted-foreground tabular-nums [&[for]]:cursor-pointer">
-						{visibleSummary.safePermIds.length === 0 && selectedIds.length === 0 ? (
-							<span>{visibleSummary.guardedPermIds.length} flagged · tick individually</span>
-						) : (
-							<>
-								<span className="font-medium text-foreground">{selectedIds.length}</span> of {visibleSummary.allPermIds.length} selected{" "}
-								{heldOutCount > 0 ? <span className="inline-block text-destructive">{` · ${heldOutCount} flagged held out`}</span> : null}
-							</>
-						)}
-					</label>
-					<div className="flex shrink-0 items-center gap-1">
-						{visibleSummary.safePermIds.length > 0 && !allSafeSelected ? (
-							<Button size="xs" variant="ghost" data-action="select-all" onClick={selectAllSafe}>
-								Select all
-							</Button>
-						) : null}
-						{selectedIds.length > 0 ? (
-							<Button size="xs" variant="ghost" data-action="deselect-all" onClick={deselectAllVisible}>
-								Deselect all
-							</Button>
-						) : null}
-					</div>
-				</div>
-			) : null}
-
-			<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-				<ScrollContent className="flex flex-col gap-2 p-3">
-					{visible.length ? (
-						<ItemGroup className="gap-2">
-							{visible.map((item) => (
-								<DrawerRow
-									key={item.key}
-									item={item}
-									checked={item.req ? selected.has(item.req.id) : false}
-									onToggleCheck={toggleCheck}
-									defaultOpen={item.key === s.attentionFocus || item.kind === "token" || item.kind === "question" || item.kind === "choice"}
-								/>
-							))}
-						</ItemGroup>
-					) : (
-						<Empty className="py-12">
-							<EmptyHeader>
-								<EmptyMedia variant="icon"><BellIcon /></EmptyMedia>
-								<EmptyTitle>Nothing waiting</EmptyTitle>
-								<EmptyDescription>
-									{allItems.length > 0
-										? "No items match this filter. Switch back to All to see the rest."
-										: "Permissions, token requests, and agent questionnaires from every agent appear here."}
-								</EmptyDescription>
-							</EmptyHeader>
-						</Empty>
-					)}
-				</ScrollContent>
-			</ScrollArea>
-
-			{visibleSummary.allPermIds.length > 0 ? (
-				<>
-					<Separator />
-					<div className="flex items-center gap-2 px-3 py-2.5" data-slot="attention-bulk-footer">
-						<div className="min-w-0 flex-1">
-							<div className="text-xs font-medium text-foreground">
-								{selectedIds.length
-									? `${selectedIds.length} permission${selectedIds.length === 1 ? "" : "s"} selected`
-									: "No permissions selected"}
-							</div>
-							<div className="text-xs text-muted-foreground">
-								{heldOutCount > 0 ? `${heldOutCount} flagged held out · ` : ""}
-								{!settled ? "Allow unlocks in a moment…" : "Tokens & questions answered individually"}
-							</div>
-						</div>
-						<Button
-							size="sm"
-							variant="destructive"
-							data-action="bulk-deny"
-							disabled={sending || !selectedIds.length}
-							onClick={() => runBulk(selectedIds, false)}
+							size="xs"
+							variant="outline"
+							data-action="next-waiting"
+							onClick={() => void s.nextWaiting()}
+							className={cn(PILL_CLASS, "h-7 gap-1.5 px-3 text-xs font-medium")}
 						>
-							Deny{selectedIds.length ? ` ${selectedIds.length}` : ""}
+							<span>Next waiting</span>
+							{!mobile ? <Kbd className="h-4 bg-muted/80 px-1 text-[10px]">{shortcut("⌥⌘N")}</Kbd> : <ArrowRightIcon className="size-3" />}
 						</Button>
 						<Button
-							size="sm"
-							data-action="bulk-allow"
-							disabled={sending || !settled || !selectedIds.length}
-							onClick={() => runBulk(selectedIds, true)}
+							size="xs"
+							variant="outline"
+							data-action="open-more-notifications"
+							onClick={() => s.openAttention()}
+							className={cn(PILL_CLASS, "h-7 px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground tabular-nums")}
 						>
-							Allow{selectedIds.length ? ` ${selectedIds.length}` : ""}
+							+{closed.moreCount} more
 						</Button>
 					</div>
-				</>
-			) : null}
-		</SideSheet>
-	);
+				) : null}
+			</div>
+		);
+	}
 
-	if (sheet) return drawer;
+	// ---- Open Notification Center: floating stacks on uniform 2D frosted halo ----
+	const working = summary.total === 0 ? s.workingAgents() : [];
+	const hideCenterTitle = Boolean(expandedAgent && groups[0]?.avatarAgent === expandedAgent);
+
 	return (
-		<div className="flex w-[28rem] max-w-[44vw] flex-none py-1.5 pr-1.5">
-			{drawer}
+		<div
+			ref={dialogRef}
+			tabIndex={-1}
+			role="dialog"
+			aria-label="Notifications"
+			data-slot="attention-drawer"
+			className={cn(
+				"pointer-events-auto fixed z-40 outline-none",
+				mobile ? "inset-x-3 top-[60px]" : "top-[60px] right-4 w-[22.5rem]",
+			)}
+		>
+			<UniformFrostedHalo mobile={mobile} />
+
+			{summary.total === 0 ? (
+				<div className="relative z-10 flex flex-col items-center justify-center px-6 py-12 text-center" data-slot="notifications-empty">
+					<div className="text-[15px] font-semibold tracking-tight text-foreground drop-shadow-sm">
+						No recent notifications
+					</div>
+					{working.length > 0 ? (
+						<div className="mt-2.5 inline-flex max-w-full items-center gap-1.5 text-[11.5px] text-muted-foreground">
+							<span className="size-1.5 shrink-0 rounded-full bg-primary" />
+							<span className="truncate">
+								{working.length} agent{working.length === 1 ? "" : "s"} working · {working.slice(0, 3).join(", ")}
+								{working.length > 3 ? ` +${working.length - 3}` : ""}
+							</span>
+						</div>
+					) : null}
+				</div>
+			) : (
+				<div className="relative z-10 -mx-3 -mt-3 max-h-[calc(100dvh-76px)] overflow-y-auto px-3 pt-3 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+					<div className="flex flex-col gap-2.5">
+						{!hideCenterTitle ? (
+							<div className="px-1 pb-0.5">
+								<span className="text-[17px] font-semibold tracking-tight text-foreground drop-shadow-sm">
+									Notifications
+								</span>
+							</div>
+						) : null}
+
+						{groups.map((group) => (
+							<AgentStack
+								key={group.avatarAgent}
+								group={group}
+								now={now}
+								expanded={expandedAgent === group.avatarAgent}
+								focusKey={s.attentionFocus}
+								onExpand={() => setExpandedAgent(group.avatarAgent)}
+								onCollapse={() => setExpandedAgent(undefined)}
+							/>
+						))}
+
+						<div className="mt-0.5 flex flex-wrap items-center justify-center gap-2">
+							<Button
+								size="xs"
+								variant="outline"
+								data-action="next-waiting"
+								onClick={() => void s.nextWaiting()}
+								className={cn(PILL_CLASS, "h-7 gap-1.5 px-3 text-xs font-medium")}
+							>
+								<span>Next waiting</span>
+								{!mobile ? <Kbd className="h-4 bg-muted/80 px-1 text-[10px]">{shortcut("⌥⌘N")}</Kbd> : <ArrowRightIcon className="size-3" />}
+							</Button>
+							{summary.safePermIds.length >= 2 ? (
+								<Button
+									size="xs"
+									variant="outline"
+									data-action="allow-all-safe"
+									onClick={() => void s.decideMany(summary.safePermIds, true)}
+									className={cn(PILL_CLASS, "h-7 px-3 text-xs font-medium")}
+								>
+									Allow {summary.safePermIds.length}
+								</Button>
+							) : null}
+							{summary.dismissibleKeys.length > 0 ? (
+								<HoverTooltip>
+									<TooltipTrigger
+										render={
+											<Button
+												size="icon-xs"
+												variant="outline"
+												data-action="clear-notifications"
+												aria-label="Clear notifications"
+												onClick={() => s.clearDismissibleNotifications()}
+												className={cn(PILL_CLASS, "size-7 text-muted-foreground hover:text-foreground")}
+											/>
+										}
+									>
+										<XIcon className="size-3.5" />
+									</TooltipTrigger>
+									<TooltipContent side="bottom">Clear notifications</TooltipContent>
+								</HoverTooltip>
+							) : null}
+						</div>
+					</div>
+				</div>
+			)}
 		</div>
 	);
 }

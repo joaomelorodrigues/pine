@@ -1701,6 +1701,46 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 		opacity 220ms cubic-bezier(0.22, 1, 0.36, 1) 40ms,
 		transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+/* Notification Center agent stacks: mirrors ComposerDockShell's Sonner-style stacked peek downward
+   (same scale/opacity steps and cubic-bezier(0.22, 1, 0.36, 1) spring curve, 100% GPU transform/opacity). */
+[data-slot="notification-stack-peek"] {
+	transform-origin: bottom center;
+	will-change: transform, opacity;
+	transition:
+		transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="notification-stack-peek"][data-peek-index="1"] {
+	transform: translate3d(0, 6px, 0) scale(0.96);
+	opacity: 0.78;
+}
+[data-slot="notification-stack-peek"][data-peek-index="2"] {
+	transform: translate3d(0, 11px, 0) scale(0.92);
+	opacity: 0.42;
+}
+.group\/notif:hover [data-slot="notification-stack-peek"][data-peek-index="1"],
+.group\/notif:focus-within [data-slot="notification-stack-peek"][data-peek-index="1"] {
+	transform: translate3d(0, 8px, 0) scale(0.965);
+	opacity: 0.86;
+}
+.group\/notif:hover [data-slot="notification-stack-peek"][data-peek-index="2"],
+.group\/notif:focus-within [data-slot="notification-stack-peek"][data-peek-index="2"] {
+	transform: translate3d(0, 14px, 0) scale(0.925);
+	opacity: 0.52;
+}
+@keyframes notification-stack-fan-in {
+	from {
+		opacity: 0;
+		transform: translate3d(0, -10px, 0) scale(0.96);
+	}
+	to {
+		opacity: 1;
+		transform: translate3d(0, 0, 0) scale(1);
+	}
+}
+[data-slot="notification-group-expanded"] > [data-attention-item] {
+	animation: notification-stack-fan-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
 @media (prefers-reduced-motion: reduce) {
 	[data-last-user-anchor],
 	[data-slot="sticky-user-turn-control"],
@@ -1713,8 +1753,12 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-peek"],
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-body"],
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-dense"],
-	[data-slot="composer-dock-morph"][data-morph-ready][data-morph-dense] [data-slot="composer-dock-dense"] {
+	[data-slot="composer-dock-morph"][data-morph-ready][data-morph-dense] [data-slot="composer-dock-dense"],
+	[data-slot="notification-stack-peek"] {
 		transition: none;
+	}
+	[data-slot="notification-group-expanded"] > [data-attention-item] {
+		animation: none;
 	}
 	[data-slot="pulse"], [data-slot="avatar-badge"][data-standing="working"],
 	[data-slot="spinner"], [data-slot="toast-icon"] .animate-spin,
