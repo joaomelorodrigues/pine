@@ -1,7 +1,6 @@
 import {
 	ArrowRightIcon,
 	BellIcon,
-	CheckIcon,
 	ChevronDownIcon,
 	ChevronUpIcon,
 	ShieldAlertIcon,
@@ -12,6 +11,7 @@ import { cn } from "cn";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
@@ -19,8 +19,9 @@ import { Questionnaire, QuestionnaireChoice, QuestionnaireChoiceDescription, Que
 import { Separator } from "@/components/ui/separator";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { FROSTED_POPOVER_SURFACE } from "@/components/conversation-preview";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { Pulse } from "@/components/pulse";
+import { StatusMark } from "@/components/status-mark";
 import { useIsMobile } from "@/hooks/use-mobile";
 import type { Approval, KeptQuestion } from "./api.ts";
 import { ApprovalBody, labelParts, Why } from "./ApprovalDialog.tsx";
@@ -33,6 +34,7 @@ import {
 	summarizeAttention,
 } from "./attention.ts";
 import { store, useModel } from "./model.ts";
+import type { Standing } from "./standing.ts";
 import { oneLine, shortcut } from "./text.ts";
 
 /** Compact relative timestamp matching macOS Notification Center (`now`, `2m ago`, `3h ago`). */
@@ -95,8 +97,8 @@ function TokenBody({ req, onDone }: { req: Approval; onDone?: () => void }) {
 	};
 
 	return (
-		<div className="pointer-events-auto relative z-10 mt-2.5 flex flex-col gap-2.5 select-text">
-			<Separator className="bg-border/60" />
+		<div className="pointer-events-auto relative z-10 mt-2 flex flex-col gap-2.5 select-text">
+			<Separator />
 			<ApprovalBody req={req} />
 			{req.why ? <div className="text-xs text-muted-foreground">{req.why}</div> : null}
 			<FieldGroup className="gap-2.5">
@@ -132,10 +134,10 @@ function TokenBody({ req, onDone }: { req: Approval; onDone?: () => void }) {
 				})}
 			</FieldGroup>
 			<div className="flex flex-wrap items-center justify-end gap-1.5">
-				<Button size="xs" variant="ghost" className="rounded-full text-destructive" data-action="deny" disabled={sending} onClick={() => void store.decide(req.id, false)}>
+				<Button size="xs" variant="destructive" data-action="deny" disabled={sending} onClick={() => void store.decide(req.id, false)}>
 					Deny
 				</Button>
-				<Button size="xs" className="rounded-full" data-action="allow" disabled={sending} onClick={() => void submit()}>
+				<Button size="xs" data-action="allow" disabled={sending} onClick={() => void submit()}>
 					Save and allow
 				</Button>
 			</div>
@@ -160,8 +162,8 @@ function ChoiceBody({ req }: { req: Approval }) {
 	};
 
 	return (
-		<div className="pointer-events-auto relative z-10 mt-2.5 flex flex-col gap-2.5 select-text">
-			<Separator className="bg-border/60" />
+		<div className="pointer-events-auto relative z-10 mt-2 flex flex-col gap-2.5 select-text">
+			<Separator />
 			{req.why ? <div className="text-xs text-muted-foreground">{req.why}</div> : null}
 			<Questionnaire onSubmit={(e) => e.preventDefault()}>
 				<QuestionnaireItem name="choice" aria-label={req.summary}>
@@ -175,10 +177,10 @@ function ChoiceBody({ req }: { req: Approval }) {
 				</QuestionnaireItem>
 			</Questionnaire>
 			<div className="flex flex-wrap items-center justify-end gap-1.5">
-				<Button size="xs" variant="ghost" className="rounded-full" data-action="deny" disabled={sending} onClick={() => void store.decide(req.id, false)}>
+				<Button size="xs" variant="ghost" data-action="deny" disabled={sending} onClick={() => void store.decide(req.id, false)}>
 					Cancel
 				</Button>
-				<Button size="xs" className="rounded-full" data-action="allow" disabled={sending} onClick={() => void send()}>
+				<Button size="xs" data-action="allow" disabled={sending} onClick={() => void send()}>
 					Continue
 				</Button>
 			</div>
@@ -279,8 +281,8 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 	};
 
 	return (
-		<div className="pointer-events-auto relative z-10 mt-2.5 flex flex-col gap-2 select-text">
-			<Separator className="bg-border/60" />
+		<div className="pointer-events-auto relative z-10 mt-2 flex flex-col gap-2 select-text">
+			<Separator />
 			{q.header || questions.length > 1 || q.multiSelect ? (
 				<div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
 					{q.header ? <Badge variant="secondary" className="h-auto max-w-full rounded-lg whitespace-normal">{q.header}</Badge> : null}
@@ -320,16 +322,16 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 			/>
 			<div className="flex flex-wrap items-center gap-1.5">
 				{questions.length > 1 && idx > 0 ? (
-					<Button size="xs" variant="ghost" className="rounded-full" onClick={() => setStep(idx - 1)}>Back</Button>
+					<Button size="xs" variant="ghost" onClick={() => setStep(idx - 1)}>Back</Button>
 				) : null}
-				<Button size="xs" variant="ghost" className="rounded-full" data-action="dismiss-question" disabled={sending} onClick={() => void store.dismissAttentionQuestion(turn)}>
+				<Button size="xs" variant="ghost" data-action="dismiss-question" disabled={sending} onClick={() => void store.dismissAttentionQuestion(turn)}>
 					No answer
 				</Button>
 				<span className="flex-1" />
 				{!isLast ? (
-					<Button size="xs" className="rounded-full" onClick={() => setStep(idx + 1)}>Next</Button>
+					<Button size="xs" onClick={() => setStep(idx + 1)}>Next</Button>
 				) : (
-					<Button size="xs" className="rounded-full" data-action="send-answer" disabled={sending || !combined} onClick={() => void send()}>
+					<Button size="xs" data-action="send-answer" disabled={sending || !combined} onClick={() => void send()}>
 						Send
 					</Button>
 				)}
@@ -338,64 +340,12 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 	);
 }
 
-/**
- * Equal-distance 2D progressive frosted halo hugging the floating Notification Center column.
- * Uses `var(--bg)` via `color-mix()` so translucent windows do not double-thin the tint, and
- * every Pine light and dark theme renders with identical fade radius (`76 / 52 / 30 px`) on left and bottom.
- */
-function UniformFrostedHalo({ mobile }: { mobile: boolean }) {
-	const layers = [
-		{ spread: 76, blur: "blur(5px)", mix: 18 },
-		{ spread: 52, blur: "blur(12px)", mix: 26 },
-		{ spread: 30, blur: "blur(22px)", mix: 38 },
-	] as const;
-
-	return (
-		<>
-			{layers.map((l) => {
-				const s = l.spread;
-				const tint = `color-mix(in srgb, var(--bg) ${l.mix}%, transparent)`;
-				const style: React.CSSProperties = mobile
-					? {
-							position: "absolute",
-							top: -10,
-							left: -12,
-							right: -12,
-							bottom: -s,
-							backdropFilter: l.blur,
-							WebkitBackdropFilter: l.blur,
-							backgroundColor: tint,
-							maskImage: `linear-gradient(to bottom, black calc(100% - ${s}px), transparent 100%)`,
-							WebkitMaskImage: `linear-gradient(to bottom, black calc(100% - ${s}px), transparent 100%)`,
-							pointerEvents: "none",
-						}
-					: {
-							position: "absolute",
-							top: -10,
-							right: -16,
-							left: -s,
-							bottom: -s,
-							backdropFilter: l.blur,
-							WebkitBackdropFilter: l.blur,
-							backgroundColor: tint,
-							maskImage: `linear-gradient(to left, black calc(100% - ${s}px), transparent 100%), linear-gradient(to bottom, black calc(100% - ${s}px), transparent 100%)`,
-							WebkitMaskImage: `linear-gradient(to left, black calc(100% - ${s}px), transparent 100%), linear-gradient(to bottom, black calc(100% - ${s}px), transparent 100%)`,
-							maskComposite: "intersect",
-							WebkitMaskComposite: "source-in",
-							pointerEvents: "none",
-						};
-				return <div key={l.spread} aria-hidden style={style} />;
-			})}
-		</>
-	);
-}
-
 // ---- Top-bar trigger -------------------------------------------------------------------------
 
 /**
- * Unified top-bar bell trigger (`⇧⌘N`): always mounted so clicking toggles the floating
- * Notification Center open/closed. Empty state is an icon-only ghost button; active items show
- * destructive urgent count and/or primary ready count.
+ * Unified top-bar bell trigger (`⇧⌘N`): always mounted so clicking toggles the Notification
+ * Center popover open/closed. Empty state is an icon-only ghost button; active items show
+ * destructive urgent count and/or ready indicator.
  */
 export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 	const s = useModel(store);
@@ -417,7 +367,7 @@ export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 			<TooltipTrigger
 				render={
 					<Button
-						variant={s.attentionOpen ? "secondary" : empty ? "ghost" : "outline"}
+						variant={empty ? "ghost" : "outline"}
 						size={empty ? "icon-sm" : "sm"}
 						data-slot="attention-trigger"
 						data-count={summary.total}
@@ -425,13 +375,9 @@ export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 						data-ready={summary.readyCount}
 						data-open={s.attentionOpen || undefined}
 						aria-label={label}
+						aria-haspopup="dialog"
 						aria-expanded={s.attentionOpen}
-						className={cn(
-							"shrink-0",
-							!empty && "h-7 gap-1.5 px-2 text-xs",
-							s.attentionOpen && "border-primary/45 bg-accent",
-							noDrag && "[-webkit-app-region:no-drag]",
-						)}
+						className={cn("shrink-0", !empty && "gap-1.5", noDrag && "[-webkit-app-region:no-drag]")}
 						onClick={() => s.toggleAttention()}
 					/>
 				}
@@ -449,13 +395,13 @@ export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 				{!empty ? (
 					<span className="inline-flex items-center gap-1.5 tabular-nums">
 						{summary.urgentCount > 0 ? (
-							<Badge variant="destructive" className="h-4 px-1.5 text-[10px] tabular-nums">
+							<Badge variant="destructive" className="h-4 px-1.5 text-[11px] tabular-nums">
 								{summary.urgentCount}
 							</Badge>
 						) : null}
 						{summary.readyCount > 0 ? (
-							<span className="inline-flex items-center gap-1 font-medium text-foreground">
-								<span className="size-1.5 shrink-0 rounded-full bg-primary" />
+							<span className="inline-flex items-center gap-1 text-xs font-medium text-foreground">
+								<StatusMark standing="unread" className="size-2.5" />
 								<span>{mobile ? summary.readyCount : `${summary.readyCount} ready`}</span>
 							</span>
 						) : null}
@@ -612,9 +558,16 @@ function useSwipeRightDismiss(onDismiss?: () => void) {
 
 // ---- Notification Card -----------------------------------------------------------------------
 
+function standingFor(item: AttentionItem): Standing {
+	if (item.kind === "done") return "unread";
+	if (item.kind === "failed") return "failed";
+	return "waits";
+}
+
 function NotificationCard({
 	item,
 	variant,
+	surface = "panel",
 	now,
 	stacked = false,
 	fillHeight = false,
@@ -628,6 +581,8 @@ function NotificationCard({
 	item: AttentionItem;
 	/** `"stacked"` shows agent as title + session subtitle; `"expanded"` shows session as title; `"standalone"` shows `agent · session`. */
 	variant: "stacked" | "expanded" | "standalone";
+	/** `"panel"` sits inside the Notification Center popover; `"floating"` is a standalone toast-grade overlay when the center is closed. */
+	surface?: "panel" | "floating";
 	now: number;
 	stacked?: boolean;
 	/** Stretches card shell to fill its stack slot when clamped to frontmost height while collapsed. */
@@ -635,7 +590,7 @@ function NotificationCard({
 	/** Ref attached to the natural-height inner content wrapper for stack height measurement. */
 	contentRef?: (el: HTMLDivElement | null) => void;
 	moreLabel?: string;
-	/** When set, shows the macOS top-left hover/focus `×` button and pointer/touch swipe-right calling `onDismiss`. */
+	/** When set, shows an inline header `×` button and enables pointer/touch swipe-right calling `onDismiss`. */
 	dismissLabel?: string;
 	onCardClick: () => void;
 	onDismiss?: () => void;
@@ -739,6 +694,7 @@ function NotificationCard({
 	const cardAriaLabel = stacked
 		? `Expand ${item.agent} notifications`
 		: `Open ${title}`;
+	const radiusClass = surface === "floating" ? "rounded-xl" : "rounded-lg";
 
 	return (
 		<div
@@ -754,10 +710,13 @@ function NotificationCard({
 		>
 			<div
 				className={cn(
-					"relative rounded-[20px] text-left text-popover-foreground transition-colors",
-					FROSTED_POPOVER_SURFACE,
+					"relative border border-border text-left transition-colors",
+					radiusClass,
+					surface === "floating"
+						? "bg-popover text-popover-foreground shadow-lg"
+						: "bg-card text-card-foreground shadow-xs hover:bg-accent/40",
 					fillHeight && "h-full",
-					item.guarded && "ring-1 ring-destructive/65",
+					item.guarded && "border-destructive/50",
 				)}
 			>
 				{/* Stretched accessible card action layer (sibling to inline controls — avoids nested interactive elements). */}
@@ -766,162 +725,167 @@ function NotificationCard({
 					data-slot="card-open-hit"
 					aria-label={cardAriaLabel}
 					onClick={handleClick}
-					className="absolute inset-0 cursor-pointer rounded-[20px] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+					className={cn(
+						"absolute inset-0 cursor-pointer outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
+						radiusClass,
+					)}
 				/>
 
-				{onDismiss && dismissLabel ? (
-					<button
-						type="button"
-						aria-label={dismissLabel}
-						title={dismissLabel}
-						data-action="dismiss-notification"
-						onClick={onDismiss}
-						className={cn(
-							"pointer-events-auto absolute -top-2 -left-2 z-20 flex size-5 items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/notif:opacity-100 group-focus-within/notif:opacity-100 [@media(hover:none)]:opacity-100",
-							FROSTED_POPOVER_SURFACE,
-						)}
-					>
-						<XIcon className="size-3" />
-					</button>
-				) : null}
+				<div ref={contentRef} data-slot="notification-card-body" className="pointer-events-none relative flex items-start gap-2.5 p-3">
+					<AgentAvatar
+						agent={{
+							id: item.avatarAgent,
+							color: agentInfo?.color,
+							initials: agentInfo?.initials,
+							main: agentInfo?.main,
+						}}
+						size="sm"
+						className="mt-0.5 shrink-0"
+					/>
 
-				<div ref={contentRef} data-slot="notification-card-body" className="pointer-events-none relative flex items-start gap-3 px-3.5 py-3">
-					<div className="relative mt-0.5 shrink-0">
-						<AgentAvatar
-							agent={{
-								id: item.avatarAgent,
-								color: agentInfo?.color,
-								initials: agentInfo?.initials,
-								main: agentInfo?.main,
-							}}
-							size="default"
-							className="size-9"
-						/>
-						<span
-							aria-hidden
-							className={cn(
-								"absolute -right-0.5 -bottom-0.5 flex size-4 items-center justify-center rounded-full text-[9px] font-bold ring-2 ring-popover",
-								item.kind === "done"
-									? "bg-primary text-primary-foreground"
-									: "bg-destructive text-primary-foreground",
-							)}
-						>
-							{item.kind === "done" ? <CheckIcon className="size-2.5 stroke-[3]" /> : item.kind === "failed" ? "×" : "!"}
-						</span>
-					</div>
-
-					<div className="min-w-0 flex-1">
-						<div className="flex items-baseline justify-between gap-2">
-							<span className="truncate text-[13px] font-semibold leading-tight text-foreground">{title}</span>
-							{time ? <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{time}</span> : null}
+					<div className="flex min-w-0 flex-1 flex-col gap-1">
+						<div className="flex items-center justify-between gap-2">
+							<div className="flex min-w-0 items-center gap-1.5">
+								<span className="truncate text-sm font-medium leading-snug text-foreground">{title}</span>
+								<StatusMark standing={standingFor(item)} />
+							</div>
+							<div className="relative flex shrink-0 items-center justify-end">
+								{time ? (
+									<span
+										className={cn(
+											"text-xs text-muted-foreground tabular-nums",
+											onDismiss && dismissLabel && "transition-opacity group-hover/notif:opacity-0 group-focus-within/notif:opacity-0 [@media(hover:none)]:hidden",
+										)}
+									>
+										{time}
+									</span>
+								) : null}
+								{onDismiss && dismissLabel ? (
+									<Button
+										size="icon-xs"
+										variant="ghost"
+										aria-label={dismissLabel}
+										title={dismissLabel}
+										data-action="dismiss-notification"
+										onClick={onDismiss}
+										className={cn(
+											"pointer-events-auto z-10 text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/notif:opacity-100 group-focus-within/notif:opacity-100 [@media(hover:none)]:opacity-100",
+											time
+												? "absolute right-0 top-1/2 -mr-1 -translate-y-1/2 [@media(hover:none)]:static [@media(hover:none)]:translate-y-0"
+												: "relative -my-1 -mr-1",
+										)}
+									>
+										<XIcon />
+									</Button>
+								) : null}
+							</div>
 						</div>
 
 						{subtitle ? (
-							<div className="truncate text-[12px] font-medium leading-snug text-foreground/85">{subtitle}</div>
+							<div className="truncate text-xs text-muted-foreground">{subtitle}</div>
 						) : null}
 
 						{req && (req.critical || req.tainted) ? (
-							<div className="mt-1 flex flex-wrap items-center gap-1">
-								{req.critical ? <Badge variant="destructive" data-mark="critical" className="h-4 px-1.5 text-[10px]">critical</Badge> : null}
-								{req.tainted ? <Badge variant="destructive" data-mark="tainted" className="h-4 px-1.5 text-[10px]">external origin</Badge> : null}
+							<div className="flex flex-wrap items-center gap-1">
+								{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
+								{req.tainted ? <Badge variant="destructive" data-mark="tainted">external origin</Badge> : null}
 							</div>
 						) : null}
 
 						{(item.kind === "perm" || item.kind === "token") && headline ? (
-							<div className="mt-1 truncate rounded-md bg-muted/75 px-2 py-1 font-mono text-[11px] text-foreground">
+							<div className="truncate rounded-md bg-muted px-2 py-1 font-mono text-xs text-foreground">
 								{headline}
 							</div>
 						) : null}
 
 						{item.kind === "question" && firstQ ? (
-							<p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-muted-foreground">
+							<p className="line-clamp-2 text-xs leading-normal text-muted-foreground">
 								{firstQ.question}
 							</p>
 						) : null}
 
 						{item.kind === "choice" && req ? (
-							<p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-muted-foreground">
+							<p className="line-clamp-2 text-xs leading-normal text-muted-foreground">
 								{req.summary}
 							</p>
 						) : null}
 
 						{(item.kind === "done" || item.kind === "failed") && item.body ? (
-							<p className={cn("mt-0.5 line-clamp-2 text-[12px] leading-snug", item.kind === "failed" ? "text-destructive" : "text-muted-foreground")}>
+							<p className={cn("line-clamp-2 text-xs leading-normal", item.kind === "failed" ? "text-destructive" : "text-muted-foreground")}>
 								{item.body}
 							</p>
 						) : null}
 
 						{/* Inline actions (only when directly actionable — never a redundant Open button) */}
-						<div className="pointer-events-auto relative z-10 mt-2 flex flex-wrap items-center gap-1.5 empty:hidden">
+						<div className="pointer-events-auto relative z-10 mt-1 flex flex-wrap items-center gap-1.5 empty:hidden">
 							{item.kind === "perm" && req && !item.guarded ? (
 								<>
-									<Button size="xs" variant="default" className="h-6 rounded-full px-2.5 text-[11px]" data-action="allow" disabled={busy} onClick={() => void decide(true)}>
+									<Button size="xs" variant="default" data-action="allow" disabled={busy} onClick={() => void decide(true)}>
 										Allow
 									</Button>
-									<Button size="xs" variant="ghost" className="h-6 rounded-full px-2 text-[11px] text-destructive" data-action="deny" disabled={busy} onClick={() => void decide(false)}>
+									<Button size="xs" variant="destructive" data-action="deny" disabled={busy} onClick={() => void decide(false)}>
 										Deny
 									</Button>
 									{!stacked ? (
 										<Button
 											size="xs"
 											variant="ghost"
-											className="h-6 rounded-full px-2 text-[11px] text-muted-foreground"
 											data-action="toggle-details"
 											aria-expanded={detailsOpen}
 											onClick={() => setDetailsOpen((v) => !v)}
 										>
 											{detailsOpen ? "Hide" : "Details"}
-											{detailsOpen ? <ChevronUpIcon className="size-3" /> : <ChevronDownIcon className="size-3" />}
+											{detailsOpen ? <ChevronUpIcon data-icon="inline-end" /> : <ChevronDownIcon data-icon="inline-end" />}
 										</Button>
 									) : null}
 								</>
 							) : null}
 
 							{item.kind === "perm" && req && item.guarded ? (
-								<Button size="xs" variant="outline" className="h-6 rounded-full px-2.5 text-[11px]" data-action="review-guarded" onClick={() => setDetailsOpen((v) => !v)}>
+								<Button size="xs" variant="outline" data-action="review-guarded" onClick={() => setDetailsOpen((v) => !v)}>
 									{detailsOpen ? "Hide details" : "Review"}
 								</Button>
 							) : null}
 
 							{item.kind === "token" && req ? (
-								<Button size="xs" variant="outline" className="h-6 rounded-full px-2.5 text-[11px]" data-action="review-token" onClick={() => setDetailsOpen((v) => !v)}>
+								<Button size="xs" variant="outline" data-action="review-token" onClick={() => setDetailsOpen((v) => !v)}>
 									{detailsOpen ? "Hide form" : "Enter secret"}
 								</Button>
 							) : null}
 
 							{quickSignInChoices
 								? quickSignInChoices.map((label, i) => (
-										<Button key={`${i}:${label}`} size="xs" variant="outline" className="h-6 rounded-full px-2.5 text-[11px]" disabled={busy} onClick={() => void pickSignInChoice(i + 1)}>
+										<Button key={`${i}:${label}`} size="xs" variant="outline" disabled={busy} onClick={() => void pickSignInChoice(i + 1)}>
 											{label}
 										</Button>
 									))
 								: item.kind === "choice" && req ? (
-										<Button size="xs" variant="outline" className="h-6 rounded-full px-2.5 text-[11px]" onClick={() => setDetailsOpen((v) => !v)}>
+										<Button size="xs" variant="outline" onClick={() => setDetailsOpen((v) => !v)}>
 											{detailsOpen ? "Hide choices" : "Choose"}
 										</Button>
 									) : null}
 
 							{quickChoices
 								? quickChoices.map((opt, i) => (
-										<Button key={`${i}:${opt.label}`} size="xs" variant="outline" className="h-6 rounded-full px-2.5 text-[11px]" disabled={busy} onClick={() => void pickQuestionOption(opt.label)}>
+										<Button key={`${i}:${opt.label}`} size="xs" variant="outline" disabled={busy} onClick={() => void pickQuestionOption(opt.label)}>
 											{opt.label}
 										</Button>
 									))
 								: item.kind === "question" && turn && !quickChoices ? (
-										<Button size="xs" variant="outline" className="h-6 rounded-full px-2.5 text-[11px]" onClick={() => setDetailsOpen((v) => !v)}>
+										<Button size="xs" variant="outline" onClick={() => setDetailsOpen((v) => !v)}>
 											{detailsOpen ? "Hide question" : "Answer"}
 										</Button>
 									) : null}
 
 							{moreLabel ? (
-								<span className="pointer-events-none ml-auto text-[11px] font-medium text-muted-foreground">{moreLabel}</span>
+								<Badge variant="secondary" className="pointer-events-none ml-auto tabular-nums">{moreLabel}</Badge>
 							) : null}
 						</div>
 
 						{/* Inline expanded forms for permissions, secret tokens, multi-question turns, or long choice sets */}
 						{detailsOpen && item.kind === "perm" && req ? (
-							<div className="pointer-events-auto relative z-10 mt-2.5 flex flex-col gap-2 select-text">
-								<Separator className="bg-border/60" />
+							<div className="pointer-events-auto relative z-10 mt-2 flex flex-col gap-2 select-text">
+								<Separator />
 								<ApprovalBody req={req} />
 								{item.guarded ? (
 									<Alert variant="destructive">
@@ -935,21 +899,21 @@ function NotificationCard({
 									<Why req={req} />
 								</div>
 								<div className="flex flex-wrap items-center justify-end gap-1.5">
-									{left ? <span className="mr-auto text-[11px] text-muted-foreground tabular-nums">{left}</span> : null}
-									<Button size="xs" variant="destructive" className="rounded-full" data-action="deny" disabled={busy} onClick={() => void decide(false)}>
+									{left ? <span className="mr-auto text-xs text-muted-foreground tabular-nums">{left}</span> : null}
+									<Button size="xs" variant="destructive" data-action="deny" disabled={busy} onClick={() => void decide(false)}>
 										Deny
 									</Button>
 									{req.remember ? (
-										<Button size="xs" variant="outline" className="rounded-full" data-action="always" disabled={busy} onClick={() => void decide(true, true)}>
+										<Button size="xs" variant="outline" data-action="always" disabled={busy} onClick={() => void decide(true, true)}>
 											Always here
 										</Button>
 									) : null}
 									{req.persist ? (
-										<Button size="xs" variant="outline" className="rounded-full" data-action="persist" disabled={busy} onClick={() => void decide(true, false, true)}>
+										<Button size="xs" variant="outline" data-action="persist" disabled={busy} onClick={() => void decide(true, false, true)}>
 											Always allow
 										</Button>
 									) : null}
-									<Button size="xs" className="rounded-full" data-action="allow" disabled={busy} onClick={() => void decide(true)}>
+									<Button size="xs" data-action="allow" disabled={busy} onClick={() => void decide(true)}>
 										{req.holds ? "Allow" : "Allow once"}
 									</Button>
 								</div>
@@ -965,11 +929,10 @@ function NotificationCard({
 	);
 }
 
-// ---- Floating Notification Center & Closed-Center Alert/Banner --------------------------------
+// ---- Notification Center Popover & Closed-Center Toast Overlay -------------------------------
 
-const PILL_CLASS = cn("rounded-full border-transparent text-foreground hover:bg-popover", FROSTED_POPOVER_SURFACE);
 const STACK_GAP_PX = 8;
-const STACK_PEEK_PX = 9;
+const STACK_PEEK_PX = 7;
 
 function AgentStack({
 	group,
@@ -986,6 +949,8 @@ function AgentStack({
 	onExpand: () => void;
 	onCollapse: () => void;
 }) {
+	const s = useModel(store);
+	const agentInfo = s.agent(group.avatarAgent);
 	const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 	const [heights, setHeights] = useState<Record<string, number>>({});
 	const [ready, setReady] = useState(false);
@@ -997,8 +962,9 @@ function AgentStack({
 			let changed = false;
 			const next: Record<string, number> = { ...prev };
 			for (const [key, el] of itemRefs.current) {
-				const h = Math.ceil(el.getBoundingClientRect().height);
-				if (h > 0 && next[key] !== h) {
+				// Use unscaled offsetHeight (+ 2px outer border) because collapsed behind items are CSS-scaled.
+				const h = el.offsetHeight + 2;
+				if (h > 2 && next[key] !== h) {
 					next[key] = h;
 					changed = true;
 				}
@@ -1068,50 +1034,63 @@ function AgentStack({
 			data-stack-ready={ready && measured ? "" : undefined}
 			className="flex flex-col"
 		>
-			{/* Smoothly collapsible macOS right-aligned header: Show less + optional bulk allow / clear (×) */}
+			{/* Collapsible group header: agent identity + count on the left, bulk Allow / Show less / clear on the right. */}
 			<div data-slot="notification-stack-header" aria-hidden={!expanded || undefined}>
 				<div className="overflow-hidden">
-					<div className="flex items-center justify-end gap-1.5 px-0.5 py-0.5">
-						{groupSafePermIds.length >= 2 ? (
+					<div className="flex items-center justify-between gap-2 px-0.5 py-0.5">
+						<div className="flex min-w-0 items-center gap-1.5">
+							<AgentAvatar
+								agent={{
+									id: group.avatarAgent,
+									color: agentInfo?.color,
+									initials: agentInfo?.initials,
+									main: agentInfo?.main,
+								}}
+								size="xs"
+								className="shrink-0"
+							/>
+							<span className="truncate text-xs font-medium text-foreground">{group.agent}</span>
+							<Badge variant="secondary" className="tabular-nums">{group.items.length}</Badge>
+						</div>
+						<div className="flex shrink-0 items-center gap-1">
+							{groupSafePermIds.length >= 2 ? (
+								<Button
+									size="xs"
+									variant="default"
+									tabIndex={expanded ? 0 : -1}
+									data-action="bulk-allow"
+									onClick={() => void store.decideMany(groupSafePermIds, true)}
+								>
+									Allow {groupSafePermIds.length}
+								</Button>
+							) : null}
 							<Button
 								size="xs"
-								variant="outline"
+								variant="ghost"
 								tabIndex={expanded ? 0 : -1}
-								data-action="allow-group-safe"
-								onClick={() => void store.decideMany(groupSafePermIds, true)}
-								className={cn(PILL_CLASS, "h-6 px-2.5 text-[11px] font-medium")}
+								onClick={onCollapse}
 							>
-								Allow {groupSafePermIds.length}
+								<ChevronUpIcon data-icon="inline-start" />
+								Show less
 							</Button>
-						) : null}
-						<Button
-							size="xs"
-							variant="outline"
-							tabIndex={expanded ? 0 : -1}
-							onClick={onCollapse}
-							className={cn(PILL_CLASS, "h-6 gap-1 px-2.5 text-[11px] font-medium")}
-						>
-							<ChevronUpIcon className="size-3" />
-							Show less
-						</Button>
-						{group.dismissibleKeys.length > 0 ? (
-							<Button
-								size="icon-xs"
-								variant="outline"
-								tabIndex={expanded ? 0 : -1}
-								aria-label={`Clear ${group.agent} notifications`}
-								title={`Clear ${group.agent} notifications`}
-								onClick={() => store.clearDismissibleNotifications(group.avatarAgent)}
-								className={cn(PILL_CLASS, "size-6 text-muted-foreground hover:text-foreground")}
-							>
-								<XIcon className="size-3" />
-							</Button>
-						) : null}
+							{group.dismissibleKeys.length > 0 ? (
+								<Button
+									size="icon-xs"
+									variant="ghost"
+									tabIndex={expanded ? 0 : -1}
+									aria-label={`Clear ${group.agent} notifications`}
+									title={`Clear ${group.agent} notifications`}
+									onClick={() => store.clearDismissibleNotifications(group.avatarAgent)}
+								>
+									<XIcon />
+								</Button>
+							) : null}
+						</div>
 					</div>
 				</div>
 			</div>
 
-			{/* Real cards stay mounted in one stage so expand fans them out and collapse folds them back (Sonner physics). */}
+			{/* Real cards stay mounted in one stage so expand fans them out and collapse folds them back (Base UI Toast / Sonner physics). */}
 			<div
 				data-slot="notification-stack-stage"
 				data-expanded={expanded ? "" : undefined}
@@ -1150,28 +1129,28 @@ function AgentStack({
 									else itemRefs.current.delete(item.key);
 								}}
 								now={now}
-									moreLabel={!expanded && isLead ? `${moreCount} more in ${group.agent}` : undefined}
-									defaultExpanded={expanded && item.key === focusKey}
-									dismissLabel={
-										expanded
-											? dismissible
-												? "Dismiss notification"
-												: undefined
-											: isLead && allDismissible
-												? `Clear ${group.agent} notifications`
-												: undefined
-									}
-									onDismiss={
-										expanded
-											? dismissible
-												? () => store.dismissNotification(item)
-												: undefined
-											: isLead && allDismissible
-												? () => store.clearDismissibleNotifications(group.avatarAgent)
-												: undefined
-									}
-									onCardClick={expanded ? () => void store.openNotification(item) : onExpand}
-								/>
+								moreLabel={!expanded && isLead ? `+${moreCount} more` : undefined}
+								defaultExpanded={expanded && item.key === focusKey}
+								dismissLabel={
+									expanded
+										? dismissible
+											? "Dismiss notification"
+											: undefined
+										: isLead && allDismissible
+											? `Clear ${group.agent} notifications`
+											: undefined
+								}
+								onDismiss={
+									expanded
+										? dismissible
+											? () => store.dismissNotification(item)
+											: undefined
+										: isLead && allDismissible
+											? () => store.clearDismissibleNotifications(group.avatarAgent)
+											: undefined
+								}
+								onCardClick={expanded ? () => void store.openNotification(item) : onExpand}
+							/>
 						</div>
 					);
 				})}
@@ -1181,7 +1160,7 @@ function AgentStack({
 }
 
 /**
- * Floating macOS-style Notification Center overlay + closed-center Alert/Banner host.
+ * Anchored shadcn Notification Center popover + closed-center Toast-grade Alert/Banner host.
  * Kept exported as `AttentionDrawer` for compatibility with App and stories.
  */
 export function AttentionDrawer({ sheet: _sheet }: { sheet?: boolean } = {}) {
@@ -1271,8 +1250,8 @@ export function AttentionDrawer({ sheet: _sheet }: { sheet?: boolean } = {}) {
 				aria-live="polite"
 				data-slot={isAlert ? "notification-alert-next" : "notification-live-banner"}
 				className={cn(
-					"pointer-events-auto fixed z-40 flex flex-col gap-2",
-					mobile ? "inset-x-3 top-[60px]" : "top-[60px] right-4 w-[22.5rem]",
+					"pointer-events-auto fixed z-40 flex flex-col gap-1.5 text-sm animate-in fade-in-0 slide-in-from-top-2 duration-150",
+					mobile ? "inset-x-3 top-12" : "top-12 right-3 w-[23rem] max-w-[calc(100vw-1.5rem)]",
 				)}
 				onMouseEnter={!isAlert ? () => s.pauseLiveBanner(true) : undefined}
 				onMouseLeave={!isAlert ? () => s.pauseLiveBanner(false) : undefined}
@@ -1280,6 +1259,7 @@ export function AttentionDrawer({ sheet: _sheet }: { sheet?: boolean } = {}) {
 				<NotificationCard
 					item={closed.item}
 					variant="standalone"
+					surface="floating"
 					now={now}
 					dismissLabel={dismissLabel}
 					onDismiss={() => {
@@ -1296,17 +1276,17 @@ export function AttentionDrawer({ sheet: _sheet }: { sheet?: boolean } = {}) {
 							variant="outline"
 							data-action="next-waiting"
 							onClick={() => void s.nextWaiting()}
-							className={cn(PILL_CLASS, "h-7 gap-1.5 px-3 text-xs font-medium")}
+							className="bg-popover shadow-sm"
 						>
-							<span>Next waiting</span>
-							{!mobile ? <Kbd className="h-4 bg-muted/80 px-1 text-[10px]">{shortcut("⌥⌘N")}</Kbd> : <ArrowRightIcon className="size-3" />}
+							Next waiting
+							{!mobile ? <Kbd>{shortcut("⌥⌘N")}</Kbd> : <ArrowRightIcon data-icon="inline-end" />}
 						</Button>
 						<Button
 							size="xs"
 							variant="outline"
 							data-action="open-more-notifications"
 							onClick={() => s.openAttention()}
-							className={cn(PILL_CLASS, "h-7 px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground tabular-nums")}
+							className="bg-popover text-muted-foreground shadow-sm tabular-nums hover:text-foreground"
 						>
 							+{closed.moreCount} more
 						</Button>
@@ -1316,9 +1296,9 @@ export function AttentionDrawer({ sheet: _sheet }: { sheet?: boolean } = {}) {
 		);
 	}
 
-	// ---- Open Notification Center: floating stacks on uniform 2D frosted halo ----
+	// ---- Open Notification Center: anchored shadcn popover with fixed header, scroll-fade body, fixed footer ----
 	const working = summary.total === 0 ? s.workingAgents() : [];
-	const hideCenterTitle = Boolean(expandedAgent && groups[0]?.avatarAgent === expandedAgent);
+	const showFooter = summary.urgentCount > 0 || summary.safePermIds.length >= 2;
 
 	return (
 		<div
@@ -1328,95 +1308,115 @@ export function AttentionDrawer({ sheet: _sheet }: { sheet?: boolean } = {}) {
 			aria-label="Notifications"
 			data-slot="attention-drawer"
 			className={cn(
-				"pointer-events-auto fixed z-40 outline-none",
-				mobile ? "inset-x-3 top-[60px]" : "top-[60px] right-4 w-[22.5rem]",
+				"pointer-events-auto fixed z-40 flex flex-col overflow-hidden rounded-xl bg-popover text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-none animate-in fade-in-0 zoom-in-95 slide-in-from-top-2 duration-150",
+				mobile
+					? "inset-x-3 top-12 max-h-[calc(100dvh-4.5rem)]"
+					: "top-12 right-3 w-[23rem] max-w-[calc(100vw-1.5rem)] max-h-[min(36rem,calc(100dvh-4.5rem))]",
 			)}
 		>
-			<UniformFrostedHalo mobile={mobile} />
-
-			{summary.total === 0 ? (
-				<div className="relative z-10 flex flex-col items-center justify-center px-6 py-12 text-center" data-slot="notifications-empty">
-					<div className="text-[15px] font-semibold tracking-tight text-foreground drop-shadow-sm">
-						No recent notifications
-					</div>
-					{working.length > 0 ? (
-						<div className="mt-2.5 inline-flex max-w-full items-center gap-1.5 text-[11.5px] text-muted-foreground">
-							<span className="size-1.5 shrink-0 rounded-full bg-primary" />
-							<span className="truncate">
-								{working.length} agent{working.length === 1 ? "" : "s"} working · {working.slice(0, 3).join(", ")}
-								{working.length > 3 ? ` +${working.length - 3}` : ""}
-							</span>
-						</div>
+			<div className="flex shrink-0 items-center justify-between gap-2 px-3.5 py-2.5">
+				<div className="flex min-w-0 items-center gap-2">
+					<span className="truncate font-medium text-foreground">Notifications</span>
+					{summary.total > 0 ? (
+						<Badge variant="secondary" className="tabular-nums">{summary.total}</Badge>
 					) : null}
 				</div>
-			) : (
-				<div className="relative z-10 -mx-3 -mt-3 max-h-[calc(100dvh-76px)] overflow-y-auto px-3 pt-3 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-					<div className="flex flex-col gap-2.5">
-						{!hideCenterTitle ? (
-							<div className="px-1 pb-0.5">
-								<span className="text-[17px] font-semibold tracking-tight text-foreground drop-shadow-sm">
-									Notifications
+				<div className="flex shrink-0 items-center gap-1">
+					{summary.dismissibleKeys.length > 0 ? (
+						<Button
+							size="xs"
+							variant="ghost"
+							data-action="clear-notifications"
+							onClick={() => s.clearDismissibleNotifications()}
+						>
+							Clear
+						</Button>
+					) : null}
+					<Button
+						size="icon-xs"
+						variant="ghost"
+						aria-label="Close notifications"
+						onClick={() => s.closeAttention()}
+					>
+						<XIcon />
+					</Button>
+				</div>
+			</div>
+
+			<Separator />
+
+			{summary.total === 0 ? (
+				<Empty className="border-0 py-8" data-slot="notifications-empty">
+					<EmptyHeader>
+						<EmptyMedia variant="icon">
+							<BellIcon />
+						</EmptyMedia>
+						<EmptyTitle>All caught up</EmptyTitle>
+						<EmptyDescription>
+							{working.length > 0 ? (
+								<span className="inline-flex items-center gap-1.5">
+									<Pulse label="Working" />
+									<span>
+										{working.length} agent{working.length === 1 ? "" : "s"} working ({working.slice(0, 3).join(", ")}
+										{working.length > 3 ? ` +${working.length - 3}` : ""})
+									</span>
 								</span>
-							</div>
-						) : null}
+							) : (
+								"Approvals, questions, and finished runs show up here."
+							)}
+						</EmptyDescription>
+					</EmptyHeader>
+				</Empty>
+			) : (
+				<div className="flex min-h-0 flex-1 flex-col bg-muted/30">
+					<div data-slot="notifications-scroll" className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto scroll-fade p-2.5">
+						<div className="flex flex-col gap-2">
+							{groups.map((group) => (
+								<AgentStack
+									key={group.avatarAgent}
+									group={group}
+									now={now}
+									expanded={expandedAgent === group.avatarAgent}
+									focusKey={s.attentionFocus}
+									onExpand={() => setExpandedAgent(group.avatarAgent)}
+									onCollapse={() => setExpandedAgent(undefined)}
+								/>
+							))}
+						</div>
+					</div>
+				</div>
+			)}
 
-						{groups.map((group) => (
-							<AgentStack
-								key={group.avatarAgent}
-								group={group}
-								now={now}
-								expanded={expandedAgent === group.avatarAgent}
-								focusKey={s.attentionFocus}
-								onExpand={() => setExpandedAgent(group.avatarAgent)}
-								onCollapse={() => setExpandedAgent(undefined)}
-							/>
-						))}
-
-						<div className="mt-0.5 flex flex-wrap items-center justify-center gap-2">
-							<Button
-								size="xs"
-								variant="outline"
-								data-action="next-waiting"
-								onClick={() => void s.nextWaiting()}
-								className={cn(PILL_CLASS, "h-7 gap-1.5 px-3 text-xs font-medium")}
-							>
-								<span>Next waiting</span>
-								{!mobile ? <Kbd className="h-4 bg-muted/80 px-1 text-[10px]">{shortcut("⌥⌘N")}</Kbd> : <ArrowRightIcon className="size-3" />}
-							</Button>
-							{summary.safePermIds.length >= 2 ? (
+			{showFooter ? (
+				<>
+					<Separator />
+					<div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2">
+						<div>
+							{summary.urgentCount > 0 ? (
 								<Button
 									size="xs"
 									variant="outline"
-									data-action="allow-all-safe"
-									onClick={() => void s.decideMany(summary.safePermIds, true)}
-									className={cn(PILL_CLASS, "h-7 px-3 text-xs font-medium")}
+									data-action="next-waiting"
+									onClick={() => void s.nextWaiting()}
 								>
-									Allow {summary.safePermIds.length}
+									Next waiting
+									{!mobile ? <Kbd>{shortcut("⌥⌘N")}</Kbd> : <ArrowRightIcon data-icon="inline-end" />}
 								</Button>
 							) : null}
-							{summary.dismissibleKeys.length > 0 ? (
-								<HoverTooltip>
-									<TooltipTrigger
-										render={
-											<Button
-												size="icon-xs"
-												variant="outline"
-												data-action="clear-notifications"
-												aria-label="Clear notifications"
-												onClick={() => s.clearDismissibleNotifications()}
-												className={cn(PILL_CLASS, "size-7 text-muted-foreground hover:text-foreground")}
-											/>
-										}
-									>
-										<XIcon className="size-3.5" />
-									</TooltipTrigger>
-									<TooltipContent side="bottom">Clear notifications</TooltipContent>
-								</HoverTooltip>
-							) : null}
 						</div>
+						{summary.safePermIds.length >= 2 ? (
+							<Button
+								size="xs"
+								variant="default"
+								data-action="bulk-allow"
+								onClick={() => void s.decideMany(summary.safePermIds, true)}
+							>
+								Allow {summary.safePermIds.length}
+							</Button>
+						) : null}
 					</div>
-				</div>
-			)}
+				</>
+			) : null}
 		</div>
 	);
 }

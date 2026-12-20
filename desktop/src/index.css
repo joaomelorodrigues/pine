@@ -273,10 +273,16 @@ html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky
 	--muted: var(--sunk);
 }
 
-/* Keep fullscreen Design opaque over the sidebar and conversation behind it when --background is thinned. */
-html[data-translucent="true"] [data-slot="design-panel"][data-fullscreen] {
+/* Keep fullscreen Design and Notification Center overlays opaque over the page when --background is thinned. */
+html[data-translucent="true"] :is(
+	[data-slot="design-panel"][data-fullscreen],
+	[data-slot="attention-drawer"],
+	[data-slot="notification-alert-next"],
+	[data-slot="notification-live-banner"]
+) {
 	--background: var(--bg);
 	--card: var(--surface);
+	--popover: var(--surface);
 	--secondary: var(--raised);
 	--muted: var(--sunk);
 }
@@ -1705,11 +1711,11 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
    Every card of an agent stack stays mounted so expand/collapse fans real cards out and folds them
    back smoothly in 500ms cubic-bezier(0.22, 1, 0.36, 1) while pushing sibling stacks down in sync. */
 [data-slot="notification-stack"] {
-	--peek: 9px;
+	--peek: 7px;
 }
 [data-slot="notification-stack"]:not([data-expanded]):hover,
 [data-slot="notification-stack"]:not([data-expanded]):focus-within {
-	--peek: 11px;
+	--peek: 9px;
 }
 [data-slot="notification-stack-header"] {
 	display: grid;
@@ -1727,7 +1733,7 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 [data-slot="notification-stack"][data-expanded] [data-slot="notification-stack-header"] {
 	grid-template-rows: 1fr;
 	opacity: 1;
-	margin-bottom: 0.5rem;
+	margin-bottom: 0.375rem;
 	pointer-events: auto;
 }
 [data-slot="notification-stack-stage"] {
@@ -1737,7 +1743,7 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	transition: height 500ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 [data-slot="notification-stack-item"] {
-	--scale: calc(max(0, 1 - (var(--toast-index, 0) * 0.05)));
+	--scale: calc(max(0, 1 - (var(--toast-index, 0) * 0.04)));
 	position: absolute;
 	top: 0;
 	left: 0;
@@ -1754,11 +1760,14 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 		opacity 500ms cubic-bezier(0.22, 1, 0.36, 1),
 		height 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+[data-slot="notification-stack"]:not([data-expanded]) [data-slot="notification-stack-item"][data-stack-pos="0"] > [data-slot="notification-swipe"] > div {
+	box-shadow: var(--shadow-sm);
+}
 [data-slot="notification-stack"]:not([data-expanded]) [data-slot="notification-stack-item"][data-stack-pos="1"] {
-	opacity: 0.84;
+	opacity: 0.88;
 }
 [data-slot="notification-stack"]:not([data-expanded]) [data-slot="notification-stack-item"][data-stack-pos="2"] {
-	opacity: 0.56;
+	opacity: 0.62;
 }
 [data-slot="notification-stack"]:not([data-expanded]) [data-slot="notification-stack-item"][data-limited] {
 	opacity: 0;
@@ -1766,7 +1775,7 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 }
 [data-slot="notification-stack"]:not([data-expanded]) [data-slot="notification-stack-item"][data-behind] {
 	overflow: hidden;
-	border-radius: 20px;
+	border-radius: var(--radius-lg);
 	pointer-events: none;
 }
 [data-slot="notification-stack"][data-expanded] [data-slot="notification-stack-item"] {
@@ -1783,8 +1792,6 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 }
 /* Pointer/touch swipe-right to dismiss (mirrors Base UI Toast swipe-right physics). */
 [data-slot="notification-swipe"] {
-	transform: translate3d(var(--swipe-x, 0px), 0, 0);
-	will-change: transform, opacity;
 	transition:
 		transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
 		opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -1793,6 +1800,8 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	touch-action: pan-y;
 }
 [data-slot="notification-swipe"][data-swiping] {
+	transform: translate3d(var(--swipe-x, 0px), 0, 0);
+	will-change: transform, opacity;
 	transition: none;
 	user-select: none;
 	cursor: grabbing;
@@ -1801,6 +1810,7 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	transform: translate3d(calc(var(--swipe-x, 0px) + 120%), 0, 0);
 	opacity: 0;
 	pointer-events: none;
+	will-change: transform, opacity;
 	transition:
 		transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
 		opacity 200ms ease;
