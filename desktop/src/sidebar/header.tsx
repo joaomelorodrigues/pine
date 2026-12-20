@@ -227,12 +227,13 @@ function LensToolbar() {
 								}
 							: undefined
 					}
+					showPinned={lens === "all" ? { checked: s.showPinned, onChange: (next) => s.setShowPinned(next) } : undefined}
 					showArchive={lens === "all" ? { checked: s.showArchive, onChange: (next) => s.setShowArchive(next) } : undefined}
 					showEphemeral={lens === "all" ? { checked: s.showEphemeral, onChange: (next) => s.setShowEphemeral(next) } : undefined}
 					hoverPreviews={lens === "all" && canHover ? { checked: s.hoverPreviews, onChange: (next) => void s.setHoverPreviews(next) } : undefined}
 					atDefault={atDefault}
 					onReset={() => s.resetView()}
-					disabled={empty && unfilteredEmpty && atDefault && (lens !== "all" || (s.showArchive && s.showEphemeral))}
+					disabled={empty && unfilteredEmpty && atDefault && (lens !== "all" || (s.showPinned && s.showArchive && s.showEphemeral))}
 				/>
 			</SidebarMenuItem>
 		</SidebarMenu>
