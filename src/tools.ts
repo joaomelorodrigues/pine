@@ -1359,8 +1359,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 	}
 
 	// A question to the owner with answers to pick from. It changes nothing, so it is there in every
-	// mode, plan mode too. A run that the owner did not start has nobody to ask.
-	if (live.trust === "owner") {
+	// mode, plan mode too. A run that the owner did not start, or an unattended run, has nobody to ask.
+	if (live.trust === "owner" && !live.unattended) {
 		tools.push(
 			defineTool({
 				name: "question",
@@ -1393,9 +1393,9 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 		);
 	}
 
-	// The agent's own list of the steps of what it is doing. It changes nothing outside pine, the
-	// owner sees it, and the agent is reminded of what is still open with the next message.
-	if (live.trust === "owner") {
+	// The agent's own list of the steps of what it is doing, plus UI panes (design, open_file).
+	// Unattended runs have no interactive viewer attached.
+	if (live.trust === "owner" && !live.unattended) {
 		tools.push(
 			defineTool({
 				name: "todo",

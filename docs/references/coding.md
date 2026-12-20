@@ -80,12 +80,12 @@ Aside from `■ stop`, the pane is strictly read-only, runs no project code, and
 
 ## Commands in the background
 
-Waiting shell commands stop at `bashTimeoutSec` (default 900 s). For builds, test suites, installs, or dev servers, the agent passes `background: true` and keeps working; pine notifies the conversation when commands finish.
+Waiting shell commands default to 300 s when `timeout` is omitted and stop at `bashTimeoutSec` (default 900 s). On Unix, stdout and stderr go to a file so background jobs keep running without SIGPIPE, progress bars collapse carriage returns, and long output keeps one-third head and two-thirds tail with the full log saved under `sandbox/<agent>/tmp/bash-output/` (aged out by `cleanup.scratchDays`). On timeout, only foreground processes stop; interactive conversations hint `background: true`, while unattended or single runs hint a larger `timeout` or a detached command. For builds, test suites, installs, or dev servers in interactive conversations, the agent passes `background: true` and keeps working; pine notifies the conversation when commands finish.
 
 | Name | Behaviour |
 |---|---|
-| `background` | `bash` parameter. `true` starts the command in the conversation's sandbox and folder with no time limit, returning its id and log path immediately |
-| `timeout` | `bash` parameter (seconds, capped at `bashTimeoutSec`). On timeout, pine hints the agent to retry with `background: true` |
+| `background` | `bash` parameter. `true` starts the command in the conversation's sandbox and folder with no time limit, returning its id and log path immediately (omitted and refused on outside, single, and unattended runs) |
+| `timeout` | `bash` parameter (seconds; defaults to `min(300, bashTimeoutSec)`, capped at `bashTimeoutSec`). On timeout, only foreground processes stop |
 | `stop_program` | Stops a background command or left-running program by id; lists running ones when called without an id |
 
 - Logs go to `sandbox/<agent>/tmp/background/<token>.log` (agent-readable). Finished logs age out after `cleanup.scratchDays` (default 7 days); active logs stay.
@@ -94,7 +94,7 @@ Waiting shell commands stop at `bashTimeoutSec` (default 900 s). For builds, tes
 - `■ stop` ends it immediately (no confirmation dialog) and notifies the agent. A finished command with surviving children moves to **Running**.
 - Resetting/deleting stops commands silently. After a daemon restart, pine re-adopts live ones and reports ones that finished meanwhile.
 
-Max 8 per conversation; sub-agents can start them. Refused for outside events, threadless single runs (`new`, threadless `delegate`), and tainted Linux conversations ([security.md](security.md)).
+Max 8 per conversation; sub-agents can start them. Refused for outside events, unattended runs, threadless single runs (`new`, threadless `delegate`), and tainted Linux conversations ([security.md](security.md)).
 
 ## What an agent left running
 
