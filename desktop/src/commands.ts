@@ -115,7 +115,22 @@ export const COMMANDS: Command[] = [
 				return;
 			}
 			const cleaned = raw.replace(/^@/, "");
-			await store.openDesign(t, cleaned);
+			let targetSlug = cleaned;
+			let targetScope: "session" | "agent" | undefined;
+			if (cleaned.startsWith("session:")) {
+				targetScope = "session";
+				targetSlug = cleaned.slice("session:".length);
+			} else if (cleaned.startsWith("agent:")) {
+				targetScope = "agent";
+				targetSlug = cleaned.slice("agent:".length);
+			} else {
+				const list = await api.designWorkspaces(t.agent, t.session).catch(() => ({ workspaces: [] }));
+				const match =
+					list.workspaces.find((w) => w.scope === "session" && w.slug === cleaned) ??
+					list.workspaces.find((w) => w.scope !== "session" && w.slug === cleaned);
+				if (match) targetScope = match.scope ?? "agent";
+			}
+			await store.openDesign(t, targetSlug, undefined, targetScope);
 		},
 	},
 	{

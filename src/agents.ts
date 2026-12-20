@@ -19,7 +19,7 @@ import {
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
-import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverLine, serverTool } from "./catalogue.ts";
@@ -34,6 +34,7 @@ import { formatReferencesNote, isUntrustedSession, readReferences, type SentRefe
 import { Refusal } from "./owner.ts";
 import {
 	designFrameKind,
+	type DesignScope,
 	type DesignState,
 	type DesignTouch,
 	EMPTY_DESIGN,
@@ -45,7 +46,7 @@ import {
 	sanitizeDesignState,
 	type SentDesignChip,
 } from "./design.ts";
-import { pruneOldDesigns, readDesignWorkspace, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
+import { copyDesignWorkspace, listDesignWorkspaces, pruneOldDesigns, readDesignWorkspace, readWorkspaceTextFile, resolveDesignFileTarget, resolveWorkspaceDir } from "./design-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
@@ -2110,19 +2111,32 @@ export class AgentManager {
 			const parsed = readDesignChips(o.designChips);
 			if (typeof parsed === "string") throw new Refusal(400, parsed);
 			if (parsed.length) {
-				const designsRoot = agentDesignsDir(agent);
-				const wsCache = new Map<string, ReturnType<typeof readDesignWorkspace>>();
+				const agentRoot = agentDesignsDir(agent);
+				const sessionRoot = sessionDesignsDir(agent, session);
+				const wsCache = new Map<string, { ws: ReturnType<typeof readDesignWorkspace>; scope: DesignScope }>();
 				designChips = parsed.map((chip) => {
 					if (!chip.workspace) return chip;
-					let ws = wsCache.get(chip.workspace);
-					if (ws === undefined && !wsCache.has(chip.workspace)) {
-						ws = readDesignWorkspace(designsRoot, chip.workspace);
-						wsCache.set(chip.workspace, ws);
+					const cacheKey = `${chip.scope ?? "auto"}:${chip.workspace}`;
+					let hit = wsCache.get(cacheKey);
+					if (!hit) {
+						if (chip.scope === "session") {
+							hit = { ws: readDesignWorkspace(sessionRoot, chip.workspace), scope: "session" };
+						} else if (chip.scope === "agent") {
+							hit = { ws: readDesignWorkspace(agentRoot, chip.workspace), scope: "agent" };
+						} else {
+							const inSession = readDesignWorkspace(sessionRoot, chip.workspace);
+							hit = inSession
+								? { ws: inSession, scope: "session" }
+								: { ws: readDesignWorkspace(agentRoot, chip.workspace), scope: "agent" };
+						}
+						wsCache.set(cacheKey, hit);
 					}
+					const { ws, scope } = hit;
 					if (!ws) return chip;
 					const frame = chip.file ? ws.frames.find((f) => f.file === chip.file) : undefined;
 					return {
 						...chip,
+						...(chip.scope ? {} : { scope }),
 						...(chip.workspaceName ? {} : { workspaceName: ws.name }),
 						...(chip.label ? {} : frame?.label ? { label: frame.label } : {}),
 						...(chip.frameKind ? {} : frame?.kind ? { frameKind: frame.kind } : {}),
@@ -2791,15 +2805,20 @@ export class AgentManager {
 		const designs = realish(agentDesignsDir(agent));
 		const { level, untrusted } = this.imageSessionLevel(agent, session);
 		const wide = !untrusted && unsandboxed(level);
+		const sessionDesigns = !untrusted && session ? realish(sessionDesignsDir(agent, session)) : undefined;
 		// In a conversation with a folder, a relative path is tried there first, then in the workspace
-		// (where prompts tell agents to put pictures) and finally `designs/...` in the agent's designs
-		// folder. In sandboxed modes (`safe`/`manual`) and untrusted runs (`~u`), paths stay confined
-		// to those three roots; in unsandboxed owner modes (`auto`/`bypass`), absolute and `~/` paths
-		// also reach media files across the owner's account while strictly blocking pine's home
-		// (outside those three roots), dataDir, pine's own code, and other agents' folders.
+		// (where prompts tell agents to put pictures) and finally `designs/...` in the conversation's or
+		// agent's designs folder. In sandboxed modes (`safe`/`manual`) and untrusted runs (`~u`), paths
+		// stay confined to those roots; in unsandboxed owner modes (`auto`/`bypass`), absolute and `~/`
+		// paths also reach media files across the owner's account while strictly blocking pine's home
+		// (outside those roots), dataDir, pine's own code, and other agents' folders.
 		const rawFolder = !untrusted && session ? this.folderOf(agentId, session) : undefined;
 		const folder = rawFolder ? realish(rawFolder) : undefined;
-		const inOwnRoot = (target: string) => isInside(workspace, target) || isInside(designs, target) || Boolean(folder && isInside(folder, target));
+		const inOwnRoot = (target: string) =>
+			isInside(workspace, target) ||
+			isInside(designs, target) ||
+			Boolean(sessionDesigns && isInside(sessionDesigns, target)) ||
+			Boolean(folder && isInside(folder, target));
 		let blockedRoots: { home: string; dataDir: string; pineCode: string; others: string[] } | undefined;
 		const isBlocked = (target: string) => {
 			blockedRoots ??= {
@@ -2838,11 +2857,22 @@ export class AgentManager {
 			try {
 				if (fs.statSync(inWorkspace).isFile()) return inWorkspace;
 			} catch {
-				// Not in the agent's workspace: fall back to `designs/...` in the agent's designs folder.
+				// Not in the agent's workspace: fall back to `designs/...` in the designs folders.
 			}
 		}
 		if (/^designs(?:\/|\\)/.test(expanded)) {
-			const inDesigns = realish(path.join(designs, expanded.slice("designs/".length)));
+			const rel = expanded.slice("designs/".length);
+			if (sessionDesigns) {
+				const inSessionDesigns = realish(path.join(sessionDesigns, rel));
+				if (isInside(sessionDesigns, inSessionDesigns)) {
+					try {
+						if (fs.statSync(inSessionDesigns).isFile()) return inSessionDesigns;
+					} catch {
+						// Fall through to agent designs.
+					}
+				}
+			}
+			const inDesigns = realish(path.join(designs, rel));
 			if (isInside(designs, inDesigns)) return inDesigns;
 		}
 		return allowed(inWorkspace) ? inWorkspace : undefined;
@@ -5105,6 +5135,15 @@ export class AgentManager {
 		for (const name of sources) await this.sources!.remove(agentId, name);
 		const servers = own ? Object.entries(agent.mcp).filter(([, s]) => s.session === keys[0]).map(([name]) => name) : [];
 		for (const name of servers) removeServer(this.cfg, name, agentId);
+		if (own) {
+			const sessDesigns = sessionDesignsDir(agent, keys[0]);
+			if (fs.existsSync(sessDesigns)) {
+				await removeAll(conversationsDir(agent), [sessDesigns]);
+				const convParent = path.dirname(sessDesigns);
+				if (fs.existsSync(convParent) && !fs.readdirSync(convParent).length) fs.rmdirSync(convParent);
+				if (fs.existsSync(conversationsDir(agent)) && !fs.readdirSync(conversationsDir(agent)).length) fs.rmdirSync(conversationsDir(agent));
+			}
+		}
 		if (own && keys[0] !== "main") dropConversationSkills(agent, keys[0]);
 		if (own) this.schedules?.closeSession(agentId, keys[0]);
 		// Its worktree goes with it when everything of it is merged; one with work in it stays where it is.
@@ -5682,6 +5721,23 @@ export class AgentManager {
 		if (thinking && thinking !== target.thinking) this.kv.set(`thinking:${toAgent}:${to}`, thinking);
 		const bookmarks = remapBookmarks(this.bookmarksOf(agentId, from), ids);
 		if (bookmarks.length) this.kv.set(`bookmarks:${toAgent}:${to}`, bookmarks);
+		// Session-scoped designs move with the conversation (as safe copies); agent-scoped designs stay with the source agent.
+		const srcSessionDesigns = sessionDesignsDir(agent, from);
+		const dstSessionDesigns = sessionDesignsDir(target, to);
+		const movedSessionDesignSlugs = new Map<string, string>();
+		for (const ws of listDesignWorkspaces(srcSessionDesigns, "session")) {
+			const copiedWs = await copyDesignWorkspace(srcSessionDesigns, ws.slug, dstSessionDesigns, {
+				slug: ws.slug,
+				stripInstructionFiles: true,
+				destScope: "session",
+			});
+			movedSessionDesignSlugs.set(ws.slug, copiedWs.slug);
+		}
+		const prevDesign = this.designOf(agentId, from);
+		if (prevDesign.workspace && prevDesign.scope === "session") {
+			const nextSlug = movedSessionDesignSlugs.get(prevDesign.workspace);
+			if (nextSlug) this.kv.set(`design:${toAgent}:${to}`, { ...prevDesign, workspace: nextSlug, scope: "session" });
+		}
 		const name = this.nameOf(agentId, from);
 		if (name) this.nameSession(toAgent, to, name);
 		const pinned = this.pinned().includes(`${agentId}:${from}`);
@@ -5861,12 +5917,34 @@ export class AgentManager {
 			out.folders += await removeOld(workspace, dir, days, rules.protect.map((p) => path.join(workspace, p)));
 		}
 		out.trash = await emptyTrash(trashDir(this.cfg.home), agent.id, rules.trashDays, trashMetaFile(this.cfg));
-		const activeDesigns = new Set<string>();
+		const activeAgentDesigns = new Set<string>();
+		const activeSessionDesigns = new Map<string, Set<string>>();
 		for (const key of this.kv.keys(`design:${agent.id}:`)) {
 			const state = this.kv.get<DesignState>(key);
-			if (state?.open && state.workspace) activeDesigns.add(state.workspace);
+			if (!state?.open || !state.workspace) continue;
+			if (state.scope === "session") {
+				const sess = key.slice(`design:${agent.id}:`.length);
+				const root = realish(sessionDesignsDir(agent, sess));
+				let set = activeSessionDesigns.get(root);
+				if (!set) {
+					set = new Set();
+					activeSessionDesigns.set(root, set);
+				}
+				set.add(state.workspace);
+			} else {
+				activeAgentDesigns.add(state.workspace);
+			}
 		}
-		out.designs = await pruneOldDesigns(agentDesignsDir(agent), rules.designDays, activeDesigns);
+		out.designs = await pruneOldDesigns(agentDesignsDir(agent), rules.designDays, activeAgentDesigns);
+		const convRoot = conversationsDir(agent);
+		if (fs.existsSync(convRoot)) {
+			for (const entry of fs.readdirSync(convRoot, { withFileTypes: true })) {
+				if (!entry.isDirectory()) continue;
+				const sessDir = path.join(convRoot, entry.name, "designs");
+				if (!fs.existsSync(sessDir)) continue;
+				out.designs += await pruneOldDesigns(sessDir, rules.designDays, activeSessionDesigns.get(realish(sessDir)));
+			}
+		}
 		return out;
 	}
 
@@ -6126,7 +6204,13 @@ export class AgentManager {
 			const runs = await of(tasksDir);
 			const conversations = (await sizeOf(sessions, (f) => f === tasksDir)).bytes;
 			const workspace = realish(agent.workspace);
-			const designs = await of(agentDesignsDir(agent));
+			let designs = await of(agentDesignsDir(agent));
+			const convRoot = conversationsDir(agent);
+			if (fs.existsSync(convRoot)) {
+				for (const entry of fs.readdirSync(convRoot, { withFileTypes: true })) {
+					if (entry.isDirectory()) designs += await of(path.join(convRoot, entry.name, "designs"));
+				}
+			}
 			const trash = await of(trashDir(this.cfg.home, agent.id));
 			const workspaceBytes = (await sizeOf(workspace)).bytes;
 			const cacheList = await caches(home);
@@ -6169,10 +6253,23 @@ export class AgentManager {
 		if (what === "caches") return clearCaches(home);
 		if (what === "designs") {
 			const dir = agentDesignsDir(agent);
-			const before = (await sizeOf(dir)).bytes;
+			let before = (await sizeOf(dir)).bytes;
 			if (fs.existsSync(dir)) {
 				const entries = fs.readdirSync(dir).map((n) => path.join(dir, n));
 				await removeAll(dir, entries);
+			}
+			const convRoot = conversationsDir(agent);
+			if (fs.existsSync(convRoot)) {
+				for (const entry of fs.readdirSync(convRoot, { withFileTypes: true })) {
+					if (!entry.isDirectory()) continue;
+					const sessDir = path.join(convRoot, entry.name, "designs");
+					if (!fs.existsSync(sessDir)) continue;
+					before += (await sizeOf(sessDir)).bytes;
+					await removeAll(convRoot, [sessDir]);
+					const convParent = path.dirname(sessDir);
+					if (fs.existsSync(convParent) && !fs.readdirSync(convParent).length) fs.rmdirSync(convParent);
+				}
+				if (fs.existsSync(convRoot) && !fs.readdirSync(convRoot).length) fs.rmdirSync(convRoot);
 			}
 			// Reset any open canvas design state for this agent so open tabs reflect the cleared folder immediately.
 			for (const key of this.kv.keys(`design:${agentId}:`)) {
@@ -6180,9 +6277,15 @@ export class AgentManager {
 				const cur = this.designOf(agentId, session);
 				const browserPins = cur.pins.filter((p) => p.source === "browser");
 				const browserSel = cur.selection?.source === "browser" ? cur.selection : null;
-				this.setDesign(agentId, session, { workspace: null, files: [], activeFile: null, selection: browserSel, pins: browserPins }, "owner");
+				this.setDesign(agentId, session, { workspace: null, scope: null, files: [], activeFile: null, selection: browserSel, pins: browserPins }, "owner");
 			}
-			return Math.max(0, before - (await sizeOf(dir)).bytes);
+			let after = (await sizeOf(dir)).bytes;
+			if (fs.existsSync(convRoot)) {
+				for (const entry of fs.readdirSync(convRoot, { withFileTypes: true })) {
+					if (entry.isDirectory()) after += (await sizeOf(path.join(convRoot, entry.name, "designs"))).bytes;
+				}
+			}
+			return Math.max(0, before - after);
 		}
 		if (what === "trash") {
 			const dir = trashDir(this.cfg.home, agentId);
@@ -7054,7 +7157,7 @@ export class AgentManager {
 			const routed = new Set<string>();
 			/** The addresses of browser_navigate calls that have not ended, by call. */
 			const going = new Map<string, unknown>();
-			const designWrites = new Map<string, { target: { workspace: string; rel: string; exists: boolean }; args: any; tool: string }>();
+			const designWrites = new Map<string, { target: { workspace: string; rel: string; exists: boolean }; scope: DesignScope; root: string; args: any; tool: string }>();
 			/**
 			 * Semantic progress watchdog for HTTP model streams: undici's bodyTimeout resets on raw
 			 * TCP bytes (including SSE `ping` and `: keepalive` comments that pi-ai discards), so a
@@ -7233,10 +7336,19 @@ export class AgentManager {
 					stats.tools.push(e.toolName);
 					// Where the agent sends its browser, in the owner's conversation: kept once the page came (below).
 					if (live!.trust === "owner" && this.browserTool(agent, live!, String(e.toolName)) === "browser_navigate") going.set(String(e.toolCallId), e.args?.url);
-					// Detect writes/edits targeting this agent's Design workspaces so we can emit clickable Design chips.
+					// Detect writes/edits targeting this session's or agent's Design workspaces so we can emit clickable Design chips.
 					if (live!.trust === "owner" && (e.toolName === "write" || e.toolName === "edit") && typeof e.args?.path === "string") {
-						const target = resolveDesignFileTarget(agentDesignsDir(agent), e.args.path, live!.folder ?? agent.workspace);
-						if (target) designWrites.set(String(e.toolCallId), { target, args: e.args, tool: e.toolName });
+						const baseDir = live!.folder ?? agent.workspace;
+						const permSess = live!.perm.startsWith(`${agent.id}:`) ? live!.perm.slice(agent.id.length + 1) : live!.key;
+						const sessRoot = sessionDesignsDir(agent, permSess);
+						const agentRoot = agentDesignsDir(agent);
+						const sessTarget = resolveDesignFileTarget(sessRoot, e.args.path, baseDir);
+						if (sessTarget) {
+							designWrites.set(String(e.toolCallId), { target: sessTarget, scope: "session", root: sessRoot, args: e.args, tool: e.toolName });
+						} else {
+							const agentTarget = resolveDesignFileTarget(agentRoot, e.args.path, baseDir);
+							if (agentTarget) designWrites.set(String(e.toolCallId), { target: agentTarget, scope: "agent", root: agentRoot, args: e.args, tool: e.toolName });
+						}
 					}
 					// A question is said when it was asked, not when the model began the call (which may never run: its
 					// arguments cut off, or refused): its start goes out with its end, below, carrying what was asked.
@@ -7261,7 +7373,7 @@ export class AgentManager {
 					designWrites.delete(String(e.toolCallId));
 					if (pendingDesign && !e.isError) {
 						try {
-							const designsRoot = agentDesignsDir(agent);
+							const designsRoot = pendingDesign.root;
 							const ws = readDesignWorkspace(designsRoot, pendingDesign.target.workspace);
 							const frame = ws?.frames.find((f) => f.file === pendingDesign.target.rel);
 							const frameKind = frame?.kind ?? designFrameKind(pendingDesign.target.rel);
@@ -7281,6 +7393,7 @@ export class AgentManager {
 							}
 							this.recordDesignTouch(task, {
 								workspace: pendingDesign.target.workspace,
+								scope: pendingDesign.scope,
 								...(ws?.name ? { workspaceName: ws.name } : {}),
 								file: pendingDesign.target.rel,
 								label: frame?.label ?? path.posix.basename(pendingDesign.target.rel),
@@ -8389,6 +8502,13 @@ export class AgentManager {
 		fs.mkdirSync(sessionDir, { recursive: true });
 		const profile = this.profileFor(agent, trust, task);
 		const roots = rootsFor(cfg, agent);
+		// Session-scoped designs live under `conversations/<session>/designs/` and are writable only by that conversation.
+		if (trust === "owner") {
+			const sessDesigns = realish(sessionDesignsDir(agent, this.permSession(task)));
+			for (const list of [roots.ownedWrite, roots.write, roots.ownedRead, roots.read]) {
+				if (!list.includes(sessDesigns)) list.push(sessDesigns);
+			}
+		}
 		// Extensions installed into pine's home (src/extensions.ts), and the skills their packages bring.
 		// Open only the skill folders read-only in the sandbox, never the rest of packages/ or another agent's packages.
 		const installed = await loadedFor(cfg, agent);
@@ -9007,10 +9127,12 @@ export class AgentManager {
 		return kept ? sanitizeDesignState(kept, EMPTY_DESIGN) : { ...EMPTY_DESIGN, files: [], pins: [] };
 	}
 
-	/** Returns `agents/<id>/designs`, where this agent's Design workspaces live. */
-	designsDir(agentId: string): string | undefined {
+	/** Returns the designs folder for an agent (shared) or a specific conversation (session-scoped). */
+	designsDir(agentId: string, session?: string, scope: DesignScope = "agent"): string | undefined {
 		const agent = this.cfg.agents[agentId];
-		return agent ? agentDesignsDir(agent) : undefined;
+		if (!agent) return undefined;
+		if (scope === "session" && session) return sessionDesignsDir(agent, sessionKey(session));
+		return agentDesignsDir(agent);
 	}
 
 	/** Records a Design file/zone/export touched during an active task and publishes a live update. */
@@ -10190,7 +10312,9 @@ export class AgentManager {
 		const open = live.trust === "owner" ? this.todos(live.perm) : [];
 		if (open.some((t) => t.status !== "done")) lines.push(`Your list of steps in this conversation (kept with your todo tool; update it as you go):\n${open.map((t) => `- [${t.status === "done" ? "x" : t.status === "in_progress" ? "~" : " "}] ${t.text}`).join("\n")}`);
 		const designState = live.trust === "owner" ? this.designOf(agent.id, live.key) : undefined;
-		const designWsDir = designState?.workspace ? resolveWorkspaceDir(agentDesignsDir(agent), designState.workspace) : undefined;
+		const designPermSess = live.perm.startsWith(`${agent.id}:`) ? live.perm.slice(agent.id.length + 1) : live.key;
+		const designRoot = designState?.scope === "session" ? sessionDesignsDir(agent, designPermSess) : agentDesignsDir(agent);
+		const designWsDir = designState?.workspace ? resolveWorkspaceDir(designRoot, designState.workspace) : undefined;
 		const designNote = designState ? formatDesignNote(designState, designWsDir) : undefined;
 		if (designNote) lines.push(designNote);
 		// Where the owner reads the answer decides what a code block is there: in the Pine app a shell block runs with a press.

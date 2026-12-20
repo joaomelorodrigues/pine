@@ -1190,7 +1190,10 @@ export function holdingsOf(cfg: PineConfig, id: string): { conversations: string
 		servers: Object.keys(agent.mcp),
 		schedules: agent.schedules.map((s) => s.name),
 		skills: names(path.join(agent.dir, "skills")),
-		designs: names(path.join(agent.dir, "designs")),
+		designs: [
+			...names(path.join(agent.dir, "designs")),
+			...names(path.join(agent.dir, "conversations")).flatMap((s) => names(path.join(agent.dir, "conversations", s, "designs")).map((w) => `${s}/${w}`)),
+		],
 		routes: cfg.routes.filter((r) => r.agent === id || r.of === id || r.run?.agent === id).map((r) => r.name),
 		files: countFiles(agent.workspace),
 		outside: !isInside(realish(agent.dir), realish(agent.workspace)),

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, parsePeerTarget, PINE_ROOT, purposeOf, RESERVED_TOPICS, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
+import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegateTargets, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, parsePeerTarget, PINE_ROOT, purposeOf, RESERVED_TOPICS, sessionDesignsDir, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
 import { checkNewAgent, createAgent } from "./agent-admin.ts";
 import { addRoute, AGENT_TOOLS, type AgentChange, applyAgentChange, applySetting, checkAgentChange, checkAgentId, checkRoute, checkSetting, CLEANUP_TITLES, cleanupValue, clearBrokenMainModel, dropRoute, namedBy, planModelAdd, planModelChange, planModelRemove, routesText, SETTINGS, settingsText, settleModel } from "./admin.ts";
 import { type AgentManager, type Live, parseSessionKey, type Profile, type ReviewEntry, reviewTask, subtaskReport, THINKING_LEVELS } from "./agents.ts";
@@ -26,9 +26,9 @@ import { describeOptions, FRESH } from "./sources.ts";
 import { type ExtensionInfo, install as installExtension, listExtensions, newer as newerExtension, proposalText, propose as proposeExtension, uninstall as uninstallExtension } from "./extensions.ts";
 import { localTime } from "./timers.ts";
 import { agoText, sizeText } from "./cleanup.ts";
-import { cleanDesignFile, type DesignPreset, formatDesignStatus, isDesignPreset, slugifyWorkspaceName } from "./design.ts";
+import { cleanDesignFile, type DesignPreset, type DesignScope, formatDesignStatus, isDesignPreset, isDesignScope, slugifyWorkspaceName } from "./design.ts";
 import { isDesignExportFormat } from "./design-export.ts";
-import { ensureDesignWorkspace, exportWorkspaceFrameFile, listDesignWorkspaces, readDesignWorkspace, resolveWorkspaceDir, saveWorkspaceExport, syncWorkspaceFrames } from "./design-store.ts";
+import { copyDesignWorkspace, ensureDesignWorkspace, exportWorkspaceFrameFile, listDesignWorkspaces, moveDesignWorkspace, readDesignWorkspace, resolveWorkspaceDir, saveWorkspaceExport, syncWorkspaceFrames } from "./design-store.ts";
 import { cleanName, errText, matchesAny, parseDuration, programName, safeName, since, truncate } from "./util.ts";
 
 const ok = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
@@ -1418,39 +1418,73 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				name: "design",
 				label: "Design pane",
 				description:
-					'Open, inspect, or export artboards in the interactive Design pane (agents/<your-id>/designs/<workspace>/). Each workspace is a folder containing HTML artboards and/or reference image frames displayed side-by-side on one infinite canvas. Write HTML/CSS files (using :root CSS variables for theme tokens and optional <meta name="pine-artboard" content="WxH" data-label="Name">) or images into a workspace folder, then call design with action "open" (passing workspace and optional file/files) to show them side by side. Call action "list" to see existing workspaces and your exact designs directory path. Call action "status" to read the open workspace, frames, currently selected element (selector, lines, HTML, styles), and pinned annotations. Call action "export" (with format "pdf" or "png" and optional workspace/file/scale) to render an HTML artboard offline into exports/<name>.pdf or exports/<name>.png inside the workspace. Call action "clear_pins" after applying annotations.',
+					'Open, inspect, move, hand off, or export artboards in the interactive Design pane. Each workspace is a folder holding HTML artboards and/or reference images side by side on one infinite canvas. Workspaces live in two scopes: "session" (default — tied to this conversation at conversations/<session>/designs/<workspace>/) and "agent" (shared across all your conversations at designs/<workspace>/). Default to "session" for app, feature, prototype, and task-specific designs so they stay with the conversation that made them; use "agent" only for assets meant to be reused across sessions (brand guidelines, design systems, shared templates) or when your owner explicitly asks for an agent-wide design. Call "list" first to see both scopes and their exact folder paths. Write HTML/CSS files (using :root CSS variables for theme tokens and optional <meta name="pine-artboard" content="WxH" data-label="Name">) or images into the chosen folder, then call "open". Call "status" to read the open workspace, frames, selection, and pins. Call "export" ("pdf" or "png") to render an HTML frame into exports/. Call "move" (with toScope) to switch a workspace between "session" and "agent" scope. Call "handoff" to copy a workspace to another session or agent (omitting target during a delegated task hands it back to the calling session); to pull a design from another session or agent, ask that session with ask_conversation to call design handoff. Call "clear_pins" after applying annotations.',
 				parameters: Type.Object({
-					action: Type.Union([Type.Literal("open"), Type.Literal("status"), Type.Literal("list"), Type.Literal("export"), Type.Literal("clear_pins"), Type.Literal("close")], { description: '"open", "status", "list", "export", "clear_pins", or "close"' }),
-					workspace: Type.Optional(Type.String({ description: 'Workspace slug or name inside your designs folder (for "open" or "export"), e.g. "gnosis-flyer". Omit to use the currently open workspace.' })),
+					action: Type.Union([Type.Literal("open"), Type.Literal("status"), Type.Literal("list"), Type.Literal("export"), Type.Literal("move"), Type.Literal("handoff"), Type.Literal("clear_pins"), Type.Literal("close")], { description: '"open", "status", "list", "export", "move", "handoff", "clear_pins", or "close"' }),
+					scope: Type.Optional(Type.Union([Type.Literal("session"), Type.Literal("agent")], { description: 'Workspace scope: "session" (default, this conversation only) or "agent" (shared across all conversations — only for reusable assets like branding or when asked).' })),
+					workspace: Type.Optional(Type.String({ description: 'Workspace slug or name (for "open", "export", "move", or "handoff"), e.g. "checkout-flow". Omit to use the currently open workspace.' })),
 					file: Type.Optional(Type.String({ description: 'Relative path of an HTML or image frame inside the workspace to focus/add/export, e.g. "index.html", "landscape.html", or "mood-1.png"' })),
 					files: Type.Optional(Type.Array(Type.String(), { description: 'Relative paths of multiple HTML or image frames inside the workspace to register and display side by side (for "open")' })),
 					preset: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("desktop"), Type.Literal("tablet"), Type.Literal("mobile"), Type.Literal("flyer-a4"), Type.Literal("flyer-letter"), Type.Literal("square"), Type.Literal("story"), Type.Literal("slide")], { description: "Viewport or print format preset for the focused frame" })),
 					format: Type.Optional(Type.Union([Type.Literal("pdf"), Type.Literal("png")], { description: 'Output format for "export": "pdf" or "png"' })),
 					scale: Type.Optional(Type.Number({ description: 'Pixel scale factor for PNG "export" (1–4, default 2)' })),
 					ids: Type.Optional(Type.Array(Type.String(), { description: 'Pin IDs to clear (for "clear_pins"); leave out to clear all pins' })),
+					toScope: Type.Optional(Type.Union([Type.Literal("session"), Type.Literal("agent")], { description: 'Destination scope for "move" ("session" or "agent") or "handoff" (defaults to "session" when targeting a session, or "agent" when targeting an agent without a session).' })),
+					toAgent: Type.Optional(Type.String({ description: 'Target agent id for "handoff" (defaults to yourself; for another agent, must be one you may delegate to or the agent that delegated this task).' })),
+					toSession: Type.Optional(Type.String({ description: 'Target conversation name/key for "handoff" when toScope is "session". Omit during a delegated task to hand off to the calling session.' })),
+					name: Type.Optional(Type.String({ description: 'Optional display name for the copied workspace on "handoff".' })),
 				}),
 				execute: async (_id, p) => {
 					const session = live.perm.startsWith(`${agent.id}:`) ? live.perm.slice(agent.id.length + 1) : live.key;
-					const designsRoot = agentDesignsDir(agent);
-					if (p.action === "list") {
-						const workspaces = listDesignWorkspaces(designsRoot);
-						if (!workspaces.length) {
-							return ok(
-								`No design workspaces yet.\nDesigns folder: ${designsRoot}\nCreate a workspace by calling design with action "open" and a workspace name (e.g. "my-flyer"), or write HTML/image files into ${designsRoot}/<workspace-slug>/ and call design with action "open".`,
-							);
+					const sessionRoot = sessionDesignsDir(agent, session);
+					const agentRoot = agentDesignsDir(agent);
+					const rootFor = (sc: DesignScope) => (sc === "session" ? sessionRoot : agentRoot);
+					const requestedScope: DesignScope | undefined = isDesignScope(p.scope) ? p.scope : undefined;
+					/** Resolves an existing workspace (explicit scope -> active workspace -> session -> agent). */
+					const resolveExisting = (cur: ReturnType<typeof manager.designOf>, explicitSlug?: string): { scope: DesignScope; root: string; ws: NonNullable<ReturnType<typeof readDesignWorkspace>> } => {
+						const slug = explicitSlug?.trim() || cur.workspace;
+						if (!slug) throw new Error("workspace is required when no design workspace is open");
+						if (requestedScope) {
+							const root = rootFor(requestedScope);
+							const ws = readDesignWorkspace(root, slug);
+							if (!ws) throw new Error(`no such ${requestedScope}-scoped design workspace: ${slug}`);
+							return { scope: requestedScope, root, ws };
 						}
-						const lines = [`Designs folder: ${designsRoot}`, "", "Workspaces:"];
-						for (const ws of workspaces) {
+						if (!explicitSlug && cur.workspace) {
+							const activeScope: DesignScope = cur.scope === "session" ? "session" : "agent";
+							const activeRoot = rootFor(activeScope);
+							const ws = readDesignWorkspace(activeRoot, cur.workspace);
+							if (ws) return { scope: activeScope, root: activeRoot, ws };
+						}
+						const inSession = readDesignWorkspace(sessionRoot, slug);
+						if (inSession) return { scope: "session", root: sessionRoot, ws: inSession };
+						const inAgent = readDesignWorkspace(agentRoot, slug);
+						if (inAgent) return { scope: "agent", root: agentRoot, ws: inAgent };
+						throw new Error(`no such design workspace: ${slug}`);
+					};
+
+					if (p.action === "list") {
+						const sessWorkspaces = listDesignWorkspaces(sessionRoot, "session");
+						const agentWorkspaces = listDesignWorkspaces(agentRoot, "agent");
+						const fmt = (ws: (typeof sessWorkspaces)[number], root: string) => {
 							const frames = ws.frames.length
 								? ws.frames.map((f) => `${f.file} (${f.kind}, ${f.width}×${f.height})`).join(", ")
 								: "no frames yet";
-							lines.push(`- ${ws.slug} ("${ws.name}") — ${path.join(designsRoot, ws.slug)} — ${frames}`);
-						}
+							return `- ${ws.slug} ("${ws.name}") — ${path.join(root, ws.slug)} — ${frames}`;
+						};
+						const lines = [
+							`Session designs folder (default, this conversation only): ${sessionRoot}`,
+							...(sessWorkspaces.length ? sessWorkspaces.map((ws) => fmt(ws, sessionRoot)) : ["  (none yet)"]),
+							"",
+							`Agent designs folder (shared across all your conversations — reusable assets only): ${agentRoot}`,
+							...(agentWorkspaces.length ? agentWorkspaces.map((ws) => fmt(ws, agentRoot)) : ["  (none yet)"]),
+						];
 						return ok(lines.join("\n"));
 					}
 					if (p.action === "status") {
 						const cur = manager.designOf(agent.id, session);
-						const wsDir = cur.workspace ? resolveWorkspaceDir(designsRoot, cur.workspace) : undefined;
+						const activeScope: DesignScope = cur.scope === "session" ? "session" : "agent";
+						const wsDir = cur.workspace ? resolveWorkspaceDir(rootFor(activeScope), cur.workspace) : undefined;
 						return ok(formatDesignStatus(cur, wsDir));
 					}
 					if (p.action === "close") {
@@ -1465,14 +1499,105 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						manager.setDesign(agent.id, session, { pins: nextPins }, "agent");
 						return ok(cleared ? `Cleared ${cleared} pinned annotation${cleared === 1 ? "" : "s"}.` : "No matching pins to clear.");
 					}
+					if (p.action === "move") {
+						if (!isDesignScope(p.toScope)) throw new Error('toScope must be "session" or "agent"');
+						const cur = manager.designOf(agent.id, session);
+						const src = resolveExisting(cur, typeof p.workspace === "string" ? p.workspace : undefined);
+						if (src.scope === p.toScope) {
+							return ok(`Design workspace "${src.ws.name}" (${src.ws.slug}) is already ${p.toScope}-scoped at ${path.join(src.root, src.ws.slug)}.`);
+						}
+						const destRoot = rootFor(p.toScope);
+						const moved = await moveDesignWorkspace(src.root, src.ws.slug, destRoot, { destScope: p.toScope });
+						if (cur.workspace === src.ws.slug && (cur.scope ?? "agent") === src.scope) {
+							manager.setDesign(agent.id, session, { workspace: moved.slug, scope: p.toScope }, "agent");
+						}
+						return ok(`Moved design workspace "${moved.name}" (${moved.slug}) to ${p.toScope} scope at ${path.join(destRoot, moved.slug)}.`);
+					}
+					if (p.action === "handoff") {
+						const cur = manager.designOf(agent.id, session);
+						const src = resolveExisting(cur, typeof p.workspace === "string" ? p.workspace : undefined);
+						const parentTask = live.current?.task.parent ? manager.tasks.get(live.current.task.parent) : undefined;
+						const callerAgent = parentTask && !parentTask.session.endsWith("~u") ? parentTask.agent : undefined;
+						const callerSession = parentTask && !parentTask.session.endsWith("~u") && !parentTask.session.includes("~") ? parentTask.session : undefined;
+
+						const rawToAgent = typeof p.toAgent === "string" && p.toAgent.trim() ? p.toAgent.trim() : undefined;
+						const rawToSession = typeof p.toSession === "string" && p.toSession.trim() ? p.toSession.trim() : undefined;
+						const explicitToScope: DesignScope | undefined = isDesignScope(p.toScope) ? p.toScope : undefined;
+
+						let targetAgentId: string;
+						let targetScope: DesignScope;
+						let targetSession: string | undefined;
+
+						if (!rawToAgent && !rawToSession && !explicitToScope) {
+							if (!callerAgent || !callerSession) {
+								throw new Error('give toSession (and/or toAgent / toScope) to hand off a design workspace');
+							}
+							targetAgentId = callerAgent;
+							targetScope = "session";
+							targetSession = callerSession;
+						} else {
+							targetAgentId = rawToAgent ?? agent.id;
+							targetScope = explicitToScope ?? (rawToSession ? "session" : targetAgentId !== agent.id ? "agent" : "session");
+							targetSession = rawToSession;
+						}
+
+						const targetAgent = cfg.agents[targetAgentId];
+						if (!targetAgent) throw new Error(`unknown target agent "${targetAgentId}"`);
+						if (targetAgentId !== agent.id) {
+							const allowed = new Set(delegateTargets(cfg, agent).map((a) => a.id));
+							if (callerAgent) allowed.add(callerAgent);
+							if (!allowed.has(targetAgentId)) {
+								throw new Error(`you cannot hand off designs to "${targetAgentId}". Allowed agents: ${[...allowed].join(", ") || "none"}`);
+							}
+						}
+
+						let destRoot: string;
+						let destLabel: string;
+						if (targetScope === "session") {
+							if (!targetSession) throw new Error('toSession is required when handing off to "session" scope');
+							if (targetSession.endsWith("~u") || targetSession.includes("~")) {
+								throw new Error(`cannot hand off designs to restricted or untrusted conversation "${targetSession}"`);
+							}
+							const resolvedKey = manager.existingKey(targetSession, targetAgentId);
+							const exists =
+								resolvedKey === "main" ||
+								manager.conversations(targetAgentId).some((c) => c.session === resolvedKey) ||
+								manager.uiTabs().tabs.some((t) => t.agent === targetAgentId && manager.existingKey(t.session, targetAgentId) === resolvedKey);
+							if (!exists) {
+								const known = manager.conversations(targetAgentId).map((c) => c.session).slice(0, 12).join(", ");
+								throw new Error(`${targetAgentId === agent.id ? "you have" : `${targetAgentId} has`} no conversation "${targetSession}"${known ? ` (known: ${known})` : ""}`);
+							}
+							if (targetAgentId === agent.id && resolvedKey === session && src.scope === "session") {
+								throw new Error("this workspace is already in the current session");
+							}
+							targetSession = resolvedKey;
+							destRoot = sessionDesignsDir(targetAgent, resolvedKey);
+							destLabel = targetAgentId === agent.id ? `your session "${resolvedKey}"` : `${targetAgentId}'s session "${resolvedKey}"`;
+						} else {
+							destRoot = agentDesignsDir(targetAgent);
+							destLabel = targetAgentId === agent.id ? "your shared agent designs" : `${targetAgentId}'s shared agent designs`;
+						}
+
+						const copied = await copyDesignWorkspace(src.root, src.ws.slug, destRoot, {
+							name: typeof p.name === "string" ? p.name : undefined,
+							stripInstructionFiles: targetAgentId !== agent.id,
+							destScope: targetScope,
+						});
+						const destPath = path.join(destRoot, copied.slug);
+						return ok(
+							`Handed off copy of "${src.ws.name}" (${src.ws.slug}) to ${destLabel} as "${copied.name}" (${copied.slug}, scope: ${targetScope}) at ${destPath}. The original stays unchanged.`,
+						);
+					}
 					if (p.action === "export") {
 						if (!isDesignExportFormat(p.format)) throw new Error('format must be "pdf" or "png"');
 						const cur = manager.designOf(agent.id, session);
-						const wsSlug = typeof p.workspace === "string" && p.workspace.trim() ? p.workspace.trim() : cur.workspace;
-						if (!wsSlug) throw new Error("workspace is required when no design workspace is open");
-						const ws = readDesignWorkspace(designsRoot, wsSlug);
-						if (!ws) throw new Error(`no such design workspace: ${wsSlug}`);
-						const targetFile = p.file ? cleanDesignFile(p.file) : (cur.workspace === ws.slug && cur.activeFile ? cur.activeFile : ws.frames.find((f) => f.kind === "html")?.file);
+						const resolved = resolveExisting(cur, typeof p.workspace === "string" ? p.workspace : undefined);
+						const { ws, root: designsRoot, scope: wsScope } = resolved;
+						const targetFile = p.file
+							? cleanDesignFile(p.file)
+							: cur.workspace === ws.slug && (cur.scope ?? "agent") === wsScope && cur.activeFile
+								? cur.activeFile
+								: ws.frames.find((f) => f.kind === "html")?.file;
 						if (!targetFile) throw new Error(`no HTML frame found in workspace "${ws.slug}"`);
 						const rendered = await exportWorkspaceFrameFile(designsRoot, ws.slug, targetFile, p.format, {
 							scale: typeof p.scale === "number" ? p.scale : undefined,
@@ -1481,6 +1606,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						const saved = await saveWorkspaceExport(designsRoot, ws.slug, targetFile, p.format, rendered.bytes);
 						manager.recordDesignTouch(live.current?.task, {
 							workspace: ws.slug,
+							scope: wsScope,
 							workspaceName: ws.name,
 							file: saved.relativePath,
 							label: saved.name,
@@ -1506,27 +1632,65 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					if (active && !wantedFiles.includes(active)) wantedFiles.unshift(active);
 
 					let wsName = typeof p.workspace === "string" && p.workspace.trim() ? p.workspace.trim() : undefined;
-					if (!wsName && cur.workspace && readDesignWorkspace(designsRoot, cur.workspace)) {
-						wsName = cur.workspace;
+					let targetScope: DesignScope | undefined = requestedScope;
+
+					if (!wsName && cur.workspace) {
+						const curScope: DesignScope = cur.scope === "session" ? "session" : "agent";
+						if (!targetScope || targetScope === curScope) {
+							if (readDesignWorkspace(rootFor(curScope), cur.workspace)) {
+								wsName = cur.workspace;
+								targetScope = curScope;
+							}
+						}
 					}
 					if (!wsName && wantedFiles.length) {
 						const first = wantedFiles[0];
 						const slash = first.indexOf("/");
-						if (slash > 0 && readDesignWorkspace(designsRoot, first.slice(0, slash))) {
-							wsName = first.slice(0, slash);
-							for (let i = 0; i < wantedFiles.length; i++) {
-								if (wantedFiles[i].startsWith(`${wsName}/`)) wantedFiles[i] = wantedFiles[i].slice(wsName.length + 1);
+						if (slash > 0) {
+							const prefix = first.slice(0, slash);
+							const matchScope: DesignScope | undefined = targetScope
+								? (readDesignWorkspace(rootFor(targetScope), prefix) ? targetScope : undefined)
+								: readDesignWorkspace(sessionRoot, prefix)
+									? "session"
+									: readDesignWorkspace(agentRoot, prefix)
+										? "agent"
+										: undefined;
+							if (matchScope) {
+								wsName = prefix;
+								targetScope = matchScope;
+								for (let i = 0; i < wantedFiles.length; i++) {
+									if (wantedFiles[i].startsWith(`${wsName}/`)) wantedFiles[i] = wantedFiles[i].slice(wsName.length + 1);
+								}
+								if (active?.startsWith(`${wsName}/`)) active = active.slice(wsName.length + 1);
 							}
-							if (active?.startsWith(`${wsName}/`)) active = active.slice(wsName.length + 1);
-						} else {
-							wsName = slugifyWorkspaceName(path.posix.basename(first));
 						}
+						if (!wsName) wsName = slugifyWorkspaceName(path.posix.basename(first));
 					}
 					if (!wsName) {
-						const existing = listDesignWorkspaces(designsRoot);
-						wsName = existing[0]?.slug ?? "design";
+						const existingSess = !targetScope || targetScope === "session" ? listDesignWorkspaces(sessionRoot, "session") : [];
+						if (existingSess.length) {
+							wsName = existingSess[0].slug;
+							targetScope = "session";
+						} else {
+							const existingAgent = !targetScope || targetScope === "agent" ? listDesignWorkspaces(agentRoot, "agent") : [];
+							if (existingAgent.length && targetScope === "agent") {
+								wsName = existingAgent[0].slug;
+							} else {
+								wsName = "design";
+								targetScope ??= "session";
+							}
+						}
+					}
+					if (!targetScope) {
+						// Existing workspace lookup checks session first, then agent; new workspaces default to session.
+						targetScope = readDesignWorkspace(sessionRoot, wsName)
+							? "session"
+							: readDesignWorkspace(agentRoot, wsName)
+								? "agent"
+								: "session";
 					}
 
+					const designsRoot = rootFor(targetScope);
 					const preset = p.preset && isDesignPreset(p.preset) ? (p.preset as DesignPreset) : undefined;
 					const ensured = await ensureDesignWorkspace(designsRoot, wsName);
 					const synced = wantedFiles.length
@@ -1542,6 +1706,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						{
 							open: true,
 							workspace: synced.slug,
+							scope: targetScope,
 							files: allFrameFiles.length ? allFrameFiles : wantedFiles,
 							...(activeFile ? { activeFile } : { activeFile: null }),
 							...(preset ? { preset } : {}),
@@ -1558,6 +1723,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						if (!frame) continue;
 						manager.recordDesignTouch(live.current?.task, {
 							workspace: synced.slug,
+							scope: targetScope,
 							workspaceName: synced.name,
 							file: frame.file,
 							label: frame.label ?? path.posix.basename(frame.file),
@@ -1567,7 +1733,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						});
 					}
 					const warn = missing.length ? `\nNote: not found on disk yet in ${wsDir}: ${missing.join(", ")}` : "";
-					return ok(`Opened Design workspace "${synced.name}" (${synced.slug}) at ${wsDir}${next.activeFile ? `, focused on ${next.activeFile}` : ""}.\n${framesDesc}${warn}`);
+					return ok(`Opened ${targetScope}-scoped Design workspace "${synced.name}" (${synced.slug}) at ${wsDir}${next.activeFile ? `, focused on ${next.activeFile}` : ""}.\n${framesDesc}${warn}`);
 				},
 			}),
 			defineTool({

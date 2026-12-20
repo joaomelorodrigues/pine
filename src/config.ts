@@ -5,7 +5,7 @@ import { type AskConfig, askProblem } from "./ask.ts";
 import { resolveMeetService } from "./peer-pairing.ts";
 import { loadPermissions, type PermissionRule } from "./permissions.ts";
 import type { ReplyTarget } from "./types.ts";
-import { expandHome, matchesAny, parseDuration, patternWithin, resolvePath, validateWhen, type LogLevel } from "./util.ts";
+import { expandHome, matchesAny, parseDuration, patternWithin, resolvePath, safeName, validateWhen, type LogLevel } from "./util.ts";
 
 /** One MCP server, in the shape of an `mcpServers` entry of pi's mcp.json, plus `agents` for global servers. */
 export interface McpServerConfig {
@@ -1300,6 +1300,7 @@ export function purposeFrom(text: string): string {
 export const agentSkillsDir = (agent: Pick<AgentConfig, "dir">) => path.join(agent.dir, "skills");
 export const agentDesignsDir = (agent: Pick<AgentConfig, "dir">) => path.join(agent.dir, "designs");
 export const conversationsDir = (agent: Pick<AgentConfig, "dir">) => path.join(agent.dir, "conversations");
+export const sessionDesignsDir = (agent: Pick<AgentConfig, "dir">, session: string) => path.join(conversationsDir(agent), safeName(session.replace(/~u$/, "")), "designs");
 
 /** The main agent: the one pine.json names; without that entry the one called "main", else the first one. */
 export function mainAgentId(cfg: PineConfig): string {

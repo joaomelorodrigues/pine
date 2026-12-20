@@ -4,6 +4,9 @@
 
 export type DesignPreset = "auto" | "desktop" | "tablet" | "mobile" | "flyer-a4" | "flyer-letter" | "square" | "story" | "slide";
 
+export type DesignScope = "session" | "agent";
+export const isDesignScope = (v: unknown): v is DesignScope => v === "session" || v === "agent";
+
 export interface DesignPresetInfo {
 	id: DesignPreset;
 	label: string;
@@ -108,6 +111,7 @@ export interface DesignWorkspaceManifest {
 export interface DesignWorkspaceInfo {
 	slug: string;
 	name: string;
+	scope?: DesignScope;
 	createdAt: number;
 	updatedAt: number;
 	indexed?: boolean;
@@ -121,6 +125,7 @@ export type DesignTouchKind = "created" | "updated" | "exported" | "shared";
 /** A Design workspace frame, zone, shared asset, or export touched by the agent during a turn. */
 export interface DesignTouch {
 	workspace: string;
+	scope?: DesignScope;
 	workspaceName?: string;
 	/** Relative POSIX path inside the workspace (e.g. "hero.html", "exports/hero.png", "tokens.css"). */
 	file?: string;
@@ -143,6 +148,7 @@ export type SentDesignChipKind = "selection" | "pin" | "frame";
 export interface SentDesignChip {
 	kind: SentDesignChipKind;
 	workspace?: string;
+	scope?: DesignScope;
 	workspaceName?: string;
 	file: string;
 	label?: string;
@@ -161,8 +167,10 @@ export const MAX_DESIGN_TOUCHES = 20;
 
 export interface DesignState {
 	open: boolean;
-	/** Active workspace slug inside `agents/<agent>/designs/<workspace>/`. */
+	/** Active workspace slug inside the conversation's or agent's designs folder. */
 	workspace?: string;
+	/** Scope of the active workspace ("session" = this conversation, "agent" = shared across the agent). */
+	scope?: DesignScope;
 	files: string[];
 	activeFile?: string;
 	preset?: DesignPreset;
@@ -429,6 +437,14 @@ export function sanitizeDesignState(raw: unknown, base: DesignState = EMPTY_DESI
 	if (!raw || typeof raw !== "object") return { ...base };
 	const r = raw as Record<string, unknown>;
 	const workspace = r.workspace === null ? undefined : r.workspace !== undefined ? cleanWorkspaceSlug(r.workspace) : base.workspace;
+	const scope =
+		r.workspace === null || r.scope === null
+			? undefined
+			: isDesignScope(r.scope)
+				? r.scope
+				: workspace
+					? (base.scope ?? "agent")
+					: undefined;
 	const files = Array.isArray(r.files) ? cleanList(r.files, cleanDesignFile, MAX_FILES, true) : base.files.slice(0, MAX_FILES);
 	let activeFile = r.activeFile === null ? undefined : r.activeFile !== undefined ? cleanDesignFile(r.activeFile) : base.activeFile;
 	if (activeFile && !files.includes(activeFile)) {
@@ -440,7 +456,7 @@ export function sanitizeDesignState(raw: unknown, base: DesignState = EMPTY_DESI
 	const selection = r.selection === null ? undefined : r.selection !== undefined ? sanitizeSelection(r.selection) : base.selection;
 	const pins = Array.isArray(r.pins) ? cleanList(r.pins, sanitizePin, MAX_PINS) : base.pins.slice(0, MAX_PINS);
 	const open = typeof r.open === "boolean" ? r.open : base.open;
-	return { open, ...(workspace ? { workspace } : {}), files, ...(activeFile ? { activeFile } : {}), ...(preset ? { preset } : {}), ...(selection ? { selection } : {}), pins, updatedAt: Date.now() };
+	return { open, ...(workspace ? { workspace } : {}), ...(scope ? { scope } : {}), files, ...(activeFile ? { activeFile } : {}), ...(preset ? { preset } : {}), ...(selection ? { selection } : {}), pins, updatedAt: Date.now() };
 }
 
 // ---- Source-mapped HTML parser -----------------------------------------------------------------
@@ -1739,7 +1755,7 @@ export function findEditedHtmlZone(
 
 /** Deduplicates a DesignTouch into a turn's touch list (preserving "created" over later "updated"). */
 export function mergeDesignTouches(list: ReadonlyArray<DesignTouch>, incoming: DesignTouch): DesignTouch[] {
-	const keyOf = (t: DesignTouch) => `${t.workspace}\0${t.file ?? ""}\0${t.kind === "exported" ? "export" : "file"}`;
+	const keyOf = (t: DesignTouch) => `${t.scope ?? "agent"}\0${t.workspace}\0${t.file ?? ""}\0${t.kind === "exported" ? "export" : "file"}`;
 	const targetKey = keyOf(incoming);
 	const idx = list.findIndex((t) => keyOf(t) === targetKey);
 	if (idx < 0) {
@@ -1755,8 +1771,10 @@ export function mergeDesignTouches(list: ReadonlyArray<DesignTouch>, incoming: D
 		: incoming.kind === "created"
 			? { selector: undefined, lines: undefined, nodeId: undefined }
 			: { selector: prev.selector, lines: prev.lines, nodeId: prev.nodeId };
+	const scope = incoming.scope ?? prev.scope;
 	const merged: DesignTouch = {
 		workspace: incoming.workspace,
+		...(scope ? { scope } : {}),
 		workspaceName: incoming.workspaceName ?? prev.workspaceName,
 		file: incoming.file ?? prev.file,
 		label: incoming.label ?? prev.label,
@@ -1786,6 +1804,7 @@ export function readDesignChips(raw: unknown): SentDesignChip[] | string {
 		const workspace = r.workspace !== undefined ? cleanWorkspaceSlug(r.workspace) : undefined;
 		if (r.workspace !== undefined && !workspace) return "each design chip workspace must be a valid slug";
 		if (kind === "frame" && !workspace) return "frame design chips require a workspace";
+		const scope = isDesignScope(r.scope) ? r.scope : undefined;
 		const workspaceName = cleanLine(r.workspaceName, 120) || undefined;
 		const rawFile = typeof r.file === "string" ? r.file.trim() : "";
 		const file = rawFile ? cleanTarget(rawFile, source) : (kind === "frame" ? "" : undefined);
@@ -1799,12 +1818,13 @@ export function readDesignChips(raw: unknown): SentDesignChip[] | string {
 		const nodeId = typeof r.nodeId === "string" && /^(?:n|dyn)\d{1,6}$/.test(r.nodeId) ? r.nodeId : undefined;
 		const pinId = cleanLine(r.pinId, 64) || undefined;
 		const note = cleanBlock(r.note, 2000) || undefined;
-		const key = `${kind}\0${workspace ?? ""}\0${file}\0${pinId ?? ""}\0${selector ?? ""}`;
+		const key = `${kind}\0${scope ?? ""}\0${workspace ?? ""}\0${file}\0${pinId ?? ""}\0${selector ?? ""}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
 		out.push({
 			kind,
 			...(workspace ? { workspace } : {}),
+			...(scope ? { scope } : {}),
 			...(workspaceName ? { workspaceName } : {}),
 			file,
 			...(label ? { label } : {}),
@@ -1843,13 +1863,14 @@ export function formatDesignRefsNote(chips: ReadonlyArray<SentDesignChip>): stri
 	if (frames.length) {
 		const lineOf = (c: SentDesignChip) => {
 			const name = c.label || c.file || c.workspaceName || c.workspace!;
-			const loc = c.file ? `workspace "${c.workspace}", file "${c.file}"` : `workspace "${c.workspace}"`;
+			const scopeNote = c.scope === "session" ? "session " : c.scope === "agent" ? "agent " : "";
+			const loc = c.file ? `${scopeNote}workspace "${c.workspace}", file "${c.file}"` : `${scopeNote}workspace "${c.workspace}"`;
 			return `"${name}" (${loc})`;
 		};
 		if (frames.length === 1) {
 			const c = frames[0];
-			const target = c.file ? `designs/${c.workspace}/${c.file}` : `designs/${c.workspace}/`;
-			blocks.push(`[your owner references a Design artboard: ${lineOf(c)}. Inspect it in ${target} or with the design tool.]`);
+			const scopeHint = c.scope ? ` (scope: "${c.scope}")` : "";
+			blocks.push(`[your owner references a Design artboard: ${lineOf(c)}${scopeHint}. Inspect it with the design tool.]`);
 		} else {
 			const lines = frames.map((c) => `- ${lineOf(c)}`).join("\n");
 			blocks.push(`[your owner references ${frames.length} Design artboards:\n${lines}\nInspect them in your designs folder or with the design tool.]`);
@@ -1859,7 +1880,7 @@ export function formatDesignRefsNote(chips: ReadonlyArray<SentDesignChip>): stri
 }
 
 const DESIGN_PINS_NOTE_RE = /(?:\n\n)?\[Design annotations\]\n[\s\S]*$/;
-const DESIGN_REFS_NOTE_RE = /(?:\n\n)?\[your owner references (?:a Design artboard|\d+ Design artboards):[\s\S]*?or with the design tool\.\]$/;
+const DESIGN_REFS_NOTE_RE = /(?:\n\n)?\[your owner references (?:a Design artboard|\d+ Design artboards):[\s\S]*?(?:with the design tool\.)\]$/;
 
 /** Removes the Design references / annotations suffix appended to an owner's prompt. */
 export function stripDesignRefsNote(text: string): string {
@@ -1874,7 +1895,8 @@ export function formatDesignNote(state: DesignState | undefined, workspaceDir?: 
 	if (!state.open && !state.selection && !state.pins.length) return undefined;
 	const lines: string[] = [];
 	if (state.open) {
-		const ws = state.workspace ? ` on workspace "${state.workspace}"${workspaceDir ? ` (${workspaceDir})` : ""}` : "";
+		const scopeLabel = state.scope === "session" ? "session " : state.scope === "agent" ? "agent-scoped " : "";
+		const ws = state.workspace ? ` on ${scopeLabel}workspace "${state.workspace}"${workspaceDir ? ` (${workspaceDir})` : ""}` : "";
 		const active = state.activeFile ? `, focused frame: ${state.activeFile}` : "";
 		const others = state.files.filter((f) => f !== state.activeFile);
 		const more = others.length ? ` (other frames on canvas: ${others.slice(0, 6).join(", ")}${others.length > 6 ? ` +${others.length - 6}` : ""})` : "";
@@ -1896,7 +1918,10 @@ export function formatDesignNote(state: DesignState | undefined, workspaceDir?: 
 export function formatDesignStatus(state: DesignState, workspaceDir?: string): string {
 	const out: string[] = [];
 	out.push(`Design pane: ${state.open ? "open" : "closed"}`);
-	if (state.workspace) out.push(`Workspace: ${state.workspace}${workspaceDir ? ` (${workspaceDir})` : ""}`);
+	if (state.workspace) {
+		const scopeLabel = state.scope === "session" ? "session" : "agent";
+		out.push(`Workspace: ${state.workspace} (scope: ${scopeLabel})${workspaceDir ? ` — ${workspaceDir}` : ""}`);
+	}
 	if (state.activeFile) out.push(`Focused frame: ${state.activeFile}`);
 	if (state.preset) out.push(`Viewport preset: ${state.preset}`);
 	if (state.files.length) out.push(`Frames on canvas: ${state.files.join(", ")}`);

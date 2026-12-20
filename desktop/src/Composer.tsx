@@ -700,7 +700,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			setItems(buildDesignItems(known));
 			const id = findId.current;
 			findTimer.current = setTimeout(async () => {
-				const res = await api.designWorkspaces(tab.agent).catch(() => ({ workspaces: [] }));
+				const res = await api.designWorkspaces(tab.agent, tab.session).catch(() => ({ workspaces: [] }));
 				if (!wanted(id)) return;
 				setKind("slash");
 				setItems(buildDesignItems(res.workspaces));
@@ -734,7 +734,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			findTimer.current = setTimeout(async () => {
 				const [found, wsRes] = await Promise.all([
 					api.find(tab.agent, tab.session, query).catch(() => ({ files: [] as string[] })),
-					api.designWorkspaces(tab.agent).catch(() => ({ workspaces: [] as DesignWorkspaceInfo[] })),
+					api.designWorkspaces(tab.agent, tab.session).catch(() => ({ workspaces: [] as DesignWorkspaceInfo[] })),
 				]);
 				if (!wanted(id)) return;
 				for (const f of found.files) tab.files.add(f);
@@ -746,13 +746,14 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 						const hay = `${label} ${frame.file} ${ws.slug} ${ws.name}`.toLowerCase();
 						if (q && !hay.includes(q)) continue;
 						designs.push({
-							value: `design:${ws.slug}:${frame.file}`,
+							value: `design:${ws.scope ?? "agent"}:${ws.slug}:${frame.file}`,
 							label,
 							about: `${ws.slug} · ${frame.file}`,
 							group: "design",
 							designRef: {
 								kind: "frame",
 								workspace: ws.slug,
+								scope: ws.scope,
 								workspaceName: ws.name,
 								file: frame.file,
 								label,
@@ -1253,11 +1254,12 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 							{tab.design.open && tab.design.selection ? (
 								<DesignChip
 									agent={tab.agent}
+									session={tab.session}
 									data-chip="design-selection-chip"
-									{...sentDesignChipProps(selectionToDesignChip(tab.design.selection, tab.design.workspace))}
+									{...sentDesignChipProps(selectionToDesignChip(tab.design.selection, tab.design.workspace, tab.design.scope))}
 									onOpen={() => {
 										const sel = tab.design.selection!;
-										store.focusDesignTarget(tab, { workspace: tab.design.workspace, file: sel.file, nodeId: sel.nodeId, selector: sel.selector, lines: sel.lines, source: sel.source });
+										store.focusDesignTarget(tab, { workspace: tab.design.workspace, scope: tab.design.scope, file: sel.file, nodeId: sel.nodeId, selector: sel.selector, lines: sel.lines, source: sel.source });
 									}}
 									onRemove={() => void store.updateDesign(tab, { selection: null })}
 								/>
@@ -1266,20 +1268,22 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								<DesignChip
 									key={`pin:${pin.id}`}
 									agent={tab.agent}
+									session={tab.session}
 									data-chip="design-pin-chip"
-									{...sentDesignChipProps(pinToDesignChip(pin, tab.design.workspace), { index: idx })}
-									onOpen={() => store.focusDesignTarget(tab, { workspace: tab.design.workspace, file: pin.file, nodeId: pin.nodeId, selector: pin.selector, lines: pin.lines, source: pin.source })}
+									{...sentDesignChipProps(pinToDesignChip(pin, tab.design.workspace, tab.design.scope), { index: idx })}
+									onOpen={() => store.focusDesignTarget(tab, { workspace: tab.design.workspace, scope: tab.design.scope, file: pin.file, nodeId: pin.nodeId, selector: pin.selector, lines: pin.lines, source: pin.source })}
 									onRemove={() => void store.removeDesignPin(tab, pin.id)}
 								/>
 							))}
 							{tab.designRefs.map((ref) => (
 								<DesignChip
-									key={`design-ref:${ref.workspace ?? ""}:${ref.file}`}
+									key={`design-ref:${ref.scope ?? "agent"}:${ref.workspace ?? ""}:${ref.file}`}
 									agent={tab.agent}
+									session={tab.session}
 									data-chip="design-ref-chip"
 									{...sentDesignChipProps(ref)}
-									onOpen={() => store.focusDesignTarget(tab, { workspace: ref.workspace, file: ref.file || undefined })}
-									onRemove={() => tab.removeDesignRef(ref.workspace, ref.file)}
+									onOpen={() => store.focusDesignTarget(tab, { workspace: ref.workspace, scope: ref.scope, file: ref.file || undefined })}
+									onRemove={() => tab.removeDesignRef(ref.workspace, ref.file, ref.scope)}
 								/>
 							))}
 							{tab.quotes.map((q, i) => (

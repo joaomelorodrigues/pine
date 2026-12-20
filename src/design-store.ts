@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { removeAll, sizeOf } from "./cleanup.ts";
+import { SHARED_FILES, WORKSPACE_FILES } from "./config.ts";
 import {
 	blankDesignHtml,
 	cleanDesignFile,
@@ -14,6 +15,7 @@ import {
 	DESIGN_PRESETS,
 	type DesignFrameLayout,
 	type DesignPreset,
+	type DesignScope,
 	type DesignWorkspaceInfo,
 	type DesignWorkspaceManifest,
 	designFrameKind,
@@ -26,7 +28,7 @@ import {
 	slugifyWorkspaceName,
 } from "./design.ts";
 import { type DesignExportFormat, type DesignExportResult, exportFileName, renderDesignExport } from "./design-export.ts";
-import { helperArgv, isInside, realish } from "./security.ts";
+import { helperArgv, INSTRUCTION_FILES, isInside, realish } from "./security.ts";
 import { expandHome } from "./util.ts";
 import { bundleDesignFile, type DesignBundle, exportStandaloneHtml, inFolder, MAX_EDIT, putInto } from "./workspace-view.ts";
 
@@ -35,6 +37,8 @@ const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_IMPORT_FOLDER_FILES = 500;
 const MAX_IMPORT_FOLDER_BYTES = 100 * 1024 * 1024;
 const SKIP_FOLDER_ENTRIES = new Set([".git", "node_modules", ".DS_Store", "Thumbs.db", ".pine"]);
+/** Names that are read as instructions if copied between agents (Rule 15). */
+const INSTRUCTION_NAMES = new Set([...INSTRUCTION_FILES, ...WORKSPACE_FILES, ...SHARED_FILES, "SKILL.md"].map((n) => n.toLowerCase()));
 
 const ASSET_MIME: Record<string, string> = {
 	".png": "image/png",
@@ -362,8 +366,8 @@ export function readDesignWorkspace(designsRoot: string, slug: string): DesignWo
 	};
 }
 
-/** Lists all design workspaces under `agents/<id>/designs/`, newest first. */
-export function listDesignWorkspaces(designsRoot: string): DesignWorkspaceInfo[] {
+/** Lists all design workspaces under a designs root folder, newest first. */
+export function listDesignWorkspaces(designsRoot: string, scope?: DesignScope): DesignWorkspaceInfo[] {
 	if (!fs.existsSync(designsRoot)) return [];
 	let entries: fs.Dirent[];
 	try {
@@ -376,7 +380,7 @@ export function listDesignWorkspaces(designsRoot: string): DesignWorkspaceInfo[]
 		if (e.name.startsWith(".")) continue;
 		if (!e.isDirectory()) continue;
 		const info = readDesignWorkspace(designsRoot, e.name);
-		if (info) out.push(info);
+		if (info) out.push(scope ? { ...info, scope } : info);
 	}
 	return out.sort((a, b) => b.updatedAt - a.updatedAt || a.slug.localeCompare(b.slug));
 }
@@ -1072,4 +1076,120 @@ export async function pruneOldDesigns(designsRoot: string, days: number, keepSlu
 	if (!stale.length) return 0;
 	await removeAll(base, stale);
 	return stale.length;
+}
+
+/**
+ * Safely copies a design workspace from `sourceRoot/<sourceSlug>` into `destRoot` as a new
+ * workspace (preserving manifest/frame layout while enforcing regular-file, symlink, count, and
+ * byte limits). When `stripInstructionFiles` is true (cross-agent handoff, Rule 15), instruction
+ * filenames (`AGENTS.md`, `SKILL.md`, etc.) are omitted.
+ */
+export async function copyDesignWorkspace(
+	sourceRoot: string,
+	sourceSlug: string,
+	destRoot: string,
+	opts: { name?: string; slug?: string; stripInstructionFiles?: boolean; destScope?: DesignScope } = {},
+): Promise<DesignWorkspaceInfo> {
+	const srcInfo = readDesignWorkspace(sourceRoot, sourceSlug);
+	const srcDir = srcInfo ? resolveWorkspaceDir(sourceRoot, srcInfo.slug) : undefined;
+	if (!srcInfo || !srcDir) throw new Error(`design workspace "${sourceSlug}" not found`);
+
+	const files: Array<{ rel: string; full: string; size: number }> = [];
+	let totalBytes = 0;
+	const seenDirs = new Set<string>([srcDir]);
+
+	const walk = (dir: string, relDir: string) => {
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const e of entries) {
+			if (SKIP_FOLDER_ENTRIES.has(e.name) || (e.name.startsWith(".") && e.name !== ".well-known")) continue;
+			const full = path.join(dir, e.name);
+			let lst: fs.Stats;
+			try {
+				lst = fs.lstatSync(full);
+			} catch {
+				continue;
+			}
+			// Never follow symlinks when copying a workspace across sessions or agents.
+			if (lst.isSymbolicLink()) continue;
+			const real = realish(full);
+			if (!isInside(srcDir, real)) continue;
+			const rel = relDir ? `${relDir}/${e.name}` : e.name;
+			if (lst.isDirectory()) {
+				if (seenDirs.has(real)) continue;
+				seenDirs.add(real);
+				walk(full, rel);
+			} else if (lst.isFile()) {
+				if (rel === MANIFEST_FILE) continue;
+				if (opts.stripInstructionFiles && INSTRUCTION_NAMES.has(e.name.toLowerCase())) continue;
+				if (files.length >= MAX_IMPORT_FOLDER_FILES) {
+					throw new Error(`Cannot copy "${srcInfo.name}": workspace has more than ${MAX_IMPORT_FOLDER_FILES} files.`);
+				}
+				if (lst.size > MAX_IMPORT_FILE_BYTES) {
+					throw new Error(`Cannot copy "${srcInfo.name}": "${rel}" exceeds the 25 MB file limit.`);
+				}
+				totalBytes += lst.size;
+				if (totalBytes > MAX_IMPORT_FOLDER_BYTES) {
+					throw new Error(`Cannot copy "${srcInfo.name}": workspace exceeds the 100 MB copy limit.`);
+				}
+				files.push({ rel, full: real, size: lst.size });
+			}
+		}
+	};
+	walk(srcDir, "");
+
+	fs.mkdirSync(destRoot, { recursive: true });
+	const displayName = (opts.name ?? "").trim().slice(0, 120) || srcInfo.name;
+	const slug = uniqueSlug(destRoot, opts.slug ?? (opts.name ? displayName : srcInfo.slug));
+	const destDir = path.join(realish(destRoot), slug);
+	fs.mkdirSync(destDir);
+
+	try {
+		const copiedRel = new Set<string>();
+		for (const f of files) {
+			const bytes = readBoundedFile(f.full, f.size);
+			await safeWriteFile(destDir, f.rel, bytes);
+			copiedRel.add(f.rel);
+		}
+		const now = Date.now();
+		const keptFrames = srcInfo.frames.filter((frame) => copiedRel.has(frame.file));
+		const written = await writeManifest(destRoot, slug, {
+			name: displayName,
+			createdAt: now,
+			updatedAt: now,
+			...(srcInfo.indexed ? { indexed: true } : {}),
+			frames: keptFrames,
+		});
+		return opts.destScope ? { ...written, scope: opts.destScope } : written;
+	} catch (e) {
+		await removeAll(destRoot, [destDir]).catch(() => undefined);
+		throw e;
+	}
+}
+
+/**
+ * Moves a design workspace from `sourceRoot/<sourceSlug>` to `destRoot` via safe copy + delete.
+ */
+export async function moveDesignWorkspace(
+	sourceRoot: string,
+	sourceSlug: string,
+	destRoot: string,
+	opts: { name?: string; destScope?: DesignScope } = {},
+): Promise<DesignWorkspaceInfo> {
+	if (realish(sourceRoot) === realish(destRoot)) {
+		const existing = readDesignWorkspace(sourceRoot, sourceSlug);
+		if (!existing) throw new Error(`design workspace "${sourceSlug}" not found`);
+		return opts.destScope ? { ...existing, scope: opts.destScope } : existing;
+	}
+	const copied = await copyDesignWorkspace(sourceRoot, sourceSlug, destRoot, {
+		name: opts.name,
+		slug: sourceSlug,
+		destScope: opts.destScope,
+	});
+	await deleteDesignWorkspace(sourceRoot, sourceSlug);
+	return copied;
 }

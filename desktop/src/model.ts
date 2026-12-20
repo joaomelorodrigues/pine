@@ -18,7 +18,7 @@ import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody,
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
-import { type DesignPin, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
+import { type DesignPin, type DesignScope, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
 import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
@@ -113,10 +113,11 @@ export function useModel<T extends Model>(model: T): T {
 	return model;
 }
 
-export function selectionToDesignChip(sel: DesignSelection, workspace?: string): SentDesignChip {
+export function selectionToDesignChip(sel: DesignSelection, workspace?: string, scope?: DesignScope): SentDesignChip {
 	return {
 		kind: "selection",
 		...(workspace ? { workspace } : {}),
+		...(scope ? { scope } : {}),
 		file: sel.file,
 		selector: sel.selector,
 		tag: sel.tag,
@@ -126,10 +127,11 @@ export function selectionToDesignChip(sel: DesignSelection, workspace?: string):
 	};
 }
 
-export function pinToDesignChip(pin: DesignPin, workspace?: string): SentDesignChip {
+export function pinToDesignChip(pin: DesignPin, workspace?: string, scope?: DesignScope): SentDesignChip {
 	return {
 		kind: "pin",
 		...(workspace ? { workspace } : {}),
+		...(scope ? { scope } : {}),
 		file: pin.file,
 		selector: pin.selector,
 		tag: pin.tag,
@@ -147,7 +149,7 @@ const frameRefsOf = (chips?: ReadonlyArray<SentDesignChip>): SentDesignChip[] =>
 /** Structural comparison of DesignState ignoring `updatedAt`, to suppress redundant owner echo re-renders. */
 function sameDesignContent(a: DesignState, b: DesignState): boolean {
 	if (a === b) return true;
-	if (a.open !== b.open || a.workspace !== b.workspace || a.activeFile !== b.activeFile || a.preset !== b.preset) return false;
+	if (a.open !== b.open || a.workspace !== b.workspace || a.scope !== b.scope || a.activeFile !== b.activeFile || a.preset !== b.preset) return false;
 	if (a.files.length !== b.files.length || a.pins.length !== b.pins.length) return false;
 	for (let i = 0; i < a.files.length; i++) if (a.files[i] !== b.files[i]) return false;
 	for (let i = 0; i < a.pins.length; i++) {
@@ -635,7 +637,7 @@ export class Tab extends Model {
 	/** The conversation's live Design pane state (open artboards, selected element, pinned annotations). */
 	design: DesignState = { ...EMPTY_DESIGN, files: [], pins: [] };
 	/** Incremented when the Design pane should jump to & pulse a specific workspace, frame, or element. */
-	designFocus?: { workspace?: string; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; seq: number };
+	designFocus?: { workspace?: string; scope?: DesignScope; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; seq: number };
 	/** Live `DesignTouch[]` recorded per running task before its final answer settles. */
 	designTouchesByTask = new Map<number, DesignTouch[]>();
 	/** Incremented only when the agent itself updates design state (never on owner selection/pin clicks). */
@@ -706,16 +708,17 @@ export class Tab extends Model {
 	/** Add a referenced Design artboard chip to this tab's composer, rejecting duplicates and over-limit additions. */
 	addDesignRef(ref: SentDesignChip): boolean {
 		if (this.kind !== "chat") return false;
-		if (this.designRefs.some((r) => r.workspace === ref.workspace && r.file === ref.file)) return false;
+		const sc = ref.scope ?? "agent";
+		if (this.designRefs.some((r) => r.workspace === ref.workspace && (r.scope ?? "agent") === sc && r.file === ref.file)) return false;
 		if (this.designRefs.length >= MAX_DESIGN_CHIPS) return false;
 		this.designRefs.push({ ...ref, kind: "frame" });
 		this.touchDraft();
 		return true;
 	}
 
-	removeDesignRef(workspace: string | undefined, file: string): void {
+	removeDesignRef(workspace: string | undefined, file: string, scope?: DesignScope): void {
 		const before = this.designRefs.length;
-		this.designRefs = this.designRefs.filter((r) => !(r.workspace === workspace && r.file === file));
+		this.designRefs = this.designRefs.filter((r) => !(r.workspace === workspace && r.file === file && (scope === undefined || (r.scope ?? "agent") === scope)));
 		if (this.designRefs.length !== before) this.touchDraft();
 	}
 
@@ -9033,18 +9036,22 @@ export class Store extends Model {
 	}
 
 	/** Opens the Design view in the code panel for `tab`, optionally focusing a workspace (and frame). */
-	async openDesign(tab: Tab, workspace?: string, file?: string): Promise<void> {
+	async openDesign(tab: Tab, workspace?: string, file?: string, scope?: DesignScope): Promise<void> {
 		if (tab.kind !== "chat") return;
 		this.pendingCodeViews.delete(tab.key);
-		const patch: Omit<Partial<DesignState>, "workspace" | "activeFile" | "preset" | "selection"> & {
+		const patch: Omit<Partial<DesignState>, "workspace" | "scope" | "activeFile" | "preset" | "selection"> & {
 			workspace?: string | null;
+			scope?: DesignScope | null;
 			activeFile?: string | null;
 			preset?: DesignState["preset"] | null;
 			selection?: DesignSelection | null;
 		} = { open: true };
 		if (workspace) {
-			if (workspace !== tab.design.workspace) {
+			const nextScope = scope ?? tab.design.scope ?? "session";
+			const curScope = tab.design.scope ?? "agent";
+			if (workspace !== tab.design.workspace || nextScope !== curScope) {
 				patch.workspace = workspace;
+				patch.scope = nextScope;
 				patch.selection = null;
 				patch.files = file ? [file] : [];
 				patch.activeFile = file ?? null;
@@ -9067,8 +9074,9 @@ export class Store extends Model {
 	/** Updates a conversation's Design pane state locally and syncs it to the daemon so the agent sees it. */
 	async updateDesign(
 		tab: Tab,
-		patch: Omit<Partial<DesignState>, "workspace" | "activeFile" | "preset" | "selection"> & {
+		patch: Omit<Partial<DesignState>, "workspace" | "scope" | "activeFile" | "preset" | "selection"> & {
 			workspace?: string | null;
+			scope?: DesignScope | null;
 			activeFile?: string | null;
 			preset?: DesignState["preset"] | null;
 			selection?: DesignSelection | null;
@@ -9079,8 +9087,8 @@ export class Store extends Model {
 		const next = sanitizeDesignState(patch, prev);
 		tab.design = next;
 		tab.touch();
-		// Only wake store-level listeners when workspace/open visibility changed (not on every canvas click).
-		if (prev.open !== next.open || prev.workspace !== next.workspace) this.touch();
+		// Only wake store-level listeners when workspace/scope/open visibility changed (not on every canvas click).
+		if (prev.open !== next.open || prev.workspace !== next.workspace || prev.scope !== next.scope) this.touch();
 		const saved = await api.setDesign(tab.agent, tab.session, patch).catch(() => undefined);
 		if (saved) {
 			const clean = sanitizeDesignState(saved, EMPTY_DESIGN);
@@ -9109,7 +9117,7 @@ export class Store extends Model {
 
 	focusDesignTarget(
 		tab: Tab,
-		target: { workspace?: string; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; source?: "canvas" | "browser" },
+		target: { workspace?: string; scope?: DesignScope; file?: string; kind?: DesignTouch["kind"]; nodeId?: string; selector?: string; lines?: { start: number; end: number }; source?: "canvas" | "browser" },
 	): void {
 		if (tab.kind !== "chat") return;
 		if (tab !== this.active) this.activate(tab);
@@ -9121,8 +9129,10 @@ export class Store extends Model {
 		const seq = (tab.designFocus?.seq ?? 0) + 1;
 		tab.designFocus = { ...target, seq };
 		const frameFile = target.kind === "shared" || target.kind === "exported" ? undefined : target.file;
-		if (target.workspace && target.workspace !== tab.design.workspace) {
-			void this.openDesign(tab, target.workspace, frameFile);
+		const targetScope = target.scope ?? tab.design.scope ?? "agent";
+		const curScope = tab.design.scope ?? "agent";
+		if (target.workspace && (target.workspace !== tab.design.workspace || targetScope !== curScope)) {
+			void this.openDesign(tab, target.workspace, frameFile, targetScope);
 		} else if (frameFile && tab.design.activeFile !== frameFile) {
 			void this.updateDesign(tab, { open: true, activeFile: frameFile });
 			this.setCodeView("design");
@@ -9412,8 +9422,8 @@ export class Store extends Model {
 		const wasDraft = Boolean(tab.draftSetup);
 		const designRefs = alone ? [] : tab.designRefs.splice(0);
 		const designChipsList: SentDesignChip[] = [];
-		if (activeSelection) designChipsList.push(selectionToDesignChip(activeSelection, tab.design.workspace));
-		for (const p of pins) designChipsList.push(pinToDesignChip(p, tab.design.workspace));
+		if (activeSelection) designChipsList.push(selectionToDesignChip(activeSelection, tab.design.workspace, tab.design.scope));
+		for (const p of pins) designChipsList.push(pinToDesignChip(p, tab.design.workspace, tab.design.scope));
 		for (const ref of designRefs) designChipsList.push({ ...ref, kind: "frame" });
 		const sentDesignChips = designChipsList.length ? designChipsList : undefined;
 		if (typed) tab.inputs.push(typed);

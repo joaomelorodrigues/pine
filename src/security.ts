@@ -141,7 +141,7 @@ export function rootsFor(cfg: PineConfig, agent: AgentConfig): Roots {
 		secrets: [path.join(home, ".env"), path.join(home, "auth.json"), path.join(home, "models.json"), path.join(home, "pine.json"), realish(cfg.dataDir)],
 		others: Object.values(cfg.agents)
 			.filter((a) => a.id !== agent.id)
-			.flatMap((a) => [realish(a.workspace), realish(agentDesignsDir(a))])
+			.flatMap((a) => [realish(a.workspace), realish(agentDesignsDir(a)), realish(conversationsDir(a))])
 			.filter((w) => ![...ownedRead, ...ownedWrite].some((own) => isInside(own, w) || isInside(w, own))),
 		sources: [],
 	};

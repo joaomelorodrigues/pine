@@ -449,8 +449,9 @@ function OwnerTurnDetails({
 						const index = chip.kind === "pin" ? pinIdx++ : undefined;
 						return (
 							<DesignChip
-								key={`${chip.kind}:${chip.workspace ?? ""}:${chip.file}:${chip.pinId ?? i}`}
+								key={`${chip.kind}:${chip.scope ?? ""}:${chip.workspace ?? ""}:${chip.file}:${chip.pinId ?? i}`}
 								agent={where?.agent ?? ""}
+								session={where?.session}
 								{...sentDesignChipProps(chip, { index })}
 								onOpen={onOpenDesignChip ? () => onOpenDesignChip(chip) : undefined}
 							/>
@@ -1305,7 +1306,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						onBranch={task !== undefined ? () => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task)) : undefined}
 					/>
 				) : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={userActions} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={userActions} />;
 		}
 		case "answer": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
@@ -1324,16 +1325,18 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 								{touches.map((touch: DesignTouch, i: number) => {
 									const exportSrc =
 										touch.kind === "exported" && touch.frameKind === "image" && touch.workspace && touch.file
-											? media.designAsset(item.agent, touch.workspace, touch.file, touch.at)
+											? media.designAsset(item.agent, touch.workspace, touch.file, touch.at, { session: where.session, scope: touch.scope })
 											: undefined;
 									return (
 										<DesignChip
-											key={`${touch.workspace}:${touch.file ?? ""}:${touch.kind}:${i}`}
+											key={`${touch.scope ?? ""}:${touch.workspace}:${touch.file ?? ""}:${touch.kind}:${i}`}
 											agent={item.agent}
+											session={where.session}
 											{...designTouchChipProps(touch, { processing: item.live })}
 											onOpen={chat && touch.kind !== "exported"
 												? () => store.focusDesignTarget(tab, {
 													workspace: touch.workspace,
+													scope: touch.scope,
 													file: touch.file,
 													kind: touch.kind,
 													nodeId: touch.nodeId,
@@ -2370,7 +2373,7 @@ function StickyUserOverlay({
 	};
 	const where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined };
 	const onQuote = tab.kind === "chat" || tab.kind === "peer-chat" ? (q: SentQuote) => q.source && store.showQuote(tab.key, q.source) : undefined;
-	const onOpenDesignChip = tab.kind === "chat" ? (chip: SentDesignChip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined;
+	const onOpenDesignChip = tab.kind === "chat" ? (chip: SentDesignChip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined;
 	const hasRichDetails = Boolean(status || item.images?.length || item.files?.length || item.references?.length || item.designChips?.length || item.quotes?.length);
 	return (
 		<LightboxGroupProvider groupId={`sticky:${anchorId}`}>

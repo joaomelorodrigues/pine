@@ -1320,7 +1320,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 								open={clearingDesigns}
 								onOpenChange={setClearingDesigns}
 								title={`Clear designs for ${d.id}?`}
-								description={`Deletes all ${plural(d.holdings.designs?.length ?? 0, "design workspace")} in ${tilde(d.designsDir ?? "")}. You can't undo this.`}
+								description={`Deletes all ${plural(d.holdings.designs?.length ?? 0, "design workspace")} (session and agent-scoped) for ${d.id}. You can't undo this.`}
 								confirmLabel="Clear"
 								onConfirm={async () => {
 									const done = await store.attempt(() => api.clearStorage(d.id, "designs"));

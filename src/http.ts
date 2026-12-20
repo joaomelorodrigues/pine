@@ -19,7 +19,7 @@ import { parsePermissionRule } from "./permissions.ts";
 import type { Bus, QuestionState, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer, updateServer } from "./mcp-config.ts";
 import { branchBase, changes, diffOf, DownloadError, git, isSha, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
-import { formatDesignRefsNote, isDesignPreset, readDesignChips, type DesignPreset } from "./design.ts";
+import { formatDesignRefsNote, isDesignPreset, isDesignScope, readDesignChips, type DesignPreset, type DesignScope } from "./design.ts";
 import { isDesignExportFormat } from "./design-export.ts";
 import {
 	bundleWorkspaceFrame,
@@ -33,6 +33,7 @@ import {
 	importDesignFile,
 	importDesignFolder,
 	listDesignWorkspaces,
+	moveDesignWorkspace,
 	readDesignWorkspace,
 	readWorkspaceAsset,
 	renameDesignFrame,
@@ -552,13 +553,29 @@ export class HttpServer {
 							return send(200, found);
 						}
 						if (sub === "design") {
-							const designsRoot = this.manager.designsDir(needAgent());
-							if (!designsRoot) throw new HttpError(404, "no such agent");
-							if (parts[3] === "workspaces") return send(200, { root: designsRoot, workspaces: listDesignWorkspaces(designsRoot) });
+							const agentId = needAgent();
+							const rawSess = q.get("session")?.trim() || undefined;
+							const rawScope = q.get("scope")?.trim();
+							const scope: DesignScope = isDesignScope(rawScope) ? rawScope : "agent";
+							const agentRoot = this.manager.designsDir(agentId, undefined, "agent");
+							if (!agentRoot) throw new HttpError(404, "no such agent");
+							const sessionRoot = rawSess ? this.manager.designsDir(agentId, rawSess, "session") : undefined;
+							const designsRoot = scope === "session" ? sessionRoot : agentRoot;
+							if (parts[3] === "workspaces") {
+								const sessList = sessionRoot ? listDesignWorkspaces(sessionRoot, "session") : [];
+								const agentList = listDesignWorkspaces(agentRoot, "agent");
+								return send(200, {
+									root: agentRoot,
+									...(sessionRoot ? { sessionRoot } : {}),
+									agentRoot,
+									workspaces: [...sessList, ...agentList],
+								});
+							}
+							if (!designsRoot) throw new HttpError(400, "session required for session-scoped designs");
 							if (parts[3] === "workspace") {
 								const ws = readDesignWorkspace(designsRoot, q.get("name") ?? "");
 								if (!ws) throw new HttpError(404, "no such design workspace");
-								return send(200, { workspace: ws });
+								return send(200, { workspace: { ...ws, scope } });
 							}
 							if (parts[3] === "bundle") {
 								const bundled = bundleWorkspaceFrame(designsRoot, q.get("workspace") ?? "", q.get("file") ?? "");
@@ -1121,10 +1138,16 @@ export class HttpServer {
 				const session = String(body.session ?? "main");
 				return send(200, this.manager.setDesign(parts[1], session, body, "owner"));
 			}
-			// Design workspace and frame CRUD + file/folder import under `agents/<id>/designs/`.
+			// Design workspace and frame CRUD + file/folder import and scope moves.
 			if (parts[0] === "agents" && parts[2] === "design" && parts.length >= 4) {
-				const designsRoot = this.manager.designsDir(parts[1]);
+				const agentId = parts[1];
+				if (!this.manager.designsDir(agentId)) throw new HttpError(404, "no such agent");
+				const session = typeof body.session === "string" && body.session.trim() ? body.session.trim() : undefined;
+				const scope: DesignScope = isDesignScope(body.scope) ? body.scope : "agent";
+				const designsRoot = this.manager.designsDir(agentId, session, scope);
 				if (!designsRoot) throw new HttpError(404, "no such agent");
+				if (scope === "session" && !session) throw new HttpError(400, "session required for session-scoped designs");
+				const withScope = <T extends { slug: string }>(ws: T) => ({ ...ws, scope });
 				try {
 					if (parts[3] === "workspace" && parts.length === 4) {
 						const preset = isDesignPreset(body.preset) ? (body.preset as DesignPreset) : undefined;
@@ -1134,32 +1157,42 @@ export class HttpServer {
 							preset,
 							blank: body.blank !== false,
 						});
-						return send(200, { workspace: ws });
+						return send(200, { workspace: withScope(ws) });
 					}
 					if (parts[3] === "workspace" && parts[4] === "rename" && parts.length === 5) {
 						if (typeof body.workspace !== "string" || typeof body.name !== "string") throw new HttpError(400, "workspace and name required");
-						return send(200, { workspace: await renameDesignWorkspace(designsRoot, body.workspace, body.name) });
+						return send(200, { workspace: withScope(await renameDesignWorkspace(designsRoot, body.workspace, body.name)) });
 					}
 					if (parts[3] === "workspace" && parts[4] === "delete" && parts.length === 5) {
 						if (typeof body.workspace !== "string") throw new HttpError(400, "workspace required");
 						await deleteDesignWorkspace(designsRoot, body.workspace);
 						return send(200, { ok: true });
 					}
+					if (parts[3] === "workspace" && parts[4] === "move-scope" && parts.length === 5) {
+						if (typeof body.workspace !== "string" || !isDesignScope(body.toScope)) throw new HttpError(400, "workspace and toScope required");
+						if (!session) throw new HttpError(400, "session required to move workspace scope");
+						const destRoot = this.manager.designsDir(agentId, session, body.toScope);
+						if (!destRoot) throw new HttpError(404, "no such agent");
+						const moved = await moveDesignWorkspace(designsRoot, body.workspace, destRoot, { destScope: body.toScope });
+						const cur = this.manager.designOf(agentId, session);
+						if (cur.workspace === body.workspace && (cur.scope ?? "agent") === scope) {
+							this.manager.setDesign(agentId, session, { workspace: moved.slug, scope: body.toScope }, "owner");
+						}
+						return send(200, { workspace: moved });
+					}
 					if (parts[3] === "workspace" && parts[4] === "layout" && parts.length === 5) {
 						if (typeof body.workspace !== "string" || !Array.isArray(body.frames)) throw new HttpError(400, "workspace and frames required");
-						return send(200, { workspace: await updateWorkspaceLayout(designsRoot, body.workspace, body.frames) });
+						return send(200, { workspace: withScope(await updateWorkspaceLayout(designsRoot, body.workspace, body.frames)) });
 					}
 					if (parts[3] === "frame" && parts[4] === "create" && parts.length === 5) {
 						if (typeof body.workspace !== "string") throw new HttpError(400, "workspace required");
 						const preset = isDesignPreset(body.preset) ? (body.preset as DesignPreset) : undefined;
-						return send(
-							200,
-							await createDesignFrame(designsRoot, body.workspace, {
-								title: typeof body.title === "string" ? body.title : undefined,
-								preset,
-								file: typeof body.file === "string" ? body.file : undefined,
-							}),
-						);
+						const created = await createDesignFrame(designsRoot, body.workspace, {
+							title: typeof body.title === "string" ? body.title : undefined,
+							preset,
+							file: typeof body.file === "string" ? body.file : undefined,
+						});
+						return send(200, { ...created, workspace: withScope(created.workspace) });
 					}
 					if (parts[3] === "frame" && parts[4] === "write" && parts.length === 5) {
 						if (typeof body.workspace !== "string" || typeof body.file !== "string" || typeof body.text !== "string") {
@@ -1169,36 +1202,36 @@ export class HttpServer {
 					}
 					if (parts[3] === "frame" && parts[4] === "duplicate" && parts.length === 5) {
 						if (typeof body.workspace !== "string" || typeof body.file !== "string") throw new HttpError(400, "workspace and file required");
-						return send(200, await duplicateDesignFrame(designsRoot, body.workspace, body.file));
+						const dup = await duplicateDesignFrame(designsRoot, body.workspace, body.file);
+						return send(200, { ...dup, workspace: withScope(dup.workspace) });
 					}
 					if (parts[3] === "frame" && parts[4] === "rename" && parts.length === 5) {
 						if (typeof body.workspace !== "string" || typeof body.file !== "string" || typeof body.to !== "string") {
 							throw new HttpError(400, "workspace, file, and to required");
 						}
-						return send(200, await renameDesignFrame(designsRoot, body.workspace, body.file, body.to));
+						const ren = await renameDesignFrame(designsRoot, body.workspace, body.file, body.to);
+						return send(200, { ...ren, workspace: withScope(ren.workspace) });
 					}
 					if (parts[3] === "frame" && parts[4] === "delete" && parts.length === 5) {
 						if (typeof body.workspace !== "string" || typeof body.file !== "string") throw new HttpError(400, "workspace and file required");
-						return send(200, { workspace: await deleteDesignFrame(designsRoot, body.workspace, body.file) });
+						return send(200, { workspace: withScope(await deleteDesignFrame(designsRoot, body.workspace, body.file)) });
 					}
 					if (parts[3] === "import-file" && parts.length === 4) {
 						if (typeof body.name !== "string" || typeof body.data !== "string") throw new HttpError(400, "name and data required");
 						const bytes = body.encoding === "base64" ? Buffer.from(body.data, "base64") : Buffer.from(body.data, "utf8");
-						return send(
-							200,
-							await importDesignFile(designsRoot, {
-								workspace: typeof body.workspace === "string" ? body.workspace : undefined,
-								name: body.name,
-								bytes,
-								width: typeof body.width === "number" ? body.width : undefined,
-								height: typeof body.height === "number" ? body.height : undefined,
-							}),
-						);
+						const imp = await importDesignFile(designsRoot, {
+							workspace: typeof body.workspace === "string" ? body.workspace : undefined,
+							name: body.name,
+							bytes,
+							width: typeof body.width === "number" ? body.width : undefined,
+							height: typeof body.height === "number" ? body.height : undefined,
+						});
+						return send(200, { ...imp, workspace: withScope(imp.workspace) });
 					}
 					if (parts[3] === "import-folder" && parts.length === 4) {
 						if (typeof body.sourceDir !== "string" || !body.sourceDir.trim()) throw new HttpError(400, "sourceDir required");
 						const ws = await importDesignFolder(designsRoot, body.sourceDir.trim(), typeof body.name === "string" ? body.name : undefined);
-						return send(200, { workspace: ws });
+						return send(200, { workspace: withScope(ws) });
 					}
 					if (parts[3] === "export" && parts.length === 4) {
 						if (typeof body.workspace !== "string" || typeof body.file !== "string") throw new HttpError(400, "workspace and file required");

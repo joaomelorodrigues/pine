@@ -3,6 +3,7 @@ import { type MouseEvent, type MouseEventHandler, useEffect, useRef, useState } 
 import {
 	type DesignFrameKind,
 	type DesignRect,
+	type DesignScope,
 	type DesignTouch,
 	instrumentHtml,
 	isDesignHtmlFile,
@@ -38,8 +39,10 @@ export type DesignChipLightboxActions = Omit<LightboxSlideEntry, "src" | "alt" |
 
 export interface DesignChipProps {
 	agent: string;
+	session?: string;
 	variant: DesignChipVariant;
 	workspace?: string;
+	scope?: DesignScope;
 	file?: string;
 	title: string;
 	description: string;
@@ -98,6 +101,7 @@ export function designTouchChipProps(
 	return {
 		variant,
 		workspace: touch.workspace,
+		scope: touch.scope,
 		file: touch.file,
 		title,
 		description: descParts.join(" · "),
@@ -114,7 +118,7 @@ export function designTouchChipProps(
 export function sentDesignChipProps(
 	chip: SentDesignChip,
 	opts?: { index?: number },
-): Omit<DesignChipProps, "agent" | "onOpen" | "onRemove" | "className"> {
+): Omit<DesignChipProps, "agent" | "session" | "onOpen" | "onRemove" | "className"> {
 	const frameName = chip.label?.trim() || basenameOf(chip.file) || chip.workspaceName || chip.workspace || "Design";
 	const sel = shortDesignSelector(chip.selector, chip.tag);
 	const wsLabel = chip.workspace || (chip.source === "browser" ? "Browser" : undefined);
@@ -126,6 +130,7 @@ export function sentDesignChipProps(
 		return {
 			variant: "pin",
 			workspace: chip.workspace,
+			scope: chip.scope,
 			file: chip.file,
 			title,
 			description: desc || wsLabel || "Pinned note",
@@ -144,6 +149,7 @@ export function sentDesignChipProps(
 		return {
 			variant: "selection",
 			workspace: chip.workspace,
+			scope: chip.scope,
 			file: chip.file,
 			title,
 			description: desc || "Selected element",
@@ -158,6 +164,7 @@ export function sentDesignChipProps(
 	return {
 		variant: "artboard",
 		workspace: chip.workspace,
+		scope: chip.scope,
 		file: chip.file,
 		title: frameName,
 		description: desc || "Design",
@@ -192,8 +199,10 @@ const PREVIEW_H = 196;
 
 interface DesignPreviewBodyProps {
 	agent: string;
+	session?: string;
 	variant: DesignChipVariant;
 	workspace?: string;
+	scope?: DesignScope;
 	file?: string;
 	title: string;
 	description: string;
@@ -207,8 +216,10 @@ interface DesignPreviewBodyProps {
 
 function DesignPreviewBody({
 	agent,
+	session,
 	variant,
 	workspace,
+	scope,
 	file,
 	title,
 	description,
@@ -221,7 +232,7 @@ function DesignPreviewBody({
 }: DesignPreviewBodyProps) {
 	const isImage = frameKind === "image" && Boolean(workspace && file);
 	const isHtml = !isImage && Boolean(workspace && file && isDesignHtmlFile(file));
-	const cacheKey = isHtml ? `${agent}\0${workspace}\0${file}\0${version ?? 0}` : "";
+	const cacheKey = isHtml ? `${agent}\0${session ?? ""}\0${scope ?? "agent"}\0${workspace}\0${file}\0${version ?? 0}` : "";
 
 	const [bundle, setBundle] = useState<CachedPreviewBundle | undefined>(() => (cacheKey ? previewBundleCache.get(cacheKey) : undefined));
 	const [loadError, setLoadError] = useState(false);
@@ -243,7 +254,7 @@ function DesignPreviewBody({
 		setRendered(false);
 		setHighlightRect(null);
 		void api
-			.designBundle(agent, workspace, file)
+			.designBundle(agent, workspace, file, { session, scope })
 			.then((res) => {
 				if (cancelled) return;
 				const inst = instrumentHtml(res.html, { baseFile: res.file, assetMap: assetPlaceholderMap(res.assets), stripScripts: true });
@@ -263,7 +274,7 @@ function DesignPreviewBody({
 		return () => {
 			cancelled = true;
 		};
-	}, [agent, workspace, file, isHtml, cacheKey]);
+	}, [agent, session, scope, workspace, file, isHtml, cacheKey]);
 
 	useEffect(() => {
 		if (!isHtml || !bundle) return;
@@ -380,7 +391,7 @@ function DesignPreviewBody({
 			{hasVisual ? <Separator /> : null}
 
 			{isImage && workspace && file ? (() => {
-				const url = media.designAsset(agent, workspace, file, version);
+				const url = media.designAsset(agent, workspace, file, version, { session, scope });
 				const srcSet = mediaSrcSet(url);
 				return (
 					<div data-slot="preview-media" className="flex max-h-52 items-center justify-center overflow-hidden bg-muted/30 p-2">
@@ -479,8 +490,10 @@ function variantIcon(variant: DesignChipVariant) {
  */
 export function DesignChip({
 	agent,
+	session,
 	variant,
 	workspace,
+	scope,
 	file,
 	title,
 	description,
@@ -507,7 +520,7 @@ export function DesignChip({
 	const showImageThumb = frameKind === "image" && Boolean(workspace && file);
 	const isExportImage = variant === "export" && showImageThumb && Boolean(workspace && file);
 	const canDownloadExport = variant === "export" && !isExportImage && Boolean(workspace && file);
-	const exportImageUrl = isExportImage && workspace && file ? media.designAsset(agent, workspace, file, version) : undefined;
+	const exportImageUrl = isExportImage && workspace && file ? media.designAsset(agent, workspace, file, version, { session, scope }) : undefined;
 	const { gallery, id } = useGalleryRegistration(
 		chipRef,
 		exportImageUrl
@@ -539,7 +552,7 @@ export function DesignChip({
 			e.preventDefault();
 			const name = basenameOf(file) || title;
 			void api
-				.designAssetFile(agent, workspace, file)
+				.designAssetFile(agent, workspace, file, { session, scope })
 				.then((res) => {
 					downloadBlob(new Blob([bytesOf(res.base64)], { type: res.mime || "application/octet-stream" }), name);
 					onExportNotice?.(`Downloaded ${name}`, "good");
@@ -578,8 +591,10 @@ export function DesignChip({
 						{previewOpen ? (
 							<DesignPreviewBody
 								agent={agent}
+								session={session}
 								variant={variant}
 								workspace={workspace}
+								scope={scope}
 								file={file}
 								title={title}
 								description={description}
@@ -597,7 +612,7 @@ export function DesignChip({
 				trigger
 			)}
 			{showImageThumb && workspace && file ? (() => {
-				const thumbUrl = media.designAsset(agent, workspace, file, version);
+				const thumbUrl = media.designAsset(agent, workspace, file, version, { session, scope });
 				const thumbSrcSet = mediaSrcSet(thumbUrl);
 				return (
 					<AttachmentMedia variant="image">

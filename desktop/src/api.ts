@@ -4,7 +4,7 @@ import { MEDIA_THUMB_WIDTHS, mediaSrcSet as buildMediaSrcSet, mediaVariant as bu
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
-import type { DesignFrameLayout, DesignPreset, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
+import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 
 export interface ReleaseHighlight {
@@ -1191,56 +1191,68 @@ export const api = {
 	setDesign: (
 		agent: string,
 		session: string,
-		patch: Omit<Partial<DesignState>, "workspace" | "activeFile" | "preset" | "selection"> & {
+		patch: Omit<Partial<DesignState>, "workspace" | "scope" | "activeFile" | "preset" | "selection"> & {
 			workspace?: string | null;
+			scope?: DesignScope | null;
 			activeFile?: string | null;
 			preset?: DesignState["preset"] | null;
 			selection?: DesignState["selection"] | null;
 		},
 	) => post<DesignState>(`${a(agent)}/design`, { session, ...patch }),
-	designWorkspaces: (agent: string) => get<{ root: string; workspaces: DesignWorkspaceInfo[] }>(`${a(agent)}/design/workspaces`),
-	designWorkspace: (agent: string, workspace: string) => get<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace?name=${e(workspace)}`),
-	createDesignWorkspace: (agent: string, body: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean }) =>
+	designWorkspaces: (agent: string, session?: string) =>
+		get<{ root: string; sessionRoot?: string; agentRoot?: string; workspaces: DesignWorkspaceInfo[] }>(
+			`${a(agent)}/design/workspaces${session ? `?session=${e(session)}` : ""}`,
+		),
+	designWorkspace: (agent: string, workspace: string, opts?: { session?: string; scope?: DesignScope }) =>
+		get<{ workspace: DesignWorkspaceInfo }>(
+			`${a(agent)}/design/workspace?name=${e(workspace)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}`,
+		),
+	createDesignWorkspace: (agent: string, body: { name?: string; slug?: string; preset?: DesignPreset; blank?: boolean; session?: string; scope?: DesignScope }) =>
 		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace`, body),
-	renameDesignWorkspace: (agent: string, workspace: string, name: string) =>
-		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/rename`, { workspace, name }),
-	deleteDesignWorkspace: (agent: string, workspace: string) => post<{ ok: boolean }>(`${a(agent)}/design/workspace/delete`, { workspace }),
-	updateDesignLayout: (agent: string, workspace: string, frames: DesignFrameLayout[]) =>
-		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/layout`, { workspace, frames }),
-	createDesignFrame: (agent: string, body: { workspace: string; title?: string; preset?: DesignPreset; file?: string }) =>
+	renameDesignWorkspace: (agent: string, workspace: string, name: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/rename`, { workspace, name, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	deleteDesignWorkspace: (agent: string, workspace: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ ok: boolean }>(`${a(agent)}/design/workspace/delete`, { workspace, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	moveDesignWorkspaceScope: (agent: string, body: { session: string; workspace: string; scope: DesignScope; toScope: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/move-scope`, body),
+	updateDesignLayout: (agent: string, workspace: string, frames: DesignFrameLayout[], opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/workspace/layout`, { workspace, frames, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	createDesignFrame: (agent: string, body: { workspace: string; title?: string; preset?: DesignPreset; file?: string; session?: string; scope?: DesignScope }) =>
 		post<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>(`${a(agent)}/design/frame/create`, body),
-	writeDesignFrame: (agent: string, workspace: string, file: string, text: string) =>
-		post<{ size: number }>(`${a(agent)}/design/frame/write`, { workspace, file, text }),
-	duplicateDesignFrame: (agent: string, workspace: string, file: string) =>
-		post<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>(`${a(agent)}/design/frame/duplicate`, { workspace, file }),
-	renameDesignFrame: (agent: string, workspace: string, file: string, to: string) =>
-		post<{ workspace: DesignWorkspaceInfo; file: string }>(`${a(agent)}/design/frame/rename`, { workspace, file, to }),
-	deleteDesignFrame: (agent: string, workspace: string, file: string) =>
-		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/frame/delete`, { workspace, file }),
+	writeDesignFrame: (agent: string, workspace: string, file: string, text: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ size: number }>(`${a(agent)}/design/frame/write`, { workspace, file, text, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	duplicateDesignFrame: (agent: string, workspace: string, file: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>(`${a(agent)}/design/frame/duplicate`, { workspace, file, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	renameDesignFrame: (agent: string, workspace: string, file: string, to: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo; file: string }>(`${a(agent)}/design/frame/rename`, { workspace, file, to, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	deleteDesignFrame: (agent: string, workspace: string, file: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/frame/delete`, { workspace, file, ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
 	importDesignFile: (
 		agent: string,
-		body: { workspace?: string; name: string; data: string; encoding: "utf8" | "base64"; width?: number; height?: number },
+		body: { workspace?: string; name: string; data: string; encoding: "utf8" | "base64"; width?: number; height?: number; session?: string; scope?: DesignScope },
 	) => post<{ workspace: DesignWorkspaceInfo; frame: DesignFrameLayout }>(`${a(agent)}/design/import-file`, body),
-	importDesignFolder: (agent: string, sourceDir: string, name?: string) =>
-		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/import-folder`, { sourceDir, ...(name ? { name } : {}) }),
-	designBundle: (agent: string, workspace: string, file: string) =>
+	importDesignFolder: (agent: string, sourceDir: string, name?: string, opts?: { session?: string; scope?: DesignScope }) =>
+		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/import-folder`, { sourceDir, ...(name ? { name } : {}), ...(opts?.scope ? { scope: opts.scope } : {}), ...(opts?.session ? { session: opts.session } : {}) }),
+	designBundle: (agent: string, workspace: string, file: string, opts?: { session?: string; scope?: DesignScope }) =>
 		get<{ file: string; html: string; assets: Record<string, { mime: string; data: string }>; truncated?: boolean; etag?: string }>(
-			`${a(agent)}/design/bundle?workspace=${e(workspace)}&file=${e(file)}`,
+			`${a(agent)}/design/bundle?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}`,
 		),
-	designBundleIfChanged: (agent: string, workspace: string, file: string, etag?: string) =>
+	designBundleIfChanged: (agent: string, workspace: string, file: string, etag?: string, opts?: { session?: string; scope?: DesignScope }) =>
 		get<
 			| { unchanged: true; etag: string }
 			| { unchanged?: false; file: string; html: string; assets: Record<string, { mime: string; data: string }>; truncated?: boolean; etag?: string }
-		>(`${a(agent)}/design/bundle?workspace=${e(workspace)}&file=${e(file)}${etag ? `&etag=${e(etag)}` : ""}`),
-	designExport: (agent: string, workspace: string, file: string) =>
-		get<{ name: string; html: string }>(`${a(agent)}/design/export?workspace=${e(workspace)}&file=${e(file)}`),
+		>(`${a(agent)}/design/bundle?workspace=${e(workspace)}&file=${e(file)}${etag ? `&etag=${e(etag)}` : ""}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}`),
+	designExport: (agent: string, workspace: string, file: string, opts?: { session?: string; scope?: DesignScope }) =>
+		get<{ name: string; html: string }>(
+			`${a(agent)}/design/export?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}`,
+		),
 	designExportFile: (
 		agent: string,
-		body: { workspace: string; file: string; format: "pdf" | "png"; width?: number; height?: number; scale?: number },
+		body: { workspace: string; file: string; format: "pdf" | "png"; width?: number; height?: number; scale?: number; session?: string; scope?: DesignScope },
 	) => post<{ mime: string; base64: string }>(`${a(agent)}/design/export`, body),
-	designAssetFile: (agent: string, workspace: string, file: string) =>
+	designAssetFile: (agent: string, workspace: string, file: string, opts?: { session?: string; scope?: DesignScope }) =>
 		get<{ mime: string; base64: string }>(
-			`${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}`,
+			`${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}`,
 		),
 	/** This app shows the browser itself: said again and again, so that the agent's browser opens no window of its own. */
 	browserEmbedded: () => post<{ ok: boolean }>("/browser/embedded"),
@@ -1728,9 +1740,9 @@ export const media = {
 	workspace: (agent: string, file: string, session?: string) => `${MEDIA_BASE}${a(agent)}/image?path=${e(file)}${session ? `&session=${e(session)}` : ""}`,
 	/** A picture, a video or a sound in pine's home, for the Files tab. */
 	home: (file: string) => `${MEDIA_BASE}/home/media?path=${e(file)}`,
-	/** An image frame inside an agent's design workspace (`agents/<agent>/designs/<workspace>/<file>`). */
-	designAsset: (agent: string, workspace: string, file: string, v?: number) =>
-		`${MEDIA_BASE}${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${v ? `&v=${v}` : ""}`,
+	/** An image frame inside a session's or agent's design workspace. */
+	designAsset: (agent: string, workspace: string, file: string, v?: number, opts?: { session?: string; scope?: DesignScope }) =>
+		`${MEDIA_BASE}${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}${v ? `&v=${v}` : ""}`,
 };
 
 export { MEDIA_THUMB_WIDTHS, type MediaThumbWidth };

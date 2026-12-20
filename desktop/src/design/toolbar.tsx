@@ -1,4 +1,5 @@
 import {
+	ArrowLeftRightIcon,
 	ChevronDownIcon,
 	DownloadIcon,
 	EllipsisIcon,
@@ -24,7 +25,7 @@ import {
 	ZoomInIcon,
 	ZoomOutIcon,
 } from "lucide-react";
-import { memo, type RefObject, useState } from "react";
+import { memo, type RefObject, useMemo, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,9 +37,12 @@ import {
 	DropdownMenuItem,
 	DropdownMenuLabel,
 	DropdownMenuSeparator,
+	DropdownMenuSub,
+	DropdownMenuSubContent,
+	DropdownMenuSubTrigger,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
@@ -46,11 +50,13 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import type { DesignFrameLayout, DesignPreset, DesignWorkspaceInfo } from "../../../src/design.ts";
+import type { DesignFrameLayout, DesignPreset, DesignScope, DesignWorkspaceInfo } from "../../../src/design.ts";
 import type { ToolMode } from "./types.ts";
 
 export interface DesignToolbarProps {
+	agent: string;
 	workspace?: DesignWorkspaceInfo;
+	workspaceScope: DesignScope;
 	workspaces: DesignWorkspaceInfo[];
 	activeFrame?: DesignFrameLayout;
 	mode: ToolMode;
@@ -64,13 +70,14 @@ export interface DesignToolbarProps {
 	pinCount: number;
 	zoomReadoutRef: RefObject<HTMLSpanElement | null>;
 	onPickerOpen: () => void;
-	onOpenWorkspace: (slug: string, firstFile?: string) => void;
+	onOpenWorkspace: (slug: string, scope: DesignScope, firstFile?: string) => void;
 	onCloseWorkspace: () => void;
-	onCreateWorkspace: (preset: DesignPreset) => void;
+	onCreateWorkspace: (preset: DesignPreset, scope?: DesignScope) => void;
 	onAddFrame: (preset: DesignPreset) => void;
-	onTriggerFilePicker: (target: "current" | "new") => void;
-	onOpenFolder: () => void;
+	onTriggerFilePicker: (target: "current" | "new", scope?: DesignScope) => void;
+	onOpenFolder: (scope?: DesignScope) => void;
 	onRenameWorkspace: () => void;
+	onMoveWorkspaceScope: (toScope: DesignScope) => void;
 	onRefreshWorkspace: () => void;
 	onFitAll: () => void;
 	onDeleteWorkspace: () => void;
@@ -93,7 +100,9 @@ const FRAME_PRESETS: ReadonlyArray<{ preset: DesignPreset; addLabel: string; new
 ];
 
 export const DesignToolbar = memo(function DesignToolbar({
+	agent,
 	workspace,
+	workspaceScope,
 	workspaces,
 	activeFrame,
 	mode,
@@ -114,6 +123,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 	onTriggerFilePicker,
 	onOpenFolder,
 	onRenameWorkspace,
+	onMoveWorkspaceScope,
 	onRefreshWorkspace,
 	onFitAll,
 	onDeleteWorkspace,
@@ -130,6 +140,16 @@ export const DesignToolbar = memo(function DesignToolbar({
 	// Isolated locally so opening or typing in the workspace search never re-renders the canvas or inspector.
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const isMac = typeof document !== "undefined" && document.documentElement.dataset.platform === "darwin";
+	const { sessionWorkspaces, agentWorkspaces } = useMemo(() => {
+		const session: DesignWorkspaceInfo[] = [];
+		const shared: DesignWorkspaceInfo[] = [];
+		for (const w of workspaces) {
+			if (w.scope === "session") session.push(w);
+			else shared.push(w);
+		}
+		return { sessionWorkspaces: session, agentWorkspaces: shared };
+	}, [workspaces]);
+	const activeValue = workspace ? `${workspaceScope}:${workspace.slug}` : undefined;
 
 	const fullscreenButton = (
 		<HoverTooltip>
@@ -198,35 +218,73 @@ export const DesignToolbar = memo(function DesignToolbar({
 				<PopoverContent align="start" className="max-w-(--available-width) gap-0 p-0">
 					<Command
 						loop
-						defaultValue={workspace?.slug}
+						defaultValue={activeValue}
 						className="h-auto"
-						filter={(slug, query, names) => {
+						filter={(value, query, keywords) => {
 							const term = query.trim().toLowerCase();
-							return slug.toLowerCase().includes(term) || names?.some((name) => name.toLowerCase().includes(term)) ? 1 : 0;
+							if (!term) return 1;
+							const slug = value.includes(":") ? value.slice(value.indexOf(":") + 1) : value;
+							return slug.toLowerCase().includes(term) || keywords?.some((k) => k.toLowerCase().includes(term)) ? 1 : 0;
 						}}
 					>
 						<CommandInput autoFocus data-slot="design-workspace-search" aria-label="Search workspaces" placeholder="Search workspaces…" />
-						<CommandList className="max-h-[min(15rem,calc(var(--available-height)-87px))]">
+						<CommandList className="max-h-[min(16rem,calc(var(--available-height)-87px))]">
 							<CommandEmpty>{workspaces.length ? "No matching workspaces." : "No saved workspaces yet."}</CommandEmpty>
-							{workspaces.map((w) => (
-								<CommandItem
-									key={w.slug}
-									value={w.slug}
-									keywords={[w.name]}
-									data-workspace-item={w.slug}
-									data-checked={w.slug === workspace?.slug}
-									aria-current={w.slug === workspace?.slug || undefined}
-									onSelect={() => {
-										setPickerOpen(false);
-										onOpenWorkspace(w.slug, w.frames[0]?.file);
-									}}
-								>
-									<span className="min-w-0 flex-1 wrap-anywhere">{w.name}</span>
-									<span className="shrink-0 font-mono text-xs text-muted-foreground">
-										{w.frames.length === 1 ? "1 frame" : `${w.frames.length} frames`}
-									</span>
-								</CommandItem>
-							))}
+							{sessionWorkspaces.length ? (
+								<CommandGroup heading="This session" data-group="session">
+									{sessionWorkspaces.map((w) => {
+										const checked = workspaceScope === "session" && w.slug === workspace?.slug;
+										return (
+											<CommandItem
+												key={`session:${w.slug}`}
+												value={`session:${w.slug}`}
+												keywords={[w.name]}
+												data-workspace-item={w.slug}
+												data-workspace-scope="session"
+												data-checked={checked}
+												aria-current={checked || undefined}
+												onSelect={() => {
+													setPickerOpen(false);
+													onOpenWorkspace(w.slug, "session", w.frames[0]?.file);
+												}}
+											>
+												<span className="min-w-0 flex-1 wrap-anywhere">{w.name}</span>
+												<span className="shrink-0 font-mono text-xs text-muted-foreground">
+													{w.frames.length === 1 ? "1 frame" : `${w.frames.length} frames`}
+												</span>
+											</CommandItem>
+										);
+									})}
+								</CommandGroup>
+							) : null}
+							{sessionWorkspaces.length && agentWorkspaces.length ? <CommandSeparator /> : null}
+							{agentWorkspaces.length ? (
+								<CommandGroup heading={`Agent (${agent})`} data-group="agent">
+									{agentWorkspaces.map((w) => {
+										const checked = workspaceScope === "agent" && w.slug === workspace?.slug;
+										return (
+											<CommandItem
+												key={`agent:${w.slug}`}
+												value={`agent:${w.slug}`}
+												keywords={[w.name]}
+												data-workspace-item={w.slug}
+												data-workspace-scope="agent"
+												data-checked={checked}
+												aria-current={checked || undefined}
+												onSelect={() => {
+													setPickerOpen(false);
+													onOpenWorkspace(w.slug, "agent", w.frames[0]?.file);
+												}}
+											>
+												<span className="min-w-0 flex-1 wrap-anywhere">{w.name}</span>
+												<span className="shrink-0 font-mono text-xs text-muted-foreground">
+													{w.frames.length === 1 ? "1 frame" : `${w.frames.length} frames`}
+												</span>
+											</CommandItem>
+										);
+									})}
+								</CommandGroup>
+							) : null}
 						</CommandList>
 					</Command>
 					<Separator />
@@ -237,7 +295,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 							className="flex-1 justify-start"
 							onClick={() => {
 								setPickerOpen(false);
-								onCreateWorkspace("flyer-a4");
+								onCreateWorkspace("flyer-a4", "session");
 							}}
 						>
 							<PlusIcon data-icon="inline-start" />
@@ -286,22 +344,50 @@ export const DesignToolbar = memo(function DesignToolbar({
 						</>
 					) : null}
 					<DropdownMenuGroup>
-						<DropdownMenuLabel>{workspace ? "New workspace" : "Create or load"}</DropdownMenuLabel>
+						<DropdownMenuLabel>New in this session</DropdownMenuLabel>
 						{FRAME_PRESETS.map((p) => (
-							<DropdownMenuItem key={p.preset} className="whitespace-nowrap" onClick={() => onCreateWorkspace(p.preset)}>
+							<DropdownMenuItem key={p.preset} className="whitespace-nowrap" onClick={() => onCreateWorkspace(p.preset, "session")}>
 								<FilePlus2Icon />
 								{p.newLabel}
 							</DropdownMenuItem>
 						))}
 						<DropdownMenuSeparator />
-						<DropdownMenuItem className="whitespace-nowrap" onClick={() => onTriggerFilePicker("new")}>
+						<DropdownMenuItem className="whitespace-nowrap" onClick={() => onTriggerFilePicker("new", "session")}>
 							<UploadIcon />
 							{workspace ? "Load file as new workspace…" : "Load file (HTML or image)…"}
 						</DropdownMenuItem>
-						<DropdownMenuItem className="whitespace-nowrap" onClick={onOpenFolder}>
+						<DropdownMenuItem className="whitespace-nowrap" onClick={() => onOpenFolder("session")}>
 							<FolderOpenIcon />
 							Open folder…
 						</DropdownMenuItem>
+					</DropdownMenuGroup>
+					<DropdownMenuSeparator />
+					<DropdownMenuGroup>
+						<DropdownMenuSub>
+							<DropdownMenuSubTrigger className="whitespace-nowrap">
+								<PlusIcon />
+								New for {agent} (all sessions)
+							</DropdownMenuSubTrigger>
+							<DropdownMenuSubContent className="w-fit min-w-56">
+								<DropdownMenuGroup>
+									{FRAME_PRESETS.map((p) => (
+										<DropdownMenuItem key={p.preset} className="whitespace-nowrap" onClick={() => onCreateWorkspace(p.preset, "agent")}>
+											<FilePlus2Icon />
+											{p.newLabel}
+										</DropdownMenuItem>
+									))}
+									<DropdownMenuSeparator />
+									<DropdownMenuItem className="whitespace-nowrap" onClick={() => onTriggerFilePicker("new", "agent")}>
+										<UploadIcon />
+										Load file (HTML or image)…
+									</DropdownMenuItem>
+									<DropdownMenuItem className="whitespace-nowrap" onClick={() => onOpenFolder("agent")}>
+										<FolderOpenIcon />
+										Open folder…
+									</DropdownMenuItem>
+								</DropdownMenuGroup>
+							</DropdownMenuSubContent>
+						</DropdownMenuSub>
 					</DropdownMenuGroup>
 				</DropdownMenuContent>
 			</DropdownMenu>
@@ -315,12 +401,21 @@ export const DesignToolbar = memo(function DesignToolbar({
 						>
 							<EllipsisIcon />
 						</DropdownMenuTrigger>
-						<DropdownMenuContent align="start" className="w-fit min-w-52">
+						<DropdownMenuContent align="start" className="w-fit min-w-56">
 							<DropdownMenuGroup>
 								<DropdownMenuItem className="whitespace-nowrap" onClick={onRenameWorkspace}>
 									<PencilIcon />
 									Rename workspace…
 								</DropdownMenuItem>
+								<DropdownMenuItem
+									className="whitespace-nowrap"
+									data-action="design-move-scope"
+									onClick={() => onMoveWorkspaceScope(workspaceScope === "session" ? "agent" : "session")}
+								>
+									<ArrowLeftRightIcon />
+									{workspaceScope === "session" ? `Move to ${agent} (all sessions)` : "Move to this session"}
+								</DropdownMenuItem>
+								<DropdownMenuSeparator />
 								<DropdownMenuItem className="whitespace-nowrap" onClick={onRefreshWorkspace}>
 									<RotateCwIcon />
 									Refresh

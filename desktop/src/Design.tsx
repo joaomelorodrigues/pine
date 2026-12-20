@@ -16,6 +16,7 @@ import {
 	type DesignPatchOp,
 	type DesignPin,
 	type DesignPreset,
+	type DesignScope,
 	type DesignSelection,
 	type DesignState,
 	type DesignWorkspaceInfo,
@@ -253,16 +254,19 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	fullscreenRef.current = fullscreen;
 	const diskTick = useSyncExternalStore(DISK.subscribe, DISK.version);
 
+	const session = tab.session;
 	const activeSlug = design.workspace;
+	const activeScope: DesignScope = design.scope ?? "agent";
+	const activeCacheKey = activeSlug ? `${activeScope}:${activeSlug}` : undefined;
 	const activeFile = design.activeFile;
 	const selection = design.selection;
 
 	// Synchronously seed from workspace LRU cache on first mount for instant, zero-flash reopen.
-	const cacheOwner = `${store.service.host ?? ""}\0${store.home ?? ""}\0${agent}`;
-	const initialCache = activeSlug ? getCachedWorkspaceView(cacheOwner, activeSlug) : undefined;
+	const cacheOwner = `${store.service.host ?? ""}\0${store.home ?? ""}\0${agent}\0${session}`;
+	const initialCache = activeCacheKey ? getCachedWorkspaceView(cacheOwner, activeCacheKey) : undefined;
 
 	const fileInputRef = useRef<HTMLInputElement>(null);
-	const fileInputTargetRef = useRef<"current" | "new">("current");
+	const fileInputTargetRef = useRef<{ target: "current" | "new"; scope: DesignScope }>({ target: "current", scope: "session" });
 	const zoomReadoutRef = useRef<HTMLSpanElement>(null);
 	const canvasSize = useRef({ width: 0, height: 0 });
 	const shieldRef = useRef<HTMLDivElement>(null);
@@ -689,10 +693,10 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	// Fetch workspace list lazily (on mount/agent switch, when picker opens, on CRUD, or on agent updates).
 	const refreshWorkspaces = useCallback(async () => {
 		try {
-			const res = await api.designWorkspaces(agent);
+			const res = await api.designWorkspaces(agent, session);
 			setWorkspaces(res.workspaces);
 		} catch {}
-	}, [agent]);
+	}, [agent, session]);
 
 	useEffect(() => {
 		void refreshWorkspaces();
@@ -700,31 +704,41 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	// Load active workspace metadata + ETag-validated HTML bundles.
 	const loadSeqRef = useRef(0);
-	const openSlugRef = useRef<string | undefined | null>(activeSlug);
-	const stillOpen = useCallback((slug: string) => openSlugRef.current === slug && tab.design.workspace === slug && tab.agent === agent, [tab, agent]);
+	const openKeyRef = useRef<string | undefined | null>(activeCacheKey);
+	const stillOpen = useCallback(
+		(slug: string, sc: DesignScope) =>
+			openKeyRef.current === `${sc}:${slug}` &&
+			tab.design.workspace === slug &&
+			(tab.design.scope ?? "agent") === sc &&
+			tab.agent === agent &&
+			tab.session === session,
+		[tab, agent, session],
+	);
 	const loadWorkspace = useCallback(
-		async (slug: string, resetState: boolean) => {
-			if (!stillOpen(slug)) return;
+		async (slug: string, sc: DesignScope, resetState: boolean) => {
+			if (!stillOpen(slug, sc)) return;
 			const seq = ++loadSeqRef.current;
 			setLoadError(undefined);
+			const opts = { session, scope: sc };
 			try {
-				const { workspace: ws } = await api.designWorkspace(agent, slug);
+				const { workspace: ws } = await api.designWorkspace(agent, slug, opts);
 				if (seq !== loadSeqRef.current) return;
-				if (!sameWorkspace(workspaceRef.current, ws)) {
-					setWorkspace(ws);
-					workspaceRef.current = ws;
+				const scopedWs: DesignWorkspaceInfo = { ...ws, scope: sc };
+				if (!sameWorkspace(workspaceRef.current, scopedWs) || workspaceRef.current?.scope !== sc) {
+					setWorkspace(scopedWs);
+					workspaceRef.current = scopedWs;
 				}
-				const htmlFrames = ws.frames.filter((f) => f.kind === "html");
+				const htmlFrames = scopedWs.frames.filter((f) => f.kind === "html");
 				const currentBundles = resetState ? {} : bundlesRef.current;
 				const loaded = await Promise.all(
 					htmlFrames.map(async (f) => {
 						const prev = currentBundles[f.file];
 						try {
-							const b = await api.designBundleIfChanged(agent, slug, f.file, prev?.etag);
+							const b = await api.designBundleIfChanged(agent, slug, f.file, prev?.etag, opts);
 							if (b.unchanged) {
 								if (prev) return [f.file, prev] as const;
 								// Cache had no local bundle despite etag: fetch full bundle.
-								const full = await api.designBundle(agent, slug, f.file);
+								const full = await api.designBundle(agent, slug, f.file, opts);
 								return [f.file, { file: full.file, html: full.html, assets: full.assets, etag: full.etag }] as const;
 							}
 							return [f.file, { file: b.file, html: b.html, assets: b.assets, etag: b.etag }] as const;
@@ -752,30 +766,30 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			} catch (e) {
 				if (seq !== loadSeqRef.current) return;
 				const msg = errText(e);
-				if (resetState || workspaceRef.current?.slug !== slug) {
+				if (resetState || workspaceRef.current?.slug !== slug || workspaceRef.current?.scope !== sc) {
 					setLoadError(msg);
 					setWorkspace(undefined);
 					setBundles({});
 				}
 			}
 		},
-		[agent, stillOpen],
+		[agent, session, stillOpen],
 	);
 
 	// Cache the committed pair, not a snapshot taken before React runs the state updater.
 	useEffect(() => {
-		if (workspace && workspace.slug === activeSlug) {
-			setCachedWorkspaceView(cacheOwner, workspace.slug, { workspace, bundles });
+		if (workspace && activeCacheKey && workspace.slug === activeSlug && (workspace.scope ?? activeScope) === activeScope) {
+			setCachedWorkspaceView(cacheOwner, activeCacheKey, { workspace, bundles });
 		}
-	}, [cacheOwner, activeSlug, workspace, bundles]);
+	}, [cacheOwner, activeCacheKey, activeSlug, activeScope, workspace, bundles]);
 
-	// Switch workspace cleanly when `tab.design.workspace` changes (with instant cache restore).
+	// Switch workspace cleanly when `tab.design.workspace` or `tab.design.scope` changes (with instant cache restore).
 	const autoFit = useRef(!initialCache?.camera);
 
 	useLayoutEffect(() => {
-		const switched = openSlugRef.current !== activeSlug;
-		openSlugRef.current = activeSlug;
-		const cached = activeSlug ? getCachedWorkspaceView(cacheOwner, activeSlug) : undefined;
+		const switched = openKeyRef.current !== activeCacheKey;
+		openKeyRef.current = activeCacheKey;
+		const cached = activeCacheKey ? getCachedWorkspaceView(cacheOwner, activeCacheKey) : undefined;
 		if (switched) {
 			selectOverlayRef.current = null;
 			hoverOverlayRef.current = null;
@@ -797,12 +811,12 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			setBundles(cached?.bundles ?? {});
 			schedulePaint(DIRTY_ALL);
 		}
-		if (activeSlug) void loadWorkspace(activeSlug, !cached?.workspace);
+		if (activeSlug) void loadWorkspace(activeSlug, activeScope, !cached?.workspace);
 		return () => {
-			openSlugRef.current = null;
+			openKeyRef.current = null;
 			loadSeqRef.current++;
 		};
-	}, [activeSlug, agent, cacheOwner, loadWorkspace, schedulePaint]);
+	}, [activeCacheKey, activeSlug, activeScope, agent, cacheOwner, loadWorkspace, schedulePaint]);
 
 	useEffect(() => {
 		if (!workspace) return;
@@ -820,16 +834,16 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	// Hot-reload active workspace ONLY on external disk/code/agent changes (never on clicks or self-saves).
 	const selfCodeTickRef = useRef(-1);
-	const ticksRef = useRef({ activeSlug, codeTick, diskTick, agentTick });
+	const ticksRef = useRef({ activeCacheKey, codeTick, diskTick, agentTick });
 	useEffect(() => {
 		const prev = ticksRef.current;
-		ticksRef.current = { activeSlug, codeTick, diskTick, agentTick };
+		ticksRef.current = { activeCacheKey, codeTick, diskTick, agentTick };
 		if (agentTick !== prev.agentTick) void refreshWorkspaces();
-		if (!activeSlug || activeSlug !== prev.activeSlug) return;
+		if (!activeSlug || !activeCacheKey || activeCacheKey !== prev.activeCacheKey) return;
 		if (diskTick !== prev.diskTick || agentTick !== prev.agentTick || (codeTick !== prev.codeTick && codeTick !== selfCodeTickRef.current)) {
-			void loadWorkspace(activeSlug, false);
+			void loadWorkspace(activeSlug, activeScope, false);
 		}
-	}, [codeTick, diskTick, agentTick, activeSlug, loadWorkspace, refreshWorkspaces]);
+	}, [codeTick, diskTick, agentTick, activeCacheKey, activeSlug, activeScope, loadWorkspace, refreshWorkspaces]);
 
 	// Push instrumented HTML to each booted HTML iframe when its bundle changes.
 	useEffect(() => {
@@ -903,11 +917,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				y: nextPan.y,
 			};
 			const ws = workspaceRef.current;
-			if (ws) setCachedWorkspaceView(cacheOwner, ws.slug, { camera: { ...cameraRef.current } });
+			if (ws) setCachedWorkspaceView(cacheOwner, `${ws.scope ?? activeScope}:${ws.slug}`, { camera: { ...cameraRef.current } });
 			if (syncPaint) paintCamera();
 			else schedulePaint(DIRTY_ALL);
 		},
-		[cacheOwner, paintCamera, schedulePaint],
+		[cacheOwner, activeScope, paintCamera, schedulePaint],
 	);
 
 	const panBy = useCallback(
@@ -1120,7 +1134,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			setBundles((prev) => ({ ...prev, [file]: nextBundle }));
 			setSaving(true);
 			try {
-				await api.writeDesignFrame(agent, ws.slug, file, nextHtml);
+				await api.writeDesignFrame(agent, ws.slug, file, nextHtml, { session, scope: ws.scope ?? activeScope });
 				selfCodeTickRef.current = tab.codeTick + 1;
 				tab.codeTick++;
 				tab.touch();
@@ -1131,7 +1145,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				setSaving(false);
 			}
 		},
-		[agent, tab],
+		[agent, session, activeScope, tab],
 	);
 
 	// Apply a structural or direct style/text/attr/token patch.
@@ -1229,7 +1243,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 						mime,
 						data: arrayBufferToBase64(new TextEncoder().encode(cssText).buffer),
 					};
-					writes.push(api.writeDesignFrame(agent, ws.slug, cssFile, cssText));
+					writes.push(api.writeDesignFrame(agent, ws.slug, cssFile, cssText, { session, scope: ws.scope ?? activeScope }));
 				}
 				for (const [frameFile, b] of Object.entries(bundlesRef.current)) {
 					let touched = false;
@@ -1248,7 +1262,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			const baseActive = nextByFrame[file] ?? cur;
 			if (target.html !== cur.html) {
 				nextByFrame[file] = { ...baseActive, html: target.html, etag: undefined };
-				writes.push(api.writeDesignFrame(agent, ws.slug, file, target.html));
+				writes.push(api.writeDesignFrame(agent, ws.slug, file, target.html, { session, scope: ws.scope ?? activeScope }));
 			}
 
 			if (!writes.length) return;
@@ -1457,9 +1471,10 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			setSaving(true);
 
 			const writes: Array<Promise<unknown>> = [];
-			if (htmlRes.changed) writes.push(api.writeDesignFrame(agent, ws.slug, file, htmlRes.html));
+			const writeOpts = { session, scope: ws.scope ?? activeScope };
+			if (htmlRes.changed) writes.push(api.writeDesignFrame(agent, ws.slug, file, htmlRes.html, writeOpts));
 			for (const cssFile of changedCssFiles) {
-				writes.push(api.writeDesignFrame(agent, ws.slug, cssFile, nextCssByFile[cssFile]));
+				writes.push(api.writeDesignFrame(agent, ws.slug, cssFile, nextCssByFile[cssFile], writeOpts));
 			}
 			void Promise.all(writes)
 				.then(() => {
@@ -1492,7 +1507,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			setWorkspace((cur) => (cur && cur.slug === ws.slug ? { ...cur, frames: nextFrames } : cur));
 			schedulePaint(DIRTY_ALL);
 			try {
-				const res = await api.updateDesignLayout(agent, ws.slug, nextFrames);
+				const res = await api.updateDesignLayout(agent, ws.slug, nextFrames, { session, scope: ws.scope ?? activeScope });
 				setWorkspace((cur) => cur?.slug === ws.slug && cur.frames === nextFrames && !sameWorkspace(cur, res.workspace) ? res.workspace : cur);
 			} catch (e) {
 				store.flash(`Could not save layout: ${errText(e)}`, "bad");
@@ -2275,7 +2290,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 	// Workspace & Frame CRUD actions.
 	const createNewWorkspace = useCallback(
-		async (chosenPreset: DesignPreset = "flyer-a4") => {
+		async (chosenPreset: DesignPreset = "flyer-a4", chosenScope: DesignScope = "session") => {
 			const label =
 				chosenPreset === "flyer-a4" || chosenPreset === "flyer-letter"
 					? "Untitled Flyer"
@@ -2285,38 +2300,39 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 							? "Untitled Post"
 							: "Untitled Design";
 			try {
-				const res = await api.createDesignWorkspace(agent, { name: label, preset: chosenPreset });
+				const res = await api.createDesignWorkspace(agent, { name: label, preset: chosenPreset, session, scope: chosenScope });
 				await refreshWorkspaces();
-				await store.openDesign(tab, res.workspace.slug, res.workspace.frames[0]?.file);
+				await store.openDesign(tab, res.workspace.slug, res.workspace.frames[0]?.file, chosenScope);
 				store.flash(`Created "${res.workspace.name}"`, "good", 2000);
 			} catch (e) {
 				store.flash(`Could not create design: ${errText(e)}`, "bad");
 			}
 		},
-		[agent, refreshWorkspaces, tab],
+		[agent, session, refreshWorkspaces, tab],
 	);
 
 	const addFrameToWorkspace = useCallback(
 		async (chosenPreset: DesignPreset) => {
 			const ws = workspaceRef.current;
-			if (!ws) return createNewWorkspace(chosenPreset);
+			if (!ws) return createNewWorkspace(chosenPreset, "session");
+			const sc = ws.scope ?? activeScope;
 			try {
-				const res = await api.createDesignFrame(agent, { workspace: ws.slug, preset: chosenPreset });
-				if (!stillOpen(ws.slug)) return;
+				const res = await api.createDesignFrame(agent, { workspace: ws.slug, preset: chosenPreset, session, scope: sc });
+				if (!stillOpen(ws.slug, sc)) return;
 				setWorkspace(res.workspace);
 				await store.updateDesign(tab, { open: true, activeFile: res.frame.file, files: res.workspace.frames.map((f) => f.file) });
-				await loadWorkspace(ws.slug, false);
+				await loadWorkspace(ws.slug, sc, false);
 				await refreshWorkspaces();
 				store.flash(`Added ${res.frame.file}`, "good", 1800);
 			} catch (e) {
 				store.flash(`Could not add frame: ${errText(e)}`, "bad");
 			}
 		},
-		[agent, createNewWorkspace, loadWorkspace, refreshWorkspaces, stillOpen, tab],
+		[agent, session, activeScope, createNewWorkspace, loadWorkspace, refreshWorkspaces, stillOpen, tab],
 	);
 
 	const importLocalFiles = useCallback(
-		async (files: FileList | File[], target: "current" | "new") => {
+		async (files: FileList | File[], target: "current" | "new", chosenScope: DesignScope = "session") => {
 			const accepted = [...files].filter(
 				(f) => isDesignHtmlFile(f.name) || isDesignImageFile(f.name) || f.type === "text/html" || f.type.startsWith("image/"),
 			);
@@ -2325,7 +2341,9 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				return;
 			}
 			try {
-				let targetWorkspace = target === "current" ? workspaceRef.current?.slug : undefined;
+				const curWs = workspaceRef.current;
+				let targetWorkspace = target === "current" ? curWs?.slug : undefined;
+				const targetScope: DesignScope = target === "current" && curWs ? (curWs.scope ?? activeScope) : chosenScope;
 				let lastWorkspace: DesignWorkspaceInfo | undefined;
 				let firstFrame: DesignFrameLayout | undefined;
 				for (const file of accepted) {
@@ -2336,6 +2354,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 						name: file.name,
 						data,
 						encoding: isImg ? "base64" : "utf8",
+						session,
+						scope: targetScope,
 					});
 					targetWorkspace = res.workspace.slug;
 					lastWorkspace = res.workspace;
@@ -2343,9 +2363,9 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				}
 				if (lastWorkspace) {
 					await refreshWorkspaces();
-					const alreadyOpen = tab.design.workspace === lastWorkspace.slug;
-					await store.openDesign(tab, lastWorkspace.slug, firstFrame?.file ?? lastWorkspace.frames[0]?.file);
-					if (alreadyOpen) await loadWorkspace(lastWorkspace.slug, false);
+					const alreadyOpen = tab.design.workspace === lastWorkspace.slug && (tab.design.scope ?? "agent") === targetScope;
+					await store.openDesign(tab, lastWorkspace.slug, firstFrame?.file ?? lastWorkspace.frames[0]?.file, targetScope);
+					if (alreadyOpen) await loadWorkspace(lastWorkspace.slug, targetScope, false);
 					store.flash(
 						accepted.length === 1 ? `Loaded ${firstFrame?.file ?? accepted[0].name}` : `Loaded ${accepted.length} files`,
 						"good",
@@ -2356,25 +2376,26 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				store.flash(`Could not load file: ${errText(e)}`, "bad", 5000);
 			}
 		},
-		[agent, loadWorkspace, refreshWorkspaces, tab],
+		[agent, session, activeScope, loadWorkspace, refreshWorkspaces, tab],
 	);
 
-	const openFolderIntoDesign = useCallback(async () => {
+	const openFolderIntoDesign = useCallback(async (chosenScope: DesignScope = "session") => {
 		const chosen = await store.chooseFolder("Choose a folder to load into Design");
 		if (!chosen) return;
 		try {
-			const res = await api.importDesignFolder(agent, chosen);
+			const res = await api.importDesignFolder(agent, chosen, undefined, { session, scope: chosenScope });
 			await refreshWorkspaces();
-			await store.openDesign(tab, res.workspace.slug, res.workspace.frames[0]?.file);
+			await store.openDesign(tab, res.workspace.slug, res.workspace.frames[0]?.file, chosenScope);
 			store.flash(`Loaded "${res.workspace.name}" into Design`, "good", 2400);
 		} catch (e) {
 			store.flash(errText(e), "bad", 6000);
 		}
-	}, [agent, refreshWorkspaces, tab]);
+	}, [agent, session, refreshWorkspaces, tab]);
 
 	const renameCurrentWorkspace = useCallback(async () => {
 		const ws = workspaceRef.current;
 		if (!ws) return;
+		const sc = ws.scope ?? activeScope;
 		const typed = await store.pick({
 			title: `Rename "${ws.name}"`,
 			items: [],
@@ -2385,42 +2406,69 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		});
 		if (!typed?.trim() || typed.trim() === ws.name) return;
 		try {
-			const res = await api.renameDesignWorkspace(agent, ws.slug, typed.trim());
-			if (!stillOpen(ws.slug)) return;
+			const res = await api.renameDesignWorkspace(agent, ws.slug, typed.trim(), { session, scope: sc });
+			if (!stillOpen(ws.slug, sc)) return;
 			setWorkspace(res.workspace);
 			await refreshWorkspaces();
 			store.flash(`Renamed workspace to "${res.workspace.name}"`, "good", 2000);
 		} catch (e) {
 			store.flash(`Could not rename workspace: ${errText(e)}`, "bad");
 		}
-	}, [agent, refreshWorkspaces, stillOpen]);
+	}, [agent, session, activeScope, refreshWorkspaces, stillOpen]);
+
+	const moveCurrentWorkspaceScope = useCallback(async (toScope: DesignScope) => {
+		const ws = workspaceRef.current;
+		if (!ws) return;
+		const fromScope = ws.scope ?? activeScope;
+		if (fromScope === toScope) return;
+		try {
+			const res = await api.moveDesignWorkspaceScope(agent, {
+				session,
+				workspace: ws.slug,
+				scope: fromScope,
+				toScope,
+			});
+			clearCachedWorkspaceView(cacheOwner, `${fromScope}:${ws.slug}`);
+			await refreshWorkspaces();
+			await store.openDesign(tab, res.workspace.slug, activeFileRef.current ?? res.workspace.frames[0]?.file, toScope);
+			store.flash(
+				toScope === "agent" ? `Moved "${res.workspace.name}" to ${agent} (all sessions)` : `Moved "${res.workspace.name}" to this session`,
+				"good",
+				2400,
+			);
+		} catch (e) {
+			store.flash(`Could not move workspace: ${errText(e)}`, "bad", 5000);
+		}
+	}, [agent, session, activeScope, cacheOwner, refreshWorkspaces, tab]);
 
 	const confirmDeleteWorkspace = useCallback(async () => {
 		const ws = workspaceRef.current;
 		if (!ws) return;
 		const slug = ws.slug;
+		const sc = ws.scope ?? activeScope;
 		const name = ws.name;
 		try {
-			await api.deleteDesignWorkspace(agent, slug);
-			clearCachedWorkspaceView(cacheOwner, slug);
-			if (!stillOpen(slug)) return;
+			await api.deleteDesignWorkspace(agent, slug, { session, scope: sc });
+			clearCachedWorkspaceView(cacheOwner, `${sc}:${slug}`);
+			if (!stillOpen(slug, sc)) return;
 			loadSeqRef.current++;
 			selectOverlayRef.current = null;
 			hoverOverlayRef.current = null;
 			setWorkspace(undefined);
 			setBundles({});
-			await store.updateDesign(tab, { open: true, workspace: null, activeFile: null, files: [], selection: null, pins: [] });
+			await store.updateDesign(tab, { open: true, workspace: null, scope: null, activeFile: null, files: [], selection: null, pins: [] });
 			await refreshWorkspaces();
 			store.flash(`Deleted "${name}"`, "good", 2200);
 		} catch (e) {
 			store.flash(`Could not delete workspace: ${errText(e)}`, "bad");
 		}
-	}, [agent, cacheOwner, refreshWorkspaces, stillOpen, tab]);
+	}, [agent, session, activeScope, cacheOwner, refreshWorkspaces, stillOpen, tab]);
 
 	const renameFrame = useCallback(
 		async (file: string) => {
 			const ws = workspaceRef.current;
 			if (!ws) return;
+			const sc = ws.scope ?? activeScope;
 			const dot = file.lastIndexOf(".");
 			const typed = await store.pick({
 				title: `Rename ${file}`,
@@ -2432,8 +2480,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			});
 			if (!typed?.trim() || typed.trim() === file) return;
 			try {
-				const res = await api.renameDesignFrame(agent, ws.slug, file, typed.trim());
-				if (!stillOpen(ws.slug)) return;
+				const res = await api.renameDesignFrame(agent, ws.slug, file, typed.trim(), { session, scope: sc });
+				if (!stillOpen(ws.slug, sc)) return;
 				const nextPins = tab.design.pins.map((p) => (p.file === file ? { ...p, file: res.file } : p));
 				setWorkspace(res.workspace);
 				await store.updateDesign(tab, {
@@ -2443,41 +2491,43 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					pins: nextPins,
 					selection: selectionRef.current?.file === file ? null : selectionRef.current,
 				});
-				await loadWorkspace(ws.slug, false);
+				await loadWorkspace(ws.slug, sc, false);
 				store.flash(`Renamed to ${res.file}`, "good", 1800);
 			} catch (e) {
 				store.flash(`Could not rename frame: ${errText(e)}`, "bad");
 			}
 		},
-		[agent, loadWorkspace, stillOpen, tab],
+		[agent, session, activeScope, loadWorkspace, stillOpen, tab],
 	);
 
 	const duplicateFrame = useCallback(
 		async (file: string) => {
 			const ws = workspaceRef.current;
 			if (!ws) return;
+			const sc = ws.scope ?? activeScope;
 			try {
-				const res = await api.duplicateDesignFrame(agent, ws.slug, file);
-				if (!stillOpen(ws.slug)) return;
+				const res = await api.duplicateDesignFrame(agent, ws.slug, file, { session, scope: sc });
+				if (!stillOpen(ws.slug, sc)) return;
 				setWorkspace(res.workspace);
 				await store.updateDesign(tab, { open: true, activeFile: res.frame.file, files: res.workspace.frames.map((f) => f.file) });
-				await loadWorkspace(ws.slug, false);
+				await loadWorkspace(ws.slug, sc, false);
 				await refreshWorkspaces();
 				store.flash(`Duplicated as ${res.frame.file}`, "good", 1800);
 			} catch (e) {
 				store.flash(`Could not duplicate frame: ${errText(e)}`, "bad");
 			}
 		},
-		[agent, loadWorkspace, refreshWorkspaces, stillOpen, tab],
+		[agent, session, activeScope, loadWorkspace, refreshWorkspaces, stillOpen, tab],
 	);
 
 	const confirmDeleteFrame = useCallback(
 		async (file: string) => {
 			const ws = workspaceRef.current;
 			if (!ws) return;
+			const sc = ws.scope ?? activeScope;
 			try {
-				const res = await api.deleteDesignFrame(agent, ws.slug, file);
-				if (!stillOpen(ws.slug)) return;
+				const res = await api.deleteDesignFrame(agent, ws.slug, file, { session, scope: sc });
+				if (!stillOpen(ws.slug, sc)) return;
 				if (selectionRef.current?.file === file) selectOverlayRef.current = null;
 				const nextPins = tab.design.pins.filter((p) => p.file !== file);
 				setWorkspace(res.workspace);
@@ -2488,14 +2538,14 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 					pins: nextPins,
 					selection: selectionRef.current?.file === file ? null : selectionRef.current,
 				});
-				await loadWorkspace(ws.slug, false);
+				await loadWorkspace(ws.slug, sc, false);
 				await refreshWorkspaces();
 				store.flash(`Deleted ${file}`, "good", 1800);
 			} catch (e) {
 				store.flash(`Could not delete frame: ${errText(e)}`, "bad");
 			}
 		},
-		[agent, loadWorkspace, refreshWorkspaces, stillOpen, tab],
+		[agent, session, activeScope, loadWorkspace, refreshWorkspaces, stillOpen, tab],
 	);
 
 	const exportFrameHtml = useCallback(
@@ -2503,25 +2553,28 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			const ws = workspaceRef.current;
 			if (!ws) return;
 			try {
-				const res = await api.designExport(agent, ws.slug, file);
+				const res = await api.designExport(agent, ws.slug, file, { session, scope: ws.scope ?? activeScope });
 				downloadBlob(new Blob([res.html], { type: "text/html; charset=utf-8" }), res.name);
 				store.flash(`Exported ${res.name}`, "good", 2000);
 			} catch (e) {
 				store.flash(`Export failed: ${errText(e)}`, "bad");
 			}
 		},
-		[agent],
+		[agent, session, activeScope],
 	);
 
 	const exportFrameFile = useCallback(
 		async (file: string, format: "pdf" | "png", scale?: number) => {
 			const ws = workspaceRef.current;
 			if (!ws) return;
+			const sc = ws.scope ?? activeScope;
 			const frame = frameMapRef.current.get(file);
 			const stem = basenameOf(file).replace(/\.html?$/i, "") || "design";
 			const suggestedName = `${stem}.${format}`;
 			const body = {
 				workspace: ws.slug,
+				session,
+				scope: sc,
 				file,
 				format,
 				...(frame ? { width: Math.round(frame.width), height: Math.round(frame.height) } : {}),
@@ -2680,23 +2733,23 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		[applyPatch],
 	);
 
-	const triggerFilePicker = useCallback((target: "current" | "new") => {
-		fileInputTargetRef.current = target;
+	const triggerFilePicker = useCallback((target: "current" | "new", chosenScope: DesignScope = "session") => {
+		fileInputTargetRef.current = { target, scope: chosenScope };
 		fileInputRef.current?.click();
 	}, []);
 
 	const onOpenWorkspace = useCallback(
-		(slug: string, firstFile?: string) => void store.openDesign(tab, slug, firstFile),
+		(slug: string, sc: DesignScope, firstFile?: string) => void store.openDesign(tab, slug, firstFile, sc),
 		[tab],
 	);
 	const onCloseWorkspace = useCallback(
-		() => void store.updateDesign(tab, { workspace: null, activeFile: null, files: [], selection: null }),
+		() => void store.updateDesign(tab, { workspace: null, scope: null, activeFile: null, files: [], selection: null }),
 		[tab],
 	);
 	const onRefreshWorkspace = useCallback(() => {
 		const ws = workspaceRef.current;
-		if (ws) void loadWorkspace(ws.slug, false);
-	}, [loadWorkspace]);
+		if (ws) void loadWorkspace(ws.slug, ws.scope ?? activeScope, false);
+	}, [activeScope, loadWorkspace]);
 	const onFitAll = useCallback(() => fitAllFrames(false), [fitAllFrames]);
 	const onOpenNotes = useCallback(() => {
 		setInspectorOpen(true);
@@ -2706,7 +2759,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const onToggleFullscreen = useCallback(() => store.toggleDesignFullscreen(), []);
 	const onDeleteWorkspaceClick = useCallback(() => setDeletingWorkspace(true), []);
 	const onCancelPendingPin = useCallback(() => setPendingPin(undefined), []);
-	const onFocusPin = useCallback((file: string, nodeId?: string) => store.focusDesignTarget(tab, { workspace: tab.design.workspace, file, nodeId }), [tab]);
+	const onFocusPin = useCallback((file: string, nodeId?: string) => store.focusDesignTarget(tab, { workspace: tab.design.workspace, scope: tab.design.scope, file, nodeId }), [tab]);
 	const onRemovePin = useCallback((id: string) => void store.removeDesignPin(tab, id), [tab]);
 	const onClearPins = useCallback(() => void store.clearDesignPins(tab), [tab]);
 	const onSendAllPins = useCallback(() => void store.submit(tab, "Apply these design annotations."), [tab]);
@@ -2757,7 +2810,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				className="hidden"
 				onChange={(e) => {
 					const picked = e.target.files;
-					if (picked?.length) void importLocalFiles(picked, fileInputTargetRef.current);
+					if (picked?.length) void importLocalFiles(picked, fileInputTargetRef.current.target, fileInputTargetRef.current.scope);
 					e.target.value = "";
 				}}
 			/>
@@ -2775,7 +2828,9 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			) : null}
 
 			<DesignToolbar
+				agent={agent}
 				workspace={workspace}
+				workspaceScope={activeScope}
 				workspaces={workspaces}
 				activeFrame={activeFrame}
 				mode={mode}
@@ -2796,6 +2851,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				onTriggerFilePicker={triggerFilePicker}
 				onOpenFolder={openFolderIntoDesign}
 				onRenameWorkspace={renameCurrentWorkspace}
+				onMoveWorkspaceScope={moveCurrentWorkspaceScope}
 				onRefreshWorkspace={onRefreshWorkspace}
 				onFitAll={onFitAll}
 				onDeleteWorkspace={onDeleteWorkspaceClick}
@@ -2864,25 +2920,52 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 										Open folder…
 									</Button>
 								</div>
-								{workspaces.length ? (
-									<div data-slot="design-recent" className="flex w-full flex-col gap-1.5 pt-2">
-										<span className="text-center text-xs text-muted-foreground">Saved workspaces for {agent}</span>
-										<div className="flex flex-wrap justify-center gap-1.5">
-											{workspaces.slice(0, 8).map((w) => (
-												<Button
-													key={w.slug}
-													size="xs"
-													variant="secondary"
-													className="max-w-56 text-xs"
-													onClick={() => void store.openDesign(tab, w.slug, w.frames[0]?.file)}
-												>
-													<span className="truncate">{w.name}</span>
-													<span className="ml-1 font-mono text-[10px] text-muted-foreground">{w.frames.length}</span>
-												</Button>
-											))}
+								{workspaces.length ? (() => {
+									const sessWs = workspaces.filter((w) => w.scope === "session");
+									const agentWs = workspaces.filter((w) => w.scope !== "session");
+									return (
+										<div data-slot="design-recent" className="flex w-full flex-col gap-3 pt-2">
+											{sessWs.length ? (
+												<div className="flex flex-col gap-1.5">
+													<span className="text-center text-xs text-muted-foreground">This session</span>
+													<div className="flex flex-wrap justify-center gap-1.5">
+														{sessWs.slice(0, 8).map((w) => (
+															<Button
+																key={`session:${w.slug}`}
+																size="xs"
+																variant="secondary"
+																className="max-w-56 text-xs"
+																onClick={() => void store.openDesign(tab, w.slug, w.frames[0]?.file, "session")}
+															>
+																<span className="truncate">{w.name}</span>
+																<span className="ml-1 font-mono text-[10px] text-muted-foreground">{w.frames.length}</span>
+															</Button>
+														))}
+													</div>
+												</div>
+											) : null}
+											{agentWs.length ? (
+												<div className="flex flex-col gap-1.5">
+													<span className="text-center text-xs text-muted-foreground">Agent ({agent})</span>
+													<div className="flex flex-wrap justify-center gap-1.5">
+														{agentWs.slice(0, 8).map((w) => (
+															<Button
+																key={`agent:${w.slug}`}
+																size="xs"
+																variant="secondary"
+																className="max-w-56 text-xs"
+																onClick={() => void store.openDesign(tab, w.slug, w.frames[0]?.file, "agent")}
+															>
+																<span className="truncate">{w.name}</span>
+																<span className="ml-1 font-mono text-[10px] text-muted-foreground">{w.frames.length}</span>
+															</Button>
+														))}
+													</div>
+												</div>
+											) : null}
 										</div>
-									</div>
-								) : null}
+									);
+								})() : null}
 							</EmptyContent>
 						</Empty>
 					) : loadError && !workspace ? (
@@ -2895,7 +2978,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 								<EmptyDescription>{loadError}</EmptyDescription>
 							</EmptyHeader>
 							<EmptyContent className="flex-row flex-wrap justify-center gap-2">
-								<Button size="sm" variant="outline" onClick={() => void loadWorkspace(activeSlug, true)}>Try again</Button>
+								<Button size="sm" variant="outline" onClick={() => void loadWorkspace(activeSlug, activeScope, true)}>Try again</Button>
 								<Button size="sm" variant="ghost" onClick={onCloseWorkspace}>
 									Back to workspaces
 								</Button>
@@ -2949,7 +3032,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 									<ImageFrameStage
 										key={f.file}
 										file={f.file}
-										src={media.designAsset(agent, workspace.slug, f.file, workspace.frameMtimes?.[f.file])}
+										src={media.designAsset(agent, workspace.slug, f.file, workspace.frameMtimes?.[f.file], { session, scope: workspace.scope ?? activeScope })}
 										width={f.width}
 										height={f.height}
 										setStageEl={setStageEl}

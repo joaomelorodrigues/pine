@@ -1,16 +1,23 @@
 # Design
 
-Design is a per-agent, multi-frame infinite canvas in the Code panel (**Design** tab) for building,
-inspecting, live-editing, exporting, and annotating HTML artboards and reference images side by
-side.
+Design is a multi-frame infinite canvas in the Code panel (**Design** tab) for building, inspecting,
+live-editing, exporting, and annotating HTML artboards and reference images side by side.
 
-## Workspaces and frame discovery
+## Scopes, workspaces, and frame discovery
 
-Each agent stores workspaces under `~/.pine/agents/<agent-id>/designs/<workspace-slug>/`, alongside
-`workspace/`, `skills/`, and `packages/`. Every agent has full read/write access to its own
-`designs/` directory in all sandbox modes and cannot access another agent's `designs/`.
+Workspaces live in two scopes, and both scopes hold as many workspaces as you need:
+
+| Scope | Location on disk | When to use |
+|---|---|---|
+| `session` (default) | `~/.pine/agents/<agent-id>/conversations/<session>/designs/<workspace-slug>/` | Project-, app-, feature-, or task-specific mockups tied to one conversation. Removed, renamed, or moved along with the conversation. |
+| `agent` | `~/.pine/agents/<agent-id>/designs/<workspace-slug>/` | Reusable assets meant for every conversation of that agent (brand kits, shared design systems, templates) or when the owner asks for an agent-wide design. |
+
+Every owner conversation has read/write access to its own session designs folder and its agent's
+shared `designs/` folder in all sandbox modes, and cannot read or write another agent's designs or
+another conversation's local skills.
 
 ```text
+~/.pine/agents/<agent-id>/conversations/<session>/designs/<workspace-slug>/
 ~/.pine/agents/<agent-id>/designs/<workspace-slug>/
   workspace.json        # Display name, optional indexed flag, ordered frames with (x, y, width, height, preset)
   flyer-portrait.html   # HTML artboard frame
@@ -32,12 +39,13 @@ Each agent stores workspaces under `~/.pine/agents/<agent-id>/designs/<workspace
   from the Command Palette) to expand Design to fill the window without reloading artboards; press
   `Esc` (once no popup, pending pin, or selection is active) or click **Exit fullscreen** to return.
   Links in chat always open in the browser, never in Design.
-- **Workspace picker & actions**: searchable top-left dropdown lists all workspaces in
-  `agents/<agent-id>/designs/`. The `⋯` menu renames, refreshes, fits all frames, or deletes the
-  workspace.
+- **Workspace picker & actions**: searchable top-left dropdown grouped into **This session** and
+  **Agent (`<agent>`)**. The `⋯` menu renames, moves a workspace between this session and the
+  agent's shared scope, refreshes, fits all frames, or deletes the workspace.
 - **`+` menu**:
-  - **Add frame / New design**: creates a blank HTML artboard in preset sizes (A4 Flyer, Webpage,
-    Slide 16:9, Social Post) in the current workspace or a new one.
+  - **Add frame / New in this session**: creates a blank HTML artboard in preset sizes (A4 Flyer,
+    Webpage, Slide 16:9, Social Post) in the current workspace or a new session-scoped workspace.
+    Use **New for `<agent>` (all sessions)** to create or import directly into agent scope.
   - **Load file (HTML or image)…** (or drag-and-drop onto canvas): copies files into the workspace
     (max `25 MB` per file).
   - **Open folder…**: copies an existing folder containing a root `index.html` into a new indexed
@@ -102,41 +110,52 @@ Available in owner-trusted conversations only.
 
 | Action | Arguments | Behavior |
 |---|---|---|
-| `list` | — | Returns the agent's exact `designs/` directory path and every workspace (`slug`, `name`, frames with dimensions). |
-| `open` | `workspace?`, `file?`, `files?`, `preset?` | Opens the Design pane (defaults to active workspace, else path prefix/filename slug, else first existing workspace, else `"design"`), creates it if missing, registers explicit `file`/`files`, and shows all frames side by side. |
-| `status` | — | Returns the open workspace, directory path, frames, active selection (file, selector, lines, HTML, styles, rect), and all pinned annotations. |
-| `export` | `format`, `workspace?`, `file?`, `scale?` | Renders an HTML frame offline to `"pdf"` or `"png"` (`scale` `1–4`, default `2`) and saves to `<workspace>/exports/<name>.<ext>`. |
+| `list` | — | Returns both the session designs folder and the agent designs folder with every workspace (`slug`, `name`, frames with dimensions). |
+| `open` | `scope?`, `workspace?`, `file?`, `files?`, `preset?` | Opens the Design pane. Defaults to `scope: "session"` for new workspaces (existing workspaces check session scope first, then agent scope). Creates the workspace if missing, registers explicit `file`/`files`, and shows all frames side by side. |
+| `status` | — | Returns the open workspace, scope, directory path, frames, active selection (file, selector, lines, HTML, styles, rect), and all pinned annotations. |
+| `export` | `format`, `scope?`, `workspace?`, `file?`, `scale?` | Renders an HTML frame offline to `"pdf"` or `"png"` (`scale` `1–4`, default `2`) and saves to `<workspace>/exports/<name>.<ext>`. |
+| `move` | `toScope`, `workspace?`, `scope?` | Moves a workspace between `"session"` and `"agent"` scope (updating the open Design pane if it is currently shown). |
+| `handoff` | `workspace?`, `scope?`, `toAgent?`, `toSession?`, `toScope?`, `name?` | Copies a workspace safely to another session or agent while leaving the original intact. Cross-agent handoffs require delegation permission (or replying to the calling agent) and strip instruction filenames (`AGENTS.md`, `SKILL.md`, etc.). Omitting the target during a delegated task hands a copy back to the calling session. To pull a design from another session or agent, ask that session with `ask_conversation` to call `design({ action: "handoff" })`. |
 | `clear_pins` | `ids?` | Clears listed pin IDs, or all pins when `ids` is omitted. |
 | `close` | — | Closes the Design pane. |
 
+**Choosing a scope**:
+- Lean toward `scope: "session"` (the default) for project, app, feature, and one-off design work so
+  unrelated designs stay tied to the conversation that made them.
+- Use `scope: "agent"` only for reusable cross-session assets (brand kits, shared templates, design
+  systems) or when the owner asks for an agent-wide design.
+
 **Agent workflow**:
-1. Call `design({ action: "list" })` (or check `<pine-note>`) for the exact `designs/` path. Write
-   project files into `agents/<your-id>/designs/<workspace-slug>/`, not `workspace/`.
+1. Call `design({ action: "list" })` (or check `<pine-note>`) for the exact session and agent
+   designs paths. Write project files into the chosen designs folder, not `workspace/`.
 2. Define theme variables in `:root { --bg: ...; }` (for **Tokens**), declare dimensions via
    `<meta name="pine-artboard" content="794x1123" data-label="A4 Flyer">`, and reference local
    assets with relative paths (`./hero.png`).
-3. Call `design({ action: "open", workspace: "<slug>", files: ["portrait.html", "mood.png"] })`.
-4. Read active workspace, selection, and pin count from `<pine-note>` on each turn; after applying
-   pinned edits, call `design({ action: "clear_pins" })` if any remain.
+3. Call `design({ action: "open", workspace: "<slug>", files: ["portrait.html", "mood.png"] })`
+   (adding `scope: "agent"` only when it should be shared across all sessions).
+4. Read active workspace, scope, selection, and pin count from `<pine-note>` on each turn; after
+   applying pinned edits, call `design({ action: "clear_pins" })` if any remain.
 
 ## Control API endpoints
 
-All endpoints require owner auth and operate under `agents/<id>/designs/`:
+All endpoints require owner auth and accept `session` and `scope` (`"session"` or `"agent"`):
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /agents/<id>/design/workspace` | Create workspace (`name?`, `slug?`, `preset?`, `blank?`). |
-| `POST /agents/<id>/design/workspace/rename` | Rename workspace (`workspace`, `name`). |
-| `POST /agents/<id>/design/workspace/delete` | Delete workspace (`workspace`). |
-| `POST /agents/<id>/design/workspace/layout` | Persist frame coordinates/sizes (`workspace`, `frames`). |
-| `POST /agents/<id>/design/frame/create` | Create blank HTML frame (`workspace`, `title?`, `preset?`, `file?`). |
-| `POST /agents/<id>/design/frame/write` | Write HTML frame text (`workspace`, `file`, `text`). |
-| `POST /agents/<id>/design/frame/duplicate` | Duplicate frame (`workspace`, `file`). |
-| `POST /agents/<id>/design/frame/rename` | Rename frame (`workspace`, `file`, `to`). |
-| `POST /agents/<id>/design/frame/delete` | Delete frame (`workspace`, `file`). |
-| `POST /agents/<id>/design/import-file` | Import HTML or image file (`workspace?`, `name`, `data`, `encoding?`, `width?`, `height?`). |
-| `POST /agents/<id>/design/import-folder` | Import folder with root `index.html` (`sourceDir`, `name?`). |
-| `POST /agents/<id>/design/export` | Render HTML frame offline and return binary PDF/PNG (`workspace`, `file`, `format`, `width?`, `height?`, `scale?`). |
+| `GET /agents/<id>/design/workspaces?session=<key>` | List session-scoped and agent-scoped workspaces for `<id>`. |
+| `POST /agents/<id>/design/workspace` | Create workspace (`session?`, `scope?`, `name?`, `slug?`, `preset?`, `blank?`). |
+| `POST /agents/<id>/design/workspace/rename` | Rename workspace (`session?`, `scope?`, `workspace`, `name`). |
+| `POST /agents/<id>/design/workspace/move-scope` | Move workspace between session and agent scope (`session`, `scope`, `workspace`, `toScope`). |
+| `POST /agents/<id>/design/workspace/delete` | Delete workspace (`session?`, `scope?`, `workspace`). |
+| `POST /agents/<id>/design/workspace/layout` | Persist frame coordinates/sizes (`session?`, `scope?`, `workspace`, `frames`). |
+| `POST /agents/<id>/design/frame/create` | Create blank HTML frame (`session?`, `scope?`, `workspace`, `title?`, `preset?`, `file?`). |
+| `POST /agents/<id>/design/frame/write` | Write HTML frame text (`session?`, `scope?`, `workspace`, `file`, `text`). |
+| `POST /agents/<id>/design/frame/duplicate` | Duplicate frame (`session?`, `scope?`, `workspace`, `file`). |
+| `POST /agents/<id>/design/frame/rename` | Rename frame (`session?`, `scope?`, `workspace`, `file`, `to`). |
+| `POST /agents/<id>/design/frame/delete` | Delete frame (`session?`, `scope?`, `workspace`, `file`). |
+| `POST /agents/<id>/design/import-file` | Import HTML or image file (`session?`, `scope?`, `workspace?`, `name`, `data`, `encoding?`, `width?`, `height?`). |
+| `POST /agents/<id>/design/import-folder` | Import folder with root `index.html` (`session?`, `scope?`, `sourceDir`, `name?`). |
+| `POST /agents/<id>/design/export` | Render HTML frame offline and return binary PDF/PNG (`session?`, `scope?`, `workspace`, `file`, `format`, `width?`, `height?`, `scale?`). |
 
 ## Storage and cleanup
 
