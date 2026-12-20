@@ -151,6 +151,13 @@ const answers: Record<string, unknown> = {
 	"/routes": routes,
 	// Decision models: one on a model server of the owner's own, which a route asks; TypeSafe not signed in.
 	"/decisions": { typesafe: { signedIn: false, console: "https://console.typesafe.ai" }, models: [{ name: "decider", model: "decider", server: "studio", where: "the model server studio", routes: ["mail-judge"] }] },
+	"/acp": {
+		offered: ["antigravity-acp", "gemini", "claude-acp", "codex-acp", "opencode"],
+		installed: [
+			{ id: "claude-acp", name: "Claude Agent", version: "0.114.0", models: ["acp-claude-acp/default", "acp-claude-acp/opus", "acp-claude-acp/sonnet", "acp-claude-acp/haiku"], auth: ["oauth"], running: false, users: [], login: "pine acp login claude-acp" },
+			{ id: "antigravity-acp", name: "Google Antigravity", version: "1.5.29", models: ["acp-antigravity-acp/default", "acp-antigravity-acp/gemini-4-neon", "acp-antigravity-acp/gemini-4-carbon"], auth: ["oauth"], running: true, users: ["main", "scout"], login: "pine acp login antigravity-acp" },
+		],
+	},
 	"/schedules": schedules,
 	// The files for all agents, under the list on the Agents page: one written, two still empty.
 	"/shared": [
@@ -275,6 +282,16 @@ export const Models: Story = {
 		await expect(canvasElement.querySelector('[data-setting="model-runs:studio/glm-5.3"] [data-slot=select-trigger]')).toHaveTextContent("Pine default (8)");
 		await expect(canvasElement.querySelector('[data-setting="model-runs:local/gemma-4-vision"] [data-slot=select-trigger]')).toHaveTextContent("1 at a time");
 		await expect(canvasElement.querySelector('[data-setting="model-runs:local/qwen3-coder"] [data-slot=select-trigger]')).toHaveTextContent("Pine default (8)");
+	},
+};
+
+/** Models › Coding agents (ACP): installed vendor CLIs and the explanation of why ACP exists. */
+export const ModelsAcp: Story = {
+	args: { section: "models" },
+	play: async ({ canvas, userEvent }) => {
+		await userEvent.click(await canvas.findByRole("tab", { name: "Coding agents (ACP)" }));
+		await expect(await canvas.findByText("What is this for?")).toBeVisible();
+		await expect(await canvas.findByText("Claude Agent")).toBeVisible();
 	},
 };
 

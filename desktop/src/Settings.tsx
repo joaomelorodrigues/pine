@@ -115,7 +115,7 @@ const GENERAL_TABS = [
 ];
 const MODEL_TABS = [
 	{ id: "providers", label: "Providers" },
-	{ id: "acp", label: "Coding agents" },
+	{ id: "acp", label: "Coding agents (ACP)" },
 	{ id: "decisions", label: "Decision models" },
 ];
 
@@ -2721,30 +2721,40 @@ function AcpSection() {
 	const [installing, setInstalling] = useState(false);
 	const cannot = acp.list?.cannot;
 	return (
-		<Section
-			title="Agent Client Protocol"
-			data-find="acp"
-			about="Use a coding agent you already pay for, like Google Antigravity, Gemini CLI, Claude Code, or Codex, as the AI model behind a Pine agent."
-			flush
-			actions={acp.list && !cannot ? (
-				<Button data-create="" size="sm" data-action="acp-available" onClick={() => (setInstalling(true), void acp.look())}><PlusIcon data-icon="inline-start" />Install a program…</Button>
-			) : null}
-		>
-			{cannot ? (
-				<div className={cn("p-4", acp.list?.installed?.length && "border-b")}>
-					<Alert data-acp-cannot="">
-						<TriangleAlertIcon />
-						<AlertTitle>These programs cannot run here</AlertTitle>
-						<AlertDescription>The reason: {cannot}.</AlertDescription>
-					</Alert>
-				</div>
-			) : null}
-			<Listed load={acp} list={acp.list?.installed} bars={1} empty={cannot ? null : <NoneYet icon={BotIcon} title="No program installed">Install a coding agent here, then sign in with your account to start using its models.</NoneYet>}>
-				{(p) => <AcpProgramRow key={p.id} p={p} acp={acp} />}
-			</Listed>
-			{installing ? <AcpInstallDialog acp={acp} close={() => setInstalling(false)} /> : null}
-			<AcpSignInDialog acp={acp} />
-		</Section>
+		<>
+			<Section
+				title="Agent Client Protocol"
+				data-find="acp"
+				about="Use a coding agent you already pay for, like Google Antigravity, Gemini CLI, Claude Code, or Codex, as the AI model behind a Pine agent."
+				flush
+				actions={acp.list && !cannot ? (
+					<Button data-create="" size="sm" data-action="acp-available" onClick={() => (setInstalling(true), void acp.look())}><PlusIcon data-icon="inline-start" />Install a program…</Button>
+				) : null}
+			>
+				{cannot ? (
+					<div className={cn("p-4", acp.list?.installed?.length && "border-b")}>
+						<Alert data-acp-cannot="">
+							<TriangleAlertIcon />
+							<AlertTitle>These programs cannot run here</AlertTitle>
+							<AlertDescription>The reason: {cannot}.</AlertDescription>
+						</Alert>
+					</div>
+				) : null}
+				<Listed load={acp} list={acp.list?.installed} bars={1} empty={cannot ? null : <NoneYet icon={BotIcon} title="No program installed">Install a coding agent here, then sign in with your account to start using its models.</NoneYet>}>
+					{(p) => <AcpProgramRow key={p.id} p={p} acp={acp} />}
+				</Listed>
+				{installing ? <AcpInstallDialog acp={acp} close={() => setInstalling(false)} /> : null}
+				<AcpSignInDialog acp={acp} />
+			</Section>
+			<Alert data-acp-about="">
+				<InfoIcon />
+				<AlertTitle>What is this for?</AlertTitle>
+				<AlertDescription className="flex flex-col gap-2">
+					<span>If your subscription or API key works under Providers, use that instead. It's simpler and direct. Some companies, especially Anthropic and Google, block consumer plans like Claude Pro/Max or Google AI Pro/Ultra from working directly in third-party apps, forcing you to go through their own coding agent CLIs.</span>
+					<span>ACP (Agent Client Protocol) is the workaround. Install their CLI here, sign in with your plan, and Pine runs it in a sandbox for model replies while handling your tools, approvals, and history.</span>
+				</AlertDescription>
+			</Alert>
+		</>
 	);
 }
 

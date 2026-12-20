@@ -18,7 +18,7 @@ Other registry programs can be listed and installed with `--any`. Models are add
 
 ## CLI commands and flags
 
-No agent has tools to install, sign in to, or remove ACP programs — owner-only via CLI, Settings > Models > **Agent Client Protocol**, or the control API.
+No agent has tools to install, sign in to, or remove ACP programs — owner-only via CLI, Settings > Models > **Coding agents (ACP)**, or the control API.
 
 | Command | Flags | Behaviour |
 |---|---|---|
@@ -84,7 +84,7 @@ No agent has tools to install, sign in to, or remove ACP programs — owner-only
 | Symptom | Fix |
 |---|---|
 | `this computer has no sandbox for it` | ACP requires a sandbox; on Linux install bubblewrap (`pine init`). |
-| `Authentication required` | Sign in via Settings > Models > Agent Client Protocol or `pine acp login <id>`, then `pine acp models <id>`. |
+| `Authentication required` | Sign in via Settings > Models > Coding agents (ACP) or `pine acp login <id>`, then `pine acp models <id>`. |
 | `... runs on <program>. Choose another model there first.` | Switch the named agent, `defaults.judge`, or `defaults.checker` to another model before `pine acp remove`. |
 | Tools missing or unexpected model fallback | Inspect `~/.pine/data/pine.log` for `ACP <id> in ...` notices (bridge failure, model fallback). |
 | `[pine: <program> used a tool of its own ...]` | The program acted outside pine's bridge; the sandbox contained it, and outside-facing tools tainted the conversation. |
