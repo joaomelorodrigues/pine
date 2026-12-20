@@ -79,6 +79,8 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `POST /agents/<id>/redo` | `{ session? }`: redo last undone turn |
 | `GET /agents/<id>/goal?session=` | `{ goal }` (`objective`, `status`: `active\|paused\|met\|blocked\|limit`, round, note, judge reason) |
 | `POST /agents/<id>/goal` | `{ session?, objective }` to start, or `{ session?, action: "pause" \| "resume" \| "clear" }` |
+| `POST /agents/<id>/btw` | `{ session?, question, wait? }`: toolless side question against the live conversation snapshot without steering, pausing a goal, or mutating history (`200 { id, answer, model }`, or `202 { id }` with `wait: false`; streams `agent/<id>/btw` SSE events) |
+| `POST /agents/<id>/btw/cancel` | `{ id }`: cancel an in-flight `/btw` side question (`{ cancelled }`) |
 | `GET /agents/<id>/swarm?session=` | `{ swarm }` (`objective`, `status`: `active\|waiting\|done\|paused\|limit`, round, `checking`, note) |
 | `POST /agents/<id>/swarm` | `{ session?, objective }` to start, or `{ session?, action: "pause" \| "resume" \| "clear" }` |
 | `GET /agents/<id>/bookmarks?session=` | Conversation bookmarks (≤ 200 items, `text` ≤ 10,000 chars) |

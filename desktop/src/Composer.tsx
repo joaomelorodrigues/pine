@@ -1439,9 +1439,11 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 												? "Describe the job for sub-agents to split, execute, and verify…"
 												: tab.draftSetup?.loop === "board-task"
 													? `First task for ${tab.agent}'s board…`
-													: tab.busy
-													? `Say something to ${tab.agent} while it works…`
-													: `Message ${tab.agent} · / for commands · @ for files and conversations`
+													: tab.goal?.status === "active"
+														? `Message ${tab.agent} (pauses goal) · /btw asks without pausing`
+														: tab.busy
+															? `Say something to ${tab.agent} · /btw for a side question`
+															: `Message ${tab.agent} · / for commands · @ for files and conversations`
 								}
 								onChange={(e) => {
 									// A key that types ends the listening: what was heard stays, and nothing more is put into the input.

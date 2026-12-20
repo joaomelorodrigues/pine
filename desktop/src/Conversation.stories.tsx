@@ -241,6 +241,15 @@ const compaction: Made[] = [
 ];
 export const Compaction: Story = { args: { items: compaction } };
 
+/** Ephemeral `/btw` side questions: settled, streaming, and error states alongside an active goal. */
+const sideQuestion: Made[] = [
+	{ t: "goal", goal: { agent: "main", session: "main", objective: "Run the full test suite and fix all regressions", status: "active", round: 3, until: 20, note: "not met yet: round 3 of 20 starts" }, full: true },
+	{ t: "btw", btwId: "btw-1", question: "What is it waiting on right now?", text: "It is running `npm test` in round 3 (started 42s ago). Rounds 1–2 fixed the two parser failures in `src/btw.ts`.", live: false, at: now },
+	{ t: "btw", btwId: "btw-2", question: "Which files has it touched so far?", text: "", live: true, at: now },
+	{ t: "btw", btwId: "btw-3", question: "Check remote prod logs", text: "", live: false, error: "Cancelled.", at: now },
+];
+export const SideQuestion: Story = { args: { items: sideQuestion } };
+
 // A picture of 480 by 320, drawn here: the page loads nothing from the web.
 const PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320"><rect width="480" height="320" fill="#5de4c7"/><circle cx="240" cy="160" r="90" fill="#1b1e28"/></svg>')}`;
 

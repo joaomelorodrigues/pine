@@ -324,6 +324,8 @@ Owner conversations (not sub-agents or untrusted runs) can inspect, start, or me
 
 **Stop conditions:** `MET` or `BLOCKED` stops the goal; a turn calling `question` stops as `blocked` without calling the judge; missing/unparseable verdict, owner message (including Telegram reply-expecting messages), round failure, cancel, daemon restart, or rename during judging pauses it; session reset or removal clears it. Mode and approvals still apply ([security.md](security.md)).
 
+**Side questions (`/btw <question>`):** Ask a quick question about the current conversation without steering the active turn, pausing a goal or swarm, queuing behind running work, calling tools, or writing to history. Reads a bounded snapshot of the conversation plus live status (active goal/swarm, in-flight tools, running sub-tasks, background programs, and step list) in a single toolless model call. Owner-only; API: `POST /agents/<id>/btw` ([api.md](api.md)).
+
 ## Shared state
 
 Key-value facts shared across agents and routes (values shown in `<pine-note>` are truncated to 200 chars; avoid routing untrusted input into injected keys).

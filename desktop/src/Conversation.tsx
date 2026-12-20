@@ -20,6 +20,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Printed } from "@/components/printed";
 import { approvalHeadline } from "./approval-view.ts";
 import { ComposerDock } from "./ComposerDock.tsx";
@@ -1166,6 +1167,54 @@ function UndoNote({ item }: { item: Extract<Item, { t: "note" }> }) {
 }
 
 /**
+ * An ephemeral side question (`/btw`): framed as a compact Card so it reads clearly as an aside
+ * outside the conversation history, with live streaming, cancel, copy, and dismiss controls.
+ */
+function BtwCard({ item, tab }: { item: Extract<Item, { t: "btw" }>; tab: Tab }) {
+	const where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined };
+	return (
+		<Card size="sm" data-item="btw" data-state={item.live ? "live" : item.error ? "error" : "done"}>
+			<CardHeader>
+				<CardTitle className="flex min-w-0 items-baseline gap-2 select-text">
+					<Badge variant="outline" className="shrink-0"><code>btw</code></Badge>
+					<span className="min-w-0 wrap-anywhere">{item.question}</span>
+				</CardTitle>
+				<CardDescription>Aside · not saved to the conversation</CardDescription>
+				<CardAction className="flex items-center gap-0.5">
+					{item.live ? (
+						<HoverTooltip>
+							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="cancel-btw" aria-label="Cancel side question" onClick={() => void store.cancelBtw(tab, item)} />}>
+								<SquareIcon />
+							</TooltipTrigger>
+							<TooltipContent side="bottom">Cancel</TooltipContent>
+						</HoverTooltip>
+					) : item.text ? (
+						<CopyMessageButton text={item.text} />
+					) : null}
+					<HoverTooltip>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="dismiss-btw" aria-label="Dismiss side question" onClick={() => store.dismissBtw(tab, item)} />}>
+							<XIcon />
+						</TooltipTrigger>
+						<TooltipContent side="bottom">Dismiss</TooltipContent>
+					</HoverTooltip>
+				</CardAction>
+			</CardHeader>
+			<CardContent className="select-text">
+				{item.error ? (
+					<p className="text-destructive">{item.error}</p>
+				) : item.text ? (
+					<Markdown text={item.text} live={item.live} where={where} />
+				) : item.live ? (
+					<span className="shimmer text-muted-foreground">Thinking…</span>
+				) : (
+					<p className="text-muted-foreground">No answer.</p>
+				)}
+			</CardContent>
+		</Card>
+	);
+}
+
+/**
  * A compaction boundary in the conversation: shows progress while shortening, and once done
  * expands inline to reveal the Markdown summary that replaced earlier turns.
  */
@@ -1398,6 +1447,8 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 				</Marker>
 			);
 		}
+		case "btw":
+			return <BtwCard item={item} tab={tab} />;
 		case "divider":
 			return (
 				<Marker variant="separator">
@@ -2787,7 +2838,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 												</ChatScrollItem>
 											) : null;
 										}
-										const isLive = (item.t === "answer" && item.live) || (item.t === "work" && !item.done);
+										const isLive = (item.t === "answer" && item.live) || (item.t === "work" && !item.done) || (item.t === "btw" && item.live);
 										const openQ = item.t === "questions" && item.task === openQTask;
 										const match = item.t === "questions" ? qAnswers.get(item.id) : undefined;
 										const isLast = (match?.absorbed ? match.answer.id : item.id) === lastOwner;

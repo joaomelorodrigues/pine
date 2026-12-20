@@ -218,6 +218,7 @@ export type Item = Base &
 		| { t: "media"; name: string; url: string; kind: "image" | "video" | "audio" }
 		| { t: "goal"; goal: GoalInfo; full?: boolean }
 		| { t: "swarm"; swarm: SwarmInfo; full?: boolean }
+		| { t: "btw"; btwId: string; question: string; text: string; live: boolean; model?: string; error?: string; at: number }
 		| { t: "divider"; text: string }
 		| { t: "entry"; entry: TranscriptEntry }
 	);
@@ -795,9 +796,9 @@ export class Tab extends Model {
 		return made;
 	}
 
-	/** The last item that does not wait: where the work going on stands. */
+	/** The last item that does not wait (and is not an ephemeral `/btw` aside): where the work going on stands. */
 	get tail(): Item | undefined {
-		return this.items.findLast((it) => !it.waits);
+		return this.items.findLast((it) => !it.waits && it.t !== "btw");
 	}
 
 	note(text: string, tone: Tone = "muted", more: Partial<Of<"note">> = {}): Of<"note"> {
@@ -10087,6 +10088,65 @@ export class Store extends Model {
 		if (answer) await this.setGoal(tab, answer);
 	}
 
+	/** /btw: ask an ephemeral side question from the live conversation snapshot without steering or pausing a goal. */
+	async askBtw(tab: Tab, arg?: string): Promise<void> {
+		if (tab.kind !== "chat") return;
+		if (tab.draftSetup) {
+			this.flash("Send a message first; there's no conversation to ask about yet.");
+			return;
+		}
+		let question = (arg ?? "").trim();
+		if (!question) {
+			const picked = await this.pick({
+				title: "Side question (/btw)",
+				items: [],
+				free: true,
+				placeholder: "Ask without steering, pausing a goal, or adding to the conversation",
+			});
+			if (!picked?.trim()) return;
+			question = picked.trim();
+		}
+		const item = tab.add({ t: "btw", btwId: "", question, text: "", live: true, at: Date.now() });
+		tab.touch();
+		try {
+			const res = await api.btw(tab.agent, tab.session, question);
+			if (!item.btwId && res.id) {
+				// Dedup in case the SSE `start` event arrived before the HTTP 202 response.
+				const dup = tab.items.find((it): it is Of<"btw"> => it !== item && it.t === "btw" && it.btwId === res.id);
+				if (dup) {
+					tab.remove(item);
+				} else {
+					item.btwId = res.id;
+					item.v++;
+				}
+				tab.touch();
+			}
+		} catch (e) {
+			item.live = false;
+			item.error = errText(e);
+			item.v++;
+			tab.touch();
+		}
+	}
+
+	async cancelBtw(tab: Tab, item: Of<"btw">): Promise<void> {
+		if (!item.live) return;
+		if (item.btwId) {
+			await api.cancelBtw(tab.agent, item.btwId).catch(() => {});
+		} else {
+			item.live = false;
+			item.error = "Cancelled.";
+			item.v++;
+			tab.touch();
+		}
+	}
+
+	dismissBtw(tab: Tab, item: Of<"btw">): void {
+		if (item.live && item.btwId) void api.cancelBtw(tab.agent, item.btwId).catch(() => {});
+		tab.remove(item);
+		tab.touch();
+	}
+
 	/** Pins or unpins a conversation, from its tab or its row in the side bar: a star on both, and first in its list. */
 	async pin(tab: Tab | { agent: string; session: string }, pinned: boolean): Promise<void> {
 		if (!(await this.attempt(() => api.pinSession(tab.agent, tab.session, pinned)))) return;
@@ -11850,6 +11910,7 @@ export class Store extends Model {
 		if (ns !== "agent") return;
 		if (kind === "goal") return (WORK.touch(), this.goalEvent(p));
 		if (kind === "swarm") return (WORK.touch(), this.swarmEvent(p));
+		if (kind === "btw") return this.btwEvent(p);
 		if (kind === "todos") {
 			WORK.touch();
 			if (typeof p.agent === "string" && typeof p.session === "string") {
@@ -12281,6 +12342,57 @@ export class Store extends Model {
 			this.dirty.add(tab).add(this);
 		}
 		if (active || p.event !== "cleared") this.dirty.add(this);
+	}
+
+	private btwEvent(p: any): void {
+		const id = typeof p?.id === "string" ? p.id : "";
+		if (!id) return;
+		const phase = String(p.phase ?? "");
+		for (const tab of this.tabs) {
+			if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session) continue;
+			if (phase === "start") {
+				let it = tab.items.findLast((x): x is Of<"btw"> => x.t === "btw" && x.btwId === id);
+				if (!it) {
+					const q = String(p.question ?? "");
+					it = tab.items.findLast((x): x is Of<"btw"> => x.t === "btw" && !x.btwId && x.live && x.question === q);
+					if (it) it.btwId = id;
+					else it = tab.add({ t: "btw", btwId: id, question: q, text: "", live: true, at: Number(p.at) || Date.now() });
+				}
+				if (typeof p.model === "string") it.model = p.model;
+				it.v++;
+				this.dirty.add(tab);
+			} else if (phase === "delta") {
+				const it = tab.items.findLast((x): x is Of<"btw"> => x.t === "btw" && x.btwId === id);
+				if (!it || typeof p.text !== "string") continue;
+				it.text += p.text;
+				it.v++;
+				this.streamDirty.add(tab.streamModel);
+			} else if (phase === "done") {
+				let it = tab.items.findLast((x): x is Of<"btw"> => x.t === "btw" && x.btwId === id);
+				const final = typeof p.text === "string" && p.text ? p.text : it?.text ?? "";
+				if (!it) {
+					it = tab.add({ t: "btw", btwId: id, question: String(p.question ?? ""), text: final, live: false, ...(typeof p.model === "string" ? { model: p.model } : {}), at: Number(p.at) || Date.now() });
+				} else {
+					it.text = final;
+					it.live = false;
+					if (typeof p.model === "string") it.model = p.model;
+					it.v++;
+				}
+				this.dirty.add(tab);
+			} else if (phase === "error") {
+				const it = tab.items.findLast((x): x is Of<"btw"> => x.t === "btw" && x.btwId === id);
+				const msg = p.aborted ? "Cancelled." : String(p.error ?? "Could not answer.");
+				if (it) {
+					it.live = false;
+					it.error = msg;
+					it.v++;
+					this.dirty.add(tab);
+				} else if (!p.aborted) {
+					tab.add({ t: "btw", btwId: id, question: String(p.question ?? ""), text: "", live: false, error: msg, at: Number(p.at) || Date.now() });
+					this.dirty.add(tab);
+				}
+			}
+		}
 	}
 
 	/** The work of the turn that is going on: one block for as long as nothing else comes in between. */

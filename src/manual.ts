@@ -185,6 +185,7 @@ const SYNONYMS: string[][] = [
 	["bookmark", "bookmarks", "favorite", "favourite", "star"],
 	["container", "docker", "podman", "kubernetes"],
 	["goal", "objective", "target", "aim", "mission", "autonomous", "autonomously", "unattended", "nonstop", "overnight"],
+	["btw", "aside", "side", "sidebar-question", "non-steering", "interrupt", "interject"],
 	["error", "problem", "fail", "broken", "troubleshoot", "debug", "wrong", "stuck"],
 	["log", "history", "audit", "record", "trace"],
 	["image", "picture", "photo", "screenshot", "video", "media", "clip"],

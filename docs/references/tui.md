@@ -104,6 +104,7 @@ Type `/` to open autocomplete; keep typing to filter.
 | `/board` | Open the conversation's board in the code pane (`○` open, `●` taken, `?` blocked, `✓` done, `✗` failed) ([boards.md](boards.md)) |
 | `/stop` | Stop running work (same as `esc`) |
 | `/goal [objective\|pause\|resume\|clear]` | Goal mode: loop turns until a judge marks the objective met ("Goals") |
+| `/btw <question>` | Ask a quick side question from the live conversation snapshot without steering, pausing a goal, or saving to history |
 | `/swarm [objective\|pause\|resume\|clear]` | Swarm mode: lead sub-agents on the board and verify the result ("Swarms") |
 | `/model [provider/id\|default]` | Switch this conversation's model (persisted per conversation); `default` restores the agent's default |
 | `/reasoning [off\|minimal\|low\|medium\|high\|xhigh\|max\|default]` | Switch this conversation's reasoning level (persisted per conversation); `default` restores the agent's default |

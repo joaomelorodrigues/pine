@@ -1251,6 +1251,9 @@ export const api = {
 	setSwarm: (agent: string, session: string, what: { objective: string } | { action: "pause" | "resume" | "clear" }) => post<{ swarm?: SwarmInfo; cleared?: boolean }>(`${a(agent)}/swarm`, { session, ...what }),
 	goal: (agent: string, session: string) => get<{ goal?: GoalInfo }>(`${a(agent)}/goal${s(session)}`),
 	setGoal: (agent: string, session: string, what: { objective: string } | { action: "pause" | "resume" | "clear" }) => post<{ goal?: GoalInfo; cleared?: boolean }>(`${a(agent)}/goal`, { session, ...what }),
+	/** Ask an ephemeral side question (`/btw`) without steering, pausing a goal, or mutating history. */
+	btw: (agent: string, session: string, question: string) => post<{ id: string }>(`${a(agent)}/btw`, { session, question, wait: false }),
+	cancelBtw: (agent: string, id: string) => post<{ cancelled: boolean }>(`${a(agent)}/btw/cancel`, { id }),
 	todos: (agent: string, session: string) => get<Todo[]>(`${a(agent)}/todos${s(session)}`),
 	live: (agent: string, session: string) => get<{ events: PineEvent[]; running: number[] }>(`${a(agent)}/live${s(session)}`),
 	/** The usage windows of the conversation's provider: {} for a provider without them. */

@@ -239,6 +239,9 @@ export class Client {
 	setSwarm = (agent: string, session: string, what: { objective: string } | { action: "pause" | "resume" | "clear" }) => this.post<{ swarm?: SwarmInfo; cleared?: boolean }>(`/agents/${agent}/swarm`, { session, ...what });
 	/** Set a goal (`objective`), or pause, resume or clear the one there is (`action`). */
 	setGoal = (agent: string, session: string, what: { objective: string } | { action: "pause" | "resume" | "clear" }) => this.post<{ goal?: GoalInfo; cleared?: boolean }>(`/agents/${agent}/goal`, { session, ...what });
+	/** Ask an ephemeral side question without steering, pausing a goal, or mutating history. */
+	btw = (agent: string, session: string, question: string) => this.post<{ id: string }>(`/agents/${agent}/btw`, { session, question, wait: false });
+	cancelBtw = (agent: string, id: string) => this.post<{ cancelled: boolean }>(`/agents/${agent}/btw/cancel`, { id });
 	stopProgram = (agent: string, session: string, id: number) => this.post<{ stopped: boolean }>(`/agents/${agent}/programs/stop`, { session, id });
 	folders = (agent: string) => this.get<Array<{ session: string; folder: string }>>(`/agents/${agent}/folders`);
 	setFolder = (agent: string, session: string, folder: string | null) => this.post<{ folder?: string }>(`/agents/${agent}/folder`, { session, folder });

@@ -87,6 +87,8 @@ interface Tab {
 	awaiting: string[];
 	/** The assistant message currently being streamed, per task. */
 	blocks: Map<number, { md: Answer; text: string }>;
+	/** In-flight `/btw` side questions currently streaming in this tab, by btw id. */
+	btws: Map<string, { md: Answer; text: string }>;
 	/** What a task's model is thinking right now, per task. */
 	thoughts: Map<number, Thought>;
 	/** The thought that has just ended, by task: the model call it is part of says how fast it went when the call ends. */
@@ -1954,7 +1956,7 @@ export class PineTui {
 				{ component: body, basis: 0, grow: 1, shrink: 1, minSize: 1 },
 				{ component: this.dock, basis: "auto", grow: 0, shrink: 1, minSize: 1 },
 			]),
-			roots: new Set(), running: new Set(), queued: new Map(), awaiting: [], blocks: new Map(), thoughts: new Map(), tools: new Map(), streamed: new Map(), approvals: new Map(), baseDepth: 0, children: new Map(), recentChildren: [],
+			roots: new Set(), running: new Set(), queued: new Map(), awaiting: [], blocks: new Map(), btws: new Map(), thoughts: new Map(), tools: new Map(), streamed: new Map(), approvals: new Map(), baseDepth: 0, children: new Map(), recentChildren: [],
 			unread: false, startedAt: 0, toolCalls: 0, tokens: { input: 0, output: 0, cached: 0 }, thinking: false, lines: [], attachments: [], pauseNoted: false, files: new Set(),
 		};
 		this.tabs.push(tab);
@@ -3498,6 +3500,10 @@ export class PineTui {
 				run: (args) => this.loopCmd("goal", args.trim()),
 			},
 			{
+				name: "btw", description: "Ask a quick side question without pausing a goal, steering, or adding to the conversation", argumentHint: "<question>",
+				run: (args) => this.btwCmd(args.trim()),
+			},
+			{
 				name: "swarm", description: "Have the agent lead a job: sub-agents work it through on the board, and the answer is checked; /swarm alone shows where it stands", argumentHint: "[what is to be done|pause|resume|clear]",
 				getArgumentCompletions: (prefix) => this.loopCompletions("swarm", prefix),
 				run: (args) => this.loopCmd("swarm", args.trim()),
@@ -3956,6 +3962,7 @@ export class PineTui {
 		}
 		if (ns !== "agent") return;
 		if (kind === "goal" || kind === "swarm") return this.loopEvent(kind, p);
+		if (kind === "btw") return this.btwEvent(p);
 
 		// A tab on one task follows that task and whatever it starts itself.
 		for (const t of this.tabs) {
@@ -4194,6 +4201,64 @@ export class PineTui {
 			t.awaiting = t.awaiting.filter((a) => a !== arg);
 			this.say(t, c.red(kind === "goal" ? `✗ no goal set: ${errText(e)}` : `✗ no swarm started: ${errText(e)}`));
 		}
+	}
+
+	/** /btw: ask a side question against the live conversation snapshot without steering or pausing a goal. */
+	private async btwCmd(question: string): Promise<void> {
+		const t = this.active;
+		if (t.kind !== "chat") return this.flash("switch to a conversation tab first");
+		if (!question) return this.flash("usage: /btw <question> (asks without steering or pausing a goal)");
+		try {
+			await this.client.btw(t.agent, t.session, question);
+		} catch (e) {
+			this.say(t, c.red(`✗ /btw failed: ${errText(e)}`));
+		}
+	}
+
+	private btwEvent(p: any): void {
+		const id = typeof p?.id === "string" ? p.id : "";
+		if (!id) return;
+		const phase = String(p.phase ?? "");
+		for (const tab of this.tabs) {
+			if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session) continue;
+			if (phase === "start") {
+				if (tab.btws.has(id)) continue;
+				const q = oneLine(String(p.question ?? ""));
+				this.say(tab, `${c.accent("btw")} ${c.bold(q)}`);
+				const md = new Answer(c.gray("thinking…"));
+				this.add(tab, md, false);
+				tab.btws.set(id, { md, text: "" });
+				if (tab === this.active) tab.scroll.scrollToEnd();
+			} else if (phase === "delta") {
+				const block = tab.btws.get(id);
+				if (!block || typeof p.text !== "string") continue;
+				block.text += p.text;
+				block.md.setText(block.text, true);
+			} else if (phase === "done") {
+				const block = tab.btws.get(id);
+				const final = typeof p.text === "string" && p.text ? p.text : block?.text ?? "";
+				if (block) {
+					block.md.setText(final || "(no answer)", false);
+					tab.btws.delete(id);
+				} else if (final) {
+					const q = oneLine(String(p.question ?? ""));
+					if (q) this.say(tab, `${c.accent("btw")} ${c.bold(q)}`);
+					const md = new Answer(final);
+					this.add(tab, md, false);
+				}
+				this.say(tab, c.gray("aside · not saved to the conversation"), false);
+			} else if (phase === "error") {
+				const block = tab.btws.get(id);
+				const msg = p.aborted ? "cancelled" : String(p.error ?? "could not answer");
+				if (block) {
+					block.md.setText(c.red(`✗ ${msg}`), false);
+					tab.btws.delete(id);
+				} else {
+					this.say(tab, c.red(`✗ /btw: ${msg}`));
+				}
+			}
+		}
+		this.tui.requestRender();
 	}
 
 	/** Show one live event of a task in a tab. `depth` is counted from what the tab shows: 0 is its own task. */

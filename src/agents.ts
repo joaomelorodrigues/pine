@@ -70,6 +70,7 @@ import { type BrowserState, BrowserViews, keptAddress, VISITED } from "./browser
 import { chromeConnected, chromeFile } from "./chrome.ts";
 import { Goals } from "./goals.ts";
 import { Swarms } from "./swarm.ts";
+import { BtwManager, type BtwLiveActivity, type BtwMessage, type BtwSnapshot } from "./btw.ts";
 import { INTRODUCE, introducedKey, ONBOARDED_KEY } from "./hatch.ts";
 import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefused, endedLabel, endedNotice, endedReport, parseProgressStream, startedText, tailOf, terminalNotice, terminalReport, type TerminalRun, TIMEOUT_HINT } from "./background.ts";
 import { Snapshots } from "./snapshots.ts";
@@ -1010,6 +1011,8 @@ export class AgentManager {
 	readonly goals: Goals;
 	/** Swarms: a job the owner has a conversation lead instead of do, on its board, until the board says it is done and checked (src/swarm.ts). */
 	readonly swarms: Swarms;
+	/** Ephemeral side questions (/btw): answer from the live conversation snapshot without steering or pausing (src/btw.ts). */
+	readonly btw: BtwManager;
 	/** Conversations that are being told right now that background commands have ended. */
 	private tellingEnded = new Set<string>();
 	/** The states of the folders conversations work in, and the owner's messages they belong to: what undo goes back to. */
@@ -1144,6 +1147,7 @@ export class AgentManager {
 		this.denials = new Denials(deps.log, denialTools());
 		this.goals = new Goals(this, deps.log, sessionKey);
 		this.swarms = new Swarms(this, deps.log, sessionKey);
+		this.btw = new BtwManager(this, deps.log, sessionKey);
 		this.programs.onEnded = (conversation) => void this.tellEnded(conversation);
 		this.programs.onChange = (conversation) => this.backgroundChanged(conversation);
 		this.snapshots = new Snapshots(path.join(deps.cfg.dataDir, "snapshots"));
@@ -2569,6 +2573,71 @@ export class AgentManager {
 		return this.readBranchEntries(dir).map((e: any) => e?.message).filter(Boolean);
 	}
 
+	/** Read-only snapshot of a conversation's transcript and live activity for `/btw` (src/btw.ts). */
+	btwSnapshot(agentId: string, session: string): BtwSnapshot {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		const key = sessionKey(session);
+		const live = this.lives.get(`${agentId}:${key}`);
+		const liveMsgs = Array.isArray(live?.session?.messages) ? live.session.messages : undefined;
+		const messages: BtwMessage[] = liveMsgs?.length ? [...liveMsgs] : this.readBranchMessages(path.join(agent.dir, "sessions", key));
+		const now = Date.now();
+		const activity: BtwLiveActivity = {};
+		const folder = this.folderOf(agentId, key);
+		if (folder) activity.folder = folder;
+		const goal = this.goals.get(agentId, key);
+		if (goal) activity.goal = { objective: goal.objective, status: goal.status, round: goal.round, until: goal.until, note: goal.note, ...(goal.reason ? { reason: goal.reason } : {}) };
+		const swarm = this.swarms.get(agentId, key);
+		if (swarm) activity.swarm = { objective: swarm.objective, status: swarm.status, round: swarm.round, until: swarm.until, note: swarm.note };
+		const todos = this.todosOf(agentId, key);
+		if (todos.length) activity.todos = todos.map((t) => ({ text: t.text, status: t.status }));
+		const progs = this.programs.list(`${agentId}:${key}`);
+		if (progs.length) activity.programs = progs.map((p) => ({ id: p.id, command: p.command, seconds: p.seconds, ...(p.background ? { background: true } : {}) }));
+		const tainted = this.outsideMark(agentId, key);
+		if (tainted) activity.tainted = tainted;
+		const cur = live?.current?.task;
+		if (cur) {
+			activity.running = { task: cur.id, kind: cur.kind, startedAt: cur.started ?? cur.created, ...(cur.meta.label ? { label: cur.meta.label } : {}) };
+			const events = this.liveTurns.get(cur.id) ?? [];
+			const openTools = new Map<string, { tool: string; subject?: string; at: number }>();
+			let streaming = "";
+			for (const ev of events) {
+				const p = (ev.payload ?? {}) as Record<string, any>;
+				if ((p.depth ?? 0) > 0) continue;
+				const kind = ev.topic.split("/")[2];
+				if (kind === "tool") {
+					const call = String(p.call ?? "");
+					if (!call) continue;
+					if (p.phase === "start") openTools.set(call, { tool: String(p.tool ?? "tool"), ...(typeof p.subject === "string" && p.subject ? { subject: p.subject } : {}), at: ev.ts || now });
+					else if (p.phase === "end") openTools.delete(call);
+				} else if (kind === "delta" && typeof p.text === "string") {
+					streaming += p.text;
+				} else if (kind === "message") {
+					streaming = "";
+				}
+			}
+			if (openTools.size) {
+				activity.inFlightTools = [...openTools.values()].map((t) => ({ tool: t.tool, ...(t.subject ? { subject: t.subject } : {}), elapsedSec: Math.max(0, Math.round((now - t.at) / 1000)) }));
+			}
+			if (streaming.trim()) activity.streamingText = streaming;
+			const rootId = cur.meta.root ?? cur.id;
+			const subs: NonNullable<BtwLiveActivity["subtasks"]> = [];
+			for (const r of this.running.values()) {
+				if (r.task.id === cur.id) continue;
+				if ((r.task.meta.root ?? r.task.id) !== rootId) continue;
+				subs.push({
+					agent: r.task.agent,
+					kind: r.task.kind,
+					...(r.task.meta.label ? { label: r.task.meta.label } : {}),
+					elapsedSec: Math.max(0, Math.round((now - (r.task.started ?? r.task.created)) / 1000)),
+				});
+			}
+			if (subs.length) activity.subtasks = subs;
+		}
+		const modelRef = this.sessionModel(agentId, key) ?? agent.model ?? this.cfg.defaults.model;
+		return { agent, session: key, messages, activity, ...(modelRef ? { modelRef } : {}) };
+	}
+
 	/** The summary stored for a compaction task, falling back to the session file for older tasks. */
 	private compactionSummary(task: Task, dir: string): string | undefined {
 		const stored = task.meta.compaction?.summary;
@@ -3020,6 +3089,7 @@ export class AgentManager {
 		this.slots.forget(`${agentId}:${key}`);
 		this.goals.drop(agentId, key);
 		this.swarms.drop(agentId, key);
+		this.btw.drop(agentId, key);
 		this.turns.forget(agentId, key);
 		this.bypassAnyway.delete(`${agentId}:${key}`);
 		this.allowed.delete(`${agentId}:${key}`);
@@ -5192,6 +5262,7 @@ export class AgentManager {
 			this.programs.stopAll(`${agentId}:${key}`);
 			this.goals.drop(agentId, key);
 			this.swarms.drop(agentId, key);
+			this.btw.drop(agentId, key);
 			this.turns.forget(agentId, key);
 			this.bypassAnyway.delete(`${agentId}:${key}`);
 			this.allowed.delete(`${agentId}:${key}`);
@@ -5208,6 +5279,7 @@ export class AgentManager {
 		this.schedules?.agentsChanged();
 		this.peers?.notifyLocalAgentsChanged();
 		this.shares?.eraseAgent(agentId);
+		this.btw.eraseAgent(agentId);
 		this.sidebarChanged();
 		await this.refreshSessions();
 		this.log.info(`removed the agent ${agentId}${gone.routes.length ? `, with the route${gone.routes.length === 1 ? "" : "s"} ${gone.routes.join(", ")}` : ""}${gone.kept ? `; the agent's folder is kept at ${gone.kept}` : ", with the agent's folder"}`);
@@ -5408,6 +5480,7 @@ export class AgentManager {
 		if (ephMode) this.sessionEphemeralMode.set(`${agentId}:${b}`, ephMode);
 		this.goals.rename(agentId, a, b);
 		this.swarms.rename(agentId, a, b);
+		this.btw.rename(agentId, a, b);
 		this.shares?.renameSession(agentId, a, b);
 		const verdict = this.kv.get<Verdict>(`verdict:${agentId}`);
 		if (verdict?.released) {
@@ -6760,6 +6833,7 @@ export class AgentManager {
 
 	async stop(): Promise<void> {
 		this.shutdown.abort();
+		this.btw.stop();
 		for (const cancel of this.retryCancel.values()) cancel();
 		this.prEpoch++;
 		this.prPending.clear();

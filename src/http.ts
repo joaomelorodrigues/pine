@@ -1075,6 +1075,36 @@ export class HttpServer {
 					throw new HttpError(400, errText(e));
 				}
 			}
+			// Ephemeral side questions (/btw): answered from the conversation snapshot without steering, pausing a goal, or mutating history.
+			if (parts[0] === "agents" && parts[2] === "btw" && parts.length === 3) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				const session = String(body.session ?? "main");
+				if (typeof body.question !== "string" || !body.question.trim()) throw new HttpError(400, "question required");
+				const wait = body.wait !== false;
+				let started: { id: string; promise: Promise<{ id: string; answer: string; model?: string }> };
+				try {
+					const gone = wait ? new AbortController() : undefined;
+					if (gone) res.once("close", () => res.writableEnded || gone.abort());
+					started = this.manager.btw.start(parts[1], session, body.question, gone?.signal);
+				} catch (e) {
+					throw new HttpError(400, errText(e));
+				}
+				if (!wait) {
+					// Errors are reported on the SSE stream (`agent/<id>/btw` phase: "error").
+					void started.promise.catch(() => {});
+					return send(202, { id: started.id });
+				}
+				try {
+					return send(200, await started.promise);
+				} catch (e) {
+					throw new HttpError(500, errText(e));
+				}
+			}
+			if (parts[0] === "agents" && parts[2] === "btw" && parts[3] === "cancel" && parts.length === 4) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				if (typeof body.id !== "string" || !body.id.trim()) throw new HttpError(400, "id required");
+				return send(200, { cancelled: this.manager.btw.cancel(body.id) });
+			}
 			// What the owner does in a conversation's browser, in a UI that shows it: clicks and keys, or an address.
 			// Only here: no agent has a tool for it, and the browser's own server checks every piece.
 			if (parts[0] === "agents" && parts[2] === "browser" && (parts[3] === "input" || parts[3] === "open" || parts[3] === "inspect") && parts.length === 4) {
