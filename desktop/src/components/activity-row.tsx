@@ -196,7 +196,7 @@ export function ActivityRow({
 												data-standing={standing}
 												aria-label={label}
 												className={cn(
-													"relative rounded-full outline-none transition-transform hover:z-50 hover:scale-105 focus-visible:z-50 focus-visible:ring-1 focus-visible:ring-ring",
+													"relative rounded-[6px] outline-none transition-transform hover:z-50 hover:scale-105 focus-visible:z-50 focus-visible:ring-1 focus-visible:ring-ring",
 													STACK_Z[i] ?? "z-10",
 												)}
 												onClick={() => onOpen(agent.id)}
@@ -225,7 +225,7 @@ export function ActivityRow({
 												data-activity={agent.id}
 												data-standing={standing}
 												aria-label={label}
-												className="rounded-full outline-none transition-transform hover:scale-105 focus-visible:ring-1 focus-visible:ring-ring"
+												className="rounded-[6px] outline-none transition-transform hover:scale-105 focus-visible:ring-1 focus-visible:ring-ring"
 												onClick={() => onOpen(agent.id)}
 											/>
 										}
@@ -276,7 +276,7 @@ export function ActivityRow({
 								</AgentAvatar>
 							</span>
 						))}
-						<AvatarGroupCount className="z-0 pl-1 text-[10px] font-medium tabular-nums">{`+${left}`}</AvatarGroupCount>
+						<AvatarGroupCount className="z-0 rounded-[6px] pl-1 text-[10px] font-medium tabular-nums">{`+${left}`}</AvatarGroupCount>
 					</AvatarGroup>
 				</TooltipTrigger>
 				<TooltipContent {...hint()}>{summary}</TooltipContent>

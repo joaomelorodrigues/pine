@@ -96,19 +96,24 @@ On Linux and Windows, `Ctrl` replaces `⌘` in all shortcuts. Drop a folder onto
 `Pine <folder>` to open a conversation in that folder. The app badge counts conversations waiting
 for you across connected machines.
 
-- **Top bar**: Left side holds the window drag bar with **Back / Forward** history buttons
-  (`⌘[` / `⌘]` on macOS, `Alt+←` / `Alt+→` on Windows/Linux, plus `⌃-` / `⌃⇧-` on macOS, mouse
-  side buttons, macOS three-finger swipe, and right-click on either button for a searchable
-  previous/next history list) right after the window buttons, followed by the
-  borderless, responsive **activity monitor** (`!` needs you > `×` failed > green new answer >
-  pulsing grey working > queued: spaced unstacked when room allows, stacked when tighter, and
+- **Top bar**: Left side leads with the sidebar button (`⌘B`), pinned beside the window buttons so
+  it doesn't jump between clicks. Its icon previews the next layout. Click it to cycle through all
+  four views — content only, sidebar, sidebar + favorites rail, rail only, and back (right-click to
+  jump straight to any state). Beside it sit **Back / Forward** history buttons (`⌘[` / `⌘]` on
+  macOS, `Alt+←` / `Alt+→` on Windows/Linux, plus `⌃-` / `⌃⇧-` on macOS, mouse side buttons, macOS
+  three-finger swipe, and right-click on either button for a searchable previous/next history list)
+  and the borderless, responsive **activity monitor** (`!` needs you > `×` failed > green new answer
+  > pulsing grey working > queued: spaced unstacked when room allows, stacked when tighter, and
   collapsing to `+N` with an **Activity** grid popover — including a one-click **Clear new** action
-  when unread answers are present — only when overflowing) and the sidebar collapse button (`⌘B`),
-  with open drag space between them. When the sidebar is collapsed, Back / Forward stays anchored in
-  the same leading spot ahead of the show-sidebar button and compact width-capped activity monitor
-  so navigation and active agents remain reachable without shifting or crowding tabs. Right of the tab bar sits the **window menu
-  (`☰`)** opening **Code panel** (`⌥⌘B`), **View** (`⇧⌘O`), **Events**, **Files**, **Settings**
-  (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
+  when unread answers are present — only when overflowing), with open drag space between them. Right
+  of the tab bar sits the **window menu (`☰`)** opening **Code panel** (`⌥⌘B`), **View** (`⇧⌘O`),
+  **Events**, **Files**, **Settings** (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
+- **Favorites rail**: A 52 px icon strip beside the conversation list (and inside the mobile drawer)
+  for one-click access to pinned **agents**, **folders**, and **saved sidebar views** (lens, scope,
+  folder, grouping, and filters). Tiles show unread counts and working dots, drag to reorder, and
+  open the sidebar if clicked from rail-only mode. Click an active tile again to clear the filter,
+  or right-click to edit, update a view, or unpin. Use `+` at the bottom to save the current view or
+  pin agents, folders, and presets — synced across devices via `/ui/sidebar`.
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
   switcher (adapts to sidebar width). View and Manual live in `☰`, not the footer.
 

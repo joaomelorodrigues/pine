@@ -293,6 +293,8 @@ export interface Zone {
 	members: string[];
 }
 
+import type { SidebarFavorite } from "../electron/window-layout.ts";
+
 /** Durable owner sidebar preferences synced across devices via `/ui/sidebar`. */
 export interface UiSidebar {
 	colored?: Record<string, string>;
@@ -305,6 +307,7 @@ export interface UiSidebar {
 	foldedZones?: string[];
 	grouped?: Record<string, string>;
 	sorted?: Record<string, string>;
+	favorites?: SidebarFavorite[];
 }
 
 /** A conversation's worktree and where it stands against what it was made from. */

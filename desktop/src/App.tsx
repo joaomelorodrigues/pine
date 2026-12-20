@@ -50,6 +50,7 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { ActivityRow } from "@/components/activity-row";
 import { WhatsNew } from "@/components/whats-new";
 import { LensHeader, SidebarActivity } from "./sidebar/header.tsx";
+import { FAVORITES_RAIL_WIDTH, FavoritesRail } from "./sidebar/favorites-rail.tsx";
 import { LENS_VIEW, Title } from "./sidebar/index.tsx";
 import { WorkItems } from "./sidebar/work.tsx";
 import { AutomationItems } from "./sidebar/automations.tsx";
@@ -60,7 +61,8 @@ import { Kbd } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
-import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
+import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
+import { SidebarCycleButton } from "@/components/sidebar-toggle";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { Pulse } from "@/components/pulse";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -275,10 +277,7 @@ export function Sidebar() {
 	const { isMobile } = useSidebar();
 	const calling = s.activity();
 	const header = useRef<HTMLDivElement>(null);
-	const [compact, setCompact] = useState(true);
-	// A full hint needs 144px beside the 28px button, plus the tooltip gap.
-	useResizeObserver({ ref: header as React.RefObject<HTMLDivElement>, onResize: ({ width }) => setCompact((width ?? 0) < 180) });
-	// On a Mac the sheet has a free edge on the right. In a column, activity sits flush against Hide.
+	// On a Mac the sheet has a free edge on the right. In a column, activity sits beside the header controls.
 	const hintRight = isMobile && s.platform === "darwin" && calling.length > 0;
 	const activity = <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} hintRight={hintRight} noDrag={!isMobile} />;
 	const { Body } = LENS_VIEW[s.lens];
@@ -347,37 +346,44 @@ export function Sidebar() {
 	// over the title bar (Electron 44+) and section headers, gaps, and scrollbars never steal wheel scrolling.
 	// In a narrow one it is stock's own sheet over the page (`offcanvas` on a phone-wide window), opened by the
 	// same button and key.
+	const railOpen = s.favoritesRail;
 	return (
-		<SidebarRoot collapsible={isMobile ? "offcanvas" : "none"} className="w-full min-w-0 bg-transparent text-sm">
+		<SidebarRoot
+			collapsible={isMobile ? "offcanvas" : "none"}
+			className="w-full min-w-0 bg-transparent text-sm"
+			style={isMobile && railOpen ? ({ "--sidebar-width-mobile": "21rem" } as React.CSSProperties) : undefined}
+		>
+			{/* Shared 48px drag bar across both the favorites rail and the sidebar list: the two-line toggle button
+			    stays anchored right beside the macOS window buttons so all four cycle clicks happen in place. */}
 			<SidebarHeader ref={header} className={cn("h-12 flex-none flex-row items-center gap-0.5 pt-2.5 pr-2 pb-1.5 pl-window-buttons", !isMobile && "[-webkit-app-region:drag]")}>
-				{/* Focus Hide first when the sidebar opens as a sheet. */}
+				<SidebarCycleButton className={cn(!isMobile && "[-webkit-app-region:no-drag]")} tooltipSide="bottom" tooltipAlign="start" />
 				{!isMobile && <HistoryNav noDrag />}
-				{!isMobile && activity}
-				<HoverTooltip disabled={calling.length > 0 && !hintRight}>
-					<TooltipTrigger render={<SidebarTrigger className={cn("flex-none", isMobile ? "order-last" : "[-webkit-app-region:no-drag]")} aria-label="Hide the sidebar" />} />
-					<TooltipContent side={hintRight ? "right" : "left"}>{hintRight || (!isMobile && compact) ? "Hide" : "Hide the sidebar"}<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent>
-				</HoverTooltip>
-				{isMobile && activity}
+				{activity}
 			</SidebarHeader>
-			<SidebarHeader className="pt-0.5">
-				<LensHeader />
-			</SidebarHeader>
-			<SidebarContent ref={sideScroll}>
-				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
-					<ScrollContent><Body /></ScrollContent>
-				</ScrollArea>
-			</SidebarContent>
-			<SidebarFooter className="gap-0">
-				<SidebarMenu>
-					{update ? <SidebarMenuItem><UpdateButton update={update} /></SidebarMenuItem> : null}
-					{older ? (
-						<SidebarMenuItem data-notice="older-pine">
-							<HoverTooltip><TooltipTrigger render={<SidebarMenuButton onClick={() => s.openSettings("general")} />}><TriangleAlertIcon /><span className="min-w-0 flex-1 truncate">An older pine is running</span></TooltipTrigger><TooltipContent>{`This app is attached to pine ${older.version}, which is older than the pine it ships with (${older.olderThan}). Restart pine on the newer version. Settings › General explains how.`}</TooltipContent></HoverTooltip>
-						</SidebarMenuItem>
-					) : null}
-					<Machines />
-				</SidebarMenu>
-			</SidebarFooter>
+			<div className="flex min-h-0 min-w-0 flex-1">
+				{railOpen ? <FavoritesRail mobile={isMobile} /> : null}
+				<div className="flex min-h-0 min-w-0 flex-1 flex-col">
+					<SidebarHeader className="pt-0">
+						<LensHeader />
+					</SidebarHeader>
+					<SidebarContent ref={sideScroll}>
+						<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
+							<ScrollContent><Body /></ScrollContent>
+						</ScrollArea>
+					</SidebarContent>
+					<SidebarFooter className="gap-0">
+						<SidebarMenu>
+							{update ? <SidebarMenuItem><UpdateButton update={update} /></SidebarMenuItem> : null}
+							{older ? (
+								<SidebarMenuItem data-notice="older-pine">
+									<HoverTooltip><TooltipTrigger render={<SidebarMenuButton onClick={() => s.openSettings("general")} />}><TriangleAlertIcon /><span className="min-w-0 flex-1 truncate">An older pine is running</span></TooltipTrigger><TooltipContent>{`This app is attached to pine ${older.version}, which is older than the pine it ships with (${older.olderThan}). Restart pine on the newer version. Settings › General explains how.`}</TooltipContent></HoverTooltip>
+								</SidebarMenuItem>
+							) : null}
+							<Machines />
+						</SidebarMenu>
+					</SidebarFooter>
+				</div>
+			</div>
 		</SidebarRoot>
 	);
 }
@@ -1384,8 +1390,8 @@ function GroupBar({ g, sides, column, drawer, ref }: { g: dock.Group; sides: doc
 			data-group={g.id}
 			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-[calc(var(--spacing-window-buttons)-6px)]", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
 		>
+			{lead ? <SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" /> : null}
 			{lead ? <HistoryNav noDrag /> : null}
-			{lead ? <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip> : null}
 			{lead ? <ConnectionStatusButton /> : null}
 			{lead ? <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag /> : null}
 			{lead && s.connecting ? <ConnectingPill /> : null}
@@ -1421,8 +1427,8 @@ export function TitleBar({ ref }: { ref?: React.Ref<HTMLElement> }) {
 	// frame's edge, and the first tab starts the tab list's own 3px inside its other, as in a group's bar.
 	return (
 		<header ref={ref} className={cn("@container/title flex h-12 flex-none items-center gap-1 pt-2.5 pb-1.5 text-sm [-webkit-app-region:drag]", s.platform === "darwin" ? "pr-1.5" : "pr-window-controls", !column && "pl-window-buttons")}>
+			{column ? null : <SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />}
 			{column ? null : <HistoryNav noDrag />}
-			{column ? null : <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>}
 			{column ? null : <ConnectionStatusButton />}
 			{/* When native window buttons take most of the bar, activity is still in the sidebar. */}
 			{column ? null : <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" className={s.tabs.length ? "@max-sm/title:hidden" : undefined} noDrag />}
@@ -1627,8 +1633,10 @@ function Edge({ h, next }: { h: dock.Handle; next?: string }) {
  * position: moving a tab to another group, splitting a group, or crossing the 1024px breakpoint keeps the active
  * conversation mounted in place — no remount, no scroll flash, and no lost local state.
  */
-function DockArea({ column }: { column: boolean }) {
+function DockArea({ column, railOnly }: { column: boolean; railOnly: boolean }) {
 	const s = useModel(store);
+	const { isMobile, openMobile, setOpenMobile } = useSidebar();
+	const showRail = railOnly && !(isMobile && openMobile);
 	// Drawn again when the window crosses the width where the groups give way to one tab at a time and the panes to sheets (`store.sheets`).
 	useMediaQuery(ROOM);
 	const [room, setRoom] = useState<{ width: number; height: number }>();
@@ -1658,7 +1666,8 @@ function DockArea({ column }: { column: boolean }) {
 	// drawer alternate between sheet and column. Never rewrite the saved tree for a smaller window.
 	const tree = s.tabs.length ? s.dock : NONE;
 	const groups = dock.groupsOf(tree);
-	const gutter = column ? GAP : GAP * 2;
+	const leftInset = column ? 0 : showRail ? FAVORITES_RAIL_WIDTH : GAP;
+	const gutter = leftInset + GAP;
 	// Leave a compact composer and readable transcript under each bar, even in a stack.
 	const unit = rem();
 	const compact = { row: 22 * unit, column: 18 * unit + barHeight(true) };
@@ -1667,7 +1676,7 @@ function DockArea({ column }: { column: boolean }) {
 	const single = s.sheets || Boolean(room && tree.kind === "split" && (room.width < needed || room.height - GAP < dock.leastOf(tree, "column", compact, GAP)));
 	const overlay = single || !room || room.width - drawerWidth < needed;
 	const drawer = s.attentionOpen && !overlay ? drawerWidth : 0;
-	const area = !single && room ? { x: column ? 0 : GAP, y: 0, width: room.width - gutter - drawer, height: room.height - GAP } : undefined;
+	const area = !single && room ? { x: leftInset, y: 0, width: room.width - gutter - drawer, height: room.height - GAP } : undefined;
 	const at = area ? dock.layout(tree, area, GAP, { row: (PANE_MIN / 16) * unit, column: compact.column }) : undefined;
 	// The last bar also needs the window commands, drag space and (for chats) the picker and Plus.
 	const sheets = single || Boolean(at && !drawer && tree.kind === "split" && groups.some((g) => {
@@ -1700,7 +1709,7 @@ function DockArea({ column }: { column: boolean }) {
 		<div
 			data-slot={sheets ? undefined : "dock"}
 			data-dropping={dragging || undefined}
-			className={sheets ? "flex min-h-0 min-w-0 flex-1 flex-col" : "relative min-h-0 min-w-0 flex-1"}
+			className={sheets ? "relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative min-h-0 min-w-0 flex-1"}
 		>
 			{sheets ? (
 				<TitleBar ref={measureBar} />
@@ -1708,12 +1717,22 @@ function DockArea({ column }: { column: boolean }) {
 				byId.map((g) => {
 					const r = at.groups.get(g.id)!;
 					const sides = at.sides.get(g.id)!;
+					// When the favorites rail stands alone on the left, extend the top-left group bar over the rail's
+					// 48px top cap so the sidebar toggle button stays at the exact same X coordinate across all 4 states.
+					const leadRail = showRail && sides.top && sides.left;
+					const barLeft = leadRail ? GAP : r.x;
+					const barWidth = leadRail ? r.width + (FAVORITES_RAIL_WIDTH - GAP) : r.width;
 					return (
-						<div key={g.id} className="absolute flex flex-col" style={{ left: r.x, top: r.y, width: r.width }}>
+						<div key={g.id} className="absolute flex flex-col" style={{ left: barLeft, top: r.y, width: barWidth }}>
 							<GroupBar g={g} sides={sides} column={column} drawer={drawer > 0} ref={sides.top && sides.right && !drawer ? measureBar : undefined} />
 						</div>
 					);
 				})
+			) : null}
+			{showRail ? (
+				<div className="absolute top-12 bottom-0 left-0 flex">
+					<FavoritesRail standalone onActivate={() => isMobile && setOpenMobile(true)} />
+				</div>
 			) : null}
 			{bodies.map((b) => (
 				<div
@@ -1725,8 +1744,8 @@ function DockArea({ column }: { column: boolean }) {
 					data-edges={b.g && at ? (["top", "left", "right", "bottom"] as const).filter((e) => at.sides.get(b.g!.id)?.[e]).join(" ") : undefined}
 					data-focus={(b.g && s.focus === b.g.id) || undefined}
 					// Clipped in dock mode: in a window too small for every group's least, a group's content is cut at its edge and never drawn over its neighbour.
-					className={sheets ? cn("flex min-h-0 flex-1 pr-1.5 pb-1.5", !column && "pl-1.5") : "absolute flex overflow-hidden"}
-					style={b.rect ? { left: b.rect.x, top: b.rect.y, width: b.rect.width, height: b.rect.height } : undefined}
+					className={sheets ? cn("flex min-h-0 flex-1 pr-1.5 pb-1.5", !column && !showRail && "pl-1.5") : "absolute flex overflow-hidden"}
+					style={b.rect ? { left: b.rect.x, top: b.rect.y, width: b.rect.width, height: b.rect.height } : showRail ? { paddingLeft: FAVORITES_RAIL_WIDTH } : undefined}
 					// A click into a group brings its tab to the front of the window. Not a focus: a conversation that comes
 					// into view focuses its input by itself, which would take the window from the tab just moved.
 					onPointerDownCapture={b.g ? () => s.focus !== b.g!.id && s.focusGroup(b.g!.id) : undefined}
@@ -1765,9 +1784,27 @@ function DockArea({ column }: { column: boolean }) {
 /** What the side bar's stock parts are told, whichever way the window is laid out. */
 function SidebarSignals() {
 	const s = useModel(store);
-	const { isMobile, setOpenMobile, toggleSidebar } = useSidebar();
-	// The menu's Toggle Sidebar goes to the stock toggle, which knows whether the side bar is a column or a sheet.
-	useSignal("sidebar", toggleSidebar);
+	const { isMobile, openMobile, setOpenMobile } = useSidebar();
+	// The menu's Toggle Sidebar (⌘B) follows the same 4-step cycle as clicking the sidebar button.
+	useSignal("sidebar", () => {
+		if (!isMobile) {
+			s.cycleSidebar();
+			return;
+		}
+		const state = s.sidebarCycleState(openMobile);
+		if (state === 0) {
+			s.setFavoritesRail(false);
+			setOpenMobile(true);
+		} else if (state === 1) {
+			s.setFavoritesRail(true);
+		} else if (state === 2) {
+			s.setFavoritesRail(true);
+			setOpenMobile(false);
+		} else {
+			s.setFavoritesRail(false);
+			setOpenMobile(false);
+		}
+	});
 	// The sheet of a narrow window is put away once another tab comes to the front (from the sheet, the palette,
 	// a menu), and when the window gets wide. A click on the conversation already in front puts it away too (ConversationRow).
 	useEffect(() => setOpenMobile(false), [s.active?.id, isMobile, setOpenMobile]);
@@ -2010,7 +2047,8 @@ const keepWidth = (layout: Layout, panel: keyof typeof PANEL_WIDTH_KEYS, key: st
 	const share = layout[panel];
 	if (!group || share === undefined) return;
 	const room = [...group.children].filter((el) => el.hasAttribute("data-panel")).reduce((sum, el) => sum + el.getBoundingClientRect().width, 0);
-	const px = Math.round((share * room) / 100);
+	const railExtra = panel === "sidebar-panel" && store.favoritesRail ? FAVORITES_RAIL_WIDTH : 0;
+	const px = Math.max(SIDE_MIN, Math.round((share * room) / 100) - railExtra);
 	store.setPanelWidth(PANEL_WIDTH_KEYS[panel], px);
 	if (typeof bridge.windowLayout !== "function") localStorage.setItem(key, String(px));
 };
@@ -2169,6 +2207,15 @@ function OwnerApp() {
 	// own sheet. (The panel beside a conversation does the same below `lg`: CodePanel.tsx.)
 	const narrow = useIsMobile();
 	const column = s.sidebar && !narrow;
+	const railOnly = !column && s.favoritesRail;
+	const railExtra = s.favoritesRail ? FAVORITES_RAIL_WIDTH : 0;
+	const savedSideWidth = Math.min(SIDE_MAX, Math.max(SIDE_MIN, store.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)));
+	const prevRail = useRef(s.favoritesRail);
+	useEffect(() => {
+		if (prevRail.current === s.favoritesRail) return;
+		prevRail.current = s.favoritesRail;
+		if (column) side.current?.resize(savedSideWidth + railExtra);
+	}, [s.favoritesRail, column, savedSideWidth, railExtra, side]);
 	// The window itself: one continuous surface behind the sidebar, top tab bar, and panel gutters.
 	// When a backdrop material is active it uses --sidebar (frosted glass); otherwise solid --muted.
 	return (
@@ -2176,23 +2223,23 @@ function OwnerApp() {
 			{!showWorkspace ? (
 				<Gate />
 			) : (
-				// The stock provider follows the model: its own ⌘B, where the page gets the key before the menu, toggles the same
-				// setting in a wide window, and its sheet in a narrow one. Its height is the window's (h-full), not the stock
-				// min-h-svh: on a phone the page ends above the home indicator and the keyboard, short of the screen.
-				<SidebarProvider className="min-h-0" open={s.sidebar} onOpenChange={(open) => s.showSidebar(open)}>
+				// The stock provider follows the model: its own ⌘B, where the page gets the key before the menu, cycles
+				// through closed → sidebar → sidebar + favorites rail → sidebar → closed. Its height is the window's (h-full),
+				// not the stock min-h-svh: on a phone the page ends above the home indicator and the keyboard, short of the screen.
+				<SidebarProvider className="min-h-0" open={s.sidebar} onOpenChange={() => s.cycleSidebar()}>
 					{narrow ? <Sidebar /> : null}
 					<ResizablePanelGroup orientation="horizontal" onLayoutChanged={(layout, meta) => meta.isUserInteraction && keepWidth(layout, "sidebar-panel", SIDE_KEY)}>
 						{column ? (
 							<>
-								<ResizablePanel id="sidebar-panel" className="flex" panelRef={side} defaultSize={Math.min(SIDE_MAX, Math.max(SIDE_MIN, store.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)))} minSize={SIDE_MIN} maxSize={SIDE_MAX} groupResizeBehavior="preserve-pixel-size">
+								<ResizablePanel id="sidebar-panel" className="flex" panelRef={side} defaultSize={savedSideWidth + railExtra} minSize={SIDE_MIN + railExtra} maxSize={SIDE_MAX + railExtra} groupResizeBehavior="preserve-pixel-size">
 									<Sidebar />
 								</ResizablePanel>
-								<ResizableHandle className="bg-transparent before:absolute before:inset-y-2 before:right-0 before:w-0.5 before:rounded-full before:transition-colors data-[separator=hover]:before:bg-ring/50 data-[separator=active]:before:bg-ring" disableDoubleClick onDoubleClick={() => (side.current?.resize(SIDE_WIDTH), store.setPanelWidth("sidebar", SIDE_WIDTH), typeof bridge.windowLayout !== "function" && localStorage.setItem(SIDE_KEY, String(SIDE_WIDTH)))} title="Drag to resize the sidebar" />
+								<ResizableHandle className="bg-transparent before:absolute before:inset-y-2 before:right-0 before:w-0.5 before:rounded-full before:transition-colors data-[separator=hover]:before:bg-ring/50 data-[separator=active]:before:bg-ring" disableDoubleClick onDoubleClick={() => (side.current?.resize(SIDE_WIDTH + railExtra), store.setPanelWidth("sidebar", SIDE_WIDTH), typeof bridge.windowLayout !== "function" && localStorage.setItem(SIDE_KEY, String(SIDE_WIDTH)))} title="Drag to resize the sidebar" />
 							</>
 						) : null}
 						<ResizablePanel id="main" className="flex" minSize={MAIN_MIN}>
 							<SidebarSignals />
-							<DockArea column={column} />
+							<DockArea column={column} railOnly={railOnly} />
 						</ResizablePanel>
 					</ResizablePanelGroup>
 				</SidebarProvider>

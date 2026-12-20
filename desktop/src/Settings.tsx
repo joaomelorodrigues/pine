@@ -969,7 +969,7 @@ function AgentHeading({ id, color, initials }: { id: string; color?: string; ini
 	const [editing, setEditing] = useState(false);
 	return (
 		<span className="flex items-center gap-2">
-			<AgentAvatarPicker agent={{ id, color, initials, main: store.agent(id)?.main }} onChange={(c) => void store.colorAgent(id, c)} onInitials={(i) => void store.initialsAgent(id, i)} trigger={<Button variant="ghost" size="icon" className="rounded-full" data-action="agent-color" aria-label={`Avatar of ${id}`} title="Change the agent's avatar" />}>
+			<AgentAvatarPicker agent={{ id, color, initials, main: store.agent(id)?.main }} onChange={(c) => void store.colorAgent(id, c)} onInitials={(i) => void store.initialsAgent(id, i)} trigger={<Button variant="ghost" size="icon" className="rounded-lg" data-action="agent-color" aria-label={`Avatar of ${id}`} title="Change the agent's avatar" />}>
 				<AgentAvatar agent={{ id, color, initials, main: store.agent(id)?.main }} />
 			</AgentAvatarPicker>
 			{editing ? (

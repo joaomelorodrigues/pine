@@ -35,18 +35,31 @@ type AgentAvatarProps = {
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const SIZES = { xs: "size-4", sm: "size-6", default: "size-8", lg: "size-10" } as const;
+/** Proportional rounded-block corner radii for every avatar size across the app. */
+const RADII = {
+	xs: "rounded-[4px] after:rounded-[4px]",
+	sm: "rounded-[6px] after:rounded-[6px]",
+	default: "rounded-lg after:rounded-lg",
+	lg: "rounded-[10px] after:rounded-[10px]",
+} as const;
+const FALLBACK_RADII = {
+	xs: "rounded-[4px]",
+	sm: "rounded-[6px]",
+	default: "rounded-lg",
+	lg: "rounded-[10px]",
+} as const;
 
 export function AgentAvatar({ agent, size = "default", className, skeleton, children, "aria-label": label }: AgentAvatarProps) {
 	// The same sizes as the avatar itself (size-4, size-6, size-8, size-10), so nothing moves when the agent lands.
-	if (skeleton || !agent) return <Skeleton className={cn("shrink-0 rounded-full", SIZES[size], className)} />;
+	if (skeleton || !agent) return <Skeleton className={cn("shrink-0", FALLBACK_RADII[size], SIZES[size], className)} />;
 	const color = isHex(agent.color) ? agent.color.toLowerCase() : undefined;
 	const initials = typeof agent.initials === "string" && agent.initials.trim() ? agent.initials.trim() : undefined;
 	// Two wide glyphs need less than half the diameter each. Keep the badge outside the clipped fallback.
 	const pair = initials && /[^a-z0-9]/i.test(initials) && [...graphemes.segment(initials)].length === 2;
 	const style = color ? ({ "--agent": color, "--agent-on": onColor(color) } as CSSProperties) : undefined;
 	return (
-		<Avatar size={size === "xs" ? "sm" : size} data-agent={agent.id} className={cn(size === "xs" && "data-[size=sm]:size-4", pair && "@container", className)} role={label ? "img" : undefined} aria-label={label}>
-			<AvatarFallback style={style} className={cn("min-w-0 overflow-hidden whitespace-nowrap", size === "xs" && "group-data-[size=sm]/avatar:text-[10px]", pair && "text-[min(0.875rem,40cqi)]! leading-none", color && "bg-(--agent) text-(--agent-on)")}>
+		<Avatar size={size === "xs" ? "sm" : size} data-agent={agent.id} className={cn(RADII[size], size === "xs" && "data-[size=sm]:size-4", pair && "@container", className)} role={label ? "img" : undefined} aria-label={label}>
+			<AvatarFallback style={style} className={cn("min-w-0 overflow-hidden whitespace-nowrap", FALLBACK_RADII[size], size === "xs" && "group-data-[size=sm]/avatar:text-[10px]", pair && "text-[min(0.875rem,40cqi)]! leading-none", color && "bg-(--agent) text-(--agent-on)")}>
 				{initials ?? (agent.main ? <Logo className="size-1/2! text-current" /> : agent.id.slice(0, 1).toUpperCase())}
 			</AvatarFallback>
 			{children}

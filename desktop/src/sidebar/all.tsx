@@ -58,7 +58,7 @@ export function AllBody() {
 	if (s.waitingForDaemon || (s.conversations.size === 0 && s.agents.length > 0)) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
 	const groups = s.groupBys("all");
 	const sole = s.soleAgent();
-	const filtered = s.lensView("all").filters.length > 0;
+	const filtered = s.lensView("all").filters.length > 0 || Boolean(s.folderFilter);
 	const q = s.searchQuery.trim();
 	const searching = q.length > 0;
 	const scoped = s.scope.length > 0;
@@ -76,13 +76,13 @@ export function AllBody() {
 						searching ? (
 							<>
 								<Button variant="outline" size="sm" data-empty-action="clear-search" onClick={() => s.closeSearch()}>Clear search</Button>
-								{filtered ? <Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("all")}>Clear filters</Button> : null}
+								{filtered ? <Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => (s.clearLensFilters("all"), s.setFolderFilter(undefined))}>Clear filters</Button> : null}
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
 								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
 							</>
 						) : filtered ? (
 							<>
-								<Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("all")}>Clear filters</Button>
+								<Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => (s.clearLensFilters("all"), s.setFolderFilter(undefined))}>Clear filters</Button>
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
 								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
 							</>

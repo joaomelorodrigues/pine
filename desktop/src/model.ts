@@ -13,7 +13,7 @@ import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionP
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
-import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type ZoneViewSaved } from "../electron/window-layout.ts";
+import { cleanEnvSidebar, cleanFavorites, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
@@ -1145,6 +1145,19 @@ export class Store extends Model {
 	folded = new Set<string>(localJson("pine.folded", [] as string[], isStringArray));
 	/** Whether the side bar shows as a column in a wide window. Kept like its width, so that it is after a restart as it was left. */
 	sidebar = localStorage.getItem("pine.sidebar") !== "hidden";
+	/** Whether the narrow favorites icon rail beside the sidebar (or standalone beside content) is open. */
+	favoritesRail = localStorage.getItem("pine.favoritesRail") === "shown";
+	/** Owner-pinned shortcuts on the favorites rail (`undefined` until customized, so starter defaults can be derived). */
+	favorites?: SidebarFavorite[] = (() => {
+		try {
+			const raw = localStorage.getItem("pine.favorites");
+			return raw ? cleanFavorites(JSON.parse(raw)) : undefined;
+		} catch {
+			return undefined;
+		}
+	})();
+	/** Ephemeral folder scope filter set when activating a folder or folder-scoped view from the favorites rail. */
+	folderFilter?: string;
 	/** Which part of the side panel is in front (its files, the browser, the terminal...). */
 	codeView: CodeView = "files";
 	/** Whether the Design canvas fills the entire window (ephemeral, never persisted). */
@@ -1434,6 +1447,7 @@ export class Store extends Model {
 			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 			...(this.showArchive ? {} : { showArchive: false }),
 			...(zoneViews ? { zoneViews } : {}),
+			...(this.favorites !== undefined ? { favorites: this.favorites } : {}),
 			...this.sideView(),
 		};
 	}
@@ -1454,6 +1468,8 @@ export class Store extends Model {
 		this.onlyShowInZones = saved?.onlyShowInZones !== false;
 		this.showArchive = saved?.showArchive !== false;
 		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
+		this.favorites = saved?.favorites !== undefined ? cleanFavorites(saved.favorites) : undefined;
+		this.folderFilter = undefined;
 	}
 
 	private syncFlatSidebarStorage(): void {
@@ -1468,6 +1484,8 @@ export class Store extends Model {
 			localStorage.setItem("pine.onlyShowInZones", this.onlyShowInZones ? "true" : "false");
 			localStorage.setItem("pine.showArchive", this.showArchive ? "true" : "false");
 			localStorage.setItem("pine.zoneViews", JSON.stringify(this.savedZoneViews() ?? {}));
+			if (this.favorites !== undefined) localStorage.setItem("pine.favorites", JSON.stringify(this.favorites));
+			else localStorage.removeItem("pine.favorites");
 		} catch {
 			// No writable storage here (e.g. private browsing).
 		}
@@ -1518,6 +1536,7 @@ export class Store extends Model {
 			...(foldedZones ? { foldedZones } : {}),
 			...(side.grouped ? { grouped: side.grouped } : {}),
 			...(side.sorted ? { sorted: side.sorted } : {}),
+			...(this.favorites !== undefined ? { favorites: this.favorites } : {}),
 		};
 	}
 
@@ -1534,6 +1553,7 @@ export class Store extends Model {
 		this.onlyShowInZones = remote.onlyShowInZones !== false;
 		this.showArchive = remote.showArchive !== false;
 		this.zoneViews = this.loadZoneViews(remote.zoneViews);
+		if (remote.favorites !== undefined) this.favorites = cleanFavorites(remote.favorites);
 		// Sync top-level zone fold state while keeping local non-zone section folds intact.
 		for (const key of [...this.folded]) {
 			if (zoneIdFromFoldKey(key) !== undefined) this.folded.delete(key);
@@ -1764,6 +1784,7 @@ export class Store extends Model {
 		this.chromeView = chrome?.view === true;
 		if (chrome) {
 			this.sidebar = chrome.sidebar !== false;
+			this.favoritesRail = chrome.favoritesRail === true;
 			this.widths = { ...chrome.widths };
 			this.applySidebar(first.windowLayout ? sidebarOf(first.windowLayout) : (this.envSidebars.get(initialEnv) ?? sidebarOf(chrome)));
 			if (chrome.codeView && isCodeView(chrome.codeView)) this.codeView = chrome.codeView;
@@ -4473,13 +4494,17 @@ export class Store extends Model {
 	/** The list as a window first shows it: grouped and ordered by default, no filter. The agents shown stay. */
 	resetView(lens: Lens = this.lens): void {
 		this.patchLens(lens, { group: undefined, sort: undefined, filters: [] });
+		if (this.folderFilter) {
+			this.folderFilter = undefined;
+			this.touch();
+		}
 	}
 
 	/** Whether a lens's list is grouped, ordered and filtered as a window first shows it. */
 	viewAtDefault(lens: Lens = this.lens): boolean {
 		const view = this.lensView(lens);
 		const sort = view.sort ?? DEFAULT_SORT;
-		return sameGroupBy(this.groupBys(lens), [defaultGroupBy(lens, this.scope)]) && view.filters.length === 0 && sameSort(sort, DEFAULT_SORT);
+		return !this.folderFilter && sameGroupBy(this.groupBys(lens), [defaultGroupBy(lens, this.scope)]) && view.filters.length === 0 && sameSort(sort, DEFAULT_SORT);
 	}
 
 	/** The side bar's order for conversations across agents, by active standing, when each was last used, or title. */
@@ -4661,10 +4686,20 @@ export class Store extends Model {
 		return this.agents.find((a) => a.main)?.id ?? "main";
 	}
 
-	/** The conversations in scope (`allEntries`). */
+	/** The conversations in scope (`allEntries`), optionally narrowed to `folderFilter`. */
 	private scopedEntries(): Entry[] {
 		const m = this.sideState();
-		if (!m.scopedEntries) m.scopedEntries = this.allEntries().filter((e) => inScope(this.scope, e.agent));
+		if (!m.scopedEntries) {
+			const folder = this.folderFilter;
+			m.scopedEntries = this.allEntries().filter((e) => {
+				if (!inScope(this.scope, e.agent)) return false;
+				if (folder) {
+					const dir = e.c.worktree?.repo ?? e.c.folder;
+					if (dir !== folder) return false;
+				}
+				return true;
+			});
+		}
 		return m.scopedEntries;
 	}
 
@@ -5026,7 +5061,7 @@ export class Store extends Model {
 		const hasZoneMatch = this.zones.some((z) => this.zoneEntries(z.id).length > 0);
 		const hasVisibleArchive = this.showArchive && this.archiveEntries().length > 0;
 		const empty = this.pinnedEntries().length === 0 && !hasZoneMatch && !hasVisibleArchive && this.conversationTree().length === 0;
-		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.isSearching() && this.showArchive ? empty : this.scopedEntries().length === 0;
+		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.folderFilter && !this.isSearching() && this.showArchive ? empty : this.allEntries().filter((e) => inScope(this.scope, e.agent)).length === 0;
 		return (m.lensEmpty = { empty, unfilteredEmpty });
 	}
 
@@ -6596,6 +6631,7 @@ export class Store extends Model {
 				...(activeItem ? { activeItem } : {}),
 				...(this.tabs.length === 0 ? { noTab: true } : {}),
 				sidebar: this.sidebar,
+				...(this.favoritesRail ? { favoritesRail: true } : {}),
 				code: this.hasPane("code"),
 				codeView: this.codeView,
 				changesRange: this.lastChangesRange,
@@ -6615,6 +6651,7 @@ export class Store extends Model {
 				...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
 				...(this.showArchive ? {} : { showArchive: false }),
 				...(this.savedZoneViews() ? { zoneViews: this.savedZoneViews() } : {}),
+				...(this.favorites !== undefined ? { favorites: this.favorites } : {}),
 				...this.sideView(),
 			};
 			this.tabsSaved = bridge.windowLayout(snapshot).catch(() => {});
@@ -11225,6 +11262,331 @@ export class Store extends Model {
 		if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.sidebar", open ? "shown" : "hidden");
 		this.reportLayout();
 		this.touch();
+	}
+
+	/**
+	 * Current 4-step Gray-code layout state for the sidebar & favorites rail:
+	 * 0 = neither (content only)
+	 * 1 = sidebar only
+	 * 2 = sidebar + favorites rail
+	 * 3 = favorites rail only
+	 */
+	sidebarCycleState(mobileOpen?: boolean): 0 | 1 | 2 | 3 {
+		const side = mobileOpen !== undefined ? mobileOpen : this.sidebar;
+		if (!side && !this.favoritesRail) return 0;
+		if (side && !this.favoritesRail) return 1;
+		if (side && this.favoritesRail) return 2;
+		return 3;
+	}
+
+	/** Cycles through all four layouts: none → sidebar → sidebar + rail → rail only → none. */
+	cycleSidebar(): void {
+		const cur = this.sidebarCycleState();
+		if (cur === 0) this.setSidebarLayoutState(true, false);
+		else if (cur === 1) this.setSidebarLayoutState(true, true);
+		else if (cur === 2) this.setSidebarLayoutState(false, true);
+		else this.setSidebarLayoutState(false, false);
+	}
+
+	/** Jumps directly to any of the four `(sidebar, favoritesRail)` layout states. */
+	setSidebarLayoutState(sidebar: boolean, favoritesRail: boolean): void {
+		if (this.sidebar === sidebar && this.favoritesRail === favoritesRail) return;
+		this.sidebar = sidebar;
+		this.favoritesRail = favoritesRail;
+		if (typeof bridge.windowLayout !== "function") {
+			localStorage.setItem("pine.sidebar", sidebar ? "shown" : "hidden");
+			localStorage.setItem("pine.favoritesRail", favoritesRail ? "shown" : "hidden");
+		}
+		this.reportLayout();
+		this.touch();
+	}
+
+	/** Shows or hides the favorites icon rail without changing `sidebar`. */
+	setFavoritesRail(open: boolean): void {
+		if (this.favoritesRail === open) return;
+		this.favoritesRail = open;
+		if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.favoritesRail", open ? "shown" : "hidden");
+		this.reportLayout();
+		this.touch();
+	}
+
+	/** Filters the Agents lens to conversations belonging to one folder/repo (or clears the filter). */
+	setFolderFilter(folder?: string): void {
+		const next = folder?.trim() || undefined;
+		if (next === this.folderFilter) return;
+		this.folderFilter = next;
+		this.selected = new Set();
+		this.touch();
+	}
+
+	/** Two-letter monogram code derived from a folder's sidebar name for a favorites rail tile. */
+	defaultFolderCode(folder: string): string {
+		const name = this.projectName(folder).trim();
+		const words = name.split(/[\s._-]+/).filter(Boolean);
+		if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+		const letters = name.replace(/[^a-z0-9]/gi, "");
+		return (letters.slice(0, 2) || name.slice(0, 2) || "FD").toUpperCase();
+	}
+
+	/** Favorites displayed in the icon rail: owner's persisted list, or smart workspace defaults before first customization. */
+	resolvedFavorites(): SidebarFavorite[] {
+		if (this.favorites !== undefined) return this.favorites;
+		const out: SidebarFavorite[] = [];
+		const orderedAgents = [...this.agents].sort((a, b) => Number(Boolean(b.main)) - Number(Boolean(a.main)));
+		for (const a of orderedAgents.slice(0, 3)) {
+			out.push({ id: `agent:${a.id}`, kind: "agent", agent: a.id });
+		}
+		for (const dir of this.knownFolders().slice(0, 2)) {
+			out.push({ id: `folder:${dir}`, kind: "folder", folder: dir });
+		}
+		out.push({ id: "view:unread", kind: "view", label: "Unread", icon: "inbox", lens: "all", filters: ["unread"] });
+		out.push({ id: "view:work", kind: "view", label: "Work", icon: "layers", lens: "work" });
+		return out;
+	}
+
+	/** Materializes defaults on first edit so removing/reordering a starter item persists the full list cleanly. */
+	private ensureCustomFavorites(): SidebarFavorite[] {
+		if (this.favorites === undefined) this.favorites = this.resolvedFavorites().map((f) => ({ ...f }));
+		return this.favorites;
+	}
+
+	/** Persists a mutation to `this.favorites` across window layout, localStorage, and `/ui/sidebar`. */
+	private saveFavorites(): void {
+		this.keepSidebar(true, true);
+		this.touch();
+	}
+
+	/** Pins a new agent, folder, or saved view shortcut to the favorites rail (deduplicating agent/folder targets). */
+	pinFavorite(input: SidebarFavorite extends infer F ? (F extends SidebarFavorite ? Omit<F, "id"> : never) : never): SidebarFavorite {
+		const list = this.ensureCustomFavorites();
+		if (input.kind === "agent") {
+			const existing = list.find((f) => f.kind === "agent" && f.agent === input.agent);
+			if (existing) return existing;
+		} else if (input.kind === "folder") {
+			const existing = list.find((f) => f.kind === "folder" && f.folder === input.folder);
+			if (existing) return existing;
+		}
+		const id = `${input.kind}:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+		const item = { ...input, id } as SidebarFavorite;
+		this.favorites = [...list, item].slice(0, 40);
+		this.saveFavorites();
+		return item;
+	}
+
+	/** Updates an existing favorite shortcut in place (label, icon, code, color, or view snapshot). */
+	updateFavorite(id: string, patch: Partial<SidebarFavorite>): void {
+		const list = this.ensureCustomFavorites();
+		let changed = false;
+		this.favorites = list.map((f) => {
+			if (f.id !== id) return f;
+			changed = true;
+			return { ...f, ...patch, id: f.id, kind: f.kind } as SidebarFavorite;
+		});
+		if (changed) this.saveFavorites();
+	}
+
+	/** Removes a favorite shortcut from the rail. */
+	removeFavorite(id: string): void {
+		const list = this.ensureCustomFavorites();
+		const next = list.filter((f) => f.id !== id);
+		if (next.length === list.length) return;
+		this.favorites = next;
+		this.saveFavorites();
+	}
+
+	/** Moves a favorite shortcut to a new position in the rail (`before` target id, or by relative delta). */
+	reorderFavorites(fromId: string, toId: string): void {
+		if (fromId === toId) return;
+		const list = [...this.ensureCustomFavorites()];
+		const from = list.findIndex((f) => f.id === fromId);
+		const to = list.findIndex((f) => f.id === toId);
+		if (from < 0 || to < 0) return;
+		const [moved] = list.splice(from, 1);
+		list.splice(to, 0, moved);
+		this.favorites = list;
+		this.saveFavorites();
+	}
+
+	/** Moves a favorite up (-1) or down (+1) one slot. */
+	moveFavorite(id: string, delta: -1 | 1): void {
+		const list = [...this.ensureCustomFavorites()];
+		const idx = list.findIndex((f) => f.id === id);
+		const next = idx + delta;
+		if (idx < 0 || next < 0 || next >= list.length) return;
+		const [moved] = list.splice(idx, 1);
+		list.splice(next, 0, moved);
+		this.favorites = list;
+		this.saveFavorites();
+	}
+
+	/** Snapshot of the current sidebar view (lens, scope, folder filter, group-by, filters) for one-click saving in the `+` popover. */
+	currentViewSnapshot(): { lens: Lens; scope: string[]; folder?: string; group?: GroupBy[]; filters: Filter[]; summary: string; defaultLabel: string } {
+		const lens = this.lens;
+		const scope = [...this.scope];
+		const folder = this.folderFilter;
+		const view = this.lensView(lens, scope);
+		const group = view.group?.length ? [...view.group] : undefined;
+		const filters = [...view.filters];
+		const parts: string[] = [];
+		if (lens !== "all") parts.push(lens === "work" ? "Work" : "Automations");
+		if (scope.length === 1) parts.push(scope[0]);
+		else if (scope.length > 1) parts.push(`${scope.length} agents`);
+		if (folder) parts.push(this.projectName(folder));
+		if (group?.length) parts.push(`By ${group.join(" / ")}`);
+		if (filters.length) parts.push(filters.join(" + "));
+		const summary = parts.length ? parts.join(" · ") : "All conversations";
+		const defaultLabel = folder
+			? this.projectName(folder)
+			: filters.length
+				? filters.map((f) => f[0].toUpperCase() + f.slice(1)).join(" & ")
+				: scope.length === 1
+					? `${scope[0]} view`
+					: lens === "work"
+						? "Work"
+						: lens === "automations"
+							? "Automations"
+							: "Saved view";
+		return { lens, scope, ...(folder ? { folder } : {}), ...(group ? { group } : {}), filters, summary, defaultLabel };
+	}
+
+	/** Which favorite tile currently matches the active sidebar state, if any. */
+	activeFavoriteId(): string | undefined {
+		const list = this.resolvedFavorites();
+		const curFilters = [...this.lensView(this.lens).filters].sort().join(",");
+		const curScope = [...this.scope].sort().join(",");
+		const curGroup = this.lensView(this.lens).group?.join(",") ?? "";
+		// Check specific views first so a scoped view wins over a plain agent/folder pin.
+		for (const f of list) {
+			if (f.kind !== "view") continue;
+			if (f.lens !== this.lens) continue;
+			if ((f.folder ?? undefined) !== this.folderFilter) continue;
+			const fScope = [...(f.scope ?? [])].sort().join(",");
+			if (fScope !== curScope) continue;
+			const fFilters = [...(f.filters ?? [])].sort().join(",");
+			if (fFilters !== curFilters) continue;
+			if (f.group?.length && f.group.join(",") !== curGroup) continue;
+			return f.id;
+		}
+		if (this.lens === "all" && this.folderFilter && this.scope.length === 0 && !curFilters) {
+			const hit = list.find((f) => f.kind === "folder" && f.folder === this.folderFilter);
+			if (hit) return hit.id;
+		}
+		if (this.lens === "all" && !this.folderFilter && this.scope.length === 1 && !curFilters) {
+			const hit = list.find((f) => f.kind === "agent" && f.agent === this.scope[0]);
+			if (hit) return hit.id;
+		}
+		return undefined;
+	}
+
+	/** Activates a favorites rail tile (opens the sidebar if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
+	activateFavorite(fav: SidebarFavorite): void {
+		const wasClosed = !this.sidebar;
+		if (wasClosed) {
+			this.sidebar = true;
+			if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.sidebar", "shown");
+		}
+		const already = !wasClosed && this.activeFavoriteId() === fav.id;
+		if (already) {
+			this.lens = "all";
+			this.scope = [];
+			this.folderFilter = undefined;
+			this.patchLens("all", { filters: [] }, []);
+			this.selected = new Set();
+			this.keepSidebar();
+			this.touch();
+			return;
+		}
+		if (fav.kind === "agent") {
+			this.lens = "all";
+			this.folderFilter = undefined;
+			this.scope = [fav.agent];
+			this.selected = new Set();
+			this.keepSideView();
+			this.touch();
+			return;
+		}
+		if (fav.kind === "folder") {
+			this.lens = "all";
+			this.scope = [];
+			this.folderFilter = fav.folder;
+			this.selected = new Set();
+			this.keepSideView();
+			this.touch();
+			return;
+		}
+		this.lens = fav.lens;
+		this.scope = [...(fav.scope ?? [])];
+		this.folderFilter = fav.folder;
+		const validGroup = fav.group?.length ? normalizeGroupBy(fav.lens, fav.group as GroupBy[]) : undefined;
+		const validFilters = (fav.filters ?? []).filter((f): f is Filter => (FILTERS[fav.lens] as readonly string[]).includes(f));
+		const key = viewKey(fav.lens, this.scope);
+		const prev = this.lensViews[key] ?? { filters: [] };
+		const def = [defaultGroupBy(fav.lens, this.scope)];
+		const nextGroup = validGroup?.length && !sameGroupBy(validGroup, def) ? validGroup : undefined;
+		this.lensViews = {
+			...this.lensViews,
+			[key]: {
+				...(nextGroup ? { group: nextGroup } : prev.group && !fav.group ? { group: prev.group } : {}),
+				...(prev.sort ? { sort: prev.sort } : {}),
+				filters: validFilters,
+			},
+		};
+		this.selected = new Set();
+		this.keepSidebar(true, false);
+		this.touch();
+	}
+
+	/** Live unread/attention count and working indicator for a favorites rail tile. */
+	favoriteBadge(fav: SidebarFavorite): { count: number; working: boolean } {
+		const m = this.sideState();
+		const { bySession } = this.standingMaps(m);
+		const isAttention = (st?: Standing) => st === "unread" || st === "waits" || st === "failed";
+		const isWork = (st?: Standing) => st === "working" || st === "queued";
+		if (fav.kind === "agent") {
+			let count = 0;
+			let working = false;
+			for (const e of this.allEntries()) {
+				if (e.agent !== fav.agent) continue;
+				const st = bySession.get(conversationKey(e.agent, e.c.session));
+				if (isAttention(st)) count++;
+				if (isWork(st)) working = true;
+			}
+			return { count, working };
+		}
+		if (fav.kind === "folder") {
+			let count = 0;
+			let working = false;
+			for (const e of this.allEntries()) {
+				const dir = e.c.worktree?.repo ?? e.c.folder;
+				if (dir !== fav.folder) continue;
+				const st = bySession.get(conversationKey(e.agent, e.c.session));
+				if (isAttention(st)) count++;
+				if (isWork(st)) working = true;
+			}
+			return { count, working };
+		}
+		if (fav.lens === "all") {
+			let count = 0;
+			let working = false;
+			const scope = fav.scope ?? [];
+			const filters = (fav.filters ?? []) as Filter[];
+			for (const e of this.allEntries()) {
+				if (!inScope(scope, e.agent)) continue;
+				if (fav.folder && (e.c.worktree?.repo ?? e.c.folder) !== fav.folder) continue;
+				const st = bySession.get(conversationKey(e.agent, e.c.session));
+				if (filters.length && !passes(filters, e.c.pinned, st)) continue;
+				if (filters.includes("unread")) count++;
+				else if (isAttention(st)) count++;
+				if (isWork(st)) working = true;
+			}
+			return { count, working };
+		}
+		if (fav.lens === "work") {
+			const counts = this.filterCounts("work");
+			return { count: counts.needs ?? 0, working: (counts.active ?? 0) > 0 };
+		}
+		const counts = this.filterCounts("automations");
+		return { count: counts.errors ?? 0, working: false };
 	}
 
 	/** Whether a pane can be drawn at all: code needs a conversation, view needs a view. */

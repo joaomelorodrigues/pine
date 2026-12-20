@@ -1,4 +1,4 @@
-import { BellIcon, BellOffIcon, FolderOpenIcon, GitBranchIcon, type LucideIcon, MessageSquarePlusIcon, PaletteIcon, PauseIcon, PencilLineIcon, PlayIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, type LucideIcon, MessageSquarePlusIcon, PaletteIcon, PauseIcon, PencilLineIcon, PlayIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
 import { cn } from "cn";
@@ -69,9 +69,24 @@ export function SidebarActivity({
  */
 export function LensHeader() {
 	const s = store;
+	const folder = s.folderFilter;
 	return (
 		<>
 			{s.selected.size && !s.editingAgent ? <SelectionBar /> : <LensToolbar />}
+			{folder ? (
+				<div data-slot="folder-filter-chip" className="flex items-center gap-1.5 rounded-md bg-sidebar-accent/60 px-2 py-1 text-xs text-sidebar-foreground">
+					<FolderIcon className="size-3.5 shrink-0 text-selection-mark" />
+					<span className="min-w-0 flex-1 truncate font-medium">{s.projectName(folder)}</span>
+					<button
+						type="button"
+						aria-label="Clear folder filter"
+						className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+						onClick={() => s.setFolderFilter(undefined)}
+					>
+						<XIcon className="size-3" />
+					</button>
+				</div>
+			) : null}
 			{s.searchVisible() ? <SidebarSearchField /> : null}
 		</>
 	);

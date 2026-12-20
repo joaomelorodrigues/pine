@@ -288,6 +288,12 @@ export interface UiZoneView {
 	layout?: "flush" | "tree" | "curved";
 }
 
+/** One pinned shortcut on the sidebar's favorites icon rail (agent, folder, or saved sidebar view). */
+export type UiSidebarFavorite =
+	| { id: string; kind: "agent"; agent: string; label?: string }
+	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
+	| { id: string; kind: "view"; label: string; icon?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
+
 /** Durable owner sidebar configuration synced across devices via `/ui/sidebar` (ephemeral navigation stays local). */
 export interface UiSidebar {
 	colored?: Record<string, string>;
@@ -300,6 +306,65 @@ export interface UiSidebar {
 	foldedZones?: string[];
 	grouped?: Record<string, string>;
 	sorted?: Record<string, string>;
+	favorites?: UiSidebarFavorite[];
+}
+
+const UI_FAV_ICONS = new Set(["inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"]);
+const UI_FAV_GROUPS = new Set(["agent", "folder", "time", "none", "kind"]);
+const UI_FAV_FILTERS = new Set(["unread", "working", "pinned", "active", "needs", "errors"]);
+
+function cleanUiFavorites(raw: unknown): UiSidebarFavorite[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const seen = new Set<string>();
+	const out: UiSidebarFavorite[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+		const r = item as Record<string, unknown>;
+		const id = typeof r.id === "string" && r.id.trim() && r.id.length <= 80 && !r.id.includes("\0") ? r.id.trim() : undefined;
+		if (!id || seen.has(id)) continue;
+		const label = typeof r.label === "string" && r.label.trim() && !r.label.includes("\0") ? r.label.trim().slice(0, 60) : undefined;
+		if (r.kind === "agent") {
+			const agent = typeof r.agent === "string" && r.agent.trim() && r.agent.length <= 80 && !r.agent.includes("\0") ? r.agent.trim() : undefined;
+			if (!agent) continue;
+			seen.add(id);
+			out.push({ id, kind: "agent", agent, ...(label ? { label } : {}) });
+		} else if (r.kind === "folder") {
+			const folder = typeof r.folder === "string" && r.folder.trim() && r.folder.length <= 400 && !r.folder.includes("\0") ? r.folder.trim() : undefined;
+			if (!folder) continue;
+			const code = typeof r.code === "string" && r.code.trim() && !r.code.includes("\0") ? r.code.trim().slice(0, 3) : undefined;
+			const color = typeof r.color === "string" && UI_HEX_COLOR.test(r.color) ? r.color.toLowerCase() : undefined;
+			seen.add(id);
+			out.push({ id, kind: "folder", folder, ...(label ? { label } : {}), ...(code ? { code } : {}), ...(color ? { color } : {}) });
+		} else if (r.kind === "view") {
+			const lens = r.lens === "all" || r.lens === "work" || r.lens === "automations" ? r.lens : undefined;
+			if (!lens || !label) continue;
+			const icon = typeof r.icon === "string" && UI_FAV_ICONS.has(r.icon) ? r.icon : undefined;
+			const scope = Array.isArray(r.scope)
+				? [...new Set(r.scope.filter((x): x is string => typeof x === "string" && x.trim().length > 0 && x.length <= 80 && !x.includes("\0")))].slice(0, 20)
+				: undefined;
+			const folder = typeof r.folder === "string" && r.folder.trim() && r.folder.length <= 400 && !r.folder.includes("\0") ? r.folder.trim() : undefined;
+			const group = Array.isArray(r.group)
+				? [...new Set(r.group.filter((x): x is string => typeof x === "string" && UI_FAV_GROUPS.has(x)))].slice(0, 4)
+				: undefined;
+			const filters = Array.isArray(r.filters)
+				? [...new Set(r.filters.filter((x): x is string => typeof x === "string" && UI_FAV_FILTERS.has(x)))].slice(0, 8)
+				: undefined;
+			seen.add(id);
+			out.push({
+				id,
+				kind: "view",
+				label,
+				...(icon ? { icon } : {}),
+				lens,
+				...(scope?.length ? { scope } : {}),
+				...(folder ? { folder } : {}),
+				...(group?.length ? { group } : {}),
+				...(filters?.length ? { filters } : {}),
+			});
+		}
+		if (out.length >= 40) break;
+	}
+	return out;
 }
 
 const UI_HEX_COLOR = /^#[0-9a-f]{6}$/i;
@@ -385,6 +450,7 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 
 	const grouped = cleanUiViewMap(r.grouped);
 	const sorted = cleanUiViewMap(r.sorted);
+	const favorites = cleanUiFavorites(r.favorites);
 	return {
 		...(colored ? { colored } : {}),
 		...(named ? { named } : {}),
@@ -396,6 +462,7 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 		...(foldedZones.length ? { foldedZones } : {}),
 		...(grouped ? { grouped } : {}),
 		...(sorted ? { sorted } : {}),
+		...(favorites !== undefined ? { favorites } : {}),
 	};
 }
 

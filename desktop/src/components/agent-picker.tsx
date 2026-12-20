@@ -117,7 +117,7 @@ export function AgentPicker({ agents, peerAgents, scope, standing, onPick, onPic
 								<CommandGroup heading="Agents">
 									{multiple ? (
 										<CommandItem value="all agents" data-slot="agent-option" data-checked={scope.length === 0} onSelect={() => (close(), onPick([]))}>
-											<Avatar size="sm"><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
+											<Avatar size="sm" className="rounded-[6px] after:rounded-[6px]"><AvatarFallback className="rounded-[6px]"><BotsIcon /></AvatarFallback></Avatar>
 											<span className="min-w-0 flex-1 truncate">All agents</span>
 										</CommandItem>
 									) : null}
@@ -203,7 +203,7 @@ function Shown({ picked }: { picked: PickerAgent[] }) {
 	if (picked.length > 1) return <PickedGroup picked={picked} />;
 	return (
 		<>
-			<Avatar size="sm" className="@[72px]/picker:ml-1"><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
+			<Avatar size="sm" className="rounded-[6px] after:rounded-[6px] @[72px]/picker:ml-1"><AvatarFallback className="rounded-[6px]"><BotsIcon /></AvatarFallback></Avatar>
 			<span data-slot="agent-name" className="hidden min-w-0 flex-1 truncate text-left font-medium @[72px]/picker:block">All agents</span>
 		</>
 	);
@@ -228,10 +228,10 @@ function PickedGroup({ picked }: { picked: PickerAgent[] }) {
 	const compact = width !== undefined && width < 88;
 	return (
 		<span ref={row} className="@container/stack flex min-w-0 flex-1 items-center justify-center gap-1.5 @[72px]/picker:ml-1">
-			<Avatar size="sm" className="@[44px]/stack:hidden"><AvatarFallback className="text-xs tabular-nums">{picked.length}</AvatarFallback></Avatar>
+			<Avatar size="sm" className="rounded-[6px] after:rounded-[6px] @[44px]/stack:hidden"><AvatarFallback className="rounded-[6px] text-xs tabular-nums">{picked.length}</AvatarFallback></Avatar>
 			<AvatarGroup className="shrink-0 @max-[44px]/stack:hidden">
 				{picked.slice(0, visible).map((a) => <AgentAvatar key={a.id} agent={a} size="sm" />)}
-				{rest ? <AvatarGroupCount className="text-[10px] tabular-nums">{`+${rest}`}</AvatarGroupCount> : null}
+				{rest ? <AvatarGroupCount className="rounded-[6px] text-[10px] tabular-nums">{`+${rest}`}</AvatarGroupCount> : null}
 			</AvatarGroup>
 			<span data-slot="agent-name" className={cn("min-w-0 flex-1 truncate text-left font-medium", compact && "sr-only")}>
 				<span ref={label}>{plural(picked.length, "agent")}</span>
