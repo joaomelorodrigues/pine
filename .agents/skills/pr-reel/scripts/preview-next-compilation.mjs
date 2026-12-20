@@ -161,7 +161,7 @@ export function listUnreleasedPrCommits(repoDir, latestStableTag, ref = "origin/
 
 /**
  * Fast content fingerprint for local MP4 files (size + SHA-256 of head 64KB + tail 64KB).
- * Catches any refilm/re-encode without reading an entire 40MB 4K60 file.
+ * Catches any refilm/re-encode without reading an entire HD/4K MP4 file.
  * @param {string} filePath
  */
 export function computeFileFingerprint(filePath) {
@@ -357,7 +357,7 @@ export function canReusePreviewCompilation(meta, expected = {}) {
 	if (Array.isArray(meta.clips)) {
 		for (const clip of meta.clips) {
 			if (clip?.quality === "preview") {
-				reasons.push(`PR #${clip.prNumber} in preview compilation was rendered at quality=preview (needs max 4K60 upgrade)`);
+				reasons.push(`PR #${clip.prNumber} in preview compilation was rendered at quality=preview (needs max 1080p60 upgrade)`);
 			}
 		}
 	}
@@ -372,7 +372,7 @@ export function canReusePreviewCompilation(meta, expected = {}) {
 				continue;
 			}
 			if (normalizeReelQuality(cur) !== "max") {
-				reasons.push(`PR #${clip.prNumber} is still quality=preview in state (needs max 4K60 upgrade)`);
+				reasons.push(`PR #${clip.prNumber} is still quality=preview in state (needs max 1080p60 upgrade)`);
 				continue;
 			}
 			if (clip.mp4Url && cur.mp4Url && clip.mp4Url !== cur.mp4Url) {
@@ -558,8 +558,14 @@ export function formatCompilationPreviewMarkdown({ meta, gifUrl, mp4Url, gistUrl
 		? (meta?.look ? `\`${meta.direction}/${meta.look}\`` : `\`${meta.direction}\``)
 		: "—";
 	const palette = meta?.palette || "pmndre";
-	const res = meta?.width && meta?.height ? `${meta.width}x${meta.height}` : (meta?.format || "16:9-4k");
+	const res = meta?.width && meta?.height ? `${meta.width}x${meta.height}` : (meta?.format || "16:9-hd");
 	const fps = meta?.fps || 60;
+	const resLabel =
+		meta?.height >= 2160 || meta?.format === "16:9-4k"
+			? `4K${fps}`
+			: meta?.height >= 1440
+				? `1440p${fps}`
+				: `1080p${fps}`;
 	const dur = meta?.durationSec != null ? `${Number(meta.durationSec).toFixed(2)}s` : "—";
 	const prList = prs.map((n) => `[#${n}](https://github.com/pmndre/pine/pull/${n})`).join(" · ") || "—";
 	const gistRow = gistUrl ? `| **Gist** | [${gistUrl.split("/").pop().slice(0, 7)}](${gistUrl}) |\n` : "";
@@ -571,7 +577,7 @@ export function formatCompilationPreviewMarkdown({ meta, gifUrl, mp4Url, gistUrl
 		PREVIEW_BLOCK_OPEN,
 		`## Compilation preview (draft \`${tag}\`)`,
 		"",
-		`[![Draft ${tag} compilation preview — click to watch 4K60 MP4](${gifUrl})](${mp4Url})`,
+		`[![Draft ${tag} compilation preview — click to watch ${resLabel} MP4](${gifUrl})](${mp4Url})`,
 		"",
 		"> pre-release rolling compilation preview — rebuilt automatically when `origin/next` is idle and reused on release cut if unchanged.",
 		"",
@@ -703,7 +709,7 @@ export async function runWorkerCompile(spec) {
 		daMode: directionMode || "full",
 		look: look || null,
 		palette: palette || "pmndre",
-		format: format || "16:9-4k",
+		format: format || "16:9-hd",
 		fps: Number(fps || 60),
 		transition: transition || null,
 		daSamples: daSamples != null ? Number(daSamples) : null,
@@ -754,7 +760,7 @@ export async function runWorkerCompile(spec) {
 		look: dirParsed.look || look || null,
 		directionMode: directionMode || "full",
 		palette: palette || "pmndre",
-		format: format || "16:9-4k",
+		format: format || "16:9-hd",
 		fps: Number(fps || 60),
 		width: probed?.width || compiled.width || null,
 		height: probed?.height || compiled.height || null,
@@ -797,7 +803,7 @@ Options (compile mode):
   --look <slug>            Override shared look slug
   --direction-mode <mode>  full (default) | soft
   --palette <name>         Palette (default: pmndre)
-  --format <preset>        Output format (default: 16:9-4k)
+  --format <preset>        Output format (default: 16:9-hd)
   --fps <n>                Output fps (default: 60)
   --transition <preset>    Transition override
   --da-samples <n>         Override Cycles samples for sculptural cards
@@ -987,7 +993,7 @@ async function main() {
 		look: argValue(args, "--look") || collected.look || null,
 		directionMode: argValue(args, "--direction-mode") || collected.directionMode || "full",
 		palette: argValue(args, "--palette") || collected.palette || "pmndre",
-		format: argValue(args, "--format") || "16:9-4k",
+		format: argValue(args, "--format") || "16:9-hd",
 		fps: Number(argValue(args, "--fps") || 60),
 		transition: argValue(args, "--transition") || null,
 		daSamples: argValue(args, "--da-samples") != null ? Number(argValue(args, "--da-samples")) : null,

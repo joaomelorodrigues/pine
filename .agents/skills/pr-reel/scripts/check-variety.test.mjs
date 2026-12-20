@@ -854,7 +854,7 @@ test("canonical pmndre palette is exempt from cross-release cooldown while stayi
 });
 
 test("formatPrReelCommand emits only real SKILL.md flags and CLI returns command verbatim", () => {
-	// Default values (palette=pmndre, wallpaperSource=system on sculptural, 3840x2160, 60fps, audio=auto)
+	// Default values (palette=pmndre, wallpaperSource=system on sculptural, 1920x1080, 60fps, audio=auto)
 	// and pseudo-flags (release, brand, formFactor, polarity, surface, backdrop, engine, samples, cameraMove, duration)
 	// are stripped cleanly.
 	const clean = formatPrReelCommand({
@@ -877,7 +877,7 @@ test("formatPrReelCommand emits only real SKILL.md flags and CLI returns command
 		engine: "CYCLES",
 		samples: 24,
 		cameraMove: "hero-arc",
-		resolution: "3840x2160",
+		resolution: "1920x1080",
 		fps: 60,
 		duration: "12.0s",
 		audio: "auto",
@@ -898,13 +898,13 @@ test("formatPrReelCommand emits only real SKILL.md flags and CLI returns command
 		theme: "gruvbox-dark",
 		palette: "warm-ochre",
 		wallpaperSource: "generate",
-		resolution: "1920x1080",
+		resolution: "3840x2160",
 		fps: 30,
 		audio: "sfx",
 	});
 	assert.equal(
 		custom,
-		"/pr-reel --pr 583 --direction sculptural/alabaster --lighting layered-gradient-scrim --camera alexa35-master-macro --mode 3d --device lenovo-thinkpad-t14 --theme gruvbox-dark --palette warm-ochre --wallpaper-source generate --resolution 1920x1080 --fps 30 --audio sfx",
+		"/pr-reel --pr 583 --direction sculptural/alabaster --lighting layered-gradient-scrim --camera alexa35-master-macro --mode 3d --device lenovo-thinkpad-t14 --theme gruvbox-dark --palette warm-ochre --wallpaper-source generate --resolution 3840x2160 --fps 30 --audio sfx",
 	);
 
 	const badAudio = formatPrReelCommand({

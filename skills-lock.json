@@ -9,8 +9,8 @@
       "sourceType": "github"
     },
     "device-reel": {
-      "commit": "fa78115c0b0ee4cb1714eca92e5e1c6d458b51be",
-      "computedHash": "e41d9def38fc0892433c83a27da7d12837e318f148219bbc7ab29fa6ceb7b899",
+      "commit": "398e4c6026c90d0b316faa42b5f338fe322596b6",
+      "computedHash": "6387dcb4b857ddf05f132bad3ea7a5a33e36fcf380bf1f47c45c29a3d819f95c",
       "skillPath": "shared/skills/device-reel/SKILL.md",
       "source": "abernier/dotagents",
       "sourceType": "github"

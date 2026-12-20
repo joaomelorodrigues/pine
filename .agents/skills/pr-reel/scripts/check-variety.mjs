@@ -326,7 +326,7 @@ const VALID_WALLPAPER_SOURCES = new Set(["auto", "generate", "system", "library"
 /**
  * Formats a canonical, strictly validated `/pr-reel` command string from a
  * candidate/brief/state record. Only emits real `SKILL.md` flags and omits
- * defaults (`palette=pmndre`, `resolution=3840x2160`, `fps=60`, `audio=auto`,
+ * defaults (`palette=pmndre`, `resolution=1920x1080`, `fps=60`, `audio=auto`,
  * and direction-default `wallpaperSource`). Ignores pseudo-flags (`release`,
  * `brand`, `formFactor`, `polarity`, `surface`, `backdrop`, `engine`,
  * `samples`, `cameraMove`, `duration`, descriptive audio labels).
@@ -391,7 +391,7 @@ export function formatPrReelCommand(raw, { pr = null, brandDir = null } = {}) {
 	}
 
 	const resolution = String(src.resolution ?? "").trim();
-	if (resolution && /^\d+x\d+$/i.test(resolution) && resolution.toLowerCase() !== "3840x2160") {
+	if (resolution && /^\d+x\d+$/i.test(resolution) && resolution.toLowerCase() !== "1920x1080") {
 		parts.push("--resolution", resolution.toLowerCase());
 	}
 
