@@ -3,6 +3,8 @@ import type { Stats, UndoResult } from "./api.ts";
 
 export const short = (text: string, n: number) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 export const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Normalize line endings, collapse excess blank lines, and trim outer whitespace from model thoughts. */
+export const cleanThought = (text: string) => text.replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 
 /**
  * Strips common Markdown syntax into plain flowing text for short previews (hover cards).

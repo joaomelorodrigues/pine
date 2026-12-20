@@ -1556,10 +1556,10 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 /* ComposerDockShell 100% GPU compositor overlay with Sonner-style stacked peek: animates solely via
    clip-path, transform (translate3d/scale/rotate), and opacity with zero layout/height animation or
    scrollport mask-image transitions (those trigger per-frame full-transcript style recalc). */
-[data-slot="message-scroller"][data-dock-overlay] [data-slot="message-scroller-content"] {
+[data-slot="message-scroller"][data-dock-overlay] > [data-slot="message-scroller-viewport"] > [data-slot="message-scroller-content"] {
 	padding-bottom: calc(min(3rem, 100cqh - 4.75rem) + var(--dock-open-h, 0px));
 }
-[data-slot="message-scroller"][data-dock-overlay] [data-slot="chat-scroll-button-offset"] {
+[data-slot="message-scroller"][data-dock-overlay] > [data-slot="chat-scroll-button-offset"] {
 	transform: translate3d(0, calc(-1 * var(--dock-visible-h, 0px)), 0);
 	will-change: transform;
 	transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -1704,7 +1704,7 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 @media (prefers-reduced-motion: reduce) {
 	[data-last-user-anchor],
 	[data-slot="sticky-user-turn-control"],
-	[data-slot="message-scroller"][data-dock-overlay] [data-slot="chat-scroll-button-offset"],
+	[data-slot="message-scroller"][data-dock-overlay] > [data-slot="chat-scroll-button-offset"],
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-chrome"],
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-scrim"],
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-label-wrap"],

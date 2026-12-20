@@ -40,7 +40,7 @@ import { bridge, type GuestShareEntry, type GuestShareSnapshot, type GuestShareS
 import { OwnerTurn } from "./Conversation.tsx";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
 import { ImageLightbox, Markdown, MEDIA } from "./markdown.tsx";
-import { baseName, oneLine, plural, short, took } from "./text.ts";
+import { baseName, cleanThought, oneLine, plural, short, took } from "./text.ts";
 import { applyLook } from "./theme.ts";
 
 const TRANSCRIPT = "mx-auto max-w-3xl px-7 pt-7 pb-[min(3rem,100cqh-4.75rem)] [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read";
@@ -91,6 +91,7 @@ const GuestToolCall = memo(function GuestToolCall({ entry }: { entry: GuestShare
 
 const GuestThought = memo(function GuestThought({ text, live }: { text: string; live: boolean }) {
 	const [open, setOpen] = useState(false);
+	const clean = cleanThought(text);
 	const line = (
 		<TraceLine status={live ? "running" : undefined}>
 			<TraceIcon>
@@ -99,13 +100,13 @@ const GuestThought = memo(function GuestThought({ text, live }: { text: string; 
 			<TraceTitle className={cn("shrink-0", STEPPED)}>{live ? "Thinking" : "Thought"}</TraceTitle>
 		</TraceLine>
 	);
-	if (!text) return line;
+	if (!clean) return line;
 	return (
 		<TraceCollapsible open={open} onOpenChange={setOpen}>
 			<TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
 			<TraceCollapsibleContent>
 				<div className="max-h-80 overflow-y-auto wrap-anywhere whitespace-pre-wrap select-text text-xs text-muted-foreground">
-					{text}
+					{clean}
 				</div>
 			</TraceCollapsibleContent>
 		</TraceCollapsible>

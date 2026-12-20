@@ -70,7 +70,7 @@ import { type Bookmark, type DesignTouch, isPick, type Item, type OwnerImage, ty
 import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
-import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
+import { ago, childKind, cleanThought, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { isQuotePart, MAX_QUOTE_CHARS, sameSource } from "../../src/quotes.ts";
 
@@ -105,6 +105,7 @@ function StatusIcon({ status }: { status: RunStatus }) {
  */
 const Thought = memo(function Thought({ text, title, description, live = false }: { text: string; title: string; description?: string; live?: boolean }) {
 	const [open, setOpen] = useState<boolean>();
+	const clean = cleanThought(text);
 	const line = (
 		<TraceLine status={live ? "running" : undefined}>
 			<TraceIcon>
@@ -114,12 +115,12 @@ const Thought = memo(function Thought({ text, title, description, live = false }
 			{description ? <TraceDescription className="min-w-0 shrink truncate text-muted-foreground" title={description}>{description}</TraceDescription> : null}
 		</TraceLine>
 	);
-	if (!text) return <div data-part="thought">{line}</div>;
+	if (!clean) return <div data-part="thought">{line}</div>;
 	return (
 		<TraceCollapsible open={open ?? live} onOpenChange={setOpen} data-part="thought">
 			<TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
 			<TraceCollapsibleContent>
-				<ThoughtText text={text} live={live} />
+				<ThoughtText text={clean} live={live} />
 			</TraceCollapsibleContent>
 		</TraceCollapsible>
 	);

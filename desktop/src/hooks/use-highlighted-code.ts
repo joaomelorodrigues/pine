@@ -3,8 +3,8 @@ import type { GrammarState } from "shiki/core"
 import { getLoadedHighlighter, loadHighlighter, type LineHighlighter } from "@/lib/highlighter"
 
 export function useHighlightedCode(value: string, language: string) {
-  // A trailing newline would render as an extra empty line.
-  const code = value.endsWith("\n") ? value.slice(0, -1) : value
+  // Trailing newlines would render as extra empty lines.
+  const code = value.replace(/\r\n?/g, "\n").replace(/\n+$/, "")
   const syncHighlighter = getLoadedHighlighter(language)
   const [loaded, setLoaded] = React.useState<{
     language: string
