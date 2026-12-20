@@ -14,6 +14,7 @@ import { cn } from "cn";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardFooter } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -948,39 +949,20 @@ function AttentionNextAlert() {
 			data-slot="attention-next-alert"
 			aria-label="Waiting attention alert"
 			className={cn(
-				"fixed top-12 z-40 flex flex-col gap-2",
-				s.sheets ? "inset-x-3" : "right-3 w-[23rem] max-w-[calc(100vw-1.5rem)]",
+				"fixed top-14 z-40",
+				s.sheets ? "inset-x-4" : "right-4 w-[23rem] max-w-[calc(100vw-2rem)]",
 			)}
 		>
-			<AttentionNextCard key={closed.item.key} item={closed.item} />
-			<div className="flex items-center justify-end gap-1.5">
-				<Button
-					size="xs"
-					variant="outline"
-					data-action="next-waiting"
-					onClick={() => void s.nextWaiting()}
-					className="bg-popover shadow-sm"
-				>
-					Next waiting
-					<Kbd>{shortcut("⌥⌘N")}</Kbd>
-				</Button>
-				{closed.moreCount > 0 ? (
-					<Button
-						size="xs"
-						variant="outline"
-						data-action="open-attention-more"
-						onClick={() => s.openAttention()}
-						className="bg-popover shadow-sm tabular-nums"
-					>
-						+{closed.moreCount} more
-					</Button>
-				) : null}
-			</div>
+			<AttentionNextCard
+				key={closed.item.key}
+				item={closed.item}
+				moreCount={closed.moreCount}
+			/>
 		</div>
 	);
 }
 
-function AttentionNextCard({ item }: { item: AttentionItem }) {
+function AttentionNextCard({ item, moreCount }: { item: AttentionItem; moreCount: number }) {
 	const s = useModel(store);
 	const agentInfo = s.agent(item.avatarAgent);
 	const [busy, setBusy] = useState(false);
@@ -1039,118 +1021,154 @@ function AttentionNextCard({ item }: { item: AttentionItem }) {
 	};
 
 	return (
-		<div
+		<Card
+			size="sm"
 			data-attention-item={item.key}
 			data-kind={item.kind}
 			className={cn(
-				"relative rounded-xl border border-border bg-popover text-left text-popover-foreground shadow-lg transition-colors",
+				"gap-0 border border-border bg-popover py-0 text-left text-popover-foreground shadow-lg ring-0",
 				item.guarded && "border-destructive/50",
 			)}
 		>
-			<button
-				type="button"
-				data-slot="card-open-hit"
-				aria-label={`Open ${title}`}
-				onClick={() => void s.openAttentionItem(item)}
-				className="absolute inset-0 cursor-pointer rounded-xl outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
-			/>
-
-			<div className="pointer-events-none relative flex items-start gap-2.5 p-3">
-				<AgentAvatar
-					agent={{
-						id: item.avatarAgent,
-						color: agentInfo?.color,
-						initials: agentInfo?.initials,
-						main: agentInfo?.main,
-					}}
-					size="sm"
-					className="mt-0.5 shrink-0"
+			<div className="relative">
+				<button
+					type="button"
+					data-slot="card-open-hit"
+					aria-label={`Open ${title}`}
+					onClick={() => void s.openAttentionItem(item)}
+					className="absolute inset-0 cursor-pointer rounded-t-xl outline-none focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50"
 				/>
 
-				<div className="flex min-w-0 flex-1 flex-col gap-1">
-					<div className="flex items-center justify-between gap-2">
-						<div className="flex min-w-0 items-center gap-1.5">
-							<span className="truncate text-sm font-medium leading-snug text-foreground">{title}</span>
-							<StatusMark standing="waits" />
-						</div>
-						<Button
-							size="icon-xs"
-							variant="ghost"
-							aria-label="Hide alert for now"
-							title="Hide alert for now"
-							data-action="tuck-attention-alert"
-							onClick={() => s.tuckClosedAlerts()}
-							className="pointer-events-auto relative z-10 -my-1 -mr-1 shrink-0 text-muted-foreground hover:text-foreground"
-						>
-							<XIcon />
-						</Button>
-					</div>
+				<div className="pointer-events-none relative flex items-start gap-2.5 p-3">
+					<AgentAvatar
+						agent={{
+							id: item.avatarAgent,
+							color: agentInfo?.color,
+							initials: agentInfo?.initials,
+							main: agentInfo?.main,
+						}}
+						size="sm"
+						className="mt-0.5 shrink-0"
+					/>
 
-					{req && (req.critical || req.tainted) ? (
-						<div className="flex flex-wrap items-center gap-1">
-							{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
-							{req.tainted ? <Badge variant="destructive" data-mark="tainted">external origin</Badge> : null}
-						</div>
-					) : null}
-
-					{headline ? (
-						<div className="truncate rounded-md bg-muted px-2 py-1 font-mono text-xs text-foreground/90">
-							{headline}
-						</div>
-					) : firstQ ? (
-						<p className="line-clamp-2 text-xs leading-snug text-muted-foreground">
-							{firstQ.question}
-						</p>
-					) : null}
-
-					<div className="pointer-events-auto relative z-10 mt-1 flex flex-wrap items-center gap-1.5">
-						{item.kind === "perm" && req ? (
-							item.guarded ? (
-								<Button size="xs" variant="outline" onClick={() => void s.openAttentionItem(item)}>
-									Review
-								</Button>
-							) : (
-								<>
-									<Button size="xs" data-action="allow" disabled={busy} onClick={() => void decide(true)}>
-										Allow
-									</Button>
-									<Button size="xs" variant="destructive" data-action="deny" disabled={busy} onClick={() => void decide(false)}>
-										Deny
-									</Button>
-								</>
-							)
-						) : item.kind === "token" ? (
-							<Button size="xs" variant="outline" onClick={() => void s.openAttentionItem(item)}>
-								Enter secret
+					<div className="flex min-w-0 flex-1 flex-col gap-1">
+						<div className="flex items-center justify-between gap-2">
+							<div className="flex min-w-0 items-center gap-1.5">
+								<span className="truncate text-sm font-medium leading-snug text-foreground">{title}</span>
+								<StatusMark standing="waits" />
+							</div>
+							<Button
+								size="icon-xs"
+								variant="ghost"
+								aria-label="Hide alert for now"
+								title="Hide alert for now"
+								data-action="tuck-attention-alert"
+								onClick={() => s.tuckClosedAlerts()}
+								className="pointer-events-auto relative z-10 -my-1 -mr-1 shrink-0 text-muted-foreground hover:text-foreground"
+							>
+								<XIcon />
 							</Button>
-						) : item.kind === "choice" && req ? (
-							quickSignInChoices ? (
-								quickSignInChoices.map((c, i) => (
-									<Button key={c} size="xs" variant="outline" disabled={busy} onClick={() => void pickSignInChoice(i + 1)}>
-										{c}
-									</Button>
-								))
-							) : (
-								<Button size="xs" variant="outline" onClick={() => void s.openAttentionItem(item)}>
-									Review
-								</Button>
-							)
-						) : item.kind === "question" && turn ? (
-							quickChoices ? (
-								quickChoices.map((o) => (
-									<Button key={o.label} size="xs" variant="outline" disabled={busy} onClick={() => void pickQuestionOption(o.label)}>
-										{o.label}
-									</Button>
-								))
-							) : (
-								<Button size="xs" variant="outline" onClick={() => void s.openAttentionItem(item)}>
-									Answer
-								</Button>
-							)
+						</div>
+
+						{req && (req.critical || req.tainted) ? (
+							<div className="flex flex-wrap items-center gap-1">
+								{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
+								{req.tainted ? <Badge variant="destructive" data-mark="tainted">external origin</Badge> : null}
+							</div>
 						) : null}
+
+						{headline ? (
+							<div className="truncate rounded-md bg-muted px-2 py-1 font-mono text-xs text-foreground/90">
+								{headline}
+							</div>
+						) : firstQ ? (
+							<p className="line-clamp-2 text-xs leading-snug text-muted-foreground">
+								{firstQ.question}
+							</p>
+						) : null}
+
+						<div className="pointer-events-auto relative z-10 mt-1 flex flex-wrap items-center gap-1.5">
+							{item.kind === "perm" && req ? (
+								item.guarded ? (
+									<Button size="xs" variant="outline" onClick={() => void s.openAttentionItem(item)}>
+										Review
+									</Button>
+								) : (
+									<>
+										<Button size="xs" data-action="allow" disabled={busy} onClick={() => void decide(true)}>
+											Allow
+										</Button>
+										<Button size="xs" variant="destructive" data-action="deny" disabled={busy} onClick={() => void decide(false)}>
+											Deny
+										</Button>
+									</>
+								)
+							) : item.kind === "token" ? (
+								<Button size="xs" variant="outline" onClick={() => void s.openAttentionItem(item)}>
+									Enter secret
+								</Button>
+							) : item.kind === "choice" && req ? (
+								quickSignInChoices ? (
+									quickSignInChoices.map((c, i) => (
+										<Button key={c} size="xs" variant="outline" disabled={busy} onClick={() => void pickSignInChoice(i + 1)}>
+											{c}
+										</Button>
+									))
+								) : (
+									<Button size="xs" variant="outline" onClick={() => void s.openAttentionItem(item)}>
+										Review
+									</Button>
+								)
+							) : item.kind === "question" && turn ? (
+								quickChoices ? (
+									quickChoices.map((o) => (
+										<Button key={o.label} size="xs" variant="outline" disabled={busy} onClick={() => void pickQuestionOption(o.label)}>
+											{o.label}
+										</Button>
+									))
+								) : (
+									<Button size="xs" variant="outline" onClick={() => void s.openAttentionItem(item)}>
+										Answer
+									</Button>
+								)
+							) : null}
+						</div>
 					</div>
 				</div>
 			</div>
-		</div>
+
+			<CardFooter className="justify-between gap-2 px-3 py-2">
+				{moreCount > 0 ? (
+					<Button
+						size="xs"
+						variant="ghost"
+						data-action="open-attention-more"
+						onClick={() => s.openAttention()}
+						className="-ml-1.5 text-muted-foreground tabular-nums hover:text-foreground"
+					>
+						+{moreCount} more
+					</Button>
+				) : (
+					<span className="text-xs text-muted-foreground">Waiting</span>
+				)}
+				<HoverTooltip>
+					<TooltipTrigger
+						render={
+							<Button
+								size="xs"
+								variant="outline"
+								data-action="next-waiting"
+								onClick={() => void s.nextWaiting()}
+							/>
+						}
+					>
+						Next waiting
+					</TooltipTrigger>
+					<TooltipContent side="bottom">
+						Next waiting<Kbd>{shortcut("⌥⌘N")}</Kbd>
+					</TooltipContent>
+				</HoverTooltip>
+			</CardFooter>
+		</Card>
 	);
 }
