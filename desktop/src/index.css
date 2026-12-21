@@ -1731,7 +1731,9 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	transition: none;
 }
 [data-slot="group-bar"][data-lead-animated],
-[data-slot="title-bar"][data-lead-animated],
+[data-slot="title-bar"][data-lead-animated] {
+	transition: margin-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 [data-slot="room"][data-rail-animated] {
 	transition: padding-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }

@@ -1466,7 +1466,8 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 	const talks = items.some((i) => !paneOf(i));
 	// The bar has no padding: the last control ends on the edge of the pane's frame below, and the first tab starts the
 	// tab list's own 3px inside the other, room for its focus ring. In wide mode the sidebar toggle and history arrows stay
-	// pinned at top-left while `paddingLeft` and the lead activity cluster animate in lockstep with the sidebar shell.
+	// pinned at top-left while `marginLeft` and the lead activity cluster animate in lockstep with the sidebar shell, keeping
+	// the bar's `-webkit-app-region: drag` completely off the pinned controls so Electron never steals their clicks.
 	return (
 		<header
 			ref={ref}
@@ -1474,7 +1475,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 			data-group={g.id}
 			data-lead-animated={topLeft && leadPadding !== undefined ? "" : undefined}
 			data-resizing={resizing || undefined}
-			style={topLeft && leadPadding !== undefined ? { paddingLeft: leadPadding } : undefined}
+			style={topLeft && leadPadding !== undefined ? { marginLeft: leadPadding } : undefined}
 			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && leadPadding === undefined && "pl-[calc(var(--spacing-window-buttons)-6px)]", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
 		>
 			{lead && leadPadding === undefined ? <SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" /> : null}
@@ -1542,7 +1543,7 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 			data-slot="title-bar"
 			data-lead-animated={pinnedChrome ? "" : undefined}
 			data-resizing={resizing || undefined}
-			style={pinnedChrome && leadPadding !== undefined ? { paddingLeft: leadPadding } : undefined}
+			style={pinnedChrome && leadPadding !== undefined ? { marginLeft: leadPadding } : undefined}
 			className={cn("@container/title flex h-12 flex-none items-center gap-1 pt-2.5 pb-1.5 text-sm [-webkit-app-region:drag]", s.platform === "darwin" ? "pr-1.5" : "pr-window-controls", !pinnedChrome && !column && "pl-window-buttons")}
 		>
 			{pinnedChrome || column ? null : <SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />}
@@ -2304,12 +2305,6 @@ function DesktopWorkspaceLayout() {
 
 	return (
 		<div ref={shellRef} className="relative flex min-h-0 min-w-0 flex-1">
-			{/* Pinned top-left chrome: stays anchored beside the macOS window buttons across all 4 sidebar states and mid-animation. */}
-			<div className="pointer-events-none absolute top-0 left-0 z-10 flex h-12 items-center gap-1 pt-2.5 pb-1.5 pl-window-buttons">
-				<SidebarCycleButton className="pointer-events-auto [-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />
-				<HistoryNav noDrag className="pointer-events-auto" />
-			</div>
-
 			<div
 				id="sidebar-panel"
 				data-slot="sidebar-shell"
@@ -2320,20 +2315,18 @@ function DesktopWorkspaceLayout() {
 				style={{ width: leftShellWidth }}
 				className="relative flex h-full flex-none flex-col overflow-hidden bg-transparent text-sm text-sidebar-foreground"
 			>
-				{/* Shared 48px drag bar across the rail + sidebar list. */}
+				{/* Shared 48px top cap across the rail + sidebar list. Only the area to the right of the pinned controls
+				    carries `-webkit-app-region: drag`, so Electron never maps the sidebar toggle or history arrows as draggable. */}
 				<div
 					data-slot={columnPresence.mounted ? "sidebar-header" : undefined}
-					className={cn(
-						"flex h-12 flex-none items-center gap-1 pt-2.5 pr-2 pb-1.5 [-webkit-app-region:drag]",
-						columnPresence.mounted && "pl-[calc(var(--spacing-window-buttons)+5.25rem)]",
-					)}
+					className="flex h-12 flex-none items-center pr-2"
 				>
 					{columnPresence.mounted ? (
 						<div
 							data-slot="sidebar-header-content"
 							data-state={columnPresence.shown ? "open" : "closed"}
 							inert={!column ? true : undefined}
-							className="flex min-w-0 flex-1 items-center"
+							className="ml-[calc(var(--spacing-window-buttons)+5.25rem)] flex h-full min-w-0 flex-1 items-center pt-2.5 pb-1.5 [-webkit-app-region:drag]"
 						>
 							<SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} noDrag />
 						</div>
@@ -2432,6 +2425,16 @@ function DesktopWorkspaceLayout() {
 					railShown={railPresence.shown}
 					resizing={resizing}
 				/>
+			</div>
+
+			{/* Pinned top-left chrome: placed last in DOM with explicit `no-drag` and no underlying `drag` region so
+			    Electron always delivers clicks cleanly across all 4 sidebar states and mid-animation. */}
+			<div
+				data-slot="window-leading-controls"
+				className="absolute top-2.5 left-window-buttons z-20 flex h-8 items-center gap-1 [-webkit-app-region:no-drag]"
+			>
+				<SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />
+				<HistoryNav noDrag />
 			</div>
 		</div>
 	);
