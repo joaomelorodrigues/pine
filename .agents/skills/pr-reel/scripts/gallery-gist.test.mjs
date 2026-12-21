@@ -6,7 +6,9 @@ import {
 	ensureReleaseBacklink,
 	extractTagFromFilename,
 	formatGalleryReadme,
+	gistFileAnchor,
 	parseReadmeReleases,
+	stripReleaseBacklink,
 	upsertReleaseEntry,
 } from "./gallery-gist.mjs";
 
@@ -61,6 +63,14 @@ describe("ensureReleaseBacklink", () => {
 		);
 		assert.equal(ensureReleaseBacklink(once, url), once);
 	});
+
+	it("strips the backlink cleanly when mirroring inline", () => {
+		const url = "https://gist.github.com/abernier/eb6861675c84d555e8e55c18b2bd77dc";
+		const input = "# [v0.99.0](https://github.com/pmndre/pine/releases/tag/v0.99.0) (2026-12-21)\n\n<details><summary>Table of contents (12 PRs)</summary>\n";
+		const withLink = ensureReleaseBacklink(input, url);
+		assert.equal(stripReleaseBacklink(withLink), input);
+		assert.equal(gistFileAnchor("02-v0.99.0.md"), "#file-02-v0-99-0-md");
+	});
 });
 
 describe("parseReadmeReleases & formatGalleryReadme", () => {
@@ -95,6 +105,7 @@ describe("parseReadmeReleases & formatGalleryReadme", () => {
 		}
 
 		const md = formatGalleryReadme({ nextCount: 3, releases, recentLimit: 10 });
+		assert.match(md, /\[`02-v0\.99\.0\.md`\]\(#file-02-v0-99-0-md\)/);
 		assert.match(md, /\| \[01-next\.md\]\(#file-01-next-md\) \| `next` \(unreleased\) \| — \| 3 \| — \| — \|/);
 		assert.match(md, /<details><summary>Older releases \(4\)<\/summary>\n\n\| Gallery \| Release \|/);
 		assert.match(md, /\n\n<\/details>\n$/);

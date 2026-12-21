@@ -3,14 +3,17 @@
  * Scalable manager for the Pine PR Reels Gallery Gist.
  *
  * Architecture:
- * - The main index Gist (`eb6861675c84d555e8e55c18b2bd77dc`) holds ONLY 2 files:
+ * - The main index Gist (`eb6861675c84d555e8e55c18b2bd77dc`) holds at most 3 files:
  *   1. `00-README.md` — `01-next.md` + the latest N shipped releases (default: 10)
  *      in a visible table, with all older releases collapsed inside
  *      `<details><summary>Older releases (K)</summary>`.
  *   2. `01-next.md` — Unreleased PR reels on `origin/next` (+ rolling compilation preview).
- * - Every shipped release lives in its own permanent public Gist (`<tag>.md`,
- *   description `Pine PR Reels — <tag>`), so links never break, files are never
- *   renumbered (`02-` -> `03-`), and the main Gist page stays fast forever.
+ *   3. `02-<latestTag>.md` — Inline mirror of the single latest shipped release so
+ *      visitors see live reels immediately even when `01-next.md` is empty. Replaced
+ *      atomically on the next release cut (never more than 3 files on the page).
+ * - Every shipped release (including the latest) lives in its own permanent public Gist
+ *   (`<tag>.md`, description `Pine PR Reels — <tag>`), so links never break and older
+ *   releases are never renumbered (`02-` -> `03-`).
  *
  * Usage:
  *   node gallery-gist.mjs set-next-count --count <N> [--gallery-gist <id>] [--recent 10] [--dry-run]
@@ -19,6 +22,7 @@
  *     [--release-gist <id>] [--gallery-gist <id>] [--state <release-social-state.json>] [--recent 10] [--dry-run]
  *   node gallery-gist.mjs update-release --tag <vX.Y.Z> [--social <md>] [--direction <dir>] [--reels <N>] [--date <YYYY-MM-DD>] \
  *     [--file <release.md>] [--gallery-gist <id>] [--state <release-social-state.json>] [--recent 10] [--dry-run]
+ *   node gallery-gist.mjs sync-latest [--gallery-gist <id>] [--state <release-social-state.json>] [--recent 10] [--dry-run]
  *   node gallery-gist.mjs migrate-inline [--gallery-gist <id>] [--state <release-social-state.json>] [--recent 10] [--delay-ms 1200] [--dry-run]
  */
 
@@ -88,6 +92,30 @@ export function extractTagFromFilename(fileName) {
 export function countPrEntries(markdown) {
 	const matches = String(markdown || "").match(/^##\s+\[PR\s+#\d+\]/gm);
 	return matches ? matches.length : 0;
+}
+
+/**
+ * Converts a Gist filename like `02-v0.99.0.md` into GitHub Gist's `#file-...` anchor.
+ * @param {string} fileName
+ * @returns {string}
+ */
+export function gistFileAnchor(fileName) {
+	return `#file-${String(fileName || "")
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")}`;
+}
+
+/**
+ * Strips the `[← All releases](...)` backlink when mirroring a release inline inside the main index Gist.
+ * @param {string} markdown
+ * @returns {string}
+ */
+export function stripReleaseBacklink(markdown) {
+	return String(markdown || "")
+		.replace(/\r\n/g, "\n")
+		.replace(/\n*\[←\s*(?:All releases|Gallery index)\]\([^)]+\)\n*/g, "\n\n")
+		.replace(/^\n+/, "");
 }
 
 /**
@@ -265,13 +293,17 @@ export function formatGalleryReadme({
 
 	const nextRow = `| [01-next.md](#file-01-next-md) | \`next\` (unreleased) | — | ${Number(nextCount) || 0} | — | — |`;
 	const recentRows = recent.map((entry) => formatReleaseRow(entry, repo));
+	const latestFile = sorted.length > 0 ? `02-${sorted[0].tag}.md` : null;
+	const introLine = latestFile
+		? `All \`${repo}\` PR demo reels: unreleased PRs live in [\`01-next.md\`](#file-01-next-md), the latest release is mirrored below in [\`${latestFile}\`](${gistFileAnchor(latestFile)}), and every shipped release has its own permanent Gist. Click any preview to watch the latest HD MP4.`
+		: `All \`${repo}\` PR demo reels: unreleased PRs live in [\`01-next.md\`](#file-01-next-md) below, and every shipped release has its own permanent Gist. Click any preview to watch the latest HD MP4.`;
 
 	const parts = [
 		"# Pine PR Reels Gallery",
 		"",
 		youtubeLine,
 		"",
-		`All \`${repo}\` PR demo reels: unreleased PRs live in [\`01-next.md\`](#file-01-next-md) below, and each shipped release lives in its own permanent Gist. Click any preview to watch the latest HD MP4.`,
+		introLine,
 		"",
 		"## Releases",
 		"",
@@ -378,6 +410,17 @@ function argValue(args, flag) {
 
 function hasFlag(args, flag) {
 	return args.includes(flag);
+}
+
+function staleInlineReleaseDeletions(indexGist, keepInlineFile) {
+	const deletions = {};
+	for (const name of Object.keys(indexGist.files || {})) {
+		if (name === "00-README.md" || name === "01-next.md" || name === keepInlineFile) continue;
+		if (extractTagFromFilename(name) !== null) {
+			deletions[name] = null;
+		}
+	}
+	return deletions;
 }
 
 function galleryUrlOf(gistId, owner = DEFAULT_GALLERY_OWNER) {
@@ -538,10 +581,17 @@ function runPublishOrUpdateRelease(args, mode) {
 		recentLimit,
 	});
 
+	const isLatest = updatedReleases[0]?.tag === tag;
+	const inlineLatestFile = isLatest && releaseMarkdown !== null ? `02-${tag}.md` : null;
+
 	if (!dryRun) {
 		const files = { "00-README.md": { content: newReadme } };
 		if (nextContent !== null) {
 			files["01-next.md"] = { content: nextContent };
+		}
+		if (inlineLatestFile) {
+			Object.assign(files, staleInlineReleaseDeletions(indexGist, inlineLatestFile));
+			files[inlineLatestFile] = { content: stripReleaseBacklink(releaseMarkdown) };
 		}
 		patchGist(galleryGistId, { files });
 	}
@@ -555,10 +605,76 @@ function runPublishOrUpdateRelease(args, mode) {
 				tag,
 				releaseGistId,
 				releaseGistUrl,
+				inlineLatestFile,
 				nextCount,
 				totalReleases: updatedReleases.length,
 				recentShown: Math.min(updatedReleases.length, recentLimit),
 				archivedCollapsed: Math.max(0, updatedReleases.length - recentLimit),
+			},
+			null,
+			2,
+		),
+	);
+}
+
+function runSyncLatest(args) {
+	const galleryGistId = argValue(args, "--gallery-gist") || DEFAULT_GALLERY_GIST_ID;
+	const statePath = argValue(args, "--state");
+	const recentLimit = Number(argValue(args, "--recent") || DEFAULT_RECENT_LIMIT);
+	const dryRun = hasFlag(args, "--dry-run");
+
+	const indexGist = fetchGist(galleryGistId);
+	const currentReadme = indexGist.files?.["00-README.md"]?.content || "";
+	const parsed = parseReadmeReleases(currentReadme);
+	const latest = parsed.releases[0];
+	if (!latest) {
+		throw new Error("No shipped releases found in 00-README.md");
+	}
+
+	const state = readJsonIfExists(statePath);
+	let releaseGistId = state?.releases?.[latest.tag]?.galleryGistId || null;
+	if (!releaseGistId && latest.galleryUrl) {
+		const m = latest.galleryUrl.match(/\/([0-9a-f]{20,})$/i);
+		if (m) releaseGistId = m[1];
+	}
+	if (!releaseGistId) {
+		throw new Error(`Could not resolve dedicated Gist ID for latest release ${latest.tag}`);
+	}
+
+	const releaseGist = fetchGist(releaseGistId);
+	const releaseFile = releaseGist.files?.[`${latest.tag}.md`] || Object.values(releaseGist.files || {})[0];
+	if (!releaseFile?.content) {
+		throw new Error(`Dedicated Gist ${releaseGistId} for ${latest.tag} has no markdown content`);
+	}
+
+	const inlineLatestFile = `02-${latest.tag}.md`;
+	const inlineContent = stripReleaseBacklink(releaseFile.content);
+	const newReadme = formatGalleryReadme({
+		nextCount: parsed.nextCount,
+		releases: parsed.releases,
+		recentLimit,
+	});
+
+	if (!dryRun) {
+		patchGist(galleryGistId, {
+			files: {
+				...staleInlineReleaseDeletions(indexGist, inlineLatestFile),
+				"00-README.md": { content: newReadme },
+				[inlineLatestFile]: { content: inlineContent },
+			},
+		});
+	}
+
+	console.log(
+		JSON.stringify(
+			{
+				ok: true,
+				dryRun,
+				galleryGistId,
+				latestTag: latest.tag,
+				releaseGistId,
+				inlineLatestFile,
+				inlineBytes: Buffer.byteLength(inlineContent, "utf8"),
 			},
 			null,
 			2,
@@ -646,13 +762,22 @@ function runMigrateInline(args) {
 		recentLimit,
 	});
 
+	const latestTag = releases[0]?.tag || null;
+	const latestItem = latestTag ? inlineFiles.find((item) => item.tag === latestTag) : null;
+	const inlineLatestFile = latestItem ? `02-${latestItem.tag}.md` : null;
+	if (inlineLatestFile) {
+		delete deletions[inlineLatestFile];
+	}
+
 	if (!dryRun) {
-		patchGist(galleryGistId, {
-			files: {
-				"00-README.md": { content: newReadme },
-				...deletions,
-			},
-		});
+		const files = {
+			"00-README.md": { content: newReadme },
+			...deletions,
+		};
+		if (inlineLatestFile && latestItem) {
+			files[inlineLatestFile] = { content: stripReleaseBacklink(latestItem.content) };
+		}
+		patchGist(galleryGistId, { files });
 	}
 
 	console.log(
@@ -689,12 +814,15 @@ function main() {
 		case "update-release":
 			runPublishOrUpdateRelease(rest, "update");
 			return;
+		case "sync-latest":
+			runSyncLatest(rest);
+			return;
 		case "migrate-inline":
 			runMigrateInline(rest);
 			return;
 		default:
 			console.error(
-				"Usage: gallery-gist.mjs <set-next-count|publish-release|update-release|migrate-inline> [options]",
+				"Usage: gallery-gist.mjs <set-next-count|publish-release|update-release|sync-latest|migrate-inline> [options]",
 			);
 			process.exit(1);
 	}
