@@ -223,8 +223,8 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 			data-slot="favorites-rail"
 			aria-label="Favorites rail"
 			className={cn(
-				"flex w-[52px] flex-none flex-col items-center pb-2 select-none",
-				!standalone && "border-r border-line-soft/80",
+				"flex w-[52px] flex-none flex-col items-center border-r pb-2 transition-colors duration-200 select-none",
+				standalone ? "border-transparent" : "border-line-soft/80",
 				mobile ? "bg-muted/60" : "bg-transparent",
 			)}
 		>

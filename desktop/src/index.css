@@ -1716,6 +1716,100 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 		opacity 220ms cubic-bezier(0.22, 1, 0.36, 1) 40ms,
 		transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* Sidebar, favorites icon rail, and Attention drawer open/close transitions.
+   Outer shells animate width cleanly (disabled during live drag resize via `[data-resizing]`);
+   inner fixed-width surfaces slide and fade without text reflow. */
+[data-slot="sidebar-shell"],
+[data-slot="favorites-rail-shell"],
+[data-slot="sidebar-list-shell"],
+[data-slot="attention-drawer-shell"] {
+	transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="sidebar-shell"][data-resizing],
+[data-slot="sidebar-list-shell"][data-resizing] {
+	transition: none;
+}
+[data-slot="group-bar"][data-lead-animated],
+[data-slot="title-bar"][data-lead-animated],
+[data-slot="room"][data-rail-animated] {
+	transition: padding-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="group-bar"][data-resizing],
+[data-slot="title-bar"][data-resizing] {
+	transition: none;
+}
+[data-slot="lead-cluster"] {
+	display: grid;
+	grid-template-columns: 0fr;
+	opacity: 0;
+	transition:
+		grid-template-columns 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 80ms ease;
+}
+[data-slot="lead-cluster"][data-state="open"] {
+	grid-template-columns: 1fr;
+	opacity: 1;
+	transition:
+		grid-template-columns 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 120ms ease 90ms;
+}
+[data-slot="lead-cluster"][data-resizing] {
+	transition: none;
+}
+[data-slot="lead-cluster"] > div {
+	min-width: 0;
+	overflow: hidden;
+}
+[data-slot="favorites-rail-inner"],
+[data-slot="sidebar-list-inner"],
+[data-slot="attention-drawer-inner"] {
+	will-change: transform, opacity;
+	transition:
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 160ms ease;
+}
+[data-slot="favorites-rail-inner"][data-state="closed"] {
+	opacity: 0;
+	transform: translate3d(-12px, 0, 0);
+}
+[data-slot="favorites-rail-inner"][data-state="open"] {
+	opacity: 1;
+	transform: translate3d(0, 0, 0);
+}
+[data-slot="sidebar-list-inner"][data-state="closed"] {
+	opacity: 0;
+	transform: translate3d(-16px, 0, 0);
+}
+[data-slot="sidebar-list-inner"][data-state="open"] {
+	opacity: 1;
+	transform: translate3d(0, 0, 0);
+}
+[data-slot="sidebar-header-content"] {
+	transition: opacity 80ms ease;
+}
+[data-slot="sidebar-header-content"][data-state="closed"] {
+	opacity: 0;
+}
+[data-slot="sidebar-header-content"][data-state="open"] {
+	opacity: 1;
+	transition: opacity 120ms ease 90ms;
+}
+[data-slot="attention-drawer-shell"][data-state="closed"] {
+	width: 0px;
+}
+[data-slot="attention-drawer-shell"][data-state="open"] {
+	width: min(28rem, 44vw);
+}
+[data-slot="attention-drawer-inner"][data-state="closed"] {
+	opacity: 0;
+	transform: translate3d(16px, 0, 0);
+}
+[data-slot="attention-drawer-inner"][data-state="open"] {
+	opacity: 1;
+	transform: translate3d(0, 0, 0);
+}
+
 @media (prefers-reduced-motion: reduce) {
 	[data-last-user-anchor],
 	[data-slot="sticky-user-turn-control"],
@@ -1728,7 +1822,19 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-peek"],
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-body"],
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-dense"],
-	[data-slot="composer-dock-morph"][data-morph-ready][data-morph-dense] [data-slot="composer-dock-dense"] {
+	[data-slot="composer-dock-morph"][data-morph-ready][data-morph-dense] [data-slot="composer-dock-dense"],
+	[data-slot="sidebar-shell"],
+	[data-slot="favorites-rail-shell"],
+	[data-slot="sidebar-list-shell"],
+	[data-slot="favorites-rail-inner"],
+	[data-slot="sidebar-list-inner"],
+	[data-slot="sidebar-header-content"],
+	[data-slot="attention-drawer-shell"],
+	[data-slot="attention-drawer-inner"],
+	[data-slot="group-bar"][data-lead-animated],
+	[data-slot="title-bar"][data-lead-animated],
+	[data-slot="lead-cluster"],
+	[data-slot="room"][data-rail-animated] {
 		transition: none;
 	}
 	[data-slot="pulse"], [data-slot="avatar-badge"][data-standing="working"],

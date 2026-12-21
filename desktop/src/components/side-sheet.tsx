@@ -10,12 +10,14 @@ export const ESCAPE_KEEPERS = ".cm-editor, input, textarea, [contenteditable], [
  * a card in a group of the layout, which says where it lies and how large it is; where it has none (`sheet`) it is a
  * stock sheet over the tab in front, from the right, and putting the sheet away is `onClose`.
  */
-export function SideSheet({ slot, title, sheet, bar, barClassName, onClose, children }: {
+export function SideSheet({ slot, title, sheet, open = true, bar, barClassName, onClose, children }: {
 	/** The frame's `data-slot`. */
 	slot: string;
 	/** Its name, said to a screen reader when it is a sheet. */
 	title: string;
 	sheet: boolean;
+	/** Whether the sheet is open (allows Base UI's exit transition to finish before unmounting). */
+	open?: boolean;
 	/** What the bar on top holds. */
 	bar: ReactNode;
 	barClassName?: string;
@@ -39,8 +41,8 @@ export function SideSheet({ slot, title, sheet, bar, barClassName, onClose, chil
 	);
 	if (sheet)
 		return (
-			<Sheet open onOpenChange={(open, details) => {
-				if (open) return;
+			<Sheet open={open} onOpenChange={(next, details) => {
+				if (next) return;
 				// Base UI closes on any Escape, even one the editor's search, an address field or the page in the browser
 				// took for itself: that Escape is theirs. Escape anywhere else in the sheet still closes it.
 				if (details.reason === "escape-key" && details.event.target instanceof Element && details.event.target.closest(ESCAPE_KEEPERS)) return details.cancel();

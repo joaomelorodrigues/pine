@@ -31,6 +31,7 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { ScrollContent } from "@/components/scroll-content";
 import { SideSheet } from "@/components/side-sheet";
+import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import type { Approval, KeptQuestion } from "./api.ts";
 import { useTabStrip } from "@/hooks/use-tab-strip";
 import { ApprovalBody, labelParts, Why } from "./ApprovalDialog.tsx";
@@ -678,6 +679,7 @@ function DrawerRow({
  */
 export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = {}) {
 	const s = useModel(store);
+	const presence = useAnimatedPresence(s.attentionOpen, 220);
 	const strip = useTabStrip(s.attentionFilter, true);
 	const allItems = s.attentionItems();
 	const allSummary = useMemo(() => summarizeAttention(allItems), [allItems]);
@@ -739,7 +741,7 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 		});
 	};
 
-	if (!s.attentionOpen) return null;
+	if (!presence.mounted) return null;
 
 	const selectedIds = [...selected];
 	const selectedSafeCount = visibleSummary.safePermIds.filter((id) => selected.has(id)).length;
@@ -780,6 +782,7 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 			slot="attention-drawer"
 			title="Attention"
 			sheet={sheet}
+			open={s.attentionOpen}
 			bar={bar}
 			barClassName={!sheet ? cn("[-webkit-app-region:drag]", s.platform !== "darwin" && "pr-window-controls") : undefined}
 			onClose={() => s.closeAttention()}
@@ -929,8 +932,20 @@ export function AttentionDrawer({ sheet = store.sheets }: { sheet?: boolean } = 
 
 	if (sheet) return drawer;
 	return (
-		<div className="flex w-[28rem] max-w-[44vw] flex-none py-1.5 pr-1.5">
-			{drawer}
+		<div
+			data-slot="attention-drawer-shell"
+			data-state={presence.shown ? "open" : "closed"}
+			inert={!s.attentionOpen ? true : undefined}
+			onTransitionEnd={presence.onTransitionEnd}
+			className="flex min-h-0 flex-none overflow-hidden"
+		>
+			<div
+				data-slot="attention-drawer-inner"
+				data-state={presence.shown ? "open" : "closed"}
+				className="flex w-[min(28rem,44vw)] flex-none py-1.5 pr-1.5"
+			>
+				{drawer}
+			</div>
 		</div>
 	);
 }
