@@ -10,6 +10,7 @@ import {
 	buildXfadeFilterGraph,
 	compileReleaseVideo,
 	computeCardDurationSec,
+	computeEncodeTimeoutMs,
 	DEFAULT_INTRO_SEC,
 	DEFAULT_OUTRO_SEC,
 	formatChapterTimestamps,
@@ -869,5 +870,12 @@ test("computeCardDurationSec scales intertitle duration by word count plus cross
 
 	// Hard cut (transitionSec = 0) adds zero fade overhead
 	assert.equal(computeCardDurationSec("wake word", { transitionSec: 0 }), 1.9);
+});
+
+test("computeEncodeTimeoutMs scales with HEVC, resolution, and segment count", () => {
+	assert.equal(computeEncodeTimeoutMs({ isHighRes: false, codec: "h264", segmentCount: 3 }), 600_000);
+	assert.equal(computeEncodeTimeoutMs({ isHighRes: false, codec: "hevc", segmentCount: 3 }), 1_800_000);
+	assert.equal(computeEncodeTimeoutMs({ isHighRes: false, codec: "hevc", segmentCount: 26 }), 2_340_000);
+	assert.equal(computeEncodeTimeoutMs({ isHighRes: true, codec: "h264", segmentCount: 26 }), 2_340_000);
 });
 

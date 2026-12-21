@@ -65,6 +65,20 @@ export function computeCardDurationSec(
 }
 
 /**
+ * Computes a safe ffmpeg encode timeout for multi-clip compilations.
+ * 10-bit HEVC (`libx265 -preset slow -crf 8`) at 1080p60 on 10+ clips easily exceeds 5 minutes,
+ * so the floor scales with codec, resolution, and segment count.
+ * @param {{ isHighRes?: boolean; codec?: string; segmentCount?: number }} [opts]
+ * @returns {number}
+ */
+export function computeEncodeTimeoutMs({ isHighRes = false, codec = "hevc", segmentCount = 1 } = {}) {
+	const baseMs = isHighRes || codec === "hevc" ? 1_800_000 : 600_000;
+	const perSegmentMs = isHighRes || codec === "hevc" ? 90_000 : 30_000;
+	const count = Math.max(1, Number(segmentCount) || 1);
+	return Math.max(baseMs, count * perSegmentMs);
+}
+
+/**
  * Brand-curated transitions aligned with `pmndre/brand` (zero gradients, strict right angles,
  * pixel-square geometry, quiet Swiss rigor).
  */
@@ -1240,10 +1254,15 @@ export async function compileReleaseVideo({
 			partial,
 		);
 
+		const encodeTimeoutMs = computeEncodeTimeoutMs({
+			isHighRes,
+			codec: resolvedCodec,
+			segmentCount: segments.length,
+		});
 		try {
 			execFileSync("ffmpeg", ffmpegArgs, {
 				stdio: ["ignore", "pipe", "pipe"],
-				timeout: isHighRes ? 1_200_000 : 300_000,
+				timeout: encodeTimeoutMs,
 			});
 			fs.renameSync(partial, outResolved);
 		} catch (err) {
