@@ -209,6 +209,8 @@ export interface ShareGrantRecord {
 	device: string;
 	createdAt: number;
 	lastSeenAt: number;
+	/** SHA-256 hash of the invite secret that minted this grant (allows the same Ed25519 guest to re-enter until revoked; raw secret is never stored). */
+	inviteSecretHash?: string;
 	/** Local agents this guest explicitly brought into this shared chat room. */
 	broughtAgents?: GuestBroughtAgent[];
 }
@@ -1033,10 +1035,12 @@ export class ShareManager {
 								.filter((a): a is GuestBroughtAgent => Boolean(a && typeof a.id === "string" && GUEST_AGENT_ID_RE.test(a.id)))
 								.slice(0, MAX_GUEST_AGENTS_PER_GRANT)
 						: undefined;
+					const inviteSecretHash = typeof g.inviteSecretHash === "string" && g.inviteSecretHash.length > 0 ? g.inviteSecretHash : undefined;
 					this.grants.set(g.id, {
 						...g,
 						role: g.role,
 						device: cleanDeviceName(g.device),
+						...(inviteSecretHash ? { inviteSecretHash } : {}),
 						...(broughtAgents?.length ? { broughtAgents } : {}),
 					});
 				}
@@ -1769,7 +1773,8 @@ export class ShareManager {
 			throw new PeerError("forbidden", "guest id does not match public key");
 		}
 
-		// Path 1: First open — verify single-use invite secret in constant time
+		// Path 1: First open — verify single-use invite secret in constant time, or allow the
+		// exact same Ed25519 guest to re-enter their own active (unrevoked) grant via the same link.
 		if (remote.shareSecret) {
 			if (!SHARE_SECRET_RE.test(remote.shareSecret)) {
 				throw new PeerError("denied", "share_invalid");
@@ -1783,27 +1788,47 @@ export class ShareManager {
 					break;
 				}
 			}
-			if (!matched) {
+			if (matched) {
+				if (this.grants.size >= MAX_GRANTS_GLOBAL) {
+					throw new PeerError("denied", "share_limit");
+				}
+				const convGrants = [...this.grants.values()].filter((g) => g.agent === matched.agent && g.session === matched.session).length;
+				if (convGrants >= MAX_GRANTS_PER_CONV) {
+					throw new PeerError("denied", "share_limit");
+				}
+				return {
+					kind: "invite",
+					inviteId: matched.id,
+					role: matched.role,
+					agent: matched.agent,
+					session: matched.session,
+					publicKey: remote.publicKey,
+					guestId: derivedGuestId,
+					device: cleanDeviceName(remote.device),
+				};
+			}
+			let existingGrant: ShareGrantRecord | undefined;
+			for (const g of this.grants.values()) {
+				if (
+					g.inviteSecretHash &&
+					timingSafeTextEqual(g.inviteSecretHash, wantedHash) &&
+					timingSafeTextEqual(g.publicKey, remote.publicKey)
+				) {
+					existingGrant = g;
+					break;
+				}
+			}
+			if (existingGrant) {
 				if (pruned) this.save();
-				throw new PeerError("denied", "share_invalid");
+				return {
+					kind: "grant",
+					grantId: existingGrant.id,
+					publicKey: remote.publicKey,
+					device: remote.device ? cleanDeviceName(remote.device) : undefined,
+				};
 			}
-			if (this.grants.size >= MAX_GRANTS_GLOBAL) {
-				throw new PeerError("denied", "share_limit");
-			}
-			const convGrants = [...this.grants.values()].filter((g) => g.agent === matched.agent && g.session === matched.session).length;
-			if (convGrants >= MAX_GRANTS_PER_CONV) {
-				throw new PeerError("denied", "share_limit");
-			}
-			return {
-				kind: "invite",
-				inviteId: matched.id,
-				role: matched.role,
-				agent: matched.agent,
-				session: matched.session,
-				publicKey: remote.publicKey,
-				guestId: derivedGuestId,
-				device: cleanDeviceName(remote.device),
-			};
+			if (pruned) this.save();
+			throw new PeerError("denied", "share_invalid");
 		}
 
 		// Path 2: Reconnect — verify existing grant + bound Ed25519 key
@@ -1856,6 +1881,7 @@ export class ShareManager {
 				device: pending.device,
 				createdAt: t,
 				lastSeenAt: t,
+				inviteSecretHash: inv.secretHash,
 			};
 			this.grants.set(grant.id, grant);
 			this.save();

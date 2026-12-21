@@ -253,9 +253,25 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			const snap = await clientChannel.call<GuestSnapshot>("share.snapshot");
 			assert.equal(snap.session, "share-ok");
 			assert.equal(snap.title, "Shared thread");
+			const originalGrantId = snap.shareId;
 			clientChannel.close();
 
-			// Replay of the same secret must fail with denied / share_invalid
+			// Replay of the same secret by a DIFFERENT Ed25519 identity must fail with denied / share_invalid
+			const otherGuest = generatePeerIdentity();
+			await assert.rejects(
+				() => f.connectGuest({ secret, identity: otherGuest, expectedHostPeerId: f.hostId.peerId }),
+				(err: unknown) => err instanceof PeerError && err.code === "denied" && err.message === "share_invalid",
+			);
+
+			// Re-entry with the SAME Ed25519 identity while the grant is still active reconnects to the SAME grant (no duplicate grant)
+			const reentry = await f.connectGuest({ secret, expectedHostPeerId: f.hostId.peerId });
+			const reentrySnap = await reentry.clientChannel.call<GuestSnapshot>("share.snapshot");
+			assert.equal(reentrySnap.shareId, originalGrantId);
+			assert.equal(f.shares.list({ agent: "dev", session: "share-ok" })[0]?.grants.length, 1);
+			reentry.clientChannel.close();
+
+			// Once the host revokes the grant, even the SAME Ed25519 identity cannot reuse the link
+			f.shares.revokeGrant(originalGrantId);
 			await assert.rejects(
 				() => f.connectGuest({ secret, expectedHostPeerId: f.hostId.peerId }),
 				(err: unknown) => err instanceof PeerError && err.code === "denied" && err.message === "share_invalid",
@@ -588,6 +604,21 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			assert.equal(redeemed.online, true);
 			assert.equal(redeemed.snapshot?.turns.length, 1);
 			assert.equal(redeemed.snapshot?.agents?.some((a) => a.id === "dev" && a.owner === "host"), true);
+
+			// 1b. Re-pasting the same link while already joined deduplicates cleanly without creating a second entry
+			const deduped = await remote.redeem(chatInv.link, { displayName: "abernier" });
+			assert.equal(deduped.id, redeemed.id);
+			assert.equal(deduped.grantId, redeemed.grantId);
+			assert.equal(remote.list().length, 1);
+
+			// 1c. Leaving and re-joining with the same link works for the same Ed25519 guest until host revokes
+			assert.equal(remote.leave(redeemed.id), true);
+			assert.equal(remote.list().length, 0);
+			const rejoined = await remote.redeem(chatInv.link, { displayName: "abernier" });
+			assert.equal(rejoined.grantId, redeemed.grantId);
+			assert.equal(rejoined.online, true);
+			assert.equal(remote.list().length, 1);
+			redeemed.id = rejoined.id;
 
 			// 2. Guest posts plain chat message
 			const sent = await remote.post(redeemed.id, "hello from guest pine");

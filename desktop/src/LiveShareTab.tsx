@@ -4,6 +4,7 @@ import { ArrowUpIcon, CheckCheckIcon, CheckIcon, ChevronRightIcon, CircleCheckIc
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
 import { Pulse } from "@/components/pulse";
 import { Badge } from "@/components/ui/badge";
@@ -139,6 +140,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const [mentionDismissed, setMentionDismissed] = useState<string | null>(null);
 	const [editingName, setEditingName] = useState(false);
 	const [nameDraft, setNameDraft] = useState(s.guestDisplayName);
+	const [confirmLeave, setConfirmLeave] = useState(false);
 	const endRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileInputRef = useRef<HTMLInputElement>(null);
@@ -263,6 +265,37 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	);
 
 	if (!share) {
+		if (s.liveShareJoining.has(shareId)) {
+			return (
+				<div data-slot="live-share-tab" className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+					<div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-4">
+						<Breadcrumb className="min-w-0">
+							<BreadcrumbList className="flex-nowrap">
+								<BreadcrumbItem className="min-w-0">
+									<span className="inline-flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+										<RadioIcon className="size-3.5 shrink-0 text-info" />
+										<span className="truncate">Shared chat</span>
+									</span>
+								</BreadcrumbItem>
+								<BreadcrumbSeparator />
+								<BreadcrumbItem className="min-w-0">
+									<BreadcrumbPage className="truncate text-xs font-medium">Joining…</BreadcrumbPage>
+								</BreadcrumbItem>
+							</BreadcrumbList>
+						</Breadcrumb>
+					</div>
+					<div className="flex flex-1 items-center justify-center p-6">
+						<Empty>
+							<EmptyHeader>
+								<EmptyMedia variant="icon"><Spinner /></EmptyMedia>
+								<EmptyTitle>Joining shared chat…</EmptyTitle>
+								<EmptyDescription>Connecting to the host over P2P.</EmptyDescription>
+							</EmptyHeader>
+						</Empty>
+					</div>
+				</div>
+			);
+		}
 		return (
 			<div className="flex flex-1 items-center justify-center p-6">
 				<Empty>
@@ -484,11 +517,20 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 						variant="ghost"
 						size="xs"
 						className="text-muted-foreground hover:text-destructive"
-						onClick={() => void store.leaveLiveShare(share.id)}
+						onClick={() => (share.revoked ? void store.leaveLiveShare(share.id) : setConfirmLeave(true))}
 					>
 						<LogOutIcon data-icon="inline-start" />
 						Leave
 					</Button>
+					<ConfirmDialog
+						open={confirmLeave}
+						onOpenChange={setConfirmLeave}
+						title={`Leave ${title}?`}
+						description={`You'll disconnect from ${hostName}'s shared chat and remove it from your sidebar. You can rejoin with the same link unless ${hostName} revokes access.`}
+						confirmLabel="Leave"
+						confirmAction="leave-live-share"
+						onConfirm={() => void store.leaveLiveShare(share.id)}
+					/>
 				</div>
 			</div>
 

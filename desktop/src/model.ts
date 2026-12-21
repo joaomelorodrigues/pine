@@ -1055,6 +1055,9 @@ export class Store extends Model {
 	liveShareSnapshots = new Map<string, GuestShareSnapshot>();
 	/** Remote share ids currently connecting over WebRTC. */
 	liveShareConnecting = new Set<string>();
+	/** Temporary tab ids currently redeeming a pasted live share link over WebRTC. */
+	liveShareJoining = new Set<string>();
+	private redeemingLiveLinks = new Map<string, Tab>();
 	/** Last connection error per remote share id. */
 	liveShareErrors = new Map<string, string>();
 	/** Ephemeral shared-room presence (`typing`, `seen`, `working` room agents) keyed by `"agent:session"` or `"live:<id>"`. */
@@ -3868,17 +3871,53 @@ export class Store extends Model {
 	}
 
 	async redeemLiveShare(link: string): Promise<RemoteShareSummary | undefined> {
+		const clean = link.trim();
+		const inFlight = this.redeemingLiveLinks.get(clean);
+		if (inFlight) {
+			if (this.tabs.includes(inFlight)) this.activate(inFlight);
+			return undefined;
+		}
+		const pendingId = `joining-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+		const pendingTab = new Tab("live-share", "Joining shared chat…", pendingId);
+		pendingTab.liveShareId = pendingId;
+		pendingTab.loaded = true;
+		this.liveShareJoining.add(pendingId);
+		this.redeemingLiveLinks.set(clean, pendingTab);
+		this.tabs.push(pendingTab);
+		this.activate(pendingTab, { reveal: false });
+		const toastId = toast.add({
+			title: "Joining shared chat…",
+			description: "Connecting over P2P…",
+			type: "loading",
+			timeout: 0,
+		});
 		try {
 			const redeemed = await api.remoteShareRedeem({
-				link,
+				link: clean,
 				...(this.guestDisplayName ? { displayName: this.guestDisplayName } : {}),
 			});
+			toast.close(toastId);
+			this.liveShareJoining.delete(pendingId);
+			this.redeemingLiveLinks.delete(clean);
 			if (redeemed.snapshot) {
 				this.liveShareSnapshots.set(redeemed.id, redeemed.snapshot);
 				this.seedLiveSharePresence(redeemed.id, redeemed.snapshot);
 			}
 			await this.refreshShares();
-			await this.openLiveShareTab(redeemed.id);
+			const existing = this.tabs.find((t) => t !== pendingTab && t.kind === "live-share" && t.liveShareId === redeemed.id);
+			if (existing) {
+				if (this.tabs.includes(pendingTab)) this.closeTab(pendingTab);
+				this.activate(existing);
+			} else if (this.tabs.includes(pendingTab)) {
+				pendingTab.agent = redeemed.hostName;
+				pendingTab.session = redeemed.id;
+				pendingTab.liveShareId = redeemed.id;
+				pendingTab.touch();
+				this.activate(pendingTab);
+			} else {
+				await this.openLiveShareTab(redeemed.id);
+			}
+			this.revealLiveShare(redeemed.id);
 			toast.add({
 				title: `Joined ${redeemed.hostName}'s chat`,
 				description: redeemed.role === "chat" ? "Live P2P chat · type @ to ask or invite agents" : "Live P2P read-only view",
@@ -3887,13 +3926,35 @@ export class Store extends Model {
 			});
 			return redeemed;
 		} catch (err) {
+			toast.close(toastId);
+			this.liveShareJoining.delete(pendingId);
+			this.redeemingLiveLinks.delete(clean);
+			if (this.tabs.includes(pendingTab)) this.closeTab(pendingTab);
+			const raw = errText(err);
+			const description =
+				raw === "share_invalid"
+					? "This share link is invalid, expired, or was already used by someone else."
+					: raw === "share_revoked"
+						? "Access to this shared chat was revoked by the host."
+						: raw === "share_limit"
+							? "This shared chat has reached its guest limit."
+							: raw;
 			toast.add({
 				title: "Could not open chat link",
-				description: errText(err),
+				description,
 				type: "warning",
 				timeout: 6000,
 			});
 			return undefined;
+		}
+	}
+
+	async openLiveShareFromSidebar(id: string): Promise<void> {
+		this.fromSidebar = true;
+		try {
+			await this.openLiveShareTab(id);
+		} finally {
+			this.fromSidebar = false;
 		}
 	}
 
@@ -6330,6 +6391,10 @@ export class Store extends Model {
 		// The side bar follows the tab in front, unless the side bar itself brought it there (its row is where the owner is)
 		// or closing/removing a tab had to fall back outside the current agent scope.
 		if (tab.kind === "chat" && this.opened && !this.fromSidebar && options?.reveal !== false) this.revealConversation(tab.agent, tab.session, true);
+		if (tab.kind === "live-share" && this.opened && !this.fromSidebar && options?.reveal !== false) {
+			const shareId = tab.liveShareId ?? tab.session;
+			if (this.remoteShareOf(shareId)) this.revealLiveShare(shareId, true);
+		}
 		if (tab.kind === "chat" || tab.kind === "peer-chat") ((this.chatLast = tab), this.ended.delete(`${tab.agent}:${tab.session}`));
 		this.placeNoModelNotice(tab);
 		this.closeAttentionToastsForTab(tab);
@@ -6793,8 +6858,8 @@ export class Store extends Model {
 	/** While a row of the side bar opens its conversation: the list is not moved under the owner's hand. */
 	private fromSidebar = false;
 
-	/** The conversation the side bar was last asked to show (`revealConversation`), counted so that the same one asked for again is shown again. The list scrolls to it where no row of it is in sight. */
-	revealed?: { agent: string; session: string; n: number };
+	/** The conversation or live shared room the side bar was last asked to show (`revealConversation` / `revealLiveShare`), counted so that the same one asked for again is shown again. The list scrolls to it where no row of it is in sight. */
+	revealed?: { agent: string; session: string; n: number } | { liveShareId: string; n: number };
 
 	/** A row of the side bar opens its conversation as a preview tab (replacing the group's last preview tab), without moving the side bar. */
 	async openFromSidebar(agent: string, session: string, preview = true): Promise<void> {
@@ -6869,6 +6934,24 @@ export class Store extends Model {
 			this.keepSidebar();
 		}
 		this.revealed = { agent, session, n: (this.revealed?.n ?? 0) + 1 };
+		if (!silent) this.touch();
+	}
+
+	/** Shows a live shared room in the side bar's `Live · Shared with you` section and scrolls it into view. */
+	revealLiveShare(id: string, silent = false): void {
+		if (this.lens !== "all") {
+			this.lens = "all";
+			this.selected = new Set();
+			this.keepSidebar();
+		}
+		if (this.searchOpen || this.searchQuery) {
+			this.searchOpen = false;
+			if (this.searchQuery) {
+				this.searchQuery = "";
+				if (this.selected.size) this.selected = new Set();
+			}
+		}
+		this.revealed = { liveShareId: id, n: (this.revealed?.n ?? 0) + 1 };
 		if (!silent) this.touch();
 	}
 

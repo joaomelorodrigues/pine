@@ -303,7 +303,7 @@ export class RemoteShareManager {
 		if (parsed.peerId === this.identity.peerId) {
 			throw new PeerError("bad_request", "cannot join your own live reference on the same Pine");
 		}
-		if (this.shares.size >= MAX_REMOTE_SHARES) {
+		if (this.shares.size >= MAX_REMOTE_SHARES && ![...this.shares.values()].some((r) => r.hostPeerId === parsed.peerId)) {
 			throw new PeerError("bad_request", `at most ${MAX_REMOTE_SHARES} active live references`);
 		}
 		if (opts.displayName?.trim()) {
@@ -329,8 +329,8 @@ export class RemoteShareManager {
 				},
 			);
 
-			const id = `live-${crypto.randomBytes(6).toString("base64url")}`;
-			channel = this.createChannel(id, stream, auth.reader);
+			const idRef = { id: `live-${crypto.randomBytes(6).toString("base64url")}` };
+			channel = this.createChannel(idRef, stream, auth.reader);
 
 			let info: GuestShareInfo | undefined;
 			try {
@@ -345,6 +345,16 @@ export class RemoteShareManager {
 			if (!grantId) throw new PeerError("internal", "host returned no share grant id");
 
 			const t = this.now();
+			const existing = [...this.shares.values()].find((r) => r.hostPeerId === parsed.peerId && r.grantId === grantId);
+			if (!existing && this.shares.size >= MAX_REMOTE_SHARES) {
+				throw new PeerError("bad_request", `at most ${MAX_REMOTE_SHARES} active live references`);
+			}
+			if (existing) {
+				idRef.id = existing.id;
+				const prev = this.live.get(existing.id);
+				if (prev && prev !== channel) prev.close();
+			}
+			const id = existing ? existing.id : idRef.id;
 			const rec: RemoteShareRecord = {
 				id,
 				role,
@@ -357,7 +367,8 @@ export class RemoteShareManager {
 				remoteSession: info?.session ?? snapshot.session,
 				title: info?.title || snapshot.title || snapshot.agent.id,
 				agentMeta: info?.agent ?? snapshot.agent,
-				addedAt: t,
+				...(existing?.broughtAgents?.length ? { broughtAgents: existing.broughtAgents } : {}),
+				addedAt: existing ? existing.addedAt : t,
 				lastSeenAt: t,
 				lastSnapshot: snapshot,
 			};
@@ -365,6 +376,20 @@ export class RemoteShareManager {
 			this.live.set(id, channel);
 			this.save();
 			this.emitChanged(id);
+			if (existing && rec.role === "chat" && rec.broughtAgents?.length) {
+				for (const agentId of rec.broughtAgents) {
+					if (this.provider && !this.provider.hasAgent(agentId)) continue;
+					const meta = this.provider?.agentMeta?.(agentId);
+					void channel
+						.call("share.agent_join", {
+							agent: agentId,
+							...(meta?.color ? { color: meta.color } : {}),
+							...(meta?.initials ? { initials: meta.initials } : {}),
+							...(meta?.description ? { description: meta.description } : {}),
+						})
+						.catch(() => {});
+				}
+			}
 			return this.toSummary(rec, true);
 		} catch (err) {
 			if (channel) channel.close();
@@ -473,7 +498,8 @@ export class RemoteShareManager {
 		return p;
 	}
 
-	private createChannel(id: string, stream: Duplex, reader: import("./peer-protocol.ts").FrameReader): PeerChannel {
+	private createChannel(idRef: string | { id: string }, stream: Duplex, reader: import("./peer-protocol.ts").FrameReader): PeerChannel {
+		const idOf = () => (typeof idRef === "string" ? idRef : idRef.id);
 		const channel = new PeerChannel(
 			stream,
 			reader,
@@ -481,6 +507,7 @@ export class RemoteShareManager {
 				if (method !== "guest.ask") {
 					throw new PeerError("forbidden", `method "${method}" is not allowed on a guest room channel`);
 				}
+				const id = idOf();
 				const rec = this.shares.get(id);
 				if (!rec || rec.revoked || rec.role !== "chat") {
 					throw new PeerError("forbidden", "this shared room does not accept agent questions");
@@ -553,6 +580,7 @@ export class RemoteShareManager {
 				}
 			},
 			(method, params) => {
+				const id = idOf();
 				const rec = this.shares.get(id);
 				if (!rec) return;
 				if (method === "share.revoked") {
@@ -611,6 +639,7 @@ export class RemoteShareManager {
 		);
 
 		channel.onClose(() => {
+			const id = idOf();
 			if (this.live.get(id) === channel) {
 				this.live.delete(id);
 				this.emitChanged(id);
