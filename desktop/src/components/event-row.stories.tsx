@@ -56,3 +56,23 @@ export const PineNote: Story = {
 		pine: true,
 	},
 };
+
+/** Quiet pine notice emitted when a live share link is created for the chat. */
+export const ChatShared: Story = {
+	args: {
+		label: "share: chat shared",
+		body: "Can chat",
+		meta: ["single-use", "24h"],
+		pine: true,
+	},
+};
+
+/** Quiet pine notice emitted when a peer joins a shared chat. */
+export const PeerJoined: Story = {
+	args: {
+		label: "share: peer joined",
+		body: "Chrome on Mac",
+		meta: ["can chat"],
+		pine: true,
+	},
+};

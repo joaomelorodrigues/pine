@@ -48,7 +48,7 @@ export interface PublishOptions {
 }
 
 export type TaskStatus = "pending" | "running" | "done" | "failed" | "cancelled";
-export type TaskKind = "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify" | "guest" | "room" | "join";
+export type TaskKind = "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify" | "guest" | "room" | "join" | "notice";
 
 export interface ImageRef {
 	/** Absolute file path, or base64 data when `data` is set. */
@@ -136,6 +136,8 @@ export interface TaskMeta {
 	ambient?: boolean;
 	/** Owner explicitly @-addressed the session's own agent (forces a reply, skips NO_REPLY). */
 	directMention?: boolean;
+	/** Quiet trailing metadata tags for a persisted Pine timeline notice (`kind: "notice"`). */
+	noticeMeta?: string[];
 	label?: string;
 	/** Source key used to coalesce bursts of background events from the same source regardless of topic/label variation. */
 	sourceKey?: string;

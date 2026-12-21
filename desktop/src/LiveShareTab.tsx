@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { EventRow } from "@/components/event-row";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { Badge } from "@/components/ui/badge";
@@ -21,6 +22,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { media, type RoomAgentInfo } from "./api.ts";
 import type { GuestShareEntry, GuestShareTurn } from "./bridge.ts";
+import { formatJoinNotice } from "./event-format.ts";
 import { GUEST_MEDIA_ACCEPT, guestMediaKind, LinkedText, Markdown, MAX_GUEST_MEDIA_BYTES, SharedMedia } from "./markdown.tsx";
 import { mediaKind, store, type Tab, useModel } from "./model.ts";
 import { oneLine, plural, submitsOnEnter, took } from "./text.ts";
@@ -588,18 +590,11 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 					) : (
 						turns.map((turn) => {
 							if (turn.kind === "join" && turn.joinEvent) {
-								const jp = turn.joinEvent;
-								return (
-									<Marker key={`j:${turn.taskId}`} variant="separator" className="justify-center text-xs">
-										<span className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 px-2.5 py-0.5 text-xs text-muted-foreground">
-											<MarkerContent>
-												{jp.kind === "remote-agent"
-													? `${jp.name}${jp.hostName ? ` (${jp.hostName})` : ""} joined · sandboxed`
-													: `${jp.name} joined via live reference`}
-											</MarkerContent>
-										</span>
-									</Marker>
-								);
+								const notice = formatJoinNotice(turn.joinEvent);
+								return <EventRow key={`j:${turn.taskId}`} label={notice.label} body={notice.body} meta={notice.meta} pine at={turn.at} />;
+							}
+							if (turn.kind === "notice" && turn.notice) {
+								return <EventRow key={`n:${turn.taskId}`} label={turn.notice.label} body={turn.notice.body} meta={turn.notice.meta} pine at={turn.at} />;
 							}
 
 							if (turn.kind === "guest") {

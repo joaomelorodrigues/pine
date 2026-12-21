@@ -297,6 +297,7 @@ export interface GuestTurn {
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
 	joinEvent?: ChatParticipantMeta;
+	notice?: { label: string; body: string; meta?: string[] };
 	/** True while an ambient room turn is silently deciding whether to speak (suppresses Working spinner). */
 	silentStart?: boolean;
 }
@@ -316,7 +317,8 @@ export interface GuestStreamEvent {
 		| "cancelled"
 		| "guest_message"
 		| "room_message"
-		| "join_event";
+		| "join_event"
+		| "notice";
 	taskId: number;
 	prompt?: string;
 	text?: string;
@@ -332,6 +334,7 @@ export interface GuestStreamEvent {
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
 	joinEvent?: ChatParticipantMeta;
+	notice?: { label: string; body: string; meta?: string[] };
 	silentStart?: boolean;
 }
 
@@ -434,7 +437,9 @@ export interface ShareDataProvider {
 		trust?: "owner" | "untrusted";
 		toolImages?: string[];
 	}): { taskId: number; ts: number };
-	/** Called once when a new `"chat"` guest grant is first minted so the host thread records a join marker. */
+	/** Called when a new live share invite link is created so the host thread records a share notice (never receives raw secret). */
+	onInviteCreated?(invite: ShareInviteRecord): void;
+	/** Called once when a new guest grant (`"viewer"` or `"chat"`) is first minted so the host thread records a join notice. */
 	onGuestJoined?(grant: ShareGrantRecord): void;
 	/** Called once when a guest introduces one of their local agents into a `"chat"` room. */
 	onAgentJoined?(opts: { agent: string; session: string; grantId: string; guestName: string; remoteAgent: GuestBroughtAgent }): void;
@@ -468,6 +473,7 @@ const SAFE_LIVE_KINDS = new Set<GuestStreamEvent["kind"]>([
 	"guest_message",
 	"room_message",
 	"join_event",
+	"notice",
 ]);
 
 function atomicWrite(file: string, content: string, mode = 0o600): void {
@@ -600,7 +606,21 @@ export function sanitizeGuestLiveEvent(
 		}
 	}
 
-	const rawPrompt = typeof p.body === "string" && p.body.length > 0 ? p.body : typeof p.prompt === "string" ? p.prompt : undefined;
+	const notice =
+		kind === "notice" && typeof p.label === "string"
+			? {
+					label: sanitizeText(p.label, redact) ?? p.label,
+					body: sanitizeText(typeof p.body === "string" ? p.body : "", redact) ?? "",
+					...(Array.isArray(p.noticeMeta)
+						? {
+								meta: p.noticeMeta
+									.filter((m): m is string => typeof m === "string" && m.length > 0)
+									.map((m) => sanitizeText(m, redact) ?? m),
+							}
+						: {}),
+				}
+			: undefined;
+	const rawPrompt = kind === "notice" ? undefined : typeof p.body === "string" && p.body.length > 0 ? p.body : typeof p.prompt === "string" ? p.prompt : undefined;
 	const rawToolResult = typeof p.result === "string" ? p.result : typeof p.preview === "string" ? p.preview : undefined;
 	const out: GuestStreamEvent = {
 		...(typeof ev.seq === "number" ? { seq: ev.seq } : {}),
@@ -621,6 +641,7 @@ export function sanitizeGuestLiveEvent(
 		...(p.participant && typeof p.participant === "object" ? { participant: p.participant as ChatParticipantMeta } : {}),
 		...(responder ? { responder } : {}),
 		...(p.joinEvent && typeof p.joinEvent === "object" ? { joinEvent: p.joinEvent as ChatParticipantMeta } : {}),
+		...(notice ? { notice } : {}),
 		...(p.silentStart === true ? { silentStart: true } : {}),
 	};
 	return { event: out, mediaRefs: [...allowedSet] };
@@ -658,8 +679,18 @@ export function projectGuestTranscript(opts: {
 
 	const turns: GuestTurn[] = [];
 	for (const task of rawTasks) {
-		const rawPrompt = typeof task.meta?.body === "string" && task.meta.body.length > 0 ? task.meta.body : task.prompt;
+		const isNotice = task.kind === "notice";
+		const rawPrompt = isNotice ? "" : typeof task.meta?.body === "string" && task.meta.body.length > 0 ? task.meta.body : task.prompt;
 		const prompt = sanitizeText(rawPrompt, redact) ?? "";
+		const notice = isNotice
+			? {
+					label: sanitizeText(task.meta?.label ?? "pine", redact) ?? "pine",
+					body: sanitizeText(task.meta?.body ?? "", redact) ?? "",
+					...(Array.isArray(task.meta?.noticeMeta) && task.meta.noticeMeta.length
+						? { meta: task.meta.noticeMeta.map((m) => sanitizeText(m, redact) ?? m) }
+						: {}),
+				}
+			: undefined;
 		const taskImages: string[] = [];
 		const imgCount = Array.isArray(task.meta?.images) ? task.meta.images.length : 0;
 		for (let i = 0; i < imgCount; i++) {
@@ -679,7 +710,7 @@ export function projectGuestTranscript(opts: {
 		const responder = task.meta?.responder;
 		const speakerAgent = responder?.kind === "local-agent" ? (responder.agentId ?? responder.name) : agent;
 		const speakerSession = responder?.kind === "local-agent" ? undefined : session;
-		const isSynthetic = task.kind === "guest" || task.kind === "room" || task.kind === "join";
+		const isSynthetic = task.kind === "guest" || task.kind === "room" || task.kind === "join" || task.kind === "notice";
 		const t = isSynthetic ? undefined : provider.transcript(task.id);
 		const entries: GuestEntry[] = [];
 		if (t && t.task.agent === agent && t.task.session === session) {
@@ -755,6 +786,7 @@ export function projectGuestTranscript(opts: {
 			...(task.meta?.participant ? { participant: task.meta.participant } : {}),
 			...(responder ? { responder } : {}),
 			...(task.meta?.joinEvent ? { joinEvent: task.meta.joinEvent } : {}),
+			...(notice ? { notice } : {}),
 			...(task.meta?.ambient && task.status === "running" && entries.length === 0 ? { silentStart: true } : {}),
 		});
 	}
@@ -807,11 +839,11 @@ export function applyGuestStreamEvent(snapshot: GuestSnapshot, ev: GuestStreamEv
 	let turn = turns.find((t) => t.taskId === ev.taskId);
 	let running = snapshot.running;
 
-	if (ev.kind === "guest_message" || ev.kind === "room_message" || ev.kind === "join_event") {
+	if (ev.kind === "guest_message" || ev.kind === "room_message" || ev.kind === "join_event" || ev.kind === "notice") {
 		if (!turn) {
 			turns.push({
 				taskId: ev.taskId,
-				kind: ev.kind === "guest_message" ? "guest" : ev.kind === "room_message" ? "room" : "join",
+				kind: ev.kind === "guest_message" ? "guest" : ev.kind === "room_message" ? "room" : ev.kind === "join_event" ? "join" : "notice",
 				prompt: ev.prompt ?? "",
 				at: ev.ts,
 				status: "done",
@@ -819,6 +851,7 @@ export function applyGuestStreamEvent(snapshot: GuestSnapshot, ev: GuestStreamEv
 				entries: [],
 				...(ev.participant ? { participant: ev.participant } : {}),
 				...(ev.joinEvent ? { joinEvent: ev.joinEvent } : {}),
+				...(ev.notice ? { notice: ev.notice } : {}),
 			});
 		}
 		return { ...snapshot, running, turns };
@@ -1570,6 +1603,9 @@ export class ShareManager {
 		};
 		this.invites.set(id, rec);
 		this.save();
+		try {
+			this.provider?.onInviteCreated?.(rec);
+		} catch {}
 		this.emitChanged(agent, session);
 
 		const service = normalizeMeetService(opts.service);
@@ -1893,11 +1929,9 @@ export class ShareManager {
 			};
 			this.grants.set(grant.id, grant);
 			this.save();
-			if (grant.role === "chat") {
-				try {
-					this.provider?.onGuestJoined?.(grant);
-				} catch {}
-			}
+			try {
+				this.provider?.onGuestJoined?.(grant);
+			} catch {}
 			this.emitChanged(grant.agent, grant.session);
 			return grant;
 		}

@@ -36,6 +36,8 @@ export interface RoomAgentInfo {
 export interface ChatParticipantMeta {
 	kind: "host" | "guest" | "local-agent" | "remote-agent";
 	name: string;
+	/** Access role granted to a guest participant (`"viewer"` or `"chat"`). */
+	role?: ShareRole;
 	/** Agent id for local/remote agents. */
 	agentId?: string;
 	/** Remote host display name for remote agents or guest rooms. */

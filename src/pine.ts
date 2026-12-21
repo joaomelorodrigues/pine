@@ -274,12 +274,23 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 				}),
 			onRoomAgentReplied: (o) => agents.chainRoomAgentReply(o),
 			postRoomAgentTurn: (o) => agents.postRoomAgentTurn(o),
+			onInviteCreated: (invite) => {
+				if (invite.session) {
+					agents.recordNotice({
+						agent: invite.agent,
+						session: invite.session,
+						label: "share: chat shared",
+						body: invite.role === "chat" ? "Can chat" : "View only",
+						meta: ["single-use", "24h"],
+					});
+				}
+			},
 			onGuestJoined: (grant) => {
-				if (grant.role === "chat" && grant.session) {
+				if (grant.session) {
 					agents.recordJoinEvent({
 						agent: grant.agent,
 						session: grant.session,
-						participant: { kind: "guest", name: grant.device, grantId: grant.id },
+						participant: { kind: "guest", name: grant.device, grantId: grant.id, role: grant.role },
 					});
 				}
 			},

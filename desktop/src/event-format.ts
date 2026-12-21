@@ -1,4 +1,21 @@
+import type { ChatParticipantMeta } from "../../src/live-links.ts";
 import { eventBody, oneLine, short, tilde } from "./text.ts";
+
+/** Format a shared-chat participant join marker into `EventRow` (`pine: true`) props. */
+export function formatJoinNotice(p: ChatParticipantMeta): { label: string; body: string; meta: string[] } {
+	if (p.kind === "remote-agent") {
+		return {
+			label: "share: agent joined",
+			body: p.hostName ? `${p.name} (${p.hostName}'s agent)` : p.name,
+			meta: ["sandboxed"],
+		};
+	}
+	return {
+		label: "share: peer joined",
+		body: p.name,
+		meta: [p.role === "viewer" ? "view only" : "can chat"],
+	};
+}
 
 /** One field shown in the expanded Details view of a structured event. */
 export interface EventField {

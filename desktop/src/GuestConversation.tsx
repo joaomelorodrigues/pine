@@ -26,6 +26,7 @@ import {
 import { Fragment, memo, useEffect, useRef, useState } from "react";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport } from "@/components/chat-scroll";
+import { EventRow } from "@/components/event-row";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
 import { Logo } from "@/components/logo";
@@ -46,6 +47,7 @@ import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigg
 import { cn } from "@/lib/utils";
 import { bridge, type GuestShareEntry, type GuestShareSnapshot, type GuestShareState, type GuestShareTurn } from "./bridge.ts";
 import { OwnerTurn } from "./Conversation.tsx";
+import { formatJoinNotice } from "./event-format.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
 import { GUEST_MEDIA_ACCEPT, guestMediaKind, LinkedText, Markdown, MAX_GUEST_MEDIA_BYTES, SharedMedia } from "./markdown.tsx";
 import { mediaKind } from "./model.ts";
@@ -274,15 +276,18 @@ const GuestTurnView = memo(function GuestTurnView({
 }) {
 	if (turn.kind === "join") {
 		if (!turn.joinEvent) return null;
-		const jp = turn.joinEvent;
-		const text = jp.kind === "remote-agent"
-			? `${jp.name}${jp.hostName ? ` (${jp.hostName}'s agent)` : ""} joined · sandboxed`
-			: `${jp.name} joined via live reference`;
+		const notice = formatJoinNotice(turn.joinEvent);
 		return (
 			<ChatScrollItem messageId={`j-${turn.taskId}`}>
-				<Marker variant="separator" className="justify-center text-xs">
-					<MarkerContent>{text}</MarkerContent>
-				</Marker>
+				<EventRow label={notice.label} body={notice.body} meta={notice.meta} pine at={turn.at} />
+			</ChatScrollItem>
+		);
+	}
+	if (turn.kind === "notice") {
+		if (!turn.notice) return null;
+		return (
+			<ChatScrollItem messageId={`n-${turn.taskId}`}>
+				<EventRow label={turn.notice.label} body={turn.notice.body} meta={turn.notice.meta} pine at={turn.at} />
 			</ChatScrollItem>
 		);
 	}

@@ -36,13 +36,13 @@ function FieldGroups({ groups }: { groups: EventGroup[] }) {
  * An incoming event or pine system note in the conversation stream: rendered as a quiet `Trace` line
  * (matching tool calls and compaction), collapsed by default and expandable into structured fields + raw JSON/text.
  */
-export function EventRow({ label, body, pine, steered, at }: { label: string; body: string; pine?: boolean; steered?: boolean; at?: number }) {
+export function EventRow({ label, body, meta: extraMeta, pine, steered, at }: { label: string; body: string; meta?: string[]; pine?: boolean; steered?: boolean; at?: number }) {
 	const [open, setOpen] = useState(false);
 	const [view, setView] = useState<"details" | "raw">("details");
 	const formatted = useMemo(() => formatEvent(label, body, steered), [label, body, steered]);
 	const hasGroups = Boolean(formatted.groups?.length);
 	const headline = formatted.summary ? `${formatted.title} · ${formatted.summary}` : formatted.title;
-	const meta = formatted.meta.join(" · ");
+	const meta = [...formatted.meta, ...(extraMeta ?? [])].filter(Boolean).join(" · ");
 	const time = clockTime(at);
 	const subtitle = [formatted.topic, time].filter(Boolean).join(" · ");
 

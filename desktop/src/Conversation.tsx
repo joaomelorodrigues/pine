@@ -3,13 +3,14 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, RadioIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ReadAloudInlineBars } from "@/components/read-aloud-control";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
 import { EventRow } from "@/components/event-row";
+import { formatJoinNotice } from "./event-format.ts";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
@@ -1268,24 +1269,8 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			);
 		}
 		case "join": {
-			const p = item.participant;
-			const isRemoteAgent = p.kind === "remote-agent";
-			return (
-				<Marker variant="separator" data-item="join" className="my-1 justify-center text-xs">
-					<span className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 px-2.5 py-0.5 text-xs text-muted-foreground">
-						{isRemoteAgent ? (
-							<AgentAvatar agent={{ id: p.name, color: p.color, initials: p.initials }} size="xs" className="ring-1 ring-border/70" />
-						) : (
-							<RadioIcon className="size-3 text-info" aria-hidden="true" />
-						)}
-						<MarkerContent>
-							{isRemoteAgent
-								? `${p.name}${p.hostName ? ` (${p.hostName}'s agent)` : ""} joined · sandboxed`
-								: `${p.name} joined via live reference`}
-						</MarkerContent>
-					</span>
-				</Marker>
-			);
+			const notice = formatJoinNotice(item.participant);
+			return <EventRow label={notice.label} body={notice.body} meta={notice.meta} pine at={item.at} />;
 		}
 		case "answer": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
@@ -1456,7 +1441,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			) : null;
 		}
 		case "event":
-			return <EventRow label={item.label} body={item.body} pine={item.pine} steered={item.steered} at={item.at} />;
+			return <EventRow label={item.label} body={item.body} meta={item.meta} pine={item.pine} steered={item.steered} at={item.at} />;
 		case "approval":
 			return <ApprovalCard item={item} />;
 		case "questions":
@@ -2796,7 +2781,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 				tab.items.some(
 					(it) =>
 						it.t === "guest" ||
-						it.t === "join" ||
+						(it.t === "join" && (it.participant.kind === "remote-agent" || it.participant.role !== "viewer")) ||
 						(it.t === "answer" && it.responder?.kind === "remote-agent"),
 				)),
 	);
