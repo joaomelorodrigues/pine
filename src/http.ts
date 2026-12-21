@@ -669,6 +669,19 @@ export class HttpServer {
 							throw err;
 						}
 					}
+					if (parts.length === 5 && parts[3] === "a2a" && parts[4] === "card") {
+						res.setTimeout(0);
+						const agent = q.get("agent")?.trim() || undefined;
+						try {
+							return send(200, await this.remoteShares.a2aCards(parts[2], agent));
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
 				}
 				if (url.pathname === "/peers/nearby") {
 					if (!this.peers) throw new HttpError(404, "peers unavailable");
@@ -713,12 +726,13 @@ export class HttpServer {
 			const isPrompt = parts[0] === "agents" && parts[2] === "prompt" && parts.length === 3;
 			const isPeerChat = url.pathname === "/peers/chat";
 			const isShareUpload = url.pathname === "/shares/remote/upload";
+			const isShareA2ASend = parts[0] === "shares" && parts[1] === "remote" && parts.length === 5 && parts[3] === "a2a" && parts[4] === "send";
 			// (So does a file's text from an editor or imported design file: room for JSON/base64.)
 			const isFile =
 				(parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4) ||
 				(parts[0] === "home" && parts[1] === "write" && parts.length === 2) ||
 				(parts[0] === "agents" && parts[2] === "design" && (parts[3] === "import-file" || (parts[3] === "frame" && parts[4] === "write")));
-			const body = (await this.json(req, isPrompt || isPeerChat || isShareUpload || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
+			const body = (await this.json(req, isPrompt || isPeerChat || isShareUpload || isShareA2ASend || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
 			const changed = await this.owner.post(parts, body, () => res.setTimeout(0));
 			if (changed !== undefined) return send(200, changed);
 			if (url.pathname === "/images/fetch") {
@@ -1755,6 +1769,32 @@ export class HttpServer {
 						if (typeof body.id !== "string" || typeof body.taskId !== "number") throw new HttpError(400, "id and taskId required");
 						this.remoteShares.sendSeen(body.id, body.taskId);
 						return send(200, { ok: true });
+					}
+					if (parts[1] === "remote" && parts[2] && parts[3] === "a2a" && parts.length === 5) {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						const remoteId = parts[2];
+						if (parts[4] === "send") {
+							if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "a2a send payload required");
+							res.setTimeout(0);
+							return send(200, await this.remoteShares.a2aSend(remoteId, body));
+						}
+						if (parts[4] === "get") {
+							if (typeof body.id !== "string" || !body.id.trim()) throw new HttpError(400, "id required");
+							res.setTimeout(0);
+							return send(
+								200,
+								await this.remoteShares.a2aGet(
+									remoteId,
+									body.id.trim(),
+									typeof body.historyLength === "number" ? body.historyLength : undefined,
+								),
+							);
+						}
+						if (parts[4] === "cancel") {
+							if (typeof body.id !== "string" || !body.id.trim()) throw new HttpError(400, "id required");
+							res.setTimeout(0);
+							return send(200, await this.remoteShares.a2aCancel(remoteId, body.id.trim()));
+						}
 					}
 				} catch (err) {
 					if (err instanceof PeerError) {

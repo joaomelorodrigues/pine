@@ -773,6 +773,11 @@ export function isGuestShareSession(session: string): boolean {
 	return session.startsWith("share-") && session.endsWith("~u");
 }
 
+/** Whether a session key belongs to an isolated P2P A2A v1.0 task (`a2a-<taskId>~u`). */
+export function isA2ASession(session: string): boolean {
+	return session.startsWith("a2a-") && session.endsWith("~u");
+}
+
 /** Whether a session key is an internal ephemeral backing session for a live shared room (`share-*~u` or `room-live-*`). */
 export function isInternalRoomSession(session: string): boolean {
 	return isGuestShareSession(session) || session.startsWith("room-live-");
@@ -10460,6 +10465,20 @@ export class AgentManager {
 		fs.mkdirSync(sessionDir, { recursive: true });
 		const profile = this.profileFor(agent, trust, task);
 		const roots = rootsFor(cfg, agent);
+		// Isolated external A2A sessions (`a2a-<taskId>~u`) must never read owner-private USER.md,
+		// shared home instruction files, or workspace MEMORY.md (even when the main agent opts in).
+		if (isA2ASession(task.session)) {
+			const blocked = new Set(roots.shared.map(realish));
+			const dropBlocked = (list: string[]) => list.filter((p) => !blocked.has(realish(p)));
+			roots.ownedRead = dropBlocked(roots.ownedRead);
+			roots.ownedWrite = dropBlocked(roots.ownedWrite);
+			roots.read = dropBlocked(roots.read);
+			roots.write = dropBlocked(roots.write);
+			for (const f of [...roots.shared, path.join(roots.workspace, "MEMORY.md")]) {
+				const r = realish(f);
+				if (!roots.secrets.includes(r)) roots.secrets.push(r);
+			}
+		}
 		// Session-scoped designs live under `conversations/<session>/designs/` and are writable only by that conversation.
 		if (trust === "owner") {
 			const sessDesigns = realish(sessionDesignsDir(agent, this.permSession(task)));
@@ -10643,7 +10662,7 @@ export class AgentManager {
 					skillsOverride: (base: any) => ({ ...base, skills: base.skills.filter((sk: any) => isOwned(realish(sk.filePath))) }),
 					// Exactly the files pine names, read safely with symlink containment: pi's own search would also take what lies in
 					// the folders above.
-					agentsFilesOverride: () => ({ agentsFiles: this.instructionFiles(agent, folder, guestShare).flatMap((f) => { const content = this.readInstructionFile(agent, folder, f); return content === undefined ? [] : [{ path: f, content }]; }) }),
+					agentsFilesOverride: () => ({ agentsFiles: this.instructionFiles(agent, folder, guestShare || isA2ASession(task.session)).flatMap((f) => { const content = this.readInstructionFile(agent, folder, f); return content === undefined ? [] : [{ path: f, content }]; }) }),
 				},
 			});
 			const thinkingLevel = (live.thinking ?? (trust === "owner" ? this.sessionThinking(agent.id, this.permSession(task)) : undefined) ?? agent.thinking) as any;
@@ -12432,7 +12451,7 @@ export class AgentManager {
 		// and <cwd> move to the opening message.
 		const own: string[] = [];
 		const stripped = stripSystemContext(topLevel ? payload.system : text(payload.messages[at].content));
-		const nowFiles = this.fileTexts(agent, live.folder);
+		const nowFiles = this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)));
 		const files = Object.entries(nowFiles);
 		const ownMemory = topLevel ? realish(path.join(agent.workspace, "MEMORY.md")) : "";
 		const staticNow = topLevel ? formatContext(files.filter(([f]) => realish(f) !== ownMemory)) : "";
@@ -12914,7 +12933,7 @@ export class AgentManager {
 		if (!kept?.files) return;
 		const target = given.startsWith("~/") ? path.join(os.homedir(), given.slice(2)) : given;
 		const file = realish(path.isAbsolute(target) ? target : path.join(live.folder ?? agent.workspace, target));
-		for (const f of this.instructionFiles(agent, live.folder, live.guestShare)) {
+		for (const f of this.instructionFiles(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)))) {
 			if (realish(f) !== file) continue;
 			const content = this.readInstructionFile(agent, live.folder, f);
 			if (content !== undefined) this.kv.set(name, { ...kept, files: { ...kept.files, [f]: content } });
@@ -12952,9 +12971,9 @@ export class AgentManager {
 		return lines.filter((l) => !cur.has(l.trim())).length;
 	}
 
-	private fileTexts(agent: AgentConfig, folder?: string): Record<string, string> {
+	private fileTexts(agent: AgentConfig, folder?: string, isolated = false): Record<string, string> {
 		const out: Record<string, string> = {};
-		for (const f of this.instructionFiles(agent, folder)) {
+		for (const f of this.instructionFiles(agent, folder, isolated)) {
 			const text = this.readInstructionFile(agent, folder, f);
 			if (text !== undefined) out[f] = text;
 		}
@@ -12970,7 +12989,7 @@ export class AgentManager {
 	private seedFiles(agent: AgentConfig, live: Live): void {
 		const name = `prefix:${agent.id}:${live.key}`;
 		if (this.kv.get<{ files?: Record<string, string> }>(name)?.files) return;
-		this.kv.set(name, { files: this.fileTexts(agent, live.folder) });
+		this.kv.set(name, { files: this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key))) });
 	}
 
 	/** The conversation has been told what its instruction files gained: from here on, only what comes after that is news. */
@@ -12979,7 +12998,7 @@ export class AgentManager {
 		const name = `prefix:${agent.id}:${live.key}`;
 		const kept = this.kv.get<{ files: Record<string, string> }>(name);
 		if (!kept?.files) return;
-		const now = this.fileTexts(agent, live.folder);
+		const now = this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)));
 		const acp = this.isAcp(live);
 		// What was told is what the conversation knows from now on: a file as it reads now, and one that is gone as gone.
 		// A file the instructions are taken anew for was not told: steady() sees to it (on ACP steady() never runs, so all changes are told).
@@ -12995,7 +13014,7 @@ export class AgentManager {
 		const acp = this.isAcp(live);
 		// On HTTP, a missing `head` (e.g. after setFolder or switching from ACP) means steady() will send fresh files anew.
 		if (!kept?.files || (!acp && typeof kept.head !== "string")) return [];
-		const now = this.fileTexts(agent, live.folder);
+		const now = this.fileTexts(agent, live.folder, Boolean(live.guestShare || isA2ASession(live.key)));
 		const lines: string[] = [];
 		const shared = sharedFiles(this.cfg);
 		const ownDirs = [realish(agent.workspace), realish(agent.dir)];

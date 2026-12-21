@@ -1,0 +1,755 @@
+// A2A v1.0 contract over Pine's WebRTC Ed25519 PeerChannel (zero open ports, zero public HTTP server).
+//
+// Transports standard A2A v1.0 AgentCard, SendMessage, GetTask, CancelTask, and push
+// status/artifact notifications strictly inside existing authenticated PeerChannel rooms.
+import crypto from "node:crypto";
+import type { AgentManager } from "./agents.ts";
+import { type AgentConfig, type PineConfig, purposeOf } from "./config.ts";
+import { PeerError } from "./peer-protocol.ts";
+import { pineVersion } from "./service.ts";
+import { listSkills } from "./skills.ts";
+import type { Bus, TaskStore } from "./store.ts";
+import type { TaskStatus } from "./types.ts";
+import { errText, type Logger } from "./util.ts";
+
+/** A2A specification version implemented by this custom WebRTC protocol binding. */
+export const A2A_PROTOCOL_VERSION = "1.0" as const;
+
+/** Custom A2A v1.0 protocol binding identifier for Pine's Ed25519 WebRTC PeerChannel. */
+export const PINE_WEBRTC_PROTOCOL_BINDING = "PINE_WEBRTC_JSONRPC" as const;
+
+/** Maximum serialized params size for an incoming `a2a.send` RPC over PeerChannel (512 KB). */
+export const MAX_A2A_PAYLOAD_BYTES = 512 * 1024;
+
+/** Maximum prompt text length extracted from an A2A v1.0 message. */
+export const MAX_A2A_TEXT = 64_000;
+
+/** Maximum completed tasks retained in memory per host to keep memory bounded. */
+export const MAX_A2A_TASKS = 500;
+
+/** Default per-grant rolling hourly rate limit for `a2a.send` requests. */
+export const DEFAULT_A2A_SEND_RATE = 30;
+
+export type A2ATaskState =
+	| "TASK_STATE_SUBMITTED"
+	| "TASK_STATE_WORKING"
+	| "TASK_STATE_COMPLETED"
+	| "TASK_STATE_FAILED"
+	| "TASK_STATE_CANCELED"
+	| "TASK_STATE_INPUT_REQUIRED"
+	| "TASK_STATE_REJECTED"
+	| "TASK_STATE_AUTH_REQUIRED";
+
+export type A2ARole = "ROLE_USER" | "ROLE_AGENT";
+
+/** Unified A2A v1.0 Part (no legacy `kind` discriminator). */
+export interface A2APart {
+	text?: string;
+	data?: unknown;
+	url?: string;
+	raw?: string;
+	filename?: string;
+	mediaType?: string;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2AMessage {
+	messageId: string;
+	role: A2ARole;
+	parts: A2APart[];
+	contextId?: string;
+	taskId?: string;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2AArtifact {
+	artifactId: string;
+	name?: string;
+	description?: string;
+	parts: A2APart[];
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2ATaskStatus {
+	state: A2ATaskState;
+	message?: A2AMessage;
+	timestamp: string;
+}
+
+export interface A2ATask {
+	id: string;
+	contextId: string;
+	status: A2ATaskStatus;
+	artifacts?: A2AArtifact[];
+	history?: A2AMessage[];
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2AAgentInterface {
+	url: string;
+	protocolBinding: typeof PINE_WEBRTC_PROTOCOL_BINDING;
+	protocolVersion: typeof A2A_PROTOCOL_VERSION;
+}
+
+export interface A2ASkill {
+	id: string;
+	name: string;
+	description: string;
+	tags: string[];
+	inputModes?: string[];
+	outputModes?: string[];
+}
+
+export interface A2AAgentCard {
+	name: string;
+	description: string;
+	version: string;
+	supportedInterfaces: A2AAgentInterface[];
+	capabilities: {
+		streaming: boolean;
+		pushNotifications: boolean;
+		stateTransitionHistory?: boolean;
+	};
+	defaultInputModes: string[];
+	defaultOutputModes: string[];
+	skills: A2ASkill[];
+}
+
+export interface A2ATaskStatusUpdateEvent {
+	taskId: string;
+	contextId: string;
+	status: A2ATaskStatus;
+	final?: boolean;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2ATaskArtifactUpdateEvent {
+	taskId: string;
+	contextId: string;
+	artifact: A2AArtifact;
+	append?: boolean;
+	lastChunk?: boolean;
+	metadata?: Record<string, unknown>;
+}
+
+export interface A2ASendConfiguration {
+	returnImmediately?: boolean;
+	blocking?: boolean;
+	historyLength?: number;
+}
+
+export interface A2ASendRequest {
+	agent?: string;
+	message: A2AMessage;
+	configuration?: A2ASendConfiguration;
+}
+
+export interface A2ASendResponse {
+	task: A2ATask;
+}
+
+export interface A2ACardResponse {
+	cards: A2AAgentCard[];
+	card?: A2AAgentCard;
+}
+
+/** Provider interface injected into `ShareManager` to serve A2A v1.0 RPCs over guest `PeerChannel`s. */
+export interface ShareA2AProvider {
+	/** Return the A2A v1.0 AgentCard for an opt-in agent, or undefined if unknown or not opted in. */
+	agentCard(agentId: string): A2AAgentCard | undefined;
+	/** Validate and run an isolated A2A v1.0 task strictly scoped to `(grantId, channelId)`. */
+	send(opts: {
+		grantId: string;
+		channelId: string;
+		agentId: string;
+		params: Record<string, unknown>;
+		onStatus: (ev: A2ATaskStatusUpdateEvent) => void;
+		onArtifact: (ev: A2ATaskArtifactUpdateEvent) => void;
+		signal?: AbortSignal;
+	}): Promise<A2ASendResponse>;
+	/** Fetch a task strictly scoped to `grantId`; throws `PeerError("forbidden", ...)` otherwise. */
+	get(grantId: string, params: Record<string, unknown>): A2ATask;
+	/** Cancel an active task strictly scoped to `grantId`; throws `PeerError("forbidden", ...)` otherwise. */
+	cancel(grantId: string, params: Record<string, unknown>): A2ATask;
+	/** Immediately cancel every active task owned by `grantId` (on grant revocation / stopConversation). */
+	cancelGrant(grantId: string): number;
+	/** Immediately cancel every active task attached to a closed guest channel. */
+	cancelChannel(channelId: string): number;
+}
+
+const TERMINAL_STATES = new Set<A2ATaskState>([
+	"TASK_STATE_COMPLETED",
+	"TASK_STATE_FAILED",
+	"TASK_STATE_CANCELED",
+	"TASK_STATE_REJECTED",
+]);
+
+export function isTerminalA2AState(state: A2ATaskState): boolean {
+	return TERMINAL_STATES.has(state);
+}
+
+/** Scrub configured daemon secrets before any A2A status, artifact, or error leaves the host. */
+export function redactSecrets(text: string, secrets: readonly string[]): string {
+	let out = text;
+	for (const s of secrets) {
+		if (s && out.includes(s)) out = out.split(s).join("[redacted]");
+	}
+	return out;
+}
+
+/**
+ * Build an A2A v1.0 compliant AgentCard for an opt-in Pine agent served over WebRTC `PeerChannel`.
+ * Advertises `pine-p2p://<peerId>/<agent>` with `protocolBinding: "PINE_WEBRTC_JSONRPC"` and `protocolVersion: "1.0"`.
+ * Only agent-scoped (non-standard-user, non-project) skills are exposed so private machine skills never leak.
+ */
+export function buildP2PAgentCard(cfg: PineConfig, agent: AgentConfig, peerId: string): A2AAgentCard {
+	const description = purposeOf(agent) || agent.description || `Pine agent ${agent.id}`;
+	const capTags = agent.a2a?.capabilities ?? [];
+	const agentSkills = listSkills(cfg, agent, "main").filter((s) => s.scope === "agent" && !s.standard && !s.project);
+	const skills: A2ASkill[] = agentSkills.map((s) => ({
+		id: s.name,
+		name: s.name,
+		description: s.description || s.name,
+		tags: [...new Set(["skill", s.name, ...capTags])],
+		inputModes: ["text/plain"],
+		outputModes: ["text/plain", "application/json"],
+	}));
+	if (skills.length === 0) {
+		skills.push({
+			id: agent.id,
+			name: agent.id,
+			description,
+			tags: [...new Set(["agent", ...capTags])],
+			inputModes: ["text/plain"],
+			outputModes: ["text/plain", "application/json"],
+		});
+	}
+
+	return {
+		name: agent.id,
+		description,
+		version: pineVersion(),
+		supportedInterfaces: [
+			{
+				url: `pine-p2p://${encodeURIComponent(peerId)}/${encodeURIComponent(agent.id)}`,
+				protocolBinding: PINE_WEBRTC_PROTOCOL_BINDING,
+				protocolVersion: A2A_PROTOCOL_VERSION,
+			},
+		],
+		capabilities: {
+			streaming: true,
+			pushNotifications: false,
+			stateTransitionHistory: true,
+		},
+		defaultInputModes: ["text/plain"],
+		defaultOutputModes: ["text/plain", "application/json"],
+		skills,
+	};
+}
+
+/** Validate and normalize a unified A2A v1.0 Part (no legacy `kind` discriminator). Returns undefined if invalid. */
+export function validateA2APart(raw: unknown): A2APart | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const o = raw as Record<string, unknown>;
+	// Reject legacy v0.3 `kind`-discriminated objects that carry a `kind` field without valid unified v1.0 shape.
+	if ("kind" in o) return undefined;
+	const hasText = typeof o.text === "string";
+	const hasData = o.data !== undefined;
+	const hasUrl = typeof o.url === "string" && o.url.trim().length > 0;
+	const hasRaw = typeof o.raw === "string" && o.raw.length > 0;
+	if (!hasText && !hasData && !hasUrl && !hasRaw) return undefined;
+	const part: A2APart = {};
+	if (hasText) part.text = o.text as string;
+	if (hasData) part.data = o.data;
+	if (hasUrl) part.url = (o.url as string).trim();
+	if (hasRaw) part.raw = o.raw as string;
+	if (typeof o.filename === "string" && o.filename) part.filename = o.filename;
+	if (typeof o.mediaType === "string" && o.mediaType) part.mediaType = o.mediaType;
+	if (o.metadata && typeof o.metadata === "object" && !Array.isArray(o.metadata)) {
+		part.metadata = o.metadata as Record<string, unknown>;
+	}
+	return part;
+}
+
+/** Convert validated A2A v1.0 parts into a bounded prompt string for Pine's agent runner. */
+export function partsToPrompt(parts: readonly A2APart[], maxChars = MAX_A2A_TEXT): string {
+	const chunks: string[] = [];
+	for (const p of parts) {
+		if (p.text !== undefined) chunks.push(p.text);
+		if (p.data !== undefined) {
+			try {
+				chunks.push(`[data]\n${JSON.stringify(p.data, null, 2)}`);
+			} catch {
+				chunks.push("[data]");
+			}
+		}
+		if (p.url !== undefined) {
+			chunks.push(`[url: ${p.url}${p.mediaType ? ` (${p.mediaType})` : ""}]`);
+		}
+		if (p.raw !== undefined) {
+			const bytes = Buffer.from(p.raw, "base64").length;
+			chunks.push(`[binary${p.filename ? `: ${p.filename}` : ""}${p.mediaType ? ` (${p.mediaType})` : ""}, ${bytes} bytes]`);
+		}
+	}
+	const joined = chunks.join("\n\n").trim();
+	return joined.length > maxChars ? joined.slice(0, maxChars) : joined;
+}
+
+/** Build a unified A2A v1.0 response Artifact from an agent reply (no `kind` field). */
+export function responseArtifact(artifactId: string, text: string): A2AArtifact {
+	const parts: A2APart[] = [{ text }];
+	const trimmed = text.trim();
+	if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+		try {
+			const parsed: unknown = JSON.parse(trimmed);
+			if (parsed && typeof parsed === "object") {
+				parts.push({ data: parsed, mediaType: "application/json" });
+			}
+		} catch {}
+	}
+	return {
+		artifactId,
+		name: "response",
+		parts,
+	};
+}
+
+/** Parse and validate A2A v1.0 `SendMessageRequest` params. */
+export function parseA2ASendParams(params: Record<string, unknown>): {
+	message: A2AMessage;
+	prompt: string;
+	returnImmediately: boolean;
+	historyLength?: number;
+} | { error: string } {
+	const rawMsg = params.message;
+	if (!rawMsg || typeof rawMsg !== "object" || Array.isArray(rawMsg)) {
+		return { error: "params.message is required" };
+	}
+	const m = rawMsg as Record<string, unknown>;
+	if (m.role !== undefined && m.role !== "ROLE_USER") {
+		return { error: 'params.message.role must be "ROLE_USER"' };
+	}
+	if (!Array.isArray(m.parts) || m.parts.length === 0) {
+		return { error: "params.message.parts must be a non-empty array of A2A v1.0 parts" };
+	}
+	const parts: A2APart[] = [];
+	for (const rawPart of m.parts) {
+		const valid = validateA2APart(rawPart);
+		if (!valid) return { error: "invalid A2A v1.0 part: each part requires unified text, data, url, or raw (no legacy kind field)" };
+		parts.push(valid);
+	}
+	const prompt = partsToPrompt(parts);
+	if (!prompt) return { error: "message contains no readable content" };
+
+	if (m.taskId !== undefined && (typeof m.taskId !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(m.taskId))) {
+		return { error: "params.message.taskId must match /^[A-Za-z0-9._-]{1,64}$/" };
+	}
+	if (m.contextId !== undefined && (typeof m.contextId !== "string" || m.contextId.length > 128)) {
+		return { error: "params.message.contextId must be a string up to 128 chars" };
+	}
+
+	const cfg =
+		params.configuration && typeof params.configuration === "object" && !Array.isArray(params.configuration)
+			? (params.configuration as Record<string, unknown>)
+			: undefined;
+	const returnImmediately = cfg?.returnImmediately === true || cfg?.blocking === false;
+	const historyLength =
+		typeof cfg?.historyLength === "number" && Number.isInteger(cfg.historyLength) && cfg.historyLength >= 0
+			? cfg.historyLength
+			: undefined;
+
+	const message: A2AMessage = {
+		messageId: typeof m.messageId === "string" && m.messageId ? m.messageId : crypto.randomUUID(),
+		role: "ROLE_USER",
+		parts,
+		...(typeof m.contextId === "string" && m.contextId ? { contextId: m.contextId } : {}),
+		...(typeof m.taskId === "string" && m.taskId ? { taskId: m.taskId } : {}),
+	};
+	return { message, prompt, returnImmediately, historyLength };
+}
+
+/** Return a snapshot copy of an A2A v1.0 Task with optional `historyLength` trimming. */
+export function trimA2ATask(task: A2ATask, historyLength?: number, includeArtifacts = true): A2ATask {
+	const out: A2ATask = {
+		id: task.id,
+		contextId: task.contextId,
+		status: { ...task.status },
+	};
+	if (includeArtifacts && task.artifacts?.length) out.artifacts = task.artifacts;
+	if (task.history?.length) {
+		if (historyLength === 0) {
+			// A2A v1.0: historyLength === 0 omits history.
+		} else if (typeof historyLength === "number" && historyLength > 0) {
+			out.history = task.history.slice(-historyLength);
+		} else {
+			out.history = task.history;
+		}
+	}
+	if (task.metadata) out.metadata = { ...task.metadata };
+	return out;
+}
+
+interface TrackedP2PTask {
+	grantId: string;
+	channelId: string;
+	agentId: string;
+	pineTaskId: number;
+	artifactId: string;
+	task: A2ATask;
+	onStatus: (ev: A2ATaskStatusUpdateEvent) => void;
+	onArtifact: (ev: A2ATaskArtifactUpdateEvent) => void;
+	done: Promise<A2ATask>;
+	resolveDone: (t: A2ATask) => void;
+	settled: boolean;
+}
+
+export interface A2AWebRTCHostDeps {
+	cfg: PineConfig;
+	manager: Pick<AgentManager, "submit" | "wait" | "cancel">;
+	bus: Pick<Bus, "subscribe">;
+	tasks: Pick<TaskStore, "get">;
+	peerId: string;
+	redact?: (text: string) => string;
+	log: Logger;
+	now?: () => number;
+}
+
+/**
+ * Host-side A2A v1.0 execution engine for WebRTC `PeerChannel` rooms.
+ * Enforces opt-in agent checks, strict per-grant task isolation, isolated `a2a-<taskId>~u` untrusted
+ * sessions, secret redaction, push status/artifact notifications, and immediate cancellation on revoke/close.
+ */
+export class A2AWebRTCHost implements ShareA2AProvider {
+	private cfg: PineConfig;
+	private manager: Pick<AgentManager, "submit" | "wait" | "cancel">;
+	private tasks: Pick<TaskStore, "get">;
+	private peerId: string;
+	private redactFn?: (text: string) => string;
+	private log: Logger;
+	private now: () => number;
+	private entries = new Map<string, TrackedP2PTask>();
+	private byPineTask = new Map<number, TrackedP2PTask>();
+	private unsubBus?: () => void;
+
+	constructor(deps: A2AWebRTCHostDeps) {
+		this.cfg = deps.cfg;
+		this.manager = deps.manager;
+		this.tasks = deps.tasks;
+		this.peerId = deps.peerId;
+		this.redactFn = deps.redact;
+		this.log = deps.log;
+		this.now = deps.now ?? (() => Date.now());
+		this.unsubBus = deps.bus.subscribe(["agent/*/started", "agent/*/delta"], (ev) => this.onBusEvent(ev), "a2a-webrtc");
+	}
+
+	stop(): void {
+		this.unsubBus?.();
+		this.unsubBus = undefined;
+		for (const entry of [...this.entries.values()]) {
+			if (!entry.settled) {
+				try {
+					this.manager.cancel(entry.pineTaskId);
+				} catch {}
+				this.settleTask(entry, "cancelled", "");
+			}
+		}
+	}
+
+	private scrub(text: string): string {
+		const once = this.redactFn ? this.redactFn(text) : text;
+		return redactSecrets(once, this.cfg.secrets);
+	}
+
+	agentCard(agentId: string): A2AAgentCard | undefined {
+		const agent = this.cfg.agents[agentId];
+		if (!agent?.a2a?.enabled) return undefined;
+		return buildP2PAgentCard(this.cfg, agent, this.peerId);
+	}
+
+	async send(opts: {
+		grantId: string;
+		channelId: string;
+		agentId: string;
+		params: Record<string, unknown>;
+		onStatus: (ev: A2ATaskStatusUpdateEvent) => void;
+		onArtifact: (ev: A2ATaskArtifactUpdateEvent) => void;
+		signal?: AbortSignal;
+	}): Promise<A2ASendResponse> {
+		const agent = this.cfg.agents[opts.agentId];
+		if (!agent?.a2a?.enabled) {
+			throw new PeerError("forbidden", `agent "${opts.agentId}" does not expose A2A`);
+		}
+		const parsed = parseA2ASendParams(opts.params);
+		if ("error" in parsed) {
+			throw new PeerError("bad_request", parsed.error);
+		}
+
+		const id = parsed.message.taskId && !this.entries.has(parsed.message.taskId) ? parsed.message.taskId : crypto.randomUUID();
+		const contextId = parsed.message.contextId ?? crypto.randomUUID();
+		const nowIso = new Date(this.now()).toISOString();
+		const userMessage: A2AMessage = { ...parsed.message, contextId, taskId: id };
+
+		// Submit strictly as untrusted into an isolated `a2a-<taskId>~u` session (no USER.md, MEMORY.md, or .env).
+		const pineTask = this.manager.submit({
+			agent: agent.id,
+			session: `a2a-${id}`,
+			prompt: parsed.prompt,
+			trust: "untrusted",
+			kind: "event",
+			label: `a2a:${id}`,
+		});
+
+		const initialState: A2ATaskState =
+			this.tasks.get(pineTask.id)?.status === "running" ? "TASK_STATE_WORKING" : "TASK_STATE_SUBMITTED";
+		const task: A2ATask = {
+			id,
+			contextId,
+			status: { state: initialState, timestamp: nowIso },
+			history: [userMessage],
+			metadata: { session: pineTask.session, agent: agent.id },
+		};
+
+		const artifactId = crypto.randomUUID();
+		let resolveDone!: (t: A2ATask) => void;
+		const done = new Promise<A2ATask>((resolve) => {
+			resolveDone = resolve;
+		});
+
+		const entry: TrackedP2PTask = {
+			grantId: opts.grantId,
+			channelId: opts.channelId,
+			agentId: agent.id,
+			pineTaskId: pineTask.id,
+			artifactId,
+			task,
+			onStatus: opts.onStatus,
+			onArtifact: opts.onArtifact,
+			done,
+			resolveDone,
+			settled: false,
+		};
+
+		this.entries.set(id, entry);
+		this.byPineTask.set(pineTask.id, entry);
+		this.evictOldTasks();
+
+		// Push initial state notification immediately so observers see the full transition chain.
+		this.emitStatus(entry, false);
+
+		const onAbort = () => {
+			if (entry.settled) return;
+			try {
+				this.manager.cancel(entry.pineTaskId);
+			} catch {}
+			this.settleTask(entry, "cancelled", "");
+		};
+		if (opts.signal && !parsed.returnImmediately) {
+			if (opts.signal.aborted) onAbort();
+			else opts.signal.addEventListener("abort", onAbort, { once: true });
+		}
+
+		void this.manager.wait(pineTask.id).then(
+			(result) => {
+				opts.signal?.removeEventListener("abort", onAbort);
+				if (entry.settled) return;
+				this.settleTask(entry, result.status, result.text, result.error);
+			},
+			(err) => {
+				opts.signal?.removeEventListener("abort", onAbort);
+				if (entry.settled) return;
+				this.log.warn(`a2a-webrtc ${agent.id} task ${id} failed: ${this.scrub(errText(err))}`);
+				this.settleTask(entry, "failed", "", errText(err));
+			},
+		);
+
+		if (parsed.returnImmediately) {
+			return { task: trimA2ATask(entry.task, parsed.historyLength) };
+		}
+		const finished = await entry.done;
+		return { task: trimA2ATask(finished, parsed.historyLength) };
+	}
+
+	get(grantId: string, params: Record<string, unknown>): A2ATask {
+		const taskId = typeof params.id === "string" ? params.id.trim() : "";
+		if (!taskId) throw new PeerError("bad_request", "params.id is required");
+		const entry = this.entries.get(taskId);
+		if (!entry || entry.grantId !== grantId) {
+			throw new PeerError("forbidden", `task "${taskId}" not found`);
+		}
+		const historyLength =
+			typeof params.historyLength === "number" && Number.isInteger(params.historyLength) && params.historyLength >= 0
+				? params.historyLength
+				: undefined;
+		return trimA2ATask(entry.task, historyLength);
+	}
+
+	cancel(grantId: string, params: Record<string, unknown>): A2ATask {
+		const taskId = typeof params.id === "string" ? params.id.trim() : "";
+		if (!taskId) throw new PeerError("bad_request", "params.id is required");
+		const entry = this.entries.get(taskId);
+		if (!entry || entry.grantId !== grantId) {
+			throw new PeerError("forbidden", `task "${taskId}" not found`);
+		}
+		if (entry.settled || isTerminalA2AState(entry.task.status.state)) {
+			throw new PeerError("bad_request", `task "${taskId}" is already in terminal state ${entry.task.status.state}`);
+		}
+		try {
+			this.manager.cancel(entry.pineTaskId);
+		} catch {}
+		this.settleTask(entry, "cancelled", "");
+		return trimA2ATask(entry.task);
+	}
+
+	cancelGrant(grantId: string): number {
+		let count = 0;
+		for (const entry of [...this.entries.values()]) {
+			if (entry.grantId !== grantId) continue;
+			if (!entry.settled) {
+				try {
+					this.manager.cancel(entry.pineTaskId);
+				} catch {}
+				this.settleTask(entry, "cancelled", "");
+				count++;
+			}
+		}
+		return count;
+	}
+
+	cancelChannel(channelId: string): number {
+		let count = 0;
+		for (const entry of [...this.entries.values()]) {
+			if (entry.channelId !== channelId) continue;
+			if (!entry.settled) {
+				try {
+					this.manager.cancel(entry.pineTaskId);
+				} catch {}
+				this.settleTask(entry, "cancelled", "");
+				count++;
+			}
+		}
+		return count;
+	}
+
+	private onBusEvent(ev: { topic: string; payload: unknown }): void {
+		const p = ev.payload as Record<string, unknown> | null;
+		const pineTaskId = typeof p?.task === "number" ? p.task : undefined;
+		if (pineTaskId === undefined) return;
+		const entry = this.byPineTask.get(pineTaskId);
+		if (!entry || entry.settled) return;
+
+		if (ev.topic.endsWith("/started")) {
+			this.markWorking(entry);
+			return;
+		}
+		if (ev.topic.endsWith("/delta") && typeof p?.text === "string" && p.text.length > 0) {
+			if (entry.task.status.state === "TASK_STATE_SUBMITTED") this.markWorking(entry);
+			const clean = this.scrub(p.text);
+			this.emitArtifact(entry, {
+				taskId: entry.task.id,
+				contextId: entry.task.contextId,
+				artifact: {
+					artifactId: entry.artifactId,
+					name: "response",
+					parts: [{ text: clean }],
+				},
+				append: true,
+				lastChunk: false,
+			});
+		}
+	}
+
+	private markWorking(entry: TrackedP2PTask): void {
+		if (entry.settled || entry.task.status.state !== "TASK_STATE_SUBMITTED") return;
+		entry.task.status = {
+			state: "TASK_STATE_WORKING",
+			timestamp: new Date(this.now()).toISOString(),
+		};
+		this.emitStatus(entry, false);
+	}
+
+	private settleTask(entry: TrackedP2PTask, status: TaskStatus, text: string, error?: string): void {
+		if (entry.settled) return;
+		if (status === "done" && entry.task.status.state === "TASK_STATE_SUBMITTED") {
+			this.markWorking(entry);
+		}
+		entry.settled = true;
+		this.byPineTask.delete(entry.pineTaskId);
+		const timestamp = new Date(this.now()).toISOString();
+
+		if (status === "done") {
+			const cleanText = this.scrub(text);
+			const artifact = responseArtifact(entry.artifactId, cleanText);
+			const agentMessage: A2AMessage = {
+				messageId: crypto.randomUUID(),
+				role: "ROLE_AGENT",
+				parts: [{ text: cleanText }],
+				contextId: entry.task.contextId,
+				taskId: entry.task.id,
+			};
+			entry.task.artifacts = [artifact];
+			entry.task.history = [...(entry.task.history ?? []), agentMessage];
+			entry.task.status = {
+				state: "TASK_STATE_COMPLETED",
+				message: agentMessage,
+				timestamp,
+			};
+			this.emitArtifact(entry, {
+				taskId: entry.task.id,
+				contextId: entry.task.contextId,
+				artifact,
+				append: false,
+				lastChunk: true,
+			});
+			this.emitStatus(entry, true);
+		} else if (status === "cancelled") {
+			entry.task.status = {
+				state: "TASK_STATE_CANCELED",
+				timestamp,
+			};
+			this.emitStatus(entry, true);
+		} else {
+			const cleanErr = this.scrub(error || "task failed");
+			const errMessage: A2AMessage = {
+				messageId: crypto.randomUUID(),
+				role: "ROLE_AGENT",
+				parts: [{ text: cleanErr }],
+				contextId: entry.task.contextId,
+				taskId: entry.task.id,
+			};
+			entry.task.history = [...(entry.task.history ?? []), errMessage];
+			entry.task.status = {
+				state: "TASK_STATE_FAILED",
+				message: errMessage,
+				timestamp,
+			};
+			this.emitStatus(entry, true);
+		}
+
+		entry.resolveDone(entry.task);
+	}
+
+	private emitStatus(entry: TrackedP2PTask, final: boolean): void {
+		try {
+			entry.onStatus({
+				taskId: entry.task.id,
+				contextId: entry.task.contextId,
+				status: { ...entry.task.status },
+				final,
+			});
+		} catch {}
+	}
+
+	private emitArtifact(entry: TrackedP2PTask, ev: A2ATaskArtifactUpdateEvent): void {
+		try {
+			entry.onArtifact(ev);
+		} catch {}
+	}
+
+	private evictOldTasks(): void {
+		if (this.entries.size <= MAX_A2A_TASKS) return;
+		for (const [id, entry] of this.entries) {
+			if (this.entries.size <= MAX_A2A_TASKS) break;
+			if (entry.settled) this.entries.delete(id);
+		}
+	}
+}

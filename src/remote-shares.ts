@@ -14,6 +14,14 @@ import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
+	type A2ACardResponse,
+	type A2ASendRequest,
+	type A2ASendResponse,
+	type A2ATask,
+	type A2ATaskArtifactUpdateEvent,
+	type A2ATaskStatusUpdateEvent,
+} from "./a2a-webrtc.ts";
+import {
 	extractMentionedHandles,
 	formatHotRoomInstruction,
 	isShareRole,
@@ -198,6 +206,10 @@ export class RemoteShareManager {
 
 	setProvider(provider: RemoteShareProvider): void {
 		this.provider = provider;
+	}
+
+	setDialer(dial: RemoteShareDialer): void {
+		this.dial = dial;
 	}
 
 	private load(): void {
@@ -639,6 +651,18 @@ export class RemoteShareManager {
 						rec.lastSnapshot = applyGuestStreamEvent(rec.lastSnapshot, ev);
 					}
 					this.bus?.publish("pine/remote-share-event", { id, kind: "event", event: ev }, { source: "shares", persist: false });
+					return;
+				}
+				if (method === "a2a.status" && params && typeof params === "object") {
+					const ev = params as A2ATaskStatusUpdateEvent;
+					rec.lastSeenAt = this.now();
+					this.bus?.publish("pine/remote-share-event", { id, kind: "a2a_status", event: ev }, { source: "shares", persist: false });
+					return;
+				}
+				if (method === "a2a.artifact" && params && typeof params === "object") {
+					const ev = params as A2ATaskArtifactUpdateEvent;
+					rec.lastSeenAt = this.now();
+					this.bus?.publish("pine/remote-share-event", { id, kind: "a2a_artifact", event: ev }, { source: "shares", persist: false });
 				}
 			},
 		);
@@ -1157,6 +1181,61 @@ export class RemoteShareManager {
 			this.mediaCache.delete(k);
 			this.mediaCacheBytes -= v.bytes.length;
 		}
+	}
+
+	/** Discover A2A v1.0 AgentCards of opt-in host agents in a shared room over WebRTC PeerChannel. */
+	async a2aCards(id: string, agent?: string, signal?: AbortSignal): Promise<A2ACardResponse> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.revoked) throw new PeerError("forbidden", "share_revoked");
+		const channel = await this.ensureChannel(rec);
+		const res = await channel.call<A2ACardResponse>("a2a.card", agent ? { agent } : {}, signal);
+		rec.lastSeenAt = this.now();
+		this.save();
+		return res;
+	}
+
+	/** Send an A2A v1.0 task (`a2a.send`) to an opt-in host agent over WebRTC PeerChannel (`"chat"` grant only). */
+	async a2aSend(id: string, req: A2ASendRequest, signal?: AbortSignal): Promise<A2ASendResponse> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.revoked) throw new PeerError("forbidden", "share_revoked");
+		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		const channel = await this.ensureChannel(rec);
+		const res = await channel.call<A2ASendResponse>("a2a.send", req, signal);
+		rec.lastSeenAt = this.now();
+		this.save();
+		return res;
+	}
+
+	/** Query an A2A v1.0 task (`a2a.get`) previously created by this guest grant over WebRTC PeerChannel. */
+	async a2aGet(id: string, taskId: string, historyLength?: number, signal?: AbortSignal): Promise<A2ATask> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.revoked) throw new PeerError("forbidden", "share_revoked");
+		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		const channel = await this.ensureChannel(rec);
+		const res = await channel.call<A2ATask>(
+			"a2a.get",
+			{ id: taskId, ...(historyLength !== undefined ? { historyLength } : {}) },
+			signal,
+		);
+		rec.lastSeenAt = this.now();
+		this.save();
+		return res;
+	}
+
+	/** Cancel an active A2A v1.0 task (`a2a.cancel`) owned by this guest grant over WebRTC PeerChannel. */
+	async a2aCancel(id: string, taskId: string, signal?: AbortSignal): Promise<A2ATask> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.revoked) throw new PeerError("forbidden", "share_revoked");
+		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		const channel = await this.ensureChannel(rec);
+		const res = await channel.call<A2ATask>("a2a.cancel", { id: taskId }, signal);
+		rec.lastSeenAt = this.now();
+		this.save();
+		return res;
 	}
 
 	/** Whether a redeemed remote share record exists for `id`. */

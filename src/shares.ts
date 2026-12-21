@@ -14,6 +14,12 @@ import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
+	type A2AAgentCard,
+	DEFAULT_A2A_SEND_RATE,
+	MAX_A2A_PAYLOAD_BYTES,
+	type ShareA2AProvider,
+} from "./a2a-webrtc.ts";
+import {
 	buildRoomAgents,
 	type ChatParticipantMeta,
 	formatHotRoomInstruction,
@@ -458,6 +464,8 @@ export interface ShareDataProvider {
 		onSpoke?: () => void;
 		signal: AbortSignal;
 	}): Promise<{ answer: string; taskId: number; silent?: boolean }>;
+	/** Optional opt-in A2A v1.0 over WebRTC PeerChannel handler (zero open ports). */
+	a2a?: ShareA2AProvider;
 }
 
 const SAFE_LIVE_KINDS = new Set<GuestStreamEvent["kind"]>([
@@ -986,6 +994,7 @@ export type PendingGuestAuth =
 	| { kind: "grant"; grantId: string; publicKey: string; device?: string };
 
 interface ActiveGuestConnection {
+	channelId: string;
 	grantId: string;
 	agent: string;
 	session: string;
@@ -1642,6 +1651,9 @@ export class ShareManager {
 		const hadAgents = Boolean(g.broughtAgents?.length);
 		this.grants.delete(id);
 		this.save();
+		try {
+			this.provider?.a2a?.cancelGrant(id);
+		} catch {}
 		this.closeGrantConnections(id);
 		try {
 			this.provider?.onGrantRevoked?.(id);
@@ -1672,6 +1684,9 @@ export class ShareManager {
 		if (revokedInvites || revokedGrants) {
 			this.save();
 			for (const gid of grantIds) {
+				try {
+					this.provider?.a2a?.cancelGrant(gid);
+				} catch {}
 				this.closeGrantConnections(gid);
 				try {
 					this.provider?.onGrantRevoked?.(gid);
@@ -1954,6 +1969,7 @@ export class ShareManager {
 	 */
 	attachGuestChannel(grant: ShareGrantRecord, stream: Duplex, reader: FrameReader): PeerChannel {
 		const conn: ActiveGuestConnection = {
+			channelId: crypto.randomUUID(),
 			grantId: grant.id,
 			agent: grant.agent,
 			session: grant.session,
@@ -2464,6 +2480,96 @@ export class ShareManager {
 				} catch {}
 				return { ok: true, taskId: posted.taskId, ts: posted.ts };
 			}
+			if (method === "a2a.card") {
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const requested = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : undefined;
+				const hostIds = this.roomAgents(current.agent, current.session)
+					.filter((a) => a.owner === "host")
+					.map((a) => a.id);
+				if (requested) {
+					if (!hostIds.includes(requested)) {
+						throw new PeerError("forbidden", `agent "${requested}" is not in this shared room`);
+					}
+					const card = this.provider?.a2a?.agentCard(requested);
+					if (!card) {
+						throw new PeerError("forbidden", `agent "${requested}" does not expose A2A`);
+					}
+					return { card, cards: [card] };
+				}
+				const cards: A2AAgentCard[] = [];
+				if (this.provider?.a2a) {
+					for (const id of hostIds) {
+						const card = this.provider.a2a.agentCard(id);
+						if (card) cards.push(card);
+					}
+				}
+				return { cards };
+			}
+			if (method === "a2a.send") {
+				if (current.role !== "chat") {
+					throw new PeerError("forbidden", "this shared conversation is read-only");
+				}
+				if (!this.provider?.a2a) {
+					throw new PeerError("internal", "a2a is not configured");
+				}
+				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+				let payloadBytes = 0;
+				try {
+					payloadBytes = Buffer.byteLength(JSON.stringify(p), "utf8");
+				} catch {
+					throw new PeerError("bad_request", "invalid a2a payload");
+				}
+				if (payloadBytes > MAX_A2A_PAYLOAD_BYTES) {
+					throw new PeerError("bad_request", `a2a payload exceeds ${MAX_A2A_PAYLOAD_BYTES} byte limit`);
+				}
+				const rate = this.rateLimiter.consume(`a2a:${current.id}`, DEFAULT_A2A_SEND_RATE);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "a2a rate limit exceeded; try again later");
+				}
+				const targetAgent = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : current.agent;
+				const hostIds = this.roomAgents(current.agent, current.session)
+					.filter((a) => a.owner === "host")
+					.map((a) => a.id);
+				if (!hostIds.includes(targetAgent)) {
+					throw new PeerError("forbidden", `agent "${targetAgent}" is not in this shared room`);
+				}
+				if (!this.provider.a2a.agentCard(targetAgent)) {
+					throw new PeerError("forbidden", `agent "${targetAgent}" does not expose A2A`);
+				}
+				return await this.provider.a2a.send({
+					grantId: current.id,
+					channelId: conn.channelId,
+					agentId: targetAgent,
+					params: p,
+					onStatus: (ev) => {
+						if (!channel.isClosed) channel.notify("a2a.status", ev);
+					},
+					onArtifact: (ev) => {
+						if (!channel.isClosed) channel.notify("a2a.artifact", ev);
+					},
+					signal,
+				});
+			}
+			if (method === "a2a.get") {
+				if (current.role !== "chat") {
+					throw new PeerError("forbidden", "this shared conversation is read-only");
+				}
+				if (!this.provider?.a2a) {
+					throw new PeerError("internal", "a2a is not configured");
+				}
+				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+				return this.provider.a2a.get(current.id, p);
+			}
+			if (method === "a2a.cancel") {
+				if (current.role !== "chat") {
+					throw new PeerError("forbidden", "this shared conversation is read-only");
+				}
+				if (!this.provider?.a2a) {
+					throw new PeerError("internal", "a2a is not configured");
+				}
+				const p = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+				return this.provider.a2a.cancel(current.id, p);
+			}
 			throw new PeerError("forbidden", `method "${method}" is not allowed on a shared conversation channel`);
 		}, (method, params) => {
 			const current = this.grants.get(grant.id);
@@ -2517,6 +2623,9 @@ export class ShareManager {
 		else this.emitChanged(grant.agent, grant.session);
 
 		channel.onClose(() => {
+			try {
+				this.provider?.a2a?.cancelChannel(conn.channelId);
+			} catch {}
 			conn.unsubBus?.();
 			conn.unsubBus = undefined;
 			const cur = this.liveByGrant.get(grant.id);
@@ -2587,7 +2696,10 @@ export class ShareManager {
 	}
 
 	stop(): void {
-		for (const [, set] of [...this.liveByGrant]) {
+		for (const [grantId, set] of [...this.liveByGrant]) {
+			try {
+				this.provider?.a2a?.cancelGrant(grantId);
+			} catch {}
 			for (const conn of set) {
 				conn.unsubBus?.();
 				conn.unsubBus = undefined;

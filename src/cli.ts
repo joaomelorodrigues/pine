@@ -80,6 +80,14 @@ Peers
   pine peer update <name> [--rename <new>] [--ssh <host>] [--trust ...] [--agents ...] [--auto|--ask] [--rate N] [--files|--no-files]
   pine peer remove <name>         revoke a peer immediately
   pine peer stdio                 bridge stdin/stdout to the local daemon peer channel (used over SSH)
+  pine share a2a card <share-id> [--agent <id>] [--json]
+                                  fetch A2A v1.0 AgentCard(s) over a remote share's WebRTC PeerChannel
+  pine share a2a send <share-id> <prompt...> [--agent <id>] [--async] [--json]
+                                  send an A2A v1.0 task over a remote share's WebRTC PeerChannel
+  pine share a2a get <share-id> <task-id> [--json]
+                                  fetch an A2A v1.0 task over WebRTC PeerChannel
+  pine share a2a cancel <share-id> <task-id> [--json]
+                                  cancel an A2A v1.0 task over WebRTC PeerChannel
   pine state [key-pattern]        shared state
   pine approvals                  open approval requests
   pine approve <id> [--always] [--persist] | pine deny <id>
@@ -1254,6 +1262,69 @@ async function main(): Promise<void> {
 				return out(`Remote agents on "${name}": ${(r.agents ?? []).map((a: any) => `${a.id}@${name}`).join(", ") || "none"}.`);
 			}
 			throw new Error("usage: pine peer [list | status | add | invite | join | update | remove | refresh | stdio]");
+		}
+		case "share": {
+			const group = rest[0];
+			if (group !== "a2a") {
+				throw new Error("usage: pine share a2a <card|send|get|cancel> ...");
+			}
+			const sub = rest[1];
+			const shareId = rest[2];
+			if (!shareId) {
+				throw new Error("usage: pine share a2a <card|send|get|cancel> <share-id> ...");
+			}
+			if (sub === "card") {
+				const agent = typeof flags.agent === "string" && flags.agent.trim() ? flags.agent.trim() : undefined;
+				const q = agent ? `?agent=${encodeURIComponent(agent)}` : "";
+				const r = (await api.get(`/shares/remote/${encodeURIComponent(shareId)}/a2a/card${q}`)) as any;
+				if (flags.json) return out(r);
+				const cards = Array.isArray(r.cards) ? r.cards : r.card ? [r.card] : [];
+				if (!cards.length) return out("No opt-in A2A agents in this shared room.");
+				for (const c of cards) {
+					const iface = c.supportedInterfaces?.[0];
+					const tags = [...new Set((c.skills ?? []).flatMap((s: any) => s.tags ?? []))].join(", ");
+					out(`${c.name} (v${c.version}) — ${c.description}\n  interface: ${iface?.url ?? "?"} [${iface?.protocolBinding ?? "?"} v${iface?.protocolVersion ?? "?"}]${tags ? `\n  tags: ${tags}` : ""}`);
+				}
+				return;
+			}
+			if (sub === "send") {
+				const promptText = rest.slice(3).join(" ").trim();
+				if (!promptText) throw new Error("usage: pine share a2a send <share-id> <prompt...> [--agent <id>] [--async] [--json]");
+				const agent = typeof flags.agent === "string" && flags.agent.trim() ? flags.agent.trim() : undefined;
+				const body = {
+					...(agent ? { agent } : {}),
+					message: {
+						messageId: `cli-${Date.now()}`,
+						role: "ROLE_USER",
+						parts: [{ text: promptText }],
+					},
+					...(flags.async ? { configuration: { returnImmediately: true } } : {}),
+				};
+				const r = (await api.post(`/shares/remote/${encodeURIComponent(shareId)}/a2a/send`, body)) as any;
+				if (flags.json) return out(r);
+				const task = r.task;
+				const text = task?.artifacts?.[0]?.parts?.find((p: any) => typeof p.text === "string")?.text;
+				out(`task ${task?.id ?? "?"} [${task?.status?.state ?? "?"}]${text ? `\n${text}` : ""}`);
+				return;
+			}
+			if (sub === "get") {
+				const taskId = rest[3];
+				if (!taskId) throw new Error("usage: pine share a2a get <share-id> <task-id> [--json]");
+				const task = (await api.post(`/shares/remote/${encodeURIComponent(shareId)}/a2a/get`, { id: taskId })) as any;
+				if (flags.json) return out(task);
+				const text = task?.artifacts?.[0]?.parts?.find((p: any) => typeof p.text === "string")?.text;
+				out(`task ${task?.id ?? "?"} [${task?.status?.state ?? "?"}]${text ? `\n${text}` : ""}`);
+				return;
+			}
+			if (sub === "cancel") {
+				const taskId = rest[3];
+				if (!taskId) throw new Error("usage: pine share a2a cancel <share-id> <task-id> [--json]");
+				const task = (await api.post(`/shares/remote/${encodeURIComponent(shareId)}/a2a/cancel`, { id: taskId })) as any;
+				if (flags.json) return out(task);
+				out(`task ${task?.id ?? "?"} [${task?.status?.state ?? "?"}]`);
+				return;
+			}
+			throw new Error("usage: pine share a2a <card|send|get|cancel> <share-id> ...");
 		}
 		case "reset":
 			if (!rest[0]) throw new Error("usage: pine reset <agent> [session]");
