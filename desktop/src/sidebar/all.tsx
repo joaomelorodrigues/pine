@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { SectionColorPicker } from "@/components/section-color-picker";
 import { StatusMark } from "@/components/status-mark";
 import { ViewMenuItems } from "@/components/view-menu";
@@ -144,12 +145,24 @@ function useRevealed(list: RefObject<HTMLDivElement | null>) {
 		const show = () => {
 			const view = list.current?.closest<HTMLElement>("[data-slot=scroll-area-viewport]");
 			if (!list.current || !view) return;
-			const rows = [...list.current.querySelectorAll<HTMLElement>(`[data-agent="${CSS.escape(asked.agent)}"][data-session="${CSS.escape(asked.session)}"]`)];
 			const frame = view.getBoundingClientRect();
 			const inSight = (row: HTMLElement) => {
 				const at = row.getBoundingClientRect();
 				return at.height > 0 && at.top >= frame.top && at.bottom <= frame.bottom;
 			};
+			if ("liveShareId" in asked) {
+				const row = list.current.querySelector<HTMLElement>(`[data-live-share="${CSS.escape(asked.liveShareId)}"]`);
+				if (!row) return;
+				const section = row.closest<HTMLElement>("[data-slot=live-rooms-section]");
+				if (!inSight(row)) {
+					row.scrollIntoView({ block: "center" });
+				} else if (section) {
+					const secRect = section.getBoundingClientRect();
+					if (secRect.top < frame.top && secRect.height <= frame.height) section.scrollIntoView({ block: "start" });
+				}
+				return;
+			}
+			const rows = [...list.current.querySelectorAll<HTMLElement>(`[data-agent="${CSS.escape(asked.agent)}"][data-session="${CSS.escape(asked.session)}"]`)];
 			// To the middle of the list: at its edge the row would be under the fade.
 			if (rows.length && !rows.some(inSight)) rows[rows.length - 1].scrollIntoView({ block: "center" });
 		};
@@ -992,6 +1005,7 @@ function ConversationNodes({ nodes, depth, ctx = {}, inZone = false }: { nodes: 
 function LiveRoomsSection({ rooms }: { rooms: RemoteShareSummary[] }) {
 	const s = store;
 	const activeId = s.active?.kind === "live-share" ? (s.active.liveShareId ?? s.active.session) : undefined;
+	const [leaving, setLeaving] = useState<RemoteShareSummary | undefined>(undefined);
 	return (
 		<SidebarGroup data-slot="live-rooms-section" className="pb-1">
 			<SidebarGroupLabel className="gap-1.5 text-xs font-medium text-muted-foreground">
@@ -1004,11 +1018,11 @@ function LiveRoomsSection({ rooms }: { rooms: RemoteShareSummary[] }) {
 						const active = activeId === r.id;
 						const roleText = r.role === "chat" ? "Chat" : "Read";
 						return (
-							<SidebarMenuItem key={r.id}>
+							<SidebarMenuItem key={r.id} data-live-share={r.id}>
 								<SidebarMenuButton
 									isActive={active}
 									className="h-auto py-1.5"
-									onClick={() => void s.openLiveShareTab(r.id)}
+									onClick={() => void s.openLiveShareFromSidebar(r.id)}
 								>
 									<span
 										className={cn(
@@ -1036,7 +1050,8 @@ function LiveRoomsSection({ rooms }: { rooms: RemoteShareSummary[] }) {
 												aria-label={`Leave ${r.title}`}
 												onClick={(e) => {
 													e.stopPropagation();
-													void s.leaveLiveShare(r.id);
+													if (r.revoked) void s.leaveLiveShare(r.id);
+													else setLeaving(r);
 												}}
 											/>
 										}
@@ -1050,6 +1065,25 @@ function LiveRoomsSection({ rooms }: { rooms: RemoteShareSummary[] }) {
 					})}
 				</SidebarMenu>
 			</SidebarGroupContent>
+			<ConfirmDialog
+				open={Boolean(leaving)}
+				onOpenChange={(open) => {
+					if (!open) setLeaving(undefined);
+				}}
+				title={leaving ? `Leave ${leaving.title}?` : "Leave shared chat?"}
+				description={
+					leaving
+						? `You'll disconnect from ${leaving.hostName}'s shared chat and remove it from your sidebar. You can rejoin with the same link unless ${leaving.hostName} revokes access.`
+						: undefined
+				}
+				confirmLabel="Leave"
+				confirmAction="leave-live-share"
+				onConfirm={() => {
+					const target = leaving;
+					setLeaving(undefined);
+					if (target) void s.leaveLiveShare(target.id);
+				}}
+			/>
 		</SidebarGroup>
 	);
 }

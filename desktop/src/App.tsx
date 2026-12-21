@@ -886,7 +886,7 @@ function TabFace({ item }: { item: string }) {
 				) : tab.unread ? (
 					<StatusMark standing="unread" />
 				) : tab.kind === "live-share" ? (
-					<RadioIcon className="size-3.5 text-info" />
+					s.liveShareJoining.has(tab.liveShareId ?? tab.session) ? <Spinner className="size-3.5 text-info" /> : <RadioIcon className="size-3.5 text-info" />
 				) : tab.kind === "events" ? (
 					<AudioLinesIcon />
 				) : tab.kind === "settings" ? (
