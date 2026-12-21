@@ -1677,7 +1677,12 @@ function StoragePage() {
 	const [busy, setBusy] = useState(false);
 	const [clearing, setClearing] = useState<{ agent: string; what: (typeof CLEARABLE)[number] }>();
 	const [discarding, setDiscarding] = useState<StorageReport["orphans"][number]>();
+	const [discardingAll, setDiscardingAll] = useState(false);
+	const [settling, setSettling] = useState<"all" | string>();
 	const st = storage.data;
+	const orphans = st?.orphans ?? [];
+	const orphanBytes = orphans.reduce((n, o) => n + o.bytes, 0);
+	const worktreeBusy = busy || Boolean(settling);
 	const reloadAll = () => {
 		storage.reload();
 		trash.reload();
@@ -1703,9 +1708,42 @@ function StoragePage() {
 		reloadAll();
 	};
 	const settle = async (o: StorageReport["orphans"][number], how: "fold" | "discard") => {
-		const done = await store.attempt(() => api.removeOrphan(o.path, how));
-		if (done) store.flash(how === "discard" ? `Discarded ${o.branch}.` : done.branch ? `Folded. Its work is on the branch ${done.branch}.` : "Folded. It held nothing.", "good", 5000);
-		storage.reload();
+		setSettling(o.path);
+		try {
+			const done = await store.attempt(() => api.removeOrphan(o.path, how));
+			if (done) store.flash(how === "discard" ? `Discarded ${o.branch}.` : done.branch ? `Folded. Its work is on the branch ${done.branch}.` : "Folded. It held nothing.", "good", 5000);
+			storage.reload();
+		} finally {
+			setSettling(undefined);
+		}
+	};
+	const discardAll = async () => {
+		if (!orphans.length) return;
+		setSettling("all");
+		let removed = 0;
+		let freed = 0;
+		const failed: string[] = [];
+		try {
+			for (const o of orphans) {
+				try {
+					await api.removeOrphan(o.path, "discard");
+					removed++;
+					freed += o.bytes;
+				} catch (e) {
+					failed.push(`${o.branch}: ${errText(e)}`);
+				}
+			}
+			if (failed.length === 0) {
+				store.flash(`Discarded all ${plural(removed, "abandoned worktree")} (${sizeText(freed)}).`, "good", 5000);
+			} else if (removed > 0) {
+				store.flash(`Discarded ${plural(removed, "worktree")} (${sizeText(freed)}); ${failed.length} failed (${failed[0]}).`, "warn", 7000);
+			} else {
+				store.flash(failed[0] ?? "Could not discard abandoned worktrees.", "bad", 7000);
+			}
+			storage.reload();
+		} finally {
+			setSettling(undefined);
+		}
 	};
 	const total = (a: StorageReport["agents"][number]) => a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home;
 	const own = [
@@ -1810,10 +1848,29 @@ function StoragePage() {
 							<SettingsItemsSkeleton count={own.length} />
 						)}
 					</Section>
-					{st?.orphans.length ? (
-						<Section title="Abandoned worktrees" data-find="storage-worktrees" about="Leftover project copies (git worktrees) whose chats were deleted while they still had unsaved or unmerged changes. Fold saves the work to its git branch and removes the folder; Discard deletes both for good." flush>
+					{orphans.length ? (
+						<Section
+							title="Abandoned worktrees"
+							data-find="storage-worktrees"
+							about="Leftover project copies (git worktrees) whose chats were deleted while they still had unsaved or unmerged changes. Fold saves the work to its git branch and removes the folder; Discard deletes both for good."
+							actions={
+								orphans.length > 1 ? (
+									<Button
+										variant="destructive"
+										size="sm"
+										data-action="worktrees-discard-all"
+										disabled={worktreeBusy}
+										onClick={() => setDiscardingAll(true)}
+									>
+										{settling === "all" ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />}
+										{settling === "all" ? "Discarding…" : "Discard all…"}
+									</Button>
+								) : undefined
+							}
+							flush
+						>
 							<ItemGroup className={FLUSH_LIST}>
-								{st.orphans.map((o, idx) => (
+								{orphans.map((o, idx) => (
 									<Fragment key={o.path}>
 										{idx > 0 ? <ItemSeparator className="my-0" /> : null}
 										<SettingsItem
@@ -1823,8 +1880,8 @@ function StoragePage() {
 											title={<><span className="font-mono">{o.branch}</span><Badge variant="secondary">{sizeText(o.bytes)}</Badge></>}
 											description={<span className="font-mono">{tilde(o.path)}</span>}
 											actions={<>
-												<Button variant="outline" size="sm" onClick={() => void settle(o, "fold")}>Fold</Button>
-												<Button variant="ghost" size="sm" onClick={() => setDiscarding(o)}>Discard…</Button>
+												<Button variant="outline" size="sm" disabled={worktreeBusy} onClick={() => void settle(o, "fold")}>Fold</Button>
+												<Button variant="ghost" size="sm" disabled={worktreeBusy} onClick={() => setDiscarding(o)}>Discard…</Button>
 											</>}
 										/>
 									</Fragment>
@@ -1885,6 +1942,15 @@ function StoragePage() {
 				description="This deletes the folder and its git branch, including any unmerged work. You can't undo this."
 				confirmLabel="Discard"
 				onConfirm={() => discarding && settle(discarding, "discard")}
+			/>
+			<ConfirmDialog
+				open={discardingAll}
+				onOpenChange={setDiscardingAll}
+				title={`Discard all ${plural(orphans.length, "abandoned worktree")}?`}
+				description={`This deletes all ${plural(orphans.length, "folder")} (${sizeText(orphanBytes)}) and their git branches, including any unmerged work. You can't undo this.`}
+				confirmLabel="Discard all"
+				confirmAction="confirm-discard-all-worktrees"
+				onConfirm={() => void discardAll()}
 			/>
 		</Page>
 	);

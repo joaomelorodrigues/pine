@@ -297,8 +297,30 @@ export const ModelsAcp: Story = {
 /** Safety & Limits: approval gates, taint rules, concurrency limits, and timeouts. */
 export const Safety: Story = { args: { section: "safety" } };
 
-/** Storage: disk usage breakdown and automatic cleanup rules. */
-export const Storage: Story = { args: { section: "storage" } };
+/** Storage: disk usage breakdown, abandoned worktrees, and automatic cleanup rules. */
+export const Storage: Story = {
+	args: { section: "storage" },
+	beforeEach: () => {
+		const call = window.pine.call;
+		let orphans = [
+			{ path: "/Users/me/dev/pine/.pine/worktrees/smxl3clop", branch: "pine/smxl3clop", repo: "/Users/me/dev/pine", bytes: 1_400_000_000 },
+			{ path: "/Users/me/dev/pine/.pine/worktrees/smxqnfmzo", branch: "pine/smxqnfmzo", repo: "/Users/me/dev/pine", bytes: 21_000_000 },
+			{ path: "/Users/me/dev/pine/.pine/worktrees/smxl39hpg", branch: "pine/smxl39hpg", repo: "/Users/me/dev/pine", bytes: 40_000_000 },
+			{ path: "/Users/me/dev/pine/.pine/worktrees/smxlyk9cc", branch: "pine/smxlyk9cc", repo: "/Users/me/dev/pine", bytes: 20_000_000 },
+		];
+		window.pine.call = async (method, url, body) => {
+			if (url === "/storage") return { ok: true, status: 200, data: { ...(answers["/storage"] as Record<string, unknown>), orphans } };
+			if (method === "POST" && url === "/worktrees/remove") {
+				const req = body as { path?: string; how?: "fold" | "discard" } | undefined;
+				const match = orphans.find((o) => o.path === req?.path);
+				orphans = orphans.filter((o) => o.path !== req?.path);
+				return { ok: true, status: 200, data: req?.how === "fold" && match ? { branch: match.branch } : {} };
+			}
+			return call(method, url, body);
+		};
+		return () => void (window.pine.call = call);
+	},
+};
 
 /** The search at the top of the navigation, with words typed: what fits in place of the page, best first, and the pages with nothing that fits faded. */
 export const Search: Story = {
