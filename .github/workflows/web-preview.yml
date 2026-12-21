@@ -201,7 +201,7 @@ jobs:
           cat delete.json; echo
           if [ "$status" = 200 ]; then
             echo "Deleted $WORKER." >> "$GITHUB_STEP_SUMMARY"
-          elif grep -q '"code":10007' delete.json; then
+          elif grep -qE '"code":[[:space:]]*10007' delete.json; then
             # A pull request whose runs deployed nothing (no secrets then, or closed before a deploy).
             echo "$WORKER does not exist: nothing deleted." | tee -a "$GITHUB_STEP_SUMMARY"
           else
