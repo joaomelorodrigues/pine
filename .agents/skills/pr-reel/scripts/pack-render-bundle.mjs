@@ -318,11 +318,11 @@ export function buildDelegateTask({ jobId, bundleFilename, bundleGetUrl, outputP
 
 	const renderCmds = renderSpec.shots.map(
 		(s) =>
-			`~/.local/bin/reel-render-shot --shot "shots/${s.name}" --blend "${s.blend}" --frames ${s.frames} --engine ${renderSpec.engine} --samples ${renderSpec.samples} --percent ${renderSpec.percent}${renderSpec.step > 1 ? ` --step ${renderSpec.step}` : ""}`,
+			`reel-render-shot --shot "shots/${s.name}" --blend "${s.blend}" --frames ${s.frames} --engine ${renderSpec.engine} --samples ${renderSpec.samples} --percent ${renderSpec.percent}${renderSpec.step > 1 ? ` --step ${renderSpec.step}` : ""}`,
 	);
 
 	const assembleArgs = [
-		"~/.local/bin/reel-assemble",
+		"reel-assemble",
 		"--out output.mp4",
 		"--cuts cuts.json",
 		"--brief brief.json",
@@ -337,7 +337,11 @@ export function buildDelegateTask({ jobId, bundleFilename, bundleGetUrl, outputP
 		`Render Pine PR reel job \`${jobId}\` (${renderSpec.slug}, ${renderSpec.engine}, ${renderSpec.samples} samples, ${renderSpec.percent}%, ${renderSpec.expectedRenderedFrames} frames @ ${renderSpec.outputFps} fps).`,
 		"",
 		"Follow these steps inside your workspace using a deterministic job folder `jobs/" + jobId + "` so retries resume from existing frames:",
-		"1. Keep temp/cache inside workspace: `export TMPDIR=\"$PWD/jobs/" + jobId + "/tmp\" BLENDER_USER_CACHE=\"$PWD/jobs/" + jobId + "/blender-cache\"` and `mkdir -p \"$TMPDIR\" \"$BLENDER_USER_CACHE\"`.",
+		'1. Set PATH and workspace temp/cache: `export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH" TMPDIR="$PWD/jobs/' +
+			jobId +
+			'/tmp" BLENDER_USER_CACHE="$PWD/jobs/' +
+			jobId +
+			'/blender-cache"` and `mkdir -p "$TMPDIR" "$BLENDER_USER_CACHE"`.',
 		`2. If \`jobs/${jobId}/render-spec.json\` does not exist yet, download and extract the bundle:`,
 		"   ```sh",
 		`   cd "jobs/${jobId}"`,
@@ -355,9 +359,9 @@ export function buildDelegateTask({ jobId, bundleFilename, bundleGetUrl, outputP
 		`   ${assembleArgs}`,
 		"   shasum -a 256 output.mp4",
 		"   ```",
-		"5. Upload `output.mp4` via presigned PUT (no extra auth headers):",
+		"5. Upload `output.mp4` via presigned PUT (IPv4, no extra auth headers):",
 		"   ```sh",
-		`   curl -4 -fsSL -X PUT -T "jobs/${jobId}/output.mp4" "${outputPutUrl}"`,
+		`   curl -4 -fsSL -H "Expect:" -X PUT -T "jobs/${jobId}/output.mp4" "${outputPutUrl}"`,
 		"   ```",
 		"6. Clean up `jobs/" + jobId + "` after upload succeeds, and reply with ONLY a JSON object:",
 		'   `{"ok":true,"jobId":"' + jobId + '","sha256":"<hex>","bytes":<int>,"frames":' + renderSpec.expectedRenderedFrames + ',"renderSec":<int>}`',
@@ -691,13 +695,33 @@ async function runCli() {
 	const bundleKey = `${jobPrefix}${packed.bundleFilename}`;
 	const outputKey = `${jobPrefix}output.mp4`;
 
-	await uploadFileToR2({
-		filePath: packed.bundlePath,
-		key: bundleKey,
-		accountId,
-		bucket,
-		cacheControl: "no-store",
-	});
+	// Prefer IPv4 `curl -4` against a presigned PUT URL for staging bundles up to 4.5 GiB:
+	// avoids slow IPv6 paths and wrangler's 290 MiB / 300 s single-request caps.
+	const CURL_PUT_MAX_BYTES = 4.5 * 1024 * 1024 * 1024;
+	if (packed.bytes <= CURL_PUT_MAX_BYTES) {
+		const bundlePut = presignS3Url({
+			method: "PUT",
+			key: bundleKey,
+			accountId,
+			bucket,
+			expiresSec: Math.max(1800, expiresSec),
+			accessKeyId: creds.accessKeyId,
+			secretAccessKey: creds.secretAccessKey,
+		});
+		execFileSync("curl", ["-4", "-fsSL", "-H", "Expect:", "-X", "PUT", "-T", packed.bundlePath, bundlePut.url], {
+			stdio: ["ignore", "pipe", "pipe"],
+			timeout: 1_800_000,
+		});
+	} else {
+		await uploadFileToR2({
+			filePath: packed.bundlePath,
+			key: bundleKey,
+			accountId,
+			bucket,
+			cacheControl: "no-store",
+			forceS3: true,
+		});
+	}
 
 	const bundleGet = presignS3Url({
 		method: "GET",

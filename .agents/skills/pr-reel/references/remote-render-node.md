@@ -21,48 +21,45 @@ Install the render toolchain on the Mac Studio / render node:
 
 1. **Blender 5.2+** with Metal GPU + OIDN enabled (Blender Preferences -> System -> Cycles Render Devices -> Metal -> enable Apple GPU).
 2. **`ffmpeg` / `ffprobe`** (`brew install ffmpeg`) and **`curl`**.
-3. **Node.js 22+** and the pinned **`device-reel`** skill (`~/.agents/skills/device-reel` + `~/.local/bin/reel-render-shot`, `~/.local/bin/reel-assemble`):
+3. **Node.js 22+** and the pinned **`device-reel`** skill (`~/.agents/skills/device-reel`), linked on `PATH` (`/opt/homebrew/bin`, with `~/.local/bin` fallback):
 
 ```sh
-npx --yes skills install abernier/dotagents --skill device-reel -a universal -g
-mkdir -p ~/.local/bin
-ln -sf ~/.agents/skills/device-reel/bin/reel-render-shot ~/.local/bin/reel-render-shot
-ln -sf ~/.agents/skills/device-reel/bin/reel-assemble ~/.local/bin/reel-assemble
+npx --yes skills install abernier/dotagents --skill device-reel -a universal -g -y --bypass-audit
+ln -sf ~/.agents/skills/device-reel/bin/reel-render-shot /opt/homebrew/bin/reel-render-shot
+ln -sf ~/.agents/skills/device-reel/bin/reel-assemble /opt/homebrew/bin/reel-assemble
 ```
+
+*(Using `-y --bypass-audit` avoids `skills.sh`'s interactive Snyk prompt; symlinking into `/opt/homebrew/bin` ensures both login and non-login/sandboxed shells resolve `reel-render-shot` and `reel-assemble` via `PATH`.)*
 
 Verify the node in one command:
 
 ```sh
 /Applications/Blender.app/Contents/MacOS/Blender --version && \
   ffmpeg -version | head -n 1 && \
-  ~/.local/bin/reel-render-shot --help | head -n 1 && \
-  ~/.local/bin/reel-assemble --help | head -n 1
+  reel-render-shot --help | head -n 1 && \
+  reel-assemble --help | head -n 1
 ```
 
 ### Dedicated `reel-render` Agent
 
-Create a dedicated `reel-render` agent on the render node whose `AGENTS.md` scopes it strictly to rendering staged bundles under `jobs/<jobId>/` inside its workspace.
+Create a dedicated `reel-render` agent on the render node whose `AGENTS.md` scopes it strictly to rendering staged bundles under `jobs/<jobId>/` inside its workspace, with:
 
-Choose the pairing trust mode on the render node:
+- `globalMcp: false` (no external MCP servers)
+- `delegates: []` (cannot call other agents on the Studio)
+- `bashTimeoutSec: 7200` and `taskTimeoutSec: 7200` (default `900 s` is too tight for 720-frame Cycles)
+- **Zero credentials** in its workspace or `.env`
 
-- **Option A — Sandboxed (`--trust untrusted`, default for third-party / shared Studios):**
-  Incoming delegations run in `~u` sandbox (`safe`). In `reel-render`'s `agent.json`, configure:
-  - `untrusted.tools`: include `"bash"`, `"read"`, `"write"`, `"ls"` (default `untrusted.tools` omits `bash`).
-  - `sandbox.network`: `true` (required for `curl` against presigned R2 URLs).
-  - `bashTimeoutSec`: `7200` (`background: true` is refused on untrusted runs per Rule 12, and the default `900 s` is too tight for 720-frame Cycles).
-  - Keep `TMPDIR` and `BLENDER_USER_CACHE` inside `jobs/<jobId>/` so macOS `sandbox-exec` does not block Blender shader/cache writes (verify Metal GPU OIDN works under `sandbox-exec` on your first smoke test).
-- **Option B — Owner-controlled Studio (`--trust owner`):**
-  If the render node belongs to the same owner, pairing with `--trust owner` runs `reel-render` unsandboxed in `auto` mode with full Metal GPU/cache access and still requires **zero** external secrets on the node.
+### Pairing Trust Mode (macOS Metal GPU Requirement)
 
-Generate a single-use pairing invite on the render node:
+> **Why `--trust owner` is required on macOS for Blender Metal GPU:** Under `--trust untrusted`, Pine runs incoming peer tasks inside macOS `sandbox-exec`, which blocks `com.apple.CoreServices.coreservicesd`, `com.apple.lsd.mapdb`, `com.apple.PowerManagement.control`, and `com.apple.DiskArbitration.diskarbitrationd`. Headless Blender 5.2+/5.3 crashes with `SIGABRT` at GHOST/Cocoa Metal GPU initialization inside that sandbox.
+
+Pair with `--trust owner` while keeping blast radius minimal via strict peer + agent scoping (`--agents reel-render --auto --rate 0 --no-files` — only the zero-secret `reel-render` agent is exposed; all other agents on the Studio stay `forbidden`):
 
 ```sh
-# Sandboxed render node (Option A):
-pine peer invite mbp2 --trust untrusted --agents reel-render --auto --rate 0
-
-# Owner-controlled Studio (Option B):
-pine peer invite mbp2 --trust owner --agents reel-render --auto --rate 0
+pine peer invite mbp2 --trust owner --agents reel-render --auto --rate 0 --no-files
 ```
+
+*(CPU-only Linux render nodes can still use `--trust untrusted` with `untrusted.tools: ["bash", "read", "write", "ls"]`, `sandbox.network: true`, and `sandbox.read` covering `~/.agents/skills/device-reel`.)*
 
 ---
 
@@ -76,15 +73,13 @@ pine peer invite mbp2 --trust owner --agents reel-render --auto --rate 0
 
    > **Asymmetric trust note:** `--trust` on `pine peer join` controls how *this* machine classifies replies from `paul-studio` (and any reverse calls; `--agents ""` exposes zero local agents back to the render node). Setting `--trust untrusted` on the orchestrator marks `pine-social` turns as tainted upon return and classifies `delegate` as `send`.
 
-2. Grant `pine-social` (and any other orchestrator agent) permission to delegate to the remote render agent in its `agent.json`:
+2. Grant `pine-social` (and any other orchestrator agent) permission to delegate to the remote render agent:
 
-   ```json
-   {
-     "delegates": ["*", "reel-render@paul-studio"]
-   }
+   ```sh
+   pine agent update pine-social --delegates "*,reel-render@paul-studio"
    ```
 
-   (`"*"` stays strictly local for non-`main` agents.)
+   (`"*"` stays strictly local for non-`main` agents. On Pine `<= v0.99.1`, `pine agent update --delegates` rejected `<agent>@<peer>` until fixed in `src/admin.ts`; add `"reel-render@paul-studio"` directly in `~/.pine/agents/pine-social/agent.json` under `"delegates"` and restart Pine if running `v0.99.1`.)
 
 3. Ensure the `pine-reels` R2 bucket has the 24-hour auto-expiration lifecycle rule on `jobs/` (already configured on `pine-reels` as `expire-render-jobs`):
 
@@ -118,7 +113,7 @@ node .agents/skills/pr-reel/scripts/pack-render-bundle.mjs \
 This command:
 1. Audits `shots/<name>/shot.blend` in headless Blender 5.2, copying any external assets (wallpapers, textures, fonts, `IMAGE_SEQUENCE` frames) into the bundle and rewriting all datablock paths to `//`-relative paths with `relative_remap=False`.
 2. Packs an uncompressed `.tar` (avoids burning CPU re-compressing PNGs) alongside `brief.json`, `cuts.json`, optional `audio.*`, and `render-spec.json`.
-3. Uploads the archive to `jobs/<jobId>/<bundle>.tar` on R2 (`cache-control: no-store`) and mints short-lived AWS SigV4 presigned URLs (`bundleGetUrl`, `outputPutUrl`, `outputGetUrl`) plus a ready-to-send `delegateTask`.
+3. Uploads the archive to `jobs/<jobId>/<bundle>.tar` on R2 via IPv4 `curl -4 -H "Expect:" -X PUT -T` against a presigned PUT URL (avoids slow IPv6 paths and wrangler's 290 MiB / 300 s single-request caps; switches to S3 multipart above 4.5 GiB) and mints short-lived AWS SigV4 presigned URLs (`bundleGetUrl`, `outputPutUrl`, `outputGetUrl`) plus a ready-to-send `delegateTask`.
 
 Record `remote-render.lock` (`{ jobId, peer, pr, slug, startedAt, expiresAt, outputGetUrl, jobPrefix }`).
 
