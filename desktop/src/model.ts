@@ -8171,7 +8171,7 @@ export class Store extends Model {
 			return;
 		}
 		if (t.kind === "event") {
-			tab.add({ t: "event", label: eventLabel(t.meta?.label, t.prompt), body: eventBody(t.prompt), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
+			tab.add({ t: "event", task: t.id, label: eventLabel(t.meta?.label, t.prompt), body: eventBody(t.prompt), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
 		} else if (isGoalRound(t.kind, t.meta?.label)) {
 			tab.note(`↻ ${t.meta.label}`, "muted", waits);
@@ -13415,7 +13415,7 @@ export class Store extends Model {
 				} else if (p.kind === "event") {
 					this.endWork(tab);
 					const rawPrompt = String(p.prompt ?? "");
-					tab.add({ t: "event", label: eventLabel(p.label, rawPrompt), body: eventBody(rawPrompt), steered: true, at });
+					tab.add({ t: "event", task: Number(p.by) || undefined, label: eventLabel(p.label, rawPrompt), body: eventBody(rawPrompt), steered: true, at });
 					for (const img of images) tab.add({ t: "media", kind: "image", ...img });
 				} else if (p.kind === "notify") {
 					this.endWork(tab);
@@ -13482,7 +13482,7 @@ export class Store extends Model {
 					const images = Array.from({ length: Number(p.images ?? 0) }, (_, n) => ({ name: `picture ${n + 1}`, url: media.task(p.task, n) }));
 					if (p.kind === "event") {
 						const rawPrompt = String(p.prompt ?? "");
-						own.add({ t: "event", label: eventLabel(p.label, rawPrompt), body: eventBody(rawPrompt), at: Number(e.ts) || Date.now() });
+						own.add({ t: "event", task: Number(p.task) || undefined, label: eventLabel(p.label, rawPrompt), body: eventBody(rawPrompt), at: Number(e.ts) || Date.now() });
 						for (const img of images) own.add({ t: "media", kind: "image", ...img });
 					} else if (p.kind === "notify") {
 						// A round of a goal was announced by the goal's own line; its text is the same every round.

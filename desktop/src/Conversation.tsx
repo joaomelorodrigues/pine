@@ -3,14 +3,14 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon } from "lucide-react";
-import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
+import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ReadAloudInlineBars } from "@/components/read-aloud-control";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
 import { EventRow } from "@/components/event-row";
-import { formatJoinNotice } from "./event-format.ts";
+import { formatEvent, formatJoinNotice } from "./event-format.ts";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
@@ -65,6 +65,7 @@ import { fileIconOf } from "@/components/file-icon";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
 import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, SharedMedia, Video, type Where } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
+import { resolveSilentEventGroups, type SilentEventGroup, silentGroupTimeSpan, silentGroupToolSummary } from "./silent-event-groups.ts";
 import { runs, workShown } from "./work-runs.ts";
 import { type Bookmark, type DesignTouch, isPick, type Item, mediaKind, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
@@ -314,6 +315,104 @@ function Work({ item, tab }: { item: Extract<Item, { t: "work" }>; tab: Tab }) {
 				)}
 			</TraceCollapsibleContent>
 		</TraceCollapsible>
+	);
+}
+
+const tickClock = (ms: number | undefined): string => {
+	if (!ms) return "";
+	const d = new Date(ms);
+	return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("sv-SE");
+};
+
+/** Consecutive identical silent (NO_REPLY) event runs folded into one collapsible Trace line. */
+function SilentEventGroupRow({ group, tab }: { group: SilentEventGroup; tab: Tab }) {
+	const [open, setOpen] = useState(false);
+	const formatted = useMemo(() => formatEvent(group.label, group.body), [group.label, group.body]);
+	const toolSummary = silentGroupToolSummary(group.runs);
+	const span = group.running ? "" : silentGroupTimeSpan(group.runs);
+	const detail = toolSummary || formatted.summary;
+	const countText = `${plural(group.runs.length, "run")}${group.running ? " so far" : ""}`;
+	const headline = [countText, formatted.title, detail].filter(Boolean).join(" · ");
+	const where: Where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined };
+
+	const activeRun = group.running ? group.runs.at(-1) : undefined;
+	const activeParts = activeRun?.work?.parts ?? [];
+	const showLivePreview = !open && group.running && activeParts.length > 0;
+	const expanded = open || showLivePreview;
+
+	return (
+		<Trace data-item="event-group" data-count={group.runs.length} className="select-text">
+			<TraceCollapsible open={expanded} onOpenChange={() => setOpen((was) => !was)}>
+				<TraceCollapsibleTrigger>
+					<TraceLine status={group.running ? "running" : undefined}>
+						<TraceIcon>{group.running ? <Pulse /> : <ZapIcon />}</TraceIcon>
+						<TraceTitle className={STEPPED} title={headline}>
+							{countText}
+							{" · "}
+							<span className="font-medium text-foreground">{formatted.title}</span>
+							{detail ? <> · {detail}</> : null}
+						</TraceTitle>
+						{showLivePreview ? (
+							<TraceDescription className="hidden whitespace-nowrap sm:inline">show all</TraceDescription>
+						) : span ? (
+							<TraceDescription className="hidden whitespace-nowrap sm:inline">{span}</TraceDescription>
+						) : null}
+					</TraceLine>
+				</TraceCollapsibleTrigger>
+				<TraceCollapsibleContent className="flex flex-col gap-2">
+					{open ? (
+						<>
+							{formatted.raw ? (
+								<div className="rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5 text-xs leading-relaxed wrap-anywhere whitespace-pre-wrap text-muted-foreground">
+									{short(formatted.raw, 400)}
+								</div>
+							) : null}
+							<Trace className="gap-1.5">
+								{group.runs.map((run) => {
+									const time = tickClock(run.event.at);
+									const parts = run.work?.parts ?? [];
+									if (parts.length === 0) {
+										return (
+											<TraceLine key={run.event.id} status={run.running ? "running" : undefined}>
+												<TraceIcon>{run.running ? <Pulse /> : <CheckIcon />}</TraceIcon>
+												{time ? <TraceDescription className="text-xs">{time}</TraceDescription> : null}
+												<TraceTitle>{run.running ? "checking…" : "no reply"}</TraceTitle>
+											</TraceLine>
+										);
+									}
+									if (parts.length === 1 && parts[0].p === "tool") {
+										const part = parts[0];
+										return (
+											<TraceLine key={run.event.id} status={traceStatus(part.status)}>
+												<TraceIcon><StatusIcon status={part.status} /></TraceIcon>
+												{time ? <TraceDescription className="text-xs">{time}</TraceDescription> : null}
+												<TraceTitle className={cn("font-mono", STEPPED)} title={part.subject ? `${part.tool} ${part.subject}` : part.tool}>
+													<span data-tool>{part.tool}</span>
+													{part.subject ? ` ${part.subject}` : null}
+												</TraceTitle>
+												{part.ms !== undefined ? <TraceDescription className="whitespace-nowrap text-muted-foreground">{took(part.ms)}</TraceDescription> : null}
+											</TraceLine>
+										);
+									}
+									return (
+										<div key={run.event.id} className="flex min-w-0 flex-col gap-1">
+											{time ? <span className="font-mono text-xs text-muted-foreground/70 tabular-nums">{time}</span> : null}
+											{run.work ? <Work item={run.work} tab={tab} /> : null}
+										</div>
+									);
+								})}
+							</Trace>
+						</>
+					) : (
+						<Trace>
+							{activeParts.slice(-6).map((part, idx) => (
+								<PartLine key={idx} part={part} live where={where} />
+							))}
+						</Trace>
+					)}
+				</TraceCollapsibleContent>
+			</TraceCollapsible>
+		</Trace>
 	);
 }
 
@@ -1178,12 +1277,12 @@ function RoomHumanAvatar({ name }: { name: string }) {
 }
 
 /** One item of a conversation, drawn as what it is. */
-export const Row = memo(function Row({ item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] } }) {
-	const body = rowContent(item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt);
+export const Row = memo(function Row({ item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string }) {
+	const body = rowContent(item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt, silentGroup);
 	return body ? <LightboxGroupProvider groupId={String(item.id)}>{body}</LightboxGroupProvider> : null;
 });
 
-function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean, isRoom?: boolean, seenReceipt?: { seenBy: string[] }): ReactNode {
+function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean, isRoom?: boolean, seenReceipt?: { seenBy: string[] }, silentGroup?: SilentEventGroup): ReactNode {
 	switch (item.t) {
 		case "user": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
@@ -1441,7 +1540,11 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			) : null;
 		}
 		case "event":
-			return <EventRow label={item.label} body={item.body} meta={item.meta} pine={item.pine} steered={item.steered} at={item.at} />;
+			return silentGroup ? (
+				<SilentEventGroupRow group={silentGroup} tab={tab} />
+			) : (
+				<EventRow label={item.label} body={item.body} meta={item.meta} pine={item.pine} steered={item.steered} at={item.at} />
+			);
 		case "approval":
 			return <ApprovalCard item={item} />;
 		case "questions":
@@ -1505,12 +1608,12 @@ const ZERO_VERSION = () => 0;
  * updates in place instead of unmounting and remounting the DOM (preserving selection, `<details>`,
  * Mermaid diagrams, and scroll layout with zero flash).
  */
-const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] } }) {
-	useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
+const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt, silentGroup, silentGroupSig }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] }; silentGroup?: SilentEventGroup; silentGroupSig?: string }) {
+	const streamV = useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
 	if (item.t === "approval" && item.state === "open" && isPick(item.req)) return null;
 	return (
 		<ChatScrollItem messageId={String(item.id)} data-last-user-anchor={stickyAnchor ? "" : undefined}>
-			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} />
+			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} silentGroup={silentGroup} silentGroupSig={silentGroup ? `${silentGroupSig ?? silentGroup.sig}:${live ? streamV : 0}` : undefined} />
 		</ChatScrollItem>
 	);
 });
@@ -2698,6 +2801,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 	scrolled.current = scroll;
 	const openQTask = tab.kind === "chat" ? store.openQuestions(tab)?.task : undefined;
 	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
+	const silentEvents = resolveSilentEventGroups(tab.items, tab.running);
 	const owner = lastOwnerMessage(tab.items);
 	const ownerAnchor = owner >= 0 ? (absorbedInto.get(owner) ?? owner) : -1;
 	// The owner's last message that can be taken back: the one ⇧⌘Z takes back, whose tooltip says so.
@@ -2729,11 +2833,14 @@ export function Conversation({ tab }: { tab: Tab }) {
 		return () => window.cancelAnimationFrame(id);
 	}, [loaded, shownCount, tab.items.length]);
 	const rawStart = shownCount >= tab.items.length ? 0 : Math.max(0, tab.items.length - shownCount);
-	// Never split an absorbed user reply from the questions card it fused into.
+	// Never split an absorbed user reply from the questions card it fused into, or a folded silent event group.
 	let visibleStart = rawStart;
 	if (visibleStart > 0) {
 		for (const [ansIdx, qIdx] of absorbedInto) {
 			if (ansIdx >= visibleStart && qIdx < visibleStart) visibleStart = qIdx;
+		}
+		for (const [idx, anchor] of silentEvents.absorbedInto) {
+			if (idx >= visibleStart && anchor < visibleStart) visibleStart = anchor;
 		}
 	}
 	const visibleItems = visibleStart === 0 ? tab.items : tab.items.slice(visibleStart);
@@ -2906,6 +3013,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 								) : (
 									visibleItems.map((item, idx) => {
 										const i = visibleStart + idx;
+										if (silentEvents.absorbedInto.has(i)) return null;
 										if (absorbedInto.has(i)) {
 											return i === checkpoint ? (
 												<ChatScrollItem key={item.id}>
@@ -2913,7 +3021,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 												</ChatScrollItem>
 											) : null;
 										}
-										const isLive = (item.t === "answer" && item.live) || (item.t === "work" && !item.done) || (item.t === "btw" && item.live);
+										const silentGroup = item.t === "event" ? silentEvents.groups.get(item.id) : undefined;
+										const isLive = (item.t === "answer" && item.live) || (item.t === "work" && !item.done) || (item.t === "btw" && item.live) || Boolean(silentGroup?.running);
 										const openQ = item.t === "questions" && item.task === openQTask;
 										const match = item.t === "questions" ? qAnswers.get(item.id) : undefined;
 										const isLast = (match?.absorbed ? match.answer.id : item.id) === lastOwner;
@@ -2937,6 +3046,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 													absorbed={match?.absorbed}
 													isRoom={isRoom}
 													seenReceipt={isLast && item.t === "user" ? lastOwnerSeenReceipt : undefined}
+													silentGroup={silentGroup}
+													silentGroupSig={silentGroup?.sig}
 												/>
 											</Fragment>
 										);

@@ -7,6 +7,7 @@ import type { Approval } from "./api.ts";
 import { Composer } from "./Composer.tsx";
 import { ConversationSkeleton as ConversationSkeletonView, OwnerActions, OwnerTurn, resolveQuestionAnswers, Row, StatusLine, TaskFooter, Welcome } from "./Conversation.tsx";
 import { type Item, store, Tab } from "./model.ts";
+import { resolveSilentEventGroups } from "./silent-event-groups.ts";
 
 // A conversation as the app draws it: each item is a Row, the way the transcript lists them.
 // The items are made by hand, as the model would make them from what the daemon says.
@@ -20,6 +21,7 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 	for (const item of items) tab.add(item as never);
 	const openQTask = store.openQuestions(tab)?.task;
 	const { answers: qAnswers, absorbedInto } = resolveQuestionAnswers(tab.items, tab, openQTask);
+	const silentEvents = resolveSilentEventGroups(tab.items, tab.running);
 	return (
 		<div className="flex h-160 w-full max-w-160 flex-col">
 			<MessageScrollerProvider defaultScrollPosition="start">
@@ -28,11 +30,12 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 					<MessageScrollViewport>
 						<MessageScrollContent className="gap-3.5">
 							{tab.items.map((item, i) => {
-								if (absorbedInto.has(i)) return null;
+								if (absorbedInto.has(i) || silentEvents.absorbedInto.has(i)) return null;
 								const match = item.t === "questions" ? qAnswers.get(item.id) : undefined;
+								const silentGroup = item.t === "event" ? silentEvents.groups.get(item.id) : undefined;
 								return (
 									<MessageScrollerItem key={item.id} messageId={String(item.id)}>
-										<Row item={item} v={item.v} tab={tab} openQuestions={item.t === "questions" && item.task === openQTask} answer={match?.answer} answerV={match?.answer.v} absorbed={match?.absorbed} />
+										<Row item={item} v={item.v} tab={tab} openQuestions={item.t === "questions" && item.task === openQTask} answer={match?.answer} answerV={match?.answer.v} absorbed={match?.absorbed} silentGroup={silentGroup} silentGroupSig={silentGroup?.sig} />
 									</MessageScrollerItem>
 								);
 							})}
@@ -536,5 +539,61 @@ export const TaskFooterResponsive: Story = {
 				await expect(fact.textContent).toContain(fact.dataset.reasoning!);
 			}
 		}
+	},
+};
+
+const watchBase = Date.parse("2026-12-21T15:45:02+01:00");
+const watchPrompt = 'Check if pine-social conversation "smxxdpb8m" has finished its mm-render and report the final MP4.';
+const ciPrompt = "Check GitHub CI status on PR #653 and report if green or failed.";
+
+/**
+ * Consecutive identical silent (`NO_REPLY`) event runs fold into one Trace row (`6 runs · schedule: ...`),
+ * break out naturally when a later tick produces an answer, and keep a trailing running tick attached live.
+ */
+export const SilentEventRuns: Story = {
+	args: {
+		running: [204],
+		items: [
+			{ t: "user", text: "Keep watching smxxdpb8m and tell me when the render is ready.", task: 100, at: watchBase - 60_000 },
+			...[0, 1, 2, 3, 4, 5].flatMap<Made>((n) => [
+				{ t: "event", task: 101 + n, label: "schedule: watch-smxxdpb8m", body: watchPrompt, at: watchBase + n * 5 * 60_000 },
+				{
+					t: "work",
+					done: true,
+					startedAt: watchBase + n * 5 * 60_000,
+					ms: 9 + n,
+					parts: [{ p: "tool", key: `w${n}`, tool: "read_conversation", subject: "pine-social", status: "ok", ms: 8 + (n % 4), depth: 0 }],
+				},
+			]),
+			{ t: "event", task: 107, label: "schedule: watch-smxxdpb8m", body: watchPrompt, at: watchBase + 30 * 60_000 },
+			{
+				t: "work",
+				done: true,
+				startedAt: watchBase + 30 * 60_000,
+				ms: 19,
+				parts: [
+					{ p: "tool", key: "w6", tool: "read_conversation", subject: "pine-social", status: "ok", ms: 11, depth: 0 },
+					{ p: "tool", key: "w7", tool: "remove_schedule", subject: "watch-smxxdpb8m", status: "ok", ms: 6, depth: 0 },
+				],
+			},
+			{ t: "answer", task: 107, agent: "pine-social", live: false, at: watchBase + 30 * 60_000 + 1200, text: "Render finished (`reel-pr-652.mp4`, 14 s). Removed `watch-smxxdpb8m`." },
+			...[0, 1, 2].flatMap<Made>((n) => [
+				{ t: "event", task: 201 + n, label: "schedule: watch-ci-pr-653", body: ciPrompt, at: watchBase + (33 + n * 5) * 60_000 },
+				{
+					t: "work",
+					done: true,
+					startedAt: watchBase + (33 + n * 5) * 60_000,
+					ms: 390,
+					parts: [{ p: "tool", key: `c${n}`, tool: "bash", subject: "gh pr checks 653 --json name,state", status: "ok", ms: 380 + n * 10, depth: 0 }],
+				},
+			]),
+			{ t: "event", task: 204, label: "schedule: watch-ci-pr-653", body: ciPrompt, at: watchBase + 48 * 60_000 },
+			{
+				t: "work",
+				done: false,
+				startedAt: watchBase + 48 * 60_000,
+				parts: [{ p: "tool", key: "c3", tool: "bash", subject: "gh pr checks 653 --json name,state", status: "run", depth: 0 }],
+			},
+		],
 	},
 };
