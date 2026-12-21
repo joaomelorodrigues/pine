@@ -336,6 +336,7 @@ export async function uploadFileToR2({
 			creds,
 		});
 		return {
+			file: path.basename(resolved),
 			key: cleanKey,
 			url: buildPublicUrl(cleanKey, publicUrl),
 			bytes: stat.size,
@@ -362,11 +363,33 @@ export async function uploadFileToR2({
 		timeout: 300_000,
 	});
 	return {
+		file: path.basename(resolved),
 		key: cleanKey,
 		url: buildPublicUrl(cleanKey, publicUrl),
 		bytes: stat.size,
 		contentType: ct,
 		method: "wrangler",
+	};
+}
+
+/**
+ * Builds the JSON manifest printed by `upload-r2.mjs`, including a direct
+ * `urls` map keyed by filename (`manifest.urls["preview.gif"]`) so callers
+ * never interpolate `undefined` when reading back uploaded URLs.
+ */
+export function buildUploadManifest({ bucket, publicUrl, prefix = undefined, rev = undefined, uploaded }) {
+	const urls = {};
+	for (const item of uploaded) {
+		const name = item.file || path.basename(String(item.key || ""));
+		if (name && item.url) urls[name] = item.url;
+	}
+	return {
+		bucket,
+		publicUrl,
+		...(prefix !== undefined ? { prefix } : {}),
+		...(rev !== undefined ? { rev } : {}),
+		urls,
+		uploaded,
 	};
 }
 
@@ -403,7 +426,7 @@ async function runCli() {
 			cacheControl,
 			forceS3,
 		});
-		console.log(JSON.stringify({ bucket, publicUrl, uploaded: [res] }, null, 2));
+		console.log(JSON.stringify(buildUploadManifest({ bucket, publicUrl, uploaded: [res] }), null, 2));
 		return;
 	}
 
@@ -439,7 +462,9 @@ async function runCli() {
 		});
 		uploaded.push(res);
 	}
-	console.log(JSON.stringify({ bucket, publicUrl, prefix: basePrefix, rev: rev || null, uploaded }, null, 2));
+	console.log(
+		JSON.stringify(buildUploadManifest({ bucket, publicUrl, prefix: basePrefix, rev: rev || null, uploaded }), null, 2),
+	);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

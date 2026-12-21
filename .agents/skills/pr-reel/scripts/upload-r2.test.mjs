@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
 	buildPublicUrl,
+	buildUploadManifest,
 	computeRevisionHash,
 	inferContentType,
 	loadR2S3Credentials,
@@ -76,4 +77,36 @@ test("signS3Request produces valid AWS4-HMAC-SHA256 authorization header for R2"
 		headers.Authorization,
 		/^AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE\/20261221\/auto\/s3\/aws4_request, SignedHeaders=content-length;host;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$/,
 	);
+});
+
+test("buildUploadManifest exposes urls keyed by filename alongside uploaded entries", () => {
+	const manifest = buildUploadManifest({
+		bucket: "pine-reels",
+		publicUrl: "https://pub-demo.r2.dev",
+		prefix: "reels/pr-654/cd7ed6d2",
+		rev: "cd7ed6d2",
+		uploaded: [
+			{
+				file: "preview.gif",
+				key: "reels/pr-654/cd7ed6d2/preview.gif",
+				url: "https://pub-demo.r2.dev/reels/pr-654/cd7ed6d2/preview.gif",
+				bytes: 1234,
+				contentType: "image/gif",
+				method: "wrangler",
+			},
+			{
+				key: "reels/pr-654/cd7ed6d2/pr-654.mp4",
+				url: "https://pub-demo.r2.dev/reels/pr-654/cd7ed6d2/pr-654.mp4",
+				bytes: 5678,
+				contentType: "video/mp4",
+				method: "wrangler",
+			},
+		],
+	});
+	assert.deepEqual(manifest.urls, {
+		"preview.gif": "https://pub-demo.r2.dev/reels/pr-654/cd7ed6d2/preview.gif",
+		"pr-654.mp4": "https://pub-demo.r2.dev/reels/pr-654/cd7ed6d2/pr-654.mp4",
+	});
+	assert.equal(manifest.prefix, "reels/pr-654/cd7ed6d2");
+	assert.equal(manifest.rev, "cd7ed6d2");
 });

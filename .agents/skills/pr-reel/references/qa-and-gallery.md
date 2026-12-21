@@ -44,13 +44,13 @@ If any check fails, fix orientation, UVs, framing, or capture and re-render befo
    - Or a single crisp hero frame (`poster.png` / `.jpg`) when one frame reads more clearly.
    - Reserve `sheet.jpg` for internal cut review unless asked (its tiles shrink to ~70px in release notes).
 
-2. **Host media:** Upload `<slug>.mp4`, `preview.gif`, `poster.png`, and `sheet.jpg` to Cloudflare R2 (`node .agents/skills/pr-reel/scripts/upload-r2.mjs --dir reel/<slug> --prefix reels/pr-<N> --rev auto --files <slug>.mp4,preview.gif,poster.png,sheet.jpg`) for immutable, cache-busted HTTPS URLs with no 100 MB GitHub file cap and native HTTP Range streaming.
+2. **Host media:** Upload `<slug>.mp4`, `preview.gif`, `poster.png`, and `sheet.jpg` to Cloudflare R2 (`node .agents/skills/pr-reel/scripts/upload-r2.mjs --dir reel/<slug> --prefix reels/pr-<N> --rev auto --files <slug>.mp4,preview.gif,poster.png,sheet.jpg`) for immutable, cache-busted HTTPS URLs with no 100 MB GitHub file cap and native HTTP Range streaming. Read URLs from `manifest.urls["preview.gif"]` / `manifest.urls["<slug>.mp4"]` / `manifest.urls["sheet.jpg"]` (or `uploaded[].file`) and assert every URL starts with `https://` before writing markdown.
 
-3. **Update the PR body** under `## Screenshots` (or `## Evidence`) via `gh pr edit`, wrapped in `<!-- pr-reel --> ... <!-- /pr-reel -->`. Verify both URLs start with `https://` (never `undefined` or empty) right after editing:
+3. **Update the PR body** under `## Screenshots` (or `## Evidence`) via `gh pr edit`, wrapped in `<!-- pr-reel --> ... <!-- /pr-reel -->`. After updating the PR body and `01-next.md`, verify zero `undefined` URLs appear in either document AND verify the rendered `camo.githubusercontent.com` preview image on the Gist returns `HTTP 200` (`content-type: image/gif`):
 
 ```markdown
 <!-- pr-reel -->
-[![<short description> — click to watch HD MP4](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<thumbnail>)](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<slug>.mp4)
+[![<short description> — click to watch HD MP4](https://pub-d782ee841ac9486b80ecdb057ab918db.r2.dev/reels/pr-<N>/<rev>/preview.gif)](https://pub-d782ee841ac9486b80ecdb057ab918db.r2.dev/reels/pr-<N>/<rev>/<slug>.mp4)
 <!-- /pr-reel -->
 ```
 
