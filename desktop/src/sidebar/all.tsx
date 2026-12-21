@@ -64,7 +64,6 @@ export function AllBody() {
 	const scoped = s.scope.length > 0;
 	const openable = sole ?? s.agents.find((a) => a.main) ?? s.agents[0];
 	const { empty } = s.lensEmpty();
-	const hiddenPinned = !s.showPinned && s.pinnedEntries().length > 0;
 	const hiddenArchive = !s.showArchive && s.archiveEntries().length > 0;
 	const hiddenEphemeral = empty && s.hasHiddenEphemeral();
 	const nodes = empty ? [] : s.conversationTree();
@@ -82,7 +81,6 @@ export function AllBody() {
 								<Button variant="outline" size="sm" data-empty-action="clear-search" onClick={() => s.closeSearch()}>Clear search</Button>
 								{filtered ? <Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => (s.clearLensFilters("all"), s.setFolderFilter(undefined))}>Clear filters</Button> : null}
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
-								{hiddenPinned ? <Button variant="outline" size="sm" data-empty-action="show-pinned" onClick={() => s.setShowPinned(true)}>Show Pinned</Button> : null}
 								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
 								{hiddenEphemeral ? <Button variant="outline" size="sm" data-empty-action="show-ephemeral" onClick={() => s.setShowEphemeral(true)}>Show Ephemeral</Button> : null}
 							</>
@@ -90,7 +88,6 @@ export function AllBody() {
 							<>
 								<Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => (s.clearLensFilters("all"), s.setFolderFilter(undefined))}>Clear filters</Button>
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
-								{hiddenPinned ? <Button variant="outline" size="sm" data-empty-action="show-pinned" onClick={() => s.setShowPinned(true)}>Show Pinned</Button> : null}
 								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
 								{hiddenEphemeral ? <Button variant="outline" size="sm" data-empty-action="show-ephemeral" onClick={() => s.setShowEphemeral(true)}>Show Ephemeral</Button> : null}
 							</>
@@ -99,7 +96,6 @@ export function AllBody() {
 								<Button size="sm" data-empty-action="new-conversation" onClick={() => void s.newConversation(oneAgent(true)?.id)}><MessageSquarePlusIcon data-icon="inline-start" />New conversation</Button>
 								{openable && !s.isPeerTarget(openable.id) ? <Button variant="outline" size="sm" data-empty-action="open-agent" onClick={() => void s.openTab(openable.id, "main")}>Open {openable.id}</Button> : null}
 								{scoped && !sole ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
-								{hiddenPinned ? <Button variant="outline" size="sm" data-empty-action="show-pinned" onClick={() => s.setShowPinned(true)}>Show Pinned</Button> : null}
 								{hiddenArchive ? <Button variant="outline" size="sm" data-empty-action="show-archive" onClick={() => s.setShowArchive(true)}>Show Archive</Button> : null}
 								{hiddenEphemeral ? <Button variant="outline" size="sm" data-empty-action="show-ephemeral" onClick={() => s.setShowEphemeral(true)}>Show Ephemeral</Button> : null}
 							</>
@@ -258,7 +254,7 @@ function ZoneMoreMenu({
 	);
 }
 
-/** Renders a zone's conversations using that zone's own view settings (default flat + flush, or global when Global defaults is on). */
+/** Renders a zone's conversations using global sidebar view settings by default, or that zone's own settings when Global defaults is off. */
 function ZoneBody({
 	zoneId,
 	sectionKey,
@@ -354,7 +350,7 @@ function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder
 	const color = s.sectionColor("pinned");
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [coloring, setColoring] = useState(false);
-	if (!s.showPinned || (!entries.length && !keepEmpty)) {
+	if (!entries.length && !keepEmpty) {
 		if (!pinDrag) return null;
 		return (
 			<EmptyZoneDropWell
@@ -602,7 +598,7 @@ function ZonesStack() {
 	const pinDrag = usePinDragActive();
 	const archiveDrag = useArchiveDragActive();
 	const searching = s.isSearching();
-	const pinnedVisible = s.showPinned && (s.pinnedEntries().length > 0 || (!s.zoneUsesGlobal("pinned") && s.zoneFilters("pinned").length > 0 && !searching && s.zoneRawEntries("pinned").length > 0));
+	const pinnedVisible = s.pinnedEntries().length > 0 || (!s.zoneUsesGlobal("pinned") && s.zoneFilters("pinned").length > 0 && !searching && s.zoneRawEntries("pinned").length > 0);
 	const archiveVisible = s.showArchive && (s.archiveEntries().length > 0 || (!s.zoneUsesGlobal("archive") && s.zoneFilters("archive").length > 0 && !searching && s.zoneRawEntries("archive").length > 0));
 	const visible = s.visibleZones();
 	const byId = new Map(visible.map((z) => [z.id, z]));

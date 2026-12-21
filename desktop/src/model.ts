@@ -974,7 +974,7 @@ export class Store extends Model {
 	private lastReadyLabel?: { host?: string; label?: string };
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", hoverPreviews: false };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", hoverPreviews: true };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -1116,8 +1116,6 @@ export class Store extends Model {
 	pinnedOnlyHere = localStorage.getItem("pine.pinnedOnlyHere") === "true";
 	/** Global default for newly created custom zones' `onlyHere` flag (updated when toggling "Only show in zones"; default true). */
 	onlyShowInZones = localStorage.getItem("pine.onlyShowInZones") !== "false";
-	/** Whether the populated Pinned zone is shown at rest in the sidebar (default true; the drag-reveal drop well stays active when false). */
-	showPinned = localStorage.getItem("pine.showPinned") !== "false";
 	/** Whether the populated Archive zone is shown at rest in the sidebar (default true; the drag-reveal drop well stays active when false). */
 	showArchive = localStorage.getItem("pine.showArchive") !== "false";
 	/** Whether ephemeral `_t...` sessions are shown in the sidebar list (default true). */
@@ -1134,17 +1132,16 @@ export class Store extends Model {
 	wakeWordPrimerDismissed = localStorage.getItem("pine.wakeword.primer.dismissed") === "1";
 	/** Chat tab key where the owner used dictation in this session, making the wake-word primer eligible. */
 	wakeWordPrimerTabKey?: string;
-	/** Per-zone view settings ("pinned", "archive", or custom zone ids); absent defaults to flat (`none`) + `flush` with Global defaults off. */
-	zoneViews = new Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>(
+	/** Per-zone view overrides ("pinned", "archive", or custom zone ids); absent means Global defaults is on. */
+	zoneViews = new Map<string, { group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>(
 		Object.entries(localJson("pine.zoneViews", {} as Record<string, ZoneViewSaved>, (v): v is Record<string, ZoneViewSaved> => Boolean(v && typeof v === "object" && !Array.isArray(v)))).flatMap(([id, raw]) => {
-			if (!raw || typeof raw !== "object") return [];
-			const global = raw.global === true ? true : undefined;
+			if (!raw || typeof raw !== "object" || raw.global === true) return [];
 			const group = parseGroupBy("all", raw.group) ?? (["none"] as GroupBy[]);
 			const sort = parseSort(raw.sort) ?? DEFAULT_SORT;
 			const allowed = FILTERS.all as readonly Filter[];
 			const filters = Array.isArray(raw.filters) ? raw.filters.filter((f): f is Filter => typeof f === "string" && allowed.includes(f as Filter)) : [];
 			const layout: SidebarLayout = raw.layout === "flush" || raw.layout === "tree" || raw.layout === "curved" ? raw.layout : "flush";
-			return [[id, { ...(global ? { global } : {}), group, sort, filters, layout }] as const];
+			return [[id, { group, sort, filters, layout }] as const];
 		}),
 	);
 	/** The names the owner gave folders in the side bar, by folder; a folder without one goes by its own name (`projectName`). */
@@ -1458,7 +1455,7 @@ export class Store extends Model {
 			[...this.zoneViews.entries()].map(([id, v]) => [
 				id,
 				{
-					...(v.global ? { global: true } : {}),
+					global: false,
 					group: formatGroupBy(v.group),
 					sort: formatSort(v.sort),
 					...(v.filters.length ? { filters: [...v.filters] } : {}),
@@ -1468,18 +1465,17 @@ export class Store extends Model {
 		);
 	}
 
-	private loadZoneViews(raw?: Record<string, ZoneViewSaved>): Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }> {
-		const out = new Map<string, { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>();
+	private loadZoneViews(raw?: Record<string, ZoneViewSaved>): Map<string, { group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }> {
+		const out = new Map<string, { group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>();
 		if (!raw) return out;
 		const allowed = FILTERS.all as readonly Filter[];
 		for (const [id, entry] of Object.entries(raw)) {
-			if (!entry || typeof entry !== "object") continue;
-			const global = entry.global === true ? true : undefined;
+			if (!entry || typeof entry !== "object" || entry.global === true) continue;
 			const group = parseGroupBy("all", entry.group) ?? (["none"] as GroupBy[]);
 			const sort = parseSort(entry.sort) ?? DEFAULT_SORT;
 			const filters = Array.isArray(entry.filters) ? entry.filters.filter((f): f is Filter => typeof f === "string" && allowed.includes(f as Filter)) : [];
 			const layout: SidebarLayout = entry.layout === "flush" || entry.layout === "tree" || entry.layout === "curved" ? entry.layout : "flush";
-			out.set(id, { ...(global ? { global } : {}), group, sort, filters, layout });
+			out.set(id, { group, sort, filters, layout });
 		}
 		return out;
 	}
@@ -1494,7 +1490,6 @@ export class Store extends Model {
 			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
-			...(this.showPinned ? {} : { showPinned: false }),
 			...(this.showArchive ? {} : { showArchive: false }),
 			...(this.showEphemeral ? {} : { showEphemeral: false }),
 			...(zoneViews ? { zoneViews } : {}),
@@ -1517,7 +1512,6 @@ export class Store extends Model {
 		);
 		this.pinnedOnlyHere = saved?.pinnedOnlyHere === true;
 		this.onlyShowInZones = saved?.onlyShowInZones !== false;
-		this.showPinned = saved?.showPinned !== false;
 		this.showArchive = saved?.showArchive !== false;
 		this.showEphemeral = saved?.showEphemeral !== false;
 		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
@@ -1535,7 +1529,6 @@ export class Store extends Model {
 			localStorage.setItem("pine.sectionColors", JSON.stringify(Object.fromEntries(this.sectionColors)));
 			localStorage.setItem("pine.pinnedOnlyHere", this.pinnedOnlyHere ? "true" : "false");
 			localStorage.setItem("pine.onlyShowInZones", this.onlyShowInZones ? "true" : "false");
-			localStorage.setItem("pine.showPinned", this.showPinned ? "true" : "false");
 			localStorage.setItem("pine.showArchive", this.showArchive ? "true" : "false");
 			localStorage.setItem("pine.showEphemeral", this.showEphemeral ? "true" : "false");
 			localStorage.setItem("pine.zoneViews", JSON.stringify(this.savedZoneViews() ?? {}));
@@ -1586,7 +1579,6 @@ export class Store extends Model {
 			...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
 			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 			...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
-			...(this.showPinned ? {} : { showPinned: false }),
 			...(this.showArchive ? {} : { showArchive: false }),
 			...(this.showEphemeral ? {} : { showEphemeral: false }),
 			...(zoneViews ? { zoneViews } : {}),
@@ -1608,7 +1600,6 @@ export class Store extends Model {
 		this.lensPins = new Set(remote.pinned ?? []);
 		this.pinnedOnlyHere = remote.pinnedOnlyHere === true;
 		this.onlyShowInZones = remote.onlyShowInZones !== false;
-		this.showPinned = remote.showPinned !== false;
 		this.showArchive = remote.showArchive !== false;
 		this.showEphemeral = remote.showEphemeral !== false;
 		this.zoneViews = this.loadZoneViews(remote.zoneViews);
@@ -4368,14 +4359,6 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Show or hide the populated Pinned zone at rest (the drag-reveal drop target stays active, and pinned conversations remain visible in the main list while hidden). */
-	setShowPinned(show: boolean): void {
-		if (this.showPinned === show) return;
-		this.showPinned = show;
-		this.keepSidebar(true, true);
-		this.touch();
-	}
-
 	/** Show or hide the populated Archive zone at rest (the drag-reveal drop target always stays active). */
 	setShowArchive(show: boolean): void {
 		if (this.showArchive === show) return;
@@ -4392,10 +4375,10 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Aggregate state of "Only show in zone" across populated visible toggleable zones (Pinned + custom zones); `undefined` when none exist. */
+	/** Aggregate state of "Only show in zone" across populated toggleable zones (Pinned + custom zones); `undefined` when none exist. */
 	onlyShowInZonesState(): "all" | "none" | "mixed" | undefined {
 		const values: boolean[] = [];
-		if (this.showPinned && this.zoneRawEntries("pinned").length > 0) values.push(this.pinnedOnlyHere);
+		if (this.zoneRawEntries("pinned").length > 0) values.push(this.pinnedOnlyHere);
 		for (const z of this.zones) {
 			if (this.zoneRawEntries(z.id).length > 0) values.push(z.onlyHere);
 		}
@@ -4425,46 +4408,32 @@ export class Store extends Model {
 		}
 	}
 
-	/** Whether a zone hides its conversations from the main list below (Archive always does; Pinned falls back to the main list when the Pinned zone is hidden). */
+	/** Whether a zone hides its conversations from the main list below (Archive always does). */
 	zoneOnlyHere(id: string): boolean {
 		if (id === "archive") return true;
-		if (id === "pinned") return this.showPinned && this.pinnedOnlyHere;
+		if (id === "pinned") return this.pinnedOnlyHere;
 		return this.zones.find((z) => z.id === id)?.onlyHere ?? true;
 	}
 
-	/** Whether a zone (`"pinned"`, `"archive"`, or a custom zone id) follows global sidebar view settings (default false: flat + flush). */
+	/** Whether a zone (`"pinned"`, `"archive"`, or a custom zone id) follows global sidebar view settings (default true). */
 	zoneUsesGlobal(id: string): boolean {
-		return Boolean(this.zoneViews.get(id)?.global);
+		return !this.zoneViews.has(id);
 	}
 
-	private isDefaultZoneView(v: { global?: boolean; group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }): boolean {
-		return (
-			!v.global &&
-			v.group.length === 1 &&
-			v.group[0] === "none" &&
-			formatSort(v.sort) === formatSort(DEFAULT_SORT) &&
-			v.filters.length === 0 &&
-			v.layout === "flush"
-		);
-	}
-
-	/** Switch a zone between following global sidebar settings (`true`) and its own independent settings (`false`, defaulting to flat + flush). */
+	/** Switch a zone between following global sidebar settings (`true`, default) and its own independent settings (`false`). */
 	setZoneGlobalDefaults(id: string, useGlobal: boolean): void {
-		const cur = this.zoneViews.get(id);
 		if (useGlobal) {
-			if (cur?.global) return;
-			this.zoneViews.set(id, {
-				group: cur?.group ?? ["none"],
-				sort: cur?.sort ?? { by: [...DEFAULT_SORT.by], up: DEFAULT_SORT.up },
-				filters: cur?.filters ?? [],
-				layout: cur?.layout ?? "flush",
-				global: true,
-			});
+			if (!this.zoneViews.has(id)) return;
+			this.zoneViews.delete(id);
 		} else {
-			if (!cur?.global) return;
-			const next = { group: cur.group, sort: cur.sort, filters: cur.filters, layout: cur.layout };
-			if (this.isDefaultZoneView(next)) this.zoneViews.delete(id);
-			else this.zoneViews.set(id, next);
+			if (this.zoneViews.has(id)) return;
+			const sort = this.sort();
+			this.zoneViews.set(id, {
+				group: [...this.groupBys("all")],
+				sort: { by: [...sort.by], up: sort.up },
+				filters: [...this.lensView("all").filters],
+				layout: this.sidebarLayout,
+			});
 		}
 		this.keepSidebar(true, true);
 		this.touch();
@@ -4472,46 +4441,38 @@ export class Store extends Model {
 
 	private patchZoneView(id: string, patch: Partial<{ group: GroupBy[]; sort: Sort; filters: Filter[]; layout: SidebarLayout }>): void {
 		const cur = this.zoneViews.get(id);
-		if (cur?.global) return;
-		const next = {
-			group: cur?.group ?? (["none"] as GroupBy[]),
-			sort: cur?.sort ?? { by: [...DEFAULT_SORT.by], up: DEFAULT_SORT.up },
-			filters: cur?.filters ?? [],
-			layout: cur?.layout ?? ("flush" as SidebarLayout),
-			...patch,
-		};
-		if (this.isDefaultZoneView(next)) this.zoneViews.delete(id);
-		else this.zoneViews.set(id, next);
+		if (!cur) return;
+		this.zoneViews.set(id, { ...cur, ...patch });
 		this.keepSidebar(true, true);
 		this.touch();
 	}
 
-	/** Effective group-by levels for a zone (global when Global defaults is checked, else its own setting defaulting to flat `["none"]`). */
+	/** Effective group-by levels for a zone (global when Global defaults is checked, else its own setting). */
 	zoneGroupBys(id: string): GroupBy[] {
 		const cur = this.zoneViews.get(id);
-		if (cur?.global) return this.groupBys("all");
-		return groupBysOf("all", this.scope, cur?.group ?? ["none"]);
+		if (!cur) return this.groupBys("all");
+		return groupBysOf("all", this.scope, cur.group);
 	}
 
-	/** Effective sort for a zone (global when Global defaults is checked, else its own setting defaulting to last used). */
+	/** Effective sort for a zone (global when Global defaults is checked, else its own setting). */
 	zoneSort(id: string): Sort {
 		const cur = this.zoneViews.get(id);
-		if (cur?.global) return this.sort();
-		return cur?.sort ?? DEFAULT_SORT;
+		if (!cur) return this.sort();
+		return cur.sort;
 	}
 
-	/** Effective filters for a zone (global when Global defaults is checked, else its own setting defaulting to none). */
+	/** Effective filters for a zone (global when Global defaults is checked, else its own setting). */
 	zoneFilters(id: string): Filter[] {
 		const cur = this.zoneViews.get(id);
-		if (cur?.global) return this.lensView("all").filters;
-		return cur?.filters ?? [];
+		if (!cur) return this.lensView("all").filters;
+		return cur.filters;
 	}
 
-	/** Effective layout (`curved` / `tree` / `flush`) for a zone (global when Global defaults is checked, else its own setting defaulting to `flush`). */
+	/** Effective layout (`curved` / `tree` / `flush`) for a zone (global when Global defaults is checked, else its own setting). */
 	zoneLayout(id: string): SidebarLayout {
 		const cur = this.zoneViews.get(id);
-		if (cur?.global) return this.sidebarLayout;
-		return cur?.layout ?? "flush";
+		if (!cur) return this.sidebarLayout;
+		return cur.layout;
 	}
 
 	toggleZoneGroupBy(id: string, g: GroupBy): void {
@@ -4926,20 +4887,60 @@ export class Store extends Model {
 		this.setSort({ by: toggleSortByIn(this.sort().by, by) });
 	}
 
-	/** The list as a window first shows it: grouped and ordered by default, no filter. The agents shown stay. */
+	/** The list as a window first shows it: default grouping, order, filters, layout, and sidebar toggles. The agents shown stay. */
 	resetView(lens: Lens = this.lens): void {
 		this.patchLens(lens, { group: undefined, sort: undefined, filters: [] });
+		let changed = false;
 		if (this.folderFilter) {
 			this.folderFilter = undefined;
+			changed = true;
+		}
+		if (lens === "all") {
+			if (this.sidebarLayout !== "curved") void this.setSidebarLayout("curved");
+			if (!this.showArchive) {
+				this.showArchive = true;
+				changed = true;
+			}
+			if (!this.showEphemeral) {
+				this.showEphemeral = true;
+				changed = true;
+			}
+			if (!this.onlyShowInZones || this.pinnedOnlyHere || this.zones.some((z) => !z.onlyHere)) {
+				this.onlyShowInZones = true;
+				this.pinnedOnlyHere = false;
+				const changedZones = this.zones.filter((z) => !z.onlyHere);
+				if (changedZones.length) {
+					this.zones = this.zones.map((z) => (z.onlyHere ? z : { ...z, onlyHere: true }));
+				}
+				changed = true;
+				for (const z of changedZones) {
+					void this.attempt(() => api.setZoneOnlyHere(z.id, true)).then((res) => {
+						if (res) {
+							this.zones = res.zones;
+							this.touch();
+						}
+					});
+				}
+			}
+		}
+		if (changed) {
+			this.keepSidebar(true, true);
 			this.touch();
 		}
 	}
 
-	/** Whether a lens's list is grouped, ordered and filtered as a window first shows it. */
+	/** Whether a lens's list is grouped, ordered, filtered, and configured as a window first shows it. */
 	viewAtDefault(lens: Lens = this.lens): boolean {
 		const view = this.lensView(lens);
 		const sort = view.sort ?? DEFAULT_SORT;
-		return !this.folderFilter && sameGroupBy(this.groupBys(lens), [defaultGroupBy(lens, this.scope)]) && view.filters.length === 0 && sameSort(sort, DEFAULT_SORT);
+		if (this.folderFilter || !sameGroupBy(this.groupBys(lens), [defaultGroupBy(lens, this.scope)]) || view.filters.length !== 0 || !sameSort(sort, DEFAULT_SORT)) {
+			return false;
+		}
+		if (lens !== "all") return true;
+		const zonesAtDefault =
+			(this.zoneRawEntries("pinned").length === 0 || !this.pinnedOnlyHere) &&
+			this.zones.every((z) => this.zoneRawEntries(z.id).length === 0 || z.onlyHere);
+		return this.sidebarLayout === "curved" && this.showArchive && this.showEphemeral && zonesAtDefault;
 	}
 
 	/** The side bar's order for conversations across agents, by active standing, when each was last used, or title. */
@@ -5551,10 +5552,10 @@ export class Store extends Model {
 		if (m.lensEmpty) return m.lensEmpty;
 		if (this.agents.length > 0 && this.conversations.size === 0) return (m.lensEmpty = { empty: true, unfilteredEmpty: true });
 		const hasZoneMatch = this.zones.some((z) => this.zoneEntries(z.id).length > 0);
-		const hasVisiblePinned = this.showPinned && this.pinnedEntries().length > 0;
+		const hasVisiblePinned = this.pinnedEntries().length > 0;
 		const hasVisibleArchive = this.showArchive && this.archiveEntries().length > 0;
 		const empty = !hasVisiblePinned && !hasZoneMatch && !hasVisibleArchive && this.conversationTree().length === 0;
-		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.folderFilter && !this.isSearching() && this.showPinned && this.showArchive && this.showEphemeral ? empty : this.allEntries().filter((e) => inScope(this.scope, e.agent)).length === 0;
+		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.folderFilter && !this.isSearching() && this.showArchive && this.showEphemeral ? empty : this.allEntries().filter((e) => inScope(this.scope, e.agent)).length === 0;
 		return (m.lensEmpty = { empty, unfilteredEmpty });
 	}
 
@@ -6861,7 +6862,7 @@ export class Store extends Model {
 		if (this.isArchived(agent, session)) {
 			if (this.folded.delete(sectionFold("all", "archive"))) changed = true;
 			unfoldFor(this.zoneGroupBys("archive"), "archive");
-		} else if (this.showPinned && (this.zoneOnlyHere("pinned") || draftZone === "pinned") && c && isPinned(c)) {
+		} else if ((this.zoneOnlyHere("pinned") || draftZone === "pinned") && c && isPinned(c)) {
 			if (this.folded.delete(sectionFold("all", "pinned"))) changed = true;
 			unfoldFor(this.zoneGroupBys("pinned"), "pinned");
 		} else if (zone && (this.zoneOnlyHere(zone.id) || draftZone === zone.id)) {
@@ -7142,7 +7143,6 @@ export class Store extends Model {
 				...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 				...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 				...(this.onlyShowInZones ? {} : { onlyShowInZones: false }),
-				...(this.showPinned ? {} : { showPinned: false }),
 				...(this.showArchive ? {} : { showArchive: false }),
 				...(this.showEphemeral ? {} : { showEphemeral: false }),
 				...(this.savedZoneViews() ? { zoneViews: this.savedZoneViews() } : {}),
@@ -11182,12 +11182,12 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > General and the sidebar view menu). */
+	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > Appearance, default on). */
 	get hoverPreviews(): boolean {
-		return this.prefs.hoverPreviews === true;
+		return this.prefs.hoverPreviews !== false;
 	}
 
-	/** Toggle sidebar hover previews, keeping Settings and the view menu in sync. */
+	/** Toggle sidebar hover previews. */
 	async setHoverPreviews(hoverPreviews: boolean): Promise<void> {
 		if (this.hoverPreviews === hoverPreviews) return;
 		this.prefs = { ...this.prefs, hoverPreviews };

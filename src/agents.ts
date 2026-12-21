@@ -304,7 +304,6 @@ export interface UiSidebar {
 	pinned?: string[];
 	pinnedOnlyHere?: boolean;
 	onlyShowInZones?: boolean;
-	showPinned?: boolean;
 	showArchive?: boolean;
 	showEphemeral?: boolean;
 	zoneViews?: Record<string, UiZoneView>;
@@ -441,16 +440,16 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 		for (const [id, entry] of Object.entries(r.zoneViews as Record<string, unknown>)) {
 			if (!id || id.length > 80 || id.includes("\0") || !entry || typeof entry !== "object" || Array.isArray(entry)) continue;
 			const e = entry as Record<string, unknown>;
-			const global = e.global === true ? true : undefined;
+			if (e.global === true) continue;
 			const group = typeof e.group === "string" && e.group.trim() && e.group.length <= 80 ? e.group.trim() : undefined;
 			const sort = typeof e.sort === "string" && e.sort.trim() && e.sort.length <= 80 ? e.sort.trim() : undefined;
 			const filters = Array.isArray(e.filters)
 				? [...new Set(e.filters.filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 40))].slice(0, 12)
 				: undefined;
 			const layout = e.layout === "flush" || e.layout === "tree" || e.layout === "curved" ? e.layout : undefined;
-			if (!global && !group && !sort && !filters?.length && !layout) continue;
+			if (e.global !== false && !group && !sort && !filters?.length && !layout) continue;
 			out[id] = {
-				...(global ? { global } : {}),
+				global: false,
 				...(group ? { group } : {}),
 				...(sort ? { sort } : {}),
 				...(filters?.length ? { filters } : {}),
@@ -474,7 +473,6 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 		...(pinned.length ? { pinned } : {}),
 		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 		...(r.onlyShowInZones === false ? { onlyShowInZones: false } : {}),
-		...(r.showPinned === false ? { showPinned: false } : {}),
 		...(r.showArchive === false ? { showArchive: false } : {}),
 		...(r.showEphemeral === false ? { showEphemeral: false } : {}),
 		...(zoneViews ? { zoneViews } : {}),

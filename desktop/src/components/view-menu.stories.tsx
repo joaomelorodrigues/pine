@@ -46,8 +46,7 @@ function Held(args: Args) {
 	const [by, setBy] = useState<string[]>(["last"]);
 	const [up, setUp] = useState(false);
 	const [layout, setLayout] = useState("curved");
-	const [onlyHere, setOnlyHere] = useState<boolean | "mixed">("mixed");
-	const [showPinned, setShowPinned] = useState(true);
+	const [onlyHere, setOnlyHere] = useState<boolean | "mixed">(true);
 	const [showArchive, setShowArchive] = useState(true);
 	const [showEphemeral, setShowEphemeral] = useState(true);
 	const toggleGroup = (g: string) => {
@@ -75,11 +74,10 @@ function Held(args: Args) {
 						onToggle={(v) => (args.onToggle(v), setActive(active.includes(v) ? active.filter((x) => x !== v) : [...active, v]))}
 						layout={{ options: LAYOUTS, value: layout, onChange: setLayout }}
 						onlyHere={{ label: "Only show in zones", checked: onlyHere, onChange: setOnlyHere }}
-						showPinned={{ checked: showPinned, onChange: setShowPinned }}
 						showArchive={{ checked: showArchive, onChange: setShowArchive }}
 						showEphemeral={{ checked: showEphemeral, onChange: setShowEphemeral }}
-						atDefault={group.length === 1 && group[0] === "agent" && by.length === 1 && by[0] === "last" && !up && active.length === 0}
-						onReset={() => (args.onReset?.(), setGroup(["agent"]), setBy(["last"]), setUp(false), setActive([]))}
+						atDefault={group.length === 1 && group[0] === "agent" && by.length === 1 && by[0] === "last" && !up && active.length === 0 && layout === "curved" && onlyHere === true && showArchive && showEphemeral}
+						onReset={() => (args.onReset?.(), setGroup(["agent"]), setBy(["last"]), setUp(false), setActive([]), setLayout("curved"), setOnlyHere(true), setShowArchive(true), setShowEphemeral(true))}
 					/>
 				</SidebarMenuItem>
 			</SidebarMenu>

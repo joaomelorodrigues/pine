@@ -120,7 +120,7 @@ interface Prefs {
 	sidebarLayout: "curved" | "tree" | "flush";
 	/** Optional BCP-47 speech language override for dictation & Read Aloud (unset = OS default / Android 14+ auto-switch). */
 	voiceLanguage?: string;
-	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > General and the sidebar view menu). */
+	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > Appearance). */
 	hoverPreviews: boolean;
 	/** Whether GitHub is asked for a newer app when this one starts. */
 	updates: boolean;
@@ -147,7 +147,7 @@ interface Prefs {
 }
 
 const prefsFile = () => path.join(app.getPath("userData"), "prefs.json");
-let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", hoverPreviews: false, updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
+let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", hoverPreviews: true, updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
 
 /** Preferences shape exposed to renderer pages (omits main-process window geometry and snapshots). */
 const publicPrefs = () => ({ ...prefs, bounds: undefined, layout: undefined, envSidebars: undefined, windows: undefined });
@@ -190,7 +190,7 @@ function loadPrefs(): void {
 			worktreeNudges: raw.worktreeNudges !== false,
 			sidebarLayout: raw.sidebarLayout === "tree" || raw.sidebarLayout === "flush" ? raw.sidebarLayout : "curved",
 			voiceLanguage: cleanSpeechLanguage(raw.voiceLanguage),
-			hoverPreviews: raw.hoverPreviews === true,
+			hoverPreviews: raw.hoverPreviews !== false,
 			updates: raw.updates !== false,
 			autoUpdate: raw.autoUpdate !== false,
 			commandTried: raw.commandTried === true,

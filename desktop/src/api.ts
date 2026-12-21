@@ -306,7 +306,6 @@ export interface UiSidebar {
 	pinned?: string[];
 	pinnedOnlyHere?: boolean;
 	onlyShowInZones?: boolean;
-	showPinned?: boolean;
 	showArchive?: boolean;
 	showEphemeral?: boolean;
 	zoneViews?: Record<string, { global?: boolean; group?: string; sort?: string; filters?: string[]; layout?: "flush" | "tree" | "curved" }>;

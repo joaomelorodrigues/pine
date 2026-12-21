@@ -166,23 +166,22 @@ filters persist per window separately for All agents and each single agent):
   gray with a green check icon and auto-cleaned after `cleanup.archiveDays`), any custom zone, or the ephemeral `+ New zone`
   slot (creates an auto-named zone immediately, renameable inline on double-click or from its menu;
   set a custom zone's color and single-emoji icon via **Style…**).
-  Zones default to a flat, flush list (**Group by: None**, **Layout: Flush**) and adhere to sidebar
-  search. Open any zone's `⋯` menu (or right-click its header) for per-zone **Group by**, **Sort
-  by**, **Show**, **Layout**, and **Global defaults** (checking **Global defaults** greys out those
-  four options and mirrors the sidebar's global view, rails, and alignment). Custom
-  zones stay hidden at rest when empty (appearing during drags), are cross-agent, mutually exclusive
-  with Pinned and Archive, default to **Only show in zone**
-  (configurable independently in each zone's menu, including Pinned, or toggled across all zones at
-  once via the tri-state **Only show in zones** master toggle in the sidebar's `≡` menu; toggle
-  **Show Pinned** or **Show Archive** there to hide those zones at rest while keeping their drag
-  drop targets active, and **Show Ephemeral** to hide ephemeral `_t...` sessions from the sidebar list),
-  support optional section colors, and keep
+  Zones follow **Global defaults** out of the box (mirroring the sidebar's grouping, sort, filters,
+  rails, and alignment) and adhere to sidebar search. Open any zone's `⋯` menu (or right-click its
+  header) for per-zone **Group by**, **Sort by**, **Show**, **Layout**, and **Global defaults**
+  (checked by default, greying out those four options; uncheck it to customize that zone on its
+  own). Custom zones stay hidden at rest when empty (appearing during drags), are cross-agent,
+  mutually exclusive with Pinned and Archive, default to **Only show in zone** (configurable
+  independently in each zone's menu, including Pinned, or toggled across all zones at once via the
+  tri-state **Only show in zones** master toggle in the sidebar's `≡` menu; toggle **Show Archive**
+  there to hide Archive at rest while keeping its drag drop target active, and **Show Ephemeral** to
+  hide ephemeral `_t...` sessions from the sidebar list), support optional section colors, and keep
   conversations intact when removed. Reorder zones (including Pinned and Archive) by dragging their
   headers or pressing `Alt+↑`/`Alt+↓`. Section colors, custom folder names, pinned folders,
   per-zone view settings, zone fold state (Pinned, Archive, and custom zones), Pinned/default
-  **Only show in zone** flags, **Show Pinned**, **Show Archive**, **Show Ephemeral**, and group/sort preferences sync across devices through the daemon
-  (`/ui/sidebar`); ephemeral navigation state (active lens, non-zone folded sections, active
-  filters, and agent scope) stays local to each window/device.
+  **Only show in zone** flags, **Show Archive**, **Show Ephemeral**, and group/sort preferences sync
+  across devices through the daemon (`/ui/sidebar`); ephemeral navigation state (active lens,
+  non-zone folded sections, active filters, and agent scope) stays local to each window/device.
 
 ### Tabs, windows, and responsive layout
 
