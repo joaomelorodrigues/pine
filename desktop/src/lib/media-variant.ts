@@ -19,21 +19,11 @@ const RESIZABLE_MEDIA_PATHS = [
 
 const NON_RASTER_EXT = /\.(?:mp4|webm|mov|m4v|ogv|mkv|avi|3gp|mp3|wav|ogg|oga|m4a|flac|aac|opus|weba|svg|svgz)$/i;
 
-const KNOWN_MEDIA_PREFIX = /^(?:pine-media:\/\/[^/?#]+|\/__pine\/media|https:\/\/localhost\/_pine_media)(\/.*)$/;
-
-function daemonMediaRest(url: string, mediaBase?: string): { prefix: string; rest: string } | undefined {
-	if (!url) return undefined;
-	if (mediaBase !== undefined) {
-		if (!mediaBase || !url.startsWith(`${mediaBase}/`)) return undefined;
-		const rest = url.slice(mediaBase.length);
-		if (rest.startsWith("//")) return undefined;
-		return { prefix: mediaBase, rest };
-	}
-	const m = KNOWN_MEDIA_PREFIX.exec(url);
-	if (!m) return undefined;
-	const rest = m[1];
+function daemonMediaRest(url: string, mediaBase: string): { prefix: string; rest: string } | undefined {
+	if (!url || !mediaBase || !url.startsWith(`${mediaBase}/`)) return undefined;
+	const rest = url.slice(mediaBase.length);
 	if (rest.startsWith("//")) return undefined;
-	return { prefix: url.slice(0, url.length - rest.length), rest };
+	return { prefix: mediaBase, rest };
 }
 
 function safeDecode(raw: string): string {
@@ -49,7 +39,7 @@ function isNonRasterPath(raw: string): boolean {
 	return NON_RASTER_EXT.test(cleaned);
 }
 
-function parseResizableMedia(url: string, mediaBase?: string): { prefix: string; pathname: string; query: string; hash: string } | undefined {
+function parseResizableMedia(url: string, mediaBase: string): { prefix: string; pathname: string; query: string; hash: string } | undefined {
 	const split = daemonMediaRest(url, mediaBase);
 	if (!split) return undefined;
 	const hashIdx = split.rest.indexOf("#");
@@ -81,7 +71,7 @@ function parseResizableMedia(url: string, mediaBase?: string): { prefix: string;
  * Returns `url` unchanged for non-daemon URLs (`data:`, `blob:`, `http(s):`), browser frames,
  * videos, audio, SVGs, or unsupported widths.
  */
-export function mediaVariant(url: string, w: MediaThumbWidth, mediaBase?: string): string {
+export function mediaVariant(url: string, w: MediaThumbWidth, mediaBase: string): string {
 	if (!(MEDIA_THUMB_WIDTHS as readonly number[]).includes(w)) return url;
 	const parsed = parseResizableMedia(url, mediaBase);
 	if (!parsed) return url;
@@ -95,7 +85,7 @@ export function mediaVariant(url: string, w: MediaThumbWidth, mediaBase?: string
  * Returns `undefined` for non-daemon URLs (`data:`, `blob:`, `http(s):`), browser frames,
  * videos, audio, or SVGs.
  */
-export function mediaSrcSet(url: string, mediaBase?: string): string | undefined {
+export function mediaSrcSet(url: string, mediaBase: string): string | undefined {
 	const parsed = parseResizableMedia(url, mediaBase);
 	if (!parsed) return undefined;
 	const parts = parsed.query ? parsed.query.split("&").filter((p) => p !== "" && !p.startsWith("w=")) : [];

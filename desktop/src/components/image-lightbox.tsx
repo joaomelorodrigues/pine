@@ -46,7 +46,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { mediaSrcSet } from "@/lib/media-variant";
+import { mediaSrcSet } from "@/api";
 import {
 	ANNOTATION_COLORS,
 	type Annotation,
