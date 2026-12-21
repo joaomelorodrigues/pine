@@ -22,6 +22,7 @@ import { INLINE_BAR_COUNT, InlineSoundBars, ZERO_INLINE_BARS } from "@/component
 import { LightboxDialog, type LightboxSlideEntry } from "@/components/image-lightbox";
 import { FooterTipOffset } from "@/components/model-effort-picker";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
+import { ReadAloudComposerButton } from "@/components/read-aloud-control";
 import { ScrollContent } from "@/components/scroll-content";
 import { StashChip } from "@/components/stash-chip";
 import { DictationStrip, getDictationBars, pushDictationBars, resetDictationMeter, subscribeDictationBars } from "@/components/voice-strip";
@@ -1813,6 +1814,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 									<Kbd>{shortcut("⇧⌘S")}</Kbd>
 								</TooltipContent>
 							</HoverTooltip>
+							<ReadAloudComposerButton tab={tab} toolOffset={toolOffset} />
 							{supportsSpeech(store.platform) ? (
 								<HoverTooltip>
 									<TooltipTrigger

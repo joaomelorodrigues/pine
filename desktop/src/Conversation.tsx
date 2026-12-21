@@ -3,9 +3,9 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, MouthIcon, MouthOffIcon, PencilIcon, PlayIcon, QuoteIcon, RadioIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, RadioIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { InlineSoundBars } from "@/components/inline-meter";
+import { ReadAloudInlineBars } from "@/components/read-aloud-control";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
@@ -43,7 +43,6 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
 import { Separator } from "@/components/ui/separator";
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
 import { ConversationChip } from "@/components/conversation-chip";
@@ -563,20 +562,6 @@ function addQuote(tab: Tab, raw: string, source: QuoteSource | undefined, reply:
 	store.ask_(reply ? "focus-reply" : "focus-input");
 }
 
-/** Live 6-bar meter bound to the Read Aloud meter store so parent rows never re-render at 10 Hz. */
-export function ReadAloudInlineBars({ loading = false, stopOnHover = true, className }: { loading?: boolean; stopOnHover?: boolean; className?: string }) {
-	const meter = useSyncExternalStore(readAloud.subscribeMeter, readAloud.meterSnapshot);
-	return (
-		<InlineSoundBars
-			bars={meter.bars}
-			pulse={{ at: meter.speechPulseAt, seq: meter.speechPulseSeq, active: meter.hasSpeechPulse }}
-			loading={loading}
-			stopOnHover={stopOnHover}
-			className={className}
-		/>
-	);
-}
-
 /** One-shot Read Aloud trigger inside a message bubble's action row. */
 function SpeakMessageButton({ tab, bubbleId, text, task }: { tab: Tab; bubbleId: string; text: string; task?: number }) {
 	const button = useRef<HTMLButtonElement>(null);
@@ -605,135 +590,11 @@ function SpeakMessageButton({ tab, bubbleId, text, task }: { tab: Tab; bubbleId:
 					/>
 				}
 			>
-				{speaking ? <ReadAloudInlineBars loading={snap.speakingPhase === "loading"} /> : <MouthIcon />}
+				{speaking ? <ReadAloudInlineBars loading={snap.speakingPhase === "loading"} /> : <Volume2Icon />}
 			</TooltipTrigger>
 			<TooltipContent side="bottom" sideOffset={messageTipOffset(button)}>
 				{label}
 			</TooltipContent>
-		</HoverTooltip>
-	);
-}
-
-/** Continuous Read Aloud toggle in `ConvHead` (exclusive to one conversation across tabs & windows). */
-function ReadAloudHeaderButton({ tab }: { tab: Tab }) {
-	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
-	if (!supportsSpeech(store.platform)) return null;
-	const on = snap.continuousTab === tab;
-	const speaking = on && snap.speakingSource === "continuous";
-	const otherTab = !on && snap.continuousTab ? snap.continuousTab : undefined;
-	const remote = !on && !snap.continuousTab ? snap.remoteOwner : undefined;
-	const elsewhere = otherTab
-		? {
-				agent: otherTab.agent,
-				title: store.titleOf(otherTab.agent, otherTab.session),
-				speaking: snap.speakingSource === "continuous",
-				loading: snap.speakingSource === "continuous" && snap.speakingPhase === "loading",
-				crossWindow: false,
-			}
-		: remote
-			? {
-					agent: remote.agent,
-					title: remote.title,
-					speaking: remote.speaking,
-					loading: Boolean(remote.loading),
-					crossWindow: true,
-				}
-			: undefined;
-
-	if (elsewhere) {
-		const statusLabel = elsewhere.speaking ? "Speaking" : "Armed";
-		const ariaLabel = `Read aloud ${elsewhere.speaking ? "speaking" : "armed"} in ${elsewhere.agent}${elsewhere.title ? ` · ${elsewhere.title}` : ""} — jump to conversation`;
-		const indicator = (sizeClass?: string) =>
-			elsewhere.speaking ? (
-				elsewhere.crossWindow ? (
-					<InlineSoundBars loading={elsewhere.loading} className={cn("text-primary", sizeClass)} />
-				) : (
-					<ReadAloudInlineBars loading={elsewhere.loading} stopOnHover={false} className={cn("text-primary", sizeClass)} />
-				)
-			) : (
-				<MouthIcon className={cn("text-primary", sizeClass)} />
-			);
-		return (
-			<HoverCard>
-				<HoverCardTrigger
-					delay={10}
-					closeDelay={100}
-					render={
-						<Button
-							variant="secondary"
-							size="xs"
-							className="max-w-36 gap-1.5 px-2 text-muted-foreground hover:text-foreground"
-							data-action="read-aloud"
-							data-state={elsewhere.speaking ? "elsewhere-speaking" : "elsewhere-armed"}
-							aria-label={ariaLabel}
-							onClick={() => readAloud.focusContinuous()}
-						/>
-					}
-				>
-					{indicator()}
-					<span className="max-w-24 truncate font-medium text-foreground">{elsewhere.agent}</span>
-					<ArrowUpRightIcon data-icon="inline-end" className="text-muted-foreground" />
-				</HoverCardTrigger>
-				<HoverCardContent align="end" className="flex w-72 flex-col gap-2.5">
-					<div className="flex items-start gap-2.5">
-						<AgentAvatar agent={store.sidebarAgent(elsewhere.agent) ?? { id: elsewhere.agent }} size="sm" className="mt-0.5 shrink-0" />
-						<div className="min-w-0 flex-1">
-							<div className="flex flex-wrap items-center gap-1.5">
-								<span className="truncate text-xs font-medium text-foreground">{elsewhere.agent}</span>
-								<Badge variant="secondary" className="h-4 gap-1 px-1.5 text-[11px]">
-									{indicator("size-2.5")}
-									{statusLabel}
-								</Badge>
-								{elsewhere.crossWindow ? (
-									<Badge variant="outline" className="h-4 px-1.5 text-[11px] text-muted-foreground">
-										Other window
-									</Badge>
-								) : null}
-							</div>
-							<p className="mt-0.5 truncate text-xs text-muted-foreground" title={elsewhere.title || elsewhere.agent}>
-								{elsewhere.title || elsewhere.agent}
-							</p>
-						</div>
-					</div>
-					<Separator />
-					<div className="flex items-center gap-1.5">
-						<Button variant="ghost" size="xs" className="mr-auto" data-action="read-aloud-switch" onClick={() => readAloud.toggleContinuous(tab)}>
-							<MouthIcon data-icon="inline-start" />
-							Switch here
-						</Button>
-						<Button variant="outline" size="xs" data-action="read-aloud-open" onClick={() => readAloud.focusContinuous()}>
-							Open
-						</Button>
-						<Button variant="secondary" size="xs" data-action="read-aloud-stop" onClick={() => readAloud.stopContinuousAny()}>
-							<SquareIcon data-icon="inline-start" className="size-2.5! fill-current" />
-							Stop
-						</Button>
-					</div>
-				</HoverCardContent>
-			</HoverCard>
-		);
-	}
-
-	const label = on ? "Stop read aloud" : "Read aloud";
-	return (
-		<HoverTooltip>
-			<TooltipTrigger
-				render={
-					<Button
-						variant={on ? "secondary" : "ghost"}
-						size="icon-xs"
-						className={cn(speaking && "group/audio")}
-						data-action="read-aloud"
-						data-state={speaking ? "speaking" : on ? "armed" : "off"}
-						aria-pressed={on}
-						aria-label={label}
-						onClick={() => readAloud.toggleContinuous(tab)}
-					/>
-				}
-			>
-				{speaking ? <ReadAloudInlineBars loading={snap.speakingPhase === "loading"} /> : on ? <MouthIcon /> : <MouthOffIcon />}
-			</TooltipTrigger>
-			<TooltipContent>{label}</TooltipContent>
 		</HoverTooltip>
 	);
 }
@@ -2297,7 +2158,6 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 			</Breadcrumb>
 			<div className="flex max-w-2/3 shrink-0 items-center gap-1 @max-xs:[&_[data-slot=bookmarks-button]_[data-slot=badge]]:hidden">
 				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} /> : null}
-				{chat ? <ReadAloudHeaderButton tab={tab} /> : null}
 				{peer ? (
 					<Button variant="ghost" size="xs" className="text-muted-foreground hover:text-foreground" onClick={() => store.openSettings("pair")} title="Manage in Settings > Pair">
 						<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-add" : "bg-muted-foreground/50")} />

@@ -2,8 +2,8 @@
 //
 // Strict separation from Dictation (`Composer.tsx`):
 // - Dictation (`Mic`) handles speech-to-text into the composer draft and NEVER auto-sends.
-// - Read Aloud (`Mouth` / `MouthOff`) is output-only on-device TTS (`bridge.speak`):
-//   1. Continuous mode (`ConvHead`): exclusive to one conversation per device (and across open
+// - Read Aloud (`Volume2`) is output-only on-device TTS (`bridge.speak`):
+//   1. Continuous mode (`Composer`, beside `Mic`): exclusive to one conversation per device (and across open
 //      Desktop windows via `bridge.speechClaim` / `bridge.onSpeechClaimed`). Streams live assistant
 //      `delta` replies via `SpeechChunker`, speaks incoming remote user/peer messages with a short
 //      localized speaker prefix (skipping locally sent echoes via a 15 s TTL filter), speaks
@@ -204,7 +204,7 @@ class ReadAloudController {
 			return;
 		}
 		if (this.remoteOwner) {
-			void bridge?.speechFocus?.().catch(() => {});
+			void Promise.resolve(bridge?.speechFocus?.()).catch(() => {});
 		}
 	}
 
@@ -217,7 +217,7 @@ class ReadAloudController {
 		if (this.remoteOwner) {
 			this.remoteOwner = undefined;
 			this.emit();
-			void bridge?.speechStopRemote?.().catch(() => {});
+			void Promise.resolve(bridge?.speechStopRemote?.()).catch(() => {});
 		}
 	}
 
@@ -311,7 +311,7 @@ class ReadAloudController {
 	}
 
 	private claimAcrossWindows(): void {
-		void bridge?.speechClaim?.().catch(() => {});
+		void Promise.resolve(bridge?.speechClaim?.()).catch(() => {});
 	}
 
 	private resetStream(): void {
@@ -337,7 +337,7 @@ class ReadAloudController {
 		this.speechGen++;
 		this.resetStream();
 		this.resetPlaybackState();
-		if (stopNative) void bridge?.speakStop?.().catch(() => {});
+		if (stopNative) void Promise.resolve(bridge?.speakStop?.()).catch(() => {});
 	}
 
 	private finishPlayback(): void {
@@ -372,10 +372,10 @@ class ReadAloudController {
 			});
 		}
 		if (typeof bridge?.speechOwner === "function") {
-			void bridge
-				.speechOwner()
+			void Promise.resolve(bridge.speechOwner())
 				.then((owner) => {
-					const next = this.continuousTab ? undefined : (owner ?? undefined);
+					const valid = owner && typeof owner === "object" && "agent" in owner ? owner : undefined;
+					const next = this.continuousTab ? undefined : valid;
 					if (sameRemoteOwner(this.remoteOwner, next)) return;
 					this.remoteOwner = next;
 					this.emit();
@@ -398,17 +398,16 @@ class ReadAloudController {
 		const key = payload ? JSON.stringify(payload) : "";
 		if (key === this.lastPublishedOwner) return;
 		this.lastPublishedOwner = key;
-		void bridge.speechState(payload).catch(() => {});
+		void Promise.resolve(bridge.speechState(payload)).catch(() => {});
 	}
 
 	private ensureVoiceModels(): void {
 		if (this.voiceModelsWatched) return;
 		if (typeof bridge?.voiceModelsStatus !== "function") return;
 		this.voiceModelsWatched = true;
-		void bridge
-			.voiceModelsStatus()
+		void Promise.resolve(bridge.voiceModelsStatus())
 			.then((st) => {
-				this.voiceModels = st;
+				if (st && typeof st === "object" && "active" in st) this.voiceModels = st;
 			})
 			.catch(() => {});
 		if (!this.offVoiceModels && typeof bridge?.onVoiceModels === "function") {
@@ -710,7 +709,7 @@ class ReadAloudController {
 		this.sessionActive = active;
 		this.sessionTitle = title;
 		this.sessionSubtitle = subtitle;
-		void bridge.speechSession(active ? { active: true, title, subtitle } : { active: false }).catch(() => {});
+		void Promise.resolve(bridge.speechSession(active ? { active: true, title, subtitle } : { active: false })).catch(() => {});
 	}
 
 	private resetMeter(): void {

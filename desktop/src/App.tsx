@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, MouthIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
+import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,8 @@ import { CodePanel } from "./CodePanel.tsx";
 import { COMMANDS } from "./commands.ts";
 import { TabMenu, type TabMenuAction } from "@/components/tab-menu";
 import { InlineSoundBars } from "@/components/inline-meter";
-import { Conversation, ConversationSkeleton, ReadAloudInlineBars } from "./Conversation.tsx";
+import { Conversation, ConversationSkeleton } from "./Conversation.tsx";
+import { ReadAloudInlineBars } from "@/components/read-aloud-control";
 import { readAloud, type ReadAloudSnapshot } from "./read-aloud.ts";
 import { GuestConversation } from "./GuestConversation.tsx";
 import { LiveShareTab } from "./LiveShareTab.tsx";
@@ -871,7 +872,7 @@ function TabFace({ item }: { item: string }) {
 				) : audio === "remote-speaking" ? (
 					<InlineSoundBars loading={Boolean(speech.remoteOwner?.loading)} className="size-4 text-primary" />
 				) : audio === "armed" ? (
-					<MouthIcon className="size-4 text-primary" />
+					<Volume2Icon className="size-4 text-primary" />
 				) : isChat && chatStatus ? (
 					<AgentAvatar agent={s.sidebarAgent(tab.agent) ?? { id: tab.agent }} size="sm" className="data-[size=sm]:size-5">
 						<TileBadges status={chatStatus} size="xs" ringClass="ring-background" />
@@ -1159,7 +1160,7 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 				) : audio === "remote-speaking" ? (
 					<InlineSoundBars loading={Boolean(speech.remoteOwner?.loading)} className="size-4 text-primary" />
 				) : audio === "armed" ? (
-					<MouthIcon className="size-4 text-primary" />
+					<Volume2Icon className="size-4 text-primary" />
 				) : (
 					<AgentAvatar
 						agent={{
