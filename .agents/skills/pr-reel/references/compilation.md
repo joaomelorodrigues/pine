@@ -22,7 +22,7 @@ Add brand title cards at **release compilation** time via `.agents/skills/pr-ree
 2. Sibling local checkout (`../brand` or `~/code/pmndre/brand`)
 3. On-demand shallow cache (`~/.cache/pmndre-brand`, cloned once from `https://github.com/pmndre/brand.git`)
 
-Pine owns only its product-specific video card templates under `.agents/skills/pr-reel/templates/cards/` (`intro.html`, `feature.html`, `outro.html`, `card-base.css`, `formats.json`, and `render-card.py`, which dynamically imports `studio.py` from `@pmndre/brand`).
+Pine owns only its video compilation presets and optional Cycles bridge under `.agents/skills/pr-reel/templates/cards/` (`formats.json` and `render-card.py`, which dynamically imports `studio.py` from `@pmndre/brand` when a direction supplies one). All generic HTML/CSS title card templates (`intro.html`, `feature.html`, `outro.html`, `card-base.css`) live in `@pmndre/brand/cards/` (`CARDS_DIR`) alongside `tokens/pine.css`, `fonts/`, `logos/`, and `directions/*/cards.css`.
 
 ### N:M model
 
@@ -99,7 +99,7 @@ block-beta
 
 ## 3. Pine card templates, polarity & video formats
 
-- **Brand assets & dynamic SVG logos:** Consumed directly at runtime from `@pmndre/brand` (`tokens/pine.json`, `logos/pine-mark-*.svg` on the canonical `800×800` grid injected into `data-brand-logo` slots, `fonts/`, `directions/*/direction.json`, optional `studio.py`) — Pine's templates (`templates/cards/{intro,feature,outro}.html`, `card-base.css`, `render-card.py`) assemble the Pine chevron-only asymmetric intro (chevron left, zero vertical divider, mono kicker + release tag + date right) and centered chevron outro without duplicating brand tokens, SVGs, or geometry.
+- **Brand assets, card layouts & dynamic SVG logos:** Consumed directly at runtime from `@pmndre/brand` (`cards/{intro,feature,outro}.html`, `cards/card-base.css`, `tokens/pine.json`, `logos/pine-mark-*.svg` on the canonical `800×800` grid injected into `data-brand-logo` slots, `fonts/`, `directions/*/direction.json`, optional `studio.py`) — Pine passes only product copy/params (`logo=pine-mark`, `url=pine.pmnd.re`, release tag, feature titles) without duplicating brand HTML, CSS, tokens, or SVGs.
 - **Dark & Light polarity (`--theme auto|dark|light`):** In `auto`, fixed-polarity directions win first; otherwise polarity contrast (double inversion) picks against measured studio backdrop luminance: bright studio `Y >= 128` -> `dark` cards, dark studio `Y < 128` -> `light` cards, static `pmndre` baseline -> `dark`.
 - **Video typography & safe areas:** Type scales off the short side `S = min(W, H)` with a `>= 0.035 x S` floor so labels stay readable on mobile feeds. Safe boxes: `90%` on `16:9`, `6%` margins on `1:1` / `4:5`, and vertical organic box (`top 11.5%`, `bottom 22%`, `left 6%`, `right 12%`) on `9:16`.
 - **Supported formats (`--format`):** `auto` (matches first input clip via `ffprobe`), `16:9` (`1280x720`), `16:9-hd` (`1920x1080`), `16:9-4k` (`3840x2160`), `16:10` (`1440x900`), `4:3` (`1440x1080`), `21:9` (`1680x720`), `1:1` (`1080x1080` / `720x720`), `4:5` (`1080x1350`), `9:16` (`1080x1920` / `720x1280`), or any arbitrary `WxH`.

@@ -32,9 +32,9 @@ const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const CARDS_DIR = path.resolve(__dirname, "../templates/cards");
-const PINE_CARD_RENDERER = path.join(CARDS_DIR, "render-card.py");
-const FORMATS_PATH = path.join(CARDS_DIR, "formats.json");
+const LOCAL_CARDS_DIR = path.resolve(__dirname, "../templates/cards");
+const PINE_CARD_RENDERER = path.join(LOCAL_CARDS_DIR, "render-card.py");
+const FORMATS_PATH = path.join(LOCAL_CARDS_DIR, "formats.json");
 const FORMATS_SPEC = JSON.parse(fs.readFileSync(FORMATS_PATH, "utf8"));
 
 export const PRESET_FORMATS = FORMATS_SPEC.presets;
@@ -458,17 +458,43 @@ function resolveBrandAssetsRoot(brandDir) {
 }
 
 /**
- * Dynamically injects canonical SVG marks from `@pmndre/brand/logos/` into any
- * `<svg ... data-brand-logo="<slug>" ...>...</svg>` placeholder so brand logo
- * updates in `pmndre/brand` apply automatically without editing Pine templates.
+ * Resolves the canonical HTML/CSS title-card templates directory from `@pmndre/brand/cards/`
+ * (supporting explicit `--brand-dir` overrides with fallback to the canonical checkout).
  */
-export function injectBrandLogos(html, brandDir) {
+export function resolveBrandCardsDir(brandDir = null) {
+	const primary = resolveBrandDir(brandDir);
+	const primaryCards = path.join(primary, "cards");
+	if (fs.existsSync(path.join(primaryCards, "intro.html"))) {
+		return primaryCards;
+	}
+	const fallback = resolveBrandDir(null);
+	const fallbackCards = path.join(fallback, "cards");
+	if (fs.existsSync(path.join(fallbackCards, "intro.html"))) {
+		return fallbackCards;
+	}
+	throw new Error(
+		`Generic card templates (cards/intro.html) not found in @pmndre/brand (${primaryCards}). Update pmndre/brand to include cards/.`,
+	);
+}
+
+/**
+ * Dynamically injects canonical SVG marks from `@pmndre/brand/logos/` into any
+ * `<svg ... data-brand-logo="<slug>" ...>...</svg>` placeholder (with optional
+ * `?logo=<slug>` override) so brand logo updates in `pmndre/brand` apply
+ * automatically without editing consumer repos.
+ */
+export function injectBrandLogos(html, brandDir, logoOverride = null) {
 	if (!html || !brandDir) return html;
 	const logosDir = path.join(brandDir, "logos");
 	if (!fs.existsSync(logosDir)) return html;
+	const safeOverride =
+		typeof logoOverride === "string" && /^[a-z0-9-]+$/i.test(logoOverride.trim())
+			? logoOverride.trim()
+			: null;
 	return html.replace(
 		/<svg\b([^>]*\bdata-brand-logo="([a-z0-9-]+)"[^>]*)>[\s\S]*?<\/svg>/gi,
-		(fullMatch, attrs, slug) => {
+		(fullMatch, attrs, defaultSlug) => {
+			const slug = safeOverride || defaultSlug;
 			const candidates = [
 				path.join(logosDir, `${slug}-dark.svg`),
 				path.join(logosDir, `${slug}.svg`),
@@ -481,7 +507,9 @@ export function injectBrandLogos(html, brandDir) {
 			if (!openMatch) return fullMatch;
 			const [, srcAttrs, srcInner] = openMatch;
 			const vbMatch = /\bviewBox="([^"]+)"/i.exec(srcAttrs);
-			let nextAttrs = attrs;
+			let nextAttrs = safeOverride
+				? attrs.replace(/\bdata-brand-logo="[^"]*"/i, `data-brand-logo="${slug}"`)
+				: attrs;
 			if (vbMatch) {
 				if (/\bviewBox="[^"]*"/i.test(nextAttrs)) {
 					nextAttrs = nextAttrs.replace(/\bviewBox="[^"]*"/i, `viewBox="${vbMatch[1]}"`);
@@ -498,12 +526,13 @@ export function injectBrandLogos(html, brandDir) {
 }
 
 /**
- * Starts a local read-only HTTP server serving Pine's card HTML templates (`templates/cards/`)
- * alongside `@pmndre/brand`'s canonical `tokens/pine.css`, `fonts/*`, `logos/*`, and the active
+ * Starts a local read-only HTTP server serving `@pmndre/brand`'s generic card HTML/CSS
+ * templates (`cards/`), canonical `tokens/pine.css`, `fonts/*`, `logos/*`, and the active
  * art direction stylesheet (served under `/da/*` and linked into card HTML).
  */
 function startCardServer(brandDir, tokensCssOverride = null, direction = null) {
 	const resolvedBrand = resolveBrandAssetsRoot(brandDir);
+	const brandCardsDir = resolveBrandCardsDir(brandDir);
 
 	const server = http.createServer((req, res) => {
 		const urlObj = new URL(req.url || "/", "http://127.0.0.1");
@@ -513,7 +542,7 @@ function startCardServer(brandDir, tokensCssOverride = null, direction = null) {
 			return;
 		}
 
-		if (pathname === "tokens.css" && tokensCssOverride) {
+		if ((pathname === "tokens.css" || pathname === "tokens/pine.css") && tokensCssOverride) {
 			res.writeHead(200, { "Content-Type": MIME_TYPES[".css"] });
 			res.end(tokensCssOverride);
 			return;
@@ -542,10 +571,10 @@ function startCardServer(brandDir, tokensCssOverride = null, direction = null) {
 			return;
 		}
 
-		// Allow live pmndre/brand override for tokens.css, fonts/*, and logos/* when available
-		let filePath = path.join(CARDS_DIR, pathname);
+		// Serve canonical brand assets (tokens, fonts, logos) and generic card templates from @pmndre/brand
+		let filePath = path.join(brandCardsDir, pathname);
 		if (resolvedBrand) {
-			if (pathname === "tokens.css") {
+			if (pathname === "tokens.css" || pathname === "tokens/pine.css") {
 				const brandCss = fs
 					.readFileSync(path.join(resolvedBrand, "tokens/pine.css"), "utf8")
 					.replaceAll("../fonts/", "./fonts/");
@@ -564,8 +593,17 @@ function startCardServer(brandDir, tokensCssOverride = null, direction = null) {
 			return;
 		}
 		const ext = path.extname(filePath).toLowerCase();
+		if (pathname === "card-base.css") {
+			const css = fs
+				.readFileSync(filePath, "utf8")
+				.replaceAll("../tokens/pine.css", "./tokens.css");
+			res.writeHead(200, { "Content-Type": MIME_TYPES[".css"] });
+			res.end(css);
+			return;
+		}
 		if (ext === ".html") {
-			let html = injectBrandLogos(fs.readFileSync(filePath, "utf8"), resolvedBrand);
+			const logoParam = urlObj.searchParams.get("logo");
+			let html = injectBrandLogos(fs.readFileSync(filePath, "utf8"), resolvedBrand, logoParam);
 			if (direction) {
 				const safeSlug = String(direction.slug).replace(/[^a-zA-Z0-9_-]/g, "");
 				const cssHref = `./da/${direction.stylesheet.split("/").map(encodeURIComponent).join("/")}`;
@@ -1004,6 +1042,7 @@ export async function compileReleaseVideo({
 				outPath: introPng,
 				params: {
 					theme: resolvedTheme,
+					logo: "pine-mark",
 					tag: tag || "pine",
 					kicker: introKicker,
 					meta4: date,
@@ -1069,6 +1108,7 @@ export async function compileReleaseVideo({
 				outPath: outroPng,
 				params: {
 					theme: resolvedTheme,
+					logo: "pine-mark",
 					tag: tag || "release",
 					headerLeft: tag ? `pine · ${tag}` : "pine",
 					headerRight: "local agents",

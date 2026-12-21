@@ -1,8 +1,8 @@
-"""Pine-specific Blender Cycles title-card renderer for directions providing a studio module.
+"""Optional Blender Cycles title-card renderer for directions providing a studio module.
 
-Owns ONLY Pine's video card templates (`intro.html`, `feature.html`, `outro.html`)
-and imports generic studio primitives dynamically from the active direction's
-`studioModule` (`--studio-module <path>` / `PINE_DA_STUDIO_MODULE`).
+Imports generic studio primitives dynamically from the active direction's
+`studioModule` (`--studio-module <path>` / `PINE_DA_STUDIO_MODULE`). Generic HTML/CSS
+title card templates live in `@pmndre/brand/cards/`.
 
 Usage:
   blender -b --python render-card.py -- --jobs jobs.json --studio-module .../studio.py [--samples 48] [--engine CYCLES]

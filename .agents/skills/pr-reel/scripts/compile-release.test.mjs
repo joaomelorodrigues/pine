@@ -21,6 +21,7 @@ import {
 	parseFormat,
 	probeVideo,
 	resolveArtDirection,
+	resolveBrandCardsDir,
 	resolveLook,
 	resolveTargetDimensions,
 	resolveTransition,
@@ -751,7 +752,13 @@ test("resolve-da applies 3D engine + N:M look onto brief.json and wires REEL_LOO
 	}
 });
 
-test("injectBrandLogos injects live @pmndre/brand SVGs (800x800 grid) into card templates without editing Pine", () => {
+test("resolveBrandCardsDir and injectBrandLogos consume generic card templates and live SVGs directly from @pmndre/brand", () => {
+	const canonicalCardsDir = resolveBrandCardsDir(null);
+	assert.ok(fs.existsSync(path.join(canonicalCardsDir, "card-base.css")));
+	assert.ok(fs.existsSync(path.join(canonicalCardsDir, "intro.html")));
+	assert.ok(fs.existsSync(path.join(canonicalCardsDir, "feature.html")));
+	assert.ok(fs.existsSync(path.join(canonicalCardsDir, "outro.html")));
+
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-brand-logo-"));
 	try {
 		const logosDir = path.join(tmpDir, "logos");
@@ -760,9 +767,12 @@ test("injectBrandLogos injects live @pmndre/brand SVGs (800x800 grid) into card 
 			path.join(logosDir, "pine-mark-dark.svg"),
 			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" fill="none"><path d="M10 10H790V790H10Z" fill="white"/></svg>\n',
 		);
-		const cardsDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../templates/cards");
+		fs.writeFileSync(
+			path.join(logosDir, "pinecone-mark-dark.svg"),
+			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" fill="none"><path d="M0 280H240V560H520V800H0V280Z" fill="white"/></svg>\n',
+		);
 		for (const file of ["intro.html", "outro.html"]) {
-			const raw = fs.readFileSync(path.join(cardsDir, file), "utf8");
+			const raw = fs.readFileSync(path.join(canonicalCardsDir, file), "utf8");
 			assert.match(raw, /data-brand-logo="pine-mark"/);
 			assert.match(raw, /viewBox="0 0 800 800"/);
 			const injected = injectBrandLogos(raw, tmpDir);
@@ -770,7 +780,18 @@ test("injectBrandLogos injects live @pmndre/brand SVGs (800x800 grid) into card 
 			assert.match(injected, /M10 10H790V790H10Z/);
 			assert.match(injected, /fill="currentColor"/);
 			assert.doesNotMatch(injected, /fill="white"/);
+
+			// Product logo override (?logo=pinecone-mark) swaps in Pinecone's mark dynamically
+			const pinecone = injectBrandLogos(raw, tmpDir, "pinecone-mark");
+			assert.match(pinecone, /data-brand-logo="pinecone-mark"/);
+			assert.match(pinecone, /M0 280H240V560H520V800H0V280Z/);
 		}
+
+		// Live --brand-dir override of cards/ takes precedence over canonical checkout
+		const overrideCards = path.join(tmpDir, "cards");
+		fs.mkdirSync(overrideCards, { recursive: true });
+		fs.writeFileSync(path.join(overrideCards, "intro.html"), "<html><body>custom</body></html>\n");
+		assert.equal(resolveBrandCardsDir(tmpDir), overrideCards);
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
@@ -816,11 +837,8 @@ test("compileReleaseVideo defaults to canonical pmndre palette and renders chevr
 		});
 		assert.equal(resOptIn.palette.source, "media");
 
-		// Intro card template uses chevron mark only (no 3280x800 block-font wordmark)
-		const introHtml = fs.readFileSync(
-			path.resolve(path.dirname(new URL(import.meta.url).pathname), "../templates/cards/intro.html"),
-			"utf8",
-		);
+		// Intro card template from @pmndre/brand/cards uses canonical 800x800 chevron mark
+		const introHtml = fs.readFileSync(path.join(resolveBrandCardsDir(null), "intro.html"), "utf8");
 		assert.match(introHtml, /M560 0H280V240H560V520H800V0H560Z/);
 		assert.doesNotMatch(introHtml, /3280 800/);
 	} finally {
