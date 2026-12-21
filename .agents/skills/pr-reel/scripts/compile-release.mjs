@@ -348,20 +348,22 @@ export function formatChapterTimestamps(chapters) {
  * transition (`fade`, `dip`, `pixel`, `wipe`, `cover`, or `cut`).
  *
  * @param {Array<{ durationSec: number }>} segments
- * @param {{ width: number; height: number; fps: number; fadeSec?: number; transition?: string; transitionSec?: number | null; theme?: string; padColor: string }} opts
+ * @param {{ width: number; height: number; fps: number; fadeSec?: number; transition?: string; transitionSec?: number | null; theme?: string; padColor: string; codec?: "hevc" | "h264" }} opts
  */
 export function buildXfadeFilterGraph(
 	segments,
-	{ width, height, fps, fadeSec = 0.42, transition = "fade", transitionSec = null, theme = "dark", padColor },
+	{ width, height, fps, fadeSec = 0.42, transition = "fade", transitionSec = null, theme = "dark", padColor, codec = "hevc" },
 ) {
 	if (segments.length === 0) throw new Error("buildXfadeFilterGraph: at least one segment is required");
 
+	const pixFmt = codec === "h264" ? "yuv420p" : "yuv420p10le";
 	const includeAudio = segments.some((s) => Boolean(s.hasAudio));
 	const normFilters = segments.map(
 		(_, i) =>
 			`[${i}:v]fps=${fps},scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos,` +
 			`pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=${padColor},` +
-			`setsar=1,format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS[v${i}]`,
+			`scale=out_color_matrix=bt709:out_range=tv:flags=spline+accurate_rnd+full_chroma_int,` +
+			`setsar=1,format=${pixFmt},settb=AVTB,setpts=PTS-STARTPTS[v${i}]`,
 	);
 	const audioNormFilters = includeAudio
 		? segments.map((s, i) => {
@@ -808,6 +810,8 @@ export async function compileReleaseVideo({
 	brandMode = null,
 	brandDir = process.env.PINE_BRAND_DIR || null,
 	keepCardsDir = null,
+	codec = "hevc",
+	crf = null,
 }) {
 	if (!Array.isArray(clips) || clips.length === 0) {
 		throw new Error("compileReleaseVideo: at least one clip is required");
@@ -1062,6 +1066,9 @@ export async function compileReleaseVideo({
 			}
 		}
 
+		const resolvedCodec = codec === "h264" ? "h264" : "hevc";
+		const resolvedCrf = crf != null && String(crf).trim() !== "" ? String(crf) : resolvedCodec === "hevc" ? "8" : "14";
+
 		const { filterComplex, outputLabel, audioOutputLabel, totalDurationSec, segmentOffsets } = buildXfadeFilterGraph(segments, {
 			width: target.width,
 			height: target.height,
@@ -1070,6 +1077,7 @@ export async function compileReleaseVideo({
 			transitionSec: resolvedTransitionSec,
 			theme: resolvedTheme,
 			padColor,
+			codec: resolvedCodec,
 		});
 
 		const chapters = buildChapterList(segments, segmentOffsets, totalDurationSec);
@@ -1099,22 +1107,51 @@ export async function compileReleaseVideo({
 			ffmpegArgs.push("-f", "ffmetadata", "-i", ffmetaPath);
 		}
 		const isHighRes = target.width >= 2560 || target.height >= 2560;
+		const codecArgs =
+			resolvedCodec === "h264"
+				? [
+						"-c:v",
+						"libx264",
+						"-preset",
+						isHighRes ? "medium" : "slow",
+						"-tune",
+						"grain",
+						"-crf",
+						resolvedCrf,
+						"-pix_fmt",
+						"yuv420p",
+					]
+				: [
+						"-c:v",
+						"libx265",
+						"-tag:v",
+						"hvc1",
+						"-preset",
+						isHighRes ? "medium" : "slow",
+						"-tune",
+						"grain",
+						"-crf",
+						resolvedCrf,
+						"-pix_fmt",
+						"yuv420p10le",
+					];
 		ffmpegArgs.push(
 			"-filter_complex",
 			filterComplex,
 			"-map",
 			outputLabel,
 			...(ffmetaPath ? ["-map_metadata", String(segments.length), "-map_chapters", String(segments.length)] : []),
-			"-c:v",
-			"libx264",
-			"-preset",
-			isHighRes ? "fast" : "medium",
-			"-crf",
-			"18",
-			"-pix_fmt",
-			"yuv420p",
+			...codecArgs,
+			"-colorspace",
+			"bt709",
+			"-color_primaries",
+			"bt709",
+			"-color_trc",
+			"bt709",
+			"-color_range",
+			"tv",
 			"-movflags",
-			"+faststart",
+			"+faststart+write_colr",
 			...(audioOutputLabel
 				? ["-map", audioOutputLabel, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
 				: ["-an"]),
@@ -1305,7 +1342,9 @@ Options:
   --color-match          Enable M3 content colorMatch (default off, per pmndre/pine 4a63623)
   --brand-mode <mode>    harmonized (default: release accent) | locked (pmndre mint)
   --brand-dir <dir>      Optional local pmndre/brand checkout to override fonts/baseline tokens
-  --keep-cards <dir>     Save rendered card PNGs (+ declined tokens.css) to <dir> for QA inspection`;
+  --keep-cards <dir>     Save rendered card PNGs (+ declined tokens.css) to <dir> for QA inspection
+  --codec <hevc|h264>    Video codec: hevc (default, 10-bit hvc1) or h264 (8-bit yuv420p)
+  --crf <n>              Encoder quality factor (default: 8 for hevc, 14 for h264)`;
 
 async function runCli() {
 	const args = process.argv.slice(2);
@@ -1398,6 +1437,8 @@ async function runCli() {
 		neutralVariant: argValue(args, "--neutral-variant") ?? manifest.neutralVariant ?? null,
 		tertiary: argValue(args, "--tertiary") ?? manifest.tertiary ?? null,
 		look: argValue(args, "--look") ?? manifest.look ?? null,
+		codec: argValue(args, "--codec") ?? manifest.codec ?? "hevc",
+		crf: argValue(args, "--crf") ?? manifest.crf ?? null,
 		historyPaths,
 		fromMedia,
 		scheme: argValue(args, "--scheme") ?? manifest.scheme ?? null,

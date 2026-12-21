@@ -333,7 +333,107 @@ function probeDurationSec(videoPath) {
 }
 
 /**
- * Compiles one or more MP4 reels into a single HD 1280x720 H.264 MP4 (default 60 fps).
+ * Probes the first video stream's codec and pixel format via ffprobe.
+ * @param {string} videoPath
+ * @returns {{ codecName: string; pixFmt: string } | null}
+ */
+export function probeVideoCodec(videoPath) {
+	try {
+		const out = execFileSync(
+			"ffprobe",
+			[
+				"-v",
+				"error",
+				"-select_streams",
+				"v:0",
+				"-show_entries",
+				"stream=codec_name,pix_fmt",
+				"-of",
+				"csv=p=0",
+				videoPath,
+			],
+			{ encoding: "utf8", timeout: 15_000 },
+		).trim();
+		const [codecName = "", pixFmt = ""] = out.split(",");
+		return codecName ? { codecName: codecName.trim().toLowerCase(), pixFmt: pixFmt.trim().toLowerCase() } : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Ensures a video file is 8-bit H.264 (`yuv420p`, BT.709) for platforms whose upload APIs
+ * require H.264 (X and LinkedIn). Returns the original path unchanged when already H.264 8-bit;
+ * otherwise transcodes from the clean master (e.g. 10-bit HEVC `crf 8`) once into `tmpDir`.
+ *
+ * @param {string} videoPath
+ * @param {{ tmpDir?: string | null; maxBitrateMbps?: number }} [opts]
+ * @returns {{ path: string; transcoded: boolean; cleanupDir: string | null }}
+ */
+export function ensureH264UploadCopy(videoPath, { tmpDir = null, maxBitrateMbps = 20 } = {}) {
+	const info = probeVideoCodec(videoPath);
+	if (info && info.codecName === "h264" && info.pixFmt === "yuv420p") {
+		return { path: videoPath, transcoded: false, cleanupDir: null };
+	}
+	const ownedDir = tmpDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), "pine-social-h264-"));
+	const dir = tmpDir || ownedDir;
+	fs.mkdirSync(dir, { recursive: true });
+	const base = path.basename(videoPath, path.extname(videoPath));
+	const outPath = path.join(dir, `${base}.h264.mp4`);
+	const maxRate = `${Math.max(4, Math.round(maxBitrateMbps))}M`;
+	const bufSize = `${Math.max(8, Math.round(maxBitrateMbps * 2))}M`;
+	execFileSync(
+		"ffmpeg",
+		[
+			"-y",
+			"-loglevel",
+			"error",
+			"-i",
+			videoPath,
+			"-vf",
+			"scale=out_color_matrix=bt709:out_range=tv:flags=spline+accurate_rnd+full_chroma_int,format=yuv420p",
+			"-c:v",
+			"libx264",
+			"-preset",
+			"slow",
+			"-tune",
+			"grain",
+			"-crf",
+			"14",
+			"-maxrate",
+			maxRate,
+			"-bufsize",
+			bufSize,
+			"-pix_fmt",
+			"yuv420p",
+			"-colorspace",
+			"bt709",
+			"-color_primaries",
+			"bt709",
+			"-color_trc",
+			"bt709",
+			"-color_range",
+			"tv",
+			"-c:a",
+			"aac",
+			"-b:a",
+			"192k",
+			"-ar",
+			"48000",
+			"-ac",
+			"2",
+			"-movflags",
+			"+faststart+write_colr",
+			outPath,
+		],
+		{ stdio: ["ignore", "pipe", "pipe"], timeout: 600_000 },
+	);
+	return { path: outPath, transcoded: true, cleanupDir: ownedDir };
+}
+
+/**
+ * Compiles one or more MP4 reels into a single 1080p H.264 BT.709 MP4 (default 60 fps).
+ * Used as fallback when titled compilation (`compileReleaseVideo`) is disabled.
  * @param {string[]} inputPaths
  * @param {string} outputPath
  * @param {{ fps?: number }} [opts]
@@ -348,11 +448,14 @@ export function compileVideos(inputPaths, outputPath, { fps = 60 } = {}) {
 		fs.copyFileSync(inputPaths[0], outputPath);
 		return outputPath;
 	}
-	const args = ["-y"];
+	const args = ["-y", "-loglevel", "error"];
 	for (const p of inputPaths) args.push("-i", p);
 	const filters = inputPaths.map(
 		(_, i) =>
-			`[${i}:v]fps=${targetFps},scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=#0b0c0f,setsar=1,format=yuv420p[v${i}]`,
+			`[${i}:v]fps=${targetFps},scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,` +
+			`pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=#0b0c0f,` +
+			`scale=out_color_matrix=bt709:out_range=tv:flags=spline+accurate_rnd+full_chroma_int,` +
+			`setsar=1,format=yuv420p[v${i}]`,
 	);
 	const concatInputs = inputPaths.map((_, i) => `[v${i}]`).join("");
 	const filterComplex = `${filters.join(";")};${concatInputs}concat=n=${inputPaths.length}:v=1:a=0[vout]`;
@@ -364,21 +467,27 @@ export function compileVideos(inputPaths, outputPath, { fps = 60 } = {}) {
 		"-an",
 		"-c:v",
 		"libx264",
-		"-profile:v",
-		"high",
-		"-level",
-		"4.1",
+		"-preset",
+		"slow",
+		"-tune",
+		"grain",
+		"-crf",
+		"14",
 		"-pix_fmt",
 		"yuv420p",
-		"-crf",
-		"20",
-		"-preset",
-		"fast",
+		"-colorspace",
+		"bt709",
+		"-color_primaries",
+		"bt709",
+		"-color_trc",
+		"bt709",
+		"-color_range",
+		"tv",
 		"-movflags",
-		"+faststart",
+		"+faststart+write_colr",
 		outputPath,
 	);
-	execFileSync("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"], timeout: 180_000 });
+	execFileSync("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
 	return outputPath;
 }
 
@@ -594,86 +703,93 @@ async function waitForXVideo(mediaId, info, env, legacyUrl) {
  * @returns {Promise<string>} media_id_string
  */
 async function uploadVideoToX(videoPath, env) {
-	const data = await fs.openAsBlob(videoPath);
-	const totalBytes = data.size;
+	const prepared = ensureH264UploadCopy(videoPath, { maxBitrateMbps: 20 });
+	try {
+		const data = await fs.openAsBlob(prepared.path);
+		const totalBytes = data.size;
 
-	// Attempt 1: X API v2 chunked media upload
-	const initRes = await xFetch("https://api.x.com/2/media/upload/initialize", {
-		env,
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({
-			media_type: "video/mp4",
-			total_bytes: totalBytes,
-			media_category: "tweet_video",
-		}),
-	});
-
-	if (initRes.ok) {
-		const initJson = await initRes.json();
-		const mediaId = String(initJson?.data?.id || initJson?.media_id_string || "");
-		if (!mediaId) throw new Error(`X v2 media initialize returned no id: ${JSON.stringify(initJson)}`);
-
-		await appendXVideo(data, mediaId, env);
-
-		const finRes = await xFetch(`https://api.x.com/2/media/upload/${encodeURIComponent(mediaId)}/finalize`, {
+		// Attempt 1: X API v2 chunked media upload
+		const initRes = await xFetch("https://api.x.com/2/media/upload/initialize", {
 			env,
 			method: "POST",
-			timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				media_type: "video/mp4",
+				total_bytes: totalBytes,
+				media_category: "tweet_video",
+			}),
 		});
-		const finJson = await finRes.json().catch(() => ({}));
-		if (!finRes.ok) {
-			throw new Error(`X v2 media finalize failed (${finRes.status}): ${JSON.stringify(finJson)}`);
+
+		if (initRes.ok) {
+			const initJson = await initRes.json();
+			const mediaId = String(initJson?.data?.id || initJson?.media_id_string || "");
+			if (!mediaId) throw new Error(`X v2 media initialize returned no id: ${JSON.stringify(initJson)}`);
+
+			await appendXVideo(data, mediaId, env);
+
+			const finRes = await xFetch(`https://api.x.com/2/media/upload/${encodeURIComponent(mediaId)}/finalize`, {
+				env,
+				method: "POST",
+				timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
+			});
+			const finJson = await finRes.json().catch(() => ({}));
+			if (!finRes.ok) {
+				throw new Error(`X v2 media finalize failed (${finRes.status}): ${JSON.stringify(finJson)}`);
+			}
+
+			return await waitForXVideo(mediaId, finJson?.data?.processing_info ?? finJson?.processing_info, env);
 		}
 
-		return waitForXVideo(mediaId, finJson?.data?.processing_info ?? finJson?.processing_info, env);
+		// Only fall back to v1.1 on 404/405/410; surface auth/billing errors immediately.
+		if (![404, 405, 410].includes(initRes.status)) {
+			const errText = await initRes.text();
+			throw new Error(`X media initialize failed (${initRes.status}): ${errText}`);
+		}
+
+		await initRes.body?.cancel();
+		// Attempt 2: legacy v1.1 chunked upload
+		const v1Url = "https://upload.twitter.com/1.1/media/upload.json";
+		const initParams = {
+			command: "INIT",
+			total_bytes: String(totalBytes),
+			media_type: "video/mp4",
+			media_category: "tweet_video",
+		};
+		const v1InitRes = await xFetch(v1Url, {
+			env,
+			method: "POST",
+			headers: { "Content-Type": "application/x-www-form-urlencoded" },
+			formParams: initParams,
+			body: new URLSearchParams(initParams),
+		});
+		const v1InitJson = await v1InitRes.json().catch(() => ({}));
+		if (!v1InitRes.ok || !v1InitJson.media_id_string) {
+			throw new Error(`X v1.1 INIT failed (${v1InitRes.status}): ${JSON.stringify(v1InitJson)}`);
+		}
+		const mediaId = String(v1InitJson.media_id_string);
+
+		await appendXVideo(data, mediaId, env, v1Url);
+
+		const finParams = { command: "FINALIZE", media_id: mediaId };
+		const v1FinRes = await xFetch(v1Url, {
+			env,
+			method: "POST",
+			headers: { "Content-Type": "application/x-www-form-urlencoded" },
+			formParams: finParams,
+			body: new URLSearchParams(finParams),
+			timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
+		});
+		const v1FinJson = await v1FinRes.json().catch(() => ({}));
+		if (!v1FinRes.ok) {
+			throw new Error(`X v1.1 FINALIZE failed (${v1FinRes.status}): ${JSON.stringify(v1FinJson)}`);
+		}
+
+		return await waitForXVideo(mediaId, v1FinJson.processing_info, env, v1Url);
+	} finally {
+		if (prepared.cleanupDir) {
+			fs.rmSync(prepared.cleanupDir, { recursive: true, force: true });
+		}
 	}
-
-	// Only fall back to v1.1 on 404/405/410; surface auth/billing errors immediately.
-	if (![404, 405, 410].includes(initRes.status)) {
-		const errText = await initRes.text();
-		throw new Error(`X media initialize failed (${initRes.status}): ${errText}`);
-	}
-
-	await initRes.body?.cancel();
-	// Attempt 2: legacy v1.1 chunked upload
-	const v1Url = "https://upload.twitter.com/1.1/media/upload.json";
-	const initParams = {
-		command: "INIT",
-		total_bytes: String(totalBytes),
-		media_type: "video/mp4",
-		media_category: "tweet_video",
-	};
-	const v1InitRes = await xFetch(v1Url, {
-		env,
-		method: "POST",
-		headers: { "Content-Type": "application/x-www-form-urlencoded" },
-		formParams: initParams,
-		body: new URLSearchParams(initParams),
-	});
-	const v1InitJson = await v1InitRes.json().catch(() => ({}));
-	if (!v1InitRes.ok || !v1InitJson.media_id_string) {
-		throw new Error(`X v1.1 INIT failed (${v1InitRes.status}): ${JSON.stringify(v1InitJson)}`);
-	}
-	const mediaId = String(v1InitJson.media_id_string);
-
-	await appendXVideo(data, mediaId, env, v1Url);
-
-	const finParams = { command: "FINALIZE", media_id: mediaId };
-	const v1FinRes = await xFetch(v1Url, {
-		env,
-		method: "POST",
-		headers: { "Content-Type": "application/x-www-form-urlencoded" },
-		formParams: finParams,
-		body: new URLSearchParams(finParams),
-		timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
-	});
-	const v1FinJson = await v1FinRes.json().catch(() => ({}));
-	if (!v1FinRes.ok) {
-		throw new Error(`X v1.1 FINALIZE failed (${v1FinRes.status}): ${JSON.stringify(v1FinJson)}`);
-	}
-
-	return waitForXVideo(mediaId, v1FinJson.processing_info, env, v1Url);
 }
 
 /**
@@ -913,92 +1029,99 @@ async function linkedinRest(url, init, ctx) {
  * @param {{ env: Record<string, string>; versionBox: { version?: string } }} ctx
  */
 async function uploadVideoToLinkedin(videoPath, personUrn, ctx) {
-	const data = await fs.openAsBlob(videoPath);
-	const initRes = await linkedinRest(
-		"https://api.linkedin.com/rest/videos?action=initializeUpload",
-		{
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				initializeUploadRequest: {
-					owner: personUrn,
-					fileSizeBytes: data.size,
-					uploadCaptions: false,
-					uploadThumbnail: false,
-				},
-			}),
-		},
-		ctx,
-	);
-	const initJson = await initRes.json().catch(() => ({}));
-	if (!initRes.ok || !initJson?.value?.video) {
-		throw new Error(`LinkedIn initializeUpload failed (${initRes.status}): ${JSON.stringify(initJson)}`);
-	}
-	const { video, uploadToken = "", uploadInstructions = [] } = initJson.value;
-	if (uploadInstructions.length === 0) {
-		throw new Error(`LinkedIn initializeUpload returned no uploadInstructions: ${JSON.stringify(initJson)}`);
-	}
-
-	/** @type {string[]} */
-	const uploadedPartIds = [];
-	for (const part of uploadInstructions) {
-		const slice = data.slice(Number(part.firstByte), Number(part.lastByte) + 1);
-		const putRes = await fetch(part.uploadUrl, {
-			method: "PUT",
-			headers: { "Content-Type": "application/octet-stream" },
-			body: slice,
-			signal: AbortSignal.timeout(DEFAULT_UPLOAD_TIMEOUT_MS),
-		});
-		if (!putRes.ok) {
-			const errText = await putRes.text();
-			throw new Error(`LinkedIn video part PUT failed (${putRes.status}): ${errText}`);
-		}
-		await putRes.body?.cancel();
-		const etag = putRes.headers.get("etag");
-		if (!etag) throw new Error("LinkedIn video part PUT returned no ETag header");
-		uploadedPartIds.push(etag);
-	}
-
-	const finRes = await linkedinRest(
-		"https://api.linkedin.com/rest/videos?action=finalizeUpload",
-		{
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				finalizeUploadRequest: {
-					video,
-					uploadToken,
-					uploadedPartIds,
-				},
-			}),
-			timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
-		},
-		ctx,
-	);
-	if (!finRes.ok) {
-		const errText = await finRes.text();
-		throw new Error(`LinkedIn finalizeUpload failed (${finRes.status}): ${errText}`);
-	}
-
-	await finRes.body?.cancel();
-	// Poll video status until AVAILABLE
-	for (let i = 0; i < 60; i++) {
-		await sleep(3000);
-		const stRes = await linkedinRest(
-			`https://api.linkedin.com/rest/videos/${encodeURIComponent(video)}`,
-			{ method: "GET" },
+	const prepared = ensureH264UploadCopy(videoPath, { maxBitrateMbps: 16 });
+	try {
+		const data = await fs.openAsBlob(prepared.path);
+		const initRes = await linkedinRest(
+			"https://api.linkedin.com/rest/videos?action=initializeUpload",
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					initializeUploadRequest: {
+						owner: personUrn,
+						fileSizeBytes: data.size,
+						uploadCaptions: false,
+						uploadThumbnail: false,
+					},
+				}),
+			},
 			ctx,
 		);
-		const stJson = await stRes.json().catch(() => ({}));
-		if (!stRes.ok) {
-			throw new Error(`LinkedIn video status failed (${stRes.status}): ${JSON.stringify(stJson)}`);
+		const initJson = await initRes.json().catch(() => ({}));
+		if (!initRes.ok || !initJson?.value?.video) {
+			throw new Error(`LinkedIn initializeUpload failed (${initRes.status}): ${JSON.stringify(initJson)}`);
 		}
-		if (stJson.status === "AVAILABLE") return video;
-		if (stJson.status === "PROCESSING_FAILED") {
-			throw new Error(`LinkedIn video processing failed: ${JSON.stringify(stJson)}`);
+		const { video, uploadToken = "", uploadInstructions = [] } = initJson.value;
+		if (uploadInstructions.length === 0) {
+			throw new Error(`LinkedIn initializeUpload returned no uploadInstructions: ${JSON.stringify(initJson)}`);
+		}
+
+		/** @type {string[]} */
+		const uploadedPartIds = [];
+		for (const part of uploadInstructions) {
+			const slice = data.slice(Number(part.firstByte), Number(part.lastByte) + 1);
+			const putRes = await fetch(part.uploadUrl, {
+				method: "PUT",
+				headers: { "Content-Type": "application/octet-stream" },
+				body: slice,
+				signal: AbortSignal.timeout(DEFAULT_UPLOAD_TIMEOUT_MS),
+			});
+			if (!putRes.ok) {
+				const errText = await putRes.text();
+				throw new Error(`LinkedIn video part PUT failed (${putRes.status}): ${errText}`);
+			}
+			await putRes.body?.cancel();
+			const etag = putRes.headers.get("etag");
+			if (!etag) throw new Error("LinkedIn video part PUT returned no ETag header");
+			uploadedPartIds.push(etag);
+		}
+
+		const finRes = await linkedinRest(
+			"https://api.linkedin.com/rest/videos?action=finalizeUpload",
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					finalizeUploadRequest: {
+						video,
+						uploadToken,
+						uploadedPartIds,
+					},
+				}),
+				timeoutMs: DEFAULT_UPLOAD_TIMEOUT_MS,
+			},
+			ctx,
+		);
+		if (!finRes.ok) {
+			const errText = await finRes.text();
+			throw new Error(`LinkedIn finalizeUpload failed (${finRes.status}): ${errText}`);
+		}
+
+		await finRes.body?.cancel();
+		// Poll video status until AVAILABLE
+		for (let i = 0; i < 60; i++) {
+			await sleep(3000);
+			const stRes = await linkedinRest(
+				`https://api.linkedin.com/rest/videos/${encodeURIComponent(video)}`,
+				{ method: "GET" },
+				ctx,
+			);
+			const stJson = await stRes.json().catch(() => ({}));
+			if (!stRes.ok) {
+				throw new Error(`LinkedIn video status failed (${stRes.status}): ${JSON.stringify(stJson)}`);
+			}
+			if (stJson.status === "AVAILABLE") return video;
+			if (stJson.status === "PROCESSING_FAILED") {
+				throw new Error(`LinkedIn video processing failed: ${JSON.stringify(stJson)}`);
+			}
+		}
+		throw new Error(`Timed out waiting for LinkedIn video ${video} to become AVAILABLE`);
+	} finally {
+		if (prepared.cleanupDir) {
+			fs.rmSync(prepared.cleanupDir, { recursive: true, force: true });
 		}
 	}
-	throw new Error(`Timed out waiting for LinkedIn video ${video} to become AVAILABLE`);
 }
 
 /**

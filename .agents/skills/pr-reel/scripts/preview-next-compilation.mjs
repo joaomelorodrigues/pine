@@ -1130,7 +1130,7 @@ async function main() {
 	const metaPath = path.resolve(argValue(args, "--meta") || `${resolvedOut}.meta.json`);
 
 	const isPreviewTierCompile = allowPreview && collected.pendingMaxUpgradePrs.length > 0;
-	const defaultFormat = isPreviewTierCompile ? "16:9" : "16:9-hd";
+	const defaultFormat = "16:9-hd";
 	const defaultFps = isPreviewTierCompile ? 30 : 60;
 	const defaultDaSamples = isPreviewTierCompile ? 16 : null;
 

@@ -9,8 +9,10 @@ import { pathToFileURL } from "node:url";
 import { linkedinFetch, xFetch, youtubeFetch } from "../scripts/social-auth.mjs";
 import {
 	chaptersSidecarPath,
+	ensureH264UploadCopy,
 	loadState,
 	postToX,
+	probeVideoCodec,
 	recordXPostedTweet,
 	resolveLocalOrRemoteVideo,
 	saveState,
@@ -310,4 +312,42 @@ test("social-auth: xFetch, linkedinFetch, and youtubeFetch attach a default Abor
 	assert.ok(seenSignals[1] instanceof AbortSignal);
 	assert.ok(seenSignals[2] instanceof AbortSignal);
 	assert.equal(seenSignals[3], customController.signal);
+});
+
+test("social-post: ensureH264UploadCopy transcodes 10-bit HEVC to 8-bit H.264 and passes through H.264", (t) => {
+	const dir = makeTempDir(t);
+	const hevcPath = path.join(dir, "master.mp4");
+	execFileSync(
+		"ffmpeg",
+		[
+			"-y",
+			"-loglevel",
+			"error",
+			"-f",
+			"lavfi",
+			"-i",
+			"color=c=#1c1e24:s=320x180:d=0.2:r=30",
+			"-c:v",
+			"libx265",
+			"-tag:v",
+			"hvc1",
+			"-preset",
+			"ultrafast",
+			"-crf",
+			"14",
+			"-pix_fmt",
+			"yuv420p10le",
+			hevcPath,
+		],
+		{ stdio: "ignore" },
+	);
+	assert.deepEqual(probeVideoCodec(hevcPath), { codecName: "hevc", pixFmt: "yuv420p10le" });
+
+	const first = ensureH264UploadCopy(hevcPath, { tmpDir: dir });
+	assert.equal(first.transcoded, true);
+	assert.deepEqual(probeVideoCodec(first.path), { codecName: "h264", pixFmt: "yuv420p" });
+
+	const second = ensureH264UploadCopy(first.path, { tmpDir: dir });
+	assert.equal(second.transcoded, false);
+	assert.equal(second.path, first.path);
 });

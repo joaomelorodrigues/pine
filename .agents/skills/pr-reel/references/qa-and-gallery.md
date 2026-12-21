@@ -22,7 +22,7 @@ Extract at least 2 full-resolution frames (`1920x1080` or target `--resolution`)
 
 ### Technical sanity (`ffprobe` + file size)
 
-- Target `--resolution` and constant `--fps`: **`~720p` @ `30 fps`** (`1286x724` / `1280x720`) for P1 fast previews (`quality: "preview"`), and **`1920x1080` @ `60 fps`** (`1080p60`) for P2 final reels (`quality: "max"`, required before release compilation and social posting).
+- Target `--resolution` and constant `--fps`: **`1920x1080` @ `30 fps`** (`1080p30`, `--percent 100 --samples 16 --step 2`) for P1 fast previews (`quality: "preview"`), and **`1920x1080` @ `60 fps`** (`1080p60`, `--percent 100 --samples 32`) for P2 final reels (`quality: "max"`, required before release compilation and social posting). Encode masters as 10-bit HEVC (`hevc`, `hvc1`, `yuv420p10le`, `bt709`).
 - Expected duration (`6-10 s` single-beat, `11-13 s` multi-step workflows).
 - Audio track: **AAC 48 kHz stereo** without clipping when `--audio` is active, or silent when `--audio none`.
 - Non-trivial bitrate/file size (`< 300 KB` on a 3D reel is a strong red flag for frozen or blank frames) and genuine mid-transition motion on animated UI features (no snapped/missing transitions).
@@ -44,7 +44,7 @@ If any check fails, fix orientation, UVs, framing, or capture and re-render befo
    - Or a single crisp hero frame (`poster.png` / `.jpg`) when one frame reads more clearly.
    - Reserve `sheet.jpg` for internal cut review unless asked (its tiles shrink to ~70px in release notes).
 
-2. **Host media:** Push `<slug>.mp4` and the thumbnail to a GitHub Gist (`gh gist create` + `git push` of binary files) for immutable raw commit URLs — unless the contributor prefers local files for manual GitHub drag-and-drop.
+2. **Host media:** Upload `<slug>.mp4`, `preview.gif`, `poster.png`, and `sheet.jpg` to Cloudflare R2 (`node .agents/skills/pr-reel/scripts/upload-r2.mjs --dir reel/<slug> --prefix reels/pr-<N> --rev auto --files <slug>.mp4,preview.gif,poster.png,sheet.jpg`) for immutable, cache-busted HTTPS URLs with no 100 MB GitHub file cap and native HTTP Range streaming.
 
 3. **Update the PR body** under `## Screenshots` (or `## Evidence`) via `gh pr edit`, wrapped in `<!-- pr-reel --> ... <!-- /pr-reel -->`. Verify both URLs start with `https://` (never `undefined` or empty) right after editing:
 
