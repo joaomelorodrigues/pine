@@ -95,8 +95,8 @@ body.card-outro { background: var(--sunk); }
   justify-content: flex-start;
 }
 .intro-chevron {
-  width: calc(var(--s) * 0.38);
-  height: calc(var(--s) * 0.38);
+  width: calc(var(--s) * 0.44);
+  height: calc(var(--s) * 0.44);
   display: block;
   color: var(--text);
 }
@@ -197,8 +197,8 @@ body.card-outro { background: var(--sunk); }
   gap: calc(var(--s) * 0.05);
 }
 .outro-logo {
-  width: calc(var(--s) * 0.19);
-  height: calc(var(--s) * 0.19);
+  width: calc(var(--s) * 0.28);
+  height: calc(var(--s) * 0.28);
   display: block;
   color: var(--text);
 }
@@ -232,7 +232,7 @@ body.card-outro { background: var(--sunk); }
 
   .intro-main { align-content: center; row-gap: calc(var(--s) * 0.075); }
   .intro-mark-col { grid-column: 1 / -1; }
-  .intro-chevron { width: calc(var(--s) * 0.30); height: calc(var(--s) * 0.30); }
+  .intro-chevron { width: calc(var(--s) * 0.36); height: calc(var(--s) * 0.36); }
   .intro-copy-col { grid-column: 1 / -1; padding-block: 0; }
   .intro-tag { font-size: var(--t1); }
 
@@ -249,7 +249,7 @@ body.card-outro { background: var(--sunk); }
   .h1 { max-width: 13ch; }
 
   .outro-lockup { grid-column: 1 / -1; }
-  .outro-logo { width: calc(var(--s) * 0.21); height: calc(var(--s) * 0.21); }
+  .outro-logo { width: calc(var(--s) * 0.30); height: calc(var(--s) * 0.30); }
 }
 
 /* ---------------------------------------------------------------- Portrait Feed (4:5) & Vertical (9:16) */
@@ -270,7 +270,7 @@ body.card-outro { background: var(--sunk); }
 
   .intro-main { align-content: center; row-gap: calc(var(--s) * 0.085); }
   .intro-mark-col { grid-column: 1 / -1; }
-  .intro-chevron { width: calc(var(--s) * 0.32); height: calc(var(--s) * 0.32); }
+  .intro-chevron { width: calc(var(--s) * 0.38); height: calc(var(--s) * 0.38); }
   .intro-copy-col { grid-column: 1 / -1; padding-block: 0; }
   .intro-tag { font-size: var(--t1); }
 
@@ -289,7 +289,7 @@ body.card-outro { background: var(--sunk); }
   .sub { max-width: 24ch; }
 
   .outro-lockup { grid-column: 1 / -1; }
-  .outro-logo { width: calc(var(--s) * 0.22); height: calc(var(--s) * 0.22); }
+  .outro-logo { width: calc(var(--s) * 0.32); height: calc(var(--s) * 0.32); }
 }
 
 /* Universal 9:16 Vertical Social Organic Safe Box */

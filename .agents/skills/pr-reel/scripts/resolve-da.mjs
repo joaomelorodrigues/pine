@@ -6,10 +6,10 @@
 // Usage:
 //   node .agents/skills/pr-reel/scripts/resolve-da.mjs --list [--brand-dir <dir>]
 //   node .agents/skills/pr-reel/scripts/resolve-da.mjs --list-looks [--brand-dir <dir>]
-//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural [--look basalt|alabaster] [--brand-dir <dir>]
-//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural/alabaster --apply-brief reel/pr-580/brief.json
-//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --render-wallpaper assets/wallpaper.png [--wallpaper-source auto|generate|system|library|solid] [--wallpaper-dir <dir>] [--width 2560 --height 1600 --samples 32]
-//   eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --env)"
+//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction swiss-flat [--look slate|paper|basalt|alabaster] [--brand-dir <dir>]
+//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction swiss-flat/basalt --apply-brief reel/pr-580/brief.json
+//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction swiss-flat --look basalt --render-wallpaper assets/wallpaper.png [--wallpaper-source auto|generate|system|library|solid] [--wallpaper-dir <dir>] [--width 2560 --height 1600 --samples 32]
+//   eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction swiss-flat --look basalt --env)"
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";

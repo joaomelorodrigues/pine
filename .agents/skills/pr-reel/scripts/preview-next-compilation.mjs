@@ -944,14 +944,14 @@ Options (compile mode):
   --lock <path>            Lockfile path for preemption (e.g. next-compilation.lock)
   --gif <path>             Preview GIF output path (default: <out-base>-preview.gif; pass --no-gif to skip)
   --meta <path>            Metadata JSON path (default: <out>.meta.json; also accepted by --list-pending-upgrades for nextAction)
-  --direction <slug>       Override release art direction (e.g. sculptural/basalt)
+  --direction <slug>       Override release art direction (e.g. swiss-flat/basalt)
   --look <slug>            Override shared look slug
   --direction-mode <mode>  full (default) | soft
   --palette <name>         Palette (default: pmndre)
   --format <preset>        Output format (default: 16:9-hd)
   --fps <n>                Output fps (default: 60)
   --transition <preset>    Transition override
-  --da-samples <n>         Override Cycles samples for sculptural cards
+  --da-samples <n>         Override Cycles samples when active direction provides a studio renderer
   --history <path>         History JSON for compile-release.mjs
   --brand-dir <dir>        Local @pmndre/brand override
   --date <label>           Intro date label (default: current UTC "mon YYYY")

@@ -121,8 +121,8 @@ function attachPineCardRenderer(da) {
 }
 
 /**
- * Splits a combined `--direction` spec (`sculptural/alabaster`, `sculptural:alabaster`,
- * or legacy alias `sculptural-basalt`) into `{ da, look }`.
+ * Splits a combined `--direction` spec (`swiss-flat/paper`, `swiss-flat:paper`)
+ * into `{ da, look }`.
  * Delegates canonical parsing to `@pmndre/brand`.
  */
 export function parseDirectionAndLookSpec(daSpec, lookOverride = null, { brandDir = process.env.PINE_BRAND_DIR || null } = {}) {
@@ -458,9 +458,49 @@ function resolveBrandAssetsRoot(brandDir) {
 }
 
 /**
+ * Dynamically injects canonical SVG marks from `@pmndre/brand/logos/` into any
+ * `<svg ... data-brand-logo="<slug>" ...>...</svg>` placeholder so brand logo
+ * updates in `pmndre/brand` apply automatically without editing Pine templates.
+ */
+export function injectBrandLogos(html, brandDir) {
+	if (!html || !brandDir) return html;
+	const logosDir = path.join(brandDir, "logos");
+	if (!fs.existsSync(logosDir)) return html;
+	return html.replace(
+		/<svg\b([^>]*\bdata-brand-logo="([a-z0-9-]+)"[^>]*)>[\s\S]*?<\/svg>/gi,
+		(fullMatch, attrs, slug) => {
+			const candidates = [
+				path.join(logosDir, `${slug}-dark.svg`),
+				path.join(logosDir, `${slug}.svg`),
+				path.join(logosDir, `${slug}-light.svg`),
+			];
+			const svgFile = candidates.find((p) => fs.existsSync(p));
+			if (!svgFile) return fullMatch;
+			const rawSvg = fs.readFileSync(svgFile, "utf8");
+			const openMatch = /<svg\b([^>]*)>([\s\S]*?)<\/svg>/i.exec(rawSvg);
+			if (!openMatch) return fullMatch;
+			const [, srcAttrs, srcInner] = openMatch;
+			const vbMatch = /\bviewBox="([^"]+)"/i.exec(srcAttrs);
+			let nextAttrs = attrs;
+			if (vbMatch) {
+				if (/\bviewBox="[^"]*"/i.test(nextAttrs)) {
+					nextAttrs = nextAttrs.replace(/\bviewBox="[^"]*"/i, `viewBox="${vbMatch[1]}"`);
+				} else {
+					nextAttrs = `${nextAttrs} viewBox="${vbMatch[1]}"`;
+				}
+			}
+			const themedInner = srcInner
+				.trim()
+				.replace(/\bfill="(?!none\b|currentColor\b)[^"]*"/gi, 'fill="currentColor"');
+			return `<svg${nextAttrs}>\n          ${themedInner}\n        </svg>`;
+		},
+	);
+}
+
+/**
  * Starts a local read-only HTTP server serving Pine's card HTML templates (`templates/cards/`)
- * alongside `@pmndre/brand`'s canonical `tokens/pine.css`, `fonts/*`, and the active art
- * direction stylesheet (served under `/da/*` and linked into card HTML).
+ * alongside `@pmndre/brand`'s canonical `tokens/pine.css`, `fonts/*`, `logos/*`, and the active
+ * art direction stylesheet (served under `/da/*` and linked into card HTML).
  */
 function startCardServer(brandDir, tokensCssOverride = null, direction = null) {
 	const resolvedBrand = resolveBrandAssetsRoot(brandDir);
@@ -502,7 +542,7 @@ function startCardServer(brandDir, tokensCssOverride = null, direction = null) {
 			return;
 		}
 
-		// Allow live pmndre/brand override for tokens.css and fonts/* when available
+		// Allow live pmndre/brand override for tokens.css, fonts/*, and logos/* when available
 		let filePath = path.join(CARDS_DIR, pathname);
 		if (resolvedBrand) {
 			if (pathname === "tokens.css") {
@@ -513,7 +553,7 @@ function startCardServer(brandDir, tokensCssOverride = null, direction = null) {
 				res.end(brandCss);
 				return;
 			}
-			if (pathname.startsWith("fonts/")) {
+			if (pathname.startsWith("fonts/") || pathname.startsWith("logos/")) {
 				const candidate = path.join(resolvedBrand, pathname);
 				if (fs.existsSync(candidate)) filePath = candidate;
 			}
@@ -524,13 +564,15 @@ function startCardServer(brandDir, tokensCssOverride = null, direction = null) {
 			return;
 		}
 		const ext = path.extname(filePath).toLowerCase();
-		if (direction && ext === ".html") {
-			const safeSlug = String(direction.slug).replace(/[^a-zA-Z0-9_-]/g, "");
-			const cssHref = `./da/${direction.stylesheet.split("/").map(encodeURIComponent).join("/")}`;
-			const html = fs
-				.readFileSync(filePath, "utf8")
-				.replace(/<html\b([^>]*)>/i, `<html$1 data-da="${safeSlug}">`)
-				.replace(/<\/head>/i, `  <link rel="stylesheet" href="${cssHref}" />\n</head>`);
+		if (ext === ".html") {
+			let html = injectBrandLogos(fs.readFileSync(filePath, "utf8"), resolvedBrand);
+			if (direction) {
+				const safeSlug = String(direction.slug).replace(/[^a-zA-Z0-9_-]/g, "");
+				const cssHref = `./da/${direction.stylesheet.split("/").map(encodeURIComponent).join("/")}`;
+				html = html
+					.replace(/<html\b([^>]*)>/i, `<html$1 data-da="${safeSlug}">`)
+					.replace(/<\/head>/i, `  <link rel="stylesheet" href="${cssHref}" />\n</head>`);
+			}
 			res.writeHead(200, { "Content-Type": MIME_TYPES[".html"] });
 			res.end(html);
 			return;
@@ -889,8 +931,8 @@ export async function compileReleaseVideo({
 		brandMode: effectiveBrandMode,
 	});
 
-	// In `auto` polarity mode, honor an explicit fixed-polarity art direction first
-	// (`sculptural-basalt` -> `dark`, `sculptural-alabaster` -> `light`); otherwise choose
+	// In `auto` polarity mode, honor an explicit fixed-polarity art direction/look first
+	// (e.g. `basalt` -> `dark`, `alabaster` -> `light`); otherwise choose
 	// Dark vs Light by polarity contrast / double inversion against the measured studio
 	// backdrop luminance of the release clips (`Y >= 128` -> `dark`, `Y < 128` -> `light`).
 	let effectiveBackdropLuminance = derivedPalette.backdropLuminance ?? null;
@@ -1314,9 +1356,9 @@ Options:
   --summary <text>       Short intro kicker (default: "<N> features")
   --date <text>          Intro date label (e.g. "dec 2026")
   --theme <auto|dark|light> Card polarity (default: auto polarity contrast — bright studio Y >= 128 -> dark, dark studio Y < 128 -> light)
-  --direction <slug|path> Art direction pack (e.g. swiss-flat, sculptural, sculptural/alabaster, or local dir / .css path; alias --da)
+  --direction <slug|path> Art direction pack (e.g. swiss-flat, swiss-flat/basalt, or local dir / .css path; alias --da)
   --direction-mode <full|soft> full (default: use DA Cycles renderer if present + enforce DA polarity/palette/transition) | soft (fast CSS cards only, keep auto palette/polarity; alias --da-mode)
-  --da-samples <n>       Override Cycles samples for sculptural card rendering (default: auto 32 for <=720p, else DA final)
+  --da-samples <n>       Override Cycles samples when the active direction provides a studio renderer (default: auto 32 for <=720p, else DA final)
   --list-directions      List available art directions from @pmndre/brand, then exit (alias --list-da)
   --list-looks           List available shared looks from @pmndre/brand, then exit
   --format <preset|WxH>  auto (match first clip), 16:9, 16:9-hd, 16:9-4k, 16:10, 4:3, 21:9, 1:1, 1:1-sd, 4:5, 9:16, 9:16-sd, or WxH

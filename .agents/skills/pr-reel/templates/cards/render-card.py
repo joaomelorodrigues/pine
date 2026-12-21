@@ -1,11 +1,11 @@
-"""Pine-specific Blender Cycles title-card renderer for sculptural directions.
+"""Pine-specific Blender Cycles title-card renderer for directions providing a studio module.
 
 Owns ONLY Pine's video card templates (`intro.html`, `feature.html`, `outro.html`)
-and imports generic mineral/lighting primitives dynamically from `@pmndre/brand`'s
-`directions/sculptural/studio.py` (`--studio-module <path>` / `PINE_DA_STUDIO_MODULE`).
+and imports generic studio primitives dynamically from the active direction's
+`studioModule` (`--studio-module <path>` / `PINE_DA_STUDIO_MODULE`).
 
 Usage:
-  blender -b --python render-card.py -- --jobs jobs.json [--studio-module .../studio.py] [--samples 48] [--engine CYCLES]
+  blender -b --python render-card.py -- --jobs jobs.json --studio-module .../studio.py [--samples 48] [--engine CYCLES]
 """
 
 import importlib.util
@@ -24,13 +24,10 @@ def _load_studio_module(studio_path=None, brand_dir=None):
     candidates = [
         studio_path,
         os.environ.get("PINE_DA_STUDIO_MODULE"),
-        os.path.join(brand_dir, "directions", "sculptural", "studio.py") if brand_dir else None,
-        os.path.expanduser("~/code/pmndre/brand/directions/sculptural/studio.py"),
-        os.path.expanduser("~/.cache/pmndre-brand/directions/sculptural/studio.py"),
     ]
     resolved = next((p for p in candidates if p and os.path.isfile(p)), None)
     if not resolved:
-        raise SystemExit("render-card.py: studio.py not found (pass --studio-module or --brand-dir)")
+        raise SystemExit("render-card.py: studio.py not found (pass --studio-module or set PINE_DA_STUDIO_MODULE)")
     spec = importlib.util.spec_from_file_location("pmndre_brand_studio", resolved)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -40,7 +37,7 @@ def _load_studio_module(studio_path=None, brand_dir=None):
 studio = None
 
 
-# Exact pixel-grid Pine chevron (`logos/pine-mark-centered-*.svg`, viewBox 280 0 520 520)
+# Exact pixel-grid Pine chevron (`logos/pine-mark-*.svg`, 800x800 canonical grid)
 CHEVRON_POLY = [
     (280, 0),
     (800, 0),

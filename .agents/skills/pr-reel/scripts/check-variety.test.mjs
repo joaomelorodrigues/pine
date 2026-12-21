@@ -20,7 +20,7 @@ test("camera is release-scoped: locks within the same release and exposes availa
 		makeEntry({
 			pr: 601,
 			release: "v0.98.0",
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "cool-concrete",
 			look: "basalt",
 			surface: "monolithic-basalt",
@@ -43,7 +43,7 @@ test("camera is release-scoped: locks within the same release and exposes availa
 		history,
 		makeEntry({
 			release: "v0.98.0",
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "cool-concrete",
 			look: "basalt",
 			surface: "monolithic-basalt",
@@ -64,7 +64,7 @@ test("camera is release-scoped: locks within the same release and exposes availa
 		history,
 		makeEntry({
 			release: "v0.98.0",
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "cool-concrete",
 			look: "basalt",
 			surface: "monolithic-basalt",
@@ -151,7 +151,7 @@ test("camera remains optional on historical entries and callers omitting camera"
 		makeEntry({
 			pr: 500,
 			release: "v0.96.0",
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "warm-ochre",
 			look: "limestone",
 			surface: "travertine",
@@ -163,7 +163,7 @@ test("camera remains optional on historical entries and callers omitting camera"
 		makeEntry({
 			pr: 510,
 			release: "v0.97.0",
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "sage-mineral",
 			look: "sage-plaster",
 			surface: "limewash",
@@ -178,7 +178,7 @@ test("camera remains optional on historical entries and callers omitting camera"
 	const noCamera = evaluateVariety(
 		legacyHistory,
 		makeEntry({
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "nordic-blue",
 			look: "fjord-atelier",
 			surface: "slate-desk",
@@ -196,7 +196,7 @@ test("camera remains optional on historical entries and callers omitting camera"
 	const withCamera = evaluateVariety(
 		legacyHistory,
 		makeEntry({
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "nordic-blue",
 			look: "fjord-atelier",
 			surface: "slate-desk",
@@ -216,7 +216,7 @@ test("camera remains optional on historical entries and callers omitting camera"
 		makeEntry({
 			pr: 601,
 			release: "v0.98.0",
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "nordic-blue",
 			look: "fjord-atelier",
 			surface: "slate-desk",
@@ -230,7 +230,7 @@ test("camera remains optional on historical entries and callers omitting camera"
 	const omittedInLockedRelease = evaluateVariety(
 		lockedHistory,
 		makeEntry({
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "nordic-blue",
 			look: "fjord-atelier",
 			surface: "slate-desk",
@@ -367,7 +367,7 @@ test("lighting is release-scoped: locks within the same release and exposes avai
 		makeEntry({
 			pr: 701,
 			release: "v0.98.0",
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "cool-concrete",
 			look: "basalt",
 			surface: "monolithic-basalt",
@@ -389,7 +389,7 @@ test("lighting is release-scoped: locks within the same release and exposes avai
 		history,
 		makeEntry({
 			release: "v0.98.0",
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "cool-concrete",
 			look: "basalt",
 			surface: "monolithic-basalt",
@@ -409,7 +409,7 @@ test("lighting is release-scoped: locks within the same release and exposes avai
 		history,
 		makeEntry({
 			release: "v0.98.0",
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "cool-concrete",
 			look: "basalt",
 			surface: "monolithic-basalt",
@@ -515,7 +515,7 @@ test("lighting enforces look polarity compatibility (alabaster rejects darkfield
 	const darkfieldOnAlabaster = evaluateVariety(
 		[],
 		makeEntry({
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "warm-ochre",
 			look: "alabaster",
 			lighting: "darkfield-rim-hero",
@@ -534,7 +534,7 @@ test("lighting enforces look polarity compatibility (alabaster rejects darkfield
 	const tabletopOnAlabaster = evaluateVariety(
 		[],
 		makeEntry({
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "warm-ochre",
 			look: "alabaster",
 			lighting: "swiss-industrial-tabletop",
@@ -548,7 +548,7 @@ test("lighting enforces look polarity compatibility (alabaster rejects darkfield
 	const tabletopOnBasalt = evaluateVariety(
 		[],
 		makeEntry({
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "cool-concrete",
 			look: "basalt",
 			lighting: "swiss-industrial-tabletop",
@@ -567,7 +567,7 @@ test("lighting enforces look polarity compatibility (alabaster rejects darkfield
 	const darkfieldOnBasalt = evaluateVariety(
 		[],
 		makeEntry({
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "cool-concrete",
 			look: "basalt",
 			lighting: "darkfield-rim-hero",
@@ -802,7 +802,7 @@ test("canonical pmndre palette is exempt from cross-release cooldown while stayi
 		makeEntry({
 			pr: 700,
 			release: "v0.98.0",
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "pmndre",
 			look: "alabaster",
 			surface: "monolithic-alabaster",
@@ -818,7 +818,7 @@ test("canonical pmndre palette is exempt from cross-release cooldown while stayi
 	const nextRelease = evaluateVariety(
 		history,
 		makeEntry({
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "pmndre",
 			look: "basalt",
 			surface: "monolithic-basalt",
@@ -837,7 +837,7 @@ test("canonical pmndre palette is exempt from cross-release cooldown while stayi
 	const mixedSameRelease = evaluateVariety(
 		history,
 		makeEntry({
-			direction: "sculptural",
+			direction: "swiss-flat",
 			palette: "warm-ochre",
 			look: "alabaster",
 			surface: "monolithic-alabaster",
@@ -854,13 +854,13 @@ test("canonical pmndre palette is exempt from cross-release cooldown while stayi
 });
 
 test("formatPrReelCommand emits only real SKILL.md flags and CLI returns command verbatim", () => {
-	// Default values (palette=pmndre, wallpaperSource=system on sculptural, 1920x1080, 60fps, audio=auto)
+	// Default values (palette=pmndre, wallpaperSource=auto on swiss-flat, 1920x1080, 60fps, audio=auto)
 	// and pseudo-flags (release, brand, formFactor, polarity, surface, backdrop, engine, samples, cameraMove, duration)
 	// are stripped cleanly.
 	const clean = formatPrReelCommand({
 		pr: 605,
 		release: "v0.99.0",
-		direction: "sculptural",
+		direction: "swiss-flat",
 		look: "basalt",
 		lighting: "darkfield-rim-hero",
 		camera: "leica-apo-75",
@@ -871,7 +871,7 @@ test("formatPrReelCommand emits only real SKILL.md flags and CLI returns command
 		theme: "tokyo-night",
 		polarity: "dark",
 		palette: "pmndre",
-		wallpaperSource: "system",
+		wallpaperSource: "auto",
 		surface: "monolithic-basalt",
 		backdrop: "basalt-monolith",
 		engine: "CYCLES",
@@ -884,37 +884,37 @@ test("formatPrReelCommand emits only real SKILL.md flags and CLI returns command
 	});
 	assert.equal(
 		clean,
-		"/pr-reel --pr 605 --direction sculptural/basalt --lighting darkfield-rim-hero --camera leica-apo-75 --mode 3d --device iphone-17-pro --theme tokyo-night",
+		"/pr-reel --pr 605 --direction swiss-flat/basalt --lighting darkfield-rim-hero --camera leica-apo-75 --mode 3d --device iphone-17-pro --theme tokyo-night",
 	);
 
 	// Non-default overrides are emitted; bogus descriptive audio strings are dropped.
 	const custom = formatPrReelCommand({
 		pr: "#583",
-		direction: "sculptural/alabaster",
+		direction: "swiss-flat/alabaster",
 		lighting: "layered-gradient-scrim",
 		camera: "alexa35-master-macro",
 		mode: "3d",
 		device: "lenovo-thinkpad-t14",
 		theme: "gruvbox-dark",
 		palette: "warm-ochre",
-		wallpaperSource: "generate",
+		wallpaperSource: "system",
 		resolution: "3840x2160",
 		fps: 30,
 		audio: "sfx",
 	});
 	assert.equal(
 		custom,
-		"/pr-reel --pr 583 --direction sculptural/alabaster --lighting layered-gradient-scrim --camera alexa35-master-macro --mode 3d --device lenovo-thinkpad-t14 --theme gruvbox-dark --palette warm-ochre --wallpaper-source generate --resolution 3840x2160 --fps 30 --audio sfx",
+		"/pr-reel --pr 583 --direction swiss-flat/alabaster --lighting layered-gradient-scrim --camera alexa35-master-macro --mode 3d --device lenovo-thinkpad-t14 --theme gruvbox-dark --palette warm-ochre --wallpaper-source system --resolution 3840x2160 --fps 30 --audio sfx",
 	);
 
 	const badAudio = formatPrReelCommand({
 		pr: 583,
-		direction: "sculptural",
+		direction: "swiss-flat",
 		look: "basalt",
 		mode: "3d",
 		audio: "aac-48khz-stereo-brand-felt-cues",
 	});
-	assert.equal(badAudio, "/pr-reel --pr 583 --direction sculptural/basalt --mode 3d");
+	assert.equal(badAudio, "/pr-reel --pr 583 --direction swiss-flat/basalt --mode 3d");
 
 	// CLI --candidate includes `command` in its JSON output
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-variety-cmd-"));
@@ -934,7 +934,7 @@ test("formatPrReelCommand emits only real SKILL.md flags and CLI returns command
 					"--candidate",
 					JSON.stringify({
 						pr: 610,
-						direction: "sculptural",
+						direction: "swiss-flat",
 						look: "basalt",
 						lighting: "darkfield-rim-hero",
 						camera: "leica-apo-75",
@@ -952,7 +952,7 @@ test("formatPrReelCommand emits only real SKILL.md flags and CLI returns command
 		assert.equal(out.ok, true);
 		assert.equal(
 			out.command,
-			"/pr-reel --pr 610 --direction sculptural/basalt --lighting darkfield-rim-hero --camera leica-apo-75 --mode 3d --device iphone-17-pro --theme nord",
+			"/pr-reel --pr 610 --direction swiss-flat/basalt --lighting darkfield-rim-hero --camera leica-apo-75 --mode 3d --device iphone-17-pro --theme nord",
 		);
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });

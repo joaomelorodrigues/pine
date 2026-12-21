@@ -38,16 +38,16 @@ Pine owns only its product-specific video card templates under `.agents/skills/p
 node .agents/skills/pr-reel/scripts/resolve-da.mjs --list
 node .agents/skills/pr-reel/scripts/resolve-da.mjs --list-looks
 
-# 2. Apply engine (eevee/cycles) + look + desktop wallpaper to brief.json and wire REEL_LOOKS + PINE_DA_*
-node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --apply-brief reel/<slug>/brief.json
-node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt \
+# 2. Apply engine + look + desktop wallpaper to brief.json and wire REEL_LOOKS + PINE_DA_*
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction swiss-flat --look basalt --apply-brief reel/<slug>/brief.json
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction swiss-flat --look basalt \
   --render-wallpaper reel/<slug>/assets/wallpaper.png --wallpaper-source auto --width 2560 --height 1600
-eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction sculptural --look basalt --env)"
+eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --direction swiss-flat --look basalt --env)"
 reel-brief-check reel/<slug>/brief.json
 
-# 3. Compile release video with the same direction + look (shorthand `sculptural/basalt` also supported)
+# 3. Compile release video with the same direction + look (shorthand `swiss-flat/basalt` also supported)
 node .agents/skills/pr-reel/scripts/compile-release.mjs \
-  --direction sculptural --look basalt --direction-mode full --out compiled.mp4 ...
+  --direction swiss-flat --look basalt --direction-mode full --out compiled.mp4 ...
 ```
 
 **Wallpaper sources (`--wallpaper-source`):** Defaults to the active direction's `reel.wallpaper.source` (or `auto`). Options: `auto` (`--wallpaper-dir` library -> `studio.py` generator -> OS system wallpapers -> solid), `system` (OS wallpapers matched by look/palette color & polarity, skipping `Solid Colors/` and thumbnails), `generate` (opt-in `studio.py` render), `library` (`--wallpaper-dir`), `solid`.
@@ -99,7 +99,7 @@ block-beta
 
 ## 3. Pine card templates, polarity & video formats
 
-- **Brand assets & relief grammar:** Consumed directly from `@pmndre/brand` (`tokens/pine.json`, `logos/`, `fonts/`, `directions/*/direction.json`, `studio.py`) — Pine's templates (`templates/cards/{intro,feature,outro}.html`, `card-base.css`, `render-card.py`) assemble the Pine chevron-only asymmetric intro (chevron left, zero vertical divider, mono kicker + release tag + date right) and centered chevron outro without duplicating brand tokens or relief geometry.
+- **Brand assets & dynamic SVG logos:** Consumed directly at runtime from `@pmndre/brand` (`tokens/pine.json`, `logos/pine-mark-*.svg` on the canonical `800×800` grid injected into `data-brand-logo` slots, `fonts/`, `directions/*/direction.json`, optional `studio.py`) — Pine's templates (`templates/cards/{intro,feature,outro}.html`, `card-base.css`, `render-card.py`) assemble the Pine chevron-only asymmetric intro (chevron left, zero vertical divider, mono kicker + release tag + date right) and centered chevron outro without duplicating brand tokens, SVGs, or geometry.
 - **Dark & Light polarity (`--theme auto|dark|light`):** In `auto`, fixed-polarity directions win first; otherwise polarity contrast (double inversion) picks against measured studio backdrop luminance: bright studio `Y >= 128` -> `dark` cards, dark studio `Y < 128` -> `light` cards, static `pmndre` baseline -> `dark`.
 - **Video typography & safe areas:** Type scales off the short side `S = min(W, H)` with a `>= 0.035 x S` floor so labels stay readable on mobile feeds. Safe boxes: `90%` on `16:9`, `6%` margins on `1:1` / `4:5`, and vertical organic box (`top 11.5%`, `bottom 22%`, `left 6%`, `right 12%`) on `9:16`.
 - **Supported formats (`--format`):** `auto` (matches first input clip via `ffprobe`), `16:9` (`1280x720`), `16:9-hd` (`1920x1080`), `16:9-4k` (`3840x2160`), `16:10` (`1440x900`), `4:3` (`1440x1080`), `21:9` (`1680x720`), `1:1` (`1080x1080` / `720x720`), `4:5` (`1080x1350`), `9:16` (`1080x1920` / `720x1280`), or any arbitrary `WxH`.
@@ -147,7 +147,7 @@ Zero glows, blurs, or bounces:
 | Option (`compile-release.mjs`) | `social-post.mjs` flag | Default | Values / Notes |
 | --- | --- | --- | --- |
 | `--theme` | `--compile-theme` | `auto` | `auto` (fixed-polarity DA first, else polarity contrast) \| `dark` \| `light` |
-| `--direction` | `--compile-direction` | `swiss-flat` (implicit) | `@pmndre/brand` slug (`swiss-flat`, `sculptural`, or `sculptural/alabaster`), or local dir / `.css` (alias `--da`; list with `--list-directions`) |
+| `--direction` | `--compile-direction` | `swiss-flat` (implicit) | `@pmndre/brand` slug (`swiss-flat` or `swiss-flat/basalt`), or local dir / `.css` (alias `--da`; list with `--list-directions`) |
 | `--direction-mode` | `--compile-direction-mode` | `full` | `full` (Pine Cycles `render-card.py` + `@pmndre/brand` `studio.py` + enforce DA polarity/palette/transition) \| `soft` (CSS `cards.css` only; alias `--da-mode`) |
 | `--look` | `--compile-look` | DA `defaultLook` or inferred | Shared look slug from `@pmndre/brand/looks/` compatible with `--direction` (`basalt`, `alabaster`, `slate`, `paper`; list with `--list-looks`) or custom look slug |
 | `--format` | `--compile-format` | `auto` | `auto`, preset (`16:9`, `9:16`, `1:1`, `4:5`, ...), or `WxH` |
@@ -169,7 +169,7 @@ Zero glows, blurs, or bounces:
 node .agents/skills/pr-reel/scripts/compile-release.mjs \
   --out release-v0.98.0.mp4 \
   --tag v0.98.0 \
-  --direction sculptural \
+  --direction swiss-flat \
   --look basalt \
   --direction-mode full \
   --format auto \
@@ -249,7 +249,7 @@ node .agents/skills/pr-reel/scripts/preview-next-compilation.mjs \
   --meta previews/next-compilation.mp4.meta.json \
   --tag v0.99.0 \
   --prs 574,571 \
-  --direction sculptural/basalt \
+  --direction swiss-flat/basalt \
   --palette pmndre \
   --format 16:9-hd \
   --fps 60 \

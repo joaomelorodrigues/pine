@@ -96,7 +96,7 @@ test("collectUnreleasedReels preserves commit order and infers release-locked me
 					status: "done",
 					title: "feat(mobile): add wake word",
 					localMp4: mp4A,
-					direction: "sculptural",
+					direction: "swiss-flat",
 					look: "basalt",
 					palette: "pmndre",
 				},
@@ -105,7 +105,7 @@ test("collectUnreleasedReels preserves commit order and infers release-locked me
 					status: "done",
 					title: "feat(voice): add desktop wake word",
 					localMp4: mp4B,
-					direction: "sculptural",
+					direction: "swiss-flat",
 					look: "basalt",
 				},
 			},
@@ -118,7 +118,7 @@ test("collectUnreleasedReels preserves commit order and infers release-locked me
 
 		const res = collectUnreleasedReels({ state, commits });
 		assert.deepEqual(res.clips.map((c) => c.prNumber), [574, 571]);
-		assert.equal(res.direction, "sculptural");
+		assert.equal(res.direction, "swiss-flat");
 		assert.equal(res.look, "basalt");
 		assert.equal(res.palette, "pmndre");
 	} finally {
@@ -139,7 +139,7 @@ test("canReusePreviewCompilation validates tag, PR list, direction/look, and ref
 		const meta = {
 			tag: "v0.99.0",
 			prs: [574, 571],
-			direction: "sculptural",
+			direction: "swiss-flat",
 			look: "basalt",
 			palette: "pmndre",
 			format: "16:9-4k",
@@ -156,7 +156,7 @@ test("canReusePreviewCompilation validates tag, PR list, direction/look, and ref
 		const ok = canReusePreviewCompilation(meta, {
 			tag: "v0.99.0",
 			prs: [574, 571],
-			direction: "sculptural/basalt",
+			direction: "swiss-flat/basalt",
 			palette: "pmndre",
 			format: "16:9-4k",
 			fps: 60,
@@ -228,7 +228,7 @@ test("formatCompilationPreviewMarkdown and upsertCompilationPreviewInNextMd upse
 		meta: {
 			tag: "v0.99.0",
 			prs: [574, 571],
-			direction: "sculptural",
+			direction: "swiss-flat",
 			look: "basalt",
 			directionMode: "full",
 			palette: "pmndre",
@@ -244,7 +244,7 @@ test("formatCompilationPreviewMarkdown and upsertCompilationPreviewInNextMd upse
 		gistUrl: "https://gist.github.com/abernier/abc",
 	});
 	assert.match(block, /## Compilation preview \(draft `v0\.99\.0`\)/);
-	assert.match(block, /`sculptural\/basalt`/);
+	assert.match(block, /`swiss-flat\/basalt`/);
 
 	const initial = "# next (unreleased)\n\n## [PR #574](https://github.com/pmndre/pine/pull/574) — wake word\n";
 	const inserted = upsertCompilationPreviewInNextMd(initial, block);
