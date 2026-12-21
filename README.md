@@ -1,8 +1,5 @@
 <h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
-    <img src="docs/images/logo-light.svg" alt="pine" width="360">
-  </picture>
+  <img src="desktop/assets/icon.png" alt="pine" width="128">
 </h1>
 
 <p align="center">
