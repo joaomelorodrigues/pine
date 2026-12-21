@@ -11,6 +11,10 @@
  *   node .agents/skills/pr-reel/scripts/upload-r2.mjs --file reel.mp4 --key reels/pr-616/abc1234/reel.mp4
  *   node .agents/skills/pr-reel/scripts/upload-r2.mjs --dir reel/pr-616 --prefix reels/pr-616/abc1234 \
  *     --files pr-616.mp4,preview.gif,poster.png,sheet.jpg
+ *   node .agents/skills/pr-reel/scripts/upload-r2.mjs --presign-get --key jobs/job-1/bundle.tar --expires 14400
+ *   node .agents/skills/pr-reel/scripts/upload-r2.mjs --presign-put --key jobs/job-1/output.mp4 --expires 14400
+ *   node .agents/skills/pr-reel/scripts/upload-r2.mjs --delete-key jobs/job-1/bundle.tar
+ *   node .agents/skills/pr-reel/scripts/upload-r2.mjs --delete-prefix jobs/job-1/
  */
 
 import { execFileSync } from "node:child_process";
@@ -25,6 +29,8 @@ export const DEFAULT_R2_BUCKET = "pine-reels";
 export const DEFAULT_R2_PUBLIC_URL = "https://pub-d782ee841ac9486b80ecdb057ab918db.r2.dev";
 export const WRANGLER_MAX_BYTES = 290 * 1024 * 1024;
 export const S3_PART_BYTES = 50 * 1024 * 1024;
+export const DEFAULT_PRESIGN_EXPIRES_SEC = 4 * 3600;
+export const MAX_PRESIGN_EXPIRES_SEC = 7 * 24 * 3600;
 
 const MIME_BY_EXT = {
 	".mp4": "video/mp4",
@@ -37,6 +43,11 @@ const MIME_BY_EXT = {
 	".webp": "image/webp",
 	".json": "application/json",
 	".md": "text/markdown; charset=utf-8",
+	".tar": "application/x-tar",
+	".zst": "application/zstd",
+	".gz": "application/gzip",
+	".m4a": "audio/mp4",
+	".wav": "audio/wav",
 };
 
 /**
@@ -113,6 +124,217 @@ function hmac(key, data) {
 }
 
 /**
+ * RFC 3986 URI encoding required by AWS Signature Version 4.
+ * @param {string} value
+ */
+export function awsUriEncode(value) {
+	return encodeURIComponent(String(value)).replace(
+		/[!'()*]/g,
+		(ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+	);
+}
+
+/**
+ * Encodes an R2 object key path while preserving `/` delimiters.
+ * @param {string} key
+ */
+export function encodeS3Key(key) {
+	return String(key || "")
+		.replace(/^\/+/, "")
+		.split("/")
+		.map((seg) => awsUriEncode(seg))
+		.join("/");
+}
+
+/**
+ * Builds the S3-compatible R2 object endpoint URL.
+ */
+export function buildS3ObjectUrl({
+	accountId = DEFAULT_R2_ACCOUNT_ID,
+	bucket = DEFAULT_R2_BUCKET,
+	key,
+}) {
+	const cleanKey = String(key || "").replace(/^\/+/, "");
+	if (!cleanKey) throw new Error("R2 object key must be non-empty");
+	return `https://${accountId}.r2.cloudflarestorage.com/${awsUriEncode(bucket)}/${encodeS3Key(cleanKey)}`;
+}
+
+/**
+ * Generates an AWS SigV4 presigned URL (query-string auth) for Cloudflare R2 (`region = "auto"`).
+ * Only signs `host` (plus `content-type` if explicitly requested) so standard `curl -T` uploads work cleanly.
+ */
+export function presignS3Url({
+	method = "GET",
+	key,
+	accountId = DEFAULT_R2_ACCOUNT_ID,
+	bucket = DEFAULT_R2_BUCKET,
+	expiresSec = DEFAULT_PRESIGN_EXPIRES_SEC,
+	contentType = null,
+	accessKeyId,
+	secretAccessKey,
+	now = new Date(),
+}) {
+	const upperMethod = String(method || "GET").toUpperCase();
+	if (!["GET", "PUT", "HEAD", "DELETE"].includes(upperMethod)) {
+		throw new Error(`Unsupported presign method: ${upperMethod}`);
+	}
+	const ttl = Math.floor(Number(expiresSec));
+	if (!Number.isFinite(ttl) || ttl < 1 || ttl > MAX_PRESIGN_EXPIRES_SEC) {
+		throw new Error(`expiresSec must be between 1 and ${MAX_PRESIGN_EXPIRES_SEC}, got ${expiresSec}`);
+	}
+	if (!accessKeyId || !secretAccessKey) {
+		throw new Error("presignS3Url requires accessKeyId and secretAccessKey");
+	}
+	const cleanKey = String(key || "").replace(/^\/+/, "");
+	if (!cleanKey) throw new Error("presignS3Url requires a non-empty key");
+
+	const baseUrl = buildS3ObjectUrl({ accountId, bucket, key: cleanKey });
+	const parsed = new URL(baseUrl);
+	const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+	const dateStamp = amzDate.slice(0, 8);
+	const region = "auto";
+	const service = "s3";
+	const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+
+	const headerMap = { host: parsed.host };
+	if (contentType) headerMap["content-type"] = String(contentType).trim();
+	const sortedHeaderKeys = Object.keys(headerMap).sort();
+	const signedHeaders = sortedHeaderKeys.join(";");
+	const canonicalHeaders = sortedHeaderKeys.map((k) => `${k}:${headerMap[k]}\n`).join("");
+
+	const queryParams = [
+		["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+		["X-Amz-Credential", `${accessKeyId}/${credentialScope}`],
+		["X-Amz-Date", amzDate],
+		["X-Amz-Expires", String(ttl)],
+		["X-Amz-SignedHeaders", signedHeaders],
+	].sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])));
+
+	const canonicalQuery = queryParams.map(([k, v]) => `${awsUriEncode(k)}=${awsUriEncode(v)}`).join("&");
+	const canonicalRequest = [
+		upperMethod,
+		parsed.pathname,
+		canonicalQuery,
+		canonicalHeaders,
+		signedHeaders,
+		"UNSIGNED-PAYLOAD",
+	].join("\n");
+
+	const stringToSign = ["AWS4-HMAC-SHA256", amzDate, credentialScope, sha256Hex(canonicalRequest)].join("\n");
+	const kDate = hmac(`AWS4${secretAccessKey}`, dateStamp);
+	const kRegion = hmac(kDate, region);
+	const kService = hmac(kRegion, service);
+	const kSigning = hmac(kService, "aws4_request");
+	const signature = crypto.createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+
+	return {
+		url: `${baseUrl}?${canonicalQuery}&X-Amz-Signature=${signature}`,
+		method: upperMethod,
+		key: cleanKey,
+		bucket,
+		expiresSec: ttl,
+		expiresAt: new Date(now.getTime() + ttl * 1000).toISOString(),
+	};
+}
+
+function unescapeXml(str) {
+	return str
+		.replace(/&amp;/g, "&")
+		.replace(/&lt;/g, "<")
+		.replace(/&gt;/g, ">")
+		.replace(/&quot;/g, '"')
+		.replace(/&apos;/g, "'");
+}
+
+/**
+ * Deletes a single object from Cloudflare R2 via S3 API (or wrangler fallback).
+ */
+export async function deleteR2Object({
+	key,
+	accountId = process.env.PINE_R2_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || DEFAULT_R2_ACCOUNT_ID,
+	bucket = process.env.PINE_R2_BUCKET || DEFAULT_R2_BUCKET,
+	env = process.env,
+}) {
+	const cleanKey = String(key || "").replace(/^\/+/, "");
+	if (!cleanKey) throw new Error("deleteR2Object requires a non-empty key");
+	const creds = loadR2S3Credentials(env);
+	if (creds) {
+		const url = buildS3ObjectUrl({ accountId, bucket, key: cleanKey });
+		const headers = signS3Request({
+			method: "DELETE",
+			url,
+			payloadHash: sha256Hex(""),
+			accessKeyId: creds.accessKeyId,
+			secretAccessKey: creds.secretAccessKey,
+		});
+		const res = await fetch(url, { method: "DELETE", headers, signal: AbortSignal.timeout(60_000) });
+		if (!res.ok && res.status !== 404) {
+			const body = await res.text();
+			throw new Error(`R2 S3 DELETE ${cleanKey} failed (${res.status}): ${body.slice(0, 300)}`);
+		}
+		await res.body?.cancel();
+		return { key: cleanKey, bucket, deleted: true, method: "s3" };
+	}
+	execFileSync("wrangler", ["r2", "object", "delete", `${bucket}/${cleanKey}`, "--remote"], {
+		env: { ...env, CLOUDFLARE_ACCOUNT_ID: accountId },
+		stdio: ["ignore", "pipe", "pipe"],
+		timeout: 60_000,
+	});
+	return { key: cleanKey, bucket, deleted: true, method: "wrangler" };
+}
+
+/**
+ * Lists and deletes all objects under a non-empty R2 key prefix (e.g. `jobs/<jobId>/`).
+ */
+export async function deleteR2Prefix({
+	prefix,
+	accountId = process.env.PINE_R2_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID || DEFAULT_R2_ACCOUNT_ID,
+	bucket = process.env.PINE_R2_BUCKET || DEFAULT_R2_BUCKET,
+	env = process.env,
+}) {
+	const cleanPrefix = String(prefix || "").replace(/^\/+/, "");
+	if (!cleanPrefix || cleanPrefix === "/") {
+		throw new Error("deleteR2Prefix requires a non-empty prefix (refusing to wipe bucket root)");
+	}
+	const creds = loadR2S3Credentials(env);
+	if (!creds) {
+		throw new Error(
+			"deleteR2Prefix requires R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY in env or ~/.config/pine-social/.env",
+		);
+	}
+	const deleted = [];
+	let continuationToken = null;
+	for (;;) {
+		const listUrl = new URL(`https://${accountId}.r2.cloudflarestorage.com/${awsUriEncode(bucket)}`);
+		listUrl.searchParams.set("list-type", "2");
+		listUrl.searchParams.set("prefix", cleanPrefix);
+		if (continuationToken) listUrl.searchParams.set("continuation-token", continuationToken);
+		const headers = signS3Request({
+			method: "GET",
+			url: listUrl.toString(),
+			payloadHash: sha256Hex(""),
+			accessKeyId: creds.accessKeyId,
+			secretAccessKey: creds.secretAccessKey,
+		});
+		const res = await fetch(listUrl.toString(), { method: "GET", headers, signal: AbortSignal.timeout(60_000) });
+		const xml = await res.text();
+		if (!res.ok) {
+			throw new Error(`R2 S3 ListObjectsV2 (${cleanPrefix}) failed (${res.status}): ${xml.slice(0, 300)}`);
+		}
+		const keys = [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) => unescapeXml(m[1]));
+		for (const k of keys) {
+			await deleteR2Object({ key: k, accountId, bucket, env });
+			deleted.push(k);
+		}
+		const truncated = /<IsTruncated>true<\/IsTruncated>/i.test(xml);
+		const nextMatch = xml.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/);
+		if (!truncated || !nextMatch) break;
+		continuationToken = unescapeXml(nextMatch[1]);
+	}
+	return { prefix: cleanPrefix, bucket, deleted, count: deleted.length };
+}
+
+/**
  * Signs an AWS SigV4 request for Cloudflare R2 S3-compatible endpoint (`region = "auto"`).
  */
 export function signS3Request({
@@ -145,9 +367,7 @@ export function signS3Request({
 	const queryEntries = [...parsed.searchParams.entries()].sort((a, b) =>
 		a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0]),
 	);
-	const canonicalQuery = queryEntries
-		.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
-		.join("&");
+	const canonicalQuery = queryEntries.map(([k, v]) => `${awsUriEncode(k)}=${awsUriEncode(v)}`).join("&");
 
 	const canonicalRequest = [
 		method.toUpperCase(),
@@ -380,7 +600,11 @@ async function runCli() {
 	if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
 		console.log(`Usage:
   upload-r2.mjs --file <path> --key <r2/key> [--bucket ${DEFAULT_R2_BUCKET}] [--account-id <id>] [--public-url <url>] [--cache-control <cc>] [--s3]
-  upload-r2.mjs --dir <folder> --prefix <r2/prefix> --files <a.mp4,b.gif,...> [--rev <hash|auto>] [--bucket ${DEFAULT_R2_BUCKET}]`);
+  upload-r2.mjs --dir <folder> --prefix <r2/prefix> --files <a.mp4,b.gif,...> [--rev <hash|auto>] [--bucket ${DEFAULT_R2_BUCKET}]
+  upload-r2.mjs --presign-get --key <r2/key> [--expires ${DEFAULT_PRESIGN_EXPIRES_SEC}] [--bucket ${DEFAULT_R2_BUCKET}]
+  upload-r2.mjs --presign-put --key <r2/key> [--expires ${DEFAULT_PRESIGN_EXPIRES_SEC}] [--content-type <ct>] [--bucket ${DEFAULT_R2_BUCKET}]
+  upload-r2.mjs --delete-key <r2/key> [--bucket ${DEFAULT_R2_BUCKET}]
+  upload-r2.mjs --delete-prefix <r2/prefix> [--bucket ${DEFAULT_R2_BUCKET}]`);
 		return;
 	}
 
@@ -389,6 +613,46 @@ async function runCli() {
 	const publicUrl = argValue(args, "--public-url") || process.env.PINE_R2_PUBLIC_URL || DEFAULT_R2_PUBLIC_URL;
 	const cacheControl = argValue(args, "--cache-control") ?? "public, max-age=31536000, immutable";
 	const forceS3 = args.includes("--s3");
+
+	if (args.includes("--presign-get") || args.includes("--presign-put")) {
+		const key = argValue(args, "--key");
+		if (!key) throw new Error("--presign-get/--presign-put requires --key");
+		const expiresSec = argValue(args, "--expires") ? Number(argValue(args, "--expires")) : DEFAULT_PRESIGN_EXPIRES_SEC;
+		const contentType = argValue(args, "--content-type");
+		const creds = loadR2S3Credentials(process.env);
+		if (!creds) {
+			throw new Error(
+				"Presigning requires R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY in env or ~/.config/pine-social/.env",
+			);
+		}
+		const method = args.includes("--presign-put") ? "PUT" : "GET";
+		const res = presignS3Url({
+			method,
+			key,
+			accountId,
+			bucket,
+			expiresSec,
+			contentType,
+			accessKeyId: creds.accessKeyId,
+			secretAccessKey: creds.secretAccessKey,
+		});
+		console.log(JSON.stringify(res, null, 2));
+		return;
+	}
+
+	const deleteKey = argValue(args, "--delete-key");
+	if (deleteKey) {
+		const res = await deleteR2Object({ key: deleteKey, accountId, bucket });
+		console.log(JSON.stringify(res, null, 2));
+		return;
+	}
+
+	const deletePrefix = argValue(args, "--delete-prefix");
+	if (deletePrefix) {
+		const res = await deleteR2Prefix({ prefix: deletePrefix, accountId, bucket });
+		console.log(JSON.stringify(res, null, 2));
+		return;
+	}
 
 	const singleFile = argValue(args, "--file");
 	const singleKey = argValue(args, "--key");

@@ -5,10 +5,14 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+	awsUriEncode,
 	buildPublicUrl,
+	buildS3ObjectUrl,
 	computeRevisionHash,
+	deleteR2Prefix,
 	inferContentType,
 	loadR2S3Credentials,
+	presignS3Url,
 	signS3Request,
 } from "./upload-r2.mjs";
 
@@ -76,4 +80,85 @@ test("signS3Request produces valid AWS4-HMAC-SHA256 authorization header for R2"
 		headers.Authorization,
 		/^AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE\/20261221\/auto\/s3\/aws4_request, SignedHeaders=content-length;host;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$/,
 	);
+});
+
+test("awsUriEncode and buildS3ObjectUrl encode RFC 3986 reserved chars while preserving slashes", () => {
+	assert.equal(awsUriEncode("shot (1)!*'"), "shot%20%281%29%21%2A%27");
+	assert.equal(
+		buildS3ObjectUrl({ accountId: "acct123", bucket: "pine-reels", key: "/jobs/job-1/bundle (1).tar" }),
+		"https://acct123.r2.cloudflarestorage.com/pine-reels/jobs/job-1/bundle%20%281%29.tar",
+	);
+});
+
+test("presignS3Url builds deterministic AWS4 query-string URLs for GET and PUT", () => {
+	const now = new Date("2026-12-21T14:00:00.000Z");
+	const getRes = presignS3Url({
+		method: "GET",
+		key: "jobs/job-42/bundle.tar",
+		accountId: "acct123",
+		bucket: "pine-reels",
+		expiresSec: 7200,
+		accessKeyId: "AKIAEXAMPLE",
+		secretAccessKey: "SECRETEXAMPLE",
+		now,
+	});
+	assert.equal(getRes.method, "GET");
+	assert.equal(getRes.key, "jobs/job-42/bundle.tar");
+	assert.equal(getRes.expiresSec, 7200);
+	assert.equal(getRes.expiresAt, "2026-12-21T16:00:00.000Z");
+
+	const parsedGet = new URL(getRes.url);
+	assert.equal(parsedGet.origin, "https://acct123.r2.cloudflarestorage.com");
+	assert.equal(parsedGet.pathname, "/pine-reels/jobs/job-42/bundle.tar");
+	assert.equal(parsedGet.searchParams.get("X-Amz-Algorithm"), "AWS4-HMAC-SHA256");
+	assert.equal(parsedGet.searchParams.get("X-Amz-Credential"), "AKIAEXAMPLE/20261221/auto/s3/aws4_request");
+	assert.equal(parsedGet.searchParams.get("X-Amz-Date"), "20261221T140000Z");
+	assert.equal(parsedGet.searchParams.get("X-Amz-Expires"), "7200");
+	assert.equal(parsedGet.searchParams.get("X-Amz-SignedHeaders"), "host");
+	assert.match(parsedGet.searchParams.get("X-Amz-Signature") || "", /^[0-9a-f]{64}$/);
+
+	const putRes = presignS3Url({
+		method: "PUT",
+		key: "jobs/job-42/output.mp4",
+		accountId: "acct123",
+		bucket: "pine-reels",
+		expiresSec: 14400,
+		contentType: "video/mp4",
+		accessKeyId: "AKIAEXAMPLE",
+		secretAccessKey: "SECRETEXAMPLE",
+		now,
+	});
+	const parsedPut = new URL(putRes.url);
+	assert.equal(parsedPut.searchParams.get("X-Amz-SignedHeaders"), "content-type;host");
+	assert.notEqual(
+		parsedPut.searchParams.get("X-Amz-Signature"),
+		parsedGet.searchParams.get("X-Amz-Signature"),
+	);
+
+	assert.throws(
+		() =>
+			presignS3Url({
+				method: "POST",
+				key: "jobs/x",
+				accessKeyId: "ak",
+				secretAccessKey: "sk",
+			}),
+		/Unsupported presign method/,
+	);
+	assert.throws(
+		() =>
+			presignS3Url({
+				method: "GET",
+				key: "jobs/x",
+				expiresSec: 9999999,
+				accessKeyId: "ak",
+				secretAccessKey: "sk",
+			}),
+		/expiresSec must be between/,
+	);
+});
+
+test("deleteR2Prefix refuses empty or root prefixes", async () => {
+	await assert.rejects(() => deleteR2Prefix({ prefix: "" }), /non-empty prefix/);
+	await assert.rejects(() => deleteR2Prefix({ prefix: "/" }), /non-empty prefix/);
 });
