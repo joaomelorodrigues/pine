@@ -314,7 +314,20 @@ test("social-auth: xFetch, linkedinFetch, and youtubeFetch attach a default Abor
 	assert.equal(seenSignals[3], customController.signal);
 });
 
-test("social-post: ensureH264UploadCopy transcodes 10-bit HEVC to 8-bit H.264 and passes through H.264", (t) => {
+const hasFfmpeg = (() => {
+	try {
+		const encoders = execFileSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 5000 });
+		execFileSync("ffprobe", ["-version"], { stdio: "ignore", timeout: 5000 });
+		return encoders.includes("libx265") && encoders.includes("libx264");
+	} catch {
+		return false;
+	}
+})();
+
+test(
+	"social-post: ensureH264UploadCopy transcodes 10-bit HEVC to 8-bit H.264 and passes through H.264",
+	{ skip: !hasFfmpeg && "needs ffmpeg (libx265/libx264) and ffprobe on PATH" },
+	(t) => {
 	const dir = makeTempDir(t);
 	const hevcPath = path.join(dir, "master.mp4");
 	execFileSync(
