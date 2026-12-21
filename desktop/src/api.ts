@@ -621,6 +621,26 @@ export interface Setting {
 	live: boolean;
 }
 
+export interface AgentImportAutomations {
+	sources: string[];
+	routes: string[];
+	schedules: string[];
+}
+
+export interface AgentImportResult {
+	id: string;
+	description?: string;
+	version?: string;
+	workspace: string;
+	skills: string[];
+	mcpServers: string[];
+	requiredEnv: string[];
+	missingEnv: string[];
+	automations: AgentImportAutomations;
+	disabledItems: AgentImportAutomations;
+	dryRun: boolean;
+}
+
 export interface AgentDetail {
 	id: string;
 	main: boolean;
@@ -1460,6 +1480,9 @@ export const api = {
 	agentDetail: (agent: string, brief = false) => get<AgentDetail>(`${a(agent)}/detail${brief ? "?brief=1" : ""}`),
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
 	createAgent: (body: { id: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
+	importAgent: (body: { source: string; id?: string; dryRun?: boolean }) => post<AgentImportResult>("/agents/import", body),
+	exportAgent: (agent: string, body: { outDir: string; include?: string[]; includeMemory?: boolean; version?: string }) =>
+		post<{ agentId: string; outDir: string; skills: string[]; mcpServers: string[]; requiredEnv: string[] }>(`${a(agent)}/export`, { format: "dir", ...body }),
 	updateAgent: (agent: string, change: Record<string, unknown>) => post<{ lines: string[]; warnings: string[] }>(`${a(agent)}/update`, change),
 	setSubscriptionsPaused: (agent: string, paused: boolean) => post<{ subscriptions: number; schedules?: number; subscriptionsPaused: boolean }>(`${a(agent)}/subscriptions`, { paused }),
 	// Another id for an agent: its own address, with the agent's name once more ("rename" is a conversation's).

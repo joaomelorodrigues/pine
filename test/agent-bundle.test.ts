@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import zlib from "node:zlib";
 import {
 	AGENT_PLUGIN_SCHEMA,
 	DISABLED_IMPORTS_FILE,
@@ -15,6 +16,7 @@ import {
 } from "../src/agent-bundle.ts";
 import { loadConfig } from "../src/config.ts";
 import { describe, install, listExtensions, loadedFor, propose } from "../src/extensions.ts";
+import { harness, mockMsg } from "./support/harness.ts";
 
 function makeTempDir(t: { after: (fn: () => void) => void }, prefix: string): string {
 	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -504,4 +506,283 @@ test("extensions.ts describe(), lookInto(), and loadedFor() recognize root plugi
 
 	// Verify template path constant is exported and consistent.
 	assert.equal(PINE_TEMPLATE_REL, "dev.pmndre.pine/agent-template.json");
+});
+
+/** Minimal ZIP reader for tests: verifies EOCD, central directory, local headers, and CRC-32. */
+function readZip(buf: Buffer): Map<string, Buffer> {
+	let eocd = -1;
+	for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+		if (buf.readUInt32LE(i) === 0x06054b50) {
+			eocd = i;
+			break;
+		}
+	}
+	assert.notEqual(eocd, -1, "EOCD signature present");
+	const total = buf.readUInt16LE(eocd + 10);
+	const cdOffset = buf.readUInt32LE(eocd + 16);
+	const out = new Map<string, Buffer>();
+	let pos = cdOffset;
+	for (let i = 0; i < total; i++) {
+		assert.equal(buf.readUInt32LE(pos), 0x02014b50, "central directory signature");
+		const method = buf.readUInt16LE(pos + 10);
+		const crc = buf.readUInt32LE(pos + 16);
+		const compSize = buf.readUInt32LE(pos + 20);
+		const uncompSize = buf.readUInt32LE(pos + 24);
+		const nameLen = buf.readUInt16LE(pos + 28);
+		const extraLen = buf.readUInt16LE(pos + 30);
+		const commentLen = buf.readUInt16LE(pos + 32);
+		const localOffset = buf.readUInt32LE(pos + 42);
+		const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+		pos += 46 + nameLen + extraLen + commentLen;
+		assert.equal(buf.readUInt32LE(localOffset), 0x04034b50, "local header signature");
+		const lNameLen = buf.readUInt16LE(localOffset + 26);
+		const lExtraLen = buf.readUInt16LE(localOffset + 28);
+		const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+		const comp = buf.subarray(dataStart, dataStart + compSize);
+		const data = method === 8 ? zlib.inflateRawSync(comp) : Buffer.from(comp);
+		assert.equal(data.length, uncompSize);
+		assert.equal(data.length ? zlib.crc32(data) >>> 0 : 0, crc);
+		out.set(name, data);
+	}
+	return out;
+}
+
+test("HTTP control API: POST /agents/:id/export (zip + dir) and POST /agents/import (dryRun + live reload)", async (t) => {
+	const h = await harness({
+		pine: { http: { port: 0 }, main: "main" },
+		agents: {
+			main: { agent: { mode: "auto" } },
+			scout: {
+				agent: {
+					mode: "safe",
+					mcp: {
+						docs: { url: "https://docs.example.com/mcp", headers: { Authorization: "Bearer ${DOCS_API_TOKEN:-}" } },
+					},
+				},
+				files: {
+					"AGENTS.md": "You are scout. You research documentation cleanly.\n",
+					"SOUL.md": "Direct and concise.\n",
+					"MEMORY.md": "Private memory note.\n",
+				},
+			},
+		},
+	});
+	t.after(() => h.close());
+
+	// Add an agent skill, .env secret, and USER.md to verify strict exclusion on export.
+	const skillDir = path.join(h.home, "agents", "scout", "skills", "doc-lookup");
+	fs.mkdirSync(skillDir, { recursive: true });
+	fs.writeFileSync(path.join(skillDir, "SKILL.md"), "---\nname: doc-lookup\ndescription: Search docs.\n---\nLook up docs.\n");
+	fs.writeFileSync(path.join(h.home, ".env"), "DOCS_API_TOKEN=super-secret-docs-token-12345\n", { mode: 0o600 });
+	fs.writeFileSync(path.join(h.home, "USER.md"), "Private owner bio.\n");
+
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const auth = { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" };
+
+	// Security guards: unauthenticated and browser-origin requests are refused.
+	assert.equal((await fetch(`${base}/agents/scout/export`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ format: "zip" }) })).status, 401);
+	assert.equal((await fetch(`${base}/agents/scout/export`, { method: "POST", headers: { ...auth, origin: "https://evil.example" }, body: JSON.stringify({ format: "zip" }) })).status, 403);
+	assert.equal((await fetch(`${base}/agents/import`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ source: "/tmp/x", dryRun: true }) })).status, 401);
+	assert.equal((await fetch(`${base}/agents/import`, { method: "POST", headers: { ...auth, origin: "https://evil.example" }, body: JSON.stringify({ source: "/tmp/x", dryRun: true }) })).status, 403);
+	assert.equal((await fetch(`${base}/agents/nope/export`, { method: "POST", headers: auth, body: JSON.stringify({ format: "zip" }) })).status, 404);
+
+	// 1. Export as ZIP via POST /agents/:id/export { format: "zip" }.
+	const zipRes = await fetch(`${base}/agents/scout/export`, {
+		method: "POST",
+		headers: auth,
+		body: JSON.stringify({ format: "zip" }),
+	});
+	assert.equal(zipRes.status, 200);
+	assert.equal(zipRes.headers.get("content-type"), "application/zip");
+	assert.match(zipRes.headers.get("content-disposition") ?? "", /scout\.pine-agent\.zip/);
+	const zipEntries = readZip(Buffer.from(await zipRes.arrayBuffer()));
+	assert.ok(zipEntries.has("plugin.json"));
+	assert.ok(zipEntries.has("mcp.json"));
+	assert.ok(zipEntries.has("skills/doc-lookup/SKILL.md"));
+	assert.ok(zipEntries.has(`${PINE_EXTENSION_KEY}/AGENTS.md`));
+	assert.ok(zipEntries.has(`${PINE_EXTENSION_KEY}/SOUL.md`));
+	assert.ok(zipEntries.has(PINE_TEMPLATE_REL));
+	// Never includes .env, USER.md, MEMORY.md, or secret values.
+	for (const [name, data] of zipEntries) {
+		assert.ok(!name.includes(".env") && !name.includes("USER.md") && !name.includes("MEMORY.md"), `forbidden zip entry: ${name}`);
+		assert.ok(!data.toString("utf8").includes("super-secret-docs-token-12345"), `secret leaked in ${name}`);
+	}
+
+	// 2. Directory export refuses targeting inside PINE_HOME, succeeds outside.
+	const badDir = await fetch(`${base}/agents/scout/export`, {
+		method: "POST",
+		headers: auth,
+		body: JSON.stringify({ format: "dir", outDir: path.join(h.home, "escaped-export") }),
+	});
+	assert.equal(badDir.status, 400);
+
+	const outDir = path.join(makeTempDir(t, "pine-http-export-"), "scout-bundle");
+	const dirRes = await fetch(`${base}/agents/scout/export`, {
+		method: "POST",
+		headers: auth,
+		body: JSON.stringify({ format: "dir", outDir }),
+	});
+	assert.equal(dirRes.status, 200);
+	const exported = (await dirRes.json()) as any;
+	assert.equal(exported.agentId, "scout");
+	assert.deepEqual(exported.skills, ["doc-lookup"]);
+	assert.deepEqual(exported.mcpServers, ["docs"]);
+	assert.deepEqual(exported.requiredEnv, ["DOCS_API_TOKEN"]);
+
+	// Remove DOCS_API_TOKEN from .env so missingEnv is reported during import.
+	fs.writeFileSync(path.join(h.home, ".env"), "", { mode: 0o600 });
+
+	// 3. Import dry-run preview via POST /agents/import { dryRun: true }.
+	const dryRes = await fetch(`${base}/agents/import`, {
+		method: "POST",
+		headers: auth,
+		body: JSON.stringify({ source: outDir, id: "scout-copy", dryRun: true }),
+	});
+	assert.equal(dryRes.status, 200);
+	const preview = (await dryRes.json()) as any;
+	assert.equal(preview.id, "scout-copy");
+	assert.equal(preview.dryRun, true);
+	assert.equal(preview.description, "You are scout. You research documentation cleanly.");
+	assert.deepEqual(preview.skills, ["doc-lookup"]);
+	assert.deepEqual(preview.mcpServers, ["docs"]);
+	assert.deepEqual(preview.requiredEnv, ["DOCS_API_TOKEN"]);
+	assert.deepEqual(preview.missingEnv, ["DOCS_API_TOKEN"]);
+	assert.deepEqual(preview.automations, { sources: [], routes: [], schedules: [] });
+	assert.equal(h.pine.cfg.agents["scout-copy"], undefined, "dryRun must not create the agent");
+	assert.equal(fs.existsSync(path.join(h.home, "agents", "scout-copy")), false);
+
+	// 4. Real import via POST /agents/import { dryRun: false } reloads live in AgentManager.
+	const impRes = await fetch(`${base}/agents/import`, {
+		method: "POST",
+		headers: auth,
+		body: JSON.stringify({ source: outDir, id: "scout-copy", dryRun: false }),
+	});
+	assert.equal(impRes.status, 200);
+	const imported = (await impRes.json()) as any;
+	assert.equal(imported.id, "scout-copy");
+	assert.equal(imported.dryRun, false);
+	assert.deepEqual(imported.skills, ["doc-lookup"]);
+	assert.deepEqual(imported.mcpServers, ["docs"]);
+	assert.deepEqual(imported.missingEnv, ["DOCS_API_TOKEN"]);
+	assert.ok(h.pine.cfg.agents["scout-copy"], "agent loaded live in daemon cfg");
+	const agentsList = (await (await fetch(`${base}/agents`, { headers: { authorization: `Bearer ${h.pine.token}` } })).json()) as Array<{ id: string }>;
+	assert.ok(agentsList.some((a) => a.id === "scout-copy"), "imported agent immediately visible via GET /agents");
+});
+
+test("main tools export_agent and import_agent: dryRun preview, mandatory confirmation in auto mode, and export guards", async (t) => {
+	const h = await harness({
+		pine: { main: "main" },
+		agents: {
+			main: { agent: { mode: "auto" } },
+			helper: {
+				agent: {
+					mode: "safe",
+					mcp: {
+						tracker: { url: "https://tracker.example.com/mcp", headers: { Authorization: "Bearer ${TRACKER_KEY:-}" } },
+					},
+				},
+				files: {
+					"AGENTS.md": "You are helper. You triage issues.\n",
+					"MEMORY.md": "Sensitive memory line.\n",
+				},
+			},
+		},
+	});
+	t.after(() => h.close());
+
+	const skillDir = path.join(h.home, "agents", "helper", "skills", "triage");
+	fs.mkdirSync(skillDir, { recursive: true });
+	fs.writeFileSync(path.join(skillDir, "SKILL.md"), "---\nname: triage\ndescription: Triage issues.\n---\nSort issues.\n");
+
+	const owner = { trust: "owner" as const };
+	const call = (name: string, args: Record<string, unknown>) => ({ name, args });
+
+	const asked: Array<{ tool: string; summary: string }> = [];
+	let allowDecision = true;
+	h.pine.bus.subscribe("approval/requested", (e) => {
+		const req = e.payload as { id: string; tool: string; summary: string };
+		asked.push({ tool: req.tool, summary: req.summary });
+		h.pine.approvals.decide(req.id, allowDecision, "test");
+	});
+
+	// 1. export_agent in auto mode inside main's workspace without includeMemory runs without confirmation (follows routineAsks).
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [call("pine_agents", { action: "export_agent", id: "helper" })] }, { text: "exported" }]),
+		...owner,
+	});
+	assert.equal(asked.length, 0, "routine in-workspace export without memory asks nothing in auto mode");
+	const defaultBundle = path.join(h.workspace("main"), "helper.pine-agent");
+	assert.ok(fs.existsSync(path.join(defaultBundle, "plugin.json")));
+	assert.equal(fs.existsSync(path.join(defaultBundle, PINE_EXTENSION_KEY, "MEMORY.md")), false);
+
+	// 2. export_agent with includeMemory: true MUST ask confirmation even in auto mode.
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [call("pine_agents", { action: "export_agent", id: "helper", outDir: "with-mem", includeMemory: true })] }, { text: "done" }]),
+		...owner,
+	});
+	assert.equal(asked.length, 1);
+	assert.equal(asked[0].tool, "export_agent");
+	assert.match(asked[0].summary, /MEMORY\.md INCLUDED/);
+	assert.ok(fs.existsSync(path.join(h.workspace("main"), "with-mem", PINE_EXTENSION_KEY, "MEMORY.md")));
+
+	// 3. export_agent to a path outside workspace MUST ask confirmation even in auto mode.
+	const outsideDir = path.join(makeTempDir(t, "pine-export-outside-"), "helper-out");
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [call("pine_agents", { action: "export_agent", id: "helper", outDir: outsideDir })] }, { text: "done" }]),
+		...owner,
+	});
+	assert.equal(asked.length, 2);
+	assert.equal(asked[1].tool, "export_agent");
+	assert.ok(fs.existsSync(path.join(outsideDir, "plugin.json")));
+
+	// 4. import_agent with dryRun: true is read-only and asks NO confirmation.
+	asked.length = 0;
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [call("pine_agents", { action: "import_agent", source: outsideDir, id: "helper-v2", dryRun: true })] }, { text: "previewed" }]),
+		...owner,
+	});
+	assert.equal(asked.length, 0, "dryRun preview must not prompt");
+	const previewOut = h.toolResults().at(-1) ?? "";
+	assert.match(previewOut, /Dry-run preview/);
+	assert.match(previewOut, /helper-v2/);
+	assert.match(previewOut, /triage/);
+	assert.match(previewOut, /tracker/);
+	assert.match(previewOut, /TRACKER_KEY/);
+	assert.equal(h.pine.cfg.agents["helper-v2"], undefined);
+
+	// 5. import_agent without dryRun in auto mode MUST ask owner confirmation showing source/id/skills/mcp/env; denial stops import.
+	allowDecision = false;
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [call("pine_agents", { action: "import_agent", source: outsideDir, id: "helper-v2" })] }, { text: "denied" }]),
+		...owner,
+	});
+	assert.equal(asked.length, 1, "import_agent must ask confirmation even in auto mode");
+	assert.equal(asked[0].tool, "import_agent");
+	assert.match(asked[0].summary, /helper-v2/);
+	assert.match(asked[0].summary, /triage/);
+	assert.match(asked[0].summary, /tracker/);
+	assert.match(asked[0].summary, /TRACKER_KEY/);
+	assert.equal(h.pine.cfg.agents["helper-v2"], undefined, "denied import must not create agent");
+
+	// 6. Approving import_agent creates and loads the agent live.
+	allowDecision = true;
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [call("pine_agents", { action: "import_agent", source: outsideDir, id: "helper-v2" })] }, { text: "imported" }]),
+		...owner,
+	});
+	assert.equal(asked.length, 2);
+	assert.ok(h.pine.cfg.agents["helper-v2"], "approved import loads agent live");
+	assert.match(h.toolResults().at(-1) ?? "", /TRACKER_KEY/);
+
+	// 7. Non-main agents do NOT receive export_agent or import_agent.
+	await h.pine.agents.run({ agent: "helper", prompt: "hello", ...owner });
+	const helperReq = h.mock.state.requests.at(-1);
+	const helperToolNames = (helperReq?.wire?.tools ?? []).map((x: any) => x.function.name);
+	assert.ok(!helperToolNames.includes("pine_agents"), "non-main agent has no pine_agents family");
 });

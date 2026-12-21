@@ -17,6 +17,7 @@ import { AGENT_PLUGIN_SCHEMA, install, listExtensions, propose, storeDir } from 
 import { editJson } from "./mcp-config.ts";
 import { isInside, realish } from "./security.ts";
 import { errText, expandHome } from "./util.ts";
+import { cleanZipName, type ZipEntry } from "./zip.ts";
 
 export { AGENT_PLUGIN_SCHEMA };
 export const PINE_EXTENSION_KEY = "dev.pmndre.pine";
@@ -106,6 +107,12 @@ export interface ExportAgentResult {
 	requiredEnv: string[];
 }
 
+export interface ExportAgentZipResult {
+	filename: string;
+	entries: ZipEntry[];
+	result: Omit<ExportAgentResult, "outDir">;
+}
+
 export interface ImportAgentOptions {
 	/** Target agent id (overrides derived id from `plugin.json` `name`). */
 	id?: string;
@@ -121,6 +128,8 @@ export interface DisabledItems {
 
 export interface ImportAgentResult {
 	id: string;
+	description?: string;
+	version?: string;
 	workspace: string;
 	skills: string[];
 	mcpServers: string[];
@@ -557,12 +566,17 @@ function copyDirRecursive(from: string, to: string): void {
 	}
 }
 
+const MAX_ZIP_EXPORT_BYTES = 50 * 1024 * 1024;
+
 /**
- * Export an existing Pine agent as an Agent Plugins 1.1.0 directory.
- * Never exports `.env`, `USER.md`, `MEMORY.md` (unless `includeMemory: true`), `sessions/`, `auth.json`,
- * global `TOOLS.md`, or any detected secret value.
+ * Build and validate a secret-free Agent Plugins 1.1.0 bundle inside a temporary staging directory.
+ * Callers must remove `stageDir` in a `finally` block.
  */
-export async function exportAgentBundle(cfg: PineConfig, agentId: string, outDir: string, options: ExportAgentOptions = {}): Promise<ExportAgentResult> {
+async function stageAgentBundle(
+	cfg: PineConfig,
+	agentId: string,
+	options: ExportAgentOptions = {},
+): Promise<{ stageDir: string; result: Omit<ExportAgentResult, "outDir"> }> {
 	if (!Object.hasOwn(cfg.agents, agentId)) {
 		throw new Error(`unknown agent "${agentId}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
 	}
@@ -796,21 +810,85 @@ export async function exportAgentBundle(cfg: PineConfig, agentId: string, outDir
 		scanTextForSecrets(manifestText, "plugin.json", envSecrets);
 		fs.writeFileSync(path.join(stageDir, "plugin.json"), manifestText, { mode: 0o600 });
 
-		// Validate our own output before committing to outDir.
+		// Validate our own output before committing or streaming.
 		validateAgentBundle(stageDir);
 
+		return {
+			stageDir,
+			result: {
+				agentId,
+				manifest,
+				skills: exportedSkills,
+				mcpServers: exportedMcpNames,
+				workspaceFiles,
+				includedFiles,
+				requiredEnv,
+			},
+		};
+	} catch (e) {
+		fs.rmSync(stageDir, { recursive: true, force: true });
+		throw e;
+	}
+}
+
+/**
+ * Export an existing Pine agent as an Agent Plugins 1.1.0 directory.
+ * Never exports `.env`, `USER.md`, `MEMORY.md` (unless `includeMemory: true`), `sessions/`, `auth.json`,
+ * global `TOOLS.md`, or any detected secret value.
+ */
+export async function exportAgentBundle(cfg: PineConfig, agentId: string, outDir: string, options: ExportAgentOptions = {}): Promise<ExportAgentResult> {
+	const { stageDir, result } = await stageAgentBundle(cfg, agentId, options);
+	try {
 		const targetOut = path.resolve(expandHome(outDir));
 		copyDirRecursive(stageDir, targetOut);
+		return { ...result, outDir: targetOut };
+	} finally {
+		fs.rmSync(stageDir, { recursive: true, force: true });
+	}
+}
+
+/**
+ * Export an existing Pine agent as in-memory `ZipEntry[]` for streaming a `.pine-agent.zip` archive via `writeZip`.
+ * Applies the exact same confinement, exclusion, and secret-scanning checks as `exportAgentBundle`.
+ */
+export async function exportAgentBundleZipEntries(
+	cfg: PineConfig,
+	agentId: string,
+	options: ExportAgentOptions = {},
+): Promise<ExportAgentZipResult> {
+	const { stageDir, result } = await stageAgentBundle(cfg, agentId, options);
+	try {
+		const stageReal = realish(stageDir);
+		const entries: ZipEntry[] = [];
+		let totalBytes = 0;
+
+		const walk = (dir: string, relPrefix = "") => {
+			const children = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+			for (const entry of children) {
+				const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+				const full = path.join(dir, entry.name);
+				const st = fs.lstatSync(full);
+				if (st.isSymbolicLink() || !isInside(stageReal, realish(full))) {
+					throw new Error(`refused export: "${rel}" escapes bundle root`);
+				}
+				if (st.isDirectory()) {
+					walk(full, rel);
+				} else if (st.isFile()) {
+					if (st.size > MAX_ZIP_EXPORT_BYTES - totalBytes) {
+						throw new Error("exported bundle exceeds maximum ZIP size (50 MB)");
+					}
+					const data = fs.readFileSync(full);
+					totalBytes += data.length;
+					entries.push({ name: cleanZipName(rel, false), data, mtime: st.mtime });
+				}
+			}
+		};
+		walk(stageDir);
 
 		return {
-			agentId,
-			outDir: targetOut,
-			manifest,
-			skills: exportedSkills,
-			mcpServers: exportedMcpNames,
-			workspaceFiles,
-			includedFiles,
-			requiredEnv,
+			filename: `${result.manifest.name}.pine-agent.zip`,
+			entries,
+			result,
 		};
 	} finally {
 		fs.rmSync(stageDir, { recursive: true, force: true });
@@ -916,6 +994,8 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 		if (dryRun) {
 			return {
 				id: targetId,
+				...(manifest.description ? { description: manifest.description } : {}),
+				version: manifest.version,
 				workspace,
 				skills: skillNames,
 				mcpServers: mcpServerNames,
@@ -1052,6 +1132,8 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 
 			return {
 				id: targetId,
+				...(manifest.description ? { description: manifest.description } : {}),
+				version: manifest.version,
 				workspace: reloaded.workspace,
 				skills: skillNames,
 				mcpServers: mcpServerNames,

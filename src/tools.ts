@@ -4,6 +4,7 @@ import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegateTargets, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, parsePeerTarget, PINE_ROOT, purposeOf, RESERVED_TOPICS, sessionDesignsDir, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
 import { checkNewAgent, createAgent } from "./agent-admin.ts";
+import { exportAgentBundle, type ImportAgentResult } from "./agent-bundle.ts";
 import { addRoute, AGENT_TOOLS, type AgentChange, applyAgentChange, applySetting, checkAgentChange, checkAgentId, checkRoute, checkSetting, CLEANUP_TITLES, cleanupValue, clearBrokenMainModel, dropRoute, namedBy, planModelAdd, planModelChange, planModelRemove, routesText, SETTINGS, settingsText, settleModel } from "./admin.ts";
 import { type AgentManager, type Live, parseSessionKey, type Profile, type ReviewEntry, reviewTask, subtaskReport, THINKING_LEVELS } from "./agents.ts";
 import { HAND_BYTES, HAND_FILES, HAND_TOTAL, type HandedFile, handedText, handList, placeFiles } from "./handover.ts";
@@ -29,7 +30,7 @@ import { agoText, sizeText } from "./cleanup.ts";
 import { cleanDesignFile, type DesignPreset, type DesignScope, formatDesignStatus, isDesignPreset, isDesignScope, slugifyWorkspaceName } from "./design.ts";
 import { isDesignExportFormat } from "./design-export.ts";
 import { copyDesignWorkspace, ensureDesignWorkspace, exportWorkspaceFrameFile, listDesignWorkspaces, moveDesignWorkspace, readDesignWorkspace, resolveWorkspaceDir, saveWorkspaceExport, syncWorkspaceFrames } from "./design-store.ts";
-import { cleanName, errText, matchesAny, parseDuration, programName, safeName, since, truncate } from "./util.ts";
+import { cleanName, errText, expandHome, matchesAny, parseDuration, programName, safeName, since, truncate } from "./util.ts";
 
 const ok = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
 
@@ -3297,7 +3298,7 @@ ${found.description}`,
 					description: 'List pine\'s agents: what each is for, the model, mode and reach, and what each has (conversations, event sources, MCP servers, schedules, skills). With "id": one agent in full, with the workspace and instructions. Use it when your owner asks which agents there are, and before you change or remove one. Do not look for this in files: pine\'s files are closed to you.',
 					parameters: Type.Object({ id: Type.Optional(Type.String({ description: "One agent, in full. Leave out for all of them" })) }),
 					execute: async (_id, p) => {
-						if (!p.id) return ok(`${Object.keys(cfg.agents).length} agent${Object.keys(cfg.agents).length === 1 ? "" : "s"}.\n${[cfg.agents[mainId], ...Object.values(cfg.agents).filter((a) => a.id !== mainId)].map(about).join("\n")}\n\ncreate_agent makes one, update_agent changes one, rename_agent gives one another id, remove_agent takes one out. For what one agent has: sources, mcp_servers, schedules, skills and their add_ and remove_ tools, each with "agent".`);
+						if (!p.id) return ok(`${Object.keys(cfg.agents).length} agent${Object.keys(cfg.agents).length === 1 ? "" : "s"}.\n${[cfg.agents[mainId], ...Object.values(cfg.agents).filter((a) => a.id !== mainId)].map(about).join("\n")}\n\ncreate_agent makes one, update_agent changes one, rename_agent gives one another id, remove_agent takes one out, export_agent packages one as a secret-free bundle, import_agent installs one from a bundle or git URL. For what one agent has: sources, mcp_servers, schedules, skills and their add_ and remove_ tools, each with "agent".`);
 						const a = cfg.agents[p.id];
 						if (!a) throw new Error(`there is no agent "${p.id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
 						const text = readOwn(path.join(a.workspace, "AGENTS.md"), 6000);
@@ -3401,6 +3402,103 @@ ${found.description}`,
 						const gone = await manager.removeAgent(target.id, p.keep_files === true);
 						return ok(
 							`Your owner confirmed it. The agent ${target.id} is removed: it is stopped, and the agent's conversations, sources, schedules, servers and skills are gone, and so is what pine kept under the agent's name.${gone.routes.length ? ` The route${gone.routes.length === 1 ? "" : "s"} that woke it went with it: ${gone.routes.join(", ")}.` : ""}${gone.unsubscribed.length ? ` It was subscribed to: ${gone.unsubscribed.join(", ")}.` : ""} ${gone.kept ? `The agent's folder is kept at ${gone.kept}.` : "The agent's folder is deleted."}${gone.workspaceLeft ? ` The agent's workspace ${gone.workspaceLeft} lies outside pine's home and was left as it is.` : ""}${gone.problem ? ` WARNING, tell your owner: what is left of pine's configuration does not load (${gone.problem}), so the folder was kept and pine may not start again until that is corrected.` : ""} The other agents no longer see it from their next message on.`,
+						);
+					},
+				}),
+				defineTool({
+					name: "export_agent",
+					label: "Export agent",
+					description: `Export an agent as a portable, secret-free Agent Plugins 1.1.0 bundle directory (plugin.json, skills/, optional mcp.json, and dev.pmndre.pine/). Never exports .env, USER.md, sessions, keys, or detected secrets; MEMORY.md is excluded unless includeMemory is true. Only you, the main agent, can do this.`,
+					parameters: Type.Object({
+						id: Type.String({ description: `The agent to export. Agents: ${Object.keys(cfg.agents).join(", ")}` }),
+						outDir: Type.Optional(Type.String({ description: "Destination directory path. Defaults to <your workspace>/<id>.pine-agent" })),
+						include: Type.Optional(Type.Array(Type.String(), { description: "Extra workspace-relative files or folders to copy into the bundle (never .env, USER.md, keys, or sessions)" })),
+						includeMemory: Type.Optional(Type.Boolean({ description: "Include the agent's MEMORY.md in the exported bundle (default false)" })),
+						version: Type.Optional(Type.String({ description: 'Semver version for plugin.json (default "1.0.0")' })),
+					}),
+					execute: async (_id, p, signal) => {
+						run();
+						notHere("exporting an agent");
+						const target = cfg.agents[p.id];
+						if (!target) throw new Error(`there is no agent "${p.id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
+						const rawOut = typeof p.outDir === "string" ? p.outDir.trim() : "";
+						if (rawOut.includes("\0")) throw new Error("invalid outDir");
+						const targetOut = rawOut
+							? rawOut.startsWith("~") || path.isAbsolute(rawOut)
+								? path.resolve(expandHome(rawOut))
+								: path.resolve(agent.workspace, rawOut)
+							: path.join(agent.workspace, `${target.id}.pine-agent`);
+						if (isInside(realish(cfg.home), realish(targetOut)) && !isInside(realish(agent.workspace), realish(targetOut))) {
+							throw new Error("cannot export into pine's home directory outside your workspace");
+						}
+						const outsideWorkspace = !isInside(realish(agent.workspace), realish(targetOut));
+						const includeMemory = p.includeMemory === true;
+						const ask = live.mode() !== "bypass" && (routineAsks() || includeMemory || outsideWorkspace);
+						const summary = `export the agent "${target.id}" to ${targetOut}\nExcluded: .env, USER.md, sessions, secrets${includeMemory ? " (MEMORY.md INCLUDED)" : ", MEMORY.md"}${p.include?.length ? `\nExtra workspace paths: ${p.include.join(", ")}` : ""}`;
+						const why = includeMemory
+							? "this exports the agent bundle including its MEMORY.md"
+							: outsideWorkspace
+								? "this writes an exported agent bundle outside your workspace"
+								: `this exports an agent bundle to disk${careful()}`;
+						const asked = await confirmIf(ask, "export_agent", summary, why, signal, (by) => `not exported (${by}). Do not retry; tell your owner.`);
+						const res = await exportAgentBundle(cfg, target.id, targetOut, {
+							...(p.include ? { include: p.include } : {}),
+							includeMemory,
+							...(p.version ? { version: p.version } : {}),
+						});
+						return ok(
+							`${asked ? "Your owner confirmed it. " : ""}Exported "${res.agentId}" (${res.manifest.name}@${res.manifest.version}) to ${res.outDir}.\nSkills: ${some(res.skills)} · MCP servers: ${some(res.mcpServers)} · required env: ${some(res.requiredEnv)}\nWorkspace files: ${some(res.workspaceFiles)}${res.includedFiles.length ? ` · included: ${res.includedFiles.join(", ")}` : ""}\nExcluded: .env, USER.md, sessions, secrets${includeMemory ? "" : ", MEMORY.md"}.`,
+						);
+					},
+				}),
+				defineTool({
+					name: "import_agent",
+					label: "Import agent",
+					description: `Import an Agent Plugins 1.1.0 bundle from a git URL or local directory into pine, creating and loading the agent live without a restart. With dryRun: true, previews id, description, skills, MCP servers, disabled automations, and requiredEnv/missingEnv without writing anything. Without dryRun, always previews first and asks your owner to confirm before importing (never silent, even in auto mode). Only you, the main agent, can do this.`,
+					parameters: Type.Object({
+						source: Type.String({ description: 'Git URL ("https://...", "git:github.com/owner/repo") or local path to a bundle folder' }),
+						id: Type.Optional(Type.String({ description: "Override the target agent id (defaults to plugin.json name)" })),
+						dryRun: Type.Optional(Type.Boolean({ description: "true to preview what would be imported without creating the agent" })),
+					}),
+					execute: async (_id, p, signal) => {
+						run();
+						notHere("importing an agent");
+						const source = String(p.source ?? "").trim();
+						if (!source) throw new Error("source required");
+						const targetId = typeof p.id === "string" && p.id.trim() ? p.id.trim() : undefined;
+						const formatImport = (r: ImportAgentResult) => {
+							const autoParts = [
+								r.disabledItems.sources.length ? `sources: ${r.disabledItems.sources.join(", ")}` : "",
+								r.disabledItems.routes.length ? `routes: ${r.disabledItems.routes.join(", ")}` : "",
+								r.disabledItems.schedules.length ? `schedules: ${r.disabledItems.schedules.join(", ")}` : "",
+							].filter(Boolean);
+							return [
+								`Source: ${source}`,
+								`Agent id: ${r.id}${r.version ? ` (v${r.version})` : ""}`,
+								...(r.description ? [`Description: ${r.description}`] : []),
+								`Skills: ${some(r.skills)}`,
+								`MCP servers: ${some(r.mcpServers)}`,
+								`Automations (kept disabled): ${autoParts.join(" · ") || "none"}`,
+								`Required env: ${some(r.requiredEnv)}`,
+								`Missing env in .env: ${some(r.missingEnv)}`,
+							].join("\n");
+						};
+						const preview = await manager.importAgent(source, { ...(targetId ? { id: targetId } : {}), dryRun: true });
+						const detailsText = formatImport(preview);
+						if (p.dryRun === true) {
+							return ok(`Dry-run preview (nothing written):\n${detailsText}`);
+						}
+						const decision = await confirm(
+							"import_agent",
+							`import the agent "${preview.id}" from ${source}\n${detailsText}`,
+							"this imports an agent bundle with its instructions, skills, and MCP servers into pine (automations stay disabled)",
+							signal,
+						);
+						if (!decision.allow) throw new Error(`not imported (${decision.by}). Do not retry; tell your owner what the bundle contains.`);
+						const imported = await manager.importAgent(source, { ...(targetId ? { id: targetId } : {}), dryRun: false });
+						await manager.showTab(imported.id, "main", true).catch(() => undefined);
+						return ok(
+							`Your owner confirmed it. Imported the agent "${imported.id}" live at ${imported.workspace}.\n${formatImport(imported)}${imported.missingEnv.length ? `\n\nTell your owner to add these missing variables to pine's .env file: ${imported.missingEnv.join(", ")}.` : ""}\nYou can delegate tasks to ${imported.id} from your next message on.`,
 						);
 					},
 				}),

@@ -28,6 +28,7 @@ import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type Ap
 import { openInBrowser, webLink } from "./open-link.ts";
 import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, countFiles, eraseAgent, renameAgent } from "./admin.ts";
 import { createAgent, type NewAgent } from "./agent-admin.ts";
+import { importAgentBundle, type ImportAgentOptions, type ImportAgentResult } from "./agent-bundle.ts";
 import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
 import { formatReferencesNote, isUntrustedSession, readReferences, type SentReference } from "./references.ts";
@@ -5514,6 +5515,18 @@ export class AgentManager {
 		await this.refreshSessions();
 		this.log.info(`created the agent ${made.id}`);
 		return made;
+	}
+
+	/** Import an Agent Plugins 1.1.0 bundle while the daemon runs (or preview it with `dryRun: true`). */
+	async importAgent(source: string, opts: ImportAgentOptions = {}): Promise<ImportAgentResult> {
+		const imported = await importAgentBundle(this.cfg, source, opts);
+		if (imported.dryRun) return imported;
+		this.sources?.agentsChanged();
+		this.schedules?.agentsChanged();
+		this.agentsChanged(imported.id);
+		await this.refreshSessions();
+		this.log.info(`imported the agent ${imported.id}`);
+		return imported;
 	}
 
 	/**

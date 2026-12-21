@@ -144,6 +144,7 @@ export const PLACES: Static[] = [
 
 	// Agents
 	{ id: "new-agent", section: "agents", tab: "list", title: "New agent", about: "Create a new agent with its own instructions, model, and permissions.", words: "create add make agent" },
+	{ id: "import-agent", section: "agents", tab: "list", title: "Import agent", about: "Import an Agent Plugins bundle from a git URL or local folder.", words: "import bundle plugin git zip agent" },
 	{ id: "shared-instructions", section: "agents", tab: "shared", title: "Instructions for all agents", about: "Shared instruction files that every agent reads before replying.", words: "AGENTS.md TOOLS.md USER.md shared everybody prompt rules notes", find: at("shared-instructions") },
 
 	// Tools & Web (section: mcp)
@@ -194,6 +195,7 @@ export const AGENT_PLACES: Array<{ id: string; tab: string; path: string; title:
 	{ id: "notify", tab: "overview", path: "Overview", title: "Notifications", about: "Send a desktop notification when this agent finishes, stops, or needs your input while Pine is in the background.", words: "notify mute silence alert banner sound quiet autonomous" },
 	{ id: "conversations", tab: "overview", path: "Overview", title: "Conversations and workspace", about: "View this agent's chats and open its workspace folder.", words: "workspace folder files chats" },
 	{ id: "designs", tab: "overview", path: "Overview", title: "Designs", about: "View or clear this agent's saved design workspaces.", words: "designs artboard canvas clear folder" },
+	{ id: "export", tab: "overview", path: "Overview", title: "Export bundle", about: "Download a secret-free Agent Plugins ZIP archive of this agent.", words: "export download zip bundle plugin share backup" },
 	{ id: "remove", tab: "overview", path: "Overview", title: "Remove this agent", about: "Delete this agent along with its chats, skills, sources, schedules, and routes.", words: "delete", main: false },
 	{ id: "instructions", tab: "instructions", path: "Instructions", title: "Instructions", about: "Edit the instruction and memory files this agent reads before replying.", words: "AGENTS.md SOUL.md TOOLS.md MEMORY.md prompt files" },
 	{ id: "network", tab: "permissions", path: "Permissions", title: "Network for shell commands", about: "Let shell commands reach the internet in safe or manual mode.", words: "internet offline" },

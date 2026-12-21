@@ -57,6 +57,9 @@ before(async () => {
 				}
 				return void res.writeHead(200, { "content-type": "image/png", "content-disposition": 'attachment; filename="flyer.png"' }).end("PNGDATA");
 			}
+			if (req.url === "/agents/main/export" && req.method === "POST") {
+				return void res.writeHead(200, { "content-type": "application/zip", "content-disposition": 'attachment; filename="main.pine-agent.zip"' }).end("PK");
+			}
 			if (req.url?.startsWith("/events/stream")) {
 				res.writeHead(200, { "content-type": "text/event-stream" });
 				res.write('data: {"n":1}\n\n: comment\n\ndata: not json\n\n');
@@ -137,6 +140,7 @@ test("download: only allowed download endpoints, binary/zip content types, and s
 	assert.ok(DOWNLOAD.some((r) => r.test("/agents/main/view/download")));
 	assert.ok(isDownloadPath("/agents/main/view/download"));
 	assert.ok(isDownloadPath("/agents/main/design/export"));
+	assert.ok(isDownloadPath("/agents/main/export"));
 	assert.ok(isDownloadPath("/home/download"));
 	for (const bad of ["/agents", "/home/file", "/agents/main/view/download?x=1", "/agents/../home/download", "/home/download\r\nX: 1", "//evil/home/download"]) {
 		assert.equal(isDownloadPath(bad), false, bad);
@@ -161,6 +165,11 @@ test("download: only allowed download endpoints, binary/zip content types, and s
 	assert.equal(png.filename, "flyer.png");
 	assert.equal(png.contentType, "image/png");
 	assert.equal(await png.response.text(), "PNGDATA");
+
+	const bundle = await downloadFromDaemon(daemon, "/agents/main/export", { format: "zip" });
+	assert.equal(bundle.filename, "main.pine-agent.zip");
+	assert.equal(bundle.contentType, "application/zip");
+	assert.equal(await bundle.response.text(), "PK");
 
 	await assert.rejects(downloadFromDaemon(daemon, "/agents/main/view/download", { fail: true }), /too large/);
 	await assert.rejects(downloadFromDaemon(daemon, "/agents/main/view/download", { html: true }), /downloadable file/);

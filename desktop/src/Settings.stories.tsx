@@ -5,7 +5,7 @@ import { store } from "./model.ts";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { SettingsDialog } from "./settings-parts.tsx";
-import { NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker, ThingDialog } from "./Settings.tsx";
+import { ImportAgentDialog, NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker, ThingDialog } from "./Settings.tsx";
 import { THEMES } from "../.storybook/themes.ts";
 import type { ThemeEntry } from "./theme.ts";
 
@@ -544,6 +544,50 @@ window.pine.prefs = async (change) => ({ ...store.prefs, ...change });
 // `pine` for a terminal, as General asks about it on this computer: not set up. (Without this the stand-in's answer
 // is a function and no promise, and the page of every story with a local machine throws.)
 window.pine.command = async () => ({ state: "none", text: "" });
+
+/** Import agent dialog: paste a bundle source, preview skills, MCP servers, disabled automations, and missing .env variables. */
+export const ImportAgent: Story = {
+	args: { section: "agents" },
+	beforeEach: () => {
+		const prev = window.pine.call;
+		window.pine.call = async (method, url, body) => {
+			if (method === "POST" && url === "/agents/import") {
+				const req = (body ?? {}) as { id?: string; dryRun?: boolean };
+				const disabled = { sources: ["release-feed"], routes: ["notify-release"], schedules: ["weekly-digest"] };
+				return {
+					ok: true,
+					status: 200,
+					data: {
+						id: req.id || "pine-social",
+						description: "Publishes release reels and announcements.",
+						version: "1.0.0",
+						workspace: "/Users/owner/.pine/agents/pine-social/workspace",
+						skills: ["pr-reel", "release-notes"],
+						mcpServers: ["github", "r2-upload"],
+						requiredEnv: ["GITHUB_TOKEN", "R2_API_KEY"],
+						missingEnv: ["R2_API_KEY"],
+						automations: disabled,
+						disabledItems: disabled,
+						dryRun: req.dryRun === true,
+					},
+				};
+			}
+			return prev(method, url, body);
+		};
+		return () => void (window.pine.call = prev);
+	},
+	render: () => <ImportAgentDialog close={fn()} imported={fn()} />,
+	play: async ({ userEvent }) => {
+		const body = within(document.body);
+		await userEvent.type(await body.findByLabelText("Source"), "https://github.com/pmndre/pine-social-bundle");
+		await userEvent.click(body.getByRole("button", { name: "Preview" }));
+		await waitFor(async () => {
+			await expect(document.body.querySelector("[data-find=agent-import-preview]")).not.toBeNull();
+		});
+		await expect(body.getByText(/R2_API_KEY/)).toBeInTheDocument();
+		await expect(body.getByRole("button", { name: "Import" })).toBeInTheDocument();
+	},
+};
 
 /** The theme picker of General: pine's themes, pmndre in force, and a file in the folder that is not a theme. */
 export const Theme: Story = {

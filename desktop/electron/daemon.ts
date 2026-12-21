@@ -61,6 +61,7 @@ export const MEDIA = [
 export const DOWNLOAD = [
 	new RegExp(`^${AGENT_PATH}\\/view\\/download$`),
 	new RegExp(`^${AGENT_PATH}\\/design\\/export$`),
+	new RegExp(`^${AGENT_PATH}\\/export$`),
 	/^\/home\/download$/,
 ];
 

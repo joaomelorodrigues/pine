@@ -1,7 +1,7 @@
 // Settings: everything about pine that is otherwise a command in a shell or a sentence to the
 // main agent. Each page asks the daemon what there is and tells it what to change; the daemon
 // checks every change as it checks the main agent's, and nothing here writes a file itself.
-import { AudioLinesIcon, BlocksIcon, DownloadIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
+import { AudioLinesIcon, BlocksIcon, DownloadIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UploadIcon, UsersIcon, Volume2Icon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -24,7 +24,7 @@ import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import { Activity, type ComponentProps, Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
+import { type AcpAnswer, type AcpAvailable, type AcpProgram, type AgentDetail, type AgentImportResult, api, type Decisions, type Extension, type ExtensionProposal, type LocalServer, type ModelServer, type PermissionRule, type Provider, type Route, type Schedule, type Setting, type Skill, type SourceInfo, type SourceType, type Storage as StorageReport, type WebSearch } from "./api.ts";
 import { bridge, type PushStatus, type VoiceModelInfo, type VoiceModelsState, type WakeWordPhrase, type WakeWordState, type WindowMaterial } from "./bridge.ts";
 import { MAX_OPACITY, materialsFor, MIN_OPACITY } from "../electron/window-appearance.ts";
 import { useInterval } from "usehooks-ts";
@@ -1031,6 +1031,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 		if (untouched) setRead(s.diskTick);
 	}, [s.diskTick, untouched]);
 	const [writing, setWriting] = useState(false);
+	const [exporting, setExporting] = useState(false);
 	const busy = writing || refreshing;
 	const [clearingDesigns, setClearingDesigns] = useState(false);
 	const field = useId();
@@ -1069,6 +1070,22 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	};
 	const remove = async () => {
 		if (await store.removeAgent(id)) back();
+	};
+	const exportBundle = async () => {
+		if (exporting || typeof bridge.download !== "function") return;
+		setExporting(true);
+		try {
+			const slug = d.id.toLowerCase().replace(/_/g, "-");
+			const suggested = `${slug}.pine-agent.zip`;
+			const saved = await bridge.download(`/agents/${encodeURIComponent(d.id)}/export`, { format: "zip" }, suggested);
+			if (!saved) return;
+			const label = saved.split(/[/\\]/).pop() || suggested;
+			store.flash(`Exported ${label} (.env, USER.md, and MEMORY.md excluded).`, "good", 4000);
+		} catch (e) {
+			store.flash(`Could not export ${d.id}: ${errText(e)}`, "bad", 6000);
+		} finally {
+			setExporting(false);
+		}
 	};
 	const addFolder = async (kind: "read" | "write") => {
 		const dir = await store.chooseFolder(kind === "write" ? `Choose a folder ${id} may read and change` : `Choose a folder ${id} may read`);
@@ -1314,6 +1331,22 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 								}}
 							/>
 						</SettingsRows>
+					</Section>
+					<Section data-find="agent-export">
+						<Field orientation="responsive">
+							<FieldContent className="min-w-0">
+								<FieldTitle>Export bundle</FieldTitle>
+								<FieldDescription>
+									Download a portable Agent Plugins archive (<span className="font-mono">{`${d.id.toLowerCase().replace(/_/g, "-")}.pine-agent.zip`}</span>) with instructions, skills, MCP config, and disabled automations. Excludes <span className="font-mono">.env</span>, <span className="font-mono">USER.md</span>, <span className="font-mono">MEMORY.md</span>, chats, and secrets.
+								</FieldDescription>
+							</FieldContent>
+							<Control>
+								<Button variant="outline" data-action="export-agent" disabled={exporting || typeof bridge.download !== "function"} onClick={() => void exportBundle()}>
+									{exporting ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
+									{exporting ? "Exporting" : "Export"}
+								</Button>
+							</Control>
+						</Field>
 					</Section>
 					{d.main ? null : (
 						<Section data-find="agent-remove">
@@ -1579,6 +1612,178 @@ export function NewAgent({ close, made }: { close: () => void; made: (id: string
 	);
 }
 
+/** Import an Agent Plugins 1.1.0 bundle from a git URL or local folder, previewing skills, MCP servers, automations, and required env vars first. */
+export function ImportAgentDialog({ close, imported }: { close: () => void; imported: (id: string) => void }) {
+	const [source, setSource] = useState("");
+	const [id, setId] = useState("");
+	const [preview, setPreview] = useState<AgentImportResult>();
+	const [busy, setBusy] = useState(false);
+	const field = useId();
+	const work = async <T,>(what: () => Promise<T>) => {
+		setBusy(true);
+		try {
+			return await store.attempt(what);
+		} finally {
+			setBusy(false);
+		}
+	};
+	const pickFolder = async () => {
+		const dir = await store.chooseFolder("Choose an agent bundle folder");
+		if (dir) {
+			setSource(dir);
+			setPreview(undefined);
+		}
+	};
+	const look = async () => {
+		const res = await work(() => api.importAgent({ source: source.trim(), ...(id.trim() ? { id: id.trim() } : {}), dryRun: true }));
+		setPreview(res || undefined);
+	};
+	const doImport = async () => {
+		if (!preview) return;
+		const done = await work(() => api.importAgent({ source: source.trim(), ...(id.trim() ? { id: id.trim() } : {}), dryRun: false }));
+		if (!done) return;
+		store.agents = await store.askAgents().catch(() => store.agents);
+		void store.refreshConversations();
+		if (done.missingEnv.length > 0) {
+			store.flash(`Imported ${done.id}. Add missing .env variables: ${done.missingEnv.join(", ")}.`, "warn", 10000);
+		} else {
+			store.flash(`Imported agent ${done.id}.`, "good");
+		}
+		imported(done.id);
+	};
+	const automationsSummary = (r: AgentImportResult) => {
+		const a = r.automations ?? r.disabledItems;
+		const parts = [
+			a.sources.length ? `sources: ${a.sources.join(", ")}` : "",
+			a.routes.length ? `routes: ${a.routes.join(", ")}` : "",
+			a.schedules.length ? `schedules: ${a.schedules.join(", ")}` : "",
+		].filter(Boolean);
+		return parts.length ? parts.join(" · ") : "None";
+	};
+	const missingSet = new Set(preview?.missingEnv ?? []);
+	return (
+		<Dialog open onOpenChange={(open) => open || busy || close()}>
+			<DialogContent showCloseButton={false} className="sm:max-w-2xl">
+				<DialogHeader>
+					<DialogTitle>Import agent</DialogTitle>
+					<DialogDescription>Import a portable Agent Plugins bundle from a git URL or local folder. Preview its skills, MCP servers, disabled automations, and required environment variables before importing.</DialogDescription>
+				</DialogHeader>
+				<DialogFields className="select-text">
+					<Field data-disabled={busy || undefined}>
+						<FieldLabel htmlFor={`${field}-source`}>Source</FieldLabel>
+						{store.remote ? (
+							<Input
+								id={`${field}-source`}
+								className="font-mono"
+								autoFocus
+								disabled={busy}
+								value={source}
+								placeholder="https://github.com/owner/agent-bundle or /path/to/bundle"
+								onChange={(e) => (setSource(e.target.value), setPreview(undefined))}
+								onKeyDown={(e) => e.key === "Enter" && source.trim() && !preview && void look()}
+							/>
+						) : (
+							<InputGroup>
+								<InputGroupInput
+									id={`${field}-source`}
+									className="font-mono"
+									autoFocus
+									disabled={busy}
+									value={source}
+									placeholder="https://github.com/owner/agent-bundle or ~/path/to/bundle"
+									onChange={(e) => (setSource(e.target.value), setPreview(undefined))}
+									onKeyDown={(e) => e.key === "Enter" && source.trim() && !preview && void look()}
+								/>
+								<InputGroupAddon align="inline-end">
+									<InputGroupButton disabled={busy} onClick={() => void pickFolder()}>
+										<FolderIcon data-icon="inline-start" />
+										Browse
+									</InputGroupButton>
+								</InputGroupAddon>
+							</InputGroup>
+						)}
+						<FieldDescription>
+							Paste a git URL (<span className="font-mono">https://…</span> or <span className="font-mono">git:github.com/owner/repo</span>) or a local bundle folder path on the computer running Pine.
+						</FieldDescription>
+					</Field>
+					<Field data-disabled={busy || undefined}>
+						<FieldLabel htmlFor={`${field}-id`}>Agent ID (optional)</FieldLabel>
+						<Input
+							id={`${field}-id`}
+							className="font-mono"
+							disabled={busy}
+							value={id}
+							placeholder="Defaults to plugin.json name"
+							onChange={(e) => (setId(e.target.value.toLowerCase()), setPreview(undefined))}
+							onKeyDown={(e) => e.key === "Enter" && source.trim() && !preview && void look()}
+						/>
+						<FieldDescription>Leave blank to use the bundle's own name.</FieldDescription>
+					</Field>
+					{preview ? (
+						<>
+							<ItemGroup data-find="agent-import-preview">
+								<SettingsItem
+									title={
+										<>
+											<span className="font-mono">{preview.id}</span>
+											{preview.version ? <Badge variant="secondary">{`v${preview.version}`}</Badge> : null}
+										</>
+									}
+									description={preview.description || "No description provided."}
+								/>
+								<SettingsItem title="Skills" description={preview.skills.length ? preview.skills.join(", ") : "None"} />
+								<SettingsItem title="MCP servers" description={preview.mcpServers.length ? preview.mcpServers.join(", ") : "None"} />
+								<SettingsItem title="Automations (disabled on import)" description={automationsSummary(preview)} />
+								{preview.requiredEnv.length ? (
+									<SettingsItem
+										title="Required environment variables"
+										description={
+											<span className="flex flex-wrap gap-1.5 pt-0.5">
+												{preview.requiredEnv.map((envName) => (
+													<Badge key={envName} variant={missingSet.has(envName) ? "destructive" : "secondary"}>
+														<span className="font-mono">{envName}</span>
+														{missingSet.has(envName) ? " (missing)" : ""}
+													</Badge>
+												))}
+											</span>
+										}
+									/>
+								) : null}
+							</ItemGroup>
+							{preview.missingEnv.length ? (
+								<Alert>
+									<TriangleAlertIcon />
+									<AlertDescription>
+										Missing in <span className="font-mono">.env</span>: <span className="font-mono">{preview.missingEnv.join(", ")}</span>. Add these variables to Pine's <span className="font-mono">.env</span> file before using tools that depend on them.
+									</AlertDescription>
+								</Alert>
+							) : null}
+							<Alert>
+								<TriangleAlertIcon />
+								<AlertDescription>Importing creates this agent live with its bundled instructions, skills, and MCP servers. Bundled sources, routes, and schedules stay disabled until you enable them.</AlertDescription>
+							</Alert>
+						</>
+					) : null}
+				</DialogFields>
+				<DialogFooter>
+					<DialogClose render={<Button variant="outline" disabled={busy} />}>Cancel</DialogClose>
+					{preview ? (
+						<Button data-action="import-confirm" disabled={busy} onClick={() => void doImport()}>
+							{busy ? <Spinner data-icon="inline-start" /> : null}
+							{busy ? "Importing" : "Import"}
+						</Button>
+					) : (
+						<Button data-action="import-preview" disabled={busy || !source.trim()} onClick={() => void look()}>
+							{busy ? <Spinner data-icon="inline-start" /> : null}
+							{busy ? "Previewing" : "Preview"}
+						</Button>
+					)}
+				</DialogFooter>
+			</DialogContent>
+		</Dialog>
+	);
+}
+
 function Agents() {
 	const s = useModel(store);
 	// Which agent's page is open is the app's to say: the side bar and an agent's card open one too.
@@ -1586,6 +1791,7 @@ function Agents() {
 	const setOpen = (id?: string) => s.setSettingsPlace(s.settingsSection, id);
 	// The dialog that makes one is the app's (App.tsx), the same one the side bar's agent picker opens.
 	const setAdding = (on: boolean) => ((s.newAgent = on), s.touch());
+	const [importing, setImporting] = useState(false);
 	const [tab, setTab] = useSettingsTab(
 		"agents",
 		s.settingsSection === "instructions" ? "shared" : "list",
@@ -1596,8 +1802,20 @@ function Agents() {
 	return (
 		<Page
 			title="Agents"
-			actions={<Button variant="outline" data-action="new-agent" onClick={() => setAdding(true)}><PlusIcon data-icon="inline-start" />New agent</Button>}
+			actions={
+				<div className="flex items-center gap-2">
+					<Button variant="outline" data-action="import-agent" onClick={() => setImporting(true)}>
+						<UploadIcon data-icon="inline-start" />
+						Import agent
+					</Button>
+					<Button variant="outline" data-action="new-agent" onClick={() => setAdding(true)}>
+						<PlusIcon data-icon="inline-start" />
+						New agent
+					</Button>
+				</div>
+			}
 		>
+			{importing ? <ImportAgentDialog close={() => setImporting(false)} imported={(id) => (setImporting(false), setOpen(id))} /> : null}
 			<PageTabs
 				value={tab}
 				onChange={setTab}
