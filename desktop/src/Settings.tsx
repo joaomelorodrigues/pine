@@ -458,7 +458,6 @@ function General() {
 	const notes = overview.data ? [...overview.data.warnings, ...overview.data.modelNotes] : [];
 	const toolCalls = settings.data?.find((x) => x.key === "ui.toolCalls");
 	const replySuggestions = settings.data?.find((x) => x.key === "defaults.replySuggestions");
-	const rememberLastFolder = settings.data?.find((x) => x.key === "ui.rememberLastFolder");
 	const quickDefaults = settings.data ? GENERAL_DEFAULT_KEYS.map((k) => settings.data!.find((x) => x.key === k)).filter((x): x is Setting => Boolean(x)) : undefined;
 	const modelList = models.data ?? (models.error ? [] : undefined);
 	const systemOpen = matchesFind(s.settingsFind?.find, ["command", "home"]);
@@ -524,13 +523,6 @@ function General() {
 				<SettingsRows>
 					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
 					{replySuggestions ? <SettingRow s={replySuggestions} reload={settings.reload} hint="Press Tab to accept a suggestion." /> : null}
-					{rememberLastFolder ? <SettingRow s={rememberLastFolder} reload={settings.reload} /> : null}
-					<Field orientation="horizontal" data-find="question-cards">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-question-cards`}>Show questions as cards</FieldLabel>
-						</FieldContent>
-						<Switch id={`${field}-question-cards`} checked={s.prefs.questionCards !== false} onCheckedChange={(questionCards) => void setPref({ questionCards })} />
-					</Field>
 					{supportsSpeech(s.platform) ? (
 						<Field orientation="responsive" data-find="voice-language">
 							<FieldContent>
@@ -593,13 +585,6 @@ function General() {
 							<FieldLabel htmlFor={`${field}-worktree-by-default`}>Start new repository chats in a worktree</FieldLabel>
 						</FieldContent>
 						<Switch id={`${field}-worktree-by-default`} checked={s.prefs.worktreeByDefault !== false} onCheckedChange={(worktreeByDefault) => void setPref({ worktreeByDefault })} />
-					</Field>
-					<Field orientation="horizontal" data-find="worktree-nudges">
-						<FieldContent className="min-w-0 flex-row items-center gap-1.5">
-							<FieldLabel htmlFor={`${field}-worktree-nudges`}>Suggest attaching worktrees</FieldLabel>
-							<AboutPopover label="Suggest attaching worktrees" text="Show a suggestion above the message box when a chat in an agent’s workspace edits a repository or creates a worktree." />
-						</FieldContent>
-						<Switch id={`${field}-worktree-nudges`} checked={s.prefs.worktreeNudges !== false} onCheckedChange={(worktreeNudges) => void setPref({ worktreeNudges })} />
 					</Field>
 				</SettingsRows>
 			</Section>

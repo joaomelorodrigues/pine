@@ -462,8 +462,6 @@ export interface DraftSetup {
 	base?: string;
 	/** Optional Work mode (`"goal"`, `"swarm"`, or `"board-task"`), shown as an attached strip above the composer. */
 	loop?: DraftLoop;
-	/** True once the owner explicitly chose a folder/checkout for this draft (or opened it from a specific project), so switching agents keeps it. */
-	folderExplicit?: boolean;
 	/** Optional target zone (`"pinned"` or custom zone id) when opened from inside a zone so the draft stays in that zone and persists there on first prompt. */
 	zone?: string;
 }
@@ -974,7 +972,7 @@ export class Store extends Model {
 	private lastReadyLabel?: { host?: string; label?: string };
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", hoverPreviews: true };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -984,8 +982,6 @@ export class Store extends Model {
 	toolCalls: ToolCallsMode = "standard";
 	/** Whether ghost follow-up reply suggestions are enabled (`defaults.replySuggestions`). */
 	replySuggestions = true;
-	/** Whether new conversations start in the last folder/workspace and checkout mode used with that agent (`ui.rememberLastFolder`). */
-	rememberLastFolder = false;
 	platform = "darwin";
 	/** Whether there is a "this computer" whose pine the app can use: not under a bridge that only reaches other machines (`AppState.local`). */
 	local = true;
@@ -3195,12 +3191,9 @@ export class Store extends Model {
 		const mode = now === "compact" || now === "extended" ? now : "standard";
 		const replyNow = list.find((s) => s.key === "defaults.replySuggestions")?.now;
 		const replySuggestions = replyNow !== "false";
-		const rememberNow = list.find((s) => s.key === "ui.rememberLastFolder")?.now;
-		const rememberLastFolder = rememberNow === "true";
-		if (mode === this.toolCalls && replySuggestions === this.replySuggestions && rememberLastFolder === this.rememberLastFolder) return;
+		if (mode === this.toolCalls && replySuggestions === this.replySuggestions) return;
 		this.toolCalls = mode;
 		this.replySuggestions = replySuggestions;
-		this.rememberLastFolder = rememberLastFolder;
 		this.touch();
 	}
 
@@ -8701,13 +8694,6 @@ export class Store extends Model {
 		return name;
 	}
 
-	/** Update the cached remembered folder/checkout for an agent in memory (also synced from daemon SSE). */
-	private setAgentLastFolder(agentId: string, lastFolder: AgentInfo["lastFolder"]): void {
-		const info = this.agent(agentId);
-		if (!info) return;
-		info.lastFolder = lastFolder;
-	}
-
 	/**
 	 * Unified 100% lazy draft entry point. Opens a fresh unsent chat tab with in-memory `draftSetup`
 	 * (zero daemon writes and zero Git mutations until the first prompt). Reuses an identical
@@ -8722,12 +8708,9 @@ export class Store extends Model {
 			await this.openPeerChat(id);
 			return undefined;
 		}
-		const explicitFolder = opts.folder !== undefined;
-		const remembered = !explicitFolder && this.rememberLastFolder ? this.agent(id)?.lastFolder : undefined;
-		const folder = opts.folder || (remembered?.folder ?? undefined);
-		const worktree = opts.worktree !== undefined ? opts.worktree : remembered?.folder ? remembered.worktree : undefined;
-		const base = opts.base ?? (remembered?.folder && worktree !== false ? remembered.base : undefined);
-		const baseFromMemory = opts.base === undefined && Boolean(remembered?.folder && worktree !== false && remembered.base);
+		const folder = opts.folder || undefined;
+		const worktree = opts.worktree;
+		const base = opts.base;
 		const loop = opts.loop;
 		const zone = opts.zone && opts.zone !== "archive" ? opts.zone : undefined;
 		if (opts.reuse !== false) {
@@ -8754,7 +8737,6 @@ export class Store extends Model {
 			worktree: worktree ?? false,
 			...(base ? { base } : {}),
 			...(loop ? { loop } : {}),
-			...(explicitFolder ? { folderExplicit: true } : {}),
 			...(zone ? { zone } : {}),
 		};
 		await this.openTab(id, session, true, true, { ...(folder ? { folder } : {}), draftSetup }, true);
@@ -8762,7 +8744,7 @@ export class Store extends Model {
 		if (!tab) return undefined;
 		tab.draftSetup = draftSetup;
 		if (folder) {
-			await this.setDraftFolder(tab, folder, { worktree, base, explicit: explicitFolder, baseFromMemory });
+			await this.setDraftFolder(tab, folder, { worktree, base });
 		}
 		tab.touch();
 		this.touch();
@@ -8787,24 +8769,15 @@ export class Store extends Model {
 		const collision = this.tabs.some((t) => t !== tab && t.kind === "chat" && t.agent === agentId && t.session === tab.session) || (this.conversations.get(agentId) ?? []).some((c) => c.session === tab.session);
 		if (collision) tab.session = this.freshSessionFor(agentId);
 		this.navHistory.replaceChat(oldAgent, oldSession, tab.agent, tab.session);
-		if (!tab.draftSetup.folderExplicit && this.rememberLastFolder) {
-			const last = info.lastFolder;
-			if (last?.folder) {
-				void this.setDraftFolder(tab, last.folder, { worktree: last.worktree, base: last.worktree !== false ? last.base : undefined, explicit: false, baseFromMemory: Boolean(last.worktree !== false && last.base) });
-			} else if (tab.draftSetup.folder) {
-				void this.setDraftFolder(tab, null, { explicit: false });
-			}
-		}
 		tab.touch();
 		this.touch();
 	}
 
 	/** Set or clear the candidate folder on an unsent draft and run a read-only Git branch probe. */
-	async setDraftFolder(tab: Tab, folder: string | null, opts?: { worktree?: boolean; base?: string; explicit?: boolean; baseFromMemory?: boolean }): Promise<void> {
+	async setDraftFolder(tab: Tab, folder: string | null, opts?: { worktree?: boolean; base?: string }): Promise<void> {
 		if (tab.kind !== "chat" || !tab.draftSetup || tab.starting) return;
 		const seq = ++tab.draftProbeSeq;
 		const setup = tab.draftSetup;
-		if (opts?.explicit !== false) setup.folderExplicit = true;
 		if (!folder) {
 			setup.folder = undefined;
 			setup.repo = false;
@@ -8847,8 +8820,7 @@ export class Store extends Model {
 			tab.draftSetup.branches = probed.branches;
 			if (probed.repo) {
 				tab.draftSetup.worktree = opts?.worktree !== undefined ? opts.worktree : this.worktreeByDefault;
-				const rememberedBaseValid = !opts?.baseFromMemory || !opts?.base || opts.base === probed.head || probed.branches.includes(opts.base);
-				tab.draftSetup.base = (rememberedBaseValid ? opts?.base : undefined) ?? probed.head ?? probed.branches[0];
+				tab.draftSetup.base = opts?.base ?? probed.head ?? probed.branches[0];
 			} else {
 				tab.draftSetup.worktree = false;
 				tab.draftSetup.base = undefined;
@@ -8863,7 +8835,6 @@ export class Store extends Model {
 	/** Toggle Local vs. Worktree checkout mode on an unsent Git draft. */
 	setDraftWorktree(tab: Tab, worktree: boolean): void {
 		if (tab.kind !== "chat" || !tab.draftSetup?.repo || tab.starting) return;
-		tab.draftSetup.folderExplicit = true;
 		tab.draftSetup.worktree = worktree;
 		if (worktree && !tab.draftSetup.base) tab.draftSetup.base = tab.draftSetup.head ?? tab.draftSetup.branches[0];
 		tab.touch();
@@ -8873,7 +8844,6 @@ export class Store extends Model {
 	/** Pick the base branch/ref for an unsent Git worktree draft. */
 	setDraftBase(tab: Tab, base: string): void {
 		if (tab.kind !== "chat" || !tab.draftSetup?.repo || tab.starting) return;
-		tab.draftSetup.folderExplicit = true;
 		tab.draftSetup.base = base;
 		tab.touch();
 		this.touch();
@@ -9797,7 +9767,7 @@ export class Store extends Model {
 			}
 			if (attachedFolder) {
 				this.bumpOwnFolder(key, 1);
-				await api.setFolder(tab.agent, tab.session, null, { remember: false }).catch(() => this.bumpOwnFolder(key, -1));
+				await api.setFolder(tab.agent, tab.session, null).catch(() => this.bumpOwnFolder(key, -1));
 			}
 			if (attachedMode) await api.setMode(tab.agent, null, tab.session).catch(() => {});
 			tab.folder = setup.folder;
@@ -9920,14 +9890,6 @@ export class Store extends Model {
 			tab.touch();
 			this.touch();
 			return { ok: false };
-		}
-		if (setup.folder && setup.repo && setup.worktree) {
-			const base = tab.worktree?.base ?? setup.base;
-			this.setAgentLastFolder(tab.agent, { folder: setup.folder, worktree: true, ...(base ? { base } : {}) });
-		} else if (setup.folder) {
-			this.setAgentLastFolder(tab.agent, { folder: tab.folder ?? setup.folder, worktree: false });
-		} else {
-			this.setAgentLastFolder(tab.agent, { folder: null });
 		}
 		return { ok: true, rollback };
 	}
@@ -10286,8 +10248,8 @@ export class Store extends Model {
 			const openNums = open ? questionNumbers(turn?.t === "questions" ? turn.asked : open.asked, openAsked) : [];
 			const parsed = openAsked.length ? parseQuestionAnswer(openAsked, rawDraft, openNums) : undefined;
 			const hasCardAnswer = Boolean(parsed?.picked.some((p) => p.length > 0) || parsed?.typed.some(Boolean));
-			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && !r.designChips?.length && !r.attachments?.length && this.questionCards);
-			const seedDraft = Boolean(open && parsed && this.questionCards && (hasCardAnswer || questionIndex !== undefined));
+			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && !r.designChips?.length && !r.attachments?.length);
+			const seedDraft = Boolean(open && parsed && (hasCardAnswer || questionIndex !== undefined));
 			if (seedDraft && open && parsed) {
 				tab.folded = undefined;
 				tab.questionDraft = {
@@ -11065,19 +11027,9 @@ export class Store extends Model {
 		return open.length === definedCount ? item : { ...item, asked: open };
 	}
 
-	/** Whether an agent's open questions get their card above the composer (Settings > General); off, the thread shows them in full. */
-	get questionCards(): boolean {
-		return this.prefs.questionCards !== false;
-	}
-
 	/** Whether a new conversation in a git repository starts in a worktree by default (Settings > General). */
 	get worktreeByDefault(): boolean {
 		return this.prefs.worktreeByDefault !== false;
-	}
-
-	/** Whether unattached Agent workspace conversations show a quiet nudge when editing a git repo or orphan worktree (Settings > General). */
-	get worktreeNudges(): boolean {
-		return this.prefs.worktreeNudges !== false;
 	}
 
 	/** Whether the one-time contextual mobile notification opt-in strip should show. */
@@ -11196,9 +11148,8 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** The open questions whose card stands above the composer: those the owner did not fold away, while the card is on at all. */
+	/** The open questions whose card stands above the composer: those the owner did not fold away. */
 	shownQuestions(tab: Tab): Of<"questions"> | undefined {
-		if (!this.questionCards) return undefined;
 		const open = this.openQuestions(tab);
 		return open && !tab.dockFolded && tab.folded !== open.task ? open : undefined;
 	}
@@ -11346,7 +11297,7 @@ export class Store extends Model {
 
 	/**
 	 * Every waiting item docked above a tab's composer, in order: approvals, secret/token inputs,
-	 * this conversation's sign-in choices, and (when question cards are on) open questions.
+	 * this conversation's sign-in choices, and open questions.
 	 */
 	dockItems(tab: Tab): ComposerDockItem[] {
 		const out: ComposerDockItem[] = [];
@@ -11355,7 +11306,7 @@ export class Store extends Model {
 			const kind: "approval" | "token" | "choice" = isPick(item.req) ? "choice" : item.req.inputs?.length ? "token" : "approval";
 			out.push({ id: item.req.id, kind, item });
 		}
-		if (tab.kind === "chat" && this.questionCards) {
+		if (tab.kind === "chat") {
 			const open = this.openQuestions(tab);
 			if (open) out.push({ id: "questions", kind: "questions", item: open });
 		}
@@ -12758,11 +12709,7 @@ export class Store extends Model {
 		}
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.refreshSkills());
-		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "ui.rememberLastFolder" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
-		if (e.topic === "pine/last-folder" && typeof p.agent === "string" && p.lastFolder && typeof p.lastFolder === "object") {
-			this.setAgentLastFolder(p.agent, p.lastFolder as AgentInfo["lastFolder"]);
-			return;
-		}
+		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
 		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (e.topic === "pine/sidebar") return void this.refreshSidebar();
 		if (e.topic === "pine/shares") return void this.refreshShares();

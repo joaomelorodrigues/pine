@@ -932,7 +932,6 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 /** Subscribes to `tab` and `store` only while this turn's questions are actually open (avoids subscriptions on historical turns). */
 function LiveQuestions({ item, tab }: { item: Extract<Item, { t: "questions" }>; tab: Tab }) {
 	useModel(tab);
-	// The card turned on or off in Settings (`questionCards`) changes how they show.
 	useModel(store);
 	const all = item.asked.filter(Boolean);
 	// The turn's open questions; those it asked before a message the owner steered into it are answered by it.
@@ -2436,11 +2435,10 @@ function StickyUserOverlay({
 	);
 }
 
-/** Quiet worktree/repo nudge strip above the composer; subscribes to `store` so the Settings toggle applies immediately. */
+/** Quiet worktree/repo nudge strip above the composer. */
 function WorktreeNudgeSlot({ tab }: { tab: Tab }) {
-	useModel(store);
 	useModel(tab);
-	if (!store.worktreeNudges || tab.kind !== "chat" || tab.folder || tab.worktree || tab.draftSetup) return null;
+	if (tab.kind !== "chat" || tab.folder || tab.worktree || tab.draftSetup) return null;
 	const candidates = tab.nudge?.candidates;
 	if (!candidates?.length) return null;
 	return (

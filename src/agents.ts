@@ -2435,10 +2435,6 @@ export class AgentManager {
 		const isOwnerPrompt = trust === "owner" && kind === "prompt";
 		const queueUsed = isOwnerPrompt ? pendingList.filter((t) => t.kind === "prompt" && t.meta.trust === "owner").length : pendingList.length;
 		if (queueUsed >= this.cfg.limits.maxQueuedPerAgent) throw new Error(`agent ${agent.id} has too many queued tasks`);
-		// Starting a brand-new owner conversation in the agent's own workspace updates its remembered folder to workspace.
-		if (isOwnerPrompt && !ephemeral && !o.parent && !o.unattended && !session.includes("~") && !this.folderOf(agent.id, session) && this.tasks.list({ agent: agent.id, session, limit: 1 }).length === 0) {
-			this.rememberLastFolder(agent.id, { folder: null });
-		}
 
 		const task = this.tasks.insert({
 			agent: agent.id,
@@ -3557,32 +3553,6 @@ export class AgentManager {
 		return typeof folder === "string" && folder && fs.existsSync(folder) ? folder : undefined;
 	}
 
-	/** Last folder (or `null` for agent workspace) and Git checkout choice remembered for an agent's new conversations. */
-	lastFolderOf(agentId: string): { folder: string | null; worktree?: boolean; base?: string } | undefined {
-		const raw = this.kv.get<{ folder?: unknown; worktree?: unknown; base?: unknown }>(`last-folder:${agentId}`);
-		if (!raw || typeof raw !== "object") return undefined;
-		if (raw.folder === null) return { folder: null };
-		if (typeof raw.folder !== "string" || !raw.folder || !fs.existsSync(raw.folder)) return undefined;
-		const worktree = typeof raw.worktree === "boolean" ? raw.worktree : undefined;
-		const base = worktree !== false && typeof raw.base === "string" && raw.base ? raw.base : undefined;
-		return { folder: raw.folder, ...(worktree !== undefined ? { worktree } : {}), ...(base ? { base } : {}) };
-	}
-
-	/** Record an agent's last folder/workspace and checkout mode in daemon kv and notify connected UIs. */
-	private rememberLastFolder(agentId: string, entry: { folder: string | null; worktree?: boolean; base?: string }): void {
-		const next: { folder: string | null; worktree?: boolean; base?: string } = entry.folder
-			? {
-					folder: entry.folder,
-					...(entry.worktree !== undefined ? { worktree: Boolean(entry.worktree) } : {}),
-					...(entry.worktree && entry.base ? { base: entry.base } : {}),
-				}
-			: { folder: null };
-		const prev = this.kv.get<{ folder?: unknown; worktree?: unknown; base?: unknown }>(`last-folder:${agentId}`);
-		if (prev && prev.folder === next.folder && prev.worktree === next.worktree && prev.base === next.base) return;
-		this.kv.set(`last-folder:${agentId}`, next);
-		this.bus.publish("pine/last-folder", { agent: agentId, lastFolder: next }, { persist: false, source: "pine" });
-	}
-
 	/**
 	 * Every conversation of an agent that has a folder, also one nothing was said in yet. With `of`,
 	 * only those that work in that folder: said here, where a path can be resolved, and not by a UI
@@ -3621,7 +3591,7 @@ export class AgentManager {
 	}
 
 	/** Open a folder for a conversation, or with `null` go back to the agent's own workspace. Takes effect with its next message. */
-	async setFolder(agentId: string, session: string, wanted: string | null, opts?: { remember?: boolean }): Promise<{ folder?: string }> {
+	async setFolder(agentId: string, session: string, wanted: string | null): Promise<{ folder?: string }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const key = sessionKey(session);
@@ -3647,17 +3617,6 @@ export class AgentManager {
 		const prev = this.kv.get<string>(`folder:${agentId}:${key}`) ?? undefined;
 		this.kv.set(`folder:${agentId}:${key}`, folder ?? null);
 		if (folder) this.kv.set(`nudge:${agentId}:${key}`, null);
-		if (opts?.remember !== false) {
-			const activeTree = tree ?? adopted;
-			if (activeTree) {
-				const target = activeTree.sub && fs.existsSync(path.join(activeTree.repo, activeTree.sub)) ? path.join(activeTree.repo, activeTree.sub) : activeTree.repo;
-				this.rememberLastFolder(agentId, { folder: target, worktree: true, ...(activeTree.base ? { base: activeTree.base } : {}) });
-			} else if (folder) {
-				this.rememberLastFolder(agentId, { folder, worktree: false });
-			} else {
-				this.rememberLastFolder(agentId, { folder: null });
-			}
-		}
 		// Another folder can carry its own AGENTS.md and cwd: drop any cached HTTP head so steady() takes it anew,
 		// while keeping `files` so an open ACP session can report added/removed folder instructions in its note.
 		if (prev !== folder) {
@@ -4099,7 +4058,7 @@ export class AgentManager {
 		if (!shared) await worktrees.remove(tree, o);
 		this.kv.set(`worktree:${agentId}:${key}`, null);
 		const back = tree.sub && fs.existsSync(path.join(tree.repo, tree.sub)) ? path.join(tree.repo, tree.sub) : tree.repo;
-		const r = await this.setFolder(agentId, key, fs.existsSync(back) ? back : null, { remember: false });
+		const r = await this.setFolder(agentId, key, fs.existsSync(back) ? back : null);
 		this.log.info(`the worktree ${tree.branch} of the conversation ${key} of ${agentId} was ${shared ? "detached (still shared by another conversation)" : `discarded${o.keepBranch ? "; the branch stays" : ""}`}`);
 		return r;
 	}

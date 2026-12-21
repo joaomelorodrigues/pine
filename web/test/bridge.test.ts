@@ -240,15 +240,9 @@ test("prefs: the page's own, checked; the machines change by their own methods o
 	await c.page.state();
 	const p = await c.page.prefs({ notify: true, agentAccent: false, hosts: ["evil@host"], use: "evil@host", look: { id: "x" } });
 	assert.equal(p.notify, true);
-	assert.equal(p.questionCards, true, "the questions' card is on unless turned off");
-	assert.equal((await c.page.prefs({ questionCards: false })).questionCards, false);
-	assert.equal((await c.page.prefs({ questionCards: "no" })).questionCards, false, "only a boolean changes it");
 	assert.equal(p.worktreeByDefault, true, "worktree by default is on unless turned off");
 	assert.equal((await c.page.prefs({ worktreeByDefault: false })).worktreeByDefault, false);
 	assert.equal((await c.page.prefs({ worktreeByDefault: "no" })).worktreeByDefault, false, "only a boolean changes it");
-	assert.equal(p.worktreeNudges, true, "worktree nudges are on unless turned off");
-	assert.equal((await c.page.prefs({ worktreeNudges: false })).worktreeNudges, false);
-	assert.equal((await c.page.prefs({ worktreeNudges: "no" })).worktreeNudges, false, "only a boolean changes it");
 	assert.equal(p.sidebarLayout, "curved", "sidebar layout defaults to curved");
 	assert.equal((await c.page.prefs({ sidebarLayout: "flush" })).sidebarLayout, "flush");
 	assert.equal((await c.page.prefs({ sidebarLayout: "invalid" })).sidebarLayout, "flush", "only curved, tree or flush changes it");

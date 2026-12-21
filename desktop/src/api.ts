@@ -212,15 +212,6 @@ export interface TranscriptEntry {
 	result?: string;
 }
 
-export interface LastFolder {
-	/** Last opened folder/repository path, or `null` when the agent's own workspace was last used. */
-	folder: string | null;
-	/** Whether the last Git repository conversation used a worktree (`true`) or direct checkout (`false`). */
-	worktree?: boolean;
-	/** Base branch/ref used when `worktree` is `true`. */
-	base?: string;
-}
-
 export interface AgentInfo {
 	id: string;
 	main: boolean;
@@ -235,8 +226,6 @@ export interface AgentInfo {
 	/** Whether UIs send notifications when this agent finishes, stops, or needs input while unfocused. Omitted on older daemons (default true). */
 	notify?: boolean;
 	workspace: string;
-	/** Last folder (or workspace) and Git checkout choice remembered for this agent's new conversations. */
-	lastFolder?: LastFolder;
 	model: string;
 	/** True when this agent has its own per-agent model override in agent.json rather than inheriting defaults.model. */
 	ownModel?: boolean;
@@ -1190,7 +1179,7 @@ export const api = {
 	sessionMode: (agent: string, session: string) => get<{ mode: AgentInfo["mode"]; override?: AgentInfo["mode"]; level: string }>(`${a(agent)}/mode${s(session)}`),
 	/** The conversations of an agent that have a folder; with `dir`, those that work in that folder (pine says which, whatever way the path is written). */
 	folders: (agent: string, dir?: string) => get<Array<{ session: string; folder: string }>>(`${a(agent)}/folders${dir ? `?in=${encodeURIComponent(dir)}` : ""}`),
-	setFolder: (agent: string, session: string, folder: string | null, opts?: { remember?: boolean }) => post<{ folder?: string; repo?: boolean }>(`${a(agent)}/folder`, { session, folder, ...(opts?.remember === false ? { remember: false } : {}) }),
+	setFolder: (agent: string, session: string, folder: string | null) => post<{ folder?: string; repo?: boolean }>(`${a(agent)}/folder`, { session, folder }),
 	programs: (agent: string, session: string) => get<Program[]>(`${a(agent)}/programs${s(session)}`),
 	/** The browser of a conversation, for the panel beside it: where it is, what the owner does in it, an address the owner opens. */
 	browser: (agent: string, session: string) => get<BrowserState>(`${a(agent)}/browser${s(session)}`),

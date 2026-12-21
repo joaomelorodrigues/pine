@@ -110,12 +110,8 @@ interface Prefs {
 	/** The one of them the app uses; none: the pine of this computer. */
 	use?: string;
 	notify: boolean;
-	/** Whether an agent's open questions get their card above the composer (Settings > General); off: the thread shows them in full. */
-	questionCards: boolean;
 	/** Whether a new conversation in a git repository starts in a worktree by default (Settings > General). */
 	worktreeByDefault: boolean;
-	/** Whether unattached Agent workspace conversations show a gentle nudge when editing a repo or orphan worktree (Settings > General). */
-	worktreeNudges: boolean;
 	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */
 	sidebarLayout: "curved" | "tree" | "flush";
 	/** Optional BCP-47 speech language override for dictation & Read Aloud (unset = OS default / Android 14+ auto-switch). */
@@ -147,7 +143,7 @@ interface Prefs {
 }
 
 const prefsFile = () => path.join(app.getPath("userData"), "prefs.json");
-let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", hoverPreviews: true, updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
+let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, worktreeByDefault: true, sidebarLayout: "curved", hoverPreviews: true, updates: true, autoUpdate: true, commandTried: false, appearance: defaultAppearance(process.platform), access: readAccessPrefs(undefined) };
 
 /** Preferences shape exposed to renderer pages (omits main-process window geometry and snapshots). */
 const publicPrefs = () => ({ ...prefs, bounds: undefined, layout: undefined, envSidebars: undefined, windows: undefined });
@@ -185,9 +181,7 @@ function loadPrefs(): void {
 			hosts,
 			use: undefined,
 			notify: raw.notify !== false,
-			questionCards: raw.questionCards !== false,
 			worktreeByDefault: raw.worktreeByDefault !== false,
-			worktreeNudges: raw.worktreeNudges !== false,
 			sidebarLayout: raw.sidebarLayout === "tree" || raw.sidebarLayout === "flush" ? raw.sidebarLayout : "curved",
 			voiceLanguage: cleanSpeechLanguage(raw.voiceLanguage),
 			hoverPreviews: raw.hoverPreviews !== false,
@@ -2300,16 +2294,8 @@ function wire(): void {
 			prefs.notify = change.notify;
 			globalChanged = true;
 		}
-		if (typeof change.questionCards === "boolean") {
-			prefs.questionCards = change.questionCards;
-			globalChanged = true;
-		}
 		if (typeof change.worktreeByDefault === "boolean") {
 			prefs.worktreeByDefault = change.worktreeByDefault;
-			globalChanged = true;
-		}
-		if (typeof change.worktreeNudges === "boolean") {
-			prefs.worktreeNudges = change.worktreeNudges;
 			globalChanged = true;
 		}
 		if (change.sidebarLayout === "curved" || change.sidebarLayout === "tree" || change.sidebarLayout === "flush") {

@@ -66,11 +66,8 @@ export interface Prefs {
 	names?: Record<string, string>;
 	notify: boolean;
 	updates: boolean;
-	/** Whether an agent's open questions get their card above the composer; off: the thread shows them in full, and the owner answers by typing. Absent: on. */
-	questionCards?: boolean;
 	/** Whether a new conversation in a git repository starts in a worktree by default. Absent: on. */
 	worktreeByDefault?: boolean;
-	worktreeNudges?: boolean;
 	/** How the sidebar indents rows under folders and agents ("curved" by default for a rounded tree rail, "tree" for a straight rail, or "flush" for flush-left). */
 	sidebarLayout?: SidebarLayout;
 	/** Whether hovering a conversation in the sidebar opens a preview card. Absent: on. */

@@ -119,7 +119,6 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `ui.theme` | Pine app theme name from `themes/` |
 | `ui.view` | Pine app side-panel view name from `views/`, or `off` |
 | `ui.toolCalls` | Live tool-call display: `compact`, `standard`, or `extended` |
-| `ui.rememberLastFolder` | Boolean; start new conversations in each agent's last used folder (or workspace) and Git checkout mode (default `false`) |
 | `providers.hidden` | Comma-separated provider ids kept out of model pickers, `/model`, `pine model list`, and `models` (or `none`) |
 
 ## Model servers and models

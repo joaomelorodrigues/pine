@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/confirm-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { ItemGroup, ItemSeparator } from "@/components/ui/item";
 import { Spinner } from "@/components/ui/spinner";
@@ -102,8 +102,6 @@ export function PairPage({
 	const [pairingId, setPairingId] = useState<string>();
 	const [pairingSsh, setPairingSsh] = useState<string>();
 	const [polledNearby, setPolledNearby] = useState<NearbyPeer[]>([]);
-	const [localFolder, setLocalFolder] = useState("");
-	const [localFolderError, setLocalFolderError] = useState<string>();
 	const [distros, setDistros] = useState<string[]>([]);
 	const field = useId();
 
@@ -341,20 +339,6 @@ export function PairPage({
 		}
 	};
 
-	const addLocalHome = async () => {
-		const dir = localFolder.trim();
-		if (!dir) return;
-		setLocalFolderError(undefined);
-		try {
-			s.prefs = await bridge.addHost(`local:${dir}`);
-			setLocalFolder("");
-			s.touch();
-			toast.add({ title: "Local home added" });
-		} catch (e) {
-			setLocalFolderError(errText(e));
-		}
-	};
-
 	const pairPhoneDirect = async () => {
 		if (!accessState) return;
 		if (accessState.status === "off") {
@@ -383,8 +367,7 @@ export function PairPage({
 		find &&
 			(find.includes("access") ||
 				find.includes("peers-service") ||
-				find.includes("machine-needs") ||
-				find.includes("add-machine")),
+				find.includes("machine-needs")),
 	);
 
 	// Flatten all device rows into one unified Devices list so separators stay exact with zero gaps.
@@ -681,7 +664,7 @@ export function PairPage({
 
 			<Disclosure
 				title="Advanced"
-				about="Startup, connection switches, signaling service, TURN relay, local folders, and SSH requirements."
+				about="Startup, connection switches, signaling service, TURN relay, and SSH requirements."
 				badge={
 					accessState?.testServices ? (
 						<Badge variant="destructive" className="h-4">test services on</Badge>
@@ -779,36 +762,6 @@ export function PairPage({
 							hideService
 						/>
 					) : null}
-
-					<Field data-find="add-machine" data-invalid={localFolderError ? true : undefined}>
-						<FieldLabel htmlFor={`${field}-local-home`}>Local Pine home folder</FieldLabel>
-						<InputGroup>
-							<InputGroupInput
-								id={`${field}-local-home`}
-								className="font-mono"
-								placeholder="~/.pine-work"
-								value={localFolder}
-								onChange={(e) => {
-									setLocalFolder(e.target.value);
-									setLocalFolderError(undefined);
-								}}
-								onKeyDown={(e) => e.key === "Enter" && localFolder.trim() && void addLocalHome()}
-							/>
-							<InputGroupAddon align="inline-end">
-								<InputGroupButton
-									variant="outline"
-									disabled={!localFolder.trim()}
-									onClick={() => void addLocalHome()}
-								>
-									Add
-								</InputGroupButton>
-							</InputGroupAddon>
-						</InputGroup>
-						<FieldDescription>
-							Switch to a separate Pine home folder on this {computer}.
-						</FieldDescription>
-						{localFolderError ? <FieldError>{localFolderError}</FieldError> : null}
-					</Field>
 
 					<Field data-find="machine-needs">
 						<FieldLabel>SSH requirements</FieldLabel>

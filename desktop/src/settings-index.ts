@@ -75,7 +75,6 @@ export interface SettingPlacement {
 /** Show the same short labels on the page and in search. Keep the daemon's titles as search terms. */
 const SHORT_TITLES: Record<string, string> = {
 	"ui.toolCalls": "Tool calls",
-	"ui.rememberLastFolder": "Remember last folder per agent",
 	"defaults.replySuggestions": "Suggest replies",
 	"defaults.search": "Default search engine",
 	"defaults.browser": "Default browser",
@@ -86,7 +85,7 @@ export function settingTitle(s: Setting): string {
 
 /** Map a backend setting key to the page, sub-tab and card heading that shows it (undefined = handled specially or hidden). */
 export function settingPlace(key: string): SettingPlacement | undefined {
-	if (key === "ui.toolCalls" || key === "ui.rememberLastFolder" || key === "defaults.replySuggestions") return { section: "general", tab: "appearance", group: "Appearance" };
+	if (key === "ui.toolCalls" || key === "defaults.replySuggestions") return { section: "general", tab: "appearance", group: "Appearance" };
 	if ((GENERAL_DEFAULT_KEYS as readonly string[]).includes(key)) return { section: "general", tab: "defaults", group: "Agent defaults" };
 	if (key === "defaults.search") return { section: "mcp", group: "Web search" };
 	if (key === "defaults.browser") return { section: "mcp", group: "Browser" };
@@ -127,9 +126,7 @@ export const PLACES: Static[] = [
 	{ id: "notifications", ...appearance, title: "Desktop notifications", about: "Get desktop alerts when an agent finishes, stops, or needs your input while the app is in the background.", words: "notify alert banner sound done", find: at("notifications"), when: (s) => !s.mobilePush },
 	{ id: "mobile-notifications", ...appearance, title: "System notifications", about: "End-to-end encrypted push alerts for approvals, questions, finished turns, and live progress.", words: "push notify alert banner sound done live updates live activities lock screen", find: at("notifications"), when: (s) => s.mobilePush === true },
 	{ id: "live-activities", ...appearance, title: "Live Updates & Live Activities", about: "Show ongoing progress for active agent runs on the Lock Screen and status bar.", words: "live updates live activities dynamic island progress ongoing push notification", find: at("live-activities"), when: (s) => s.mobilePush === true },
-	{ id: "question-cards", ...appearance, title: "Show questions as cards", about: "Show an agent's questions in a collapsible card above the input, or in full in the conversation.", words: "question ask choices options card questionnaire answer conversation collapse fold", find: at("question-cards") },
 	{ id: "worktree-by-default", ...appearance, title: "Start new repository chats in a worktree", about: "Check \"As worktree\" by default when starting a new conversation in a git repository.", words: "git worktree branch repo folder new conversation default", find: at("worktree-by-default") },
-	{ id: "worktree-nudges", ...appearance, title: "Suggest attaching worktrees", about: "Show a quiet one-line suggestion when an Agent workspace conversation edits a git repository or creates a worktree.", words: "git worktree branch repo nudge banner attach link suggestion workspace", find: at("worktree-nudges") },
 	{ id: "updates", ...app, title: "Updates", about: "Check if a newer version of Pine is available right now.", words: "version release new check restart upgrade", find: "[data-setting=updates]", when: (s) => s.updates },
 	{ id: "updates-at-start", ...app, title: "Check for updates at start", about: "Check GitHub for a new app version each time Pine starts.", words: "github version", find: at("updates-at-start"), when: (s) => s.updates },
 	{ id: "auto-update", ...app, title: "Update automatically", about: "Download app updates in the background and install them when you restart or quit.", words: "background install download", find: at("auto-update"), when: (s) => s.updates && s.selfUpdate },
@@ -183,7 +180,6 @@ export const PLACES: Static[] = [
 	{ id: "peers-service", section: "pair", path: ["Advanced"], title: "Signaling service", about: "WebRTC meeting service used to connect computers, phones, and browsers.", words: "peers meet signaling webrtc browser access worker url", find: "[data-setting=peers-service]", when: (s) => s.local },
 	{ id: "access-relay", section: "pair", path: ["Advanced"], title: "Relay server (TURN)", about: "A TURN relay server that passes traffic through when a direct connection is blocked.", words: "turn stun nat network mobile browser access", find: "[data-setting=access-relay]", when: (s) => s.access },
 	{ id: "access-test-services", section: "pair", path: ["Advanced"], title: "Test services", about: "Allow preview builds of the web client to pair with this computer while testing.", words: "preview pr test sensitive browser access", find: "[data-setting=access-test-services]", when: (s) => s.access },
-	{ id: "add-machine", section: "pair", path: ["Advanced"], title: "Local Pine home folder", about: "Add a separate Pine home folder on this computer.", words: "environments local home folder machine", find: at("add-machine") },
 	{ id: "machine-needs", section: "pair", path: ["Advanced"], title: "SSH requirements", about: "What a remote computer needs set up before you can connect over SSH.", words: "environments ssh key authorized_keys setup", find: at("machine-needs") },
 ];
 
@@ -252,9 +248,7 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 					? " chrome brave edge built-in browser"
 					: x.key === "defaults.replySuggestions"
 						? " ghost placeholder autocomplete suggestion follow-up tab composer reply"
-						: x.key === "ui.rememberLastFolder"
-							? " folder workspace worktree repo checkout agent default new conversation last"
-							: "";
+						: "";
 		add({
 			id: `setting:${x.key}`,
 			title: settingTitle(x),
