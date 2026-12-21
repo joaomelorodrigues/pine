@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
@@ -2725,6 +2725,27 @@ export class Store extends Model {
 		this.catchUpAgain.clear();
 		this.machinesChosen = undefined;
 		this.agents = [];
+		this.peersStatus = undefined;
+		this.peerAgents = [];
+		this.peerChats = [];
+		this.peerLanRequests = [];
+		this.peerLanOutgoing = [];
+		this.shares = new Map();
+		this.remoteShares = [];
+		this.guestDisplayName = "";
+		this.liveShareSnapshots.clear();
+		this.liveShareConnecting.clear();
+		this.liveShareErrors.clear();
+		this.roomPresence.clear();
+		if (this.presenceCleanTimer !== undefined) {
+			clearInterval(this.presenceCleanTimer);
+			this.presenceCleanTimer = undefined;
+		}
+		this.typingSentAt.clear();
+		this.seenSentMax.clear();
+		this.sharesEnabled = false;
+		this.sharesWebrtc = false;
+		this.lastCreatedInviteLinks.clear();
 		this.tabs = [];
 		this.computerFloatDismissed.clear();
 		this.syncComputerFloat();
@@ -3538,11 +3559,17 @@ export class Store extends Model {
 	/** Refresh paired peers status, cached remote agents, LAN pairing requests, direct peer chats, and conversation shares. */
 	async refreshPeers(): Promise<void> {
 		if (this.service.status !== "ready") return;
+		const epoch = this.loadEpoch;
+		let sharesMissing = false;
 		const [status, chats, sharesRes] = await Promise.all([
 			api.peers().catch(() => undefined),
 			api.peersChats().catch(() => undefined),
-			api.shares().catch(() => undefined),
+			api.shares().catch((err) => {
+				if (err instanceof ApiError && err.status === 404) sharesMissing = true;
+				return undefined;
+			}),
 		]);
+		if (epoch !== this.loadEpoch) return;
 		if (status) {
 			this.peersStatus = status;
 			this.peerAgents = status.remoteAgents ?? [];
@@ -3576,7 +3603,8 @@ export class Store extends Model {
 			}
 		}
 		if (sharesRes) this.applyShares(sharesRes.enabled, sharesRes.webrtc, sharesRes.shares, sharesRes.remote, sharesRes.displayName);
-		if (status || chats || sharesRes) this.touch();
+		else if (sharesMissing) this.applyShares(false, false, [], [], "");
+		if (status || chats || sharesRes || sharesMissing) this.touch();
 	}
 
 	private applyShares(enabled: boolean, webrtc: boolean, list: ConversationShareSummary[], remote?: RemoteShareSummary[], displayName?: string): void {
@@ -3594,27 +3622,36 @@ export class Store extends Model {
 			if (!activeInviteIds.has(id)) this.lastCreatedInviteLinks.delete(id);
 		}
 		this.shares = next;
-		if (remote) {
-			this.remoteShares = remote;
-			const liveIds = new Set(remote.map((r) => r.id));
-			for (const r of remote) {
-				if (r.snapshot && !this.liveShareSnapshots.has(r.id)) {
-					this.liveShareSnapshots.set(r.id, r.snapshot);
-				}
+		const nextRemote = remote ?? [];
+		this.remoteShares = nextRemote;
+		const liveIds = new Set(nextRemote.map((r) => r.id));
+		for (const r of nextRemote) {
+			if (r.snapshot && !this.liveShareSnapshots.has(r.id)) {
+				this.liveShareSnapshots.set(r.id, r.snapshot);
 			}
-			for (const id of [...this.liveShareSnapshots.keys()]) {
-				if (!liveIds.has(id)) this.liveShareSnapshots.delete(id);
-			}
+		}
+		for (const id of [...this.liveShareSnapshots.keys()]) {
+			if (!liveIds.has(id)) this.liveShareSnapshots.delete(id);
 		}
 		if (typeof displayName === "string") this.guestDisplayName = displayName;
 	}
 
 	async refreshShares(): Promise<void> {
 		if (this.service.status !== "ready") return;
-		const res = await api.shares().catch(() => undefined);
-		if (!res) return;
-		this.applyShares(res.enabled, res.webrtc, res.shares, res.remote, res.displayName);
-		this.touch();
+		const epoch = this.loadEpoch;
+		let missing = false;
+		const res = await api.shares().catch((err) => {
+			if (err instanceof ApiError && err.status === 404) missing = true;
+			return undefined;
+		});
+		if (epoch !== this.loadEpoch) return;
+		if (res) {
+			this.applyShares(res.enabled, res.webrtc, res.shares, res.remote, res.displayName);
+			this.touch();
+		} else if (missing) {
+			this.applyShares(false, false, [], [], "");
+			this.touch();
+		}
 	}
 
 	shareOf(agent: string, session: string): ConversationShareSummary | undefined {
@@ -4051,11 +4088,19 @@ export class Store extends Model {
 
 	async leaveLiveShare(id: string): Promise<void> {
 		await this.attempt(async () => {
-			await api.remoteShareLeave(id);
+			try {
+				await api.remoteShareLeave(id);
+			} catch (err) {
+				// Older daemon without `/shares/remote/leave` or stale entry already removed: still drop it locally.
+				if (!(err instanceof ApiError && err.status === 404)) throw err;
+			}
 			const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
 			if (open) this.closeTab(open);
+			this.remoteShares = this.remoteShares.filter((r) => r.id !== id);
 			this.liveShareSnapshots.delete(id);
+			this.liveShareConnecting.delete(id);
 			this.liveShareErrors.delete(id);
+			this.touch();
 			await this.refreshShares();
 			this.flash("Left live share.");
 		});
