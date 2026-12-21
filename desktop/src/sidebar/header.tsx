@@ -166,6 +166,7 @@ function LensToolbar() {
 								peerAgents={s.peerAgents}
 								scope={s.scope}
 								standing={(id) => s.standing(id)}
+								tileStatus={(id) => s.agentTileStatus(id)}
 								onPick={pick}
 								onToggle={(id) => s.toggleScope(id)}
 								onMenu={rowMenu}

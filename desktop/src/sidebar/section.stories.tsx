@@ -5,6 +5,7 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider } from
 import type { AgentInfo } from "../api.ts";
 import { EVERY } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
+import { tileStatusOf } from "../standing.ts";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 // The one way every lens draws a section under a title: the stock collapsible side-bar group, open until folded (in the store).
@@ -28,7 +29,7 @@ function Sections() {
 	return (
 		<SidebarProvider className="min-h-0 w-64 flex-col">
 			<LensSection name="today" label="Today" standing="unread"><Rows /></LensSection>
-			<LensSection name="agent:books" agent="books" label={<AgentLabel id="books" />} standing="waits"><Rows /></LensSection>
+			<LensSection name="agent:books" agent="books" label={<AgentLabel id="books" status={tileStatusOf("waits")} />} standing="waits"><Rows /></LensSection>
 			<LensSection name={`agent:${EVERY}`} agent={EVERY} label={<AgentLabel id={EVERY} />}><Rows /></LensSection>
 			<LensSection name="earlier" label="Earlier" standing="unread"><Rows /></LensSection>
 			<LensSection name="older" label="Older"><Rows /></LensSection>
@@ -61,7 +62,7 @@ export const Kinds: Story = {
 		await expect(section("earlier").querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "unread");
 		await expect(section("today")).toHaveAttribute("data-state", "open");
 		await expect(section("today").querySelector("[data-slot=status-mark]")).toBeNull();
-		await expect(section("agent:books").querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "waits");
+		await expect(section("agent:books").querySelector("[data-slot=tile-attention]")).toHaveAttribute("data-standing", "waits");
 		await expect(section("all")).not.toHaveAttribute("data-state");
 		// The label folds its section, and the fold is the store's.
 		await userEvent.click(section("today").querySelector("[aria-expanded]")!);

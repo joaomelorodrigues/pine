@@ -1,15 +1,15 @@
-import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, PlusIcon, RadioIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, useContext } from "react";
 import { cn } from "cn";
-import { AvatarBadge } from "@/components/ui/avatar";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenuAction, SidebarMenuButton } from "@/components/ui/sidebar";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { TileBadges } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { BotsIcon } from "@/components/bots-icon";
 import { StatusMark } from "@/components/status-mark";
-import type { Standing } from "@/standing";
+import type { Standing, TileStatus } from "@/standing";
 import { EVERY, sectionStanding } from "../lenses.ts";
 import { store } from "../model.ts";
 import { agentMenu } from "./agent-menu.ts";
@@ -77,10 +77,10 @@ export function LensSection({ name, label, agent, folder, standing, nested = fal
 	const mark = sectionStanding(standing, open);
 	const a = agent && agent !== EVERY ? s.sidebarAgent(agent) : undefined;
 	const heading = (
-		<SidebarGroupLabel render={searching ? undefined : <CollapsibleTrigger />} className={cn("w-full gap-1.5 text-left text-sidebar-section", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground", a && "pr-8", a && PAIR_ROOM)}>
+		<SidebarGroupLabel render={searching ? undefined : <CollapsibleTrigger />} className={cn("w-full gap-1.5 text-left text-sidebar-section", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground", a && "group/tile overflow-visible pr-8", a && PAIR_ROOM)}>
 			{label}
 			{!searching && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
-			{mark ? <StatusMark standing={mark} className="ml-auto" /> : null}
+			{!a && mark ? <StatusMark standing={mark} className="ml-auto" /> : null}
 		</SidebarGroupLabel>
 	);
 	const container = bare
@@ -103,16 +103,17 @@ export function LensSection({ name, label, agent, folder, standing, nested = fal
 	);
 }
 
-/** What a section of an agent's is labelled with: its avatar and its id; for what is for all agents, the bots and "All agents". */
-export function AgentLabel({ id }: { id: string }) {
+/** What a section of an agent's is labelled with: its avatar (with unified `TileBadges` when `status` is given) and id; for all agents, the bots and "All agents". */
+export function AgentLabel({ id, status }: { id: string; status?: TileStatus }) {
 	if (id === EVERY) return <><BotsIcon />All agents</>;
 	const live = store.agentLiveCount(id) > 0;
 	return (
 		<>
 			<AgentAvatar agent={store.sidebarAgent(id) ?? { id }} size="xs">
-				{live ? <AvatarBadge data-slot="agent-live" className="size-1.5! bg-add ring-sidebar" /> : null}
+				{status ? <TileBadges status={status} size="xs" ringClass="ring-sidebar" /> : null}
 			</AgentAvatar>
 			<span className="truncate">{id}</span>
+			{live ? <RadioIcon data-slot="agent-live" aria-label="Live shared conversation" className="size-3! shrink-0 text-info" /> : null}
 		</>
 	);
 }

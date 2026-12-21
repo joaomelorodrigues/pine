@@ -977,7 +977,7 @@ function ConversationNodes({ nodes, depth, ctx = {}, inZone = false }: { nodes: 
 				}
 				if (node.kind === "agent") {
 					return (
-						<LensSection key={node.key} nested={nested} inZone={zoneRoot} name={node.key} agent={node.agent} folder={ctx.folder} label={<AgentLabel id={node.agent} />} standing={s.entriesStanding(node.entries)}>
+						<LensSection key={node.key} nested={nested} inZone={zoneRoot} name={node.key} agent={node.agent} folder={ctx.folder} label={<AgentLabel id={node.agent} status={s.entriesTileStatus(node.entries)} />} standing={s.entriesStanding(node.entries)}>
 							{bodyOf(node, `Conversations with ${node.agent}`, { ...ctx, agent: node.agent })}
 						</LensSection>
 					);

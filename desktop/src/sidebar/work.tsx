@@ -8,6 +8,7 @@ import { api, type BoardBrief, type GoalInfo, type SwarmInfo, type TodoEntry, ty
 import { boardLabel } from "../Board.tsx";
 import { EVERY, mostStanding, WORK_KIND_LABEL, type WorkItem, workKey, type WorkSection, workSections, workStanding } from "../lenses.ts";
 import { store, useModel, WORK } from "../model.ts";
+import { EMPTY_TILE_STATUS, type TileStatus } from "../standing.ts";
 import { oneLine, plural } from "../text.ts";
 import { useLoad } from "../use-load.ts";
 import { AddButton, AddMenu } from "./add-menu.tsx";
@@ -255,8 +256,16 @@ function WorkBodyLoaded() {
 	const q = s.searchQuery.trim();
 	const searching = q.length > 0;
 	const scoped = s.scope.length > 0;
+	const sectionStatus = (section: WorkSection): TileStatus => {
+		const out: TileStatus = { ...EMPTY_TILE_STATUS };
+		for (const item of section.items) {
+			const st = workStanding(item);
+			if (st) out[st]++;
+		}
+		return out;
+	};
 	const renderSection = (section: WorkSection, depth = 0) => (
-		<LensSection key={section.key} nested={depth > 0} name={section.key} agent={section.agent} label={section.kind ? WORK_KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined} standing={mostStanding(section.items.map(workStanding))}>
+		<LensSection key={section.key} nested={depth > 0} name={section.key} agent={section.agent} label={section.kind ? WORK_KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} status={sectionStatus(section)} /> : undefined} standing={mostStanding(section.items.map(workStanding))}>
 			{section.children?.length ? section.children.map((child) => renderSection(child, depth + 1)) : <SidebarMenu>{section.items.map((w) => row(w))}</SidebarMenu>}
 		</LensSection>
 	);

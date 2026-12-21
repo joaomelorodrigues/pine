@@ -616,8 +616,8 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 										/>
 									}
 								>
-									<span className="size-1.5 rounded-full bg-add" aria-hidden="true" />
-									<RadioIcon className="size-3! shrink-0 text-add" aria-hidden="true" />
+									<span className="size-1.5 rounded-full bg-info" aria-hidden="true" />
+									<RadioIcon className="size-3! shrink-0 text-info" aria-hidden="true" />
 								</TooltipTrigger>
 								<TooltipContent>{`Live · ${plural(shareLive, "participant")} connected`}</TooltipContent>
 							</HoverTooltip>

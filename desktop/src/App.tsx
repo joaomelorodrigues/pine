@@ -4,7 +4,6 @@
 import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, MouthIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { AvatarBadge } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Field, FieldGroup } from "@/components/ui/field";
@@ -49,7 +48,8 @@ import { ConversationPreviewHoverHost } from "@/components/conversation-preview"
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { ActivityRow } from "@/components/activity-row";
+import { ActivityRow, TileBadges } from "@/components/activity-row";
+import { EMPTY_TILE_STATUS, type TileStatus } from "@/standing";
 import { WhatsNew } from "@/components/whats-new";
 import { LensHeader, SidebarActivity } from "./sidebar/header.tsx";
 import { FAVORITES_RAIL_WIDTH, FavoritesRail } from "./sidebar/favorites-rail.tsx";
@@ -819,8 +819,8 @@ function tabAudioState(tab: { kind: string; agent: string; session: string } | u
 }
 
 /**
- * What a tab shows of itself: its icon (or what calls for the owner: a question, work, something unread) and its name.
- * Drawn on the tab and on its line in the tab list.
+ * What a tab shows of itself: its icon (chat tabs always keep the agent avatar with unified two-corner `TileBadges`,
+ * swapping only for active voice bars) and its name. Drawn on the tab and on its line in the tab list.
  */
 function TabFace({ item }: { item: string }) {
 	const s = store;
@@ -830,15 +830,59 @@ function TabFace({ item }: { item: string }) {
 	const pane = paneOf(item);
 	if (!tab && !pane) return null;
 	const audio = tabAudioState(tab, speech);
+	const isChat = tab?.kind === "chat" || tab?.kind === "peer-chat";
 	const isLiveChat = Boolean(tab?.kind === "chat" && !tab.isDraft && s.sessionLiveCount(tab.agent, tab.session) > 0);
+	const chatStatus: TileStatus | undefined = isChat && tab
+		? {
+				...EMPTY_TILE_STATUS,
+				waits: s.waits(tab) ? 1 : 0,
+				failed: tab.kind === "chat" && s.standing(tab.agent, [tab.session]) === "failed" ? 1 : 0,
+				unread: tab.unread ? 1 : 0,
+				working: s.isWorking(tab) ? 1 : 0,
+				queued: !s.isWorking(tab) && tab.isQueued ? 1 : 0,
+			}
+		: undefined;
 	return (
 		<>
 			<span data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
-				{!tab ? (pane === "code" ? <CodeXmlIcon /> : <RadarIcon />) : s.waits(tab) ? <StatusMark standing="waits" data-waiting="" /> : audio === "speaking" ? <ReadAloudInlineBars loading={speech.speakingPhase === "loading"} stopOnHover={false} className="size-4 text-primary" /> : audio === "remote-speaking" ? <InlineSoundBars loading={Boolean(speech.remoteOwner?.loading)} className="size-4 text-primary" /> : s.isWorking(tab) ? <StatusMark standing="working" /> : tab.isQueued ? <StatusMark standing="queued" /> : tab.kind === "chat" && s.standing(tab.agent, [tab.session]) === "failed" ? <StatusMark standing="failed" /> : audio === "armed" ? <MouthIcon className="size-4 text-primary" /> : tab.unread ? <StatusMark standing="unread" /> : tab.kind === "live-share" ? <RadioIcon className="size-3.5 text-info" /> : tab.kind === "events" ? <AudioLinesIcon /> : tab.kind === "settings" ? <SettingsIcon /> : tab.kind === "manual" ? <BookOpenIcon /> : tab.kind === "files" ? <FolderTreeIcon /> : tab.kind === "task" ? <ListIcon /> : <AgentAvatar agent={s.sidebarAgent(tab.agent) ?? { id: tab.agent }} size="sm" className="data-[size=sm]:size-5">{isLiveChat ? <AvatarBadge data-slot="tab-live" className="size-1.5! bg-add ring-background" /> : null}</AgentAvatar>}
+				{!tab ? (
+					pane === "code" ? <CodeXmlIcon /> : <RadarIcon />
+				) : audio === "speaking" ? (
+					<ReadAloudInlineBars loading={speech.speakingPhase === "loading"} stopOnHover={false} className="size-4 text-primary" />
+				) : audio === "remote-speaking" ? (
+					<InlineSoundBars loading={Boolean(speech.remoteOwner?.loading)} className="size-4 text-primary" />
+				) : audio === "armed" ? (
+					<MouthIcon className="size-4 text-primary" />
+				) : isChat && chatStatus ? (
+					<AgentAvatar agent={s.sidebarAgent(tab.agent) ?? { id: tab.agent }} size="sm" className="data-[size=sm]:size-5">
+						<TileBadges status={chatStatus} size="xs" ringClass="ring-background" />
+					</AgentAvatar>
+				) : s.waits(tab) ? (
+					<StatusMark standing="waits" data-waiting="" />
+				) : s.isWorking(tab) ? (
+					<StatusMark standing="working" />
+				) : tab.isQueued ? (
+					<StatusMark standing="queued" />
+				) : tab.unread ? (
+					<StatusMark standing="unread" />
+				) : tab.kind === "live-share" ? (
+					<RadioIcon className="size-3.5 text-info" />
+				) : tab.kind === "events" ? (
+					<AudioLinesIcon />
+				) : tab.kind === "settings" ? (
+					<SettingsIcon />
+				) : tab.kind === "manual" ? (
+					<BookOpenIcon />
+				) : tab.kind === "files" ? (
+					<FolderTreeIcon />
+				) : tab.kind === "task" ? (
+					<ListIcon />
+				) : null}
 			</span>
 			<span data-slot="tab-name" className="flex-1 truncate">
 				{pane ? <PaneLabel which={pane} /> : tab!.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab!.liveShareId ?? tab!.session); return rs ? `${rs.hostName} · ${rs.title}` : tab!.agent; })() : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
 			</span>
+			{isLiveChat ? <RadioIcon data-slot="tab-live" aria-label="Live shared conversation" className="size-3! shrink-0 text-info" /> : null}
 		</>
 	);
 }
@@ -902,7 +946,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					data-focus={focused || undefined}
 					data-drop={drop || undefined}
 					className={cn(
-						"group/tab flex-initial justify-start gap-2 px-1 after:hidden @max-xs/title:gap-1 @max-xs/title:px-0.5",
+						"group/tab group/tile flex-initial justify-start gap-2 px-1 after:hidden @max-xs/title:gap-1 @max-xs/title:px-0.5",
 						row.length === 1 ? "max-w-55 min-w-0" : "max-w-[min(13.75rem,var(--tab-limit,13.75rem))] min-w-[min(7rem,var(--tab-limit,7rem))]",
 						over && !end && "before:absolute before:inset-y-1 before:w-1 before:rounded-full before:bg-primary",
 						over && (over === "after" ? index === row.length - 1 ? "before:right-0" : "before:-right-1" : index === 0 ? "before:left-0" : "before:-left-1"),
@@ -1063,6 +1107,17 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 	useModel(openTab ?? s);
 	const speech = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
 	const audio = tabAudioState(openTab ?? (entry.kind === "chat" ? { kind: "chat", agent: entry.agent, session: entry.session } : undefined), speech);
+	const isLiveChat = Boolean(entry.kind === "chat" && s.sessionLiveCount(entry.agent, entry.session) > 0);
+	const chatStatus: TileStatus | undefined = entry.kind === "chat"
+		? {
+				...EMPTY_TILE_STATUS,
+				waits: openTab && s.waits(openTab) ? 1 : 0,
+				failed: s.standing(entry.agent, [entry.session]) === "failed" ? 1 : 0,
+				unread: openTab?.unread ? 1 : 0,
+				working: openTab && s.isWorking(openTab) ? 1 : 0,
+				queued: !(openTab && s.isWorking(openTab)) && openTab?.isQueued ? 1 : 0,
+			}
+		: undefined;
 	return (
 		<>
 			<span data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
@@ -1076,22 +1131,12 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 					<FolderTreeIcon />
 				) : entry.kind === "task" ? (
 					<ListIcon />
-				) : openTab && s.waits(openTab) ? (
-					<StatusMark standing="waits" data-waiting="" />
 				) : audio === "speaking" ? (
 					<ReadAloudInlineBars loading={speech.speakingPhase === "loading"} stopOnHover={false} className="size-4 text-primary" />
 				) : audio === "remote-speaking" ? (
 					<InlineSoundBars loading={Boolean(speech.remoteOwner?.loading)} className="size-4 text-primary" />
-				) : openTab && s.isWorking(openTab) ? (
-					<StatusMark standing="working" />
-				) : openTab?.isQueued ? (
-					<StatusMark standing="queued" />
-				) : s.standing(entry.agent, [entry.session]) === "failed" ? (
-					<StatusMark standing="failed" />
 				) : audio === "armed" ? (
 					<MouthIcon className="size-4 text-primary" />
-				) : openTab?.unread ? (
-					<StatusMark standing="unread" />
 				) : (
 					<AgentAvatar
 						agent={{
@@ -1102,7 +1147,9 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 						}}
 						size="sm"
 						className="data-[size=sm]:size-5"
-					/>
+					>
+						{chatStatus ? <TileBadges status={chatStatus} size="xs" ringClass="ring-popover" /> : null}
+					</AgentAvatar>
 				)}
 			</span>
 			<span data-slot="tab-name" className="flex-1 truncate">
@@ -1118,6 +1165,7 @@ function NavEntryFace({ entry }: { entry: NavEntry }) {
 					navEntryLabel(entry)
 				)}
 			</span>
+			{isLiveChat ? <RadioIcon data-slot="tab-live" aria-label="Live shared conversation" className="size-3! shrink-0 text-info" /> : null}
 		</>
 	);
 }

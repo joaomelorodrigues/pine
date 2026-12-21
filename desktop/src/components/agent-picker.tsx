@@ -10,11 +10,11 @@ import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { TileBadges } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { BotsIcon } from "@/components/bots-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { StatusMark } from "@/components/status-mark";
-import type { Standing } from "@/standing";
+import { type Standing, type TileStatus, tileStatusOf } from "@/standing";
 import { macKeys, plural } from "@/text";
 
 export type PickerAgent = { id: string; color?: string; main?: boolean; description?: string; model?: string; subscriptions?: number; schedules?: number; subscriptionsPaused?: boolean };
@@ -32,7 +32,7 @@ const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaK
  * flags toggle search (`searchable`), activity dots (`showActivity`), multi-select + "All agents"
  * (`multiple`), and the "New agent…" footer (`showNewAgent`) — all default to `true` for the side bar.
  */
-export function AgentPicker({ agents, peerAgents, scope, standing, onPick, onPickPeer, onToggle, onMenu, onNewAgent, onAddPeer, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, variant = "sidebar", noDrag, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; peerAgents?: PickerPeerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onPickPeer?: (entry: PickerPeerAgent) => void; onToggle?: (id: string) => void; onMenu?: (id: string, where?: MenuPoint) => void; onNewAgent?: () => void; onAddPeer?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; variant?: "sidebar" | "outline"; noDrag?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
+export function AgentPicker({ agents, peerAgents, scope, standing, tileStatus, onPick, onPickPeer, onToggle, onMenu, onNewAgent, onAddPeer, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, variant = "sidebar", noDrag, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; peerAgents?: PickerPeerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; tileStatus?: (id: string) => TileStatus; onPick: (scope: string[]) => void; onPickPeer?: (entry: PickerPeerAgent) => void; onToggle?: (id: string) => void; onMenu?: (id: string, where?: MenuPoint) => void; onNewAgent?: () => void; onAddPeer?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; variant?: "sidebar" | "outline"; noDrag?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
 	const [own, setOwn] = useState(false);
 	const shown = open ?? own;
 	const show = (to: boolean) => (onOpenChange ? onOpenChange(to) : setOwn(to));
@@ -133,6 +133,7 @@ export function AgentPicker({ agents, peerAgents, scope, standing, onPick, onPic
 											key={a.id}
 											agent={a}
 											standing={showActivity ? standing?.(a.id) : undefined}
+											status={showActivity ? (tileStatus ? tileStatus(a.id) : tileStatusOf(standing?.(a.id))) : undefined}
 											picked={scope.includes(a.id)}
 											onPick={() => (close(), onPick([a.id]))}
 											onToggle={multiple && onToggle ? () => onToggle(a.id) : undefined}
@@ -280,7 +281,7 @@ function fittingAvatars(row: HTMLElement | null, label: HTMLElement | null, widt
  * place of the stock check. It is no stop of the Tab key, and keeps the keyboard in the field, so that cmdk's
  * keys work on.
  */
-function AgentRow({ agent, standing, online, picked, onPick, onToggle, onMenu, dataSlot = "agent-option", peerTarget }: { agent: PickerAgent; standing?: Standing; online?: boolean; picked: boolean; onPick: () => void; onToggle?: () => void; onMenu?: (where?: MenuPoint) => void; dataSlot?: string; peerTarget?: string }) {
+function AgentRow({ agent, standing, status, online, picked, onPick, onToggle, onMenu, dataSlot = "agent-option", peerTarget }: { agent: PickerAgent; standing?: Standing; status?: TileStatus; online?: boolean; picked: boolean; onPick: () => void; onToggle?: () => void; onMenu?: (where?: MenuPoint) => void; dataSlot?: string; peerTarget?: string }) {
 	const [over, setOver] = useState(false);
 	const label = picked ? `Stop showing ${agent.id}` : `Show ${agent.id} too`;
 	const toggle = (e: MouseEvent) => (e.stopPropagation(), onToggle?.());
@@ -296,9 +297,11 @@ function AgentRow({ agent, standing, online, picked, onPick, onToggle, onMenu, d
 			// cmdk takes the row's click for itself: with the key held, it is caught on the way down.
 			onClickCapture={onToggle ? (e) => held(e) && !(e.target as Element).closest("button") && toggle(e) : undefined}
 			onContextMenu={onMenu && ((e) => (e.preventDefault(), onMenu()))}
-			className={onToggle ? "hover:*:[svg]:last:hidden data-selected:*:[svg]:last:hidden pointer-coarse:*:[svg]:last:hidden [@media(hover:none)]:*:[svg]:last:hidden" : undefined}
+			className={cn("group/tile", onToggle && "hover:*:[svg]:last:hidden data-selected:*:[svg]:last:hidden pointer-coarse:*:[svg]:last:hidden [@media(hover:none)]:*:[svg]:last:hidden")}
 		>
-			<AgentAvatar agent={agent} size="sm" />
+			<AgentAvatar agent={agent} size="sm">
+				{status ? <TileBadges status={status} size="sm" ringClass="ring-popover" /> : null}
+			</AgentAvatar>
 			<span className="min-w-0 flex-1 truncate">{agent.id}</span>
 			{online !== undefined ? (
 				<span
@@ -306,7 +309,6 @@ function AgentRow({ agent, standing, online, picked, onPick, onToggle, onMenu, d
 					className={cn("size-2 shrink-0 rounded-full", online ? "bg-emerald-500" : "bg-muted-foreground/40")}
 				/>
 			) : null}
-			{standing ? <StatusMark standing={standing} /> : null}
 			{onMenu ? (
 				<Button
 					variant="ghost"

@@ -7,6 +7,7 @@ import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { api, type Route, type Schedule, type SourceInfo } from "../api.ts";
 import { type Automation, automationKey, type AutomationSection, automationSections, EVERY, KIND_LABEL, sourceFailing, subscriber } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
+import { EMPTY_TILE_STATUS } from "../standing.ts";
 import { ago, oneLine, shortAgo, until } from "../text.ts";
 import { changed, goTo, LISTS, openThing, routeSaid, sourcePlace, whenShort } from "../things.ts";
 import { useLoad } from "../use-load.ts";
@@ -245,11 +246,14 @@ function AutomationsBodyLoaded() {
 	const q = s.searchQuery.trim();
 	const searching = q.length > 0;
 	const scoped = s.scope.length > 0;
-	const renderSection = (section: AutomationSection, depth = 0) => (
-		<LensSection key={section.key} nested={depth > 0} name={section.key} agent={section.agent} label={section.kind ? KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined} standing={section.items.some((a) => a.kind === "source" && sourceFailing(a.source)) ? "failed" : undefined}>
-			{section.children?.length ? section.children.map((child) => renderSection(child, depth + 1)) : <SidebarMenu>{section.items.map((a) => row(a))}</SidebarMenu>}
-		</LensSection>
-	);
+	const renderSection = (section: AutomationSection, depth = 0) => {
+		const failed = section.items.filter((a) => a.kind === "source" && sourceFailing(a.source)).length;
+		return (
+			<LensSection key={section.key} nested={depth > 0} name={section.key} agent={section.agent} label={section.kind ? KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} status={{ ...EMPTY_TILE_STATUS, failed }} /> : undefined} standing={failed > 0 ? "failed" : undefined}>
+				{section.children?.length ? section.children.map((child) => renderSection(child, depth + 1)) : <SidebarMenu>{section.items.map((a) => row(a))}</SidebarMenu>}
+			</LensSection>
+		);
+	};
 
 	return (
 		<div data-slot="lens-list" data-lens="automations" data-group-by={s.groupBys("automations").join(",")} className="flex flex-col">

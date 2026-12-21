@@ -5047,10 +5047,17 @@ export class Store extends Model {
 		return this.scope.length === 1 ? this.sidebarAgent(this.scope[0]) : undefined;
 	}
 
-	/** Full status counts across every active conversation (and cross-agent approvals) for one agent. */
-	agentTileStatus(agent: string, m = this.sideState()): TileStatus {
+	/** Full status counts across every active conversation (or a filtered subset `sessions`) for one agent. */
+	agentTileStatus(agent: string, sessions?: string[], m = this.sideState()): TileStatus {
 		const { bySession } = this.standingMaps(m);
 		const out: TileStatus = { ...EMPTY_TILE_STATUS };
+		if (sessions) {
+			for (const session of sessions) {
+				const st = bySession.get(conversationKey(agent, session));
+				if (st) out[st]++;
+			}
+			return out;
+		}
 		for (const [key, st] of bySession) {
 			const sep = key.indexOf(":");
 			if (sep > 0 && key.slice(0, sep) === agent) out[st]++;
@@ -5064,6 +5071,17 @@ export class Store extends Model {
 		return out;
 	}
 
+	/** Full status counts across a concrete list of sidebar entries (e.g. an agent group inside a folder or zone). */
+	entriesTileStatus(entries: Entry[]): TileStatus {
+		const { bySession } = this.standingMaps();
+		const out: TileStatus = { ...EMPTY_TILE_STATUS };
+		for (const e of entries) {
+			const st = bySession.get(conversationKey(e.agent, e.c.session));
+			if (st) out[st]++;
+		}
+		return out;
+	}
+
 	/**
 	 * The agents that call for something, the weightiest first (`waits` `!`, `failed`, `unread`, `working`, `queued`):
 	 * what the integrated top-bar activity stack lists.
@@ -5072,7 +5090,7 @@ export class Store extends Model {
 		const m = this.sideState();
 		return activity(this.agents.map((a) => a.id), (id) => this.standing(id)).flatMap((c) => {
 			const agent = this.agent(c.agent);
-			return agent ? [{ agent, standing: c.standing, status: this.agentTileStatus(c.agent, m) }] : [];
+			return agent ? [{ agent, standing: c.standing, status: this.agentTileStatus(c.agent, undefined, m) }] : [];
 		});
 	}
 
@@ -12038,7 +12056,7 @@ export class Store extends Model {
 	/** Full per-state status counts (`waits`, `failed`, `unread`, `working`, `queued`) for a favorites rail tile. */
 	favoriteBadge(fav: SidebarFavorite): TileStatus {
 		const m = this.sideState();
-		if (fav.kind === "agent") return this.agentTileStatus(fav.agent, m);
+		if (fav.kind === "agent") return this.agentTileStatus(fav.agent, undefined, m);
 		const { bySession } = this.standingMaps(m);
 		const out: TileStatus = { ...EMPTY_TILE_STATUS };
 		if (fav.kind === "folder") {

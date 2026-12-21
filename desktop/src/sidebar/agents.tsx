@@ -1,16 +1,17 @@
 import { Listbox } from "@ui-sdk/react/listbox";
 import { type ReactNode, useContext } from "react";
-import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, RadioIcon } from "lucide-react";
 import { cn } from "cn";
-import { AvatarBadge } from "@/components/ui/avatar";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { TileBadges } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { useCanHover } from "@/components/hover-tooltip";
 import { contextMenu } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import { SubscriptionPill } from "@/components/subscription-pill";
+import { tileStatusOf } from "@/standing";
 import type { AgentInfo } from "../api.ts";
 import { sectionStanding, type Threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
@@ -115,10 +116,11 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 	const only = children ? undefined : s.soleConversation(a.id);
 	const open = searching || s.sectionOpen(key);
 	const standing = s.standing(a.id, sessions);
-	const mark = only ? standing : sectionStanding(standing, open);
+	const status = only ? tileStatusOf(standing) : s.agentTileStatus(a.id, sessions);
 	const liveCount = s.agentLiveCount(a.id, sessions);
 	const liveTitle = liveCount > 0 ? `\nLive · ${plural(liveCount, "participant")} connected` : "";
-	const avatarBadge = liveCount > 0 ? <AvatarBadge data-slot="agent-live" aria-label={`Live (${plural(liveCount, "participant")} connected)`} className="bg-add ring-sidebar" /> : null;
+	const liveMark = liveCount > 0 ? <RadioIcon data-slot="agent-live" aria-label={`Live (${plural(liveCount, "participant")} connected)`} className="size-3.5! shrink-0 text-info" /> : null;
+	const avatarBadges = <TileBadges status={status} size="sm" ringClass="ring-sidebar" />;
 	const isPeer = s.isPeerTarget(a.id);
 	const editing = !isPeer && s.editingAgent?.id === a.id ? s.editingAgent.what : undefined;
 	const drop = useDrop(a.id);
@@ -151,6 +153,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 	const label = (
 		<span data-slot="agent-label" className="flex min-w-0 flex-1 items-center gap-1.5">
 			<span data-slot="agent-name" className="min-w-0 flex-initial truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground">{a.id}</span>
+			{liveMark}
 			{!only && !searching ? (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />) : null}
 			{what ? <span className="min-w-0 flex-1 truncate text-xs text-sidebar-section/70">{what}</span> : null}
 		</span>
@@ -167,11 +170,10 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 				) : (
 					<>
 						{searching && !only ? (
-							<div data-slot="agent-line" className={cn("flex h-8 items-center gap-2 pr-8 pl-2 text-sm", PAIR_ROOM)}>
-								<AgentAvatar agent={a} size="sm">{avatarBadge}</AgentAvatar>
+							<div data-slot="agent-line" className={cn("group/tile flex h-8 items-center gap-2 pr-8 pl-2 text-sm", PAIR_ROOM)}>
+								<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
 								{label}
 								{pill}
-								{mark ? <StatusMark standing={mark} /> : null}
 							</div>
 						) : hasSubs ? (
 							// A button cannot hold a button: the row button stretches across the line (`after:inset-0`) while
@@ -182,7 +184,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 								data-agent={only ? a.id : undefined}
 								data-session={only ? only.session : undefined}
 								className={cn(
-									"peer/menu-button group/menu-button relative flex h-8 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md p-2 text-left text-sm transition-[width,height,padding] group-has-data-[sidebar=menu-action]/menu-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground",
+									"peer/menu-button group/menu-button group/tile relative flex h-8 w-full min-w-0 items-center gap-1.5 overflow-visible rounded-md p-2 text-left text-sm transition-[width,height,padding] group-has-data-[sidebar=menu-action]/menu-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground",
 									PAIR_ROOM,
 								)}
 							>
@@ -196,8 +198,9 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 										title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}${liveTitle}`}
 										onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}
 									>
-										<AgentAvatar agent={a} size="sm">{avatarBadge}</AgentAvatar>
+										<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
 										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{a.id}</span>
+										{liveMark}
 									</button>
 								) : (
 									<CollapsibleTrigger
@@ -210,26 +213,26 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 											/>
 										}
 									>
-										<AgentAvatar agent={a} size="sm" className="mr-0.5">{avatarBadge}</AgentAvatar>
+										<AgentAvatar agent={a} size="sm" className="mr-0.5">{avatarBadges}</AgentAvatar>
 										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{a.id}</span>
+										{liveMark}
 										{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
 									</CollapsibleTrigger>
 								)}
 								{pill}
 								{what ? <span className="pointer-events-none min-w-0 flex-1 truncate text-xs text-sidebar-section/70">{what}</span> : <span className="flex-1" />}
-								{mark ? <StatusMark standing={mark} className="pointer-events-none" /> : only && only.tasks ? <span data-slot="row-time" className="pointer-events-none flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
+								{only && only.tasks ? <span data-slot="row-time" className="pointer-events-none flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
 							</div>
 						) : only ? (
-							<SidebarMenuButton data-slot="agent-line" data-preview-trigger="sidebar" data-agent={a.id} data-session={only.session} isActive={Boolean(front)} className={PAIR_ROOM} title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}${liveTitle}`} onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}>
-								<AgentAvatar agent={a} size="sm">{avatarBadge}</AgentAvatar>
+							<SidebarMenuButton data-slot="agent-line" data-preview-trigger="sidebar" data-agent={a.id} data-session={only.session} isActive={Boolean(front)} className={cn("group/tile overflow-visible", PAIR_ROOM)} title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}${liveTitle}`} onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}>
+								<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
 								{label}
-								{mark ? <StatusMark standing={mark} /> : only.tasks ? <span data-slot="row-time" className="flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
+								{only.tasks ? <span data-slot="row-time" className="flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
 							</SidebarMenuButton>
 						) : (
-							<CollapsibleTrigger render={<SidebarMenuButton data-slot="agent-line" className={PAIR_ROOM} title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`} />}>
-								<AgentAvatar agent={a} size="sm">{avatarBadge}</AgentAvatar>
+							<CollapsibleTrigger render={<SidebarMenuButton data-slot="agent-line" className={cn("group/tile overflow-visible", PAIR_ROOM)} title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`} />}>
+								<AgentAvatar agent={a} size="sm">{avatarBadges}</AgentAvatar>
 								{label}
-								{mark ? <StatusMark standing={mark} /> : null}
 							</CollapsibleTrigger>
 						)}
 						<AgentLineActions id={a.id} onMenu={menu} />
