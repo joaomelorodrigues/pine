@@ -131,6 +131,10 @@ Agents (the main agent does the same when you ask it: create_agent, update_agent
                                   remove an agent with everything it has: conversations, sources,
                                   schedules, servers, skills, routes that wake it, the agent's folder and
                                   private home. --keep-files moves the folder to removed/ instead
+  pine agent export <id> <out-dir> [--include <path...>] [--include-memory] [--json]
+                                  export an agent as a portable, secret-free Agent Plugins 1.1.0 bundle
+  pine agent import <dir-or-git> [--id <id>] [--dry-run] [--json]
+                                  import an Agent Plugins 1.1.0 bundle from a folder or git repository
 
 Agent Client Protocol (another vendor's agent program as the model, signed in with your plan)
   pine acp available [--any]      what the ACP Registry offers that pine runs (--any: every program it lists)
@@ -157,7 +161,9 @@ Options
 
 function parseArgs(argv: string[]) {
 	const flags: Record<string, string | boolean> = {};
+	const multi: Record<string, string[]> = {};
 	const rest: string[] = [];
+	const boolFlags = ["follow", "json", "api-key", "oauth", "taints", "offline", "always", "separate", "fresh", "global", "yes", "keep-files", "network", "keep", "detach-stdin", "next", "release", "check", "images", "reasoning", "any", "scripts", "include-memory", "dry-run"];
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
 		if (a === "--") {
@@ -166,10 +172,18 @@ function parseArgs(argv: string[]) {
 		}
 		if (a === "-f") flags.follow = true;
 		else if (a.startsWith("--no-")) flags[a.slice(5)] = false;
-		else if (a.startsWith("--")) flags[a.slice(2)] = argv[i + 1] !== undefined && !argv[i + 1].startsWith("--") && !["follow", "json", "api-key", "oauth", "taints", "offline", "always", "separate", "fresh", "global", "yes", "keep-files", "network", "keep", "detach-stdin", "next", "release", "check", "images", "reasoning", "any", "scripts"].includes(a.slice(2)) ? argv[++i] : true;
-		else rest.push(a);
+		else if (a.startsWith("--")) {
+			const name = a.slice(2);
+			if (argv[i + 1] !== undefined && !argv[i + 1].startsWith("--") && !boolFlags.includes(name)) {
+				const val = argv[++i];
+				flags[name] = val;
+				(multi[name] ??= []).push(val);
+			} else {
+				flags[name] = true;
+			}
+		} else rest.push(a);
 	}
-	return { flags, rest };
+	return { flags, rest, multi };
 }
 
 function copyDir(from: string, to: string, skip: (dst: string) => boolean = () => false): string[] {
@@ -215,7 +229,7 @@ const line = (e: any) => `${when(e.ts)}  #${String(e.id).padEnd(5)} ${e.topic.pa
 async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => void): Promise<void> {
 	const { applyAgentChange, checkAgentChange, eraseAgent, holdingsOf, renameAgent } = await import("./admin.ts");
 	const { AGENT_TOOLS, checkNewAgent, createAgent, instructionsWith } = await import("./agent-admin.ts");
-	const { flags, rest } = parseArgs(argv.filter((a, i, all) => !(a === "--home" || all[i - 1] === "--home")));
+	const { flags, rest, multi } = parseArgs(argv.filter((a, i, all) => !(a === "--home" || all[i - 1] === "--home")));
 	const sub = rest.shift() ?? "list";
 	const some = (list: string[]) => list.join(", ") || "none";
 	// A running daemon does it at once, for the sessions and sources that are live. Without one the files are changed.
@@ -364,8 +378,55 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 			if (done.problem) throw new Error(`the agent ${id} is called ${to} now, but the configuration does not load: ${done.problem}\nRun "pine check".`);
 			return out(`Renamed the agent ${id} to ${to}.${done.routes.length ? ` Routes that name it: ${done.routes.join(", ")}.` : ""}${done.addresses.length ? ` The webhook address${done.addresses.length === 1 ? " is" : "es are"} now ${done.addresses.join(", ")}: give ${done.addresses.length === 1 ? "it" : "them"} to whoever calls ${done.addresses.length === 1 ? "it" : "them"}.` : ""}`);
 		}
+		case "export": {
+			const [id, outDir, ...extra] = rest;
+			const usage = "usage: pine agent export <id> <out-dir> [--include <path...>] [--include-memory] [--json]";
+			if (!id || !outDir) throw new Error(usage);
+			if (flags.include === true) throw new Error("--include takes one or more workspace-relative paths");
+			const includeFromFlags = (multi.include ?? []).flatMap((v) => v.split(",").map((s) => s.trim()).filter(Boolean));
+			if (extra.length && !includeFromFlags.length) throw new Error(usage);
+			const include = [...includeFromFlags, ...extra];
+			const { exportAgentBundle } = await import("./agent-bundle.ts");
+			const res = await exportAgentBundle(cfg, id, outDir, {
+				include: include.length ? include : undefined,
+				includeMemory: flags["include-memory"] === true,
+			});
+			if (flags.json === true) return out(res);
+			return out(
+				[
+					`Exported agent ${res.agentId} to ${res.outDir} (${res.manifest.name}@${res.manifest.version}).`,
+					`  skills: ${some(res.skills)} · MCP servers: ${some(res.mcpServers)} · workspace files: ${res.workspaceFiles.length}${res.includedFiles.length ? ` · included files: ${res.includedFiles.length}` : ""}`,
+					...(res.requiredEnv.length ? [`  required env: ${res.requiredEnv.join(", ")}`] : []),
+				].join("\n"),
+			);
+		}
+		case "import": {
+			const source = rest[0];
+			const usage = "usage: pine agent import <dir-or-git> [--id <id>] [--dry-run] [--json]";
+			if (!source) throw new Error(usage);
+			if (flags.id === true) throw new Error("--id takes an agent id");
+			const { importAgentBundle } = await import("./agent-bundle.ts");
+			const res = await importAgentBundle(cfg, source, {
+				id: typeof flags.id === "string" ? flags.id : undefined,
+				dryRun: flags["dry-run"] === true,
+			});
+			if (flags.json === true) return out(res);
+			const disabledParts = [
+				...(res.disabledItems.sources.length ? [`sources: ${res.disabledItems.sources.join(", ")}`] : []),
+				...(res.disabledItems.routes.length ? [`routes: ${res.disabledItems.routes.join(", ")}`] : []),
+				...(res.disabledItems.schedules.length ? [`schedules: ${res.disabledItems.schedules.join(", ")}`] : []),
+			];
+			return out(
+				[
+					`${res.dryRun ? "Dry run: would import" : "Imported"} agent ${res.id} (workspace: ${res.workspace}).`,
+					`  skills: ${some(res.skills)} · MCP servers: ${some(res.mcpServers)}`,
+					...(res.missingEnv.length ? [`  missing .env keys: ${res.missingEnv.join(", ")}`] : []),
+					...(disabledParts.length ? [`  imported disabled: ${disabledParts.join(" · ")}`] : []),
+				].join("\n"),
+			);
+		}
 		default:
-			throw new Error("usage: pine agent list | add <id> --instructions ... | update <id> --model ... | rename <id> <new-id> | remove <id> [--keep-files] [--yes]");
+			throw new Error("usage: pine agent list | add <id> --instructions ... | update <id> --model ... | rename <id> <new-id> | remove <id> [--keep-files] [--yes] | export <id> <out-dir> [--include <path...>] [--include-memory] | import <dir-or-git> [--id <id>] [--dry-run]");
 	}
 }
 
