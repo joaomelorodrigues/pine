@@ -2182,12 +2182,16 @@ export class AgentManager {
 		let prompt = truncate(written, limit);
 		let images = o.images;
 		let attachments: AttachmentRef[] | undefined;
+		let shareMedia: string[] | undefined;
 		if (o.attachments?.length) {
 			if (trust !== "owner") throw new Error("only the owner can attach files");
 			const saved = this.saveAttachments(agent, o.attachments);
 			const seen = saved.images.length && this.canSee(agent, trust === "owner" ? (o.parent ? this.permSession(o.parent) : session) : undefined, o.model);
 			if (seen) images = [...(images ?? []), ...saved.images];
 			if (saved.attachments.length) attachments = saved.attachments;
+			if (!ephemeral && !o.parent && this.shares?.hasGrants(agent.id, session)) {
+				shareMedia = this.saveShareMediaAttachments(agent.id, session, o.attachments, { nonImagesOnly: true });
+			}
 			prompt += `${prompt ? "\n\n" : ""}[files attached by your owner, saved in your workspace: ${saved.files.join(", ")}${saved.images.length ? (seen ? "; the images are also shown to you" : "; your model cannot look at images, so work with the files") : ""}]`;
 		}
 
@@ -2452,6 +2456,7 @@ export class AgentManager {
 			meta: {
 				images,
 				...(attachments ? { attachments } : {}),
+				...(shareMedia ? { shareMedia } : {}),
 				notify: o.notify ? { ...o.notify, untold: true } : undefined,
 				chain: o.parent ? [...(o.parent.meta.chain ?? []), o.parent.agent] : [],
 				leaf: o.leaf || o.parent?.meta.leaf || undefined,
@@ -8899,13 +8904,38 @@ export class AgentManager {
 		return { taskId: task.id, ts: now };
 	}
 
+	/** Save magic-byte-verified media attachments into `<dataDir>/media/share/` for shared rooms. */
+	private saveShareMediaAttachments(
+		agentId: string,
+		session: string,
+		files: ReadonlyArray<{ name: string; data: string }> | undefined,
+		opts?: { nonImagesOnly?: boolean },
+	): string[] | undefined {
+		if (!this.shares || !files?.length) return undefined;
+		const refs: string[] = [];
+		for (const f of files) {
+			if (refs.length >= 4) break;
+			if (!f?.data) continue;
+			const buf = Buffer.from(String(f.data), "base64");
+			if (!buf.length || buf.length > MAX_SHARE_MEDIA_BYTES) continue;
+			const sniffed = sniffShareMedia(buf);
+			if (!sniffed) continue;
+			if (opts?.nonImagesOnly && sniffed.mime.startsWith("image/")) continue;
+			try {
+				refs.push(this.shares.saveShareMedia(agentId, session, buf).ref);
+			} catch {}
+		}
+		return refs.length ? refs : undefined;
+	}
+
 	/** Owner posts a human-only message to a shared `"chat"` room without invoking the local agent. */
-	submitRoomMessage(agentId: string, session: string, text: string): Task {
+	submitRoomMessage(agentId: string, session: string, text: string, attachments?: Array<{ name: string; data: string }>): Task {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Refusal(404, `unknown agent "${agentId}"`);
 		const now = Date.now();
 		const hostName = os.hostname().replace(/\.local$/i, "");
 		const participant: ChatParticipantMeta = { kind: "host", name: hostName };
+		const shareMedia = this.saveShareMediaAttachments(agent.id, session, attachments);
 		const task = this.tasks.insert({
 			agent: agent.id,
 			session,
@@ -8918,11 +8948,11 @@ export class AgentManager {
 			result: "",
 			hops: 0,
 			depth: 0,
-			meta: { trust: "owner", participant },
+			meta: { trust: "owner", participant, ...(shareMedia ? { shareMedia } : {}) },
 		});
 		this.bus.publish(
 			`agent/${agent.id}/room_message`,
-			{ task: task.id, agent: agent.id, session, prompt: text, participant },
+			{ task: task.id, agent: agent.id, session, prompt: text, participant, ...(shareMedia ? { images: shareMedia } : {}) },
 			{ source: `agent:${agent.id}`, persist: false, trust: "owner" },
 		);
 		this.sidebarChanged();
@@ -9909,12 +9939,16 @@ export class AgentManager {
 		const shown = opts.shown ?? opts.prompt;
 
 		if (opts.target.kind === "room") {
-			return this.submitRoomMessage(hostAgent.id, session, shown);
+			return this.submitRoomMessage(hostAgent.id, session, shown, opts.attachments);
 		}
 
 		const saved = opts.attachments?.length ? this.saveAttachments(hostAgent, opts.attachments) : undefined;
 		const savedImages = saved?.images.length ? saved.images : undefined;
 		const savedAttachments = saved?.attachments.length ? saved.attachments : undefined;
+		const savedShareMedia =
+			opts.attachments?.length && this.shares?.hasGrants(hostAgent.id, session)
+				? this.saveShareMediaAttachments(hostAgent.id, session, opts.attachments, { nonImagesOnly: true })
+				: undefined;
 
 		if (opts.target.kind === "local-agent") {
 			const targetCfg = this.cfg.agents[opts.target.agent];
@@ -9947,6 +9981,7 @@ export class AgentManager {
 					responder,
 					...(savedImages ? { images: savedImages } : {}),
 					...(savedAttachments ? { attachments: savedAttachments } : {}),
+					...(savedShareMedia ? { shareMedia: savedShareMedia } : {}),
 				},
 			});
 			this.bus.publish(
@@ -10088,6 +10123,7 @@ export class AgentManager {
 				responder,
 				...(savedImages ? { images: savedImages } : {}),
 				...(savedAttachments ? { attachments: savedAttachments } : {}),
+				...(savedShareMedia ? { shareMedia: savedShareMedia } : {}),
 			},
 		});
 		this.bus.publish(

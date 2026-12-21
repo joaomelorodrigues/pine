@@ -4006,7 +4006,7 @@ export class Store extends Model {
 		try {
 			return await api.remoteShareUpload(id, dataBase64);
 		} catch (err) {
-			this.flash(`Could not attach image: ${errText(err)}`, "warn", 4500);
+			this.flash(`Could not attach media: ${errText(err)}`, "warn", 4500);
 			return undefined;
 		}
 	}
@@ -8044,14 +8044,19 @@ export class Store extends Model {
 			tab.add({ t: "answer", task: steeredInto, agent: t.agent, text: t.meta.before, live: false, at: t.meta.read });
 		}
 		const images = (t.meta?.images ?? []).map((img, i) => ({ name: imageName(img, `attached picture ${i + 1}`), url: media.task(t.id, i) }));
+		const shareMediaItems = (t.meta?.shareMedia ?? [])
+			.filter((ref): ref is string => typeof ref === "string" && ref.startsWith("share:"))
+			.map((ref, i) => {
+				const file = ref.slice("share:".length);
+				const kind = MEDIA_KIND(file);
+				const label = kind === "video" ? "video" : kind === "audio" ? "audio" : "image";
+				return { name: `attached ${label} ${i + 1}`, url: media.share(file) };
+			});
 		if (t.kind === "join" && t.meta?.joinEvent) {
 			tab.add({ t: "join", task: t.id, participant: t.meta.joinEvent, at: t.created });
 			return;
 		}
 		if (t.kind === "guest") {
-			const guestImages = (t.meta?.shareMedia ?? [])
-				.filter((ref): ref is string => typeof ref === "string" && ref.startsWith("share:"))
-				.map((ref, i) => ({ name: `attached image ${i + 1}`, url: media.share(ref.slice("share:".length)) }));
 			tab.add({
 				t: "guest",
 				task: t.id,
@@ -8059,12 +8064,12 @@ export class Store extends Model {
 				name: t.meta?.participant?.name ?? "Guest",
 				grantId: t.meta?.participant?.grantId,
 				at: t.created,
-				...(guestImages.length ? { images: guestImages } : {}),
+				...(shareMediaItems.length ? { images: shareMediaItems } : {}),
 			});
 			return;
 		}
 		if (t.kind === "room") {
-			tab.add({ t: "user", text: t.prompt, roomOnly: true, task: t.id, at: t.created });
+			tab.add({ t: "user", text: t.prompt, roomOnly: true, ...(shareMediaItems.length ? { images: shareMediaItems } : {}), task: t.id, at: t.created });
 			return;
 		}
 		if (t.kind === "event") {
@@ -8076,8 +8081,9 @@ export class Store extends Model {
 		} else if (t.kind === "notify") {
 			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
-		} else if (t.prompt || t.meta?.body || images.length || t.meta?.quotes?.length || t.meta?.references?.length || t.meta?.designChips?.length) {
-			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, references: t.meta?.references, designChips: t.meta?.designChips, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && steeredInto === undefined ? t.id : undefined, at: t.created, steer: steeredInto === undefined ? undefined : { task: t.id, into: steeredInto, read: replayedRead ? undefined : t.meta?.read, at: t.created }, ...waits });
+		} else if (t.prompt || t.meta?.body || images.length || shareMediaItems.length || t.meta?.quotes?.length || t.meta?.references?.length || t.meta?.designChips?.length) {
+			const turnMedia = shareMediaItems.length ? [...images, ...shareMediaItems] : images;
+			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, references: t.meta?.references, designChips: t.meta?.designChips, body: t.meta?.body }), ...(turnMedia.length ? { images: turnMedia } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && steeredInto === undefined ? t.id : undefined, at: t.created, steer: steeredInto === undefined ? undefined : { task: t.id, into: steeredInto, read: replayedRead ? undefined : t.meta?.read, at: t.created }, ...waits });
 		}
 		// It was read by work that was already running; the final outcome of that work lands below its last read steered message.
 		if (steeredInto !== undefined) {
@@ -13087,7 +13093,12 @@ export class Store extends Model {
 			const guestImages = Array.isArray(p.images)
 				? p.images
 						.filter((ref: unknown): ref is string => typeof ref === "string" && ref.startsWith("share:"))
-						.map((ref: string, i: number) => ({ name: `attached image ${i + 1}`, url: media.share(ref.slice("share:".length)) }))
+						.map((ref: string, i: number) => {
+							const file = ref.slice("share:".length);
+							const kind = MEDIA_KIND(file);
+							const label = kind === "video" ? "video" : kind === "audio" ? "audio" : "image";
+							return { name: `attached ${label} ${i + 1}`, url: media.share(file) };
+						})
 				: [];
 			const isFront = this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session;
 			for (const tab of this.tabs) {
@@ -13106,7 +13117,9 @@ export class Store extends Model {
 				this.dirty.add(tab).add(this);
 			}
 			const title = this.titleOf(p.agent, p.session);
-			const preview = short(oneLine(text || (guestImages.length ? "[Image]" : "")), 120);
+			const kinds = new Set(guestImages.map((g) => MEDIA_KIND(g.url) ?? "image"));
+			const mediaTag = kinds.size > 1 ? "[Media]" : kinds.has("video") ? "[Video]" : kinds.has("audio") ? "[Audio]" : "[Image]";
+			const preview = short(oneLine(text || (guestImages.length ? mediaTag : "")), 120);
 			if (!isFront) {
 				this.ended.set(key, "unread");
 				this.dirty.add(this);
@@ -13131,15 +13144,38 @@ export class Store extends Model {
 		}
 		if (kind === "room_message" && typeof p.agent === "string" && typeof p.session === "string") {
 			const at = Number(e.ts) || Date.now();
+			const roomImages = Array.isArray(p.images)
+				? p.images
+						.filter((ref: unknown): ref is string => typeof ref === "string" && ref.startsWith("share:"))
+						.map((ref: string, i: number) => {
+							const file = ref.slice("share:".length);
+							const kind = MEDIA_KIND(file);
+							const label = kind === "video" ? "video" : kind === "audio" ? "audio" : "image";
+							return { name: `attached ${label} ${i + 1}`, url: media.share(file) };
+						})
+				: [];
 			for (const tab of this.tabs) {
 				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session || !allow(tab)) continue;
-				if (tab.items.some((it) => it.t === "user" && it.task === p.task)) continue;
+				const existing = tab.items.find((it): it is Of<"user"> => it.t === "user" && it.task === p.task);
+				if (existing) {
+					if (roomImages.length && existing.roomOnly) {
+						existing.images = roomImages;
+						existing.files = undefined;
+						existing.v++;
+						this.dirty.add(tab);
+					}
+					continue;
+				}
 				const pending = tab.items.findLast((it): it is Of<"user"> => it.t === "user" && Boolean(it.roomOnly) && it.task === undefined && it.text === String(p.prompt ?? ""));
 				if (pending) {
 					pending.task = Number(p.task);
+					if (roomImages.length) {
+						pending.images = roomImages;
+						pending.files = undefined;
+					}
 					pending.v++;
 				} else {
-					tab.add({ t: "user", task: Number(p.task), text: String(p.prompt ?? ""), roomOnly: true, at });
+					tab.add({ t: "user", task: Number(p.task), text: String(p.prompt ?? ""), roomOnly: true, ...(roomImages.length ? { images: roomImages } : {}), at });
 				}
 				this.dirty.add(tab);
 			}

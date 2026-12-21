@@ -49,6 +49,8 @@ const MAX_MEDIA_UPLOADS_PER_TURN = 4;
 const MAX_ROOM_CONTEXT_IMAGES = 3;
 const MAX_ROOM_CONTEXT_IMAGE_BYTES = 4 * 1024 * 1024;
 const RASTER_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const REMOTE_MEDIA_CACHE_MAX_ITEMS = 8;
+const REMOTE_MEDIA_CACHE_MAX_BYTES = 60 * 1024 * 1024;
 
 export interface RemoteShareRecord {
 	id: string;
@@ -167,6 +169,9 @@ export class RemoteShareManager {
 	private shares = new Map<string, RemoteShareRecord>();
 	private live = new Map<string, PeerChannel>();
 	private connecting = new Map<string, Promise<PeerChannel>>();
+	private mediaCache = new Map<string, { mime: string; bytes: Buffer }>();
+	private mediaCacheBytes = 0;
+	private mediaInFlight = new Map<string, Promise<{ mime: string; bytes: Buffer }>>();
 	private guestDisplayName: string;
 
 	constructor(opts: {
@@ -770,7 +775,7 @@ export class RemoteShareManager {
 		const seen = new Set<string>();
 		const push = (ref: string) => {
 			if (newest.length >= maxImages || !ref || seen.has(ref)) return;
-			if (!/^(?:share:|task:|tool:|ws:)/.test(ref)) return;
+			if (!/^(?:task:\d+:\d+|tool:[A-Za-z0-9_-]{1,120}|(?:share:[A-Za-z0-9_-]{8,64}|ws:[A-Za-z0-9_-]{8,32})\.(?:png|jpg|jpeg|webp|gif))$/i.test(ref)) return;
 			seen.add(ref);
 			newest.push(ref);
 		};
@@ -1096,14 +1101,62 @@ export class RemoteShareManager {
 	async fetchMedia(id: string, ref: string, width?: number): Promise<{ mime: string; bytes: Buffer }> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		const channel = await this.ensureChannel(rec);
-		const res = await channel.call<{ mime: string; dataBase64: string }>("share.media", {
-			ref,
-			...(width ? { w: width } : {}),
-		});
-		const bytes = Buffer.from(res.dataBase64, "base64");
-		if (bytes.length > MAX_SHARE_MEDIA_BYTES) throw new PeerError("bad_request", "media exceeds size limit");
-		return { mime: res.mime, bytes };
+		const key = `${id}\0${ref}\0${width ?? ""}`;
+		const cached = this.mediaCache.get(key);
+		if (cached) {
+			this.mediaCache.delete(key);
+			this.mediaCache.set(key, cached);
+			return cached;
+		}
+		const pending = this.mediaInFlight.get(key);
+		if (pending) return pending;
+		const run = (async () => {
+			const channel = await this.ensureChannel(rec);
+			const res = await channel.call<{ mime: string; dataBase64: string }>("share.media", {
+				ref,
+				...(width ? { w: width } : {}),
+			});
+			const bytes = Buffer.from(res.dataBase64, "base64");
+			if (bytes.length > MAX_SHARE_MEDIA_BYTES) throw new PeerError("bad_request", "media exceeds size limit");
+			const item = { mime: res.mime, bytes };
+			if (this.shares.has(id) && bytes.length <= REMOTE_MEDIA_CACHE_MAX_BYTES) {
+				const prev = this.mediaCache.get(key);
+				if (prev) {
+					this.mediaCacheBytes -= prev.bytes.length;
+					this.mediaCache.delete(key);
+				}
+				this.mediaCache.set(key, item);
+				this.mediaCacheBytes += bytes.length;
+				while (this.mediaCache.size > REMOTE_MEDIA_CACHE_MAX_ITEMS || this.mediaCacheBytes > REMOTE_MEDIA_CACHE_MAX_BYTES) {
+					const oldestKey = this.mediaCache.keys().next().value;
+					if (!oldestKey) break;
+					const oldest = this.mediaCache.get(oldestKey);
+					this.mediaCache.delete(oldestKey);
+					if (oldest) this.mediaCacheBytes -= oldest.bytes.length;
+				}
+			}
+			return item;
+		})();
+		this.mediaInFlight.set(key, run);
+		try {
+			return await run;
+		} finally {
+			if (this.mediaInFlight.get(key) === run) this.mediaInFlight.delete(key);
+		}
+	}
+
+	private clearMediaCache(shareId?: string): void {
+		if (!shareId) {
+			this.mediaCache.clear();
+			this.mediaCacheBytes = 0;
+			return;
+		}
+		const prefix = `${shareId}\0`;
+		for (const [k, v] of [...this.mediaCache]) {
+			if (!k.startsWith(prefix)) continue;
+			this.mediaCache.delete(k);
+			this.mediaCacheBytes -= v.bytes.length;
+		}
 	}
 
 	/** Whether a redeemed remote share record exists for `id`. */
@@ -1116,6 +1169,7 @@ export class RemoteShareManager {
 		const rec = this.shares.get(id);
 		if (!rec) return false;
 		this.shares.delete(id);
+		this.clearMediaCache(id);
 		const ch = this.live.get(id);
 		if (ch) {
 			this.live.delete(id);
@@ -1159,6 +1213,8 @@ export class RemoteShareManager {
 	}
 
 	stop(): void {
+		this.clearMediaCache();
+		this.mediaInFlight.clear();
 		for (const ch of this.live.values()) ch.close();
 		this.live.clear();
 		this.connecting.clear();

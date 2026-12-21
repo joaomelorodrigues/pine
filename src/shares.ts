@@ -42,7 +42,7 @@ export const SHARE_INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_INVITES_PER_CONV = 10;
 export const MAX_GRANTS_PER_CONV = 25;
 export const MAX_GRANTS_GLOBAL = 200;
-export const MAX_SHARE_MEDIA_BYTES = 10 * 1024 * 1024;
+export const MAX_SHARE_MEDIA_BYTES = 30 * 1024 * 1024;
 export const MAX_SHARE_MESSAGE_BYTES = 8 * 1024;
 export const MAX_SHARE_AGENT_REPLY_BYTES = 16 * 1024;
 export const DEFAULT_SHARE_MSG_RATE = 30;
@@ -558,7 +558,7 @@ export function sanitizeGuestLiveEvent(
 					allowedSet.add(ref);
 					return ref;
 				});
-		} else if (kind === "guest_message") {
+		} else if (kind === "guest_message" || kind === "room_message") {
 			images = p.images
 				.filter((ref): ref is string => typeof ref === "string" && ref.startsWith("share:") && SHARE_MEDIA_FILE_RE.test(ref.slice("share:".length)))
 				.slice(0, 4);
@@ -1091,6 +1091,14 @@ export class ShareManager {
 
 	private roomKey(agent: string, session: string): string {
 		return `${agent}\0${session}`;
+	}
+
+	/** Whether `(agent, session)` has at least one active grant (`"viewer"` or `"chat"`). */
+	hasGrants(agent: string, session: string): boolean {
+		for (const g of this.grants.values()) {
+			if (g.agent === agent && g.session === session) return true;
+		}
+		return false;
 	}
 
 	/** Whether `(agent, session)` has at least one active `"chat"` guest grant. */
@@ -2449,10 +2457,20 @@ export class ShareManager {
 				if (!projected) return;
 				for (const ref of projected.mediaRefs) conn.allowedMedia.add(ref);
 				if (projected.event.kind === "started") {
-					// Add any task-attached image refs from the newly created task record.
+					// Add any task-attached image and share media refs from the newly created task record.
 					const task = this.provider?.transcript(projected.event.taskId)?.task;
-					if (task && task.agent === conn.agent && task.session === conn.session && Array.isArray(task.meta?.images)) {
-						const refs = task.meta.images.map((_, idx) => `task:${task.id}:${idx}`);
+					if (task && task.agent === conn.agent && task.session === conn.session) {
+						const refs: string[] = [];
+						if (Array.isArray(task.meta?.images)) {
+							for (let idx = 0; idx < task.meta.images.length; idx++) refs.push(`task:${task.id}:${idx}`);
+						}
+						if (Array.isArray(task.meta?.shareMedia)) {
+							for (const ref of task.meta.shareMedia) {
+								if (typeof ref === "string" && ref.startsWith("share:") && SHARE_MEDIA_FILE_RE.test(ref.slice("share:".length))) {
+									refs.push(ref);
+								}
+							}
+						}
 						for (const r of refs) conn.allowedMedia.add(r);
 						if (refs.length) projected.event.images = refs;
 					}

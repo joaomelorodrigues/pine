@@ -1,12 +1,12 @@
 // Live Guest Tab (`tab.kind === "live-share"`): renders a P2P-shared conversation hosted on
 // another Pine ("viewer" read-only or "chat" with unlocked guest composer and editable display name).
-import { ArrowUpIcon, CheckCheckIcon, CheckIcon, ChevronRightIcon, CircleCheckIcon, LogOutIcon, PlusIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, CheckCheckIcon, CheckIcon, FilmIcon, ListChecksIcon, LogOutIcon, PlusIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
-import { Pulse } from "@/components/pulse";
+import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -21,23 +21,22 @@ import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { media, type RoomAgentInfo } from "./api.ts";
 import type { GuestShareEntry, GuestShareTurn } from "./bridge.ts";
-import { ImageLightbox, LinkedText, Markdown, MEDIA } from "./markdown.tsx";
-import { store, type Tab, useModel } from "./model.ts";
-import { submitsOnEnter, plural, took } from "./text.ts";
+import { GUEST_MEDIA_ACCEPT, guestMediaKind, LinkedText, Markdown, MAX_GUEST_MEDIA_BYTES, SharedMedia } from "./markdown.tsx";
+import { mediaKind, store, type Tab, useModel } from "./model.ts";
+import { oneLine, plural, submitsOnEnter, took } from "./text.ts";
 import { extractMentionedHandles, matchRoomAgent, parseAddressedMention, slugifyOwner } from "../../src/live-links.ts";
 
 const MAX_GUEST_ATTACHMENTS = 4;
-const MAX_GUEST_IMAGE_BYTES = 10 * 1024 * 1024;
-const ALLOWED_GUEST_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
-interface PendingGuestImage {
+interface PendingGuestMedia {
 	id: string;
+	kind: "image" | "video";
 	name: string;
 	previewUrl: string;
 	dataBase64: string;
 }
 
-function readImageBase64(file: File): Promise<string> {
+function readMediaBase64(file: File): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const reader = new FileReader();
 		reader.onload = () => {
@@ -45,7 +44,7 @@ function readImageBase64(file: File): Promise<string> {
 			const comma = res.indexOf(",");
 			resolve(comma >= 0 ? res.slice(comma + 1) : res);
 		};
-		reader.onerror = () => reject(new Error("Could not read image"));
+		reader.onerror = () => reject(new Error("Could not read file"));
 		reader.readAsDataURL(file);
 	});
 }
@@ -68,54 +67,59 @@ function TurnTools({ shareId, entries }: { shareId: string; entries: GuestShareE
 	const running = tools.find((t) => t.ok === undefined);
 	const totalMs = tools.reduce((sum, t) => sum + (t.ms ?? 0), 0);
 	const summary = running
-		? `${running.tool ?? "tool"}${running.subject ? ` ${running.subject}` : ""}`
+		? `${running.tool ?? "tool"}${running.subject ? ` ${oneLine(running.subject)}` : ""}`
 		: plural(tools.length, "tool call");
 	const toolImages = tools.flatMap((t) => t.images ?? []);
 	return (
 		<>
-			<Trace className="mb-1.5">
+			<Trace>
 				<TraceCollapsible open={open} onOpenChange={setOpen}>
-					<TraceCollapsibleTrigger className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
-						{running ? (
-							<span className="size-1.5 shrink-0 rounded-full bg-add" aria-hidden="true" />
-						) : (
-							<ChevronRightIcon className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
-						)}
-						<TraceTitle className="font-mono text-xs font-normal">{summary}</TraceTitle>
-						{running ? (
-							<TraceDescription>live</TraceDescription>
-						) : totalMs > 0 ? (
-							<TraceDescription>{took(totalMs)}</TraceDescription>
-						) : null}
+					<TraceCollapsibleTrigger>
+						<TraceLine status={running ? "running" : undefined}>
+							<TraceIcon>{running ? <Pulse /> : <ListChecksIcon />}</TraceIcon>
+							<TraceTitle className={STEPPED} title={summary}>
+								{summary}
+							</TraceTitle>
+							{running ? (
+								<TraceDescription className="whitespace-nowrap text-muted-foreground">live</TraceDescription>
+							) : totalMs > 0 ? (
+								<TraceDescription className="whitespace-nowrap text-muted-foreground">{took(totalMs)}</TraceDescription>
+							) : null}
+						</TraceLine>
 					</TraceCollapsibleTrigger>
 					<TraceCollapsibleContent>
-						<div className="flex flex-col gap-1 pt-1 pl-4">
-							{tools.map((t, i) => (
-								<TraceLine key={`${t.tool ?? "tool"}:${i}`}>
-									<TraceIcon>
-										{t.ok === undefined ? (
-											<Spinner className="size-3" />
-										) : t.ok === false ? (
-											<TriangleAlertIcon className="size-3 text-destructive" />
-										) : (
-											<CircleCheckIcon className="size-3 text-info" />
-										)}
-									</TraceIcon>
-									<TraceTitle className="font-mono text-xs">{t.tool ?? "tool"}</TraceTitle>
-									{t.subject ? <TraceDescription className="truncate font-mono">{t.subject}</TraceDescription> : null}
-									{t.ms ? <TraceDescription>{took(t.ms)}</TraceDescription> : null}
-								</TraceLine>
-							))}
-						</div>
+						<Trace>
+							{tools.map((t, i) => {
+								const status = t.ok === undefined ? "running" : t.ok === false ? "error" : undefined;
+								const subject = t.subject ? oneLine(t.subject) : "";
+								const toolName = t.tool ?? "tool";
+								return (
+									<TraceLine key={`${toolName}:${i}`} status={status}>
+										<TraceIcon>
+											{t.ok === undefined ? (
+												<Pulse />
+											) : t.ok === false ? (
+												<XIcon className="text-destructive" />
+											) : (
+												<CheckIcon />
+											)}
+										</TraceIcon>
+										<TraceTitle className={cn("font-mono", STEPPED)} title={subject ? `${toolName} ${subject}` : toolName}>
+											<span data-tool>{toolName}</span>
+											{subject ? ` ${subject}` : null}
+										</TraceTitle>
+										{t.ms !== undefined ? <TraceDescription className="whitespace-nowrap text-muted-foreground">{took(t.ms)}</TraceDescription> : null}
+									</TraceLine>
+								);
+							})}
+						</Trace>
 					</TraceCollapsibleContent>
 				</TraceCollapsible>
 			</Trace>
 			{toolImages.length > 0 ? (
-				<div className="flex flex-wrap gap-2 pb-2">
+				<div className="flex flex-wrap gap-2">
 					{toolImages.map((ref) => (
-						<div className={MEDIA.box.image} key={ref}>
-							<ImageLightbox src={media.remoteShare(shareId, ref)} alt="Shared tool image" ariaLabel="Enlarge image" />
-						</div>
+						<SharedMedia key={ref} src={media.remoteShare(shareId, ref)} kind={mediaKind(ref)} alt="Shared tool media" ariaLabel="Enlarge image" />
 					))}
 				</div>
 			) : null}
@@ -133,7 +137,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const connectError = s.liveShareErrors.get(shareId);
 
 	const [draft, setDraft] = useState("");
-	const [pendingMedia, setPendingMedia] = useState<PendingGuestImage[]>([]);
+	const [pendingMedia, setPendingMedia] = useState<PendingGuestMedia[]>([]);
 	const [dragOver, setDragOver] = useState(false);
 	const [inFlight, setInFlight] = useState(0);
 	const [pickIdx, setPickIdx] = useState(0);
@@ -157,23 +161,25 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	}, []);
 
 	const addFiles = async (files: Iterable<File>) => {
-		const incoming: PendingGuestImage[] = [];
+		const incoming: PendingGuestMedia[] = [];
 		for (const file of files) {
-			if (!ALLOWED_GUEST_IMAGE_TYPES.has(file.type)) {
-				store.flash(`Unsupported file type (${file.type || file.name}). Attach PNG, JPEG, GIF, or WebP images.`, "warn", 4000);
+			const kind = guestMediaKind(file);
+			if (!kind) {
+				store.flash(`Unsupported file type (${file.type || file.name}). Attach PNG, JPEG, GIF, WebP, MP4, WebM, or MOV.`, "warn", 4000);
 				continue;
 			}
-			if (file.size === 0 || file.size > MAX_GUEST_IMAGE_BYTES) {
-				store.flash(`${file.name} exceeds the 10 MB attachment limit.`, "warn", 4000);
+			if (file.size === 0 || file.size > MAX_GUEST_MEDIA_BYTES) {
+				store.flash(`${file.name} exceeds the 30 MB attachment limit.`, "warn", 4000);
 				continue;
 			}
 			try {
-				const dataBase64 = await readImageBase64(file);
+				const dataBase64 = await readMediaBase64(file);
 				const previewUrl = URL.createObjectURL(file);
 				pendingUrlsRef.current.add(previewUrl);
 				incoming.push({
 					id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-					name: file.name || "image.png",
+					kind,
+					name: file.name || (kind === "video" ? "video.mp4" : "image.png"),
 					previewUrl,
 					dataBase64,
 				});
@@ -616,9 +622,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 													{turn.images.length > 0 ? (
 														<div className="flex flex-wrap justify-end gap-2 pt-1">
 															{turn.images.map((ref) => (
-																<div className={MEDIA.box.image} key={ref}>
-																	<ImageLightbox src={media.remoteShare(share.id, ref)} alt="Attached image" ariaLabel="Enlarge image" />
-																</div>
+																<SharedMedia key={ref} src={media.remoteShare(share.id, ref)} kind={mediaKind(ref)} alt="Attached media" ariaLabel="Enlarge image" />
 															))}
 														</div>
 													) : null}
@@ -661,9 +665,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 												{turn.images.length > 0 ? (
 													<div className="flex flex-wrap gap-2 pt-1">
 														{turn.images.map((ref) => (
-															<div className={MEDIA.box.image} key={ref}>
-																<ImageLightbox src={media.remoteShare(share.id, ref)} alt="Attached image" ariaLabel="Enlarge image" />
-															</div>
+															<SharedMedia key={ref} src={media.remoteShare(share.id, ref)} kind={mediaKind(ref)} alt="Attached media" ariaLabel="Enlarge image" />
 														))}
 													</div>
 												) : null}
@@ -675,20 +677,31 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 
 							if (turn.kind === "room") {
 								return (
-									<Message key={`r:${turn.taskId}`} align="start">
-										<MessageContent>
-											<MessageHeader className="flex items-center gap-2">
-												<HostInitial name={hostName} />
-												<span className="font-medium text-foreground">{hostName}</span>
-												<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Host</Badge>
-											</MessageHeader>
-											<Bubble align="start" variant="outline">
-												<BubbleContent className="whitespace-pre-wrap select-text">
-													<LinkedText text={turn.prompt} />
-												</BubbleContent>
-											</Bubble>
-										</MessageContent>
-									</Message>
+									<LightboxGroupProvider key={`r:${turn.taskId}`} groupId={`live:${share.id}:r:${turn.taskId}`}>
+										<Message align="start">
+											<MessageContent>
+												<MessageHeader className="flex items-center gap-2">
+													<HostInitial name={hostName} />
+													<span className="font-medium text-foreground">{hostName}</span>
+													<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Host</Badge>
+												</MessageHeader>
+												{turn.prompt ? (
+													<Bubble align="start" variant="outline">
+														<BubbleContent className="whitespace-pre-wrap select-text">
+															<LinkedText text={turn.prompt} />
+														</BubbleContent>
+													</Bubble>
+												) : null}
+												{turn.images.length > 0 ? (
+													<div className="flex flex-wrap gap-2 pt-1">
+														{turn.images.map((ref) => (
+															<SharedMedia key={ref} src={media.remoteShare(share.id, ref)} kind={mediaKind(ref)} alt="Attached media" ariaLabel="Enlarge image" />
+														))}
+													</div>
+												) : null}
+											</MessageContent>
+										</Message>
+									</LightboxGroupProvider>
 								);
 							}
 
@@ -732,9 +745,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 												{turn.images.length > 0 ? (
 													<div className="flex flex-wrap gap-2 pt-1">
 														{turn.images.map((ref) => (
-															<div className={MEDIA.box.image} key={ref}>
-																<ImageLightbox src={media.remoteShare(share.id, ref)} alt="Attached image" ariaLabel="Enlarge image" />
-															</div>
+															<SharedMedia key={ref} src={media.remoteShare(share.id, ref)} kind={mediaKind(ref)} alt="Attached media" ariaLabel="Enlarge image" />
 														))}
 													</div>
 												) : null}
@@ -765,14 +776,12 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 														</Badge>
 													)}
 												</MessageHeader>
-												<div className={cn(!isMyBot && "border-l-2 border-info/55 pl-3.5")}>
+												<div className={cn("flex flex-col gap-2", !isMyBot && "border-l-2 border-info/55 pl-3.5")}>
 													<TurnTools shareId={share.id} entries={turn.entries} />
 													{answerImages.length > 0 ? (
-														<div className="mb-2 flex flex-wrap gap-2">
+														<div className="flex flex-wrap gap-2">
 															{answerImages.map((ref) => (
-																<div className={MEDIA.box.image} key={ref}>
-																	<ImageLightbox src={media.remoteShare(share.id, ref)} alt="Generated image" ariaLabel="Enlarge generated image" />
-																</div>
+																<SharedMedia key={ref} src={media.remoteShare(share.id, ref)} kind={mediaKind(ref)} alt="Generated media" ariaLabel="Enlarge generated image" />
 															))}
 														</div>
 													) : null}
@@ -887,7 +896,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 						<input
 							ref={fileInputRef}
 							type="file"
-							accept="image/png,image/jpeg,image/gif,image/webp"
+							accept={GUEST_MEDIA_ACCEPT}
 							multiple
 							className="hidden"
 							onChange={(e) => {
@@ -915,7 +924,16 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 								<div className="flex flex-wrap gap-2 px-3 pt-2.5">
 									{pendingMedia.map((item) => (
 										<div key={item.id} className="group relative size-14 overflow-hidden rounded-lg border border-border/70 bg-background">
-											<img src={item.previewUrl} alt={item.name} className="size-full object-cover" />
+											{item.kind === "video" ? (
+												<>
+													<video src={item.previewUrl} muted playsInline preload="metadata" className="size-full object-cover" />
+													<span className="pointer-events-none absolute bottom-0.5 left-0.5 grid size-4 place-items-center rounded bg-background/85 text-foreground">
+														<FilmIcon className="size-2.5" />
+													</span>
+												</>
+											) : (
+												<img src={item.previewUrl} alt={item.name} className="size-full object-cover" />
+											)}
 											<button
 												type="button"
 												aria-label={`Remove ${item.name}`}
@@ -948,9 +966,9 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 									if (!online) return;
 									const files: File[] = [];
 									for (const item of Array.from(e.clipboardData?.items ?? [])) {
-										if (item.kind === "file" && item.type.startsWith("image/")) {
+										if (item.kind === "file") {
 											const f = item.getAsFile();
-											if (f) files.push(f);
+											if (f && guestMediaKind(f)) files.push(f);
 										}
 									}
 									if (files.length) {
@@ -996,8 +1014,8 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 										variant="ghost"
 										className="shrink-0 rounded-full"
 										disabled={!online || pendingMedia.length >= MAX_GUEST_ATTACHMENTS}
-										aria-label="Attach image"
-										title="Attach image (PNG, JPEG, GIF, WebP)"
+										aria-label="Attach image or video"
+										title="Attach image or video (PNG, JPEG, GIF, WebP, MP4, WebM, MOV)"
 										onClick={() => fileInputRef.current?.click()}
 									>
 										<PlusIcon className="size-4" />

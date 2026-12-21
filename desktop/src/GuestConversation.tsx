@@ -8,9 +8,11 @@ import {
 	CheckCheckIcon,
 	CheckIcon,
 	CpuIcon,
+	FilmIcon,
 	FolderIcon,
 	GitBranchIcon,
 	Link2OffIcon,
+	ListChecksIcon,
 	MessageSquareIcon,
 	PlusIcon,
 	RefreshCwIcon,
@@ -45,7 +47,8 @@ import { cn } from "@/lib/utils";
 import { bridge, type GuestShareEntry, type GuestShareSnapshot, type GuestShareState, type GuestShareTurn } from "./bridge.ts";
 import { OwnerTurn } from "./Conversation.tsx";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
-import { ImageLightbox, LinkedText, Markdown, MEDIA } from "./markdown.tsx";
+import { GUEST_MEDIA_ACCEPT, guestMediaKind, LinkedText, Markdown, MAX_GUEST_MEDIA_BYTES, SharedMedia } from "./markdown.tsx";
+import { mediaKind } from "./model.ts";
 import { baseName, cleanThought, oneLine, plural, short, submitsOnEnter, took } from "./text.ts";
 import { applyLook } from "./theme.ts";
 import {
@@ -59,17 +62,16 @@ import {
 } from "../../src/live-links.ts";
 
 const MAX_GUEST_ATTACHMENTS = 4;
-const MAX_GUEST_IMAGE_BYTES = 10 * 1024 * 1024;
-const ALLOWED_GUEST_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
-interface PendingBrowserImage {
+interface PendingBrowserMedia {
 	id: string;
+	kind: "image" | "video";
 	name: string;
 	previewUrl: string;
 	dataBase64: string;
 }
 
-function readBrowserImageBase64(file: File): Promise<string> {
+function readBrowserMediaBase64(file: File): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const reader = new FileReader();
 		reader.onload = () => {
@@ -77,7 +79,7 @@ function readBrowserImageBase64(file: File): Promise<string> {
 			const comma = res.indexOf(",");
 			resolve(comma >= 0 ? res.slice(comma + 1) : res);
 		};
-		reader.onerror = () => reject(new Error("Could not read image"));
+		reader.onerror = () => reject(new Error("Could not read file"));
 		reader.readAsDataURL(file);
 	});
 }
@@ -130,9 +132,7 @@ const GuestToolCall = memo(function GuestToolCall({ entry }: { entry: GuestShare
 			<TraceCollapsibleContent className="flex flex-col gap-2">
 				{result ? <Printed sm text={result} failed={status === "fail"} /> : null}
 				{images.map((ref) => (
-					<div className={MEDIA.box.image} key={ref}>
-						<ImageLightbox src={guestMediaUrl(ref)} ariaLabel="Enlarge image" />
-					</div>
+					<SharedMedia key={ref} src={guestMediaUrl(ref)} kind={mediaKind(ref)} ariaLabel="Enlarge image" />
 				))}
 			</TraceCollapsibleContent>
 		</TraceCollapsible>
@@ -204,20 +204,22 @@ function GuestWorkGroup({ entries, live }: { entries: GuestShareEntry[]; live: b
 			<TraceCollapsible open={open} onOpenChange={setOpen}>
 				<TraceCollapsibleTrigger>
 					<TraceLine status={live ? "running" : undefined}>
-						<TraceIcon>{live ? <Pulse /> : <CheckIcon className="text-muted-foreground" />}</TraceIcon>
+						<TraceIcon>{live ? <Pulse /> : <ListChecksIcon />}</TraceIcon>
 						<TraceTitle className={STEPPED}>{summary || "Working"}</TraceTitle>
 					</TraceLine>
 				</TraceCollapsibleTrigger>
-				<TraceCollapsibleContent className="flex flex-col gap-1">
-					{entries.map((e, i) => (
-						<Fragment key={i}>
-							{e.kind === "thinking" ? (
-								<GuestThought text={e.text ?? ""} live={live && i === entries.length - 1} />
-							) : (
-								<GuestToolCall entry={e} />
-							)}
-						</Fragment>
-					))}
+				<TraceCollapsibleContent>
+					<Trace>
+						{entries.map((e, i) => (
+							<Fragment key={i}>
+								{e.kind === "thinking" ? (
+									<GuestThought text={e.text ?? ""} live={live && i === entries.length - 1} />
+								) : (
+									<GuestToolCall entry={e} />
+								)}
+							</Fragment>
+						))}
+					</Trace>
 				</TraceCollapsibleContent>
 			</TraceCollapsible>
 		</Trace>
@@ -287,7 +289,7 @@ const GuestTurnView = memo(function GuestTurnView({
 	if (turn.kind === "guest") {
 		const isMe = Boolean(turn.participant?.grantId && turn.participant.grantId === myShareId);
 		const senderName = turn.participant?.name ?? "Guest";
-		const guestImages = turn.images.map((ref, idx) => ({ name: `image-${idx + 1}`, url: guestMediaUrl(ref) }));
+		const guestMedia = turn.images.map((ref, idx) => ({ ref, kind: mediaKind(ref), name: `media-${idx + 1}`, url: guestMediaUrl(ref) }));
 		if (isMe) {
 			return (
 				<LightboxGroupProvider groupId={`guest-turn-${turn.taskId}`}>
@@ -301,12 +303,10 @@ const GuestTurnView = memo(function GuestTurnView({
 										</BubbleContent>
 									</Bubble>
 								) : null}
-								{guestImages.length > 0 ? (
+								{guestMedia.length > 0 ? (
 									<div className="flex flex-wrap justify-end gap-2 pt-1">
-										{guestImages.map((img) => (
-											<div className={MEDIA.box.image} key={img.url}>
-												<ImageLightbox src={img.url} ariaLabel="Enlarge image" />
-											</div>
+										{guestMedia.map((m) => (
+											<SharedMedia key={m.url} src={m.url} kind={m.kind} ariaLabel="Enlarge image" />
 										))}
 									</div>
 								) : null}
@@ -348,12 +348,10 @@ const GuestTurnView = memo(function GuestTurnView({
 									</BubbleContent>
 								</Bubble>
 							) : null}
-							{guestImages.length > 0 ? (
+							{guestMedia.length > 0 ? (
 								<div className="flex flex-wrap gap-2 pt-1">
-									{guestImages.map((img) => (
-										<div className={MEDIA.box.image} key={img.url}>
-											<ImageLightbox src={img.url} ariaLabel="Enlarge image" />
-										</div>
+									{guestMedia.map((m) => (
+										<SharedMedia key={m.url} src={m.url} kind={m.kind} ariaLabel="Enlarge image" />
 									))}
 								</div>
 							) : null}
@@ -364,36 +362,48 @@ const GuestTurnView = memo(function GuestTurnView({
 		);
 	}
 	if (turn.kind === "room") {
+		const roomMedia = turn.images.map((ref, idx) => ({ ref, kind: mediaKind(ref), name: `media-${idx + 1}`, url: guestMediaUrl(ref) }));
 		if (canChat) {
 			return (
-				<ChatScrollItem messageId={`r-${turn.taskId}`}>
-					<Message align="start">
-						<MessageContent>
-							<MessageHeader className="flex items-center gap-2">
-								<GuestHumanAvatar name={hostName} />
-								<span className="font-medium text-foreground">{hostName}</span>
-								<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Host</Badge>
-							</MessageHeader>
-							<Bubble align="start" variant="outline">
-								<BubbleContent className="whitespace-pre-wrap select-text">
-									<LinkedText text={turn.prompt} />
-								</BubbleContent>
-							</Bubble>
-						</MessageContent>
-					</Message>
-				</ChatScrollItem>
+				<LightboxGroupProvider groupId={`room-turn-${turn.taskId}`}>
+					<ChatScrollItem messageId={`r-${turn.taskId}`}>
+						<Message align="start">
+							<MessageContent>
+								<MessageHeader className="flex items-center gap-2">
+									<GuestHumanAvatar name={hostName} />
+									<span className="font-medium text-foreground">{hostName}</span>
+									<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Host</Badge>
+								</MessageHeader>
+								{turn.prompt ? (
+									<Bubble align="start" variant="outline">
+										<BubbleContent className="whitespace-pre-wrap select-text">
+											<LinkedText text={turn.prompt} />
+										</BubbleContent>
+									</Bubble>
+								) : null}
+								{roomMedia.length > 0 ? (
+									<div className="flex flex-wrap gap-2 pt-1">
+										{roomMedia.map((m) => (
+											<SharedMedia key={m.url} src={m.url} kind={m.kind} ariaLabel="Enlarge image" />
+										))}
+									</div>
+								) : null}
+							</MessageContent>
+						</Message>
+					</ChatScrollItem>
+				</LightboxGroupProvider>
 			);
 		}
 		return (
 			<ChatScrollItem messageId={`r-${turn.taskId}`}>
-				<OwnerTurn text={turn.prompt} from={`${hostName} · Guests only`} />
+				<OwnerTurn text={turn.prompt} from={`${hostName} · Guests only`} images={roomMedia.length ? roomMedia : undefined} />
 			</ChatScrollItem>
 		);
 	}
 	const isLive = turn.status === "running" || turn.status === "queued";
 	const segments = segmentTurnEntries(turn);
-	const images = turn.images.map((ref, idx) => ({ name: `image-${idx + 1}`, url: guestMediaUrl(ref) }));
-	const answerImages = (turn.answerImages ?? []).map((ref, idx) => ({ name: `generated-${idx + 1}`, url: guestMediaUrl(ref) }));
+	const images = turn.images.map((ref, idx) => ({ ref, kind: mediaKind(ref), name: `media-${idx + 1}`, url: guestMediaUrl(ref) }));
+	const answerImages = (turn.answerImages ?? []).map((ref, idx) => ({ ref, kind: mediaKind(ref), name: `generated-${idx + 1}`, url: guestMediaUrl(ref) }));
 	const speakerAvatar = turn.responder
 		? { id: turn.responder.name, color: turn.responder.color, initials: turn.responder.initials }
 		: agentInfo;
@@ -422,9 +432,7 @@ const GuestTurnView = memo(function GuestTurnView({
 								{images.length > 0 ? (
 									<div className="flex flex-wrap gap-2 pt-1">
 										{images.map((img) => (
-											<div className={MEDIA.box.image} key={img.url}>
-												<ImageLightbox src={img.url} ariaLabel="Enlarge image" />
-											</div>
+											<SharedMedia key={img.url} src={img.url} kind={img.kind} ariaLabel="Enlarge image" />
 										))}
 									</div>
 								) : null}
@@ -454,9 +462,7 @@ const GuestTurnView = memo(function GuestTurnView({
 							<div className={cn(canChat && "border-l-2 border-info/55 pl-3.5")}>
 								<div className="mb-2 flex flex-wrap gap-2">
 									{answerImages.map((img) => (
-										<div className={MEDIA.box.image} key={img.url}>
-											<ImageLightbox src={img.url} alt={img.name} ariaLabel="Enlarge generated image" />
-										</div>
+										<SharedMedia key={img.url} src={img.url} kind={img.kind} alt={img.name} ariaLabel="Enlarge generated image" />
 									))}
 								</div>
 							</div>
@@ -493,9 +499,7 @@ const GuestTurnView = memo(function GuestTurnView({
 									{i === 0 && answerImages.length > 0 ? (
 										<div className="mb-2 flex flex-wrap gap-2">
 											{answerImages.map((img) => (
-												<div className={MEDIA.box.image} key={img.url}>
-													<ImageLightbox src={img.url} alt={img.name} ariaLabel="Enlarge generated image" />
-												</div>
+												<SharedMedia key={img.url} src={img.url} kind={img.kind} alt={img.name} ariaLabel="Enlarge generated image" />
 											))}
 										</div>
 									) : null}
@@ -717,7 +721,7 @@ function GuestComposer({
 	const folderLabel = snapshot.folder ? baseName(snapshot.folder) : "Agent workspace";
 	const modelLabel = snapshot.model ? snapshot.model.split("/").pop() ?? snapshot.model : undefined;
 	const [draft, setDraft] = useState("");
-	const [pendingMedia, setPendingMedia] = useState<PendingBrowserImage[]>([]);
+	const [pendingMedia, setPendingMedia] = useState<PendingBrowserMedia[]>([]);
 	const [dragOver, setDragOver] = useState(false);
 	const [inFlight, setInFlight] = useState(0);
 	const [error, setError] = useState<string | undefined>();
@@ -745,23 +749,25 @@ function GuestComposer({
 	}, []);
 
 	const addFiles = async (files: Iterable<File>) => {
-		const incoming: PendingBrowserImage[] = [];
+		const incoming: PendingBrowserMedia[] = [];
 		for (const file of files) {
-			if (!ALLOWED_GUEST_IMAGE_TYPES.has(file.type)) {
-				setError(`Unsupported file type (${file.type || file.name}). Use PNG, JPEG, GIF, or WebP.`);
+			const kind = guestMediaKind(file);
+			if (!kind) {
+				setError(`Unsupported file type (${file.type || file.name}). Use PNG, JPEG, GIF, WebP, MP4, WebM, or MOV.`);
 				continue;
 			}
-			if (file.size === 0 || file.size > MAX_GUEST_IMAGE_BYTES) {
-				setError(`${file.name} exceeds the 10 MB attachment limit.`);
+			if (file.size === 0 || file.size > MAX_GUEST_MEDIA_BYTES) {
+				setError(`${file.name} exceeds the 30 MB attachment limit.`);
 				continue;
 			}
 			try {
-				const dataBase64 = await readBrowserImageBase64(file);
+				const dataBase64 = await readBrowserMediaBase64(file);
 				const previewUrl = URL.createObjectURL(file);
 				pendingUrlsRef.current.add(previewUrl);
 				incoming.push({
 					id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-					name: file.name || "image.png",
+					kind,
+					name: file.name || (kind === "video" ? "video.mp4" : "image.png"),
 					previewUrl,
 					dataBase64,
 				});
@@ -998,7 +1004,7 @@ function GuestComposer({
 				<input
 					ref={fileInputRef}
 					type="file"
-					accept="image/png,image/jpeg,image/gif,image/webp"
+					accept={GUEST_MEDIA_ACCEPT}
 					multiple
 					className="hidden"
 					onChange={(e) => {
@@ -1026,7 +1032,16 @@ function GuestComposer({
 						<div className="flex flex-wrap gap-2 px-3 pt-2.5">
 							{pendingMedia.map((item) => (
 								<div key={item.id} className="group relative size-14 overflow-hidden rounded-lg border border-border/70 bg-muted/30">
-									<img src={item.previewUrl} alt={item.name} className="size-full object-cover" />
+									{item.kind === "video" ? (
+										<>
+											<video src={item.previewUrl} muted playsInline preload="metadata" className="size-full object-cover" />
+											<span className="pointer-events-none absolute bottom-0.5 left-0.5 grid size-4 place-items-center rounded bg-background/85 text-foreground">
+												<FilmIcon className="size-2.5" />
+											</span>
+										</>
+									) : (
+										<img src={item.previewUrl} alt={item.name} className="size-full object-cover" />
+									)}
 									<button
 										type="button"
 										aria-label={`Remove ${item.name}`}
@@ -1061,9 +1076,9 @@ function GuestComposer({
 							if (!online || !bridge.guestShareUpload) return;
 							const files: File[] = [];
 							for (const item of Array.from(e.clipboardData?.items ?? [])) {
-								if (item.kind === "file" && item.type.startsWith("image/")) {
+								if (item.kind === "file") {
 									const f = item.getAsFile();
-									if (f) files.push(f);
+									if (f && guestMediaKind(f)) files.push(f);
 								}
 							}
 							if (files.length) {
@@ -1110,8 +1125,8 @@ function GuestComposer({
 									variant="ghost"
 									disabled={!online || pendingMedia.length >= MAX_GUEST_ATTACHMENTS}
 									className="shrink-0 rounded-full @max-sm/bar:size-7"
-									aria-label="Attach image"
-									title="Attach image (PNG, JPEG, GIF, WebP)"
+									aria-label="Attach image or video"
+									title="Attach image or video (PNG, JPEG, GIF, WebP, MP4, WebM, MOV)"
 									onClick={() => fileInputRef.current?.click()}
 								>
 									<PlusIcon className="size-4" />

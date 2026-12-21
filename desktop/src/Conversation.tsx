@@ -62,10 +62,10 @@ import { Composer, dropFiles, isFileDrag } from "./Composer.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { fileIconOf } from "@/components/file-icon";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
-import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, Video, type Where } from "./markdown.tsx";
+import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, SharedMedia, Video, type Where } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
-import { type Bookmark, type DesignTouch, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { type Bookmark, type DesignTouch, isPick, type Item, mediaKind, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
@@ -415,14 +415,36 @@ function OwnerTurnDetails({
 		)
 	) : null;
 
+	const imageItems = (images ?? []).filter((img) => {
+		const k = mediaKind(img.url.split(/[?#]/)[0]) ?? mediaKind(img.name);
+		return k !== "video" && k !== "audio";
+	});
+	const inlineMedia = (images ?? []).filter((img) => {
+		const k = mediaKind(img.url.split(/[?#]/)[0]) ?? mediaKind(img.name);
+		return k === "video" || k === "audio";
+	});
+
 	return (
 		<>
-			{images?.length === 1 && !compact ? (
-				<ImageAttachment src={images[0].url} alt={images[0].name} />
-			) : images?.length ? (
+			{imageItems.length === 1 && !compact ? (
+				<ImageAttachment src={imageItems[0].url} alt={imageItems[0].name} />
+			) : imageItems.length ? (
 				<AttachmentGroup className="max-w-full">
-					{images.map((img, i) => (
+					{imageItems.map((img, i) => (
 						<ImageAttachment key={`${img.url}:${i}`} src={img.url} alt={img.name} size={imageSize} />
+					))}
+				</AttachmentGroup>
+			) : null}
+			{inlineMedia.length > 0 && !compact ? (
+				<div className="flex flex-wrap justify-end gap-2">
+					{inlineMedia.map((m, i) => (
+						<SharedMedia key={`${m.url}:${i}`} src={m.url} alt={m.name} />
+					))}
+				</div>
+			) : inlineMedia.length > 0 ? (
+				<AttachmentGroup className="max-w-full" tabIndex={0} role="group" aria-label="Attached media">
+					{inlineMedia.map((m, i) => (
+						<FileAttachment key={`${m.url}:${i}`} name={m.name} />
 					))}
 				</AttachmentGroup>
 			) : null}
@@ -1220,9 +1242,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						{guestImages.length > 0 ? (
 							<div className="flex flex-wrap gap-2 pt-1">
 								{guestImages.map((img) => (
-									<div className={MEDIA.box.image} key={img.url}>
-										<ImageLightbox src={img.url} alt={img.name} ariaLabel="Enlarge image" />
-									</div>
+									<SharedMedia key={img.url} src={img.url} alt={img.name} ariaLabel="Enlarge image" />
 								))}
 							</div>
 						) : null}

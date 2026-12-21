@@ -337,7 +337,7 @@ export function Video({ src, className = MEDIA.video, preload = "metadata", onCo
 	});
 
 	if (failed) {
-		const offline = !store.connected;
+		const offline = !bridge.onGuestShare && !store.connected;
 		return (
 			<span
 				data-slot="video-error"
@@ -376,6 +376,53 @@ export function Video({ src, className = MEDIA.video, preload = "metadata", onCo
 			onError={() => setFailed(true)}
 			onContextMenu={onContextMenu}
 		/>
+	);
+}
+
+export const MAX_GUEST_MEDIA_BYTES = 30 * 1024 * 1024;
+export const GUEST_MEDIA_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v";
+
+const ALLOWED_GUEST_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const ALLOWED_GUEST_VIDEO_TYPES = new Set(["video/mp4", "video/webm", "video/quicktime"]);
+
+/** Classify an attached file for P2P shared-room uploads (`"image"` | `"video"`), falling back to extension when OS/browser leaves `file.type` blank (common for `.mov`). */
+export function guestMediaKind(file: { type: string; name: string }): "image" | "video" | undefined {
+	const mime = file.type.trim().toLowerCase();
+	if (ALLOWED_GUEST_IMAGE_TYPES.has(mime)) return "image";
+	if (ALLOWED_GUEST_VIDEO_TYPES.has(mime)) return "video";
+	const byName = mediaKind(file.name);
+	if (!mime && (byName === "image" || byName === "video")) return byName;
+	return undefined;
+}
+
+/** Render a shared-room image, video, or audio attachment consistently across host, desktop guest, and web guest views. */
+export function SharedMedia({ src, kind, alt = "", ariaLabel }: { src: string; kind?: "image" | "video" | "audio"; alt?: string; ariaLabel?: string }) {
+	let resolved = kind ?? mediaKind(alt);
+	if (!resolved) {
+		try {
+			resolved = mediaKind(decodeURIComponent(src.split(/[?#]/)[0]));
+		} catch {
+			resolved = mediaKind(src.split(/[?#]/)[0]);
+		}
+	}
+	if (resolved === "video") {
+		return (
+			<div className={MEDIA.box.video}>
+				<Video className={MEDIA.video} src={src} onContextMenu={onMediaContextMenu("video", src)} />
+			</div>
+		);
+	}
+	if (resolved === "audio") {
+		return (
+			<div className={MEDIA.box.audio}>
+				<Sound src={src} name={alt || "audio"} onContextMenu={onMediaContextMenu("audio", src)} />
+			</div>
+		);
+	}
+	return (
+		<div className={MEDIA.box.image}>
+			<ImageLightbox src={src} alt={alt} ariaLabel={ariaLabel ?? "Enlarge image"} />
+		</div>
 	);
 }
 

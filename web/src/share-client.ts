@@ -19,7 +19,7 @@ import type { Served } from "./serve.ts";
 import { base64, concat, generateKey, PeerClosed, publicKeyBlob, type OpenStream, type Transport } from "./ssh.ts";
 
 const PROTOCOL_VERSION = 1;
-const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+const MAX_FRAME_BYTES = 48 * 1024 * 1024;
 const SHARE_KEY_NAME = "share:key";
 const SHARE_PREFS_NAME = "share:prefs";
 const grantStoreKey = (shareId: string) => `share:grant:${shareId}`;

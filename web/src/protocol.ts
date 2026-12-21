@@ -92,9 +92,9 @@ export const METHODS = {
 		}
 		return args[0].trim().length > 0 || (Array.isArray(media) && media.length > 0);
 	},
-	/** Upload a base64 media attachment (<= 10 MB raw) to a `role === "chat"` shared conversation (`share.upload_media`). */
+	/** Upload a base64 media attachment (<= 30 MB raw) to a `role === "chat"` shared conversation (`share.upload_media`). */
 	guestShareUpload: (args: unknown[]) =>
-		args.length === 1 && typeof args[0] === "string" && args[0].length > 0 && args[0].length <= 14_000_000,
+		args.length === 1 && typeof args[0] === "string" && args[0].length > 0 && args[0].length <= 42_000_000,
 	/** Ask a room agent in a `role === "chat"` shared conversation (`share.ask`, sandboxed on the agent's Pine). */
 	guestShareAsk: (args: unknown[]) =>
 		args.length >= 2 &&
