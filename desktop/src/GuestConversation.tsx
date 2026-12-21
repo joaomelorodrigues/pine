@@ -49,6 +49,7 @@ import { ImageLightbox, LinkedText, Markdown, MEDIA } from "./markdown.tsx";
 import { baseName, cleanThought, oneLine, plural, short, submitsOnEnter, took } from "./text.ts";
 import { applyLook } from "./theme.ts";
 import {
+	extractMentionedHandles,
 	matchRoomAgent,
 	type RoomAgentInfo,
 	type ShareAgentWorkingState,
@@ -721,6 +722,7 @@ function GuestComposer({
 	const [inFlight, setInFlight] = useState(0);
 	const [error, setError] = useState<string | undefined>();
 	const [pickIdx, setPickIdx] = useState(0);
+	const [mentionDismissed, setMentionDismissed] = useState<string | null>(null);
 	const [storage, setStorage] = useState<Record<string, string>>(() => bridge.initialState?.prefs.storage ?? {});
 	const [displayName, setDisplayName] = useState<string>(
 		() => bridge.initialState?.prefs.storage?.["pine.guestName"]?.trim() || "Guest",
@@ -843,7 +845,7 @@ function GuestComposer({
 				},
 			];
 
-	const mentionMatch = /^@([^\s@]*)$/.exec(draft);
+	const mentionMatch = mentionDismissed !== draft ? /(?:^|\s)@([^\s@]*)$/.exec(draft) : null;
 	const mentionQuery = mentionMatch ? mentionMatch[1].toLowerCase() : null;
 	const mentionChoices = mentionQuery === null
 		? []
@@ -856,8 +858,9 @@ function GuestComposer({
 			);
 
 	const chooseAgent = (a: RoomAgentInfo) => {
-		setDraft(`@${a.handle} `);
+		setDraft((cur) => cur.replace(/(?:^|\s)@[^\s@]*$/, (m) => `${/^\s/.test(m) ? m[0] : ""}@${a.handle} `));
 		setPickIdx(0);
+		setMentionDismissed(null);
 		inputRef.current?.focus();
 	};
 
@@ -901,10 +904,11 @@ function GuestComposer({
 		if (queuedMedia.length > 0) setPendingMedia([]);
 		setInFlight((n) => n + 1);
 		if (queuedMedia.length === 0) {
+			const multiMention = extractMentionedHandles(text).length > 1;
 			const matched = matchRoomAgent(text, roomAgents);
 			const run =
 				matched && matched.body && typeof bridge.guestShareAsk === "function"
-					? bridge.guestShareAsk(matched.agent.id, matched.body, displayName, matched.agent.grantId)
+					? bridge.guestShareAsk(matched.agent.id, multiMention ? text : matched.body, displayName, matched.agent.grantId)
 					: bridge.guestSharePost(text, displayName);
 			void run
 				.catch((e) => setError(e instanceof Error ? e.message : "Could not send message."))
@@ -1050,6 +1054,7 @@ function GuestComposer({
 						onChange={(e) => {
 							setDraft(e.target.value);
 							setPickIdx(0);
+							setMentionDismissed(null);
 							if (error) setError(undefined);
 						}}
 						onPaste={(e) => {
@@ -1087,7 +1092,7 @@ function GuestComposer({
 								}
 								if (e.key === "Escape") {
 									e.preventDefault();
-									setDraft("");
+									setMentionDismissed(draft);
 									return;
 								}
 							}

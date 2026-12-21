@@ -387,7 +387,6 @@ function OwnerTurnDetails({
 	compact?: boolean;
 }) {
 	const body = text ?? "";
-	const leadingMention = !compact ? body.match(/^(@[a-zA-Z0-9._-]+)(\s+[\s\S]*)$/) : null;
 	const imageSize = compact ? "xs" : undefined;
 	const hasRefsOrDesigns = Boolean(references?.length || designChips?.length);
 	let pinIdx = 0;
@@ -471,14 +470,7 @@ function OwnerTurnDetails({
 					<Bubble align="end" variant="muted">
 						<BubbleContent className="whitespace-pre-wrap select-text">
 							{quotesNode}
-							{leadingMention ? (
-								<>
-									<span className="font-medium text-info">{leadingMention[1]}</span>
-									<LinkedText text={leadingMention[2]} where={where} />
-								</>
-							) : (
-								<LinkedText text={body} where={where} />
-							)}
+							<LinkedText text={body} where={where} />
 						</BubbleContent>
 					</Bubble>
 				)

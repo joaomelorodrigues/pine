@@ -60,7 +60,7 @@ import { bridge } from "./bridge.ts";
 import { mediaKind, store, useSignal } from "./model.ts";
 import { SHELLS } from "./runnable.ts";
 import { canShareText, shareUrl } from "./share.ts";
-import { baseName, errText, localAddress, short, splitLinks } from "./text.ts";
+import { baseName, errText, localAddress, short, splitLinksAndMentions } from "./text.ts";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
 
@@ -235,13 +235,13 @@ function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) 
 }
 
 /**
- * Plain text with `http(s)://` web addresses made clickable, without parsing Markdown. Used for
- * the owner's messages so pasted code, `#` comments and `>` lines stay verbatim while links
- * open and offer the same context menu as links in answers.
+ * Plain text with `http(s)://` web addresses made clickable and `@handle` mentions highlighted,
+ * without parsing Markdown. Used for human chat messages so pasted code, `#` comments and `>`
+ * lines stay verbatim while links open and offer the same context menu as links in answers.
  */
 export function LinkedText({ text, where }: { text: string; where?: Where }) {
-	const segments = useMemo(() => splitLinks(text), [text]);
-	if (segments.length === 1 && !segments[0].href) return <>{text}</>;
+	const segments = useMemo(() => splitLinksAndMentions(text), [text]);
+	if (segments.length === 1 && !segments[0].href && !segments[0].mention) return <>{text}</>;
 	return (
 		<>
 			{segments.map((seg, i) =>
@@ -249,6 +249,10 @@ export function LinkedText({ text, where }: { text: string; where?: Where }) {
 					<a key={i} data-href={seg.href} title={seg.href} className={LINK_CLASS} {...linkHandlers(seg.href, where)}>
 						{seg.text}
 					</a>
+				) : seg.mention ? (
+					<span key={i} data-mention="" className="font-medium text-info">
+						{seg.text}
+					</span>
 				) : (
 					<Fragment key={i}>{seg.text}</Fragment>
 				),

@@ -437,10 +437,14 @@ export function formatCompactionSummary(summary: string): string {
 
 const WEB_URL = /https?:\/\/[^\s<>"`]+/gi;
 const TRAILING_URL_PUNCT = /[.,;:!?'")\]}»”’…]/;
+const MENTION = /(^|[\s([{"'`])(@([A-Za-z0-9][A-Za-z0-9._:-]{0,63}))/g;
+const TRAILING_MENTION_PUNCT = /[.,!?;:]+$/;
+const MENTION_CONTINUATION = /[A-Za-z0-9._:/\\#@-]/;
 
 export interface LinkSegment {
 	text: string;
 	href?: string;
+	mention?: boolean;
 }
 
 const countChar = (s: string, ch: string) => {
@@ -485,4 +489,44 @@ export function splitLinks(text: string): LinkSegment[] {
 	}
 	if (last < text.length) out.push({ text: text.slice(last) });
 	return out.length ? out : [{ text }];
+}
+
+/**
+ * Splits plain text into literal runs and `@handle` mentions (including qualified `@agent:owner`
+ * handles), matching Pine's room mention syntax while skipping emails, file paths (`@src/a.ts`),
+ * scoped packages (`@types/node`), and line references (`@app.ts#10`).
+ */
+export function splitMentions(text: string): LinkSegment[] {
+	if (!text.includes("@")) return [{ text }];
+	const out: LinkSegment[] = [];
+	let last = 0;
+	for (const m of text.matchAll(MENTION)) {
+		const prefix = m[1];
+		const rawToken = m[2];
+		const rawHandle = m[3];
+		const atStart = m.index + prefix.length;
+		const rawEnd = atStart + rawToken.length;
+		const next = text[rawEnd];
+		if (next && MENTION_CONTINUATION.test(next)) continue;
+		const cleaned = rawHandle.replace(TRAILING_MENTION_PUNCT, "");
+		if (!cleaned) continue;
+		const mentionEnd = atStart + 1 + cleaned.length;
+		if (atStart > last) out.push({ text: text.slice(last, atStart) });
+		out.push({ text: text.slice(atStart, mentionEnd), mention: true });
+		last = mentionEnd;
+	}
+	if (last < text.length) out.push({ text: text.slice(last) });
+	return out.length ? out : [{ text }];
+}
+
+/** Splits plain text into literal runs, clickable `http(s)://` links, and `@handle` mentions. */
+export function splitLinksAndMentions(text: string): LinkSegment[] {
+	const links = splitLinks(text);
+	if (!text.includes("@")) return links;
+	const out: LinkSegment[] = [];
+	for (const seg of links) {
+		if (seg.href) out.push(seg);
+		else out.push(...splitMentions(seg.text));
+	}
+	return out;
 }

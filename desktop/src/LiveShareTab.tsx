@@ -136,6 +136,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const [dragOver, setDragOver] = useState(false);
 	const [inFlight, setInFlight] = useState(0);
 	const [pickIdx, setPickIdx] = useState(0);
+	const [mentionDismissed, setMentionDismissed] = useState<string | null>(null);
 	const [editingName, setEditingName] = useState(false);
 	const [nameDraft, setNameDraft] = useState(s.guestDisplayName);
 	const endRef = useRef<HTMLDivElement>(null);
@@ -326,7 +327,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 		| { kind: "room"; agent: RoomAgentInfo }
 		| { kind: "local"; id: string; handle: string; qualifiedHandle: string; color?: string; initials?: string; main?: boolean; alreadyInRoom: boolean };
 
-	const mentionMatch = canChat ? /^@([^\s@]*)$/.exec(draft) : null;
+	const mentionMatch = canChat && mentionDismissed !== draft ? /(?:^|\s)@([^\s@]*)$/.exec(draft) : null;
 	const mentionQuery = mentionMatch ? mentionMatch[1].toLowerCase() : null;
 	const mentionChoices: MentionChoice[] = mentionQuery === null
 		? []
@@ -351,8 +352,9 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 
 	const chooseMention = (choice: MentionChoice) => {
 		const handle = choice.kind === "room" ? choice.agent.handle : choice.handle;
-		setDraft(`@${handle} `);
+		setDraft((cur) => cur.replace(/(?:^|\s)@[^\s@]*$/, (m) => `${/^\s/.test(m) ? m[0] : ""}@${handle} `));
 		setPickIdx(0);
+		setMentionDismissed(null);
 		inputRef.current?.focus();
 	};
 
@@ -898,6 +900,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 								onChange={(e) => {
 									setDraft(e.target.value);
 									setPickIdx(0);
+									setMentionDismissed(null);
 								}}
 								onPaste={(e) => {
 									if (!online) return;
@@ -934,7 +937,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 										}
 										if (e.key === "Escape") {
 											e.preventDefault();
-											setDraft("");
+											setMentionDismissed(draft);
 											return;
 										}
 									}
