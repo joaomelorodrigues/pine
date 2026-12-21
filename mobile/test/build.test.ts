@@ -99,13 +99,16 @@ test("the Android page's policy lets nothing come from the iOS media scheme", ()
 	assert.doesNotMatch(policy(mobileBuild), /pine-media:/);
 });
 
+/** Preview stand-in routes live under `/__pine/` (distinct from P2P live-share embeds under `__pine_share__/`). */
+const PREVIEW_ROUTE = /__pine\\?\//;
+
 test("the iOS page has every style the Android page has, and its bridge", () => {
 	const css = (files: Map<string, string>) => [...files].filter(([f]) => f.endsWith(".css")).map(([, t]) => t).join("\n");
 	const missing = [...classes(css(mobileBuild))].filter((c) => !classes(css(iosBuild)).has(c));
 	assert.deepEqual(missing, []);
 	const all = [...iosBuild.values()].join("\n");
 	assert.match(all, /pine-media:\/\/daemon/);
-	for (const [f, text] of iosBuild) assert.doesNotMatch(text, /__pine/, f);
+	for (const [f, text] of iosBuild) assert.doesNotMatch(text, PREVIEW_ROUTE, f);
 });
 
 test("the iOS page keeps itself inside the safe area, and the Android and desktop pages have no such rule", () => {
@@ -143,12 +146,13 @@ test("built style sheets hide the message scrollbar while autoscrolling without 
 test("the mobile page installs its bridge and has nothing of the preview's stand-in", () => {
 	const all = [...mobileBuild.values()].join("\n");
 	assert.match(all, /_pine_media/, "the mobile bridge is in");
-	for (const [f, text] of mobileBuild) assert.doesNotMatch(text, /__pine/, f);
+	for (const [f, text] of mobileBuild) assert.doesNotMatch(text, PREVIEW_ROUTE, f);
 });
 
-test("the desktop page has nothing of the mobile bridge", () => {
+test("the desktop page has nothing of the mobile bridge or preview stand-in", () => {
 	for (const [f, text] of desktopBuild) {
 		assert.doesNotMatch(text, /_pine_media/, f);
 		assert.doesNotMatch(text, /registerPlugin|Capacitor/, f);
+		assert.doesNotMatch(text, PREVIEW_ROUTE, f);
 	}
 });
