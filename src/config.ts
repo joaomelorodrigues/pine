@@ -1063,7 +1063,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			checker: typeof d.checker === "string" && d.checker ? d.checker : undefined,
 			introduce: d.introduce !== false,
 			replySuggestions: d.replySuggestions !== false,
-			standardSkills: d.standardSkills !== false,
+			standardSkills: d.standardSkills === true,
 			browser: d.browser === "chrome" ? "chrome" : undefined,
 			search: ["brave", "keenable", "duckduckgo"].includes(d.search) ? d.search : undefined,
 			subagentWait: SUBAGENT_WAITS.includes(d.subagentWait) ? d.subagentWait : "agent",

@@ -1108,7 +1108,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 		const { subagentWait: omit, ...rest } = change;
 		setChange((v || undefined) === d.subagentWait ? rest : { ...rest, subagentWait: v || "default" });
 	};
-	const globalStandard = d.defaultStandardSkills !== false;
+	const globalStandard = d.defaultStandardSkills === true;
 	const ownStandard = change.standardSkills === "default" ? "" : typeof change.standardSkills === "boolean" ? (change.standardSkills ? "on" : "off") : d.standardSkills === undefined ? "" : d.standardSkills ? "on" : "off";
 	const standardItems = [
 		{ value: "", label: `Default (${globalStandard ? "On" : "Off"})` },

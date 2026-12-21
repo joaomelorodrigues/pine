@@ -749,7 +749,7 @@ test("composer ghost suggestions: skill name suffix, multi-token CLI argument-hi
 	assert.equal(ghostSuggestion({ text: "Check if\nmain", skills, history: promptHistory }), undefined);
 });
 
-test("standard skills: ~/.agents/skills loads by default with symlinked dirs, sandbox read-only access, precedence, and escape rejection", async (t) => {
+test("standard skills: ~/.agents/skills loads when enabled with symlinked dirs, sandbox read-only access, precedence, and escape rejection", async (t) => {
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-std-skills-"));
 	const prevStd = process.env.PINE_STANDARD_SKILLS_DIR;
 	const stdDir = path.join(tmp, "user-agents-skills");
@@ -780,7 +780,7 @@ test("standard skills: ~/.agents/skills loads by default with symlinked dirs, sa
 	});
 
 	const h = await harness({
-		pine: { main: "main" },
+		pine: { main: "main", defaults: { standardSkills: true } },
 		files: { "skills/override-me/SKILL.md": "---\nname: override-me\ndescription: From Pine global.\n---\nPINE_GLOBAL_BODY\n" },
 		agents: {
 			main: {},
@@ -861,7 +861,7 @@ test("standard skills: opened project folder loads .agents/skills and .claude/sk
 
 	t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-	const h = await harness({ pine: { main: "main" }, agents: { main: {} } });
+	const h = await harness({ pine: { main: "main", defaults: { standardSkills: true } }, agents: { main: {} } });
 	t.after(() => h.close());
 
 	await h.pine.agents.setFolder("main", "proj", proj);
@@ -939,37 +939,20 @@ test("standard skills: global defaults.standardSkills and per-agent standardSkil
 	await h.pine.agents.setFolder("main", "p", proj);
 	await h.pine.agents.setFolder("worker", "p", proj);
 
-	// Default on: both agents load standard user and project skills.
-	assert.deepEqual(await look("main", "p"), ["proj-skill", "shared-skill"]);
-	assert.deepEqual(await look("worker", "p"), ["proj-skill", "shared-skill"]);
-	const d0 = await get("/agents/worker/detail");
-	assert.equal(d0.defaultStandardSkills, true);
-	assert.equal(d0.standardSkills, undefined);
-
-	// Opt out worker only.
-	await post("/agents/worker/update", { standardSkills: false });
-	assert.deepEqual(await look("worker", "p"), []);
-	assert.deepEqual(await look("main", "p"), ["proj-skill", "shared-skill"]);
-	const d1 = await get("/agents/worker/detail");
-	assert.equal(d1.standardSkills, false);
-	const listed1 = allSkills(h.pine.cfg);
-	assert.deepEqual(listed1.find((s) => s.name === "shared-skill")?.agents, ["main"]);
-	assert.deepEqual(activeSkillsFor(listed1, "worker", "main").map((s) => s.name), []);
-	assert.deepEqual(activeSkillsFor(listed1, "main", "main").map((s) => s.name), ["shared-skill"]);
-
-	// Opt out globally.
-	await post("/settings", { key: "defaults.standardSkills", value: "false" });
+	// Default off: neither agent loads standard user or project skills.
 	assert.deepEqual(await look("main", "p"), []);
 	assert.deepEqual(await look("worker", "p"), []);
-	assert.equal((await get("/agents/main/detail")).defaultStandardSkills, false);
+	const d0 = await get("/agents/worker/detail");
+	assert.equal(d0.defaultStandardSkills, false);
+	assert.equal(d0.standardSkills, undefined);
 	assert.equal(allSkills(h.pine.cfg).some((s) => s.name === "shared-skill"), false);
 
 	// Opt in worker explicitly while global is off.
 	await post("/agents/worker/update", { standardSkills: true });
 	assert.deepEqual(await look("worker", "p"), ["proj-skill", "shared-skill"]);
 	assert.deepEqual(await look("main", "p"), []);
-	const listed2 = allSkills(h.pine.cfg);
-	const wSkill = listed2.find((s) => s.name === "shared-skill");
+	const listed1 = allSkills(h.pine.cfg);
+	const wSkill = listed1.find((s) => s.name === "shared-skill");
 	assert.equal(wSkill?.scope, "agent");
 	assert.equal(wSkill?.agent, "worker");
 
@@ -978,4 +961,28 @@ test("standard skills: global defaults.standardSkills and per-agent standardSkil
 	assert.deepEqual(await look("worker", "p"), []);
 	assert.equal((await get("/agents/worker/detail")).standardSkills, undefined);
 	assert.equal("standardSkills" in JSON.parse(fs.readFileSync(path.join(h.home, "agents", "worker", "agent.json"), "utf8")), false);
+
+	// Opt in globally: both agents load standard user and project skills.
+	await post("/settings", { key: "defaults.standardSkills", value: "true" });
+	assert.deepEqual(await look("main", "p"), ["proj-skill", "shared-skill"]);
+	assert.deepEqual(await look("worker", "p"), ["proj-skill", "shared-skill"]);
+	assert.equal((await get("/agents/main/detail")).defaultStandardSkills, true);
+
+	// Opt out worker only while global is on.
+	await post("/agents/worker/update", { standardSkills: false });
+	assert.deepEqual(await look("worker", "p"), []);
+	assert.deepEqual(await look("main", "p"), ["proj-skill", "shared-skill"]);
+	const d1 = await get("/agents/worker/detail");
+	assert.equal(d1.standardSkills, false);
+	const listed2 = allSkills(h.pine.cfg);
+	assert.deepEqual(listed2.find((s) => s.name === "shared-skill")?.agents, ["main"]);
+	assert.deepEqual(activeSkillsFor(listed2, "worker", "main").map((s) => s.name), []);
+	assert.deepEqual(activeSkillsFor(listed2, "main", "main").map((s) => s.name), ["shared-skill"]);
+
+	// Opt out globally again.
+	await post("/settings", { key: "defaults.standardSkills", value: "false" });
+	assert.deepEqual(await look("main", "p"), []);
+	assert.deepEqual(await look("worker", "p"), []);
+	assert.equal((await get("/agents/main/detail")).defaultStandardSkills, false);
+	assert.equal(allSkills(h.pine.cfg).some((s) => s.name === "shared-skill"), false);
 });

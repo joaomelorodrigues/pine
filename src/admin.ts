@@ -1310,7 +1310,7 @@ export const SETTINGS: Record<string, Setting> = {
 	},
 	"defaults.standardSkills": {
 		title: "Load standard skills",
-		about: "When on (the default), agents also load read-only skills from ~/.agents/skills (shared across coding tools) and from .agents/skills and .claude/skills inside an opened project folder. Each agent can override this.",
+		about: "When on, agents also load read-only skills from ~/.agents/skills (shared across coding tools) and from .agents/skills and .claude/skills inside an opened project folder. Off by default; each agent can override this.",
 		kind: "boolean",
 		now: (c) => String(c.defaults.standardSkills),
 		live: true,

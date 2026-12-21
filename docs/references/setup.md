@@ -93,7 +93,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `defaults.replySuggestions` | Boolean; show agent-suggested follow-up replies as Tab-acceptable ghost text in the composer (default `true`) |
 | `defaults.browser` | `pine` (isolated built-in) or `chrome` (owner's Chrome/Brave/Edge via extension) *(warns)* ([mcp.md](mcp.md)) |
 | `defaults.search` | Default web search: `brave`, `keenable`, `duckduckgo` (unset: keyed Brave -> keyed Keenable -> DuckDuckGo) ([mcp.md](mcp.md)) |
-| `defaults.standardSkills` | Boolean; load read-only skills from `~/.agents/skills` and opened-folder `.agents/skills` / `.claude/skills` (default `true`) |
+| `defaults.standardSkills` | Boolean; load read-only skills from `~/.agents/skills` and opened-folder `.agents/skills` / `.claude/skills` (default `false`) |
 | `defaults.subagentWait` | `agent`, `always`, or `never` (overridden by `subagents.wait`) |
 | `defaults.bashTimeoutSec` | Max shell command duration in seconds *(restart)* |
 | `defaults.taskTimeoutSec` | Max idle seconds with no task activity (`0` = off) *(restart)* |
