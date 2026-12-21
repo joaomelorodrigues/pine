@@ -4,13 +4,15 @@ import path from "node:path";
 import { Agent, type Dispatcher, getGlobalDispatcher, Pool, setGlobalDispatcher } from "undici";
 import { AgentManager, NO_MODEL } from "./agents.ts";
 import { Boards } from "./boards.ts";
-import { loadConfig, PINE_ROOT, type PineConfig, sharedFiles } from "./config.ts";
+import { loadConfig, PINE_ROOT, type PineConfig, purposeOf, sharedFiles } from "./config.ts";
 import { seedBundledMcp } from "./mcp-config.ts";
 import { modelOrigins } from "./models.ts";
 import { HttpServer } from "./http.ts";
+import { MediaThumbs } from "./media-thumbs.ts";
 import { settleModel } from "./owner.ts";
 import { PeerManager } from "./peers.ts";
 import { PushService } from "./push.ts";
+import { RemoteShareManager } from "./remote-shares.ts";
 import { ShareManager } from "./shares.ts";
 import type { CompleteOptions } from "./router.ts";
 import { Router } from "./router.ts";
@@ -38,6 +40,7 @@ export interface Pine {
 	peers: PeerManager;
 	push: PushService;
 	shares: ShareManager;
+	remoteShares: RemoteShareManager;
 	/** What pine has to tell or ask its owner at a start. */
 	notices: Notices;
 	http?: HttpServer;
@@ -217,6 +220,17 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		log: log.child("shares"),
 		provider: {
 			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
+			agentMeta: (agentId) => {
+				const a = cfg.agents[agentId];
+				if (!a) return undefined;
+				const desc = purposeOf(a) || a.description || undefined;
+				return {
+					id: a.id,
+					...(a.color ? { color: a.color } : {}),
+					...(a.initials ? { initials: a.initials } : {}),
+					...(desc ? { description: desc } : {}),
+				};
+			},
 			conversationInfo: (agentId, session) => {
 				if (!cfg.agents[agentId]) return undefined;
 				const conv = agents.conversations(agentId, { ephemeral: true }).find((c) => c.session === session);
@@ -231,16 +245,106 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 					branch: conv.worktree?.branch,
 				};
 			},
+			ensureConversation: (agentId, session) => agents.ensureConversation(agentId, session),
 			listTasks: (agentId, session, limit) => tasks.list({ agent: agentId, session, limit }),
 			transcript: (taskId) => agents.transcript(taskId),
 			liveEvents: (agentId, session) => agents.liveEvents(agentId, session),
 			taskImage: (taskId, idx) => agents.taskImage(taskId, idx),
 			toolImage: (id) => agents.toolImage(id),
+			workspaceMedia: (agentId, file, session) => agents.workspaceMediaForShare(agentId, file, session),
+			probeWorkspaceMedia: (agentId, file, session) => agents.probeWorkspaceMediaForShare(agentId, file, session),
+			resizeMedia: (() => {
+				const thumbs = new MediaThumbs(cfg.dataDir);
+				return (pic, width) => thumbs.variant(pic, width);
+			})(),
 			redact: (text) => redactor.text(text),
+			roomHostAgents: (agentId, session) => agents.roomHostAgents(agentId, session),
+			roomContext: (agentId, session) => agents.roomContextForGuest(agentId, session),
+			roomImageRefs: (agentId, session, o) => agents.recentRoomImageRefs(agentId, session, o),
+			postGuestMessage: (o) => agents.postGuestMessage(o),
+			resetRoomChain: (agentId, session) => agents.resetRoomChain(agentId, session),
+			onGuestRoomMessage: (o) =>
+				agents.fanOutAmbientRoomAgents(o.agent, o.session, o.text, {
+					speaker: o.guestName,
+					fromGuestGrantId: o.grantId,
+					onlyMentioned: o.onlyMentioned,
+					excludeKeys: o.excludeKeys,
+					allowOwnGrant: o.allowOwnGrant,
+					generation: o.generation,
+				}),
+			onRoomAgentReplied: (o) => agents.chainRoomAgentReply(o),
+			postRoomAgentTurn: (o) => agents.postRoomAgentTurn(o),
+			onGuestJoined: (grant) => {
+				if (grant.role === "chat" && grant.session) {
+					agents.recordJoinEvent({
+						agent: grant.agent,
+						session: grant.session,
+						participant: { kind: "guest", name: grant.device, grantId: grant.id },
+					});
+				}
+			},
+			onAgentJoined: ({ agent, session, grantId, guestName, remoteAgent }) => {
+				agents.recordJoinEvent({
+					agent,
+					session,
+					participant: {
+						kind: "remote-agent",
+						name: remoteAgent.id,
+						agentId: remoteAgent.id,
+						hostName: guestName,
+						grantId,
+						...(remoteAgent.color ? { color: remoteAgent.color } : {}),
+						...(remoteAgent.initials ? { initials: remoteAgent.initials } : {}),
+						sandboxed: true,
+					},
+				});
+			},
+			onGrantRevoked: (grantId) => void agents.cleanupGrantSessions(grantId),
+			askGuestAgent: (o) => agents.askGuestAgent(o),
 		},
 	});
 	startup.defer(() => shares.stop());
+	const remoteShares = new RemoteShareManager({
+		dataDir: cfg.dataDir,
+		identity: peers.identity,
+		bus,
+		log: log.child("remote-shares"),
+		provider: {
+			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
+			canSee: (agentId) => agents.agentCanSee(agentId),
+			agentMeta: (agentId) => {
+				const a = cfg.agents[agentId];
+				if (!a) return undefined;
+				return {
+					id: a.id,
+					...(a.color ? { color: a.color } : {}),
+					...(a.initials ? { initials: a.initials } : {}),
+					...(a.description ? { description: a.description } : {}),
+				};
+			},
+			redact: (text) => redactor.text(text),
+			readAgentMedia: (agentId, file, session) => agents.workspaceMediaForShare(agentId, file, session),
+			readToolImage: (id) => agents.toolImage(id),
+			askLocalAgentSandboxed: ({ agent, roomId, text, from, roomContext, roomInstruction, images, ambient, onSpoke, signal }) =>
+				agents.askGuestAgent({
+					agent,
+					grantId: roomId,
+					guestName: from,
+					text,
+					...(roomContext ? { roomContext } : {}),
+					...(roomInstruction ? { roomInstruction } : {}),
+					...(images?.length ? { images } : {}),
+					...(ambient ? { ambient } : {}),
+					...(onSpoke ? { onSpoke } : {}),
+					signal,
+				}),
+			runLocalAgentInRoom: (o) => agents.runLocalAgentInRoom(o),
+			onLeft: (shareId) => void agents.cleanupRemoteShareSessions(shareId),
+		},
+	});
+	startup.defer(() => remoteShares.stop());
 	agents.shares = shares;
+	agents.remoteShares = remoteShares;
 	peers.setShareManager(shares);
 	peers.setDelegateExecutor((call) => agents.runPeerDelegate(call));
 	let http: HttpServer | undefined;
@@ -303,7 +407,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	startup.defer(() => stopping.abort());
 
 	if (cfg.http && opts.http !== false) {
-		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, shares, log: log.child("http"), token, notices, tidy: runTidy });
+		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, shares, remoteShares, log: log.child("http"), token, notices, tidy: runTidy });
 		await http.start();
 		const loopbackHost = cfg.http.host === "0.0.0.0" || cfg.http.host === "::" ? "127.0.0.1" : cfg.http.host;
 		peers.setControlTarget({ base: `http://${loopbackHost}:${cfg.http.port}`, token, home: cfg.home, version: pineVersion() });
@@ -327,7 +431,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const running = startup.move();
 	let stopped: Promise<void> | undefined;
 	return {
-		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, shares, notices, http, token, warnings, complete,
+		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, shares, remoteShares, notices, http, token, warnings, complete,
 		stop: () => (stopped ??= running.disposeAsync()),
 	};
 }

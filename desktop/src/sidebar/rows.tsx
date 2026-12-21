@@ -1,5 +1,5 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
-import { EllipsisIcon, GitBranchIcon, Link2Icon, type LucideIcon, MessageSquareIcon, StarIcon, TimerIcon } from "lucide-react";
+import { EllipsisIcon, GitBranchIcon, Link2Icon, type LucideIcon, MessageSquareIcon, RadioIcon, StarIcon, TimerIcon } from "lucide-react";
 import { type ComponentProps, createContext, type CSSProperties, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
@@ -20,7 +20,7 @@ import { canShareText, shareConversation } from "../share.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
 import { type ActiveSubtask, type LoadedWorktree, store } from "../model.ts";
 import type { Standing } from "../standing.ts";
-import { childKind, ephemeralTooltip, macKeys, queuePlace, shortAgo, shortElapsed, until } from "../text.ts";
+import { childKind, ephemeralTooltip, macKeys, plural, queuePlace, shortAgo, shortElapsed, until } from "../text.ts";
 import { parseWorktreeAction, worktreeMenuEntries } from "../worktree-actions.ts";
 import { useTick } from "../use-load.ts";
 import { endDrag, startDrag } from "./drag.ts";
@@ -288,8 +288,6 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 	const branch = c.worktree?.branch ?? (c.folder ? store.folderGit(c.folder)?.branch : undefined);
 	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
 	const shareable = Boolean(agent && !isUntrustedSession(c.session));
-	const canLinkShare = Boolean(shareable && !isEphemeral(c));
-	const isShared = Boolean(agent && store.isShared(agent, c.session));
 	const activeChat = store.active?.kind === "chat" ? store.active : undefined;
 	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
 	const canShare = Boolean(agent && c.tasks && canShareText());
@@ -305,8 +303,7 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		...(dir ? [{ id: "copy-path", label: "Copy Path" }] : []),
 		...(shareable ? [{ id: "copy-reference", label: "Copy Reference" }] : []),
 		...(canRefHere ? [{ id: "reference-here", label: "Reference Here" }] : []),
-		...(canLinkShare && isShared ? [{ id: "manage-sharing", label: "Manage Sharing…" }, { id: "copy-share-link", label: "Copy New Share Link" }] : canLinkShare ? [{ id: "copy-share-link", label: "Copy Share Link" }] : []),
-		...(canShare ? [{ id: "share", label: "Share…" }] : []),
+		...(canShare ? [{ id: "share", label: "Share as Markdown…" }] : []),
 		...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
 		...(hasCopySection ? [{ id: "sep-manage", label: "", separator: true }] : []),
 		{ id: "rename", label: "Rename…" },
@@ -331,8 +328,6 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	if (picked === "copy-path" && dir) await s.copyText(dir, "Copied the path.");
 	if (picked === "copy-reference") await s.copyReference(agent, c.session);
 	if (picked === "reference-here") s.referenceHere([{ agent, session: c.session }]);
-	if (picked === "copy-share-link") await s.createAndCopyShareLink(agent, c.session);
-	if (picked === "manage-sharing") await s.openShareManager(agent, c.session);
 	if (picked === "share") await shareConversation(agent, c.session, false);
 	if (picked === "reveal" && dir) void bridge.reveal(dir);
 	if (picked?.startsWith("zone:")) await zonePicked([{ agent, session: c.session }], picked);
@@ -435,7 +430,9 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout }: { sub: Activ
 export function ConversationRow(props: ConversationRowProps) {
 	const layout = useSidebarLayout();
 	if (props.skeleton) return <SidebarMenuItem role="none" className={nest(props.depth ?? 0, layout, props.last ?? true)}><RowSkeleton width={(props.depth ?? 0) % 2 ? "60%" : "75%"} /></SidebarMenuItem>;
-	return <Row {...props} layout={layout} />;
+	const shareLive = store.sessionLiveCount(props.agent, props.c.session);
+	const shareActive = store.sessionHasShared(props.agent, props.c.session);
+	return <Row {...props} layout={layout} shareLive={shareLive} shareActive={shareActive} />;
 }
 
 /** Live elapsed timer for a running turn: shares one app-wide 1s interval only while active. */
@@ -483,7 +480,7 @@ function ConversationNameInput({ title, onDone }: { title: string; onDone: (to: 
 	);
 }
 
-const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, inPinned = false, layout }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean; layout: SidebarLayout }) {
+const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, inPinned = false, layout, shareLive = 0, shareActive = false }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean; layout: SidebarLayout; shareLive?: number; shareActive?: boolean }) {
 	const s = store;
 	const wide = useContext(WideSlot);
 	const canHover = useCanHover();
@@ -531,7 +528,6 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
 	const showGit = hasGitCounts(git);
-	const shareSummary = s.shareOf(agent, c.session);
 	const gitSummary = git ? gitTitle(git, "worktree") : "";
 	const pad = elapsed
 		? elapsed.length > 5
@@ -608,12 +604,38 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 					{showAgent ? <AgentAvatar agent={s.sidebarAgent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
 					<span className="@container/details flex min-w-0 flex-1 items-center gap-2">
 						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", mutedRow && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
-						{shareSummary ? (
-							<Link2Icon
-								data-slot="row-shared"
-								aria-label={shareSummary.onlineCount > 0 ? "Shared conversation (live viewer connected)" : "Shared conversation"}
-								className={cn("size-3! shrink-0", shareSummary.onlineCount > 0 ? "text-add" : iconTone)}
-							/>
+						{shareLive > 0 ? (
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<span
+											data-slot="row-shared"
+											data-live=""
+											aria-label={`Live shared conversation (${plural(shareLive, "participant")} online)`}
+											className="inline-flex shrink-0 items-center gap-1"
+										/>
+									}
+								>
+									<span className="size-1.5 rounded-full bg-add" aria-hidden="true" />
+									<RadioIcon className="size-3! shrink-0 text-add" aria-hidden="true" />
+								</TooltipTrigger>
+								<TooltipContent>{`Live · ${plural(shareLive, "participant")} connected`}</TooltipContent>
+							</HoverTooltip>
+						) : shareActive ? (
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<span
+											data-slot="row-shared"
+											aria-label="Shared conversation"
+											className="inline-flex shrink-0 items-center"
+										/>
+									}
+								>
+									<Link2Icon className={cn("size-3! shrink-0", iconTone)} aria-hidden="true" />
+								</TooltipTrigger>
+								<TooltipContent>Shared · no one online</TooltipContent>
+							</HoverTooltip>
 						) : null}
 						{ephemeral ? (
 							<HoverTooltip onOpenChange={(open) => open && s.loadEphemeralOrigin(agent, c.session)}>

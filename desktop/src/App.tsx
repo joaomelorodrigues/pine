@@ -1,9 +1,10 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, MouthIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
+import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, MouthIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { AvatarBadge } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Field, FieldGroup } from "@/components/ui/field";
@@ -24,6 +25,7 @@ import { InlineSoundBars } from "@/components/inline-meter";
 import { Conversation, ConversationSkeleton, ReadAloudInlineBars } from "./Conversation.tsx";
 import { readAloud, type ReadAloudSnapshot } from "./read-aloud.ts";
 import { GuestConversation } from "./GuestConversation.tsx";
+import { LiveShareTab } from "./LiveShareTab.tsx";
 import { Events } from "./Events.tsx";
 import { type Beside, PANE, paneOf, ROOM, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
 import * as dock from "./dock.ts";
@@ -828,13 +830,14 @@ function TabFace({ item }: { item: string }) {
 	const pane = paneOf(item);
 	if (!tab && !pane) return null;
 	const audio = tabAudioState(tab, speech);
+	const isLiveChat = Boolean(tab?.kind === "chat" && !tab.isDraft && s.sessionLiveCount(tab.agent, tab.session) > 0);
 	return (
 		<>
 			<span data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
-				{!tab ? (pane === "code" ? <CodeXmlIcon /> : <RadarIcon />) : s.waits(tab) ? <StatusMark standing="waits" data-waiting="" /> : audio === "speaking" ? <ReadAloudInlineBars loading={speech.speakingPhase === "loading"} stopOnHover={false} className="size-4 text-primary" /> : audio === "remote-speaking" ? <InlineSoundBars loading={Boolean(speech.remoteOwner?.loading)} className="size-4 text-primary" /> : s.isWorking(tab) ? <StatusMark standing="working" /> : tab.isQueued ? <StatusMark standing="queued" /> : tab.kind === "chat" && s.standing(tab.agent, [tab.session]) === "failed" ? <StatusMark standing="failed" /> : audio === "armed" ? <MouthIcon className="size-4 text-primary" /> : tab.unread ? <StatusMark standing="unread" /> : tab.kind === "events" ? <AudioLinesIcon /> : tab.kind === "settings" ? <SettingsIcon /> : tab.kind === "manual" ? <BookOpenIcon /> : tab.kind === "files" ? <FolderTreeIcon /> : tab.kind === "task" ? <ListIcon /> : <AgentAvatar agent={s.sidebarAgent(tab.agent) ?? { id: tab.agent }} size="sm" className="data-[size=sm]:size-5" />}
+				{!tab ? (pane === "code" ? <CodeXmlIcon /> : <RadarIcon />) : s.waits(tab) ? <StatusMark standing="waits" data-waiting="" /> : audio === "speaking" ? <ReadAloudInlineBars loading={speech.speakingPhase === "loading"} stopOnHover={false} className="size-4 text-primary" /> : audio === "remote-speaking" ? <InlineSoundBars loading={Boolean(speech.remoteOwner?.loading)} className="size-4 text-primary" /> : s.isWorking(tab) ? <StatusMark standing="working" /> : tab.isQueued ? <StatusMark standing="queued" /> : tab.kind === "chat" && s.standing(tab.agent, [tab.session]) === "failed" ? <StatusMark standing="failed" /> : audio === "armed" ? <MouthIcon className="size-4 text-primary" /> : tab.unread ? <StatusMark standing="unread" /> : tab.kind === "live-share" ? <RadioIcon className="size-3.5 text-info" /> : tab.kind === "events" ? <AudioLinesIcon /> : tab.kind === "settings" ? <SettingsIcon /> : tab.kind === "manual" ? <BookOpenIcon /> : tab.kind === "files" ? <FolderTreeIcon /> : tab.kind === "task" ? <ListIcon /> : <AgentAvatar agent={s.sidebarAgent(tab.agent) ?? { id: tab.agent }} size="sm" className="data-[size=sm]:size-5">{isLiveChat ? <AvatarBadge data-slot="tab-live" className="size-1.5! bg-add ring-background" /> : null}</AgentAvatar>}
 			</span>
 			<span data-slot="tab-name" className="flex-1 truncate">
-				{pane ? <PaneLabel which={pane} /> : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
+				{pane ? <PaneLabel which={pane} /> : tab!.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab!.liveShareId ?? tab!.session); return rs ? `${rs.hostName} · ${rs.title}` : tab!.agent; })() : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
 			</span>
 		</>
 	);
@@ -1256,6 +1259,10 @@ function tabLabel(item: string): string {
 	if (tab.kind === "files") return "Files";
 	if (tab.kind === "settings") return "Settings";
 	if (tab.kind === "task") return `${tab.agent} #${tab.task}`;
+	if (tab.kind === "live-share") {
+		const rs = s.remoteShareOf(tab.liveShareId ?? tab.session);
+		return rs ? `${rs.hostName} · ${rs.title}` : tab.agent;
+	}
 	if (tab.kind === "peer-chat") return `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}`;
 	return !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}`;
 }
@@ -1493,7 +1500,7 @@ function Body({ item }: { item: string }) {
 	if (!tab) return <NoTab />;
 	return (
 		<TabBoundary key={tab.id} what={tab.kind === "chat" ? `conversation` : tab.kind} close={() => s.closeTab(tab)}>
-			{tab.kind === "settings" ? <Settings /> : tab.kind === "manual" ? <Manual /> : tab.kind === "files" ? <HomeFiles /> : tab.kind === "events" ? <Events tab={tab} /> : <Conversation key={tab.id} tab={tab} />}
+			{tab.kind === "settings" ? <Settings /> : tab.kind === "manual" ? <Manual /> : tab.kind === "files" ? <HomeFiles /> : tab.kind === "events" ? <Events tab={tab} /> : tab.kind === "live-share" ? <LiveShareTab tab={tab} /> : <Conversation key={tab.id} tab={tab} />}
 		</TabBoundary>
 	);
 }
@@ -2196,7 +2203,7 @@ function OwnerApp() {
 	const ready = (s.service.status === "ready" || s.reconnectingInPlace) && s.agents.length > 0 && s.opened;
 	const showWorkspace = ready || s.connecting;
 	const tab = s.active;
-	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.kind === "peer-chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
+	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab.liveShareId ?? tab.session); return rs ? `${rs.hostName} · ${rs.title}` : tab.agent; })() : tab.kind === "peer-chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
 	const envLabel = s.remote ?? (isLocalHome(s.service.host) ? (s.service.status === "ready" ? s.service.label : s.nameOf(s.service.host!)) : undefined);
 	const windowTitle = [tabLabel, envLabel, "Pine"].filter(Boolean).join(" — ");
 	useEffect(() => {

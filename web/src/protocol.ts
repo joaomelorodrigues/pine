@@ -76,6 +76,51 @@ export const METHODS = {
 		}
 		return true;
 	},
+	/** Post a guest chat message (with optional uploaded `share:<file>` refs) to a `role === "chat"` shared conversation (`share.post`). */
+	guestSharePost: (args: unknown[]) => {
+		if (args.length < 1 || args.length > 3 || typeof args[0] !== "string" || args[0].length > 8192) return false;
+		if (args[1] !== undefined && (typeof args[1] !== "string" || args[1].length > 60)) return false;
+		const media = args[2];
+		if (media !== undefined) {
+			if (
+				!Array.isArray(media) ||
+				media.length > 4 ||
+				!media.every((m) => typeof m === "string" && /^share:[A-Za-z0-9_-]{8,64}\.[a-z0-9]{2,5}$/.test(m))
+			) {
+				return false;
+			}
+		}
+		return args[0].trim().length > 0 || (Array.isArray(media) && media.length > 0);
+	},
+	/** Upload a base64 media attachment (<= 10 MB raw) to a `role === "chat"` shared conversation (`share.upload_media`). */
+	guestShareUpload: (args: unknown[]) =>
+		args.length === 1 && typeof args[0] === "string" && args[0].length > 0 && args[0].length <= 14_000_000,
+	/** Ask a room agent in a `role === "chat"` shared conversation (`share.ask`, sandboxed on the agent's Pine). */
+	guestShareAsk: (args: unknown[]) =>
+		args.length >= 2 &&
+		args.length <= 4 &&
+		typeof args[0] === "string" &&
+		args[0].trim().length > 0 &&
+		args[0].length <= 64 &&
+		typeof args[1] === "string" &&
+		args[1].trim().length > 0 &&
+		args[1].length <= 8192 &&
+		(args[2] === undefined || (typeof args[2] === "string" && args[2].length <= 60)) &&
+		(args[3] === undefined || (typeof args[3] === "string" && args[3].length <= 64)),
+	/** Ephemeral typing indicator in a `role === "chat"` shared conversation. */
+	guestShareTyping: (args: unknown[]) =>
+		args.length >= 1 &&
+		args.length <= 2 &&
+		typeof args[0] === "boolean" &&
+		(args[1] === undefined || (typeof args[1] === "string" && args[1].length <= 60)),
+	/** Ephemeral read receipt (`taskId`) in a `role === "chat"` shared conversation. */
+	guestShareSeen: (args: unknown[]) =>
+		args.length >= 1 &&
+		args.length <= 2 &&
+		typeof args[0] === "number" &&
+		Number.isFinite(args[0]) &&
+		args[0] > 0 &&
+		(args[1] === undefined || (typeof args[1] === "string" && args[1].length <= 60)),
 } satisfies Record<string, (args: unknown[]) => boolean>;
 
 export type Method = keyof typeof METHODS;

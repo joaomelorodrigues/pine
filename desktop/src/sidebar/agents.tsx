@@ -2,6 +2,7 @@ import { Listbox } from "@ui-sdk/react/listbox";
 import { type ReactNode, useContext } from "react";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { cn } from "cn";
+import { AvatarBadge } from "@/components/ui/avatar";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -115,6 +116,9 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 	const open = searching || s.sectionOpen(key);
 	const standing = s.standing(a.id, sessions);
 	const mark = only ? standing : sectionStanding(standing, open);
+	const liveCount = s.agentLiveCount(a.id, sessions);
+	const liveTitle = liveCount > 0 ? `\nLive · ${plural(liveCount, "participant")} connected` : "";
+	const avatarBadge = liveCount > 0 ? <AvatarBadge data-slot="agent-live" aria-label={`Live (${plural(liveCount, "participant")} connected)`} className="bg-add ring-sidebar" /> : null;
 	const isPeer = s.isPeerTarget(a.id);
 	const editing = !isPeer && s.editingAgent?.id === a.id ? s.editingAgent.what : undefined;
 	const drop = useDrop(a.id);
@@ -164,7 +168,7 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 					<>
 						{searching && !only ? (
 							<div data-slot="agent-line" className={cn("flex h-8 items-center gap-2 pr-8 pl-2 text-sm", PAIR_ROOM)}>
-								<AgentAvatar agent={a} size="sm" />
+								<AgentAvatar agent={a} size="sm">{avatarBadge}</AgentAvatar>
 								{label}
 								{pill}
 								{mark ? <StatusMark standing={mark} /> : null}
@@ -189,10 +193,10 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 										data-agent={a.id}
 										data-session={only.session}
 										className="flex min-w-0 shrink items-center gap-2 outline-hidden after:absolute after:inset-0 after:content-['']"
-										title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}`}
+										title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}${liveTitle}`}
 										onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}
 									>
-										<AgentAvatar agent={a} size="sm" />
+										<AgentAvatar agent={a} size="sm">{avatarBadge}</AgentAvatar>
 										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{a.id}</span>
 									</button>
 								) : (
@@ -202,11 +206,11 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 												type="button"
 												data-slot="agent-line"
 												className="flex min-w-0 shrink items-center gap-1.5 outline-hidden after:absolute after:inset-0 after:content-[''] [&_svg]:size-4 [&_svg]:shrink-0"
-												title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}`}
+												title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`}
 											/>
 										}
 									>
-										<AgentAvatar agent={a} size="sm" className="mr-0.5" />
+										<AgentAvatar agent={a} size="sm" className="mr-0.5">{avatarBadge}</AgentAvatar>
 										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold text-sidebar-section group-hover/menu-button:text-sidebar-accent-foreground group-data-active/menu-button:text-sidebar-accent-foreground", a.subscriptionsPaused && "opacity-70")}>{a.id}</span>
 										{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
 									</CollapsibleTrigger>
@@ -216,14 +220,14 @@ export function AgentSection({ a, sessions, sectionKey, inZone = false, children
 								{mark ? <StatusMark standing={mark} className="pointer-events-none" /> : only && only.tasks ? <span data-slot="row-time" className="pointer-events-none flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
 							</div>
 						) : only ? (
-							<SidebarMenuButton data-slot="agent-line" data-preview-trigger="sidebar" data-agent={a.id} data-session={only.session} isActive={Boolean(front)} className={PAIR_ROOM} title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}`} onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}>
-								<AgentAvatar agent={a} size="sm" />
+							<SidebarMenuButton data-slot="agent-line" data-preview-trigger="sidebar" data-agent={a.id} data-session={only.session} isActive={Boolean(front)} className={PAIR_ROOM} title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}${liveTitle}`} onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}>
+								<AgentAvatar agent={a} size="sm">{avatarBadge}</AgentAvatar>
 								{label}
 								{mark ? <StatusMark standing={mark} /> : only.tasks ? <span data-slot="row-time" className="flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
 							</SidebarMenuButton>
 						) : (
-							<CollapsibleTrigger render={<SidebarMenuButton data-slot="agent-line" className={PAIR_ROOM} title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}`} />}>
-								<AgentAvatar agent={a} size="sm" />
+							<CollapsibleTrigger render={<SidebarMenuButton data-slot="agent-line" className={PAIR_ROOM} title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}${liveTitle}`} />}>
+								<AgentAvatar agent={a} size="sm">{avatarBadge}</AgentAvatar>
 								{label}
 								{mark ? <StatusMark standing={mark} /> : null}
 							</CollapsibleTrigger>

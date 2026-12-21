@@ -8,9 +8,19 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
-import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, orderShareAgents, type AppState, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { applyGuestShareEvent } from "./guest-share-state.ts";
+import {
+	parseLiveShareLink,
+	type ChatParticipantMeta,
+	type PromptTarget,
+	type ShareAgentWorkingState,
+	type SharePresenceEvent,
+	type ShareSeenState,
+	type ShareTypingState,
+} from "../../src/live-links.ts";
 import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, cleanFavorites, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
@@ -205,8 +215,10 @@ export interface OwnerImage {
 
 export type Item = Base &
 	(
-		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
-		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** Design artboards/zones/exports touched by this turn. */ designTouches?: DesignTouch[]; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
+		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer; /** Owner message sent only to guests in a shared room without waking the local agent. */ roomOnly?: boolean }
+		| { t: "guest"; task: number; text: string; name: string; grantId?: string; at?: number; images?: Array<{ name: string; url: string }> }
+		| { t: "join"; task: number; participant: ChatParticipantMeta; at?: number }
+		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** Participant metadata when an invited local or remote agent answered in this thread. */ responder?: ChatParticipantMeta; /** Tool-returned images forwarded from an invited local agent turn. */ images?: Array<{ name: string; url: string }>; /** Design artboards/zones/exports touched by this turn. */ designTouches?: DesignTouch[]; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
@@ -509,9 +521,13 @@ export interface ComputerUseState {
 export class Tab extends Model {
 	id = uid();
 	readonly createdAt = Date.now();
-	kind: "chat" | "peer-chat" | "task" | "events" | "settings" | "manual" | "files";
+	kind: "chat" | "peer-chat" | "live-share" | "task" | "events" | "settings" | "manual" | "files";
 	agent: string;
 	session: string;
+	/** Remote live share id when `kind === "live-share"`. */
+	liveShareId?: string;
+	/** Explicit reply target chosen via the composer pill or `@`-mention (`undefined` = this tab's own agent). */
+	replyTarget?: PromptTarget;
 	/** Direct peer chat fields when `kind === "peer-chat"`. */
 	peerName?: string;
 	peerAgent?: string;
@@ -538,6 +554,8 @@ export class Tab extends Model {
 
 	roots = new Set<number>();
 	running = new Set<number>();
+	/** Running ambient room turns whose Working indicator stays hidden until they actually stream text or call a tool. */
+	silentRunning = new Set<number>();
 	/** Present while this tab's active turn is operating or capturing an app on the owner's computer. */
 	computerUse?: ComputerUseState;
 	/** Tasks of this tab waiting in a daemon limiter queue for a free model slot, by task id. */
@@ -681,11 +699,12 @@ export class Tab extends Model {
 	}
 
 	get key(): string {
-		return this.kind === "chat" || this.kind === "peer-chat" ? `${this.agent}:${this.session}` : this.kind === "task" ? `task:${this.task}` : this.kind;
+		return this.kind === "chat" || this.kind === "peer-chat" ? `${this.agent}:${this.session}` : this.kind === "live-share" ? `live:${this.liveShareId ?? this.session}` : this.kind === "task" ? `task:${this.task}` : this.kind;
 	}
 
 	get busy(): boolean {
-		return this.running.size > 0;
+		for (const id of this.running) if (!this.silentRunning.has(id)) return true;
+		return false;
 	}
 
 	get isDraft(): boolean {
@@ -1024,12 +1043,32 @@ export class Store extends Model {
 	peerChats: DirectPeerChatSummary[] = [];
 	peerLanRequests: PeerLanRequest[] = [];
 	peerLanOutgoing: PeerLanOutgoing[] = [];
-	/** Active read-only P2P conversation shares keyed by `"agent:session"`. */
+	/** Active P2P live references keyed by `"agent:session"` (or `"agent:"` for agent-level shares). */
 	shares = new Map<string, ConversationShareSummary>();
+	/** Remote live references redeemed by this Pine (guest rooms and invited remote agents). */
+	remoteShares: RemoteShareSummary[] = [];
+	/** Local display name advertised to hosts when participating in a shared room or asking an invited remote agent. */
+	guestDisplayName = "";
+	/** Live snapshot per redeemed remote share id, updated from P2P stream events. */
+	liveShareSnapshots = new Map<string, GuestShareSnapshot>();
+	/** Remote share ids currently connecting over WebRTC. */
+	liveShareConnecting = new Set<string>();
+	/** Last connection error per remote share id. */
+	liveShareErrors = new Map<string, string>();
+	/** Ephemeral shared-room presence (`typing`, `seen`, `working` room agents) keyed by `"agent:session"` or `"live:<id>"`. */
+	roomPresence = new Map<
+		string,
+		{
+			typing: Map<string, ShareTypingState>;
+			seen: Map<string, ShareSeenState>;
+			working: Map<string, ShareAgentWorkingState>;
+		}
+	>();
+	private presenceCleanTimer?: number;
+	private typingSentAt = new Map<string, number>();
+	private seenSentMax = new Map<string, number>();
 	sharesEnabled = false;
 	sharesWebrtc = false;
-	/** Signal for `ConversationShareControl` to open its popover/sheet after "Manage Sharing…" in the sidebar. */
-	sharePopoverTarget?: { agent: string; session: string; nonce: number };
 	/** Session-only cache of freshly created invite links (for re-copying from the popover; daemon stores hashes only). */
 	lastCreatedInviteLinks = new Map<string, string>();
 	/** All skills known to the daemon, kept fresh for `/skill:` composer autocomplete. */
@@ -3543,11 +3582,11 @@ export class Store extends Model {
 				}
 			}
 		}
-		if (sharesRes) this.applyShares(sharesRes.enabled, sharesRes.webrtc, sharesRes.shares);
+		if (sharesRes) this.applyShares(sharesRes.enabled, sharesRes.webrtc, sharesRes.shares, sharesRes.remote, sharesRes.displayName);
 		if (status || chats || sharesRes) this.touch();
 	}
 
-	private applyShares(enabled: boolean, webrtc: boolean, list: ConversationShareSummary[]): void {
+	private applyShares(enabled: boolean, webrtc: boolean, list: ConversationShareSummary[], remote?: RemoteShareSummary[], displayName?: string): void {
 		this.sharesEnabled = enabled;
 		this.sharesWebrtc = webrtc;
 		const next = new Map<string, ConversationShareSummary>();
@@ -3562,13 +3601,26 @@ export class Store extends Model {
 			if (!activeInviteIds.has(id)) this.lastCreatedInviteLinks.delete(id);
 		}
 		this.shares = next;
+		if (remote) {
+			this.remoteShares = remote;
+			const liveIds = new Set(remote.map((r) => r.id));
+			for (const r of remote) {
+				if (r.snapshot && !this.liveShareSnapshots.has(r.id)) {
+					this.liveShareSnapshots.set(r.id, r.snapshot);
+				}
+			}
+			for (const id of [...this.liveShareSnapshots.keys()]) {
+				if (!liveIds.has(id)) this.liveShareSnapshots.delete(id);
+			}
+		}
+		if (typeof displayName === "string") this.guestDisplayName = displayName;
 	}
 
 	async refreshShares(): Promise<void> {
 		if (this.service.status !== "ready") return;
 		const res = await api.shares().catch(() => undefined);
 		if (!res) return;
-		this.applyShares(res.enabled, res.webrtc, res.shares);
+		this.applyShares(res.enabled, res.webrtc, res.shares, res.remote, res.displayName);
 		this.touch();
 	}
 
@@ -3581,9 +3633,200 @@ export class Store extends Model {
 		return Boolean(s && (s.grants.length > 0 || s.invites.length > 0));
 	}
 
-	async createAndCopyShareLink(agent: string, session: string): Promise<CreatedShareInvite | undefined> {
+	/** Live participants currently connected to `(agent, session)`. */
+	sessionLiveCount(agent: string, session: string): number {
+		return this.shares.get(`${agent}:${session}`)?.onlineCount ?? 0;
+	}
+
+	/** Whether `(agent, session)` has any active share or pending invite. */
+	sessionHasShared(agent: string, session: string): boolean {
+		return this.isShared(agent, session);
+	}
+
+	/** Live participants across an agent's sessions (optionally scoped to `sessions`). */
+	agentLiveCount(agent: string, sessions?: string[]): number {
+		const allowed = sessions ? new Set(sessions) : undefined;
+		let total = 0;
+		for (const share of this.shares.values()) {
+			if (share.agent !== agent || !share.session) continue;
+			if (allowed && !allowed.has(share.session)) continue;
+			total += share.onlineCount;
+		}
+		return total;
+	}
+
+	hasChatGuests(agent: string, session: string): boolean {
+		const s = this.shares.get(`${agent}:${session}`);
+		if (!s) return false;
+		return s.grants.some((g) => g.role === "chat");
+	}
+
+	/** Guest-brought remote agents participating in `(agent, session)` (symmetric room sharing). */
+	roomGuestAgents(agent: string, session: string): import("./api.ts").RoomAgentInfo[] {
+		const s = this.shares.get(`${agent}:${session}`);
+		return (s?.roomAgents ?? []).filter((a) => a.owner === "guest");
+	}
+
+	liveRooms(): RemoteShareSummary[] {
+		return this.remoteShares.filter((r) => r.role === "viewer" || r.role === "chat");
+	}
+
+	remoteShareOf(id: string): RemoteShareSummary | undefined {
+		return this.remoteShares.find((r) => r.id === id);
+	}
+
+	private ensureRoomPresence(key: string) {
+		let entry = this.roomPresence.get(key);
+		if (!entry) {
+			entry = { typing: new Map(), seen: new Map(), working: new Map() };
+			this.roomPresence.set(key, entry);
+		}
+		return entry;
+	}
+
+	private seedLiveSharePresence(id: string, snap: GuestShareSnapshot): void {
+		const entry = this.ensureRoomPresence(`live:${id}`);
+		for (const s of snap.seen ?? []) {
+			const k = s.grantId ?? "host";
+			const prev = entry.seen.get(k);
+			if (!prev || s.taskId > prev.taskId) entry.seen.set(k, s);
+		}
+		entry.working.clear();
+		for (const w of snap.workingAgents ?? []) {
+			if (w.active) entry.working.set(`${w.grantId ?? "host"}:${w.agent}`, w);
+		}
+	}
+
+	applyRoomPresence(key: string, ev: SharePresenceEvent): void {
+		const entry = this.ensureRoomPresence(key);
+		if (ev.kind === "typing") {
+			const k = ev.grantId ?? "host";
+			if (ev.active) {
+				entry.typing.set(k, ev);
+				this.schedulePresenceSweep();
+			} else {
+				entry.typing.delete(k);
+			}
+		} else if (ev.kind === "seen") {
+			const k = ev.grantId ?? "host";
+			const prev = entry.seen.get(k);
+			if (!prev || ev.taskId >= prev.taskId) entry.seen.set(k, ev);
+		} else if (ev.kind === "working") {
+			const k = `${ev.grantId ?? "host"}:${ev.agent}`;
+			if (ev.active) {
+				entry.working.set(k, ev);
+				this.schedulePresenceSweep();
+			} else {
+				entry.working.delete(k);
+			}
+		}
+		const tab = this.tabs.find((t) => t.key === key);
+		if (tab) this.dirty.add(tab);
+		this.dirty.add(this);
+	}
+
+	private schedulePresenceSweep(): void {
+		if (this.presenceCleanTimer !== undefined) return;
+		this.presenceCleanTimer = window.setTimeout(() => {
+			this.presenceCleanTimer = undefined;
+			const now = Date.now();
+			let hasActive = false;
+			let changed = false;
+			for (const [key, entry] of this.roomPresence) {
+				for (const [k, v] of entry.typing) {
+					if (now - v.ts > 6000) {
+						entry.typing.delete(k);
+						changed = true;
+						const tab = this.tabs.find((t) => t.key === key);
+						if (tab) tab.touch();
+					} else hasActive = true;
+				}
+				for (const [k, v] of entry.working) {
+					if (now - v.ts > 120_000) {
+						entry.working.delete(k);
+						changed = true;
+						const tab = this.tabs.find((t) => t.key === key);
+						if (tab) tab.touch();
+					} else hasActive = true;
+				}
+			}
+			if (changed) this.touch();
+			if (hasActive) this.schedulePresenceSweep();
+		}, 2000);
+	}
+
+	typingInRoom(key: string): ShareTypingState[] {
+		const entry = this.roomPresence.get(key);
+		if (!entry) return [];
+		const now = Date.now();
+		return [...entry.typing.values()].filter((v) => v.active && now - v.ts <= 6000);
+	}
+
+	seenInRoom(key: string): ShareSeenState[] {
+		const entry = this.roomPresence.get(key);
+		return entry ? [...entry.seen.values()] : [];
+	}
+
+	workingAgentsInRoom(key: string): ShareAgentWorkingState[] {
+		const entry = this.roomPresence.get(key);
+		if (!entry) return [];
+		const now = Date.now();
+		return [...entry.working.values()].filter((v) => v.active && now - v.ts <= 120_000);
+	}
+
+	sendHostTyping(agent: string, session: string, active: boolean): void {
+		if (!this.hasChatGuests(agent, session)) return;
+		const key = `host:${agent}:${session}`;
+		const now = Date.now();
+		if (active && now - (this.typingSentAt.get(key) ?? 0) < 2200) return;
+		this.typingSentAt.set(key, active ? now : 0);
+		void api.shareTyping(agent, session, active).catch(() => {});
+	}
+
+	sendHostSeen(agent: string, session: string, taskId: number): void {
+		if (!this.hasChatGuests(agent, session) || !Number.isFinite(taskId) || taskId <= 0) return;
+		const key = `host:${agent}:${session}`;
+		if ((this.seenSentMax.get(key) ?? 0) >= taskId) return;
+		this.seenSentMax.set(key, taskId);
+		void api.shareSeen(agent, session, taskId).catch(() => {});
+	}
+
+	sendLiveShareTyping(id: string, active: boolean): void {
+		const key = `live:${id}`;
+		const now = Date.now();
+		if (active && now - (this.typingSentAt.get(key) ?? 0) < 2200) return;
+		this.typingSentAt.set(key, active ? now : 0);
+		void api.remoteShareTyping(id, active).catch(() => {});
+	}
+
+	sendLiveShareSeen(id: string, taskId: number): void {
+		if (!Number.isFinite(taskId) || taskId <= 0) return;
+		const key = `live:${id}`;
+		if ((this.seenSentMax.get(key) ?? 0) >= taskId) return;
+		this.seenSentMax.set(key, taskId);
+		void api.remoteShareSeen(id, taskId).catch(() => {});
+	}
+
+	async removeRoomAgent(agent: string, session: string, targetAgent: string, grantId?: string): Promise<void> {
 		try {
-			const invite = await api.shareInvite(agent, session);
+			await api.shareRemoveAgent(agent, session, targetAgent, grantId);
+			void this.refreshShares();
+			this.flash(`Removed @${targetAgent} from this chat.`);
+		} catch (err) {
+			this.flash(errText(err), "warn");
+		}
+	}
+
+	async createAndCopyShareLink(agent: string, session: string, role: ShareRole = "viewer", tab?: Tab): Promise<CreatedShareInvite | undefined> {
+		try {
+			const invite = await api.shareInvite(agent, session, role);
+			if (tab?.isDraft) {
+				tab.draftSetup = undefined;
+				tab.draftProbe = undefined;
+				this.saveTabs();
+				tab.touch();
+				void this.refreshSidebar();
+			}
 			this.lastCreatedInviteLinks.set(invite.id, invite.link);
 			const copied = await navigator.clipboard.writeText(invite.link).then(
 				() => true,
@@ -3591,10 +3834,14 @@ export class Store extends Model {
 			);
 			void this.refreshShares();
 			const title = this.titleOf(agent, session);
+			const roleDesc =
+				role === "chat"
+					? "Single-use · chat & @ agents in this room · expires in 24 h"
+					: "Single-use · read-only · expires in 24 h";
 			const canShare = Boolean(this.shareSupport && typeof bridge.share === "function");
 			toast.add({
-				title: copied ? "Share link copied" : "Share link created",
-				description: "Single-use · read-only · expires in 24 h",
+				title: copied ? "Chat link copied" : "Chat link created",
+				description: roleDesc,
 				type: "success",
 				timeout: 6000,
 				...(canShare
@@ -3613,8 +3860,8 @@ export class Store extends Model {
 			const msg = errText(err);
 			const needsPeers = /enable peer|peers\.enabled/i.test(msg);
 			toast.add({
-				title: "Could not create share link",
-				description: needsPeers ? "Enable P2P peers in Settings > Pair to share conversations." : msg,
+				title: "Could not create chat link",
+				description: needsPeers ? "Enable P2P peers in Settings > Pair to share live chats." : msg,
 				type: "warning",
 				timeout: 6500,
 				...(needsPeers
@@ -3628,6 +3875,159 @@ export class Store extends Model {
 			});
 			return undefined;
 		}
+	}
+
+	async redeemLiveShare(link: string): Promise<RemoteShareSummary | undefined> {
+		try {
+			const redeemed = await api.remoteShareRedeem({
+				link,
+				...(this.guestDisplayName ? { displayName: this.guestDisplayName } : {}),
+			});
+			if (redeemed.snapshot) {
+				this.liveShareSnapshots.set(redeemed.id, redeemed.snapshot);
+				this.seedLiveSharePresence(redeemed.id, redeemed.snapshot);
+			}
+			await this.refreshShares();
+			await this.openLiveShareTab(redeemed.id);
+			toast.add({
+				title: `Joined ${redeemed.hostName}'s chat`,
+				description: redeemed.role === "chat" ? "Live P2P chat · type @ to ask or invite agents" : "Live P2P read-only view",
+				type: "success",
+				timeout: 4500,
+			});
+			return redeemed;
+		} catch (err) {
+			toast.add({
+				title: "Could not open chat link",
+				description: errText(err),
+				type: "warning",
+				timeout: 6000,
+			});
+			return undefined;
+		}
+	}
+
+	async openLiveShareTab(id: string): Promise<void> {
+		const existing = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+		if (existing) {
+			this.activate(existing);
+			const share = this.remoteShareOf(id);
+			if (share && !share.online && !share.revoked && !this.liveShareConnecting.has(id)) {
+				void this.connectLiveShare(id);
+			}
+			return;
+		}
+		const share = this.remoteShareOf(id);
+		const tab = new Tab("live-share", share?.hostName ?? "live", id);
+		tab.liveShareId = id;
+		tab.loaded = true;
+		this.tabs.push(tab);
+		this.activate(tab);
+		if (!this.liveShareSnapshots.has(id) || (share && !share.online && !share.revoked)) {
+			void this.connectLiveShare(id);
+		}
+	}
+
+	async connectLiveShare(id: string): Promise<void> {
+		if (this.liveShareConnecting.has(id)) return;
+		this.liveShareConnecting.add(id);
+		this.liveShareErrors.delete(id);
+		this.touch();
+		try {
+			const updated = await api.remoteShareConnect(id);
+			if (updated.snapshot) {
+				this.liveShareSnapshots.set(id, updated.snapshot);
+				this.seedLiveSharePresence(id, updated.snapshot);
+			}
+			await this.refreshShares();
+		} catch (err) {
+			this.liveShareErrors.set(id, errText(err));
+		} finally {
+			this.liveShareConnecting.delete(id);
+			const tab = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+			tab?.touch();
+			this.touch();
+		}
+	}
+
+	async uploadLiveShareMedia(id: string, dataBase64: string): Promise<{ file: string; ref: string; urlToken: string; mime: string } | undefined> {
+		if (!dataBase64) return undefined;
+		try {
+			return await api.remoteShareUpload(id, dataBase64);
+		} catch (err) {
+			this.flash(`Could not attach image: ${errText(err)}`, "warn", 4500);
+			return undefined;
+		}
+	}
+
+	async sendLiveShareMessage(id: string, text: string, mediaRefs?: string[]): Promise<boolean> {
+		const clean = text.trim();
+		const cleanMedia = mediaRefs?.filter((m) => m.startsWith("share:")).slice(0, 4);
+		if (!clean && !cleanMedia?.length) return false;
+		try {
+			await api.remoteShareSend(id, clean, cleanMedia);
+			return true;
+		} catch (err) {
+			this.flash(`Could not send: ${errText(err)}`, "warn", 4500);
+			return false;
+		}
+	}
+
+	async askLiveRoomAgent(id: string, agent: string, text: string, grantId?: string): Promise<boolean> {
+		const clean = text.trim();
+		if (!clean) return false;
+		try {
+			await api.remoteShareAsk(id, agent, clean, grantId);
+			return true;
+		} catch (err) {
+			this.flash(`Could not ask @${agent}: ${errText(err)}`, "warn", 5000);
+			return false;
+		}
+	}
+
+	async runLocalAgentInLiveShare(id: string, localAgent: string, text: string): Promise<boolean> {
+		const clean = text.trim();
+		if (!clean) return false;
+		try {
+			await api.remoteShareRunLocal(id, localAgent, clean);
+			await this.refreshShares();
+			return true;
+		} catch (err) {
+			this.flash(`Could not run @${localAgent}: ${errText(err)}`, "warn", 5000);
+			return false;
+		}
+	}
+
+	async leaveLiveShare(id: string): Promise<void> {
+		await this.attempt(async () => {
+			await api.remoteShareLeave(id);
+			const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+			if (open) this.closeTab(open);
+			this.liveShareSnapshots.delete(id);
+			this.liveShareErrors.delete(id);
+			await this.refreshShares();
+			this.flash("Left live share.");
+		});
+	}
+
+	async setGuestDisplayName(name: string): Promise<void> {
+		const clean = name.trim();
+		if (!clean) return;
+		await this.attempt(async () => {
+			const res = await api.remoteShareProfile(clean);
+			this.guestDisplayName = res.displayName;
+			this.touch();
+		});
+	}
+
+	askAgentAboutGuest(tab: Tab, _guestName: string, _text: string): void {
+		tab.replyTarget = undefined;
+		if (!tab.draft.trim()) {
+			tab.draft = `@${tab.agent} `;
+			tab.touchDraft();
+		}
+		tab.touch();
+		this.ask_("focus-input");
 	}
 
 	async revokeShareInvite(id: string): Promise<void> {
@@ -3651,12 +4051,6 @@ export class Store extends Model {
 			await this.refreshShares();
 			this.flash("Stopped sharing this conversation.");
 		});
-	}
-
-	async openShareManager(agent: string, session: string): Promise<void> {
-		await this.openTab(agent, session);
-		this.sharePopoverTarget = { agent, session, nonce: Date.now() };
-		this.touch();
 	}
 
 	/** Open an existing or fresh direct owner chat tab with a remote peer agent (`<agent>@<peer>`). */
@@ -7453,10 +7847,12 @@ export class Store extends Model {
 	private pastOutcome(tab: Tab, t: Task): void {
 		if (t.status === "done") {
 			tab.suggestedReply = typeof t.meta?.suggestedReply === "string" && t.meta.suggestedReply ? t.meta.suggestedReply : undefined;
-			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
-			if (silent(t.result)) return;
-			if (t.result) tab.lastAnswer = t.result;
-			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false, ...(t.meta?.designTouches?.length ? { designTouches: t.meta.designTouches } : {}), at: t.finished ?? t.created });
+			const toolImages = (t.meta?.toolImages ?? []).map((id, i) => ({ name: `generated image ${i + 1}`, url: media.tool(id, tab.peerName) }));
+			// NO_REPLY: the agent had nothing to say, which is shown as nothing (unless it produced tool images).
+			if (silent(t.result) && toolImages.length === 0) return;
+			if (t.result && !silent(t.result)) tab.lastAnswer = t.result;
+			const answerText = silent(t.result) ? "" : t.result || (toolImages.length ? "" : "(no answer)");
+			tab.add({ t: "answer", task: t.id, agent: t.meta?.responder?.name ?? t.agent, text: answerText, live: false, ...(t.meta?.responder ? { responder: t.meta.responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(t.meta?.designTouches?.length ? { designTouches: t.meta.designTouches } : {}), at: t.finished ?? t.created });
 		} else {
 			tab.suggestedReply = undefined;
 			if (t.status === "cancelled") tab.note("Stopped", "muted");
@@ -7498,6 +7894,29 @@ export class Store extends Model {
 			tab.add({ t: "answer", task: steeredInto, agent: t.agent, text: t.meta.before, live: false, at: t.meta.read });
 		}
 		const images = (t.meta?.images ?? []).map((img, i) => ({ name: imageName(img, `attached picture ${i + 1}`), url: media.task(t.id, i) }));
+		if (t.kind === "join" && t.meta?.joinEvent) {
+			tab.add({ t: "join", task: t.id, participant: t.meta.joinEvent, at: t.created });
+			return;
+		}
+		if (t.kind === "guest") {
+			const guestImages = (t.meta?.shareMedia ?? [])
+				.filter((ref): ref is string => typeof ref === "string" && ref.startsWith("share:"))
+				.map((ref, i) => ({ name: `attached image ${i + 1}`, url: media.share(ref.slice("share:".length)) }));
+			tab.add({
+				t: "guest",
+				task: t.id,
+				text: t.prompt,
+				name: t.meta?.participant?.name ?? "Guest",
+				grantId: t.meta?.participant?.grantId,
+				at: t.created,
+				...(guestImages.length ? { images: guestImages } : {}),
+			});
+			return;
+		}
+		if (t.kind === "room") {
+			tab.add({ t: "user", text: t.prompt, roomOnly: true, task: t.id, at: t.created });
+			return;
+		}
 		if (t.kind === "event") {
 			tab.add({ t: "event", label: eventLabel(t.meta?.label, t.prompt), body: eventBody(t.prompt), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
@@ -7507,7 +7926,7 @@ export class Store extends Model {
 		} else if (t.kind === "notify") {
 			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
-		} else {
+		} else if (t.prompt || t.meta?.body || images.length || t.meta?.quotes?.length || t.meta?.references?.length || t.meta?.designChips?.length) {
 			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, references: t.meta?.references, designChips: t.meta?.designChips, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && steeredInto === undefined ? t.id : undefined, at: t.created, steer: steeredInto === undefined ? undefined : { task: t.id, into: steeredInto, read: replayedRead ? undefined : t.meta?.read, at: t.created }, ...waits });
 		}
 		// It was read by work that was already running; the final outcome of that work lands below its last read steered message.
@@ -7748,6 +8167,11 @@ export class Store extends Model {
 	 * add valid references as chips and return `true` so default text paste is prevented.
 	 */
 	pasteReferences(tab: Tab, text: string): boolean {
+		const live = parseLiveShareLink(text);
+		if (live) {
+			void this.redeemLiveShare(text.trim());
+			return true;
+		}
 		const parsed = parseReferenceUrls(text);
 		if (!parsed) return false;
 		const added = this.addReferences(tab, parsed);
@@ -8807,8 +9231,9 @@ export class Store extends Model {
 		const epoch = this.loadEpoch;
 		const run = (async () => {
 			try {
-				const list = await api.sessions(id).catch(() => undefined);
+				const rawList = await api.sessions(id).catch(() => undefined);
 				if (epoch !== this.loadEpoch || !this.agent(id)) return;
+				const list = rawList?.filter((c) => !((c.session.startsWith("share-") && c.session.endsWith("~u")) || c.session.startsWith("room-live-")));
 				// Not read: the agent shows its main line rather than a skeleton forever, unless it was read before.
 				if (!this.conversations.has(id) || list) this.conversations.set(id, list ?? []);
 				if (list) {
@@ -9549,16 +9974,18 @@ export class Store extends Model {
 			tab.touchDraft();
 		}
 		tab.suggestedReply = undefined;
+		const target = tab.replyTarget;
+		const isRoomOnly = target?.kind === "room";
 		// Sent while work goes on or waits for a slot, it waits below that work until its own turn starts (queued) or the work reads it (steered).
-		const waits = tab.busy || tab.isQueued ? { waits: true as const } : {};
+		const waits = !isRoomOnly && (tab.busy || tab.isQueued) ? { waits: true as const } : {};
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
 		const images = files.filter((f): f is Attachment & { preview: string } => Boolean(f.preview)).map((f) => ({ name: f.name, url: f.preview }));
 		// Render the owner's message optimistically before any async draft materialization or prompt round-trip.
-		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, ...(sentRefs ? { references: sentRefs } : {}), ...(sentDesignChips ? { designChips: sentDesignChips } : {}), at: Date.now(), ...waits });
+		const mine = tab.add({ t: "user", text: typed, ...(isRoomOnly ? { roomOnly: true } : {}), ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, ...(sentRefs ? { references: sentRefs } : {}), ...(sentDesignChips ? { designChips: sentDesignChips } : {}), at: Date.now(), ...waits });
 		// Whatever response was already shown when the owner replied stays as a response and is never folded into tool calls.
 		if (tab.said) tab.said = undefined;
 		if (files.length) this.sentFiles.set(mine, files);
-		tab.awaiting.push(text);
+		if (!isRoomOnly) tab.awaiting.push(text);
 		if (typed) this.readAloudHooks?.onLocalSend(tab, typed);
 		const titleKey = `${tab.agent}:${tab.session}`;
 		const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
@@ -9607,31 +10034,37 @@ export class Store extends Model {
 				const busy = tab.busy;
 				const attached = new Set(files.map((f) => f.name));
 				const mentions = [...typed.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1]).filter((m) => !attached.has(m) && tab.files.has(m.split("#")[0]));
-				const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs, sentDesignChips);
-				tab.roots.add(task);
-				// A sign-in's choice the owner folded away is set aside by what they wrote: it is closed without an answer, so that
-				// the agent goes on and reads the message, which was given to its work first (a message after it would wait for the choice).
-				const aside = this.openChoice(tab) ? undefined : this.hiddenChoice(tab);
-				if (aside) void this.decide(aside.req.id, false, false, undefined, true);
-				if (steered === undefined) {
+				const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentRefs, sentDesignChips, target);
+				if (isRoomOnly) {
 					mine.task = task;
 					mine.v++;
-					// Queued: it goes on waiting, now as its task, until that starts.
-					this.waitAs(tab, mine, task);
+					tab.touch();
 				} else {
-					// When it came, until the daemon's event says it on its own clock.
-					mine.steer ??= { task, into: steered, at: Date.now() };
-					mine.v++;
-					tab.awaiting = tab.awaiting.filter((p) => p !== text);
-					// Steered: stays below the running work until read (or until that work ends without reading it).
-					if (!mine.steer.read && tab.running.has(steered)) this.waitAs(tab, mine, task);
-					else this.unwait(tab, mine);
+					tab.roots.add(task);
+					// A sign-in's choice the owner folded away is set aside by what they wrote: it is closed without an answer, so that
+					// the agent goes on and reads the message, which was given to its work first (a message after it would wait for the choice).
+					const aside = this.openChoice(tab) ? undefined : this.hiddenChoice(tab);
+					if (aside) void this.decide(aside.req.id, false, false, undefined, true);
+					if (steered === undefined) {
+						mine.task = task;
+						mine.v++;
+						// Queued: it goes on waiting, now as its task, until that starts.
+						this.waitAs(tab, mine, task);
+					} else {
+						// When it came, until the daemon's event says it on its own clock.
+						mine.steer ??= { task, into: steered, at: Date.now() };
+						mine.v++;
+						tab.awaiting = tab.awaiting.filter((p) => p !== text);
+						// Steered: stays below the running work until read (or until that work ends without reading it).
+						if (!mine.steer.read && tab.running.has(steered)) this.waitAs(tab, mine, task);
+						else this.unwait(tab, mine);
+					}
+					if (tab.running.has(task) || mine.steer?.read) this.sentFiles.delete(mine);
+					if (this.sentAs(tab, mine, task, steered) || tab.queued.has(task)) tab.touch();
+					if (steered !== undefined) {
+						this.flash(`Sent to the agent while it works. Use ${shortcut("⌥↩")} to queue a message until the agent is done instead.`, "muted", 3000);
+					} else if (busy) this.flash("Queued. The agent answers it after finishing the current work.", "muted", 3000);
 				}
-				if (tab.running.has(task) || mine.steer?.read) this.sentFiles.delete(mine);
-				if (this.sentAs(tab, mine, task, steered) || tab.queued.has(task)) tab.touch();
-				if (steered !== undefined) {
-					this.flash(`Sent to the agent while it works. Use ${shortcut("⌥↩")} to queue a message until the agent is done instead.`, "muted", 3000);
-				} else if (busy) this.flash("Queued. The agent answers it after finishing the current work.", "muted", 3000);
 			} catch (e) {
 				if (setTitle) this.titles.delete(titleKey);
 				tab.awaiting = tab.awaiting.filter((p) => p !== text);
@@ -12236,6 +12669,50 @@ export class Store extends Model {
 		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (e.topic === "pine/sidebar") return void this.refreshSidebar();
 		if (e.topic === "pine/shares") return void this.refreshShares();
+		if (e.topic === "pine/remote-shares") return void this.refreshShares();
+		if (e.topic === "pine/share-presence" && typeof p?.agent === "string" && typeof p?.session === "string" && p?.presence && typeof p.presence === "object") {
+			this.applyRoomPresence(`${p.agent}:${p.session}`, p.presence as SharePresenceEvent);
+			return;
+		}
+		if (e.topic === "pine/remote-share-event" && typeof p?.id === "string") {
+			const id = p.id as string;
+			const cur = this.liveShareSnapshots.get(id);
+			if (p.kind === "error" && typeof p.message === "string" && p.message) {
+				this.flash(p.message, "warn", 6000);
+				return;
+			}
+			if (p.kind === "presence" && p.presence && typeof p.presence === "object") {
+				this.applyRoomPresence(`live:${id}`, p.presence as SharePresenceEvent);
+				return;
+			}
+			if (p.kind === "meta" && cur) {
+				const next = {
+					...cur,
+					...(typeof p.title === "string" && p.title ? { title: p.title } : {}),
+					...(Array.isArray(p.agents) ? { agents: p.agents as import("./api.ts").RoomAgentInfo[] } : {}),
+				};
+				this.liveShareSnapshots.set(id, next);
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) this.dirty.add(open);
+				this.dirty.add(this);
+				return;
+			}
+			if (p.event && typeof p.event === "object") {
+				if (cur) {
+					const next = applyGuestShareEvent(cur, p.event as GuestShareStreamEvent);
+					this.liveShareSnapshots.set(id, next);
+				}
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) {
+					if (this.active !== open && (p.event.kind === "done" || p.event.kind === "guest_message" || p.event.kind === "room_message")) {
+						open.unread = true;
+					}
+					this.dirty.add(open);
+				}
+				this.dirty.add(this);
+				return;
+			}
+		}
 		if (ns === "peer") {
 			if (e.topic === "peer/nearby-request" && p?.id && p?.code) {
 				const req: PeerLanRequest = {
@@ -12372,7 +12849,11 @@ export class Store extends Model {
 		}
 
 		// Which conversations are at work or waiting for a model slot, also those no tab shows: the side bar says so beside each agent.
-		if (kind === "queued" && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number") {
+		// Internal live-room backing sessions (`share-<id>-<agent>~u` and `room-live-<id>`) stay hidden from the owner's sidebar and unread badges.
+		const isInternalShareSession =
+			typeof p.session === "string" &&
+			((p.session.startsWith("share-") && p.session.endsWith("~u")) || p.session.startsWith("room-live-"));
+		if (kind === "queued" && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number" && !isInternalShareSession) {
 			const q = queuedTask(p, e.ts);
 			if (isConversationTurn(p)) {
 				const key = `${p.agent}:${p.session}`;
@@ -12390,13 +12871,15 @@ export class Store extends Model {
 		if (kind === "started" || kind === "done" || kind === "failed" || kind === "withdrawn") {
 			if (typeof p.task === "number") this.clearQueued(p.task);
 		}
-		if (isConversationTurn(p) && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number") {
+		if (isConversationTurn(p) && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number" && !isInternalShareSession) {
 			const key = `${p.agent}:${p.session}`;
 			if (kind === "started") {
 				this.invalidatePreview(p.agent, p.session);
-				if (!this.busy.has(key)) this.busy.set(key, new Set());
-				this.busy.get(key)!.add(p.task);
-				if (!this.busySince.has(key)) this.busySince.set(key, typeof p.started === "number" ? p.started : e.ts || Date.now());
+				if (p.silentStart !== true) {
+					if (!this.busy.has(key)) this.busy.set(key, new Set());
+					this.busy.get(key)!.add(p.task);
+					if (!this.busySince.has(key)) this.busySince.set(key, typeof p.started === "number" ? p.started : e.ts || Date.now());
+				}
 				this.ended.delete(key);
 				if (p.kind === "prompt" && !p.compact && !this.titles.has(key)) {
 					const conv = this.convOf(p.agent, p.session);
@@ -12405,6 +12888,16 @@ export class Store extends Model {
 					if (clean && !conv?.topic) this.titles.set(key, short(clean, 48));
 				}
 				this.dirty.add(this);
+			} else if (kind === "delta" || kind === "tool") {
+				if (!this.busy.get(key)?.has(p.task)) {
+					const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+					if (tab?.silentRunning.has(p.task)) {
+						if (!this.busy.has(key)) this.busy.set(key, new Set());
+						this.busy.get(key)!.add(p.task);
+						if (!this.busySince.has(key)) this.busySince.set(key, Date.now());
+						this.dirty.add(this);
+					}
+				}
 			} else if (kind === "done" || kind === "failed") {
 				this.invalidatePreview(p.agent, p.session);
 				for (const [bKey, tasks] of this.busy) {
@@ -12459,6 +12952,110 @@ export class Store extends Model {
 
 	/** What happened in a turn of a conversation, for the tab(s) that show it. */
 	private turnEvent(kind: string, p: any, e: PineEvent, allow: (t: Tab) => boolean = () => true): void {
+		if (kind === "guest_message" && typeof p.agent === "string" && typeof p.session === "string") {
+			const at = Number(e.ts) || Date.now();
+			const key = `${p.agent}:${p.session}`;
+			const guestName = String(p.participant?.name ?? "Guest");
+			const text = String(p.prompt ?? "");
+			const guestImages = Array.isArray(p.images)
+				? p.images
+						.filter((ref: unknown): ref is string => typeof ref === "string" && ref.startsWith("share:"))
+						.map((ref: string, i: number) => ({ name: `attached image ${i + 1}`, url: media.share(ref.slice("share:".length)) }))
+				: [];
+			const isFront = this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session;
+			for (const tab of this.tabs) {
+				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session || !allow(tab)) continue;
+				if (tab.items.some((it) => it.t === "guest" && it.task === p.task)) continue;
+				tab.add({
+					t: "guest",
+					task: Number(p.task),
+					text,
+					name: guestName,
+					grantId: typeof p.participant?.grantId === "string" ? p.participant.grantId : undefined,
+					at,
+					...(guestImages.length ? { images: guestImages } : {}),
+				});
+				if (tab !== this.active) tab.unread = true;
+				this.dirty.add(tab).add(this);
+			}
+			const title = this.titleOf(p.agent, p.session);
+			const preview = short(oneLine(text || (guestImages.length ? "[Image]" : "")), 120);
+			if (!isFront) {
+				this.ended.set(key, "unread");
+				this.dirty.add(this);
+				this.badge();
+				if (this.focused) {
+					toast.add({
+						title: `${guestName} in ${title}`,
+						description: preview,
+						type: "info",
+						timeout: 6000,
+						actionProps: {
+							children: "Open",
+							onClick: () => void this.openTab(p.agent, p.session),
+						},
+					});
+				}
+			}
+			if (!this.focused && this.agent(p.agent)?.notify !== false) {
+				void bridge.notify(`${guestName} in ${title}`, preview, key, { groupId: key });
+			}
+			return;
+		}
+		if (kind === "room_message" && typeof p.agent === "string" && typeof p.session === "string") {
+			const at = Number(e.ts) || Date.now();
+			for (const tab of this.tabs) {
+				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session || !allow(tab)) continue;
+				if (tab.items.some((it) => it.t === "user" && it.task === p.task)) continue;
+				const pending = tab.items.findLast((it): it is Of<"user"> => it.t === "user" && Boolean(it.roomOnly) && it.task === undefined && it.text === String(p.prompt ?? ""));
+				if (pending) {
+					pending.task = Number(p.task);
+					pending.v++;
+				} else {
+					tab.add({ t: "user", task: Number(p.task), text: String(p.prompt ?? ""), roomOnly: true, at });
+				}
+				this.dirty.add(tab);
+			}
+			return;
+		}
+		if (kind === "join_event" && typeof p.agent === "string" && typeof p.session === "string" && p.joinEvent) {
+			const at = Number(e.ts) || Date.now();
+			const jp = p.joinEvent as ChatParticipantMeta;
+			const key = `${p.agent}:${p.session}`;
+			const isFront = this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session;
+			for (const tab of this.tabs) {
+				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session || !allow(tab)) continue;
+				if (tab.items.some((it) => it.t === "join" && it.task === p.task)) continue;
+				tab.add({ t: "join", task: Number(p.task), participant: jp, at });
+				if (jp.kind === "guest" && tab !== this.active) tab.unread = true;
+				this.dirty.add(tab);
+			}
+			if (jp.kind === "guest") {
+				const title = this.titleOf(p.agent, p.session);
+				if (!isFront) {
+					this.ended.set(key, "unread");
+					this.dirty.add(this);
+					this.badge();
+					if (this.focused) {
+						toast.add({
+							title: `${jp.name} joined`,
+							description: `${p.agent} · ${title}`,
+							type: "info",
+							timeout: 5500,
+							actionProps: {
+								children: "Open",
+								onClick: () => void this.openTab(p.agent, p.session),
+							},
+						});
+					}
+				}
+				if (!this.focused && this.agent(p.agent)?.notify !== false) {
+					void bridge.notify(`${jp.name} joined`, `${p.agent} · ${title}`, key, { groupId: key });
+				}
+			}
+			return;
+		}
+
 		if (kind === "queued" && isConversationTurn(p) && typeof p.task === "number") {
 			const q = queuedTask(p, e.ts);
 			for (const tab of this.tabs) {
@@ -12633,9 +13230,18 @@ export class Store extends Model {
 			return;
 		}
 		// A message sent to another conversation runs live in that conversation's own tab (depth 0) AND as a child in the caller tab (depth > 0).
-		const own = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session && t.roots.has(p.task));
-		if (own && allow(own)) this.live(own, kind, p, 0);
-		else if (!own && (kind === "done" || kind === "failed") && isConversationTurn(p)) void this.refreshConversations(p.agent);
+		// Completed shared-room replies (`postRoomAgentTurn`) publish `done` with `responder` without a prior `started` event, so attach them directly to the matching open tab.
+		const own = this.tabs.find(
+			(t) =>
+				t.kind === "chat" &&
+				t.agent === p.agent &&
+				t.session === p.session &&
+				(t.roots.has(p.task) || (kind === "done" && Boolean(p.responder))),
+		);
+		if (own && allow(own)) {
+			if (kind === "done" && p.responder) own.roots.add(p.task);
+			this.live(own, kind, p, 0);
+		} else if (!own && (kind === "done" || kind === "failed") && isConversationTurn(p)) void this.refreshConversations(p.agent);
 		const caller = this.tabFor(p);
 		if (caller && caller !== own && allow(caller)) this.live(caller, kind, p, p.depth ?? 0);
 	}
@@ -12974,6 +13580,7 @@ export class Store extends Model {
 			case "started": {
 				if (depth <= 0) {
 					tab.running.add(p.task);
+					if (p.silentStart === true) tab.silentRunning.add(p.task);
 					tab.startedAt = at;
 					if (tab.kind === "task") {
 						if (typeof p.model === "string") tab.model = p.model;
@@ -13044,6 +13651,7 @@ export class Store extends Model {
 				break;
 			}
 			case "delta": {
+				tab.silentRunning.delete(p.task);
 				tab.thinking = false;
 				this.endThought(tab, p.task, undefined, at);
 				let item = tab.answers.get(p.task);
@@ -13089,6 +13697,7 @@ export class Store extends Model {
 				break;
 			}
 			case "tool": {
+				tab.silentRunning.delete(p.task);
 				if (depth > 0) {
 					// A child's tool calls stay in its own task tab; here they only count on its row.
 					const child = tab.children.get(p.task);
@@ -13216,6 +13825,7 @@ export class Store extends Model {
 				this.endThought(tab, p.task, undefined, at);
 				// One that ended without starting (taken back, stopped while it waited) waits no more.
 				this.unwaitTask(tab, Number(p.task));
+				const wasSilentStart = tab.silentRunning.delete(p.task);
 				tab.running.delete(p.task);
 				if (!tab.busy && tab.computerUse) {
 					tab.computerUse = undefined;
@@ -13230,7 +13840,7 @@ export class Store extends Model {
 				tab.programsWatchUntil = Date.now() + 6000;
 				if (tab === this.active) void this.pollPrograms();
 				const rawAnswer = typeof p.text === "string" && p.text.trim() ? p.text : item?.text || (tab.said?.task === p.task ? tab.said?.item.text : "") || "";
-				const isSilent = p.status === "done" && silent(rawAnswer);
+				const isSilent = p.status === "done" && (silent(rawAnswer) || (wasSilentStart && !rawAnswer.trim()));
 				if (p.kind !== "thread" && p.status !== "cancelled" && !tab.busy && !isSilent) {
 					const n = formatDoneNotification(tab.agent, String(p.status ?? ""), rawAnswer, typeof p.error === "string" ? p.error : undefined, this.notificationContext(tab));
 					this.attention(n.title, n.body, tab, n.options, tab.agent);
@@ -13266,13 +13876,25 @@ export class Store extends Model {
 					tab.designTouchesByTask.delete(p.task);
 					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
 					const targetAnswer = item ?? (tab.said?.task === p.task ? tab.said?.item : undefined);
-					if (targetAnswer && touches?.length) {
-						targetAnswer.designTouches = touches;
-						targetAnswer.v++;
+					const responder = p.responder && typeof p.responder === "object" ? (p.responder as ChatParticipantMeta) : undefined;
+					const toolImages = Array.isArray(p.toolImages)
+						? (p.toolImages as unknown[])
+								.filter((id): id is string => typeof id === "string" && id.length > 0)
+								.map((id, i) => ({ name: `generated image ${i + 1}`, url: media.tool(id, tab.peerName) }))
+						: [];
+					if (targetAnswer) {
+						if (touches?.length) targetAnswer.designTouches = touches;
+						if (toolImages.length) targetAnswer.images = toolImages;
+						if (responder) {
+							targetAnswer.responder = responder;
+							targetAnswer.agent = responder.name;
+						}
+						if (touches?.length || responder || toolImages.length) targetAnswer.v++;
 					}
-					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) {
-						tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
-						if (!replay && depth === 0) this.readAloudHooks?.onDelta(tab, p.task, p.text);
+					const hasText = Boolean(p.text && !silent(p.text));
+					if (!item && !tab.streamed.has(p.task) && (hasText || toolImages.length > 0)) {
+						tab.add({ t: "answer", task: p.task, agent: responder?.name ?? p.agent ?? tab.agent, text: hasText ? p.text : "", live: false, ...(responder ? { responder } : {}), ...(toolImages.length ? { images: toolImages } : {}), ...(touches?.length ? { designTouches: touches } : {}), at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
+						if (!replay && depth === 0 && hasText) this.readAloudHooks?.onDelta(tab, p.task, p.text);
 					}
 					if (!tab.busy) tab.suggestedReply = typeof p.suggestedReply === "string" && p.suggestedReply ? p.suggestedReply : undefined;
 				} else if (p.status === "cancelled") {

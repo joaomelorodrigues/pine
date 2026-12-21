@@ -1,32 +1,191 @@
-// Read-only live conversation sharing over P2P WebRTC PeerChannels.
+// Live P2P conversation sharing over WebRTC PeerChannels (single-room model).
 //
 // Owns:
 // - Share store (<dataDir>/shares/shares.json, atomic write, mode 0600)
 // - Single-use 24 h invite links (only SHA-256 hash persisted; constant-time verification)
-// - Per-browser Ed25519 viewer grants (strictly scoped to one (agent, session))
-// - Isolated guest PeerChannel handler (only `ping`, `share.snapshot`, `share.media`)
-// - Transcript projector & per-conversation media allowlist
+// - Per-guest Ed25519 grants strictly scoped to one (agent, session) (`"viewer"` or `"chat"`)
+// - Isolated guest PeerChannel handler (`ping`, `share.info`, `share.snapshot`, `share.media`,
+//   plus `share.post`, `share.ask`, `share.agent_join`, `share.post_agent` for `"chat"` grants)
+// - Bidirectional reverse RPC (`guest.ask`) for symmetric guest-brought room agents
+// - Transcript projector, per-grant rate limiter, & per-conversation media allowlist
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
+import {
+	buildRoomAgents,
+	type ChatParticipantMeta,
+	formatHotRoomInstruction,
+	type GuestBroughtAgent,
+	isShareRole,
+	type RoomAgentInfo,
+	SHARE_MEDIA_PREFIX,
+	type ShareAgentWorkingState,
+	type SharePresenceEvent,
+	type ShareRole,
+	type ShareSeenState,
+	type ShareTypingState,
+} from "./live-links.ts";
 import { normalizeMeetService } from "./peer-pairing.ts";
-import { type FrameReader, PeerChannel, PeerError, peerIdFromPublicKey, type RemoteHello } from "./peer-protocol.ts";
+import { type FrameReader, PeerChannel, PeerError, peerIdFromPublicKey, RateLimiter, type RemoteHello } from "./peer-protocol.ts";
 import { isUntrustedSession } from "./references.ts";
+import { parseThumbWidth, type ThumbWidth } from "./media-thumbs.ts";
+import { silent } from "./silent.ts";
 import type { Bus } from "./store.ts";
 import type { PineEvent, Task, TranscriptEntry } from "./types.ts";
 import type { Logger } from "./util.ts";
 
-export type ShareRole = "viewer";
+export type { ShareRole };
 
 export const SHARE_INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_INVITES_PER_CONV = 10;
 export const MAX_GRANTS_PER_CONV = 25;
 export const MAX_GRANTS_GLOBAL = 200;
 export const MAX_SHARE_MEDIA_BYTES = 10 * 1024 * 1024;
+export const MAX_SHARE_MESSAGE_BYTES = 8 * 1024;
+export const MAX_SHARE_AGENT_REPLY_BYTES = 16 * 1024;
+export const DEFAULT_SHARE_MSG_RATE = 30;
+export const DEFAULT_SHARE_ASK_RATE = 30;
+export const DEFAULT_SHARE_AMBIENT_RATE = 60;
+export const DEFAULT_SHARE_UPLOAD_RATE = 40;
+export const MAX_GUEST_AGENTS_PER_GRANT = 4;
+export const MAX_HOT_ROOM_AGENTS = 4;
 const MAX_SNAPSHOT_TASKS = 80;
+const TYPING_TTL_MS = 6_000;
+const WORKING_TTL_MS = 120_000;
 const SHARE_SECRET_RE = /^[A-Za-z0-9_-]{22}$/;
+const GUEST_AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+export const SHARE_MEDIA_FILE_RE = /^[A-Za-z0-9_-]{8,64}\.[a-z0-9]{2,5}$/;
+const MARKDOWN_MEDIA_RE = /!\[([^\]\r\n]*)\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g;
+const ROOM_IMAGE_REF_RE = /^(?:share:[A-Za-z0-9_-]{8,64}\.(?:png|jpg|jpeg|webp|gif)|task:\d+:\d+|tool:[A-Za-z0-9_-]{1,120}|ws:[A-Za-z0-9_-]{8,32}\.(?:png|jpg|jpeg|webp|gif))$/;
+
+/** Extract safe raster image refs (`share:<file>` / `ws:<hash>.<ext>`) embedded as `![...](__pine_share__/...)` in markdown. */
+export function extractShareMediaRefsFromText(text: string): string[] {
+	if (!text || !text.includes(SHARE_MEDIA_PREFIX)) return [];
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const m of text.matchAll(MARKDOWN_MEDIA_RE)) {
+		const cleanTarget = m[2].replace(/^<|>$/g, "");
+		if (!cleanTarget.startsWith(SHARE_MEDIA_PREFIX)) continue;
+		const token = cleanTarget.slice(SHARE_MEDIA_PREFIX.length);
+		const ref = token.startsWith("ws-") ? `ws:${token.slice(3)}` : `share:${token}`;
+		if (!ROOM_IMAGE_REF_RE.test(ref) || seen.has(ref)) continue;
+		seen.add(ref);
+		out.push(ref);
+	}
+	return out;
+}
+
+function isSteerPlaceholder(text: string | undefined): boolean {
+	return Boolean(text && /^steered into task #\d+$/.test(text.trim()));
+}
+
+/**
+ * Magic-byte sniffer for safe P2P shared media (raster images, video, audio ONLY).
+ * Explicitly rejects SVG, HTML, XML, JS, and unknown binary payloads regardless of filename.
+ */
+export function sniffShareMedia(buf: Buffer): { mime: string; ext: string } | undefined {
+	if (!buf || buf.length < 4) return undefined;
+	const tag = (from: number, to: number) => (buf.length >= to ? buf.toString("latin1", from, to) : "");
+	if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+		return { mime: "image/png", ext: "png" };
+	}
+	if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+		return { mime: "image/jpeg", ext: "jpg" };
+	}
+	if (buf.length >= 6 && (tag(0, 6) === "GIF87a" || tag(0, 6) === "GIF89a")) {
+		return { mime: "image/gif", ext: "gif" };
+	}
+	if (buf.length >= 12 && tag(0, 4) === "RIFF" && tag(8, 12) === "WEBP") {
+		return { mime: "image/webp", ext: "webp" };
+	}
+	if (buf.length >= 12 && tag(0, 4) === "RIFF" && tag(8, 12) === "WAVE") {
+		return { mime: "audio/wav", ext: "wav" };
+	}
+	if (buf.length >= 12 && tag(0, 4) === "FORM" && (tag(8, 12) === "AIFF" || tag(8, 12) === "AIFC")) {
+		return { mime: "audio/aiff", ext: "aiff" };
+	}
+	if (buf.length >= 4 && tag(0, 4) === "OggS") {
+		return { mime: "audio/ogg", ext: "ogg" };
+	}
+	if (buf.length >= 4 && tag(0, 4) === "fLaC") {
+		return { mime: "audio/flac", ext: "flac" };
+	}
+	if (buf.length >= 3 && tag(0, 3) === "ID3") {
+		return { mime: "audio/mpeg", ext: "mp3" };
+	}
+	if (buf.length >= 12 && buf[0] === 0xff && (buf[1] & 0xe6) === 0xe2 && (buf[2] & 0xf0) !== 0xf0 && (buf[2] & 0x0c) !== 0x0c) {
+		return { mime: "audio/mpeg", ext: "mp3" };
+	}
+	if (buf.length >= 12 && tag(4, 8) === "ftyp") {
+		const brand = tag(8, 12);
+		if (/^M4[AB] $/.test(brand)) return { mime: "audio/mp4", ext: "m4a" };
+		if (brand === "qt  ") return { mime: "video/quicktime", ext: "mov" };
+		return { mime: "video/mp4", ext: "mp4" };
+	}
+	if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+		return { mime: "video/webm", ext: "webm" };
+	}
+	return undefined;
+}
+
+export interface WorkspaceMediaEntry {
+	agent: string;
+	session?: string;
+	file: string;
+}
+
+/**
+ * Scan markdown text for `![alt](...)` embeds:
+ * - Already-uploaded `share-media:<file>` refs are added to `allowedMedia` as `share:<file>`.
+ * - Relative local workspace media paths are rewritten to `share-media:ws:<hash>.<ext>` when
+ *   `resolveWorkspace` confirms a safe raster/video/audio file exists, adding `ws:<hash>.<ext>`
+ *   to `allowedMedia` and `wsMedia`.
+ */
+export function rewriteHostMarkdownMedia(
+	text: string,
+	opts: {
+		speakerAgent: string;
+		session?: string;
+		allowedMedia: Set<string>;
+		wsMedia?: Map<string, WorkspaceMediaEntry>;
+		resolveWorkspace?: (agent: string, file: string, session?: string) => { mime: string; ext: string } | undefined;
+	},
+): string {
+	if (!text.includes("![")) return text;
+	return text.replace(MARKDOWN_MEDIA_RE, (full, alt: string, rawTarget: string, titlePart: string) => {
+		const cleanTarget = rawTarget.replace(/^<|>$/g, "");
+		if (cleanTarget.startsWith(SHARE_MEDIA_PREFIX)) {
+			const token = cleanTarget.slice(SHARE_MEDIA_PREFIX.length);
+			if (SHARE_MEDIA_FILE_RE.test(token)) {
+				opts.allowedMedia.add(`share:${token}`);
+			}
+			return full;
+		}
+		if (/^[a-z][a-z0-9+.-]*:/i.test(cleanTarget) || cleanTarget.startsWith("/") || cleanTarget.startsWith("~")) {
+			return full;
+		}
+		if (!opts.resolveWorkspace) return full;
+		let rel = cleanTarget.split(/[?#]/)[0];
+		try {
+			rel = decodeURIComponent(rel);
+		} catch {}
+		if (!rel || rel.includes("\0")) return full;
+		const info = opts.resolveWorkspace(opts.speakerAgent, rel, opts.session);
+		if (!info) return full;
+		const hash = crypto
+			.createHash("sha256")
+			.update(`${opts.speakerAgent}\0${opts.session ?? ""}\0${rel}`)
+			.digest("base64url")
+			.slice(0, 16);
+		const ref = `ws:${hash}.${info.ext}`;
+		opts.allowedMedia.add(ref);
+		opts.wsMedia?.set(ref, { agent: opts.speakerAgent, session: opts.session, file: rel });
+		return `![${alt}](${SHARE_MEDIA_PREFIX}ws-${hash}.${info.ext}${titlePart || ""})`;
+	});
+}
 
 export interface ShareInviteRecord {
 	id: string;
@@ -50,6 +209,8 @@ export interface ShareGrantRecord {
 	device: string;
 	createdAt: number;
 	lastSeenAt: number;
+	/** Local agents this guest explicitly brought into this shared chat room. */
+	broughtAgents?: GuestBroughtAgent[];
 }
 
 export interface ShareStoreFile {
@@ -87,6 +248,7 @@ export interface ShareGrantSummary {
 	createdAt: number;
 	lastSeenAt: number;
 	online: boolean;
+	broughtAgents?: GuestBroughtAgent[];
 }
 
 export interface ConversationShareSummary {
@@ -95,6 +257,7 @@ export interface ConversationShareSummary {
 	invites: ShareInviteSummary[];
 	grants: ShareGrantSummary[];
 	onlineCount: number;
+	roomAgents?: RoomAgentInfo[];
 }
 
 export interface GuestEntry {
@@ -109,8 +272,16 @@ export interface GuestEntry {
 	images?: string[];
 }
 
+export interface ShareAgentMeta {
+	id: string;
+	color?: string;
+	initials?: string;
+	description?: string;
+}
+
 export interface GuestTurn {
 	taskId: number;
+	kind?: Task["kind"];
 	prompt: string;
 	at: number;
 	status: Task["status"];
@@ -118,13 +289,32 @@ export interface GuestTurn {
 	images: string[];
 	entries: GuestEntry[];
 	answer?: string;
+	/** Scoped tool-image refs ("tool:<id>") produced by an invited local agent for this turn. */
+	answerImages?: string[];
 	error?: string;
+	participant?: ChatParticipantMeta;
+	responder?: ChatParticipantMeta;
+	joinEvent?: ChatParticipantMeta;
+	/** True while an ambient room turn is silently deciding whether to speak (suppresses Working spinner). */
+	silentStart?: boolean;
 }
 
 export interface GuestStreamEvent {
 	seq?: number;
 	ts: number;
-	kind: "started" | "delta" | "thinking" | "tool" | "tool_done" | "message" | "done" | "failed" | "cancelled";
+	kind:
+		| "started"
+		| "delta"
+		| "thinking"
+		| "tool"
+		| "tool_done"
+		| "message"
+		| "done"
+		| "failed"
+		| "cancelled"
+		| "guest_message"
+		| "room_message"
+		| "join_event";
 	taskId: number;
 	prompt?: string;
 	text?: string;
@@ -135,14 +325,30 @@ export interface GuestStreamEvent {
 	ms?: number;
 	result?: string;
 	images?: string[];
+	answerImages?: string[];
 	error?: string;
+	participant?: ChatParticipantMeta;
+	responder?: ChatParticipantMeta;
+	joinEvent?: ChatParticipantMeta;
+	silentStart?: boolean;
+}
+
+export interface GuestShareInfo {
+	shareId: string;
+	role: ShareRole;
+	title: string;
+	hostName: string;
+	agent: ShareAgentMeta;
+	session: string;
+	agents?: RoomAgentInfo[];
 }
 
 export interface GuestSnapshot {
 	shareId: string;
+	role?: ShareRole;
 	title: string;
 	hostName: string;
-	agent: { id: string };
+	agent: ShareAgentMeta;
 	session: string;
 	model?: string;
 	folder?: string;
@@ -150,6 +356,9 @@ export interface GuestSnapshot {
 	running: boolean;
 	turns: GuestTurn[];
 	liveEvents: GuestStreamEvent[];
+	agents?: RoomAgentInfo[];
+	seen?: ShareSeenState[];
+	workingAgents?: ShareAgentWorkingState[];
 }
 
 export interface ShareConversationInfo {
@@ -164,14 +373,84 @@ export interface ShareConversationInfo {
 
 export interface ShareDataProvider {
 	hasAgent(agent: string): boolean;
+	agentMeta?(agent: string): ShareAgentMeta | undefined;
 	conversationInfo(agent: string, session: string): ShareConversationInfo | undefined;
+	/** Materialize a brand-new empty conversation record before creating its first share link. */
+	ensureConversation?(agent: string, session: string): void;
 	listTasks(agent: string, session: string, limit: number): Task[];
 	transcript(taskId: number): { task: Task; entries: TranscriptEntry[] } | undefined;
 	liveEvents(agent: string, session: string): { events: PineEvent[]; running: number[] };
 	taskImage(taskId: number, index: number): { mime: string; bytes: Buffer } | undefined;
 	toolImage(id: string): { mime: string; bytes: Buffer } | undefined;
+	/** Safely read a workspace/design/session media file strictly confined to `agent`'s own roots (no SVG/HTML, <= 10 MB). */
+	workspaceMedia?(agent: string, file: string, session?: string): { mime: string; ext: string; bytes: Buffer } | undefined;
+	/** Lightweight metadata probe for `workspaceMedia` (returns `{ mime, ext }` without buffering bytes on transcript projection). */
+	probeWorkspaceMedia?(agent: string, file: string, session?: string): { mime: string; ext: string } | undefined;
+	/** Optional host-side raster image resizer (`MediaThumbs.variant`) for fast preview transfers over WebRTC. */
+	resizeMedia?(pic: { mime: string; bytes: Buffer }, width: ThumbWidth): Promise<{ mime: string; bytes: Buffer }>;
 	redact?(text: string): string;
 	hostName?(): string;
+	/** Host local agent ids currently participating in `(agent, session)` (always starts with `agent`). */
+	roomHostAgents?(agent: string, session: string): string[];
+	/** Bounded, redacted excerpt of recent messages in `(agent, session)` passed as untrusted context to sandboxed room replies. */
+	roomContext?(agent: string, session: string): string;
+	/** Recent safe raster image refs (`task:<id>:<idx>`, `share:<file>`, `tool:<id>`) in `(agent, session)` for vision-capable room agents. */
+	roomImageRefs?(agent: string, session: string, opts?: { maxImages?: number }): string[];
+	/** Record a human guest message into a `"chat"` shared conversation. */
+	postGuestMessage?(opts: { agent: string; session: string; grantId: string; guestName: string; text: string; media?: string[] }): { taskId: number; ts: number };
+	/** Fan out an ambient plain human message to hot room agents (strict NO_REPLY default, loop-proof). */
+	onGuestRoomMessage?(opts: {
+		agent: string;
+		session: string;
+		grantId: string;
+		guestName: string;
+		text: string;
+		onlyMentioned?: boolean;
+		excludeKeys?: ReadonlySet<string>;
+		allowOwnGrant?: boolean;
+		generation?: number;
+	}): void;
+	/** Reset the bounded agent-to-agent mention hop counter when a new human message enters a room. */
+	resetRoomChain?(agent: string, session: string): number;
+	/** Trigger bounded agent-to-agent `@mention` hops when a room agent finishes a reply. */
+	onRoomAgentReplied?(opts: {
+		agent: string;
+		session: string;
+		text: string;
+		speakerKey: string;
+		speakerName: string;
+		sourceTrust: "owner" | "untrusted";
+		grantId?: string;
+		generation?: number;
+	}): Set<string>;
+	/** Record a completed room-agent reply (host sandboxed reply or guest-brought agent reply) into `(agent, session)`. */
+	postRoomAgentTurn?(opts: {
+		agent: string;
+		session: string;
+		answer: string;
+		responder: ChatParticipantMeta;
+		trust?: "owner" | "untrusted";
+		toolImages?: string[];
+	}): { taskId: number; ts: number };
+	/** Called once when a new `"chat"` guest grant is first minted so the host thread records a join marker. */
+	onGuestJoined?(grant: ShareGrantRecord): void;
+	/** Called once when a guest introduces one of their local agents into a `"chat"` room. */
+	onAgentJoined?(opts: { agent: string; session: string; grantId: string; guestName: string; remoteAgent: GuestBroughtAgent }): void;
+	/** Called when a guest share grant is revoked or stopped so internal `share-<grantId>-*~u` sessions can be cleaned up immediately. */
+	onGrantRevoked?(grantId: string): void;
+	/** Run an isolated sandboxed `~u` guest turn on a room's host agent (`share-<grantId>-<agent>~u`). */
+	askGuestAgent?(opts: {
+		agent: string;
+		grantId: string;
+		guestName: string;
+		text: string;
+		roomContext?: string;
+		roomInstruction?: string;
+		mediaRefs?: string[];
+		ambient?: boolean;
+		onSpoke?: () => void;
+		signal: AbortSignal;
+	}): Promise<{ answer: string; taskId: number; silent?: boolean }>;
 }
 
 const SAFE_LIVE_KINDS = new Set<GuestStreamEvent["kind"]>([
@@ -184,6 +463,9 @@ const SAFE_LIVE_KINDS = new Set<GuestStreamEvent["kind"]>([
 	"done",
 	"failed",
 	"cancelled",
+	"guest_message",
+	"room_message",
+	"join_event",
 ]);
 
 function atomicWrite(file: string, content: string, mode = 0o600): void {
@@ -223,13 +505,17 @@ export function shareIneligibilityReason(session: string, info?: ShareConversati
 	return undefined;
 }
 
-function stripPineNote(text: string): string {
-	return text.replace(/<pine-note>[\s\S]*?<\/pine-note>\s*/g, "").trim();
+function stripInternalPromptNotes(text: string): string {
+	return text
+		.replace(/<pine-note>[\s\S]*?<\/pine-note>\s*/g, "")
+		.replace(/\s*\[files attached by your owner, saved in your workspace:[^\]]*\]/g, "")
+		.replace(/\s*\[your owner points at [^\]]*\]/g, "")
+		.trim();
 }
 
 function sanitizeText(text: unknown, redact?: (s: string) => string): string | undefined {
 	if (typeof text !== "string") return undefined;
-	const cleaned = stripPineNote(text);
+	const cleaned = stripInternalPromptNotes(text);
 	return redact ? redact(cleaned) : cleaned;
 }
 
@@ -241,19 +527,25 @@ export function sanitizeGuestLiveEvent(
 	ev: PineEvent,
 	scope: { agent: string; session: string },
 	redact?: (s: string) => string,
+	mediaOpts?: {
+		resolveWorkspace?: (agent: string, file: string, session?: string) => { mime: string; ext: string } | undefined;
+		wsMedia?: Map<string, WorkspaceMediaEntry>;
+	},
 ): { event: GuestStreamEvent; mediaRefs: string[] } | undefined {
 	const parts = ev.topic.split("/");
 	if (parts.length !== 3 || parts[0] !== "agent" || parts[1] !== scope.agent) return undefined;
-	const kind = parts[2] as GuestStreamEvent["kind"];
+	let kind = parts[2] as GuestStreamEvent["kind"];
 	if (!SAFE_LIVE_KINDS.has(kind)) return undefined;
 	const p = ev.payload && typeof ev.payload === "object" ? (ev.payload as Record<string, unknown>) : undefined;
 	if (!p) return undefined;
+	// Daemon publishes tool completion on topic `agent/<id>/tool` with `phase: "end"` (not `tool_done`).
+	if (kind === "tool" && p.phase === "end") kind = "tool_done";
 	const session = typeof p.session === "string" ? p.session : undefined;
 	if (session !== scope.session) return undefined;
 	const taskId = typeof p.task === "number" ? p.task : typeof p.id === "number" ? p.id : undefined;
 	if (taskId === undefined || !Number.isFinite(taskId)) return undefined;
 
-	const mediaRefs: string[] = [];
+	const allowedSet = new Set<string>();
 	let images: string[] | undefined;
 	if (Array.isArray(p.images) && p.images.length) {
 		if (kind === "tool_done") {
@@ -261,30 +553,75 @@ export function sanitizeGuestLiveEvent(
 				.filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(id))
 				.map((id) => {
 					const ref = `tool:${id}`;
-					mediaRefs.push(ref);
+					allowedSet.add(ref);
 					return ref;
 				});
+		} else if (kind === "guest_message") {
+			images = p.images
+				.filter((ref): ref is string => typeof ref === "string" && ref.startsWith("share:") && SHARE_MEDIA_FILE_RE.test(ref.slice("share:".length)))
+				.slice(0, 4);
+			for (const ref of images) allowedSet.add(ref);
+		}
+	}
+	let answerImages: string[] | undefined;
+	if (kind === "done" && Array.isArray(p.toolImages) && p.toolImages.length) {
+		answerImages = p.toolImages
+			.filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(id))
+			.slice(0, 4)
+			.map((id) => {
+				const ref = `tool:${id}`;
+				allowedSet.add(ref);
+				return ref;
+			});
+	}
+
+	const responder = p.responder && typeof p.responder === "object" ? (p.responder as ChatParticipantMeta) : undefined;
+	const speakerAgent = responder?.kind === "local-agent" ? (responder.agentId ?? responder.name) : scope.agent;
+	const speakerSession = responder?.kind === "local-agent" ? undefined : scope.session;
+	const rawTextVal = typeof p.text === "string" ? p.text : typeof p.delta === "string" ? p.delta : undefined;
+	let safeText: string | undefined;
+	if (rawTextVal !== undefined) {
+		if ((kind === "done" || kind === "message") && silent(rawTextVal)) {
+			safeText = "";
+		} else {
+			const redacted = redact ? redact(rawTextVal) : rawTextVal;
+			safeText =
+				kind === "done" || kind === "message" || kind === "delta"
+					? rewriteHostMarkdownMedia(redacted, {
+							speakerAgent,
+							session: speakerSession,
+							allowedMedia: allowedSet,
+							wsMedia: mediaOpts?.wsMedia,
+							resolveWorkspace: mediaOpts?.resolveWorkspace,
+						})
+					: redacted;
 		}
 	}
 
+	const rawPrompt = typeof p.body === "string" && p.body.length > 0 ? p.body : typeof p.prompt === "string" ? p.prompt : undefined;
+	const rawToolResult = typeof p.result === "string" ? p.result : typeof p.preview === "string" ? p.preview : undefined;
 	const out: GuestStreamEvent = {
 		...(typeof ev.seq === "number" ? { seq: ev.seq } : {}),
 		ts: ev.ts,
 		kind,
 		taskId,
-		...(typeof p.prompt === "string" ? { prompt: sanitizeText(p.prompt, redact) } : {}),
-		...(typeof p.text === "string" ? { text: redact ? redact(p.text) : p.text } : {}),
-		...(typeof p.delta === "string" ? { text: redact ? redact(p.delta) : p.delta } : {}),
+		...(rawPrompt !== undefined ? { prompt: sanitizeText(rawPrompt, redact) } : {}),
+		...(safeText !== undefined ? { text: safeText } : {}),
 		...(typeof p.tool === "string" ? { tool: p.tool } : {}),
 		...(typeof p.subject === "string" ? { subject: redact ? redact(p.subject) : p.subject } : {}),
 		...(typeof p.call === "string" ? { call: p.call } : {}),
 		...(typeof p.ok === "boolean" ? { ok: p.ok } : {}),
 		...(typeof p.ms === "number" ? { ms: p.ms } : {}),
-		...(typeof p.result === "string" ? { result: redact ? redact(p.result) : p.result } : {}),
+		...(rawToolResult !== undefined ? { result: redact ? redact(rawToolResult) : rawToolResult } : {}),
 		...(images?.length ? { images } : {}),
+		...(answerImages?.length ? { answerImages } : {}),
 		...(typeof p.error === "string" ? { error: redact ? redact(p.error) : p.error } : {}),
+		...(p.participant && typeof p.participant === "object" ? { participant: p.participant as ChatParticipantMeta } : {}),
+		...(responder ? { responder } : {}),
+		...(p.joinEvent && typeof p.joinEvent === "object" ? { joinEvent: p.joinEvent as ChatParticipantMeta } : {}),
+		...(p.silentStart === true ? { silentStart: true } : {}),
 	};
-	return { event: out, mediaRefs };
+	return { event: out, mediaRefs: [...allowedSet] };
 }
 
 /**
@@ -294,13 +631,23 @@ export function sanitizeGuestLiveEvent(
  */
 export function projectGuestTranscript(opts: {
 	shareId: string;
+	role?: ShareRole;
 	agent: string;
 	session: string;
 	provider: ShareDataProvider;
-}): { snapshot: GuestSnapshot; allowedMedia: Set<string> } {
-	const { shareId, agent, session, provider } = opts;
+}): { snapshot: GuestSnapshot; allowedMedia: Set<string>; wsMedia: Map<string, WorkspaceMediaEntry> } {
+	const { shareId, role = "viewer", agent, session, provider } = opts;
 	const redact = provider.redact;
 	const allowedMedia = new Set<string>();
+	const wsMedia = new Map<string, WorkspaceMediaEntry>();
+	const resolveWorkspace = provider.probeWorkspaceMedia
+		? (a: string, f: string, s?: string) => provider.probeWorkspaceMedia!(a, f, s)
+		: provider.workspaceMedia
+			? (a: string, f: string, s?: string) => {
+					const pic = provider.workspaceMedia!(a, f, s);
+					return pic ? { mime: pic.mime, ext: pic.ext } : undefined;
+				}
+			: undefined;
 	const info = provider.conversationInfo(agent, session);
 	const rawTasks = provider
 		.listTasks(agent, session, MAX_SNAPSHOT_TASKS)
@@ -318,16 +665,36 @@ export function projectGuestTranscript(opts: {
 			taskImages.push(ref);
 			allowedMedia.add(ref);
 		}
+		if (Array.isArray(task.meta?.shareMedia)) {
+			for (const ref of task.meta.shareMedia) {
+				if (typeof ref === "string" && ref.startsWith("share:") && SHARE_MEDIA_FILE_RE.test(ref.slice("share:".length))) {
+					taskImages.push(ref);
+					allowedMedia.add(ref);
+				}
+			}
+		}
 
-		const t = provider.transcript(task.id);
+		const responder = task.meta?.responder;
+		const speakerAgent = responder?.kind === "local-agent" ? (responder.agentId ?? responder.name) : agent;
+		const speakerSession = responder?.kind === "local-agent" ? undefined : session;
+		const isSynthetic = task.kind === "guest" || task.kind === "room" || task.kind === "join";
+		const t = isSynthetic ? undefined : provider.transcript(task.id);
 		const entries: GuestEntry[] = [];
 		if (t && t.task.agent === agent && t.task.session === session) {
 			for (const entry of t.entries) {
 				if (entry.kind === "user") continue;
 				if (entry.kind === "thinking" && entry.text) {
 					entries.push({ kind: "thinking", text: redact ? redact(entry.text) : entry.text });
-				} else if (entry.kind === "text" && entry.text) {
-					entries.push({ kind: "text", text: redact ? redact(entry.text) : entry.text });
+				} else if (entry.kind === "text" && entry.text && !silent(entry.text)) {
+					const redacted = redact ? redact(entry.text) : entry.text;
+					const rewritten = rewriteHostMarkdownMedia(redacted, {
+						speakerAgent,
+						session: speakerSession,
+						allowedMedia,
+						wsMedia,
+						resolveWorkspace,
+					});
+					entries.push({ kind: "text", text: rewritten });
 				} else if (entry.kind === "tool" && entry.tool) {
 					const toolImgs: string[] = [];
 					for (const imgId of entry.images ?? []) {
@@ -350,25 +717,50 @@ export function projectGuestTranscript(opts: {
 			}
 		}
 
-		const answer = typeof task.result === "string" && task.result.length > 0 ? (redact ? redact(task.result) : task.result) : undefined;
+		const rawAnswer = typeof task.result === "string" && task.result.length > 0 && !silent(task.result) && !isSteerPlaceholder(task.result) ? (redact ? redact(task.result) : task.result) : undefined;
+		const answer = rawAnswer
+			? rewriteHostMarkdownMedia(rawAnswer, {
+					speakerAgent,
+					session: speakerSession,
+					allowedMedia,
+					wsMedia,
+					resolveWorkspace,
+				})
+			: undefined;
+		const answerImages: string[] = [];
+		if (Array.isArray(task.meta?.toolImages)) {
+			for (const imgId of task.meta.toolImages.slice(0, 4)) {
+				if (typeof imgId === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(imgId)) {
+					const ref = `tool:${imgId}`;
+					answerImages.push(ref);
+					allowedMedia.add(ref);
+				}
+			}
+		}
 		const error = typeof task.error === "string" && task.error.length > 0 ? (redact ? redact(task.error) : task.error) : undefined;
 
 		turns.push({
 			taskId: task.id,
+			...(task.kind !== "prompt" ? { kind: task.kind } : {}),
 			prompt,
 			at: task.created,
 			status: task.status,
 			images: taskImages,
 			entries,
 			...(answer ? { answer } : {}),
+			...(answerImages.length ? { answerImages } : {}),
 			...(error ? { error } : {}),
+			...(task.meta?.participant ? { participant: task.meta.participant } : {}),
+			...(responder ? { responder } : {}),
+			...(task.meta?.joinEvent ? { joinEvent: task.meta.joinEvent } : {}),
+			...(task.meta?.ambient && task.status === "running" && entries.length === 0 ? { silentStart: true } : {}),
 		});
 	}
 
 	const live = provider.liveEvents(agent, session);
 	const liveEvents: GuestStreamEvent[] = [];
 	for (const ev of live.events) {
-		const projected = sanitizeGuestLiveEvent(ev, { agent, session }, redact);
+		const projected = sanitizeGuestLiveEvent(ev, { agent, session }, redact, { resolveWorkspace, wsMedia });
 		if (!projected) continue;
 		liveEvents.push(projected.event);
 		for (const ref of projected.mediaRefs) allowedMedia.add(ref);
@@ -376,13 +768,15 @@ export function projectGuestTranscript(opts: {
 
 	const hostName = cleanDeviceName(provider.hostName?.() ?? os.hostname().replace(/\.local$/, ""));
 	const folderName = info?.folder ? path.basename(info.folder) : undefined;
+	const agentMeta = provider.agentMeta?.(agent) ?? { id: agent };
 
 	return {
 		snapshot: {
 			shareId,
+			role,
 			title: info?.name || session,
 			hostName,
-			agent: { id: agent },
+			agent: agentMeta,
 			session,
 			...(info?.model ? { model: info.model } : {}),
 			...(folderName ? { folder: folderName } : {}),
@@ -392,24 +786,184 @@ export function projectGuestTranscript(opts: {
 			liveEvents,
 		},
 		allowedMedia,
+		wsMedia,
 	};
 }
 
+/** Pure incremental reducer to keep a `GuestSnapshot` up to date as `share.event` notifications arrive. */
+export function applyGuestStreamEvent(snapshot: GuestSnapshot, ev: GuestStreamEvent): GuestSnapshot {
+	const turns = snapshot.turns.map((t) =>
+		t.taskId === ev.taskId
+			? {
+					...t,
+					entries: t.entries.map((e) => ({ ...e })),
+					images: [...t.images],
+					...(t.answerImages ? { answerImages: [...t.answerImages] } : {}),
+				}
+			: t,
+	);
+	let turn = turns.find((t) => t.taskId === ev.taskId);
+	let running = snapshot.running;
+
+	if (ev.kind === "guest_message" || ev.kind === "room_message" || ev.kind === "join_event") {
+		if (!turn) {
+			turns.push({
+				taskId: ev.taskId,
+				kind: ev.kind === "guest_message" ? "guest" : ev.kind === "room_message" ? "room" : "join",
+				prompt: ev.prompt ?? "",
+				at: ev.ts,
+				status: "done",
+				images: ev.images ? [...ev.images] : [],
+				entries: [],
+				...(ev.participant ? { participant: ev.participant } : {}),
+				...(ev.joinEvent ? { joinEvent: ev.joinEvent } : {}),
+			});
+		}
+		return { ...snapshot, running, turns };
+	}
+
+	if (ev.kind === "started") {
+		running = !ev.silentStart;
+		if (!turn) {
+			turn = {
+				taskId: ev.taskId,
+				prompt: ev.prompt ?? "",
+				at: ev.ts,
+				status: "running",
+				images: ev.images ? [...ev.images] : [],
+				entries: [],
+				...(ev.responder ? { responder: ev.responder } : {}),
+				...(ev.silentStart ? { silentStart: true } : {}),
+			};
+			turns.push(turn);
+		} else {
+			turn.status = "running";
+			if (ev.prompt !== undefined && !turn.prompt) turn.prompt = ev.prompt;
+			if (ev.images?.length) turn.images = [...ev.images];
+			if (ev.responder && !turn.responder) turn.responder = ev.responder;
+			if (ev.silentStart) turn.silentStart = true;
+		}
+		return { ...snapshot, running, turns };
+	}
+
+	if (!turn) {
+		turn = {
+			taskId: ev.taskId,
+			prompt: ev.prompt ?? "",
+			at: ev.ts,
+			status: "running",
+			images: ev.images ? [...ev.images] : [],
+			entries: [],
+			...(ev.responder ? { responder: ev.responder } : {}),
+		};
+		turns.push(turn);
+	}
+
+	switch (ev.kind) {
+		case "delta": {
+			turn.silentStart = undefined;
+			const text = ev.text ?? "";
+			const last = turn.entries[turn.entries.length - 1];
+			if (last && last.kind === "text") last.text = (last.text ?? "") + text;
+			else turn.entries.push({ kind: "text", text });
+			running = true;
+			break;
+		}
+		case "thinking": {
+			const text = ev.text ?? "";
+			const last = turn.entries[turn.entries.length - 1];
+			if (last && last.kind === "thinking") last.text = (last.text ?? "") + text;
+			else turn.entries.push({ kind: "thinking", text });
+			if (!turn.silentStart) running = true;
+			break;
+		}
+		case "tool": {
+			turn.silentStart = undefined;
+			turn.entries.push({ kind: "tool", tool: ev.tool ?? "", subject: ev.subject });
+			running = true;
+			break;
+		}
+		case "tool_done": {
+			let target: GuestEntry | undefined;
+			for (let i = turn.entries.length - 1; i >= 0; i--) {
+				const e = turn.entries[i];
+				if (e.kind === "tool" && e.ok === undefined && (!ev.tool || e.tool === ev.tool)) {
+					target = e;
+					break;
+				}
+			}
+			if (target) {
+				target.ok = ev.ok ?? true;
+				target.ms = ev.ms;
+				if (ev.result !== undefined) target.result = ev.result;
+				if (ev.images?.length) target.images = [...ev.images];
+			} else {
+				turn.entries.push({
+					kind: "tool",
+					tool: ev.tool ?? "",
+					subject: ev.subject,
+					ok: ev.ok ?? true,
+					ms: ev.ms,
+					result: ev.result,
+					images: ev.images ? [...ev.images] : undefined,
+				});
+			}
+			break;
+		}
+		case "message": {
+			if (ev.text) {
+				const last = turn.entries[turn.entries.length - 1];
+				if (last && last.kind === "text") last.text = ev.text;
+				else turn.entries.push({ kind: "text", text: ev.text });
+			}
+			break;
+		}
+		case "done": {
+			turn.silentStart = undefined;
+			turn.status = "done";
+			if (ev.text !== undefined) turn.answer = ev.text;
+			if (ev.answerImages?.length) turn.answerImages = [...ev.answerImages];
+			if (ev.responder && !turn.responder) turn.responder = ev.responder;
+			running = turns.some((t) => (t.status === "running" || t.status === "pending") && !t.silentStart);
+			break;
+		}
+		case "failed": {
+			turn.silentStart = undefined;
+			turn.status = "failed";
+			turn.error = ev.error ?? "Failed";
+			running = turns.some((t) => (t.status === "running" || t.status === "pending") && !t.silentStart);
+			break;
+		}
+		case "cancelled": {
+			turn.silentStart = undefined;
+			turn.status = "cancelled";
+			running = turns.some((t) => (t.status === "running" || t.status === "pending") && !t.silentStart);
+			break;
+		}
+	}
+
+	const boundedTurns = turns.length > MAX_SNAPSHOT_TASKS ? turns.slice(-MAX_SNAPSHOT_TASKS) : turns;
+	return { ...snapshot, running, turns: boundedTurns };
+}
+
 export type PendingGuestAuth =
-	| { kind: "invite"; inviteId: string; agent: string; session: string; publicKey: string; guestId: string; device: string }
+	| { kind: "invite"; inviteId: string; role: ShareRole; agent: string; session: string; publicKey: string; guestId: string; device: string }
 	| { kind: "grant"; grantId: string; publicKey: string; device?: string };
 
 interface ActiveGuestConnection {
 	grantId: string;
 	agent: string;
 	session: string;
+	role: ShareRole;
 	channel: PeerChannel;
 	allowedMedia: Set<string>;
+	wsMedia: Map<string, WorkspaceMediaEntry>;
 	unsubBus?: () => void;
 }
 
 export class ShareManager {
 	private dir: string;
+	private mediaDir: string;
 	private file: string;
 	private bus?: Bus;
 	private log?: Logger;
@@ -419,14 +973,22 @@ export class ShareManager {
 	private invites = new Map<string, ShareInviteRecord>();
 	private grants = new Map<string, ShareGrantRecord>();
 	private liveByGrant = new Map<string, Set<ActiveGuestConnection>>();
+	private removedHostAgents = new Map<string, Set<string>>();
+	private invitedHostAgents = new Map<string, Set<string>>();
+	private typingByRoom = new Map<string, Map<string, ShareTypingState>>();
+	private seenByRoom = new Map<string, Map<string, ShareSeenState>>();
+	private workingByRoom = new Map<string, Map<string, ShareAgentWorkingState>>();
+	private rateLimiter: RateLimiter;
 
 	constructor(opts: { dataDir: string; bus?: Bus; log?: Logger; now?: () => number; provider?: ShareDataProvider }) {
 		this.dir = path.join(opts.dataDir, "shares");
+		this.mediaDir = path.join(opts.dataDir, "media", "share");
 		this.file = path.join(this.dir, "shares.json");
 		this.bus = opts.bus;
 		this.log = opts.log;
 		this.now = opts.now ?? (() => Date.now());
 		this.provider = opts.provider;
+		this.rateLimiter = new RateLimiter(this.now);
 		this.load();
 	}
 
@@ -446,11 +1008,13 @@ export class ShareManager {
 					typeof inv.id === "string" &&
 					typeof inv.agent === "string" &&
 					typeof inv.session === "string" &&
+					inv.session.length > 0 &&
+					isShareRole(inv.role) &&
 					typeof inv.secretHash === "string" &&
 					typeof inv.expiresAt === "number" &&
 					inv.expiresAt > t
 				) {
-					this.invites.set(inv.id, { ...inv, role: "viewer" });
+					this.invites.set(inv.id, { ...inv, role: inv.role });
 				}
 			}
 			for (const g of parsed.grants ?? []) {
@@ -459,10 +1023,22 @@ export class ShareManager {
 					typeof g.id === "string" &&
 					typeof g.agent === "string" &&
 					typeof g.session === "string" &&
+					g.session.length > 0 &&
+					isShareRole(g.role) &&
 					typeof g.publicKey === "string" &&
 					typeof g.guestId === "string"
 				) {
-					this.grants.set(g.id, { ...g, role: "viewer", device: cleanDeviceName(g.device) });
+					const broughtAgents = Array.isArray(g.broughtAgents)
+						? g.broughtAgents
+								.filter((a): a is GuestBroughtAgent => Boolean(a && typeof a.id === "string" && GUEST_AGENT_ID_RE.test(a.id)))
+								.slice(0, MAX_GUEST_AGENTS_PER_GRANT)
+						: undefined;
+					this.grants.set(g.id, {
+						...g,
+						role: g.role,
+						device: cleanDeviceName(g.device),
+						...(broughtAgents?.length ? { broughtAgents } : {}),
+					});
 				}
 			}
 		} catch (err) {
@@ -503,6 +1079,386 @@ export class ShareManager {
 	isGrantOnline(grantId: string): boolean {
 		const set = this.liveByGrant.get(grantId);
 		return Boolean(set && set.size > 0);
+	}
+
+	private hostNameOf(): string {
+		return cleanDeviceName(this.provider?.hostName?.() ?? os.hostname().replace(/\.local$/, ""));
+	}
+
+	private roomKey(agent: string, session: string): string {
+		return `${agent}\0${session}`;
+	}
+
+	/** Whether `(agent, session)` has at least one active `"chat"` guest grant. */
+	hasChatGuests(agent: string, session: string): boolean {
+		for (const g of this.grants.values()) {
+			if (g.agent === agent && g.session === session && g.role === "chat") return true;
+		}
+		return false;
+	}
+
+	/** Distinct guest display names currently granted `"chat"` access to `(agent, session)`. */
+	guestNames(agent: string, session: string): string[] {
+		const out: string[] = [];
+		const seen = new Set<string>();
+		for (const g of this.grants.values()) {
+			if (g.agent === agent && g.session === session && g.role === "chat" && !seen.has(g.device)) {
+				seen.add(g.device);
+				out.push(g.device);
+			}
+		}
+		return out;
+	}
+
+	/** Check and consume a rate token for ambient hot-room fan-out (separate from explicit `share.ask`). */
+	consumeAmbientRate(agent: string, session: string): boolean {
+		return this.rateLimiter.consume(`ambient:${agent}:${session}`, DEFAULT_SHARE_AMBIENT_RATE).ok;
+	}
+
+	/** Admit (or re-admit) a local host agent into `(agent, session)` when the owner explicitly `@`-mentions it. */
+	allowHostAgentInRoom(agent: string, session: string, targetAgent: string): void {
+		if (!targetAgent || targetAgent === agent) return;
+		const rk = this.roomKey(agent, session);
+		let changed = false;
+		const removed = this.removedHostAgents.get(rk);
+		if (removed && removed.delete(targetAgent)) {
+			if (removed.size === 0) this.removedHostAgents.delete(rk);
+			changed = true;
+		}
+		let invited = this.invitedHostAgents.get(rk);
+		if (!invited) {
+			invited = new Set();
+			this.invitedHostAgents.set(rk, invited);
+		}
+		if (!invited.has(targetAgent)) {
+			invited.add(targetAgent);
+			changed = true;
+		}
+		if (changed) this.notifyAgentsChanged(agent, session);
+	}
+
+	/** Owner-only: remove an invited local host agent or guest-brought remote agent from this shared room. */
+	removeRoomAgent(agent: string, session: string, opts: { targetAgent: string; grantId?: string }): boolean {
+		const target = opts.targetAgent.trim();
+		if (!target) return false;
+		if (opts.grantId) {
+			const g = this.grants.get(opts.grantId);
+			if (!g || g.agent !== agent || g.session !== session || !g.broughtAgents?.length) return false;
+			const next = g.broughtAgents.filter((a) => a.id !== target);
+			if (next.length === g.broughtAgents.length) return false;
+			g.broughtAgents = next.length ? next : undefined;
+			this.save();
+			this.setRoomAgentWorking(agent, session, { agentId: target, ownerName: g.device, grantId: g.id, active: false });
+			this.notifyAgentsChanged(agent, session);
+			return true;
+		}
+		// Host local agent (cannot remove the session's owning primary agent)
+		if (target === agent) return false;
+		const rk = this.roomKey(agent, session);
+		const invited = this.invitedHostAgents.get(rk);
+		if (invited) {
+			invited.delete(target);
+			if (invited.size === 0) this.invitedHostAgents.delete(rk);
+		}
+		let set = this.removedHostAgents.get(rk);
+		if (!set) {
+			set = new Set();
+			this.removedHostAgents.set(rk, set);
+		}
+		set.add(target);
+		this.setRoomAgentWorking(agent, session, { agentId: target, ownerName: this.hostNameOf(), active: false });
+		this.notifyAgentsChanged(agent, session);
+		return true;
+	}
+
+	/** Save a magic-byte-verified media payload uploaded by a `"chat"` room guest under `<dataDir>/media/share/`. */
+	saveShareMedia(agent: string, session: string, bytes: Buffer): { file: string; ref: string; urlToken: string; mime: string } {
+		if (!bytes || bytes.length === 0) throw new PeerError("bad_request", "empty media payload");
+		if (bytes.length > MAX_SHARE_MEDIA_BYTES) {
+			throw new PeerError("bad_request", `media exceeds ${MAX_SHARE_MEDIA_BYTES} byte limit`);
+		}
+		const sniffed = sniffShareMedia(bytes);
+		if (!sniffed) {
+			throw new PeerError("bad_request", "unsupported or unsafe media type (images, video, and audio only)");
+		}
+		const file = `${crypto.randomBytes(12).toString("base64url")}.${sniffed.ext}`;
+		fs.mkdirSync(this.mediaDir, { recursive: true, mode: 0o700 });
+		fs.writeFileSync(path.join(this.mediaDir, file), bytes, { mode: 0o600 });
+		const ref = `share:${file}`;
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session) continue;
+			const set = this.liveByGrant.get(g.id);
+			if (!set) continue;
+			for (const conn of set) conn.allowedMedia.add(ref);
+		}
+		return { file, ref, urlToken: `${SHARE_MEDIA_PREFIX}${file}`, mime: sniffed.mime };
+	}
+
+	/** Read a previously saved share media file, re-verifying filename syntax and magic bytes. */
+	readShareMedia(file: string): { mime: string; bytes: Buffer } | undefined {
+		if (!SHARE_MEDIA_FILE_RE.test(file)) return undefined;
+		const full = path.join(this.mediaDir, file);
+		try {
+			const stat = fs.statSync(full);
+			if (!stat.isFile() || stat.size === 0 || stat.size > MAX_SHARE_MEDIA_BYTES) return undefined;
+			const bytes = fs.readFileSync(full);
+			const sniffed = sniffShareMedia(bytes);
+			if (!sniffed) return undefined;
+			return { mime: sniffed.mime, bytes };
+		} catch {
+			return undefined;
+		}
+	}
+
+	private broadcastPresence(agent: string, session: string, ev: SharePresenceEvent, excludeGrantId?: string): void {
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session) continue;
+			if (excludeGrantId && g.id === excludeGrantId) continue;
+			const set = this.liveByGrant.get(g.id);
+			if (!set) continue;
+			for (const conn of set) {
+				if (!conn.channel.isClosed) {
+					conn.channel.notify("share.presence", ev);
+				}
+			}
+		}
+		this.bus?.publish("pine/share-presence", { agent, session, presence: ev }, { source: "shares", persist: false });
+	}
+
+	/** Snapshot of active read receipts and working room agents for `(agent, session)`. */
+	roomPresence(agent: string, session: string): { seen: ShareSeenState[]; workingAgents: ShareAgentWorkingState[]; typing: ShareTypingState[] } {
+		const rk = this.roomKey(agent, session);
+		const now = this.now();
+		const typing: ShareTypingState[] = [];
+		const tMap = this.typingByRoom.get(rk);
+		if (tMap) {
+			for (const [k, v] of tMap) {
+				if (!v.active || now - v.ts > TYPING_TTL_MS) tMap.delete(k);
+				else typing.push(v);
+			}
+		}
+		const workingAgents: ShareAgentWorkingState[] = [];
+		const wMap = this.workingByRoom.get(rk);
+		if (wMap) {
+			for (const [k, v] of wMap) {
+				if (!v.active || now - v.ts > WORKING_TTL_MS) wMap.delete(k);
+				else workingAgents.push(v);
+			}
+		}
+		const seen = [...(this.seenByRoom.get(rk)?.values() ?? [])];
+		return { seen, workingAgents, typing };
+	}
+
+	/** Host owner typing status in `(agent, session)`. */
+	setHostTyping(agent: string, session: string, active: boolean): void {
+		const rk = this.roomKey(agent, session);
+		const ev: SharePresenceEvent = { kind: "typing", who: this.hostNameOf(), active, ts: this.now() };
+		let map = this.typingByRoom.get(rk);
+		if (!map) {
+			map = new Map();
+			this.typingByRoom.set(rk, map);
+		}
+		if (active) map.set("host", ev);
+		else map.delete("host");
+		this.broadcastPresence(agent, session, ev);
+	}
+
+	/** Host owner read receipt in `(agent, session)`. */
+	setHostSeen(agent: string, session: string, taskId: number): void {
+		if (!Number.isFinite(taskId) || taskId <= 0) return;
+		const rk = this.roomKey(agent, session);
+		let map = this.seenByRoom.get(rk);
+		if (!map) {
+			map = new Map();
+			this.seenByRoom.set(rk, map);
+		}
+		const prev = map.get("host");
+		if (prev && prev.taskId >= taskId) return;
+		const ev: SharePresenceEvent = { kind: "seen", who: this.hostNameOf(), taskId, ts: this.now() };
+		map.set("host", ev);
+		this.broadcastPresence(agent, session, ev);
+	}
+
+	/** Update and broadcast a room agent's live `working` status (`active: true` -> `false`). */
+	setRoomAgentWorking(
+		agent: string,
+		session: string,
+		opts: { agentId: string; ownerName?: string; grantId?: string; active: boolean },
+	): void {
+		const rk = this.roomKey(agent, session);
+		const key = `${opts.grantId ?? "host"}:${opts.agentId}`;
+		let map = this.workingByRoom.get(rk);
+		if (!map) {
+			map = new Map();
+			this.workingByRoom.set(rk, map);
+		}
+		const ev: SharePresenceEvent = {
+			kind: "working",
+			agent: opts.agentId,
+			...(opts.ownerName ? { ownerName: opts.ownerName } : {}),
+			...(opts.grantId ? { grantId: opts.grantId } : {}),
+			active: opts.active,
+			ts: this.now(),
+		};
+		if (opts.active) map.set(key, ev);
+		else map.delete(key);
+		this.broadcastPresence(agent, session, ev);
+	}
+
+	/** Full room agent roster for `(agent, session)`: host primary agent, any local agents host invoked here (not removed), and guest-brought agents. */
+	roomAgents(agent: string, session: string): RoomAgentInfo[] {
+		const hostName = this.hostNameOf();
+		const hostIdsRaw = this.provider?.roomHostAgents?.(agent, session) ?? [agent];
+		const rk = this.roomKey(agent, session);
+		const removed = this.removedHostAgents.get(rk);
+		const invited = this.invitedHostAgents.get(rk);
+		const seenHost = new Set<string>();
+		const entries: Array<{
+			id: string;
+			owner: "host" | "guest";
+			ownerName: string;
+			grantId?: string;
+			online: boolean;
+			color?: string;
+			initials?: string;
+			description?: string;
+		}> = [];
+		for (const id of [agent, ...hostIdsRaw, ...(invited ?? [])]) {
+			if (!id || seenHost.has(id)) continue;
+			if (id !== agent && removed?.has(id)) continue;
+			if (this.provider && !this.provider.hasAgent(id)) continue;
+			seenHost.add(id);
+			const meta = this.provider?.agentMeta?.(id);
+			entries.push({
+				id,
+				owner: "host",
+				ownerName: hostName,
+				online: true,
+				...(meta?.color ? { color: meta.color } : {}),
+				...(meta?.initials ? { initials: meta.initials } : {}),
+				...(meta?.description ? { description: meta.description } : {}),
+			});
+		}
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session || g.role !== "chat" || !g.broughtAgents?.length) continue;
+			const online = this.isGrantOnline(g.id);
+			for (const ba of g.broughtAgents) {
+				entries.push({
+					id: ba.id,
+					owner: "guest",
+					ownerName: g.device,
+					grantId: g.id,
+					online,
+					...(ba.color ? { color: ba.color } : {}),
+					...(ba.initials ? { initials: ba.initials } : {}),
+					...(ba.description ? { description: ba.description } : {}),
+				});
+			}
+		}
+		return buildRoomAgents(entries);
+	}
+
+	/** Guest-brought remote agents currently registered inside `(agent, session)`. */
+	roomGuestAgents(agent: string, session: string): RoomAgentInfo[] {
+		return this.roomAgents(agent, session).filter((a) => a.owner === "guest");
+	}
+
+	/** Notify all live guests in `(agent, session)` and the host UI that the room's agent roster changed. */
+	notifyAgentsChanged(agent: string, session: string): void {
+		const agents = this.roomAgents(agent, session);
+		for (const g of this.grants.values()) {
+			if (g.agent !== agent || g.session !== session) continue;
+			const set = this.liveByGrant.get(g.id);
+			if (!set) continue;
+			for (const conn of set) {
+				if (!conn.channel.isClosed) {
+					conn.channel.notify("share.meta", { agents });
+				}
+			}
+		}
+		this.emitChanged(agent, session);
+	}
+
+	/** Reverse RPC (`guest.ask`): ask a guest-brought agent over its owner's live PeerChannel (sandboxed on the guest's Pine). */
+	async askGuestBroughtAgent(opts: {
+		agent: string;
+		session: string;
+		grantId: string;
+		remoteAgent: string;
+		text: string;
+		from: string;
+		roomContext?: string;
+		roomInstruction?: string;
+		mediaRefs?: string[];
+		ambient?: boolean;
+		signal?: AbortSignal;
+	}): Promise<{ answer: string; silent?: boolean; agent: string; hostName: string; agentMeta?: ShareAgentMeta }> {
+		const grant = this.grants.get(opts.grantId);
+		if (!grant || grant.agent !== opts.agent || grant.session !== opts.session || grant.role !== "chat") {
+			throw new PeerError("forbidden", "guest agent is no longer in this shared chat");
+		}
+		const brought = grant.broughtAgents?.find((a) => a.id === opts.remoteAgent);
+		if (!brought) {
+			throw new PeerError("forbidden", `agent "${opts.remoteAgent}" has not joined this shared chat`);
+		}
+		const set = this.liveByGrant.get(grant.id);
+		const liveConn = set ? [...set].find((c) => !c.channel.isClosed) : undefined;
+		if (!liveConn) {
+			throw new PeerError("offline", `${opts.remoteAgent} (${grant.device}) is offline right now`);
+		}
+		const cleanMediaRefs: string[] = [];
+		for (const ref of opts.mediaRefs ?? []) {
+			if (cleanMediaRefs.length >= 3) break;
+			if (!ROOM_IMAGE_REF_RE.test(ref) || ref.startsWith("ws:")) continue;
+			if (cleanMediaRefs.includes(ref)) continue;
+			liveConn.allowedMedia.add(ref);
+			cleanMediaRefs.push(ref);
+		}
+		if (!opts.ambient) {
+			this.setRoomAgentWorking(opts.agent, opts.session, {
+				agentId: opts.remoteAgent,
+				ownerName: grant.device,
+				grantId: grant.id,
+				active: true,
+			});
+		}
+		try {
+			const res = await liveConn.channel.call<{ answer: string; silent?: boolean; agent?: string; agentMeta?: ShareAgentMeta }>(
+				"guest.ask",
+				{
+					agent: opts.remoteAgent,
+					text: opts.text,
+					from: opts.from,
+					...(opts.roomContext ? { context: opts.roomContext } : {}),
+					...(opts.roomInstruction ? { instruction: opts.roomInstruction } : {}),
+					...(cleanMediaRefs.length ? { mediaRefs: cleanMediaRefs } : {}),
+					...(opts.ambient ? { ambient: true } : {}),
+				},
+				opts.signal,
+			);
+			const isSilent = Boolean(res?.silent) || silent(res?.answer);
+			const rawAnswer = isSilent ? "" : typeof res?.answer === "string" ? res.answer : "(empty answer)";
+			const answer = rawAnswer && this.provider?.redact ? this.provider.redact(rawAnswer) : rawAnswer;
+			return {
+				answer,
+				...(isSilent ? { silent: true } : {}),
+				agent: opts.remoteAgent,
+				hostName: grant.device,
+				agentMeta: res?.agentMeta ?? {
+					id: brought.id,
+					...(brought.color ? { color: brought.color } : {}),
+					...(brought.initials ? { initials: brought.initials } : {}),
+					...(brought.description ? { description: brought.description } : {}),
+				},
+			};
+		} finally {
+			this.setRoomAgentWorking(opts.agent, opts.session, {
+				agentId: opts.remoteAgent,
+				ownerName: grant.device,
+				grantId: grant.id,
+				active: false,
+			});
+		}
 	}
 
 	/** List active shares grouped by `(agent, session)`. */
@@ -546,25 +1502,39 @@ export class ShareManager {
 				createdAt: g.createdAt,
 				lastSeenAt: g.lastSeenAt,
 				online,
+				...(g.broughtAgents?.length ? { broughtAgents: g.broughtAgents } : {}),
 			});
 		}
 		for (const c of byConv.values()) {
 			c.invites.sort((a, b) => b.createdAt - a.createdAt);
 			c.grants.sort((a, b) => (a.online === b.online ? b.lastSeenAt - a.lastSeenAt : a.online ? -1 : 1));
+			c.roomAgents = this.roomAgents(c.agent, c.session);
 		}
 		return [...byConv.values()];
 	}
 
-	/** Owner-only: create a single-use 24 h read-only share invite link. */
-	createInvite(agent: string, session: string, opts: { service: string; peerId: string }): CreatedShareInvite {
+	/** Owner-only: create a single-use 24 h live-reference share invite link (`viewer` or `chat`). */
+	createInvite(
+		agent: string,
+		session: string,
+		opts: { service: string; peerId: string; role?: ShareRole; create?: boolean },
+	): CreatedShareInvite {
 		if (!this.provider) throw new PeerError("internal", "share provider is not configured");
 		if (!this.provider.hasAgent(agent)) throw new PeerError("bad_request", `unknown agent "${agent}"`);
+		const role: ShareRole = opts.role && isShareRole(opts.role) ? opts.role : "viewer";
+
 		const info = this.provider.conversationInfo(agent, session);
 		const ineligible = shareIneligibilityReason(session, info);
 		if (ineligible) throw new PeerError("bad_request", ineligible);
 		if (!info) {
 			const tasks = this.provider.listTasks(agent, session, 1);
-			if (!tasks.length) throw new PeerError("bad_request", `conversation "${session}" does not exist`);
+			if (!tasks.length) {
+				if (opts.create && this.provider.ensureConversation) {
+					this.provider.ensureConversation(agent, session);
+				} else {
+					throw new PeerError("bad_request", `conversation "${session}" does not exist`);
+				}
+			}
 		}
 
 		this.pruneExpiredInvites();
@@ -581,7 +1551,7 @@ export class ShareManager {
 			id,
 			agent,
 			session,
-			role: "viewer",
+			role,
 			secretHash: hashShareSecret(secret),
 			createdAt,
 			expiresAt,
@@ -595,7 +1565,7 @@ export class ShareManager {
 			id,
 			agent,
 			session,
-			role: "viewer",
+			role,
 			link: `${service}/#share=${opts.peerId}.${secret}`,
 			createdAt,
 			expiresAt,
@@ -612,14 +1582,24 @@ export class ShareManager {
 		return true;
 	}
 
+	/** Whether an active share grant exists for `id`. */
+	hasGrant(id: string): boolean {
+		return this.grants.has(id);
+	}
+
 	/** Owner-only: revoke a paired guest browser immediately and drop any live channel. */
 	revokeGrant(id: string): boolean {
 		const g = this.grants.get(id);
 		if (!g) return false;
+		const hadAgents = Boolean(g.broughtAgents?.length);
 		this.grants.delete(id);
 		this.save();
 		this.closeGrantConnections(id);
-		this.emitChanged(g.agent, g.session);
+		try {
+			this.provider?.onGrantRevoked?.(id);
+		} catch {}
+		if (hadAgents) this.notifyAgentsChanged(g.agent, g.session);
+		else this.emitChanged(g.agent, g.session);
 		return true;
 	}
 
@@ -643,7 +1623,12 @@ export class ShareManager {
 		}
 		if (revokedInvites || revokedGrants) {
 			this.save();
-			for (const gid of grantIds) this.closeGrantConnections(gid);
+			for (const gid of grantIds) {
+				this.closeGrantConnections(gid);
+				try {
+					this.provider?.onGrantRevoked?.(gid);
+				} catch {}
+			}
 			this.emitChanged(agent, session);
 		}
 		return { revokedGrants, revokedInvites };
@@ -743,20 +1728,21 @@ export class ShareManager {
 		}
 	}
 
-	/** Periodic cleanup: drop expired invites and grants pointing to deleted conversations. */
+	/** Periodic cleanup: drop expired invites and grants pointing to deleted conversations/agents. */
 	prune(exists: (agent: string, session: string) => boolean): { expiredInvites: number; orphanGrants: number } {
 		const t = this.now();
 		let expiredInvites = 0;
 		let orphanGrants = 0;
+		const alive = (agent: string, session: string) => exists(agent, session);
 		for (const [id, inv] of [...this.invites]) {
-			if (inv.expiresAt <= t || !exists(inv.agent, inv.session)) {
+			if (inv.expiresAt <= t || !alive(inv.agent, inv.session)) {
 				this.invites.delete(id);
 				expiredInvites++;
 			}
 		}
 		const orphanGrantIds: string[] = [];
 		for (const [id, g] of [...this.grants]) {
-			if (!exists(g.agent, g.session)) {
+			if (!alive(g.agent, g.session)) {
 				this.grants.delete(id);
 				orphanGrantIds.push(id);
 				orphanGrants++;
@@ -811,6 +1797,7 @@ export class ShareManager {
 			return {
 				kind: "invite",
 				inviteId: matched.id,
+				role: matched.role,
 				agent: matched.agent,
 				session: matched.session,
 				publicKey: remote.publicKey,
@@ -863,7 +1850,7 @@ export class ShareManager {
 				id: crypto.randomBytes(12).toString("base64url"),
 				agent: inv.agent,
 				session: inv.session,
-				role: "viewer",
+				role: inv.role,
 				publicKey: pending.publicKey,
 				guestId: pending.guestId,
 				device: pending.device,
@@ -872,6 +1859,11 @@ export class ShareManager {
 			};
 			this.grants.set(grant.id, grant);
 			this.save();
+			if (grant.role === "chat") {
+				try {
+					this.provider?.onGuestJoined?.(grant);
+				} catch {}
+			}
 			this.emitChanged(grant.agent, grant.session);
 			return grant;
 		}
@@ -887,19 +1879,80 @@ export class ShareManager {
 	}
 
 	/**
-	 * Attach an isolated read-only guest `PeerChannel`.
-	 * Only `ping`, `share.snapshot`, and `share.media` are registered. Every other method returns `forbidden`.
+	 * Attach an isolated guest `PeerChannel` scoped strictly by `grant.role`:
+	 * - `"viewer"`: `ping`, `share.info`, `share.snapshot`, `share.media`
+	 * - `"chat"`: viewer methods + `share.post`, `share.ask` (room agents only, sandboxed),
+	 *   `share.agent_join`, `share.post_agent`, and reverse `guest.ask`
 	 */
 	attachGuestChannel(grant: ShareGrantRecord, stream: Duplex, reader: FrameReader): PeerChannel {
 		const conn: ActiveGuestConnection = {
 			grantId: grant.id,
 			agent: grant.agent,
 			session: grant.session,
+			role: grant.role,
 			channel: undefined as unknown as PeerChannel,
 			allowedMedia: new Set<string>(),
+			wsMedia: new Map<string, WorkspaceMediaEntry>(),
 		};
 
-		const channel = new PeerChannel(stream, reader, async (method, params) => {
+		const hostNameOf = () => this.hostNameOf();
+		const resolveWorkspace = () =>
+			this.provider?.probeWorkspaceMedia
+				? (a: string, f: string, s?: string) => this.provider!.probeWorkspaceMedia!(a, f, s)
+				: this.provider?.workspaceMedia
+					? (a: string, f: string, s?: string) => {
+							const pic = this.provider!.workspaceMedia!(a, f, s);
+							return pic ? { mime: pic.mime, ext: pic.ext } : undefined;
+						}
+					: undefined;
+
+		const handlePresence = (current: ShareGrantRecord, method: string, params: unknown) => {
+			if (current.role !== "chat") return;
+			const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+			const rk = this.roomKey(current.agent, current.session);
+			if (method === "share.typing") {
+				const active = Boolean(p.active);
+				const who = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				const ev: SharePresenceEvent = { kind: "typing", who, grantId: current.id, active, ts: this.now() };
+				let map = this.typingByRoom.get(rk);
+				if (!map) {
+					map = new Map();
+					this.typingByRoom.set(rk, map);
+				}
+				if (active) map.set(current.id, ev);
+				else map.delete(current.id);
+				this.broadcastPresence(current.agent, current.session, ev, current.id);
+				return;
+			}
+			if (method === "share.seen") {
+				const taskId = typeof p.taskId === "number" && Number.isFinite(p.taskId) ? Math.floor(p.taskId) : 0;
+				if (taskId <= 0) return;
+				const who = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				let map = this.seenByRoom.get(rk);
+				if (!map) {
+					map = new Map();
+					this.seenByRoom.set(rk, map);
+				}
+				const prev = map.get(current.id);
+				if (prev && prev.taskId >= taskId) return;
+				const ev: SharePresenceEvent = { kind: "seen", who, grantId: current.id, taskId, ts: this.now() };
+				map.set(current.id, ev);
+				this.broadcastPresence(current.agent, current.session, ev);
+				return;
+			}
+			if (method === "share.agent_working") {
+				const agentId = typeof p.agent === "string" ? p.agent.trim() : "";
+				if (!agentId || !current.broughtAgents?.some((a) => a.id === agentId)) return;
+				this.setRoomAgentWorking(current.agent, current.session, {
+					agentId,
+					ownerName: current.device,
+					grantId: current.id,
+					active: Boolean(p.active),
+				});
+			}
+		};
+
+		const channel = new PeerChannel(stream, reader, async (method, params, signal) => {
 			// Always check live grant table so revocation applies immediately even mid-session.
 			const current = this.grants.get(grant.id);
 			if (!current) {
@@ -908,17 +1961,38 @@ export class ShareManager {
 				throw new PeerError("forbidden", "share_revoked");
 			}
 			if (method === "ping") {
-				return { ok: true, shareId: current.id, ts: this.now() };
+				return { ok: true, shareId: current.id, role: current.role, agent: current.agent, session: current.session, ts: this.now() };
+			}
+			if (method === "share.info") {
+				if (!this.provider) throw new PeerError("internal", "share provider is not configured");
+				const agentMeta = this.provider.agentMeta?.(current.agent) ?? { id: current.agent };
+				const info = this.provider.conversationInfo(current.agent, current.session);
+				const out: GuestShareInfo = {
+					shareId: current.id,
+					role: current.role,
+					title: info?.name || current.session,
+					hostName: hostNameOf(),
+					agent: agentMeta,
+					session: current.session,
+					agents: this.roomAgents(current.agent, current.session),
+				};
+				return out;
 			}
 			if (method === "share.snapshot") {
 				if (!this.provider) throw new PeerError("internal", "share provider is not configured");
-				const { snapshot, allowedMedia } = projectGuestTranscript({
+				const { snapshot, allowedMedia, wsMedia } = projectGuestTranscript({
 					shareId: current.id,
+					role: current.role,
 					agent: current.agent,
 					session: current.session,
 					provider: this.provider,
 				});
+				snapshot.agents = this.roomAgents(current.agent, current.session);
+				const pres = this.roomPresence(current.agent, current.session);
+				if (pres.seen.length) snapshot.seen = pres.seen;
+				if (pres.workingAgents.length) snapshot.workingAgents = pres.workingAgents;
 				conn.allowedMedia = allowedMedia;
+				conn.wsMedia = wsMedia;
 				return snapshot;
 			}
 			if (method === "share.media") {
@@ -928,14 +2002,405 @@ export class ShareManager {
 				if (!ref || !conn.allowedMedia.has(ref)) {
 					throw new PeerError("forbidden", "media not allowed for this shared conversation");
 				}
-				const pic = this.resolveAllowedMedia(current, ref);
+				let pic = this.resolveAllowedMedia(current, ref, conn);
 				if (!pic) throw new PeerError("forbidden", "media unavailable");
 				if (pic.bytes.length > MAX_SHARE_MEDIA_BYTES) {
 					throw new PeerError("bad_request", "media exceeds size limit");
 				}
+				const width = parseThumbWidth(p.w !== undefined ? String(p.w) : undefined);
+				if (width && this.provider.resizeMedia && pic.mime.startsWith("image/")) {
+					try {
+						pic = await this.provider.resizeMedia(pic, width);
+					} catch {}
+				}
 				return { mime: pic.mime, dataBase64: pic.bytes.toString("base64") };
 			}
+			if (method === "share.upload_media") {
+				if (current.role !== "chat") {
+					throw new PeerError("forbidden", "this shared conversation is read-only");
+				}
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const b64 = typeof p.dataBase64 === "string" ? p.dataBase64 : "";
+				if (!b64 || b64.length > Math.ceil((MAX_SHARE_MEDIA_BYTES * 4) / 3) + 64) {
+					throw new PeerError("bad_request", "media payload missing or exceeds size limit");
+				}
+				const rate = this.rateLimiter.consume(`upload:${current.id}`, DEFAULT_SHARE_UPLOAD_RATE);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "media upload rate limit exceeded; try again later");
+				}
+				const bytes = Buffer.from(b64, "base64");
+				const saved = this.saveShareMedia(current.agent, current.session, bytes);
+				conn.allowedMedia.add(saved.ref);
+				return { ok: true, file: saved.file, ref: saved.ref, urlToken: saved.urlToken, mime: saved.mime };
+			}
+			if (method === "share.typing" || method === "share.seen" || method === "share.agent_working") {
+				if (current.role !== "chat") {
+					throw new PeerError("forbidden", "this shared conversation is read-only");
+				}
+				handlePresence(current, method, params);
+				return { ok: true };
+			}
+			if (method === "share.post") {
+				if (current.role !== "chat") {
+					throw new PeerError("forbidden", "this shared conversation is read-only");
+				}
+				if (!this.provider?.postGuestMessage) {
+					throw new PeerError("internal", "guest posting is not configured");
+				}
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const rawText = typeof p.text === "string" ? p.text.trim() : "";
+				const rawMedia = Array.isArray(p.media) ? p.media : [];
+				const mediaRefs: string[] = [];
+				for (const item of rawMedia.slice(0, 4)) {
+					if (typeof item !== "string" || !item.startsWith("share:")) continue;
+					const file = item.slice("share:".length);
+					if (!SHARE_MEDIA_FILE_RE.test(file) || !this.readShareMedia(file)) continue;
+					mediaRefs.push(item);
+					conn.allowedMedia.add(item);
+				}
+				if (!rawText && mediaRefs.length === 0) throw new PeerError("bad_request", "message text is required");
+				if (Buffer.byteLength(rawText, "utf8") > MAX_SHARE_MESSAGE_BYTES) {
+					throw new PeerError("bad_request", `message exceeds ${MAX_SHARE_MESSAGE_BYTES} byte limit`);
+				}
+				const rate = this.rateLimiter.consume(current.id, DEFAULT_SHARE_MSG_RATE);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "rate limit exceeded; try again later");
+				}
+				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				if (guestName !== current.device) {
+					current.device = guestName;
+					this.save();
+					if (current.broughtAgents?.length) this.notifyAgentsChanged(current.agent, current.session);
+					else this.emitChanged(current.agent, current.session);
+				}
+				handlePresence(current, "share.typing", { active: false, name: current.device });
+				const res = this.provider.postGuestMessage({
+					agent: current.agent,
+					session: current.session,
+					grantId: current.id,
+					guestName: current.device,
+					text: rawText,
+					...(mediaRefs.length ? { media: mediaRefs } : {}),
+				});
+				const gen = this.provider.resetRoomChain?.(current.agent, current.session);
+				// Fan out human room messages to room agents (only skip when caller already ran the addressed turn via `addressed: true`).
+				const skipAmbient = Boolean(p.addressed) || !rawText;
+				if (!skipAmbient) {
+					try {
+						this.provider.onGuestRoomMessage?.({
+							agent: current.agent,
+							session: current.session,
+							grantId: current.id,
+							guestName: current.device,
+							text: rawText,
+							...(gen !== undefined ? { generation: gen } : {}),
+						});
+					} catch {}
+				}
+				return { ok: true, taskId: res.taskId, ts: res.ts };
+			}
+			if (method === "share.ask") {
+				if (current.role !== "chat") {
+					throw new PeerError("forbidden", "this shared conversation is read-only");
+				}
+				if (!this.provider?.askGuestAgent) {
+					throw new PeerError("internal", "guest agent replies are not configured");
+				}
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const rawText = typeof p.text === "string" ? p.text.trim() : "";
+				if (!rawText) throw new PeerError("bad_request", "message text is required");
+				if (Buffer.byteLength(rawText, "utf8") > MAX_SHARE_MESSAGE_BYTES) {
+					throw new PeerError("bad_request", `message exceeds ${MAX_SHARE_MESSAGE_BYTES} byte limit`);
+				}
+				const rate = this.rateLimiter.consume(`ask:${current.id}`, DEFAULT_SHARE_ASK_RATE);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "agent question rate limit exceeded; try again later");
+				}
+				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				if (guestName !== current.device) {
+					current.device = guestName;
+					this.save();
+					if (current.broughtAgents?.length) this.notifyAgentsChanged(current.agent, current.session);
+					else this.emitChanged(current.agent, current.session);
+				}
+				const requestedAgent = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : current.agent;
+				const requestedGrantId = typeof p.grantId === "string" && p.grantId.trim() ? p.grantId.trim() : undefined;
+				const roster = this.roomAgents(current.agent, current.session);
+				const entry = requestedGrantId
+					? roster.find((a) => a.grantId === requestedGrantId && a.id.toLowerCase() === requestedAgent.toLowerCase())
+					: roster.find((a) => a.qualifiedHandle.toLowerCase() === requestedAgent.toLowerCase()) ??
+						roster.find((a) => a.owner === "host" && a.id.toLowerCase() === requestedAgent.toLowerCase()) ??
+						roster.find((a) => a.handle.toLowerCase() === requestedAgent.toLowerCase()) ??
+						roster.find((a) => a.id.toLowerCase() === requestedAgent.toLowerCase());
+				if (!entry) {
+					throw new PeerError("forbidden", `agent "${requestedAgent}" is not in this shared chat`);
+				}
+				const roomContext = this.provider.roomContext?.(current.agent, current.session);
+				const rawLower = rawText.trimStart().toLowerCase();
+				const fullPromptText =
+					rawLower.startsWith(`@${entry.handle.toLowerCase()}`) || rawLower.startsWith(`@${entry.qualifiedHandle.toLowerCase()}`)
+						? rawText
+						: `@${entry.handle} ${rawText}`;
+				this.provider.postGuestMessage?.({
+					agent: current.agent,
+					session: current.session,
+					grantId: current.id,
+					guestName: current.device,
+					text: fullPromptText,
+				});
+				const gen = this.provider.resetRoomChain?.(current.agent, current.session);
+				const roomTitle = this.provider.conversationInfo(current.agent, current.session)?.name ?? current.session;
+				const roomMediaRefs = this.provider.roomImageRefs?.(current.agent, current.session) ?? [];
+				const roomInstruction = formatHotRoomInstruction({
+					myName: entry.id,
+					myOwner: entry.ownerName,
+					roomTitle,
+					hostName: hostNameOf(),
+					guests: this.guestNames(current.agent, current.session),
+					roomAgents: roster,
+					ambient: false,
+					directMention: true,
+					speakerName: current.device,
+				});
+				if (entry.owner === "host") {
+					this.setRoomAgentWorking(current.agent, current.session, {
+						agentId: entry.id,
+						ownerName: hostNameOf(),
+						active: true,
+					});
+					try {
+						const res = await this.provider.askGuestAgent({
+							agent: entry.id,
+							grantId: current.id,
+							guestName: current.device,
+							text: rawText,
+							...(roomContext ? { roomContext } : {}),
+							roomInstruction,
+							...(roomMediaRefs.length ? { mediaRefs: roomMediaRefs } : {}),
+							signal,
+						});
+						const answer = this.provider.redact ? this.provider.redact(res.answer) : res.answer;
+						const agentMeta = this.provider.agentMeta?.(entry.id) ?? { id: entry.id };
+						const posted = this.provider.postRoomAgentTurn?.({
+							agent: current.agent,
+							session: current.session,
+							answer,
+							responder: {
+								kind: "local-agent",
+								name: entry.id,
+								agentId: entry.id,
+								hostName: hostNameOf(),
+								...(agentMeta.color ? { color: agentMeta.color } : {}),
+								...(agentMeta.initials ? { initials: agentMeta.initials } : {}),
+								sandboxed: true,
+							},
+							trust: "untrusted",
+						});
+						const speakerKey = `host::${entry.id}`;
+						const chained = this.provider.onRoomAgentReplied?.({
+							agent: current.agent,
+							session: current.session,
+							text: answer,
+							speakerKey,
+							speakerName: `${entry.id} (${hostNameOf()}'s agent)`,
+							sourceTrust: "untrusted",
+							grantId: current.id,
+							...(gen !== undefined ? { generation: gen } : {}),
+						}) ?? new Set<string>();
+						const excludeKeys = new Set<string>([speakerKey, ...chained]);
+						try {
+							this.provider.onGuestRoomMessage?.({
+								agent: current.agent,
+								session: current.session,
+								grantId: current.id,
+								guestName: current.device,
+								text: fullPromptText,
+								onlyMentioned: true,
+								excludeKeys,
+								allowOwnGrant: true,
+								...(gen !== undefined ? { generation: gen } : {}),
+							});
+						} catch {}
+						return {
+							ok: true,
+							answer,
+							taskId: posted?.taskId ?? res.taskId,
+							agent: entry.id,
+							hostName: hostNameOf(),
+							agentMeta,
+						};
+					} finally {
+						this.setRoomAgentWorking(current.agent, current.session, {
+							agentId: entry.id,
+							ownerName: hostNameOf(),
+							active: false,
+						});
+					}
+				}
+				// Symmetric hop: guest asking another guest's brought agent in the same room.
+				if (!entry.grantId) throw new PeerError("forbidden", `agent "${requestedAgent}" is unavailable`);
+				const remoteRes = await this.askGuestBroughtAgent({
+					agent: current.agent,
+					session: current.session,
+					grantId: entry.grantId,
+					remoteAgent: entry.id,
+					text: rawText,
+					from: current.device,
+					...(roomContext ? { roomContext } : {}),
+					roomInstruction,
+					...(roomMediaRefs.length ? { mediaRefs: roomMediaRefs } : {}),
+					signal,
+				});
+				const posted = this.provider.postRoomAgentTurn?.({
+					agent: current.agent,
+					session: current.session,
+					answer: remoteRes.answer,
+					responder: {
+						kind: "remote-agent",
+						name: entry.id,
+						agentId: entry.id,
+						hostName: remoteRes.hostName,
+						grantId: entry.grantId,
+						...(remoteRes.agentMeta?.color ? { color: remoteRes.agentMeta.color } : {}),
+						...(remoteRes.agentMeta?.initials ? { initials: remoteRes.agentMeta.initials } : {}),
+						sandboxed: true,
+					},
+					trust: "untrusted",
+				});
+				const speakerKey = `guest:${entry.grantId}:${entry.id}`;
+				const chained = this.provider.onRoomAgentReplied?.({
+					agent: current.agent,
+					session: current.session,
+					text: remoteRes.answer,
+					speakerKey,
+					speakerName: `${entry.id} (${remoteRes.hostName}'s agent)`,
+					sourceTrust: "untrusted",
+					grantId: entry.grantId,
+					...(gen !== undefined ? { generation: gen } : {}),
+				}) ?? new Set<string>();
+				const excludeKeys = new Set<string>([speakerKey, ...chained]);
+				try {
+					this.provider.onGuestRoomMessage?.({
+						agent: current.agent,
+						session: current.session,
+						grantId: current.id,
+						guestName: current.device,
+						text: fullPromptText,
+						onlyMentioned: true,
+						excludeKeys,
+						allowOwnGrant: true,
+						...(gen !== undefined ? { generation: gen } : {}),
+					});
+				} catch {}
+				return {
+					ok: true,
+					answer: remoteRes.answer,
+					taskId: posted?.taskId ?? 0,
+					agent: entry.id,
+					hostName: remoteRes.hostName,
+					agentMeta: remoteRes.agentMeta,
+				};
+			}
+			if (method === "share.agent_join") {
+				if (current.role !== "chat") {
+					throw new PeerError("forbidden", "this shared conversation is read-only");
+				}
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const agentId = typeof p.agent === "string" ? p.agent.trim() : "";
+				if (!GUEST_AGENT_ID_RE.test(agentId)) {
+					throw new PeerError("bad_request", "invalid agent id");
+				}
+				const color = typeof p.color === "string" && HEX_COLOR_RE.test(p.color) ? p.color : undefined;
+				const initials = typeof p.initials === "string" && p.initials.trim() ? p.initials.trim().slice(0, 4) : undefined;
+				const description = typeof p.description === "string" && p.description.trim()
+					? p.description.replace(/[\0-\x1f\x7f-\x9f]/g, "").trim().slice(0, 120)
+					: undefined;
+				const existingList = current.broughtAgents ?? [];
+				const idx = existingList.findIndex((a) => a.id === agentId);
+				if (idx === -1 && existingList.length >= MAX_GUEST_AGENTS_PER_GRANT) {
+					throw new PeerError("bad_request", `at most ${MAX_GUEST_AGENTS_PER_GRANT} agents per guest`);
+				}
+				const rec: GuestBroughtAgent = {
+					id: agentId,
+					...(color ? { color } : {}),
+					...(initials ? { initials } : {}),
+					...(description ? { description } : {}),
+					joinedAt: idx >= 0 ? existingList[idx].joinedAt : this.now(),
+				};
+				if (idx >= 0) {
+					existingList[idx] = rec;
+					current.broughtAgents = existingList;
+					this.save();
+				} else {
+					current.broughtAgents = [...existingList, rec];
+					this.save();
+					this.provider?.onAgentJoined?.({
+						agent: current.agent,
+						session: current.session,
+						grantId: current.id,
+						guestName: current.device,
+						remoteAgent: rec,
+					});
+				}
+				this.notifyAgentsChanged(current.agent, current.session);
+				return { ok: true, agents: this.roomAgents(current.agent, current.session) };
+			}
+			if (method === "share.post_agent") {
+				if (current.role !== "chat") {
+					throw new PeerError("forbidden", "this shared conversation is read-only");
+				}
+				if (!this.provider?.postRoomAgentTurn) {
+					throw new PeerError("internal", "agent posting is not configured");
+				}
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const agentId = typeof p.agent === "string" ? p.agent.trim() : "";
+				const brought = current.broughtAgents?.find((a) => a.id === agentId);
+				if (!brought) {
+					throw new PeerError("forbidden", `agent "${agentId}" has not joined this shared chat`);
+				}
+				const rawAnswer = typeof p.answer === "string" ? p.answer.trim() : "";
+				if (!rawAnswer) throw new PeerError("bad_request", "answer text is required");
+				if (Buffer.byteLength(rawAnswer, "utf8") > MAX_SHARE_AGENT_REPLY_BYTES) {
+					throw new PeerError("bad_request", `answer exceeds ${MAX_SHARE_AGENT_REPLY_BYTES} byte limit`);
+				}
+				const rate = this.rateLimiter.consume(current.id, DEFAULT_SHARE_MSG_RATE);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "rate limit exceeded; try again later");
+				}
+				const answer = this.provider.redact ? this.provider.redact(rawAnswer) : rawAnswer;
+				const posted = this.provider.postRoomAgentTurn({
+					agent: current.agent,
+					session: current.session,
+					answer,
+					responder: {
+						kind: "remote-agent",
+						name: brought.id,
+						agentId: brought.id,
+						hostName: current.device,
+						grantId: current.id,
+						...(brought.color ? { color: brought.color } : {}),
+						...(brought.initials ? { initials: brought.initials } : {}),
+					},
+					trust: "untrusted",
+				});
+				try {
+					this.provider.onRoomAgentReplied?.({
+						agent: current.agent,
+						session: current.session,
+						text: answer,
+						speakerKey: `guest:${current.id}:${brought.id}`,
+						speakerName: `${brought.id} (${current.device}'s agent)`,
+						sourceTrust: "untrusted",
+						grantId: current.id,
+					});
+				} catch {}
+				return { ok: true, taskId: posted.taskId, ts: posted.ts };
+			}
 			throw new PeerError("forbidden", `method "${method}" is not allowed on a shared conversation channel`);
+		}, (method, params) => {
+			const current = this.grants.get(grant.id);
+			if (!current) return;
+			handlePresence(current, method, params);
 		});
 
 		conn.channel = channel;
@@ -951,7 +2416,10 @@ export class ShareManager {
 		if (this.bus) {
 			conn.unsubBus = this.bus.subscribe("agent/#", (ev) => {
 				if (channel.isClosed) return;
-				const projected = sanitizeGuestLiveEvent(ev, { agent: conn.agent, session: conn.session }, this.provider?.redact);
+				const projected = sanitizeGuestLiveEvent(ev, { agent: conn.agent, session: conn.session }, this.provider?.redact, {
+					resolveWorkspace: resolveWorkspace(),
+					wsMedia: conn.wsMedia,
+				});
 				if (!projected) return;
 				for (const ref of projected.mediaRefs) conn.allowedMedia.add(ref);
 				if (projected.event.kind === "started") {
@@ -967,7 +2435,8 @@ export class ShareManager {
 			});
 		}
 
-		this.emitChanged(grant.agent, grant.session);
+		if (grant.broughtAgents?.length) this.notifyAgentsChanged(grant.agent, grant.session);
+		else this.emitChanged(grant.agent, grant.session);
 
 		channel.onClose(() => {
 			conn.unsubBus?.();
@@ -981,14 +2450,23 @@ export class ShareManager {
 			if (g) {
 				g.lastSeenAt = this.now();
 				this.save();
-				this.emitChanged(g.agent, g.session);
+				handlePresence(g, "share.typing", { active: false, name: g.device });
+				for (const ba of g.broughtAgents ?? []) {
+					this.setRoomAgentWorking(g.agent, g.session, { agentId: ba.id, ownerName: g.device, grantId: g.id, active: false });
+				}
+				if (g.broughtAgents?.length) this.notifyAgentsChanged(g.agent, g.session);
+				else this.emitChanged(g.agent, g.session);
 			}
 		});
 
 		return channel;
 	}
 
-	private resolveAllowedMedia(grant: ShareGrantRecord, ref: string): { mime: string; bytes: Buffer } | undefined {
+	private resolveAllowedMedia(
+		grant: ShareGrantRecord,
+		ref: string,
+		conn?: ActiveGuestConnection,
+	): { mime: string; bytes: Buffer } | undefined {
 		if (!this.provider) return undefined;
 		if (ref.startsWith("tool:")) {
 			const id = ref.slice("tool:".length);
@@ -1004,6 +2482,16 @@ export class ShareManager {
 			const t = this.provider.transcript(taskId);
 			if (!t || t.task.agent !== grant.agent || t.task.session !== grant.session) return undefined;
 			return this.provider.taskImage(taskId, idx);
+		}
+		if (ref.startsWith("share:")) {
+			const file = ref.slice("share:".length);
+			return this.readShareMedia(file);
+		}
+		if (ref.startsWith("ws:") && conn) {
+			const entry = conn.wsMedia.get(ref);
+			if (!entry) return undefined;
+			const pic = this.provider.workspaceMedia?.(entry.agent, entry.file, entry.session);
+			return pic ? { mime: pic.mime, bytes: pic.bytes } : undefined;
 		}
 		return undefined;
 	}

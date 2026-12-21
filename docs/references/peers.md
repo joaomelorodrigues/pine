@@ -26,15 +26,41 @@ switcher or the command palette) without requiring SSH. The local daemon proxies
 Control API calls and `/events/stream` SSE events over the mutual-Ed25519 `PeerChannel`
 (`/peers/proxy/<name>/...`).
 
-## Read-only conversation sharing
+## Live references and guest sharing
 
-Share a single eligible conversation with any modern browser via a single-use 24 h P2P link
-(`https://<service>/#share=<peerId>.<secret>`). Right-click a conversation in the sidebar and pick
-**Copy Share Link** (or use `POST /shares/invite`). The guest browser pairs its own Ed25519 key over
-WebRTC (`pine-peer`) and receives strictly scoped read-only `share.snapshot` / `share.media` /
-`share.event` updates for that conversation alone — zero server storage, zero daemon tokens, and
-immediate revocation via the conversation's `Shared` header pill or `POST /shares/grant/revoke`.
-Untrusted (`~u`), ephemeral, and direct peer conversations cannot be shared.
+Share any conversation live from the Share button next to `+` in the composer (or
+`POST /shares/invite`), including brand-new empty sessions before the first message. Every invite is
+a single-use 24-hour P2P link (`https://<service>/#share=<peerId>.<secret>`). Drop the link into
+another Pine chat or open it in a browser. No accounts, friend lists, or peer permission sheets are
+needed, and **Settings > Pair** stays strictly for your own machines.
+
+| Mode (`role`) | What the recipient gets |
+|---|---|
+| `viewer` | Live read-only view of this conversation (`share.snapshot`, `share.media`, `share.event`). Opens as a guest tab under **Live · Shared with you** in Pine, or in any browser. |
+| `chat` | Live shared chat room (`share.post`, `share.ask`, `share.agent_join`, `share.post_agent`, `share.upload_media`, `share.typing`, `share.seen`). Guests can chat directly, `@` any agent participating in the room (sandboxed and read-only, 30 direct requests/hour), and in Pine `@` their own local agents into the room so everyone can talk to them too. |
+
+Every agent stays scoped to the room:
+- Your session's agent is in the room automatically. Mentioning another local agent (like `@cad`) adds it to the room roster for guests as well. Uninvited agents on your machine stay closed (`forbidden`).
+- Room agents stay hot on plain chat messages (up to 4 hot agents per room, with a separate ambient rate cap) and default to `NO_REPLY` when a message is human banter or meant for someone else. Nothing shows a `Working...` spinner unless an agent actually starts replying. Mentioning `@agent` directly wakes that agent right away, and explicit `@mentions` in an agent's reply can hand the next turn to another room agent (capped at 14 automatic hops per human message, strictly sandboxed on any untrusted hop, and halted as soon as a human replies or hits Stop).
+- When a guest talks to your agent (directly or on ambient chat), it runs in an isolated `share-<grantId>-<agent>~u` untrusted session with zero tools, zero MCP servers, zero extensions, and only that agent's blueprint (`AGENTS.md`, `SOUL.md`, its own `workspace/TOOLS.md`, its own `SKILL.md` files, and integration names; never `USER.md`, `MEMORY.md`, shared `<home>/TOOLS.md`, project folders, or `.env`).
+- Only an agent's owner runs it with real tools. When a Pine guest `@`s one of their own local agents inside your room (for example, to clone a blueprint just shared in chat), it runs locally on their machine with their approvals, posts its redacted reply into the room, and becomes available to you over the same P2P channel (sandboxed and read-only on their Pine).
+- Media shared in agent replies, including tool-generated images from invited local or guest-brought agents (PNG, JPEG, GIF, WebP, MP4, WebM, MOV, MP3, WAV, OGG, FLAC, M4A, AIFF; up to 10 MB), transfers over P2P with magic-byte validation (`share.upload_media` / `share.media`), rejecting SVG and HTML. Live typing, `Sent` / `Seen` receipts, and `<agent> is working...` status sync across host and guests.
+
+All live references run directly peer-to-peer over WebRTC (`pine-peer`) with mutual Ed25519 keys.
+Redeemed rooms live in `data/shares/remote.json` (separate from `data/peers/peers.json`). Remove any
+invited agent, revoke a guest, or stop sharing at any time from the header participants popover or
+`POST /shares/agent/remove`, `POST /shares/grant/revoke`, and `POST /shares/stop`. Stopping ends
+access to every agent in that room right away. Untrusted (`~u`), ephemeral, and direct peer
+conversations can't be shared.
+
+## Mentioning agents with `@`
+
+Type `@` in any chat composer (or live guest room) to address a local agent or a guest-brought agent
+in the same room alongside files, designs, and conversations. Duplicate names qualify as
+`@<agent>:<owner>` (for example `@dev:paul` vs `@main:antoine`). Sending `@<agent> <message>` runs
+that agent and places its reply directly in the thread under its own avatar and badge. When the
+conversation's owning agent runs, it sees recent guest and room-agent turns since its last message,
+with external guest and remote-agent text marked as untrusted data.
 
 ## Peer settings (`pine.json` & `data/peers/peers.json`)
 

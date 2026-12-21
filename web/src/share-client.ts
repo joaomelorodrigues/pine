@@ -24,7 +24,7 @@ const SHARE_KEY_NAME = "share:key";
 const SHARE_PREFS_NAME = "share:prefs";
 const grantStoreKey = (shareId: string) => `share:grant:${shareId}`;
 const SHARE_MEDIA_PREFIX = "/share/media/";
-const MEDIA_REF_RE = /^(?:task:\d+:\d+|tool:[A-Za-z0-9_-]{1,120})$/;
+const MEDIA_REF_RE = /^(?:task:\d+:\d+|tool:[A-Za-z0-9_-]{1,120}|share:[A-Za-z0-9_-]{8,64}\.[a-z0-9]{2,5}|ws:[A-Za-z0-9_-]{8,32}\.[a-z0-9]{2,5})$/;
 
 type StoredGrant = {
 	shareId: string;
@@ -426,7 +426,7 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 		notify: false,
 		updates: false,
 		...(p.look ? { look: p.look } : {}),
-		storage: p.storage ?? {},
+		storage: { "pine.guestName": device, ...(p.storage ?? {}) },
 	});
 
 	const dropGrant = async (shareId: string | undefined) => {
@@ -501,12 +501,14 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			try {
 				const open = deps.peer(peerId);
 				transport = await open();
+				const savedPrefs = await loadPrefs();
+				const savedName = savedPrefs.storage?.["pine.guestName"]?.trim().slice(0, 60);
 				const auth = await authenticateShareTransport(transport, identity, {
 					expectedPeerId: peerId,
 					expectedHostPublicKey: activeGrant?.hostPublicKey,
 					shareSecret: activeGrant ? undefined : pendingInvite?.secret,
 					shareGrantId: activeGrant?.shareId,
-					device,
+					device: savedName || device,
 				});
 
 				let revokedMidSession = false;
@@ -521,6 +523,10 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 						rpc.close();
 						return;
 					}
+					if (method === "share.presence" && params && typeof params === "object") {
+						emit("guestShare", { kind: "presence", presence: params as any } satisfies GuestShareUpdate);
+						return;
+					}
 					if (method === "share.event" && snapshot && params && typeof params === "object") {
 						const ev = params as GuestShareStreamEvent;
 						snapshot = applyGuestShareEvent(snapshot, ev);
@@ -528,21 +534,23 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 						return;
 					}
 					if (method === "share.meta" && snapshot && params && typeof params === "object") {
-						const p = params as { title?: unknown; agent?: unknown; session?: unknown };
+						const p = params as { title?: unknown; agent?: unknown; session?: unknown; agents?: unknown };
 						const title = typeof p.title === "string" ? p.title : undefined;
 						const agent = typeof p.agent === "string" ? p.agent : undefined;
 						const session = typeof p.session === "string" ? p.session : undefined;
+						const agents = Array.isArray(p.agents) ? (p.agents as GuestShareSnapshot["agents"]) : undefined;
 						snapshot = {
 							...snapshot,
 							...(title !== undefined ? { title } : {}),
 							...(agent !== undefined ? { agent: { id: agent } } : {}),
 							...(session !== undefined ? { session } : {}),
+							...(agents !== undefined ? { agents } : {}),
 						};
 						if (activeGrant && title) {
 							activeGrant = { ...activeGrant, title };
 							void deps.store.set(grantStoreKey(activeGrant.shareId), activeGrant).catch(() => {});
 						}
-						emit("guestShare", { kind: "meta", title, agent, session } satisfies GuestShareUpdate);
+						emit("guestShare", { kind: "meta", title, agent, session, agents } satisfies GuestShareUpdate);
 					}
 				});
 
@@ -676,19 +684,28 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			if (!target.startsWith(SHARE_MEDIA_PREFIX)) {
 				throw new Error("Media path not allowed in shared view.");
 			}
+			const raw = target.slice(SHARE_MEDIA_PREFIX.length);
+			const qIdx = raw.indexOf("?");
+			const refPart = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+			const queryPart = qIdx >= 0 ? raw.slice(qIdx + 1) : "";
 			let ref: string;
 			try {
-				ref = decodeURIComponent(target.slice(SHARE_MEDIA_PREFIX.length));
+				ref = decodeURIComponent(refPart);
 			} catch {
 				throw new Error("Invalid media reference.");
 			}
 			if (!MEDIA_REF_RE.test(ref)) {
 				throw new Error("Invalid media reference.");
 			}
+			const wRaw = queryPart ? new URLSearchParams(queryPart).get("w") : null;
+			const wNum = wRaw && /^(320|640|960|1280|1920)$/.test(wRaw) ? Number(wRaw) : undefined;
 			if (!channel || channel.isClosed) {
 				throw new Error("Shared conversation is offline.");
 			}
-			const res = await channel.call<{ mime: string; dataBase64: string }>("share.media", { ref });
+			const res = await channel.call<{ mime: string; dataBase64: string }>("share.media", {
+				ref,
+				...(wNum ? { w: wNum } : {}),
+			});
 			if (!res || typeof res.mime !== "string" || typeof res.dataBase64 !== "string") {
 				throw new Error("Invalid media response.");
 			}
@@ -699,6 +716,67 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 		},
 		saveText(name: string, text: string) {
 			deps.save?.(name, text);
+		},
+		async guestShareUpload(dataBase64: string): Promise<{ ok: boolean; file: string; ref: string; urlToken: string; mime: string }> {
+			if (!channel || channel.isClosed || state.status !== "live" || !snapshot) {
+				throw new Error("Shared conversation is offline.");
+			}
+			if (snapshot.role !== "chat") {
+				throw new Error("This shared conversation is read-only.");
+			}
+			if (!dataBase64) throw new Error("Media payload is required.");
+			return channel.call("share.upload_media", { dataBase64 });
+		},
+		async guestSharePost(text: string, name?: string, media?: string[]): Promise<{ ok: boolean; taskId: number; ts: number }> {
+			if (!channel || channel.isClosed || state.status !== "live" || !snapshot) {
+				throw new Error("Shared conversation is offline.");
+			}
+			if (snapshot.role !== "chat") {
+				throw new Error("This shared conversation is read-only.");
+			}
+			const trimmed = text.trim();
+			const cleanMedia = Array.isArray(media) ? media.filter((m) => typeof m === "string" && m.startsWith("share:")).slice(0, 4) : [];
+			if (!trimmed && !cleanMedia.length) throw new Error("Message cannot be empty.");
+			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
+			return channel.call<{ ok: boolean; taskId: number; ts: number }>("share.post", {
+				text: trimmed,
+				...(cleanName ? { name: cleanName } : {}),
+				...(cleanMedia.length ? { media: cleanMedia } : {}),
+			});
+		},
+		async guestShareAsk(
+			agent: string,
+			text: string,
+			name?: string,
+			grantId?: string,
+		): Promise<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string }> {
+			if (!channel || channel.isClosed || state.status !== "live" || !snapshot) {
+				throw new Error("Shared conversation is offline.");
+			}
+			if (snapshot.role !== "chat") {
+				throw new Error("This shared conversation is read-only.");
+			}
+			const cleanAgent = agent.trim();
+			const trimmed = text.trim();
+			if (!cleanAgent || !trimmed) throw new Error("Agent and message are required.");
+			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
+			const cleanGrant = typeof grantId === "string" && grantId.trim() ? grantId.trim() : undefined;
+			return channel.call("share.ask", {
+				agent: cleanAgent,
+				text: trimmed,
+				...(cleanName ? { name: cleanName } : {}),
+				...(cleanGrant ? { grantId: cleanGrant } : {}),
+			});
+		},
+		async guestShareTyping(active: boolean, name?: string): Promise<void> {
+			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") return;
+			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
+			await channel.call("share.typing", { active: Boolean(active), ...(cleanName ? { name: cleanName } : {}) }).catch(() => {});
+		},
+		async guestShareSeen(taskId: number, name?: string): Promise<void> {
+			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") return;
+			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
+			await channel.call("share.seen", { taskId: Math.floor(taskId), ...(cleanName ? { name: cleanName } : {}) }).catch(() => {});
 		},
 		call: deny,
 		use: deny,

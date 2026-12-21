@@ -54,6 +54,7 @@ import { Table, TableBody, TableCaption, TableCell, TableFooter, TableHead, Tabl
 import { Pulse } from "@/components/pulse";
 import { type Heard, Sound } from "@/components/sound";
 import { cn } from "@/lib/utils";
+import { SHARE_MEDIA_PREFIX } from "../../src/live-links.ts";
 import { api, bytesOf, media, mediaSrcSet } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { mediaKind, store, useSignal } from "./model.ts";
@@ -123,6 +124,10 @@ export interface Where {
 	id?: string;
 	/** On an answer that arrived while the owner was looking at its conversation: its first sound plays by itself, once. */
 	arrived?: Heard;
+	/** Set inside a Pine guest LiveShareTab so `__pine_share__/` media fetches via `/shares/remote/<shareId>/media`. */
+	shareId?: string;
+	/** Set inside the web browser GuestConversation iframe so `__pine_share__/` media fetches via `/share/media/<ref>`. */
+	guestShare?: boolean;
 }
 
 /** Whose workspace a path in the answer is in: a context, so that the components below stay the same for every answer. */
@@ -429,7 +434,29 @@ function Picture({ src, alt, node }: React.ComponentProps<"img"> & ExtraProps) {
 	const words = alt ?? "";
 	if (isWeb(url)) return <Remote key={url} url={url} alt={words} />;
 	if (DATA_IMAGE.test(url)) return <Player kind="image" src={url} alt={words} />;
-	if (where && url && !/^[a-z][a-z0-9+.-]*:/i.test(url)) {
+	if (url.startsWith(SHARE_MEDIA_PREFIX)) {
+		const token = url.slice(SHARE_MEDIA_PREFIX.length).split(/[?#]/)[0];
+		const kind = mediaKind(token);
+		if (kind && token) {
+			const ref = token.startsWith("ws-") ? `ws:${token.slice(3)}` : `share:${token}`;
+			const resolvedSrc = where?.guestShare
+				? `${bridge.mediaBase ?? "pine-media://daemon"}/share/media/${encodeURIComponent(ref)}`
+				: where?.shareId
+					? media.remoteShare(where.shareId, ref)
+					: media.share(token);
+			const sound =
+				kind === "audio"
+					? {
+							id: where?.id && `${where.id}:${node?.position?.start.offset ?? token}`,
+							name: baseName(token),
+							bytes: async () => (await fetch(resolvedSrc)).arrayBuffer(),
+							auto: where?.arrived,
+						}
+					: undefined;
+			return <Player kind={kind} src={resolvedSrc} alt={words} sound={sound} />;
+		}
+	}
+	if (where && !where.shareId && !where.guestShare && url && !/^[a-z][a-z0-9+.-]*:/i.test(url)) {
 		const kind = mediaKind(url.split(/[?#]/)[0]);
 		let file = url;
 		try {
@@ -911,8 +938,18 @@ const FastBlock = memo(
 export const Markdown = memo(
 	function Markdown({ text, where, live, follow }: { text: string; where?: Where; live?: boolean; follow?: Follow }): ReactNode {
 		const stableWhere = useMemo(
-			() => (where ? { agent: where.agent, session: where.session, id: where.id, arrived: where.arrived } : undefined),
-			[where?.agent, where?.session, where?.id, where?.arrived],
+			() =>
+				where
+					? {
+							agent: where.agent,
+							session: where.session,
+							id: where.id,
+							arrived: where.arrived,
+							shareId: where.shareId,
+							guestShare: where.guestShare,
+						}
+					: undefined,
+			[where?.agent, where?.session, where?.id, where?.arrived, where?.shareId, where?.guestShare],
 		);
 		return (
 			<WhereContext.Provider value={stableWhere}>

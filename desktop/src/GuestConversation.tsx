@@ -1,24 +1,28 @@
-// Read-only P2P guest view of a shared conversation.
+// Live P2P guest view of a shared conversation (viewer read-only or interactive chat).
 // Runs inside the web client's opaque `sandbox="allow-scripts"` iframe and reuses Pine's real
-// transcript, Markdown (CLEAN sanitization), Lightbox, ChatScroll, and disabled Composer chrome.
+// transcript, Markdown (CLEAN sanitization), Lightbox, ChatScroll, and Composer chrome.
 import {
 	ArchiveIcon,
 	ArrowUpIcon,
 	BrainIcon,
+	CheckCheckIcon,
 	CheckIcon,
 	CpuIcon,
 	FolderIcon,
 	GitBranchIcon,
 	Link2OffIcon,
+	MessageSquareIcon,
 	PlusIcon,
 	RefreshCwIcon,
+	ShieldCheckIcon,
 	ShieldIcon,
 	ShieldOffIcon,
 	TriangleAlertIcon,
 	UnplugIcon,
 	XIcon,
 } from "lucide-react";
-import { Fragment, memo, useEffect, useState } from "react";
+import { Fragment, memo, useEffect, useRef, useState } from "react";
+import { AgentAvatar } from "@/components/agent-avatar";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport } from "@/components/chat-scroll";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
@@ -26,12 +30,14 @@ import { Logo } from "@/components/logo";
 import { Printed } from "@/components/printed";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { Badge } from "@/components/ui/badge";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
-import { Message, MessageContent } from "@/components/ui/message";
+import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message";
 import { Spinner } from "@/components/ui/spinner";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
@@ -39,9 +45,52 @@ import { cn } from "@/lib/utils";
 import { bridge, type GuestShareEntry, type GuestShareSnapshot, type GuestShareState, type GuestShareTurn } from "./bridge.ts";
 import { OwnerTurn } from "./Conversation.tsx";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
-import { ImageLightbox, Markdown, MEDIA } from "./markdown.tsx";
-import { baseName, cleanThought, oneLine, plural, short, took } from "./text.ts";
+import { ImageLightbox, LinkedText, Markdown, MEDIA } from "./markdown.tsx";
+import { baseName, cleanThought, oneLine, plural, short, submitsOnEnter, took } from "./text.ts";
 import { applyLook } from "./theme.ts";
+import {
+	matchRoomAgent,
+	type RoomAgentInfo,
+	type ShareAgentWorkingState,
+	type ShareSeenState,
+	type ShareTypingState,
+	slugifyOwner,
+} from "../../src/live-links.ts";
+
+const MAX_GUEST_ATTACHMENTS = 4;
+const MAX_GUEST_IMAGE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_GUEST_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+interface PendingBrowserImage {
+	id: string;
+	name: string;
+	previewUrl: string;
+	dataBase64: string;
+}
+
+function readBrowserImageBase64(file: File): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => {
+			const res = typeof reader.result === "string" ? reader.result : "";
+			const comma = res.indexOf(",");
+			resolve(comma >= 0 ? res.slice(comma + 1) : res);
+		};
+		reader.onerror = () => reject(new Error("Could not read image"));
+		reader.readAsDataURL(file);
+	});
+}
+
+function GuestHumanAvatar({ name }: { name: string }) {
+	return (
+		<span
+			className="inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-secondary text-xs font-semibold text-secondary-foreground ring-1 ring-border/70"
+			aria-hidden="true"
+		>
+			{name.slice(0, 1).toUpperCase()}
+		</span>
+	);
+}
 
 const TRANSCRIPT = "mx-auto max-w-3xl px-7 pt-7 pb-[min(3rem,100cqh-4.75rem)] [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read";
 
@@ -205,16 +254,213 @@ function segmentTurnEntries(turn: GuestShareTurn): TurnSegment[] {
 	return segments;
 }
 
-const GuestTurnView = memo(function GuestTurnView({ turn }: { turn: GuestShareTurn }) {
+const GuestTurnView = memo(function GuestTurnView({
+	turn,
+	myShareId,
+	hostName,
+	agentInfo,
+	canChat,
+	seenReceipt,
+}: {
+	turn: GuestShareTurn;
+	myShareId: string;
+	hostName: string;
+	agentInfo: { id: string; color?: string; initials?: string };
+	canChat: boolean;
+	seenReceipt?: { seenBy: string[] };
+}) {
+	if (turn.kind === "join") {
+		if (!turn.joinEvent) return null;
+		const jp = turn.joinEvent;
+		const text = jp.kind === "remote-agent"
+			? `${jp.name}${jp.hostName ? ` (${jp.hostName}'s agent)` : ""} joined · sandboxed`
+			: `${jp.name} joined via live reference`;
+		return (
+			<ChatScrollItem messageId={`j-${turn.taskId}`}>
+				<Marker variant="separator" className="justify-center text-xs">
+					<MarkerContent>{text}</MarkerContent>
+				</Marker>
+			</ChatScrollItem>
+		);
+	}
+	if (turn.kind === "guest") {
+		const isMe = Boolean(turn.participant?.grantId && turn.participant.grantId === myShareId);
+		const senderName = turn.participant?.name ?? "Guest";
+		const guestImages = turn.images.map((ref, idx) => ({ name: `image-${idx + 1}`, url: guestMediaUrl(ref) }));
+		if (isMe) {
+			return (
+				<LightboxGroupProvider groupId={`guest-turn-${turn.taskId}`}>
+					<ChatScrollItem messageId={`g-${turn.taskId}`}>
+						<Message align="end">
+							<MessageContent>
+								{turn.prompt ? (
+									<Bubble align="end" variant="muted">
+										<BubbleContent className="whitespace-pre-wrap select-text">
+											<LinkedText text={turn.prompt} />
+										</BubbleContent>
+									</Bubble>
+								) : null}
+								{guestImages.length > 0 ? (
+									<div className="flex flex-wrap justify-end gap-2 pt-1">
+										{guestImages.map((img) => (
+											<div className={MEDIA.box.image} key={img.url}>
+												<ImageLightbox src={img.url} ariaLabel="Enlarge image" />
+											</div>
+										))}
+									</div>
+								) : null}
+								{seenReceipt ? (
+									<MessageFooter className="justify-end gap-1 px-0 text-[11px] text-muted-foreground">
+										{seenReceipt.seenBy.length > 0 ? (
+											<>
+												<CheckCheckIcon className="size-3.5 text-info" aria-hidden="true" />
+												<span>Seen by {seenReceipt.seenBy.join(", ")}</span>
+											</>
+										) : (
+											<>
+												<CheckIcon className="size-3" aria-hidden="true" />
+												<span>Sent</span>
+											</>
+										)}
+									</MessageFooter>
+								) : null}
+							</MessageContent>
+						</Message>
+					</ChatScrollItem>
+				</LightboxGroupProvider>
+			);
+		}
+		return (
+			<LightboxGroupProvider groupId={`guest-turn-${turn.taskId}`}>
+				<ChatScrollItem messageId={`g-${turn.taskId}`}>
+					<Message align="start">
+						<MessageContent>
+							<MessageHeader className="flex items-center gap-2">
+								<GuestHumanAvatar name={senderName} />
+								<span className="font-medium text-foreground">{senderName}</span>
+								<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Guest</Badge>
+							</MessageHeader>
+							{turn.prompt ? (
+								<Bubble align="start" variant="outline">
+									<BubbleContent className="whitespace-pre-wrap select-text">
+										<LinkedText text={turn.prompt} />
+									</BubbleContent>
+								</Bubble>
+							) : null}
+							{guestImages.length > 0 ? (
+								<div className="flex flex-wrap gap-2 pt-1">
+									{guestImages.map((img) => (
+										<div className={MEDIA.box.image} key={img.url}>
+											<ImageLightbox src={img.url} ariaLabel="Enlarge image" />
+										</div>
+									))}
+								</div>
+							) : null}
+						</MessageContent>
+					</Message>
+				</ChatScrollItem>
+			</LightboxGroupProvider>
+		);
+	}
+	if (turn.kind === "room") {
+		if (canChat) {
+			return (
+				<ChatScrollItem messageId={`r-${turn.taskId}`}>
+					<Message align="start">
+						<MessageContent>
+							<MessageHeader className="flex items-center gap-2">
+								<GuestHumanAvatar name={hostName} />
+								<span className="font-medium text-foreground">{hostName}</span>
+								<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Host</Badge>
+							</MessageHeader>
+							<Bubble align="start" variant="outline">
+								<BubbleContent className="whitespace-pre-wrap select-text">
+									<LinkedText text={turn.prompt} />
+								</BubbleContent>
+							</Bubble>
+						</MessageContent>
+					</Message>
+				</ChatScrollItem>
+			);
+		}
+		return (
+			<ChatScrollItem messageId={`r-${turn.taskId}`}>
+				<OwnerTurn text={turn.prompt} from={`${hostName} · Guests only`} />
+			</ChatScrollItem>
+		);
+	}
 	const isLive = turn.status === "running" || turn.status === "queued";
 	const segments = segmentTurnEntries(turn);
 	const images = turn.images.map((ref, idx) => ({ name: `image-${idx + 1}`, url: guestMediaUrl(ref) }));
+	const answerImages = (turn.answerImages ?? []).map((ref, idx) => ({ name: `generated-${idx + 1}`, url: guestMediaUrl(ref) }));
+	const speakerAvatar = turn.responder
+		? { id: turn.responder.name, color: turn.responder.color, initials: turn.responder.initials }
+		: agentInfo;
+	const speakerName = turn.responder?.name ?? agentInfo.id;
+	const speakerOwner = turn.responder?.kind === "remote-agent" ? (turn.responder.hostName || hostName) : hostName;
 
 	return (
 		<LightboxGroupProvider groupId={`turn-${turn.taskId}`}>
 			{turn.prompt || images.length > 0 ? (
 				<ChatScrollItem messageId={`u-${turn.taskId}`}>
-					<OwnerTurn text={turn.prompt} images={images.length ? images : undefined} />
+					{canChat ? (
+						<Message align="start">
+							<MessageContent>
+								<MessageHeader className="flex items-center gap-2">
+									<GuestHumanAvatar name={hostName} />
+									<span className="font-medium text-foreground">{hostName}</span>
+									<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Host</Badge>
+								</MessageHeader>
+								{turn.prompt ? (
+									<Bubble align="start" variant="outline">
+										<BubbleContent className="whitespace-pre-wrap select-text">
+											<LinkedText text={turn.prompt} />
+										</BubbleContent>
+									</Bubble>
+								) : null}
+								{images.length > 0 ? (
+									<div className="flex flex-wrap gap-2 pt-1">
+										{images.map((img) => (
+											<div className={MEDIA.box.image} key={img.url}>
+												<ImageLightbox src={img.url} ariaLabel="Enlarge image" />
+											</div>
+										))}
+									</div>
+								) : null}
+							</MessageContent>
+						</Message>
+					) : (
+						<OwnerTurn text={turn.prompt} images={images.length ? images : undefined} />
+					)}
+				</ChatScrollItem>
+			) : null}
+			{answerImages.length > 0 && segments.length === 0 ? (
+				<ChatScrollItem key={`ai-${turn.taskId}`} messageId={`ai-${turn.taskId}`}>
+					<Message data-item="answer">
+						<MessageContent>
+							{canChat || turn.responder ? (
+								<MessageHeader className="mb-1 flex items-center gap-2">
+									<AgentAvatar agent={speakerAvatar} size="sm" className="ring-1 ring-border/80 bg-secondary/70" />
+									<span className="font-medium text-foreground">{speakerName}</span>
+									<Badge variant="outline" className="h-5 gap-1 border-info/35 bg-info/5 px-1.5 text-[11px] font-normal text-foreground/80">
+										<ShieldCheckIcon className="size-3 text-info" />
+										<span>
+											{speakerOwner}&apos;s agent{turn.responder?.sandboxed ? " · sandboxed" : ""}
+										</span>
+									</Badge>
+								</MessageHeader>
+							) : null}
+							<div className={cn(canChat && "border-l-2 border-info/55 pl-3.5")}>
+								<div className="mb-2 flex flex-wrap gap-2">
+									{answerImages.map((img) => (
+										<div className={MEDIA.box.image} key={img.url}>
+											<ImageLightbox src={img.url} alt={img.name} ariaLabel="Enlarge generated image" />
+										</div>
+									))}
+								</div>
+							</div>
+						</MessageContent>
+					</Message>
 				</ChatScrollItem>
 			) : null}
 			{segments.map((seg, i) => {
@@ -230,13 +476,40 @@ const GuestTurnView = memo(function GuestTurnView({ turn }: { turn: GuestShareTu
 					<ChatScrollItem key={`a-${turn.taskId}-${i}`} messageId={`a-${turn.taskId}-${i}`}>
 						<Message data-item="answer">
 							<MessageContent>
-								<Markdown text={seg.text} live={isLive && lastSeg} />
+								{i === 0 && (canChat || turn.responder) ? (
+									<MessageHeader className="mb-1 flex items-center gap-2">
+										<AgentAvatar agent={speakerAvatar} size="sm" className="ring-1 ring-border/80 bg-secondary/70" />
+										<span className="font-medium text-foreground">{speakerName}</span>
+										<Badge variant="outline" className="h-5 gap-1 border-info/35 bg-info/5 px-1.5 text-[11px] font-normal text-foreground/80">
+											<ShieldCheckIcon className="size-3 text-info" />
+											<span>
+												{speakerOwner}&apos;s agent{turn.responder?.sandboxed ? " · sandboxed" : ""}
+											</span>
+										</Badge>
+									</MessageHeader>
+								) : null}
+								<div className={cn(canChat && "border-l-2 border-info/55 pl-3.5")}>
+									{i === 0 && answerImages.length > 0 ? (
+										<div className="mb-2 flex flex-wrap gap-2">
+											{answerImages.map((img) => (
+												<div className={MEDIA.box.image} key={img.url}>
+													<ImageLightbox src={img.url} alt={img.name} ariaLabel="Enlarge generated image" />
+												</div>
+											))}
+										</div>
+									) : null}
+									<Markdown
+										text={seg.text}
+										live={isLive && lastSeg}
+										where={{ agent: speakerName, guestShare: true, id: `guest:${turn.taskId}:${i}` }}
+									/>
+								</div>
 							</MessageContent>
 						</Message>
 					</ChatScrollItem>
 				);
 			})}
-			{isLive && segments.length === 0 ? (
+			{isLive && !turn.silentStart && segments.length === 0 && answerImages.length === 0 ? (
 				<ChatScrollItem messageId={`p-${turn.taskId}`}>
 					<Trace>
 						<TraceLine status="running">
@@ -339,6 +612,8 @@ function GuestConnectionStatusButton({
 function GuestDisabledComposer({ snapshot }: { snapshot: GuestShareSnapshot }) {
 	const folderLabel = snapshot.folder ? baseName(snapshot.folder) : "Agent workspace";
 	const modelLabel = snapshot.model ? snapshot.model.split("/").pop() ?? snapshot.model : undefined;
+	const placeholder = "Read-only shared conversation";
+	const modeLabel = "Read-only";
 	return (
 		<div className="mx-auto flex w-full max-w-200 shrink-0 flex-col gap-1 px-4 pt-1 pb-2">
 			<div data-slot="composer" className="@container/bar">
@@ -348,8 +623,8 @@ function GuestDisabledComposer({ snapshot }: { snapshot: GuestShareSnapshot }) {
 						rows={1}
 						value=""
 						readOnly
-						placeholder="Read-only shared conversation"
-						aria-label="Read-only shared conversation"
+						placeholder={placeholder}
+						aria-label={placeholder}
 						className="min-h-10 resize-none py-2.5 text-sm"
 					/>
 					<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2 @max-sm/bar:gap-1.5 @max-sm/bar:px-2">
@@ -413,11 +688,529 @@ function GuestDisabledComposer({ snapshot }: { snapshot: GuestShareSnapshot }) {
 						data-control="mode"
 						data-value="readonly"
 						className="shrink-0 text-muted-foreground disabled:opacity-75 @max-md/footer:size-6 @max-md/footer:px-0!"
-						aria-label="Mode: Read-only"
+						aria-label={`Mode: ${modeLabel}`}
 					>
 						<ShieldIcon data-icon="inline-start" />
-						<span className="min-w-0 truncate @max-md/footer:hidden">Read-only</span>
+						<span className="min-w-0 truncate @max-md/footer:hidden">{modeLabel}</span>
 					</Button>
+				</div>
+			</div>
+		</div>
+	);
+}
+
+/** Interactive composer for `role === "chat"` links in a web browser (supports messaging and `@` asking room agents). */
+function GuestComposer({
+	snapshot,
+	online,
+	typers,
+	workingAgents,
+	onDisplayNameChange,
+}: {
+	snapshot: GuestShareSnapshot;
+	online: boolean;
+	typers: ShareTypingState[];
+	workingAgents: ShareAgentWorkingState[];
+	onDisplayNameChange?: (name: string) => void;
+}) {
+	const folderLabel = snapshot.folder ? baseName(snapshot.folder) : "Agent workspace";
+	const modelLabel = snapshot.model ? snapshot.model.split("/").pop() ?? snapshot.model : undefined;
+	const [draft, setDraft] = useState("");
+	const [pendingMedia, setPendingMedia] = useState<PendingBrowserImage[]>([]);
+	const [dragOver, setDragOver] = useState(false);
+	const [inFlight, setInFlight] = useState(0);
+	const [error, setError] = useState<string | undefined>();
+	const [pickIdx, setPickIdx] = useState(0);
+	const [storage, setStorage] = useState<Record<string, string>>(() => bridge.initialState?.prefs.storage ?? {});
+	const [displayName, setDisplayName] = useState<string>(
+		() => bridge.initialState?.prefs.storage?.["pine.guestName"]?.trim() || "Guest",
+	);
+	const [editingName, setEditingName] = useState(false);
+	const [nameDraft, setNameDraft] = useState(displayName);
+	const inputRef = useRef<HTMLTextAreaElement>(null);
+	const fileInputRef = useRef<HTMLInputElement>(null);
+	const typingTimer = useRef<number | undefined>(undefined);
+	const wasTyping = useRef(false);
+	const lastTypingAt = useRef(0);
+	const pendingUrlsRef = useRef<Set<string>>(new Set());
+
+	useEffect(() => {
+		const urls = pendingUrlsRef.current;
+		return () => {
+			for (const url of urls) URL.revokeObjectURL(url);
+			urls.clear();
+		};
+	}, []);
+
+	const addFiles = async (files: Iterable<File>) => {
+		const incoming: PendingBrowserImage[] = [];
+		for (const file of files) {
+			if (!ALLOWED_GUEST_IMAGE_TYPES.has(file.type)) {
+				setError(`Unsupported file type (${file.type || file.name}). Use PNG, JPEG, GIF, or WebP.`);
+				continue;
+			}
+			if (file.size === 0 || file.size > MAX_GUEST_IMAGE_BYTES) {
+				setError(`${file.name} exceeds the 10 MB attachment limit.`);
+				continue;
+			}
+			try {
+				const dataBase64 = await readBrowserImageBase64(file);
+				const previewUrl = URL.createObjectURL(file);
+				pendingUrlsRef.current.add(previewUrl);
+				incoming.push({
+					id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+					name: file.name || "image.png",
+					previewUrl,
+					dataBase64,
+				});
+			} catch {
+				setError(`Could not read ${file.name}.`);
+			}
+		}
+		if (!incoming.length) return;
+		setError(undefined);
+		setPendingMedia((prev) => {
+			const room = Math.max(0, MAX_GUEST_ATTACHMENTS - prev.length);
+			const accepted = incoming.slice(0, room);
+			for (const dropped of incoming.slice(room)) {
+				URL.revokeObjectURL(dropped.previewUrl);
+				pendingUrlsRef.current.delete(dropped.previewUrl);
+			}
+			return [...prev, ...accepted];
+		});
+	};
+
+	const removePendingMedia = (id: string) => {
+		setPendingMedia((prev) => {
+			const hit = prev.find((item) => item.id === id);
+			if (hit) {
+				URL.revokeObjectURL(hit.previewUrl);
+				pendingUrlsRef.current.delete(hit.previewUrl);
+			}
+			return prev.filter((item) => item.id !== id);
+		});
+	};
+
+	useEffect(() => {
+		onDisplayNameChange?.(displayName);
+	}, [displayName, onDisplayNameChange]);
+
+	useEffect(() => {
+		if (!online || !bridge.guestShareTyping) {
+			if (wasTyping.current) {
+				wasTyping.current = false;
+				bridge.guestShareTyping?.(false, displayName);
+			}
+			return;
+		}
+		if (typingTimer.current !== undefined) window.clearTimeout(typingTimer.current);
+		if (draft.trim()) {
+			const now = Date.now();
+			wasTyping.current = true;
+			if (now - lastTypingAt.current >= 2200) {
+				lastTypingAt.current = now;
+				bridge.guestShareTyping(true, displayName);
+			}
+			typingTimer.current = window.setTimeout(() => {
+				typingTimer.current = undefined;
+				wasTyping.current = false;
+				bridge.guestShareTyping?.(false, displayName);
+			}, 3200);
+		} else if (wasTyping.current) {
+			wasTyping.current = false;
+			bridge.guestShareTyping(false, displayName);
+		}
+		return () => {
+			if (typingTimer.current !== undefined) {
+				window.clearTimeout(typingTimer.current);
+				typingTimer.current = undefined;
+			}
+		};
+	}, [online, draft, displayName]);
+
+	const roomAgents: RoomAgentInfo[] = snapshot.agents?.length
+		? snapshot.agents
+		: [
+				{
+					id: snapshot.agent.id,
+					handle: snapshot.agent.id,
+					qualifiedHandle: `${snapshot.agent.id}:${slugifyOwner(snapshot.hostName)}`,
+					owner: "host",
+					ownerName: snapshot.hostName,
+					online: true,
+					color: snapshot.agent.color,
+					initials: snapshot.agent.initials,
+				},
+			];
+
+	const mentionMatch = /^@([^\s@]*)$/.exec(draft);
+	const mentionQuery = mentionMatch ? mentionMatch[1].toLowerCase() : null;
+	const mentionChoices = mentionQuery === null
+		? []
+		: roomAgents.filter(
+				(a) =>
+					!mentionQuery ||
+					a.handle.toLowerCase().includes(mentionQuery) ||
+					a.qualifiedHandle.toLowerCase().includes(mentionQuery) ||
+					a.ownerName.toLowerCase().includes(mentionQuery),
+			);
+
+	const chooseAgent = (a: RoomAgentInfo) => {
+		setDraft(`@${a.handle} `);
+		setPickIdx(0);
+		inputRef.current?.focus();
+	};
+
+	useEffect(() => {
+		if (bridge.initialState?.prefs.storage?.["pine.guestName"]) return;
+		void bridge.state().then((app) => {
+			const nextStorage = app.prefs.storage ?? {};
+			setStorage(nextStorage);
+			const saved = nextStorage["pine.guestName"]?.trim();
+			if (saved) {
+				setDisplayName(saved);
+				setNameDraft(saved);
+			}
+		}).catch(() => {});
+	}, []);
+
+	const saveDisplayName = () => {
+		const clean = nameDraft.trim().slice(0, 60);
+		setEditingName(false);
+		if (!clean || clean === displayName) {
+			setNameDraft(displayName);
+			return;
+		}
+		setDisplayName(clean);
+		setNameDraft(clean);
+		const nextStorage = { ...storage, "pine.guestName": clean };
+		setStorage(nextStorage);
+		void bridge.prefs({ storage: nextStorage }).catch(() => {});
+	};
+
+	const submit = () => {
+		const text = draft.trim();
+		const queuedMedia = pendingMedia;
+		if ((!text && queuedMedia.length === 0) || !online || !bridge.guestSharePost) return;
+		if (wasTyping.current) {
+			wasTyping.current = false;
+			bridge.guestShareTyping?.(false, displayName);
+		}
+		setError(undefined);
+		setDraft("");
+		if (queuedMedia.length > 0) setPendingMedia([]);
+		setInFlight((n) => n + 1);
+		if (queuedMedia.length === 0) {
+			const matched = matchRoomAgent(text, roomAgents);
+			const run =
+				matched && matched.body && typeof bridge.guestShareAsk === "function"
+					? bridge.guestShareAsk(matched.agent.id, matched.body, displayName, matched.agent.grantId)
+					: bridge.guestSharePost(text, displayName);
+			void run
+				.catch((e) => setError(e instanceof Error ? e.message : "Could not send message."))
+				.finally(() => setInFlight((n) => Math.max(0, n - 1)));
+			return;
+		}
+		void (async () => {
+			try {
+				const uploadedRefs: string[] = [];
+				if (bridge.guestShareUpload) {
+					for (const item of queuedMedia) {
+						const up = await bridge.guestShareUpload(item.dataBase64);
+						if (up?.ref) uploadedRefs.push(up.ref);
+					}
+				}
+				if (text || uploadedRefs.length > 0) {
+					await bridge.guestSharePost!(text, displayName, uploadedRefs.length ? uploadedRefs : undefined);
+				}
+			} catch (e) {
+				setError(e instanceof Error ? e.message : "Could not send message.");
+			} finally {
+				for (const item of queuedMedia) {
+					URL.revokeObjectURL(item.previewUrl);
+					pendingUrlsRef.current.delete(item.previewUrl);
+				}
+				setInFlight((n) => Math.max(0, n - 1));
+			}
+		})();
+	};
+
+	return (
+		<div className="mx-auto flex w-full max-w-200 shrink-0 flex-col gap-1 px-4 pt-1 pb-2">
+			{typers.length > 0 || workingAgents.length > 0 ? (
+				<div className="flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+					{workingAgents.map((w) => (
+						<span key={`${w.grantId ?? "host"}:${w.agent}`} className="inline-flex items-center gap-1.5">
+							<span className="grid size-3.5 shrink-0 place-items-center" aria-hidden="true">
+								<Pulse className="size-1.5" />
+							</span>
+							<span>
+								<span className="font-medium text-foreground/85">{w.agent}</span>
+								{w.ownerName ? ` (${w.ownerName})` : ""} is working…
+							</span>
+						</span>
+					))}
+					{typers.length > 0 ? (
+						<span className="inline-flex items-center gap-1.5">
+							<span className="grid size-3.5 shrink-0 place-items-center" aria-hidden="true">
+								<span className="size-1.5 animate-pulse rounded-full bg-info" />
+							</span>
+							<span>
+								{typers.length === 1
+									? `${typers[0].who} is typing…`
+									: `${typers.map((t) => t.who).join(", ")} are typing…`}
+							</span>
+						</span>
+					) : null}
+				</div>
+			) : null}
+			<div data-slot="composer" className="relative @container/bar">
+				{mentionChoices.length > 0 ? (
+					<div
+						role="listbox"
+						aria-label="Ask an agent in this room"
+						className="absolute right-0 bottom-full left-0 z-20 mb-1.5 max-h-48 overflow-y-auto rounded-xl border border-border bg-popover p-1 text-xs shadow-md"
+					>
+						{mentionChoices.map((a, i) => (
+							<button
+								key={`${a.owner}:${a.grantId ?? ""}:${a.id}`}
+								type="button"
+								disabled={!a.online}
+								onMouseDown={(e) => (e.preventDefault(), chooseAgent(a))}
+								className={cn(
+									"flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors disabled:opacity-45",
+									i === Math.min(pickIdx, mentionChoices.length - 1) ? "bg-muted text-foreground" : "text-foreground/90 hover:bg-muted/60",
+								)}
+							>
+								<AgentAvatar agent={{ id: a.id, color: a.color, initials: a.initials }} size="xs" className="ring-1 ring-border/70" />
+								<span className="shrink-0 whitespace-nowrap font-medium">@{a.handle}</span>
+								<span className="min-w-0 flex-1 truncate text-muted-foreground">
+									{a.ownerName}&apos;s agent · {a.online ? "sandboxed" : "offline"}
+								</span>
+							</button>
+						))}
+					</div>
+				) : null}
+				<input
+					ref={fileInputRef}
+					type="file"
+					accept="image/png,image/jpeg,image/gif,image/webp"
+					multiple
+					className="hidden"
+					onChange={(e) => {
+						if (e.target.files?.length) void addFiles(e.target.files);
+						e.target.value = "";
+					}}
+				/>
+				<InputGroup
+					className={cn("rounded-xl bg-background transition-colors", dragOver && "ring-2 ring-info/60")}
+					onDragOver={(e) => {
+						if (!online || !bridge.guestShareUpload) return;
+						e.preventDefault();
+						setDragOver(true);
+					}}
+					onDragLeave={() => setDragOver(false)}
+					onDrop={(e) => {
+						e.preventDefault();
+						setDragOver(false);
+						if (!online || !bridge.guestShareUpload) return;
+						const files = Array.from(e.dataTransfer.files ?? []);
+						if (files.length) void addFiles(files);
+					}}
+				>
+					{pendingMedia.length > 0 ? (
+						<div className="flex flex-wrap gap-2 px-3 pt-2.5">
+							{pendingMedia.map((item) => (
+								<div key={item.id} className="group relative size-14 overflow-hidden rounded-lg border border-border/70 bg-muted/30">
+									<img src={item.previewUrl} alt={item.name} className="size-full object-cover" />
+									<button
+										type="button"
+										aria-label={`Remove ${item.name}`}
+										onClick={() => removePendingMedia(item.id)}
+										className="absolute top-0.5 right-0.5 grid size-4 place-items-center rounded-full bg-background/85 text-foreground shadow-xs hover:bg-background"
+									>
+										<XIcon className="size-2.5" />
+									</button>
+								</div>
+							))}
+						</div>
+					) : null}
+					<InputGroupTextarea
+						ref={inputRef}
+						rows={1}
+						value={draft}
+						disabled={!online}
+						placeholder={
+							online
+								? `Message room · @ to address agents`
+								: `${snapshot.hostName} is offline — reconnecting…`
+						}
+						aria-label={`Message ${snapshot.hostName} & ${snapshot.agent.id}`}
+						className="min-h-10 max-h-40 resize-none py-2.5 text-sm"
+						onChange={(e) => {
+							setDraft(e.target.value);
+							setPickIdx(0);
+							if (error) setError(undefined);
+						}}
+						onPaste={(e) => {
+							if (!online || !bridge.guestShareUpload) return;
+							const files: File[] = [];
+							for (const item of Array.from(e.clipboardData?.items ?? [])) {
+								if (item.kind === "file" && item.type.startsWith("image/")) {
+									const f = item.getAsFile();
+									if (f) files.push(f);
+								}
+							}
+							if (files.length) {
+								e.preventDefault();
+								void addFiles(files);
+							}
+						}}
+						onKeyDown={(e) => {
+							const native = e.nativeEvent as KeyboardEvent;
+							if (native.isComposing) return;
+							if (mentionChoices.length > 0) {
+								if (e.key === "ArrowDown") {
+									e.preventDefault();
+									setPickIdx((i) => (i + 1) % mentionChoices.length);
+									return;
+								}
+								if (e.key === "ArrowUp") {
+									e.preventDefault();
+									setPickIdx((i) => (i - 1 + mentionChoices.length) % mentionChoices.length);
+									return;
+								}
+								if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+									e.preventDefault();
+									chooseAgent(mentionChoices[Math.min(pickIdx, mentionChoices.length - 1)]);
+									return;
+								}
+								if (e.key === "Escape") {
+									e.preventDefault();
+									setDraft("");
+									return;
+								}
+							}
+							if (submitsOnEnter(e, false)) {
+								e.preventDefault();
+								submit();
+							}
+						}}
+					/>
+					<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2 @max-sm/bar:gap-1.5 @max-sm/bar:px-2">
+						<div className="flex min-w-0 items-center gap-1.5">
+							{bridge.guestShareUpload ? (
+								<InputGroupButton
+									size="icon-sm"
+									variant="ghost"
+									disabled={!online || pendingMedia.length >= MAX_GUEST_ATTACHMENTS}
+									className="shrink-0 rounded-full @max-sm/bar:size-7"
+									aria-label="Attach image"
+									title="Attach image (PNG, JPEG, GIF, WebP)"
+									onClick={() => fileInputRef.current?.click()}
+								>
+									<PlusIcon className="size-4" />
+								</InputGroupButton>
+							) : null}
+							<span className={cn("min-w-0 truncate text-[11px]", error ? "text-destructive" : "text-muted-foreground")}>
+								{error || `Type @ to address an agent directly (sandboxed).`}
+							</span>
+						</div>
+						<InputGroupButton
+							size="icon-sm"
+							variant={(draft.trim() || pendingMedia.length > 0) && online ? "default" : "ghost"}
+							disabled={(!draft.trim() && pendingMedia.length === 0) || !online}
+							className="shrink-0 rounded-full @max-sm/bar:size-7"
+							aria-label="Send message"
+							onClick={() => submit()}
+						>
+							{inFlight > 0 && !draft.trim() && pendingMedia.length === 0 ? <Spinner /> : <ArrowUpIcon />}
+						</InputGroupButton>
+					</InputGroupAddon>
+				</InputGroup>
+			</div>
+			<div data-slot="composer-footer-bar" data-state="chat" className="@container/footer w-full min-w-0">
+				<div className="flex h-6 w-full min-w-0 items-center gap-1 px-1 text-muted-foreground">
+					<Button
+						variant="ghost"
+						size="xs"
+						disabled
+						className="min-w-0 shrink text-muted-foreground disabled:opacity-65 @max-sm/footer:size-6 @max-sm/footer:px-0!"
+						aria-label={`Folder: ${folderLabel}`}
+					>
+						<FolderIcon data-icon="inline-start" />
+						<span className="min-w-0 truncate @max-sm/footer:hidden">{folderLabel}</span>
+					</Button>
+					{snapshot.branch ? (
+						<Button
+							variant="ghost"
+							size="xs"
+							disabled
+							className="min-w-0 shrink text-muted-foreground disabled:opacity-65 @max-md/footer:size-6 @max-md/footer:px-0!"
+							aria-label={`Branch: ${snapshot.branch}`}
+						>
+							<GitBranchIcon data-icon="inline-start" />
+							<span className="min-w-0 truncate @max-md/footer:hidden">{snapshot.branch}</span>
+						</Button>
+					) : null}
+					<div aria-hidden="true" className="min-w-0 flex-1" />
+					{modelLabel ? (
+						<Button
+							variant="ghost"
+							size="xs"
+							disabled
+							className="min-w-0 shrink text-muted-foreground disabled:opacity-65 @max-xs/footer:size-6 @max-xs/footer:px-0!"
+							aria-label={`Model: ${snapshot.model}`}
+						>
+							<CpuIcon data-icon="inline-start" />
+							<span className="min-w-0 truncate @max-xs/footer:hidden">{modelLabel}</span>
+						</Button>
+					) : null}
+					<Button
+						variant="ghost"
+						size="xs"
+						disabled
+						data-control="mode"
+						data-value="chat"
+						className="shrink-0 text-muted-foreground disabled:opacity-75 @max-md/footer:size-6 @max-md/footer:px-0!"
+						aria-label="Mode: Can chat"
+					>
+						<MessageSquareIcon data-icon="inline-start" />
+						<span className="min-w-0 truncate @max-md/footer:hidden">Can chat</span>
+					</Button>
+					{editingName ? (
+						<form
+							className="flex shrink-0 items-center gap-1"
+							onSubmit={(e) => {
+								e.preventDefault();
+								saveDisplayName();
+							}}
+						>
+							<Input
+								value={nameDraft}
+								onChange={(e) => setNameDraft(e.target.value)}
+								onBlur={saveDisplayName}
+								autoFocus
+								aria-label="Guest display name"
+								className="h-5 w-28 px-1.5 text-[11px]"
+							/>
+							<Button type="submit" variant="ghost" size="icon-xs" className="size-5" aria-label="Save name">
+								<CheckIcon className="size-3" />
+							</Button>
+						</form>
+					) : (
+						<button
+							type="button"
+							className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+							title="Click to change your display name"
+							onClick={() => {
+								setNameDraft(displayName);
+								setEditingName(true);
+							}}
+						>
+							as <span className="font-medium text-foreground/85">{displayName}</span>
+						</button>
+					)}
 				</div>
 			</div>
 		</div>
@@ -426,12 +1219,48 @@ function GuestDisabledComposer({ snapshot }: { snapshot: GuestShareSnapshot }) {
 
 export function GuestConversation({ initial }: { initial: GuestShareState }) {
 	const [state, setState] = useState<GuestShareState>(initial);
+	const [typers, setTypers] = useState<ShareTypingState[]>([]);
+	const [seenList, setSeenList] = useState<ShareSeenState[]>(() =>
+		"snapshot" in initial && initial.snapshot?.seen ? initial.snapshot.seen : [],
+	);
+	const [workingAgents, setWorkingAgents] = useState<ShareAgentWorkingState[]>(() =>
+		"snapshot" in initial && initial.snapshot?.workingAgents ? initial.snapshot.workingAgents : [],
+	);
+	const guestNameRef = useRef<string>(bridge.initialState?.prefs.storage?.["pine.guestName"]?.trim() || "Guest");
+	const lastSeenSentRef = useRef(0);
 
 	useEffect(() => {
 		applyLook(bridge.initialState?.prefs.look);
 		const off = bridge.onGuestShare?.((update) => {
 			if (update.kind === "state") {
 				setState(update.state);
+				if ("snapshot" in update.state && update.state.snapshot) {
+					if (update.state.snapshot.seen) setSeenList(update.state.snapshot.seen);
+					if (update.state.snapshot.workingAgents) setWorkingAgents(update.state.snapshot.workingAgents);
+				}
+				return;
+			}
+			if (update.kind === "presence") {
+				const p = update.presence;
+				if (p.kind === "typing") {
+					setTypers((prev) => {
+						const key = p.grantId ?? "host";
+						const next = prev.filter((x) => (x.grantId ?? "host") !== key);
+						return p.active ? [...next, p] : next;
+					});
+				} else if (p.kind === "seen") {
+					setSeenList((prev) => {
+						const key = p.grantId ?? "host";
+						const next = prev.filter((x) => (x.grantId ?? "host") !== key);
+						return [...next, p];
+					});
+				} else if (p.kind === "working") {
+					setWorkingAgents((prev) => {
+						const key = `${p.grantId ?? "host"}:${p.agent}`;
+						const next = prev.filter((x) => `${x.grantId ?? "host"}:${x.agent}` !== key);
+						return p.active ? [...next, p] : next;
+					});
+				}
 				return;
 			}
 			if (update.kind === "event") {
@@ -450,6 +1279,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 						...(update.title !== undefined ? { title: update.title } : {}),
 						...(update.agent !== undefined ? { agent: { id: update.agent } } : {}),
 						...(update.session !== undefined ? { session: update.session } : {}),
+						...(update.agents !== undefined ? { agents: update.agents } : {}),
 					};
 					return { ...prev, snapshot: nextSnap };
 				});
@@ -459,7 +1289,36 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 		return off;
 	}, []);
 
+	// Expire stale typing indicators in browser view.
+	useEffect(() => {
+		if (!typers.length) return;
+		const id = window.setInterval(() => {
+			const now = Date.now();
+			setTypers((prev) => prev.filter((t) => now - t.ts <= 6000));
+		}, 2000);
+		return () => window.clearInterval(id);
+	}, [typers.length]);
+
 	const snapshot = "snapshot" in state ? state.snapshot : undefined;
+	const latestTaskId = snapshot ? snapshot.turns.reduce((m, t) => (t.taskId > m ? t.taskId : m), 0) : 0;
+
+	useEffect(() => {
+		if (state.status !== "live" || snapshot?.role !== "chat" || latestTaskId <= lastSeenSentRef.current) return;
+		lastSeenSentRef.current = latestTaskId;
+		bridge.guestShareSeen?.(latestTaskId, guestNameRef.current);
+	}, [state.status, snapshot?.role, latestTaskId]);
+
+	const lastMyTaskId = snapshot
+		? (() => {
+				for (let i = snapshot.turns.length - 1; i >= 0; i--) {
+					const t = snapshot.turns[i];
+					if (t.kind === "guest" && t.participant?.grantId === snapshot.shareId) return t.taskId;
+				}
+				return undefined;
+			})()
+		: undefined;
+	const otherSeenList = snapshot ? seenList.filter((s) => s.grantId !== snapshot.shareId) : [];
+	const otherTypers = snapshot ? typers.filter((t) => t.grantId !== snapshot.shareId) : [];
 	const title = snapshot?.title || "Shared conversation";
 
 	useEffect(() => {
@@ -575,7 +1434,21 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 												</Empty>
 											</ChatScrollItem>
 										) : (
-											snapshot.turns.map((turn) => <GuestTurnView key={turn.taskId} turn={turn} />)
+											snapshot.turns.map((turn) => (
+												<GuestTurnView
+													key={turn.taskId}
+													turn={turn}
+													myShareId={snapshot.shareId}
+													hostName={snapshot.hostName}
+													agentInfo={snapshot.agent}
+													canChat={snapshot.role === "chat"}
+													seenReceipt={
+														snapshot.role === "chat" && turn.taskId === lastMyTaskId
+															? { seenBy: otherSeenList.filter((s) => s.taskId >= turn.taskId).map((s) => s.who) }
+															: undefined
+													}
+												/>
+											))
 										)}
 									</ChatScrollContent>
 								</ChatScrollViewport>
@@ -583,7 +1456,19 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 							</ChatScrollArea>
 						</LightboxGalleryProvider>
 					</ChatScrollProvider>
-					<GuestDisabledComposer snapshot={snapshot} />
+					{snapshot.role === "chat" && typeof bridge.guestSharePost === "function" ? (
+						<GuestComposer
+							snapshot={snapshot}
+							online={state.status === "live"}
+							typers={otherTypers}
+							workingAgents={workingAgents}
+							onDisplayNameChange={(n) => {
+								guestNameRef.current = n;
+							}}
+						/>
+					) : (
+						<GuestDisabledComposer snapshot={snapshot} />
+					)}
 				</>
 			)}
 		</div>

@@ -7,6 +7,9 @@ export type MediaThumbWidth = (typeof MEDIA_THUMB_WIDTHS)[number];
 const PEER_PREFIX = String.raw`(?:\/peers\/proxy\/[^/]+)?`;
 const RESIZABLE_MEDIA_PATHS = [
 	new RegExp(`^${PEER_PREFIX}\\/media\\/tool\\/[^/]+$`),
+	new RegExp(`^${PEER_PREFIX}\\/media\\/share\\/[^/]+$`),
+	new RegExp(`^${PEER_PREFIX}\\/shares\\/remote\\/[^/]+\\/media$`),
+	/^\/share\/media\/[^/]+$/,
 	new RegExp(`^${PEER_PREFIX}\\/tasks\\/\\d+\\/images\\/\\d+$`),
 	new RegExp(`^${PEER_PREFIX}\\/agents\\/[^/]+\\/image$`),
 	new RegExp(`^${PEER_PREFIX}\\/agents\\/[^/]+\\/design\\/asset$`),
@@ -63,7 +66,7 @@ function parseResizableMedia(url: string, mediaBase?: string): { prefix: string;
 		for (const part of query.split("&")) {
 			const eq = part.indexOf("=");
 			const key = eq >= 0 ? part.slice(0, eq) : part;
-			if (key === "path" || key === "file" || key === "url") {
+			if (key === "path" || key === "file" || key === "url" || key === "ref") {
 				const val = eq >= 0 ? part.slice(eq + 1) : "";
 				if (isNonRasterPath(val)) return undefined;
 			}

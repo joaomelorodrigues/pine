@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon, CircleCheckIcon, EllipsisIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, SquareDashedIcon, StarIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, CircleCheckIcon, EllipsisIcon, LogOutIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, RadioIcon, SearchIcon, SquareDashedIcon, StarIcon } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { cn } from "cn";
@@ -6,18 +6,18 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton } from "@/components/ui/sidebar";
+import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { SectionColorPicker } from "@/components/section-color-picker";
 import { StatusMark } from "@/components/status-mark";
 import { ViewMenuItems } from "@/components/view-menu";
-import type { Zone } from "../api.ts";
+import type { RemoteShareSummary, Zone } from "../api.ts";
 import { type ConversationNode, type Entry, FILTER_LABEL, FILTERS, type GroupBy, groupByOptions, sectionStanding, SORT_BY, SORT_LABEL, threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { sectionTintStyle, zoneSectionKey } from "../section-colors.ts";
-import { shortcut } from "../text.ts";
+import { shortAgo, shortcut } from "../text.ts";
 import { oneAgent, StartWith } from "./add-menu.tsx";
 import { AgentSection } from "./agents.tsx";
 import { useAnyZoneDragActive, useArchiveDragActive, useArchiveDrop, useDragScroll, useMainListDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDrop, useZoneReorderStack, type ZoneReorderItem } from "./drag.ts";
@@ -68,8 +68,10 @@ export function AllBody() {
 	const hiddenArchive = !s.showArchive && s.archiveEntries().length > 0;
 	const hiddenEphemeral = empty && s.hasHiddenEphemeral();
 	const nodes = empty ? [] : s.conversationTree();
+	const liveRooms = searching ? [] : s.liveRooms();
 	return (
 		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={groups.join(",")} data-sidebar-layout={s.sidebarLayout} className="flex min-h-full flex-col">
+			{liveRooms.length > 0 ? <LiveRoomsSection rooms={liveRooms} /> : null}
 			{empty ? (
 				<LensEmpty
 					icon={searching ? SearchIcon : MessageSquareIcon}
@@ -987,5 +989,71 @@ function ConversationNodes({ nodes, depth, ctx = {}, inZone = false }: { nodes: 
 				);
 			})}
 		</div>
+	);
+}
+
+/** Dedicated sidebar group for live P2P conversations shared with this Pine (completely separate from local agents). */
+function LiveRoomsSection({ rooms }: { rooms: RemoteShareSummary[] }) {
+	const s = store;
+	const activeId = s.active?.kind === "live-share" ? (s.active.liveShareId ?? s.active.session) : undefined;
+	return (
+		<SidebarGroup data-slot="live-rooms-section" className="pb-1">
+			<SidebarGroupLabel className="gap-1.5 text-xs font-medium text-muted-foreground">
+				<RadioIcon className="size-3.5 text-info" />
+				<span>Live · Shared with you</span>
+			</SidebarGroupLabel>
+			<SidebarGroupContent>
+				<SidebarMenu>
+					{rooms.map((r) => {
+						const active = activeId === r.id;
+						const roleText = r.role === "chat" ? "Chat" : "Read";
+						return (
+							<SidebarMenuItem key={r.id}>
+								<SidebarMenuButton
+									isActive={active}
+									className="h-auto py-1.5"
+									onClick={() => void s.openLiveShareTab(r.id)}
+								>
+									<span
+										className={cn(
+											"size-2 shrink-0 rounded-full",
+											r.revoked ? "bg-destructive/60" : r.online ? "bg-add" : "bg-muted-foreground/40",
+										)}
+										aria-hidden="true"
+									/>
+									<div className="flex min-w-0 flex-1 flex-col">
+										<span className="truncate text-sm font-medium leading-tight">{r.title}</span>
+										<span className="truncate text-[11px] leading-tight text-muted-foreground">
+											{r.hostName} · {r.revoked ? "Revoked" : roleText}
+										</span>
+									</div>
+								</SidebarMenuButton>
+								<SidebarMenuBadge className={cn("top-1/2! -translate-y-1/2 font-normal text-faint", UNDER_ACTIONS)}>
+									<span data-slot="row-time" className="whitespace-nowrap tabular-nums">{shortAgo(r.lastSeenAt)}</span>
+								</SidebarMenuBadge>
+								<HoverTooltip>
+									<TooltipTrigger
+										render={
+											<SidebarMenuAction
+												showOnHover
+												className={cn("top-1/2! right-1 size-6 -translate-y-1/2 after:hidden", REVEAL_ACTION)}
+												aria-label={`Leave ${r.title}`}
+												onClick={(e) => {
+													e.stopPropagation();
+													void s.leaveLiveShare(r.id);
+												}}
+											/>
+										}
+									>
+										<LogOutIcon />
+									</TooltipTrigger>
+									<TooltipContent side="right">Leave</TooltipContent>
+								</HoverTooltip>
+							</SidebarMenuItem>
+						);
+					})}
+				</SidebarMenu>
+			</SidebarGroupContent>
+		</SidebarGroup>
 	);
 }

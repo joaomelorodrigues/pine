@@ -1,6 +1,7 @@
 import type { Level } from "./config.ts";
 import type { CallTiming } from "./util.ts";
 import type { DesignTouch, SentDesignChip } from "./design.ts";
+import type { ChatParticipantMeta } from "./live-links.ts";
 import type { SentQuote } from "./quotes.ts";
 import type { SentReference } from "./references.ts";
 /** Where a handler's answer should go: an event on `topic` whose payload is `payload` plus `text`. */
@@ -47,7 +48,7 @@ export interface PublishOptions {
 }
 
 export type TaskStatus = "pending" | "running" | "done" | "failed" | "cancelled";
-export type TaskKind = "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify";
+export type TaskKind = "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify" | "guest" | "room" | "join";
 
 export interface ImageRef {
 	/** Absolute file path, or base64 data when `data` is set. */
@@ -123,6 +124,18 @@ export interface TaskMeta {
 	from?: { agent: string; session: string; label?: string };
 	/** Name of the remote peer when this task arrived via Pine-to-Pine `delegate`. */
 	peerFrom?: string;
+	/** Isolated guest-agent turn started over a `Share agent` live reference (`~u`, zero tools, strict privacy wall). */
+	guestShare?: true;
+	/** Sender attribution for a guest room turn (`kind: "guest"` or `kind: "room"`). */
+	participant?: ChatParticipantMeta;
+	/** Responder attribution when a prompt in this chat was answered by an invited local or remote agent. */
+	responder?: ChatParticipantMeta;
+	/** Participant join marker (`kind: "join"`). */
+	joinEvent?: ChatParticipantMeta;
+	/** Plain owner message in a shared chat room: owning agent may silently NO_REPLY or ROUTE:@<handle> without showing a Working spinner until it commits. */
+	ambient?: boolean;
+	/** Owner explicitly @-addressed the session's own agent (forces a reply, skips NO_REPLY). */
+	directMention?: boolean;
 	label?: string;
 	/** Source key used to coalesce bursts of background events from the same source regardless of topic/label variation. */
 	sourceKey?: string;
@@ -195,6 +208,12 @@ export interface TaskMeta {
 	stats?: { input: number; output: number; cached?: number; reasoning?: number; turns: number; tools: string[]; ms: number; context?: ContextUse; timing?: CallTiming; cost?: CostUse };
 	/** Timestamp when an ephemeral session was restored from Pine's trash, resetting its ephemeral retention clock. */
 	restoredAt?: number;
+	/** Task ids of guest/room/responder turns already bridged into this prompt (prevents misses and duplicates across async finishes). */
+	bridgedIds?: number[];
+	/** Safe P2P share media refs (`share:<file>`) attached to a guest message. */
+	shareMedia?: string[];
+	/** Tool-returned image ids (`data/media/tool/<id>`) forwarded from an invited local agent turn into this room turn. */
+	toolImages?: string[];
 }
 
 /** Summary produced when `compact` shortened the conversation. */

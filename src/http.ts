@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createWebSocketStream, WebSocketServer } from "ws";
@@ -49,6 +50,8 @@ import type { PeerManager } from "./peers.ts";
 import { resolveMeetService } from "./peer-pairing.ts";
 import { webrtcAvailable } from "./peer-transport.ts";
 import type { ShareManager } from "./shares.ts";
+import type { RemoteShareManager } from "./remote-shares.ts";
+import { extractMentionedHandles, isShareRole, matchRoomAgent, parseAddressedMention, type PromptTarget } from "./live-links.ts";
 import { PeerError } from "./peer-protocol.ts";
 import type { PushService } from "./push.ts";
 import { pineVersion } from "./service.ts";
@@ -148,12 +151,13 @@ export class HttpServer {
 	private peers?: PeerManager;
 	private push?: PushService;
 	private shares?: ShareManager;
+	private remoteShares?: RemoteShareManager;
 	private notices?: Notices;
 	private thumbs: MediaThumbs;
 	/** What the owner changes about pine's setup with their own hand (src/owner.ts). */
 	private owner: OwnerApi;
 
-	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; shares?: ShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
+	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; shares?: ShareManager; remoteShares?: RemoteShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
 		this.notices = deps.notices;
 		this.thumbs = new MediaThumbs(deps.cfg.dataDir);
 		this.sources = deps.sources;
@@ -161,6 +165,7 @@ export class HttpServer {
 		this.peers = deps.peers;
 		this.push = deps.push;
 		this.shares = deps.shares;
+		this.remoteShares = deps.remoteShares;
 		this.owner = new OwnerApi({ cfg: deps.cfg, manager: deps.manager, sources: deps.sources, schedules: deps.schedules, router: deps.router, log: deps.log, loginRunner: deps.loginRunner, tidy: deps.tidy });
 		this.cfg = deps.cfg;
 		this.bus = deps.bus;
@@ -495,6 +500,7 @@ export class HttpServer {
 					return file ? send(200, { path: file }) : send(404, { error: "not found" });
 				}
 				if (parts[0] === "media" && parts[1] === "tool" && parts.length === 3) return sendPicture(this.manager.toolImage(parts[2]), q.get("w"));
+				if (parts[0] === "media" && parts[1] === "share" && parts.length === 3) return sendPicture(this.shares?.readShareMedia(parts[2]), q.get("w"));
 				if (parts[0] === "tasks" && parts[2] === "images" && parts.length === 4) return sendPicture(this.manager.taskImage(Number(parts[1]), Number(parts[3])), q.get("w"));
 				if (parts[0] === "agents" && parts.length >= 3) {
 					const agentId = parts[1];
@@ -637,7 +643,33 @@ export class HttpServer {
 						webrtc: webrtcAvailable(),
 						service: resolveMeetService(this.cfg.peers.service),
 						shares: this.shares.list(agent || session ? { agent, session } : undefined),
+						remote: this.remoteShares?.list() ?? [],
+						...(this.remoteShares ? { displayName: this.remoteShares.displayName() } : {}),
 					});
+				}
+				if (parts[0] === "shares" && parts[1] === "remote" && parts[2]) {
+					if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+					if (parts.length === 3) {
+						const item = this.remoteShares.get(parts[2]);
+						if (!item) throw new HttpError(404, "live reference not found");
+						return send(200, item);
+					}
+					if (parts.length === 4 && parts[3] === "media") {
+						const ref = q.get("ref") ?? "";
+						if (!ref) throw new HttpError(400, "ref required");
+						res.setTimeout(0);
+						const reqWidth = parseThumbWidth(q.get("w"));
+						try {
+							const pic = await this.remoteShares.fetchMedia(parts[2], ref, reqWidth);
+							return sendPicture(pic, reqWidth ? null : q.get("w"));
+						} catch (err) {
+							if (err instanceof PeerError) {
+								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : 500;
+								throw new HttpError(status, err.message);
+							}
+							throw err;
+						}
+					}
 				}
 				if (url.pathname === "/peers/nearby") {
 					if (!this.peers) throw new HttpError(404, "peers unavailable");
@@ -681,12 +713,13 @@ export class HttpServer {
 			// A message may carry attached files; everything else stays small.
 			const isPrompt = parts[0] === "agents" && parts[2] === "prompt" && parts.length === 3;
 			const isPeerChat = url.pathname === "/peers/chat";
+			const isShareUpload = url.pathname === "/shares/remote/upload";
 			// (So does a file's text from an editor or imported design file: room for JSON/base64.)
 			const isFile =
 				(parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4) ||
 				(parts[0] === "home" && parts[1] === "write" && parts.length === 2) ||
 				(parts[0] === "agents" && parts[2] === "design" && (parts[3] === "import-file" || (parts[3] === "frame" && parts[4] === "write")));
-			const body = (await this.json(req, isPrompt || isPeerChat || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
+			const body = (await this.json(req, isPrompt || isPeerChat || isShareUpload || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
 			const changed = await this.owner.post(parts, body, () => res.setTimeout(0));
 			if (changed !== undefined) return send(200, changed);
 			if (url.pathname === "/images/fetch") {
@@ -723,8 +756,186 @@ export class HttpServer {
 				if (typeof designChips === "string") throw new HttpError(400, designChips);
 				// A message may be files, quotes, conversation references, or design chips that contribute prompt text.
 				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length && !references?.length && !(designChips?.length && formatDesignRefsNote(designChips)) && !(Array.isArray(body.attachments) && body.attachments.length))) throw new HttpError(400, "prompt required");
+				const sessionName = typeof body.session === "string" && body.session ? body.session : "main";
+				let target: PromptTarget | undefined;
+				if (body.target && typeof body.target === "object") {
+					const t = body.target as Record<string, unknown>;
+					if (t.kind === "room") target = { kind: "room" };
+					else if (t.kind === "local-agent" && typeof t.agent === "string" && t.agent.trim()) target = { kind: "local-agent", agent: t.agent.trim() };
+					else if (t.kind === "guest-agent" && typeof t.grantId === "string" && t.grantId.trim() && typeof t.agent === "string" && t.agent.trim()) {
+						target = { kind: "guest-agent", grantId: t.grantId.trim(), agent: t.agent.trim() };
+					} else throw new HttpError(400, "invalid prompt target");
+				}
+				let cleanPrompt = body.prompt;
+				let directMention = false;
+				const hasAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
+				const roomGuests = this.shares?.roomGuestAgents(parts[1], sessionName) ?? [];
+				if (!target && body.prompt.trimStart().startsWith("@")) {
+					const matchedGuest = matchRoomAgent(body.prompt, roomGuests);
+					if (matchedGuest && (matchedGuest.body || hasAttachments) && matchedGuest.agent.grantId) {
+						target = { kind: "guest-agent", grantId: matchedGuest.agent.grantId, agent: matchedGuest.agent.id };
+						cleanPrompt = matchedGuest.body || "See attached image.";
+					} else {
+						const localHandles = Object.keys(this.cfg.agents);
+						const matchedLocal = parseAddressedMention(body.prompt, localHandles);
+						if (matchedLocal && (matchedLocal.body || hasAttachments)) {
+							if (matchedLocal.handle !== parts[1]) {
+								target = { kind: "local-agent", agent: matchedLocal.handle };
+								cleanPrompt = matchedLocal.body || "See attached image.";
+							} else {
+								cleanPrompt = matchedLocal.body || "See attached image.";
+								directMention = true;
+							}
+						}
+					}
+				} else if (target?.kind === "local-agent" && target.agent === parts[1]) {
+					const matchedSelf = parseAddressedMention(body.prompt, [parts[1]]);
+					if (matchedSelf?.body) cleanPrompt = matchedSelf.body;
+					directMention = true;
+					target = undefined;
+				} else if (target?.kind === "local-agent") {
+					const matched = parseAddressedMention(body.prompt, [target.agent]);
+					if (matched?.body) cleanPrompt = matched.body;
+					else if (hasAttachments && !cleanPrompt.trim()) cleanPrompt = "See attached image.";
+				} else if (target?.kind === "guest-agent") {
+					const gt = target;
+					const g = roomGuests.find((a) => a.grantId === gt.grantId && a.id === gt.agent);
+					if (g) {
+						const matched = matchRoomAgent(body.prompt, [g]);
+						if (matched?.body) cleanPrompt = matched.body;
+						else if (hasAttachments && !cleanPrompt.trim()) cleanPrompt = "See attached image.";
+					}
+				}
+
+				const inSharedChat = Boolean(this.shares?.hasChatGuests(parts[1], sessionName));
+				if (inSharedChat) this.shares?.setHostTyping(parts[1], sessionName, false);
+				const speaker = os.hostname().replace(/\.local$/i, "");
+				const mentionedHandles = extractMentionedHandles(body.prompt);
+				// Admit any local host agents the owner explicitly @-mentioned in a shared room (including secondary mentions like "@main and @deepseek ...").
+				if (inSharedChat && mentionedHandles.length) {
+					const localIds = Object.keys(this.cfg.agents);
+					for (const h of mentionedHandles) {
+						const base = h.split(":")[0].toLowerCase();
+						const match = localIds.find((id) => id.toLowerCase() === base);
+						if (match && match !== parts[1]) this.shares?.allowHostAgentInRoom(parts[1], sessionName, match);
+					}
+				}
+				// When the owner @-mentions multiple agents in one sentence (e.g. "@main and @pine-social play tic tac toe"), keep the full sentence intact so the primary agent sees the complete instruction.
+				if (mentionedHandles.length > 1) cleanPrompt = body.prompt;
+				const roomGen = inSharedChat ? this.manager.resetRoomChain(parts[1], sessionName) : undefined;
+
+				if (target) {
+					const task = this.manager.submitAddressedTurn({
+						agent: parts[1],
+						session: sessionName,
+						prompt: cleanPrompt,
+						shown: body.prompt,
+						target,
+						...(hasAttachments ? { attachments: body.attachments } : {}),
+					});
+					// After this primary addressed target finishes, honor any @mentions in its reply (bounded agent-to-agent hops) plus any remaining secondary @mentions from the owner's prompt (deduped).
+					if (inSharedChat && target.kind !== "room") {
+						const excludeKey =
+							target.kind === "local-agent"
+								? `host::${target.agent}`
+								: `guest:${target.grantId}:${target.agent}`;
+						const speakerName =
+							target.kind === "local-agent"
+								? `${target.agent} (${speaker}'s agent)`
+								: `${target.agent} (${roomGuests.find((g) => g.grantId === target.grantId && g.id === target.agent)?.ownerName ?? "remote"}'s agent)`;
+						const sourceTrust: "owner" | "untrusted" = target.kind === "local-agent" ? "owner" : "untrusted";
+						const grantId = target.kind === "guest-agent" ? target.grantId : undefined;
+						void this.manager.wait(task.id).then(
+							(res) => {
+								const chained =
+									res.status === "done" && res.text
+										? this.manager.chainRoomAgentReply({
+												agent: parts[1],
+												session: sessionName,
+												text: res.text,
+												speakerKey: excludeKey,
+												speakerName,
+												sourceTrust,
+												grantId,
+												generation: roomGen,
+											})
+										: new Set<string>();
+								const excludeKeys = new Set<string>([excludeKey, ...chained]);
+								this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, {
+									speaker,
+									onlyMentioned: true,
+									excludeKeys,
+									generation: roomGen,
+								});
+							},
+							() => {},
+						);
+					}
+					if (target.kind === "room" || body.wait === false) return send(202, { task: task.id });
+					res.setTimeout(0);
+					return send(200, await this.manager.wait(task.id));
+				}
+
+				// Recognize mid-sentence @<own-agent> mentions (e.g. "hey @main your move") as direct mentions too.
+				if (inSharedChat && !directMention) {
+					const ownLower = parts[1].toLowerCase();
+					const mentioned = mentionedHandles.map((h) => h.toLowerCase());
+					if (mentioned.some((h) => h === ownLower || h.startsWith(`${ownLower}:`))) {
+						directMention = true;
+					}
+				}
+
+				const ambient = inSharedChat && !directMention;
 				// "steer": if the conversation is working, the message goes into that work instead of waiting behind it.
-				const task = this.manager.submit({ agent: parts[1], prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, designChips: designChips?.length ? designChips : undefined, via: body.via === "app" ? "app" : undefined });
+				const task = this.manager.submit({ agent: parts[1], prompt: cleanPrompt, shown: cleanPrompt !== body.prompt ? body.prompt : undefined, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, designChips: designChips?.length ? designChips : undefined, via: body.via === "app" ? "app" : undefined, ...(ambient ? { ambient: true } : {}), ...(directMention ? { directMention: true } : {}) });
+				if (inSharedChat) {
+					const ownKey = `host::${parts[1]}`;
+					if (directMention) {
+						// Multi-@mention (e.g. "@main and @pine-social you two play tic tac toe, @deepseek bake a cookie"):
+						// honor @mentions in `main`'s reply first (passing `main`'s move), then wake any remaining secondary @mentions from the owner's prompt once.
+						void this.manager.wait(task.id).then(
+							(res) => {
+								const chained =
+									res.status === "done" && res.text
+										? this.manager.chainRoomAgentReply({
+												agent: parts[1],
+												session: sessionName,
+												text: res.text,
+												speakerKey: ownKey,
+												speakerName: `${parts[1]} (${speaker}'s agent)`,
+												sourceTrust: "owner",
+												generation: roomGen,
+											})
+										: new Set<string>();
+								this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, {
+									speaker,
+									onlyMentioned: true,
+									excludeKeys: chained,
+									generation: roomGen,
+								});
+							},
+							() => {},
+						);
+					} else {
+						// Plain room message (or mid-sentence @mention of another room agent): fan out now, and if `main` decides to speak and @-mentions another room agent, chain that too.
+						this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, { speaker, generation: roomGen });
+						void this.manager.wait(task.id).then(
+							(res) => {
+								if (res.status !== "done" || !res.text) return;
+								this.manager.chainRoomAgentReply({
+									agent: parts[1],
+									session: sessionName,
+									text: res.text,
+									speakerKey: ownKey,
+									speakerName: `${parts[1]} (${speaker}'s agent)`,
+									sourceTrust: "owner",
+									generation: roomGen,
+								});
+							},
+							() => {},
+						);
+					}
+				}
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });
 				res.setTimeout(0);
 				if (body.cancelOnDisconnect) res.once("close", () => !res.writableEnded && this.manager.cancel(task.id));
@@ -1414,10 +1625,36 @@ export class HttpServer {
 				if (!this.shares || !this.peers) throw new HttpError(404, "shares unavailable");
 				try {
 					if (url.pathname === "/shares/invite") {
-						if (typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "agent and session required");
+						const role = body.role === undefined ? "viewer" : isShareRole(body.role) ? body.role : undefined;
+						if (!role) throw new HttpError(400, 'role must be "viewer" or "chat"');
+						if (typeof body.agent !== "string" || !body.agent) throw new HttpError(400, "agent required");
+						const session = typeof body.session === "string" ? body.session : "";
+						if (!session) throw new HttpError(400, "session required");
 						const host = this.peers.ensureMeetHostForShares();
-						const invite = this.shares.createInvite(body.agent, body.session, host);
+						const invite = this.shares.createInvite(body.agent, session, { ...host, role, create: true });
 						return send(200, invite);
+					}
+					if (url.pathname === "/shares/agent/remove") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string" || typeof body.targetAgent !== "string") {
+							throw new HttpError(400, "agent, session, and targetAgent required");
+						}
+						const ok = this.shares.removeRoomAgent(body.agent, body.session, {
+							targetAgent: body.targetAgent,
+							...(typeof body.grantId === "string" && body.grantId ? { grantId: body.grantId } : {}),
+						});
+						return send(200, { ok });
+					}
+					if (url.pathname === "/shares/typing") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "agent and session required");
+						this.shares.setHostTyping(body.agent, body.session, Boolean(body.active));
+						return send(200, { ok: true });
+					}
+					if (url.pathname === "/shares/seen") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string" || typeof body.taskId !== "number") {
+							throw new HttpError(400, "agent, session, and taskId required");
+						}
+						this.shares.setHostSeen(body.agent, body.session, body.taskId);
+						return send(200, { ok: true });
 					}
 					if (url.pathname === "/shares/invite/revoke") {
 						if (typeof body.id !== "string") throw new HttpError(400, "id required");
@@ -1431,9 +1668,98 @@ export class HttpServer {
 						if (typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "agent and session required");
 						return send(200, { ok: true, ...this.shares.stopConversation(body.agent, body.session) });
 					}
+					if (url.pathname === "/shares/remote/redeem") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.link !== "string" || !body.link.trim()) throw new HttpError(400, "link required");
+						res.setTimeout(0);
+						const item = await this.remoteShares.redeem(body.link, {
+							...(typeof body.displayName === "string" && body.displayName.trim() ? { displayName: body.displayName } : {}),
+						});
+						return send(200, item);
+					}
+					if (url.pathname === "/shares/remote/connect") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						res.setTimeout(0);
+						return send(200, await this.remoteShares.connect(body.id));
+					}
+					if (url.pathname === "/shares/remote/upload") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.data !== "string" || !body.data) {
+							throw new HttpError(400, "id and base64 data required");
+						}
+						res.setTimeout(0);
+						const bytes = Buffer.from(body.data, "base64");
+						return send(200, await this.remoteShares.uploadMedia(body.id, bytes));
+					}
+					if (url.pathname === "/shares/remote/send") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						const text = typeof body.text === "string" ? body.text.trim() : "";
+						const mediaRefs = Array.isArray(body.media)
+							? body.media.filter((m: unknown): m is string => typeof m === "string" && m.startsWith("share:")).slice(0, 4)
+							: undefined;
+						if (typeof body.id !== "string" || (!text && !mediaRefs?.length)) throw new HttpError(400, "id and text or media required");
+						res.setTimeout(0);
+						return send(200, await this.remoteShares.post(body.id, text, mediaRefs));
+					}
+					if (url.pathname === "/shares/remote/ask") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.agent !== "string" || !body.agent.trim() || typeof body.text !== "string" || !body.text.trim()) {
+							throw new HttpError(400, "id, agent, and text required");
+						}
+						if (body.wait === false) {
+							void this.remoteShares
+								.askRoomAgent(body.id, body.agent.trim(), body.text.trim(), {
+									...(typeof body.grantId === "string" && body.grantId.trim() ? { grantId: body.grantId.trim() } : {}),
+								})
+								.catch((err) => this.remoteShares?.reportAsyncError(body.id, `@${body.agent.trim()}`, err));
+							return send(202, { ok: true });
+						}
+						res.setTimeout(0);
+						return send(
+							200,
+							await this.remoteShares.askRoomAgent(body.id, body.agent.trim(), body.text.trim(), {
+								...(typeof body.grantId === "string" && body.grantId.trim() ? { grantId: body.grantId.trim() } : {}),
+							}),
+						);
+					}
+					if (url.pathname === "/shares/remote/run-local") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.agent !== "string" || !body.agent.trim() || typeof body.text !== "string" || !body.text.trim()) {
+							throw new HttpError(400, "id, agent, and text required");
+						}
+						if (body.wait === false) {
+							await this.remoteShares.startLocalAgent(body.id, body.agent.trim(), body.text.trim());
+							return send(202, { ok: true });
+						}
+						res.setTimeout(0);
+						return send(200, await this.remoteShares.runLocalAgent(body.id, body.agent.trim(), body.text.trim()));
+					}
+					if (url.pathname === "/shares/remote/leave") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						return send(200, { ok: this.remoteShares.leave(body.id) });
+					}
+					if (url.pathname === "/shares/remote/profile") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.displayName !== "string" || !body.displayName.trim()) throw new HttpError(400, "displayName required");
+						return send(200, { displayName: this.remoteShares.setDisplayName(body.displayName) });
+					}
+					if (url.pathname === "/shares/remote/typing") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						this.remoteShares.sendTyping(body.id, Boolean(body.active));
+						return send(200, { ok: true });
+					}
+					if (url.pathname === "/shares/remote/seen") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.taskId !== "number") throw new HttpError(400, "id and taskId required");
+						this.remoteShares.sendSeen(body.id, body.taskId);
+						return send(200, { ok: true });
+					}
 				} catch (err) {
 					if (err instanceof PeerError) {
-						const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : 500;
+						const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "rate_limited" ? 429 : err.code === "offline" ? 503 : 500;
 						throw new HttpError(status, err.message);
 					}
 					throw err;

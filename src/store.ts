@@ -451,13 +451,13 @@ export class TaskStore {
 	private byStatusStmt: ReturnType<DatabaseSync["prepare"]>;
 	constructor(db: DatabaseSync) {
 		this.db = db;
-		this.insertStmt = db.prepare("INSERT INTO tasks (agent, session, kind, prompt, status, priority, created, event, hops, parent, depth, reply, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+		this.insertStmt = db.prepare("INSERT INTO tasks (agent, session, kind, prompt, status, priority, created, started, finished, result, error, event, hops, parent, depth, reply, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 		this.getStmt = db.prepare("SELECT * FROM tasks WHERE id = ?");
 		this.byStatusStmt = db.prepare("SELECT * FROM tasks WHERE status = ? ORDER BY id ASC");
 	}
 
 	insert(t: Omit<Task, "id">): Task {
-		const r = this.insertStmt.run(t.agent, t.session, t.kind, t.prompt, t.status, t.priority, t.created, t.event ?? null, t.hops, t.parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(t.meta ?? {}));
+		const r = this.insertStmt.run(t.agent, t.session, t.kind, t.prompt, t.status, t.priority, t.created, t.started ?? null, t.finished ?? null, t.result ?? null, t.error ?? null, t.event ?? null, t.hops, t.parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(t.meta ?? {}));
 		return { ...t, id: Number(r.lastInsertRowid) };
 	}
 

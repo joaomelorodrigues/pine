@@ -48,6 +48,8 @@ const AGENT_PATH = String.raw`${PEER_PREFIX}\/agents\/[^/]+`;
 /** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
 export const MEDIA = [
 	new RegExp(`^${PEER_PREFIX}\\/media\\/tool\\/[^/]+$`),
+	new RegExp(`^${PEER_PREFIX}\\/media\\/share\\/[A-Za-z0-9_-]{8,64}\\.[a-z0-9]{2,5}$`),
+	new RegExp(`^${PEER_PREFIX}\\/shares\\/remote\\/[^/]+\\/media$`),
 	new RegExp(`^${PEER_PREFIX}\\/tasks\\/\\d+\\/images\\/\\d+$`),
 	new RegExp(`^${AGENT_PATH}\\/image$`),
 	new RegExp(`^${AGENT_PATH}\\/browser\\/frame$`),

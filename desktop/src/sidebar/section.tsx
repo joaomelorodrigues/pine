@@ -1,6 +1,7 @@
 import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, useContext } from "react";
 import { cn } from "cn";
+import { AvatarBadge } from "@/components/ui/avatar";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenuAction, SidebarMenuButton } from "@/components/ui/sidebar";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -105,9 +106,12 @@ export function LensSection({ name, label, agent, folder, standing, nested = fal
 /** What a section of an agent's is labelled with: its avatar and its id; for what is for all agents, the bots and "All agents". */
 export function AgentLabel({ id }: { id: string }) {
 	if (id === EVERY) return <><BotsIcon />All agents</>;
+	const live = store.agentLiveCount(id) > 0;
 	return (
 		<>
-			<AgentAvatar agent={store.sidebarAgent(id) ?? { id }} size="xs" />
+			<AgentAvatar agent={store.sidebarAgent(id) ?? { id }} size="xs">
+				{live ? <AvatarBadge data-slot="agent-live" className="size-1.5! bg-add ring-sidebar" /> : null}
+			</AgentAvatar>
 			<span className="truncate">{id}</span>
 		</>
 	);

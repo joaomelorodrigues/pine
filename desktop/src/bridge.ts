@@ -1,4 +1,5 @@
 // What the page has of the world outside itself: the bridge the preload script exposes.
+import type { ChatParticipantMeta, RoomAgentInfo, ShareAgentWorkingState, SharePresenceEvent, ShareRole, ShareSeenState } from "../../src/live-links.ts";
 import type { Bridge } from "../electron/preload.ts";
 import type { NearbyFound } from "./machines.ts";
 import type { Look } from "./theme.ts";
@@ -119,19 +120,37 @@ export interface GuestShareEntry {
 
 export interface GuestShareTurn {
 	taskId: number;
+	kind?: "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify" | "guest" | "room" | "join";
 	prompt: string;
 	at: number;
-	status: "queued" | "running" | "done" | "failed" | "cancelled";
+	status: "pending" | "queued" | "running" | "done" | "failed" | "cancelled";
 	images: string[];
 	entries: GuestShareEntry[];
 	answer?: string;
+	answerImages?: string[];
 	error?: string;
+	participant?: ChatParticipantMeta;
+	responder?: ChatParticipantMeta;
+	joinEvent?: ChatParticipantMeta;
+	silentStart?: boolean;
 }
 
 export interface GuestShareStreamEvent {
 	seq?: number;
 	ts: number;
-	kind: "started" | "delta" | "thinking" | "tool" | "tool_done" | "message" | "done" | "failed" | "cancelled";
+	kind:
+		| "started"
+		| "delta"
+		| "thinking"
+		| "tool"
+		| "tool_done"
+		| "message"
+		| "done"
+		| "failed"
+		| "cancelled"
+		| "guest_message"
+		| "room_message"
+		| "join_event";
 	taskId: number;
 	prompt?: string;
 	text?: string;
@@ -142,20 +161,29 @@ export interface GuestShareStreamEvent {
 	ms?: number;
 	result?: string;
 	images?: string[];
+	answerImages?: string[];
 	error?: string;
+	participant?: ChatParticipantMeta;
+	responder?: ChatParticipantMeta;
+	joinEvent?: ChatParticipantMeta;
+	silentStart?: boolean;
 }
 
 export interface GuestShareSnapshot {
 	shareId: string;
+	role?: ShareRole;
 	title: string;
 	hostName: string;
-	agent: { id: string };
+	agent: { id: string; color?: string; initials?: string; description?: string };
 	session: string;
 	model?: string;
 	folder?: string;
 	branch?: string;
 	running: boolean;
 	turns: GuestShareTurn[];
+	agents?: RoomAgentInfo[];
+	seen?: ShareSeenState[];
+	workingAgents?: ShareAgentWorkingState[];
 }
 
 export type GuestShareState =
@@ -168,11 +196,12 @@ export type GuestShareState =
 export type GuestShareUpdate =
 	| { kind: "state"; state: GuestShareState }
 	| { kind: "event"; event: GuestShareStreamEvent }
-	| { kind: "meta"; title?: string; agent?: string; session?: string };
+	| { kind: "meta"; title?: string; agent?: string; session?: string; agents?: RoomAgentInfo[] }
+	| { kind: "presence"; presence: SharePresenceEvent };
 
 /** What the bridge's `state()` answers when the page starts. */
 export interface AppState {
-	/** Present only when opened via a read-only conversation share link (`#share=` / `?shared=`). */
+	/** Present only when opened via a live conversation share link (`#share=` / `?shared=`). */
 	guestShare?: GuestShareState;
 	state: ServiceState;
 	/** Whether the event stream is up. */
@@ -422,8 +451,18 @@ export function orderShareAgents<T extends { id: string }>(agents: readonly T[],
 export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls>> & {
 	state: () => Promise<AppState>;
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
-	/** Read-only shared conversation updates (web client share links only). */
+	/** Live shared conversation updates (web client share links only). */
 	onGuestShare?: (fn: (update: GuestShareUpdate) => void) => () => void;
+	/** Post a message (and optional uploaded `share:<file>` media refs) to a `role === "chat"` shared conversation (web client share links only). */
+	guestSharePost?: (text: string, name?: string, media?: string[]) => Promise<{ ok: boolean; taskId: number; ts: number }>;
+	/** Upload an image/media attachment (base64 bytes) to a `role === "chat"` shared conversation (web client share links only). */
+	guestShareUpload?: (dataBase64: string) => Promise<{ ok: boolean; file: string; ref: string; urlToken: string; mime: string }>;
+	/** Ask a room agent in a `role === "chat"` shared conversation (runs sandboxed on that agent's Pine). */
+	guestShareAsk?: (agent: string, text: string, name?: string, grantId?: string) => Promise<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string }>;
+	/** Send ephemeral typing indicator in a `role === "chat"` shared conversation (web client share links only). */
+	guestShareTyping?: (active: boolean, name?: string) => void;
+	/** Send ephemeral read receipt in a `role === "chat"` shared conversation (web client share links only). */
+	guestShareSeen?: (taskId: number, name?: string) => void;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
 	localDaemons?: Bridge["localDaemons"];
 	/** WSL on Windows: its distributions, and the pine the app carries brought into one. The desktop app's only. */
