@@ -780,7 +780,7 @@ export class RemoteShareManager {
 			newest.push(ref);
 		};
 		for (const r of [...(extraRefs ?? [])].reverse()) push(r);
-		const turns = (snapshot?.turns ?? []).filter((t) => t.kind !== "join").slice(-6).reverse();
+		const turns = (snapshot?.turns ?? []).filter((t) => t.kind !== "join" && t.kind !== "notice").slice(-6).reverse();
 		for (const turn of turns) {
 			if (newest.length >= maxImages) break;
 			const replyText = [

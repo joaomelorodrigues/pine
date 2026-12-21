@@ -2689,6 +2689,19 @@ export class PineTui {
 			this.add(tab, new Answer(t.meta.before));
 			this.answerPictures(tab, t.agent, t.meta.before, false);
 		}
+		if (t.kind === "join" && t.meta?.joinEvent) {
+			const p = t.meta.joinEvent;
+			const label = p.kind === "remote-agent" ? "share: agent joined" : "share: peer joined";
+			const body = p.kind === "remote-agent"
+				? `${p.name}${p.hostName ? ` (${p.hostName}'s agent)` : ""} · sandboxed`
+				: `${p.name} · ${p.role === "viewer" ? "view only" : "can chat"}`;
+			this.pineLine(tab, label, body);
+			return;
+		}
+		if (t.kind === "notice") {
+			this.pineLine(tab, t.meta?.label, [t.meta?.body, ...(t.meta?.noticeMeta ?? [])].filter(Boolean).join(" · "));
+			return;
+		}
 		if (t.kind === "event" && t.meta?.label) this.eventLine(tab, t.meta.label, t.prompt);
 		else if (isGoalRound(t.kind, t.meta?.label)) this.say(tab, c.gray(`↻ ${t.meta.label}`));
 		else if (t.kind === "notify") this.pineLine(tab, t.meta?.label, t.meta?.body);

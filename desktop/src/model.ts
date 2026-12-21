@@ -222,7 +222,7 @@ export type Item = Base &
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
-		| { t: "event"; label: string; body: string; /** A note of pine's to the agent (`notify`): what it reports, never the owner's words. */ pine?: boolean; /** Arrived while another turn was running and steered into it. */ steered?: boolean; /** When the event arrived (ms). */ at?: number }
+		| { t: "event"; task?: number; label: string; body: string; /** Quiet trailing metadata tags (e.g. share access / expiry). */ meta?: string[]; /** A note of pine's to the agent (`notify`): what it reports, never the owner's words. */ pine?: boolean; /** Arrived while another turn was running and steered into it. */ steered?: boolean; /** When the event arrived (ms). */ at?: number }
 		/** A message was not answered because the agent has no model that answers (`ModelNotice`). */
 		| { t: "model"; agent: string }
 		| { t: "approval"; req: Approval; state: "open" | "allowed" | "denied" | "gone"; by?: string; always?: boolean; /** What the owner answered a question with here, for the line it folds into. */ answer?: string }
@@ -353,7 +353,17 @@ const imageName = (img: unknown, fallback: string): string => {
  * A note pine gave the agent (`notify`: a background command or a command run with a Run button has
  * ended, a delegated task was answered): its line and what it reports, never shown as the owner's message.
  */
-const pineNote = (label: unknown, body: unknown): Omit<Of<"event">, "id" | "v"> & { t: "event" } => ({ t: "event", label: typeof label === "string" && label ? label : "pine", body: typeof body === "string" ? body : "", pine: true });
+const pineNote = (label: unknown, body: unknown, meta?: unknown, task?: number): Omit<Of<"event">, "id" | "v"> & { t: "event" } => {
+	const cleanMeta = Array.isArray(meta) ? meta.filter((m): m is string => typeof m === "string" && m.length > 0) : undefined;
+	return {
+		t: "event",
+		...(typeof task === "number" ? { task } : {}),
+		label: typeof label === "string" && label ? label : "pine",
+		body: typeof body === "string" ? body : "",
+		...(cleanMeta?.length ? { meta: cleanMeta } : {}),
+		pine: true,
+	};
+};
 
 /** The same as one text, quotes as markdown: for a title, a search, an export. */
 const ownerSaid = (t: Task) => (t.meta?.quotes?.length ? t.prompt : (t.meta?.body ?? t.prompt));
@@ -8140,6 +8150,10 @@ export class Store extends Model {
 			tab.add({ t: "join", task: t.id, participant: t.meta.joinEvent, at: t.created });
 			return;
 		}
+		if (t.kind === "notice") {
+			tab.add({ ...pineNote(t.meta?.label, t.meta?.body, t.meta?.noticeMeta, t.id), at: t.created });
+			return;
+		}
 		if (t.kind === "guest") {
 			tab.add({
 				t: "guest",
@@ -13268,6 +13282,17 @@ export class Store extends Model {
 				} else {
 					tab.add({ t: "user", task: Number(p.task), text: String(p.prompt ?? ""), roomOnly: true, ...(roomImages.length ? { images: roomImages } : {}), at });
 				}
+				this.dirty.add(tab);
+			}
+			return;
+		}
+		if (kind === "notice" && typeof p.agent === "string" && typeof p.session === "string") {
+			const at = Number(e.ts) || Date.now();
+			const taskId = typeof p.task === "number" ? p.task : Number(p.task);
+			for (const tab of this.tabs) {
+				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session || !allow(tab)) continue;
+				if (Number.isFinite(taskId) && tab.items.some((it) => it.t === "event" && it.task === taskId)) continue;
+				tab.add({ ...pineNote(p.label, p.body, p.noticeMeta, Number.isFinite(taskId) ? taskId : undefined), at });
 				this.dirty.add(tab);
 			}
 			return;

@@ -2876,7 +2876,7 @@ export class AgentManager {
 		const thinking = task.meta.used?.thinking ?? this.thinkingOf(task, agent);
 		const spec = { ...(model ? { model } : {}), ...(thinking ? { thinking } : {}) };
 		// Synthetic shared-chat records never invoke the model and must never match earlier branch turns (e.g. join has prompt "").
-		if (task.kind === "guest" || task.kind === "room" || task.kind === "join" || (task.meta?.responder && !task.prompt)) {
+		if (task.kind === "guest" || task.kind === "room" || task.kind === "join" || task.kind === "notice" || (task.meta?.responder && !task.prompt)) {
 			return { task, entries: [], ...spec };
 		}
 		const ephemeral = task.session.startsWith("_t");
@@ -8904,6 +8904,46 @@ export class AgentManager {
 		return { taskId: task.id, ts: now };
 	}
 
+	/** Record a quiet persisted Pine notice (`kind: "notice"`) in the conversation timeline without waking the agent. */
+	recordNotice(opts: { agent: string; session: string; label: string; body: string; meta?: string[] }): { taskId: number; ts: number } {
+		const agent = this.cfg.agents[opts.agent];
+		if (!agent) throw new PeerError("bad_request", `unknown agent "${opts.agent}"`);
+		const now = Date.now();
+		const noticeMeta = opts.meta?.filter((s) => typeof s === "string" && s.length > 0);
+		const task = this.tasks.insert({
+			agent: agent.id,
+			session: opts.session,
+			kind: "notice",
+			prompt: "",
+			status: "done",
+			priority: 0,
+			created: now,
+			finished: now,
+			result: "",
+			hops: 0,
+			depth: 0,
+			meta: {
+				trust: "owner",
+				label: opts.label,
+				body: opts.body,
+				...(noticeMeta?.length ? { noticeMeta } : {}),
+			},
+		});
+		this.bus.publish(
+			`agent/${agent.id}/notice`,
+			{
+				task: task.id,
+				agent: agent.id,
+				session: opts.session,
+				label: opts.label,
+				body: opts.body,
+				...(noticeMeta?.length ? { noticeMeta } : {}),
+			},
+			{ source: "shares", persist: false, trust: "owner" },
+		);
+		return { taskId: task.id, ts: now };
+	}
+
 	/** Save magic-byte-verified media attachments into `<dataDir>/media/share/` for shared rooms. */
 	private saveShareMediaAttachments(
 		agentId: string,
@@ -9004,7 +9044,7 @@ export class AgentManager {
 		for (const r of [...(opts.extraRefs ?? [])].reverse()) push(r);
 		const list = this.tasks
 			.list({ agent: agentId, session, limit: 40 })
-			.filter((t) => t.id !== opts.excludeTaskId && t.kind !== "join")
+			.filter((t) => t.id !== opts.excludeTaskId && t.kind !== "join" && t.kind !== "notice")
 			.sort((a, b) => (a.finished ?? a.created) - (b.finished ?? b.created) || a.id - b.id)
 			.slice(-6)
 			.reverse();
@@ -9547,7 +9587,7 @@ export class AgentManager {
 		this.nameSession(agent.id, session, `${opts.hostName} · ${opts.roomTitle}`);
 		const lines: string[] = [];
 		for (const turn of (opts.snapshot?.turns ?? []).slice(-40)) {
-			if (turn.kind === "join") continue;
+			if (turn.kind === "join" || turn.kind === "notice") continue;
 			if (turn.kind === "guest") {
 				const imgTag = turn.images.length ? ` [${turn.images.length === 1 ? "attached image" : `${turn.images.length} attached images`}]` : "";
 				lines.push(`- guest "${turn.participant?.name ?? "guest"}": ${truncate(turn.prompt, 800)}${imgTag}`);
@@ -10198,7 +10238,7 @@ export class AgentManager {
 	private recentTranscriptForInvited(agentId: string, session: string, excludeTaskId: number): string {
 		const list = this.tasks
 			.list({ agent: agentId, session, limit: 60 })
-			.filter((t) => t.id !== excludeTaskId && t.kind !== "join")
+			.filter((t) => t.id !== excludeTaskId && t.kind !== "join" && t.kind !== "notice")
 			.sort((a, b) => (a.finished ?? a.created) - (b.finished ?? b.created) || a.id - b.id);
 		const stripMeta = (s: string) =>
 			s

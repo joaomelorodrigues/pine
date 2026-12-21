@@ -123,7 +123,8 @@ function fixture() {
 	const postedGuestMessages: Array<{ agent: string; session: string; grantId: string; guestName: string; text: string }> = [];
 	const postedRoomTurns: Array<{ agent: string; session: string; answer: string; responder: unknown }> = [];
 	const askedGuestAgent: Array<{ agent: string; grantId: string; guestName: string; text: string }> = [];
-	const joinedGrants: string[] = [];
+	const createdInvites: Array<{ id: string; role: string; hasRawSecret: boolean }> = [];
+	const joinedGrants: Array<{ id: string; role: string }> = [];
 	const extraRoomHostAgents = new Set<string>();
 
 	const provider: ShareDataProvider = {
@@ -159,8 +160,11 @@ function fixture() {
 			const taskId = 300 + postedRoomTurns.length;
 			return { taskId, ts: now };
 		},
+		onInviteCreated: (invite) => {
+			createdInvites.push({ id: invite.id, role: invite.role, hasRawSecret: "link" in invite || "secret" in invite });
+		},
 		onGuestJoined: (grant) => {
-			joinedGrants.push(grant.id);
+			joinedGrants.push({ id: grant.id, role: grant.role });
 		},
 		askGuestAgent: async (opts) => {
 			askedGuestAgent.push({ agent: opts.agent, grantId: opts.grantId, guestName: opts.guestName, text: opts.text });
@@ -219,6 +223,7 @@ function fixture() {
 		postedGuestMessages,
 		postedRoomTurns,
 		askedGuestAgent,
+		createdInvites,
 		joinedGrants,
 		extraRoomHostAgents,
 		connectGuest,
@@ -443,6 +448,11 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			// 1. viewer role: cannot call share.post, share.ask, share.agent_join, or share.post_agent
 			const viewerInv = f.shares.createInvite("dev", "share-ok", { ...baseOpts, role: "viewer" });
 			const viewerConn = await f.connectGuest({ secret: viewerInv.link.split(".").pop()!, expectedHostPeerId: f.hostId.peerId });
+			assert.equal(f.createdInvites.length, 1);
+			assert.equal(f.createdInvites[0].role, "viewer");
+			assert.equal(f.createdInvites[0].hasRawSecret, false);
+			assert.equal(f.joinedGrants.length, 1);
+			assert.equal(f.joinedGrants[0].role, "viewer");
 			for (const forbidden of [
 				["share.post", { text: "hello" }],
 				["share.ask", { agent: "dev", text: "hello" }],
@@ -456,11 +466,19 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			}
 			viewerConn.clientChannel.close();
 
+			// Reconnecting with the existing viewer grant must not fire onGuestJoined a second time
+			const viewerReconnect = await f.connectGuest({ grantId: f.joinedGrants[0].id, expectedHostPeerId: f.hostId.peerId });
+			assert.equal(f.joinedGrants.length, 1);
+			viewerReconnect.clientChannel.close();
+
 			// 2. chat role: share.post works, size cap & rate limit enforced, plain messages never wake host agent
 			const chatInv = f.shares.createInvite("dev", "share-ok", { ...baseOpts, role: "chat" });
+			assert.equal(f.createdInvites.length, 2);
+			assert.equal(f.createdInvites[1].role, "chat");
 			const chatGuest = generatePeerIdentity();
 			const chatConn = await f.connectGuest({ secret: chatInv.link.split(".").pop()!, identity: chatGuest, expectedHostPeerId: f.hostId.peerId, device: "abernier" });
-			assert.equal(f.joinedGrants.length, 1);
+			assert.equal(f.joinedGrants.length, 2);
+			assert.equal(f.joinedGrants[1].role, "chat");
 
 			await assert.rejects(
 				() => chatConn.clientChannel.call("share.post", { text: "x".repeat(MAX_SHARE_MESSAGE_BYTES + 1) }),
@@ -789,9 +807,23 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 					depth: 0,
 					meta: { participant: { kind: "host", name: "owner" } },
 				},
+				{
+					id: 14,
+					agent: "dev",
+					session: "share-ok",
+					kind: "notice",
+					prompt: "",
+					status: "done",
+					priority: 0,
+					created: 1_700_000_014_000,
+					result: "",
+					hops: 0,
+					depth: 0,
+					meta: { label: "share: chat shared", body: "Can chat", noticeMeta: ["single-use", "24h"] },
+				},
 			];
 			const leakedTranscriptCalls: number[] = [];
-			const { projectGuestTranscript } = await import("../src/shares.ts");
+			const { applyGuestStreamEvent, projectGuestTranscript, sanitizeGuestLiveEvent } = await import("../src/shares.ts");
 			const { snapshot } = projectGuestTranscript({
 				shareId: "g1",
 				role: "chat",
@@ -813,11 +845,38 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			});
 
 			assert.deepEqual(leakedTranscriptCalls, [10], "transcript() must only be called for non-synthetic turns");
-			assert.equal(snapshot.turns.length, 4);
+			assert.equal(snapshot.turns.length, 5);
 			assert.equal(snapshot.turns[0].entries.length, 1);
 			assert.deepEqual(snapshot.turns[1].entries, []);
 			assert.deepEqual(snapshot.turns[2].entries, []);
 			assert.deepEqual(snapshot.turns[3].entries, []);
+			assert.deepEqual(snapshot.turns[4].entries, []);
+			assert.equal(snapshot.turns[4].kind, "notice");
+			assert.equal(snapshot.turns[4].prompt, "");
+			assert.deepEqual(snapshot.turns[4].notice, { label: "share: chat shared", body: "Can chat", meta: ["single-use", "24h"] });
+
+			// Live notice bus event sanitizes and reduces onto snapshot without leaking prompt/secrets
+			const live = sanitizeGuestLiveEvent(
+				{
+					id: 1,
+					ts: 1_700_000_015_000,
+					topic: "agent/dev/notice",
+					source: "shares",
+					trust: "owner",
+					hops: 0,
+					payload: { task: 15, agent: "dev", session: "share-ok", label: "share: chat shared", body: "View only TOP_SECRET_KEY", noticeMeta: ["single-use", "24h"] },
+				},
+				{ agent: "dev", session: "share-ok" },
+				(s) => s.replace(/TOP_SECRET_KEY/g, "[REDACTED]"),
+			);
+			assert.ok(live);
+			assert.equal(live.event.kind, "notice");
+			assert.equal(live.event.prompt, undefined);
+			assert.deepEqual(live.event.notice, { label: "share: chat shared", body: "View only [REDACTED]", meta: ["single-use", "24h"] });
+			const nextSnap = applyGuestStreamEvent(snapshot, live.event);
+			assert.equal(nextSnap.turns.length, 6);
+			assert.equal(nextSnap.turns[5].kind, "notice");
+			assert.deepEqual(nextSnap.turns[5].notice, live.event.notice);
 		} finally {
 			f.cleanup();
 		}

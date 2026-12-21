@@ -117,7 +117,7 @@ export interface GuestShareEntry {
 
 export interface GuestShareTurn {
 	taskId: number;
-	kind?: "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify" | "guest" | "room" | "join";
+	kind?: "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify" | "guest" | "room" | "join" | "notice";
 	prompt: string;
 	at: number;
 	status: "pending" | "queued" | "running" | "done" | "failed" | "cancelled";
@@ -129,6 +129,7 @@ export interface GuestShareTurn {
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
 	joinEvent?: ChatParticipantMeta;
+	notice?: { label: string; body: string; meta?: string[] };
 	silentStart?: boolean;
 }
 
@@ -147,7 +148,8 @@ export interface GuestShareStreamEvent {
 		| "cancelled"
 		| "guest_message"
 		| "room_message"
-		| "join_event";
+		| "join_event"
+		| "notice";
 	taskId: number;
 	prompt?: string;
 	text?: string;
@@ -163,6 +165,7 @@ export interface GuestShareStreamEvent {
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
 	joinEvent?: ChatParticipantMeta;
+	notice?: { label: string; body: string; meta?: string[] };
 	silentStart?: boolean;
 }
 
