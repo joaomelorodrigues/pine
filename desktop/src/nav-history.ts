@@ -126,6 +126,21 @@ export class NavHistory {
 	}
 
 	/**
+	 * Move the cursor back to the nearest entry at or before the current position matching `accept`,
+	 * without pruning intermediate entries. Returns the matched entry, or `undefined` leaving the cursor unchanged.
+	 */
+	rewindTo(accept: (entry: NavEntry) => boolean): NavEntry | undefined {
+		for (let i = this.index; i >= 0; i--) {
+			const e = this.entries[i];
+			if (accept(e)) {
+				this.index = i;
+				return e;
+			}
+		}
+		return undefined;
+	}
+
+	/**
 	 * Move one valid step in `dir` (-1 back, +1 forward), pruning any invalid or redundant entries skipped along the way.
 	 * Returns the target entry, or `undefined` when nothing valid remains in that direction.
 	 */
