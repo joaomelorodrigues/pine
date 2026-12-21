@@ -1169,7 +1169,7 @@ class ApprovalDialog implements Component {
 	 * Values the request needs from the owner and that no model may see: a password, a token. They
 	 * are typed here without being shown, and go from this dialog straight to the daemon.
 	 */
-	private fields: Array<{ name: string; label: string; value: string; secret: boolean }>;
+	private fields: Array<{ name: string; label: string; value: string; secret: boolean; optional: boolean }>;
 	private field = 0;
 	/** The rows each value's block takes in the dialog, for a click on one. */
 	private areas: Array<{ from: number; to: number; field: number }> = [];
@@ -1177,7 +1177,7 @@ class ApprovalDialog implements Component {
 	constructor(req: any, done: (answer: ApprovalAnswer, values?: Record<string, string>) => void) {
 		this.req = req;
 		this.done = done;
-		this.fields = (Array.isArray(req.inputs) ? req.inputs : []).map((i: any) => ({ name: String(i.name), label: String(i.label ?? i.name), value: "", secret: i.secret !== false }));
+		this.fields = (Array.isArray(req.inputs) ? req.inputs : []).map((i: any) => ({ name: String(i.name), label: String(i.label ?? i.name), value: "", secret: i.secret !== false, optional: Boolean(i.optional) }));
 		this.options = this.fields.length
 			? [
 					{ answer: "allow", label: "Save and allow (enter)" },
@@ -1198,9 +1198,9 @@ class ApprovalDialog implements Component {
 	private answer(answer: ApprovalAnswer): void {
 		if (answer !== "allow" || !this.fields.length) return this.done(answer);
 		// A yes needs every value: go to the first one that is still empty.
-		const empty = this.fields.findIndex((f) => !f.value.trim());
+		const empty = this.fields.findIndex((f) => !f.optional && !f.value.trim());
 		if (empty >= 0) return void (this.field = empty);
-		this.done("allow", Object.fromEntries(this.fields.map((f) => [f.name, f.value.trim()])));
+		this.done("allow", Object.fromEntries(this.fields.map((f) => [f.name, f.value.trim()]).filter(([, v]) => v)));
 	}
 
 	invalidate(): void {}

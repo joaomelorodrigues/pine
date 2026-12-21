@@ -14,6 +14,7 @@ import { AGENT_TOOLS, checkAgentId, reloadAgent, THINKING } from "./admin.ts";
 import { createAgent, instructionsWith } from "./agent-admin.ts";
 import { type AgentConfig, agentSkillsDir, type McpServerConfig, MODES, ownText, type PineConfig, purposeOf } from "./config.ts";
 import { AGENT_PLUGIN_SCHEMA, install, listExtensions, propose, storeDir } from "./extensions.ts";
+import { setEnv } from "./env-file.ts";
 import { editJson } from "./mcp-config.ts";
 import { isInside, realish } from "./security.ts";
 import { errText, expandHome } from "./util.ts";
@@ -27,6 +28,7 @@ export const DISABLED_IMPORTS_FILE = "imported-disabled.json";
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const MCP_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const ENV_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
 const ENV_REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}|(?<!\\)(?<!\$)\$([A-Z_][A-Z0-9_]*)\b/g;
 const BUILTIN_VARS = new Set(["PINE_WORKSPACE", "PINE_HOME", "PINE_ROOT", "PLUGIN_ROOT", "PLUGIN_DATA"]);
 const SENSITIVE_KEY_RE = /(?:TOKEN|SECRET|API_?KEY|PRIVATE_?KEY|PASSWORD|PASSWD|AUTH|CREDENTIAL|BEARER)/i;
@@ -118,6 +120,10 @@ export interface ImportAgentOptions {
 	id?: string;
 	/** Validate and return the import plan without writing any files. */
 	dryRun?: boolean;
+	/** Secret/env values to save into `<home>/.env` before importing (ignored on `dryRun`, restricted to `requiredEnv`). */
+	env?: Record<string, string>;
+	/** Called with accepted secret values before reload/logging so live redaction covers them immediately. */
+	onSecrets?: (values: string[]) => void;
 }
 
 export interface DisabledItems {
@@ -981,7 +987,6 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 		// Check which required env vars are missing from <home>/.env (never exposing values).
 		const fileEnv = readEnvFile(path.join(cfg.home, ".env"));
 		const presentEnv = new Set(Object.entries(fileEnv).filter(([, v]) => v !== "").map(([k]) => k));
-		const missingEnv = requiredEnv.filter((k) => !presentEnv.has(k));
 
 		const skillNames = skills.map((s) => s.name).sort();
 		const mcpServerNames = Object.keys(mcp?.mcpServers ?? {}).sort();
@@ -1000,11 +1005,33 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 				skills: skillNames,
 				mcpServers: mcpServerNames,
 				requiredEnv,
-				missingEnv,
+				missingEnv: requiredEnv.filter((k) => !presentEnv.has(k)),
 				disabledItems,
 				dryRun: true,
 			};
 		}
+
+		// Save user-supplied secrets (strictly filtered to this bundle's requiredEnv) before creating/reloading the agent.
+		if (options.env) {
+			const keptEnv: Record<string, string> = {};
+			for (const [k, v] of Object.entries(options.env)) {
+				if (!requiredEnvSet.has(k) || !ENV_NAME_RE.test(k) || typeof v !== "string") continue;
+				if (/[\r\n]/.test(v)) throw new Error(`env variable "${k}" cannot contain a line break`);
+				const trimmed = v.trim();
+				if (!trimmed) continue;
+				keptEnv[k] = trimmed;
+			}
+			const keptVals = Object.values(keptEnv);
+			if (keptVals.length > 0) {
+				for (const val of keptVals) {
+					if (val.length >= 8 && !cfg.secrets.includes(val)) cfg.secrets.push(val);
+				}
+				options.onSecrets?.(keptVals);
+				setEnv(cfg.home, keptEnv);
+				for (const k of Object.keys(keptEnv)) presentEnv.add(k);
+			}
+		}
+		const missingEnv = requiredEnv.filter((k) => !presentEnv.has(k));
 
 		// Resolve AGENTS.md instructions.
 		const agentsMdPath = resolveConfined(bundleRoot, `${PINE_EXTENSION_KEY}/AGENTS.md`, "AGENTS.md");

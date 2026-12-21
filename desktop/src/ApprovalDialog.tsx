@@ -275,19 +275,19 @@ export function ApprovalInlineContent({
 	const [values, setValues] = useState<Record<string, string>>({});
 	const [tried, setTried] = useState(false);
 	const first = useRef<HTMLInputElement>(null);
-	const missing = (name: string) => tried && !values[name]?.trim();
+	const missing = (name: string) => tried && !fields.find((f) => f.name === name)?.optional && !values[name]?.trim();
 
 	const send: ApprovalDecisionHandler = onDecide ?? ((id, allow, always, vals, persist) => void store.decide(id, allow, always, vals, false, persist));
 
 	const allow = (always = false, persist = false) => {
 		if (fields.length) {
 			setTried(true);
-			const empty = fields.find((f) => !values[f.name]?.trim());
+			const empty = fields.find((f) => !f.optional && !values[f.name]?.trim());
 			if (empty) {
 				document.getElementById(`ap-${req.id}-${empty.name}`)?.focus();
 				return;
 			}
-			send(req.id, true, false, Object.fromEntries(fields.map((f) => [f.name, values[f.name].trim()])), false);
+			send(req.id, true, false, Object.fromEntries(fields.map((f) => [f.name, (values[f.name] ?? "").trim()]).filter(([, v]) => v)), false);
 			return;
 		}
 		send(req.id, true, always, undefined, persist);

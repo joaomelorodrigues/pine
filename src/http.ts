@@ -1055,9 +1055,14 @@ export class HttpServer {
 				if (typeof body.source !== "string" || !body.source.trim()) throw new HttpError(400, "source required");
 				if (body.id !== undefined && typeof body.id !== "string") throw new HttpError(400, "id must be a string");
 				if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HttpError(400, "dryRun must be a boolean");
+				if (body.env !== undefined && (!body.env || typeof body.env !== "object" || Array.isArray(body.env) || Object.values(body.env).some((v: unknown) => typeof v !== "string"))) {
+					throw new HttpError(400, "env must be an object of string values");
+				}
+				const dryRun = body.dryRun === true;
+				const env = !dryRun && body.env ? (body.env as Record<string, string>) : undefined;
 				const targetId = typeof body.id === "string" && body.id.trim() ? body.id.trim() : undefined;
 				try {
-					const imported = await this.manager.importAgent(body.source.trim(), { ...(targetId ? { id: targetId } : {}), dryRun: body.dryRun === true });
+					const imported = await this.manager.importAgent(body.source.trim(), { ...(targetId ? { id: targetId } : {}), dryRun, ...(env ? { env } : {}) });
 					return send(200, {
 						id: imported.id,
 						...(imported.description ? { description: imported.description } : {}),

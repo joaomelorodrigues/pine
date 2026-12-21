@@ -786,3 +786,110 @@ test("main tools export_agent and import_agent: dryRun preview, mandatory confir
 	const helperToolNames = (helperReq?.wire?.tools ?? []).map((x: any) => x.function.name);
 	assert.ok(!helperToolNames.includes("pine_agents"), "non-main agent has no pine_agents family");
 });
+
+test("import secrets via HTTP API and import_agent tool: saved to .env (0600), registered in cfg.secrets, removed from missingEnv, never leaked", async (t) => {
+	const h = await harness({
+		pine: { http: { port: 0 }, main: "main" },
+		agents: {
+			main: { agent: { mode: "auto" } },
+			vault: {
+				agent: {
+					mode: "safe",
+					mcp: {
+						docs: { url: "https://docs.example.com/mcp", headers: { Authorization: "Bearer ${VAULT_API_KEY:-}" } },
+					},
+				},
+				files: { "AGENTS.md": "You are vault. You search private docs.\n" },
+			},
+		},
+	});
+	t.after(() => h.close());
+
+	const bundleDir = path.join(makeTempDir(t, "pine-import-secrets-"), "vault-bundle");
+	await exportAgentBundle(h.pine.cfg, "vault", bundleDir);
+	const envFile = path.join(h.home, ".env");
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const auth = { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" };
+
+	// 1. dryRun ignores env and does not write .env or cfg.secrets.
+	const drySecret = "dry_run_should_not_persist_123";
+	const dryRes = await fetch(`${base}/agents/import`, {
+		method: "POST",
+		headers: auth,
+		body: JSON.stringify({ source: bundleDir, id: "vault-http", dryRun: true, env: { VAULT_API_KEY: drySecret } }),
+	});
+	assert.equal(dryRes.status, 200);
+	const dryBodyText = await dryRes.text();
+	assert.ok(!dryBodyText.includes(drySecret), "dryRun response must never echo secret");
+	assert.deepEqual(JSON.parse(dryBodyText).missingEnv, ["VAULT_API_KEY"]);
+	assert.equal(fs.existsSync(envFile), false);
+	assert.ok(!h.pine.cfg.secrets.includes(drySecret));
+
+	// 2. Rejects newline in secret value without echoing the secret.
+	const badSecret = "line1_secret\nline2_secret";
+	const badRes = await fetch(`${base}/agents/import`, {
+		method: "POST",
+		headers: auth,
+		body: JSON.stringify({ source: bundleDir, id: "vault-http", dryRun: false, env: { VAULT_API_KEY: badSecret } }),
+	});
+	assert.equal(badRes.status, 400);
+	const badText = await badRes.text();
+	assert.ok(!badText.includes("line1_secret") && !badText.includes("line2_secret"), "error must not echo secret");
+
+	// 3. HTTP import writes required secret to .env (0600), ignores unrelated keys, updates cfg.secrets & missingEnv, never echoes value.
+	const httpSecret = "http_secret_token_987654";
+	const unrelated = "unrelated_should_be_ignored_999";
+	const impRes = await fetch(`${base}/agents/import`, {
+		method: "POST",
+		headers: auth,
+		body: JSON.stringify({
+			source: bundleDir,
+			id: "vault-http",
+			dryRun: false,
+			env: { VAULT_API_KEY: httpSecret, UNRELATED_KEY: unrelated },
+		}),
+	});
+	assert.equal(impRes.status, 200);
+	const impBodyText = await impRes.text();
+	assert.ok(!impBodyText.includes(httpSecret), "HTTP import response must never contain secret");
+	assert.ok(!impBodyText.includes(unrelated));
+	const impJson = JSON.parse(impBodyText) as { id: string; missingEnv: string[] };
+	assert.equal(impJson.id, "vault-http");
+	assert.deepEqual(impJson.missingEnv, []);
+	assert.equal(fs.statSync(envFile).mode & 0o777, 0o600);
+	const envText = fs.readFileSync(envFile, "utf8");
+	assert.match(envText, new RegExp(`VAULT_API_KEY=${httpSecret}`));
+	assert.ok(!envText.includes("UNRELATED_KEY"), "non-required env key must be ignored");
+	assert.ok(h.pine.cfg.secrets.includes(httpSecret), "secret registered in cfg.secrets");
+	assert.ok(!h.pine.cfg.secrets.includes(unrelated));
+	assert.equal(h.pine.cfg.agents["vault-http"].mcp.docs.headers?.Authorization, `Bearer ${httpSecret}`);
+
+	// 4. Main tool import_agent prompts with optional secret input, saves provided secret, and never leaks it in tool output.
+	fs.rmSync(envFile, { force: true });
+	const toolSecret = "tool_secret_token_456789";
+	const seenInputs: Array<Array<{ name: string; secret?: boolean; optional?: boolean }> | undefined> = [];
+	h.pine.bus.subscribe("approval/requested", (e) => {
+		const req = e.payload as { id: string; tool: string; inputs?: Array<{ name: string; secret?: boolean; optional?: boolean }> };
+		if (req.tool !== "import_agent") return;
+		seenInputs.push(req.inputs);
+		h.pine.approvals.decide(req.id, true, "test", false, { VAULT_API_KEY: toolSecret });
+	});
+
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [{ name: "pine_agents", args: { action: "import_agent", source: bundleDir, id: "vault-tool" } }] }, { text: "imported" }]),
+		trust: "owner",
+	});
+	assert.equal(seenInputs.length, 1);
+	assert.equal(seenInputs[0]?.length, 1);
+	assert.equal(seenInputs[0]?.[0].name, "VAULT_API_KEY");
+	assert.equal(seenInputs[0]?.[0].secret, true);
+	assert.equal(seenInputs[0]?.[0].optional, true);
+	assert.equal(fs.statSync(envFile).mode & 0o777, 0o600);
+	assert.match(fs.readFileSync(envFile, "utf8"), new RegExp(`VAULT_API_KEY=${toolSecret}`));
+	assert.ok(h.pine.cfg.secrets.includes(toolSecret));
+	assert.equal(h.pine.cfg.agents["vault-tool"].mcp.docs.headers?.Authorization, `Bearer ${toolSecret}`);
+	const toolOut = h.toolResults().at(-1) ?? "";
+	assert.ok(!toolOut.includes(toolSecret), "tool output must never expose secret value");
+	assert.match(toolOut, /Missing env in \.env: none/);
+});

@@ -1829,7 +1829,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 		return v === "local" && inMain ? "agent" : v;
 	};
 	/** Put something to the owner. With `inputs` they also type values that must not pass through a model, which come back in the decision. */
-	const confirm = (tool: string, summary: string, why: string, signal: AbortSignal | undefined, inputs?: Array<{ name: string; label: string; secret?: boolean }>, details?: ApprovalDetails): Promise<ApprovalDecision> => {
+	const confirm = (tool: string, summary: string, why: string, signal: AbortSignal | undefined, inputs?: Array<{ name: string; label: string; secret?: boolean; optional?: boolean }>, details?: ApprovalDetails): Promise<ApprovalDecision> => {
 		const r = run();
 		// A sub-agent never waits for the owner (the gate in coreExtension says the same).
 		if (profile.leaf) throw new Error(SUBAGENT_CANNOT_ASK);
@@ -3488,14 +3488,19 @@ ${found.description}`,
 						if (p.dryRun === true) {
 							return ok(`Dry-run preview (nothing written):\n${detailsText}`);
 						}
+						const inputs = preview.missingEnv.length
+							? preview.missingEnv.map((name) => ({ name, label: `${name} (optional: leave blank to set in .env later)`, secret: true, optional: true }))
+							: undefined;
 						const decision = await confirm(
 							"import_agent",
 							`import the agent "${preview.id}" from ${source}\n${detailsText}`,
 							"this imports an agent bundle with its instructions, skills, and MCP servers into pine (automations stay disabled)",
 							signal,
+							inputs,
 						);
 						if (!decision.allow) throw new Error(`not imported (${decision.by}). Do not retry; tell your owner what the bundle contains.`);
-						const imported = await manager.importAgent(source, { ...(targetId ? { id: targetId } : {}), dryRun: false });
+						const env = Object.fromEntries(Object.entries(decision.values ?? {}).filter(([, v]) => typeof v === "string" && v.trim() !== ""));
+						const imported = await manager.importAgent(source, { ...(targetId ? { id: targetId } : {}), dryRun: false, ...(Object.keys(env).length ? { env } : {}) });
 						await manager.showTab(imported.id, "main", true).catch(() => undefined);
 						return ok(
 							`Your owner confirmed it. Imported the agent "${imported.id}" live at ${imported.workspace}.\n${formatImport(imported)}${imported.missingEnv.length ? `\n\nTell your owner to add these missing variables to pine's .env file: ${imported.missingEnv.join(", ")}.` : ""}\nYou can delegate tasks to ${imported.id} from your next message on.`,

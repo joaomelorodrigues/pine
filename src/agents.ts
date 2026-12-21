@@ -5519,7 +5519,11 @@ export class AgentManager {
 
 	/** Import an Agent Plugins 1.1.0 bundle while the daemon runs (or preview it with `dryRun: true`). */
 	async importAgent(source: string, opts: ImportAgentOptions = {}): Promise<ImportAgentResult> {
-		const imported = await importAgentBundle(this.cfg, source, opts);
+		const imported = await importAgentBundle(this.cfg, source, {
+			...opts,
+			...(opts.dryRun ? { env: undefined } : {}),
+			onSecrets: (vals) => this.sources?.keepOut(vals),
+		});
 		if (imported.dryRun) return imported;
 		this.sources?.agentsChanged();
 		this.schedules?.agentsChanged();

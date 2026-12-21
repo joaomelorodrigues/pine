@@ -1015,7 +1015,7 @@ export interface ApprovalRequest {
 	 * Values only the owner has and that must not pass through a model: a password, a token. The
 	 * owner types them where the question is shown. A yes without them is not a yes.
 	 */
-	inputs?: Array<{ name: string; label: string; secret?: boolean }>;
+	inputs?: Array<{ name: string; label: string; secret?: boolean; optional?: boolean }>;
 	/** A choice of a sign-in's (`sign_in`) rather than a permission: the one picked comes back as the input `answer`. */
 	choices?: string[];
 }
@@ -1124,7 +1124,7 @@ export class Approvals {
 
 	/** The fields of an open request that a yes has to come with and that `values` does not have. */
 	missing(id: string, values?: Record<string, string>): string[] {
-		return (this.open.get(id)?.req.inputs ?? []).filter((i) => !String(values?.[i.name] ?? "").trim()).map((i) => i.name);
+		return (this.open.get(id)?.req.inputs ?? []).filter((i) => !i.optional && !String(values?.[i.name] ?? "").trim()).map((i) => i.name);
 	}
 
 	/** Returns false when the id is unknown or already answered, or when a yes lacks what the request asks the owner to type. */

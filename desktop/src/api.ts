@@ -420,7 +420,7 @@ export interface Approval {
 	remember?: string;
 	holds?: string;
 	persist?: { action: string; target: string; label: string };
-	inputs?: Array<{ name: string; label: string; secret?: boolean }>;
+	inputs?: Array<{ name: string; label: string; secret?: boolean; optional?: boolean }>;
 	choices?: string[];
 }
 
@@ -1480,7 +1480,7 @@ export const api = {
 	agentDetail: (agent: string, brief = false) => get<AgentDetail>(`${a(agent)}/detail${brief ? "?brief=1" : ""}`),
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
 	createAgent: (body: { id: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
-	importAgent: (body: { source: string; id?: string; dryRun?: boolean }) => post<AgentImportResult>("/agents/import", body),
+	importAgent: (body: { source: string; id?: string; dryRun?: boolean; env?: Record<string, string> }) => post<AgentImportResult>("/agents/import", body),
 	exportAgent: (agent: string, body: { outDir: string; include?: string[]; includeMemory?: boolean; version?: string }) =>
 		post<{ agentId: string; outDir: string; skills: string[]; mcpServers: string[]; requiredEnv: string[] }>(`${a(agent)}/export`, { format: "dir", ...body }),
 	updateAgent: (agent: string, change: Record<string, unknown>) => post<{ lines: string[]; warnings: string[] }>(`${a(agent)}/update`, change),

@@ -149,19 +149,19 @@ function TokenBody({ req, onDone }: { req: Approval; onDone?: () => void }) {
 	const [sending, setSending] = useState(false);
 	const prefix = useId();
 	const firstRef = useRef<HTMLInputElement>(null);
-	const missing = (name: string) => tried && !values[name]?.trim();
+	const missing = (name: string) => tried && !fields.find((f) => f.name === name)?.optional && !values[name]?.trim();
 
 	const submit = async () => {
 		if (sending) return;
 		setTried(true);
-		const empty = fields.find((f) => !values[f.name]?.trim());
+		const empty = fields.find((f) => !f.optional && !values[f.name]?.trim());
 		if (empty) {
 			document.getElementById(`${prefix}-${empty.name}`)?.focus();
 			return;
 		}
 		setSending(true);
 		try {
-			await store.decide(req.id, true, false, Object.fromEntries(fields.map((f) => [f.name, values[f.name].trim()])));
+			await store.decide(req.id, true, false, Object.fromEntries(fields.map((f) => [f.name, (values[f.name] ?? "").trim()]).filter(([, v]) => v)));
 			onDone?.();
 		} finally {
 			setSending(false);

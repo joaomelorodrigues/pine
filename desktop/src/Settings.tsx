@@ -1617,8 +1617,13 @@ export function ImportAgentDialog({ close, imported }: { close: () => void; impo
 	const [source, setSource] = useState("");
 	const [id, setId] = useState("");
 	const [preview, setPreview] = useState<AgentImportResult>();
+	const [envValues, setEnvValues] = useState<Record<string, string>>({});
 	const [busy, setBusy] = useState(false);
 	const field = useId();
+	const dismiss = () => {
+		setEnvValues({});
+		close();
+	};
 	const work = async <T,>(what: () => Promise<T>) => {
 		setBusy(true);
 		try {
@@ -1632,15 +1637,19 @@ export function ImportAgentDialog({ close, imported }: { close: () => void; impo
 		if (dir) {
 			setSource(dir);
 			setPreview(undefined);
+			setEnvValues({});
 		}
 	};
 	const look = async () => {
+		setEnvValues({});
 		const res = await work(() => api.importAgent({ source: source.trim(), ...(id.trim() ? { id: id.trim() } : {}), dryRun: true }));
 		setPreview(res || undefined);
 	};
 	const doImport = async () => {
 		if (!preview) return;
-		const done = await work(() => api.importAgent({ source: source.trim(), ...(id.trim() ? { id: id.trim() } : {}), dryRun: false }));
+		const env = Object.fromEntries(Object.entries(envValues).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
+		setEnvValues({});
+		const done = await work(() => api.importAgent({ source: source.trim(), ...(id.trim() ? { id: id.trim() } : {}), dryRun: false, ...(Object.keys(env).length ? { env } : {}) }));
 		if (!done) return;
 		store.agents = await store.askAgents().catch(() => store.agents);
 		void store.refreshConversations();
@@ -1662,7 +1671,7 @@ export function ImportAgentDialog({ close, imported }: { close: () => void; impo
 	};
 	const missingSet = new Set(preview?.missingEnv ?? []);
 	return (
-		<Dialog open onOpenChange={(open) => open || busy || close()}>
+		<Dialog open onOpenChange={(open) => open || busy || dismiss()}>
 			<DialogContent showCloseButton={false} className="sm:max-w-2xl">
 				<DialogHeader>
 					<DialogTitle>Import agent</DialogTitle>
@@ -1679,7 +1688,7 @@ export function ImportAgentDialog({ close, imported }: { close: () => void; impo
 								disabled={busy}
 								value={source}
 								placeholder="https://github.com/owner/agent-bundle or /path/to/bundle"
-								onChange={(e) => (setSource(e.target.value), setPreview(undefined))}
+								onChange={(e) => (setSource(e.target.value), setPreview(undefined), setEnvValues({}))}
 								onKeyDown={(e) => e.key === "Enter" && source.trim() && !preview && void look()}
 							/>
 						) : (
@@ -1691,7 +1700,7 @@ export function ImportAgentDialog({ close, imported }: { close: () => void; impo
 									disabled={busy}
 									value={source}
 									placeholder="https://github.com/owner/agent-bundle or ~/path/to/bundle"
-									onChange={(e) => (setSource(e.target.value), setPreview(undefined))}
+									onChange={(e) => (setSource(e.target.value), setPreview(undefined), setEnvValues({}))}
 									onKeyDown={(e) => e.key === "Enter" && source.trim() && !preview && void look()}
 								/>
 								<InputGroupAddon align="inline-end">
@@ -1714,7 +1723,7 @@ export function ImportAgentDialog({ close, imported }: { close: () => void; impo
 							disabled={busy}
 							value={id}
 							placeholder="Defaults to plugin.json name"
-							onChange={(e) => (setId(e.target.value.toLowerCase()), setPreview(undefined))}
+							onChange={(e) => (setId(e.target.value.toLowerCase()), setPreview(undefined), setEnvValues({}))}
 							onKeyDown={(e) => e.key === "Enter" && source.trim() && !preview && void look()}
 						/>
 						<FieldDescription>Leave blank to use the bundle's own name.</FieldDescription>
@@ -1751,12 +1760,29 @@ export function ImportAgentDialog({ close, imported }: { close: () => void; impo
 								) : null}
 							</ItemGroup>
 							{preview.missingEnv.length ? (
-								<Alert>
-									<TriangleAlertIcon />
-									<AlertDescription>
-										Missing in <span className="font-mono">.env</span>: <span className="font-mono">{preview.missingEnv.join(", ")}</span>. Add these variables to Pine's <span className="font-mono">.env</span> file before using tools that depend on them.
-									</AlertDescription>
-								</Alert>
+								<FieldGroup className="gap-3">
+									<FieldDescription>
+										Missing in <span className="font-mono">.env</span>. Enter values below to save them to Pine's <span className="font-mono">.env</span> on import, or leave blank to configure later.
+									</FieldDescription>
+									{preview.missingEnv.map((envName) => (
+										<Field key={envName} data-disabled={busy || undefined}>
+											<FieldLabel htmlFor={`${field}-env-${envName}`} className="font-mono">
+												{envName}
+											</FieldLabel>
+											<Input
+												id={`${field}-env-${envName}`}
+												type="password"
+												autoComplete="off"
+												spellCheck={false}
+												disabled={busy}
+												placeholder="Optional, leave blank to configure later"
+												value={envValues[envName] ?? ""}
+												onChange={(e) => setEnvValues((prev) => ({ ...prev, [envName]: e.target.value }))}
+												onKeyDown={(e) => e.key === "Enter" && !busy && void doImport()}
+											/>
+										</Field>
+									))}
+								</FieldGroup>
 							) : null}
 							<Alert>
 								<TriangleAlertIcon />
