@@ -7125,6 +7125,45 @@ export class Store extends Model {
 		await this.applyNavEntry(entry);
 	}
 
+	private openTabForNav(entry: NavEntry): Tab | undefined {
+		switch (entry.kind) {
+			case "chat":
+				return this.tabs.find((t) => t.kind === "chat" && t.agent === entry.agent && t.session === entry.session);
+			case "task":
+				return this.tabs.find((t) => t.kind === "task" && t.task === entry.task);
+			case "events":
+				return this.tabs.find((t) => t.kind === "events");
+			case "files":
+				return this.tabs.find((t) => t.kind === "files");
+			case "manual":
+				return this.tabs.find((t) => t.kind === "manual");
+			case "settings":
+				return this.tabs.find((t) => t.kind === "settings");
+		}
+	}
+
+	private rewindToOpenNav(): { entry: NavEntry; tab: Tab } | undefined {
+		const entry = this.navHistory.rewindTo((e) => this.navEntryValid(e) && Boolean(this.openTabForNav(e)));
+		if (!entry) return undefined;
+		const tab = this.openTabForNav(entry);
+		return tab ? { entry, tab } : undefined;
+	}
+
+	private activateNavTab(entry: NavEntry, tab: Tab): void {
+		const wasNavigating = this.navigating;
+		this.navigating = true;
+		try {
+			if (entry.kind === "settings") {
+				if (this.loadingWorkspace) this.waitingSection = entry.section ?? this.waitingSection ?? "pair";
+				else if (entry.section) this.section = entry.section;
+				this.settingsAgent = entry.agent;
+			}
+			this.activate(tab);
+		} finally {
+			this.navigating = wasNavigating;
+		}
+	}
+
 	private async applyNavEntry(entry: NavEntry | undefined): Promise<void> {
 		if (!entry) {
 			this.touch();
@@ -8657,10 +8696,9 @@ export class Store extends Model {
 	}
 
 	/**
-	 * The tab to bring to the front after the active tab closed or was removed. While the side bar is narrowed to one
-	 * or more agents (`scope`), stay inside that space: pick the tab most recently active in it, else another open tab
-	 * in it (preferring the same group). When no open tab belongs to the space, fall back to the neighbour/front tab
-	 * without changing the side bar's scope (`reveal: false`).
+	 * The fallback tab to bring to the front after the active tab closed or was removed when back history holds no
+	 * open tab. Prefers the most recently active remaining tab (staying inside the side bar's agent scope when
+	 * narrowed), then the neighbour/front tab.
 	 */
 	private nextAfterClose(holder: dock.Group | undefined): { tab?: Tab; reveal: boolean } {
 		const same = holder ? dock.findGroup(this.dock, holder.id) : undefined;
@@ -8681,6 +8719,10 @@ export class Store extends Model {
 			const fallback = sameFront ?? same?.items.map((i) => this.tabOf(i)).find(Boolean) ?? fronts[0] ?? this.tabs[0];
 			return { tab: fallback, reveal: false };
 		}
+		for (let i = this.recentTabs.length - 1; i >= 0; i--) {
+			const t = this.recentTabs[i];
+			if (this.tabs.includes(t)) return { tab: t, reveal: true };
+		}
 		const next = sameFront ?? same?.items.map((i) => this.tabOf(i)).find(Boolean) ?? fronts[0] ?? this.tabs[0];
 		return { tab: next, reveal: true };
 	}
@@ -8698,9 +8740,13 @@ export class Store extends Model {
 	private restoreAfterClose(holder: ReturnType<typeof dock.groupHolding>, wasActive: boolean, front?: Tab, updateBadge = false): void {
 		if (front && this.tabs.includes(front) && this.active !== front) this.activate(front);
 		else if (wasActive) {
-			const { tab: next, reveal } = this.nextAfterClose(holder);
-			if (next) this.activate(next, { reveal });
-			else ((this.active = undefined), this.saveTabs(), this.touch(), this.badge());
+			const prev = this.rewindToOpenNav();
+			if (prev) this.activateNavTab(prev.entry, prev.tab);
+			else {
+				const { tab: next, reveal } = this.nextAfterClose(holder);
+				if (next) this.activate(next, { reveal });
+				else ((this.active = undefined), this.saveTabs(), this.touch(), this.badge());
+			}
 		} else {
 			this.saveTabs();
 			this.touch();
