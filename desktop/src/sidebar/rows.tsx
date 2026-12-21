@@ -685,7 +685,7 @@ export function rowsPick() {
 	return {
 		value: s.active?.kind === "chat" || s.active?.kind === "peer-chat" ? conversationKey(s.active.agent, s.active.session) : s.active?.kind === "task" && s.active.task !== undefined ? subtaskKey(s.active.task) : null,
 		onValueChange: onPick((key) => {
-			if (key.startsWith("#task:")) return void s.openTask(Number(key.slice(6)));
+			if (key.startsWith("#task:")) return void s.openTask(Number(key.slice(6)), true);
 			const at = key.indexOf(":");
 			void s.openFromSidebar(key.slice(0, at), key.slice(at + 1));
 		}),

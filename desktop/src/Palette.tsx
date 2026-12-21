@@ -45,11 +45,11 @@ export function Palette() {
 		const rows: Row[] = [];
 		for (const t of s.tabs) rows.push({ id: `t:${t.id}`, group: "Open tabs", label: t.kind === "chat" ? `${t.agent} · ${s.titleOf(t.agent, t.session)}` : t.kind === "task" ? `${t.agent} task #${t.task}` : t.kind === "settings" ? "Settings" : t.kind === "manual" ? "Manual" : t.kind === "files" ? "Files" : "Events", run: () => s.activate(t), conv: t.kind === "chat" ? { agent: t.agent, session: t.session } : undefined });
 		const open = new Set(s.tabs.filter((t) => t.kind === "chat").map((t) => t.key));
-		for (const [agent, convs] of s.conversations) for (const c of convs) if (!open.has(`${agent}:${c.session}`)) rows.push({ id: `s:${agent}:${c.session}`, group: "Conversations", label: `${agent} · ${s.titleOf(agent, c.session)}`, time: ago(c.last), about: c.folder, run: () => void s.openTab(agent, c.session), conv: { agent, session: c.session } });
+		for (const [agent, convs] of s.conversations) for (const c of convs) if (!open.has(`${agent}:${c.session}`)) rows.push({ id: `s:${agent}:${c.session}`, group: "Conversations", label: `${agent} · ${s.titleOf(agent, c.session)}`, time: ago(c.last), about: c.folder, run: () => void s.openTab(agent, c.session, true, true, undefined, false, true), conv: { agent, session: c.session } });
 		for (const p of projects(s.allEntries())) {
 			const name = s.projectName(p.folder);
 			rows.push({ id: `j:${p.folder}`, group: "Projects", label: name, about: tilde(p.folder), run: () => s.showProject(p.folder) });
-			for (const w of p.worktrees) rows.push({ id: `w:${w.path}`, group: "Projects", label: `${name} · ${w.branch}`, about: plural(w.entries.length, "conversation"), run: () => void s.openTab(w.entries[0].agent, w.entries[0].c.session) });
+			for (const w of p.worktrees) rows.push({ id: `w:${w.path}`, group: "Projects", label: `${name} · ${w.branch}`, about: plural(w.entries.length, "conversation"), run: () => void s.openTab(w.entries[0].agent, w.entries[0].c.session, true, true, undefined, false, true) });
 		}
 		for (const c of COMMANDS) if ((!c.chat || chat) && (!c.available || c.available())) rows.push({ id: `c:${c.name}`, group: "Commands", label: c.title, about: c.about, keys: c.keys, run: () => void c.run("", s.active) });
 		if (chat && s.active) {

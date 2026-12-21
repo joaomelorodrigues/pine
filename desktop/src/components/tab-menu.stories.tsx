@@ -10,10 +10,10 @@ const meta = { title: "Components/TabMenu", component: TabMenu } satisfies Meta<
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const tab = (agent: string, name?: string) => (
-	<div data-slot="tab" className="flex h-8 w-52 items-center gap-2 rounded-md bg-background pr-1.5 pl-2.5 text-foreground ring-1 ring-border">
+const tab = (agent: string, name?: string, preview = false) => (
+	<div data-slot="tab" data-preview={preview || undefined} className="flex h-8 w-52 items-center gap-2 rounded-md bg-background pr-1.5 pl-2.5 text-foreground ring-1 ring-border">
 		<AgentAvatar agent={{ id: agent, color: "#5a8de0" }} size="sm" />
-		<span className="truncate">
+		<span className={preview ? "truncate italic" : "truncate"}>
 			<b className="font-medium">{agent}</b>
 			{name ? ` · ${name}` : null}
 		</span>
@@ -77,6 +77,15 @@ export const MoveToNewWindow: Story = {
 export const Splits: Story = {
 	args: { trigger: tab("scout", "the landing page"), pin: "pin", split: true, onAction: fn() },
 	play: rightClick,
+};
+
+/** A preview tab (italic title): offers Keep Open so it stays when clicking other sessions. */
+export const Preview: Story = {
+	args: { trigger: tab("scout", "the landing page", true), pin: "pin", preview: true, onAction: fn() },
+	play: async (context) => {
+		await rightClick!(context);
+		await expect(await within(document.body).findByRole("menuitem", { name: "Keep Open" })).toBeInTheDocument();
+	},
 };
 
 /** The code panel's tab: it closes and splits, and there are no other tabs of its kind to close. */

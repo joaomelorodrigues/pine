@@ -476,8 +476,13 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 	// page and pushes it under the status bar: there the owner taps into the input when they write.
 	const touch = useMediaQuery("(pointer: coarse)");
 	const newlineByDefault = enterInsertsNewline(touch, store.platform);
+	const autoFocusing = useRef(false);
 	useEffect(() => {
-		if (!touch && store.active === tab) area.current?.focus();
+		if (!touch && store.active === tab) {
+			autoFocusing.current = true;
+			area.current?.focus();
+			autoFocusing.current = false;
+		}
 	}, [tab.id, touch]);
 
 	const heard = (said: string) => `${typed.current}${typed.current && !/\s$/.test(typed.current) && said ? " " : ""}${said}`;
@@ -1300,6 +1305,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 				data-slot="composer"
 				data-drop={dropState || undefined}
 				className={cn("@container/bar relative flex flex-col gap-2", draggedReferences().length > 0 && "z-30")}
+				onPointerDownCapture={() => tab.preview && store.keepTab(tab)}
+				onFocusCapture={() => !autoFocusing.current && tab.preview && store.keepTab(tab)}
 				onDragOver={(e) => {
 					if (draggedReferences().length) {
 						e.preventDefault();
@@ -1459,7 +1466,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								<ComposerReferenceChip
 									key={`ref:${ref.agent}:${ref.session}`}
 									reference={ref}
-									onOpen={() => void store.openTab(ref.agent, ref.session)}
+									onOpen={() => void store.openTab(ref.agent, ref.session, true, true, undefined, false, true)}
 									onRemove={() => tab.removeReference(ref.agent, ref.session)}
 								/>
 							))}

@@ -166,6 +166,33 @@ export function insert(node: Node, groupId: string, item: string, before?: strin
 	return prune(tree);
 }
 
+/**
+ * `oldItem` replaced in place by `newItem` inside its group (at the same index, brought to the front there).
+ * If `newItem` already lived elsewhere, it is removed from its old place first. Returns `node` unchanged when
+ * `oldItem` is not present.
+ */
+export function replace(node: Node, oldItem: string, newItem: string): Node {
+	if (oldItem === newItem) return setFront(node, newItem);
+	const holder = groupHolding(node, oldItem);
+	if (!holder) return node;
+	let tree = node;
+	const prior = groupHolding(tree, newItem);
+	if (prior && prior.id !== holder.id) {
+		tree = mapNode(tree, prior.id, (g) => {
+			const items = (g as Group).items.filter((i) => i !== newItem);
+			return { ...(g as Group), items, front: (g as Group).front === newItem ? items[0] : (g as Group).front };
+		});
+	}
+	tree = mapNode(tree, holder.id, (g) => {
+		const items = (g as Group).items.filter((i) => i !== newItem);
+		const at = items.indexOf(oldItem);
+		if (at < 0) return g;
+		items[at] = newItem;
+		return { ...(g as Group), items, front: newItem };
+	});
+	return prune(tree);
+}
+
 /** The item in front of its group. */
 export function setFront(node: Node, item: string): Node {
 	const holder = groupHolding(node, item);

@@ -228,7 +228,7 @@ function Child({ part, peer }: { part: Extract<Part, { p: "child" }>; peer?: str
 		);
 	}
 	return (
-		<button type="button" data-part="child" data-action-row className="min-h-6 items-center rounded-md outline-none" style={part.depth > 1 ? { paddingLeft: `calc(var(--spacing) * ${(part.depth - 1) * 3.5})` } : undefined} onClick={() => void store.openTask(part.task)}>
+		<button type="button" data-part="child" data-action-row className="min-h-6 items-center rounded-md outline-none" style={part.depth > 1 ? { paddingLeft: `calc(var(--spacing) * ${(part.depth - 1) * 3.5})` } : undefined} onClick={() => void store.openTask(part.task, true)}>
 			{line}
 		</button>
 	);
@@ -1335,7 +1335,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						)}
 					</span>
 				) : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Guests only</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : receiptNode} actions={userActions} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session, true, true, undefined, false, true)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Guests only</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : receiptNode} actions={userActions} />;
 		}
 		case "guest": {
 			const chat = tab.kind === "chat";
@@ -2197,12 +2197,12 @@ function ContextUsage({ tab }: { tab: Tab }) {
  */
 function above(tab: Tab): Array<{ key: string; label: string; known: boolean; title: string; open: () => void }> {
 	const list = store.conversations.get(tab.agent) ?? [];
-	const conv = (session: string) => ({ key: `c:${session}`, label: store.titleOf(tab.agent, session), known: store.titleKnown(tab.agent, session), title: `Open the conversation ${session}`, open: () => void store.openTab(tab.agent, session) });
+	const conv = (session: string) => ({ key: `c:${session}`, label: store.titleOf(tab.agent, session), known: store.titleKnown(tab.agent, session), title: `Open the conversation ${session}`, open: () => void store.openTab(tab.agent, session, true, true, undefined, false, true) });
 	if (tab.kind === "task") {
 		const out = list.some((c) => c.session === tab.session) ? [conv(tab.session)] : [];
 		if (tab.parent !== undefined) {
 			const parent = tab.parent;
-			out.push({ key: `t:${parent}`, label: `task #${parent}`, known: true, title: `Open task #${parent}, which started this one`, open: () => void store.openTask(parent) });
+			out.push({ key: `t:${parent}`, label: `task #${parent}`, known: true, title: `Open task #${parent}, which started this one`, open: () => void store.openTask(parent, true) });
 		}
 		return out;
 	}
@@ -2561,7 +2561,7 @@ function StickyUserOverlay({
 							files={item.files}
 							images={item.images}
 							references={item.references}
-							onOpenReference={(r) => void store.openTab(r.agent, r.session)}
+							onOpenReference={(r) => void store.openTab(r.agent, r.session, true, true, undefined, false, true)}
 							designChips={item.designChips}
 							onOpenDesignChip={onOpenDesignChip}
 							quotes={item.quotes}
@@ -2947,12 +2947,21 @@ export function Conversation({ tab }: { tab: Tab }) {
 		setShownCount(Infinity);
 		setJumpPromptId(firstPrompt.id);
 	} : undefined;
+	const promoteIfAction = (target: EventTarget | null) => {
+		if (!tab.preview || !(target instanceof Element)) return;
+		if (target.closest("[data-slot='message-scroller-button']")) return;
+		if (target.closest("button, a, input, textarea, select, summary, [role='button'], [role='combobox'], [role='menuitem'], [role='switch'], [role='checkbox'], [role='radio'], [role='tab'], [data-slot='composer'], [data-slot='composer-area'], [data-slot='composer-dock-overlay']")) {
+			store.keepTab(tab);
+		}
+	};
 	return (
 		<div
 			data-slot="conversation"
 			data-agent={tab.agent}
 			data-drop={fileDrop ? "file" : undefined}
 			className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm data-[drop=file]:ring-2 data-[drop=file]:ring-info/50 data-[drop=file]:ring-inset"
+			onPointerDownCapture={(e) => promoteIfAction(e.target)}
+			onClickCapture={(e) => promoteIfAction(e.target)}
 			onDragOver={chat ? (e) => {
 				if (!isFileDrag(e)) return;
 				e.preventDefault();
@@ -3127,7 +3136,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					{chat && !above ? <PushPrimerSlot /> : null}
 					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (
-						<div className="flex flex-col gap-1">
+						<div data-slot="composer-area" className="flex flex-col gap-1">
 							<StatusLine tab={tab} />
 							<Composer tab={tab} host={slot} fileDrop={fileDrop} />
 						</div>

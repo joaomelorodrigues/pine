@@ -186,10 +186,15 @@ filters persist per window separately for All agents and each single agent):
 
 ### Tabs, windows, and responsive layout
 
+- **Preview tabs**: Clicking a conversation in the sidebar, command palette, or a link opens it as
+  a preview tab (italic title) that replaces the group's previous preview tab instead of adding a
+  new one. Clicking into the composer, typing, taking any action inside the tab, dragging or
+  splitting the tab, double-clicking the tab, or choosing **Keep Open** in the tab menu makes it a
+  permanent tab. Tabs waiting for approval are never replaced.
 - **Tab groups**: At ≥ 1024 px, drag tabs onto edges to split side-by-side or stacked; right-click
-  for Close (`⌘W`), Close Others/Right/All (keeps tabs awaiting answers), Split Right/Down, Move to
-  New Window, Pin. Drag a conversation tab outside all windows to pop it into a new window; drag
-  between windows on the same pine.
+  for Close (`⌘W`), Close Others/Right/All (keeps tabs awaiting answers), Keep Open (on preview
+  tabs), Split Right/Down, Move to New Window, Pin. Drag a conversation tab outside all windows to
+  pop it into a new window; drag between windows on the same pine.
 - **Multiple windows**: `⌘N` opens a window; `⇧⌘W` closes it. Quitting restores window bounds,
   open tabs (Conversations, Settings, Files, Events, Manual), split groups, active code panel view,
   and scroll positions.

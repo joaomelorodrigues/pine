@@ -582,6 +582,8 @@ export class Tab extends Model {
 	/** In-progress answers and active step for the turn's open `QuestionsCard` (shared with the composer chip tray). */
 	questionDraft?: QuestionDraft;
 
+	/** Temporary preview tab (italic title): replaced by the next preview open in its group until kept by any action. */
+	preview = false;
 	unread = false;
 	startedAt = 0;
 	toolCalls = 0;
@@ -665,6 +667,10 @@ export class Tab extends Model {
 	files = new Set<string>();
 
 	touchDraft(): void {
+		if (this.preview) {
+			this.preview = false;
+			this.touch();
+		}
 		this.draftModel.touch();
 	}
 
@@ -4054,7 +4060,7 @@ export class Store extends Model {
 	}
 
 	/** Open an existing or fresh direct owner chat tab with a remote peer agent (`<agent>@<peer>`). */
-	async openPeerChat(target: string, session?: string): Promise<void> {
+	async openPeerChat(target: string, session?: string, preview = false): Promise<void> {
 		const at = target.indexOf("@");
 		if (at <= 0 || at === target.length - 1) return;
 		const peerAgent = target.slice(0, at);
@@ -4062,6 +4068,7 @@ export class Store extends Model {
 		const sess = session || Math.random().toString(36).slice(2, 10);
 		const existing = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === target && t.session === sess);
 		if (existing) {
+			if (!preview) this.keepTab(existing);
 			this.activate(existing);
 			return;
 		}
@@ -4069,7 +4076,10 @@ export class Store extends Model {
 		tab.peerName = peerName;
 		tab.peerAgent = peerAgent;
 		tab.loaded = !session;
-		this.tabs.push(tab);
+		tab.preview = Boolean(preview && session);
+		const prev = tab.preview ? this.replaceablePreview() : undefined;
+		if (prev) this.replacePreview(prev, tab);
+		else this.tabs.push(tab);
 		this.activate(tab, { skipLiveFetch: true });
 		if (session) {
 			await this.syncPeerChat(tab);
@@ -4088,6 +4098,7 @@ export class Store extends Model {
 	/** Send a message in a direct peer chat tab (`POST /peers/chat`, zero local LLM) using standard transcript `Item`s. */
 	async sendPeerChat(tab: Tab, raw: string): Promise<void> {
 		if (tab.kind !== "peer-chat" || !tab.peerName || !tab.peerAgent || tab.busy) return;
+		this.keepTab(tab);
 		const typed = raw.trim();
 		const quotes = tab.quotes.slice();
 		const attachments = tab.attachments.slice();
@@ -6791,14 +6802,14 @@ export class Store extends Model {
 	/** The conversation the side bar was last asked to show (`revealConversation`), counted so that the same one asked for again is shown again. The list scrolls to it where no row of it is in sight. */
 	revealed?: { agent: string; session: string; n: number };
 
-	/** A row of the side bar opens its conversation: as `openTab`, without the side bar then moving to show what was just clicked. */
-	async openFromSidebar(agent: string, session: string): Promise<void> {
+	/** A row of the side bar opens its conversation as a preview tab (replacing the group's last preview tab), without moving the side bar. */
+	async openFromSidebar(agent: string, session: string, preview = true): Promise<void> {
 		const q = this.searchQuery.trim();
 		const found = Boolean(q && this.matchesConversationContent(agent, session, q.toLowerCase()));
 		if (found) this.pendingFind = { key: `${agent}:${session}`, query: q };
 		this.fromSidebar = true;
 		try {
-			await this.openTab(agent, session);
+			await this.openTab(agent, session, true, true, undefined, false, preview);
 			if (found) this.ask_("find");
 		} finally {
 			this.fromSidebar = false;
@@ -6807,7 +6818,7 @@ export class Store extends Model {
 
 	/** Opens a conversation from the side bar and brings the side panel to its Changes view. */
 	async openChangesFromSidebar(agent: string, session: string): Promise<void> {
-		await this.openFromSidebar(agent, session);
+		await this.openFromSidebar(agent, session, false);
 		if (this.active?.kind === "chat" && this.active.agent === agent && this.active.session === session) {
 			this.setCodeView(this.lastChangesRange);
 			this.open("code");
@@ -7003,13 +7014,13 @@ export class Store extends Model {
 				case "chat": {
 					const existing = this.tabs.find((t) => t.kind === "chat" && t.agent === entry.agent && t.session === entry.session);
 					if (existing) this.activate(existing);
-					else await this.openTab(entry.agent, entry.session);
+					else await this.openTab(entry.agent, entry.session, true, true, undefined, false, true);
 					break;
 				}
 				case "task": {
 					const existing = this.tabs.find((t) => t.kind === "task" && t.task === entry.task);
 					if (existing) this.activate(existing);
-					else await this.openTask(entry.task);
+					else await this.openTask(entry.task, true);
 					break;
 				}
 				case "events":
@@ -7224,6 +7235,46 @@ export class Store extends Model {
 		if (!this.focus || !dock.findGroup(this.dock, this.focus)) this.focus = (this.active && dock.groupHolding(this.dock, this.active.item)?.id) ?? dock.groupsOf(this.dock)[0]?.id;
 	}
 
+	/** The group where a newly opened tab belongs: focused tab-holding group, active tab's group, or first tab-holding group. */
+	private targetGroup(exclude?: Tab): dock.Group | undefined {
+		const groups = dock.groupsOf(this.dock);
+		const holdsTab = (g: dock.Group) => !g.items.length || g.items.some((i) => !paneOf(i));
+		const ofActive = this.active && this.active !== exclude ? dock.groupHolding(this.dock, this.active.item) : undefined;
+		const focused = this.focus ? dock.findGroup(this.dock, this.focus) : undefined;
+		return (focused && holdsTab(focused) ? focused : undefined) ?? ofActive ?? groups.find(holdsTab);
+	}
+
+	/** The replaceable preview tab in the target group (or in the window in single-strip sheet mode), never one waiting for approval. */
+	private replaceablePreview(): Tab | undefined {
+		const target = this.targetGroup();
+		if (target) {
+			for (const item of target.items) {
+				const t = this.tabOf(item);
+				if (t?.preview && !t.approvals.size) return t;
+			}
+		}
+		if (this.sheets) return this.tabs.find((t) => t.preview && !t.approvals.size);
+		return undefined;
+	}
+
+	/** Promotes a preview tab to a permanent tab so subsequent preview opens appear beside it instead of replacing it. */
+	keepTab(tab: Tab | undefined): void {
+		if (!tab || !tab.preview) return;
+		tab.preview = false;
+		tab.touch();
+		this.touch();
+	}
+
+	/** Replaces `oldTab` with `newTab` in its exact dock slot and tears down `oldTab` without shifting focus to a neighbour. */
+	private replacePreview(oldTab: Tab, newTab: Tab): void {
+		this.tabs = this.tabs.filter((t) => t !== oldTab);
+		if (this.chatLast === oldTab) this.chatLast = undefined;
+		this.recentTabs = this.recentTabs.filter((t) => t !== oldTab);
+		this.tabs.push(newTab);
+		this.dock = dock.replace(this.dock, oldTab.item, newTab.item);
+		this.teardownTabs([oldTab], false);
+	}
+
 	/**
 	 * A tab the layout does not hold yet goes at the end of the group last clicked into (where that holds tabs), else
 	 * of the group the tab in front is in, else of the first that holds a tab, behind what is in front there. Where
@@ -7231,11 +7282,7 @@ export class Store extends Model {
 	 */
 	private place(tab: Tab): void {
 		if (dock.groupHolding(this.dock, tab.item)) return;
-		const groups = dock.groupsOf(this.dock);
-		const holdsTab = (g: dock.Group) => !g.items.length || g.items.some((i) => !paneOf(i));
-		const ofActive = this.active && this.active !== tab ? dock.groupHolding(this.dock, this.active.item) : undefined;
-		const focused = this.focus ? dock.findGroup(this.dock, this.focus) : undefined;
-		const target = (focused && holdsTab(focused) ? focused : undefined) ?? ofActive ?? groups.find(holdsTab);
+		const target = this.targetGroup(tab);
 		if (!target) return void (this.dock = dock.splitWindow(this.dock, "left", tab.item, 1 - CODE_SHARE));
 		const front = target.front;
 		this.dock = dock.insert(this.dock, target.id, tab.item);
@@ -7264,18 +7311,21 @@ export class Store extends Model {
 	/** A tab or a pane put into a group, before another of its items (at its end without one), in front there. */
 	putInGroup(item: string, groupId: string, before?: string): void {
 		if (before === item) return;
+		this.keepTab(this.tabOf(item));
 		this.dock = dock.insert(this.dock, groupId, item, before);
 		this.front(item);
 	}
 
 	/** A tab or a pane put into a new group at one edge of a group, which gives it half its room. */
 	splitGroup(item: string, groupId: string, edge: dock.Edge): void {
+		this.keepTab(this.tabOf(item));
 		this.dock = dock.split(this.dock, groupId, edge, item);
 		this.front(item);
 	}
 
 	/** A tab or a pane put into a new group along a whole edge of the window. */
 	splitWindow(item: string, edge: dock.Edge): void {
+		this.keepTab(this.tabOf(item));
 		this.dock = dock.splitWindow(this.dock, edge, item, dock.WINDOW_SHARE);
 		this.front(item);
 	}
@@ -7295,10 +7345,10 @@ export class Store extends Model {
 		if (tab) this.closeTab(tab);
 	}
 
-	/** Opens a tab on a conversation; `filled` false leaves what it holds to be asked for by the caller (the start). `fresh` skips empty daemon fetches for a brand-new conversation. */
-	async openTab(agent: string, session: string, front = true, filled = true, seed?: Pick<Tab, "folder" | "repo" | "worktree" | "draftSetup">, fresh = false): Promise<void> {
+	/** Opens a tab on a conversation; `filled` false leaves what it holds to be asked for by the caller (the start). `fresh` skips empty daemon fetches for a brand-new conversation. `preview` opens as a replaceable preview tab (italic) unless already open. */
+	async openTab(agent: string, session: string, front = true, filled = true, seed?: Pick<Tab, "folder" | "repo" | "worktree" | "draftSetup">, fresh = false, preview = false): Promise<void> {
 		if (this.isPeerTarget(agent)) {
-			await this.openPeerChat(agent, session);
+			await this.openPeerChat(agent, session, preview);
 			return;
 		}
 		const epoch = this.loadEpoch;
@@ -7308,10 +7358,14 @@ export class Store extends Model {
 			this.agents = agents;
 		}
 		const existing = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
-		if (existing) return front ? this.activate(existing) : undefined;
+		if (existing) {
+			if (!preview) this.keepTab(existing);
+			return front ? this.activate(existing) : undefined;
+		}
 		const info = this.agent(agent);
 		if (!info) return this.flash(`There is no agent called ${agent}.`, "bad");
 		const tab = new Tab("chat", agent, session);
+		tab.preview = Boolean(preview && front && !fresh && !seed?.draftSetup);
 		// Seed folder/worktree/draftSetup before activating so the sidebar places the row under its zone/folder immediately instead of jumping to the main list.
 		const listed = this.convOf(agent, session);
 		tab.folder = seed?.folder ?? listed?.folder;
@@ -7336,7 +7390,9 @@ export class Store extends Model {
 		const drafts = this.envDrafts();
 		const kept = drafts.get(tab.key);
 		if (kept) ((tab.draft = kept.draft), (tab.attachments = kept.attachments), (tab.quotes = kept.quotes), (tab.references = kept.references ?? []), (tab.designRefs = kept.designRefs ?? []), (tab.stashes = kept.stashes ?? []), drafts.delete(tab.key));
-		this.tabs.push(tab);
+		const prev = tab.preview ? this.replaceablePreview() : undefined;
+		if (prev) this.replacePreview(prev, tab);
+		else this.tabs.push(tab);
 		// When `fill(tab)` is about to run, it loads programs and boards in the single `/open` batch call.
 		const skipLiveFetch = fresh || filled;
 		if (front) this.activate(tab, { skipLiveFetch });
@@ -7960,18 +8016,24 @@ export class Store extends Model {
 	}
 
 	/** A tab on one task, typically a sub-agent: what it was given, thought and wrote, and every tool call. */
-	async openTask(id: number): Promise<void> {
+	async openTask(id: number, preview = false): Promise<void> {
 		const existing = this.tabs.find((t) => t.kind === "task" && t.task === id);
-		if (existing) return this.activate(existing);
+		if (existing) {
+			if (!preview) this.keepTab(existing);
+			return this.activate(existing);
+		}
 		// The tab is in front at once, unfilled (its conversation draws a skeleton), and goes if the task cannot be read.
 		// Its agent is filled from what the tab was opened from, so that its label is not " #42" meanwhile.
 		const from = this.active;
 		const sub = this.subtasks.get(id);
 		const tab = new Tab("task", sub?.agent ?? from?.agent ?? "", "");
 		tab.task = id;
+		tab.preview = preview;
 		if (sub?.model) tab.model = sub.model;
 		if (sub?.thinking) tab.reasoning = sub.thinking;
-		this.tabs.push(tab);
+		const prev = tab.preview ? this.replaceablePreview() : undefined;
+		if (prev) this.replacePreview(prev, tab);
+		else this.tabs.push(tab);
 		this.activate(tab);
 		const data = await this.attempt(() => api.transcript(id));
 		if (!data) {
@@ -8519,15 +8581,7 @@ export class Store extends Model {
 		}
 	}
 
-	private shut(tabs: Tab[], front?: Tab, options?: { detach?: boolean }): void {
-		if (!tabs.length) return;
-		if (this.designFullscreen && this.codeTab && tabs.includes(this.codeTab)) this.designFullscreen = false;
-		const detach = options?.detach === true;
-		const { holder, wasActive } = this.removeFromDock(tabs);
-		if (tabs.some((t) => t.kind === "settings")) {
-			this.waitingSection = undefined;
-			if (this.loadingWorkspace) this.settingsAgent = undefined;
-		}
+	private teardownTabs(tabs: Tab[], detach: boolean): void {
 		for (const tab of tabs) {
 			this.readAloudHooks?.onTabClosed(tab);
 			if (tab.computerUse) {
@@ -8552,14 +8606,22 @@ export class Store extends Model {
 				}
 			}
 		}
-		this.restoreAfterClose(holder, wasActive, front);
 		this.syncComputerFloat();
-		// What a closed tab was asked stays open in the daemon: it goes to the tab it would have gone to had this one not been there.
-		// A tab that went to another window takes it along: that window shows it.
-		for (const tab of tabs) {
-			tab.approvals.clear();
-		}
+		for (const tab of tabs) tab.approvals.clear();
 		for (const agent of new Set(tabs.filter((t) => t.kind === "chat").map((t) => t.agent))) if (this.agent(agent)) void this.refreshConversations(agent);
+	}
+
+	private shut(tabs: Tab[], front?: Tab, options?: { detach?: boolean }): void {
+		if (!tabs.length) return;
+		if (this.designFullscreen && this.codeTab && tabs.includes(this.codeTab)) this.designFullscreen = false;
+		const detach = options?.detach === true;
+		const { holder, wasActive } = this.removeFromDock(tabs);
+		if (tabs.some((t) => t.kind === "settings")) {
+			this.waitingSection = undefined;
+			if (this.loadingWorkspace) this.settingsAgent = undefined;
+		}
+		this.teardownTabs(tabs, detach);
+		this.restoreAfterClose(holder, wasActive, front);
 	}
 
 	/** Show an open approval or question in a tab's inline composer rail, with the tab's badge and OS alert when unfocused. */
@@ -8981,6 +9043,7 @@ export class Store extends Model {
 	/** Move a conversation into a worktree of its folder's repository. */
 	async makeWorktree(tab: Tab, name?: string): Promise<void> {
 		if (tab.kind !== "chat") return;
+		this.keepTab(tab);
 		if (tab.draftSetup) {
 			if (tab.draftProbe) await tab.draftProbe;
 			if (!tab.draftSetup?.folder || !tab.draftSetup.repo) return this.flash("This conversation has no git repository folder to make a worktree from. Open a folder for it first.", "bad");
@@ -9871,6 +9934,7 @@ export class Store extends Model {
 
 	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
 		if (tab.starting) return;
+		this.keepTab(tab);
 		if (tab.kind === "peer-chat") {
 			await this.sendPeerChat(tab, raw);
 			return;
@@ -10114,6 +10178,7 @@ export class Store extends Model {
 	 * So for a few seconds after a stop, the next one leaves alone a message that was waiting.
 	 */
 	async stop(tab: Tab): Promise<void> {
+		this.keepTab(tab);
 		if (tab.kind === "peer-chat") {
 			tab.peerCanceled = true;
 			this.finishPeerTurn(tab, Date.now());
@@ -10199,6 +10264,7 @@ export class Store extends Model {
 	/** Take back the owner's last message, or bring one back; `to`: go back to before that message of theirs, taking back every later one with it; `questionIndex`: step to focus when reopening a multi-question card. */
 	async undo(tab: Tab, redo: boolean, to?: number, questionIndex?: number): Promise<void> {
 		if (tab.kind !== "chat") return;
+		this.keepTab(tab);
 		const r = await this.attempt(() => (redo ? api.redo(tab.agent, tab.session) : api.undo(tab.agent, tab.session, to)));
 		if (!r) return;
 		tab.clear();
@@ -10331,6 +10397,7 @@ export class Store extends Model {
 
 	async setFolder(tab: Tab, folder: string | null): Promise<void> {
 		if (tab.kind !== "chat") return;
+		this.keepTab(tab);
 		if (tab.draftSetup) return this.setDraftFolder(tab, folder);
 		const r = await this.attempt(() => api.setFolder(tab.agent, tab.session, folder));
 		if (!r) return;
@@ -10368,6 +10435,7 @@ export class Store extends Model {
 	async setSessionModel(tab: Tab, model: string | null, opts?: { quiet?: boolean }): Promise<boolean> {
 		const info = this.sidebarAgent(tab.agent);
 		if (!info) return false;
+		this.keepTab(tab);
 		if (tab.draftSetup || (tab.kind === "peer-chat" && !tab.peerRemoteSession)) {
 			if (tab.starting) return false;
 			tab.model = model && model !== info.model ? model : undefined;
@@ -10427,6 +10495,7 @@ export class Store extends Model {
 	async setReasoning(tab: Tab, level: string | null, opts?: { quiet?: boolean }): Promise<void> {
 		const info = this.sidebarAgent(tab.agent);
 		if (!info) return;
+		this.keepTab(tab);
 		const next = level === "default" ? null : level;
 		if (next === null ? !tab.reasoning : next === this.thinkingOf(tab)) return;
 		if (tab.draftSetup || (tab.kind === "peer-chat" && !tab.peerRemoteSession)) {
@@ -10465,6 +10534,7 @@ export class Store extends Model {
 	async setMode(t: Tab, mode: string | null): Promise<void> {
 		const info = this.sidebarAgent(t.agent);
 		if (!info) return;
+		this.keepTab(t);
 		const nextMode = mode === "default" ? null : mode;
 		if (nextMode === null && !t.mode) return;
 		if (t.draftSetup || (t.kind === "peer-chat" && !t.peerRemoteSession)) {
@@ -10595,6 +10665,7 @@ export class Store extends Model {
 
 	async setGoal(tab: Tab, arg: string): Promise<boolean> {
 		if (tab.kind !== "chat") return false;
+		this.keepTab(tab);
 		const text = arg.trim();
 		const word = text.toLowerCase();
 		if (!text) {
@@ -10630,6 +10701,7 @@ export class Store extends Model {
 	/** /swarm: show it, start one on a job, or pause, resume or clear it. The daemon keeps it and decides everything about it. */
 	async setSwarm(tab: Tab, arg: string): Promise<boolean> {
 		if (tab.kind !== "chat") return false;
+		this.keepTab(tab);
 		const text = arg.trim();
 		const word = text.toLowerCase();
 		if (!text) {
@@ -10720,6 +10792,7 @@ export class Store extends Model {
 	/** Pins or unpins a conversation, from its tab or its row in the side bar: a star on both, and first in its list. */
 	async pin(tab: Tab | { agent: string; session: string }, pinned: boolean): Promise<void> {
 		if (!(await this.attempt(() => api.pinSession(tab.agent, tab.session, pinned)))) return;
+		if (tab instanceof Tab) this.keepTab(tab);
 		const key = `${tab.agent}:${tab.session}`;
 		if (pinned) this.pins.add(key);
 		else this.pins.delete(key);
@@ -10914,6 +10987,8 @@ export class Store extends Model {
 
 	/** True when the daemon took the decision; `quiet` says nothing when it did not (the caller does). */
 	async decide(id: string, allow: boolean, always = false, values?: Record<string, string>, quiet = false, persist = false): Promise<boolean> {
+		const holder = this.tabs.find((t) => t.approvals.has(id));
+		if (holder) this.keepTab(holder);
 		const r = await this.attempt(() => api.decide(id, allow, always, values, persist));
 		if (r && !r.decided && !quiet) this.flash("That request was already answered.");
 		return Boolean(r?.decided);
@@ -11299,6 +11374,7 @@ export class Store extends Model {
 
 	/** Expand one row of a tab's rail (collapsing any other row), or collapse it if already expanded. */
 	toggleDockItem(tab: Tab, id: string): void {
+		this.keepTab(tab);
 		const items = this.dockItems(tab);
 		if (tab.dockFolded) {
 			this.foldDock(tab, false);
@@ -11320,6 +11396,7 @@ export class Store extends Model {
 
 	/** Fold a tab's whole composer rail into its 1-line summary bar, or expand it again. */
 	foldDock(tab: Tab, fold: boolean): void {
+		this.keepTab(tab);
 		tab.dockFolded = fold;
 		const openQ = this.openQuestions(tab);
 		if (fold) {
@@ -12154,6 +12231,7 @@ export class Store extends Model {
 	}
 
 	async addBookmark(tab: Tab, mark: NewBookmark): Promise<void> {
+		this.keepTab(tab);
 		const made = await this.attempt(() => api.addBookmark(tab.agent, tab.session, mark));
 		if (!made) return;
 		if (!tab.bookmarks.some((b) => b.id === made.id)) tab.bookmarks = [...tab.bookmarks, made];
@@ -12161,6 +12239,7 @@ export class Store extends Model {
 	}
 
 	async removeBookmark(tab: Tab, id: string): Promise<void> {
+		this.keepTab(tab);
 		if (!(await this.attempt(() => api.removeBookmark(tab.agent, tab.session, id)))) return;
 		tab.bookmarks = tab.bookmarks.filter((b) => b.id !== id);
 		tab.touch();

@@ -206,7 +206,7 @@ function WorkBodyLoaded() {
 					about={`${t.agent} · ${title}\n${todosPreview(t)}`}
 					trail={`${done}/${t.items.length}`}
 					standing={standing}
-					onOpen={() => void s.openTab(t.agent, t.session)}
+					onOpen={() => void s.openTab(t.agent, t.session, true, true, undefined, false, true)}
 					onMenu={(where) => void menuForTodos(t, where)}
 				/>
 			);
@@ -226,7 +226,7 @@ function WorkBodyLoaded() {
 					about={`Goal (${g.status}, round ${g.round}/${g.until}) · ${g.agent} / ${s.titleOf(g.agent, g.session)}\n${g.objective}${extra}`}
 					trail={trail}
 					standing={standing}
-					onOpen={() => void s.openTab(g.agent, g.session)}
+					onOpen={() => void s.openTab(g.agent, g.session, true, true, undefined, false, true)}
 					onMenu={(where) => void menuForLoop("goal", g, where)}
 				/>
 			);
@@ -244,7 +244,7 @@ function WorkBodyLoaded() {
 				about={`Swarm (${sw.status}, round ${sw.round}/${sw.until}) · ${sw.agent} / ${s.titleOf(sw.agent, sw.session)}\n${sw.objective}${sw.note ? `\n${sw.note}` : ""}`}
 				trail={trail}
 				standing={standing}
-				onOpen={() => void s.openTab(sw.agent, sw.session)}
+				onOpen={() => void s.openTab(sw.agent, sw.session, true, true, undefined, false, true)}
 				onMenu={(where) => void menuForLoop("swarm", sw, where)}
 			/>
 		);

@@ -344,8 +344,8 @@ function ModeBadge({ mode }: { mode: string }) {
 
 /** Opens a piece of work where it can be read: its conversation, or the task by itself. */
 function openJob(j: Job): void {
-	if (j.depth === 0 && !j.session.startsWith("_t") && !j.session.endsWith("~u")) void store.openTab(j.agent, j.session);
-	else void store.openTask(j.id);
+	if (j.depth === 0 && !j.session.startsWith("_t") && !j.session.endsWith("~u")) void store.openTab(j.agent, j.session, true, true, undefined, false, true);
+	else void store.openTask(j.id, true);
 }
 
 // ---- the panel ---------------------------------------------------------------------------------------------------------
@@ -718,7 +718,7 @@ function AgentDetailLive({ id, now, pick }: { id: string; now: number; pick: (s:
 			{working.map((j) => <JobLine key={j.id} j={j} now={now} pick={pick} />)}
 			{rooms.length ? <span className="mt-1 font-medium text-muted-foreground">Conversations pine has open</span> : null}
 			{rooms.map((r) => (
-				<button key={r.session} type="button" data-action-row disabled={r.session.endsWith("~u")} className="flex min-h-6 items-center gap-2 rounded-sm text-start disabled:text-muted-foreground" onClick={() => !r.session.endsWith("~u") && void store.openTab(id, r.session)}>
+				<button key={r.session} type="button" data-action-row disabled={r.session.endsWith("~u")} className="flex min-h-6 items-center gap-2 rounded-sm text-start disabled:text-muted-foreground" onClick={() => !r.session.endsWith("~u") && void store.openTab(id, r.session, true, true, undefined, false, true)}>
 					{r.busy ? <Pulse className="size-1.5" /> : <span className="size-1.5 flex-none" />}
 					<span className="min-w-0 flex-1 truncate">{r.session.endsWith("~u") ? `${r.session.slice(0, -2)} (started from outside)` : r.session}</span>
 					{r.outside ? <TriangleAlertIcon className="size-3 shrink-0 text-warn" aria-label="read outside content" /> : null}

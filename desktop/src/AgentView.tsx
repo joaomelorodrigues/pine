@@ -186,8 +186,8 @@ function AgentDetails({ tab }: { tab: Tab }) {
 					<AgentSection title="At work">
 						<ItemGroup>
 							{tab.busy ? <AgentRow media={<Pulse />} title="this conversation" about={`${tab.thinking ? "thinking" : "working"}${tab.toolCalls ? ` · ${plural(tab.toolCalls, "tool call")}` : ""}`} /> : bg.length ? <AgentRow media={<Pulse />} title="this conversation" about={`${plural(bg.length, "background command")} running`} onOpen={() => void s.command("code-running")} /> : null}
-							{helpers.map(([task, c]) => <AgentRow key={task} media={c.running ? <Pulse /> : <CheckIcon />} title={c.agent} about={`${childKind(c.kind)} #${task}: ${c.label}`} onOpen={() => void s.openTask(task)} />)}
-							{elsewhere.map((session) => <AgentRow key={session} media={<Pulse />} title={session} about={`another conversation with ${id}`} onOpen={() => void s.openTab(id, session)} />)}
+							{helpers.map(([task, c]) => <AgentRow key={task} media={c.running ? <Pulse /> : <CheckIcon />} title={c.agent} about={`${childKind(c.kind)} #${task}: ${c.label}`} onOpen={() => void s.openTask(task, true)} />)}
+							{elsewhere.map((session) => <AgentRow key={session} media={<Pulse />} title={session} about={`another conversation with ${id}`} onOpen={() => void s.openTab(id, session, true, true, undefined, false, true)} />)}
 						</ItemGroup>
 					</AgentSection>
 				) : null}

@@ -879,7 +879,7 @@ function TabFace({ item }: { item: string }) {
 					<ListIcon />
 				) : null}
 			</span>
-			<span data-slot="tab-name" className="flex-1 truncate">
+			<span data-slot="tab-name" className={cn("flex-1 truncate", tab?.preview && "italic")}>
 				{pane ? <PaneLabel which={pane} /> : tab!.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab!.liveShareId ?? tab!.session); return rs ? `${rs.hostName} · ${rs.title}` : tab!.agent; })() : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
 			</span>
 			{isLiveChat ? <RadioIcon data-slot="tab-live" aria-label="Live shared conversation" className="size-3! shrink-0 text-info" /> : null}
@@ -912,6 +912,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 		if (action === "close") return close();
 		if (action === "split-right" || action === "split-down") return holder && s.splitGroup(item, holder.id, action === "split-right" ? "right" : "bottom");
 		if (!tab) return;
+		if (action === "keep-open") return s.keepTab(tab);
 		if (action === "pin" || action === "unpin") return void s.pin(tab, action === "pin");
 		if (action === "move-to-window") return void s.moveTabToNewWindow(tab);
 		s.closeTabs(action, tab);
@@ -924,6 +925,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 	return (
 		<TabMenu
 			pin={tab?.kind !== "chat" ? undefined : kept ? "unpin" : "pin"}
+			preview={Boolean(tab?.preview)}
 			moveToWindow={tab?.kind === "chat" && typeof bridge.newWindow === "function"}
 			others={siblings.length > 1}
 			right={siblings.length > 1 && siblings.at(-1) !== tab}
@@ -939,6 +941,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					data-pane={pane}
 					data-for={pane === "code" && s.codeTab ? `${s.codeTab.agent}:${s.codeTab.session}` : undefined}
 					data-preview-trigger={tab?.kind === "chat" ? "tab" : undefined}
+					data-preview={tab?.preview || undefined}
 					data-agent={tab?.kind === "chat" ? tab.agent : undefined}
 					data-session={tab?.kind === "chat" ? tab.session : undefined}
 					data-kind={tab?.kind}
@@ -977,6 +980,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 						if (holder) landed(e, { group: holder.id, before: after ? row[index + 1] : item });
 					}}
 					onClick={() => s.front(item)}
+					onDoubleClick={() => tab && s.keepTab(tab)}
 					onAuxClick={(e) => e.button === 1 && close()}
 					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
