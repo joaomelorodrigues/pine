@@ -119,8 +119,9 @@ for you across connected machines.
   move it to a section of your own; pins are the favorites rail's. The title bar shows the
   conversation in front, and its menu holds the agent's other conversations. Search still covers
   every conversation. The favorites rail, agent picker, activity monitor and Attention bell are hidden here (**Attention** is in `☰`, which shows a dot while something waits for you), and so are the Work and Automations
-  lenses and the Code panel's Agent tab: an agent's page in Settings has them all (**Agent settings** in
-  the title menu or an agent's right-click menu). Sections are kept per device.
+  lenses and the Code panel's Agent tab: an agent's settings have them all. They open as a
+  page of their own from the agent (**Agent settings** in the title menu or the right-click menu), and
+  Settings has no **Agents** page: **Shared instructions** move to **General**. Sections are kept per device.
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
   switcher (adapts to sidebar width). View and Manual live in `☰`, not the footer.
 

@@ -93,8 +93,8 @@ const SECTIONS: Array<{ id: string; label: string; icon: LucideIcon }> = NAV_GRO
  */
 export const offersAccess = (s: { local: boolean; remote?: string; service?: { host?: string } }) => s.local && !s.remote && !s.service?.host && typeof bridge.access === "function";
 
-/** Every section is always listed in the sidebar navigation. */
-const offeredSections = (_s: { local: boolean; remote?: string; service?: { host?: string } }) => SECTIONS;
+/** The sections in the navigation. Beside the list of agents, Agents is not one: each agent's settings open from the agent. */
+const offeredSections = (s: { sidebarStyle: string }) => (s.sidebarStyle === "agents" ? SECTIONS.filter((x) => x.id !== "agents") : SECTIONS);
 
 /** Remember each page's selected tab between visits, including jumps from search. */
 class SectionTabs extends Model {
@@ -114,6 +114,8 @@ const GENERAL_TABS = [
 	{ id: "defaults", label: "Agent defaults" },
 	{ id: "app", label: "App & pine" },
 ];
+/** Without an Agents page, the instructions all agents share are here. */
+const SHARED_TAB = { id: "shared", label: "Shared instructions" };
 const MODEL_TABS = [
 	{ id: "providers", label: "Providers" },
 	{ id: "acp", label: "Coding agents (ACP)" },
@@ -440,7 +442,8 @@ function SettingRow({ s, models, reload, hint }: { s: Setting; models?: string[]
 
 function General() {
 	const s = useModel(store);
-	const [tab, setTab] = useSettingsTab("general", s.settingsSection === "app" ? "app" : "appearance", GENERAL_TABS.map((t) => t.id));
+	const tabs = s.sidebarStyle === "agents" ? [...GENERAL_TABS, SHARED_TAB] : GENERAL_TABS;
+	const [tab, setTab] = useSettingsTab("general", s.settingsSection === "app" ? "app" : s.settingsSection === "instructions" ? "shared" : "appearance", tabs.map((t) => t.id));
 	useModel(LISTS);
 	const overview = useLoad(() => api.overview(), [LISTS.v]);
 	const settings = useLoad(() => api.settings());
@@ -744,11 +747,12 @@ function General() {
 	);
 
 	return (
-		<Page title="General" navigation={{ tabs: GENERAL_TABS, value: tab, onChange: setTab }}>
+		<Page title="General" navigation={{ tabs, value: tab, onChange: setTab }}>
 			{notices}
 			{appearance}
 			{defaults}
 			{app}
+			{tabs.includes(SHARED_TAB) ? <PageTabPanel value="shared"><SharedInstructions /></PageTabPanel> : null}
 		</Page>
 	);
 }
@@ -1032,7 +1036,7 @@ function CleanupInput({ id, error, ...props }: ComponentProps<typeof Input> & { 
 	);
 }
 
-function AgentPage({ id, back }: { id: string; back: () => void }) {
+function AgentPage({ id, back }: { id: string; /** Back to the list of agents, where Settings has one. */ back?: () => void }) {
 	const s = useModel(store);
 	useModel(DISK);
 	useModel(LISTS);
@@ -1059,7 +1063,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 		const agent = s.agent(id);
 		return (
 			<Page
-				back={{ label: "Agents", onClick: back }}
+				back={back && { label: "Agents", onClick: back }}
 				title={<span className="flex min-h-8 items-center gap-2">{agent ? <AgentAvatar agent={agent} /> : null}{id}</span>}
 				lead={agent && agentLead(agent)}
 				actions={!detail.error && <Skeleton className="h-8 w-42" />}
@@ -1088,7 +1092,10 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 		await store.refreshAgents();
 	};
 	const remove = async () => {
-		if (await store.removeAgent(id)) back();
+		const page = store.active;
+		if (!(await store.removeAgent(id))) return;
+		if (back) back();
+		else if (page?.kind === "settings") store.closeTab(page);
 	};
 	const addFolder = async (kind: "read" | "write") => {
 		const dir = await store.chooseFolder(kind === "write" ? `Choose a folder ${id} may read and change` : `Choose a folder ${id} may read`);
@@ -1207,7 +1214,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const dirtyTabs: Record<string, boolean> = { overview: overviewDirty, instructions: instructionsDirty, permissions: permissionsDirty, cleanup: "cleanup" in change || anyCleanBad };
 	return (
 		<Page
-			back={{ label: "Agents", onClick: back }}
+			back={back && { label: "Agents", onClick: back }}
 			title={<AgentHeading id={d.id} color={(store.agent(d.id) ?? d).color} initials={(store.agent(d.id) ?? d).initials} />}
 			lead={agentLead(d)}
 			actions={<Button variant="outline" data-action="open-conversation" onClick={() => void store.openTab(id, "main")}><MessageSquareIcon data-icon="inline-start" />Open conversation</Button>}
@@ -1619,7 +1626,7 @@ function Agents() {
 		["list", "shared"],
 		s.settingsFind?.tab ?? (s.settingsSection === "instructions" ? "shared" : undefined),
 	);
-	if (open && s.agents.some((a) => a.id === open)) return <AgentPage key={open} id={open} back={() => setOpen(undefined)} />;
+	if (open && s.agents.some((a) => a.id === open)) return <AgentPage key={open} id={open} back={s.agentSettings() ? undefined : () => setOpen(undefined)} />;
 	return (
 		<Page
 			title="Agents"
@@ -5347,11 +5354,14 @@ export function useSettingsIndex(on: boolean): Entry[] {
 		return () => void (live = false);
 	}, [on]);
 	const access = offersAccess(s);
-	return useMemo(
+	const all = useMemo(
 		() => entries({ local: s.local, updates: s.updates, selfUpdate: s.selfUpdate, access, windowAppearance: Boolean(s.windowAppearance), mobilePush: Boolean(bridge.pushStatus) }, { ...lists, agents: s.agents, machines: s.prefs.hosts.map((host) => ({ host, name: s.nameOf(host) })) }),
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 		[lists, s.agents, s.prefs.hosts, s.local, s.updates, s.selfUpdate, access, s.windowAppearance],
 	);
+	const own = s.sidebarStyle === "agents";
+	// The shared instructions are on General where there is no Agents page (offeredSections).
+	return useMemo(() => (own ? all.map((e) => (e.id === "place:shared-instructions" ? { ...e, path: [LABELS.general, SHARED_TAB.label], place: { ...e.place, section: "general" } } : e)) : all), [all, own]);
 }
 
 /** What fits the words, as a page of its own in place of the page that was open. */
@@ -5437,7 +5447,7 @@ export function Settings() {
 		current === "app"
 			? "general"
 			: current === "instructions"
-				? "agents"
+				? s.sidebarStyle === "agents" ? "general" : "agents"
 				: current === "security" || current === "limits"
 					? "safety"
 					: current === "cleanup"
@@ -5445,11 +5455,13 @@ export function Settings() {
 						: current === "environments" || current === "access" || current === "peers"
 							? "pair"
 							: current;
-	const section = offered.has(asked) ? asked : "general";
+	// An agent's own page, opened from the agent: no navigation and no search of Settings around it.
+	const alone = s.agentSettings() !== undefined;
+	const section = alone || offered.has(asked) ? asked : "general";
 	const [query, setQuery] = useState("");
 	const [visited, setVisited] = useState<string[]>([]);
 	if (!visited.includes(section)) setVisited([...visited, section]);
-	const searching = query.trim() !== "";
+	const searching = !alone && query.trim() !== "";
 	const index = useSettingsIndex(searching);
 	const found = useMemo(() => search(index, query), [index, query]);
 	const hits = new Set(found.map((e) => e.place.section));
@@ -5515,7 +5527,7 @@ export function Settings() {
 			{/* A provider of its own, as in Manual.tsx and shadcn's sidebar in a dialog: the page needs one where no app side bar is around it (Storybook).
 			    Its ⌘B listener changes nothing here (open is fixed and the side bar cannot collapse); the app's provider still gets the key. */}
 			<SidebarProvider open className="min-h-0 w-full min-w-0 flex-1">
-				<SidebarRoot collapsible="none" className="hidden w-53 flex-none border-r bg-muted @3xl/settings:flex">
+				{alone ? null : <SidebarRoot collapsible="none" className="hidden w-53 flex-none border-r bg-muted @3xl/settings:flex">
 					<SidebarHeader className="px-2.5 pt-4 pb-0">
 						<SettingsSearch field={wideField} query={query} setQuery={setQuery} keys={keys} />
 					</SidebarHeader>
@@ -5546,11 +5558,11 @@ export function Settings() {
 							</ScrollContent>
 						</ScrollArea>
 					</SidebarContent>
-				</SidebarRoot>
+				</SidebarRoot>}
 
 				<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 					{/* Narrower than desktop sidebar (mobile / narrow panel): search and grouped section picker above the page, matching Manual.tsx. */}
-					<div className="grid flex-none grid-cols-1 items-center gap-2 border-b px-4 py-2.5 @min-[19rem]/settings:grid-cols-2 @lg/settings:px-8 @3xl/settings:hidden">
+					{alone ? null : <div className="grid flex-none grid-cols-1 items-center gap-2 border-b px-4 py-2.5 @min-[19rem]/settings:grid-cols-2 @lg/settings:px-8 @3xl/settings:hidden">
 						<SettingsSearch field={narrowField} query={query} setQuery={setQuery} keys={keys} narrow />
 						<Select
 							value={section}
@@ -5571,7 +5583,7 @@ export function Settings() {
 								))}
 							</SelectContent>
 						</Select>
-					</div>
+					</div>}
 
 					<div className="flex min-h-0 min-w-0 flex-1">
 						{/* A page that was open stays mounted while hidden (React's Activity), with what it loaded and where it was

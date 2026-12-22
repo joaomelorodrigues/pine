@@ -92,7 +92,7 @@ function useAgentLine(a: AgentInfo) {
 	const front = s.active;
 	return {
 		latest,
-		on: front !== undefined && (front.kind === "chat" || front.kind === "peer-chat") && front.agent === a.id,
+		on: front !== undefined && (front.kind === "settings" ? s.agentSettings()?.id === a.id : (front.kind === "chat" || front.kind === "peer-chat") && front.agent === a.id),
 		status: s.agentTileStatus(a.id),
 		open: () => {
 			setOpenMobile(false);
