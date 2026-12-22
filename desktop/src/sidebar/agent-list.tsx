@@ -273,7 +273,7 @@ export function ConversationMenu({ item, front, noDrag }: { item: string; front:
 					<>
 						<DropdownMenuSeparator />
 						<DropdownMenuSub>
-							<DropdownMenuSubTrigger data-action="archived"><ArchiveIcon />Archived<span className="ml-auto text-xs text-muted-foreground tabular-nums">{archived.length}</span></DropdownMenuSubTrigger>
+							<DropdownMenuSubTrigger data-action="archived"><ArchiveIcon /><span className="flex-1">Archived</span><span className="text-xs text-muted-foreground tabular-nums">{archived.length}</span></DropdownMenuSubTrigger>
 							<DropdownMenuSubContent className="max-h-80 w-80 max-w-(--available-width) overflow-y-auto">{archived.map(row)}</DropdownMenuSubContent>
 						</DropdownMenuSub>
 					</>
