@@ -342,7 +342,9 @@ All TUI commands ([tui.md](tui.md)) work in the composer and palette:
 ## Code panel and home files
 
 The Code panel (`⌥⌘B`) follows the most recently active conversation's folder (or workspace). Active
-agent steps show at the top. Tabs appear in this order:
+agent steps show at the top. With **Sidebar shows > Agents** its tabs are the top row of its own
+column, with Close at the end; otherwise they lie under a **Code panel** tab. Tabs appear in this
+order:
 
 | Tab | Contents |
 |---|---|
