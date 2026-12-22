@@ -907,6 +907,7 @@ function SafetyPage() {
 			!(TIMEOUT_KEYS as readonly string[]).includes(x.key) &&
 			x.key !== "defaults.search" &&
 			x.key !== "defaults.browser" &&
+			x.key !== "defaults.closeBrowserTabs" &&
 			x.key !== "defaults.standardSkills" &&
 			x.key !== "defaults.replySuggestions",
 	);
@@ -3309,6 +3310,7 @@ function BrowserToolsSection() {
 	const local = s.local;
 	const settings = useLoad(() => api.settings(), [LISTS.v]);
 	const browserSetting = settings.data?.find((x) => x.key === "defaults.browser");
+	const closeTabs = settings.data?.find((x) => x.key === "defaults.closeBrowserTabs");
 	// Checked each time this page opens: the browser may have been fetched in a terminal.
 	useEffect(() => void (local && store.checkBrowser()), [local]);
 	return (
@@ -3316,6 +3318,7 @@ function BrowserToolsSection() {
 			<SettingsRows>
 				{browserSetting ? <SettingRow s={browserSetting} reload={settings.reload} /> : settings.loading ? <FieldSkeleton data-setting-key="defaults.browser" /> : null}
 				<OwnBrowser />
+				{closeTabs ? <SettingRow s={closeTabs} reload={settings.reload} /> : null}
 				{local && !s.browserChecked && !s.browserFetching ? <FieldSkeleton data-setting="browser" /> : null}
 				{local && (s.browser !== undefined || s.browserFetching) ? (
 					<Field orientation="responsive" data-setting="browser" data-state={s.browser ? "here" : s.browserFetching ? "fetching" : "missing"}>

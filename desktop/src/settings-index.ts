@@ -88,7 +88,7 @@ export function settingPlace(key: string): SettingPlacement | undefined {
 	if (key === "ui.toolCalls" || key === "defaults.replySuggestions") return { section: "general", tab: "appearance", group: "Appearance" };
 	if ((GENERAL_DEFAULT_KEYS as readonly string[]).includes(key)) return { section: "general", tab: "defaults", group: "Agent defaults" };
 	if (key === "defaults.search") return { section: "mcp", group: "Web search" };
-	if (key === "defaults.browser") return { section: "mcp", group: "Browser" };
+	if (key === "defaults.browser" || key === "defaults.closeBrowserTabs") return { section: "mcp", group: "Browser" };
 	if (key === "defaults.standardSkills") return { section: "skills", group: "Standard skills" };
 	if (key.startsWith("security.")) return { section: "safety", group: "Security & approvals" };
 	if (key.startsWith("limits.") || (TIMEOUT_KEYS as readonly string[]).includes(key)) return { section: "safety", group: "Limits & timeouts" };

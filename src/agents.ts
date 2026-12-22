@@ -111,10 +111,10 @@ export const NO_MODEL = "No model yet: sign in to a provider (Settings > Models 
  * say. Only an owner's conversation has local addresses the owner allowed, and only there may the
  * browser be put on the owner's screen.
  */
-export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, uploadDir?: string): Record<string, unknown> =>
+export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, uploadDir?: string, keepTabs?: boolean): Record<string, unknown> =>
 	owner
-		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), cacheDir: cacheDir ?? null, uploadDir: viewFile && uploadDir ? uploadDir : null }
-		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null, uploadDir: null };
+		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), keepTabs: keepTabs === true, cacheDir: cacheDir ?? null, uploadDir: viewFile && uploadDir ? uploadDir : null }
+		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, keepTabs: false, cacheDir: cacheDir ?? null, uploadDir: null };
 
 export const subtaskReport = (res: TaskResult[], left: string[] = []): string => res.map((x, i) => `## Sub-task ${i + 1}: ${x.status}\n${x.status === "done" ? x.text : (x.error ?? "")}${left[i] ? `\n\n${left[i]}` : ""}`).join("\n\n");
 
@@ -11628,7 +11628,7 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), this.uploadDir(live.perm)) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), this.uploadDir(live.perm), !this.cfg.defaults.closeBrowserTabs) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
@@ -12509,7 +12509,7 @@ export class AgentManager {
 						`Pick the right browser BEFORE calling "${browserToolName}" with tool "browser_navigate":\n` +
 						`- Remote/public website (any URL not on localhost/127.0.0.1/local network — including normal browsing, reading pages, shopping, portals, or sites needing login/auth): ${activeInChrome ? `already in Pine in Chrome — call "${browserToolName}" with tool "browser_navigate" directly (no need to call browser_to_chrome).` : `ALWAYS call "${browserToolName}" with tool "browser_to_chrome" first, before browser_navigate.`}\n` +
 						`- Local/dev target (localhost, 127.0.0.1, local dev servers, app debugging, local MCP or preview services): ${activeInChrome ? `ALWAYS call "${browserToolName}" with tool "browser_to_pine" first, before browser_navigate.` : `already in Pine's built-in Playwright browser — call "${browserToolName}" with tool "browser_navigate" directly.`}\n` +
-						(activeInChrome ? "When your task in these tabs is done, close the ones you opened: browser_close closes them all, browser_tabs with action close closes one. Leave open only a page your owner asked to see or has to finish (a form, a payment, a sign-in), and tell them it is there. Never navigate away from a page your owner put into the group for something else: open a new tab.\n" : "") +
+						(activeInChrome && this.cfg.defaults.closeBrowserTabs ? "When your task in these tabs is done, close the ones you opened: browser_close closes them all, browser_tabs with action close closes one. Leave open only a page your owner asked to see or has to finish (a form, a payment, a sign-in), and tell them it is there. Never navigate away from a page your owner put into the group for something else: open a new tab.\n" : "") +
 						`Never use computer tools to drive ${realBrowser} for web tasks.`,
 				);
 			} else {

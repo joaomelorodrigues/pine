@@ -78,6 +78,7 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 | `defaults.introduce` | `true` | Each agent introduces itself once in its first reply to you ([agents.md](agents.md)). |
 | `defaults.replySuggestions` | `true` | Agents append a short predicted follow-up reply (`<pine-next>`) at the end of owner-facing answers (no extra model turn), shown as Tab-acceptable ghost text in the composer. |
 | `defaults.browser` | `pine` | `"chrome"` uses your Chrome, Brave, or Edge with pine's extension in owner conversations ([mcp.md](mcp.md)). |
+| `defaults.closeBrowserTabs` | `true` | Tabs agents opened in your own browser are closed when they are done, or 2 hours after the conversation went idle ([mcp.md](mcp.md)). |
 | `defaults.search` | unset | Default search engine: `brave`, `keenable`, `duckduckgo`. Unset: `brave` if `BRAVE_API_KEY` set, else `keenable` if `KEENABLE_API_KEY` set, else `duckduckgo` ([mcp.md](mcp.md)). |
 | `defaults.standardSkills` | `false` | Load read-only skills from `~/.agents/skills` and from `.agents/skills` and `.claude/skills` inside an opened project folder. Overridden per agent by `standardSkills`. |
 | `defaults.subagentWait` | `agent` | Sub-agent wait default: `agent` (per-call `wait`), `always`, `never` (plain `tasks` returns immediately and delivers answers later; pools, `worktree`, swarms, goals, and non-owner runs still wait). Overridden by `subagents.wait`. |

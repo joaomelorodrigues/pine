@@ -1301,6 +1301,7 @@ export const SETTINGS: Record<string, Setting> = {
 		live: true,
 		wider: (v) => (v === "chrome" ? "agents will browse in your own browser, logged in as you on your websites, and without the safety guard that keeps Pine's built-in browser off your local network" : undefined),
 	},
+	"defaults.closeBrowserTabs": { title: "Close tabs agents opened", about: "When on (the default), agents close the tabs they opened in your own Chrome, Brave, or Edge when a task is done, and Pine closes what is left 2 hours after the conversation went idle. When off, they stay until you close them. Your own tabs are never closed. Conversations already using your browser follow a change the next time they start it.", kind: "boolean", now: (c) => String(c.defaults.closeBrowserTabs), live: true },
 	"defaults.search": {
 		title: "Web search",
 		about: "The default search engine agents use on the web (an agent can still pick another for a single search).\nbrave: Brave's full web index; needs an API key (add one in Settings or with sign_in brave).\nkeenable: built for AI agents and great for questions, allows up to 1,000 searches an hour without a key.\nduckduckgo: needs no key and returns short snippets.\nNot set: uses Brave if you added a key, otherwise Keenable if you added a key, otherwise DuckDuckGo.",
