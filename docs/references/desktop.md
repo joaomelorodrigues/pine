@@ -232,7 +232,10 @@ filters persist per window separately for All agents and each single agent):
   weekly plan limits with reset times. At ≥ 65% the limiting window shows in yellow in place of the
   percentage (red at ≥ 85%). A task's page has it in its header.
 - **Messages**: **Settings > General > Messages** shows answers as plain text (**Plain**, default) or
-  both sides in bubbles, yours in the theme's brand color (**Bubbles**). Kept per device.
+  both sides in bubbles, yours in the theme's brand color (**Bubbles**). Kept per device. In
+  bubbles, **Reply** and a `…` menu (copy, quote, read aloud, branch, **Delete from here…**) stand beside
+  each message. Deleting is [`/undo`](coding.md) to that message: everything after it goes too, with
+  its file changes, and `/redo` brings it back until you send another message.
 - **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, panel, hover cards)
   apply soft edge scroll fades and auto-hiding custom scrollbars (native overlay scrollbar on
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
