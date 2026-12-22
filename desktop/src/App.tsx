@@ -1588,7 +1588,8 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 	const topLeft = sides.top && sides.left;
 	const lead = topLeft && !column;
 	const tail = sides.top && sides.right;
-	const calling = s.activity();
+	// Agents are only in the side bar where it lists them; closed, its button says that one needs the owner.
+	const calling = s.sidebarStyle === "agents" ? [] : s.activity();
 	const leadPresence = useAnimatedPresence(lead, 220, "grid-template-columns");
 	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
 	// The tab list's button and the new conversation's go together, side by side without the bar's gap, on a row that
@@ -1662,7 +1663,8 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 	useMediaQuery(ROOM);
 	const { isMobile } = useSidebar();
 	const column = columnShown !== undefined ? columnShown : (s.sidebar && !isMobile);
-	const calling = s.activity();
+	// Agents are only in the side bar where it lists them; closed, its button says that one needs the owner.
+	const calling = s.sidebarStyle === "agents" ? [] : s.activity();
 	const leadPresence = useAnimatedPresence(!column, 220, "grid-template-columns");
 	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
 	// This row runs to the window's edge, the pane's frame below stops `pr-1.5` short of it: the last control ends on that
