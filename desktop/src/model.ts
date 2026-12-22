@@ -1220,7 +1220,7 @@ export class Store extends Model {
 	/** Whether the narrow favorites icon rail beside the sidebar (or standalone beside content) is open. */
 	favoritesRail = localStorage.getItem("pine.favoritesRail") === "shown";
 	/** What the side bar lists: every conversation ("threads"), or each agent once ("agents", Settings > General). */
-	sidebarStyle: SidebarStyle = localStorage.getItem("pine.sidebarStyle") === "agents" ? "agents" : "threads";
+	sidebarStyle: SidebarStyle = localStorage.getItem("pine.sidebarStyle") === "threads" ? "threads" : "agents";
 	/** The owner's sections in the list of agents, in order; an agent is in one at most. */
 	agentSections: AgentSection[] = readAgentSections(localStorage.getItem("pine.agentSections"));
 	/** Owner-pinned shortcuts on the favorites rail (`undefined` until customized, so starter defaults can be derived). */
