@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { grantLogin, loginCall, loginFits, offerLoginKey, takeLogin, withoutSecrets } from "../src/browser-login.ts";
-import { Vault, type VaultProvider } from "../src/vault.ts";
+import { newerBw, newestBw, Vault, type VaultProvider } from "../src/vault.ts";
 import { toolAllowed } from "../mcp/browser.ts";
 import { harness, mockMsg } from "./support/harness.ts";
 
@@ -66,12 +66,21 @@ test("vault: no answer repeats a password, however the page wrote it, and no age
 	assert.ok(toolAllowed("browser_login", { window: true, loginDir: "/l", tools: "all", block: ["browser_evaluate"] }));
 });
 
+test("vault: a newer version of the vault's program is a finished release with a checksum for this computer", () => {
+	const rel = (version: string, o: Record<string, unknown> = {}, asset: Record<string, unknown> = {}) => ({ tag_name: `cli-v${version}`, assets: [{ name: `bw-oss-macos-${version}.zip`, size: 5, digest: `sha256:${"a".repeat(64)}`, ...asset }], ...o });
+	assert.ok(newerBw("2026.12.0", "2026.11.9") && newerBw("2027.1.0", "2026.12.0") && !newerBw("2026.11.2", "2026.11.2") && !newerBw("2026.9.0", "2026.11.0"));
+	const all = [rel("2027.3.0", { prerelease: true }), rel("2027.2.0", {}, { digest: null }), { ...rel("2027.4.0"), tag_name: "desktop-v2027.4.0" }, rel("2027.1.0/../x"), rel("2026.9.0"), rel("2026.12.0"), rel("2026.11.2")];
+	assert.equal(newestBw(all, "macos")?.version, "2026.12.0");
+	assert.equal(newestBw(all, "linux"), undefined);
+	assert.equal(newestBw({ message: "rate limit" }, "macos"), undefined);
+});
+
 test("vault: the owner is asked with the site and the account, a saved yes holds for both, and the agent never sees the password", async (t) => {
 	const h = await harness({ pine: { mcp: { browser: { pine: "browser", options: { executablePath: "/nonexistent/browser" } } } }, agents: { main: { agent: { mode: "auto", untrusted: { mcp: ["browser"] } } } } });
 	t.after(() => h.close());
 	let open = true;
 	const logins = ["joe", "ann"].map((username) => ({ id: username, name: `Site of ${username}`, username, uris: [{ uri: username === "joe" ? "https://example.com" : "https://other.example" }] }));
-	const fake: VaultProvider = { missing: () => undefined, download: () => undefined, connect: async () => {}, unlock: async () => {}, lock: () => void (open = false), forget: async () => {}, get open() { return open; }, sync: async () => {}, logins: async (f) => (f === "Pine" ? logins : undefined), password: async () => PASSWORD };
+	const fake: VaultProvider = { missing: () => undefined, download: () => undefined, version: async () => ({ version: "1" }), update: async () => {}, connect: async () => {}, unlock: async () => {}, lock: () => void (open = false), forget: async () => {}, get open() { return open; }, sync: async () => {}, logins: async (f) => (f === "Pine" ? logins : undefined), password: async () => PASSWORD };
 	const vault = new Vault(h.pine.cfg.dataDir, { warn() {} } as any, fake);
 	await vault.connect({ server: "https://vault.example", email: "me@example.com", password: "master" });
 	assert.ok(!fs.readFileSync(path.join(h.pine.cfg.dataDir, "vault", "vault.json"), "utf8").includes("master"));

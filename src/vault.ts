@@ -28,6 +28,10 @@ export interface VaultLogin {
 export interface VaultProvider {
 	/** Why it cannot work on this computer, in words for the owner. */
 	missing(): string | undefined;
+	/** The version of its program, and a newer one there is. */
+	version(): Promise<{ version: string; newer?: string }>;
+	/** Installs the newer version. The vault is locked by it. */
+	update(): Promise<void>;
 	/** What connecting or unlocking has to download first, in bytes. */
 	download(): number | undefined;
 	connect(o: VaultConnect): Promise<void>;
@@ -56,6 +60,9 @@ export interface VaultState {
 	folder?: string;
 	status: "none" | "locked" | "open";
 	missing?: string;
+	/** The version of the vault's own program, and a newer one the owner can update to. */
+	version?: string;
+	newer?: string;
 	/** Bytes that connecting or unlocking downloads first: the vault's own program. */
 	download?: number;
 	/** While it is open: what agents may ask for. Undefined: the folder is not there. */
@@ -66,8 +73,8 @@ export interface VaultState {
 export class CodeNeeded extends Error {}
 
 /**
- * Bitwarden's program, its open-source build as Bitwarden publishes it. pine downloads this version itself and runs no other:
- * one on the PATH could be replaced by an agent with a shell, and would be given the master password. To bring a newer
+ * Bitwarden's program, its open-source build as Bitwarden publishes it. pine downloads it itself, this version or a newer one the
+ * owner updated to (`update`), and runs no other: one on the PATH could be replaced by an agent with a shell, and would be given the master password. To bring a newer
  * one, change the version, the sizes and the checksums together (the release lists them) and try it against a server.
  */
 const BW = {
@@ -79,6 +86,38 @@ const BW = {
 		"linux-x64": { name: "linux", bytes: 49512112, sha256: "c03ed7f6612a39e9850b53db9154358e301679a162b06f31acd428be3fa6bd88" },
 	} as Record<string, { name: string; bytes: number; sha256: string }>,
 };
+
+/** Whose signature a newer version has to carry on a Mac: Bitwarden Inc. Elsewhere there is none to check, and a newer version comes with pine. */
+const SIGNED = 'anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "LTZ2PFU5D6"';
+const RELEASES = "https://api.github.com/repos/bitwarden/clients/releases?per_page=100";
+const LOOK_MS = 6 * 60 * 60_000;
+const run = promisify(execFile);
+
+/** Whether version a is newer than b. */
+export const newerBw = (a: string, b: string): boolean => {
+	const [x, y] = [a, b].map((v) => v.split(".").map(Number));
+	const at = x.findIndex((n, i) => n !== y[i]);
+	return at >= 0 && x[at] > y[at];
+};
+
+interface Build {
+	version: string;
+	bytes: number;
+	sha256: string;
+}
+
+/** The newest version among GitHub's releases that has a build for this computer, with the size and checksum GitHub gives. */
+export function newestBw(releases: unknown, name: string): Build | undefined {
+	let best: Build | undefined;
+	for (const rel of Array.isArray(releases) ? releases : []) {
+		const version = /^cli-v(\d{4}\.\d{1,3}\.\d{1,3})$/.exec(String(rel?.tag_name))?.[1];
+		if (!version || rel.draft || rel.prerelease || (best && !newerBw(version, best.version))) continue;
+		const asset = (Array.isArray(rel.assets) ? rel.assets : []).find((a: any) => a?.name === `bw-oss-${name}-${version}.zip`);
+		const sha256 = /^sha256:([0-9a-f]{64})$/.exec(String(asset?.digest))?.[1];
+		if (sha256 && Number.isSafeInteger(asset.size) && asset.size < 150e6) best = { version, bytes: asset.size, sha256 };
+	}
+	return best;
+}
 
 const CALL_MS = 45_000;
 const FRESH_MS = 5 * 60_000;
@@ -94,6 +133,8 @@ export class Bitwarden implements VaultProvider {
 	private agent?: http.Agent;
 	private synced = 0;
 	private installing?: Promise<void>;
+	private looked = 0;
+	private found?: Build;
 	private readonly dir: string;
 	/** The program, which stays when the account is forgotten. */
 	private readonly bin: string;
@@ -105,33 +146,85 @@ export class Bitwarden implements VaultProvider {
 		this.log = log;
 	}
 
+	private get build(): { name: string; bytes: number; sha256: string } | undefined {
+		return BW.builds[`${process.platform}-${process.arch}`];
+	}
+
+	/** The version the owner updated to, while it is newer than the one pine came with. */
+	private get current(): string {
+		try {
+			const v = fs.readFileSync(path.join(this.bin, "current"), "utf8").trim();
+			if (/^[\d.]+$/.test(v) && newerBw(v, BW.version) && fs.existsSync(path.join(this.bin, v, "bw"))) return v;
+		} catch {}
+		return BW.version;
+	}
+
 	private get program(): string {
-		return path.join(this.bin, BW.version, "bw");
+		return path.join(this.bin, this.current, "bw");
 	}
 
 	missing(): string | undefined {
-		return BW.builds[`${process.platform}-${process.arch}`] ? undefined : process.platform === "win32" ? "The vault does not work on Windows yet." : "Bitwarden has no program for this kind of computer.";
+		return this.build ? undefined : process.platform === "win32" ? "The vault does not work on Windows yet." : "Bitwarden has no program for this kind of computer.";
 	}
 
 	download(): number | undefined {
-		return fs.existsSync(this.program) ? undefined : BW.builds[`${process.platform}-${process.arch}`]?.bytes;
+		return fs.existsSync(this.program) ? undefined : this.build?.bytes;
+	}
+
+	private async look(): Promise<Build | undefined> {
+		if (process.platform !== "darwin" || !this.build) return undefined;
+		if (Date.now() - this.looked < LOOK_MS) return this.found;
+		try {
+			const res = await fetch(RELEASES, { headers: { accept: "application/vnd.github+json", "user-agent": "pine" }, signal: AbortSignal.timeout(10_000) });
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			this.found = newestBw(await res.json(), this.build.name);
+			this.looked = Date.now();
+		} catch (e) {
+			// Asked again the next time the page is opened, not at every look at it.
+			this.looked = Date.now() - LOOK_MS + 5 * 60_000;
+			this.log.warn("could not look for a newer version of Bitwarden's program", errText(e));
+		}
+		return this.found;
+	}
+
+	async version(): Promise<{ version: string; newer?: string }> {
+		const version = this.current;
+		const found = await this.look();
+		return { version, ...(found && newerBw(found.version, version) ? { newer: found.version } : {}) };
+	}
+
+	update(): Promise<void> {
+		return (this.installing ??= (async () => {
+			const found = await this.look();
+			if (!found || !newerBw(found.version, this.current)) throw new Error("There is no newer version.");
+			await this.fetchProgram(found, true);
+			this.lock();
+			fs.writeFileSync(path.join(this.bin, "current"), found.version, { mode: 0o600 });
+			this.tidy();
+		})().finally(() => (this.installing = undefined)));
 	}
 
 	/** Downloads the program where it is not there yet, or pine brought a newer version. */
 	private install(): Promise<void> {
-		return (this.installing ??= this.fetchProgram().finally(() => (this.installing = undefined)));
+		return (this.installing ??= (async () => {
+			if (fs.existsSync(this.program)) return;
+			if (!this.build) throw new Error(this.missing());
+			await this.fetchProgram({ version: BW.version, ...this.build }, false);
+			this.tidy();
+		})().finally(() => (this.installing = undefined)));
 	}
 
-	private async fetchProgram(): Promise<void> {
-		if (fs.existsSync(this.program)) return;
-		const why = this.missing();
-		if (why) throw new Error(why);
-		const build = BW.builds[`${process.platform}-${process.arch}`];
-		const file = `bw-oss-${build.name}-${BW.version}.zip`;
-		this.log.info(`downloading Bitwarden's program ${BW.version}`);
+	private tidy(): void {
+		const keep = [this.current, "current"];
+		for (const old of fs.readdirSync(this.bin)) if (!keep.includes(old)) fs.rmSync(path.join(this.bin, old), { recursive: true, force: true });
+	}
+
+	/** `signed`: the checksum is not one pine came with, so Bitwarden's own signature has to vouch for the program. */
+	private async fetchProgram({ version, bytes, sha256 }: Build, signed: boolean): Promise<void> {
+		this.log.info(`downloading Bitwarden's program ${version}`);
 		let got: Awaited<ReturnType<typeof fetchToFile>>;
 		try {
-			got = await fetchToFile({ url: `https://github.com/bitwarden/clients/releases/download/cli-v${BW.version}/${file}`, trusted: new Set(), open: true, maxBytes: build.bytes, timeoutMs: 15 * 60_000 });
+			got = await fetchToFile({ url: `https://github.com/bitwarden/clients/releases/download/cli-v${version}/bw-oss-${this.build!.name}-${version}.zip`, trusted: new Set(), open: true, maxBytes: bytes, timeoutMs: 15 * 60_000 });
 		} catch (e) {
 			throw new Error(`Bitwarden's program could not be downloaded: ${errText(e)}. Try again.`);
 		}
@@ -144,14 +237,24 @@ export class Bitwarden implements VaultProvider {
 			fs.copyFileSync(got.file, zip);
 			const hash = crypto.createHash("sha256");
 			await pipeline(fs.createReadStream(zip), hash);
-			if (hash.digest("hex") !== build.sha256) throw new Error("The download of Bitwarden's program is not the file pine knows. Nothing was installed.");
-			await promisify(execFile)("unzip", ["-q", zip, "bw", "-d", next]).catch((e) => {
+			if (hash.digest("hex") !== sha256) throw new Error("The download of Bitwarden's program is not the file it should be. Nothing was installed.");
+			await run("unzip", ["-q", zip, "bw", "-d", next]).catch((e) => {
 				throw new Error(e?.code === "ENOENT" ? "The program unzip is needed to install Bitwarden's. Install it, then try again." : `Bitwarden's program could not be unpacked: ${errText(e)}`);
 			});
 			fs.rmSync(zip);
-			fs.chmodSync(path.join(next, "bw"), 0o700);
-			fs.renameSync(next, path.dirname(this.program));
-			for (const old of fs.readdirSync(this.bin)) if (old !== BW.version) fs.rmSync(path.join(this.bin, old), { recursive: true, force: true });
+			const bw = path.join(next, "bw");
+			fs.chmodSync(bw, 0o700);
+			if (signed) {
+				await run("/usr/bin/codesign", ["--verify", "--strict", `-R=${SIGNED}`, bw]).catch(() => {
+					throw new Error("The new version is not signed by Bitwarden. Nothing was installed.");
+				});
+				// One that does not even start here must not take the place of one that works.
+				const said = await run(bw, ["--version"], { env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME, BITWARDENCLI_APPDATA_DIR: path.join(next, "try") }, timeout: CALL_MS }).catch(() => undefined);
+				if (!said?.stdout.includes(version)) throw new Error("The new version does not run on this computer. The old one stays.");
+				fs.rmSync(path.join(next, "try"), { recursive: true, force: true });
+			}
+			fs.rmSync(path.join(this.bin, version), { recursive: true, force: true });
+			fs.renameSync(next, path.join(this.bin, version));
 		} finally {
 			fs.rmSync(got.file, { force: true });
 			fs.rmSync(next, { recursive: true, force: true });
@@ -347,7 +450,7 @@ export class Vault {
 	async state(): Promise<VaultState> {
 		const missing = this.provider.missing();
 		const download = missing ? undefined : this.provider.download();
-		const needs = { ...(missing ? { missing } : {}), ...(download ? { download } : {}) };
+		const needs = { ...(missing ? { missing } : {}), ...(download ? { download } : this.kept && !missing ? await this.provider.version() : {}) };
 		if (!this.kept) return { status: "none", ...needs };
 		const { provider, server, email, folder } = this.kept;
 		const base = { provider, server, email, folder, ...needs };
@@ -402,6 +505,10 @@ export class Vault {
 
 	sync(): Promise<void> {
 		return this.provider.sync();
+	}
+
+	update(): Promise<void> {
+		return this.provider.update();
 	}
 
 	/** The login for a page, picked by its address and, where there are several, by what the agent named. */

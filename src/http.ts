@@ -1520,9 +1520,10 @@ export class HttpServer {
 					if (body.action === "connect") await this.vault.connect(body as any);
 					else if (body.action === "unlock") await this.vault.unlock(body.password);
 					else if (body.action === "lock") this.vault.lock();
+					else if (body.action === "update") await this.vault.update();
 					else if (body.action === "sync") await this.vault.sync();
 					else if (body.action === "disconnect") await this.vault.disconnect();
-					else throw new Error("action: connect, unlock, lock, sync or disconnect");
+					else throw new Error("action: connect, unlock, lock, sync, update or disconnect");
 				} catch (e) {
 					if (e instanceof CodeNeeded) return send(200, { ...(await this.vault.state()), code: true });
 					throw new HttpError(400, errText(e));
