@@ -9,6 +9,7 @@ each under the MIT licence of its authors:
 
 | File | Theme | From |
 |---|---|---|
+| neutral-dark.json | Poimandres' code colors on neutral greys, by pine | github.com/drcmda/poimandres-theme |
 | pmndre.json | Poimandres, with pine's own colors added (`pine`) | github.com/drcmda/poimandres-theme |
 | one-dark-pro.json | One Dark Pro | github.com/Binaryify/OneDark-Pro |
 | dracula.json | Dracula | github.com/dracula/visual-studio-code |

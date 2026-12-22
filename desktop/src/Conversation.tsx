@@ -586,8 +586,8 @@ function OwnerTurnDetails({
 						{body.trim() ? <LinkedText text={body} where={where} /> : null}
 					</div>
 				) : (
-					<Bubble align="end" variant="muted">
-						<BubbleContent className="whitespace-pre-wrap select-text">
+					<Bubble align="end" variant={store.chatStyle === "bubbles" ? "default" : "muted"}>
+						<BubbleContent className={cn("whitespace-pre-wrap select-text", store.chatStyle === "bubbles" && ON_PRIMARY)}>
 							{quotesNode}
 							<LinkedText text={body} where={where} />
 						</BubbleContent>
@@ -597,6 +597,9 @@ function OwnerTurnDetails({
 		</>
 	);
 }
+
+/** On the brand color what is muted or linked keeps to the ink on it. */
+export const ON_PRIMARY = "rounded-2xl px-3.5 [--foreground:var(--primary-foreground)] [--muted-foreground:color-mix(in_srgb,var(--primary-foreground)_75%,transparent)] [--border:color-mix(in_srgb,var(--primary-foreground)_30%,transparent)] [&_a]:text-primary-foreground [&_a]:underline";
 
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
 export function OwnerTurn({ text, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
@@ -1444,6 +1447,10 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						) : null}
 						{isRemoteBot ? (
 							<div className="border-l-2 border-info/55 pl-3.5">{bodyNode}</div>
+						) : store.chatStyle === "bubbles" ? (
+							<Bubble variant="secondary" className="max-w-[92%]">
+								<BubbleContent className="rounded-2xl px-3.5 py-2.5">{bodyNode}</BubbleContent>
+							</Bubble>
 						) : (
 							bodyNode
 						)}
@@ -2396,6 +2403,7 @@ function StickyUserOverlay({
 	return (
 		<LightboxGroupProvider groupId={`sticky:${anchorId}`}>
 			<StickyUserTurn
+				bubbles={store.chatStyle === "bubbles"}
 				text={item.text}
 				images={item.images}
 				files={item.files}

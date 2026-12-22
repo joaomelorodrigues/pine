@@ -118,6 +118,7 @@ export const DISK = new Model();
 export const PREVIEWS = new Model();
 
 export type SidebarStyle = "threads" | "agents";
+export type ChatStyle = "plain" | "bubbles";
 /** A section of the list of agents. */
 export interface AgentSection {
 	name: string;
@@ -1220,7 +1221,13 @@ export class Store extends Model {
 	/** Whether the narrow favorites icon rail beside the sidebar (or standalone beside content) is open. */
 	favoritesRail = localStorage.getItem("pine.favoritesRail") === "shown";
 	/** What the side bar lists: every conversation ("threads"), or each agent once ("agents", Settings > General). */
+<<<<<<< HEAD
 	sidebarStyle: SidebarStyle = localStorage.getItem("pine.sidebarStyle") === "threads" ? "threads" : "agents";
+=======
+	sidebarStyle: SidebarStyle = localStorage.getItem("pine.sidebarStyle") === "agents" ? "agents" : "threads";
+	/** How messages are drawn (Settings > General): the answer as plain text, or both sides in bubbles as in a messenger. */
+	chatStyle: ChatStyle = localStorage.getItem("pine.chatStyle") === "plain" ? "plain" : "bubbles";
+>>>>>>> feat/single-agent-sidebar
 	/** The owner's sections in the list of agents, in order; an agent is in one at most. */
 	agentSections: AgentSection[] = readAgentSections(localStorage.getItem("pine.agentSections"));
 	/** Owner-pinned shortcuts on the favorites rail (`undefined` until customized, so starter defaults can be derived). */
@@ -5254,6 +5261,13 @@ export class Store extends Model {
 		const front = this.active;
 		if (!at && front && (front.kind === "chat" || front.kind === "peer-chat") && front.agent === id) return;
 		await this.openTab(at?.agent ?? id, at?.session ?? this.agentConversations(id)[0]?.session ?? "main", true, true, undefined, false, true);
+	}
+
+	setChatStyle(style: ChatStyle): void {
+		if (this.chatStyle === style) return;
+		this.chatStyle = style;
+		localStorage.setItem("pine.chatStyle", style);
+		this.touch();
 	}
 
 	setSidebarStyle(style: SidebarStyle): void {

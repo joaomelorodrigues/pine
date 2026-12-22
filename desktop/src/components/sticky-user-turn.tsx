@@ -27,6 +27,8 @@ export interface StickyUserTurnProps {
 	onJump: () => void;
 	/** Forces the stuck view visible without scroll observation (Storybook). */
 	alwaysVisible?: boolean;
+	/** In the brand color, as the owner's bubbles are (`store.chatStyle`). */
+	bubbles?: boolean;
 	/** Starts expanded in-place (Storybook). */
 	defaultExpanded?: boolean;
 	className?: string;
@@ -143,6 +145,7 @@ export function StickyUserTurn({
 	details,
 	onJump,
 	alwaysVisible = false,
+	bubbles = false,
 	defaultExpanded = false,
 	className,
 }: StickyUserTurnProps) {
@@ -577,7 +580,7 @@ export function StickyUserTurn({
 						ref={bubbleRef}
 						data-slot="sticky-user-bubble"
 						onClick={handleBubbleClick}
-						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-transparent bg-muted text-read leading-relaxed text-foreground"
+						className={cn("relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-transparent text-read leading-relaxed", bubbles ? "bg-primary text-primary-foreground [--muted-foreground:color-mix(in_srgb,var(--primary-foreground)_75%,transparent)] [&_a]:text-primary-foreground [&_a]:underline" : "bg-muted text-foreground")}
 					>
 						{isPlainTextOnly ? (
 							<ScrollArea data-sticky-scroll={canExpand ? "" : undefined} className={EXPANDED_SCROLL_CLASS}>
