@@ -21,6 +21,7 @@ import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkills
 import { loadedFor } from "./extensions.ts";
 import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
+import { buildConsolidationPrompt, clampCompactionSummary, collectCompactionFiles, formatCompactionFiles, shouldConsolidateCompaction } from "./compaction.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { easeCodingArgs, families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverLine, serverTool } from "./catalogue.ts";
 import { type Occupant, type Page, SlotBook } from "./slots.ts";
@@ -11784,6 +11785,60 @@ export class AgentManager {
 					if (server) this.warmLater(server);
 				});
 			}
+			// Consolidate growing compaction summaries so repeated compactions on long sessions stay bounded
+			// instead of accumulating stale exploration notes until they starve the context window.
+			pi.on("session_before_compact", async (event: any, ctx: any) => {
+				const preparation = event?.preparation;
+				if (!preparation || !shouldConsolidateCompaction(preparation)) return;
+				const model = ctx?.model ?? live.session?.model;
+				if (!model || !model.api) return;
+				if (event.signal?.aborted) return;
+				const place = await this.callSlot(model, `${agent.id}:~compact-${live.key}`, event.signal);
+				try {
+					const { systemPrompt, userPrompt } = buildConsolidationPrompt(preparation, event.customInstructions);
+					const thinking = live.session?.thinkingLevel;
+					const options: Record<string, unknown> = {
+						signal: event.signal,
+						cacheRetention: "none",
+						sessionId: "pine-compact",
+						onPayload: (payload: any) => (place.slot === undefined ? undefined : { ...payload, id_slot: place.slot }),
+					};
+					if (model.reasoning && thinking && thinking !== "off") options.reasoning = thinking;
+					const response: any = await this.models.completeSimple(
+						model,
+						{ systemPrompt, messages: [{ role: "user", content: [{ type: "text", text: userPrompt }], timestamp: Date.now() }] } as any,
+						options as any,
+					);
+					if (event.signal?.aborted) return;
+					if (!response || response.stopReason === "error" || response.stopReason === "aborted" || response.stopReason === "length") {
+						if (response?.stopReason && response.stopReason !== "aborted") {
+							this.log.warn(`compaction consolidation fell back (${agent.id}): stopReason=${response.stopReason}${response.errorMessage ? ` ${response.errorMessage}` : ""}`);
+						}
+						return;
+					}
+					if (Array.isArray(response.content) && response.content.some((c: any) => c?.type === "toolCall")) return;
+					const rawText = Array.isArray(response.content)
+						? response.content.filter((c: any) => c?.type === "text" && typeof c.text === "string").map((c: any) => c.text).join("").trim()
+						: "";
+					if (!rawText) return;
+					const { readFiles, modifiedFiles } = collectCompactionFiles(preparation, event.branchEntries ?? []);
+					const summary = `${clampCompactionSummary(rawText)}${formatCompactionFiles(readFiles, modifiedFiles)}`;
+					return {
+						compaction: {
+							summary,
+							firstKeptEntryId: preparation.firstKeptEntryId,
+							tokensBefore: preparation.tokensBefore,
+							usage: response.usage,
+							details: { readFiles, modifiedFiles },
+						},
+					};
+				} catch (e) {
+					if (!event.signal?.aborted) this.log.warn(`compaction consolidation fell back (${agent.id}): ${errText(e)}`);
+					return;
+				} finally {
+					place.done();
+				}
+			});
 			// A conversation that was shortened no longer has its notes: the next message brings one again.
 			if (short(live.trust))
 				pi.on("session_compact", () => {
