@@ -29,6 +29,8 @@ export const EXTENSION_IDS = ["ahhpalopnbbkjlchjjbclmbilcgdjgai", "pgfllnbofabjf
 export const PROTOCOL = 1;
 /** The browser takes no more than 1 MB from a host in one message: a longer one goes in pieces. */
 const PIECE = 600_000;
+/** How long the tabs an agent opened stay after its conversation let go of the browser: time for the owner to finish what was left for them there. */
+export const TABS_KEPT_MS = 2 * 60 * 60_000;
 
 /** What a session of a tab may not ask for: other targets and the browser. */
 const NOT_IN_A_TAB = /^(Browser\.|Target\.(createTarget|attachToTarget|attachToBrowserTarget|getTargets|exposeDevToolsProtocol|createBrowserContext|disposeBrowserContext|getBrowserContexts|setRemoteLocations|autoAttachRelated|closeTarget|activateTarget)$)/;
@@ -69,11 +71,15 @@ export interface ChromeHostOptions {
 	extension?: string;
 	/** The extension said hello: the door is open. */
 	onReady?: () => void;
+	/** Instead of `TABS_KEPT_MS`. */
+	tabsKeptMs?: number;
 }
 
 export class ChromeHost {
 	private readonly token = crypto.randomBytes(32).toString("hex");
 	private readonly rooms = new Map<string, Room>();
+	/** Conversations that let go of the browser, until the tabs their agents opened are closed. */
+	private readonly resting = new Map<string, NodeJS.Timeout>();
 	private readonly byTab = new Map<number, { room: Room; tab: Tab }>();
 	private readonly asked = new Map<number, { resolve(value: any): void; reject(e: Error): void; timer?: NodeJS.Timeout; tab?: Tab }>();
 	private server?: WebSocketServer;
@@ -149,6 +155,8 @@ export class ChromeHost {
 	close(): void {
 		for (const waiting of this.asked.values()) clearTimeout(waiting.timer), waiting.reject(new Error("the browser is gone"));
 		this.asked.clear();
+		for (const timer of this.resting.values()) clearTimeout(timer);
+		this.resting.clear();
 		for (const room of this.rooms.values()) {
 			room.ws?.close(1001, "the browser is gone");
 			this.release(room);
@@ -248,6 +256,22 @@ export class ChromeHost {
 		this.send(room, { method: "Target.targetDestroyed", params: { targetId: tab.id } });
 	}
 
+	/** Nobody works in a conversation's tabs any more. Unless it comes back, those its agent opened are closed later; the owner's stay. */
+	private rest(key: string): void {
+		this.wake(key);
+		const timer = setTimeout(() => {
+			this.resting.delete(key);
+			void this.ask({ do: "clear", room: key }, 30_000).catch(() => {});
+		}, this.o.tabsKeptMs ?? TABS_KEPT_MS);
+		timer.unref();
+		this.resting.set(key, timer);
+	}
+
+	private wake(key: string): void {
+		clearTimeout(this.resting.get(key));
+		this.resting.delete(key);
+	}
+
 	// ---- one conversation's browser ----------------------------------------------------------------
 
 	private async connect(ws: WebSocket, req: IncomingMessage): Promise<void> {
@@ -261,15 +285,17 @@ export class ChromeHost {
 		}
 		const room: Room = { key, tabs: [], inner: new Map(), ws, auto: false };
 		this.rooms.set(key, room);
+		this.wake(key);
 		const early: Buffer[] = [];
 		const keep = (data: Buffer) => void early.push(data);
 		ws.on("message", keep);
 		ws.on("close", () => {
-			// The browser server let go (pine stopped, the conversation rests): the tabs stay where they are, and nobody is attached.
+			// The browser server let go (pine stopped, the conversation rests): the tabs stay for a while, and nobody is attached.
 			if (this.rooms.get(key) !== room) return;
 			this.release(room);
 			this.rooms.delete(key);
 			void this.ask({ do: "leave", room: key }, 30_000).catch(() => {});
+			this.rest(key);
 		});
 		try {
 			// The tabs that are in this conversation's group already.

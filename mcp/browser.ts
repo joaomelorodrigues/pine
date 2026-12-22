@@ -1070,6 +1070,16 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true } }, msg);
 		}
 	};
+	/**
+	 * In the owner's own browser, an agent that has no page yet (or closed its own) starts in a tab of its own:
+	 * Playwright would take a tab that is there, and the page the owner handed over in it would be lost.
+	 */
+	const ownTab = async (): Promise<void> => {
+		const tabs = await tabsNow(10_000).catch(() => undefined);
+		if (!tabs?.tabs.some((t) => t.url && t.url !== "about:blank")) return;
+		await call("browser_tabs", { action: "new" }, 20_000);
+		if (seen) seen = await tabsNow(10_000);
+	};
 	const next = () => {
 		if (inFlight !== undefined || !waiting.length) return;
 		// A picture is taken beside the calls (view.frame). One that may end the page or the browser waits for it:
@@ -1086,6 +1096,9 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		}
 		const run = () => {
 			if (inFlight !== current) return;
+			if (inChrome && page === undefined && current.params?.name === "browser_navigate") {
+				return void ownTab().catch(() => {}).then(() => (inFlight === current ? guarded(current) : undefined));
+			}
 			if (headed || hosted || shared) return void guarded(current);
 			forward(current);
 		};
