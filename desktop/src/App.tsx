@@ -4,6 +4,7 @@
 import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Field, FieldGroup } from "@/components/ui/field";
@@ -1025,11 +1026,14 @@ function WindowControls() {
 	const s = useModel(store);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const waiting = s.waitingForDaemon;
+	// Beside the list of agents, which says who needs the owner, the bell is only here: its count goes with it.
+	const needs = s.sidebarStyle === "agents" ? s.attentionItems().length : 0;
 	return (
 		<DropdownMenu>
 			<HoverTooltip>
-				<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" className="shrink-0 [-webkit-app-region:no-drag]" data-slot="window-menu" aria-label="Menu" />} />}>
+				<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" className="relative shrink-0 [-webkit-app-region:no-drag]" data-slot="window-menu" aria-label={needs ? `Menu, ${needs} waiting for you` : "Menu"} />} />}>
 					<MenuIcon />
+					{needs ? <span data-slot="menu-needs" className="absolute top-0.5 right-0.5 size-2 rounded-full bg-destructive" /> : null}
 				</TooltipTrigger>
 				<TooltipContent side="bottom">Menu</TooltipContent>
 			</HoverTooltip>
@@ -1050,6 +1054,7 @@ function WindowControls() {
 					<DropdownMenuCheckboxItem data-window-menu="attention" data-toggle="attention" checked={s.attentionOpen} disabled={waiting} closeOnClick onCheckedChange={() => s.toggleAttention()}>
 						<BellIcon />
 						Attention
+						{needs ? <Badge variant="destructive" className="tabular-nums">{needs}</Badge> : null}
 						<DropdownMenuShortcut>{shortcut("⇧⌘N")}</DropdownMenuShortcut>
 					</DropdownMenuCheckboxItem>
 					<DropdownMenuItem data-window-menu="events" disabled={waiting} onClick={() => void s.openEvents()}>
@@ -1539,7 +1544,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 			{tail ? (
 				<>
 					<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
-					<AttentionTrigger noDrag />
+					{s.sidebarStyle === "agents" ? null : <AttentionTrigger noDrag />}
 					<WindowControls />
 				</>
 			) : sides.top ? (
@@ -1603,7 +1608,7 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 				{s.sidebarStyle === "agents" && s.tabs.length ? null : <NewConversationButton disabled={s.loadingWorkspace} noDrag />}
 			</div>
 			<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
-			<AttentionTrigger noDrag />
+			{s.sidebarStyle === "agents" ? null : <AttentionTrigger noDrag />}
 			<WindowControls />
 		</header>
 	);

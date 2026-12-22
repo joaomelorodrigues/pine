@@ -118,7 +118,7 @@ for you across connected machines.
   with its last message, instead of every conversation. Right-click an agent to pin it to the top or
   move it to a section of your own; pins are the favorites rail's. The title bar shows the
   conversation in front, and its menu holds the agent's other conversations. Search still covers
-  every conversation. The favorites rail, agent picker and activity monitor are hidden here, and the
+  every conversation. The favorites rail, agent picker, activity monitor and Attention bell are hidden here (**Attention** is in `☰`, which shows a dot while something waits for you), and the
   footer's options button opens Work and Automations or brings the conversations back. Sections are
   kept per device.
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
