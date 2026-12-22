@@ -222,7 +222,9 @@ filters persist per window separately for All agents and each single agent):
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
 - **Message actions**: Hover/focus messages for timestamp, **Read aloud** (one-shot playback of that
   message), **Go back to before this message** (undoes to draft; `⇧⌘Z` undoes last message),
-  **Branch from here** (or into a worktree), and **Copy**. Tool calls collapse per turn
+  **Branch from here** (or into a worktree), **React** and **Copy**. A reaction is one emoji on a
+  message, yours or the agent's; click it to take it off. The agent learns of it with your next
+  message. Tool calls collapse per turn
   (`ui.toolCalls`: `compact`, `standard`, `extended`); `↳ … ↗` opens sub-agent/delegated work.
 - **Inline compaction summaries**: Compaction boundaries show live progress while shortening, then
   collapse to **Conversation summarised** with before/after token counts; click to load and render

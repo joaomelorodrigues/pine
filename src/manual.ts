@@ -183,6 +183,7 @@ const SYNONYMS: string[][] = [
 	// What an owner says when the subscription's throttle swallowed an event.
 	["throttle", "dropped", "lost", "missed", "skipped", "ignored"],
 	["bookmark", "bookmarks", "favorite", "favourite", "star"],
+	["reaction", "reactions", "react", "emoji", "thumbs up"],
 	["container", "docker", "podman", "kubernetes"],
 	["goal", "objective", "target", "aim", "mission", "autonomous", "autonomously", "unattended", "nonstop", "overnight"],
 	["btw", "aside", "side", "sidebar-question", "non-steering", "interrupt", "interject"],
