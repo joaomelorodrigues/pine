@@ -14,6 +14,7 @@ import { formatEvent, formatJoinNotice } from "./event-format.ts";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentPicker } from "@/components/agent-picker";
+import { ContextUsage } from "@/components/context-usage";
 import { ModelNotice } from "@/components/model-notice";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -39,11 +40,9 @@ import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport, useChatScroll } from "@/components/chat-scroll";
-import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
-import { Separator } from "@/components/ui/separator";
-import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
+import { HoverTooltip } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
 import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, designTouchChipProps, sentDesignChipProps } from "@/components/design-chip";
@@ -70,7 +69,7 @@ import { type Bookmark, type DesignTouch, isPick, type Item, mediaKind, type Own
 import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
-import { ago, childKind, cleanThought, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
+import { ago, childKind, cleanThought, clock, count, formatCompactionSummary, formatCompactionTokens, oneLine, plural, queuePlace, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { isQuotePart, MAX_QUOTE_CHARS, sameSource } from "../../src/quotes.ts";
 
@@ -2042,121 +2041,6 @@ export function TaskFooter({ tab }: { tab: Tab }) {
 	);
 }
 
-/** Whose usage windows a quota is, in the words the owner knows the subscription by. */
-const PLANS: Record<string, string> = { anthropic: "Claude", "openai-codex": "ChatGPT" };
-
-/** How full something is, as the head says it: nearly full is a warning, about to run out is danger. */
-const toneOf = (percent: number) => (percent >= 85 ? "bad" : percent >= 65 ? "warn" : undefined);
-
-/**
- * How full the conversation's context window is (Context) and what it has cost when reported:
- * a short line in the head, the breakdown on hover. Where its provider has usage windows (a Claude
- * or ChatGPT subscription), the card shows them too, and the head names the binding one once it is
- * nearly used up.
- */
-function ContextUsage({ tab }: { tab: Tab }) {
-	const canHover = useCanHover();
-	const [open, setOpen] = useState(false);
-	const show = (next: boolean) => {
-		setOpen(next);
-		if (next) void store.lookAtQuota(tab);
-	};
-	const percent = tab.context;
-	const total = tab.tokens.input + tab.tokens.cached;
-	const ctxTokens = tab.contextTokens ?? (total || undefined);
-	const hasTurnTokens = total > 0 || tab.tokens.output > 0 || tab.tokens.reasoning > 0;
-	const speed = speedText(tab.speed);
-	const quota = tab.quota;
-	const binding = quota?.windows[quota.binding];
-	const quotaTone = binding ? toneOf(binding.used) : undefined;
-	const contextTone = percent !== undefined ? toneOf(percent) : undefined;
-	const tone = contextTone === "bad" || quotaTone === "bad" ? "bad" : contextTone ?? quotaTone;
-	const color = tone === "bad" ? "text-destructive" : tone === "warn" ? "text-warn" : "text-muted-foreground";
-	const now = Date.now();
-	const trigger = [
-		percent !== undefined ? `${ctxTokens ? `${count(ctxTokens)} · ` : ""}${Math.round(percent)}%` : "",
-		tab.cost ? formatCost(tab.cost.total, tab.cost.currency) : "",
-		binding && quotaTone ? `${binding.label} ${Math.round(binding.used)}%` : "",
-	].filter(Boolean).join(" · ");
-	// In a split, keep the binding warning. The full breakdown is still available from the same button.
-	const warning = binding && quotaTone && !(contextTone === "bad" && quotaTone !== "bad") ? binding : undefined;
-	const turnParts = [
-		total ? `${count(total)} in` : "",
-		tab.tokens.output ? `${count(tab.tokens.output)} out` : "",
-		tab.tokens.reasoning ? `${count(tab.tokens.reasoning)} thought` : "",
-	].filter(Boolean);
-	return (
-		<Popover open={open} onOpenChange={show}>
-			<PopoverTrigger
-				openOnHover={canHover}
-				delay={10}
-				closeDelay={100}
-				data-tone={tone}
-				aria-label={trigger}
-				onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) show(true); }}
-				render={<Button variant="ghost" size="xs" className={cn("max-w-24 tabular-nums @max-sm:max-w-21 @max-sm:px-1 @3xl:max-w-60", color)} />}
-			>
-				{warning ? (
-					<span className="flex min-w-0 gap-1 @3xl:hidden"><span className="truncate">{warning.label}</span>{Math.round(warning.used)}%</span>
-				) : <span className="truncate @3xl:hidden">{percent !== undefined ? `${Math.round(percent)}%` : trigger}</span>}
-				<span className="hidden truncate @3xl:inline">{trigger}</span>
-			</PopoverTrigger>
-			<PopoverContent align="end" initialFocus={false} className="max-h-(--available-height) w-64 gap-3 overflow-y-auto wrap-anywhere">
-				{percent !== undefined ? (
-					<Progress value={Math.min(100, percent)}>
-						<ProgressLabel>Context</ProgressLabel>
-						<ProgressValue>
-							{() =>
-								ctxTokens && tab.contextWindow
-									? `${count(ctxTokens)} / ${count(tab.contextWindow)} · ${Math.round(percent)}%`
-									: `${ctxTokens ? `${count(ctxTokens)} tokens · ` : ""}${Math.round(percent)}% full`
-							}
-						</ProgressValue>
-					</Progress>
-				) : null}
-				{quota
-					? quota.windows.map((w, i) => (
-							<Progress key={w.label} value={Math.min(100, w.used)} data-quota={w.label} data-binding={i === quota.binding || undefined}>
-								<ProgressLabel>{`${PLANS[quota.provider] ?? quota.provider}${quota.plan && i === 0 ? ` ${quota.plan.replace(/^./, (c) => c.toUpperCase())}` : ""} · ${w.label}`}</ProgressLabel>
-								<ProgressValue>{() => `${Math.round(w.used)}% used${w.resetsAt ? ` · resets ${resetsIn(w.resetsAt, now)}` : ""}`}</ProgressValue>
-							</Progress>
-						))
-					: null}
-				{tab.cost || hasTurnTokens ? (
-					<>
-						{percent !== undefined || quota ? <Separator /> : null}
-						<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs tabular-nums">
-							{tab.cost ? (
-								<>
-									<dt className="text-muted-foreground">Cost</dt>
-									<dd className="text-right">
-										{formatCost(tab.cost.total, tab.cost.currency)}
-										{tab.cost.turn && tab.cost.turn > 0 && tab.cost.turn < tab.cost.total ? (
-											<span className="text-muted-foreground"> ({formatCost(tab.cost.turn, tab.cost.currency)} last turn)</span>
-										) : null}
-									</dd>
-								</>
-							) : null}
-							{turnParts.length ? (
-								<>
-									<dt className="text-muted-foreground">Last turn</dt>
-									<dd className="text-right">{turnParts.join(" · ")}</dd>
-								</>
-							) : null}
-						</dl>
-					</>
-				) : null}
-				{tab.cacheShare !== undefined || speed || (quota && now - quota.at >= 120_000) ? (
-					<p className="text-muted-foreground">
-						{tab.cacheShare !== undefined ? `${tab.cacheShare}% of the last request came from the model server's cache.` : ""} {speed}
-						{quota && now - quota.at >= 120_000 ? ` Usage as of ${ago(quota.at, now)}.` : ""}
-					</p>
-				) : null}
-			</PopoverContent>
-		</Popover>
-	);
-}
-
 /**
  * What lies above a conversation or a task, oldest first: the conversations a branch was made from, one after another; for
  * a task, the conversation it was done for and the task that started it. Each opens with a click.
@@ -2185,8 +2069,8 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 
 /**
  * What a conversation is, in one line at its top, as a path from general to specific: what it
- * branched from and which conversation or task it is; plus steps, bookmarks, and context usage on
- * the right. Whose it is, its tab says; where it works, the composer footer bar says.
+ * branched from and which conversation or task it is; plus steps and bookmarks
+ * on the right. Whose it is, its tab says; where it works, the composer footer bar says.
  */
 function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPrompt?: Extract<Item, { t: "user" }>; onJumpToFirstPrompt?: () => void }) {
 	useModel(store);
@@ -2274,7 +2158,8 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 						<BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} />
 					</>
 				) : null}
-				{tab.context !== undefined || tab.cost !== undefined ? <ContextUsage tab={tab} /> : null}
+				{/* A conversation has it beside its mode, under the composer; a task has no composer. */}
+				{tab.kind === "task" ? <ContextUsage tab={tab} /> : null}
 			</div>
 		</div>
 	);

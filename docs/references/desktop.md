@@ -215,15 +215,16 @@ filters persist per window separately for All agents and each single agent):
 
 ### Header, scrolling, and transcript
 
-- **Breadcrumb header**: Displays a clickable path (`parent branch › title`), **Read aloud** toggle,
-  bookmark count, and context usage. Where a conversation works (folder, branch, and worktree
+- **Breadcrumb header**: Displays a clickable path (`parent branch › title`), **Read aloud** toggle
+  and bookmark count. Where a conversation works (folder, branch, and worktree
   actions) lives in the permanent footer bar below the composer.
 - **First-prompt hover card**: Hovering or focusing the conversation title opens a HoverCard with
   the full opening prompt, timestamp, quotes, and attachments whenever it contains unseen text or
   media; clicking jumps back to the first message.
-- **Context & subscription usage**: Hover the context percentage for cache share, speed, and (on
-  Claude Pro/Max or ChatGPT sign-ins) 5-hour and weekly plan limits with reset times. At ≥ 65% the
-  limiting window shows in yellow beside the percentage (red at ≥ 85%).
+- **Context & subscription usage**: Hover the context percentage under the composer, beside the
+  mode, for tokens, cost, cache share, speed, and (on Claude Pro/Max or ChatGPT sign-ins) 5-hour and
+  weekly plan limits with reset times. At ≥ 65% the limiting window shows in yellow in place of the
+  percentage (red at ≥ 85%). A task's page has it in its header.
 - **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, code panel, hover cards)
   apply soft edge scroll fades and auto-hiding custom scrollbars (native overlay scrollbar on
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
