@@ -13,7 +13,6 @@ import { Pulse } from "@/components/pulse";
 import { Spinner } from "@/components/ui/spinner";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-bar";
-import { ComposerShareButton } from "@/components/share-popover";
 import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, sentDesignChipProps } from "@/components/design-chip";
 import { fileIconOf } from "@/components/file-icon";
@@ -1741,7 +1740,6 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 									{tainted ? "Attach" : "Attach or drop files"}
 								</TooltipContent>
 							</HoverTooltip>
-							{!isPeer && tab.kind === "chat" && !untrusted ? <ComposerShareButton tab={tab} /> : null}
 							{tainted ? (
 								<div ref={trustMark} className="flex min-w-0 items-center gap-1 @max-sm/bar:gap-0.5" data-mark="tainted">
 									<HoverTooltip>

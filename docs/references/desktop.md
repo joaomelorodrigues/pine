@@ -107,7 +107,7 @@ for you across connected machines.
   collapsing to `+N` with an **Activity** grid popover — including a one-click **Clear new** action
   when unread answers are present — only when overflowing), with open drag space between them. Right
   of the tab bar sits the **window menu (`☰`)** opening **Code panel** (`⌥⌘B`), **View** (`⇧⌘O`),
-  **Events**, **Files**, **Settings** (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
+  **Events**, **Files**, **Share chat…**, **Settings** (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
 - **Favorites rail**: A 52 px icon strip beside the conversation list (and inside the mobile drawer)
   for one-click access to pinned **agents**, **folders**, and **saved sidebar views** (lens, scope,
   folder, grouping, and filters). Tiles show unread counts and working dots, drag to reorder, and

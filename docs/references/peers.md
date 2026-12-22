@@ -28,7 +28,7 @@ Control API calls and `/events/stream` SSE events over the mutual-Ed25519 `PeerC
 
 ## Live references and guest sharing
 
-Share any conversation live from the Share button next to `+` in the composer (or
+Share the conversation in front live from **Share chat…** in the window menu (`☰`) (or
 `POST /shares/invite`), including brand-new empty sessions before the first message. Every invite is
 a single-use 24-hour P2P link (`https://<service>/#share=<peerId>.<secret>`). Drop the link into
 another Pine chat or open it in a browser. No accounts, friend lists, or peer permission sheets are

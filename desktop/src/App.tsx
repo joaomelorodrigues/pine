@@ -26,7 +26,7 @@ import { readAloud, type ReadAloudSnapshot } from "./read-aloud.ts";
 import { GuestConversation } from "./GuestConversation.tsx";
 import { LiveShareTab } from "./LiveShareTab.tsx";
 import { Events } from "./Events.tsx";
-import { type Beside, PANE, paneOf, ROOM, store, type UpdatePhase, useModel, useSignal } from "./model.ts";
+import { type Beside, PANE, paneOf, ROOM, store, type Tab, type UpdatePhase, useModel, useSignal } from "./model.ts";
 import * as dock from "./dock.ts";
 import { ViewAside } from "./View.tsx";
 import { Breakable, MachineList, NewAgent, Settings, ThingDialog } from "./Settings.tsx";
@@ -66,6 +66,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
 import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
+import { canShareTab, ShareChat } from "@/components/share-popover";
 import { SidebarCycleButton } from "@/components/sidebar-toggle";
 import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -1026,79 +1027,96 @@ function WindowControls() {
 	const s = useModel(store);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const waiting = s.waitingForDaemon;
+	const front = s.active?.kind === "chat" ? s.active : undefined;
+	// The chat being shared keeps its popover. It opens once the menu is gone, which hands the focus back to the button.
+	const [sharing, setSharing] = useState<Tab>();
+	const next = useRef<Tab>(undefined);
 	// Beside the list of agents, which says who needs the owner, the bell is only here: its count goes with it.
 	const needs = s.sidebarStyle === "agents" ? s.attentionItems().length : 0;
 	return (
-		<DropdownMenu>
-			<HoverTooltip>
-				<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" className="relative shrink-0 [-webkit-app-region:no-drag]" data-slot="window-menu" aria-label={needs ? `Menu, ${needs} waiting for you` : "Menu"} />} />}>
-					<MenuIcon />
-					{needs ? <span data-slot="menu-needs" className="absolute top-0.5 right-0.5 size-2 rounded-full bg-destructive" /> : null}
-				</TooltipTrigger>
-				<TooltipContent side="bottom">Menu</TooltipContent>
-			</HoverTooltip>
-			<DropdownMenuContent align="end" className="w-fit min-w-52">
-				<DropdownMenuGroup>
-					<DropdownMenuCheckboxItem data-window-menu="code" data-toggle="code" checked={s.shown("code")} disabled={!s.codeTab} closeOnClick onCheckedChange={() => s.toggle("code")}>
-						<CodeXmlIcon />
-						Code panel
-						<DropdownMenuShortcut>{shortcut("⌥⌘B")}</DropdownMenuShortcut>
-					</DropdownMenuCheckboxItem>
-					{s.hasView ? (
-						<DropdownMenuCheckboxItem data-window-menu="view" data-toggle="view" checked={s.shown("view")} closeOnClick onCheckedChange={() => s.toggle("view")}>
-							<RadarIcon />
-							View
-							<DropdownMenuShortcut>{shortcut("⇧⌘O")}</DropdownMenuShortcut>
+		<div className="relative flex shrink-0">
+			<DropdownMenu
+				onOpenChangeComplete={(open) => {
+					if (open || !next.current) return;
+					setSharing(next.current);
+					next.current = undefined;
+				}}
+			>
+				<HoverTooltip>
+					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" className="relative shrink-0 [-webkit-app-region:no-drag]" data-slot="window-menu" aria-label={needs ? `Menu, ${needs} waiting for you` : "Menu"} />} />}>
+						<MenuIcon />
+						{needs ? <span data-slot="menu-needs" className="absolute top-0.5 right-0.5 size-2 rounded-full bg-destructive" /> : null}
+					</TooltipTrigger>
+					<TooltipContent side="bottom">Menu</TooltipContent>
+				</HoverTooltip>
+				<DropdownMenuContent align="end" className="w-fit min-w-52">
+					<DropdownMenuGroup>
+						<DropdownMenuCheckboxItem data-window-menu="code" data-toggle="code" checked={s.shown("code")} disabled={!s.codeTab} closeOnClick onCheckedChange={() => s.toggle("code")}>
+							<CodeXmlIcon />
+							Code panel
+							<DropdownMenuShortcut>{shortcut("⌥⌘B")}</DropdownMenuShortcut>
 						</DropdownMenuCheckboxItem>
+						{s.hasView ? (
+							<DropdownMenuCheckboxItem data-window-menu="view" data-toggle="view" checked={s.shown("view")} closeOnClick onCheckedChange={() => s.toggle("view")}>
+								<RadarIcon />
+								View
+								<DropdownMenuShortcut>{shortcut("⇧⌘O")}</DropdownMenuShortcut>
+							</DropdownMenuCheckboxItem>
+						) : null}
+						<DropdownMenuCheckboxItem data-window-menu="attention" data-toggle="attention" checked={s.attentionOpen} disabled={waiting} closeOnClick onCheckedChange={() => s.toggleAttention()}>
+							<BellIcon />
+							Attention
+							{needs ? <Badge variant="destructive" className="tabular-nums">{needs}</Badge> : null}
+							<DropdownMenuShortcut>{shortcut("⇧⌘N")}</DropdownMenuShortcut>
+						</DropdownMenuCheckboxItem>
+						<DropdownMenuItem data-window-menu="events" disabled={waiting} onClick={() => void s.openEvents()}>
+							<AudioLinesIcon />
+							Events
+							<DropdownMenuShortcut>{shortcut("⇧⌘L")}</DropdownMenuShortcut>
+						</DropdownMenuItem>
+						<DropdownMenuItem data-window-menu="files" disabled={waiting} onClick={() => s.openFiles()}>
+							<FolderTreeIcon />
+							Files
+						</DropdownMenuItem>
+						<DropdownMenuItem data-window-menu="share" disabled={waiting || !canShareTab(front)} onClick={() => (next.current = front)}>
+							<RadioIcon />
+							Share chat…
+						</DropdownMenuItem>
+					</DropdownMenuGroup>
+					<DropdownMenuSeparator />
+					<DropdownMenuGroup>
+						<DropdownMenuItem data-window-menu="settings" onClick={() => s.openSettings()}>
+							<SettingsIcon />
+							Settings
+							<DropdownMenuShortcut>{shortcut("⌘,")}</DropdownMenuShortcut>
+						</DropdownMenuItem>
+						<DropdownMenuItem data-window-menu="manual" disabled={waiting} onClick={() => s.openManual()}>
+							<BookOpenIcon />
+							Manual
+						</DropdownMenuItem>
+					</DropdownMenuGroup>
+					{/* Off a Mac the window shows no menu bar (electron/main.ts): its menus open from here. */}
+					{s.platform !== "darwin" && bridge.appMenu ? (
+						<>
+							<DropdownMenuSeparator />
+							<DropdownMenuGroup>
+								<DropdownMenuItem
+									data-slot="app-menu"
+									onClick={() => {
+										const at = trigger.current?.getBoundingClientRect();
+										void bridge.appMenu?.(at?.left ?? 0, at?.bottom ?? 0);
+									}}
+								>
+									<AppWindowIcon />
+									App menu…
+								</DropdownMenuItem>
+							</DropdownMenuGroup>
+						</>
 					) : null}
-					<DropdownMenuCheckboxItem data-window-menu="attention" data-toggle="attention" checked={s.attentionOpen} disabled={waiting} closeOnClick onCheckedChange={() => s.toggleAttention()}>
-						<BellIcon />
-						Attention
-						{needs ? <Badge variant="destructive" className="tabular-nums">{needs}</Badge> : null}
-						<DropdownMenuShortcut>{shortcut("⇧⌘N")}</DropdownMenuShortcut>
-					</DropdownMenuCheckboxItem>
-					<DropdownMenuItem data-window-menu="events" disabled={waiting} onClick={() => void s.openEvents()}>
-						<AudioLinesIcon />
-						Events
-						<DropdownMenuShortcut>{shortcut("⇧⌘L")}</DropdownMenuShortcut>
-					</DropdownMenuItem>
-					<DropdownMenuItem data-window-menu="files" disabled={waiting} onClick={() => s.openFiles()}>
-						<FolderTreeIcon />
-						Files
-					</DropdownMenuItem>
-				</DropdownMenuGroup>
-				<DropdownMenuSeparator />
-				<DropdownMenuGroup>
-					<DropdownMenuItem data-window-menu="settings" onClick={() => s.openSettings()}>
-						<SettingsIcon />
-						Settings
-						<DropdownMenuShortcut>{shortcut("⌘,")}</DropdownMenuShortcut>
-					</DropdownMenuItem>
-					<DropdownMenuItem data-window-menu="manual" disabled={waiting} onClick={() => s.openManual()}>
-						<BookOpenIcon />
-						Manual
-					</DropdownMenuItem>
-				</DropdownMenuGroup>
-				{/* Off a Mac the window shows no menu bar (electron/main.ts): its menus open from here. */}
-				{s.platform !== "darwin" && bridge.appMenu ? (
-					<>
-						<DropdownMenuSeparator />
-						<DropdownMenuGroup>
-							<DropdownMenuItem
-								data-slot="app-menu"
-								onClick={() => {
-									const at = trigger.current?.getBoundingClientRect();
-									void bridge.appMenu?.(at?.left ?? 0, at?.bottom ?? 0);
-								}}
-							>
-								<AppWindowIcon />
-								App menu…
-							</DropdownMenuItem>
-						</DropdownMenuGroup>
-					</>
-				) : null}
-			</DropdownMenuContent>
-		</DropdownMenu>
+				</DropdownMenuContent>
+			</DropdownMenu>
+			{sharing ? <ShareChat key={sharing.key} tab={sharing} open onOpenChange={(open) => open || setSharing(undefined)} anchor={trigger} /> : null}
+		</div>
 	);
 }
 
