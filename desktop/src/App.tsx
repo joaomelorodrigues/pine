@@ -67,6 +67,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
 import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import { MenuEntries } from "@/components/page-menu";
+import { ReadAloudItem } from "@/components/read-aloud-control";
 import { canShareTab, ShareChat } from "@/components/share-popover";
 import { SidebarCycleButton } from "@/components/sidebar-toggle";
 import { useAnimatedPresence } from "@/hooks/use-animated-presence";
@@ -1188,7 +1189,7 @@ function WindowControls() {
 				<DropdownMenuContent align="end" className="w-fit min-w-52">
 					{ofChat ? (
 						<>
-							<DropdownMenuGroup>{share}</DropdownMenuGroup>
+							<DropdownMenuGroup>{share}{talk ? <ReadAloudItem tab={talk} /> : null}</DropdownMenuGroup>
 							{row && talk ? (
 								<>
 									<DropdownMenuSeparator />
