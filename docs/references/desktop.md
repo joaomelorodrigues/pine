@@ -106,7 +106,7 @@ for you across connected machines.
   > pulsing grey working > queued: spaced unstacked when room allows, stacked when tighter, and
   collapsing to `+N` with an **Activity** grid popover — including a one-click **Clear new** action
   when unread answers are present — only when overflowing), with open drag space between them. Right
-  of the tab bar sits the **window menu (`☰`)** opening **Code panel** (`⌥⌘B`), **View** (`⇧⌘O`),
+  of the tab bar sits the **window menu (`☰`)** opening **Panel** (`⌥⌘B`), **View** (`⇧⌘O`),
   **Events**, **Files**, **Share chat…**, **Settings** (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
 - **Favorites rail**: A 52 px icon strip beside the conversation list (and inside the mobile drawer)
   for one-click access to pinned **agents**, **folders**, and **saved sidebar views** (lens, scope,
@@ -119,13 +119,13 @@ for you across connected machines.
   move it to a section of your own; pins are the favorites rail's. The title bar shows the
   conversation in front, and its menu holds the agent's other conversations. Search still covers
   every conversation. The favorites rail, agent picker, activity monitor and Attention bell are hidden here (the menu at the foot of the sidebar counts what waits for you), and so are the Work and Automations
-  lenses and the Code panel's Agent tab: an agent's settings have them all. They open as a
+  lenses and the panel's Agent tab: an agent's settings have them all. They open as a
   page of their own from the agent (**Agent settings** in the title menu or the right-click menu), and
   Settings has no **Agents** page: **Shared instructions** move to **General**. Sections are kept per device.
 - **Menus with Agents in the sidebar**: The foot of the sidebar is Pine's menu: **View**, **Attention**,
   **Events**, **Files**, **Settings**, **Manual**, and the environments. The title bar's `…` is the
-  chat's: **Code panel**, **Share chat…**, rename, pin, branch, archive, remove, and the rest of the
-  conversation's row menu. Elsewhere below, `☰` means the matching one of the two.
+  chat's: **Share chat…**, rename, pin, branch, archive, remove, and the rest of the
+  conversation's row menu. The button before it shows and hides the **Panel**. Elsewhere below, `☰` means the matching one of the two.
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
   switcher (adapts to sidebar width). View and Manual live in `☰`, not the footer.
 
@@ -207,7 +207,7 @@ filters persist per window separately for All agents and each single agent):
   tabs), Split Right/Down, Move to New Window, Pin. Drag a conversation tab outside all windows to
   pop it into a new window; drag between windows on the same pine.
 - **Multiple windows**: `⌘N` opens a window; `⇧⌘W` closes it. Quitting restores window bounds,
-  open tabs (Conversations, Settings, Files, Events, Manual), split groups, active code panel view,
+  open tabs (Conversations, Settings, Files, Events, Manual), split groups, active panel view,
   and scroll positions.
 - **Narrow viewports**: Shrinks down to 360 px. Below 1024 px, tabs use one row and Code/View open
   as right sheets; below 768 px, the sidebar becomes a left sheet (`⌘B`); below 640 px, sheets take
@@ -232,7 +232,7 @@ filters persist per window separately for All agents and each single agent):
   percentage (red at ≥ 85%). A task's page has it in its header.
 - **Messages**: **Settings > General > Messages** shows answers as plain text (**Plain**, default) or
   both sides in bubbles, yours in the theme's brand color (**Bubbles**). Kept per device.
-- **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, code panel, hover cards)
+- **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, panel, hover cards)
   apply soft edge scroll fades and auto-hiding custom scrollbars (native overlay scrollbar on
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
 - **Message actions**: Hover/focus messages for timestamp, **Read aloud** (one-shot playback of that
@@ -322,7 +322,7 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 - **Native sharing**: On macOS (`ShareMenu`), iOS/iPadOS (`UIActivityViewController`), Android
   (`ACTION_SEND` / `ACTION_SEND_MULTIPLE` via `FileProvider`), and browsers with the Web Share API
   (files when `navigator.canShare({ files })` holds), Pine exposes **Share** on messages, media
-  context menus, the lightbox, non-secret files in the Code panel and Home files, conversations
+  context menus, the lightbox, non-secret files in the panel and Home files, conversations
   (sidebar context menu or `/share [full]`), and Markdown links. Share controls are
   hidden on platforms without a native share sheet.
 
@@ -333,10 +333,10 @@ All TUI commands ([tui.md](tui.md)) work in the composer and palette:
 | Command / Shortcut | Action |
 |---|---|
 | `/untaint` | Clear outside-content mark (**Trust thread**) without resetting. |
-| `/code [tab\|off]` / `⌥⌘B` | Toggle Code panel (`changes`, `base`, `turn`, `files`, `terminal`, `browser`, `design`, `agent`, `running`, `board`, `off`). |
-| `/terminal` / `` ⌃` `` | Open Terminal tab in Code panel. |
-| `/browser` / `⇧⌘B` | Open Browser tab in Code panel. |
-| `/design [ws\|off]` / `⇧⌘U` | Open Design tab in Code panel ([design.md](design.md)). |
+| `/code [tab\|off]` / `⌥⌘B` | Toggle the panel (`changes`, `base`, `turn`, `files`, `terminal`, `browser`, `design`, `agent`, `running`, `board`, `off`). |
+| `/terminal` / `` ⌃` `` | Open Terminal tab in the panel. |
+| `/browser` / `⇧⌘B` | Open Browser tab in the panel. |
+| `/design [ws\|off]` / `⇧⌘U` | Open Design tab in the panel ([design.md](design.md)). |
 | `/stash` / `⇧⌘S` | Stash current draft. |
 | `/share [full]` | Share the current conversation as Markdown via the native share sheet (`full` includes thinking and tool output; shown only where native sharing is supported). |
 | `/voice [lang]` / `⌃R` | Toggle local dictation. |
@@ -346,11 +346,11 @@ All TUI commands ([tui.md](tui.md)) work in the composer and palette:
 | `⌘[` / `⌘]` (`Alt+←` / `Alt+→`) | Go back / forward in navigation history (also `⌃-` / `⌃⇧-` on macOS and mouse side buttons). |
 | `⌘1`–`⌘9`, `⌃⇥`, `⌘K`, `⌘,` | Switch tabs, next tab, command palette, Settings. |
 
-## Code panel and home files
+## The panel and home files
 
-The Code panel (`⌥⌘B`) follows the most recently active conversation's folder (or workspace). Active
+The panel (`⌥⌘B`) follows the most recently active conversation's folder (or workspace). Active
 agent steps show at the top. With **Sidebar shows > Agents** its tabs are the top row of its own
-column, with Close at the end; otherwise they lie under a **Code panel** tab. Tabs appear in this
+column; otherwise they lie under a **Panel** tab. Tabs appear in this
 order:
 
 | Tab | Contents |
@@ -392,7 +392,7 @@ update) back to the conversation.
 
 ## The browser
 
-The Code panel's **Browser** tab (`⇧⌘B`, `/browser`) shares pages and logins with the agent's
+The panel's **Browser** tab (`⇧⌘B`, `/browser`) shares pages and logins with the agent's
 browser tools without spawning a separate window.
 
 - **Local vs remote**: Renders the live page locally; on remote pines, mobile, or web it streams

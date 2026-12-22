@@ -26,7 +26,7 @@ Core facts:
 
 | Chapter | What it holds |
 |---|---|
-| [The Pine app](references/desktop.md) | Desktop app: window, tabs, code panel, settings, Manual tab, browser access |
+| [The Pine app](references/desktop.md) | Desktop app: window, tabs, panel, settings, Manual tab, browser access |
 | [Design](references/design.md) | Per-agent design workspaces and multi-frame canvas for HTML artboards and images |
 | [Views for the Pine app](references/views.md) | Custom TypeScript scripts that render pine inside the app's view panel |
 | [The terminal UI](references/tui.md) | Tabs, slash commands, keys, modes, approvals, inline media, dictation |

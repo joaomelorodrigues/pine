@@ -1050,7 +1050,7 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 		<ScrollContent className={cn("min-w-fit", !bar && "pb-1.5")}>
 		{/* Since base and Last turn are ranges of Changes, chosen inside that view: one tab for all three. */}
 		<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => store.setCodeView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
-			<TabsList ref={strip} aria-label="Code panel" variant={bar ? "default" : "line"} activateOnFocus>
+			<TabsList ref={strip} aria-label="Panel" variant={bar ? "default" : "line"} activateOnFocus>
 				<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
 				<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
 				{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
@@ -1102,7 +1102,7 @@ export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean })
 	return (
 		<SideSheet
 			slot="code-panel"
-			title="Code panel"
+			title="Panel"
 			sheet={sheet}
 			onClose={() => (store.designFullscreen ? store.setDesignFullscreen(false) : store.close("code"))}
 			bar={tabsAbove ? undefined : (
