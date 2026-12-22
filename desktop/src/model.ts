@@ -31,6 +31,7 @@ import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrls, referenceUrl, s
 import { type DesignPin, type DesignScope, type DesignSelection, type DesignState, type DesignTouch, EMPTY_DESIGN, formatDesignPinsForPrompt, MAX_DESIGN_CHIPS, sanitizeDesignState, type SentDesignChip, stripDesignRefsNote } from "../../src/design.ts";
 import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
+import type { Reaction } from "../../src/reactions.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import { agentSectionKey, clampSectionColor, zoneSectionKey } from "./section-colors.ts";
@@ -680,6 +681,8 @@ export class Tab extends Model {
 	designRefs: SentDesignChip[] = [];
 	replying?: number;
 	bookmarks: Bookmark[] = [];
+	/** The owner's reactions to its messages. */
+	reactions: Reaction[] = [];
 	/** The conversation's live Design pane state (open artboards, selected element, pinned annotations). */
 	design: DesignState = { ...EMPTY_DESIGN, files: [], pins: [] };
 	/** Incremented when the Design pane should jump to & pulse a specific workspace, frame, or element. */
@@ -7733,6 +7736,7 @@ export class Store extends Model {
 				if (opened.goal) tab.goal = opened.goal;
 				if (opened.swarm) tab.swarm = opened.swarm;
 				tab.bookmarks = opened.bookmarks ?? [];
+				tab.reactions = opened.reactions ?? [];
 				if (programs === this.programReads.get(tab)) {
 					tab.programs = opened.programs ?? [];
 					tab.programsRead = true;
@@ -7754,7 +7758,7 @@ export class Store extends Model {
 		]);
 		if (stale()) return;
 		if (!openedOk && (historyRes.ok || this.connected)) {
-			const [folder, goal, tree, nudge, model, thinking, mode, swarm, bookmarks, todos] = await Promise.all([
+			const [folder, goal, tree, nudge, model, thinking, mode, swarm, bookmarks, todos, reactions] = await Promise.all([
 				api.folder(agent, session).catch(() => undefined),
 				api.goal(agent, session).catch(() => undefined),
 				api.worktree(agent, session).catch(() => undefined),
@@ -7765,6 +7769,7 @@ export class Store extends Model {
 				api.swarm(agent, session).catch(() => undefined),
 				api.bookmarks(agent, session).catch(() => [] as Bookmark[]),
 				api.todos(agent, session).catch(() => [] as Todo[]),
+				api.reactions(agent, session),
 			]);
 			if (stale()) return;
 			if (folder) {
@@ -7784,6 +7789,7 @@ export class Store extends Model {
 			if (goal?.goal) tab.goal = goal.goal;
 			if (swarm?.swarm) tab.swarm = swarm.swarm;
 			tab.bookmarks = bookmarks;
+			tab.reactions = reactions;
 			rawTodos = todos;
 			if (tab === this.active) {
 				void this.pollPrograms();
@@ -10663,6 +10669,7 @@ export class Store extends Model {
 		t.context = t.contextTokens = t.contextWindow = t.cost = t.cacheShare = t.goal = t.swarm = undefined;
 		t.tokens = { input: 0, output: 0, cached: 0, reasoning: 0 };
 		t.bookmarks = [];
+		t.reactions = [];
 		const key = `${t.agent}:${t.session}`;
 		this.taints.delete(key);
 		this.titles.delete(key);
@@ -12498,6 +12505,19 @@ export class Store extends Model {
 		if (this.shown(which)) this.close(which);
 		else this.open(which);
 		this.touch();
+	}
+
+	/** The reaction to a message, set or (the same again) taken off. The agent hears of it with the owner's next message. */
+	async react(tab: Tab, task: number, part: Reaction["part"], emoji: string): Promise<void> {
+		const on = this.reactionTo(tab, task, part) === emoji;
+		const next = await this.attempt(() => api.react(tab.agent, tab.session, task, part, on ? null : emoji));
+		if (!next) return;
+		tab.reactions = next;
+		tab.touch();
+	}
+
+	reactionTo(tab: Tab, task: number, part: Reaction["part"]): string | undefined {
+		return tab.reactions.find((r) => r.task === task && r.part === part)?.emoji;
 	}
 
 	async addBookmark(tab: Tab, mark: NewBookmark): Promise<void> {
