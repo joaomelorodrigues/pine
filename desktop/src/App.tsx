@@ -1,14 +1,14 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
+import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, EllipsisIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Field, FieldGroup } from "@/components/ui/field";
-import { Component, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Component, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { cn } from "cn";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -58,7 +58,7 @@ import { FAVORITES_RAIL_WIDTH, FavoritesRail } from "./sidebar/favorites-rail.ts
 import { LENS_VIEW, Title } from "./sidebar/index.tsx";
 import { WorkItems } from "./sidebar/work.tsx";
 import { AutomationItems } from "./sidebar/automations.tsx";
-import { ROW_ACTION } from "./sidebar/rows.tsx";
+import { conversationItems, conversationPicked, ROW_ACTION } from "./sidebar/rows.tsx";
 import { StatusMark } from "@/components/status-mark";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Kbd } from "@/components/ui/kbd";
@@ -66,6 +66,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
 import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
+import { MenuEntries } from "@/components/page-menu";
 import { canShareTab, ShareChat } from "@/components/share-popover";
 import { SidebarCycleButton } from "@/components/sidebar-toggle";
 import { useAnimatedPresence } from "@/hooks/use-animated-presence";
@@ -418,7 +419,7 @@ export function Sidebar() {
  * The side bar foot's list of machines (`Machines`): switch this window's environment, or open any
  * environment in a new window (CmdOrCtrl-click or the row's own button).
  */
-function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; align?: "start" | "end"; close: () => void }) {
+function MachineMenuContent({ side, align, close, pine }: { side: "top" | "bottom"; align?: "start" | "end"; close: () => void; /** What stands above the machines. */ pine?: ReactNode }) {
 	const s = useModel(store);
 	const state = s.service;
 	const here = `This ${computerWord(s.platform)}`;
@@ -495,6 +496,7 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 			: "Reconnecting…";
 	return (
 		<DropdownMenuContent side={side} align={align} className="min-w-56">
+			{pine ? <>{pine}<DropdownMenuSeparator /></> : null}
 			{degraded ? (
 				<>
 					<DropdownMenuGroup data-slot="connection-menu-status">
@@ -556,6 +558,10 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 function MachineButton() {
 	const s = useModel(store);
 	const [open, setOpen] = useState(false);
+	// Beside the list of agents this is pine's own menu, with what waits for the owner counted on it.
+	const main = s.sidebarStyle === "agents";
+	const needs = main ? s.attentionItems().length : 0;
+	const button = useRef<HTMLButtonElement>(null);
 	const state = s.service;
 	const notice = s.connectionNotice;
 	const localHome = isLocalHome(state.host);
@@ -616,11 +622,12 @@ function MachineButton() {
 			<DropdownMenuTrigger
 				render={
 					<SidebarMenuButton
+						ref={button}
 						data-slot="service-status"
 						data-phase={notice?.phase}
 						data-origin={state.status !== "ready" ? undefined : state.host && !localHome ? "remote" : state.started ? "started" : "attached"}
 						title={[text, about].filter(Boolean).join("\n")}
-						aria-label={`The pine this app uses: ${text}. Switch to another`}
+						aria-label={main ? `Pine menu, ${text}${needs ? `, ${needs} waiting for you` : ""}` : `The pine this app uses: ${text}. Switch to another`}
 						className={cn(
 							"@container/machine",
 							notice && (notice.phase === "offline" ? "bg-destructive/10 text-foreground hover:bg-destructive/15" : "bg-warn-soft text-foreground hover:bg-warn-soft"),
@@ -653,9 +660,10 @@ function MachineButton() {
 						text
 					)}
 				</span>
-				{notice ? null : <ChevronsUpDownIcon className="text-faint" />}
+				{needs ? <Badge variant="destructive" data-slot="menu-needs" className="tabular-nums">{needs}</Badge> : null}
+				{notice ? null : main ? <MenuIcon className="text-faint" /> : <ChevronsUpDownIcon className="text-faint" />}
 			</DropdownMenuTrigger>
-			<MachineMenuContent side="top" align="start" close={() => setOpen(false)} />
+			<MachineMenuContent side="top" align="start" close={() => setOpen(false)} pine={main ? <PineItems button={button} needs={needs} /> : undefined} />
 		</DropdownMenu>
 	);
 }
@@ -1018,9 +1026,87 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 	);
 }
 
+/** What is pine's and not one chat's, as items of a menu: the panes and pages beside the conversations, then Settings and the Manual. */
+function PineItems({ button, needs = 0, before, after }: { button: RefObject<HTMLButtonElement | null>; needs?: number; before?: ReactNode; after?: ReactNode }) {
+	const s = useModel(store);
+	const waiting = s.waitingForDaemon;
+	return (
+		<>
+			<DropdownMenuGroup>
+				{before}
+				{s.hasView ? (
+					<DropdownMenuCheckboxItem data-window-menu="view" data-toggle="view" checked={s.shown("view")} closeOnClick onCheckedChange={() => s.toggle("view")}>
+						<RadarIcon />
+						View
+						<DropdownMenuShortcut>{shortcut("⇧⌘O")}</DropdownMenuShortcut>
+					</DropdownMenuCheckboxItem>
+				) : null}
+				<DropdownMenuCheckboxItem data-window-menu="attention" data-toggle="attention" checked={s.attentionOpen} disabled={waiting} closeOnClick onCheckedChange={() => s.toggleAttention()}>
+					<BellIcon />
+					Attention
+					{needs ? <Badge variant="destructive" className="tabular-nums">{needs}</Badge> : null}
+					<DropdownMenuShortcut>{shortcut("⇧⌘N")}</DropdownMenuShortcut>
+				</DropdownMenuCheckboxItem>
+				<DropdownMenuItem data-window-menu="events" disabled={waiting} onClick={() => void s.openEvents()}>
+					<AudioLinesIcon />
+					Events
+					<DropdownMenuShortcut>{shortcut("⇧⌘L")}</DropdownMenuShortcut>
+				</DropdownMenuItem>
+				<DropdownMenuItem data-window-menu="files" disabled={waiting} onClick={() => s.openFiles()}>
+					<FolderTreeIcon />
+					Files
+				</DropdownMenuItem>
+				{after}
+			</DropdownMenuGroup>
+			<DropdownMenuSeparator />
+			<DropdownMenuGroup>
+				<DropdownMenuItem data-window-menu="settings" onClick={() => s.openSettings()}>
+					<SettingsIcon />
+					Settings
+					<DropdownMenuShortcut>{shortcut("⌘,")}</DropdownMenuShortcut>
+				</DropdownMenuItem>
+				<DropdownMenuItem data-window-menu="manual" disabled={waiting} onClick={() => s.openManual()}>
+					<BookOpenIcon />
+					Manual
+				</DropdownMenuItem>
+			</DropdownMenuGroup>
+			{/* Off a Mac the window shows no menu bar (electron/main.ts): its menus open from here. */}
+			{s.platform !== "darwin" && bridge.appMenu ? (
+				<>
+					<DropdownMenuSeparator />
+					<DropdownMenuGroup>
+						<DropdownMenuItem
+							data-slot="app-menu"
+							onClick={() => {
+								const at = button.current?.getBoundingClientRect();
+								void bridge.appMenu?.(at?.left ?? 0, at?.bottom ?? 0);
+							}}
+						>
+							<AppWindowIcon />
+							App menu…
+						</DropdownMenuItem>
+					</DropdownMenuGroup>
+				</>
+			) : null}
+		</>
+	);
+}
+
+/** Shows and hides the code panel, which is of the conversation in front. */
+function CodeItem() {
+	const s = useModel(store);
+	return (
+		<DropdownMenuCheckboxItem data-window-menu="code" data-toggle="code" checked={s.shown("code")} disabled={!s.codeTab} closeOnClick onCheckedChange={() => s.toggle("code")}>
+			<CodeXmlIcon />
+			Code panel
+			<DropdownMenuShortcut>{shortcut("⌥⌘B")}</DropdownMenuShortcut>
+		</DropdownMenuCheckboxItem>
+	);
+}
+
 /**
- * The menu at the right end of the window's top row: the code panel, view, events and home files, then settings and
- * manual (and off a Mac, where the window has no menu bar, the app's native menus).
+ * The menu at the right of the title bar. Beside the list of agents it is the chat's: its panel, sharing it, and what
+ * its row in a list offers; what is pine's is in the menu at the foot of the side bar (`MachineButton`).
  */
 function WindowControls() {
 	const s = useModel(store);
@@ -1030,8 +1116,17 @@ function WindowControls() {
 	// The chat being shared keeps its popover. It opens once the menu is gone, which hands the focus back to the button.
 	const [sharing, setSharing] = useState<Tab>();
 	const next = useRef<Tab>(undefined);
-	// Beside the list of agents, which says who needs the owner, the bell is only here: its count goes with it.
-	const needs = s.sidebarStyle === "agents" ? s.attentionItems().length : 0;
+	const ofChat = s.sidebarStyle === "agents";
+	const talk = s.active?.kind === "chat" || s.active?.kind === "peer-chat" ? s.active : undefined;
+	const row = ofChat && talk && !talk.isDraft ? s.conversationRow(talk.agent, talk.session) : undefined;
+	if (ofChat && !talk) return null;
+	const label = ofChat ? "Chat menu" : "Menu";
+	const share = (
+		<DropdownMenuItem data-window-menu="share" disabled={waiting || !canShareTab(front)} onClick={() => (next.current = front)}>
+			<RadioIcon />
+			Share chat…
+		</DropdownMenuItem>
+	);
 	return (
 		<div className="relative flex shrink-0">
 			<DropdownMenu
@@ -1042,82 +1137,32 @@ function WindowControls() {
 				}}
 			>
 				<HoverTooltip>
-					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" className="relative shrink-0 [-webkit-app-region:no-drag]" data-slot="window-menu" aria-label={needs ? `Menu, ${needs} waiting for you` : "Menu"} />} />}>
-						<MenuIcon />
-						{needs ? <span data-slot="menu-needs" className="absolute top-0.5 right-0.5 size-2 rounded-full bg-destructive" /> : null}
+					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" className="shrink-0 [-webkit-app-region:no-drag]" data-slot="window-menu" aria-label={label} />} />}>
+						{ofChat ? <EllipsisIcon /> : <MenuIcon />}
 					</TooltipTrigger>
-					<TooltipContent side="bottom">Menu</TooltipContent>
+					<TooltipContent side="bottom">{label}</TooltipContent>
 				</HoverTooltip>
 				<DropdownMenuContent align="end" className="w-fit min-w-52">
-					<DropdownMenuGroup>
-						<DropdownMenuCheckboxItem data-window-menu="code" data-toggle="code" checked={s.shown("code")} disabled={!s.codeTab} closeOnClick onCheckedChange={() => s.toggle("code")}>
-							<CodeXmlIcon />
-							Code panel
-							<DropdownMenuShortcut>{shortcut("⌥⌘B")}</DropdownMenuShortcut>
-						</DropdownMenuCheckboxItem>
-						{s.hasView ? (
-							<DropdownMenuCheckboxItem data-window-menu="view" data-toggle="view" checked={s.shown("view")} closeOnClick onCheckedChange={() => s.toggle("view")}>
-								<RadarIcon />
-								View
-								<DropdownMenuShortcut>{shortcut("⇧⌘O")}</DropdownMenuShortcut>
-							</DropdownMenuCheckboxItem>
-						) : null}
-						<DropdownMenuCheckboxItem data-window-menu="attention" data-toggle="attention" checked={s.attentionOpen} disabled={waiting} closeOnClick onCheckedChange={() => s.toggleAttention()}>
-							<BellIcon />
-							Attention
-							{needs ? <Badge variant="destructive" className="tabular-nums">{needs}</Badge> : null}
-							<DropdownMenuShortcut>{shortcut("⇧⌘N")}</DropdownMenuShortcut>
-						</DropdownMenuCheckboxItem>
-						<DropdownMenuItem data-window-menu="events" disabled={waiting} onClick={() => void s.openEvents()}>
-							<AudioLinesIcon />
-							Events
-							<DropdownMenuShortcut>{shortcut("⇧⌘L")}</DropdownMenuShortcut>
-						</DropdownMenuItem>
-						<DropdownMenuItem data-window-menu="files" disabled={waiting} onClick={() => s.openFiles()}>
-							<FolderTreeIcon />
-							Files
-						</DropdownMenuItem>
-						<DropdownMenuItem data-window-menu="share" disabled={waiting || !canShareTab(front)} onClick={() => (next.current = front)}>
-							<RadioIcon />
-							Share chat…
-						</DropdownMenuItem>
-					</DropdownMenuGroup>
-					<DropdownMenuSeparator />
-					<DropdownMenuGroup>
-						<DropdownMenuItem data-window-menu="settings" onClick={() => s.openSettings()}>
-							<SettingsIcon />
-							Settings
-							<DropdownMenuShortcut>{shortcut("⌘,")}</DropdownMenuShortcut>
-						</DropdownMenuItem>
-						<DropdownMenuItem data-window-menu="manual" disabled={waiting} onClick={() => s.openManual()}>
-							<BookOpenIcon />
-							Manual
-						</DropdownMenuItem>
-					</DropdownMenuGroup>
-					{/* Off a Mac the window shows no menu bar (electron/main.ts): its menus open from here. */}
-					{s.platform !== "darwin" && bridge.appMenu ? (
+					{ofChat ? (
 						<>
-							<DropdownMenuSeparator />
-							<DropdownMenuGroup>
-								<DropdownMenuItem
-									data-slot="app-menu"
-									onClick={() => {
-										const at = trigger.current?.getBoundingClientRect();
-										void bridge.appMenu?.(at?.left ?? 0, at?.bottom ?? 0);
-									}}
-								>
-									<AppWindowIcon />
-									App menu…
-								</DropdownMenuItem>
-							</DropdownMenuGroup>
+							<DropdownMenuGroup><CodeItem />{share}</DropdownMenuGroup>
+							{row && talk ? (
+								<>
+									<DropdownMenuSeparator />
+									<MenuEntries items={conversationItems(row, talk.agent).filter((i) => !NOT_IN_FRONT.has(i.id))} onPick={(id) => void conversationPicked(talk.agent, row, id)} />
+								</>
+							) : null}
 						</>
-					) : null}
+					) : <PineItems button={trigger} before={<CodeItem />} after={share} />}
 				</DropdownMenuContent>
 			</DropdownMenu>
 			{sharing ? <ShareChat key={sharing.key} tab={sharing} open onOpenChange={(open) => open || setSharing(undefined)} anchor={trigger} /> : null}
 		</div>
 	);
 }
+
+/** Of a conversation's row menu, what says nothing for the one in front: to open it, or what only the full side bar shows. */
+const NOT_IN_FRONT = new Set(["open", "select", "zone"]);
 
 /** A history entry's name as text, for the history list's search: matches what `NavEntryFace` shows. */
 function navEntryLabel(entry: NavEntry): string {

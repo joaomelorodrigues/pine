@@ -63,6 +63,8 @@ export function SidebarCycleButton({
 	const { isMobile, openMobile, setOpenMobile } = useSidebar();
 	const state = s.sidebarCycleState(isMobile ? openMobile : undefined);
 	const agents = s.sidebarStyle === "agents";
+	// The agents and pine's menu say who needs the owner; while they are out of sight this button does.
+	const needs = agents && state === 0 ? s.attentionItems().length : 0;
 	const label = agents && state === 1 ? "Hide sidebar" : NEXT_LABEL[state];
 
 	const onClick = () => {
@@ -130,14 +132,15 @@ export function SidebarCycleButton({
 						data-sidebar-state={state}
 						variant="ghost"
 						size="icon-sm"
-						className={cn("shrink-0", className)}
-						aria-label={label}
+						className={cn("relative shrink-0", className)}
+						aria-label={needs ? `${label}, ${needs} waiting for you` : label}
 						onClick={onClick}
 						onContextMenu={(e) => void onContextMenu(e)}
 					/>
 				}
 			>
 				<SidebarCycleIcon state={agents && state === 1 ? 3 : state} />
+				{needs ? <span data-slot="sidebar-needs" className="absolute top-0.5 right-0.5 size-2 rounded-full bg-destructive" /> : null}
 			</TooltipTrigger>
 			<TooltipContent side={tooltipSide} align={tooltipAlign}>
 				{label}
