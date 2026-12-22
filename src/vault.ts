@@ -2,9 +2,11 @@ import { type ChildProcess, execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
-import type { Socket } from "node:net";
+import net, { type Socket } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import tls from "node:tls";
 import { promisify } from "node:util";
 import { loginFits, type VaultUri } from "./browser-login.ts";
 import { fetchToFile } from "./net.ts";
@@ -41,7 +43,7 @@ export interface VaultProvider {
 	forget(): Promise<void>;
 	readonly open: boolean;
 	sync(): Promise<void>;
-	/** The logins of a folder; undefined when there is no such folder. */
+	/** The logins of a folder, or of a collection of an organisation; undefined when there is none of that name. */
 	logins(folder: string): Promise<VaultLogin[] | undefined>;
 	password(id: string, folder: string): Promise<string>;
 }
@@ -144,6 +146,11 @@ export class Bitwarden implements VaultProvider {
 		this.dir = dir;
 		this.bin = bin;
 		this.log = log;
+	}
+
+	/** The owner's own authority, for the server of the connected account (`ownAuthority`). */
+	private get authority(): string {
+		return path.join(this.dir, "authority.pem");
 	}
 
 	private get build(): { name: string; bytes: number; sha256: string } | undefined {
@@ -265,6 +272,7 @@ export class Bitwarden implements VaultProvider {
 		fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
 		const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", HOME: process.env.HOME, BITWARDENCLI_APPDATA_DIR: this.dir, BW_NOINTERACTION: "true" };
 		for (const k of ["NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "NO_PROXY"]) if (process.env[k]) env[k] = process.env[k];
+		if (fs.existsSync(this.authority)) env.NODE_EXTRA_CA_CERTS = this.authority;
 		return spawn(this.program, args, { env, cwd: this.dir, stdio: io });
 	}
 
@@ -293,6 +301,11 @@ export class Bitwarden implements VaultProvider {
 		await this.install();
 		await this.forget();
 		try {
+			const authority = await ownAuthority(o.server);
+			if (authority) {
+				fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+				fs.writeFileSync(this.authority, authority, { mode: 0o600 });
+			}
 			await this.run(["config", "server", o.server]);
 			// `--raw` prints the session's key, which nobody reads: the vault is opened inside `bw serve`.
 			await this.run(["login", o.email, "--raw", ...(o.code ? ["--method", "0", "--code", o.code] : [])], o.password);
@@ -380,11 +393,14 @@ export class Bitwarden implements VaultProvider {
 	private async items(folder: string): Promise<any[] | undefined> {
 		// Not reached now: what was read last still counts.
 		if (this.open && Date.now() - this.synced > FRESH_MS) await this.sync().catch((e) => this.log.warn("the vault could not be synced", errText(e)));
-		const found = (await this.call(this.agent, "GET", "/list/object/folders")).data.find((f: any) => f.id && f.name === folder);
-		if (!found) return undefined;
-		const items = (await this.call(this.agent, "GET", `/list/object/items?folderid=${encodeURIComponent(found.id)}`)).data;
+		const named = async (kind: "folders" | "collections") => (await this.call(this.agent, "GET", `/list/object/${kind}`)).data.filter((x: any) => x.id && x.name === folder).map((x: any) => x.id as string);
+		const [folders, collections] = [await named("folders"), await named("collections")];
+		if (folders.length + collections.length > 1) throw new Error(`the vault has several folders or collections named "${folder}". Rename one`);
+		if (!folders.length && !collections.length) return undefined;
+		const id = folders[0] ?? collections[0];
+		const items = (await this.call(this.agent, "GET", `/list/object/items?${folders.length ? "folderid" : "collectionid"}=${encodeURIComponent(id)}`)).data;
 		// One that asks for the master password each time is the owner's to use.
-		return items.filter((x: any) => x.folderId === found.id && x.type === 1 && x.reprompt !== 1 && !x.deletedDate && x.login?.password);
+		return items.filter((x: any) => (folders.length ? x.folderId === id : x.collectionIds?.includes(id)) && x.type === 1 && x.reprompt !== 1 && !x.deletedDate && x.login?.password);
 	}
 
 	async logins(folder: string): Promise<VaultLogin[] | undefined> {
@@ -398,13 +414,53 @@ export class Bitwarden implements VaultProvider {
 	}
 }
 
+/**
+ * The authority behind a server's certificate where this Mac trusts it and Node, which `bw` runs on, does not know it: a
+ * server of the owner's own, whose authority they put into their keychain. macOS decides, for this host; nothing is trusted
+ * that it does not trust. Undefined: Node can check the server by itself, or macOS says no as well.
+ */
+export async function ownAuthority(server: string): Promise<string | undefined> {
+	if (process.platform !== "darwin") return undefined;
+	const { hostname, port } = new URL(server);
+	const host = hostname.replace(/^\[|\]$/g, "");
+	const chain = await new Promise<string[] | undefined>((resolve) => {
+		const socket = tls.connect({ host, port: Number(port) || 443, ...(net.isIP(host) ? {} : { servername: host }), rejectUnauthorized: false, timeout: 10_000 }, () => {
+			const pems: string[] = [];
+			const seen = new Set<string>();
+			for (let c = socket.getPeerCertificate(true); c?.raw && !seen.has(c.fingerprint256); c = c.issuerCertificate) (seen.add(c.fingerprint256), pems.push(new crypto.X509Certificate(c.raw).toString()));
+			resolve(socket.authorized ? undefined : pems);
+			socket.destroy();
+		});
+		socket.on("error", () => resolve(undefined));
+		socket.on("timeout", () => (socket.destroy(), resolve(undefined)));
+	});
+	if (!chain?.length) return undefined;
+	// Each has to have signed the one before it, up to one that signed itself: that one is what is handed on.
+	const certs = chain.map((pem) => new crypto.X509Certificate(pem));
+	if (!certs.every((c, i) => c.verify((certs[i + 1] ?? c).publicKey))) return undefined;
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-cert-"));
+	try {
+		const files = chain.map((pem, i) => {
+			const file = path.join(dir, `${i}.pem`);
+			fs.writeFileSync(file, pem);
+			return file;
+		});
+		await run("/usr/bin/security", ["verify-cert", ...files.flatMap((f) => ["-c", f]), "-p", "ssl", "-n", host], { timeout: 15_000 });
+		return chain.at(-1);
+	} catch {
+		return undefined;
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+}
+
 /** What `bw` complained about, in a line. It writes no secret there; what it does not need to say is left out. */
 function said(err: string): Error {
 	if (/two-?step|two.?factor|no provider selected|code is required/i.test(err)) return new CodeNeeded("This account has two-step login. Enter the code from your authenticator app.");
 	if (/invalid totp/i.test(err)) return new Error("That code was not accepted. Enter the password and a new code.");
 	if (/InsecureUrl/i.test(err)) return new Error("The server's address has to start with https://.");
 	if (/username or password is incorrect|invalid_grant|invalid master/i.test(err)) return new Error("The email, the master password or the code is not right.");
-	if (/self.signed|unable to verify|CERT_/i.test(err)) return new Error("The server's certificate is not one this computer trusts.");
+	if (/self.signed|unable to verify|CERT_/i.test(err)) return new Error(process.platform === "darwin" ? "This Mac does not trust the server's certificate. If the server is yours, add its authority to Keychain Access and set it to Always Trust, then try again." : "The server's certificate is not one this computer trusts.");
 	if (/ENOTFOUND|ECONNREFUSED|EHOSTUNREACH|ETIMEDOUT|fetch failed/i.test(err)) return new Error("The server could not be reached. Check its address.");
 	const line = err.split("\n").map((l) => l.trim()).find((l) => l && !/^at |Could not find d/.test(l));
 	return new Error(line?.slice(0, 300) || "the vault's program ended without a word");
@@ -516,10 +572,10 @@ export class Vault {
 		if (!this.kept) throw new Error("no vault is connected. Your owner can connect one in Settings > Vault");
 		if (!this.open) throw new Error("the vault is locked. Tell your owner to unlock it in Settings > Vault, then try again");
 		const all = await this.provider.logins(this.folder);
-		if (!all) throw new Error(`the vault has no folder "${this.folder}". Tell your owner to make it and put the logins for agents there`);
+		if (!all) throw new Error(`the vault has no folder or collection "${this.folder}". Tell your owner to make it and put the logins for agents there`);
 		const here = all.filter((l) => loginFits(l.uris, page));
 		const site = new URL(page).host;
-		if (!here.length) throw new Error(`the vault has no login for ${site} that agents may use. Your owner can put one, with this address, into the folder "${this.folder}"`);
+		if (!here.length) throw new Error(`the vault has no login for ${site} that agents may use. Your owner can put one, with this address, into "${this.folder}"`);
 		const said = here.map((l) => `${l.name} (${l.username || "no username"})`).join(", ");
 		const fits = named ? here.filter((l) => l.name === named || l.username === named) : here;
 		if (fits.length !== 1) throw new Error(`${fits.length ? "several logins fit" : `no login "${named}"`} for ${site}. Ask your owner which, and give its name or username as "login": ${said}`);

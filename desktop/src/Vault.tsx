@@ -73,7 +73,7 @@ function VaultDialog({ unlock, was, onDone, onClose }: { unlock: boolean; was?: 
 						)}
 						{field("password", "Master password", "", { type: "password", autoFocus: unlock })}
 						{wantsCode ? field("code", "Two-step code", "Six digits from your authenticator app.", { inputMode: "numeric", autoFocus: true, className: "font-mono" }) : null}
-						{unlock ? null : field("folder", "Folder for agents", "Agents can only use logins you put in this folder of your vault.")}
+						{unlock ? null : field("folder", "Folder or collection for agents", "Agents can only use the logins in it. Make one just for them, rather than one that holds everything.")}
 					</DialogFields>
 					<DialogFooter>
 						<DialogClose render={<Button type="button" variant="outline" disabled={busy} />}>Cancel</DialogClose>
@@ -113,7 +113,7 @@ export function VaultPage() {
 									</FieldTitle>
 									<FieldDescription>
 										{v.status === "none"
-											? v.missing ?? "Connect your vault, then put the logins agents may use in one folder of it. Nothing outside that folder is offered to them."
+											? v.missing ?? "Connect your vault, then put the logins agents may use in one folder or collection of it. Nothing else is offered to them."
 											: v.status === "locked"
 												? `${v.email}. Agents cannot sign in anywhere until you unlock it.`
 												: `${v.email}. Stays open until you lock it or Pine stops.`}
@@ -159,7 +159,7 @@ export function VaultPage() {
 					{v.status === "open" ? (
 						<Section
 							title="Logins agents can use"
-							about={`From the folder "${v.folder}" of your vault. Each is offered only on the sites saved with it, and you are asked each time unless you always allow it. Logins that ask for your master password again are left out.`}
+							about={`From "${v.folder}" in your vault. Each is offered only on the sites saved with it, and you are asked each time unless you always allow it. Logins that ask for your master password again are left out.`}
 							flush
 							actions={<Button variant="outline" size="sm" data-action="sync" disabled={busy} onClick={() => act("sync")}>Sync now</Button>}
 						>
@@ -171,8 +171,8 @@ export function VaultPage() {
 								<Empty>
 									<EmptyHeader>
 										<EmptyMedia variant="icon"><KeyRoundIcon /></EmptyMedia>
-										<EmptyTitle>{v.logins ? "No logins yet" : `No folder "${v.folder}"`}</EmptyTitle>
-										<EmptyDescription>{v.logins ? `Move a login into the folder "${v.folder}" of your vault, then sync.` : `Make a folder named "${v.folder}" in your vault, put the logins for agents in it, then sync.`}</EmptyDescription>
+										<EmptyTitle>{v.logins ? "No logins yet" : `Nothing named "${v.folder}"`}</EmptyTitle>
+										<EmptyDescription>{v.logins ? `Move a login into "${v.folder}" in your vault, then sync.` : `Make a folder or collection named "${v.folder}" in your vault, put the logins for agents in it, then sync.`}</EmptyDescription>
 									</EmptyHeader>
 								</Empty>
 							)}
