@@ -88,7 +88,12 @@ for (const [name, value] of BROWSER_SWITCHES) app.commandLine.appendSwitch(name,
 
 // A second set of windows and data for tests and for trying things out beside the real app.
 if (process.env.PINE_DESKTOP_DATA) app.setPath("userData", path.resolve(process.env.PINE_DESKTOP_DATA));
-app.setName("Pine");
+// A build under a name of its own (PINE_APP_NAME in scripts/pack.mjs) stands beside the released app: its windows' data
+// are its own, and it leaves alone what there is one of on a computer (the pine command, pine: addresses, the updates).
+const APP_NAME = app.isPackaged ? app.getName() : "Pine";
+const OWN_BUILD = APP_NAME !== "Pine";
+if (OWN_BUILD && !process.env.PINE_DESKTOP_DATA) app.setPath("userData", path.join(app.getPath("appData"), APP_NAME));
+app.setName(APP_NAME);
 // Its notifications, its taskbar button and its installer's shortcut are one app on Windows: the appId pack.mjs gives it.
 if (isWindows) app.setAppUserModelId("dev.pine.desktop");
 
@@ -1259,7 +1264,7 @@ const pendingAddresses: string[] = [];
 
 /** Where the app is the system's handler of `pine:`: a packed app, or a checkout that asks for it. Never in a test. */
 function registerScheme(): void {
-	if (HEADLESS || ACCESS_STAND_IN !== undefined || process.env.PINE_DESKTOP_DATA) return;
+	if (OWN_BUILD || HEADLESS || ACCESS_STAND_IN !== undefined || process.env.PINE_DESKTOP_DATA) return;
 	if (app.isPackaged) app.setAsDefaultProtocolClient("pine");
 	// From a checkout the program is Electron's, which is given the app's folder to open.
 	else if (process.env.PINE_DESKTOP_PROTOCOL) app.setAsDefaultProtocolClient("pine", process.execPath, [APP_ROOT]);
@@ -1381,7 +1386,7 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 		minWidth: 440,
 		minHeight: 480,
 		show: false,
-		title: "Pine",
+		title: APP_NAME,
 		// Off a Mac the page reaches the top too, and the system draws its window controls over its top right
 		// (in the theme's colors, refreshBackground). Its menus are then not shown: their keys still work, and the
 		// page's menu button opens them (pine:app-menu).
@@ -1738,7 +1743,7 @@ const worded = (c: Command) => ({ ...c, text: said(c) });
  * menu and Settings > General offer it. Not in a second set of data for tests and trying things out.
  */
 async function firstCommand(): Promise<void> {
-	if (prefs.commandTried || process.env.PINE_DESKTOP_DATA) return;
+	if (OWN_BUILD || prefs.commandTried || process.env.PINE_DESKTOP_DATA) return;
 	const env = await loginEnv();
 	const now = look(RESOURCES, env);
 	if (now.state === "unavailable") return;
@@ -1781,7 +1786,7 @@ let known: Update | undefined;
 let atStart: Promise<Update> | undefined;
 
 /** The app's own updater (updater.ts): none in an app from a checkout, unless a test names its stand-in. It tells the page how its download goes. */
-const updater = makeUpdater((now) => {
+const updater = OWN_BUILD ? undefined : makeUpdater((now) => {
 	// The install failed after the app's pine was stopped for it: that pine is started again, and the page shows the failure with the release's link.
 	if (installing && now.state === "failed") {
 		installing = false;
@@ -1807,6 +1812,8 @@ function downloadUpdate(): void {
 }
 
 async function askForUpdate(): Promise<Update> {
+	// A release would replace a build of one's own with the app it was made from.
+	if (OWN_BUILD) return { status: "latest", mine: app.getVersion() };
 	const said = await lookForUpdate(app.getVersion(), process.arch, RELEASE_API, RELEASE_DOWNLOADS);
 	if (said.status !== "unknown") known = said;
 	downloadUpdate();

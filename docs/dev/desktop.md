@@ -113,6 +113,7 @@ The Mac app is always signed with the hardened runtime. Whom for is set in the e
 | `CSC_LINK` | That certificate with its key as a `.p12` (a path, or base64), with `CSC_KEY_PASSWORD` |
 | `APPLE_API_KEY` | An App Store Connect API key (`.p8`). With `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` the app is notarised, which a downloaded app needs to open |
 | `PINE_VERSION` | The version of the app and its pine. Default: `package.json`'s |
+| `PINE_APP_NAME` | A build of one's own beside the released app: another name and identity, window data of its own, no updates, no `pine` command or `pine:` addresses. It uses the same `~/.pine`: run one of the two at a time |
 
 The Release workflow (`.github/workflows/release.yml`, jobs `app-arm64` then `app-x64` via `release-mac.yml`) does this for every release from
 `main`, takes the five values from the environment `release` (without them it builds nothing and

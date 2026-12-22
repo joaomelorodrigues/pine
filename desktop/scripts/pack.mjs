@@ -30,6 +30,8 @@
 // Either way it is signed with the hardened runtime, so that what is tried here is what is shipped.
 // On Windows and Linux nothing is signed here (a release signs the Windows app between --dir and --prepackaged).
 // PINE_VERSION gives the app and the pine inside it their version (a release sets it).
+// PINE_APP_NAME makes a build of one's own that stands beside the released app ("Pine Joao"): another name and
+// identity, data of its own for its windows, no updates (OWN_BUILD in electron/main.ts). It uses the same ~/.pine.
 import { build as packApp } from "electron-builder";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -58,6 +60,12 @@ if (arch !== "arm64" && arch !== "x64") {
 	process.exit(2);
 }
 const system = process.platform;
+const appName = process.env.PINE_APP_NAME?.trim() || "Pine";
+if (!/^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$/.test(appName)) {
+	console.error("PINE_APP_NAME is letters, digits, spaces and dashes, 40 at most");
+	process.exit(2);
+}
+const ownBuild = appName !== "Pine";
 if (!["darwin", "linux", "win32"].includes(system)) {
 	console.error(`The app is packed on a Mac, on Linux or on Windows, for that system; not on ${system}.`);
 	process.exit(2);
@@ -406,13 +414,14 @@ const made = await packApp({
 	publish: "never",
 	...(prepackaged ? { prepackaged } : {}),
 	config: {
-		appId: "dev.pine.desktop",
-		productName: "Pine",
+		// (Under dev.pine.desktop, so that pine's app control refuses it as it refuses the released app.)
+		appId: ownBuild ? `dev.pine.desktop.${appName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}` : "dev.pine.desktop",
+		productName: appName,
 		copyright: "pine contributors",
 		directories: { output: path.relative(root, out), buildResources: "assets" },
 		// The app has the version of the pine it carries: they are made and handed out together.
 		// (A Linux package names where it comes from.)
-		extraMetadata: { version: pineVersion, homepage: "https://github.com/pmndre/pine" },
+		extraMetadata: { productName: appName, version: pineVersion, homepage: "https://github.com/pmndre/pine" },
 		// Everything the app runs is in the two built folders: the page and the main process are bundles.
 		// The exceptions are node-pty, the terminal's pseudo-terminal, and node-datachannel, browser
 		// access's peer connection (dependencies of the app's, which the packer adds by itself):
@@ -493,7 +502,7 @@ const made = await packApp({
 		},
 		dmg: { title: `Pine ${pineVersion}` },
 		// `pine://pair` (ADR 0005): a page of the web client opens the app on this computer to add a device.
-		protocols: [{ name: "Pine", schemes: ["pine"] }],
+		...(ownBuild ? {} : { protocols: [{ name: "Pine", schemes: ["pine"] }] }),
 		linux: {
 			target: forArch(targets),
 			icon: "assets/icon.png",
@@ -514,7 +523,7 @@ const made = await packApp({
 });
 
 /** The app itself, in the folder the packer made: what the smoke test starts. */
-const app = system === "darwin" ? path.join(appOutDir ?? path.join(out, arch === "arm64" ? "mac-arm64" : "mac"), "Pine.app") : appOutDir;
+const app = system === "darwin" ? path.join(appOutDir ?? path.join(out, arch === "arm64" ? "mac-arm64" : "mac"), `${appName}.app`) : appOutDir;
 if (system === "darwin" && !prepackaged) {
 	// Every part has to carry a signature the whole agrees with, or the system will not start it elsewhere.
 	run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app], root);
