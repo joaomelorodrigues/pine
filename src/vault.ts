@@ -15,7 +15,7 @@ import { errText, type Logger } from "./util.ts";
 /**
  * The owner's password vault, for logins an agent uses without seeing them (browser_login). Connected, unlocked
  * and locked by the owner alone (Settings > Vault, over the control API): no agent has a tool for it. Agents get
- * at the logins of the folders and collections the owner chose, one at a time, through a page.
+ * at the logins of the vaults, folders and collections the owner chose, one at a time, through a page.
  */
 
 /** A login as pine speaks of it. The password is asked for by its id, when it goes into a page. */
@@ -26,11 +26,11 @@ export interface VaultLogin {
 	uris: VaultUri[];
 }
 
-/** Where logins lie in a vault: a folder, or a collection of an organisation (`of`). */
+/** Where logins lie: a whole vault (the owner's personal one, or an organisation's), a folder, or a collection of an organisation (`of`). */
 export interface VaultPlace {
 	id: string;
 	name: string;
-	kind: "folder" | "collection";
+	kind: "vault" | "folder" | "collection";
 	of?: string;
 	logins: number;
 }
@@ -417,7 +417,8 @@ export class Bitwarden implements VaultProvider {
 	async places(): Promise<VaultPlace[]> {
 		const items = await this.items();
 		const orgs = new Map((await this.list("organizations")).map((o: any) => [o.id, String(o.name ?? "")]));
-		const all: VaultPlace[] = [];
+		// What Bitwarden's own apps call vaults: the personal one, and one for each organisation.
+		const all: VaultPlace[] = [[PERSONAL, "My vault"], ...orgs].map(([id, name]) => ({ id, name, kind: "vault", logins: items.filter((x) => lies(x, [id])).length }));
 		for (const f of await this.list("folders")) if (f.id) all.push({ id: f.id, name: String(f.name ?? ""), kind: "folder", logins: items.filter((x) => lies(x, [f.id])).length });
 		for (const c of await this.list("collections")) all.push({ id: c.id, name: String(c.name ?? ""), kind: "collection", ...(orgs.get(c.organizationId) ? { of: orgs.get(c.organizationId) } : {}), logins: items.filter((x) => lies(x, [c.id])).length });
 		return all;
@@ -434,7 +435,9 @@ export class Bitwarden implements VaultProvider {
 	}
 }
 
-const lies = (item: any, places: string[]): boolean => places.includes(item.folderId) || (item.collectionIds ?? []).some((c: string) => places.includes(c));
+/** The id of the personal vault, which has none in Bitwarden. */
+const PERSONAL = "personal";
+const lies = (item: any, places: string[]): boolean => places.includes(item.organizationId ?? PERSONAL) || places.includes(item.folderId) || (item.collectionIds ?? []).some((c: string) => places.includes(c));
 
 /**
  * The authority behind a server's certificate where this Mac trusts it and Node, which `bw` runs on, does not know it: a
@@ -541,11 +544,11 @@ export class Vault {
 		this.kept = kept;
 	}
 
-	/** Opens a folder or collection to agents, or closes it. */
+	/** Opens a vault, folder or collection to agents, or closes it. */
 	async choose(id: unknown, on: unknown): Promise<void> {
 		if (!this.kept) throw new Error("no vault is connected");
 		const known = (await this.provider.places()).map((p) => p.id);
-		if (typeof id !== "string" || !known.includes(id)) throw new Error("the vault has no such folder or collection. Sync, then try again");
+		if (typeof id !== "string" || !known.includes(id)) throw new Error("the vault has no such vault, folder or collection. Sync, then try again");
 		const rest = this.kept.places.filter((p) => p !== id && known.includes(p));
 		this.keep({ ...this.kept, places: on === true ? [...rest, id] : rest });
 	}
@@ -602,11 +605,11 @@ export class Vault {
 	async pick(page: string, named?: string): Promise<VaultLogin> {
 		if (!this.kept) throw new Error("no vault is connected. Your owner can connect one in Settings > Vault");
 		if (!this.open) throw new Error("the vault is locked. Tell your owner to unlock it in Settings > Vault, then try again");
-		if (!this.kept.places.length) throw new Error("your owner has not chosen yet which logins agents may use. Tell them to turn on a folder or collection in Settings > Vault");
+		if (!this.kept.places.length) throw new Error("your owner has not chosen yet which logins agents may use. Tell them to turn on a vault, folder or collection in Settings > Vault");
 		const all = await this.provider.logins(this.kept.places);
 		const here = all.filter((l) => loginFits(l.uris, page));
 		const site = new URL(page).host;
-		if (!here.length) throw new Error(`the vault has no login for ${site} that agents may use. Your owner chooses in Settings > Vault which folders and collections agents may use`);
+		if (!here.length) throw new Error(`the vault has no login for ${site} that agents may use. Your owner chooses in Settings > Vault which vaults, folders and collections agents may use`);
 		const said = here.map((l) => `${l.name} (${l.username || "no username"})`).join(", ");
 		const fits = named ? here.filter((l) => l.name === named || l.username === named) : here;
 		if (fits.length !== 1) throw new Error(`${fits.length ? "several logins fit" : `no login "${named}"`} for ${site}. Ask your owner which, and give its name or username as "login": ${said}`);
