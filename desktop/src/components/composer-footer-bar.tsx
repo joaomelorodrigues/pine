@@ -2,6 +2,7 @@ import { ChevronDownIcon, ClipboardListIcon, CopyIcon, ExternalLinkIcon, FolderI
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "cn";
+import { ContextUsage } from "@/components/context-usage";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -144,6 +145,7 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	//   @sm (384px):    Mode -> 24px icon-only, Model hides Reasoning
 	//   < @sm (384px):  Folder -> 24px icon-only (Model name stays readable down to 240px)
 	//   < 240px:        Model -> 24px icon-only
+	// Context stays at the end at every width: one icon and one figure.
 	return (
 		<div data-slot="composer-footer-bar" data-state={isDraft ? "draft" : "active"} className="@container/footer w-full min-w-0">
 			<div className="flex h-6 w-full min-w-0 items-center gap-1 px-1 text-muted-foreground">
@@ -179,6 +181,7 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 					align="end"
 				/>
 				<ModePicker tab={tab} />
+				<ContextUsage tab={tab} />
 			</div>
 		</div>
 	);
