@@ -1547,6 +1547,7 @@ export class Store extends Model {
 		this.zoneViews = this.loadZoneViews(saved?.zoneViews);
 		this.favorites = saved?.favorites !== undefined ? cleanFavorites(saved.favorites) : undefined;
 		this.folderFilter = undefined;
+		this.dropUnseenView();
 	}
 
 	private syncFlatSidebarStorage(): void {
@@ -4883,6 +4884,7 @@ export class Store extends Model {
 	setLens(lens: Lens): void {
 		if (lens === this.lens) return;
 		this.lens = lens;
+		this.dropUnseenView();
 		this.selected = new Set();
 		this.keepSidebar();
 		this.touch();
@@ -5258,9 +5260,17 @@ export class Store extends Model {
 		if (this.sidebarStyle === style) return;
 		this.sidebarStyle = style;
 		localStorage.setItem("pine.sidebarStyle", style);
-		// The list of agents has no picker: a scope chosen before would narrow its search unseen.
-		if (style === "agents" && this.scope.length) this.setScope([]);
+		this.dropUnseenView();
+		this.keepSideView();
 		this.touch();
+	}
+
+	/** The list of agents has no picker and no view menu: agents, a folder or filters chosen elsewhere would narrow its search unseen. */
+	private dropUnseenView(): void {
+		if (this.sidebarStyle !== "agents" || this.lens !== "all") return;
+		this.scope = [];
+		this.folderFilter = undefined;
+		this.lensViews = { ...this.lensViews, all: { ...this.lensView("all", []), filters: [] } };
 	}
 
 	private saveAgentSections(next: AgentSection[]): void {
