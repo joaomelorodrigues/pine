@@ -13,7 +13,6 @@ import { EventRow } from "@/components/event-row";
 import { formatEvent, formatJoinNotice } from "./event-format.ts";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { AgentFacts } from "@/components/agent-facts";
 import { AgentPicker } from "@/components/agent-picker";
 import { ModelNotice } from "@/components/model-notice";
 import { Badge } from "@/components/ui/badge";
@@ -1775,8 +1774,7 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 				<EmptyDescription className="wrap-anywhere">{info?.description || (peer ? `Remote agent on ${tab.peerName ?? "peer"}.` : "One of your agents.")}</EmptyDescription>
 			</EmptyHeader>
 			<EmptyContent className="max-w-2xl">
-				<div className="flex w-full min-w-0 flex-wrap justify-center gap-1.5">
-					{info ? <AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={{ model: () => void store.pickModel(tab), reasoning: () => void store.pickReasoning(tab), mode: () => void store.pickMode(tab) }} /> : null}
+				<div className="flex w-full min-w-0 flex-wrap justify-center gap-1.5 empty:hidden">
 					{peer ? (
 						<Badge variant="outline">
 							<span className={cn("size-1.5 rounded-full", peerTarget?.online ? "bg-add" : "bg-muted-foreground/50")} />
