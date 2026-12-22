@@ -15,7 +15,7 @@ import { errText, type Logger } from "./util.ts";
 /**
  * The owner's password vault, for logins an agent uses without seeing them (browser_login). Connected, unlocked
  * and locked by the owner alone (Settings > Vault, over the control API): no agent has a tool for it. Agents get
- * at the logins of one folder of it, one at a time, through a page.
+ * at the logins of the folders and collections the owner chose, one at a time, through a page.
  */
 
 /** A login as pine speaks of it. The password is asked for by its id, when it goes into a page. */
@@ -24,6 +24,15 @@ export interface VaultLogin {
 	name: string;
 	username: string;
 	uris: VaultUri[];
+}
+
+/** Where logins lie in a vault: a folder, or a collection of an organisation (`of`). */
+export interface VaultPlace {
+	id: string;
+	name: string;
+	kind: "folder" | "collection";
+	of?: string;
+	logins: number;
 }
 
 /** One kind of vault. A second one is a class more, and an entry in `PROVIDERS`. */
@@ -43,9 +52,12 @@ export interface VaultProvider {
 	forget(): Promise<void>;
 	readonly open: boolean;
 	sync(): Promise<void>;
-	/** The logins of a folder, or of a collection of an organisation; undefined when there is none of that name. */
-	logins(folder: string): Promise<VaultLogin[] | undefined>;
-	password(id: string, folder: string): Promise<string>;
+	/** Its folders and the like, with how many logins an agent could use from each. */
+	places(): Promise<VaultPlace[]>;
+	/** The logins that lie in any of these places, each once. */
+	logins(places: string[]): Promise<VaultLogin[]>;
+	/** Only of a login that lies in one of them. */
+	password(id: string, places: string[]): Promise<string>;
 }
 
 export interface VaultConnect {
@@ -59,7 +71,6 @@ export interface VaultState {
 	provider?: string;
 	server?: string;
 	email?: string;
-	folder?: string;
 	status: "none" | "locked" | "open";
 	missing?: string;
 	/** The version of the vault's own program, and a newer one the owner can update to. */
@@ -67,7 +78,9 @@ export interface VaultState {
 	newer?: string;
 	/** Bytes that connecting or unlocking downloads first: the vault's own program. */
 	download?: number;
-	/** While it is open: what agents may ask for. Undefined: the folder is not there. */
+	/** While it is open: where its logins lie, and which of these places the owner opened to agents. */
+	places?: Array<VaultPlace & { on: boolean }>;
+	/** While it is open: what agents may ask for. */
 	logins?: Array<Pick<VaultLogin, "name" | "username"> & { sites: string[] }>;
 }
 
@@ -390,29 +403,38 @@ export class Bitwarden implements VaultProvider {
 		this.synced = Date.now();
 	}
 
-	private async items(folder: string): Promise<any[] | undefined> {
+	/** Every login an agent could be given. One that asks for the master password each time is the owner's to use. */
+	private async items(): Promise<any[]> {
 		// Not reached now: what was read last still counts.
 		if (this.open && Date.now() - this.synced > FRESH_MS) await this.sync().catch((e) => this.log.warn("the vault could not be synced", errText(e)));
-		const named = async (kind: "folders" | "collections") => (await this.call(this.agent, "GET", `/list/object/${kind}`)).data.filter((x: any) => x.id && x.name === folder).map((x: any) => x.id as string);
-		const [folders, collections] = [await named("folders"), await named("collections")];
-		if (folders.length + collections.length > 1) throw new Error(`the vault has several folders or collections named "${folder}". Rename one`);
-		if (!folders.length && !collections.length) return undefined;
-		const id = folders[0] ?? collections[0];
-		const items = (await this.call(this.agent, "GET", `/list/object/items?${folders.length ? "folderid" : "collectionid"}=${encodeURIComponent(id)}`)).data;
-		// One that asks for the master password each time is the owner's to use.
-		return items.filter((x: any) => (folders.length ? x.folderId === id : x.collectionIds?.includes(id)) && x.type === 1 && x.reprompt !== 1 && !x.deletedDate && x.login?.password);
+		return (await this.list("items")).filter((x: any) => x.type === 1 && x.reprompt !== 1 && !x.deletedDate && x.login?.password);
 	}
 
-	async logins(folder: string): Promise<VaultLogin[] | undefined> {
-		return (await this.items(folder))?.map((x) => ({ id: x.id, name: String(x.name ?? ""), username: String(x.login.username ?? ""), uris: (x.login.uris ?? []).filter((u: any) => typeof u?.uri === "string").map((u: any) => ({ uri: u.uri, match: u.match })) }));
+	private async list(what: string): Promise<any[]> {
+		return (await this.call(this.agent, "GET", `/list/object/${what}`)).data;
 	}
 
-	async password(id: string, folder: string): Promise<string> {
-		const item = (await this.items(folder))?.find((x) => x.id === id);
+	async places(): Promise<VaultPlace[]> {
+		const items = await this.items();
+		const orgs = new Map((await this.list("organizations")).map((o: any) => [o.id, String(o.name ?? "")]));
+		const all: VaultPlace[] = [];
+		for (const f of await this.list("folders")) if (f.id) all.push({ id: f.id, name: String(f.name ?? ""), kind: "folder", logins: items.filter((x) => lies(x, [f.id])).length });
+		for (const c of await this.list("collections")) all.push({ id: c.id, name: String(c.name ?? ""), kind: "collection", ...(orgs.get(c.organizationId) ? { of: orgs.get(c.organizationId) } : {}), logins: items.filter((x) => lies(x, [c.id])).length });
+		return all;
+	}
+
+	async logins(places: string[]): Promise<VaultLogin[]> {
+		return (await this.items()).filter((x) => lies(x, places)).map((x) => ({ id: x.id, name: String(x.name ?? ""), username: String(x.login.username ?? ""), uris: (x.login.uris ?? []).filter((u: any) => typeof u?.uri === "string").map((u: any) => ({ uri: u.uri, match: u.match })) }));
+	}
+
+	async password(id: string, places: string[]): Promise<string> {
+		const item = (await this.items()).find((x) => x.id === id && lies(x, places));
 		if (!item) throw new Error("the login is no longer in the vault");
 		return String(item.login.password);
 	}
 }
+
+const lies = (item: any, places: string[]): boolean => places.includes(item.folderId) || (item.collectionIds ?? []).some((c: string) => places.includes(c));
 
 /**
  * The authority behind a server's certificate where this Mac trusts it and Node, which `bw` runs on, does not know it: a
@@ -472,7 +494,8 @@ interface Kept {
 	provider: string;
 	server: string;
 	email: string;
-	folder: string;
+	/** The ids of the places the owner opened to agents. None at first. */
+	places: string[];
 }
 
 /** The vault as the daemon has it: which one, whether it is open, and what fits a page. */
@@ -487,7 +510,7 @@ export class Vault {
 		this.provider = provider ?? PROVIDERS.bitwarden(dir, log);
 		try {
 			const k = JSON.parse(fs.readFileSync(this.file, "utf8"));
-			if ([k.server, k.email, k.folder].every((x) => typeof x === "string") && PROVIDERS[k.provider]) this.kept = k;
+			if ([k.server, k.email].every((x) => typeof x === "string") && PROVIDERS[k.provider]) this.kept = { provider: k.provider, server: k.server, email: k.email, places: Array.isArray(k.places) ? k.places.filter((x: unknown) => typeof x === "string") : [] };
 		} catch {}
 	}
 
@@ -499,23 +522,35 @@ export class Vault {
 		return this.connected && this.provider.open;
 	}
 
-	get folder(): string {
-		return this.kept?.folder ?? "Pine";
-	}
-
 	async state(): Promise<VaultState> {
 		const missing = this.provider.missing();
 		const download = missing ? undefined : this.provider.download();
 		const needs = { ...(missing ? { missing } : {}), ...(download ? { download } : this.kept && !missing ? await this.provider.version() : {}) };
 		if (!this.kept) return { status: "none", ...needs };
-		const { provider, server, email, folder } = this.kept;
-		const base = { provider, server, email, folder, ...needs };
+		const { provider, server, email, places } = this.kept;
+		const base = { provider, server, email, ...needs };
 		if (!this.open) return { ...base, status: "locked" };
-		const logins = await this.provider.logins(folder);
-		return { ...base, status: "open", ...(logins ? { logins: logins.map((l) => ({ name: l.name, username: l.username, sites: l.uris.map((u) => u.uri) })) } : {}) };
+		const all = await this.provider.places();
+		const logins = places.length ? await this.provider.logins(places) : [];
+		return { ...base, status: "open", places: all.map((p) => ({ ...p, on: places.includes(p.id) })), logins: logins.map((l) => ({ name: l.name, username: l.username, sites: l.uris.map((u) => u.uri) })) };
 	}
 
-	async connect(o: Partial<VaultConnect> & { folder?: string }): Promise<void> {
+	private keep(kept: Kept): void {
+		fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+		fs.writeFileSync(this.file, `${JSON.stringify(kept, null, "\t")}\n`, { mode: 0o600 });
+		this.kept = kept;
+	}
+
+	/** Opens a folder or collection to agents, or closes it. */
+	async choose(id: unknown, on: unknown): Promise<void> {
+		if (!this.kept) throw new Error("no vault is connected");
+		const known = (await this.provider.places()).map((p) => p.id);
+		if (typeof id !== "string" || !known.includes(id)) throw new Error("the vault has no such folder or collection. Sync, then try again");
+		const rest = this.kept.places.filter((p) => p !== id && known.includes(p));
+		this.keep({ ...this.kept, places: on === true ? [...rest, id] : rest });
+	}
+
+	async connect(o: Partial<VaultConnect>): Promise<void> {
 		const text = (v: unknown, what: string) => {
 			if (typeof v !== "string" || !v.trim()) throw new Error(`${what} is missing`);
 			return v.trim();
@@ -532,15 +567,11 @@ export class Vault {
 		if (typeof o.password !== "string" || !o.password || /[\r\n]/.test(o.password)) throw new Error("the master password is missing");
 		const code = typeof o.code === "string" ? o.code.replace(/\s/g, "") : "";
 		if (code && !/^\d{6,8}$/.test(code)) throw new Error("The code is six digits from your authenticator app.");
-		const folder = typeof o.folder === "string" && o.folder.trim() ? o.folder.trim() : "Pine";
 		const address = server.href.replace(/\/+$/, "");
 		this.kept = undefined;
 		fs.rmSync(this.file, { force: true });
 		await this.provider.connect({ server: address, email, password: o.password, ...(code ? { code } : {}) });
-		fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-		const kept: Kept = { provider: "bitwarden", server: address, email, folder };
-		fs.writeFileSync(this.file, `${JSON.stringify(kept, null, "\t")}\n`, { mode: 0o600 });
-		this.kept = kept;
+		this.keep({ provider: "bitwarden", server: address, email, places: [] });
 	}
 
 	async unlock(password: unknown): Promise<void> {
@@ -571,11 +602,11 @@ export class Vault {
 	async pick(page: string, named?: string): Promise<VaultLogin> {
 		if (!this.kept) throw new Error("no vault is connected. Your owner can connect one in Settings > Vault");
 		if (!this.open) throw new Error("the vault is locked. Tell your owner to unlock it in Settings > Vault, then try again");
-		const all = await this.provider.logins(this.folder);
-		if (!all) throw new Error(`the vault has no folder or collection "${this.folder}". Tell your owner to make it and put the logins for agents there`);
+		if (!this.kept.places.length) throw new Error("your owner has not chosen yet which logins agents may use. Tell them to turn on a folder or collection in Settings > Vault");
+		const all = await this.provider.logins(this.kept.places);
 		const here = all.filter((l) => loginFits(l.uris, page));
 		const site = new URL(page).host;
-		if (!here.length) throw new Error(`the vault has no login for ${site} that agents may use. Your owner can put one, with this address, into "${this.folder}"`);
+		if (!here.length) throw new Error(`the vault has no login for ${site} that agents may use. Your owner chooses in Settings > Vault which folders and collections agents may use`);
 		const said = here.map((l) => `${l.name} (${l.username || "no username"})`).join(", ");
 		const fits = named ? here.filter((l) => l.name === named || l.username === named) : here;
 		if (fits.length !== 1) throw new Error(`${fits.length ? "several logins fit" : `no login "${named}"`} for ${site}. Ask your owner which, and give its name or username as "login": ${said}`);
@@ -583,6 +614,6 @@ export class Vault {
 	}
 
 	password(login: VaultLogin): Promise<string> {
-		return this.provider.password(login.id, this.folder);
+		return this.provider.password(login.id, this.kept?.places ?? []);
 	}
 }

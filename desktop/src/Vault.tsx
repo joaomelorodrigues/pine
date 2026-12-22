@@ -1,6 +1,6 @@
 // Settings › Vault: the owner's password vault (Bitwarden or Vaultwarden), whose logins agents use on websites
 // without seeing them. What is typed here goes to the vault's own program on pine's computer and is not kept.
-import { KeyRoundIcon, LockIcon } from "lucide-react";
+import { FolderIcon, LockIcon } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
 import { ConfirmButton } from "@/components/confirm-dialog";
 import { Pulse } from "@/components/pulse";
@@ -12,6 +12,7 @@ import { Field, FieldContent, FieldDescription, FieldLabel, FieldTitle } from "@
 import { Input } from "@/components/ui/input";
 import { ItemGroup } from "@/components/ui/item";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
 import { api, type VaultState } from "./api.ts";
 import { store, useModel } from "./model.ts";
 import { Control, DialogFields, Failed, FLUSH_LIST, Page, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
@@ -21,7 +22,7 @@ import { useLoad } from "./use-load.ts";
 /** Connect a vault, or (`unlock`) open the connected one. The password leaves the form as soon as it was sent. */
 function VaultDialog({ unlock, was, onDone, onClose }: { unlock: boolean; was?: VaultState; onDone: (s: VaultState) => void; onClose: () => void }) {
 	const id = useId();
-	const [f, setF] = useState({ server: "", email: "", folder: "Pine", password: "", code: "" });
+	const [f, setF] = useState({ server: "", email: "", password: "", code: "" });
 	const [wantsCode, setWantsCode] = useState(false);
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -32,7 +33,7 @@ function VaultDialog({ unlock, was, onDone, onClose }: { unlock: boolean; was?: 
 		setBusy(true);
 		setError("");
 		try {
-			const now = await api.vaultDo(unlock ? { action: "unlock", password: f.password } : { action: "connect", server: f.server, email: f.email, folder: f.folder, password: f.password, ...(f.code ? { code: f.code } : {}) });
+			const now = await api.vaultDo(unlock ? { action: "unlock", password: f.password } : { action: "connect", server: f.server, email: f.email, password: f.password, ...(f.code ? { code: f.code } : {}) });
 			// The password stays for the second try only where the vault asked for a code.
 			if (now.code) return void (setWantsCode(true), f.code && setError("That code was not accepted. Enter a new one."));
 			setF({ ...f, password: "", code: "" });
@@ -73,7 +74,6 @@ function VaultDialog({ unlock, was, onDone, onClose }: { unlock: boolean; was?: 
 						)}
 						{field("password", "Master password", "", { type: "password", autoFocus: unlock })}
 						{wantsCode ? field("code", "Two-step code", "Six digits from your authenticator app.", { inputMode: "numeric", autoFocus: true, className: "font-mono" }) : null}
-						{unlock ? null : field("folder", "Folder or collection for agents", "Agents can only use the logins in it. Make one just for them, rather than one that holds everything.")}
 					</DialogFields>
 					<DialogFooter>
 						<DialogClose render={<Button type="button" variant="outline" disabled={busy} />}>Cancel</DialogClose>
@@ -92,11 +92,16 @@ export function VaultPage() {
 	const [dialog, setDialog] = useState<"connect" | "unlock">();
 	const [busy, setBusy] = useState(false);
 	const [updating, setUpdating] = useState(false);
+	const id = useId();
 	const v = now ?? load.data;
 	const act = (action: "lock" | "sync" | "update" | "disconnect") => {
 		setBusy(true);
 		setUpdating(action === "update");
 		void s.attempt(() => api.vaultDo({ action })).then((x) => x && setNow(x)).finally(() => (setBusy(false), setUpdating(false)));
+	};
+	const choose = (place: string, on: boolean) => {
+		setBusy(true);
+		void s.attempt(() => api.vaultDo({ action: "choose", place, on })).then((x) => x && setNow(x)).finally(() => setBusy(false));
 	};
 	const host = v?.server?.replace(/^https:\/\//, "");
 	return (
@@ -113,7 +118,7 @@ export function VaultPage() {
 									</FieldTitle>
 									<FieldDescription>
 										{v.status === "none"
-											? v.missing ?? "Connect your vault, then put the logins agents may use in one folder or collection of it. Nothing else is offered to them."
+											? v.missing ?? "Connect your vault, then choose which of its folders and collections agents may use. Nothing else is offered to them."
 											: v.status === "locked"
 												? `${v.email}. Agents cannot sign in anywhere until you unlock it.`
 												: `${v.email}. Stays open until you lock it or Pine stops.`}
@@ -158,24 +163,39 @@ export function VaultPage() {
 					</Section>
 					{v.status === "open" ? (
 						<Section
-							title="Logins agents can use"
-							about={`From "${v.folder}" in your vault. Each is offered only on the sites saved with it, and you are asked each time unless you always allow it. Logins that ask for your master password again are left out.`}
-							flush
+							title="What agents can use"
+							about="Turn on a folder or collection to let every agent ask for the logins in it. Best is one made just for them."
+							data-find="vault-places"
 							actions={<Button variant="outline" size="sm" data-action="sync" disabled={busy} onClick={() => act("sync")}>Sync now</Button>}
 						>
-							{v.logins?.length ? (
-								<ItemGroup className={FLUSH_LIST} aria-label={plural(v.logins.length, "login")}>
-									{v.logins.map((l, i) => <SettingsItem key={i} variant="default" data-login={l.name} title={l.name} description={[l.username || "no username", l.sites.join(", ") || "No website saved, so it is offered nowhere."]} />)}
-								</ItemGroup>
+							{v.places?.length ? (
+								<SettingsRows>
+									{v.places.map((p) => (
+										<Field key={p.id} orientation="horizontal" data-place={p.name} data-state={p.on ? "on" : "off"}>
+											<FieldContent className="min-w-0">
+												<FieldLabel htmlFor={`${id}-${p.id}`} className="wrap-anywhere">{p.name}</FieldLabel>
+												<FieldDescription>{p.kind === "folder" ? "Folder" : `Collection${p.of ? ` of ${p.of}` : ""}`}, {plural(p.logins, "login")}</FieldDescription>
+											</FieldContent>
+											<Switch id={`${id}-${p.id}`} checked={p.on} disabled={busy} onCheckedChange={(on) => choose(p.id, on)} />
+										</Field>
+									))}
+								</SettingsRows>
 							) : (
 								<Empty>
 									<EmptyHeader>
-										<EmptyMedia variant="icon"><KeyRoundIcon /></EmptyMedia>
-										<EmptyTitle>{v.logins ? "No logins yet" : `Nothing named "${v.folder}"`}</EmptyTitle>
-										<EmptyDescription>{v.logins ? `Move a login into "${v.folder}" in your vault, then sync.` : `Make a folder or collection named "${v.folder}" in your vault, put the logins for agents in it, then sync.`}</EmptyDescription>
+										<EmptyMedia variant="icon"><FolderIcon /></EmptyMedia>
+										<EmptyTitle>No folders or collections</EmptyTitle>
+										<EmptyDescription>Make a folder in your vault, move the logins for agents into it, then sync.</EmptyDescription>
 									</EmptyHeader>
 								</Empty>
 							)}
+						</Section>
+					) : null}
+					{v.logins?.length ? (
+						<Section title="Logins" about="Each is offered only on the sites saved with it, and you are asked each time unless you always allow it. Logins that ask for your master password again are left out." flush>
+							<ItemGroup className={FLUSH_LIST} aria-label={plural(v.logins.length, "login")}>
+								{v.logins.map((l, i) => <SettingsItem key={i} variant="default" data-login={l.name} title={l.name} description={[l.username || "no username", l.sites.join(", ") || "No website saved, so it is offered nowhere."]} />)}
+							</ItemGroup>
 						</Section>
 					) : null}
 				</>
