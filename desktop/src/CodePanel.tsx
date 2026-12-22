@@ -1023,20 +1023,77 @@ const shortBase = (base: string) => (/^[0-9a-f]{40,}$/i.test(base) ? base.slice(
 
 const RANGE_LABELS: Record<ChangesRange, string> = { base: "Since base", changes: "Uncommitted", turn: "Last turn" };
 
-export function CodePanel({ tab }: { tab: Tab }) {
+/** What of the panel a conversation has: another machine's agent has no canvas, commands or boards here. */
+const viewOf = (tab: Tab): CodeView => (tab.kind === "peer-chat" && ["design", "running", "board"].includes(store.codeView) ? "files" : store.codeView);
+
+/**
+ * The panel's tabs, in its own bar or, with `bar`, as the tabs of the group it is alone in (App's GroupBar).
+ *
+ * What is always there first, in the order it is used: the folder (Changes, Files), the owner's Terminal, the
+ * agent's Browser and Design canvas, then the Agent. After them the two that are there only while they hold
+ * something, with their number, so that the others never move. In a narrow panel the row scrolls sideways, and
+ * fades where it is cut. The padding is the room for the line under the tab in front, which stock draws below the
+ * list.
+ */
+export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
+	useModel(tab);
+	useModel(store);
+	const isPeer = tab.kind === "peer-chat";
+	const view = viewOf(tab);
+	const strip = useFileTabStrip(view, true);
+	const remoteHost = store.remote ?? (isPeer ? tab.peerName : undefined);
+	// The tasks of its boards that are not settled yet: what the tab's number says.
+	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
+	return (
+		<ScrollArea className={cn("flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x", bar && "[-webkit-app-region:initial]")}>
+		<ScrollContent className={cn("min-w-fit", !bar && "pb-1.5")}>
+		{/* Since base and Last turn are ranges of Changes, chosen inside that view: one tab for all three. */}
+		<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => store.setCodeView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
+			<TabsList ref={strip} aria-label="Code panel" variant={bar ? "default" : "line"} activateOnFocus>
+				<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
+				<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
+				{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
+				{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
+				<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
+				{isPeer ? null : (
+					<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
+						Design
+						{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
+					</TabsTrigger>
+				)}
+				<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
+				{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
+				{!isPeer && (tab.programs.length || view === "running") ? (
+					<TabsTrigger value="running" data-view="running" data-count={tab.programs.length}>
+						Running
+						{tab.programs.length ? <Badge variant="secondary">{tab.programs.length}</Badge> : null}
+					</TabsTrigger>
+				) : null}
+				{/* Only while the conversation has a board, or the owner asked for the tab: most conversations have none. */}
+				{!isPeer && (tab.boards.length || view === "board") ? (
+					<TabsTrigger value="board" data-view="board" data-count={unsettled}>
+						Board
+						{unsettled ? <Badge variant="secondary">{unsettled}</Badge> : null}
+					</TabsTrigger>
+				) : null}
+			</TabsList>
+		</Tabs>
+		</ScrollContent>
+		</ScrollArea>
+	);
+}
+
+/** `tabsAbove`: the tabs stand in the group's bar over the panel, so it has none of its own. */
+export function CodePanel({ tab, tabsAbove }: { tab: Tab; tabsAbove?: boolean }) {
 	useModel(tab);
 	useModel(store);
 	const [, redraw] = useState(0);
 	const isPeer = tab.kind === "peer-chat";
-	const rawView = store.codeView;
-	const view: CodeView = isPeer && (rawView === "design" || rawView === "running" || rawView === "board") ? "files" : rawView;
+	const view = viewOf(tab);
 	const setView = (v: CodeView) => store.setCodeView(v);
 	const range = changesRange(view, tab);
-	const strip = useFileTabStrip(view, true);
 	const openFile = store.codeFile(tab.key);
 	const setFile = (file?: string) => (store.setCodeFile(tab.key, file), redraw((n) => n + 1));
-	// The tasks of its boards that are not settled yet: what the tab's number says.
-	const unsettled = tab.boards.reduce((n, b) => n + b.counts.open + b.counts.taken + b.counts.blocked, 0);
 	// In a window narrower than that there is no room beside the conversation: the panel is a stock sheet over it,
 	// from the right, and putting it away is closing the panel. The owner's choice (open or not) is the same either way.
 	const sheet = !useMediaQuery(ROOM);
@@ -1047,53 +1104,14 @@ export function CodePanel({ tab }: { tab: Tab }) {
 			title="Code panel"
 			sheet={sheet}
 			onClose={() => (store.designFullscreen ? store.setDesignFullscreen(false) : store.close("code"))}
-			bar={
+			bar={tabsAbove ? undefined : (
 				<>
-					{/* What is always there first, in the order it is used: the folder (Changes, Files), the owner's Terminal,
-					    the agent's Browser and Design canvas, then the Agent. After them the two that are there
-					    only while they hold something, with their number, so that the others never move. In a narrow panel the
-					    row scrolls sideways, and fades where it is cut. The padding is the room for the line under the tab in
-					    front, which stock draws below the list. */}
-					<ScrollArea className="flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
-					<ScrollContent className="min-w-fit pb-1.5">
-					{/* Since base and Last turn are ranges of Changes, chosen inside that view: one tab for all three. */}
-					<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => setView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
-						<TabsList ref={strip} variant="line" activateOnFocus>
-							<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
-							<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
-							{/* A shell of this computer: a conversation of another machine's pine does not work here. */}
-							{remoteHost ? null : <TabsTrigger value="terminal" data-view="terminal">Terminal</TabsTrigger>}
-							<TabsTrigger value="browser" data-view="browser">Browser</TabsTrigger>
-							{isPeer ? null : (
-								<TabsTrigger value="design" data-view="design" data-count={tab.design.pins.length || undefined}>
-									Design
-									{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
-								</TabsTrigger>
-							)}
-							<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
-							{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
-							{!isPeer && (tab.programs.length || view === "running") ? (
-								<TabsTrigger value="running" data-view="running" data-count={tab.programs.length}>
-									Running
-									{tab.programs.length ? <Badge variant="secondary">{tab.programs.length}</Badge> : null}
-								</TabsTrigger>
-							) : null}
-							{/* Only while the conversation has a board, or the owner asked for the tab: most conversations have none. */}
-							{!isPeer && (tab.boards.length || view === "board") ? (
-								<TabsTrigger value="board" data-view="board" data-count={unsettled}>
-									Board
-									{unsettled ? <Badge variant="secondary">{unsettled}</Badge> : null}
-								</TabsTrigger>
-							) : null}
-						</TabsList>
-					</Tabs>
-					</ScrollContent>
-					</ScrollArea>
+					<CodeTabs tab={tab} />
 					<span className="min-w-0 flex-1" />
 					{/* In a group the panel's own tab closes it; a sheet has no tab. */}
 					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => store.close("code")} aria-label="Close the panel"><XIcon /></Button>} /><TooltipContent>Close the panel</TooltipContent></HoverTooltip> : null}
 				</>
-			}
+			)}
 		>
 			{view === "agent" ? (
 				<AgentView tab={tab} />

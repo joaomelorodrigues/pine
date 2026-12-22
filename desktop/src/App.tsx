@@ -16,7 +16,7 @@ import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, 
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
 import { api, bytesOf, type Notice } from "./api.ts";
 import { bridge } from "./bridge.ts";
-import { CodePanel } from "./CodePanel.tsx";
+import { CodePanel, CodeTabs } from "./CodePanel.tsx";
 import { COMMANDS } from "./commands.ts";
 import { TabMenu, type TabMenuAction } from "@/components/tab-menu";
 import { InlineSoundBars } from "@/components/inline-meter";
@@ -1494,6 +1494,28 @@ function Tabbed({ items, group, front, noDrag }: { items: string[]; group?: stri
 	);
 }
 
+/** Whether a row holds the code panel and nothing else, beside the list of agents: its tabs are then the row's own, not a second row under one tab. */
+const codeAlone = (items: string[]): boolean => {
+	const shown = items.filter((i) => paneOf(i) !== "view" || store.hasView);
+	return store.sidebarStyle === "agents" && store.codeTab !== undefined && shown.length === 1 && paneOf(shown[0]) === "code";
+};
+
+/** The code panel's tabs as a row's own, and its Close. What they show is of the conversation in front. */
+function CodeBar({ group, noDrag }: { group?: string; noDrag?: boolean }) {
+	const s = useModel(store);
+	if (!s.codeTab) return null;
+	const close = () => (s.designFullscreen ? s.setDesignFullscreen(false) : s.close("code"));
+	return (
+		<div data-slot="code-bar" className={cn("flex min-w-0 items-center gap-1", noDrag && "[-webkit-app-region:no-drag]")} onPointerDownCapture={() => group && s.focus !== group && s.focusGroup(group)}>
+			<CodeTabs tab={s.codeTab} bar />
+			<HoverTooltip>
+				<TooltipTrigger render={<Button variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label="Close the panel" onClick={close} />}><XIcon /></TooltipTrigger>
+				<TooltipContent side="bottom">Close the panel</TooltipContent>
+			</HoverTooltip>
+		</div>
+	);
+}
+
 /**
  * A group's bar: its tabs, and its button for a new conversation. A group along the top of the window is the
  * window's title bar there too: it moves the window, the one at the left carries the side bar's button (or makes room
@@ -1551,7 +1573,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 					{lead && s.connecting ? <ConnectingPill /> : null}
 				</>
 			)}
-			<Tabbed items={items} group={g.id} front={g.front} noDrag={sides.top} />
+			{codeAlone(items) ? <CodeBar group={g.id} noDrag={sides.top} /> : <Tabbed items={items} group={g.id} front={g.front} noDrag={sides.top} />}
 			{talks || !items.length ? (
 				<div className="flex shrink-0 items-center">
 					{talks && items.length > 1 && s.sidebarStyle !== "agents" ? <TabListButton items={items} front={g.front} noDrag={sides.top} /> : null}
@@ -1671,10 +1693,10 @@ class TabBoundary extends Component<{ what: string; close: () => void; children:
 }
 
 /** What a tab or a pane shows, in its group's body or alone in a narrow window. */
-function Body({ item }: { item: string }) {
+function Body({ item, tabsAbove }: { item: string; tabsAbove?: boolean }) {
 	const s = useModel(store);
 	const pane = paneOf(item);
-	if (pane === "code") return s.codeTab ? <TabBoundary key={`code:${s.codeTab.id}`} what="code panel" close={() => (s.close("code"), s.touch())}><CodePanel tab={s.codeTab} /></TabBoundary> : <PaneFrame><Empty><EmptyHeader><EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia><EmptyTitle>No conversation is open</EmptyTitle><EmptyDescription>The code panel shows the files, changes, terminal, browser and design canvas for the most recent conversation. Open a conversation to use it.</EmptyDescription></EmptyHeader></Empty></PaneFrame>;
+	if (pane === "code") return s.codeTab ? <TabBoundary key={`code:${s.codeTab.id}`} what="code panel" close={() => (s.close("code"), s.touch())}><CodePanel tab={s.codeTab} tabsAbove={tabsAbove} /></TabBoundary> : <PaneFrame><Empty><EmptyHeader><EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia><EmptyTitle>No conversation is open</EmptyTitle><EmptyDescription>The code panel shows the files, changes, terminal, browser and design canvas for the most recent conversation. Open a conversation to use it.</EmptyDescription></EmptyHeader></Empty></PaneFrame>;
 	if (pane === "view") return <ViewAside />;
 	const tab = s.tabOf(item);
 	if (!tab) return <NoTab />;
@@ -1994,15 +2016,15 @@ function DockArea({
 					// into view focuses its input by itself, which would take the window from the tab just moved.
 					onPointerDownCapture={b.g ? () => s.focus !== b.g!.id && s.focusGroup(b.g!.id) : undefined}
 				>
-					{b.item ? <Body item={b.item} /> : s.loadingWorkspace ? <PaneFrame><ConversationSkeleton /></PaneFrame> : <NoTab />}
+					{b.item ? <Body item={b.item} tabsAbove={b.g && codeAlone(b.g.items)} /> : s.loadingWorkspace ? <PaneFrame><ConversationSkeleton /></PaneFrame> : <NoTab />}
 				</div>
 			))}
 			{sheets ? (
 				// Below ROOM each panel supplies its own sheet. A squeezed wide window still has
 				// docked panels, so keep their tabs and Close controls together in one sheet.
 				!pane ? null : s.sheets ? <Body item={PANE[pane]} /> : (
-					<SideSheet slot="pane-sheet" sheet title={tabLabel(PANE[pane])} onClose={() => (pane === "code" && s.designFullscreen ? s.setDesignFullscreen(false) : s.close(pane))} bar={<TabRow items={panes.map((which) => PANE[which])} front={PANE[pane]} />}>
-						<Body item={PANE[pane]} />
+					<SideSheet slot="pane-sheet" sheet title={tabLabel(PANE[pane])} onClose={() => (pane === "code" && s.designFullscreen ? s.setDesignFullscreen(false) : s.close(pane))} bar={codeAlone(panes.map((which) => PANE[which])) ? <CodeBar /> : <TabRow items={panes.map((which) => PANE[which])} front={PANE[pane]} />}>
+						<Body item={PANE[pane]} tabsAbove={codeAlone(panes.map((which) => PANE[which]))} />
 					</SideSheet>
 				)
 			) : at ? (

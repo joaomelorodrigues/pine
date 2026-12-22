@@ -18,8 +18,8 @@ export function SideSheet({ slot, title, sheet, open = true, bar, barClassName, 
 	sheet: boolean;
 	/** Whether the sheet is open (allows Base UI's exit transition to finish before unmounting). */
 	open?: boolean;
-	/** What the bar on top holds. */
-	bar: ReactNode;
+	/** What the bar on top holds; without it there is no bar. */
+	bar?: ReactNode;
 	barClassName?: string;
 	onClose: () => void;
 	children: ReactNode;
@@ -28,14 +28,14 @@ export function SideSheet({ slot, title, sheet, open = true, bar, barClassName, 
 		<div data-slot={slot} className={cn("flex min-w-0 flex-1 flex-col overflow-hidden bg-background", !sheet && "rounded-xl border")}>
 			{/* Once the sheet reaches max-w-xl, subtract the uncovered part of the window from the Mac inset.
 			    The sheet always reaches the controls on the right on Windows and Linux. */}
-			<div className={cn(
+			{bar === undefined ? null : <div className={cn(
 				"flex h-10 flex-none items-center gap-1.5 border-b border-line-soft px-2",
 				barClassName,
 				sheet && (document.documentElement.dataset.platform === "darwin"
 					? "max-sm:pl-window-buttons sm:pl-[max(var(--bar-edge,--spacing(2)),env(titlebar-area-x,0px)+var(--container-xl)-100vw)]"
 					: "pr-window-controls"),
 				slot === "view-aside" && "[--bar-edge:--spacing(3)]",
-			)}>{bar}</div>
+			)}>{bar}</div>}
 			{children}
 		</div>
 	);
