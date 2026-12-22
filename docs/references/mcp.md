@@ -175,7 +175,7 @@ The guard proxy blocks loopback, private, and link-local addresses (unless owner
 
 ### Password vault: signing in without seeing the password
 
-Settings > **Vault** connects Bitwarden or Vaultwarden (`https` only, needs Bitwarden's `bw` program: `brew install bitwarden-cli`). You type the master password there; pine does not keep it. The vault stays open until you lock it or pine stops, and has to be unlocked after each start. Agents can use the logins of one folder of the vault (default `Pine`) and no others; logins with "master password re-prompt" are left out.
+Settings > **Vault** connects Bitwarden or Vaultwarden (`https` only). The first time, pine downloads Bitwarden's own program (`bw`, about 46 MB, checked by its checksum) into its home; a `bw` of yours is not used. You type the master password there; pine does not keep it. The vault stays open until you lock it or pine stops, and has to be unlocked after each start. Agents can use the logins of one folder of the vault (default `Pine`) and no others; logins with "master password re-prompt" are left out.
 
 `mcp__browser__browser_login(username?, password?, submit?, login?)` signs in on the open page. `username`, `password` and `submit` are references from the page text, never the values. A page that asks for the username first takes two calls. `login` names one where several fit.
 

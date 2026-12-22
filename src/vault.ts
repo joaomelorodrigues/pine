@@ -1,10 +1,14 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type { Socket } from "node:net";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
 import { loginFits, type VaultUri } from "./browser-login.ts";
-import { errText, type Logger, onPath } from "./util.ts";
+import { fetchToFile } from "./net.ts";
+import { errText, type Logger } from "./util.ts";
 
 /**
  * The owner's password vault, for logins an agent uses without seeing them (browser_login). Connected, unlocked
@@ -22,8 +26,10 @@ export interface VaultLogin {
 
 /** One kind of vault. A second one is a class more, and an entry in `PROVIDERS`. */
 export interface VaultProvider {
-	/** What is missing on this computer, in words for the owner. */
+	/** Why it cannot work on this computer, in words for the owner. */
 	missing(): string | undefined;
+	/** What connecting or unlocking has to download first, in bytes. */
+	download(): number | undefined;
 	connect(o: VaultConnect): Promise<void>;
 	unlock(password: string): Promise<void>;
 	lock(): void;
@@ -50,12 +56,29 @@ export interface VaultState {
 	folder?: string;
 	status: "none" | "locked" | "open";
 	missing?: string;
+	/** Bytes that connecting or unlocking downloads first: the vault's own program. */
+	download?: number;
 	/** While it is open: what agents may ask for. Undefined: the folder is not there. */
 	logins?: Array<Pick<VaultLogin, "name" | "username"> & { sites: string[] }>;
 }
 
 /** The vault wants the code of the second step. */
 export class CodeNeeded extends Error {}
+
+/**
+ * Bitwarden's program, its open-source build as Bitwarden publishes it. pine downloads this version itself and runs no other:
+ * one on the PATH could be replaced by an agent with a shell, and would be given the master password. To bring a newer
+ * one, change the version, the sizes and the checksums together (the release lists them) and try it against a server.
+ */
+const BW = {
+	version: "2026.11.2",
+	builds: {
+		"darwin-arm64": { name: "macos-arm64", bytes: 45645812, sha256: "477495a420fe11d8b04dae4738410488d32e4722d7b65eb5040a98e8dcd5f8e0" },
+		"darwin-x64": { name: "macos", bytes: 47916660, sha256: "2297778036ae89b4f4c2e6e227a501c15a9683523e65f7299c6c60013e06a081" },
+		"linux-arm64": { name: "linux-arm64", bytes: 48001504, sha256: "77edb199cba34305152e1d145704d44d64e175870c67872a054ab4e041e48ebb" },
+		"linux-x64": { name: "linux", bytes: 49512112, sha256: "c03ed7f6612a39e9850b53db9154358e301679a162b06f31acd428be3fa6bd88" },
+	} as Record<string, { name: string; bytes: number; sha256: string }>,
+};
 
 const CALL_MS = 45_000;
 const FRESH_MS = 5 * 60_000;
@@ -70,30 +93,76 @@ export class Bitwarden implements VaultProvider {
 	private child?: ChildProcess;
 	private agent?: http.Agent;
 	private synced = 0;
+	private installing?: Promise<void>;
 	private readonly dir: string;
+	/** The program, which stays when the account is forgotten. */
+	private readonly bin: string;
 	private readonly log: Logger;
 
-	constructor(dir: string, log: Logger) {
+	constructor(dir: string, bin: string, log: Logger) {
 		this.dir = dir;
+		this.bin = bin;
 		this.log = log;
 	}
 
-	private program(): string | undefined {
-		return onPath("bw") ?? ["/opt/homebrew/bin/bw", "/usr/local/bin/bw"].find((f) => fs.existsSync(f));
+	private get program(): string {
+		return path.join(this.bin, BW.version, "bw");
 	}
 
 	missing(): string | undefined {
-		if (process.platform === "win32") return "The vault does not work on Windows yet.";
-		return this.program() ? undefined : "Bitwarden's command-line program (bw) is not installed on this computer.";
+		return BW.builds[`${process.platform}-${process.arch}`] ? undefined : process.platform === "win32" ? "The vault does not work on Windows yet." : "Bitwarden has no program for this kind of computer.";
+	}
+
+	download(): number | undefined {
+		return fs.existsSync(this.program) ? undefined : BW.builds[`${process.platform}-${process.arch}`]?.bytes;
+	}
+
+	/** Downloads the program where it is not there yet, or pine brought a newer version. */
+	private install(): Promise<void> {
+		return (this.installing ??= this.fetchProgram().finally(() => (this.installing = undefined)));
+	}
+
+	private async fetchProgram(): Promise<void> {
+		if (fs.existsSync(this.program)) return;
+		const why = this.missing();
+		if (why) throw new Error(why);
+		const build = BW.builds[`${process.platform}-${process.arch}`];
+		const file = `bw-oss-${build.name}-${BW.version}.zip`;
+		this.log.info(`downloading Bitwarden's program ${BW.version}`);
+		let got: Awaited<ReturnType<typeof fetchToFile>>;
+		try {
+			got = await fetchToFile({ url: `https://github.com/bitwarden/clients/releases/download/cli-v${BW.version}/${file}`, trusted: new Set(), open: true, maxBytes: build.bytes, timeoutMs: 15 * 60_000 });
+		} catch (e) {
+			throw new Error(`Bitwarden's program could not be downloaded: ${errText(e)}. Try again.`);
+		}
+		const next = path.join(this.bin, `next-${process.pid}`);
+		try {
+			fs.rmSync(next, { recursive: true, force: true });
+			fs.mkdirSync(next, { recursive: true, mode: 0o700 });
+			// Into pine's own folder first: what is checked there is what is unpacked, and no other program changes it in between.
+			const zip = path.join(next, "bw.zip");
+			fs.copyFileSync(got.file, zip);
+			const hash = crypto.createHash("sha256");
+			await pipeline(fs.createReadStream(zip), hash);
+			if (hash.digest("hex") !== build.sha256) throw new Error("The download of Bitwarden's program is not the file pine knows. Nothing was installed.");
+			await promisify(execFile)("unzip", ["-q", zip, "bw", "-d", next]).catch((e) => {
+				throw new Error(e?.code === "ENOENT" ? "The program unzip is needed to install Bitwarden's. Install it, then try again." : `Bitwarden's program could not be unpacked: ${errText(e)}`);
+			});
+			fs.rmSync(zip);
+			fs.chmodSync(path.join(next, "bw"), 0o700);
+			fs.renameSync(next, path.dirname(this.program));
+			for (const old of fs.readdirSync(this.bin)) if (old !== BW.version) fs.rmSync(path.join(this.bin, old), { recursive: true, force: true });
+		} finally {
+			fs.rmSync(got.file, { force: true });
+			fs.rmSync(next, { recursive: true, force: true });
+		}
 	}
 
 	private spawn(args: string[], io: Array<"ignore" | "pipe">): ChildProcess {
-		const bw = this.program();
-		if (!bw || this.missing()) throw new Error(this.missing());
 		fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-		const env: NodeJS.ProcessEnv = { PATH: [path.dirname(bw), path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: process.env.HOME, BITWARDENCLI_APPDATA_DIR: this.dir, BW_NOINTERACTION: "true" };
+		const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", HOME: process.env.HOME, BITWARDENCLI_APPDATA_DIR: this.dir, BW_NOINTERACTION: "true" };
 		for (const k of ["NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "NO_PROXY"]) if (process.env[k]) env[k] = process.env[k];
-		return spawn(bw, args, { env, cwd: this.dir, stdio: io });
+		return spawn(this.program, args, { env, cwd: this.dir, stdio: io });
 	}
 
 	/** One command, with a secret on a pipe of its own. */
@@ -118,6 +187,7 @@ export class Bitwarden implements VaultProvider {
 	}
 
 	async connect(o: VaultConnect): Promise<void> {
+		await this.install();
 		await this.forget();
 		try {
 			await this.run(["config", "server", o.server]);
@@ -135,6 +205,7 @@ export class Bitwarden implements VaultProvider {
 	}
 
 	async unlock(password: string): Promise<void> {
+		await this.install();
 		this.lock();
 		const p = this.spawn(["serve", "--hostname", "fd+connected://3"], ["ignore", "ignore", "pipe", "pipe"]);
 		const socket = p.stdio[3] as Socket;
@@ -236,7 +307,7 @@ function said(err: string): Error {
 	return new Error(line?.slice(0, 300) || "the vault's program ended without a word");
 }
 
-const PROVIDERS: Record<string, (dir: string, log: Logger) => VaultProvider> = { bitwarden: (dir, log) => new Bitwarden(path.join(dir, "bitwarden"), log) };
+const PROVIDERS: Record<string, (dir: string, log: Logger) => VaultProvider> = { bitwarden: (dir, log) => new Bitwarden(path.join(dir, "bitwarden"), path.join(dir, "bw"), log) };
 
 interface Kept {
 	provider: string;
@@ -275,9 +346,11 @@ export class Vault {
 
 	async state(): Promise<VaultState> {
 		const missing = this.provider.missing();
-		if (!this.kept) return { status: "none", ...(missing ? { missing } : {}) };
+		const download = missing ? undefined : this.provider.download();
+		const needs = { ...(missing ? { missing } : {}), ...(download ? { download } : {}) };
+		if (!this.kept) return { status: "none", ...needs };
 		const { provider, server, email, folder } = this.kept;
-		const base = { provider, server, email, folder, ...(missing ? { missing } : {}) };
+		const base = { provider, server, email, folder, ...needs };
 		if (!this.open) return { ...base, status: "locked" };
 		const logins = await this.provider.logins(folder);
 		return { ...base, status: "open", ...(logins ? { logins: logins.map((l) => ({ name: l.name, username: l.username, sites: l.uris.map((u) => u.uri) })) } : {}) };

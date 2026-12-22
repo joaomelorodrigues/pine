@@ -489,7 +489,8 @@ about even then. The bytes the owner saw go into pine's home as copies for that 
 that site. Runs from outside and sub-agents have no `uploadDir`, so no such tool.
 A login of the owner's vault gets into a page only through `browser_login` (`src/vault.ts`, `src/browser-login.ts`).
 Connecting, unlocking and locking are control-API-only, and the master password goes to `bw` on a pipe, never in an
-argument, an environment or a file; `bw serve` answers on a socket pair, so nothing else can reach it. The agent names
+argument, an environment or a file. pine runs only the `bw` it downloaded itself, by a version and checksum in `src/vault.ts`, from
+its own data, never one on the PATH that an agent could have replaced; `bw serve` answers on a socket pair, so nothing else can reach it. The agent names
 fields, never values; the page's address picks the login (`loginFits`), from one folder of the vault. The gate asks unless a
 `browser:login` rule allows that site and account. The password goes to the browser's server sealed for a key only that
 process has, once, and `mcp/browser-player.ts` checks site, frames and field again before each value. `withoutSecrets`
