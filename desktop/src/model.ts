@@ -6790,26 +6790,31 @@ export class Store extends Model {
 		let gone = 0;
 		const localAgents = new Set<string>();
 		let touchedPeers = false;
-		for (const { agent, c } of entries) {
-			if (this.isPeerTarget(agent)) {
-				const at = agent.indexOf("@");
-				await api.peersDeleteChat(agent.slice(at + 1), agent.slice(0, at), c.session).catch(() => {});
-				const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === agent && t.session === c.session);
-				if (open) this.closeTab(open);
+		this.emptyingArchive++;
+		try {
+			for (const { agent, c } of entries) {
+				if (this.isPeerTarget(agent)) {
+					const at = agent.indexOf("@");
+					await api.peersDeleteChat(agent.slice(at + 1), agent.slice(0, at), c.session).catch(() => {});
+					const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === agent && t.session === c.session);
+					if (open) this.closeTab(open);
+					this.archived.delete(`${agent}:${c.session}`);
+					touchedPeers = true;
+					gone++;
+					continue;
+				}
+				const unmark = this.markRemove(agent, c.session);
+				if (!(await this.attempt(() => api.removeSession(agent, c.session)))) {
+					unmark();
+					continue;
+				}
 				this.archived.delete(`${agent}:${c.session}`);
-				touchedPeers = true;
+				this.dropTabs(agent, c.session);
+				localAgents.add(agent);
 				gone++;
-				continue;
 			}
-			const unmark = this.markRemove(agent, c.session);
-			if (!(await this.attempt(() => api.removeSession(agent, c.session)))) {
-				unmark();
-				continue;
-			}
-			this.archived.delete(`${agent}:${c.session}`);
-			this.dropTabs(agent, c.session);
-			localAgents.add(agent);
-			gone++;
+		} finally {
+			this.emptyingArchive--;
 		}
 		this.archived = new Map(this.archived);
 		this.touch();
@@ -6912,6 +6917,8 @@ export class Store extends Model {
 
 	/** While a row of the side bar opens its conversation: the list is not moved under the owner's hand. */
 	private fromSidebar = false;
+	/** Active `emptyArchive()` runs: closing one archived tab must not unfold a collapsed Archive to reveal another. */
+	private emptyingArchive = 0;
 
 	/** The conversation or live shared room the side bar was last asked to show (`revealConversation` / `revealLiveShare`), counted so that the same one asked for again is shown again. The list scrolls to it where no row of it is in sight. */
 	revealed?: { agent: string; session: string; n: number } | { liveShareId: string; n: number };
@@ -6946,6 +6953,7 @@ export class Store extends Model {
 	 * that one is on. The list then scrolls to the row, if none of it is in sight (`revealed`).
 	 */
 	revealConversation(agent: string, session: string, silent = false): void {
+		if (this.emptyingArchive > 0 && this.isArchived(agent, session)) return;
 		if (this.scope.length && !this.scope.includes(agent)) {
 			this.scope = this.scope.length === 1 ? [agent] : [...this.scope, agent];
 			this.keepSideView();
