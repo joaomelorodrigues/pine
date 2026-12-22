@@ -169,7 +169,7 @@ The 23 core tools (`tools: "core"`): `browser_navigate`, `browser_navigate_back`
 | `browser` | `chromium` | Installed channel such as `chrome` or `msedge` |
 | `executablePath`, `viewport`, `caps`, `extraArgs` | none | Forwarded to Playwright MCP (`"caps": "storage"` with `"tools": "all"` enables cookie/storage tools) |
 
-The guard proxy blocks loopback, private, and link-local addresses (unless owner-approved), blocks `file:`, serializes parallel calls, and launches Chromium with QUIC, non-proxied WebRTC UDP, browser DNS resolution/prefetch, and pings disabled. Always blocked: `browser_run_code_unsafe`, `browser_file_upload`, `browser_drop`, `browser_install`, `browser_storage_state`, `browser_set_storage_state`.
+The guard proxy blocks loopback, private, and link-local addresses (unless owner-approved), blocks `file:`, serializes parallel calls, and launches Chromium with QUIC, non-proxied WebRTC UDP, browser DNS resolution/prefetch, and pings disabled. Always blocked: `browser_run_code_unsafe`, `browser_file_upload`, `browser_drop`, `browser_install`, `browser_storage_state`, `browser_set_storage_state`. When a page opens a file chooser, pine cancels it and tells the agent, so the tab stays usable.
 
 ### Browser input: shortcuts, holds and gestures
 

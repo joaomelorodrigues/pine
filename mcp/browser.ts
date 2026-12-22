@@ -101,6 +101,8 @@ interface BrowserOptions {
 
 /** Never offered: they execute code in this process or hand local files to a page. */
 export const ALWAYS_BLOCKED = ["browser_run_code_unsafe", "browser_file_upload", "browser_drop", "browser_install", "browser_storage_state", "browser_set_storage_state"];
+/** How Playwright says that a page waits for a file: a section of its own in the answer. */
+const FILE_CHOOSER = /^### Modal state\r?\n(?:- \[File chooser\].*(?:\r?\n|$))+/m;
 /**
  * This server asks Playwright for its "storage" tools to carry a login from a hidden browser to a
  * visible one. To an agent they are offered only where the owner asked for them (`caps`).
@@ -838,7 +840,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	/** The client's first message, said again to a browser that is started later. */
 	let hello: any;
 	const retired = new WeakSet<ChildProcess>();
-	const own = new Map<string, { child: ChildProcess; resolve: (msg: any) => void }>();
+	const own = new Map<string, { child: ChildProcess; clearing: boolean; resolve: (msg: any) => void }>();
 	let ownIds = 0;
 	/** The tabs as the agent last saw them, while the browser has a window. */
 	let seen: Tabs | undefined;
@@ -967,7 +969,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	};
 
 	/** A request of this server's own; the answer does not go to the client. */
-	const ask = (method: string, params: unknown, ms = 30_000) =>
+	const ask = (method: string, params: unknown, ms = 30_000, clearing = false) =>
 		new Promise<any>((resolve) => {
 			const target = child;
 			if (!target?.stdin || target.stdin.destroyed || !target.stdin.writable) {
@@ -975,7 +977,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			}
 			const id = `pine-${++ownIds}`;
 			const timer = setTimeout(() => own.get(id)?.resolve({ error: { message: "the browser did not answer" } }), ms);
-			own.set(id, { child: target, resolve: (msg) => (clearTimeout(timer), own.delete(id), resolve(msg)) });
+			own.set(id, { child: target, clearing, resolve: (msg) => (clearTimeout(timer), own.delete(id), resolve(msg)) });
 			write({ jsonrpc: "2.0", id, method, params });
 		});
 	const textOf = (msg: any) => (msg.result?.content ?? []).filter((p: any) => p.type === "text").map((p: any) => String(p.text)).join("\n") || String(msg.error?.message ?? "");
@@ -983,6 +985,24 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const msg = await ask("tools/call", { name, arguments: args }, ms);
 		return { ok: !msg.error && !msg.result?.isError, text: inlineFiles(textOf(msg), io.scratch) };
 	};
+
+	/**
+	 * A page asked for a file. Until that is answered Playwright refuses every other call on the tab, and the
+	 * one tool that answers it is withheld from agents (ALWAYS_BLOCKED). So this server says no by itself:
+	 * without paths the tool cancels and reads no file.
+	 */
+	let fileAsked = false;
+	let cancelling: Promise<void> | undefined;
+	const cancelChooser = () =>
+		(cancelling ??= (async () => {
+			// A page may ask more than once; one that never stops is left alone.
+			for (let i = 0; i < 5; i++) {
+				const msg = await ask("tools/call", { name: "browser_file_upload", arguments: {} }, 5000, true);
+				if (msg.error || msg.result?.isError) return;
+				fileAsked = true;
+				if (!FILE_CHOOSER.test(textOf(msg))) return;
+			}
+		})().finally(() => (cancelling = undefined)));
 
 	const forward = (msg: any) => {
 		if (msg.params?.name === "browser_press_key" && typeof msg.params.arguments?.key === "string") {
@@ -1223,6 +1243,10 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		} catch {
 			return;
 		}
+		if (from === child && FILE_CHOOSER.test(textOf(msg)) && !own.get(msg.id)?.clearing) return void cancelChooser().then(() => take(from, msg));
+		take(from, msg);
+	};
+	const take = (from: ChildProcess, msg: any) => {
 		const mine = typeof msg.id === "string" ? own.get(msg.id) : undefined;
 		if (from !== child) return; // the last words of a browser that was replaced
 		const current = inFlight !== undefined && msg.id !== undefined && msg.id === inFlight.id ? inFlight : undefined;
@@ -1273,6 +1297,16 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			});
 		}
 		if (current?.notice && Array.isArray(msg.result?.content)) msg.result.content.unshift({ type: "text", text: current.notice });
+		if (current && fileAsked && Array.isArray(msg.result?.content)) {
+			fileAsked = false;
+			const refused = msg.result.isError && textOf(msg).includes("does not handle the modal state");
+			// Playwright names a tool here that the agent does not have.
+			for (const part of msg.result.content) if (part.type === "text" && typeof part.text === "string") part.text = part.text.replace(FILE_CHOOSER, "");
+			msg.result.content.push({
+				type: "text",
+				text: `pine: the page asked for a file. You cannot upload files, so the file chooser was closed. ${refused ? "This step was not done: do it again." : "Look at the page again (browser_snapshot) and go on."} If the file is needed, tell your owner.`,
+			});
+		}
 		if (!current) return io.send(msg);
 		// What the tabs are after the agent's own call is what it has seen. (A closed browser is not asked: asking would open it again.)
 		// Without a window the agent has now seen what the owner's hand left: nothing is compared again until it moves.
