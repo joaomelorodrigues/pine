@@ -5,14 +5,14 @@
 cask "pmndre-pine" do
   arch arm: "arm64", intel: "x64"
 
-  version "0.78.0"
-  sha256 arm:   "6d20dd9de4e0b2c9ca80268e701c025a2ef09c5ec97535394b405cc2686e522a",
-         intel: "753ab27fb234a47813c2a81cac6265d1c1a9a69213ea705a283777fae867e454"
+  version "0.100.0"
+  sha256 arm:   "05a1b3162d0de634bc82794921a8920f1e1454417965e3be1621a45b39e84e81",
+         intel: "12398ac7bf1fbd0bd944e2d60e0ce56efae80ba60b7e310714ef58c526da3290"
 
   url "https://github.com/pmndre/pine/releases/download/v#{version}/Pine-#{version}-#{arch}.dmg"
   name "Pine"
   desc "Event-driven multi-agent daemon and its desktop app"
-  homepage "https://github.com/pmndre/pine"
+  homepage "https://pine.pmnd.re/"
 
   livecheck do
     url :url
@@ -23,13 +23,16 @@ cask "pmndre-pine" do
   depends_on macos: :ventura
 
   app "Pine.app"
+  binary "#{appdir}/Pine.app/Contents/Resources/bin/pine"
 
   zap trash: [
-    "~/Library/Application Support/Pine",
-    "~/Library/Caches/dev.pine.desktop",
-    "~/Library/Caches/dev.pine.desktop.ShipIt",
-    "~/Library/HTTPStorages/dev.pine.desktop",
-    "~/Library/Preferences/dev.pine.desktop.plist",
-    "~/Library/Saved Application State/dev.pine.desktop.savedState",
-  ]
+        "~/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/dev.pine.desktop.sfl*",
+        "~/Library/Application Support/Pine",
+        "~/Library/Caches/dev.pine.desktop",
+        "~/Library/Caches/dev.pine.desktop.ShipIt",
+        "~/Library/HTTPStorages/dev.pine.desktop",
+        "~/Library/Preferences/dev.pine.desktop.plist",
+        "~/Library/Saved Application State/dev.pine.desktop.savedState",
+      ],
+      rmdir: "~/.pine"
 end
