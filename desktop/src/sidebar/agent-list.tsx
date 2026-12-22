@@ -1,8 +1,8 @@
-import { CheckIcon, ChevronDownIcon, MessageSquarePlusIcon, PlusIcon, SettingsIcon, UserPlusIcon } from "lucide-react";
+import { ArchiveIcon, CheckIcon, ChevronDownIcon, MessageSquarePlusIcon, PlusIcon, SettingsIcon, StarIcon, UserPlusIcon } from "lucide-react";
 import { useEffect } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { TileBadges } from "@/components/activity-row";
@@ -229,6 +229,22 @@ export function ConversationMenu({ item, front, noDrag }: { item: string; front:
 	const a = tab && s.sidebarAgent(tab.agent);
 	if (!tab || !a) return null;
 	const rows = s.agentConversations(a.id);
+	const pinned = rows.filter((c) => c.pinned);
+	const others = rows.filter((c) => !c.pinned);
+	const archived = s.agentConversations(a.id, true);
+	const row = (c: Conversation) => (
+		<DropdownMenuItem
+			key={c.session}
+			data-session={c.session}
+			onClick={() => void s.openTab(a.id, c.session, true, true, undefined, false, true)}
+			onContextMenu={(e) => (e.preventDefault(), void contextMenu(conversationItems(c, a.id)).then((picked) => conversationPicked(a.id, c, picked)))}
+		>
+			{c.pinned ? <StarIcon aria-label="Pinned" className="size-3! fill-current stroke-none text-warn" /> : null}
+			<span className="min-w-0 flex-1 truncate"><Title agent={a.id} session={c.session} /></span>
+			<span className="max-w-32 shrink-0 truncate text-xs text-muted-foreground">{[c.folder && baseName(c.folder), c.last ? shortAgo(c.last) : undefined].filter(Boolean).join(" · ")}</span>
+			<CheckIcon className={cn(c.session !== tab.session && "invisible")} />
+		</DropdownMenuItem>
+	);
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger
@@ -249,19 +265,19 @@ export function ConversationMenu({ item, front, noDrag }: { item: string; front:
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="center" className="w-88 max-w-(--available-width)">
 				<DropdownMenuGroup className="max-h-80 overflow-y-auto">
-					{rows.map((c) => (
-						<DropdownMenuItem
-							key={c.session}
-							data-session={c.session}
-							onClick={() => void s.openTab(a.id, c.session, true, true, undefined, false, true)}
-							onContextMenu={(e) => (e.preventDefault(), void contextMenu(conversationItems(c, a.id)).then((picked) => conversationPicked(a.id, c, picked)))}
-						>
-							<span className="min-w-0 flex-1 truncate"><Title agent={a.id} session={c.session} /></span>
-							<span className="max-w-32 shrink-0 truncate text-xs text-muted-foreground">{[c.folder && baseName(c.folder), c.last ? shortAgo(c.last) : undefined].filter(Boolean).join(" · ")}</span>
-							<CheckIcon className={cn(c.session !== tab.session && "invisible")} />
-						</DropdownMenuItem>
-					))}
+					{pinned.map(row)}
+					{pinned.length && others.length ? <DropdownMenuSeparator /> : null}
+					{others.map(row)}
 				</DropdownMenuGroup>
+				{archived.length ? (
+					<>
+						<DropdownMenuSeparator />
+						<DropdownMenuSub>
+							<DropdownMenuSubTrigger data-action="archived"><ArchiveIcon />Archived<span className="ml-auto text-xs text-muted-foreground tabular-nums">{archived.length}</span></DropdownMenuSubTrigger>
+							<DropdownMenuSubContent className="max-h-80 w-80 max-w-(--available-width) overflow-y-auto">{archived.map(row)}</DropdownMenuSubContent>
+						</DropdownMenuSub>
+					</>
+				) : null}
 				<DropdownMenuSeparator />
 				<DropdownMenuItem onClick={() => void s.openDraft({ agent: a.id })}><PlusIcon />New conversation</DropdownMenuItem>
 				{s.isPeerTarget(a.id) ? null : <DropdownMenuItem data-action="agent-settings" onClick={() => s.openSettings("agents", a.id)}><SettingsIcon />Agent settings</DropdownMenuItem>}
