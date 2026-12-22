@@ -360,7 +360,7 @@ function SidebarColumnContent() {
 							<HoverTooltip><TooltipTrigger render={<SidebarMenuButton onClick={() => s.openSettings("general")} />}><TriangleAlertIcon /><span className="min-w-0 flex-1 truncate">An older pine is running</span></TooltipTrigger><TooltipContent>{`This app is attached to pine ${older.version}, which is older than the pine it ships with (${older.olderThan}). Restart pine on the newer version. Settings › General explains how.`}</TooltipContent></HoverTooltip>
 						</SidebarMenuItem>
 					) : null}
-					<Machines />
+					{list ? <div className="flex items-center gap-1"><div className="min-w-0 flex-1"><Machines /></div><AttentionButton /></div> : <Machines />}
 				</SidebarMenu>
 			</SidebarFooter>
 		</div>
@@ -546,6 +546,36 @@ function MachineMenuContent({ side, align, close, pine }: { side: "top" | "botto
 	);
 }
 
+/** What waits for the owner, from every agent, beside pine's menu: a count while there is something, and the way to it. */
+function AttentionButton() {
+	const s = useModel(store);
+	const { isMobile, setOpenMobile } = useSidebar();
+	const needs = s.attentionItems().length;
+	const label = needs ? `Attention, ${needs} waiting for you` : "Attention";
+	return (
+		<HoverTooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						variant="ghost"
+						size={needs ? "sm" : "icon-sm"}
+						data-slot="attention-button"
+						className={cn("shrink-0", needs ? "px-1.5" : "text-muted-foreground", s.attentionOpen && "bg-sidebar-accent")}
+						disabled={s.waitingForDaemon}
+						aria-pressed={s.attentionOpen}
+						aria-label={label}
+						onClick={() => (isMobile && setOpenMobile(false), s.toggleAttention())}
+					/>
+				}
+			>
+				<BellIcon />
+				{needs ? <Badge variant="destructive" className="tabular-nums">{needs}</Badge> : null}
+			</TooltipTrigger>
+			<TooltipContent side="top">{needs ? `${needs} waiting for you` : "Attention"}<Kbd>{shortcut("⇧⌘N")}</Kbd></TooltipContent>
+		</HoverTooltip>
+	);
+}
+
 /**
  * The pine the app uses, at the foot of the side bar: its state and version, and on which machine it
  * runs. A click lists the machines (this one, and those added in Settings > Environments) to use
@@ -558,9 +588,8 @@ function MachineMenuContent({ side, align, close, pine }: { side: "top" | "botto
 function MachineButton() {
 	const s = useModel(store);
 	const [open, setOpen] = useState(false);
-	// Beside the list of agents this is pine's own menu, with what waits for the owner counted on it.
+	// Beside the list of agents this is pine's own menu.
 	const main = s.sidebarStyle === "agents";
-	const needs = main ? s.attentionItems().length : 0;
 	const button = useRef<HTMLButtonElement>(null);
 	const state = s.service;
 	const notice = s.connectionNotice;
@@ -627,7 +656,7 @@ function MachineButton() {
 						data-phase={notice?.phase}
 						data-origin={state.status !== "ready" ? undefined : state.host && !localHome ? "remote" : state.started ? "started" : "attached"}
 						title={[text, about].filter(Boolean).join("\n")}
-						aria-label={main ? `Pine menu, ${text}${needs ? `, ${needs} waiting for you` : ""}` : `The pine this app uses: ${text}. Switch to another`}
+						aria-label={main ? `Pine menu, ${text}` : `The pine this app uses: ${text}. Switch to another`}
 						className={cn(
 							"@container/machine",
 							notice && (notice.phase === "offline" ? "bg-destructive/10 text-foreground hover:bg-destructive/15" : "bg-warn-soft text-foreground hover:bg-warn-soft"),
@@ -660,10 +689,9 @@ function MachineButton() {
 						text
 					)}
 				</span>
-				{needs ? <Badge variant="destructive" data-slot="menu-needs" className="tabular-nums">{needs}</Badge> : null}
 				{notice ? null : main ? <MenuIcon className="text-faint" /> : <ChevronsUpDownIcon className="text-faint" />}
 			</DropdownMenuTrigger>
-			<MachineMenuContent side="top" align="start" close={() => setOpen(false)} pine={main ? <PineItems button={button} needs={needs} /> : undefined} />
+			<MachineMenuContent side="top" align="start" close={() => setOpen(false)} pine={main ? <PineItems button={button} /> : undefined} />
 		</DropdownMenu>
 	);
 }
@@ -1027,7 +1055,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 }
 
 /** What is pine's and not one chat's, as items of a menu: the panes and pages beside the conversations, then Settings and the Manual. */
-function PineItems({ button, needs = 0, before, after }: { button: RefObject<HTMLButtonElement | null>; needs?: number; before?: ReactNode; after?: ReactNode }) {
+function PineItems({ button, before, after }: { button: RefObject<HTMLButtonElement | null>; before?: ReactNode; after?: ReactNode }) {
 	const s = useModel(store);
 	const waiting = s.waitingForDaemon;
 	return (
@@ -1041,12 +1069,13 @@ function PineItems({ button, needs = 0, before, after }: { button: RefObject<HTM
 						<DropdownMenuShortcut>{shortcut("⇧⌘O")}</DropdownMenuShortcut>
 					</DropdownMenuCheckboxItem>
 				) : null}
-				<DropdownMenuCheckboxItem data-window-menu="attention" data-toggle="attention" checked={s.attentionOpen} disabled={waiting} closeOnClick onCheckedChange={() => s.toggleAttention()}>
-					<BellIcon />
-					Attention
-					{needs ? <Badge variant="destructive" className="tabular-nums">{needs}</Badge> : null}
-					<DropdownMenuShortcut>{shortcut("⇧⌘N")}</DropdownMenuShortcut>
-				</DropdownMenuCheckboxItem>
+				{s.sidebarStyle === "agents" ? null : (
+					<DropdownMenuCheckboxItem data-window-menu="attention" data-toggle="attention" checked={s.attentionOpen} disabled={waiting} closeOnClick onCheckedChange={() => s.toggleAttention()}>
+						<BellIcon />
+						Attention
+						<DropdownMenuShortcut>{shortcut("⇧⌘N")}</DropdownMenuShortcut>
+					</DropdownMenuCheckboxItem>
+				)}
 				<DropdownMenuItem data-window-menu="events" disabled={waiting} onClick={() => void s.openEvents()}>
 					<AudioLinesIcon />
 					Events
