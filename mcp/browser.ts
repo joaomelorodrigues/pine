@@ -10,7 +10,8 @@
 //     them when the agent opens a local address, and writes the yes into `localFile`.
 //   - Tools that would run code on this machine or read local files are removed from the tool
 //     list and refused if called anyway.
-//   - The browser's file access is confined to a scratch folder.
+//   - The browser's file access is confined to a scratch folder. A page gets a file of the agent's only by
+//     browser_upload: the daemon asks the owner and leaves the copies they said yes to in `uploadDir`.
 //
 //   - The browser has no window unless `headed` is set. In the owner's own conversations the agent
 //     can put it on the owner's screen and take it off again (browser_show, browser_hide): the
@@ -43,6 +44,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { onLines, options } from "./lib.ts";
+import { takeUpload, uploadCall } from "../src/browser-upload.ts";
 import { BROWSER_INPUT, browserPlan, browserShortcut, type BrowserPlan } from "./browser-input.ts";
 import { hostMatches, hostPort, isLocalName, isMetadataHost, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
 
@@ -87,6 +89,8 @@ interface BrowserOptions {
 	chromeFile?: string;
 	/** Set by pine with chromeFile: this conversation's browser is the owner's own whenever that one is there. */
 	chrome?: boolean;
+	/** Set by pine, not by the owner: where the daemon leaves the files the owner allowed for an upload. Only an owner's conversation has one. */
+	uploadDir?: string | null;
 	/**
 	 * Set by pine, not by the owner: a folder in pine's home for caching Playwright's `tools/list`
 	 * so idle sessions never spawn `@playwright/mcp` until a browser tool is called. Agents cannot write there.
@@ -123,6 +127,20 @@ export const WINDOW_TOOLS = [
 		inputSchema: { type: "object", properties: {} },
 	},
 ];
+/** pine's own: a file of the agent's into a page, which the daemon asks the owner about. */
+export const UPLOAD_TOOL = {
+	name: "browser_upload",
+	description:
+		"Give files to the page: finds the file field behind an upload button and puts them in. Do not click the button yourself. Your owner is asked which files go to which site. Files must lie in your workspace or the opened folder.",
+	inputSchema: {
+		type: "object",
+		properties: {
+			target: { type: "string", description: "Reference of the upload button or file field, from the page text" },
+			paths: { type: "array", items: { type: "string" }, description: "Paths of the files" },
+		},
+		required: ["target", "paths"],
+	},
+};
 const isWindowTool = (name: string) => WINDOW_TOOLS.some((t) => t.name === name);
 /** pine's own: the browser as a tab group in the owner's own browser, and back. */
 export const CHROME_TOOLS = [
@@ -153,9 +171,10 @@ export const CORE_TOOLS = [
 	"browser_mouse_move_xy", "browser_mouse_click_xy", "browser_mouse_drag_xy", "browser_mouse_down", "browser_mouse_up", "browser_mouse_wheel", "browser_input",
 ];
 
-export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "block" | "window" | "caps" | "chromeFile">): boolean {
+export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "block" | "window" | "caps" | "chromeFile" | "uploadDir">): boolean {
 	if (ALWAYS_BLOCKED.includes(name) || (o.block ?? []).includes(name)) return false;
 	if (isWindowTool(name)) return o.window === true;
+	if (name === UPLOAD_TOOL.name) return o.window === true && typeof o.uploadDir === "string";
 	if (isChromeTool(name)) return o.window === true && typeof o.chromeFile === "string";
 	if (STORAGE_TOOLS.test(name) && !hasCap(o.caps, "storage")) return false;
 	const tools = o.tools ?? "core";
@@ -884,9 +903,11 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			target.kill();
 		} catch {}
 	};
-	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name), BROWSER_INPUT, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
+	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name), BROWSER_INPUT, UPLOAD_TOOL, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
 	// Never forward a caller's code or filename to Playwright's script runner. Only the
 	// checked plan crosses the private IPC channel, once, for the current guarded call.
+	/** The upload under way: what the owner allowed for it, handed to Playwright's process once. */
+	let uploading: { call: any; id: number; grant: NonNullable<ReturnType<typeof takeUpload>> } | undefined;
 	let playing: { call: any; id: number; plan?: BrowserPlan } | undefined;
 	const cancelledInput = new WeakSet<object>();
 	const cancelInput = (call: object) => {
@@ -900,6 +921,10 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const start = (): ChildProcess => {
 		const c = io.launch(headed, hosted);
 		c.on("message", (msg: any) => {
+			if (child === c && c.connected && uploading && uploading.call === inFlight && msg?.upload === uploading.id) {
+				const { origin, files } = uploading.grant;
+				return void c.send({ upload: uploading.id, plan: { target: uploadCall(uploading.call.params.arguments).target, origin, files } }, () => {});
+			}
 			if (child !== c || !c.connected || !playing || playing.call !== inFlight || msg?.input !== playing.id) return;
 			c.send({ id: playing.id, plan: playing.plan, hosted: !!hosted }, () => {});
 			playing.plan = undefined;
@@ -1008,6 +1033,16 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (msg.params?.name === "browser_press_key" && typeof msg.params.arguments?.key === "string") {
 			msg.params.arguments.key = browserShortcut(msg.params.arguments.key);
 		}
+		if (msg.params?.name === UPLOAD_TOOL.name) {
+			try {
+				const grant = takeUpload(o.uploadDir!, uploadCall(msg.params.arguments));
+				if (!grant) throw new Error("Your owner has not allowed this upload. Call browser_upload again.");
+				uploading = { call: msg, id: ++ownIds, grant };
+				return write({ jsonrpc: "2.0", id: msg.id, method: "tools/call", params: { name: "browser_run_code_unsafe", arguments: { code: `async page => page.pineUpload(${uploading.id})`, _meta: { json: true } } } });
+			} catch (e) {
+				return answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: (e as Error).message }], isError: true } }, msg);
+			}
+		}
 		if (msg.params?.name !== BROWSER_INPUT.name) return write(msg);
 		try {
 			if (cancelledInput.has(msg)) throw new Error("Browser input cancelled.");
@@ -1090,7 +1125,13 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true } }, msg);
 		}
 	};
+	const endUpload = () => {
+		uploading?.grant.done();
+		uploading = undefined;
+	};
 	const next = () => {
+		// However an upload ended, its copies go.
+		if (uploading?.call !== inFlight) endUpload();
 		if (inFlight !== undefined || !waiting.length) return;
 		// A picture is taken beside the calls (view.frame). One that may end the page or the browser waits for it:
 		// a picture taken after the browser closed would open it again.
@@ -1252,6 +1293,18 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const current = inFlight !== undefined && msg.id !== undefined && msg.id === inFlight.id ? inFlight : undefined;
 		// Only accept Playwright's structured ### Page header, never raw page output from console/find tools.
 		const toolName = current?.params?.name;
+		if (current && !mine && toolName === UPLOAD_TOOL.name && uploading?.call === current) {
+			const { files, origin } = uploading!.grant;
+			let text = `Gave ${files.map((f) => f.name).join(", ")} to ${origin}. Look at the page (browser_snapshot): it may still be uploading, or need a button to send it.`;
+			let failed = false;
+			try {
+				const response = JSON.parse(textOf(msg));
+				if (msg.result?.isError || response.error) ((failed = true), (text = String(response.error || "The upload failed.")));
+			} catch {
+				((failed = true), (text = textOf(msg) || "Playwright didn't confirm the upload. Look at the page before retrying."));
+			}
+			msg = { jsonrpc: "2.0", id: current.id, result: { content: [{ type: "text", text }], ...(failed ? { isError: true } : {}) } };
+		}
 		if (current && !mine && toolName === BROWSER_INPUT.name) {
 			playing = undefined;
 			try {
@@ -1304,7 +1357,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			for (const part of msg.result.content) if (part.type === "text" && typeof part.text === "string") part.text = part.text.replace(FILE_CHOOSER, "");
 			msg.result.content.push({
 				type: "text",
-				text: `pine: the page asked for a file. You cannot upload files, so the file chooser was closed. ${refused ? "This step was not done: do it again." : "Look at the page again (browser_snapshot) and go on."} If the file is needed, tell your owner.`,
+				text: `pine: the page asked for a file. ${o.uploadDir ? "The file chooser was closed. To give it a file, call browser_upload with that button as target." : "You cannot upload files, so the file chooser was closed."} ${refused ? "This step was not done: do it again." : "Look at the page again (browser_snapshot) and go on."} If the file is needed, tell your owner.`,
 			});
 		}
 		if (!current) return io.send(msg);

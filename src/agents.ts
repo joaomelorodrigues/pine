@@ -72,6 +72,7 @@ import { askedOf, pineTools } from "./tools.ts";
 import { type Program, Programs } from "./programs.ts";
 import { type BrowserState, BrowserViews, keptAddress, VISITED } from "./browser-view.ts";
 import { chromeConnected, chromeFile } from "./chrome.ts";
+import { grantUpload, sensitiveFile, UPLOAD_BYTES, uploadCall, uploadSite } from "./browser-upload.ts";
 import { Goals } from "./goals.ts";
 import { Swarms } from "./swarm.ts";
 import { BtwManager, type BtwLiveActivity, type BtwMessage, type BtwSnapshot } from "./btw.ts";
@@ -90,7 +91,7 @@ import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllow
 import { maybeSilent, silent } from "./silent.ts";
 import { createReplyStreamFilter, fallbackReplySuggestion, splitReplySuggestion } from "./reply-suggest.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
-import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
+import { classify, isProtectedPath, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
 import { Type } from "typebox";
 import type { AskedQuestion, AttachmentRef, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, RestoredAttachment, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
@@ -109,10 +110,10 @@ export const NO_MODEL = "No model yet: sign in to a provider (Settings > Models 
  * say. Only an owner's conversation has local addresses the owner allowed, and only there may the
  * browser be put on the owner's screen.
  */
-export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string): Record<string, unknown> =>
+export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, uploadDir?: string): Record<string, unknown> =>
 	owner
-		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), cacheDir: cacheDir ?? null }
-		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null };
+		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), cacheDir: cacheDir ?? null, uploadDir: viewFile && uploadDir ? uploadDir : null }
+		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null, uploadDir: null };
 
 export const subtaskReport = (res: TaskResult[], left: string[] = []): string => res.map((x, i) => `## Sub-task ${i + 1}: ${x.status}\n${x.status === "done" ? x.text : (x.error ?? "")}${left[i] ? `\n\n${left[i]}` : ""}`).join("\n\n");
 
@@ -1671,6 +1672,7 @@ export class AgentManager {
 		for (const a of Object.values(this.cfg.agents)) if (a.model ?? this.cfg.defaults.model) this.modelFor(a);
 		// What the owner allowed a conversation holds until the daemon restarts: nothing is left over from the last run.
 		fs.rmSync(path.join(this.cfg.dataDir, "browser-local"), { recursive: true, force: true });
+		fs.rmSync(path.join(this.cfg.dataDir, "browser-upload"), { recursive: true, force: true });
 		this.views.clear();
 		this.lookAtSkills();
 		// Whatever was running when the daemon stopped is not resumed: its tool calls may have had effects.
@@ -10973,6 +10975,11 @@ export class AgentManager {
 		return path.join(this.cfg.dataDir, "browser-local", `${encodeURIComponent(perm)}.json`);
 	}
 
+	/** Where the files the owner allowed for an upload wait for the conversation's browser (browser-upload.ts). No agent can write there. */
+	private uploadDir(perm: string): string {
+		return path.join(this.cfg.dataDir, "browser-upload", encodeURIComponent(perm));
+	}
+
 	/** The owner allowed the browser of a conversation to open one local address ("host:port"). */
 	private allowLocal(perm: string, key: string): void {
 		const g = this.grants.get(perm) ?? { network: false, read: [], write: [], local: [], apps: [] };
@@ -11154,6 +11161,7 @@ export class AgentManager {
 		this.toldHome.delete(perm);
 		this.toldMode.delete(perm);
 		fs.rmSync(this.localFile(perm), { force: true });
+		fs.rmSync(this.uploadDir(perm), { recursive: true, force: true });
 	}
 
 	/** Whether an unattended background event run should fail fast on approvals instead of blocking for the approval timeout. */
@@ -11585,7 +11593,7 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser")) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), this.uploadDir(live.perm)) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
@@ -12127,6 +12135,63 @@ export class AgentManager {
 							answeredCall = true;
 						}
 						this.allowLocal(sessionId, local.key);
+					}
+				}
+
+				// A file of the agent's into a page leaves for that site. The owner sees which file and which site, and may
+				// allow the site for this agent for good; a file that may hold keys is asked about each time all the same.
+				if (browser && tool.endsWith("__browser_upload")) {
+					if (live.trust !== "owner" || profile.leaf) return { block: true, reason: "Files are uploaded only from your owner's own conversations." };
+					try {
+						const call = uploadCall(input);
+						const state = await this.views.state(live.perm);
+						const site = uploadSite(state.tabs[state.current]?.url);
+						if (!site) return { block: true, reason: "No page is open to upload to. Open it first (browser_navigate), then look at it (browser_snapshot)." };
+						const effect = matchPermission(allRules, "browser:upload", site.key);
+						if (mode !== "bypass" && effect === "deny") return { block: true, reason: `not allowed by permission rules: no uploads to ${site.key}. Do not retry; tell your owner.` };
+						const files: Array<{ name: string; data: Buffer }> = [];
+						const shown: string[] = [];
+						let sensitive = false;
+						let left = UPLOAD_BYTES;
+						for (const given of call.paths) {
+							const full = tilde(given);
+							const real = realish(path.isAbsolute(full) ? full : path.join(roots.cwd, full));
+							const root = [roots.workspace, ...(roots.folder ? [roots.folder] : [])].find((r) => isInside(realish(r), real));
+							if (!root && mode !== "bypass") return { block: true, reason: `${given} is outside your workspace and the opened folder. Copy it into your workspace (${roots.workspace}) first, if you may, and upload the copy.` };
+							const data = await live.readFile!(real, left, ctx?.signal);
+							left -= data.length;
+							sensitive ||= isProtectedPath(real) || sensitiveFile(root ? path.relative(realish(root), real) : real);
+							files.push({ name: path.basename(real), data });
+							shown.push(`${real} (${data.length < 1024 ? `${data.length} B` : data.length < 1048576 ? `${Math.round(data.length / 1024)} KB` : `${(data.length / 1048576).toFixed(1)} MB`})`);
+						}
+						if (mode !== "bypass" && (effect !== "allow" || sensitive)) {
+							const persist: PersistOffer | undefined = sensitive ? undefined : { action: "browser:upload", target: site.key, label: `uploads to ${site.key}` };
+							const decision = await this.askApproval(
+								agent,
+								live,
+								run,
+								{
+									agent: agent.id,
+									task: run.task.id,
+									root: run.task.meta.root ?? run.task.id,
+									tool,
+									summary: `upload to ${site.key}\n${shown.map((f) => truncate(f, 300)).join("\n")}`,
+									details: {
+										headline: `Upload ${files.length === 1 ? truncate(files[0].name, 80) : `${files.length} files`} to ${truncate(site.key, 80)}`,
+										facts: [{ label: "Site", value: truncate(site.origin, 200), mono: true }, ...shown.map((f) => ({ label: "File", value: truncate(f, 300), mono: true }))],
+									},
+									persist,
+									why: sensitive ? "a file here may hold keys or passwords, so this is asked each time" : `the site gets ${files.length === 1 ? "this file" : "these files"}`,
+								},
+								ctx?.signal,
+							);
+							if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). Nothing was uploaded. Do not retry; tell the user what you wanted to upload and why.` };
+							if (decision.persist && persist) this.addPermissionRule(agent.id, { action: persist.action, target: persist.target, effect: "allow" });
+							answeredCall = true;
+						}
+						grantUpload(this.uploadDir(live.perm), call, site.origin, files);
+					} catch (e) {
+						return { block: true, reason: `Nothing was uploaded: ${e instanceof Error ? e.message : String(e)}` };
 					}
 				}
 
