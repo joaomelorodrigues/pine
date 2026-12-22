@@ -492,6 +492,23 @@ function General() {
 					<ThemePicker />
 					{s.windowAppearance && materialsFor(s.platform).length ? <WindowBackdropField /> : null}
 					{s.windowAppearance && materialsFor(s.platform).length ? <WindowOpacityField /> : null}
+					<Field orientation="responsive" data-find="sidebar-style">
+						<FieldContent>
+							<FieldLabel htmlFor={`${field}-sidebar-style`}>Sidebar shows</FieldLabel>
+						</FieldContent>
+						<Control>
+							<Choose
+								id={`${field}-sidebar-style`}
+								row
+								value={s.sidebarStyle}
+								items={[
+									{ value: "threads", label: "Conversations" },
+									{ value: "agents", label: "Agents" },
+								]}
+								onChange={(style) => s.setSidebarStyle(style)}
+							/>
+						</Control>
+					</Field>
 					<Field orientation="responsive" data-find="sidebar-layout">
 						<FieldContent>
 							<FieldLabel htmlFor={`${field}-sidebar-layout`}>Sidebar layout</FieldLabel>

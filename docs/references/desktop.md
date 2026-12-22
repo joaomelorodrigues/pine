@@ -114,6 +114,13 @@ for you across connected machines.
   open the sidebar if clicked from rail-only mode. Click an active tile again to clear the filter,
   or right-click to edit, update a view, or unpin. Use `+` at the bottom to save the current view or
   pin agents, folders, and presets — synced across devices via `/ui/sidebar`.
+- **Agents in the sidebar**: **Settings > General > Sidebar shows > Agents** lists each agent once,
+  with its last message, instead of every conversation. Right-click an agent to pin it to the top or
+  move it to a section of your own; pins are the favorites rail's. The title bar shows the
+  conversation in front, and its menu holds the agent's other conversations. Search still covers
+  every conversation. The favorites rail, agent picker and activity monitor are hidden here, and the
+  footer's options button opens Work and Automations or brings the conversations back. Sections are
+  kept per device.
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
   switcher (adapts to sidebar width). View and Manual live in `☰`, not the footer.
 

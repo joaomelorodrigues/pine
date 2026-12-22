@@ -62,13 +62,15 @@ export function SidebarCycleButton({
 	const s = useModel(store);
 	const { isMobile, openMobile, setOpenMobile } = useSidebar();
 	const state = s.sidebarCycleState(isMobile ? openMobile : undefined);
-	const label = NEXT_LABEL[state];
+	const agents = s.sidebarStyle === "agents";
+	const label = agents && state === 1 ? "Hide sidebar" : NEXT_LABEL[state];
 
 	const onClick = () => {
 		if (!isMobile) {
 			s.cycleSidebar();
 			return;
 		}
+		if (agents) return setOpenMobile(state === 0);
 		if (state === 0) {
 			s.setFavoritesRail(false);
 			setOpenMobile(true);
@@ -85,6 +87,7 @@ export function SidebarCycleButton({
 
 	const onContextMenu = async (e: React.MouseEvent<HTMLButtonElement>) => {
 		e.preventDefault();
+		if (agents) return;
 		const picked = await contextMenu(
 			[
 				{ id: "closed", label: "Hide sidebar & rail", checked: state === 0 },
@@ -134,7 +137,7 @@ export function SidebarCycleButton({
 					/>
 				}
 			>
-				<SidebarCycleIcon state={state} />
+				<SidebarCycleIcon state={agents && state === 1 ? 3 : state} />
 			</TooltipTrigger>
 			<TooltipContent side={tooltipSide} align={tooltipAlign}>
 				{label}

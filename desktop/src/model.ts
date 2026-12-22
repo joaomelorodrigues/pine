@@ -117,6 +117,23 @@ export const DISK = new Model();
 /** Narrow signal for cached conversation previews (hover cards, reference chips) so loading a preview never re-renders the whole app. */
 export const PREVIEWS = new Model();
 
+export type SidebarStyle = "threads" | "agents";
+/** A section of the list of agents. */
+export interface AgentSection {
+	name: string;
+	agents: string[];
+}
+
+function readAgentSections(raw: string | null): AgentSection[] {
+	try {
+		const list: unknown = JSON.parse(raw ?? "[]");
+		if (!Array.isArray(list)) return [];
+		return list.flatMap((x) => (typeof x?.name === "string" && Array.isArray(x.agents) ? [{ name: x.name, agents: x.agents.filter((id: unknown) => typeof id === "string") }] : []));
+	} catch {
+		return [];
+	}
+}
+
 /** Draw again whenever the model says it changed. */
 export function useModel<T extends Model>(model: T): T {
 	useSyncExternalStore(model.subscribe, model.version);
@@ -1202,6 +1219,10 @@ export class Store extends Model {
 	sidebar = localStorage.getItem("pine.sidebar") !== "hidden";
 	/** Whether the narrow favorites icon rail beside the sidebar (or standalone beside content) is open. */
 	favoritesRail = localStorage.getItem("pine.favoritesRail") === "shown";
+	/** What the side bar lists: every conversation ("threads"), or each agent once ("agents", Settings > General). */
+	sidebarStyle: SidebarStyle = localStorage.getItem("pine.sidebarStyle") === "agents" ? "agents" : "threads";
+	/** The owner's sections in the list of agents, in order; an agent is in one at most. */
+	agentSections: AgentSection[] = readAgentSections(localStorage.getItem("pine.agentSections"));
 	/** Owner-pinned shortcuts on the favorites rail (`undefined` until customized, so starter defaults can be derived). */
 	favorites?: SidebarFavorite[] = (() => {
 		try {
@@ -2033,6 +2054,11 @@ export class Store extends Model {
 			this.scrolls.set(next, value);
 		}
 		for (const set of [this.pins, this.folded]) for (const key of [...set]) if (moved(key) !== key) set.delete(key), set.add(moved(key));
+		this.saveAgentSections(this.agentSections.map((x) => ({ ...x, agents: x.agents.map(moved) })));
+		if (this.favorites?.some((f) => f.kind === "agent" && f.agent === from)) {
+			this.favorites = this.favorites.map((f) => (f.kind === "agent" && f.agent === from ? { ...f, agent: to } : f));
+			this.saveFavorites();
+		}
 		for (const [key, value] of [...this.sectionColors]) {
 			const next = key === agentSectionKey(from)
 				? agentSectionKey(to)
@@ -5213,6 +5239,53 @@ export class Store extends Model {
 			const agent = this.agent(c.agent);
 			return agent ? [{ agent, standing: c.standing, status: this.agentTileStatus(c.agent, undefined, m) }] : [];
 		});
+	}
+
+	/** One agent's conversations for the list of agents and its menu, the newest first: no archived and no ephemeral ones. */
+	agentConversations(id: string): Conversation[] {
+		return [...this.agentRows(id).values()].filter((c) => !isEphemeral(c) && c.archived === undefined).sort((a, b) => b.last - a.last);
+	}
+
+	/** A click on an agent in the list of agents: what calls for the owner, else its newest conversation. Nothing moves when it is in front already. */
+	async openAgent(id: string): Promise<void> {
+		const at = this.calling(id);
+		const front = this.active;
+		if (!at && front && (front.kind === "chat" || front.kind === "peer-chat") && front.agent === id) return;
+		await this.openTab(at?.agent ?? id, at?.session ?? this.agentConversations(id)[0]?.session ?? "main", true, true, undefined, false, true);
+	}
+
+	setSidebarStyle(style: SidebarStyle): void {
+		if (this.sidebarStyle === style) return;
+		this.sidebarStyle = style;
+		localStorage.setItem("pine.sidebarStyle", style);
+		// The list of agents has no picker: a scope chosen before would narrow its search unseen.
+		if (style === "agents" && this.scope.length) this.setScope([]);
+		this.touch();
+	}
+
+	private saveAgentSections(next: AgentSection[]): void {
+		this.agentSections = next.filter((x) => x.agents.length);
+		localStorage.setItem("pine.agentSections", JSON.stringify(this.agentSections));
+		this.touch();
+	}
+
+	/** Puts an agent in a section, made when there is none by that name; without a name, in none. */
+	moveToSection(agent: string, name: string | undefined): void {
+		const next = this.agentSections.map((x) => ({ ...x, agents: x.agents.filter((id) => id !== agent) }));
+		const at = next.find((x) => x.name === name);
+		if (at) at.agents.push(agent);
+		else if (name) next.push({ name, agents: [agent] });
+		this.saveAgentSections(next);
+	}
+
+	/** Renames a section, into another one when that has the name already; without a name its agents are in none. */
+	renameSection(name: string, to: string | undefined): void {
+		const from = this.agentSections.find((x) => x.name === name);
+		if (!from || name === to) return;
+		if (!to) return this.saveAgentSections(this.agentSections.filter((x) => x !== from));
+		const into = this.agentSections.find((x) => x.name === to);
+		if (!into) return this.saveAgentSections(this.agentSections.map((x) => (x === from ? { ...x, name: to } : x)));
+		this.saveAgentSections(this.agentSections.flatMap((x) => (x === from ? [] : x === into ? [{ ...x, agents: [...x.agents, ...from.agents] }] : [x])));
 	}
 
 	/** An activity row's click: the conversation that calls for the most comes to the front (`calling`), the agent's main one when none does. The scope does not change. */
@@ -12026,6 +12099,7 @@ export class Store extends Model {
 	 */
 	sidebarCycleState(mobileOpen?: boolean): 0 | 1 | 2 | 3 {
 		const side = mobileOpen !== undefined ? mobileOpen : this.sidebar;
+		if (this.sidebarStyle === "agents") return side ? 1 : 0;
 		if (!side && !this.favoritesRail) return 0;
 		if (side && !this.favoritesRail) return 1;
 		if (side && this.favoritesRail) return 2;
@@ -12035,6 +12109,7 @@ export class Store extends Model {
 	/** Cycles through all four layouts: none → sidebar → sidebar + rail → rail only → none. */
 	cycleSidebar(): void {
 		const cur = this.sidebarCycleState();
+		if (this.sidebarStyle === "agents") return this.setSidebarLayoutState(cur === 0, this.favoritesRail);
 		if (cur === 0) this.setSidebarLayoutState(true, false);
 		else if (cur === 1) this.setSidebarLayoutState(true, true);
 		else if (cur === 2) this.setSidebarLayoutState(false, true);

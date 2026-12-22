@@ -51,6 +51,8 @@ import { ActivityRow, TileBadges } from "@/components/activity-row";
 import { EMPTY_TILE_STATUS, type TileStatus } from "@/standing";
 import { WhatsNew } from "@/components/whats-new";
 import { LensHeader, SidebarActivity } from "./sidebar/header.tsx";
+import { SidebarSearchField } from "./sidebar/search.tsx";
+import { AgentListBody, AgentListOptions, AgentListTools, ConversationMenu } from "./sidebar/agent-list.tsx";
 import { FAVORITES_RAIL_WIDTH, FavoritesRail } from "./sidebar/favorites-rail.tsx";
 import { LENS_VIEW, Title } from "./sidebar/index.tsx";
 import { WorkItems } from "./sidebar/work.tsx";
@@ -277,7 +279,10 @@ function SidebarColumnContent() {
 	const s = useModel(store);
 	const update = s.updatePhase;
 	const older = s.service.status === "ready" && s.service.olderThan ? s.service : undefined;
-	const { Body } = LENS_VIEW[s.lens];
+	// The list of agents stands in for the Agents lens; a search still goes through every conversation.
+	const agents = s.sidebarStyle === "agents";
+	const list = agents && s.lens === "all";
+	const Body = list && !s.isSearching() ? AgentListBody : LENS_VIEW[s.lens].Body;
 	const sideScroll = useRef<HTMLDivElement>(null);
 	const sideRestored = useRef(false);
 	useEffect(() => {
@@ -339,9 +344,7 @@ function SidebarColumnContent() {
 	}, [s.opened, s.agents.length, s.conversations.size]);
 	return (
 		<div className="flex min-h-0 min-w-0 flex-1 flex-col">
-			<SidebarHeader className="pt-0">
-				<LensHeader />
-			</SidebarHeader>
+			{!list ? <SidebarHeader className="pt-0"><LensHeader /></SidebarHeader> : s.searchVisible() ? <SidebarHeader className="pt-0"><SidebarSearchField /></SidebarHeader> : null}
 			<SidebarContent ref={sideScroll}>
 				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
 					<ScrollContent><Body /></ScrollContent>
@@ -355,7 +358,7 @@ function SidebarColumnContent() {
 							<HoverTooltip><TooltipTrigger render={<SidebarMenuButton onClick={() => s.openSettings("general")} />}><TriangleAlertIcon /><span className="min-w-0 flex-1 truncate">An older pine is running</span></TooltipTrigger><TooltipContent>{`This app is attached to pine ${older.version}, which is older than the pine it ships with (${older.olderThan}). Restart pine on the newer version. Settings › General explains how.`}</TooltipContent></HoverTooltip>
 						</SidebarMenuItem>
 					) : null}
-					<Machines />
+					{agents ? <div className="flex items-center gap-1"><div className="min-w-0 flex-1"><Machines /></div><AgentListOptions /></div> : <Machines />}
 				</SidebarMenu>
 			</SidebarFooter>
 		</div>
@@ -370,7 +373,7 @@ export function Sidebar() {
 	// On a Mac the sheet has a free edge on the right. In a column, activity sits beside the header controls.
 	const hintRight = isMobile && s.platform === "darwin" && calling.length > 0;
 	const activity = <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} hintRight={hintRight} noDrag={!isMobile} />;
-	const railOpen = s.favoritesRail;
+	const railOpen = s.favoritesRail && s.sidebarStyle !== "agents";
 	const railPresence = useAnimatedPresence(railOpen, 220);
 	return (
 		<SidebarRoot
@@ -383,7 +386,7 @@ export function Sidebar() {
 			<SidebarHeader ref={header} className={cn("h-12 flex-none flex-row items-center gap-1 pt-2.5 pr-2 pb-1.5 pl-window-buttons", !isMobile && "[-webkit-app-region:drag]")}>
 				<SidebarCycleButton className={cn(!isMobile && "[-webkit-app-region:no-drag]")} tooltipSide="bottom" tooltipAlign="start" />
 				{!isMobile && <HistoryNav noDrag />}
-				{activity}
+				{s.sidebarStyle !== "agents" ? activity : s.lens === "all" ? <AgentListTools /> : null}
 			</SidebarHeader>
 			<div className="flex min-h-0 min-w-0 flex-1">
 				<div
@@ -1448,6 +1451,27 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
 }
 
 /**
+ * A row's tabs. Where the side bar lists agents, its conversations are one menu in the middle of the bar (the one in
+ * front, or the last that was), and only Settings, Files and the like are tabs beside it.
+ */
+function Tabbed({ items, group, front, noDrag }: { items: string[]; group?: string; front?: string; noDrag?: boolean }) {
+	const s = useModel(store);
+	const last = useRef<string>(undefined);
+	const talks = items.filter((i) => ["chat", "peer-chat"].includes(s.tabOf(i)?.kind ?? ""));
+	if (front && talks.includes(front)) last.current = front;
+	if (s.sidebarStyle !== "agents" || !talks.length) return <TabRow items={items} group={group} front={front} noDrag={noDrag} />;
+	const shown = last.current && talks.includes(last.current) ? last.current : talks[0];
+	const others = items.filter((i) => !talks.includes(i));
+	return (
+		<>
+			<span className="h-full min-w-0 flex-1" />
+			<ConversationMenu item={shown} front={shown === front} noDrag={noDrag} />
+			{others.length ? <TabRow items={others} group={group} front={front} noDrag={noDrag} /> : null}
+		</>
+	);
+}
+
+/**
  * A group's bar: its tabs, and its button for a new conversation. A group along the top of the window is the
  * window's title bar there too: it moves the window, the one at the left carries the side bar's button (or makes room
  * for a Mac's window buttons), the one at the right the window's controls.
@@ -1504,11 +1528,11 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 					{lead && s.connecting ? <ConnectingPill /> : null}
 				</>
 			)}
-			<TabRow items={items} group={g.id} front={g.front} noDrag={sides.top} />
+			<Tabbed items={items} group={g.id} front={g.front} noDrag={sides.top} />
 			{talks || !items.length ? (
 				<div className="flex shrink-0 items-center">
-					{talks && items.length > 1 ? <TabListButton items={items} front={g.front} noDrag={sides.top} /> : null}
-					<NewConversationButton group={g.id} disabled={s.loadingWorkspace} noDrag={sides.top} />
+					{talks && items.length > 1 && s.sidebarStyle !== "agents" ? <TabListButton items={items} front={g.front} noDrag={sides.top} /> : null}
+					{talks && s.sidebarStyle === "agents" ? null : <NewConversationButton group={g.id} disabled={s.loadingWorkspace} noDrag={sides.top} />}
 				</div>
 			) : null}
 			{/* Fill remaining top-row bar space as a drag handle without reserving a fixed gap when tabs overflow. */}
@@ -1573,10 +1597,10 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 					{!column && s.connecting ? <ConnectingPill /> : null}
 				</>
 			)}
-			<TabRow items={s.ordered.map((t) => t.item)} front={s.active?.item} noDrag />
+			<Tabbed items={s.ordered.map((t) => t.item)} front={s.active?.item} noDrag />
 			<div className="flex shrink-0 items-center">
-				{s.ordered.length > 1 ? <TabListButton items={s.ordered.map((t) => t.item)} front={s.active?.item} noDrag /> : null}
-				<NewConversationButton disabled={s.loadingWorkspace} noDrag />
+				{s.ordered.length > 1 && s.sidebarStyle !== "agents" ? <TabListButton items={s.ordered.map((t) => t.item)} front={s.active?.item} noDrag /> : null}
+				{s.sidebarStyle === "agents" && s.tabs.length ? null : <NewConversationButton disabled={s.loadingWorkspace} noDrag />}
 			</div>
 			<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
 			<AttentionTrigger noDrag />
@@ -2260,7 +2284,7 @@ function DesktopWorkspaceLayout() {
 	}, []);
 
 	const column = s.sidebar;
-	const rail = s.favoritesRail;
+	const rail = s.favoritesRail && s.sidebarStyle !== "agents";
 	const columnPresence = useAnimatedPresence(column, 220);
 	const railPresence = useAnimatedPresence(rail, 220);
 
@@ -2328,7 +2352,7 @@ function DesktopWorkspaceLayout() {
 							inert={!column ? true : undefined}
 							className="ml-[calc(var(--spacing-window-buttons)+5.25rem)] flex h-full min-w-0 flex-1 items-center pt-2.5 pb-1.5 [-webkit-app-region:drag]"
 						>
-							<SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} noDrag />
+							{s.sidebarStyle === "agents" ? (s.lens === "all" ? <AgentListTools /> : null) : <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} noDrag />}
 						</div>
 					) : null}
 				</div>
@@ -2608,7 +2632,7 @@ function OwnerApp() {
 							<Sidebar />
 							<div id="main" className="flex min-h-0 min-w-0 flex-1">
 								<SidebarSignals />
-								<DockArea column={false} railOnly={s.favoritesRail} narrow />
+								<DockArea column={false} railOnly={s.favoritesRail && s.sidebarStyle !== "agents"} narrow />
 							</div>
 						</>
 					) : (

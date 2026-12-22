@@ -1,0 +1,296 @@
+import { CheckIcon, ChevronDownIcon, MessageSquarePlusIcon, PanelLeftIcon, PlusIcon, SlidersHorizontalIcon, UserPlusIcon } from "lucide-react";
+import { useEffect } from "react";
+import { cn } from "cn";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { TileBadges } from "@/components/activity-row";
+import { AgentAvatar } from "@/components/agent-avatar";
+import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
+import { HoverTooltip } from "@/components/hover-tooltip";
+import { contextMenu, type MenuEntry } from "@/components/page-menu";
+import type { AgentInfo, Conversation } from "../api.ts";
+import { LENS_LABEL, LENSES } from "../lenses.ts";
+import { PREVIEWS, store, useModel } from "../model.ts";
+import { tileStatusSummary } from "../standing.ts";
+import { baseName, shortAgo, stripMarkdown } from "../text.ts";
+import { agentItems, agentPicked } from "./agent-menu.ts";
+import { AddMenu } from "./add-menu.tsx";
+import { conversationItems, conversationPicked, ConversationsSkeleton, Title } from "./rows.tsx";
+import { SidebarSearchTrigger } from "./search.tsx";
+
+/** Beside the window's buttons, over the agent list: search and what can be started, nothing that picks an agent. */
+export function AgentListTools() {
+	const s = useModel(store);
+	return (
+		<SidebarMenu className="[-webkit-app-region:no-drag] ml-auto w-auto">
+			<SidebarMenuItem className="flex items-center gap-0.5">
+				<SidebarSearchTrigger />
+				<AddMenu label="New" disabled={s.waitingForDaemon}>
+					<DropdownMenuItem onClick={() => void s.newConversation()}><MessageSquarePlusIcon />New conversation</DropdownMenuItem>
+					<DropdownMenuItem onClick={() => ((s.newAgent = true), s.touch())}><UserPlusIcon />New agent…</DropdownMenuItem>
+				</AddMenu>
+			</SidebarMenuItem>
+		</SidebarMenu>
+	);
+}
+
+/** The agent's menu, and where the list shows it. */
+async function menu(a: AgentInfo, where?: { x: number; y: number }): Promise<void> {
+	const s = store;
+	const pin = s.resolvedFavorites().find((f) => f.kind === "agent" && f.agent === a.id);
+	const at = s.agentSections.find((x) => x.agents.includes(a.id));
+	const sections: MenuEntry[] = [
+		...s.agentSections.map((x) => ({ id: `section:${x.name}`, label: x.name, checked: x === at })),
+		...(at ? [{ id: "no-section", label: "No section" }] : []),
+		{ id: "new-section", label: "New section…" },
+	];
+	const picked = await contextMenu(
+		[
+			{ id: "top", label: pin ? "Unpin from the top" : "Pin to the top" },
+			{ id: "section", label: "Move to Section", items: sections },
+			{ id: "sep-list", label: "", separator: true },
+			...agentItems(a),
+		],
+		where,
+	);
+	if (picked === "top") return void (pin ? s.removeFavorite(pin.id) : s.pinFavorite({ kind: "agent", agent: a.id }));
+	if (picked === "no-section") return s.moveToSection(a.id, undefined);
+	if (picked?.startsWith("section:")) return s.moveToSection(a.id, picked.slice("section:".length));
+	if (picked === "new-section") {
+		const name = await s.pick({ title: `New section with ${a.id}`, items: [], free: true, placeholder: "Section name" });
+		if (name?.trim()) s.moveToSection(a.id, name.trim());
+		return;
+	}
+	// A pinned agent has no line to type a name in.
+	if (picked === "rename" && pin) {
+		const to = await s.pick({ title: `Rename ${a.id}`, items: [], free: true, placeholder: "New name" });
+		if (to?.trim()) await s.renameAgent(a.id, to.trim());
+		return;
+	}
+	await agentPicked(a, picked);
+}
+
+/** What the second line says: what the agent needs, else the last thing said in its latest conversation. */
+function lastLine(a: AgentInfo, c: Conversation | undefined): { text: string; tone?: string } {
+	const standing = store.standing(a.id);
+	if (standing === "waits") return { text: "Needs you", tone: "text-warn" };
+	if (standing === "failed") return { text: "Failed", tone: "text-destructive" };
+	const said = c && store.conversationPreview(a.id, c.session)?.messages.at(-1)?.text;
+	return { text: said ? stripMarkdown(said) : a.description || "No messages yet" };
+}
+
+function useAgentLine(a: AgentInfo) {
+	const s = useModel(store);
+	useModel(PREVIEWS);
+	const { setOpenMobile } = useSidebar();
+	const latest = s.agentConversations(a.id)[0];
+	const peer = s.isPeerTarget(a.id);
+	useEffect(() => {
+		if (latest?.tasks && !peer) void s.loadConversationPreview(a.id, latest.session);
+	}, [s, a.id, peer, latest?.session, latest?.last, latest?.tasks]);
+	const front = s.active;
+	return {
+		latest,
+		on: front !== undefined && (front.kind === "chat" || front.kind === "peer-chat") && front.agent === a.id,
+		status: s.agentTileStatus(a.id),
+		open: () => {
+			setOpenMobile(false);
+			void s.openAgent(a.id);
+		},
+	};
+}
+
+function Face({ a, size, ring }: { a: AgentInfo; size: "lg" | "xl"; ring?: string }) {
+	const s = store;
+	const edit = s.editingAgent?.id === a.id && s.editingAgent.what === "color";
+	return (
+		<span className="group/tile relative flex shrink-0">
+			<AgentAvatar agent={a} size="lg" className={size === "xl" ? "size-14 rounded-xl text-xl after:rounded-xl *:rounded-xl *:text-xl" : undefined} />
+			<TileBadges status={s.agentTileStatus(a.id)} ringClass={ring} />
+			{edit ? (
+				<span onClick={(e) => e.stopPropagation()}><AgentAvatarPicker
+					agent={a}
+					open
+					onOpenChange={(now) => now || s.doneEditingAgent()}
+					onChange={(c) => void s.colorAgent(a.id, c)}
+					onInitials={(i) => void s.initialsAgent(a.id, i)}
+					nativeButton={false}
+					trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute inset-0" />}
+				/></span>
+			) : null}
+		</span>
+	);
+}
+
+function PinnedAgent({ a }: { a: AgentInfo }) {
+	const { on, open, status } = useAgentLine(a);
+	const says = tileStatusSummary(status);
+	return (
+		<Button
+			variant="ghost"
+			data-slot="agent-pin"
+			data-agent={a.id}
+			aria-current={on || undefined}
+			aria-label={says ? `${a.id}, ${says}` : a.id}
+			className={cn("h-auto w-20 flex-col gap-1.5 px-1 py-2 font-normal", on && "bg-sidebar-accent text-sidebar-accent-foreground")}
+			onClick={open}
+			onContextMenu={(e) => (e.preventDefault(), void menu(a))}
+		>
+			<Face a={a} size="xl" />
+			<span className="w-full truncate text-xs">{a.id}</span>
+		</Button>
+	);
+}
+
+function AgentLine({ a }: { a: AgentInfo }) {
+	const s = store;
+	const { on, open, latest, status } = useAgentLine(a);
+	const line = lastLine(a, latest);
+	const says = tileStatusSummary(status);
+	if (s.editingAgent?.id === a.id && s.editingAgent.what === "rename") {
+		return (
+			<SidebarMenuItem className="flex h-14 items-center gap-2.5 px-2">
+				<Face a={a} size="lg" />
+				<AgentNameInput id={a.id} className="h-8" onDone={(to) => (s.doneEditingAgent(), to && void s.renameAgent(a.id, to))} />
+			</SidebarMenuItem>
+		);
+	}
+	return (
+		<SidebarMenuItem>
+			<SidebarMenuButton
+				data-slot="agent-row"
+				data-agent={a.id}
+				isActive={on}
+				aria-description={says || undefined}
+				className="h-14 gap-2.5"
+				onClick={open}
+				onContextMenu={(e) => (e.preventDefault(), void menu(a))}
+			>
+				<Face a={a} size="lg" />
+				<span className="flex min-w-0 flex-1 flex-col">
+					<span className="flex items-baseline gap-2">
+						<span className="min-w-0 flex-1 truncate font-medium text-foreground">{a.id}</span>
+						{latest?.last ? <span className="shrink-0 text-xs font-normal text-faint tabular-nums">{shortAgo(latest.last)}</span> : null}
+					</span>
+					<span className={cn("truncate text-xs font-normal text-muted-foreground", line.tone)}>{line.text}</span>
+				</span>
+			</SidebarMenuButton>
+		</SidebarMenuItem>
+	);
+}
+
+function Section({ name, agents }: { name?: string; agents: AgentInfo[] }) {
+	const s = store;
+	if (!agents.length) return null;
+	const sectionMenu = async () => {
+		if (!name) return;
+		const picked = await contextMenu([
+			{ id: "rename", label: "Rename…" },
+			{ id: "remove", label: "Remove section" },
+		]);
+		if (picked === "remove") s.renameSection(name, undefined);
+		if (picked === "rename") {
+			const to = await s.pick({ title: `Rename ${name}`, items: [], free: true, placeholder: "Section name" });
+			if (to?.trim()) s.renameSection(name, to.trim());
+		}
+	};
+	return (
+		<SidebarGroup className="py-1">
+			{name ? <SidebarGroupLabel onContextMenu={(e) => (e.preventDefault(), void sectionMenu())}>{name}</SidebarGroupLabel> : null}
+			<SidebarMenu className="gap-0.5">{agents.map((a) => <AgentLine key={a.id} a={a} />)}</SidebarMenu>
+		</SidebarGroup>
+	);
+}
+
+/** Every agent once: the pinned ones large at the top, the rest under the owner's sections. */
+export function AgentListBody() {
+	const s = useModel(store);
+	if (s.waitingForDaemon || (s.conversations.size === 0 && s.agents.length > 0)) return <SidebarGroup><ConversationsSkeleton /></SidebarGroup>;
+	const pinned = s.resolvedFavorites().flatMap((f) => (f.kind === "agent" ? (s.sidebarAgent(f.agent) ?? []) : []));
+	const top = new Set(pinned.map((a) => a.id));
+	const rest = s.agents.filter((a) => !top.has(a.id));
+	const placed = new Set(s.agentSections.flatMap((x) => x.agents));
+	const peers = s.peerAgents.flatMap((p) => (top.has(p.target) ? [] : (s.sidebarAgent(p.target) ?? [])));
+	return (
+		<div data-slot="agent-list" className="flex flex-col pb-2">
+			{pinned.length ? <div className="flex flex-wrap justify-center gap-1 px-2 pb-1">{pinned.map((a) => <PinnedAgent key={a.id} a={a} />)}</div> : null}
+			{s.agentSections.map((x) => <Section key={x.name} name={x.name} agents={x.agents.flatMap((id) => rest.find((a) => a.id === id) ?? [])} />)}
+			<Section name={s.agentSections.length ? "Other agents" : undefined} agents={rest.filter((a) => !placed.has(a.id))} />
+			<Section name="Peers" agents={peers} />
+		</div>
+	);
+}
+
+/** At the foot of the agent list: the other lists, and the way back to the full side bar. */
+export function AgentListOptions() {
+	const s = useModel(store);
+	return (
+		<DropdownMenu>
+			<HoverTooltip>
+				<TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="shrink-0" aria-label="Sidebar options" />} />}><SlidersHorizontalIcon /></TooltipTrigger>
+				<TooltipContent side="top">Sidebar options</TooltipContent>
+			</HoverTooltip>
+			<DropdownMenuContent side="top" align="end" className="min-w-52">
+				<DropdownMenuGroup>
+					{LENSES.map((l) => (
+						<DropdownMenuItem key={l} onClick={() => s.setLens(l)}>
+							<span className="flex-1">{LENS_LABEL[l]}</span>
+							{s.lens === l ? <CheckIcon /> : null}
+						</DropdownMenuItem>
+					))}
+				</DropdownMenuGroup>
+				<DropdownMenuSeparator />
+				<DropdownMenuItem onClick={() => s.setSidebarStyle("threads")}><PanelLeftIcon />Show conversations in the sidebar</DropdownMenuItem>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+}
+
+/** The conversation in front, in the title bar: its agent and title, and a menu of the agent's other conversations. */
+export function ConversationMenu({ item, front, noDrag }: { item: string; front: boolean; noDrag?: boolean }) {
+	const s = useModel(store);
+	const tab = s.tabOf(item);
+	const a = tab && s.sidebarAgent(tab.agent);
+	if (!tab || !a) return null;
+	const rows = s.agentConversations(a.id);
+	return (
+		<DropdownMenu>
+			<DropdownMenuTrigger
+				render={
+					<Button
+						variant="secondary"
+						size="sm"
+						data-slot="conversation-menu"
+						className={cn("min-w-0 shrink rounded-full px-1.5 pr-2.5", !front && "opacity-60", noDrag && "[-webkit-app-region:no-drag]")}
+						onClick={() => front || s.front(item)}
+					/>
+				}
+			>
+				<AgentAvatar agent={a} size="xs" />
+				<span className="max-w-1/2 shrink-0 truncate">{a.id}</span>
+				<span className="min-w-0 truncate font-normal text-muted-foreground"><Title agent={a.id} session={tab.session} /></span>
+				<ChevronDownIcon className="text-muted-foreground" />
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="center" className="w-88 max-w-(--available-width)">
+				<DropdownMenuGroup className="max-h-80 overflow-y-auto">
+					{rows.map((c) => (
+						<DropdownMenuItem
+							key={c.session}
+							data-session={c.session}
+							onClick={() => void s.openTab(a.id, c.session, true, true, undefined, false, true)}
+							onContextMenu={(e) => (e.preventDefault(), void contextMenu(conversationItems(c, a.id)).then((picked) => conversationPicked(a.id, c, picked)))}
+						>
+							<span className="min-w-0 flex-1 truncate"><Title agent={a.id} session={c.session} /></span>
+							<span className="max-w-32 shrink-0 truncate text-xs text-muted-foreground">{[c.folder && baseName(c.folder), c.last ? shortAgo(c.last) : undefined].filter(Boolean).join(" · ")}</span>
+							<CheckIcon className={cn(c.session !== tab.session && "invisible")} />
+						</DropdownMenuItem>
+					))}
+				</DropdownMenuGroup>
+				<DropdownMenuSeparator />
+				<DropdownMenuItem onClick={() => void s.openDraft({ agent: a.id })}><PlusIcon />New conversation</DropdownMenuItem>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+}
