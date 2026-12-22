@@ -71,7 +71,7 @@ test("vault: the owner is asked with the site and the account, a saved yes holds
 	t.after(() => h.close());
 	let open = true;
 	const logins = ["joe", "ann"].map((username) => ({ id: username, name: `Site of ${username}`, username, uris: [{ uri: username === "joe" ? "https://example.com" : "https://other.example" }] }));
-	const fake: VaultProvider = { missing: () => undefined, connect: async () => {}, unlock: async () => {}, lock: () => void (open = false), forget: async () => {}, get open() { return open; }, sync: async () => {}, logins: async (f) => (f === "Pine" ? logins : undefined), password: async () => PASSWORD };
+	const fake: VaultProvider = { missing: () => undefined, download: () => undefined, connect: async () => {}, unlock: async () => {}, lock: () => void (open = false), forget: async () => {}, get open() { return open; }, sync: async () => {}, logins: async (f) => (f === "Pine" ? logins : undefined), password: async () => PASSWORD };
 	const vault = new Vault(h.pine.cfg.dataDir, { warn() {} } as any, fake);
 	await vault.connect({ server: "https://vault.example", email: "me@example.com", password: "master" });
 	assert.ok(!fs.readFileSync(path.join(h.pine.cfg.dataDir, "vault", "vault.json"), "utf8").includes("master"));
