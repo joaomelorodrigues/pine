@@ -535,7 +535,6 @@ export class HttpServer {
 						if (sub === "worktree") return send(200, { worktree: (await this.manager.worktreeStatus(needAgent(), session)) ?? null });
 						if (sub === "nudge") return send(200, { nudge: this.manager.worktreeNudgeOf(needAgent(), session) });
 						if (sub === "bookmarks") return send(200, this.manager.bookmarksOf(needAgent(), session));
-						if (sub === "reactions") return send(200, this.manager.reactionsOf(needAgent(), session));
 						if (sub === "design") return send(200, this.manager.designOf(needAgent(), session));
 						if (sub === "folders") return send(200, this.manager.folders(needAgent(), q.get("in") || undefined));
 					} else if (parts.length === 4) {
@@ -1259,15 +1258,6 @@ export class HttpServer {
 					return send(200, { ...r, ...(r.folder && inRepo(r.folder) ? { repo: true } : {}) });
 				} catch (e) {
 					throw new HttpError(409, errText(e));
-				}
-			}
-			if (parts[0] === "agents" && parts[2] === "reactions" && parts.length === 3) {
-				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
-				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
-				try {
-					return send(200, this.manager.react(parts[1], body.session, body.task, body.part, body.emoji));
-				} catch (e) {
-					throw new HttpError(400, errText(e));
 				}
 			}
 			if (parts[0] === "agents" && parts[2] === "bookmarks" && parts.length === 3) {
