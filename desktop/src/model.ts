@@ -5246,9 +5246,9 @@ export class Store extends Model {
 		});
 	}
 
-	/** One agent's conversations for the list of agents and its menu, the newest first: no archived and no ephemeral ones. */
-	agentConversations(id: string): Conversation[] {
-		return [...this.agentRows(id).values()].filter((c) => !isEphemeral(c) && c.archived === undefined).sort((a, b) => b.last - a.last);
+	/** One agent's conversations for the list of agents and its menu, the newest first and no ephemeral ones: those in use, or the archived. */
+	agentConversations(id: string, archived = false): Conversation[] {
+		return [...this.agentRows(id).values()].filter((c) => !isEphemeral(c) && (c.archived !== undefined) === archived).sort((a, b) => b.last - a.last);
 	}
 
 	/** The row a conversation has in the lists, archived ones too. */

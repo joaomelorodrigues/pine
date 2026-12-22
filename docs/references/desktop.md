@@ -117,7 +117,8 @@ for you across connected machines.
 - **Agents in the sidebar**: **Settings > General > Sidebar shows > Agents** lists each agent once,
   with its last message, instead of every conversation. Right-click an agent to pin it to the top or
   move it to a section of your own; pins are the favorites rail's. The title bar shows the
-  conversation in front, and its menu holds the agent's other conversations. Search still covers
+  conversation in front, and its menu holds the agent's other conversations: pinned first with a star, then the
+  newest, and **Archived** at the end. Search still covers
   every conversation. The favorites rail, agent picker, activity monitor and Attention bell are hidden here (the menu at the foot of the sidebar counts what waits for you), and so are the Work and Automations
   lenses and the panel's Agent tab: an agent's settings have them all. They open as a
   page of their own from the agent (**Agent settings** in the title menu or the right-click menu), and
