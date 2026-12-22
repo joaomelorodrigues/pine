@@ -5,6 +5,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { InlineSoundBars } from "@/components/inline-meter";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroupButton } from "@/components/ui/input-group";
 import { Separator } from "@/components/ui/separator";
@@ -24,6 +25,18 @@ export function ReadAloudInlineBars({ loading = false, stopOnHover = true, class
 			stopOnHover={stopOnHover}
 			className={className}
 		/>
+	);
+}
+
+/** Continuous Read Aloud as an item of the chat menu. */
+export function ReadAloudItem({ tab }: { tab: Tab }) {
+	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
+	if (!supportsSpeech(store.platform)) return null;
+	return (
+		<DropdownMenuCheckboxItem data-window-menu="read-aloud" checked={snap.continuousTab === tab} closeOnClick onCheckedChange={() => readAloud.toggleContinuous(tab)}>
+			<Volume2Icon />
+			Read answers aloud
+		</DropdownMenuCheckboxItem>
 	);
 }
 
@@ -133,6 +146,8 @@ export function ReadAloudComposerButton({
 		);
 	}
 
+	// Beside the list of agents it is turned on in the chat menu (`ReadAloudItem`): here only while it is on, to stop it.
+	if (!on && store.sidebarStyle === "agents") return null;
 	const label = on ? "Stop read aloud" : "Read aloud";
 	return (
 		<HoverTooltip>
