@@ -226,6 +226,8 @@ filters persist per window separately for All agents and each single agent):
   mode, for tokens, cost, cache share, speed, and (on Claude Pro/Max or ChatGPT sign-ins) 5-hour and
   weekly plan limits with reset times. At ≥ 65% the limiting window shows in yellow in place of the
   percentage (red at ≥ 85%). A task's page has it in its header.
+- **Messages**: **Settings > General > Messages** shows answers as plain text (**Plain**, default) or
+  both sides in bubbles, yours in the theme's brand color (**Bubbles**). Kept per device.
 - **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, code panel, hover cards)
   apply soft edge scroll fades and auto-hiding custom scrollbars (native overlay scrollbar on
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
@@ -453,7 +455,7 @@ allowed, no `include`, max 2 MB) and sync via `ui.theme`. Pick a light theme for
 
 | Built-in themes | Kind |
 |---|---|
-| `pmndre` (default), `one-dark-pro`, `dracula`, `tokyo-night`, `catppuccin-mocha`, `nord`, `github-dark`, `gruvbox-dark` | Dark |
+| `pmndre` (default), `neutral-dark` (grey, pmndre's code colors), `one-dark-pro`, `dracula`, `tokyo-night`, `catppuccin-mocha`, `nord`, `github-dark`, `gruvbox-dark` | Dark |
 | `github-light`, `one-light`, `catppuccin-latte`, `solarized-light`, `rose-pine-dawn` | Light |
 
 An optional `"pine"` object overrides exact UI tokens (`#rrggbb` / `#rrggbbaa`): `bg`, `surface`,

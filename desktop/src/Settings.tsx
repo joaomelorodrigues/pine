@@ -542,6 +542,23 @@ function General() {
 
 			<Section title="Conversations">
 				<SettingsRows>
+					<Field orientation="responsive" data-find="chat-style">
+						<FieldContent>
+							<FieldLabel htmlFor={`${field}-chat-style`}>Messages</FieldLabel>
+						</FieldContent>
+						<Control>
+							<Choose
+								id={`${field}-chat-style`}
+								row
+								value={s.chatStyle}
+								items={[
+									{ value: "plain", label: "Plain" },
+									{ value: "bubbles", label: "Bubbles" },
+								]}
+								onChange={(style) => s.setChatStyle(style)}
+							/>
+						</Control>
+					</Field>
 					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
 					{replySuggestions ? <SettingRow s={replySuggestions} reload={settings.reload} hint="Press Tab to accept a suggestion." /> : null}
 					{supportsSpeech(s.platform) ? (
