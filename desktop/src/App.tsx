@@ -1096,7 +1096,7 @@ function PineItems({ button, needs = 0, before, after }: { button: RefObject<HTM
 function PanelButton() {
 	const s = useModel(store);
 	const on = s.shown("code");
-	const label = on ? "Hide the panel" : "Show the panel";
+	const label = on ? "Hide chat panel" : "Show chat panel";
 	return (
 		<HoverTooltip>
 			<TooltipTrigger render={<Button variant="ghost" size="icon-sm" data-slot="panel-toggle" aria-pressed={on} aria-label={label} className={cn("shrink-0 [-webkit-app-region:no-drag]", on && "bg-muted text-foreground")} onClick={() => s.toggle("code")} />}><PanelRightIcon /></TooltipTrigger>
