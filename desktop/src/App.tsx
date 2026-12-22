@@ -360,7 +360,7 @@ function SidebarColumnContent() {
 							<HoverTooltip><TooltipTrigger render={<SidebarMenuButton onClick={() => s.openSettings("general")} />}><TriangleAlertIcon /><span className="min-w-0 flex-1 truncate">An older pine is running</span></TooltipTrigger><TooltipContent>{`This app is attached to pine ${older.version}, which is older than the pine it ships with (${older.olderThan}). Restart pine on the newer version. Settings › General explains how.`}</TooltipContent></HoverTooltip>
 						</SidebarMenuItem>
 					) : null}
-					{list ? <div className="flex items-center gap-1"><div className="min-w-0 flex-1"><Machines /></div><AttentionButton /></div> : <Machines />}
+					<Machines />
 				</SidebarMenu>
 			</SidebarFooter>
 		</div>
@@ -546,10 +546,9 @@ function MachineMenuContent({ side, align, close, pine }: { side: "top" | "botto
 	);
 }
 
-/** What waits for the owner, from every agent, beside pine's menu: a count while there is something, and the way to it. */
+/** What waits for the owner, from every agent, beside the panel's button: a count while there is something, and the way to it. */
 function AttentionButton() {
 	const s = useModel(store);
-	const { isMobile, setOpenMobile } = useSidebar();
 	const needs = s.attentionItems().length;
 	const label = needs ? `Attention, ${needs} waiting for you` : "Attention";
 	return (
@@ -560,18 +559,18 @@ function AttentionButton() {
 						variant="ghost"
 						size={needs ? "sm" : "icon-sm"}
 						data-slot="attention-button"
-						className={cn("shrink-0", needs ? "px-1.5" : "text-muted-foreground", s.attentionOpen && "bg-sidebar-accent")}
+						className={cn("shrink-0 [-webkit-app-region:no-drag]", needs && "px-1.5", s.attentionOpen && "bg-muted text-foreground")}
 						disabled={s.waitingForDaemon}
 						aria-pressed={s.attentionOpen}
 						aria-label={label}
-						onClick={() => (isMobile && setOpenMobile(false), s.toggleAttention())}
+						onClick={() => s.toggleAttention()}
 					/>
 				}
 			>
 				<BellIcon />
 				{needs ? <Badge variant="destructive" className="tabular-nums">{needs}</Badge> : null}
 			</TooltipTrigger>
-			<TooltipContent side="top">{needs ? `${needs} waiting for you` : "Attention"}<Kbd>{shortcut("⇧⌘N")}</Kbd></TooltipContent>
+			<TooltipContent side="bottom">{needs ? `${needs} waiting for you` : "Attention"}<Kbd>{shortcut("⇧⌘N")}</Kbd></TooltipContent>
 		</HoverTooltip>
 	);
 }
@@ -1148,7 +1147,7 @@ function CodeItem() {
 
 /**
  * The menu at the right of the title bar. Beside the list of agents it is the chat's: sharing it, and what its row in
- * a list offers, with the panel's own button before it; what is pine's is in the menu at the foot of the side bar (`MachineButton`).
+ * a list offers, with Attention's and the panel's own buttons before it; what is pine's is in the menu at the foot of the side bar (`MachineButton`).
  */
 function WindowControls() {
 	const s = useModel(store);
@@ -1168,11 +1167,11 @@ function WindowControls() {
 			Share chat…
 		</DropdownMenuItem>
 	);
-	const panel = ofChat && s.codeTab ? <PanelButton /> : null;
-	if (ofChat && !talk) return panel;
+	const buttons = ofChat ? <><AttentionButton />{s.codeTab ? <PanelButton /> : null}</> : null;
+	if (ofChat && !talk) return buttons;
 	return (
 		<div className="relative flex shrink-0">
-			{panel}
+			{buttons}
 			<DropdownMenu
 				onOpenChangeComplete={(open) => {
 					if (open || !next.current) return;
@@ -1617,7 +1616,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 	const topLeft = sides.top && sides.left;
 	const lead = topLeft && !column;
 	const tail = sides.top && sides.right;
-	// Agents are only in the side bar where it lists them; closed, its button says that one needs the owner.
+	// Agents are only in the side bar where it lists them.
 	const calling = s.sidebarStyle === "agents" ? [] : s.activity();
 	const leadPresence = useAnimatedPresence(lead, 220, "grid-template-columns");
 	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
@@ -1692,7 +1691,7 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 	useMediaQuery(ROOM);
 	const { isMobile } = useSidebar();
 	const column = columnShown !== undefined ? columnShown : (s.sidebar && !isMobile);
-	// Agents are only in the side bar where it lists them; closed, its button says that one needs the owner.
+	// Agents are only in the side bar where it lists them.
 	const calling = s.sidebarStyle === "agents" ? [] : s.activity();
 	const leadPresence = useAnimatedPresence(!column, 220, "grid-template-columns");
 	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
