@@ -42,13 +42,16 @@ test("remote: the command finds pine in the login shell's PATH, whatever that sh
 		assert.match(out, /pine service from the login PATH/, shell);
 	}
 	// Without pine anywhere it says so, with the exit code ssh hands on. (A login shell of its own: the system's
-	// profile may put a pine that is installed on this computer on the PATH.)
+	// profile may put a pine that is installed on this computer on the PATH, and this Mac may have /Applications/Pine.app.)
 	fs.rmSync(bin, { recursive: true });
 	const bare = path.join(home, "bare-shell");
 	fs.writeFileSync(bare, `#!/bin/sh\necho ${base}\n`, { mode: 0o755 });
+	const isolatedCmd = fs.existsSync("/Applications/Pine.app")
+		? run.at(-1)!.replace(" /Applications/Pine.app", ` ${path.join(home, "no-system-app", "Pine.app")}`)
+		: run.at(-1)!;
 	const failed = (() => {
 		try {
-			execFileSync("/bin/sh", ["-c", run.at(-1)!], { env: { HOME: home, SHELL: bare, PATH: base }, input: "", encoding: "utf8", stdio: "pipe" });
+			execFileSync("/bin/sh", ["-c", isolatedCmd], { env: { HOME: home, SHELL: bare, PATH: base }, input: "", encoding: "utf8", stdio: "pipe" });
 		} catch (e: any) {
 			return e;
 		}

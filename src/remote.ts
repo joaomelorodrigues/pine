@@ -38,25 +38,45 @@ export function sshHost(value: string | undefined): { host: string; label: strin
 const SSH_OPTIONS = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"];
 
 /**
- * What runs on the other machine, in its owner's environment. ssh hands the command to the login
- * shell there, which may be sh, bash, zsh, fish, csh or tcsh: so what that shell parses is only
- * `exec /bin/sh -c '...'`, with nothing inside the quotes that one of them reads differently (no
- * quote, backslash, "!" or line break; `remoteCommand` checks). The rest is sh. Its PATH is the
- * one the login shell sets (`printenv PATH` means the same in all of them; the last line, in
- * case a startup file prints), and nvm's node when pine was installed with it (nvm sets its PATH
- * in .bashrc, which a shell without a terminal skips). `pine service` exits at once when it
- * attaches to a daemon that runs; `cat` then holds the session, so that the connection and its
- * forward stay, and its stdin stays the leash of a daemon it started.
+ * Shell setup shared by SSH remote, WSL, and SSH peer scripts: restores the login shell's PATH
+ * (`printenv PATH` means the same in sh, bash, zsh, fish, csh and tcsh; the last line, in case a
+ * startup file prints), loads nvm when present (nvm sets its PATH in .bashrc, which a shell
+ * without a terminal skips), and appends `$HOME/.local/bin` if not already on PATH (preserving
+ * existing PATH precedence; macOS login shells like bash often omit it even though Pine's desktop
+ * CLI installer links `pine` there).
  */
-export const REMOTE_SCRIPT = [
+export const REMOTE_ENV_SCRIPT = [
 	`p=$("\${SHELL:-/bin/sh}" -l -c "printenv PATH" </dev/null 2>/dev/null | tail -n 1)`,
 	// (tcsh takes -l only alone; it reads its startup files with -c as well.)
 	`[ -n "$p" ] || p=$("\${SHELL:-/bin/sh}" -c "printenv PATH" </dev/null 2>/dev/null | tail -n 1)`,
 	`[ -n "$p" ] && PATH="$p" && export PATH`,
 	`[ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1`,
-	`command -v pine >/dev/null || { echo "pine is not installed there: no pine command on its PATH." >&2; exit 127; }`,
-	`pine service && exec cat >/dev/null`,
+	`[ -n "$HOME" ] && [ -d "$HOME/.local/bin" ] && case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="\${PATH:+$PATH:}$HOME/.local/bin" && export PATH ;; esac`,
 ].join("; ");
+
+/**
+ * Shell script that resolves `pine` on `PATH` (after `REMOTE_ENV_SCRIPT`) or falls back to a
+ * macOS `Pine.app` bundle (`$HOME/Applications/Pine.app`, then `/Applications/Pine.app`), puts
+ * the command argv in `"$@"`, and executes `run` (or exits 127 when pine is not found).
+ */
+export function remotePineScript(run: string): string {
+	return [
+		REMOTE_ENV_SCRIPT,
+		`if command -v pine >/dev/null 2>&1; then set -- pine; else set --; for app in "$HOME/Applications/Pine.app" /Applications/Pine.app; do if [ -x "$app/Contents/Resources/node/bin/node" ] && [ -f "$app/Contents/Resources/pine/bin/pine.js" ]; then set -- "$app/Contents/Resources/node/bin/node" "$app/Contents/Resources/pine/bin/pine.js"; break; fi; done; fi`,
+		`[ "$#" -gt 0 ] || { echo "pine is not installed there: no pine command on its PATH or in Pine.app." >&2; exit 127; }`,
+		run,
+	].join("; ");
+}
+
+/**
+ * What runs on the other machine, in its owner's environment. ssh hands the command to the login
+ * shell there, which may be sh, bash, zsh, fish, csh or tcsh: so what that shell parses is only
+ * `exec /bin/sh -c '...'`, with nothing inside the quotes that one of them reads differently (no
+ * quote, backslash, "!" or line break; `remoteCommand` checks). The rest is sh. `pine service`
+ * exits at once when it attaches to a daemon that runs; `cat` then holds the session, so that the
+ * connection and its forward stay, and its stdin stays the leash of a daemon it started.
+ */
+export const REMOTE_SCRIPT = remotePineScript(`"$@" service && exec cat >/dev/null`);
 
 export const remoteCommand = () => {
 	if (/['\\!\n]/.test(REMOTE_SCRIPT)) throw new Error("the remote script has a character that a login shell would read differently");
@@ -313,8 +333,14 @@ export async function connectRemote(value: string, opts: { env?: NodeJS.ProcessE
 /** Where the Pine app puts the pine it brings into a distribution: found before one on the PATH. */
 export const WSL_APP_BIN = "$HOME/.local/share/pine-app/bin";
 
-/** `REMOTE_SCRIPT`, with the pine the app installed in the distribution first on the PATH. */
-export const WSL_SCRIPT = REMOTE_SCRIPT.replace("command -v pine", `[ -x "${WSL_APP_BIN}/pine" ] && PATH="${WSL_APP_BIN}:$PATH"; command -v pine`);
+const WSL_ENV_SCRIPT = `${REMOTE_ENV_SCRIPT}; [ -x "${WSL_APP_BIN}/pine" ] && PATH="${WSL_APP_BIN}:$PATH"`;
+
+/** `REMOTE_ENV_SCRIPT`, with the pine the app installed in the distribution first on the PATH. */
+export const WSL_SCRIPT = [
+	WSL_ENV_SCRIPT,
+	`command -v pine >/dev/null || { echo "pine is not installed there: no pine command on its PATH." >&2; exit 127; }`,
+	`pine service && exec cat >/dev/null`,
+].join("; ");
 
 /** What may name a distribution: its name as `wsl.exe -l` lists it, never an option. */
 export function wslDistro(value: string | undefined): { distro: string; label: string } | undefined {
@@ -397,7 +423,7 @@ export async function connectWsl(value: string, opts: { env?: NodeJS.ProcessEnv;
 		const direct = opts.direct !== false && await answers(base, token);
 		if (!direct && !gone) {
 			const [host, port] = [far.slice(0, far.lastIndexOf(":")).replace(/^\[|\]$/g, ""), far.slice(far.lastIndexOf(":") + 1)];
-			const script = `${WSL_SCRIPT.slice(0, WSL_SCRIPT.indexOf("command -v pine"))}exec node -e '${RELAY.replace(/'/g, "")}' ${port} ${host}`;
+			const script = `${WSL_ENV_SCRIPT}; exec node -e '${RELAY.replace(/'/g, "")}' ${port} ${host}`;
 			relay = net.createServer((sock) => {
 				carried.add(sock);
 				sock.once("close", () => carried.delete(sock));
