@@ -229,13 +229,14 @@ Agents can work directly inside your running browser—Chrome (Stable/Beta/Canar
 | `mcp__browser__browser_to_chrome` | Switches to Pine in Chrome: a tab group inside your running browser where your logins and auth are already present |
 | `mcp__browser__browser_to_pine` | Switches back to Pine's built-in Playwright browser; closes agent-opened tabs, leaves yours open |
 | `defaults.browser` | `"chrome"` starts owner conversations in your browser whenever the extension is running; `"pine"` (default) starts in Pine's built-in browser |
+| `defaults.closeBrowserTabs` | `true` (default) closes the tabs agents opened in your browser once they are done; `false` leaves them open. In the app: **Settings > Tools & Web > Browser > Close tabs agents opened** |
 
 - In owner conversations, Pine tells the agent whether Pine in Chrome is connected and which browser is active. When connected, agents use Pine's built-in browser for localhost, dev servers, app debugging, and local MCP or preview services, and switch to Pine in Chrome for remote websites, logged-in portals, shopping, and normal browsing. When not connected, agents use Pine's built-in browser directly.
 
 - Each conversation gets a tab group `pine · <session or agent>` (name truncated to 28 chars). The agent sees only tabs in its group and can open only `http:`, `https:`, or `about:blank` URLs.
 - Drag a tab into the group to share it; drag it out to revoke access. The agent works in the background with an in-page pointer labeled `pine` (your real cursor never moves) and a pmndre green (`#5de4c7`) viewport border while actively steering a page. Pine's embedded browser and `browser_show` windows show the same glow, and it hides during screenshots.
 - Chrome displays "Pine started debugging this browser" while attached; clicking Cancel detaches all agent tabs immediately. Idle conversations detach.
-- Agents close the tabs they opened when a task is done, except a page you asked to see or have to finish. What is left closes 2 hours after the conversation went idle, and an empty group goes with it. Tabs you dragged in are never closed; drag a tab out of the group to keep it.
+- Agents close the tabs they opened when a task is done, except a page you asked to see or have to finish. What is left closes 2 hours after the conversation went idle, and an empty group goes with it. Tabs you dragged in are never closed; drag a tab out of the group to keep it. `defaults.closeBrowserTabs` turns this off.
 - Uses your live logins with **no** guard proxy. Owner conversations only (never outside runs or sub-agents). Falls back to pine's browser when the browser or extension is unavailable.
 
 ### Local addresses

@@ -278,6 +278,8 @@ export class ChromeHost {
 		const at = this.named(req);
 		if (!at || at.length !== 1) return void ws.close(1008, "not for you");
 		const key = at[0];
+		// The owner wants the tabs left open (`defaults.closeBrowserTabs` off).
+		const keepTabs = new URL(req.url ?? "/", "http://host").searchParams.get("keep") === "1";
 		const old = this.rooms.get(key);
 		if (old) {
 			old.ws?.close(1000, "another took its place");
@@ -295,7 +297,7 @@ export class ChromeHost {
 			this.release(room);
 			this.rooms.delete(key);
 			void this.ask({ do: "leave", room: key }, 30_000).catch(() => {});
-			this.rest(key);
+			if (!keepTabs) this.rest(key);
 		});
 		try {
 			// The tabs that are in this conversation's group already.

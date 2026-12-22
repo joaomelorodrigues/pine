@@ -87,6 +87,8 @@ interface BrowserOptions {
 	chromeFile?: string;
 	/** Set by pine with chromeFile: this conversation's browser is the owner's own whenever that one is there. */
 	chrome?: boolean;
+	/** Set by pine with chromeFile: the tabs opened in the owner's own browser stay when the conversation rests (`defaults.closeBrowserTabs` off). */
+	keepTabs?: boolean;
 	/**
 	 * Set by pine, not by the owner: a folder in pine's home for caching Playwright's `tools/list`
 	 * so idle sessions never spawn `@playwright/mcp` until a browser tool is called. Agents cannot write there.
@@ -1797,7 +1799,7 @@ if (import.meta.main) {
 		"--caps", caps,
 		...(o.extraArgs ?? []),
 		// The app's browser: its tabs of this conversation, which the app puts behind this server's guard (the proxy's port goes along).
-		...(host ? ["--cdp-endpoint", `${host}/${encodeURIComponent(o.room!)}?proxy=${proxy.port}`] : own(headed)),
+		...(host ? ["--cdp-endpoint", `${host}/${encodeURIComponent(o.room!)}?proxy=${proxy.port}${o.keepTabs ? "&keep=1" : ""}`] : own(headed)),
 	];
 	const own = (headed: boolean) => [
 		"--proxy-server", `http://127.0.0.1:${proxy.port}`,
