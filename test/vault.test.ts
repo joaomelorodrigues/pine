@@ -80,7 +80,7 @@ test("vault: the owner is asked with the site and the account, a saved yes holds
 	t.after(() => h.close());
 	let open = true;
 	const logins = ["joe", "ann"].map((username) => ({ id: username, name: `Site of ${username}`, username, uris: [{ uri: username === "joe" ? "https://example.com" : "https://other.example" }] }));
-	const fake: VaultProvider = { missing: () => undefined, download: () => undefined, version: async () => ({ version: "1" }), update: async () => {}, connect: async () => {}, unlock: async () => {}, lock: () => void (open = false), forget: async () => {}, get open() { return open; }, sync: async () => {}, logins: async (f) => (f === "Pine" ? logins : undefined), password: async () => PASSWORD };
+	const fake: VaultProvider = { missing: () => undefined, download: () => undefined, version: async () => ({ version: "1" }), update: async () => {}, connect: async () => {}, unlock: async () => {}, lock: () => void (open = false), forget: async () => {}, get open() { return open; }, sync: async () => {}, places: async () => [{ id: "p1", name: "Pine", kind: "folder", logins: 2 }, { id: "p2", name: "Bank", kind: "folder", logins: 1 }], logins: async (places) => (places.includes("p1") ? logins : []), password: async () => PASSWORD };
 	const vault = new Vault(h.pine.cfg.dataDir, { warn() {} } as any, fake);
 	await vault.connect({ server: "https://vault.example", email: "me@example.com", password: "master" });
 	assert.ok(!fs.readFileSync(path.join(h.pine.cfg.dataDir, "vault", "vault.json"), "utf8").includes("master"));
@@ -97,6 +97,11 @@ test("vault: the owner is asked with the site and the account, a saved yes holds
 		await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "mcp__browser__browser_login", args: { username: "e1", password: "e2", ...args } }] }]), trust } as any);
 		return h.toolResults().at(-1)!;
 	};
+	assert.match(await login(), /has not chosen/, "a vault that was just connected gives nothing away");
+	await assert.rejects(vault.choose("p9", true), /no such folder/);
+	await vault.choose("p2", true);
+	assert.match(await login(), /no login for example\.com/, "a login of a place that is not turned on");
+	await vault.choose("p1", true);
 	assert.match(await login(), /not approved/);
 	assert.ok(asked[0].summary.includes("example.com") && asked[0].summary.includes("joe"), asked[0].summary);
 	assert.deepEqual(asked[0].persist, { action: "browser:login", target: "example.com as joe", label: "logins on example.com as joe" });
