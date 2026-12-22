@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import {
+	buildConsolidationPrompt,
+	clampCompactionSummary,
+	collectCompactionFiles,
+	COMPACTION_CONSOLIDATE_CHARS,
+	COMPACTION_SUMMARY_MAX_CHARS,
+	shouldConsolidateCompaction,
+	stripCompactionFileTags,
+} from "../src/compaction.ts";
 import { harness, mockMsg, until } from "./support/harness.ts";
 
 const owner = { trust: "owner" as const };
@@ -45,4 +54,86 @@ test("compact stores the summary on the task, emits it on done, and serves it vi
 	const smallTask = h.pine.tasks.get(small.id)!;
 	assert.equal(smallTask.meta.compaction, undefined);
 	assert.deepEqual(h.pine.agents.transcript(small.id)?.entries, []);
+});
+
+test("compaction consolidation helpers bound summary size and preserve file lists across hook compactions", () => {
+	assert.equal(shouldConsolidateCompaction({ previousSummary: undefined }), false);
+	assert.equal(shouldConsolidateCompaction({ previousSummary: "short summary" }), false);
+	assert.equal(shouldConsolidateCompaction({ previousSummary: "x".repeat(COMPACTION_CONSOLIDATE_CHARS) }), true);
+
+	const stripped = stripCompactionFileTags("## Goal\nShip it\n\n<read-files>\na.ts\n</read-files>\n\n<modified-files>\nb.ts\n</modified-files>");
+	assert.equal(stripped, "## Goal\nShip it");
+
+	const huge = `## Goal\nKeep this goal.\n${"line of stale exploration\n".repeat(1200)}## Next Steps\n1. Write the fix.`;
+	const clamped = clampCompactionSummary(huge);
+	assert.ok(clamped.length <= COMPACTION_SUMMARY_MAX_CHARS, `clamped length ${clamped.length} <= ${COMPACTION_SUMMARY_MAX_CHARS}`);
+	assert.ok(clamped.includes("Keep this goal."), "keeps opening goal");
+	assert.ok(clamped.includes("Write the fix."), "keeps trailing next steps");
+	assert.ok(clamped.includes("trimmed to preserve context window"), "includes trim marker");
+
+	const files = collectCompactionFiles(
+		{ fileOps: { read: new Set(["c.ts", "b.ts"]), edited: new Set(["b.ts"]), written: new Set(["d.ts"]) } },
+		[
+			{ type: "compaction", fromHook: true, details: { readFiles: ["a.ts", "b.ts"], modifiedFiles: ["m.ts"] } },
+		],
+	);
+	assert.deepEqual(files.readFiles, ["a.ts", "c.ts"]);
+	assert.deepEqual(files.modifiedFiles, ["b.ts", "d.ts", "m.ts"]);
+
+	const { systemPrompt, userPrompt } = buildConsolidationPrompt(
+		{
+			messagesToSummarize: [],
+			turnPrefixMessages: [],
+			previousSummary: "## Goal\nOld\n\n<read-files>\nfoo.ts\n</read-files>",
+		},
+		"focus on tests",
+	);
+	assert.ok(systemPrompt.includes("Consolidate"));
+	assert.ok(userPrompt.includes("REWRITE AND CONSOLIDATE"));
+	assert.ok(userPrompt.includes("Additional focus: focus on tests"));
+	assert.ok(!userPrompt.includes("<read-files>"), "strips old file tags from previous summary");
+});
+
+test("repeated compaction consolidates and clamps growing summaries via session_before_compact", async (t) => {
+	let summaryCall = 0;
+	const seenPrompts: string[] = [];
+	const h = await harness({
+		agents: { main: {} },
+		mockOptions: {
+			withoutTools: ({ user }: { user: string }) => {
+				if (!user.includes("<conversation>")) return "SUMMARY-OK";
+				summaryCall++;
+				seenPrompts.push(user);
+				if (summaryCall === 1) {
+					// First compaction produces a large summary that crosses COMPACTION_CONSOLIDATE_CHARS.
+					return `## Goal\nBuild widget\n\n## Critical Context\n${"detail ".repeat(1400)}`;
+				}
+				// Second compaction simulates an uncooperative model returning an oversized summary.
+				return `## Goal\nBuild widget\n\n## Critical Context\n${"verbose ".repeat(3500)}\n\n## Next Steps\n1. Finish widget.`;
+			},
+		},
+	});
+	t.after(() => h.close());
+
+	await h.pine.agents.run({ agent: "main", session: "long", prompt: mockMsg([{ text: big("r1") }], big("u1")), ...owner });
+	await h.pine.agents.run({ agent: "main", session: "long", prompt: mockMsg([{ text: big("r2") }], big("u2")), ...owner });
+
+	const first = h.pine.agents.compact("main", "long");
+	await until(() => h.pine.tasks.get(first.id)?.status === "done", 5000, "first compaction finishes");
+	const firstSummary = h.pine.tasks.get(first.id)?.meta.compaction?.summary ?? "";
+	assert.ok(firstSummary.length >= COMPACTION_CONSOLIDATE_CHARS, "first compaction crossed consolidation threshold");
+	assert.ok(!seenPrompts[0].includes("REWRITE AND CONSOLIDATE"), "first compaction used pi default prompt");
+
+	// Add enough new turns to cross keepRecentTokens (~20k) without triggering auto-compaction before manual compact.
+	const med = (tag: string) => `${tag} ${"word ".repeat(6_000)}`;
+	await h.pine.agents.run({ agent: "main", session: "long", prompt: mockMsg([{ text: med("r3") }], med("u3")), ...owner });
+	await h.pine.agents.run({ agent: "main", session: "long", prompt: mockMsg([{ text: med("r4") }], med("u4")), ...owner });
+
+	const second = h.pine.agents.compact("main", "long");
+	await until(() => h.pine.tasks.get(second.id)?.status === "done", 5000, "second compaction finishes");
+	const secondSummary = h.pine.tasks.get(second.id)?.meta.compaction?.summary ?? "";
+	assert.ok(seenPrompts[1]?.includes("REWRITE AND CONSOLIDATE"), "second compaction used Pine consolidating prompt");
+	assert.ok(secondSummary.length <= COMPACTION_SUMMARY_MAX_CHARS, `second summary clamped (${secondSummary.length} <= ${COMPACTION_SUMMARY_MAX_CHARS})`);
+	assert.ok(secondSummary.includes("Build widget"), "preserved goal");
+	assert.ok(secondSummary.includes("Finish widget."), "preserved next steps");
 });
