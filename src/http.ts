@@ -9,6 +9,7 @@ import { type AcpLimit, modelsOf, readAcp, cannotRun as acpCannot } from "./acp.
 import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acpInstall, OFFERED as ACP_OFFERED, remove as acpRemove, usersOf as acpUsers } from "./acp-install.ts";
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
+import { CodeNeeded, type Vault } from "./vault.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
 import { MediaThumbs, parseThumbWidth } from "./media-thumbs.ts";
 import { latestRelease, recentReleases, releaseByTag, releaseMedia } from "./releases.ts";
@@ -148,6 +149,7 @@ export class HttpServer {
 
 	private sources?: SourceHost;
 	private schedules?: Scheduler;
+	private vault?: Vault;
 	private peers?: PeerManager;
 	private push?: PushService;
 	private shares?: ShareManager;
@@ -157,7 +159,8 @@ export class HttpServer {
 	/** What the owner changes about pine's setup with their own hand (src/owner.ts). */
 	private owner: OwnerApi;
 
-	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; shares?: ShareManager; remoteShares?: RemoteShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
+	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; shares?: ShareManager; remoteShares?: RemoteShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; vault?: Vault; tidy?: () => Promise<Record<string, unknown>> }) {
+		this.vault = deps.vault;
 		this.notices = deps.notices;
 		this.thumbs = new MediaThumbs(deps.cfg.dataDir);
 		this.sources = deps.sources;
@@ -437,6 +440,7 @@ export class HttpServer {
 				if (url.pathname === "/status") return send(200, { ...this.manager.status(), agents: Object.keys(this.cfg.agents), approvals: this.approvals.pending().length, questions: this.manager.openQuestions().reduce((n, q) => n + q.asked.length, 0), bypassWhenTainted: this.cfg.security.bypassWhenTainted, version: pineVersion() });
 				// The owner's own browser as the agents' browser: whether pine is connected to the browsers here, and whether one answers.
 				if (url.pathname === "/chrome") return send(200, chromeState(this.cfg));
+				if (url.pathname === "/vault" && this.vault) return send(200, await this.vault.state());
 				// What pine has to tell or ask at a start, for every UI the same list (src/notices.ts).
 				if (url.pathname === "/notices") return send(200, { notices: (await this.notices?.open()) ?? [] });
 				// GitHub release highlights & cached reel thumbnails for the 0-tab What's new section.
@@ -1498,6 +1502,24 @@ export class HttpServer {
 				} catch (e) {
 					throw new HttpError(400, (e as Error).message);
 				}
+			}
+			// The owner's password vault. Only here: no agent has a tool for it, and what is typed for it goes no further than the vault's program.
+			if (url.pathname === "/vault") {
+				if (!this.vault) throw new HttpError(404, "no vault here");
+				try {
+					if (body.action === "connect") await this.vault.connect(body as any);
+					else if (body.action === "unlock") await this.vault.unlock(body.password);
+					else if (body.action === "lock") this.vault.lock();
+					else if (body.action === "choose") await this.vault.choose(body.place, body.on);
+					else if (body.action === "update") await this.vault.update();
+					else if (body.action === "sync") await this.vault.sync();
+					else if (body.action === "disconnect") await this.vault.disconnect();
+					else throw new Error("action: connect, unlock, choose, lock, sync, update or disconnect");
+				} catch (e) {
+					if (e instanceof CodeNeeded) return send(200, { ...(await this.vault.state()), code: true });
+					throw new HttpError(400, errText(e));
+				}
+				return send(200, await this.vault.state());
 			}
 			if (url.pathname === "/chrome") {
 				if (typeof body.connect !== "boolean") throw new HttpError(400, "connect required: true or false");

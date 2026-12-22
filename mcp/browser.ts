@@ -43,6 +43,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { onLines, options } from "./lib.ts";
+import { type LoginGrant, loginCall, offerLoginKey, takeLogin, withoutSecrets } from "../src/browser-login.ts";
 import { BROWSER_INPUT, browserPlan, browserShortcut, type BrowserPlan } from "./browser-input.ts";
 import { hostMatches, hostPort, isLocalName, isMetadataHost, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
 
@@ -87,6 +88,8 @@ interface BrowserOptions {
 	chromeFile?: string;
 	/** Set by pine with chromeFile: this conversation's browser is the owner's own whenever that one is there. */
 	chrome?: boolean;
+	/** Set by pine, not by the owner: where the daemon leaves a login of the owner's vault, sealed for this server. Only where a vault is connected. */
+	loginDir?: string | null;
 	/**
 	 * Set by pine, not by the owner: a folder in pine's home for caching Playwright's `tools/list`
 	 * so idle sessions never spawn `@playwright/mcp` until a browser tool is called. Agents cannot write there.
@@ -121,6 +124,21 @@ export const WINDOW_TOOLS = [
 		inputSchema: { type: "object", properties: {} },
 	},
 ];
+/** pine's own: a login of the owner's vault into the page, which the agent never sees. */
+export const LOGIN_TOOL = {
+	name: "browser_login",
+	description:
+		"Sign in on the page you are on with a login from your owner's password vault. pine fills it in and sends the form; you never see the password, and you never ask your owner for it. Give the references of the fields; a page that asks for the username first takes two calls. Your owner is asked.",
+	inputSchema: {
+		type: "object",
+		properties: {
+			username: { type: "string", description: "Reference of the username or email field, from the page text" },
+			password: { type: "string", description: "Reference of the password field" },
+			submit: { type: "string", description: "Reference of the button that sends the form. Left out: Enter is pressed" },
+			login: { type: "string", description: "Only where the vault has several logins for the site: the name or username of the one" },
+		},
+	},
+};
 const isWindowTool = (name: string) => WINDOW_TOOLS.some((t) => t.name === name);
 /** pine's own: the browser as a tab group in the owner's own browser, and back. */
 export const CHROME_TOOLS = [
@@ -151,9 +169,11 @@ export const CORE_TOOLS = [
 	"browser_mouse_move_xy", "browser_mouse_click_xy", "browser_mouse_drag_xy", "browser_mouse_down", "browser_mouse_up", "browser_mouse_wheel", "browser_input",
 ];
 
-export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "block" | "window" | "caps" | "chromeFile">): boolean {
+export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "block" | "window" | "caps" | "chromeFile" | "loginDir">): boolean {
 	if (ALWAYS_BLOCKED.includes(name) || (o.block ?? []).includes(name)) return false;
 	if (isWindowTool(name)) return o.window === true;
+	// Not beside a tool that runs the agent's code in the page: that could read the field, or listen to it.
+	if (name === LOGIN_TOOL.name) return o.window === true && typeof o.loginDir === "string" && !toolAllowed("browser_evaluate", o);
 	if (isChromeTool(name)) return o.window === true && typeof o.chromeFile === "string";
 	if (STORAGE_TOOLS.test(name) && !hasCap(o.caps, "storage")) return false;
 	const tools = o.tools ?? "core";
@@ -882,9 +902,20 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			target.kill();
 		} catch {}
 	};
-	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name), BROWSER_INPUT, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
+	const filterTools = (raw: any[]) => [...raw.filter((t) => t.name !== BROWSER_INPUT.name), BROWSER_INPUT, LOGIN_TOOL, ...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o));
 	// Never forward a caller's code or filename to Playwright's script runner. Only the
 	// checked plan crosses the private IPC channel, once, for the current guarded call.
+	/** The login under way, handed to Playwright's process once; and every password that went into this browser, which no answer repeats. */
+	let signing: { call: any; id: number; grant?: LoginGrant; origin: string; username: string } | undefined;
+	const secrets = new Set<string>();
+	const clean = (msg: any) => {
+		if (secrets.size) {
+			for (const part of msg?.result?.content ?? []) if (typeof part?.text === "string") part.text = withoutSecrets(part.text, secrets);
+			if (typeof msg?.error?.message === "string") msg.error.message = withoutSecrets(msg.error.message, secrets);
+		}
+		return msg;
+	};
+	const loginKey = o.loginDir && toolAllowed(LOGIN_TOOL.name, o) ? offerLoginKey(o.loginDir) : undefined;
 	let playing: { call: any; id: number; plan?: BrowserPlan } | undefined;
 	const cancelledInput = new WeakSet<object>();
 	const cancelInput = (call: object) => {
@@ -898,6 +929,11 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const start = (): ChildProcess => {
 		const c = io.launch(headed, hosted);
 		c.on("message", (msg: any) => {
+			if (child === c && c.connected && signing?.grant && signing.call === inFlight && msg?.login === signing.id) {
+				const { login: _, ...refs } = loginCall(signing.call.params.arguments);
+				c.send({ login: signing.id, plan: { ...refs, grant: signing.grant } }, () => {});
+				return void (signing.grant = undefined);
+			}
 			if (child !== c || !c.connected || !playing || playing.call !== inFlight || msg?.input !== playing.id) return;
 			c.send({ id: playing.id, plan: playing.plan, hosted: !!hosted }, () => {});
 			playing.plan = undefined;
@@ -987,6 +1023,17 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const forward = (msg: any) => {
 		if (msg.params?.name === "browser_press_key" && typeof msg.params.arguments?.key === "string") {
 			msg.params.arguments.key = browserShortcut(msg.params.arguments.key);
+		}
+		if (msg.params?.name === LOGIN_TOOL.name) {
+			try {
+				const grant = loginKey && takeLogin(o.loginDir!, loginCall(msg.params.arguments), loginKey);
+				if (!grant) throw new Error("Your owner has not allowed this login. Call browser_login again.");
+				if (grant.password) secrets.add(grant.password);
+				signing = { call: msg, id: ++ownIds, grant, origin: grant.origin, username: grant.username };
+				return write({ jsonrpc: "2.0", id: msg.id, method: "tools/call", params: { name: "browser_run_code_unsafe", arguments: { code: `async page => page.pineLogin(${signing.id})`, _meta: { json: true } } } });
+			} catch (e) {
+				return answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: (e as Error).message }], isError: true } }, msg);
+			}
 		}
 		if (msg.params?.name !== BROWSER_INPUT.name) return write(msg);
 		try {
@@ -1133,7 +1180,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		});
 	const answered = (msg: unknown, expected?: any) => {
 		if (expected !== undefined && inFlight !== expected) return;
-		io.send(msg);
+		io.send(clean(msg));
 		inFlight = undefined;
 		next();
 	};
@@ -1228,6 +1275,22 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		const current = inFlight !== undefined && msg.id !== undefined && msg.id === inFlight.id ? inFlight : undefined;
 		// Only accept Playwright's structured ### Page header, never raw page output from console/find tools.
 		const toolName = current?.params?.name;
+		if (current && !mine && toolName === LOGIN_TOOL.name && signing?.call === current) {
+			const { origin, username } = signing!;
+			const both = Boolean(current.params.arguments?.password);
+			signing = undefined;
+			let text = both ? `Filled in the login of ${username || "your owner"} on ${origin} and sent the form.` : `Filled in the username ${username} on ${origin} and sent the form. When the password is asked for, call browser_login with that field.`;
+			let failed = false;
+			try {
+				const response = JSON.parse(textOf(msg));
+				if (msg.result?.isError || response.error) ((failed = true), (text = String(response.error || "The login failed.")));
+				else if (/kept/.test(String(response.result))) text += " The page is still showing the form, so the login may have been refused. The password field was emptied.";
+			} catch {
+				((failed = true), (text = "Playwright didn't confirm the login. Look at the page before retrying."));
+			}
+			if (!failed) text += " Look at the page (browser_snapshot). A code, a captcha or a passkey is your owner's to give (browser_show). Do not try a refused login again.";
+			msg = { jsonrpc: "2.0", id: current.id, result: { content: [{ type: "text", text }], ...(failed ? { isError: true } : {}) } };
+		}
 		if (current && !mine && toolName === BROWSER_INPUT.name) {
 			playing = undefined;
 			try {
@@ -1273,7 +1336,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			});
 		}
 		if (current?.notice && Array.isArray(msg.result?.content)) msg.result.content.unshift({ type: "text", text: current.notice });
-		if (!current) return io.send(msg);
+		if (!current) return io.send(clean(msg));
 		// What the tabs are after the agent's own call is what it has seen. (A closed browser is not asked: asking would open it again.)
 		// Without a window the agent has now seen what the owner's hand left: nothing is compared again until it moves.
 		if ((!headed && !hosted) || closed) {

@@ -481,6 +481,16 @@ auto-allow without blocking or prompting. Once allowed,
 `AgentManager.allowLocal` writes the host and port into pine's home, where the guard reads it
 and no agent can write. Nothing a page reaches by itself is asked about, a run started from
 outside (`~u`) cannot ask, and a name that needs a lookup cannot be allowed.
+A login of the owner's vault gets into a page only through `browser_login` (`src/vault.ts`, `src/browser-login.ts`).
+Connecting, unlocking and locking are control-API-only, and the master password goes to `bw` on a pipe, never in an
+argument, an environment or a file. pine runs only the `bw` it downloaded itself, by a version and checksum in `src/vault.ts` (or, when
+the owner updates it on a Mac, by GitHub's checksum and Bitwarden's signature), from
+its own data, never one on the PATH that an agent could have replaced; `bw serve` answers on a socket pair, so nothing else can reach it. The agent names
+fields, never values; the page's address picks the login (`loginFits`), from the vaults, folders and collections the owner turned on (none at first). The gate asks unless a
+`browser:login` rule allows that site and account. The password goes to the browser's server sealed for a key only that
+process has, once, and `mcp/browser-player.ts` checks site, frames and field again before each value. `withoutSecrets`
+takes it out of every answer. No `browser_login` beside `browser_evaluate`, in a sub-agent or in a run from outside
+(`test/vault.test.ts`).
 The owner's own browser (Chrome, Brave, Edge with pine's extension: `extension/`, `mcp/chrome.ts`,
 `src/chrome.ts`) is the one place where a browser of an agent's is not behind the guard, and it is the
 owner's decision: it is their browser, with their logins and their network, and they said the agent may

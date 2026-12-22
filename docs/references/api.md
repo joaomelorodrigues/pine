@@ -15,6 +15,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `GET /notices` | Open startup notices `{ notices }` (`browser`, `own-browser`, `views`, `worktrees`) |
 | `POST /notices/<id>` | `{ answer: "later" \| "seen" }`: dismiss or acknowledge a notice; returns updated `{ notices }` |
 | `GET /chrome` | Browser extension state (`browsers`, `connected`, `store`, etc.) |
+| `GET /vault`, `POST /vault` | The owner's password vault: `{ status: "none" \| "locked" \| "open", provider?, server?, email?, missing?, download?, version?, newer?, places?, logins? }`. `{ action: "connect", server, email, password, code? }` (answers `code: true` when a two-step code is needed), `{ action: "unlock", password }`, `{ action: "choose", place, on }` (a folder or collection of `places`, by its id), or `{ action: "lock" \| "sync" \| "update" \| "disconnect" }` |
 | `POST /chrome` | `{ connect: true \| false }`: register or unregister native messaging host for Chrome/Brave/Edge |
 | `GET /agents` | Agent list: `id`, `main`, `description`, `color?`, `initials?`, `scroll`, `notify`, `workspace`, `model`, `ownModel?`, `onboarded?` (on main), `thinking`, `mode`, `delegates`, `subscriptions?`, `schedules?`, `subscriptionsPaused?`, `modelProblem?` |
 | `GET /approvals` | Pending approvals (including `details`, `critical`, `tainted`, `holds`, `remember`, `persist`, `inputs`) |

@@ -102,6 +102,7 @@ Pine evaluates global rules top to bottom, then the agent's rules top to bottom.
 |---|---|
 | `bash` | Shell command string (case-sensitive; trailing ` *` also matches the bare command, so `"git push *"` matches both `"git push"` and `"git push origin main"`) |
 | `browser:local` | Local or LAN `host:port` (case-insensitive, e.g. `"192.168.1.10:8080"`, `"localhost:3000"`) |
+| `browser:login` | `"<host> as <username>"` a login of your vault may be used for (e.g. `"github.com as joe"`) |
 | `computer` | App name or `"screen"` (case-insensitive, e.g. `"Safari"`, `"screen"`) |
 | `send` | Event source name (case-insensitive) |
 | `mcp:<server>` | MCP tool name suffix or `"*"` |
