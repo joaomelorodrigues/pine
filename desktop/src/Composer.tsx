@@ -704,6 +704,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 
 	const stash = () => {
 		if (!tab.stash()) return;
+		endVoice(true);
 		recall.current = -1;
 		close();
 		area.current?.focus();
@@ -1083,6 +1084,8 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			store.revealReconnecting();
 			return;
 		}
+		// What is heard after this would write the whole message into the emptied input again.
+		endVoice(true);
 		const value = text.trim();
 		const skillRun = !isPeer && isSkillInvocation(value);
 		const command = !isPeer && value.startsWith("/") && !value.startsWith("//") && !skillRun;
