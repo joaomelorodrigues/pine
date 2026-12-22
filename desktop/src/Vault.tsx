@@ -91,10 +91,12 @@ export function VaultPage() {
 	const [now, setNow] = useState<VaultState>();
 	const [dialog, setDialog] = useState<"connect" | "unlock">();
 	const [busy, setBusy] = useState(false);
+	const [updating, setUpdating] = useState(false);
 	const v = now ?? load.data;
-	const act = (action: "lock" | "sync" | "disconnect") => {
+	const act = (action: "lock" | "sync" | "update" | "disconnect") => {
 		setBusy(true);
-		void s.attempt(() => api.vaultDo({ action })).then((x) => x && setNow(x)).finally(() => setBusy(false));
+		setUpdating(action === "update");
+		void s.attempt(() => api.vaultDo({ action })).then((x) => x && setNow(x)).finally(() => (setBusy(false), setUpdating(false)));
 	};
 	const host = v?.server?.replace(/^https:\/\//, "");
 	return (
@@ -136,6 +138,22 @@ export function VaultPage() {
 									)}
 								</Control>
 							</Field>
+							{v.version ? (
+								<Field orientation="responsive" data-setting="vault-program" data-state={v.newer ? "newer" : "latest"}>
+									<FieldContent className="min-w-0">
+										<FieldTitle>
+											Bitwarden's program
+											{v.newer ? <Badge className="h-4">update available</Badge> : null}
+										</FieldTitle>
+										<FieldDescription>{v.newer ? `Version ${v.newer} is out; Pine uses ${v.version}. Updating locks the vault, so you unlock it once more.` : `Version ${v.version}.`}</FieldDescription>
+									</FieldContent>
+									{v.newer ? (
+										<Control>
+											<Button variant="outline" data-action="update" className="min-w-23" disabled={busy} onClick={() => act("update")}>{updating ? <><Pulse label="Updating" data-icon="inline-start" />Updating</> : "Update"}</Button>
+										</Control>
+									) : null}
+								</Field>
+							) : null}
 						</SettingsRows>
 					</Section>
 					{v.status === "open" ? (
