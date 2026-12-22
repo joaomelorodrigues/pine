@@ -944,3 +944,44 @@ test("per-conversation mode scopes permissions to one session, keeps bypass/plan
 	await h.close();
 });
 
+test("starting a shared chat room switches auto/bypass to safe; owner can switch back without a second invite overriding it", async () => {
+	const h = await harness({ agents: { main: { agent: { mode: "auto" } } } });
+	const peerId = h.pine.peers.identity.peerId;
+	const host = { service: "https://meet.example", peerId, create: true };
+
+	// Viewer-only share leaves auto alone.
+	h.pine.shares.createInvite("main", "view-room", { ...host, role: "viewer" });
+	assert.equal(h.pine.agents.sessionModeInfo("main", "view-room").mode, "auto");
+
+	// First chat share on an auto session switches it to safe.
+	h.pine.shares.createInvite("main", "chat-room", { ...host, role: "chat" });
+	assert.equal(h.pine.agents.sessionModeInfo("main", "chat-room").mode, "safe");
+
+	// Owner can switch back to auto; creating another chat invite for a second guest keeps their choice.
+	h.pine.agents.setSessionMode("main", "chat-room", "auto");
+	assert.equal(h.pine.agents.sessionModeInfo("main", "chat-room").mode, "auto");
+	h.pine.shares.createInvite("main", "chat-room", { ...host, role: "chat" });
+	assert.equal(h.pine.agents.sessionModeInfo("main", "chat-room").mode, "auto");
+
+	// Stopping and starting a new chat share switches back to safe.
+	h.pine.shares.stopConversation("main", "chat-room");
+	h.pine.shares.createInvite("main", "chat-room", { ...host, role: "chat" });
+	assert.equal(h.pine.agents.sessionModeInfo("main", "chat-room").mode, "safe");
+
+	// Bypass also drops to safe; manual and plan stay untouched.
+	h.pine.agents.setSessionMode("main", "bypass-room", "bypass");
+	h.pine.shares.createInvite("main", "bypass-room", { ...host, role: "chat" });
+	assert.equal(h.pine.agents.sessionModeInfo("main", "bypass-room").mode, "safe");
+
+	h.pine.agents.setSessionMode("main", "manual-room", "manual");
+	h.pine.shares.createInvite("main", "manual-room", { ...host, role: "chat" });
+	assert.equal(h.pine.agents.sessionModeInfo("main", "manual-room").mode, "manual");
+
+	h.pine.agents.setSessionMode("main", "plan-room", "plan");
+	h.pine.shares.createInvite("main", "plan-room", { ...host, role: "chat" });
+	assert.equal(h.pine.agents.sessionModeInfo("main", "plan-room").mode, "plan");
+
+	await h.close();
+});
+
+

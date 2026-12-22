@@ -9359,6 +9359,8 @@ export class AgentManager {
 						if (recap) parts.push(`[Recent messages in shared room "${roomTitle}":\n${recap}]`);
 						parts.push(`[${speakerName} says]:\n${cleanText}`);
 						const ctxImages = this.loadRoomImagesForAgent(targetCfg, undefined, roomImageRefs);
+						const hostCfg = this.cfg.agents[agent];
+						const roomLevel = hostCfg ? this.sessionLevel(hostCfg, session) : undefined;
 						const child = this.submit({
 							agent: targetCfg.id,
 							session: "new",
@@ -9366,6 +9368,7 @@ export class AgentManager {
 							shown: cleanText,
 							kind: "delegate",
 							trust: "owner",
+							...(roomLevel ? { level: roomLevel } : {}),
 							priority: 10,
 							...(ctxImages.length ? { contextImages: ctxImages } : {}),
 							label: truncate(`Room ${roomTitle}: ${cleanText}`, 80),
@@ -9623,6 +9626,7 @@ export class AgentManager {
 			shown: opts.text,
 			kind: "prompt",
 			trust: "owner",
+			level: "safe",
 			priority: opts.ambient ? 5 : 10,
 			ambient: opts.ambient,
 			...(opts.images?.length ? { contextImages: opts.images } : {}),
@@ -9823,6 +9827,8 @@ export class AgentManager {
 						if (recap) parts.push(`[Recent messages in shared room "${roomTitle}":\n${recap}]`);
 						parts.push(text);
 						const ctxImages = this.loadRoomImagesForAgent(targetCfg, undefined, roomImageRefs);
+						const hostCfg = this.cfg.agents[agentId];
+						const roomLevel = hostCfg ? this.sessionLevel(hostCfg, session) : undefined;
 						const child = this.submit({
 							agent: targetCfg.id,
 							session: "new",
@@ -9830,6 +9836,7 @@ export class AgentManager {
 							shown: text,
 							kind: "delegate",
 							trust: "owner",
+							...(roomLevel ? { level: roomLevel } : {}),
 							priority: isDirect ? 10 : 5,
 							ambient: !isDirect,
 							...(ctxImages.length ? { contextImages: ctxImages } : {}),
@@ -10067,6 +10074,7 @@ export class AgentManager {
 			const extraRefs = savedImages ? savedImages.map((_, i) => `task:${record.id}:${i}`) : undefined;
 			const roomImageRefs = this.recentRoomImageRefs(hostAgent.id, session, { excludeTaskId: record.id, extraRefs });
 			const ctxImages = this.loadRoomImagesForAgent(targetCfg, undefined, roomImageRefs);
+			const roomLevel = this.sessionLevel(hostAgent, session);
 			const child = this.submit({
 				agent: targetCfg.id,
 				session: "new",
@@ -10074,6 +10082,7 @@ export class AgentManager {
 				shown: opts.prompt,
 				kind: "delegate",
 				trust: "owner",
+				level: roomLevel,
 				priority: 10,
 				...(ctxImages.length ? { contextImages: ctxImages } : {}),
 				label: truncate(`@${targetCfg.id} in ${hostAgent.id}: ${opts.prompt}`, 80),
@@ -10930,6 +10939,14 @@ export class AgentManager {
 		const effective = override ?? agent.mode;
 		this.log.info(override ? `conversation ${key} of ${agentId} is now in ${effective} mode${effective === "bypass" && anyway ? " (also while tainted, by the owner's choice)" : ""}` : `conversation ${key} of ${agentId} uses ${agentId}'s default mode (${agent.mode}) again`);
 		return { mode: effective, ...(override ? { override } : {}) };
+	}
+
+	/** Switch an unsandboxed conversation (`auto` or `bypass`) to `safe` when live `chat` sharing starts; the owner can still switch back manually. */
+	ensureSafeModeForShare(agentId: string, session: string): boolean {
+		const { mode } = this.sessionModeInfo(agentId, session);
+		if (mode !== "auto" && mode !== "bypass") return false;
+		this.setSessionMode(agentId, session, "safe");
+		return true;
 	}
 
 	/**
