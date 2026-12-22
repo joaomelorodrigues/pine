@@ -4,12 +4,14 @@
 import fs from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import type { CDPSession, ElementHandle, FileChooser, Frame, Page } from "playwright-core";
+import type { LoginGrant } from "../src/browser-login.ts";
 import { uploadRefusal } from "../src/browser-upload.ts";
 import { type BrowserPlan, touchPath, validateViewport } from "./browser-input.ts";
 import type { Checkpoint, InputEvent, Point } from "./computer-input.ts";
 
 type Request = { id: number; plan?: BrowserPlan; hosted?: boolean };
 type Upload = { upload: number; plan?: { target: string; origin: string; files: Array<{ name: string; file: string }> } };
+type Login = { login: number; plan?: { username?: string; password?: string; submit?: string; grant: LoginGrant } };
 type Button = "left" | "middle" | "right";
 type Finger = Point & { id: number };
 
@@ -51,6 +53,82 @@ export default function init({ page }: { page: Page }) {
 			process.off("message", receive);
 		}
 	} });
+	Object.defineProperty(page, "pineLogin", { configurable: true, value: async (id: number) => {
+		const { promise, resolve } = Promise.withResolvers<Login>();
+		const receive = (msg: Login) => msg?.login === id && resolve(msg);
+		const timer = setTimeout(() => receive({ login: id }), 5000);
+		process.on("message", receive);
+		try {
+			process.send!({ login: id });
+			const { plan } = await promise;
+			if (!plan) throw new Error("The login was cancelled.");
+			return await login(page, plan);
+		} finally {
+			clearTimeout(timer);
+			process.off("message", receive);
+		}
+	} });
+}
+
+/** Whether a field takes what is meant for it: a password goes into nothing that shows it. */
+const takes = (e: Element, kind: "username" | "password") => {
+	const type = e instanceof HTMLInputElement ? e.type : "";
+	return (kind === "password" ? type === "password" : ["text", "email", "tel"].includes(type)) && !(e as HTMLInputElement).disabled && !(e as HTMLInputElement).readOnly;
+};
+
+/**
+ * Fills the owner's login in, sends the form and empties the password field if the page kept it. Site and field are
+ * looked at again right before each value: the page may have changed since the owner was asked.
+ */
+async function login(page: Page, plan: NonNullable<Login["plan"]>): Promise<string> {
+	const { origin, ...values } = plan.grant;
+	const fields: Array<{ kind: "username" | "password"; field: ElementHandle<Element> }> = [];
+	for (const kind of ["username", "password"] as const) {
+		if (plan[kind]) fields.push({ kind, field: (await page.locator(`aria-ref=${plan[kind]}`).elementHandle({ timeout: 5000 })) as ElementHandle<Element> });
+	}
+	const check = async ({ kind, field }: (typeof fields)[number]) => {
+		const frames: string[] = [];
+		for (let f = await field.ownerFrame(); f; f = f.parentFrame()) frames.push(f.url());
+		const why = frames.length ? uploadRefusal(origin, page.url(), frames, `${kind} field`) : `the ${kind} field is gone`;
+		if (why) throw new Error(why);
+		if (!(await field.evaluate(takes, kind))) throw new Error(kind === "password" ? "that is not a password field" : "that is not a field for a username");
+		if (!(await field.isVisible())) throw new Error(`the ${kind} field cannot be seen`);
+	};
+	const secret = fields.find((f) => f.kind === "password")?.field;
+	let sent = false;
+	try {
+		for (const f of fields) await check(f);
+		for (const f of fields) {
+			await check(f);
+			await f.field.fill(values[f.kind], { timeout: 5000 });
+		}
+		// Where the form goes is looked at with the values in it, right before it is sent.
+		const goes = await fields.at(-1)!.field.evaluate((e) => {
+			const form = (e as HTMLInputElement).form;
+			return form ? new URL(form.getAttribute("action") || "", form.ownerDocument.baseURI).protocol : "";
+		});
+		if (secret && goes === "http:" && origin.startsWith("https:")) throw new Error("the form would send the password without encryption");
+		sent = true;
+		if (plan.submit) await page.locator(`aria-ref=${plan.submit}`).click({ timeout: 5000 });
+		else await fields.at(-1)!.field.press("Enter", { timeout: 5000 });
+		// A page that signs in without going elsewhere needs the field until it has read it.
+		for (let i = 0; secret && i < 20; i++) {
+			await delay(250);
+			if (!(await secret.evaluate((e) => e.isConnected && (e as HTMLInputElement).value !== "").catch(() => false))) return "sent";
+		}
+		return secret ? "kept" : "sent";
+	} catch (e) {
+		// Playwright writes what it was filling in into its errors.
+		const why = e instanceof Error && !/fill|type|press/i.test(e.message.split("\n")[0]) ? e.message.split("\n")[0] : "the page did not take it";
+		throw new Error(sent ? `The form was filled in, but not sent for sure: ${why}.` : `Nothing was sent: ${why}. Look at the page again before you retry.`);
+	} finally {
+		await secret?.evaluate((e) => {
+			if (!e.isConnected || !(e as HTMLInputElement).value) return;
+			// Past a framework's own setter, and told to it, so that its copy goes too.
+			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(e, "");
+			e.dispatchEvent(new Event("input", { bubbles: true }));
+		}).catch(() => {});
+	}
 }
 
 /** Gives a page the files the owner said yes to, through a file field or the button that asks for one. */

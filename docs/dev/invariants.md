@@ -487,6 +487,14 @@ with the files and the site unless a `browser:upload` rule allows that site; a f
 about even then. The bytes the owner saw go into pine's home as copies for that one call, and
 `mcp/browser-player.ts` hands them over only while the page and every frame around the field are still of
 that site. Runs from outside and sub-agents have no `uploadDir`, so no such tool.
+A login of the owner's vault gets into a page only through `browser_login` (`src/vault.ts`, `src/browser-login.ts`).
+Connecting, unlocking and locking are control-API-only, and the master password goes to `bw` on a pipe, never in an
+argument, an environment or a file; `bw serve` answers on a socket pair, so nothing else can reach it. The agent names
+fields, never values; the page's address picks the login (`loginFits`), from one folder of the vault. The gate asks unless a
+`browser:login` rule allows that site and account. The password goes to the browser's server sealed for a key only that
+process has, once, and `mcp/browser-player.ts` checks site, frames and field again before each value. `withoutSecrets`
+takes it out of every answer. No `browser_login` beside `browser_evaluate`, in a sub-agent or in a run from outside
+(`test/vault.test.ts`).
 The owner's own browser (Chrome, Brave, Edge with pine's extension: `extension/`, `mcp/chrome.ts`,
 `src/chrome.ts`) is the one place where a browser of an agent's is not behind the guard, and it is the
 owner's decision: it is their browser, with their logins and their network, and they said the agent may

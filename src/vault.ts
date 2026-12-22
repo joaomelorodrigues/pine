@@ -1,0 +1,352 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import type { Socket } from "node:net";
+import path from "node:path";
+import { loginFits, type VaultUri } from "./browser-login.ts";
+import { errText, type Logger, onPath } from "./util.ts";
+
+/**
+ * The owner's password vault, for logins an agent uses without seeing them (browser_login). Connected, unlocked
+ * and locked by the owner alone (Settings > Vault, over the control API): no agent has a tool for it. Agents get
+ * at the logins of one folder of it, one at a time, through a page.
+ */
+
+/** A login as pine speaks of it. The password is asked for by its id, when it goes into a page. */
+export interface VaultLogin {
+	id: string;
+	name: string;
+	username: string;
+	uris: VaultUri[];
+}
+
+/** One kind of vault. A second one is a class more, and an entry in `PROVIDERS`. */
+export interface VaultProvider {
+	/** What is missing on this computer, in words for the owner. */
+	missing(): string | undefined;
+	connect(o: VaultConnect): Promise<void>;
+	unlock(password: string): Promise<void>;
+	lock(): void;
+	/** Forgets the account on this computer. */
+	forget(): Promise<void>;
+	readonly open: boolean;
+	sync(): Promise<void>;
+	/** The logins of a folder; undefined when there is no such folder. */
+	logins(folder: string): Promise<VaultLogin[] | undefined>;
+	password(id: string, folder: string): Promise<string>;
+}
+
+export interface VaultConnect {
+	server: string;
+	email: string;
+	password: string;
+	code?: string;
+}
+
+export interface VaultState {
+	provider?: string;
+	server?: string;
+	email?: string;
+	folder?: string;
+	status: "none" | "locked" | "open";
+	missing?: string;
+	/** While it is open: what agents may ask for. Undefined: the folder is not there. */
+	logins?: Array<Pick<VaultLogin, "name" | "username"> & { sites: string[] }>;
+}
+
+/** The vault wants the code of the second step. */
+export class CodeNeeded extends Error {}
+
+const CALL_MS = 45_000;
+const FRESH_MS = 5 * 60_000;
+
+/**
+ * Bitwarden and Vaultwarden, through Bitwarden's own program (`bw`), with a data folder of its own: a `bw` the owner
+ * uses in a terminal is not touched. It runs as `bw serve` on one end of a socket pair, so there is no port and
+ * no file another program could talk to, and it ends when this end closes. The master password goes through such a
+ * pipe too: a command line or an environment can be read by every program of the account.
+ */
+export class Bitwarden implements VaultProvider {
+	private child?: ChildProcess;
+	private agent?: http.Agent;
+	private synced = 0;
+	private readonly dir: string;
+	private readonly log: Logger;
+
+	constructor(dir: string, log: Logger) {
+		this.dir = dir;
+		this.log = log;
+	}
+
+	private program(): string | undefined {
+		return onPath("bw") ?? ["/opt/homebrew/bin/bw", "/usr/local/bin/bw"].find((f) => fs.existsSync(f));
+	}
+
+	missing(): string | undefined {
+		if (process.platform === "win32") return "The vault does not work on Windows yet.";
+		return this.program() ? undefined : "Bitwarden's command-line program (bw) is not installed on this computer.";
+	}
+
+	private spawn(args: string[], io: Array<"ignore" | "pipe">): ChildProcess {
+		const bw = this.program();
+		if (!bw || this.missing()) throw new Error(this.missing());
+		fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+		const env: NodeJS.ProcessEnv = { PATH: [path.dirname(bw), path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: process.env.HOME, BITWARDENCLI_APPDATA_DIR: this.dir, BW_NOINTERACTION: "true" };
+		for (const k of ["NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "NO_PROXY"]) if (process.env[k]) env[k] = process.env[k];
+		return spawn(bw, args, { env, cwd: this.dir, stdio: io });
+	}
+
+	/** One command, with a secret on a pipe of its own. */
+	private run(args: string[], secret?: string): Promise<void> {
+		return new Promise((resolve, reject) => {
+			const p = this.spawn(secret === undefined ? args : [...args, "--passwordfile", "/dev/fd/3"], ["ignore", "ignore", "pipe", secret === undefined ? "ignore" : "pipe"]);
+			let err = "";
+			p.stderr!.on("data", (d) => (err = (err + d).slice(-4000)));
+			const timer = setTimeout(() => p.kill("SIGKILL"), CALL_MS);
+			p.on("error", reject);
+			p.on("close", (code) => {
+				clearTimeout(timer);
+				if (code === 0) return resolve();
+				reject(said(err));
+			});
+			if (secret !== undefined) {
+				const pipe = p.stdio[3] as Socket;
+				pipe.on("error", () => {});
+				pipe.end(`${secret}\n`);
+			}
+		});
+	}
+
+	async connect(o: VaultConnect): Promise<void> {
+		await this.forget();
+		try {
+			await this.run(["config", "server", o.server]);
+			// `--raw` prints the session's key, which nobody reads: the vault is opened inside `bw serve`.
+			await this.run(["login", o.email, "--raw", ...(o.code ? ["--method", "0", "--code", o.code] : [])], o.password);
+			await this.unlock(o.password);
+		} catch (e) {
+			await this.forget();
+			throw e;
+		}
+	}
+
+	get open(): boolean {
+		return this.agent !== undefined;
+	}
+
+	async unlock(password: string): Promise<void> {
+		this.lock();
+		const p = this.spawn(["serve", "--hostname", "fd+connected://3"], ["ignore", "ignore", "pipe", "pipe"]);
+		const socket = p.stdio[3] as Socket;
+		const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+		(agent as any).createConnection = () => socket;
+		let err = "";
+		p.stderr!.on("data", (d) => (err = (err + d).slice(-4000)));
+		socket.on("error", () => {});
+		p.on("error", () => {});
+		p.on("close", () => {
+			if (this.child !== p) return;
+			this.child = this.agent = undefined;
+			this.log.warn("the vault's program ended; the vault is locked");
+		});
+		this.child = p;
+		try {
+			await this.call(agent, "POST", "/unlock", { password });
+			await this.call(agent, "POST", "/sync");
+		} catch (e) {
+			if (this.child === p) this.lock();
+			throw /decrypt|invalid master/i.test(errText(e)) ? new Error("The master password is not right.") : /not logged in/i.test(err) ? new Error("The vault signed this computer out. Disconnect it and connect it again.") : e;
+		}
+		if (this.child !== p) throw new Error("The vault was locked meanwhile.");
+		this.agent = agent;
+		this.synced = Date.now();
+	}
+
+	lock(): void {
+		const p = this.child;
+		this.child = this.agent = undefined;
+		p?.stdio[3]?.destroy();
+		p?.kill("SIGKILL");
+	}
+
+	async forget(): Promise<void> {
+		this.lock();
+		fs.rmSync(this.dir, { recursive: true, force: true });
+	}
+
+	private call(agent: http.Agent | undefined, method: string, at: string, body?: unknown): Promise<any> {
+		if (!agent) return Promise.reject(new Error("the vault is locked"));
+		return new Promise((resolve, reject) => {
+			// The host `bw serve` takes for its own, whatever it listens on.
+			const headers = { host: "localhost:8087", ...(body ? { "content-type": "application/json" } : {}) };
+			const req = http.request({ agent, method, path: at, host: "localhost", headers, timeout: CALL_MS }, (res) => {
+				let text = "";
+				res.setEncoding("utf8").on("data", (d) => (text += d));
+				res.on("end", () => {
+					try {
+						const m = JSON.parse(text);
+						if (m.success) return resolve(m.data);
+						reject(new Error(String(m.message ?? "the vault said no").split("\n")[0].slice(0, 300)));
+					} catch {
+						reject(new Error("the vault's program did not answer as expected"));
+					}
+				});
+			});
+			req.on("timeout", () => req.destroy(new Error("the vault did not answer")));
+			req.on("error", reject);
+			req.end(body && JSON.stringify(body));
+		});
+	}
+
+	async sync(): Promise<void> {
+		await this.call(this.agent, "POST", "/sync");
+		this.synced = Date.now();
+	}
+
+	private async items(folder: string): Promise<any[] | undefined> {
+		// Not reached now: what was read last still counts.
+		if (this.open && Date.now() - this.synced > FRESH_MS) await this.sync().catch((e) => this.log.warn("the vault could not be synced", errText(e)));
+		const found = (await this.call(this.agent, "GET", "/list/object/folders")).data.find((f: any) => f.id && f.name === folder);
+		if (!found) return undefined;
+		const items = (await this.call(this.agent, "GET", `/list/object/items?folderid=${encodeURIComponent(found.id)}`)).data;
+		// One that asks for the master password each time is the owner's to use.
+		return items.filter((x: any) => x.folderId === found.id && x.type === 1 && x.reprompt !== 1 && !x.deletedDate && x.login?.password);
+	}
+
+	async logins(folder: string): Promise<VaultLogin[] | undefined> {
+		return (await this.items(folder))?.map((x) => ({ id: x.id, name: String(x.name ?? ""), username: String(x.login.username ?? ""), uris: (x.login.uris ?? []).filter((u: any) => typeof u?.uri === "string").map((u: any) => ({ uri: u.uri, match: u.match })) }));
+	}
+
+	async password(id: string, folder: string): Promise<string> {
+		const item = (await this.items(folder))?.find((x) => x.id === id);
+		if (!item) throw new Error("the login is no longer in the vault");
+		return String(item.login.password);
+	}
+}
+
+/** What `bw` complained about, in a line. It writes no secret there; what it does not need to say is left out. */
+function said(err: string): Error {
+	if (/two-?step|two.?factor|no provider selected|code is required/i.test(err)) return new CodeNeeded("This account has two-step login. Enter the code from your authenticator app.");
+	if (/invalid totp/i.test(err)) return new Error("That code was not accepted. Enter the password and a new code.");
+	if (/InsecureUrl/i.test(err)) return new Error("The server's address has to start with https://.");
+	if (/username or password is incorrect|invalid_grant|invalid master/i.test(err)) return new Error("The email, the master password or the code is not right.");
+	if (/self.signed|unable to verify|CERT_/i.test(err)) return new Error("The server's certificate is not one this computer trusts.");
+	if (/ENOTFOUND|ECONNREFUSED|EHOSTUNREACH|ETIMEDOUT|fetch failed/i.test(err)) return new Error("The server could not be reached. Check its address.");
+	const line = err.split("\n").map((l) => l.trim()).find((l) => l && !/^at |Could not find d/.test(l));
+	return new Error(line?.slice(0, 300) || "the vault's program ended without a word");
+}
+
+const PROVIDERS: Record<string, (dir: string, log: Logger) => VaultProvider> = { bitwarden: (dir, log) => new Bitwarden(path.join(dir, "bitwarden"), log) };
+
+interface Kept {
+	provider: string;
+	server: string;
+	email: string;
+	folder: string;
+}
+
+/** The vault as the daemon has it: which one, whether it is open, and what fits a page. */
+export class Vault {
+	private kept?: Kept;
+	private readonly provider: VaultProvider;
+	private readonly file: string;
+
+	constructor(dataDir: string, log: Logger, provider?: VaultProvider) {
+		const dir = path.join(dataDir, "vault");
+		this.file = path.join(dir, "vault.json");
+		this.provider = provider ?? PROVIDERS.bitwarden(dir, log);
+		try {
+			const k = JSON.parse(fs.readFileSync(this.file, "utf8"));
+			if ([k.server, k.email, k.folder].every((x) => typeof x === "string") && PROVIDERS[k.provider]) this.kept = k;
+		} catch {}
+	}
+
+	get connected(): boolean {
+		return this.kept !== undefined;
+	}
+
+	get open(): boolean {
+		return this.connected && this.provider.open;
+	}
+
+	get folder(): string {
+		return this.kept?.folder ?? "Pine";
+	}
+
+	async state(): Promise<VaultState> {
+		const missing = this.provider.missing();
+		if (!this.kept) return { status: "none", ...(missing ? { missing } : {}) };
+		const { provider, server, email, folder } = this.kept;
+		const base = { provider, server, email, folder, ...(missing ? { missing } : {}) };
+		if (!this.open) return { ...base, status: "locked" };
+		const logins = await this.provider.logins(folder);
+		return { ...base, status: "open", ...(logins ? { logins: logins.map((l) => ({ name: l.name, username: l.username, sites: l.uris.map((u) => u.uri) })) } : {}) };
+	}
+
+	async connect(o: Partial<VaultConnect> & { folder?: string }): Promise<void> {
+		const text = (v: unknown, what: string) => {
+			if (typeof v !== "string" || !v.trim()) throw new Error(`${what} is missing`);
+			return v.trim();
+		};
+		let server: URL;
+		try {
+			server = new URL(text(o.server, "the server's address"));
+		} catch {
+			throw new Error("The server's address is not one: write it like https://vault.example.com");
+		}
+		if (server.protocol !== "https:") throw new Error("The server's address has to start with https://.");
+		const email = text(o.email, "the email");
+		if (email.startsWith("-") || !email.includes("@")) throw new Error("The email is not one.");
+		if (typeof o.password !== "string" || !o.password || /[\r\n]/.test(o.password)) throw new Error("the master password is missing");
+		const code = typeof o.code === "string" ? o.code.replace(/\s/g, "") : "";
+		if (code && !/^\d{6,8}$/.test(code)) throw new Error("The code is six digits from your authenticator app.");
+		const folder = typeof o.folder === "string" && o.folder.trim() ? o.folder.trim() : "Pine";
+		const address = server.href.replace(/\/+$/, "");
+		this.kept = undefined;
+		fs.rmSync(this.file, { force: true });
+		await this.provider.connect({ server: address, email, password: o.password, ...(code ? { code } : {}) });
+		fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+		const kept: Kept = { provider: "bitwarden", server: address, email, folder };
+		fs.writeFileSync(this.file, `${JSON.stringify(kept, null, "\t")}\n`, { mode: 0o600 });
+		this.kept = kept;
+	}
+
+	async unlock(password: unknown): Promise<void> {
+		if (!this.kept) throw new Error("no vault is connected");
+		if (typeof password !== "string" || !password) throw new Error("the master password is missing");
+		await this.provider.unlock(password);
+	}
+
+	lock(): void {
+		this.provider.lock();
+	}
+
+	async disconnect(): Promise<void> {
+		this.kept = undefined;
+		fs.rmSync(this.file, { force: true });
+		await this.provider.forget();
+	}
+
+	sync(): Promise<void> {
+		return this.provider.sync();
+	}
+
+	/** The login for a page, picked by its address and, where there are several, by what the agent named. */
+	async pick(page: string, named?: string): Promise<VaultLogin> {
+		if (!this.kept) throw new Error("no vault is connected. Your owner can connect one in Settings > Vault");
+		if (!this.open) throw new Error("the vault is locked. Tell your owner to unlock it in Settings > Vault, then try again");
+		const all = await this.provider.logins(this.folder);
+		if (!all) throw new Error(`the vault has no folder "${this.folder}". Tell your owner to make it and put the logins for agents there`);
+		const here = all.filter((l) => loginFits(l.uris, page));
+		const site = new URL(page).host;
+		if (!here.length) throw new Error(`the vault has no login for ${site} that agents may use. Your owner can put one, with this address, into the folder "${this.folder}"`);
+		const said = here.map((l) => `${l.name} (${l.username || "no username"})`).join(", ");
+		const fits = named ? here.filter((l) => l.name === named || l.username === named) : here;
+		if (fits.length !== 1) throw new Error(`${fits.length ? "several logins fit" : `no login "${named}"`} for ${site}. Ask your owner which, and give its name or username as "login": ${said}`);
+		return fits[0];
+	}
+
+	password(login: VaultLogin): Promise<string> {
+		return this.provider.password(login.id, this.folder);
+	}
+}

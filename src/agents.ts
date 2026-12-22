@@ -73,6 +73,8 @@ import { type Program, Programs } from "./programs.ts";
 import { type BrowserState, BrowserViews, keptAddress, VISITED } from "./browser-view.ts";
 import { chromeConnected, chromeFile } from "./chrome.ts";
 import { grantUpload, sensitiveFile, UPLOAD_BYTES, uploadCall, uploadSite } from "./browser-upload.ts";
+import { grantLogin, loginCall } from "./browser-login.ts";
+import type { Vault } from "./vault.ts";
 import { Goals } from "./goals.ts";
 import { Swarms } from "./swarm.ts";
 import { BtwManager, type BtwLiveActivity, type BtwMessage, type BtwSnapshot } from "./btw.ts";
@@ -110,10 +112,10 @@ export const NO_MODEL = "No model yet: sign in to a provider (Settings > Models 
  * say. Only an owner's conversation has local addresses the owner allowed, and only there may the
  * browser be put on the owner's screen.
  */
-export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, uploadDir?: string): Record<string, unknown> =>
+export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string, uploadDir?: string, loginDir?: string): Record<string, unknown> =>
 	owner
-		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), cacheDir: cacheDir ?? null, uploadDir: viewFile && uploadDir ? uploadDir : null }
-		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null, uploadDir: null };
+		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), cacheDir: cacheDir ?? null, uploadDir: viewFile && uploadDir ? uploadDir : null, loginDir: viewFile && loginDir ? loginDir : null }
+		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null, uploadDir: null, loginDir: null };
 
 export const subtaskReport = (res: TaskResult[], left: string[] = []): string => res.map((x, i) => `## Sub-task ${i + 1}: ${x.status}\n${x.status === "done" ? x.text : (x.error ?? "")}${left[i] ? `\n\n${left[i]}` : ""}`).join("\n\n");
 
@@ -1046,6 +1048,8 @@ export class AgentManager {
 	private serverKeys = new Map<string, () => Promise<string | undefined>>();
 	readonly log: Logger;
 	/** Event sources and subscriptions. Set by the daemon once both exist. */
+	/** The owner's password vault (src/vault.ts). */
+	vault?: Vault;
 	sources?: SourceHost;
 	/** What pine tells its owner at a start (src/notices.ts): told when a worktree is left behind. */
 	notices?: Notices;
@@ -1673,6 +1677,7 @@ export class AgentManager {
 		// What the owner allowed a conversation holds until the daemon restarts: nothing is left over from the last run.
 		fs.rmSync(path.join(this.cfg.dataDir, "browser-local"), { recursive: true, force: true });
 		fs.rmSync(path.join(this.cfg.dataDir, "browser-upload"), { recursive: true, force: true });
+		fs.rmSync(path.join(this.cfg.dataDir, "browser-login"), { recursive: true, force: true });
 		this.views.clear();
 		this.lookAtSkills();
 		// Whatever was running when the daemon stopped is not resumed: its tool calls may have had effects.
@@ -10980,6 +10985,11 @@ export class AgentManager {
 		return path.join(this.cfg.dataDir, "browser-upload", encodeURIComponent(perm));
 	}
 
+	/** Where a login of the owner's vault waits, sealed, for the conversation's browser (browser-login.ts). */
+	private loginDir(perm: string): string {
+		return path.join(this.cfg.dataDir, "browser-login", encodeURIComponent(perm));
+	}
+
 	/** The owner allowed the browser of a conversation to open one local address ("host:port"). */
 	private allowLocal(perm: string, key: string): void {
 		const g = this.grants.get(perm) ?? { network: false, read: [], write: [], local: [], apps: [] };
@@ -11162,6 +11172,7 @@ export class AgentManager {
 		this.toldMode.delete(perm);
 		fs.rmSync(this.localFile(perm), { force: true });
 		fs.rmSync(this.uploadDir(perm), { recursive: true, force: true });
+		fs.rmSync(this.loginDir(perm), { recursive: true, force: true });
 	}
 
 	/** Whether an unattended background event run should fail fast on approvals instead of blocking for the approval timeout. */
@@ -11593,7 +11604,7 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), this.uploadDir(live.perm)) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), this.uploadDir(live.perm), this.vault?.connected ? this.loginDir(live.perm) : undefined) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
@@ -12192,6 +12203,52 @@ export class AgentManager {
 						grantUpload(this.uploadDir(live.perm), call, site.origin, files);
 					} catch (e) {
 						return { block: true, reason: `Nothing was uploaded: ${e instanceof Error ? e.message : String(e)}` };
+					}
+				}
+
+				// A login of the owner's vault into a page. The agent names fields, never the login's words; which login it is,
+				// the page's address says. The owner sees the site and the account, and may allow both for this agent for good.
+				if (browser && tool.endsWith("__browser_login")) {
+					if (live.trust !== "owner" || profile.leaf || !this.vault) return { block: true, reason: "Your owner's vault is used only in your owner's own conversations." };
+					try {
+						const call = loginCall(input);
+						const state = await this.views.state(live.perm);
+						const page = state.tabs[state.current]?.url;
+						const site = uploadSite(page);
+						if (!site) return { block: true, reason: "No page is open to sign in on. Open it first (browser_navigate), then look at it (browser_snapshot)." };
+						const login = await this.vault.pick(page!, call.login);
+						const target = `${site.key} as ${login.username || login.name}`;
+						const effect = matchPermission(allRules, "browser:login", target);
+						if (mode !== "bypass" && effect === "deny") return { block: true, reason: `not allowed by permission rules: no login on ${target}. Do not retry; tell your owner.` };
+						if (mode !== "bypass" && effect !== "allow") {
+							// A star in a name would allow more than the owner saw.
+							const persist: PersistOffer | undefined = /[*?]/.test(target) ? undefined : { action: "browser:login", target, label: `logins on ${target}` };
+							const decision = await this.askApproval(
+								agent,
+								live,
+								run,
+								{
+									agent: agent.id,
+									task: run.task.id,
+									root: run.task.meta.root ?? run.task.id,
+									tool,
+									summary: `sign in on ${target}`,
+									details: {
+										headline: `Sign in on ${truncate(site.key, 80)}`,
+										facts: [{ label: "Site", value: truncate(site.origin, 200), mono: true }, { label: "Account", value: truncate(login.username || "no username", 200), mono: true }, { label: "Login", value: truncate(login.name, 200) }],
+									},
+									persist,
+									why: "pine fills the login in and the agent never sees the password, but it can then do what this account can",
+								},
+								ctx?.signal,
+							);
+							if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). Nothing was filled in. Do not retry; tell the user what you wanted to sign in for.` };
+							if (decision.persist && persist) this.addPermissionRule(agent.id, { action: persist.action, target: persist.target, effect: "allow" });
+							answeredCall = true;
+						}
+						grantLogin(this.loginDir(live.perm), call, { origin: site.origin, username: login.username, password: call.password ? await this.vault.password(login) : "" });
+					} catch (e) {
+						return { block: true, reason: `Not signed in: ${e instanceof Error ? e.message : String(e)}` };
 					}
 				}
 

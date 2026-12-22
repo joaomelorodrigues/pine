@@ -23,6 +23,7 @@ import { Bus, compact, Kv, openDb, State, TaskStore } from "./store.ts";
 import { rollLog } from "./cleanup.ts";
 import { Scheduler } from "./timers.ts";
 import { refreshChrome } from "./chrome.ts";
+import { Vault } from "./vault.ts";
 import { Notices } from "./notices.ts";
 import { seedThemes, themesDir } from "./themes.ts";
 import { seedViews, type ViewNews, viewsDir } from "./views.ts";
@@ -212,6 +213,9 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	sources = new SourceHost({ cfg, bus, kv, redactor, router, log: log.child("sources"), http: Boolean(cfg.http && opts.http !== false), approvals, questions: agents });
 	agents.sources = sources;
 	agents.notices = notices;
+	const vault = new Vault(cfg.dataDir, log.child("vault"));
+	startup.defer(async () => vault.lock());
+	agents.vault = vault;
 	agents.router = router;
 	agents.peers = peers;
 	const shares = new ShareManager({
@@ -418,7 +422,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	startup.defer(() => stopping.abort());
 
 	if (cfg.http && opts.http !== false) {
-		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, shares, remoteShares, log: log.child("http"), token, notices, tidy: runTidy });
+		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, shares, remoteShares, log: log.child("http"), token, notices, vault, tidy: runTidy });
 		await http.start();
 		const loopbackHost = cfg.http.host === "0.0.0.0" || cfg.http.host === "::" ? "127.0.0.1" : cfg.http.host;
 		peers.setControlTarget({ base: `http://${loopbackHost}:${cfg.http.port}`, token, home: cfg.home, version: pineVersion() });

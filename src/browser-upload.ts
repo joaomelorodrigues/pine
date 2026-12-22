@@ -41,13 +41,13 @@ export function uploadSite(url: unknown): { origin: string; key: string } | unde
 }
 
 /** Why the files may not go into a field: the page, or a frame the field lies in, is not the site the owner saw. `frames` from the field outwards. */
-export function uploadRefusal(origin: string, page: string, frames: string[]): string | undefined {
+export function uploadRefusal(origin: string, page: string, frames: string[], field = "file field"): string | undefined {
 	if (uploadSite(page)?.origin !== origin) return `the page is no longer on ${origin}`;
 	for (const url of frames) {
 		// A frame without an address of its own (about:blank, srcdoc) belongs to the one around it.
 		if (url === "" || url.startsWith("about:")) continue;
 		const site = uploadSite(url);
-		if (site?.origin !== origin) return `the file field belongs to another site (${site?.origin ?? "unknown"}) inside the page`;
+		if (site?.origin !== origin) return `the ${field} belongs to another site (${site?.origin ?? "unknown"}) inside the page`;
 	}
 	return undefined;
 }

@@ -46,6 +46,7 @@ export const LABELS: Record<string, string> = {
 	models: "Models",
 	agents: "Agents",
 	mcp: "Tools & Web",
+	vault: "Vault",
 	skills: "Skills",
 	extensions: "Extensions",
 	events: "Events",
@@ -58,7 +59,7 @@ export const LABELS: Record<string, string> = {
 /** The sidebar navigation, grouped from everyday essentials to system/connection settings. */
 export const NAV_GROUPS: Array<{ id: string; label: string; sections: Array<keyof typeof LABELS> }> = [
 	{ id: "core", label: "Core", sections: ["models", "agents"] },
-	{ id: "capabilities", label: "Capabilities", sections: ["mcp", "skills", "extensions", "events"] },
+	{ id: "capabilities", label: "Capabilities", sections: ["mcp", "vault", "skills", "extensions", "events"] },
 	{ id: "system", label: "System", sections: ["general", "safety", "storage", "pair"] },
 ];
 
@@ -150,6 +151,7 @@ export const PLACES: Static[] = [
 	{ id: "add-mcp", section: "mcp", title: "MCP servers", about: "Add external tool servers (MCP) that give your agents extra abilities.", words: "add tools connect integration plugin mcp", find: at("mcp-servers") },
 	{ id: "web-search", section: "mcp", title: "Web search", about: "Pick which search engine agents use, and add API keys for Brave or Keenable.", words: "brave keenable duckduckgo search engine api key token", find: at("web-search") },
 	{ id: "browser", section: "mcp", path: ["Browser"], title: "Browser for the web tools", about: "Download or check the built-in browser that agents use to open web pages.", words: "chromium playwright download fetch web", find: "[data-setting=browser]", when: (s) => s.local },
+	{ id: "vault", section: "vault", title: "Password vault", about: "Let agents sign in to websites with logins from Bitwarden or Vaultwarden, without seeing the password.", words: "bitwarden vaultwarden password manager login credentials secrets sign in unlock lock", find: "[data-setting=vault]" },
 	{ id: "own-browser", section: "mcp", path: ["Browser"], title: "Your own browser", about: "Let agents open pages in your own Chrome, Brave, or Edge inside a separate tab group.", words: "chrome brave edge extension tab group logins cookies sign in captcha", find: "[data-setting=own-browser]" },
 
 	// Skills & Extensions
