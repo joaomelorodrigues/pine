@@ -7,7 +7,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { connectRemote, loopbackEnd, RemoteError, remoteCommand, sshArgs, sshHost } from "../src/remote.ts";
+import { SSH_PEER_SCRIPT, sshPeerCommand } from "../src/peer-transport.ts";
+import { connectRemote, loopbackEnd, REMOTE_SCRIPT, RemoteError, remoteCommand, sshArgs, sshHost, WSL_SCRIPT } from "../src/remote.ts";
 
 const temp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-remote-")));
 
@@ -42,13 +43,16 @@ test("remote: the command finds pine in the login shell's PATH, whatever that sh
 		assert.match(out, /pine service from the login PATH/, shell);
 	}
 	// Without pine anywhere it says so, with the exit code ssh hands on. (A login shell of its own: the system's
-	// profile may put a pine that is installed on this computer on the PATH.)
+	// profile may put a pine that is installed on this computer on the PATH, and this Mac may have /Applications/Pine.app.)
 	fs.rmSync(bin, { recursive: true });
 	const bare = path.join(home, "bare-shell");
 	fs.writeFileSync(bare, `#!/bin/sh\necho ${base}\n`, { mode: 0o755 });
+	const isolatedCmd = fs.existsSync("/Applications/Pine.app")
+		? run.at(-1)!.replace(" /Applications/Pine.app", ` ${path.join(home, "no-system-app", "Pine.app")}`)
+		: run.at(-1)!;
 	const failed = (() => {
 		try {
-			execFileSync("/bin/sh", ["-c", run.at(-1)!], { env: { HOME: home, SHELL: bare, PATH: base }, input: "", encoding: "utf8", stdio: "pipe" });
+			execFileSync("/bin/sh", ["-c", isolatedCmd], { env: { HOME: home, SHELL: bare, PATH: base }, input: "", encoding: "utf8", stdio: "pipe" });
 		} catch (e: any) {
 			return e;
 		}
@@ -56,6 +60,74 @@ test("remote: the command finds pine in the login shell's PATH, whatever that sh
 	assert.equal(failed?.status, 127);
 	assert.match(String(failed.stderr), /pine is not installed there/);
 	fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("remote: remote and peer scripts obey shell-quoting and WSL invariants", () => {
+	for (const script of [REMOTE_SCRIPT, SSH_PEER_SCRIPT, WSL_SCRIPT]) {
+		assert.doesNotMatch(script, /['\\!\n]/);
+	}
+	assert.equal(remoteCommand(), `exec /bin/sh -c '${REMOTE_SCRIPT}'`);
+	assert.equal(sshPeerCommand(), `exec /bin/sh -c '${SSH_PEER_SCRIPT}'`);
+	assert.ok(REMOTE_SCRIPT.includes('"$HOME/Applications/Pine.app" /Applications/Pine.app'));
+	assert.ok(SSH_PEER_SCRIPT.includes('"$HOME/Applications/Pine.app" /Applications/Pine.app'));
+	assert.match(WSL_SCRIPT, /pine-app\/bin\/pine" \] && PATH=.*command -v pine/);
+	assert.ok(!WSL_SCRIPT.includes("Pine.app"), "WSL is Linux and should not probe macOS Pine.app");
+});
+
+test("remote: resolves pine in order: login PATH > ~/.local/bin > Pine.app (for SSH remote and SSH peer)", { skip: process.platform === "win32" && "the remote command runs with POSIX /bin/sh" }, () => {
+	const home = temp();
+	try {
+		const base = "/usr/bin:/bin";
+		const loginBin = path.join(home, "login-bin");
+		const localBin = path.join(home, ".local", "bin");
+		const appNodeDir = path.join(home, "Applications", "Pine.app", "Contents", "Resources", "node", "bin");
+		const appPineDir = path.join(home, "Applications", "Pine.app", "Contents", "Resources", "pine", "bin");
+		fs.mkdirSync(loginBin, { recursive: true });
+		fs.mkdirSync(localBin, { recursive: true });
+		fs.mkdirSync(appNodeDir, { recursive: true });
+		fs.mkdirSync(appPineDir, { recursive: true });
+
+		const bare = path.join(home, "bare-shell");
+		fs.writeFileSync(bare, `#!/bin/sh\necho ${base}\n`, { mode: 0o755 });
+		const withLoginBin = path.join(home, "login-shell");
+		fs.writeFileSync(withLoginBin, `#!/bin/sh\necho "${loginBin}:${base}"\n`, { mode: 0o755 });
+
+		fs.writeFileSync(path.join(loginBin, "pine"), `#!/bin/sh\necho "login-path:$*"\n`, { mode: 0o755 });
+		fs.writeFileSync(path.join(localBin, "pine"), `#!/bin/sh\necho "local-bin:$*"\n`, { mode: 0o755 });
+		fs.writeFileSync(path.join(appNodeDir, "node"), `#!/bin/sh\necho "pine-app:$*"\n`, { mode: 0o755 });
+		const appPineJs = path.join(appPineDir, "pine.js");
+		fs.writeFileSync(appPineJs, "// stub\n");
+
+		const run = (cmd: string, shell: string) =>
+			execFileSync("/bin/sh", ["-c", cmd], { env: { HOME: home, SHELL: shell, PATH: base }, input: "", encoding: "utf8", timeout: 15_000 }).trim();
+
+		// 1. Existing login PATH takes precedence over ~/.local/bin and Pine.app.
+		assert.equal(run(remoteCommand(), withLoginBin), "login-path:service");
+		assert.equal(run(sshPeerCommand(), withLoginBin), "login-path:peer stdio");
+
+		// 2. When login PATH omits ~/.local/bin, ~/.local/bin/pine is found before Pine.app.
+		assert.equal(run(remoteCommand(), bare), "local-bin:service");
+		assert.equal(run(sshPeerCommand(), bare), "local-bin:peer stdio");
+
+		// 3. When neither login PATH nor ~/.local/bin has pine, falls back to Pine.app.
+		fs.rmSync(localBin, { recursive: true });
+		assert.equal(run(remoteCommand(), bare), `pine-app:${appPineJs} service`);
+		assert.equal(run(sshPeerCommand(), bare), `pine-app:${appPineJs} peer stdio`);
+
+		// 4. Non-zero exit from Pine.app's `pine service` propagates (does not fall through to exit 127).
+		fs.writeFileSync(path.join(appNodeDir, "node"), `#!/bin/sh\necho 'error: unknown command "service"' >&2\nexit 1\n`, { mode: 0o755 });
+		const failed = (() => {
+			try {
+				execFileSync("/bin/sh", ["-c", remoteCommand()], { env: { HOME: home, SHELL: bare, PATH: base }, input: "", encoding: "utf8", stdio: "pipe" });
+			} catch (e: any) {
+				return e;
+			}
+		})();
+		assert.equal(failed?.status, 1);
+		assert.match(String(failed.stderr), /unknown command "service"/);
+	} finally {
+		fs.rmSync(home, { recursive: true, force: true });
+	}
 });
 
 test("remote: the forward ends at the other machine's loopback, and nowhere else", () => {

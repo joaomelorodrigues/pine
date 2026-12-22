@@ -148,6 +148,9 @@ const until = async (what: string, ok: () => boolean, ms = 5000) => {
 	}
 };
 
+const LEGACY_REMOTE_COMMAND =
+	`exec /bin/sh -c 'p=$("\${SHELL:-/bin/sh}" -l -c "printenv PATH" </dev/null 2>/dev/null | tail -n 1); [ -n "$p" ] || p=$("\${SHELL:-/bin/sh}" -c "printenv PATH" </dev/null 2>/dev/null | tail -n 1); [ -n "$p" ] && PATH="$p" && export PATH; [ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1; command -v pine >/dev/null || { echo "pine is not installed there: no pine command on its PATH." >&2; exit 127; }; pine service && exec cat >/dev/null'`;
+
 test("access server: a paired key runs the remote command and reads the daemon's service line; the channel stays open", async () => {
 	const s = await setup();
 	const client = await s.connect();
@@ -157,6 +160,14 @@ test("access server: a paired key runs the remote command and reads the daemon's
 	channel.once("close", () => (gone = true));
 	await new Promise((r) => setTimeout(r, 50));
 	assert.equal(gone, false, "the channel is held like `cat` holds it");
+	client.end();
+});
+
+test("access server: a paired key using the legacy remote command is still accepted", async () => {
+	const s = await setup();
+	const client = await s.connect();
+	const channel = await exec(client, LEGACY_REMOTE_COMMAND);
+	assert.equal(await firstLine(channel), serviceLine());
 	client.end();
 });
 
@@ -269,6 +280,7 @@ test("access server: a key that is not Ed25519 is refused even where the caller 
 const REFUSED: Array<[string, (client: Client) => Promise<unknown>]> = [
 	["another command", (client) => exec(client, "ls")],
 	["the remote command with a byte more", (client) => exec(client, `${remoteCommand()} `)],
+	["the legacy remote command with a byte more", (client) => exec(client, `${LEGACY_REMOTE_COMMAND} `)],
 	["`pine service` itself", (client) => exec(client, "pine service")],
 	["a shell", (client) => new Promise((resolve, reject) => client.shell((err, ch) => (err ? reject(err) : resolve(ch))))],
 	["a pty", (client) => exec(client, remoteCommand(), { pty: true })],

@@ -11,7 +11,7 @@ import WebSocket from "ws";
 import type { DataChannel, PeerConnection } from "node-datachannel";
 import { BONJOUR_PEER_TYPE, normalizeMeetService } from "./peer-pairing.ts";
 import { PeerError, type PeerIdentity, signMeetProof } from "./peer-protocol.ts";
-import { sshArgs, sshHost } from "./remote.ts";
+import { remotePineScript, sshArgs, sshHost } from "./remote.ts";
 import { errText, type Logger } from "./util.ts";
 
 export type Signal =
@@ -510,16 +510,8 @@ export async function dialWebRtcPeer(
 	});
 }
 
-/** Remote shell command for SSH peer stdio: resolves login PATH + nvm, falls back to Pine.app on macOS, and execs `pine peer stdio`. */
-export const SSH_PEER_SCRIPT = [
-	`p=$("\${SHELL:-/bin/sh}" -l -c "printenv PATH" </dev/null 2>/dev/null | tail -n 1)`,
-	`[ -n "$p" ] || p=$("\${SHELL:-/bin/sh}" -c "printenv PATH" </dev/null 2>/dev/null | tail -n 1)`,
-	`[ -n "$p" ] && PATH="$p" && export PATH`,
-	`[ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1`,
-	`if command -v pine >/dev/null 2>&1; then exec pine peer stdio; fi`,
-	`for app in /Applications/Pine.app "$HOME/Applications/Pine.app"; do if [ -x "$app/Contents/Resources/node/bin/node" ] && [ -f "$app/Contents/Resources/pine/bin/pine.js" ]; then exec "$app/Contents/Resources/node/bin/node" "$app/Contents/Resources/pine/bin/pine.js" peer stdio; fi; done`,
-	`echo "pine is not installed there: no pine command on its PATH or in Pine.app." >&2; exit 127`,
-].join("; ");
+/** Remote shell command for SSH peer stdio: resolves login PATH + nvm + `~/.local/bin`, falls back to Pine.app on macOS, and execs `pine peer stdio`. */
+export const SSH_PEER_SCRIPT = remotePineScript(`exec "$@" peer stdio`);
 
 export function sshPeerCommand(): string {
 	if (/['\\!\n]/.test(SSH_PEER_SCRIPT)) throw new Error("invalid characters in ssh peer script");

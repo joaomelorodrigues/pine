@@ -129,10 +129,14 @@ function known(text: string): Known {
 
 const ED25519 = "ssh-ed25519";
 
+/** Previous `remoteCommand()` accepted for already-installed paired clients (compared literally, never executed). */
+const LEGACY_REMOTE_COMMAND =
+	`exec /bin/sh -c 'p=$("\${SHELL:-/bin/sh}" -l -c "printenv PATH" </dev/null 2>/dev/null | tail -n 1); [ -n "$p" ] || p=$("\${SHELL:-/bin/sh}" -c "printenv PATH" </dev/null 2>/dev/null | tail -n 1); [ -n "$p" ] && PATH="$p" && export PATH; [ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1; command -v pine >/dev/null || { echo "pine is not installed there: no pine command on its PATH." >&2; exit 127; }; pine service && exec cat >/dev/null'`;
+
 export function createAccessServer(options: AccessServerOptions): AccessServer {
 	const authTimeoutMs = options.authTimeoutMs ?? AUTH_TIMEOUT_MS;
 	const maxConnections = options.maxConnections ?? MAX_CONNECTIONS;
-	const command = remoteCommand();
+	const commands = new Set([remoteCommand(), LEGACY_REMOTE_COMMAND]);
 	const live = new Set<Live>();
 
 	// The daemon belongs to the app, not to a session. Every remote command asks for it again, since
@@ -231,7 +235,7 @@ export function createAccessServer(options: AccessServerOptions): AccessServer {
 			session.on(refused as any, (_accept: unknown, reject?: () => void) => reject?.());
 		}
 		session.on("exec", (accept, reject, info) => {
-			if (admission.pine && info.command === command) return answer(accept());
+			if (admission.pine && commands.has(info.command)) return answer(accept());
 			if (admission.exec?.(info.command, accept)) return;
 			reject();
 		});
