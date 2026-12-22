@@ -492,7 +492,7 @@ Connecting, unlocking and locking are control-API-only, and the master password 
 argument, an environment or a file. pine runs only the `bw` it downloaded itself, by a version and checksum in `src/vault.ts` (or, when
 the owner updates it on a Mac, by GitHub's checksum and Bitwarden's signature), from
 its own data, never one on the PATH that an agent could have replaced; `bw serve` answers on a socket pair, so nothing else can reach it. The agent names
-fields, never values; the page's address picks the login (`loginFits`), from the folders and collections the owner turned on (none at first). The gate asks unless a
+fields, never values; the page's address picks the login (`loginFits`), from the vaults, folders and collections the owner turned on (none at first). The gate asks unless a
 `browser:login` rule allows that site and account. The password goes to the browser's server sealed for a key only that
 process has, once, and `mcp/browser-player.ts` checks site, frames and field again before each value. `withoutSecrets`
 takes it out of every answer. No `browser_login` beside `browser_evaluate`, in a sub-agent or in a run from outside

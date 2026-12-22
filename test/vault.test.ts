@@ -98,7 +98,7 @@ test("vault: the owner is asked with the site and the account, a saved yes holds
 		return h.toolResults().at(-1)!;
 	};
 	assert.match(await login(), /has not chosen/, "a vault that was just connected gives nothing away");
-	await assert.rejects(vault.choose("p9", true), /no such folder/);
+	await assert.rejects(vault.choose("p9", true), /no such vault, folder or collection/);
 	await vault.choose("p2", true);
 	assert.match(await login(), /no login for example\.com/, "a login of a place that is not turned on");
 	await vault.choose("p1", true);

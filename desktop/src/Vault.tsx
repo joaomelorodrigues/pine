@@ -118,7 +118,7 @@ export function VaultPage() {
 									</FieldTitle>
 									<FieldDescription>
 										{v.status === "none"
-											? v.missing ?? "Connect your vault, then choose which of its folders and collections agents may use. Nothing else is offered to them."
+											? v.missing ?? "Connect your vault, then choose which of its vaults, folders and collections agents may use. Nothing else is offered to them."
 											: v.status === "locked"
 												? `${v.email}. Agents cannot sign in anywhere until you unlock it.`
 												: `${v.email}. Stays open until you lock it or Pine stops.`}
@@ -164,7 +164,7 @@ export function VaultPage() {
 					{v.status === "open" ? (
 						<Section
 							title="What agents can use"
-							about="Turn on a folder or collection to let every agent ask for the logins in it. Best is one made just for them."
+							about="Turn on a vault, folder or collection to let every agent ask for the logins in it, also ones you add later. Safest is a folder made just for them."
 							data-find="vault-places"
 							actions={<Button variant="outline" size="sm" data-action="sync" disabled={busy} onClick={() => act("sync")}>Sync now</Button>}
 						>
@@ -174,7 +174,7 @@ export function VaultPage() {
 										<Field key={p.id} orientation="horizontal" data-place={p.name} data-state={p.on ? "on" : "off"}>
 											<FieldContent className="min-w-0">
 												<FieldLabel htmlFor={`${id}-${p.id}`} className="wrap-anywhere">{p.name}</FieldLabel>
-												<FieldDescription>{p.kind === "folder" ? "Folder" : `Collection${p.of ? ` of ${p.of}` : ""}`}, {plural(p.logins, "login")}</FieldDescription>
+												<FieldDescription>{p.kind === "vault" ? "Whole vault" : p.kind === "folder" ? "Folder" : `Collection${p.of ? ` of ${p.of}` : ""}`}, {plural(p.logins, "login")}</FieldDescription>
 											</FieldContent>
 											<Switch id={`${id}-${p.id}`} checked={p.on} disabled={busy} onCheckedChange={(on) => choose(p.id, on)} />
 										</Field>
@@ -184,7 +184,7 @@ export function VaultPage() {
 								<Empty>
 									<EmptyHeader>
 										<EmptyMedia variant="icon"><FolderIcon /></EmptyMedia>
-										<EmptyTitle>No folders or collections</EmptyTitle>
+										<EmptyTitle>Nothing to turn on</EmptyTitle>
 										<EmptyDescription>Make a folder in your vault, move the logins for agents into it, then sync.</EmptyDescription>
 									</EmptyHeader>
 								</Empty>
