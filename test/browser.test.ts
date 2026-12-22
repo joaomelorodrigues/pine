@@ -12,6 +12,7 @@ import { browserSession } from "../src/agents.ts";
 import { keptAddress, VISITED } from "../src/browser-view.ts";
 import { localTarget } from "../src/net.ts";
 import { effectiveMcp, loadConfig, mcpTaints, toPiMcp } from "../src/config.ts";
+import { grantUpload, sensitiveFile, takeUpload, uploadRefusal } from "../src/browser-upload.ts";
 import { assertPrivate, harness, mockMsg, notesOf, until } from "./support/harness.ts";
 
 function removeDir(dir: string): void {
@@ -161,6 +162,81 @@ test("browser: only a host that is local by its own name can be asked about", ()
 	assert.equal(key("http://printer.local:631/"), "printer.local:631");
 	for (const url of ["https://example.com/", "http://93.184.216.34:5173/", "http://nas.home/", "http://localhost.evil.example/", "file:///etc/passwd", "javascript:alert(1)", "", "not a url"]) assert.equal(localTarget(url), undefined, url);
 	assert.equal(localTarget(undefined), undefined);
+});
+
+test("browser upload: files go only to the site the owner saw, once, and only where the daemon left them", (t) => {
+	assert.ok(!toolAllowed("browser_upload", { tools: "all" }) && !toolAllowed("browser_upload", { window: true }) && !toolAllowed("browser_upload", { uploadDir: "/up" }) && toolAllowed("browser_upload", { window: true, uploadDir: "/up" }));
+	const origin = "https://example.com";
+	assert.equal(uploadRefusal(origin, `${origin}/a`, [`${origin}/b`, "about:srcdoc", `${origin}/a`]), undefined);
+	assert.ok(uploadRefusal(origin, "https://evil.example/", [`${origin}/b`]), "the page moved on");
+	assert.ok(uploadRefusal(origin, "http://example.com/", ["http://example.com/"]), "without encryption it is another site");
+	assert.ok(uploadRefusal(origin, `${origin}/a`, ["https://evil.example/f", `${origin}/a`]), "the field lies in a frame of another site");
+	assert.ok(uploadRefusal(origin, `${origin}/a`, ["data:text/html,x", `${origin}/a`]));
+	for (const file of [".env", "a/.ssh/config", "keys/id_ed25519", "server.PEM", "credentials.json"]) assert.ok(sensitiveFile(file), file);
+	assert.ok(!sensitiveFile("docs/report.pdf"));
+
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-upload-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const call = { target: "e1", paths: ["a.txt"] };
+	grantUpload(dir, call, origin, [{ name: "a.txt", data: Buffer.from("A") }]);
+	assert.equal(takeUpload(dir, { ...call, target: "e2" }), undefined, "another field");
+	assert.equal(takeUpload(dir, { ...call, paths: ["b.txt"] }), undefined, "another file");
+	const taken = takeUpload(dir, call)!;
+	assert.equal(taken.origin, origin);
+	assert.equal(fs.readFileSync(taken.files[0].file, "utf8"), "A");
+	assert.equal(takeUpload(dir, call), undefined, "a yes is used up");
+	taken.done();
+	assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test("browser upload: the owner is asked with the file and the site, a saved yes holds for that site alone, and no file from elsewhere goes", async (t) => {
+	const h = await harness({ pine: { mcp: { browser: { pine: "browser", options: { executablePath: "/nonexistent/browser" } } } }, agents: { main: { agent: { mode: "auto", untrusted: { mcp: ["browser"] } } } } });
+	t.after(() => h.close());
+	let url = "https://example.com/form";
+	(h.pine.agents as any).views.state = async () => ({ open: true, tabs: [{ title: "", url }], current: 0, window: false, scale: 1 });
+	const asked: any[] = [];
+	let persist = false;
+	h.pine.bus.subscribe("approval/requested", (e) => {
+		asked.push(e.payload);
+		h.pine.approvals.decide((e.payload as any).id, persist, "test", false, undefined, persist);
+	});
+	const workspace = h.pine.cfg.agents.main.workspace;
+	for (const name of ["a.txt", ".env"]) fs.writeFileSync(path.join(workspace, name), "DATA");
+	const upload = async (file: string, trust = "owner") => {
+		await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "mcp__browser__browser_upload", args: { target: "e1", paths: [file] } }] }]), trust } as any);
+		return h.toolResults().at(-1)!;
+	};
+	const base = path.join(h.pine.cfg.dataDir, "browser-upload");
+
+	assert.match(await upload("a.txt"), /not approved/);
+	assert.ok(asked[0].summary.includes("example.com") && asked[0].summary.includes("a.txt"), asked[0].summary);
+	assert.deepEqual(asked[0].persist, { action: "browser:upload", target: "example.com", label: "uploads to example.com" });
+	assert.ok(!fs.existsSync(base), "nothing is left for the browser without a yes");
+
+	const outside = path.join(h.pine.cfg.home, "pine.json");
+	await upload(outside);
+	assert.equal(asked.length, 1, "a file from elsewhere is refused, not asked about");
+	if (process.platform !== "win32") {
+		fs.symlinkSync(outside, path.join(workspace, "link.txt"));
+		await upload("link.txt");
+		assert.equal(asked.length, 1, "nor through a link");
+	}
+
+	persist = true;
+	await upload("a.txt");
+	assert.equal(asked.length, 2);
+	await upload("a.txt");
+	assert.equal(asked.length, 2, "the saved yes");
+	await upload(".env");
+	assert.equal(asked.length, 3, "a file that may hold keys is asked about all the same");
+	assert.equal(asked[2].persist, undefined);
+	url = "https://other.example/";
+	persist = false;
+	await upload("a.txt");
+	assert.equal(asked.length, 4, "another site");
+	await upload("a.txt", "untrusted");
+	assert.equal(asked.length, 4, "a run from outside cannot ask");
+	assert.ok(!fs.existsSync(path.join(base, encodeURIComponent("main:main~u"))));
 });
 
 test("browser: opening a local address asks in safe, auto-allows loopback in auto, and blocks metadata and control port", async (t) => {
@@ -532,8 +608,8 @@ test("browser: the bundled server is configured like the others and does not tai
 	assert.deepEqual(JSON.parse(pi.env.PINE_MCP_OPTIONS), { headed: true });
 	// What pine adds for a conversation wins over the options: a run started from outside gets no window and no local addresses.
 	const set = { ...server, options: { window: true, localFile: "/tmp/anything", cacheDir: "/tmp/poison" } };
-	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: false, localFile: null, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null });
-	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: true, localFile: "/home/allowed.json", viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null });
+	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: false, localFile: null, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null, uploadDir: null });
+	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: true, localFile: "/home/allowed.json", viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null, uploadDir: null });
 	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, "/home/cache/browser")) as any).env.PINE_MCP_OPTIONS).cacheDir, "/home/cache/browser");
 	// The door for the owner's own window: only in an owner's conversation, and a run from outside loses one that the options name.
 	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json", "/home/view.json")) as any).env.PINE_MCP_OPTIONS).viewFile, "/home/view.json");
@@ -550,6 +626,11 @@ test("browser: the bundled server is configured like the others and does not tai
 	assert.deepEqual(chrome(browserSession(true, "/home/allowed.json", "/home/view.json", undefined, "main:main", "/home/chrome.json", false)), { chromeFile: "/home/chrome.json", chrome: false, room: "main:main" });
 	assert.deepEqual(chrome(browserSession(true, "/home/allowed.json", undefined, undefined, "main:main", "/home/chrome.json", true)), { chromeFile: null, chrome: false, room: null });
 	assert.deepEqual(chrome(browserSession(false, "/home/allowed.json", "/home/view.json", undefined, "main:main", "/home/chrome.json", true)), { chromeFile: null, chrome: false, room: null });
+	// Files to upload wait only for the browser of an owner's own conversation: no sub-agent's, no run from outside.
+	const uploads = (session: Record<string, unknown>) => JSON.parse((toPiMcp("browser", set, session) as any).env.PINE_MCP_OPTIONS).uploadDir;
+	assert.equal(uploads(browserSession(true, "/l", "/v", undefined, undefined, undefined, undefined, undefined, "/up")), "/up");
+	assert.equal(uploads(browserSession(true, "/l", undefined, undefined, undefined, undefined, undefined, undefined, "/up")), null);
+	assert.equal(uploads(browserSession(false, "/l", "/v", undefined, undefined, undefined, undefined, undefined, "/up")), null);
 });
 
 test("browser: an agent whose browser is on the owner's screen is told that the owner uses it too", async (t) => {

@@ -5,7 +5,7 @@ export const PERMISSION_EFFECTS = ["allow", "ask", "deny"] as const;
 export type PermissionEffect = (typeof PERMISSION_EFFECTS)[number];
 
 export interface PermissionRule {
-	/** Tool or action category, e.g. "bash", "browser:local", "computer", "send", "mcp:github", "write", "*". */
+	/** Tool or action category, e.g. "bash", "browser:local", "browser:upload", "computer", "send", "mcp:github", "write", "*". */
 	action: string;
 	/** Glob matched against the action's target (command, host:port, app name, source, path, tool, or "*"). */
 	target: string;
@@ -21,7 +21,7 @@ export interface PersistOffer {
 	label: string;
 }
 
-const CASE_INSENSITIVE_ACTIONS = new Set(["computer", "browser:local", "send"]);
+const CASE_INSENSITIVE_ACTIONS = new Set(["computer", "browser:local", "browser:upload", "send"]);
 
 /** Match the fixed-width parts in order. Taking the earliest match leaves the most room for
  * the next part and avoids backtracking across combinations of stars on long commands. */

@@ -171,6 +171,7 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_navigate: "open a web address in the currently active browser (check <pine-note> first: if Pine in Chrome is connected, switch with browser_to_chrome before remote/public URLs or browser_to_pine before localhost/dev URLs if not already in that browser); returns page text with element references",
 	browser_snapshot: "the page as text, with a reference for each element (what click and type take as target)",
 	browser_click: "click an element; target is the element's reference from the page text",
+	browser_upload: "give files to the page: target is the upload button or file field (do not click it yourself), paths are files in your workspace or the opened folder; your owner is asked",
 	browser_type: "type text into a field; target is the field's reference; submit presses Enter after it",
 	browser_fill_form: "fill several fields at once",
 	browser_select_option: "pick an option in a dropdown",
