@@ -77,7 +77,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "code", title: "Code panel", about: "Agent, files, changes, running programs, board, terminal, browser and design for the current conversation", hint: "[agent|files|changes|base|turn|running|board|terminal|browser|design|off]", keys: "⌥⌘B",
+		name: "code", title: "Panel", about: "Agent, files, changes, running programs, board, terminal, browser and design for the current conversation", hint: "[agent|files|changes|base|turn|running|board|terminal|browser|design|off]", keys: "⌥⌘B",
 		run: (args) => {
 			const word = args.trim().toLowerCase();
 			if (!word) return store.command("code");
@@ -86,12 +86,12 @@ export const COMMANDS: Command[] = [
 			return store.command(`code-${word}`);
 		},
 	},
-	{ name: "terminal", title: "Terminal", about: "Your own shell in the conversation's folder, in the code panel", keys: "⌃`", chat: true, run: () => store.command("code-terminal") },
-	{ name: "browser", title: "Browser", about: "The agent's browser, in the code panel", keys: "⇧⌘B", run: menu("browser") },
+	{ name: "terminal", title: "Terminal", about: "Your own shell in the conversation's folder, in the panel", keys: "⌃`", chat: true, run: () => store.command("code-terminal") },
+	{ name: "browser", title: "Browser", about: "The agent's browser, in the panel", keys: "⇧⌘B", run: menu("browser") },
 	{
 		name: "design",
 		title: "Design",
-		about: "Visual HTML design canvas, in the code panel (`file`, `folder`, `~/path`, `fullscreen`, `off`)",
+		about: "Visual HTML design canvas, in the panel (`file`, `folder`, `~/path`, `fullscreen`, `off`)",
 		hint: "[workspace|fullscreen|off]",
 		keys: "⇧⌘U",
 		chat: true,

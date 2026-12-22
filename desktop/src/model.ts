@@ -9363,7 +9363,7 @@ export class Store extends Model {
 		if (!adopted) return;
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) t.nudge = undefined;
 		await this.followWorktree(tab.agent, tab.session);
-		tab.note(`Attached worktree ${adopted.branch} (${tilde(adopted.path)}). Git diff, Code panel, and PR tracking are now linked to this conversation.`);
+		tab.note(`Attached worktree ${adopted.branch} (${tilde(adopted.path)}). Git diff, the panel, and PR tracking are now linked to this conversation.`);
 	}
 
 	/** Dismiss the worktree/repo nudge for this conversation. */

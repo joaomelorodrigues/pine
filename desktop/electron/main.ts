@@ -1950,7 +1950,7 @@ function buildMenu(): void {
 				item("Command Palette…", "palette", "CmdOrCtrl+K"),
 				{ type: "separator" },
 				item("Toggle Sidebar", "sidebar", "CmdOrCtrl+B"),
-				item("Toggle Code Panel", "code", "CmdOrCtrl+Alt+B"),
+				item("Toggle Panel", "code", "CmdOrCtrl+Alt+B"),
 				item("Agent", "code-agent", "CmdOrCtrl+Shift+I"),
 				item("Files", "code-files", "CmdOrCtrl+Shift+F"),
 				item("Changes", "code-changes", "CmdOrCtrl+Shift+G"),

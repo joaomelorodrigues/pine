@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, EllipsisIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
+import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BellIcon, BookOpenIcon, CodeXmlIcon, DownloadIcon, EllipsisIcon, HourglassIcon, RadioIcon, RotateCwIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PanelRightIcon, PlusIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, Volume2Icon, XIcon } from "lucide-react";
 import { useMediaQuery, useResizeObserver } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
@@ -837,7 +837,7 @@ function PaneLabel({ which }: { which: Beside }) {
 	const s = useModel(store);
 	const tab = s.codeTab;
 	if (which === "view") return <>View{s.view ? ` · ${s.view}` : null}</>;
-	return <>Code panel{tab ? <> · {!s.hasTitle(tab.agent, tab.session) ? tab.agent : <>{tab.agent} · <Title agent={tab.agent} session={tab.session} /></>}</> : null}</>;
+	return <>Panel{tab ? <> · {!s.hasTitle(tab.agent, tab.session) ? tab.agent : <>{tab.agent} · <Title agent={tab.agent} session={tab.session} /></>}</> : null}</>;
 }
 
 /** Continuous Read Aloud audio state for a chat tab (local window or matching sibling window). */
@@ -1014,12 +1014,12 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					onClick={() => s.front(item)}
 					onDoubleClick={() => tab && s.keepTab(tab)}
 					onAuxClick={(e) => e.button === 1 && close()}
-					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
+					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
 					<TabFace item={item} />
 					{kept ? <StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" /> : null}
 					{/* No stop of its own: a row of tabs is one stop, and ⌘W closes the tab in front. */}
-					<Button variant="ghost" size="icon-xs" tabIndex={-1} data-action="close" aria-label={pane ? `Close the ${pane === "code" ? "code panel" : "view"}` : "Close this tab"} className={cn(canHover && "invisible group-hover/tab:visible group-focus-visible/tab:visible group-aria-selected/tab:visible")} onClick={(e) => (e.stopPropagation(), close())}><XIcon className="size-3" /></Button>
+					<Button variant="ghost" size="icon-xs" tabIndex={-1} data-action="close" aria-label={pane ? `Close the ${pane === "code" ? "panel" : "view"}` : "Close this tab"} className={cn(canHover && "invisible group-hover/tab:visible group-focus-visible/tab:visible group-aria-selected/tab:visible")} onClick={(e) => (e.stopPropagation(), close())}><XIcon className="size-3" /></Button>
 				</TabsTrigger>
 			}
 		/>
@@ -1092,21 +1092,34 @@ function PineItems({ button, needs = 0, before, after }: { button: RefObject<HTM
 	);
 }
 
-/** Shows and hides the code panel, which is of the conversation in front. */
+/** Shows and hides the panel, beside the chat menu. It stays while the panel is open, so it is its Close too. */
+function PanelButton() {
+	const s = useModel(store);
+	const on = s.shown("code");
+	const label = on ? "Hide the panel" : "Show the panel";
+	return (
+		<HoverTooltip>
+			<TooltipTrigger render={<Button variant="ghost" size="icon-sm" data-slot="panel-toggle" aria-pressed={on} aria-label={label} className={cn("shrink-0 [-webkit-app-region:no-drag]", on && "bg-muted text-foreground")} onClick={() => s.toggle("code")} />}><PanelRightIcon /></TooltipTrigger>
+			<TooltipContent side="bottom">{label}<Kbd>{shortcut("⌥⌘B")}</Kbd></TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+/** Shows and hides the panel, which is of the conversation in front. */
 function CodeItem() {
 	const s = useModel(store);
 	return (
 		<DropdownMenuCheckboxItem data-window-menu="code" data-toggle="code" checked={s.shown("code")} disabled={!s.codeTab} closeOnClick onCheckedChange={() => s.toggle("code")}>
 			<CodeXmlIcon />
-			Code panel
+			Panel
 			<DropdownMenuShortcut>{shortcut("⌥⌘B")}</DropdownMenuShortcut>
 		</DropdownMenuCheckboxItem>
 	);
 }
 
 /**
- * The menu at the right of the title bar. Beside the list of agents it is the chat's: its panel, sharing it, and what
- * its row in a list offers; what is pine's is in the menu at the foot of the side bar (`MachineButton`).
+ * The menu at the right of the title bar. Beside the list of agents it is the chat's: sharing it, and what its row in
+ * a list offers, with the panel's own button before it; what is pine's is in the menu at the foot of the side bar (`MachineButton`).
  */
 function WindowControls() {
 	const s = useModel(store);
@@ -1119,7 +1132,6 @@ function WindowControls() {
 	const ofChat = s.sidebarStyle === "agents";
 	const talk = s.active?.kind === "chat" || s.active?.kind === "peer-chat" ? s.active : undefined;
 	const row = ofChat && talk && !talk.isDraft ? s.conversationRow(talk.agent, talk.session) : undefined;
-	if (ofChat && !talk) return null;
 	const label = ofChat ? "Chat menu" : "Menu";
 	const share = (
 		<DropdownMenuItem data-window-menu="share" disabled={waiting || !canShareTab(front)} onClick={() => (next.current = front)}>
@@ -1127,8 +1139,11 @@ function WindowControls() {
 			Share chat…
 		</DropdownMenuItem>
 	);
+	const panel = ofChat && s.codeTab ? <PanelButton /> : null;
+	if (ofChat && !talk) return panel;
 	return (
 		<div className="relative flex shrink-0">
+			{panel}
 			<DropdownMenu
 				onOpenChangeComplete={(open) => {
 					if (open || !next.current) return;
@@ -1145,7 +1160,7 @@ function WindowControls() {
 				<DropdownMenuContent align="end" className="w-fit min-w-52">
 					{ofChat ? (
 						<>
-							<DropdownMenuGroup><CodeItem />{share}</DropdownMenuGroup>
+							<DropdownMenuGroup>{share}</DropdownMenuGroup>
 							{row && talk ? (
 								<>
 									<DropdownMenuSeparator />
@@ -1393,7 +1408,7 @@ function NewConversationButton({ group, disabled, noDrag }: { group?: string; di
 function tabLabel(item: string): string {
 	const s = store;
 	const pane = paneOf(item);
-	if (pane) return pane === "code" ? "Code panel" : "View";
+	if (pane) return pane === "code" ? "Panel" : "View";
 	const tab = s.tabOf(item);
 	if (!tab) return item;
 	if (tab.kind === "events") return "Events";
@@ -1544,7 +1559,7 @@ const codeAlone = (items: string[]): boolean => {
 	return store.sidebarStyle === "agents" && store.codeTab !== undefined && shown.length === 1 && paneOf(shown[0]) === "code";
 };
 
-/** The code panel's tabs as a row's own, and its Close. What they show is of the conversation in front. */
+/** The panel's tabs as a row's own. What they show is of the conversation in front. Over a sheet, which covers the button that closes it (`PanelButton`), with a Close. */
 function CodeBar({ group, noDrag }: { group?: string; noDrag?: boolean }) {
 	const s = useModel(store);
 	if (!s.codeTab) return null;
@@ -1552,10 +1567,12 @@ function CodeBar({ group, noDrag }: { group?: string; noDrag?: boolean }) {
 	return (
 		<div data-slot="code-bar" className={cn("flex min-w-0 items-center gap-1", noDrag && "[-webkit-app-region:no-drag]")} onPointerDownCapture={() => group && s.focus !== group && s.focusGroup(group)}>
 			<CodeTabs tab={s.codeTab} bar />
-			<HoverTooltip>
-				<TooltipTrigger render={<Button variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label="Close the panel" onClick={close} />}><XIcon /></TooltipTrigger>
-				<TooltipContent side="bottom">Close the panel</TooltipContent>
-			</HoverTooltip>
+			{group ? null : (
+				<HoverTooltip>
+					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label="Close the panel" onClick={close} />}><XIcon /></TooltipTrigger>
+					<TooltipContent side="bottom">Close the panel</TooltipContent>
+				</HoverTooltip>
+			)}
 		</div>
 	);
 }
@@ -1740,7 +1757,7 @@ class TabBoundary extends Component<{ what: string; close: () => void; children:
 function Body({ item, tabsAbove }: { item: string; tabsAbove?: boolean }) {
 	const s = useModel(store);
 	const pane = paneOf(item);
-	if (pane === "code") return s.codeTab ? <TabBoundary key={`code:${s.codeTab.id}`} what="code panel" close={() => (s.close("code"), s.touch())}><CodePanel tab={s.codeTab} tabsAbove={tabsAbove} /></TabBoundary> : <PaneFrame><Empty><EmptyHeader><EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia><EmptyTitle>No conversation is open</EmptyTitle><EmptyDescription>The code panel shows the files, changes, terminal, browser and design canvas for the most recent conversation. Open a conversation to use it.</EmptyDescription></EmptyHeader></Empty></PaneFrame>;
+	if (pane === "code") return s.codeTab ? <TabBoundary key={`code:${s.codeTab.id}`} what="panel" close={() => (s.close("code"), s.touch())}><CodePanel tab={s.codeTab} tabsAbove={tabsAbove} /></TabBoundary> : <PaneFrame><Empty><EmptyHeader><EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia><EmptyTitle>No conversation is open</EmptyTitle><EmptyDescription>The panel shows the files, changes, terminal, browser and design canvas for the most recent conversation. Open a conversation to use it.</EmptyDescription></EmptyHeader></Empty></PaneFrame>;
 	if (pane === "view") return <ViewAside />;
 	const tab = s.tabOf(item);
 	if (!tab) return <NoTab />;

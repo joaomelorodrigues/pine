@@ -1,7 +1,7 @@
 # Pine-to-Pine peers
 
 Connect your own pine machines — on the LAN, over SSH, or over the internet — so you can switch
-between them, chat with remote agents, inspect their workspace in the code panel, and let local
+between them, chat with remote agents, inspect their workspace in the panel, and let local
 agents delegate tasks across machines.
 
 Every paired computer belongs to you with full access: all agents, automatic approval, unlimited
@@ -102,7 +102,7 @@ Call `delegate` with `<agent>@<peer>`, e.g. `delegate(agent: "dev@mm", task: "..
 Pick any remote `<agent>@<peer>` from the **Peers** group in the sidebar or new-chat **AgentPicker**.
 Direct peer chats send messages straight to the remote peer (`POST /peers/chat` with `wait: false`,
 streaming replies on `peer/chat-updated`) without invoking a local model, support file attachments,
-and appear alongside your normal conversations in the sidebar. The code panel reflects the remote
+and appear alongside your normal conversations in the sidebar. The panel reflects the remote
 agent's workspace (Files, Changes, Browser, and Agent details) over `/peers/proxy/<peer>/...`, while
 keeping the local folder/worktree picker disabled. Transcripts are saved under `data/peers/chats/`
 and pruned after `cleanup.conversationDays`.

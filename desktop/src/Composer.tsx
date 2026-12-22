@@ -796,7 +796,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 						about: w.slug === tab.design.workspace ? `${w.name} · open in Design` : `${w.name} · ${frames}`,
 					});
 				}
-				if (!q || "off".includes(q)) out.push({ value: "design off", label: "off", about: "Close Design in the code panel" });
+				if (!q || "off".includes(q)) out.push({ value: "design off", label: "off", about: "Close Design in the panel" });
 				return out.slice(0, 12);
 			};
 			const known = tab.design.workspace ? [{ slug: tab.design.workspace, name: tab.design.workspace, frames: tab.design.files }] : [];

@@ -1,6 +1,6 @@
 # Design
 
-Design is a multi-frame infinite canvas in the Code panel (**Design** tab) for building, inspecting,
+Design is a multi-frame infinite canvas in the panel (**Design** tab) for building, inspecting,
 live-editing, exporting, and annotating HTML artboards and reference images side by side.
 
 ## Scopes, workspaces, and frame discovery
@@ -33,7 +33,7 @@ another conversation's local skills.
 
 ## Opening, creating, and importing
 
-- **Open Design**: click **Design** in the Code panel (`⌥⌘B` / `Ctrl+Alt+B`), press `⇧⌘U`
+- **Open Design**: click **Design** in the panel (`⌥⌘B` / `Ctrl+Alt+B`), press `⇧⌘U`
   (`Ctrl+Shift+U`), or run `/design` (`/design <workspace>`, `/design fullscreen`, `/design off`).
   Click the trailing **Fullscreen** toggle in the Design toolbar (or run **Toggle Design fullscreen**
   from the Command Palette) to expand Design to fill the window without reloading artboards; press
@@ -101,7 +101,7 @@ All frames of the active workspace render together on one pan/zoom canvas.
   PDF/PNG export renders offline at artboard dimensions via Pine's headless Chromium helper
   (`pine browser-install`) with all network access blocked (`64–10000` px bounds, `1–4×` PNG scale,
   max 2 concurrent jobs, `30 s` timeout, `50 MB` output limit).
-- **Live Browser inspection**: click the **Inspect** crosshair in the Code panel's **Browser** tab
+- **Live Browser inspection**: click the **Inspect** crosshair in the panel's **Browser** tab
   to select and pin elements on live web pages with the same composer chip workflow.
 
 ## Agent tool: `design`
