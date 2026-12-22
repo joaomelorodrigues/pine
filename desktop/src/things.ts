@@ -90,6 +90,8 @@ export function sourcePlace(x: Pick<SourceInfo, "scope" | "name">, hasAgent: boo
 
 /** Where a thing found in Settings is: its page opens, and the page shows it (see Settings below). */
 export function goTo(place: Place): void {
+	// Beside the list of agents Settings has no Agents page: what is left of it there is the dialog that makes one.
+	if (store.sidebarStyle === "agents" && place.section === "agents" && !place.agent) return void ((store.newAgent = true), store.touch());
 	store.settingsFind = place.find || place.filter || place.tab ? { find: place.find, filter: place.filter, tab: place.tab } : undefined;
 	store.openSettings(place.section, place.agent);
 }

@@ -5280,6 +5280,16 @@ export class Store extends Model {
 		return this.sidebarStyle === "agents" && tab?.kind === "chat";
 	}
 
+	/** The Settings tab's name: beside the list of agents, an agent's page is a page of its own. */
+	settingsLabel(): string {
+		return this.agentSettings() ? `${this.settingsAgent} settings` : "Settings";
+	}
+
+	/** The agent whose page the Settings tab shows alone, without the pages of Settings around it. */
+	agentSettings(): AgentInfo | undefined {
+		return this.sidebarStyle === "agents" && this.settingsSection === "agents" && this.settingsAgent ? this.agent(this.settingsAgent) : undefined;
+	}
+
 	private saveAgentSections(next: AgentSection[]): void {
 		this.agentSections = next.filter((x) => x.agents.length);
 		localStorage.setItem("pine.agentSections", JSON.stringify(this.agentSections));
