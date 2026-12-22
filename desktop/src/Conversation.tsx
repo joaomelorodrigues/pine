@@ -731,9 +731,9 @@ function SpeakMessageButton({ tab, bubbleId, text, task }: { tab: Tab; bubbleId:
 
 /**
  * Beside a bubble (`store.chatStyle`): reply, and a menu of the rest. The same on both sides. Shown while the pointer or
- * the focus is on the message, and always on a touch screen. `onDelete` takes the conversation back to before the message.
+ * the focus is on the message, and always on a touch screen. `onUndo` takes the conversation back to before the message.
  */
-function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranch, onDelete }: { at?: number; text: string; tab: Tab; bubbleId: string; task?: number; onReply?: () => void; onQuote?: () => void; onBranch?: () => void; onDelete?: () => void }) {
+function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranch, onUndo }: { at?: number; text: string; tab: Tab; bubbleId: string; task?: number; onReply?: () => void; onQuote?: () => void; onBranch?: () => void; onUndo?: () => void }) {
 	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
 	const more = useRef<HTMLButtonElement>(null);
 	const speaking = snap.speakingSource === "bubble" && snap.speakingBubbleId === bubbleId;
@@ -744,7 +744,7 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 		...(supportsSpeech(store.platform) ? [{ id: "speak", label: speaking ? "Stop reading" : "Read aloud", enabled: !reading }] : []),
 		...(canShareText() ? [{ id: "share", label: "Share…" }] : []),
 		...(onBranch ? [{ id: "branch", label: "Branch from here" }] : []),
-		...(onDelete ? [{ id: "sep", label: "", separator: true }, { id: "delete", label: "Delete from here…", danger: true }] : []),
+		...(onUndo ? [{ id: "sep", label: "", separator: true }, { id: "undo", label: "Undo from here…", danger: true }] : []),
 	];
 	const pick = (id: string) => {
 		if (id === "copy") void navigator.clipboard.writeText(text).then(() => store.flash("Copied the message.", "good"), () => store.flash("Could not copy the message.", "warn"));
@@ -752,7 +752,7 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 		if (id === "speak") readAloud.toggleBubble(tab, bubbleId, text);
 		if (id === "share") void shareText(text, { anchor: anchorOf(more.current) });
 		if (id === "branch") onBranch?.();
-		if (id === "delete") onDelete?.();
+		if (id === "undo") onUndo?.();
 	};
 	return (
 		<div data-part="actions" className="mb-1.5 flex shrink-0 self-end text-muted-foreground opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 group-data-[align=end]/message:flex-row-reverse has-data-popup-open:opacity-100 [@media(hover:none)]:opacity-100">
@@ -776,12 +776,12 @@ function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranc
 	);
 }
 
-/** Deletes from a message on: pine's undo, which also takes back what the work after it changed in files. Asked first. */
-async function deleteFrom(tab: Tab, task: number, answer: boolean): Promise<void> {
+/** Undoes from a message on, which also takes back what the work after it changed in files. Asked first. */
+async function undoFrom(tab: Tab, task: number, answer: boolean): Promise<void> {
 	const sure = await store.pick({
-		title: "Delete from here?",
+		title: "Undo from here?",
 		items: [
-			{ value: "yes", label: "Delete", tone: "bad", about: `${answer ? "Your message before this answer" : "This message"} and everything after it go, and so do the file changes made since. The agent forgets them. Redo brings them back until you send another message.` },
+			{ value: "yes", label: "Undo", tone: "bad", about: `${answer ? "Your message before this answer" : "This message"} and everything after it go, and so do the file changes made since. The agent forgets them. Redo brings them back until you send another message.` },
 			{ value: "no", label: "Cancel" },
 		],
 	});
@@ -1366,7 +1366,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					onReply={task !== undefined ? () => addQuote(tab, item.text, { task, part: "prompt" }, true) : undefined}
 					onQuote={task !== undefined ? () => addQuote(tab, item.text, { task, part: "prompt" }, false) : undefined}
 					onBranch={task !== undefined ? branch : undefined}
-					onDelete={task !== undefined ? () => void deleteFrom(tab, task, false) : undefined}
+					onUndo={task !== undefined ? () => void undoFrom(tab, task, false) : undefined}
 				/>
 			) : undefined;
 			const userActions =
@@ -1499,7 +1499,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					task={item.task}
 					onReply={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, true) : undefined}
 					onQuote={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, false) : undefined}
-					onDelete={asked ? () => void deleteFrom(tab, item.task, true) : undefined}
+					onUndo={asked ? () => void undoFrom(tab, item.task, true) : undefined}
 				/>
 			) : undefined;
 			return (
