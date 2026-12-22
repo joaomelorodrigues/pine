@@ -77,6 +77,21 @@ const takes = (e: Element, kind: "username" | "password") => {
 };
 
 /**
+ * Writes a value the way a script does, without giving the field the focus. In the owner's own browser another extension (a
+ * password manager) may answer the focus with a menu in the page, and Chrome then takes the tab away from pine's.
+ */
+const put = (e: Element, value: string): boolean => {
+	if ((e as HTMLInputElement).value === value) return true;
+	// Past a framework's own setter, and told to it, so that its copy follows.
+	Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(e, value);
+	for (const type of ["input", "change"]) e.dispatchEvent(new Event(type, { bubbles: true }));
+	return (e as HTMLInputElement).value === value;
+};
+
+/** Said to the agent as it is. Anything else may be Playwright's, which writes what it was filling in into its errors. */
+class Refused extends Error {}
+
+/**
  * Fills the owner's login in, sends the form and empties the password field if the page kept it. Site and field are
  * looked at again right before each value: the page may have changed since the owner was asked.
  */
@@ -90,9 +105,9 @@ async function login(page: Page, plan: NonNullable<Login["plan"]>): Promise<stri
 		const frames: string[] = [];
 		for (let f = await field.ownerFrame(); f; f = f.parentFrame()) frames.push(f.url());
 		const why = frames.length ? uploadRefusal(origin, page.url(), frames, `${kind} field`) : `the ${kind} field is gone`;
-		if (why) throw new Error(why);
-		if (!(await field.evaluate(takes, kind))) throw new Error(kind === "password" ? "that is not a password field" : "that is not a field for a username");
-		if (!(await field.isVisible())) throw new Error(`the ${kind} field cannot be seen`);
+		if (why) throw new Refused(why);
+		if (!(await field.evaluate(takes, kind))) throw new Refused(kind === "password" ? "that is not a password field" : "that is not a field for a username");
+		if (!(await field.isVisible())) throw new Refused(`the ${kind} field cannot be seen`);
 	};
 	const secret = fields.find((f) => f.kind === "password")?.field;
 	let sent = false;
@@ -100,17 +115,25 @@ async function login(page: Page, plan: NonNullable<Login["plan"]>): Promise<stri
 		for (const f of fields) await check(f);
 		for (const f of fields) {
 			await check(f);
-			await f.field.fill(values[f.kind], { timeout: 5000 });
+			if (!(await f.field.evaluate(put, values[f.kind]))) throw new Refused(`the ${f.kind} field did not keep what was filled in`);
 		}
 		// Where the form goes is looked at with the values in it, right before it is sent.
 		const goes = await fields.at(-1)!.field.evaluate((e) => {
 			const form = (e as HTMLInputElement).form;
 			return form ? new URL(form.getAttribute("action") || "", form.ownerDocument.baseURI).protocol : "";
 		});
-		if (secret && goes === "http:" && origin.startsWith("https:")) throw new Error("the form would send the password without encryption");
+		if (secret && goes === "http:" && origin.startsWith("https:")) throw new Refused("the form would send the password without encryption");
 		sent = true;
 		if (plan.submit) await page.locator(`aria-ref=${plan.submit}`).click({ timeout: 5000 });
-		else await fields.at(-1)!.field.press("Enter", { timeout: 5000 });
+		else {
+			const last = fields.at(-1)!.field;
+			const asked = await last.evaluate((e) => {
+				const form = (e as HTMLInputElement).form;
+				form?.requestSubmit();
+				return Boolean(form);
+			});
+			if (!asked) await last.press("Enter", { timeout: 5000 });
+		}
 		// A page that signs in without going elsewhere needs the field until it has read it.
 		for (let i = 0; secret && i < 20; i++) {
 			await delay(250);
@@ -118,16 +141,11 @@ async function login(page: Page, plan: NonNullable<Login["plan"]>): Promise<stri
 		}
 		return secret ? "kept" : "sent";
 	} catch (e) {
-		// Playwright writes what it was filling in into its errors.
-		const why = e instanceof Error && !/fill|type|press/i.test(e.message.split("\n")[0]) ? e.message.split("\n")[0] : "the page did not take it";
+		const lost = e instanceof Error && /has been closed|Target closed|Session closed|No session/i.test(e.message);
+		const why = e instanceof Refused ? e.message : lost ? "pine lost the tab. In your owner's own browser another extension, such as a password manager, can cause that by opening its menu in the page" : "the page did not take it";
 		throw new Error(sent ? `The form was filled in, but not sent for sure: ${why}.` : `Nothing was sent: ${why}. Look at the page again before you retry.`);
 	} finally {
-		await secret?.evaluate((e) => {
-			if (!e.isConnected || !(e as HTMLInputElement).value) return;
-			// Past a framework's own setter, and told to it, so that its copy goes too.
-			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(e, "");
-			e.dispatchEvent(new Event("input", { bubbles: true }));
-		}).catch(() => {});
+		await secret?.evaluate(put, "").catch(() => {});
 	}
 }
 
