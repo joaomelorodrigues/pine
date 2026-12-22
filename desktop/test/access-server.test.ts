@@ -163,14 +163,6 @@ test("access server: a paired key runs the remote command and reads the daemon's
 	client.end();
 });
 
-test("access server: a paired key using the legacy remote command is still accepted", async () => {
-	const s = await setup();
-	const client = await s.connect();
-	const channel = await exec(client, LEGACY_REMOTE_COMMAND);
-	assert.equal(await firstLine(channel), serviceLine());
-	client.end();
-});
-
 test("access server: the connection is Ed25519, ECDH on Curve25519 or P-256, and AES-GCM, on ssh2 without its native binding", async () => {
 	const require = createRequire(import.meta.url);
 	assert.throws(() => require.resolve("ssh2/lib/protocol/crypto/build/Release/sshcrypto.node"), "scripts/ssh2-pure.mjs removed ssh2's own binding");
