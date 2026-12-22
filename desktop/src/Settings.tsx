@@ -64,7 +64,8 @@ import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_
 export { SettingsItem } from "./settings-parts.tsx";
 import { subscriber } from "./lenses.ts";
 import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeKept, routeOf, routeSaid, span, wakes } from "./things.ts";
-import { type Entry, entries, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, settingTitle, TIMEOUT_KEYS } from "./settings-index.ts";
+import { agentTabOf, entries, type Entry, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, settingTitle, TIMEOUT_KEYS } from "./settings-index.ts";
+import { AgentWork } from "./AgentWork.tsx";
 import { providerAbout, providerName, providerWords, SUBSCRIPTIONS } from "./providers.ts";
 import { CLEANUP_FIELDS, type CleanupKey, foldersChange, foldersText, numberChange, protectChange, sizeText, TIDY, tidySummary } from "./cleanup-fields.ts";
 import { TrashSection } from "./TrashSection.tsx";
@@ -225,7 +226,7 @@ function AgentsOwn({ own, find, about }: { own: Array<[string, string, string?]>
 						<SettingsItem
 							variant="default"
 							render={<button type="button" />}
-							onClick={() => goTo({ section: "agents", agent, tab: "capabilities", find: `[data-find="agent-${part ?? find}"]` })}
+							onClick={() => goTo({ section: "agents", agent, tab: agentTabOf(part ?? find), find: `[data-find="agent-${part ?? find}"]` })}
 							media={<AgentAvatar agent={store.agent(agent) ?? { id: agent }} size="sm" />}
 							title={agent}
 							description={what}
@@ -990,6 +991,8 @@ const AGENT_TABS = [
 	{ id: "instructions", label: "Instructions" },
 	{ id: "permissions", label: "Permissions" },
 	{ id: "capabilities", label: "Capabilities" },
+	{ id: "automations", label: "Automations" },
+	{ id: "work", label: "Work" },
 	{ id: "cleanup", label: "Cleanup" },
 ];
 
@@ -1005,7 +1008,7 @@ function AgentPageSkeleton({ tab, setTab }: { tab: string; setTab: (tab: string)
 			<PageTabPanel value={tab} data-slot="agent-page-skeleton">
 				{tab === "instructions" ? (
 					<Section title="Instructions" about={instructionsAbout}><FilesSkeleton /></Section>
-				) : tab === "capabilities" ? (
+				) : tab === "capabilities" || tab === "automations" || tab === "work" ? (
 					<Section flush><SettingsItemsSkeleton /></Section>
 				) : tab === "overview" ? (
 					<Section title="Model & behavior"><SettingsRows>{Array.from({ length: 5 }, (_, i) => <FieldSkeleton key={i} />)}</SettingsRows></Section>
@@ -1487,9 +1490,16 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 					<McpList agent={d.id} />
 					<SkillList agent={d.id} workspace={d.workspace} />
 					<ExtensionList agent={d.id} />
+				</PageTabPanel>
+
+				<PageTabPanel value="automations" className="gap-0 divide-y [&>section]:py-4 [&>section:first-child]:pt-0 [&>section:last-child]:pb-0">
 					<Sources agent={d.id} />
 					<Schedules agent={d.id} />
 					<Routes agent={d.id} />
+				</PageTabPanel>
+
+				<PageTabPanel value="work">
+					<AgentWork agent={d.id} />
 				</PageTabPanel>
 
 				<PageTabPanel value="cleanup">

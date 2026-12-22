@@ -1,4 +1,4 @@
-import { CheckIcon, ChevronDownIcon, MessageSquarePlusIcon, PanelLeftIcon, PlusIcon, SlidersHorizontalIcon, UserPlusIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, MessageSquarePlusIcon, PlusIcon, SettingsIcon, UserPlusIcon } from "lucide-react";
 import { useEffect } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,6 @@ import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import type { AgentInfo, Conversation } from "../api.ts";
-import { LENS_LABEL, LENSES } from "../lenses.ts";
 import { PREVIEWS, store, useModel } from "../model.ts";
 import { tileStatusSummary } from "../standing.ts";
 import { baseName, shortAgo, stripMarkdown } from "../text.ts";
@@ -223,31 +222,6 @@ export function AgentListBody() {
 	);
 }
 
-/** At the foot of the agent list: the other lists, and the way back to the full side bar. */
-export function AgentListOptions() {
-	const s = useModel(store);
-	return (
-		<DropdownMenu>
-			<HoverTooltip>
-				<TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="shrink-0" aria-label="Sidebar options" />} />}><SlidersHorizontalIcon /></TooltipTrigger>
-				<TooltipContent side="top">Sidebar options</TooltipContent>
-			</HoverTooltip>
-			<DropdownMenuContent side="top" align="end" className="min-w-52">
-				<DropdownMenuGroup>
-					{LENSES.map((l) => (
-						<DropdownMenuItem key={l} onClick={() => s.setLens(l)}>
-							<span className="flex-1">{LENS_LABEL[l]}</span>
-							{s.lens === l ? <CheckIcon /> : null}
-						</DropdownMenuItem>
-					))}
-				</DropdownMenuGroup>
-				<DropdownMenuSeparator />
-				<DropdownMenuItem onClick={() => s.setSidebarStyle("threads")}><PanelLeftIcon />Show conversations in the sidebar</DropdownMenuItem>
-			</DropdownMenuContent>
-		</DropdownMenu>
-	);
-}
-
 /** The conversation in front, in the title bar: its agent and title, and a menu of the agent's other conversations. */
 export function ConversationMenu({ item, front, noDrag }: { item: string; front: boolean; noDrag?: boolean }) {
 	const s = useModel(store);
@@ -290,6 +264,7 @@ export function ConversationMenu({ item, front, noDrag }: { item: string; front:
 				</DropdownMenuGroup>
 				<DropdownMenuSeparator />
 				<DropdownMenuItem onClick={() => void s.openDraft({ agent: a.id })}><PlusIcon />New conversation</DropdownMenuItem>
+				{s.isPeerTarget(a.id) ? null : <DropdownMenuItem data-action="agent-settings" onClick={() => s.openSettings("agents", a.id)}><SettingsIcon />Agent settings</DropdownMenuItem>}
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);

@@ -205,12 +205,16 @@ export const AGENT_PLACES: Array<{ id: string; tab: string; path: string; title:
 	{ id: "mcp", tab: "capabilities", path: "Capabilities", title: "MCP servers", about: "External tool servers (MCP) only this agent can use.", words: "tools connect integration own" },
 	{ id: "skills", tab: "capabilities", path: "Capabilities", title: "Skills", about: "Reusable step-by-step guides only this agent uses.", words: "recipe how-to own" },
 	{ id: "extensions", tab: "capabilities", path: "Capabilities", title: "Extensions", about: "pi extensions and packages installed only for this agent.", words: "plugin plugins package pi addon own" },
-	{ id: "sources", tab: "capabilities", path: "Capabilities", title: "Sources", about: "Event sources that watch for changes for this agent.", words: "events subscribe listen watch trigger own" },
-	{ id: "schedules", tab: "capabilities", path: "Capabilities", title: "Schedules", about: "Timed tasks that run on a schedule for this agent.", words: "cron timer reminder every morning own" },
-	{ id: "routes", tab: "capabilities", path: "Capabilities", title: "Routes", about: "Rules that react automatically to events for this agent.", words: "rule automation filter events own" },
+	{ id: "sources", tab: "automations", path: "Automations", title: "Sources", about: "Event sources that watch for changes for this agent.", words: "events subscribe listen watch trigger own" },
+	{ id: "schedules", tab: "automations", path: "Automations", title: "Schedules", about: "Timed tasks that run on a schedule for this agent.", words: "cron timer reminder every morning own" },
+	{ id: "routes", tab: "automations", path: "Automations", title: "Routes", about: "Rules that react automatically to events for this agent.", words: "rule automation filter events own" },
+	{ id: "work", tab: "work", path: "Work", title: "Work", about: "Boards, goals, swarms, and step lists of this agent.", words: "tasks board todo steps goal swarm progress" },
 	{ id: "cleanup", tab: "cleanup", path: "Cleanup", title: "Cleanup", about: "Set automatic cleanup rules for this agent, overriding the global defaults.", words: "tidy delete remove old days cache temp trash storage disk space conversations folders workspace automatic ask off unused received" },
 	{ id: "protect", tab: "cleanup", path: "Cleanup", title: "Protected files and folders", about: "Files and folders in this workspace that pine and the agent can never delete.", words: "protect keep safe never delete folder files tidy" },
 ];
+
+/** The tab of an agent's page that a kind of thing is on: what wakes it, or what it can do. */
+export const agentTabOf = (part: string): string => (["events", "sources", "schedules", "routes"].includes(part) ? "automations" : "capabilities");
 
 /** What pine has, as the pages show it. Each list may be missing: a page that failed to load finds nothing. */
 export interface Lists {
@@ -287,7 +291,7 @@ export function entries(shown: Shown, lists: Lists): Entry[] {
 	// Each thing is where it belongs: what is for all agents on its page, an agent's own on the agent's page.
 	const home = (agent: string | undefined, section: string, part: string, find: string, tab?: string): { path: string[]; place: Place } =>
 		agent
-			? { path: [LABELS.agents, agent, part], place: { section: "agents", agent, tab: "capabilities", find: at(find) } }
+			? { path: [LABELS.agents, agent, part], place: { section: "agents", agent, tab: agentTabOf(section), find: at(find) } }
 			: { path: section === "events" ? [LABELS.events, part] : [LABELS[section]], place: { section, tab, find: at(find) } };
 	const own = (scope: string) => (scope === "global" ? undefined : scope);
 	for (const x of lists.mcp ?? []) add({ id: `mcp:${x.scope}:${x.name}`, title: x.name, about: where(x.scope, x.session), words: x.target, ...home(own(x.scope), "mcp", "MCP servers", `mcp:${x.scope}:${x.name}`) });

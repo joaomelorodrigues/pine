@@ -53,7 +53,7 @@ import { EMPTY_TILE_STATUS, type TileStatus } from "@/standing";
 import { WhatsNew } from "@/components/whats-new";
 import { LensHeader, SidebarActivity } from "./sidebar/header.tsx";
 import { SidebarSearchField } from "./sidebar/search.tsx";
-import { AgentListBody, AgentListOptions, AgentListTools, ConversationMenu } from "./sidebar/agent-list.tsx";
+import { AgentListBody, AgentListTools, ConversationMenu } from "./sidebar/agent-list.tsx";
 import { FAVORITES_RAIL_WIDTH, FavoritesRail } from "./sidebar/favorites-rail.tsx";
 import { LENS_VIEW, Title } from "./sidebar/index.tsx";
 import { WorkItems } from "./sidebar/work.tsx";
@@ -282,8 +282,7 @@ function SidebarColumnContent() {
 	const update = s.updatePhase;
 	const older = s.service.status === "ready" && s.service.olderThan ? s.service : undefined;
 	// The list of agents stands in for the Agents lens; a search still goes through every conversation.
-	const agents = s.sidebarStyle === "agents";
-	const list = agents && s.lens === "all";
+	const list = s.sidebarStyle === "agents";
 	const Body = list && !s.isSearching() ? AgentListBody : LENS_VIEW[s.lens].Body;
 	const sideScroll = useRef<HTMLDivElement>(null);
 	const sideRestored = useRef(false);
@@ -360,7 +359,7 @@ function SidebarColumnContent() {
 							<HoverTooltip><TooltipTrigger render={<SidebarMenuButton onClick={() => s.openSettings("general")} />}><TriangleAlertIcon /><span className="min-w-0 flex-1 truncate">An older pine is running</span></TooltipTrigger><TooltipContent>{`This app is attached to pine ${older.version}, which is older than the pine it ships with (${older.olderThan}). Restart pine on the newer version. Settings › General explains how.`}</TooltipContent></HoverTooltip>
 						</SidebarMenuItem>
 					) : null}
-					{agents ? <div className="flex items-center gap-1"><div className="min-w-0 flex-1"><Machines /></div><AgentListOptions /></div> : <Machines />}
+					<Machines />
 				</SidebarMenu>
 			</SidebarFooter>
 		</div>
@@ -388,7 +387,7 @@ export function Sidebar() {
 			<SidebarHeader ref={header} className={cn("h-12 flex-none flex-row items-center gap-1 pt-2.5 pr-2 pb-1.5 pl-window-buttons", !isMobile && "[-webkit-app-region:drag]")}>
 				<SidebarCycleButton className={cn(!isMobile && "[-webkit-app-region:no-drag]")} tooltipSide="bottom" tooltipAlign="start" />
 				{!isMobile && <HistoryNav noDrag />}
-				{s.sidebarStyle !== "agents" ? activity : s.lens === "all" ? <AgentListTools /> : null}
+				{s.sidebarStyle === "agents" ? <AgentListTools /> : activity}
 			</SidebarHeader>
 			<div className="flex min-h-0 min-w-0 flex-1">
 				<div
@@ -2397,7 +2396,7 @@ function DesktopWorkspaceLayout() {
 							inert={!column ? true : undefined}
 							className="ml-[calc(var(--spacing-window-buttons)+5.25rem)] flex h-full min-w-0 flex-1 items-center pt-2.5 pb-1.5 [-webkit-app-region:drag]"
 						>
-							{s.sidebarStyle === "agents" ? (s.lens === "all" ? <AgentListTools /> : null) : <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} noDrag />}
+							{s.sidebarStyle === "agents" ? <AgentListTools /> : <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} noDrag />}
 						</div>
 					) : null}
 				</div>
