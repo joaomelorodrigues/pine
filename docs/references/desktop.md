@@ -233,9 +233,10 @@ filters persist per window separately for All agents and each single agent):
   percentage (red at ≥ 85%). A task's page has it in its header.
 - **Messages**: **Settings > General > Messages** shows answers as plain text (**Plain**, default) or
   both sides in bubbles, yours in the theme's brand color (**Bubbles**). Kept per device. In
-  bubbles, **Reply** and a `…` menu (copy, quote, read aloud, branch, **Undo from here…**) stand beside
+  bubbles, **Reply**, **React** and a `…` menu (copy, quote, read aloud, branch, **Undo from here…**) stand beside
   each message. The last is [`/undo`](coding.md) to that message: everything after it goes too, with
-  its file changes, and `/redo` brings it back until you send another message.
+  its file changes, and `/redo` brings it back until you send another message. A reaction is one
+  emoji on a message, yours or the agent's; the agent learns of it with your next message.
 - **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, panel, hover cards)
   apply soft edge scroll fades and auto-hiding custom scrollbars (native overlay scrollbar on
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.

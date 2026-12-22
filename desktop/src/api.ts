@@ -8,6 +8,7 @@ import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInf
 import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
+import type { Reaction } from "../../src/reactions.ts";
 
 export interface ReleaseHighlight {
 	prNumber?: number;
@@ -1120,6 +1121,8 @@ export interface OpenConversation {
 	goal?: GoalInfo;
 	swarm?: SwarmInfo;
 	bookmarks: Bookmark[];
+	/** Absent from an older pine. */
+	reactions?: Reaction[];
 	todos: Todo[];
 	programs: Program[];
 	boards: BoardBrief[];
@@ -1167,6 +1170,9 @@ export const api = {
 			throw e;
 		}
 	},
+	/** None from an older pine, which has no such route. */
+	reactions: (agent: string, session: string): Promise<Reaction[]> => get<Reaction[]>(`${a(agent)}/reactions${s(session)}`).catch(() => []),
+	react: (agent: string, session: string, task: number, part: Reaction["part"], emoji: string | null) => post<Reaction[]>(`${a(agent)}/reactions`, { session, task, part, emoji }),
 	addBookmark: (agent: string, session: string, mark: NewBookmark) => post<Bookmark>(`${a(agent)}/bookmarks`, { session, action: "add", ...mark }),
 	removeBookmark: (agent: string, session: string, id: string) => post<{ removed: boolean }>(`${a(agent)}/bookmarks`, { session, action: "remove", id }),
 	/** Hands a conversation to another agent: a copy for that agent, and the original removed. Not an agent's own one. */
