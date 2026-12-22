@@ -119,12 +119,12 @@ for you across connected machines.
   move it to a section of your own; pins are the favorites rail's. The title bar shows the
   conversation in front, and its menu holds the agent's other conversations: pinned first with a star, then the
   newest, and **Archived** at the end. Search still covers
-  every conversation. The favorites rail, agent picker, activity monitor and Attention bell are hidden here (the menu at the foot of the sidebar counts what waits for you), and so are the Work and Automations
+  every conversation. The favorites rail, agent picker, activity monitor and Attention bell are hidden here (a bell at the foot of the sidebar counts what waits for you), and so are the Work and Automations
   lenses and the panel's Agent tab: an agent's settings have them all. They open as a
   page of their own from the agent (**Agent settings** in the title menu or the right-click menu), and
   Settings has no **Agents** page: **Shared instructions** move to **General**. Sections are kept per device.
-- **Menus with Agents in the sidebar**: The foot of the sidebar is Pine's menu: **View**, **Attention**,
-  **Events**, **Files**, **Settings**, **Manual**, and the environments. The title bar's `…` is the
+- **Menus with Agents in the sidebar**: The foot of the sidebar is Pine's menu: **View**,
+  **Events**, **Files**, **Settings**, **Manual**, and the environments, with **Attention** as a bell beside it. The title bar's `…` is the
   chat's: **Share chat…**, rename, pin, branch, archive, remove, and the rest of the
   conversation's row menu. The button before it shows and hides the **Panel**. Elsewhere below, `☰` means the matching one of the two.
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
