@@ -5251,6 +5251,11 @@ export class Store extends Model {
 		return [...this.agentRows(id).values()].filter((c) => !isEphemeral(c) && c.archived === undefined).sort((a, b) => b.last - a.last);
 	}
 
+	/** The row a conversation has in the lists, archived ones too. */
+	conversationRow(agent: string, session: string): Conversation | undefined {
+		return this.agentRows(agent).get(session);
+	}
+
 	/** A click on an agent in the list of agents: what calls for the owner, else its newest conversation. Nothing moves when it is in front already. */
 	async openAgent(id: string): Promise<void> {
 		const at = this.calling(id);

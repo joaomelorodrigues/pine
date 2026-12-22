@@ -48,24 +48,8 @@ export function PageMenus() {
 	return <PageMenu key={shown.key} items={shown.items} at={shown.at} sideOffset={shown.anchored ? 4 : 2} onDone={shown.done} onGone={() => setShown((was) => (was?.key === shown.key ? undefined : was))} />;
 }
 
-export function PageMenu({ items, at, sideOffset = 4, onDone, onGone }: { items: MenuEntry[]; at: { x: number; y: number }; sideOffset?: number; onDone: (id?: string) => void; onGone?: () => void }) {
-	const [open, setOpen] = useState(true);
-	const [back] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
-	const ended = useRef(false);
-	// Where the keyboard goes when the menu is gone. Dismissed, back to where it was, once the menu has closed. With an
-	// item picked, back there at once and never later: what was picked may open a field of its own (a name to type, a
-	// dialog), and a focus handed back after that would take the keyboard away from it.
-	const [handBack, setHandBack] = useState(true);
-	const end = (id?: string) => {
-		if (ended.current) return;
-		ended.current = true;
-		if (id) {
-			setHandBack(false);
-			back?.focus({ preventScroll: true });
-		}
-		setOpen(false);
-		onDone(id);
-	};
+/** The entries of such a menu, for one that a button of its own opens (the chat menu). */
+export function MenuEntries({ items, onPick }: { items: MenuEntry[]; onPick: (id: string) => void }) {
 	const runs = items.reduce<MenuEntry[][]>((all, i) => (i.separator ? all.push([]) : all[all.length - 1].push(i), all), [[]]).filter((run) => run.length);
 	const renderRun = (run: MenuEntry[], nested: boolean) => (
 		<DropdownMenuGroup>{run.map((i) => entry(i, nested))}</DropdownMenuGroup>
@@ -90,24 +74,45 @@ export function PageMenu({ items, at, sideOffset = 4, onDone, onGone }: { items:
 				</DropdownMenuSubContent>
 			</DropdownMenuSub>
 		) : typeof i.checked === "boolean" ? (
-			<DropdownMenuCheckboxItem key={i.id} checked={i.checked} closeOnClick disabled={i.enabled === false} onClick={() => end(i.id)}>
+			<DropdownMenuCheckboxItem key={i.id} checked={i.checked} closeOnClick disabled={i.enabled === false} onClick={() => onPick(i.id)}>
 				{label(i)}
 			</DropdownMenuCheckboxItem>
 		) : (
-			<DropdownMenuItem key={i.id} variant={i.danger ? "destructive" : "default"} data-positive={i.positive ? "" : undefined} data-warn={i.warn ? "" : undefined} disabled={i.enabled === false} onClick={() => end(i.id)}>
+			<DropdownMenuItem key={i.id} variant={i.danger ? "destructive" : "default"} data-positive={i.positive ? "" : undefined} data-warn={i.warn ? "" : undefined} disabled={i.enabled === false} onClick={() => onPick(i.id)}>
 				{label(i)}
 			</DropdownMenuItem>
 		);
+	return runs.map((run, n) => (
+		<Fragment key={n}>
+			{n ? <DropdownMenuSeparator /> : null}
+			{renderRun(run, false)}
+		</Fragment>
+	));
+}
+
+export function PageMenu({ items, at, sideOffset = 4, onDone, onGone }: { items: MenuEntry[]; at: { x: number; y: number }; sideOffset?: number; onDone: (id?: string) => void; onGone?: () => void }) {
+	const [open, setOpen] = useState(true);
+	const [back] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+	const ended = useRef(false);
+	// Where the keyboard goes when the menu is gone. Dismissed, back to where it was, once the menu has closed. With an
+	// item picked, back there at once and never later: what was picked may open a field of its own (a name to type, a
+	// dialog), and a focus handed back after that would take the keyboard away from it.
+	const [handBack, setHandBack] = useState(true);
+	const end = (id?: string) => {
+		if (ended.current) return;
+		ended.current = true;
+		if (id) {
+			setHandBack(false);
+			back?.focus({ preventScroll: true });
+		}
+		setOpen(false);
+		onDone(id);
+	};
 	return (
 		<DropdownMenu open={open} onOpenChange={(now) => now || queueMicrotask(() => end())} onOpenChangeComplete={(now) => now || onGone?.()}>
 			<DropdownMenuTrigger render={<button type="button" tabIndex={-1} aria-hidden className="pointer-events-none fixed size-0" style={{ left: at.x, top: at.y }} />} />
 			<DropdownMenuContent sideOffset={sideOffset} className="w-auto max-w-(--available-width) min-w-[min(12rem,var(--available-width))]" finalFocus={handBack && back ? { current: back } : false}>
-				{runs.map((run, n) => (
-					<Fragment key={n}>
-						{n ? <DropdownMenuSeparator /> : null}
-						{renderRun(run, false)}
-					</Fragment>
-				))}
+				<MenuEntries items={items} onPick={end} />
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);
