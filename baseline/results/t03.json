@@ -36,7 +36,7 @@
         "value": {
           "topic": "agent/kevin/said",
           "payload": "hi",
-          "cwd": "/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-mGmdoA/tools/cwd",
+          "cwd": "/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-YwKUhT/tools/cwd",
           "hasUI": false,
           "ctxKeys": [
             "ui",
@@ -66,7 +66,7 @@
         "value": "FINAL:: published agent/kevin/said"
       }
     ],
-    "ms": 65
+    "ms": 70
   },
   {
     "id": "T2",
@@ -172,7 +172,7 @@
         }
       }
     ],
-    "ms": 33
+    "ms": 28
   },
   {
     "id": "T4",
@@ -181,7 +181,7 @@
     "findings": [
       {
         "label": "3 x sleep 1 took ms",
-        "value": 1020
+        "value": 1014
       },
       {
         "label": "tool results",
@@ -196,14 +196,14 @@
         "value": [
           "tool_execution_start@1",
           "tool_execution_start@1",
-          "tool_execution_start@1",
-          "tool_execution_end@1014",
-          "tool_execution_end@1014",
-          "tool_execution_end@1014"
+          "tool_execution_start@2",
+          "tool_execution_end@1008",
+          "tool_execution_end@1010",
+          "tool_execution_end@1012"
         ]
       }
     ],
-    "ms": 1022
+    "ms": 1015
   },
   {
     "id": "T5",
@@ -233,10 +233,10 @@
       },
       {
         "label": "noTools reply (mock answers summary when no tools)",
-        "value": "SUMMARY-OK chars=2082"
+        "value": "SUMMARY-OK chars=2064"
       }
     ],
-    "ms": 9
+    "ms": 5
   },
   {
     "id": "T6",
@@ -253,10 +253,10 @@
       },
       {
         "label": "tail of what the model got",
-        "value": "23456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789\n\n[Showing lines 174472-176471 of 176471. Full output: /var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-bash-4b1a0f02d908f66f.log]"
+        "value": "23456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789abcdef\n0123456789\n\n[Showing lines 174472-176471 of 176471. Full output: /var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-bash-f7ee0e99865228c1.log]"
       }
     ],
-    "ms": 24
+    "ms": 19
   },
   {
     "id": "T7",
@@ -284,7 +284,7 @@
       },
       {
         "label": "sleep 20 with timeout:1 took ms",
-        "value": 1012
+        "value": 1004
       },
       {
         "label": "tool result",
@@ -293,7 +293,7 @@
         ]
       }
     ],
-    "ms": 1014
+    "ms": 1006
   },
   {
     "id": "T8",
@@ -315,7 +315,7 @@
         "value": true
       }
     ],
-    "ms": 6
+    "ms": 4
   },
   {
     "id": "T9",
@@ -350,6 +350,6 @@
         ]
       }
     ],
-    "ms": 103
+    "ms": 95
   }
 ]

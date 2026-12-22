@@ -36,10 +36,10 @@
     "desktop:pack": "node scripts/desktop.mjs pack"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "^1.10.0",
-    "@earendil-works/pi-coding-agent": "^1.10.0",
-    "@earendil-works/pi-mcp": "^1.10.0",
-    "@earendil-works/pi-tui": "^1.10.0",
+    "@earendil-works/pi-ai": "^1.11.0",
+    "@earendil-works/pi-coding-agent": "^1.11.0",
+    "@earendil-works/pi-mcp": "^1.11.0",
+    "@earendil-works/pi-tui": "^1.11.0",
     "@playwright/mcp": "^0.0.86",
     "@slack/socket-mode": "^3.2.0",
     "@slack/web-api": "^8.7.0",

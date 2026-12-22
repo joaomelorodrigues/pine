@@ -21,7 +21,7 @@
         "value": "ECHO[second prompt as followUp]"
       }
     ],
-    "ms": 472
+    "ms": 467
   },
   {
     "id": "Q2",
@@ -217,7 +217,7 @@
         ]
       }
     ],
-    "ms": 2458
+    "ms": 2455
   },
   {
     "id": "Q5",
@@ -233,7 +233,7 @@
       },
       {
         "label": "abort() took ms",
-        "value": 5
+        "value": 1
       },
       {
         "label": "after abort: shell alive / child alive",
@@ -243,7 +243,7 @@
         ]
       }
     ],
-    "ms": 461
+    "ms": 456
   },
   {
     "id": "Q6",
@@ -265,7 +265,7 @@
         ]
       }
     ],
-    "ms": 806
+    "ms": 803
   },
   {
     "id": "Q7",
@@ -298,6 +298,6 @@
         "value": "ECHO[EVENT printer/finished job=benchy]"
       }
     ],
-    "ms": 7
+    "ms": 3
   }
 ]

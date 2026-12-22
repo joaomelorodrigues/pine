@@ -6,7 +6,7 @@
     "findings": [
       {
         "label": "ms",
-        "value": 51
+        "value": 50
       },
       {
         "label": "reply",
@@ -42,7 +42,7 @@
         }
       }
     ],
-    "ms": 58
+    "ms": 57
   },
   {
     "id": "X2",
@@ -66,7 +66,7 @@
         "value": true
       }
     ],
-    "ms": 227
+    "ms": 228
   },
   {
     "id": "X3",
@@ -160,7 +160,7 @@
         }
       }
     ],
-    "ms": 2713
+    "ms": 2763
   },
   {
     "id": "X4",
@@ -184,7 +184,7 @@
         "value": false
       }
     ],
-    "ms": 7
+    "ms": 13
   },
   {
     "id": "X5",
@@ -204,7 +204,7 @@
         "value": 6
       }
     ],
-    "ms": 8
+    "ms": 16
   },
   {
     "id": "X6",
@@ -289,7 +289,7 @@
         }
       }
     ],
-    "ms": 29
+    "ms": 35
   },
   {
     "id": "X7",
@@ -319,7 +319,7 @@
         "value": "ECHO[still there?]"
       }
     ],
-    "ms": 7
+    "ms": 8
   },
   {
     "id": "X8",
@@ -331,33 +331,33 @@
         "value": {
           "100": {
             "heapMB": 1.3,
-            "rssMB": 25,
-            "ctxTokens": 6669,
+            "rssMB": 23.6,
+            "ctxTokens": 6594,
             "messagesInSession": 20
           },
           "200": {
             "heapMB": 1.9,
-            "rssMB": 35,
-            "ctxTokens": 11632,
+            "rssMB": 27.1,
+            "ctxTokens": 11557,
             "messagesInSession": 38
           },
           "300": {
             "heapMB": 2.6,
-            "rssMB": 39,
-            "ctxTokens": 9427,
+            "rssMB": 32.8,
+            "ctxTokens": 9353,
             "messagesInSession": 30
           }
         }
       },
       {
         "label": "ms per turn (mock model)",
-        "value": 1.4
+        "value": 1.6
       },
       {
         "label": "session file MB",
-        "value": 0.98
+        "value": 0.97
       }
     ],
-    "ms": 445
+    "ms": 487
   }
 ]
