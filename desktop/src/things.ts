@@ -82,10 +82,10 @@ export const routeKept = (was: Route | undefined, wakesAgent: boolean): Record<s
 /** Whether a route concerns an agent: the agent made it, it wakes the agent, or it runs in the agent's sandbox. */
 export const routeOf = (r: Route, agent: string) => r.of === agent || r.agent === agent || r.run?.agent === agent;
 
-/** Where a source's row lives in Settings: the Events page's Sources tab for global sources, or its agent's Capabilities tab. */
+/** Where a source's row lives in Settings: the Events page's Sources tab for global sources, or its agent's Automations tab. */
 export function sourcePlace(x: Pick<SourceInfo, "scope" | "name">, hasAgent: boolean): Place {
 	const find = `[data-find="source:${x.scope}:${x.name}"]`;
-	return x.scope === "global" || !hasAgent ? { section: "events", tab: "sources", find } : { section: "agents", agent: x.scope, tab: "capabilities", find };
+	return x.scope === "global" || !hasAgent ? { section: "events", tab: "sources", find } : { section: "agents", agent: x.scope, tab: "automations", find };
 }
 
 /** Where a thing found in Settings is: its page opens, and the page shows it (see Settings below). */

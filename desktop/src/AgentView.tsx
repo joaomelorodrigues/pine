@@ -23,6 +23,7 @@ import { AgentFiles, changedFiles, FilesSkeleton, UnsavedBar, usePendingEdits } 
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { DISK, store, type Tab, useModel } from "./model.ts";
+import { agentTabOf } from "./settings-index.ts";
 import { childKind, oneLine, plural, tilde } from "./text.ts";
 import { goTo, LISTS, openThing, routeOf, routeSaid, whenShort } from "./things.ts";
 import { useLoad } from "./use-load.ts";
@@ -156,7 +157,7 @@ function AgentDetails({ tab }: { tab: Tab }) {
 		detail.reload();
 	};
 	// Where a part's things are kept: its part of the agent's page in Settings.
-	const manage = (part: string) => (isPeer ? undefined : () => goTo({ section: "agents", agent: id, tab: part === "instructions" ? "instructions" : "capabilities", find: `[data-find="agent-${part}"]` }));
+	const manage = (part: string) => (isPeer ? undefined : () => goTo({ section: "agents", agent: id, tab: part === "instructions" ? "instructions" : agentTabOf(part), find: `[data-find="agent-${part}"]` }));
 	// Whom a thing is for, said only when it is not this agent as a whole.
 	const forWhom = (scope: string, sess?: string) => (scope === "global" ? "all agents" : sess && sess !== "main" ? (sess === session ? "this conversation" : `in “${sess}”`) : undefined);
 	return (
@@ -238,7 +239,7 @@ function AgentDetails({ tab }: { tab: Tab }) {
 								about={(x.local ?? x.agent ?? x.global)?.note || x.description || x.type}
 								tag={x.local ? "this conversation" : x.agent ? undefined : "all agents"}
 								// Its row on the agent's page, which lists the agent's own sources and the shared ones it listens to.
-								onOpen={() => goTo({ section: "agents", agent: id, tab: "capabilities", find: `[data-find^="source:"][data-find$=":${x.name}"]` })}
+								onOpen={() => goTo({ section: "agents", agent: id, tab: "automations", find: `[data-find^="source:"][data-find$=":${x.name}"]` })}
 							/>
 						))}
 					</ItemGroup>

@@ -5267,10 +5267,17 @@ export class Store extends Model {
 
 	/** The list of agents has no picker and no view menu: agents, a folder or filters chosen elsewhere would narrow its search unseen. */
 	private dropUnseenView(): void {
-		if (this.sidebarStyle !== "agents" || this.lens !== "all") return;
+		if (this.sidebarStyle !== "agents") return;
+		// Work and Automations are on each agent's page (Settings > Agents).
+		this.lens = "all";
 		this.scope = [];
 		this.folderFilter = undefined;
 		this.lensViews = { ...this.lensViews, all: { ...this.lensView("all", []), filters: [] } };
+	}
+
+	/** Whether what the panel's Agent tab shows is on the agent's page in Settings instead: beside the list of agents, for an agent of this pine. */
+	agentOnItsPage(tab: Tab | undefined): boolean {
+		return this.sidebarStyle === "agents" && tab?.kind === "chat";
 	}
 
 	private saveAgentSections(next: AgentSection[]): void {
@@ -12556,6 +12563,7 @@ export class Store extends Model {
 		}
 		if (name.startsWith("tab-")) return this.activate(this.siblings(this.active)[Number(name.slice(4)) - 1]);
 		if (name.startsWith("code-")) {
+			if (name === "code-agent" && this.agentOnItsPage(this.codeTab)) return this.openSettings("agents", this.codeTab!.agent);
 			this.setCodeView(name.slice(5) as CodeView);
 			this.open("code");
 			return this.touch();

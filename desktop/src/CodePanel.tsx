@@ -1024,7 +1024,8 @@ const shortBase = (base: string) => (/^[0-9a-f]{40,}$/i.test(base) ? base.slice(
 const RANGE_LABELS: Record<ChangesRange, string> = { base: "Since base", changes: "Uncommitted", turn: "Last turn" };
 
 /** What of the panel a conversation has: another machine's agent has no canvas, commands or boards here. */
-const viewOf = (tab: Tab): CodeView => (tab.kind === "peer-chat" && ["design", "running", "board"].includes(store.codeView) ? "files" : store.codeView);
+const viewOf = (tab: Tab): CodeView =>
+	(tab.kind === "peer-chat" && ["design", "running", "board"].includes(store.codeView)) || (store.codeView === "agent" && store.agentOnItsPage(tab)) ? "files" : store.codeView;
 
 /**
  * The panel's tabs, in its own bar or, with `bar`, as the tabs of the group it is alone in (App's GroupBar).
@@ -1061,7 +1062,7 @@ export function CodeTabs({ tab, bar }: { tab: Tab; bar?: boolean }) {
 						{tab.design.pins.length ? <Badge variant="secondary">{tab.design.pins.length}</Badge> : null}
 					</TabsTrigger>
 				)}
-				<TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>
+				{store.agentOnItsPage(tab) ? null : <TabsTrigger value="agent" data-view="agent">Agent</TabsTrigger>}
 				{/* Only while a command of the conversation's is still running, or the owner asked for the tab. */}
 				{!isPeer && (tab.programs.length || view === "running") ? (
 					<TabsTrigger value="running" data-view="running" data-count={tab.programs.length}>
