@@ -980,6 +980,9 @@ export interface Notice {
 	here?: boolean;
 }
 
+/** The owner's password vault (src/vault.ts). */
+export type VaultState = import("../../src/vault.ts").VaultState & { /** It wants the code of the second step. */ code?: boolean };
+
 export interface OwnBrowser {
 	/** pine was connected to the browsers of its computer. */
 	set: boolean;
@@ -1444,6 +1447,8 @@ export const api = {
 	/** What pine has to tell or ask at a start. An older pine has no such call. */
 	notices: () => get<{ notices: Notice[] }>("/notices"),
 	answerNotice: (id: string, answer: "later" | "seen") => post<{ notices: Notice[] }>(`/notices/${encodeURIComponent(id)}`, { answer }),
+	vault: () => get<VaultState>("/vault"),
+	vaultDo: (body: { action: "connect"; server: string; email: string; password: string; folder: string; code?: string } | { action: "unlock"; password: string } | { action: "lock" | "sync" | "disconnect" }) => post<VaultState>("/vault", body),
 	ownBrowser: () => get<OwnBrowser>("/chrome"),
 	connectOwnBrowser: (connect: boolean) => post<OwnBrowser>("/chrome", { connect }),
 	settings: () => get<Setting[]>("/settings"),

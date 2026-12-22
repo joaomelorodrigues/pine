@@ -173,6 +173,18 @@ The guard proxy blocks loopback, private, and link-local addresses (unless owner
 
 `mcp__browser__browser_upload(target, paths)` gives files to a page. Owner conversations only (never sub-agents or outside runs). `target` is the upload button or file field; do not click it first. Files must lie in the agent's workspace or the opened folder (at most 10, 45 MB together). You are asked with the files and the site; **Always allow** saves a `browser:upload` rule for that agent and site. Hidden files and files that look like keys or passwords are asked about every time. A file field inside a frame of another site is refused.
 
+### Password vault: signing in without seeing the password
+
+Settings > **Vault** connects Bitwarden or Vaultwarden (`https` only, needs Bitwarden's `bw` program: `brew install bitwarden-cli`). You type the master password there; pine does not keep it. The vault stays open until you lock it or pine stops, and has to be unlocked after each start. Agents can use the logins of one folder of the vault (default `Pine`) and no others; logins with "master password re-prompt" are left out.
+
+`mcp__browser__browser_login(username?, password?, submit?, login?)` signs in on the open page. `username`, `password` and `submit` are references from the page text, never the values. A page that asks for the username first takes two calls. `login` names one where several fit.
+
+- Owner conversations only, never sub-agents or outside runs, and only where `browser_evaluate` is not available. A conversation that was open when the vault was connected gets the tool the next time it starts.
+- You are asked with the site and the account; **Always allow** saves a `browser:login` rule for that agent, site and account. Scheduled runs need such a rule.
+- A login is offered on its saved host and hosts below it, with the same scheme and port. Without `https` only on this computer. A field in a frame of another site is refused, and so is a password field that shows its text.
+- pine sends the form and empties the password field if the page kept it. The password is replaced by `[password]` in everything the browser tells the agent.
+- Not covered: two-step codes, captchas and passkeys (yours to give, with `browser_show`), new logins, Windows. After signing in, the agent can do what the account can, so leave out banks. A site sees what is typed into it.
+
 ### Browser input: shortcuts, holds and gestures
 
 Use `browser_press_key` for a single key or shortcut, such as `Shift+Tab` or `ControlOrMeta+a`. `ControlOrMeta` means Command on Mac and Control elsewhere. For a Shift-click on an element, use `browser_click` with `modifiers: ["Shift"]`. These act on the web page, not the address bar, browser menus or desktop.

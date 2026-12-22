@@ -1,7 +1,7 @@
 // Settings: everything about pine that is otherwise a command in a shell or a sentence to the
 // main agent. Each page asks the daemon what there is and tells it what to change; the daemon
 // checks every change as it checks the main agent's, and nothing here writes a file itself.
-import { AudioLinesIcon, BlocksIcon, DownloadIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
+import { AudioLinesIcon, KeyRoundIcon, BlocksIcon, DownloadIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -59,6 +59,7 @@ import { ModelNotice } from "@/components/model-notice";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { toast } from "@/components/ui/toast";
 import { PairPage } from "./PairPage.tsx";
+import { VaultPage } from "./Vault.tsx";
 import { peerAliasFromHost } from "./Peers.tsx";
 import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, PICKER, Section, SECTION_ACTION, SELECT_ACTION_GRID, SettingsDialog as DialogContent, SettingsItem, SettingsRows, Wrapped } from "./settings-parts.tsx";
 export { SettingsItem } from "./settings-parts.tsx";
@@ -76,6 +77,7 @@ const SECTION_ICONS: Record<string, LucideIcon> = {
 	models: CpuIcon,
 	agents: UsersIcon,
 	mcp: PlugIcon,
+	vault: KeyRoundIcon,
 	skills: BookIcon,
 	extensions: BlocksIcon,
 	events: ZapIcon,
@@ -5426,19 +5428,21 @@ function page(section: string) {
 			? <Models />
 			: section === "mcp"
 				? <Mcp />
-				: section === "skills"
-					? <Skills />
-					: section === "extensions"
-						? <Extensions />
-						: section === "events"
-							? <EventsPage />
-							: section === "safety"
-								? <SafetyPage />
-								: section === "storage"
-									? <StoragePage />
-									: section === "pair"
-										? <Pair />
-										: <General />;
+				: section === "vault"
+					? <VaultPage />
+					: section === "skills"
+						? <Skills />
+						: section === "extensions"
+							? <Extensions />
+							: section === "events"
+								? <EventsPage />
+								: section === "safety"
+									? <SafetyPage />
+									: section === "storage"
+										? <StoragePage />
+										: section === "pair"
+											? <Pair />
+											: <General />;
 }
 
 function SettingsSearch({ field, query, setQuery, keys, narrow }: { field: React.RefObject<HTMLInputElement | null>; query: string; setQuery: (q: string) => void; keys: (e: React.KeyboardEvent<HTMLInputElement>) => void; narrow?: boolean }) {
