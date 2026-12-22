@@ -1,14 +1,13 @@
 // Single-room live-reference sharing controls, split into two distinct jobs with zero duplication:
-// - `ComposerShareButton` (next to `+` in the composer): create a link to this chat ("View only" or "Can chat").
+// - `ShareChat` (Share chat in the window menu): create a link to this chat ("View only" or "Can chat").
 // - `ConversationShareControl` (header chip): view and manage who is participating in this chat.
-import { CheckIcon, ClockIcon, CopyIcon, EyeIcon, Link2Icon, Link2OffIcon, MessageSquareIcon, RadioIcon, Trash2Icon, XIcon } from "lucide-react";
-import { useState } from "react";
+import { CheckIcon, ClockIcon, CopyIcon, EyeIcon, Link2Icon, Link2OffIcon, MessageSquareIcon, Trash2Icon, XIcon } from "lucide-react";
+import { type RefObject, useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Avatar, AvatarBadge, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import { InputGroupButton } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -28,7 +27,7 @@ function inviteLabel(role: ShareRole): string {
 	return role === "chat" ? "Chat link" : "View-only link";
 }
 
-/** Composer Share popover body: create a single-use P2P link to this chat ("View only" or "Can chat"). */
+/** Share popover body: create a single-use P2P link to this chat ("View only" or "Can chat"). */
 function ShareCreateBody({
 	agent,
 	session,
@@ -420,66 +419,31 @@ function ParticipantsBody({
 	);
 }
 
-/** Composer Share button right beside `+`: opens the single-room chat link creator. */
-export function ComposerShareButton({ tab }: { tab: Tab }) {
+/** Whether a tab is a chat that can be shared live: one of this pine's own, not started from outside. */
+export const canShareTab = (tab: Tab | undefined): tab is Tab => tab?.kind === "chat" && !tab.session.endsWith("~u");
+
+/** The link creator for a chat, opened by the window menu's Share chat and anchored to its button (`anchor`, in a `relative` box). */
+export function ShareChat({ tab, open, onOpenChange, anchor }: { tab: Tab; open: boolean; onOpenChange: (open: boolean) => void; anchor: RefObject<HTMLElement | null> }) {
 	const s = useModel(store);
 	const isMobile = useIsMobile();
-	const [open, setOpen] = useState(false);
-	const share = tab.isDraft ? undefined : s.shareOf(tab.agent, tab.session);
-	const hasLive = !tab.isDraft && s.sessionLiveCount(tab.agent, tab.session) > 0;
-
-	const trigger = (
-		<InputGroupButton
-			size="icon-sm"
-			variant="ghost"
-			data-action="share-live"
-			aria-label="Share this chat"
-			className="relative rounded-full @max-sm/bar:size-7"
-		>
-			<RadioIcon />
-			{hasLive ? (
-				<span
-					className="pointer-events-none absolute top-1 right-1 size-1.5 rounded-full bg-add ring-2 ring-background"
-					aria-hidden="true"
-				/>
-			) : null}
-		</InputGroupButton>
-	);
-
+	const body = <ShareCreateBody agent={tab.agent} session={tab.session} tab={tab} share={tab.isDraft ? undefined : s.shareOf(tab.agent, tab.session)} />;
 	if (isMobile) {
 		return (
-			<Sheet open={open} onOpenChange={setOpen}>
-				<SheetTrigger render={trigger} />
-				<SheetContent side="bottom" showCloseButton={false} className="gap-0 p-0">
+			<Sheet open={open} onOpenChange={onOpenChange}>
+				<SheetContent side="bottom" showCloseButton={false} finalFocus={anchor} className="gap-0 p-0">
 					<SheetHeader className="sr-only">
 						<SheetTitle>Share this chat</SheetTitle>
 						<SheetDescription>Share this chat live over P2P</SheetDescription>
 					</SheetHeader>
-					<ShareCreateBody
-						agent={tab.agent}
-						session={tab.session}
-						tab={tab}
-						share={share}
-					/>
+					{body}
 				</SheetContent>
 			</Sheet>
 		);
 	}
-
 	return (
-		<Popover open={open} onOpenChange={setOpen}>
-			<HoverTooltip>
-				<TooltipTrigger render={<PopoverTrigger render={trigger} />} />
-				<TooltipContent side="bottom">Share this chat</TooltipContent>
-			</HoverTooltip>
-			<PopoverContent side="top" align="start" className="w-80 p-0">
-				<ShareCreateBody
-					agent={tab.agent}
-					session={tab.session}
-					tab={tab}
-					share={share}
-				/>
-			</PopoverContent>
+		<Popover open={open} onOpenChange={onOpenChange}>
+			<PopoverTrigger nativeButton={false} render={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute inset-0" />} />
+			<PopoverContent align="end" finalFocus={anchor} className="w-80 p-0">{body}</PopoverContent>
 		</Popover>
 	);
 }
