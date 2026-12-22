@@ -12509,6 +12509,7 @@ export class AgentManager {
 						`Pick the right browser BEFORE calling "${browserToolName}" with tool "browser_navigate":\n` +
 						`- Remote/public website (any URL not on localhost/127.0.0.1/local network — including normal browsing, reading pages, shopping, portals, or sites needing login/auth): ${activeInChrome ? `already in Pine in Chrome — call "${browserToolName}" with tool "browser_navigate" directly (no need to call browser_to_chrome).` : `ALWAYS call "${browserToolName}" with tool "browser_to_chrome" first, before browser_navigate.`}\n` +
 						`- Local/dev target (localhost, 127.0.0.1, local dev servers, app debugging, local MCP or preview services): ${activeInChrome ? `ALWAYS call "${browserToolName}" with tool "browser_to_pine" first, before browser_navigate.` : `already in Pine's built-in Playwright browser — call "${browserToolName}" with tool "browser_navigate" directly.`}\n` +
+						(activeInChrome ? "When your task in these tabs is done, close the ones you opened: browser_close closes them all, browser_tabs with action close closes one. Leave open only a page your owner asked to see or has to finish (a form, a payment, a sign-in), and tell them it is there. Never navigate away from a page your owner put into the group for something else: open a new tab.\n" : "") +
 						`Never use computer tools to drive ${realBrowser} for web tasks.`,
 				);
 			} else {

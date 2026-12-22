@@ -44,7 +44,7 @@ changes meaning.
 | `enter {room, title}` | `tabs`: the tabs of the room's group, each attached, with its `targetInfo` |
 | `open {room, title, url}` | A new tab in the group (made with its first tab), attached, never in front |
 | `close {tabId}` | The tab is closed |
-| `leave {room}` | Detached from every tab of the room. Nothing is closed |
+| `leave {room}` | Detached from every tab of the room. Nothing is closed; the host sends `clear` after `TABS_KEPT_MS` unless the conversation comes back |
 | `clear {room}` | The tabs pine opened for the room are closed. The owner's stay |
 | `cdp {tabId, sessionId?, method, params}` | `result` or `error` |
 

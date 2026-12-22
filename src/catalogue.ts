@@ -191,7 +191,7 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_take_screenshot: "a picture of the page or of one element",
 	browser_console_messages: "what the page wrote to the console",
 	browser_handle_dialog: "answer a dialog the page opened",
-	browser_close: "close the page, when your owner asks for that (a page you have read can stay open)",
+	browser_close: "close the browser: in Pine in Chrome when your task there is done (closes every tab you opened, never your owner's); in pine's own browser only when your owner asks",
 	browser_show: "show the browser as a window on your owner's screen",
 	browser_hide: "take the browser's window off your owner's screen again",
 	browser_to_chrome: 'switch to Pine in Chrome: opens a "pine" tab group inside your owner\'s real browser (Chrome, Brave or Edge) where all their logins and auth are already present. When Pine in Chrome is connected and not already active (see <pine-note>), call this first before browser_navigate for any remote/public website (normal browsing, reading pages, shopping, portals, logins/auth) — or when your owner says "my browser", "Chrome", "Brave", "your tab group" or "the extension"',
