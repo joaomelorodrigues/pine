@@ -3,11 +3,12 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
+import { EllipsisIcon, ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ReadAloudInlineBars } from "@/components/read-aloud-control";
 import { Sound } from "@/components/sound";
-import { contextMenu } from "@/components/page-menu";
+import { contextMenu, MenuEntries, type MenuEntry } from "@/components/page-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
 import { EventRow } from "@/components/event-row";
 import { formatEvent, formatJoinNotice } from "./event-format.ts";
@@ -460,6 +461,7 @@ function SentReferenceChip({ reference, onOpen }: { reference: SentReference; on
 /** Shared attachments/quotes/text renderer reused by `OwnerTurn` and `StickyUserOverlay`. */
 function OwnerTurnDetails({
 	text,
+	tools,
 	files,
 	images,
 	references,
@@ -472,6 +474,8 @@ function OwnerTurnDetails({
 	compact,
 }: {
 	text?: string;
+	/** Beside the bubble (`MessageTools`). */
+	tools?: ReactNode;
 	files?: string[];
 	images?: OwnerImage[];
 	references?: SentReference[];
@@ -586,12 +590,15 @@ function OwnerTurnDetails({
 						{body.trim() ? <LinkedText text={body} where={where} /> : null}
 					</div>
 				) : (
-					<Bubble align="end" variant={store.chatStyle === "bubbles" ? "default" : "muted"}>
-						<BubbleContent className={cn("whitespace-pre-wrap select-text", store.chatStyle === "bubbles" && ON_PRIMARY)}>
-							{quotesNode}
-							<LinkedText text={body} where={where} />
-						</BubbleContent>
-					</Bubble>
+					<div className="flex w-full min-w-0 justify-end gap-1">
+						{tools}
+						<Bubble align="end" variant={store.chatStyle === "bubbles" ? "default" : "muted"}>
+							<BubbleContent className={cn("whitespace-pre-wrap select-text", store.chatStyle === "bubbles" && ON_PRIMARY)}>
+								{quotesNode}
+								<LinkedText text={body} where={where} />
+							</BubbleContent>
+						</Bubble>
+					</div>
 				)
 			) : null}
 		</>
@@ -602,7 +609,7 @@ function OwnerTurnDetails({
 export const ON_PRIMARY = "rounded-2xl px-3.5 [--foreground:var(--primary-foreground)] [--muted-foreground:color-mix(in_srgb,var(--primary-foreground)_75%,transparent)] [--border:color-mix(in_srgb,var(--primary-foreground)_30%,transparent)] [&_a]:text-primary-foreground [&_a]:underline";
 
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
-export function OwnerTurn({ text, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+export function OwnerTurn({ text, tools, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; /** Beside the bubble (`MessageTools`). */ tools?: ReactNode; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	if (skeleton)
 		return (
 			<Message align="end" data-item="user-skeleton">
@@ -615,7 +622,7 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 		<Message align="end" data-item="user" data-from={from} data-quote-task={quoteTask} data-quote-part={quoteTask === undefined ? undefined : "prompt"} onContextMenu={menu ? (e) => (e.preventDefault(), menu()) : undefined}>
 			<MessageContent>
 				{from ? <MessageHeader>{from}</MessageHeader> : null}
-				<OwnerTurnDetails text={text} files={files} images={images} references={references} onOpenReference={onOpenReference} designChips={designChips} onOpenDesignChip={onOpenDesignChip} quotes={quotes} onQuote={onQuote} where={where} />
+				<OwnerTurnDetails text={text} tools={tools} files={files} images={images} references={references} onOpenReference={onOpenReference} designChips={designChips} onOpenDesignChip={onOpenDesignChip} quotes={quotes} onQuote={onQuote} where={where} />
 				{footer ? <MessageFooter>{footer}</MessageFooter> : null}
 				{actions ? (
 					<MessageFooter data-part="actions" className="gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
@@ -720,6 +727,65 @@ function SpeakMessageButton({ tab, bubbleId, text, task }: { tab: Tab; bubbleId:
 			</TooltipContent>
 		</HoverTooltip>
 	);
+}
+
+/**
+ * Beside a bubble (`store.chatStyle`): reply, and a menu of the rest. The same on both sides. Shown while the pointer or
+ * the focus is on the message, and always on a touch screen. `onDelete` takes the conversation back to before the message.
+ */
+function MessageTools({ at, text, tab, bubbleId, task, onReply, onQuote, onBranch, onDelete }: { at?: number; text: string; tab: Tab; bubbleId: string; task?: number; onReply?: () => void; onQuote?: () => void; onBranch?: () => void; onDelete?: () => void }) {
+	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
+	const more = useRef<HTMLButtonElement>(null);
+	const speaking = snap.speakingSource === "bubble" && snap.speakingBubbleId === bubbleId;
+	const reading = !speaking && isBubbleReadGlobally(snap, tab, { task, text });
+	const items: MenuEntry[] = [
+		{ id: "copy", label: "Copy" },
+		...(onQuote ? [{ id: "quote", label: "Quote" }] : []),
+		...(supportsSpeech(store.platform) ? [{ id: "speak", label: speaking ? "Stop reading" : "Read aloud", enabled: !reading }] : []),
+		...(canShareText() ? [{ id: "share", label: "Share…" }] : []),
+		...(onBranch ? [{ id: "branch", label: "Branch from here" }] : []),
+		...(onDelete ? [{ id: "sep", label: "", separator: true }, { id: "delete", label: "Delete from here…", danger: true }] : []),
+	];
+	const pick = (id: string) => {
+		if (id === "copy") void navigator.clipboard.writeText(text).then(() => store.flash("Copied the message.", "good"), () => store.flash("Could not copy the message.", "warn"));
+		if (id === "quote") onQuote?.();
+		if (id === "speak") readAloud.toggleBubble(tab, bubbleId, text);
+		if (id === "share") void shareText(text, { anchor: anchorOf(more.current) });
+		if (id === "branch") onBranch?.();
+		if (id === "delete") onDelete?.();
+	};
+	return (
+		<div data-part="actions" className="mb-1.5 flex shrink-0 self-end text-muted-foreground opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 group-data-[align=end]/message:flex-row-reverse has-data-popup-open:opacity-100 [@media(hover:none)]:opacity-100">
+			{onReply ? (
+				<HoverTooltip>
+					<TooltipTrigger render={<Button variant="ghost" size="icon-sm" data-action="reply" aria-label="Reply to the message" onClick={onReply} />}><ReplyIcon /></TooltipTrigger>
+					<TooltipContent>Reply</TooltipContent>
+				</HoverTooltip>
+			) : null}
+			<DropdownMenu>
+				<HoverTooltip>
+					<TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={more} variant="ghost" size="icon-sm" data-action="more" aria-label="More for the message" />} />}><EllipsisIcon /></TooltipTrigger>
+					<TooltipContent>More</TooltipContent>
+				</HoverTooltip>
+				<DropdownMenuContent align="center" className="w-auto min-w-44">
+					{at ? <DropdownMenuGroup><DropdownMenuLabel>{new Date(at).toLocaleString()}</DropdownMenuLabel></DropdownMenuGroup> : null}
+					<MenuEntries items={items} onPick={pick} />
+				</DropdownMenuContent>
+			</DropdownMenu>
+		</div>
+	);
+}
+
+/** Deletes from a message on: pine's undo, which also takes back what the work after it changed in files. Asked first. */
+async function deleteFrom(tab: Tab, task: number, answer: boolean): Promise<void> {
+	const sure = await store.pick({
+		title: "Delete from here?",
+		items: [
+			{ value: "yes", label: "Delete", tone: "bad", about: `${answer ? "Your message before this answer" : "This message"} and everything after it go, and so do the file changes made since. The agent forgets them. Redo brings them back until you send another message.` },
+			{ value: "no", label: "Cancel" },
+		],
+	});
+	if (sure === "yes") await store.undo(tab, false, task);
 }
 
 /**
@@ -1290,8 +1356,21 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
+			const branch = () => void (tab.folder ? branchMenu(tab, task!) : store.branch(tab.agent, tab.session, task));
+			const userTools = store.chatStyle === "bubbles" && item.text.trim() && (task !== undefined || tab.kind === "peer-chat") ? (
+				<MessageTools
+					at={item.at}
+					text={item.text}
+					tab={tab}
+					bubbleId={`u:${tab.id}:${item.id}`}
+					onReply={task !== undefined ? () => addQuote(tab, item.text, { task, part: "prompt" }, true) : undefined}
+					onQuote={task !== undefined ? () => addQuote(tab, item.text, { task, part: "prompt" }, false) : undefined}
+					onBranch={task !== undefined ? branch : undefined}
+					onDelete={task !== undefined ? () => void deleteFrom(tab, task, false) : undefined}
+				/>
+			) : undefined;
 			const userActions =
-				task !== undefined || (tab.kind === "peer-chat" && item.text.trim()) ? (
+				!userTools && (task !== undefined || (tab.kind === "peer-chat" && item.text.trim())) ? (
 					<OwnerActions
 						at={item.at}
 						text={item.text}
@@ -1299,7 +1378,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						tab={tab}
 						bubbleId={`u:${tab.id}:${item.id}`}
 						onRewind={task !== undefined ? () => void store.undo(tab, false, task) : undefined}
-						onBranch={task !== undefined ? () => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task)) : undefined}
+						onBranch={task !== undefined ? branch : undefined}
 					/>
 				) : undefined;
 			const receiptNode =
@@ -1318,7 +1397,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						)}
 					</span>
 				) : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session, true, true, undefined, false, true)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Guests only</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : receiptNode} actions={userActions} />;
+			return <OwnerTurn text={item.text} tools={userTools} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session, true, true, undefined, false, true)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Guests only</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : receiptNode} actions={userActions} />;
 		}
 		case "guest": {
 			const chat = tab.kind === "chat";
@@ -1409,6 +1488,20 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					{item.text ? <Markdown text={item.text} live={item.live} where={{ ...where, id: `${tab.id}:${item.id}`, arrived: item.arrived }} /> : null}
 				</>
 			);
+			// An answer goes with the message it answers: only one of the owner's own can be taken back.
+			const asked = chat && tab.items.some((it) => it.t === "user" && it.task === item.task);
+			const tools = store.chatStyle === "bubbles" && !isRemoteBot && hasActions && item.text.trim() ? (
+				<MessageTools
+					at={item.at}
+					text={item.text}
+					tab={tab}
+					bubbleId={`a:${tab.id}:${item.id}`}
+					task={item.task}
+					onReply={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, true) : undefined}
+					onQuote={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, false) : undefined}
+					onDelete={asked ? () => void deleteFrom(tab, item.task, true) : undefined}
+				/>
+			) : undefined;
 			return (
 				<Message data-item="answer" data-responder={responder?.kind ?? (isRoom ? "host-agent" : undefined)} data-quote-task={item.task} data-quote-part="answer">
 					<MessageContent>
@@ -1448,9 +1541,12 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						{isRemoteBot ? (
 							<div className="border-l-2 border-info/55 pl-3.5">{bodyNode}</div>
 						) : store.chatStyle === "bubbles" ? (
-							<Bubble variant="secondary" className="max-w-[92%]">
-								<BubbleContent className="rounded-2xl px-3.5 py-2.5">{bodyNode}</BubbleContent>
-							</Bubble>
+							<div className="flex w-full min-w-0 gap-1">
+								<Bubble variant="secondary" className={tools ? "max-w-[calc(100%-3.75rem)]" : "max-w-[92%]"}>
+									<BubbleContent className="rounded-2xl px-3.5 py-2.5">{bodyNode}</BubbleContent>
+								</Bubble>
+								{tools}
+							</div>
 						) : (
 							bodyNode
 						)}
@@ -1488,7 +1584,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 								})}
 							</AttachmentGroup>
 						) : null}
-						{hasActions ? (
+						{hasActions && !tools ? (
 							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[audio=playing]:opacity-100 [@media(hover:none)]:opacity-100">
 								<AnswerActions
 									at={item.at}
