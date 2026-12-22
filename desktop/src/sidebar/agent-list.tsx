@@ -1,5 +1,5 @@
 import { ArchiveIcon, CheckIcon, ChevronDownIcon, MessageSquarePlusIcon, PlusIcon, SettingsIcon, StarIcon, UserPlusIcon } from "lucide-react";
-import { useEffect } from "react";
+import { type MouseEvent, useEffect, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -35,8 +35,8 @@ export function AgentListTools() {
 	);
 }
 
-/** The agent's menu, and where the list shows it. */
-async function menu(a: AgentInfo, where?: { x: number; y: number }): Promise<void> {
+/** The agent's menu, and where the list shows it. Its agent is marked meanwhile (`closed` ends that), so no entry names it. */
+async function menu(a: AgentInfo, closed: () => void): Promise<void> {
 	const s = store;
 	const pin = s.resolvedFavorites().find((f) => f.kind === "agent" && f.agent === a.id);
 	const at = s.agentSections.find((x) => x.agents.includes(a.id));
@@ -48,12 +48,12 @@ async function menu(a: AgentInfo, where?: { x: number; y: number }): Promise<voi
 	const picked = await contextMenu(
 		[
 			{ id: "top", label: pin ? "Unpin from the top" : "Pin to the top" },
-			{ id: "section", label: "Move to Section", items: sections },
+			{ id: "section", label: "Move to section", items: sections },
 			{ id: "sep-list", label: "", separator: true },
-			...agentItems(a),
+			...agentItems(a, true).map((i) => (i.id === "remove" ? { ...i, label: "Remove…" } : i)),
 		],
-		where,
 	);
+	closed();
 	if (picked === "top") return void (pin ? s.removeFavorite(pin.id) : s.pinFavorite({ kind: "agent", agent: a.id }));
 	if (picked === "no-section") return s.moveToSection(a.id, undefined);
 	if (picked?.startsWith("section:")) return s.moveToSection(a.id, picked.slice("section:".length));
@@ -90,8 +90,16 @@ function useAgentLine(a: AgentInfo) {
 		if (latest?.tasks && !peer) void s.loadConversationPreview(a.id, latest.session);
 	}, [s, a.id, peer, latest?.session, latest?.last, latest?.tasks]);
 	const front = s.active;
+	const [marked, setMarked] = useState(false);
 	return {
 		latest,
+		/** What the row or tile whose menu is open wears. */
+		mark: marked ? "bg-sidebar-accent text-sidebar-accent-foreground ring-1 ring-sidebar-ring ring-inset" : undefined,
+		onContextMenu: (e: MouseEvent) => {
+			e.preventDefault();
+			setMarked(true);
+			void menu(a, () => setMarked(false));
+		},
 		on: front !== undefined && (front.kind === "settings" ? s.agentSettings()?.id === a.id : (front.kind === "chat" || front.kind === "peer-chat") && front.agent === a.id),
 		status: s.agentTileStatus(a.id),
 		open: () => {
@@ -124,7 +132,7 @@ function Face({ a, size, ring }: { a: AgentInfo; size: "lg" | "xl"; ring?: strin
 }
 
 function PinnedAgent({ a }: { a: AgentInfo }) {
-	const { on, open, status } = useAgentLine(a);
+	const { on, open, status, mark, onContextMenu } = useAgentLine(a);
 	const says = tileStatusSummary(status);
 	return (
 		<Button
@@ -133,9 +141,9 @@ function PinnedAgent({ a }: { a: AgentInfo }) {
 			data-agent={a.id}
 			aria-current={on || undefined}
 			aria-label={says ? `${a.id}, ${says}` : a.id}
-			className={cn("h-auto w-20 flex-col gap-1.5 px-1 py-2 font-normal", on && "bg-sidebar-accent text-sidebar-accent-foreground")}
+			className={cn("h-auto w-20 flex-col gap-1.5 px-1 py-2 font-normal", on && "bg-sidebar-accent text-sidebar-accent-foreground", mark)}
 			onClick={open}
-			onContextMenu={(e) => (e.preventDefault(), void menu(a))}
+			onContextMenu={onContextMenu}
 		>
 			<Face a={a} size="xl" />
 			<span className="w-full truncate text-xs">{a.id}</span>
@@ -145,7 +153,7 @@ function PinnedAgent({ a }: { a: AgentInfo }) {
 
 function AgentLine({ a }: { a: AgentInfo }) {
 	const s = store;
-	const { on, open, latest, status } = useAgentLine(a);
+	const { on, open, latest, status, mark, onContextMenu } = useAgentLine(a);
 	const line = lastLine(a, latest);
 	const says = tileStatusSummary(status);
 	if (s.editingAgent?.id === a.id && s.editingAgent.what === "rename") {
@@ -163,9 +171,9 @@ function AgentLine({ a }: { a: AgentInfo }) {
 				data-agent={a.id}
 				isActive={on}
 				aria-description={says || undefined}
-				className="h-14 gap-2.5"
+				className={cn("h-14 gap-2.5", mark)}
 				onClick={open}
-				onContextMenu={(e) => (e.preventDefault(), void menu(a))}
+				onContextMenu={onContextMenu}
 			>
 				<Face a={a} size="lg" />
 				<span className="flex min-w-0 flex-1 flex-col">
