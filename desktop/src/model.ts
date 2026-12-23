@@ -5268,6 +5268,13 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Shows the conversations of every agent in the list, or folds them all while any are shown. */
+	toggleAllChats(): void {
+		if (this.openChats.size) this.openChats.clear();
+		else for (const id of [...this.agents.map((a) => a.id), ...this.peerAgents.map((p) => p.target)]) this.openChats.add(id);
+		this.touch();
+	}
+
 	/** One agent's conversations for the list of agents and its menu, the newest first and no ephemeral ones: those in use, or the archived. */
 	agentConversations(id: string, archived = false): Conversation[] {
 		return [...this.agentRows(id).values()].filter((c) => !isEphemeral(c) && (c.archived !== undefined) === archived).sort((a, b) => b.last - a.last);
