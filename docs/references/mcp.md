@@ -155,21 +155,24 @@ Set `"approve": "tainted"` if any command mutates state.
 
 Guarded Playwright MCP browser for JS-heavy pages, clicks, forms, and logins (`pine init` and `pine update` install Chromium; `pine browser-install` re-fetches it).
 
-The 23 core tools (`tools: "core"`): `browser_navigate`, `browser_navigate_back`, `browser_snapshot`, `browser_find`, `browser_click`, `browser_type`, `browser_fill_form`, `browser_press_key`, `browser_input`, `browser_select_option`, `browser_hover`, `browser_wait_for`, `browser_tabs`, `browser_handle_dialog`, `browser_close`, `browser_take_screenshot`, `browser_console_messages`, plus free-coordinate pointer tools for canvases/maps: `browser_mouse_move_xy`, `browser_mouse_click_xy`, `browser_mouse_drag_xy`, `browser_mouse_down`, `browser_mouse_up`, `browser_mouse_wheel`. Snapshots cap at 24,000 characters (`browser_find` searches longer pages).
+The 25 core tools (`tools: "core"`): `browser_navigate`, `browser_navigate_back`, `browser_snapshot`, `browser_find`, `browser_click`, `browser_type`, `browser_fill_form`, `browser_press_key`, `browser_input`, `browser_select_option`, `browser_hover`, `browser_wait_for`, `browser_tabs`, `browser_handle_dialog`, `browser_file_upload`, `browser_drop`, `browser_close`, `browser_take_screenshot`, `browser_console_messages`, plus free-coordinate pointer tools for canvases/maps: `browser_mouse_move_xy`, `browser_mouse_click_xy`, `browser_mouse_drag_xy`, `browser_mouse_down`, `browser_mouse_up`, `browser_mouse_wheel`. Snapshots cap at 24,000 characters (`browser_find` searches longer pages).
 
 | Option | Default | Meaning |
 |---|---|---|
 | `headed` | `false` | Start with a visible window in every conversation |
 | `profile` | none | Persistent profile folder for cookies/logins (treat like a credential) |
 | `images` | `true` | `false` omits image payloads from screenshots |
-| `tools` | `"core"` | `"core"` (23 tools), `"all"` (all non-blocked), or an explicit list |
+| `tools` | `"core"` | `"core"` (25 tools), `"all"` (all non-blocked), or an explicit list |
 | `block` | `[]` | Extra tool names to withhold |
 | `allowHosts`, `denyHosts` | none | Allowed/denied hosts (subdomains included) |
 | `allowPrivate` | `false` | Allow all local/private addresses without asking (keep `false`) |
 | `browser` | `chromium` | Installed channel such as `chrome` or `msedge` |
 | `executablePath`, `viewport`, `caps`, `extraArgs` | none | Forwarded to Playwright MCP (`"caps": "storage"` with `"tools": "all"` enables cookie/storage tools) |
 
-The guard proxy blocks loopback, private, and link-local addresses (unless owner-approved), blocks `file:`, serializes parallel calls, and launches Chromium with QUIC, non-proxied WebRTC UDP, browser DNS resolution/prefetch, and pings disabled. Always blocked: `browser_run_code_unsafe`, `browser_file_upload`, `browser_drop`, `browser_install`, `browser_storage_state`, `browser_set_storage_state`.
+The guard proxy blocks loopback, private, and link-local addresses (unless owner-approved), blocks `file:`, serializes parallel calls, and launches Chromium with QUIC, non-proxied WebRTC UDP, browser DNS resolution/prefetch, and pings disabled. Always blocked: `browser_run_code_unsafe`, `browser_install`, `browser_storage_state`, `browser_set_storage_state`.
+
+- **Uploads (`browser_file_upload`, `browser_drop`):** available in owner conversations only (never in outside runs). Relative and `~` paths are resolved against the conversation folder, checked against the agent's read roots (prompting in sandboxed modes when outside the workspace), pine's own secrets/config stay closed outside `bypass`, and protected host credentials (`~/.ssh`, `~/.aws`, etc.) ask for confirmation outside `bypass`.
+- **Downloads:** files downloaded in Pine's browser, the Pine app's embedded browser, or Pine in Chrome are saved read-only under `data/downloads/<agent>/` (pruned after `cleanup.scratchDays`) and reported with their path in the tool result. Copy a downloaded file into your workspace if you need to edit it.
 
 ### Password vault: signing in without seeing the password
 

@@ -382,9 +382,13 @@ owner's Settings (`inPi`) and never loaded from: other programs write there.
 
 The `http` source does only for an address
 the owner confirmed as local; a public one goes through `publicOnlyAgent`. `mcp/web.ts` checks addresses when it
-connects; `mcp/browser.ts` sends all browser traffic through its guard proxy and withholds the
-Playwright tools in `ALWAYS_BLOCKED`. When Playwright MCP is upgraded, list its tools again
-and add anything that runs code in the server or reads local files.
+connects; `mcp/browser.ts` sends all browser traffic through its guard proxy, withholds the
+Playwright tools in `ALWAYS_BLOCKED`, and restricts `UPLOAD_TOOLS` (`browser_file_upload`,
+`browser_drop`) to owner conversations (`window: true`) with daemon path gating (`checkPath` +
+protected-path `critical` classification in `src/agents.ts`/`src/actions.ts`). Browser downloads
+in owner conversations are moved strictly from Playwright's scratch dir into daemon-owned
+read-only `data/downloads/<agent>/` (pruned by `cleanup.scratchDays`). When Playwright MCP is
+upgraded, list its tools again and add anything that runs code in the server or touches raw state.
 The browser has no window unless the owner's conversation asks for one (`browser_show`,
 `browser_hide` in `mcp/browser.ts`): the daemon says which sessions may (`window`, set where
 the server is registered, never for a run started from outside), and the guard proxy and
@@ -410,8 +414,9 @@ reaches the tabs of the conversation the connection names and nothing else, neve
 page, where the owner answers pine's questions. Never turn on Chromium's remote debugging port
 for the app instead. Every tab's session goes through the connecting server's guard proxy,
 loopback included (`<-loopback>`), what goes around a proxy is switched off for the whole app
-(`BROWSER_SWITCHES`, and each tab's WebRTC policy), a tab asks for no permission, keeps no
-download and goes to nothing but `http(s)` by itself, and the blocked tools are the same. Since
+(`BROWSER_SWITCHES`, and each tab's WebRTC policy), a tab asks for no permission, routes
+downloads only through Playwright's `Browser.setDownloadBehavior` (canceling otherwise) and goes to
+nothing but `http(s)` by itself, and the blocked tools are the same. Since
 the owner can act in that page at any time, every call of the agent's is guarded there as with
 a window (`guarded`). Elsewhere (the phone, the web client, another machine's pine, pine
 without the app) a UI that shows the browser gets it as pictures and hands back what the owner

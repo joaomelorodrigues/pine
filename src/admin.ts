@@ -632,9 +632,10 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 	for (const base of [path.join(cfg.dataDir, "programs"), path.join(cfg.dataDir, "browser-local"), path.join(cfg.dataDir, "browser-view"), path.join(cfg.dataDir, "browser-login")]) {
 		for (const name of fs.existsSync(base) ? fs.readdirSync(base) : []) if (decodeURIComponent(name).startsWith(`${id}:`)) fs.rmSync(path.join(base, name), { recursive: true, force: true });
 	}
-	// What its event sources kept on disk ("name@agent").
+	// What its event sources kept on disk ("name@agent"), and files its browser downloaded.
 	const kept = path.join(cfg.dataDir, "sources");
 	for (const name of fs.existsSync(kept) ? fs.readdirSync(kept) : []) if (name.endsWith(`@${id}`)) fs.rmSync(path.join(kept, name), { recursive: true, force: true });
+	fs.rmSync(path.join(cfg.dataDir, "downloads", id), { recursive: true, force: true });
 	const outside = !isInside(dir, workspace);
 	const aside = path.join(cfg.home, "removed", `${id}-${new Date().toISOString().replace(/[:.]/g, "-")}`);
 	fs.mkdirSync(path.dirname(aside), { recursive: true, mode: 0o700 });
@@ -866,6 +867,8 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	}
 	const kept = path.join(cfg.dataDir, "sources");
 	for (const name of fs.existsSync(kept) ? fs.readdirSync(kept) : []) if (name.endsWith(`@${from}`)) fs.renameSync(path.join(kept, name), path.join(kept, `${name.slice(0, -from.length)}${to}`));
+	const oldDownloads = path.join(cfg.dataDir, "downloads", from);
+	if (fs.existsSync(oldDownloads)) fs.renameSync(oldDownloads, path.join(cfg.dataDir, "downloads", to));
 	renameTrashAgent(trashDir(cfg.home), from, to, trashMetaFile(cfg));
 	const snapshots = path.join(cfg.dataDir, "snapshots");
 	for (const name of fs.existsSync(snapshots) ? fs.readdirSync(snapshots) : []) {

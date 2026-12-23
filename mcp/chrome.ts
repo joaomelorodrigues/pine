@@ -15,6 +15,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http, { type IncomingMessage } from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { type WebSocket, WebSocketServer } from "ws";
 
@@ -82,6 +83,25 @@ interface Tab {
 	url: string;
 }
 
+/** Maximum size of a downloaded file copied from the owner's browser to Playwright (500 MB). */
+const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024;
+/** Safe download GUID from Chrome's CDP Page.downloadWillBegin event. */
+const SAFE_GUID = /^[A-Za-z0-9._-]{1,128}$/;
+
+interface DirEntry {
+	mtimeMs: number;
+	size: number;
+}
+
+interface PendingDownload {
+	guid: string;
+	frameId: string;
+	url: string;
+	suggestedFilename: string;
+	startedAt: number;
+	before: Map<string, DirEntry>;
+}
+
 interface Room {
 	key: string;
 	tabs: Tab[];
@@ -89,6 +109,134 @@ interface Room {
 	inner: Map<string, Tab>;
 	ws?: WebSocket;
 	auto: boolean;
+	/** Playwright's artifact folder from Browser.setDownloadBehavior or connect URL (where completed downloads go by guid). */
+	downloadPath?: string;
+	/** Optional loopback callback URL in mcp/browser.ts that stages completed Chrome downloads outside the browser's TCC context. */
+	downloadHook?: string;
+	/** In-flight downloads observed via Page.downloadWillBegin on tabs of this room. */
+	downloads: Map<string, PendingDownload>;
+}
+
+/** Browser profile bases where Preferences may store a custom `download.default_directory`. */
+const BROWSER_PREF_ROOTS: Array<{ match: RegExp; mac?: string; linux?: string; win?: string }> = [
+	{ match: /brave/i, mac: "BraveSoftware/Brave-Browser", linux: "BraveSoftware/Brave-Browser", win: "BraveSoftware\\Brave-Browser\\User Data" },
+	{ match: /edge/i, mac: "Microsoft Edge", linux: "microsoft-edge", win: "Microsoft\\Edge\\User Data" },
+	{ match: /vivaldi/i, mac: "Vivaldi", linux: "vivaldi", win: "Vivaldi\\User Data" },
+	{ match: /arc/i, mac: "Arc/User Data" },
+	{ match: /chromium/i, mac: "Chromium", linux: "chromium", win: "Chromium\\User Data" },
+	{ match: /chrome/i, mac: "Google/Chrome", linux: "google-chrome", win: "Google\\Chrome\\User Data" },
+];
+
+/** Candidate folders where the owner's Chromium browser writes downloads. */
+export function chromeDownloadDirs(browserName = "", home = os.homedir(), platform: NodeJS.Platform = process.platform): string[] {
+	const found: string[] = [];
+	const seen = new Set<string>();
+	const add = (dir: unknown) => {
+		if (typeof dir !== "string" || !dir.trim()) return;
+		const expanded = /^~(?:\/|\\)/.test(dir.trim()) ? path.join(home, dir.trim().slice(2)) : dir.trim();
+		if (!path.isAbsolute(expanded)) return;
+		try {
+			const real = fs.realpathSync(expanded);
+			if (!seen.has(real) && fs.statSync(real).isDirectory()) {
+				seen.add(real);
+				found.push(real);
+			}
+		} catch {}
+	};
+	// Check browser Preferences for custom download.default_directory across profiles.
+	const roots = BROWSER_PREF_ROOTS.filter((r) => !browserName || r.match.test(browserName));
+	for (const r of roots.length ? roots : BROWSER_PREF_ROOTS) {
+		const sub = platform === "darwin" ? r.mac : platform === "win32" ? r.win : r.linux;
+		if (!sub) continue;
+		const base = platform === "darwin" ? path.join(home, "Library", "Application Support", sub) : platform === "win32" ? path.join(home, "AppData", "Local", sub) : path.join(home, ".config", sub);
+		if (!fs.existsSync(base)) continue;
+		let profiles: string[];
+		try {
+			profiles = fs.readdirSync(base).filter((n) => n === "Default" || /^Profile \d+$/.test(n));
+		} catch {
+			continue;
+		}
+		for (const prof of profiles) {
+			try {
+				const prefs = JSON.parse(fs.readFileSync(path.join(base, prof, "Preferences"), "utf8"));
+				add(prefs?.download?.default_directory);
+				add(prefs?.savefile?.default_directory);
+			} catch {}
+		}
+	}
+	// Linux XDG user-dirs fallback.
+	if (platform === "linux") {
+		try {
+			const xdg = fs.readFileSync(path.join(home, ".config", "user-dirs.dirs"), "utf8");
+			const m = xdg.match(/^XDG_DOWNLOAD_DIR="?([^"\n]+)"?/m);
+			if (m) add(m[1].replace(/^\$HOME\b/, home));
+		} catch {}
+	}
+	add(path.join(home, "Downloads"));
+	return found;
+}
+
+/** Whether `entryName` matches `suggestedFilename` directly or with Chrome's `stem (N).ext` duplicate suffix. */
+export function matchesDownloadName(entryName: string, suggestedFilename: string): boolean {
+	if (!entryName || /\.(crdownload|tmp|part)$/i.test(entryName)) return false;
+	const base = path.basename(suggestedFilename);
+	if (!base) return false;
+	const folded = process.platform === "darwin" || process.platform === "win32";
+	const norm = (s: string) => (folded ? s.toLowerCase() : s);
+	if (norm(entryName) === norm(base)) return true;
+	const ext = path.extname(base);
+	const stem = base.slice(0, base.length - ext.length);
+	const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return new RegExp(`^${esc(stem)} \\(\\d+\\)${esc(ext)}$`, folded ? "i" : "").test(entryName);
+}
+
+/** Snapshot files currently in candidate download directories before a download finishes. */
+function snapshotDownloadDirs(dirs: string[], suggestedFilename: string): Map<string, DirEntry> {
+	const snap = new Map<string, DirEntry>();
+	for (const dir of dirs) {
+		let names: string[];
+		try {
+			names = fs.readdirSync(dir);
+		} catch {
+			continue;
+		}
+		for (const name of names) {
+			if (!matchesDownloadName(name, suggestedFilename)) continue;
+			const full = path.join(dir, name);
+			try {
+				const st = fs.statSync(full);
+				if (st.isFile()) snap.set(full, { mtimeMs: st.mtimeMs, size: st.size });
+			} catch {}
+		}
+	}
+	return snap;
+}
+
+/** Find the newly downloaded file matching `suggestedFilename` across `dirs`. */
+export function matchDownloadedFile(dirs: string[], suggestedFilename: string, before: Map<string, DirEntry>, startedAt: number, expectedBytes = 0): string | undefined {
+	const candidates: Array<{ file: string; exactSize: boolean; fresh: boolean; mtimeMs: number }> = [];
+	for (const dir of dirs) {
+		let names: string[];
+		try {
+			names = fs.readdirSync(dir);
+		} catch {
+			continue;
+		}
+		for (const name of names) {
+			if (!matchesDownloadName(name, suggestedFilename)) continue;
+			const full = path.join(dir, name);
+			try {
+				const st = fs.statSync(full);
+				if (!st.isFile() || st.size > MAX_DOWNLOAD_BYTES) continue;
+				const prev = before.get(full);
+				const fresh = !prev || st.mtimeMs > prev.mtimeMs || st.size !== prev.size;
+				if (!fresh && st.mtimeMs < startedAt - 2_000) continue;
+				candidates.push({ file: full, exactSize: expectedBytes > 0 && st.size === expectedBytes, fresh, mtimeMs: st.mtimeMs });
+			} catch {}
+		}
+	}
+	candidates.sort((a, b) => Number(b.fresh) - Number(a.fresh) || Number(b.exactSize) - Number(a.exactSize) || b.mtimeMs - a.mtimeMs);
+	return candidates[0]?.file;
 }
 
 /** What a tab group is called: pine, and whose conversation it is. */
@@ -108,6 +256,8 @@ export interface ChromeHostOptions {
 	onReady?: () => void;
 	/** Instead of `TABS_KEPT_MS`. */
 	tabsKeptMs?: number;
+	/** Candidate directories to look for completed browser downloads in (defaults to `chromeDownloadDirs()`). */
+	downloadDirs?: string[];
 }
 
 export class ChromeHost {
@@ -260,6 +410,38 @@ export class ChromeHost {
 		if (m.method === "Target.detachedFromTarget" && typeof m.params?.sessionId === "string") {
 			room.inner.delete(m.params.sessionId);
 			tab.inside.delete(m.params.sessionId);
+		}
+		// Bridge per-tab Page.download* events to root Browser.download* events so Playwright receives downloads.
+		if (m.method === "Page.downloadWillBegin" && room.downloadPath && typeof m.params?.guid === "string" && SAFE_GUID.test(m.params.guid)) {
+			const guid = m.params.guid as string;
+			const frameId = typeof m.params.frameId === "string" && m.params.frameId ? m.params.frameId : tab.id;
+			const url = typeof m.params.url === "string" ? m.params.url : "";
+			const suggestedFilename = typeof m.params.suggestedFilename === "string" && m.params.suggestedFilename ? m.params.suggestedFilename : "download";
+			// Emit Browser.downloadWillBegin immediately so Playwright knows the navigation became a download.
+			const before = this.o.downloadDirs ? snapshotDownloadDirs(this.o.downloadDirs, suggestedFilename) : new Map<string, DirEntry>();
+			room.downloads.set(guid, { guid, frameId, url, suggestedFilename, startedAt: Date.now(), before });
+			this.send(room, { method: "Browser.downloadWillBegin", params: { frameId, guid, url, suggestedFilename } });
+			if (room.downloadHook) {
+				void fetch(`${room.downloadHook}/start`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ guid, suggestedFilename, browser: this.browser.name }),
+					signal: AbortSignal.timeout(5_000),
+				}).catch(() => {});
+			}
+		}
+		if (m.method === "Page.downloadProgress" && typeof m.params?.guid === "string") {
+			const dl = room.downloads.get(m.params.guid);
+			if (dl && (m.params.state === "completed" || m.params.state === "canceled")) {
+				room.downloads.delete(dl.guid);
+				const totalBytes = typeof m.params.totalBytes === "number" ? m.params.totalBytes : 0;
+				const receivedBytes = typeof m.params.receivedBytes === "number" ? m.params.receivedBytes : 0;
+				if (m.params.state === "canceled") {
+					this.send(room, { method: "Browser.downloadProgress", params: { guid: dl.guid, totalBytes, receivedBytes, state: "canceled" } });
+				} else {
+					void this.finishDownload(room, dl, totalBytes, receivedBytes);
+				}
+			}
 		}
 		// Where the tab is now, for whoever asks which tabs there are.
 		if (!inner && m.method === "Page.frameNavigated" && !m.params?.frame?.parentId && typeof m.params?.frame?.url === "string") {
@@ -415,7 +597,16 @@ export class ChromeHost {
 			old.ws?.close(1000, "another took its place");
 			this.release(old);
 		}
-		const room: Room = { key, tabs: [], inner: new Map(), ws, auto: false };
+		let downloadPath: string | undefined;
+		let downloadHook: string | undefined;
+		try {
+			const parsed = new URL(req.url ?? "/", "http://host");
+			const dl = parsed.searchParams.get("downloads");
+			if (dl && path.isAbsolute(dl) && fs.statSync(dl).isDirectory()) downloadPath = dl;
+			const hook = parsed.searchParams.get("dlHook");
+			if (hook && /^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{64}$/.test(hook)) downloadHook = hook;
+		} catch {}
+		const room: Room = { key, tabs: [], inner: new Map(), ws, auto: false, downloadPath, downloadHook, downloads: new Map() };
 		this.rooms.set(key, room);
 		this.wake(key);
 		const early: Buffer[] = [];
@@ -446,9 +637,61 @@ export class ChromeHost {
 	/** Forgets a room's tabs here, without a word to Playwright (it is gone, or is told otherwise). */
 	private release(room: Room): void {
 		room.ws = undefined;
+		room.downloadPath = undefined;
+		room.downloadHook = undefined;
+		room.downloads.clear();
 		for (const tab of room.tabs) this.detach(tab);
 		room.tabs = [];
 		room.inner.clear();
+	}
+
+	/** Locate a file Chrome just finished downloading, copy it to Playwright's artifact folder, and report completion. */
+	private async finishDownload(room: Room, dl: PendingDownload, totalBytes: number, receivedBytes: number): Promise<void> {
+		const destDir = room.downloadPath;
+		if (!destDir) {
+			this.send(room, { method: "Browser.downloadProgress", params: { guid: dl.guid, totalBytes, receivedBytes, state: "canceled" } });
+			return;
+		}
+		if (room.downloadHook) {
+			try {
+				const res = await fetch(`${room.downloadHook}/finish`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ guid: dl.guid, suggestedFilename: dl.suggestedFilename, browser: this.browser.name, startedAt: dl.startedAt, receivedBytes }),
+					signal: AbortSignal.timeout(10_000),
+				});
+				if (!room.ws || room.downloadPath !== destDir) return;
+				const ok = res.ok && ((await res.json().catch(() => ({}))) as { ok?: boolean }).ok === true;
+				this.send(room, { method: "Browser.downloadProgress", params: { guid: dl.guid, totalBytes, receivedBytes, state: ok ? "completed" : "canceled" } });
+				return;
+			} catch {
+				if (!room.ws || room.downloadPath !== destDir) return;
+				this.send(room, { method: "Browser.downloadProgress", params: { guid: dl.guid, totalBytes, receivedBytes, state: "canceled" } });
+				return;
+			}
+		}
+		if (!this.o.downloadDirs) {
+			this.send(room, { method: "Browser.downloadProgress", params: { guid: dl.guid, totalBytes, receivedBytes, state: "canceled" } });
+			return;
+		}
+		const dirs = this.o.downloadDirs;
+		let found: string | undefined;
+		for (const waitMs of [0, 50, 100, 200, 400]) {
+			if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
+			if (!room.ws || room.downloadPath !== destDir) return;
+			found = matchDownloadedFile(dirs, dl.suggestedFilename, dl.before, dl.startedAt, receivedBytes);
+			if (found) break;
+		}
+		if (!found) {
+			this.send(room, { method: "Browser.downloadProgress", params: { guid: dl.guid, totalBytes, receivedBytes, state: "canceled" } });
+			return;
+		}
+		try {
+			fs.copyFileSync(found, path.join(destDir, dl.guid));
+			this.send(room, { method: "Browser.downloadProgress", params: { guid: dl.guid, totalBytes, receivedBytes, state: "completed" } });
+		} catch {
+			this.send(room, { method: "Browser.downloadProgress", params: { guid: dl.guid, totalBytes, receivedBytes, state: "canceled" } });
+		}
 	}
 
 	private send(room: Room, message: unknown): void {
@@ -505,8 +748,21 @@ export class ChromeHost {
 					reply({});
 					for (const tab of room.tabs) this.announce(room, tab);
 					return;
+				case "Browser.setDownloadBehavior": {
+					const behavior = m.params?.behavior;
+					const dlPath = m.params?.downloadPath;
+					if (behavior === "allowAndName" && typeof dlPath === "string" && path.isAbsolute(dlPath)) {
+						try {
+							room.downloadPath = fs.statSync(dlPath).isDirectory() ? dlPath : undefined;
+						} catch {
+							room.downloadPath = undefined;
+						}
+					} else {
+						room.downloadPath = undefined;
+					}
+					return reply({});
+				}
 				case "Target.setDiscoverTargets":
-				case "Browser.setDownloadBehavior":
 				case "Target.activateTarget":
 				case "Browser.setWindowBounds":
 					return reply({});

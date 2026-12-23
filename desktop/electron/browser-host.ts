@@ -15,7 +15,10 @@
 // port comes with the connection), loopback included, and what goes around a proxy is switched off
 // (BROWSER_SWITCHES, the WebRTC policy of each tab), as for the browser pine starts itself.
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { session as sessions, type BrowserWindow, type Session, WebContentsView } from "electron";
 import { type WebSocket, WebSocketServer } from "ws";
 
@@ -105,6 +108,8 @@ interface Room {
 	ws?: WebSocket;
 	auto: boolean;
 	ses: Session;
+	/** Playwright's artifact folder from Browser.setDownloadBehavior (under os.tmpdir()). */
+	downloadPath?: string;
 }
 
 export interface Bounds {
@@ -382,10 +387,19 @@ export class BrowserHost {
 			const ses = sessions.fromPartition(`pine-browser-${crypto.createHash("sha256").update(key).digest("hex").slice(0, 24)}`, { cache: true });
 			room = { key, tabs: [], inner: new Map(), auto: false, ses };
 			this.rooms.set(key, room);
-			harden(ses);
+			harden(ses, (event, item, wc) => this.handleDownload(room!, event, item, wc));
 		}
 		room.ws = ws;
 		room.auto = false;
+		room.downloadPath = undefined;
+		const dl = url.searchParams.get("downloads");
+		if (dl && path.isAbsolute(dl)) {
+			try {
+				const real = fs.realpathSync(dl);
+				const tmp = fs.realpathSync(os.tmpdir());
+				if (real.startsWith(tmp + path.sep) && fs.statSync(real).isDirectory()) room.downloadPath = real;
+			} catch {}
+		}
 		const r = room;
 		const messages: Buffer[] = [];
 		const early = (data: Buffer) => void messages.push(data);
@@ -602,8 +616,23 @@ export class BrowserHost {
 					reply({});
 					for (const tab of room.tabs) this.announce(room, tab);
 					return;
+				case "Browser.setDownloadBehavior": {
+					const behavior = m.params?.behavior;
+					const dlPath = m.params?.downloadPath;
+					if (behavior === "allowAndName" && typeof dlPath === "string" && path.isAbsolute(dlPath)) {
+						try {
+							const real = fs.realpathSync(dlPath);
+							const tmp = fs.realpathSync(os.tmpdir());
+							room.downloadPath = real.startsWith(tmp + path.sep) && fs.statSync(real).isDirectory() ? real : undefined;
+						} catch {
+							room.downloadPath = undefined;
+						}
+					} else {
+						room.downloadPath = undefined;
+					}
+					return reply({});
+				}
 				case "Target.setDiscoverTargets":
-				case "Browser.setDownloadBehavior":
 				case "Target.activateTarget":
 				case "Browser.setWindowBounds":
 					return reply({});
@@ -635,6 +664,25 @@ export class BrowserHost {
 			fail(e instanceof Error ? e.message : String(e));
 		}
 	}
+
+	/** Route an embedded-tab download to Playwright's downloadPath when accepted, or cancel it safely. */
+	private handleDownload(room: Room, _event: Electron.Event, item: Electron.DownloadItem, wc: Electron.WebContents): void {
+		const tab = room.tabs.find((t) => t.view.webContents === wc);
+		if (!tab || !room.ws || !room.downloadPath) {
+			item.cancel();
+			return;
+		}
+		const guid = crypto.randomUUID();
+		const MAX_BYTES = 500 * 1024 * 1024;
+		item.setSavePath(path.join(room.downloadPath, guid));
+		this.send(room, { method: "Browser.downloadWillBegin", params: { frameId: tab.id, guid, url: item.getURL(), suggestedFilename: item.getFilename() } });
+		item.on("updated", () => {
+			if (item.getReceivedBytes() > MAX_BYTES || item.getTotalBytes() > MAX_BYTES) item.cancel();
+		});
+		item.once("done", (_e, state) => {
+			this.send(room, { method: "Browser.downloadProgress", params: { guid, totalBytes: item.getTotalBytes(), receivedBytes: item.getReceivedBytes(), state: state === "completed" ? "completed" : "canceled" } });
+		});
+	}
 }
 
 /** The user agent of the Chrome this Electron is built on: what a page sees is a browser, not an app. */
@@ -643,18 +691,19 @@ function chromeAgent(): string {
 	return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome.split(".")[0]}.0.0.0 Safari/537.36`;
 }
 
-/** What a session of the agent's browser may do: ask for nothing, keep nothing it downloads by itself. */
-function harden(ses: Session): void {
+type DownloadHandler = (event: Electron.Event, item: Electron.DownloadItem, wc: Electron.WebContents) => void;
+const downloadHandlers = new WeakMap<Session, DownloadHandler>();
+
+/** What a session of the agent's browser may do: ask for no permissions, route downloads only through Playwright. */
+function harden(ses: Session, onDownload: DownloadHandler): void {
 	ses.setUserAgent(chromeAgent());
 	ses.setPermissionRequestHandler((_wc, _permission, answer) => answer(false));
 	ses.setPermissionCheckHandler(() => false);
 	ses.setDevicePermissionHandler(() => false);
 	ses.setDisplayMediaRequestHandler((_req, answer) => answer({}));
 	// Electron reuses the partition when the conversation's browser reconnects.
-	ses.off("will-download", cancelDownload);
-	ses.on("will-download", cancelDownload);
-}
-
-function cancelDownload(_event: Electron.Event, item: Electron.DownloadItem): void {
-	item.cancel();
+	const prev = downloadHandlers.get(ses);
+	if (prev) ses.off("will-download", prev);
+	downloadHandlers.set(ses, onDownload);
+	ses.on("will-download", onDownload);
 }

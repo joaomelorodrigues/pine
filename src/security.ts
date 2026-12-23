@@ -101,7 +101,15 @@ export interface Roots {
 	 * spilled large tool outputs under `.system_generated`). Filled in dynamically by the session.
 	 */
 	acpRead?: string[];
+	/**
+	 * Read-only folder of files this agent's browser downloaded (`data/downloads/<agent>`).
+	 * Written only by pine's browser server; read-only to the agent so it cannot plant symlinks.
+	 */
+	downloads?: string;
 }
+
+/** Where pine keeps files downloaded by an agent's browser (`data/downloads/<agent>`). */
+export const browserDownloadsDir = (dataDir: string, agentId: string): string => path.join(dataDir, "downloads", agentId);
 
 /**
  * pine's `open` and `xdg-open` for programs in a sandbox (`sandbox-bin/`): first on their PATH and
@@ -144,6 +152,7 @@ export function rootsFor(cfg: PineConfig, agent: AgentConfig): Roots {
 			.flatMap((a) => [realish(a.workspace), realish(agentDesignsDir(a)), realish(conversationsDir(a))])
 			.filter((w) => ![...ownedRead, ...ownedWrite].some((own) => isInside(own, w) || isInside(w, own))),
 		sources: [],
+		downloads: realish(browserDownloadsDir(cfg.dataDir, agent.id)),
 	};
 }
 
@@ -209,6 +218,9 @@ export function checkPath(roots: Roots, kind: "read" | "write", given: string, c
 		// What a source received for this agent is read, wherever it lies. It is not written: pine keeps and deletes it.
 		const fromSource = roots.sources.some((s) => isInside(s, resolved));
 		if (fromSource && kind === "read") return undefined;
+		// What this agent's browser downloaded lies in pine's data folder: read-only, never written.
+		const fromDownload = Boolean(roots.downloads && isInside(roots.downloads, resolved));
+		if (fromDownload) return kind === "read" ? undefined : `${target} is a file the browser downloaded. You can read it, not change it: copy it into your workspace (${roots.workspace}) and work on the copy`;
 		if (roots.secrets.some((s) => isInside(s, resolved))) return fromSource ? `${target} is a file an event source received. You can read it, not change it: copy it into your workspace (${roots.workspace}) and work on the copy` : `${target} is not accessible to agents`;
 		// Spilled tool outputs of the conversation's ACP session (e.g. Antigravity's .system_generated): read-only, never written.
 		const fromAcp = (roots.acpRead ?? []).some((s) => isInside(s, resolved));
@@ -271,7 +283,7 @@ export function outsidePath(roots: Roots, kind: "read" | "write", given: string,
  */
 export function shellRefuses(roots: Roots, kind: "read" | "write", p: string): boolean {
 	if (kind === "write") return !roots.write.some((r) => isInside(r, p));
-	return isInside(realish(os.homedir()), p) && ![...roots.read, ...roots.sources, ...(roots.acpRead ?? [])].some((r) => isInside(r, p));
+	return isInside(realish(os.homedir()), p) && ![...roots.read, ...roots.sources, ...(roots.acpRead ?? []), ...(roots.downloads ? [roots.downloads] : [])].some((r) => isInside(r, p));
 }
 
 /**
@@ -467,10 +479,10 @@ export function sandboxProfile(_cfg: PineConfig, agent: AgentConfig, roots: Root
 		// What no run writes, in any variant (`Roots.fixed`): a worktree's pointers to its git folder,
 		// and the worktrees of other conversations that lie in the folder.
 		...(roots.fixed?.length || roots.folder ? [`(deny file-write* ${subpaths(roots.fixed ?? [])}${roots.folder ? ` (regex #"^${rx(roots.folder)}/(.*/)?\\.pine/worktrees(/|$)")` : ""}${said})`] : []),
-		// What its event sources received and read-only ACP session output folders: read, and nothing more.
+		// What its event sources received, browser downloads, and read-only ACP session output folders: read, and nothing more.
 		// The folders on the way there can be seen to exist, which a program that resolves a path needs, and not listed.
 		...(() => {
-			const ro = [...roots.sources, ...(roots.acpRead ?? [])];
+			const ro = [...roots.sources, ...(roots.acpRead ?? []), ...(roots.downloads && present(roots.downloads) ? [roots.downloads] : [])];
 			return ro.length
 				? [
 						`(allow file-read* ${subpaths(ro)})`,
@@ -681,6 +693,7 @@ export function sandboxArgv(cfg: PineConfig, agent: AgentConfig, roots: Roots, v
 			fixed: [...(roots.fixed ?? []), ...(roots.folder ? [path.join(roots.folder, ".pine", "worktrees")] : [])].filter(present),
 			sources: roots.sources.filter(present),
 			acpRead: (roots.acpRead ?? []).filter(present),
+			downloads: roots.downloads && present(roots.downloads) ? roots.downloads : undefined,
 			network: net,
 			sharedTmp: agent.sandbox.sharedTmp,
 			variant: v,
@@ -830,6 +843,9 @@ export function matchesToolPattern(patterns: readonly string[], tool: string, su
 /** The part of a tool call a person needs to see to judge it. */
 export function toolSubject(tool: string, input: any): string {
 	if (!input || typeof input !== "object") return "";
+	if (Array.isArray(input.paths) && input.paths.length && (tool.endsWith("__browser_file_upload") || tool.endsWith("__browser_drop") || tool === "browser_file_upload" || tool === "browser_drop")) {
+		return input.paths.filter((p: unknown): p is string => typeof p === "string").join(", ");
+	}
 	const v = tool === "download" ? input.url : tool === "send" ? input.source : (input.command ?? input.topic ?? input.agent ?? input.path ?? input.url ?? input.key ?? input.query ?? input.app);
 	return typeof v === "string" ? v : "";
 }
