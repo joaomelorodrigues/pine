@@ -53,7 +53,7 @@ import { EMPTY_TILE_STATUS, type TileStatus } from "@/standing";
 import { WhatsNew } from "@/components/whats-new";
 import { LensHeader, SidebarActivity } from "./sidebar/header.tsx";
 import { SidebarSearchField } from "./sidebar/search.tsx";
-import { AgentListBody, AgentListTools, ConversationMenu } from "./sidebar/agent-list.tsx";
+import { AgentListBody, AgentListTools, ConversationTitle } from "./sidebar/agent-list.tsx";
 import { FAVORITES_RAIL_WIDTH, FavoritesRail } from "./sidebar/favorites-rail.tsx";
 import { LENS_VIEW, Title } from "./sidebar/index.tsx";
 import { WorkItems } from "./sidebar/work.tsx";
@@ -1576,7 +1576,7 @@ function Tabbed({ items, group, front, noDrag }: { items: string[]; group?: stri
 	return (
 		<>
 			<span className="h-full min-w-0 flex-1" />
-			<ConversationMenu item={shown} front={shown === front} noDrag={noDrag} />
+			<ConversationTitle item={shown} front={shown === front} noDrag={noDrag} />
 			{others.length ? <TabRow items={others} group={group} front={front} noDrag={noDrag} /> : null}
 		</>
 	);

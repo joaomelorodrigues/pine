@@ -5251,6 +5251,14 @@ export class Store extends Model {
 		});
 	}
 
+	/** The agents whose conversations are shown under them in the list of agents. None at first, so that the list stays short. */
+	readonly openChats = new Set<string>();
+	toggleChats(agent: string, open = !this.openChats.has(agent)): void {
+		if (open) this.openChats.add(agent);
+		else this.openChats.delete(agent);
+		this.touch();
+	}
+
 	/** One agent's conversations for the list of agents and its menu, the newest first and no ephemeral ones: those in use, or the archived. */
 	agentConversations(id: string, archived = false): Conversation[] {
 		return [...this.agentRows(id).values()].filter((c) => !isEphemeral(c) && (c.archived !== undefined) === archived).sort((a, b) => b.last - a.last);

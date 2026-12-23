@@ -4,7 +4,7 @@
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
 import { EllipsisIcon, ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
-import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ComponentProps, type CSSProperties, Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ReadAloudInlineBars } from "@/components/read-aloud-control";
 import { Sound } from "@/components/sound";
 import { contextMenu, MenuEntries, type MenuEntry } from "@/components/page-menu";
@@ -71,6 +71,7 @@ import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, cleanThought, clock, count, formatCompactionSummary, formatCompactionTokens, oneLine, plural, queuePlace, short, shortcut, speedText, tilde, took } from "./text.ts";
+import { isHex, onColor } from "./theme.ts";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { isQuotePart, MAX_QUOTE_CHARS, sameSource } from "../../src/quotes.ts";
 
@@ -592,17 +593,24 @@ function OwnerTurnDetails({
 				) : (
 					<div className="flex w-full min-w-0 justify-end gap-1">
 						{tools}
-						<Bubble align="end" variant={store.chatStyle === "bubbles" ? "default" : "muted"}>
+						<OwnerBubble agent={where?.agent}>
 							<BubbleContent className={cn("whitespace-pre-wrap select-text", store.chatStyle === "bubbles" && ON_PRIMARY)}>
 								{quotesNode}
 								<LinkedText text={body} where={where} />
 							</BubbleContent>
-						</Bubble>
+						</OwnerBubble>
 					</div>
 				)
 			) : null}
 		</>
 	);
+}
+
+/** The owner's bubble, in the color of the agent they talk to where it has one, and in the theme's own otherwise. It follows a change of that color. */
+function OwnerBubble({ agent, ...props }: { agent?: string } & ComponentProps<typeof Bubble>) {
+	const color = useSyncExternalStore(store.subscribe, () => (agent ? store.agent(agent)?.color : undefined));
+	const style = isHex(color) ? ({ "--primary": color, "--primary-foreground": onColor(color) } as CSSProperties) : undefined;
+	return <Bubble align="end" variant={store.chatStyle === "bubbles" ? "default" : "muted"} style={style} {...props} />;
 }
 
 /** On the brand color what is muted or linked keeps to the ink on it. */
