@@ -171,6 +171,50 @@ test("schedules: a run missed while pine was not running wakes the agent when pi
 	await h.close();
 });
 
+test("schedules: what a sleeping computer missed runs once after it stays awake, told by the clock alone", async () => {
+	const h = await harness({
+		pine: { main: "main", schedules: [{ name: "plants", cron: "0 9,18 * * *", task: "Water the plants." }, { name: "beat", cron: "0 9,18 * * *" }] },
+		agents: { main: {}, books: { agent: { schedules: [{ name: "ledger", cron: "0 18 * * *", task: "Close the ledger.", session: "april" }] } } },
+	});
+	const { schedules, bus, agents } = h.pine;
+	const fired = (topic: string) => bus.query({ topic }).map((e: any) => e.payload);
+	// Tomorrow by the scheduler's own clock, so that nothing the real clock does falls into it.
+	const at = (hour: number, minute: number, second = 0) => {
+		const d = new Date();
+		d.setDate(d.getDate() + 1);
+		d.setHours(hour, minute, second, 0);
+		return d.getTime();
+	};
+	for (const key of ["plants", "beat", "ledger@books"]) agents.kv.set(`timer:${key}`, Math.floor(at(8, 0) / 60_000));
+	const awake = (from: number, to: number) => {
+		for (let t = from; t <= to; t += 15_000) schedules!.look(t);
+	};
+	awake(at(8, 0), at(8, 30));
+	// Asleep from 8:30, up for 45 seconds at 9:02 and at 18:13, as a laptop with its lid closed is.
+	awake(at(9, 2), at(9, 2, 45));
+	awake(at(18, 13), at(18, 13, 45));
+	assert.deepEqual(fired("timer/#"), [], "nothing starts in the seconds a sleeping computer is up for");
+	awake(at(21, 53), at(21, 54, 45));
+	assert.deepEqual(fired("timer/#"), []);
+	awake(at(21, 55), at(22, 30));
+	const plants = fired("timer/plants");
+	assert.equal(plants.length, 1, "two missed times are one run");
+	assert.equal(plants[0].scheduled, new Date(at(9, 0)).toISOString());
+	assert.equal(plants[0].late, true);
+	assert.deepEqual(plants[0].missed, { why: "asleep" });
+	assert.deepEqual(fired("timer/ledger@books").map((p: any) => p.missed), [{ why: "asleep", agent: "books", session: "april" }]);
+	assert.deepEqual(fired("timer/beat"), [], "one that does not catch up is left out");
+	await h.close();
+});
+
+test("schedules: a cron schedule that never ran is caught up from when it was added", async () => {
+	const h = await harness({ pine: { main: "main" }, agents: { main: {} } });
+	h.pine.schedules!.add("main", { name: "plants", cron: "0 3 * * *", task: "Water the plants." });
+	const since = h.pine.agents.kv.get<number>("timer:plants@main");
+	assert.ok(since && since < Math.floor(Date.now() / 60_000), "the minute before it was added, so that this very minute still counts");
+	await h.close();
+});
+
 test("schedules: an interval longer than a timeout can be is waited out in pieces, whether it was written in the file or added by an agent", async () => {
 	const h = await harness({ pine: { main: "main", schedules: [{ name: "monthly", every: "30d", task: "Send the monthly report." }] }, agents: { main: {} } });
 	// Node takes a delay as a 32-bit int: a setInterval of 30 days overflows to 1 ms.

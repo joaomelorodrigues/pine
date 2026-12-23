@@ -97,6 +97,15 @@ function nextCronTime(expr: string, fromMs: number): number | undefined {
 }
 
 const minuteOf = (ms: number) => Math.floor(ms / 60_000);
+/** How often the clock is looked at, and the silence between two looks that means this computer was suspended. */
+const LOOK_MS = 15_000;
+const GAP_MS = 25_000;
+/** How long the computer has to stay awake before what it slept through runs: a sleeping laptop wakes for seconds at a time, too short for a turn. */
+const SETTLE_MS = 2 * 60_000;
+/** From here on a run counts as late, and is told as such. Above SETTLE_MS, so a short wait for that is no news. */
+const LATE_MS = 3 * 60_000;
+/** How far back a missed run is still caught up, in minutes. */
+const CATCH_UP_MINUTES = 7 * 24 * 60;
 const scheduleKey = (name: string, agent?: string) => agent ? `${name}@${agent}` : name;
 /** A moment as it is written into a file and shown to people: local time, to the minute or second. */
 export const localTime = (ms: number) => {
@@ -157,6 +166,14 @@ export class Scheduler {
 	/** What pine does itself every so many days (`chore`), and the clock that looks whether one is due. */
 	private chores: Array<{ key: string; days: () => number; run: () => void }> = [];
 	private choreClock?: NodeJS.Timeout;
+	/** When this scheduler started: what was due before that was missed because pine was not running. */
+	private began = 0;
+	/** Whether the clock is being looked at, when it last was, and since when without a gap. */
+	private ticking = false;
+	private seenAt = 0;
+	private awakeSince = 0;
+	/** The minute up to which the cron times were looked through. */
+	private lookedTo = 0;
 
 	constructor(cfg: PineConfig, bus: Bus, kv: Kv, log: Logger, router?: Router) {
 		this.cfg = cfg;
@@ -233,20 +250,61 @@ export class Scheduler {
 		// wake-up sent before its route is there reaches nobody while the time itself has been written down
 		// already, so the run would never come again.
 		this.wire();
-		const now = minuteOf(Date.now());
+		this.began = Date.now();
+		const now = minuteOf(this.began);
 		for (const e of this.all()) {
 			if (!e.s.cron || !e.s.catchUp || this.isPaused(e)) continue;
-			const last = this.kv.get<number | null>(`timer:${e.key}`);
-			if (last == null) continue;
-			const matches = this.match(e.s.cron);
-			for (let m = Math.max(last + 1, now - 7 * 24 * 60); m < now; m++) {
-				if (!matches(new Date(m * 60_000))) continue;
-				this.log.info(`schedule ${e.key}: catching up a run missed at ${new Date(m * 60_000).toISOString()}`);
-				this.fire(e, m * 60_000, true);
-				break;
-			}
+			const missed = this.firstDue(e, 0, now - 1);
+			if (missed !== undefined) this.catchUp(e, missed, this.began);
 		}
+		this.lookedTo = now;
 		this.arm();
+	}
+
+	/** The first minute a cron schedule was due in and did not fire, from `from` up to and including `to`. */
+	private firstDue(e: Entry, from: number, to: number): number | undefined {
+		const last = this.kv.get<number | null>(`timer:${e.key}`);
+		if (last == null) return undefined;
+		const matches = this.match(e.s.cron!);
+		for (let m = Math.max(last + 1, from, to - CATCH_UP_MINUTES); m <= to; m++) if (matches(new Date(m * 60_000))) return m;
+		return undefined;
+	}
+
+	private catchUp(e: Entry, minute: number, now: number): void {
+		const at = minute * 60_000;
+		this.log.info(`schedule ${e.key}: catching up a run missed at ${new Date(at).toISOString()}`);
+		this.fire(e, at, now - at >= LATE_MS, now);
+	}
+
+	/**
+	 * Whether this computer has been awake for a while. Told by the clock alone, so it is the same on every
+	 * system and in a virtual machine: a suspended computer does not look at the clock, which leaves a gap.
+	 */
+	private awake(now: number): boolean {
+		if (now - this.seenAt > GAP_MS) this.awakeSince = now;
+		// A clock that was set back must not hold everything until it is that late again.
+		this.awakeSince = Math.min(this.awakeSince, now);
+		this.seenAt = now;
+		return now - this.awakeSince >= SETTLE_MS;
+	}
+
+	/**
+	 * Fire the cron schedules that are due. What the computer slept through runs once, however many times were
+	 * missed, as soon as it has stayed awake; one without `catchUp` runs at its time or not at all.
+	 */
+	look(now = Date.now()): void {
+		const awake = this.awake(now);
+		const minute = minuteOf(now);
+		for (const e of this.all()) {
+			if (!e.s.cron || this.isPaused(e) || (e.s.catchUp && !awake)) continue;
+			if (this.match(e.s.cron)(new Date(now))) {
+				if (this.kv.get<number>(`timer:${e.key}`) !== minute) this.fire(e, now, false, now);
+				continue;
+			}
+			const missed = e.s.catchUp ? this.firstDue(e, this.lookedTo, minute - 1) : undefined;
+			if (missed !== undefined) this.catchUp(e, missed, now);
+		}
+		if (awake) this.lookedTo = minute;
 	}
 
 	/**
@@ -296,6 +354,7 @@ export class Scheduler {
 	stop(): void {
 		clearInterval(this.choreClock);
 		this.disarm();
+		this.ticking = false;
 		this.intervals.clear();
 		for (const name of this.routes) this.router?.remove(name);
 		this.routes = [];
@@ -328,23 +387,26 @@ export class Scheduler {
 		}
 	}
 
-	/** Set the clocks: one look every quarter minute for the cron times, an interval for each "every", a timeout for each "at". */
+	/** Set the clocks: a look every quarter minute for the cron times, an interval for each "every", a timeout for each "at". */
 	private arm(): void {
 		this.disarm();
 		const entries = this.all().filter((e) => !this.isPaused(e));
-		const tick = () => {
-			const now = Date.now();
-			const date = new Date(now);
-			for (const e of this.all()) {
-				if (this.isPaused(e) || !e.s.cron || !this.match(e.s.cron)(date) || this.kv.get<number>(`timer:${e.key}`) === minuteOf(now)) continue;
-				this.fire(e, now, false);
+		// A schedule seen for the first time counts from now, so its very first run is caught up like any other.
+		// The minute before this one: a schedule due in this very minute still fires.
+		const before = minuteOf(Date.now()) - 1;
+		for (const e of this.all()) if (e.s.cron && this.kv.get<number | null>(`timer:${e.key}`) == null) this.kv.set(`timer:${e.key}`, before);
+		const ticking = entries.some((e) => e.s.cron || e.s.at !== undefined);
+		if (ticking) {
+			// Nobody looked at the clock until now, which is no sign of sleep.
+			if (!this.ticking) {
+				this.seenAt = Date.now();
+				this.lookedTo = minuteOf(this.seenAt);
 			}
-		};
-		if (entries.some((e) => e.s.cron)) {
-			tick();
-			const clock = setInterval(tick, 15_000).unref();
+			this.look();
+			const clock = setInterval(() => this.look(), LOOK_MS).unref();
 			this.handles.add(() => clearInterval(clock));
 		}
+		this.ticking = ticking;
 		// Editing another schedule must not restart an interval.
 		const previous = this.intervals;
 		this.intervals = new Map();
@@ -353,29 +415,40 @@ export class Scheduler {
 			if (!period && e.s.at === undefined) continue;
 			const due = (at: number) => {
 				if (period) this.intervals.set(e.key, at);
-				const cancel = runAt(at, () => {
-					this.handles.delete(cancel);
+				const wait = (until: number) => {
+					const cancel = runAt(until, () => {
+						this.handles.delete(cancel);
+						run();
+					}, true);
+					this.handles.add(cancel);
+				};
+				const run = () => {
 					// Updating an agent reloads its schedules as new objects, even if their times didn't change.
 					const current = this.all().find((x) => x.key === e.key);
 					if (!current || current.s.every !== period || current.s.at !== e.s.at) return;
 					const now = Date.now();
-					this.fire(current, at, !period && now - at > 60_000);
+					// A one-off runs only once, so not in the seconds a sleeping computer is up for.
+					if (!period && !this.awake(now)) return wait(now + LOOK_MS);
+					this.fire(current, at, !period && now - at >= LATE_MS);
 					if (!period) return void this.drop(e.scope === "global" ? undefined : e.scope, e.name);
 					// A late interval fires once. Skip missed periods without walking through them one by one.
 					due(at + period * (Math.floor((now - at) / period) + 1));
-				}, true);
-				this.handles.add(cancel);
+				};
+				wait(at);
 			};
 			due(period ? previous.get(e.key) ?? Date.now() + period : e.s.at!);
 		}
 	}
 
-	private fire(e: Entry, at: number, late: boolean): void {
+	private fire(e: Entry, at: number, late: boolean, now = Date.now()): void {
 		const s = e.s;
-		this.kv.set(`timer:${e.key}`, minuteOf(Date.now()));
+		this.kv.set(`timer:${e.key}`, minuteOf(now));
 		const extra = s.payload && typeof s.payload === "object" && !Array.isArray(s.payload) ? s.payload : s.payload !== undefined ? { value: s.payload } : {};
-		const note = late ? `\n\n(This was due at ${localTime(at).replace("T", " ")} and comes late: pine was not running then.)` : undefined;
-		this.bus.publish(s.topic, { name: s.name, scheduled: new Date(at).toISOString(), late: late || undefined, ...(s.task ? { task: s.task, note } : {}), ...extra }, { source: "timer", trust: "owner" });
+		const why = at < this.began ? "off" : "asleep";
+		const note = late ? `\n\n(This was due at ${localTime(at).replace("T", " ")} and comes late: ${why === "off" ? "pine was not running" : "this computer was asleep"} then.)` : undefined;
+		// For the UIs, which tell the owner: why it is late, and the conversation it wakes.
+		const missed = late && s.task ? { why, ...(e.scope === "global" ? {} : { agent: e.scope, session: s.session ?? "main" }) } : undefined;
+		this.bus.publish(s.topic, { name: s.name, scheduled: new Date(at).toISOString(), late: late || undefined, missed, ...(s.task ? { task: s.task, note } : {}), ...extra }, { source: "timer", trust: "owner" });
 	}
 
 	/** The next time a schedule fires. */

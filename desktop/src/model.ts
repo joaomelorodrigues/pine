@@ -21,7 +21,7 @@ import {
 	type ShareSeenState,
 	type ShareTypingState,
 } from "../../src/live-links.ts";
-import { cleanText, formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
+import { cleanText, formatApprovalNotification, formatDoneNotification, formatLateScheduleNotification, formatQuestionNotification, lateSchedule } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, cleanFavorites, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab, type SidebarFavorite, type SidebarFavoriteIcon, type ZoneViewSaved } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
@@ -3071,6 +3071,7 @@ export class Store extends Model {
 		if (!this.remote) void this.checkBrowser();
 		else ((this.browserChecked = true), this.touch());
 		void this.checkNotices();
+		void this.checkLateSchedules();
 		for (const t of this.timers) clearInterval(t);
 		// The app shows an agent's browser itself, in its aside: the daemon is told so while the app runs, and the browser opens no window.
 		const embedded = () => void api.browserEmbedded().catch(() => {});
@@ -6188,6 +6189,35 @@ export class Store extends Model {
 			if (!current()) return;
 			await this.noticeLater(id);
 		}
+	}
+
+	private toldLate = new Set<string>();
+
+	/** What pine caught up as it started ran before this page was there to hear of it. */
+	private async checkLateSchedules(): Promise<void> {
+		const epoch = this.loadEpoch;
+		const recent = await api.events("timer/#", 50).catch(() => []);
+		if (epoch !== this.loadEpoch) return;
+		for (const e of recent) if (Date.now() - e.ts < 5 * 60_000) this.tellLateSchedule(e);
+	}
+
+	/** A schedule that was missed runs now: said in the window, and as a notification while the owner is elsewhere. */
+	private tellLateSchedule(e: PineEvent): void {
+		const late = e.source === "timer" ? lateSchedule(e.payload) : undefined;
+		const key = `${e.id}:${e.ts}`;
+		if (!late || this.toldLate.has(key)) return;
+		this.toldLate.add(key);
+		const { agent, session = "main" } = late;
+		if (agent && this.agent(agent)?.notify === false) return;
+		const n = formatLateScheduleNotification(late);
+		toast.add({
+			title: n.title,
+			description: n.body,
+			type: "info",
+			timeout: 12_000,
+			...(agent ? { actionProps: { children: "Show", onClick: () => void this.openTab(agent, session) } } : {}),
+		});
+		if (!this.focused) void bridge.notify(n.title, n.body, agent ? `${agent}:${session}` : undefined, n.options);
 	}
 
 	/** Not now (or, for news, seen): pine keeps the answer, and no UI asks again. Settings still offers what was offered. */
@@ -12629,7 +12659,11 @@ export class Store extends Model {
 			if (target) {
 				this.activate(target);
 				if (target.dockFolded && this.dockItems(target).length) this.foldDock(target, false);
+				return;
 			}
+			// A conversation without a tab: a schedule woke it.
+			const [agent, ...session] = name.slice(6).split(":");
+			if (session.length && this.agent(agent)) await this.openTab(agent, session.join(":"));
 			return;
 		}
 		if (name.startsWith("tab-")) return this.activate(this.siblings(this.active)[Number(name.slice(4)) - 1]);
@@ -12958,6 +12992,7 @@ export class Store extends Model {
 			}
 			return;
 		}
+		if (e.source === "timer") return void this.tellLateSchedule(e);
 		if (e.topic === "pine/conversation") return void (WORK.touch(), this.followed(p));
 		if (e.topic === "pine/background" && typeof p.agent === "string" && typeof p.session === "string") {
 			const key = `${p.agent}:${p.session}`;

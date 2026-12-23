@@ -44,6 +44,7 @@ import { Listening, type VoiceTools, voiceTools } from "./voice.ts";
 import type { AgentInfo, Client, Conversation, GoalInfo, SwarmInfo } from "./client.ts";
 import { CodePane, PANE_VIEWS, type PaneView } from "./code-pane.ts";
 import { redoText, undoText } from "./undo.ts";
+import { formatLateScheduleNotification, lateSchedule } from "../notifications.ts";
 import { isAudioFile, isImageFile, isVideoFile, mimeOf, Picture, picturesAsText, picturesIn, prepare, prepareSound, prepareVideo, Slot, Sound, type SoundPlayer, soundPlayer, stopSounds, stopVideos, Video } from "./picture.ts";
 import { asText } from "./text.ts";
 import { Answer, c, editorTheme, selectTheme, SPINNER, tilde } from "./theme.ts";
@@ -3962,6 +3963,14 @@ export class PineTui {
 				this.tui.requestRender();
 			}
 			return;
+		}
+		if (e.source === "timer") {
+			const late = lateSchedule(p);
+			if (!late || (late.agent && this.agents.find((a) => a.id === late.agent)?.notify === false)) return;
+			const n = formatLateScheduleNotification(late);
+			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === late.agent && t.session === late.session) ?? this.active;
+			if (tab) this.say(tab, `${c.yellow(n.title)} ${c.gray(n.body)}`);
+			return this.attention(`pine: ${n.title}`, late.agent);
 		}
 		if (e.topic === "pine/conversation") return void this.followed(p);
 		if (e.topic === "pine/settings") return void (p.key === "ui.toolCalls" && this.refreshToolCalls());
