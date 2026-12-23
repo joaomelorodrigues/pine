@@ -12,8 +12,9 @@ export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 export function runAt(at: number, fn: () => void, unref = false): () => void {
 	let timer: NodeJS.Timeout;
 	const arm = () => {
-		// Node treats a delay over about 24 days as 1 ms. Wait in pieces instead.
-		const wait = Math.min(2 ** 31 - 1, Math.max(0, at - Date.now()));
+		// In pieces: on some systems a timeout stands still while the computer sleeps, so one long wait would end
+		// hours late. (Node also takes a delay over about 24 days as 1 ms.)
+		const wait = Math.min(30_000, Math.max(0, at - Date.now()));
 		timer = setTimeout(() => Date.now() < at ? arm() : fn(), wait);
 		if (unref) timer.unref();
 	};

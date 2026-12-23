@@ -33,17 +33,21 @@ Every schedule needs `name` and **exactly one** of `cron`, `every`, `at`, `in`, 
 |---|---|---|
 | `name` | All | Required. `/^[a-z][a-z0-9_-]{0,39}$/` (1–40 chars). Unique across all schedules via tool/API. |
 | `cron` | All | Five local-time fields: `minute hour day-of-month month day-of-week` (0 or 7 = Sunday; lists, ranges, steps e.g. `*/15 8-18 * * 1-5`). When both day fields are restricted, either matches. Checked every 15 s. |
-| `every` | All | Interval (`"15m"`, `"2h"`, or ms in config). Tool/API require `>= 1m`. Never catches up; restarts counting after restart or sleep. |
-| `at` | All | One-off local/ISO time (`"2026-12-24 17:00"`, `"2026-12-24T17:00"`, or epoch ms). Tool/API reject times > 60 s in the past. Self-deletes after firing; marked `late` if > 60 s overdue. |
+| `every` | All | Interval (`"15m"`, `"2h"`, or ms in config). Tool/API require `>= 1m`. Starts counting anew at a restart. One that came due while the computer slept fires once after it wakes, then goes on. |
+| `at` | All | One-off local/ISO time (`"2026-12-24 17:00"`, `"2026-12-24T17:00"`, or epoch ms). Tool/API reject times > 60 s in the past. Self-deletes after firing; marked `late` if 3 minutes or more overdue. |
 | `in` | Tool / API | One-off relative delay (`"10s"`, `"20m"`), converted to `at`. Seconds allowed (only `every` has the `1m` floor). |
 | `start` | All | `true`: fires once each time pine finishes starting (see "When pine starts"). |
 | `task` | All | Prompt sent to the agent (≤ 4,000 chars via tool/API). Required in `agent.json`, tools, and API; optional in `pine.json` (omitting publishes only the timer event). |
 | `session` | `agent.json` / API | Conversation to wake (`agent.json` default `main`). In `add_schedule`, controlled by `scope`. |
 | `topic` | Files only | Event topic override. Default `timer/<name>` (global) or `timer/<name>@<agent>` (agent). |
-| `payload` | Files only | Extra fields merged into event payload (non-objects wrapped as `{ "value": ... }`). Payloads always carry `name`, `scheduled` (ISO), plus `late: true` when late and `task`/`note` when `task` is set. |
-| `catchUp` | Files only (`cron`) | Default `true` with `task`, `false` without. On startup, fires once for the earliest missed time in the last 7 days (marked `late`), **only if the schedule has fired before**. `at` always fires when overdue; `every` and `start` never catch up. |
+| `payload` | Files only | Extra fields merged into event payload (non-objects wrapped as `{ "value": ... }`). Payloads always carry `name`, `scheduled` (ISO), plus `late: true` when 3 minutes or more late, and `task`/`note` when `task` is set. A late one with a `task` also has `missed`: `{ why: "asleep" \| "off", agent, session }`. |
+| `catchUp` | Files only (`cron`) | Default `true` with `task`, `false` without. On startup and after the computer wakes, fires once for the earliest time missed in the last 7 days (marked `late`), however many were missed, counted from when the schedule was added. `false`: a missed time is skipped. `at` always fires when overdue; `start` never catches up. |
 
 Every schedule also publishes an `owner`-trusted event on its `topic`, so a global schedule without `task` can drive a route (`{ "on": "timer/printer-check", "call": { "prompt": "..." } }`).
+
+### When the computer was asleep or off
+
+Nothing runs while the computer sleeps or is off. Missed `cron` times (see `catchUp`) and overdue `at` schedules run afterwards: right away when pine starts, or once the computer has stayed awake for about 2 minutes, since a sleeping laptop also wakes for seconds at a time. This works the same on macOS, Windows, and Linux. The agent is told that the run is late and why, and the Pine app and the terminal UI tell the owner (not for an agent with `notify: false`). For a schedule that must be on time, keep the computer awake or run pine on one that is always on.
 
 ### When pine starts
 
