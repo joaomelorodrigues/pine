@@ -3,7 +3,7 @@ import { ChevronDownIcon } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockFooter, CodeBlockLine } from "@/components/ui/code-block";
+import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockLine } from "@/components/ui/code-block";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -12,7 +12,7 @@ import { Separator } from "@/components/ui/separator";
 import { ScrollContent } from "@/components/scroll-content";
 import { type HostedCard, useHostedCard } from "@/components/question-card";
 import type { Approval } from "./api.ts";
-import { moreCountLabel, resolveApprovalDetails } from "./approval-view.ts";
+import { approvalAsk, resolveApprovalDetails } from "./approval-view.ts";
 import { store } from "./model.ts";
 
 /** A label that reads "name: what it is" or "NAME (what it is)" is its name and, under it, the rest. */
@@ -44,79 +44,24 @@ export function keyboardFree(): boolean {
 	return false;
 }
 
-/**
- * Static code/command block inside an approval card. Follows shadcn's `CodeBlock` Show More
- * pattern (`overflow-y-hidden scroll-fade-y` while collapsed, full height when expanded) so
- * commands read from line 1 and never nest a second vertical scrollbar inside the approval's
- * own `ScrollArea`.
- */
-function ApprovalCodeBlock({ text, collapsible = true }: { text: string; collapsible?: boolean }) {
-	const [expanded, setExpanded] = useState(false);
-	const [overflows, setOverflows] = useState(false);
-	const id = useId();
-	const contentRef = useRef<HTMLPreElement>(null);
-	const lines = text.split("\n");
-
-	useEffect(() => {
-		setExpanded(false);
-	}, [text]);
-
-	useLayoutEffect(() => {
-		if (!collapsible || expanded) return;
-		const el = contentRef.current;
-		if (!el) return;
-		el.scrollTop = 0;
-		// Hysteresis (4px to enter, 1px to leave) avoids oscillating when `CodeBlockFooter`
-		// mounts and trims 2px of bottom padding (`pb-2.5` -> `pb-2`).
-		const measure = () => setOverflows((prev) => el.scrollHeight > el.clientHeight + (prev ? 1 : 4));
-		measure();
-		if (typeof ResizeObserver === "undefined") return;
-		const observer = new ResizeObserver(measure);
-		observer.observe(el);
-		return () => observer.disconnect();
-	}, [collapsible, expanded, text]);
-
-	const capped = collapsible && !expanded;
-	const showToggle = collapsible && (overflows || expanded);
+/** A command or arguments, all of it: it stands under "Technical details", and scrolls with the approval around it. */
+function ApprovalCodeBlock({ text }: { text: string }) {
 	return (
 		<CodeBlock size="sm" className="select-text">
 			<CodeBlockActions>
 				<CodeBlockCopyButton value={text} />
 			</CodeBlockActions>
-			<CodeBlockContent
-				id={id}
-				ref={contentRef}
-				wrap
-				tabIndex={-1}
-				className={cn(
-					"[&_[data-slot=code-block-line]]:min-w-0 overflow-y-hidden",
-					capped && "max-h-36",
-					capped && overflows && "scroll-fade-y",
-				)}
-			>
-				{lines.map((line, i) => (
+			<CodeBlockContent wrap tabIndex={-1} className="[&_[data-slot=code-block-line]]:min-w-0 overflow-y-hidden">
+				{text.split("\n").map((line, i) => (
 					<CodeBlockLine key={i}>{line}</CodeBlockLine>
 				))}
 			</CodeBlockContent>
-			{showToggle ? (
-				<CodeBlockFooter className="justify-center">
-					<Button
-						variant="ghost"
-						size="xs"
-						aria-expanded={expanded}
-						aria-controls={id}
-						onClick={() => setExpanded((v) => !v)}
-					>
-						{expanded ? "Show less" : "Show more"}
-					</Button>
-				</CodeBlockFooter>
-			) : null}
 		</CodeBlock>
 	);
 }
 
 /** Why pine asks, and what each yes would cover. */
-export function Why({ req }: { req: Approval }) {
+function Why({ req }: { req: Approval }) {
 	return (
 		<div className="contents wrap-anywhere">
 			<div>Why pine is asking: {req.why}</div>
@@ -129,122 +74,88 @@ export function Why({ req }: { req: Approval }) {
 }
 
 /**
- * The structured sections of an approval inside a stock `Card` (`size="sm"`): headline, compact
- * label/value facts, optional command/code block, and a collapsible secondary block (wake-up note,
- * skill instructions, arguments), divided by stock `Separator`s so every band shares one border and
- * one inset. Callers that already own the outer `Card` render this directly so borders never double-nest.
+ * What an approval asks, inside a stock `Card` (`size="sm"`): in plain words first, and everything technical (the
+ * command, the arguments, why pine asks and what each yes covers) under "Technical details", which starts folded.
+ * It starts open for a command that nobody has a plain word for: then the command is all there is to go by.
+ * Callers own the outer `Card`, so borders never double-nest.
  */
 export function ApprovalSections({
 	req,
 	asHeader = false,
 	flushBottom = true,
 	hideHeadline = false,
-	meta,
 }: {
 	req: Approval;
 	asHeader?: boolean;
 	flushBottom?: boolean;
-	/** Omit the top headline band when the enclosing header or accordion row already displays it (unless there are no other detail sections). */
+	/** Omit the headline when the enclosing header or accordion row already displays it. */
 	hideHeadline?: boolean;
-	meta?: ReactNode;
 }) {
 	const details = resolveApprovalDetails(req);
-	const hasBody = Boolean(details.facts?.length || details.code || details.more);
-	/** A command says what it is for in plain words, which take the place of the headline. */
 	const plain = Boolean(details.said || details.does);
-	const showHeadline = !plain && (!hideHeadline || !hasBody || Boolean(meta));
-	let firstBand = !showHeadline && !plain;
-	const leadSeparator = () => {
-		if (firstBand) {
-			firstBand = false;
-			return null;
-		}
-		return <Separator />;
-	};
+	const showHeadline = !hideHeadline;
+	const above = plain || showHeadline || Boolean(details.facts?.length);
 	return (
 		<>
 			{showHeadline ? (
 				asHeader ? (
 					<CardHeader className="py-3">
-						<CardTitle className="wrap-anywhere">{details.headline}</CardTitle>
+						<CardTitle className="wrap-anywhere">{approvalAsk(req)}</CardTitle>
 					</CardHeader>
 				) : (
-					<CardContent className="flex flex-col gap-1 py-2.5">
-						<div className="font-medium text-foreground wrap-anywhere">{details.headline}</div>
-						{meta}
-					</CardContent>
+					<CardContent className="py-2.5 font-medium text-foreground wrap-anywhere">{approvalAsk(req)}</CardContent>
 				)
 			) : null}
 			{plain ? (
-				<CardContent className="flex flex-col gap-1 py-2.5" data-slot="approval-plain">
+				<CardContent className={cn("flex flex-col gap-1 pb-3", showHeadline ? "pt-0" : "pt-3")} data-slot="approval-plain">
 					{details.said ? <div className="text-sm font-medium wrap-anywhere text-foreground">{details.said}</div> : null}
-					<div className="text-xs text-muted-foreground wrap-anywhere">
-						{[details.said ? `In ${req.agent}'s own words.` : "", details.does ? `Pine sees that it ${details.does}.` : ""].filter(Boolean).join(" ")}
-					</div>
+					{details.does ? <div className="text-xs text-muted-foreground wrap-anywhere">Pine sees that it {details.does}.</div> : null}
 				</CardContent>
 			) : null}
 			{details.facts?.length ? (
-				<>
-					{leadSeparator()}
-					<CardContent className="py-2.5">
-						<dl className="grid grid-cols-[fit-content(40%)_1fr] items-baseline gap-x-4 gap-y-1.5 text-xs wrap-anywhere">
-							{details.facts.map((f, i) => (
-								<Fragment key={`${f.label}-${i}`}>
-									<dt className="text-muted-foreground">{f.label}</dt>
-									<dd className="min-w-0 wrap-anywhere text-foreground">
-										{f.mono ? <code className="font-mono">{f.value}</code> : f.value}
-									</dd>
-								</Fragment>
-							))}
-						</dl>
+				<CardContent className="py-2.5">
+					<dl className="grid grid-cols-[fit-content(40%)_1fr] items-baseline gap-x-4 gap-y-1.5 text-xs wrap-anywhere">
+						{details.facts.map((f, i) => (
+							<Fragment key={`${f.label}-${i}`}>
+								<dt className="text-muted-foreground">{f.label}</dt>
+								<dd className="min-w-0 wrap-anywhere text-foreground">{f.mono ? <code className="font-mono">{f.value}</code> : f.value}</dd>
+							</Fragment>
+						))}
+					</dl>
+				</CardContent>
+			) : null}
+			{above ? <Separator /> : null}
+			<Collapsible key={req.id} defaultOpen={Boolean(details.code) && !plain} data-slot="approval-technical">
+				<CollapsibleTrigger
+					render={
+						<Button
+							variant="ghost"
+							className={cn(
+								"group/more h-auto w-full items-center justify-between gap-2 rounded-none px-3 py-2 text-left text-xs font-normal text-muted-foreground hover:bg-muted/50 aria-expanded:bg-transparent aria-expanded:hover:bg-muted/50",
+								flushBottom && "rounded-b-xl data-panel-open:rounded-b-none",
+							)}
+						/>
+					}
+				>
+					Technical details
+					<ChevronDownIcon className="transition-transform duration-150 group-data-panel-open/more:rotate-180" />
+				</CollapsibleTrigger>
+				<CollapsibleContent>
+					<CardContent className="flex flex-col gap-2.5 pt-1 pb-3 text-xs text-muted-foreground">
+						{details.code ? <ApprovalCodeBlock text={details.code} /> : null}
+						{details.more ? (
+							<div className="flex flex-col gap-1.5">
+								<div>{details.more.label}</div>
+								{details.more.mono ? <ApprovalCodeBlock text={details.more.text} /> : <div className="leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground select-text">{details.more.text}</div>}
+							</div>
+						) : null}
+						<div className="flex flex-col gap-1">
+							<Why req={req} />
+							{req.task ? <div className="wrap-anywhere">{req.agent}, task #{req.task}</div> : null}
+						</div>
 					</CardContent>
-				</>
-			) : null}
-			{details.code ? (
-				<>
-					{leadSeparator()}
-					<CardContent className="py-2.5">
-						{/* A dangerous one is never folded: the owner sees all of it. */}
-						<ApprovalCodeBlock text={details.code} collapsible={!req.critical} />
-					</CardContent>
-				</>
-			) : null}
-			{details.more ? (
-				<>
-					{leadSeparator()}
-					<Collapsible>
-						<CollapsibleTrigger
-							render={
-								<Button
-									variant="ghost"
-									className={cn(
-										"group/more h-auto w-full items-center justify-between gap-2 rounded-none px-3 py-2 text-left font-normal hover:bg-muted/50 aria-expanded:bg-transparent aria-expanded:hover:bg-muted/50",
-										flushBottom && "rounded-b-xl data-panel-open:rounded-b-none",
-									)}
-								/>
-							}
-						>
-							<span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-								<span className="font-medium whitespace-normal wrap-anywhere text-foreground">{details.more.label}</span>
-								<span className="text-muted-foreground tabular-nums">{moreCountLabel(details.more.text)}</span>
-							</span>
-							<ChevronDownIcon className="text-muted-foreground transition-transform duration-150 group-data-panel-open/more:rotate-180" />
-						</CollapsibleTrigger>
-						<CollapsibleContent>
-							<Separator />
-							<CardContent className="py-2.5">
-								{details.more.mono ? (
-									<ApprovalCodeBlock text={details.more.text} collapsible={false} />
-								) : (
-									<div className="leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground select-text">
-										{details.more.text}
-									</div>
-								)}
-							</CardContent>
-						</CollapsibleContent>
-					</Collapsible>
-				</>
-			) : null}
+				</CollapsibleContent>
+			</Collapsible>
 		</>
 	);
 }
@@ -384,12 +295,7 @@ export function ApprovalInlineContent({
 						req={req}
 						flushBottom={false}
 						hideHeadline={hideHeadline}
-						meta={req.task ? <div className="text-xs text-muted-foreground wrap-anywhere">{req.agent}, task #{req.task}</div> : undefined}
 					/>
-					<Separator />
-					<CardContent className="flex flex-col gap-1 py-2.5 text-xs text-muted-foreground">
-						<Why req={req} />
-					</CardContent>
 					{fields.length ? (
 						<>
 							<Separator />

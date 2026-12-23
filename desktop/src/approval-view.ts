@@ -7,13 +7,6 @@ const SHORT_MAX = 140;
 
 const capitalize = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 
-/** Size cue shown next to a collapsed secondary section (e.g. "Wake-up note · 943 chars"). */
-export function moreCountLabel(text: string): string {
-	const lines = text.split("\n").length;
-	if (lines > 2) return `${lines} lines`;
-	return `${text.length} chars`;
-}
-
 /**
  * Returns structured display details for an approval. Uses daemon-provided `req.details` when
  * present; otherwise parses legacy/plain `req.summary` strings cleanly so nothing renders as an
@@ -100,4 +93,10 @@ export function approvalHeadline(req: Pick<Approval, "tool" | "summary" | "detai
 	const d = resolveApprovalDetails(req);
 	if (req.tool === "bash" && d.code) return d.code.replace(/\s+/g, " ").trim();
 	return d.headline;
+}
+
+/** The heading of an open request. An agent's own sentence stands under it, and here it is said whose it is. */
+export function approvalAsk(req: Pick<Approval, "agent" | "tool" | "summary" | "details">): string {
+	const d = resolveApprovalDetails(req);
+	return d.said ? `${req.agent} says it wants to:` : d.does ? d.headline : approvalHeadline(req);
 }

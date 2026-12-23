@@ -27,7 +27,7 @@ import { Separator } from "@/components/ui/separator";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Approval, AskedQuestion } from "./api.ts";
 import { APPROVAL_HOSTED, ApprovalInlineContent, type ApprovalDecisionHandler, keyboardFree } from "./ApprovalDialog.tsx";
-import { approvalHeadline, resolveApprovalDetails } from "./approval-view.ts";
+import { approvalAsk, resolveApprovalDetails } from "./approval-view.ts";
 import { type ComposerDockItem, type Tab, store, useModel } from "./model.ts";
 import { questionAnswerSummary, questionNumbers } from "./questions.ts";
 import { oneLine, plural } from "./text.ts";
@@ -67,9 +67,7 @@ function approvalRowLabel(req: Approval): string {
 		const names = req.inputs.map((f) => f.name).join(", ");
 		return `Secret needed: ${names}`;
 	}
-	// What a command does stands under the heading, in plain words, and the command under that.
-	const details = resolveApprovalDetails(req);
-	return oneLine(details.said || details.does ? details.headline : approvalHeadline(req));
+	return oneLine(approvalAsk(req));
 }
 
 function ApprovalMarks({ req }: { req: Approval }) {
