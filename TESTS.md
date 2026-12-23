@@ -18,12 +18,11 @@ at all than brittle or flaky tests:
 
 - **Default to zero new tests.** Verify your changes by running the existing suite (`npm run check`,
   `npm run test:rules`, `npm test`, `npm run desktop:test`).
-- **Throwaway verification in `.scratch/` (encouraged, never committed):** never apply a blind fix,
-  and never commit an unsolicited test. Agents are free to write throwaway verification tests of
-  **any kind** under `.scratch/` (unit, integration, timing, browser/E2E, repros — e.g.
-  `node --test .scratch/verify-*.ts`) to prove their implementation works (red -> green), then
-  **trash/delete those throwaway files when done**. `.scratch/` is gitignored — never force-add,
-  commit, or push throwaway tests (keep any `.scratch/<feature>/` specs/tickets untouched).
+- **Pre-merge E2E proof in `.scratch/` (mandatory, never committed):** proofs over committed test
+  bloat. Every behavioral PR must be proven end-to-end locally in `.scratch/` against the real
+  running system before marking ready or merging, summarized in PR `## Evidence`, and deleted
+  before committing (keep `.scratch/<feature>/` specs/tickets untouched). Pure docs/comment/config
+  PRs note `no-runtime-change`.
 - **When a test IS explicitly requested (or required for a security invariant):** write very few,
   focused **pure unit tests** only — calling deterministic functions directly with no daemon, no
   subprocess, no UI, and no network. Assert **observable behaviour** (state transitions, edge cases,
@@ -34,6 +33,24 @@ at all than brittle or flaky tests:
   (`Promise.race`, interleaved async ordering), `fs.watch`, or timing-sensitive async coordination.
   To test time-dependent logic (debounce, TTL, backoff, timeouts), inject a clock or extract a pure
   function `(state, now) => nextState`.
+
+### Pre-merge end-to-end proof (`.scratch/`)
+
+Instead of committing unsolicited unit, functional, or UI tests, prove every behavioral PR against
+the real running system right before marking ready or merging:
+
+- **Run against the real system:** write an ephemeral script in `.scratch/` exercising the actual
+  runtime path — isolated Pine B daemon + Desktop preview/Electron via `pine-driver`, real CLI,
+  real HTTP/MCP endpoint, or mobile path as applicable.
+- **Cover every touched user-facing flow:** use real assertions on observable outcomes, and assert
+  zero console or page errors for UI changes.
+- **Record in PR `## Evidence`:** paste the concise list of verified scenarios and their results
+  into the PR body (`no-runtime-change` for pure docs, comment, or config-only PRs).
+- **Delete before committing:** remove the `.scratch/` proof script once verified so zero
+  throwaway code lands in git (`.scratch/` is gitignored; leave `.scratch/<feature>/` specs and
+  tickets untouched).
+- **Security boundaries stay committed:** Tier 1 security invariants are never replaced by
+  ephemeral proofs — they remain permanently pinned hard in the committed suite.
 
 ## Hard Rule: No Browser or Electron Tests
 
