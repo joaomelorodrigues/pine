@@ -11,6 +11,7 @@ import { SHOW_IN } from "../FileActions.tsx";
 import { canShareText, shareConversation } from "../share.ts";
 import { store } from "../model.ts";
 import { isUntrustedSession } from "../../../src/references.ts";
+import type { useReorder } from "./reorder.ts";
 
 /** The agents a conversation can be handed to, as the entries of a menu's submenu: every agent but the one it is with (`but`). */
 const otherAgents = (but?: string): MenuEntry[] => store.agents.filter((a) => a.id !== but).map((a) => ({ id: `agent:${a.id}`, label: a.id }));
@@ -101,12 +102,12 @@ export function Title({ agent, session }: { agent: string; session: string }) {
 }
 
 /** A conversation in the side bar: its title, a star where it is pinned, and what it calls for. With `face`, whose it is. */
-export function ChatRow({ agent, c, face }: { agent: string; c: Conv; face?: boolean }) {
+export function ChatRow({ agent, c, face, drag }: { agent: string; c: Conv; face?: boolean; /** What lets it change places (`useReorder`), where the list can be put in order. */ drag?: ReturnType<typeof useReorder> }) {
 	const s = store;
 	const { setOpenMobile } = useSidebar();
 	const standing = s.standing(agent, [c.session]);
 	return (
-		<SidebarMenuSubItem>
+		<SidebarMenuSubItem {...drag}>
 			<SidebarMenuSubButton
 				render={<button type="button" />}
 				data-slot="agent-chat"

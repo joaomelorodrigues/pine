@@ -58,4 +58,3 @@ export async function agentPicked(a: AgentInfo, picked: string | undefined | nul
 	if (picked === "peers") s.openSettings("pair");
 	if (picked === "remove") await s.removeAgent(a.id);
 }
-

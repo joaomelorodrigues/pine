@@ -40,4 +40,3 @@ export function ciLabel(ci: NonNullable<GitPrBrief["ci"]>): string {
 	if (ci === "fail") return "CI failing";
 	return "CI pending";
 }
-

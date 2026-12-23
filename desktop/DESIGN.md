@@ -213,7 +213,7 @@ changes them everywhere at once.
 | A star | Pinned by the owner. Nothing else carries one |
 | The tab in front | The side bar highlights its agent, or its row where the agent is unfolded. The list never moves for it |
 | An option of a menu | Offered only where it does something |
-| Pins, sections, a name the owner gave | Kept. Which agents are unfolded is not: the list starts short |
+| Pins, sections, the order the owner dragged rows into, a name the owner gave | Kept. Which agents are unfolded is not: the list starts short |
 
 ## Explicit over clever
 

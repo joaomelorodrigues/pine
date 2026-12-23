@@ -572,7 +572,7 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 	}
 	const ui = store.kv.get<{ tabs?: Array<{ agent: string }> }>("ui:tabs");
 	if (ui && Array.isArray(ui.tabs) && ui.tabs.some((t) => t.agent === id)) store.kv.set("ui:tabs", { ...ui, tabs: ui.tabs.filter((t) => t.agent !== id) });
-	const sidebar = store.kv.get<{ colored?: Record<string, string>; grouped?: Record<string, string>; sorted?: Record<string, string> }>("ui:sidebar");
+	const sidebar = store.kv.get<{ colored?: Record<string, string>; grouped?: Record<string, string>; sorted?: Record<string, string>; agentOrder?: string[]; chatOrder?: Record<string, string[]> }>("ui:sidebar");
 	if (sidebar && typeof sidebar === "object" && !Array.isArray(sidebar)) {
 		let dirty = false;
 		const next = { ...sidebar };
@@ -593,6 +593,14 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 				else delete next[field];
 				dirty = true;
 			}
+		}
+		if (next.agentOrder?.includes(id)) {
+			next.agentOrder = next.agentOrder.filter((x) => x !== id);
+			dirty = true;
+		}
+		if (next.chatOrder && Object.hasOwn(next.chatOrder, id)) {
+			next.chatOrder = Object.fromEntries(Object.entries(next.chatOrder).filter(([k]) => k !== id));
+			dirty = true;
 		}
 		if (dirty) store.kv.set("ui:sidebar", next);
 	}
@@ -801,7 +809,7 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	}
 	const ui = kv.get<{ tabs?: Array<{ agent: string }> }>("ui:tabs");
 	if (ui && Array.isArray(ui.tabs) && ui.tabs.some((t) => t.agent === from)) kv.set("ui:tabs", { ...ui, tabs: ui.tabs.map((t) => (t.agent === from ? { ...t, agent: to } : t)) });
-	const sidebar = kv.get<{ colored?: Record<string, string>; grouped?: Record<string, string>; sorted?: Record<string, string> }>("ui:sidebar");
+	const sidebar = kv.get<{ colored?: Record<string, string>; grouped?: Record<string, string>; sorted?: Record<string, string>; agentOrder?: string[]; chatOrder?: Record<string, string[]> }>("ui:sidebar");
 	if (sidebar && typeof sidebar === "object" && !Array.isArray(sidebar)) {
 		let dirty = false;
 		const next = { ...sidebar };
@@ -827,6 +835,14 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 				}),
 			);
 			next[field] = renamed;
+		}
+		if (next.agentOrder?.includes(from)) {
+			next.agentOrder = next.agentOrder.map((x) => (x === from ? to : x));
+			dirty = true;
+		}
+		if (next.chatOrder && Object.hasOwn(next.chatOrder, from)) {
+			next.chatOrder = Object.fromEntries(Object.entries(next.chatOrder).map(([k, v]) => [k === from ? to : k, v]));
+			dirty = true;
 		}
 		if (dirty) kv.set("ui:sidebar", next);
 	}

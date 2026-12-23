@@ -330,6 +330,10 @@ export interface UiSidebar {
 	grouped?: Record<string, string>;
 	sorted?: Record<string, string>;
 	favorites?: UiSidebarFavorite[];
+	/** The agents in the order the owner gave them; one not named comes after. */
+	agentOrder?: string[];
+	/** An agent's conversations in the order the owner gave them, by agent; one not named is newer, and comes before. */
+	chatOrder?: Record<string, string[]>;
 }
 
 const UI_FAV_ICONS = new Set(["inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"]);
@@ -423,6 +427,19 @@ function cleanUiViewMap(raw: unknown): Record<string, string> | undefined {
 	return Object.keys(out).length ? out : undefined;
 }
 
+const cleanOrder = (raw: unknown, longest: number): string[] =>
+	Array.isArray(raw) ? [...new Set(raw.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= longest && !v.includes("\0")))].slice(0, 500) : [];
+
+function cleanChatOrder(raw: unknown): Record<string, string[]> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Array<[string, string[]]> = [];
+	for (const [agent, list] of Object.entries(raw as Record<string, unknown>).slice(0, 500)) {
+		const order = agent && agent.length <= 200 && !agent.includes("\0") ? cleanOrder(list, 200) : [];
+		if (order.length) out.push([agent, order]);
+	}
+	return out.length ? Object.fromEntries(out) : undefined;
+}
+
 /** Sanitizes synced sidebar configuration before storing or serving it. */
 export function cleanUiSidebar(raw: unknown): UiSidebar {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
@@ -486,6 +503,8 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 	const grouped = cleanUiViewMap(r.grouped);
 	const sorted = cleanUiViewMap(r.sorted);
 	const favorites = cleanUiFavorites(r.favorites);
+	const agentOrder = cleanOrder(r.agentOrder, 200);
+	const chatOrder = cleanChatOrder(r.chatOrder);
 	return {
 		...(colored ? { colored } : {}),
 		...(named ? { named } : {}),
@@ -499,6 +518,8 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 		...(grouped ? { grouped } : {}),
 		...(sorted ? { sorted } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
+		...(agentOrder.length ? { agentOrder } : {}),
+		...(chatOrder ? { chatOrder } : {}),
 	};
 }
 

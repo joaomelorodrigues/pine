@@ -17,6 +17,7 @@ import { stripMarkdown } from "../text.ts";
 import { agentItems, agentPicked } from "./agent-menu.ts";
 import { AddMenu } from "./add-menu.tsx";
 import { AgentsSkeleton, ChatRow, conversationItems, conversationPicked, Title } from "./rows.tsx";
+import { useReorder } from "./reorder.ts";
 import { SidebarSearchTrigger } from "./search.tsx";
 
 /** Beside the window's buttons, over the agent list: search and what can be started, nothing that picks an agent. */
@@ -56,12 +57,14 @@ async function menu(a: AgentInfo, closed: () => void): Promise<void> {
 		[
 			{ id: "top", label: pin ? "Unpin from the top" : "Pin to the top" },
 			{ id: "section", label: "Move to section", items: sections },
+			...(s.hasChatOrder(a.id) ? [{ id: "newest", label: "Newest chats first" }] : []),
 			{ id: "sep-list", label: "", separator: true },
 			...agentItems(a, true).map((i) => (i.id === "remove" ? { ...i, label: "Remove…" } : i)),
 		],
 	);
 	closed();
 	if (picked === "top") return void (pin ? s.removeFavorite(pin.id) : s.pinAgent(a.id));
+	if (picked === "newest") return s.forgetChatOrder(a.id);
 	if (picked === "no-section") return s.moveToSection(a.id, undefined);
 	if (picked?.startsWith("section:")) return s.moveToSection(a.id, picked.slice("section:".length));
 	if (picked === "new-section") {
@@ -169,15 +172,16 @@ function NewChat({ a, className }: { a: AgentInfo; className?: string }) {
 /** How many of an agent's conversations show before the rest is asked for. */
 const CHATS_SHOWN = 8;
 
-/** An agent's conversations, under it: pinned first, then the newest, and the archived ones when asked for. */
+/** An agent's conversations, under it: pinned first, then the newest or as the owner put them, and the archived ones when asked for. */
 function AgentChats({ a }: { a: AgentInfo }) {
 	const s = store;
 	const [all, setAll] = useState(false);
 	const [old, setOld] = useState(false);
-	const rows = s.agentConversations(a.id);
-	const sorted = [...rows.filter((c) => c.pinned), ...rows.filter((c) => !c.pinned)];
+	const sorted = s.orderedChats(a.id);
 	const archived = s.agentConversations(a.id, true);
 	const row = (c: Conversation) => <ChatRow key={c.session} agent={a.id} c={c} />;
+	/** Rows change places among the pinned, or among the others. */
+	const movable = (c: Conversation) => <MovableChat key={c.session} a={a} c={c} row={sorted.filter((x) => x.pinned === c.pinned)} />;
 	const action = (label: ReactNode, icon: ReactNode, onClick: () => void, slot: string) => (
 		<SidebarMenuSubItem>
 			<SidebarMenuSubButton render={<button type="button" />} data-action={slot} className="w-full text-faint [&>svg]:text-faint" onClick={onClick}>{icon}<span className="truncate">{label}</span></SidebarMenuSubButton>
@@ -185,7 +189,7 @@ function AgentChats({ a }: { a: AgentInfo }) {
 	);
 	return (
 		<SidebarMenuSub data-slot="agent-chats" className="mr-1 ml-7 pr-0">
-			{(all ? sorted : sorted.slice(0, CHATS_SHOWN)).map(row)}
+			{(all ? sorted : sorted.slice(0, CHATS_SHOWN)).map(movable)}
 			{!all && sorted.length > CHATS_SHOWN ? action(`Show ${sorted.length - CHATS_SHOWN} more`, <ChevronDownIcon />, () => setAll(true), "more-chats") : null}
 			{archived.length ? action(`Archived (${archived.length})`, <ArchiveIcon />, () => setOld(!old), "archived") : null}
 			{old ? archived.map(row) : null}
@@ -193,11 +197,40 @@ function AgentChats({ a }: { a: AgentInfo }) {
 	);
 }
 
-function PinnedAgent({ a }: { a: AgentInfo }) {
+function MovableChat({ a, c, row }: { a: AgentInfo; c: Conversation; row: Conversation[] }) {
+	const s = store;
+	const drag = useReorder({
+		kind: `chat:${a.id}:${c.pinned}`,
+		id: c.session,
+		place: (session, after) => s.placeChat(a.id, session, c.session, after),
+		step: (by) => {
+			const next = row[row.findIndex((x) => x.session === c.session) + by];
+			if (next) s.placeChat(a.id, c.session, next.session, by > 0);
+		},
+	});
+	return <ChatRow agent={a.id} c={c} drag={drag} />;
+}
+
+/** An agent changes places with every other of this pine's: `row` is where the arrow keys take it. */
+function useAgentReorder(a: AgentInfo, row: AgentInfo[], across?: boolean) {
+	return useReorder({
+		kind: "agent",
+		id: a.id,
+		across,
+		place: (id, after) => store.placeAgent(id, a.id, after),
+		step: (by) => {
+			const next = row[row.findIndex((x) => x.id === a.id) + by];
+			if (next) store.placeAgent(a.id, next.id, by > 0);
+		},
+	});
+}
+
+function PinnedAgent({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
+	const drag = useAgentReorder(a, row, true);
 	const { on, open, status, mark, onContextMenu } = useAgentLine(a);
 	const says = tileStatusSummary(status);
 	return (
-		<div className="relative">
+		<div {...drag}>
 		<Button
 			variant="ghost"
 			data-slot="agent-pin"
@@ -217,8 +250,11 @@ function PinnedAgent({ a }: { a: AgentInfo }) {
 	);
 }
 
-function AgentLine({ a }: { a: AgentInfo }) {
+function AgentLine({ a, row }: { a: AgentInfo; row: AgentInfo[] }) {
 	const s = store;
+	const { className, ...drag } = useAgentReorder(a, row);
+	// A peer's agent has no place of its own to keep: they stand as their pines list them.
+	const fixed = s.isPeerTarget(a.id);
 	const { on, open, latest, status, mark, onContextMenu } = useAgentLine(a);
 	const line = lastLine(a, latest);
 	const chats = s.openChats.has(a.id);
@@ -233,6 +269,7 @@ function AgentLine({ a }: { a: AgentInfo }) {
 	}
 	return (
 		<SidebarMenuItem>
+			<div {...(fixed ? {} : drag)} className={className}>
 			<SidebarMenuButton
 				data-slot="agent-row"
 				data-agent={a.id}
@@ -250,6 +287,7 @@ function AgentLine({ a }: { a: AgentInfo }) {
 			</SidebarMenuButton>
 			<NewChat a={a} className="top-4 right-7" />
 			<ChatsToggle a={a} className="top-4 right-1" />
+			</div>
 			{chats ? <AgentChats a={a} /> : null}
 		</SidebarMenuItem>
 	);
@@ -273,7 +311,7 @@ function Section({ name, agents }: { name?: string; agents: AgentInfo[] }) {
 	return (
 		<SidebarGroup className="py-1">
 			{name ? <SidebarGroupLabel onContextMenu={(e) => (e.preventDefault(), void sectionMenu())}>{name}</SidebarGroupLabel> : null}
-			<SidebarMenu className="gap-0.5">{agents.map((a) => <AgentLine key={a.id} a={a} />)}</SidebarMenu>
+			<SidebarMenu className="gap-0.5">{agents.map((a) => <AgentLine key={a.id} a={a} row={agents} />)}</SidebarMenu>
 		</SidebarGroup>
 	);
 }
@@ -284,12 +322,12 @@ export function AgentListBody() {
 	if (s.waitingForDaemon || (s.conversations.size === 0 && s.agents.length > 0)) return <AgentsSkeleton />;
 	const pinned = s.resolvedFavorites().flatMap((f) => (f.kind === "agent" ? (s.sidebarAgent(f.agent) ?? []) : []));
 	const top = new Set(pinned.map((a) => a.id));
-	const rest = s.agents.filter((a) => !top.has(a.id));
+	const rest = s.orderedAgents().filter((a) => !top.has(a.id));
 	const placed = new Set(s.agentSections.flatMap((x) => x.agents));
 	const peers = s.peerAgents.flatMap((p) => (top.has(p.target) ? [] : (s.sidebarAgent(p.target) ?? [])));
 	return (
 		<div data-slot="agent-list" className="flex flex-col pb-2">
-			{pinned.length ? <div className="flex flex-wrap justify-center gap-1 px-2 pb-1">{pinned.map((a) => <PinnedAgent key={a.id} a={a} />)}</div> : null}
+			{pinned.length ? <div className="flex flex-wrap justify-center gap-1 px-2 pb-1">{pinned.map((a) => <PinnedAgent key={a.id} a={a} row={pinned} />)}</div> : null}
 			{pinned.filter((a) => s.openChats.has(a.id)).map((a) => (
 				<SidebarGroup key={a.id} className="py-1">
 					{pinned.length > 1 ? <SidebarGroupLabel>{a.id}</SidebarGroupLabel> : null}

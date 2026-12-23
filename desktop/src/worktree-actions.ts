@@ -54,4 +54,3 @@ export function singleWorktreePicker(w: WorktreeInfo): { title: string; items: W
 	if (actions.includes("keep")) items.push({ value: "keep", label: "Discard, keep the branch", about: `Deletes the folder but keeps ${w.branch} in git` });
 	return { title: `${w.branch} · ${stand}`, items };
 }
-
