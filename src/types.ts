@@ -232,7 +232,7 @@ export interface CostUse {
 	currency: string;
 }
 
-/** How full a session's context window is. `percent` is missing right after a compaction. */
+/** How full a session's context window is. Right after a compaction it is an estimate, until the model answers again. */
 export interface ContextUse {
 	tokens?: number;
 	window: number;

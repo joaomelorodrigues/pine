@@ -12,6 +12,7 @@ import {
 	createMcpExtension,
 	createToolSearchExtension,
 	defineTool,
+	estimateTokens,
 	type ModelRuntime,
 	SessionManager,
 	SettingsManager,
@@ -131,7 +132,11 @@ const contextOf = (session: any, acp?: AcpHost): ContextUse | undefined => {
 		return c && c.window > 0 ? { tokens: c.tokens, window: c.window, percent: Math.round((100 * c.tokens) / c.window) } : undefined;
 	}
 	const u = session?.getContextUsage?.();
-	return u ? { tokens: u.tokens ?? undefined, window: u.contextWindow, percent: u.percent == null ? undefined : Math.round(u.percent) } : undefined;
+	if (!u) return undefined;
+	// Right after a compaction pi has no count until the model answers again: until then it is pi's own estimate of what is left.
+	const tokens: number | undefined = u.tokens ?? session.sessionManager?.buildSessionProjection?.().messages.reduce((n: number, m: any) => n + estimateTokens(m), 0);
+	const percent = u.percent ?? (tokens === undefined ? undefined : (100 * tokens) / u.contextWindow);
+	return { tokens, window: u.contextWindow, percent: percent === undefined ? undefined : Math.round(percent) };
 };
 
 /**
@@ -7622,6 +7627,8 @@ export class AgentManager {
 				) {
 					touchTaskTimer();
 				}
+				// One that pi does by itself after the last answer: the turn's record says what is left, not what was there before.
+				if (e.type === "compaction_end" && e.result) stats.context = contextOf(live!.session, this.acp);
 				if (e.type === "turn_start") {
 					callAt = Date.now();
 					firstAt = 0;
