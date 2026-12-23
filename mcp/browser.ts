@@ -44,6 +44,7 @@ import os from "node:os";
 import path from "node:path";
 import { onLines, options } from "./lib.ts";
 import { BROWSER_INPUT, browserPlan, browserShortcut, type BrowserPlan } from "./browser-input.ts";
+import { chromeDownloadDirs, matchDownloadedFile, matchesDownloadName } from "./chrome.ts";
 import { hostMatches, hostPort, isLocalName, isMetadataHost, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
 
 interface BrowserOptions {
@@ -92,6 +93,11 @@ interface BrowserOptions {
 	 * so idle sessions never spawn `@playwright/mcp` until a browser tool is called. Agents cannot write there.
 	 */
 	cacheDir?: string | null;
+	/**
+	 * Set by pine, not by the owner: a daemon-owned folder where finished browser downloads are
+	 * moved out of the temporary scratch directory so the agent can read them.
+	 */
+	downloadDir?: string | null;
 	browser?: string;
 	executablePath?: string;
 	caps?: string;
@@ -99,8 +105,10 @@ interface BrowserOptions {
 	extraArgs?: string[];
 }
 
-/** Never offered: they execute code in this process or hand local files to a page. */
-export const ALWAYS_BLOCKED = ["browser_run_code_unsafe", "browser_file_upload", "browser_drop", "browser_install", "browser_storage_state", "browser_set_storage_state"];
+/** Never offered: they execute code in this process or touch browser binaries/raw state files. */
+export const ALWAYS_BLOCKED = ["browser_run_code_unsafe", "browser_install", "browser_storage_state", "browser_set_storage_state"];
+/** Local-file upload tools: offered only in owner conversations (`window: true`) and path-gated by the daemon. */
+export const UPLOAD_TOOLS = ["browser_file_upload", "browser_drop"];
 /**
  * This server asks Playwright for its "storage" tools to carry a login from a hidden browser to a
  * visible one. To an agent they are offered only where the owner asked for them (`caps`).
@@ -143,7 +151,7 @@ export const NO_CHROME =
 /** Enough to read and operate a page; keeps the tool list short for small models. */
 export const CORE_TOOLS = [
 	"browser_navigate", "browser_navigate_back", "browser_snapshot", "browser_find", "browser_click", "browser_type", "browser_fill_form",
-	"browser_press_key", "browser_select_option", "browser_hover", "browser_wait_for", "browser_tabs", "browser_handle_dialog", "browser_close",
+	"browser_press_key", "browser_select_option", "browser_hover", "browser_wait_for", "browser_tabs", "browser_handle_dialog", "browser_file_upload", "browser_drop", "browser_close",
 	// To look at a page the way a person does, and to see why it does not work: an agent that builds a page needs both.
 	"browser_take_screenshot", "browser_console_messages",
 	// The pointer at a free position, for what has no element to name: a canvas, a map, a drawing, a game. (This server
@@ -155,6 +163,7 @@ export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "blo
 	if (ALWAYS_BLOCKED.includes(name) || (o.block ?? []).includes(name)) return false;
 	if (isWindowTool(name)) return o.window === true;
 	if (isChromeTool(name)) return o.window === true && typeof o.chromeFile === "string";
+	if (UPLOAD_TOOLS.includes(name) && o.window !== true) return false;
 	if (STORAGE_TOOLS.test(name) && !hasCap(o.caps, "storage")) return false;
 	const tools = o.tools ?? "core";
 	return tools === "all" ? true : (tools === "core" ? CORE_TOOLS : tools).includes(name);
@@ -334,6 +343,101 @@ export function inlineFiles(text: string, scratch: string, limit = 24_000): stri
 			const preview = content.slice(0, max);
 			const more = read === stat.size ? `${content.length - max} more characters` : `${stat.size - Buffer.byteLength(preview)} more bytes`;
 			return `${label}:\n${preview}\n[cut: ${more}; use browser_find to locate things on a long page]`;
+		} catch {
+			return whole;
+		}
+	});
+}
+
+/** Maximum size of a single browser download moved into the agent's download folder (500 MB). */
+const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024;
+/** Maximum size of a single local file staged for browser upload (500 MB). */
+const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
+/** Filenames treated as instructions by pine or coding agents: downloaded copies are prefixed so they never collide. */
+const INSTRUCTION_NAMES = new Set(["agents.md", "soul.md", "tools.md", "memory.md", "user.md", "skill.md", "claude.md", "gemini.md", "cursorrules", ".cursorrules"]);
+
+/** Sanitize a downloaded file's name to a plain, non-instruction basename. */
+function safeDownloadName(raw: string): string {
+	let name = path.basename(String(raw ?? "").replace(/[\\/]+$/, "")).replace(/[^A-Za-z0-9._ -]+/g, "_").trim().slice(-120).replace(/^\.+/, "") || "download";
+	if (INSTRUCTION_NAMES.has(name.toLowerCase())) name = `download-${name}`;
+	return name;
+}
+
+/**
+ * Playwright MCP confines file access to its `--output-dir` (`scratch`). Copy validated upload
+ * files into a fresh subfolder of `scratch` preserving each file's basename so `<input type="file">`
+ * sees the original filename while Playwright's own root restriction stays intact.
+ */
+export function stageUploads(paths: unknown[], scratch: string, seq: number): { staged: string[]; dir: string } {
+	const dir = path.join(scratch, "uploads", String(seq));
+	const staged: string[] = [];
+	const used = new Set<string>();
+	try {
+		for (const raw of paths) {
+			if (typeof raw !== "string" || !raw.trim()) throw new Error("Each entry in paths must be a non-empty file path.");
+			const expanded = /^~(?:\/|\\)/.test(raw.trim()) ? path.join(os.homedir(), raw.trim().slice(2)) : raw.trim();
+			let real: string;
+			try {
+				real = fs.realpathSync(expanded);
+			} catch {
+				throw new Error(`File not found: ${raw}`);
+			}
+			const stat = fs.statSync(real);
+			if (!stat.isFile()) throw new Error(`Not a regular file: ${raw}`);
+			if (stat.size > MAX_UPLOAD_BYTES) throw new Error(`File is too large to upload (over 500 MB): ${raw}`);
+			const base = path.basename(real) || "file";
+			const sub = used.has(base.toLowerCase()) ? path.join(dir, String(staged.length + 1)) : dir;
+			used.add(base.toLowerCase());
+			fs.mkdirSync(sub, { recursive: true, mode: 0o700 });
+			const dest = path.join(sub, base);
+			fs.copyFileSync(real, dest);
+			staged.push(dest);
+		}
+		return { staged, dir };
+	} catch (e) {
+		fs.rmSync(dir, { recursive: true, force: true });
+		throw e;
+	}
+}
+
+/**
+ * Playwright saves downloaded files into this server's temporary scratch folder (which is outside
+ * the agent's sandbox and deleted on restart/close) and prints `- Downloaded file <name> to "<path>"`.
+ * Move finished downloads from `scratch` into `downloadDir` and rewrite the reported path so the
+ * agent can read them directly.
+ */
+export function collectDownloads(text: string, scratch: string, downloadDir?: string | null): string {
+	if (!downloadDir || !text.includes("Downloaded file ")) return text;
+	let root: string;
+	try {
+		root = fs.realpathSync(scratch);
+	} catch {
+		return text;
+	}
+	return text.replace(/^(- Downloaded file )(.+?)( to ")((?:\/|[A-Za-z]:\\)[^"\r\n]+)(")$/gm, (whole, head, label, mid, file, tail) => {
+		try {
+			const real = fs.realpathSync(file);
+			if (!real.startsWith(root + path.sep)) return whole;
+			const stat = fs.statSync(real);
+			if (!stat.isFile() || stat.size > MAX_DOWNLOAD_BYTES) return whole;
+			fs.mkdirSync(downloadDir, { recursive: true, mode: 0o700 });
+			const base = safeDownloadName(label || path.basename(real));
+			const ext = path.extname(base);
+			const stem = base.slice(0, base.length - ext.length);
+			let dest = path.join(downloadDir, base);
+			for (let n = 2; n < 10_000; n++) {
+				try {
+					fs.copyFileSync(real, dest, fs.constants.COPYFILE_EXCL);
+					break;
+				} catch (e: any) {
+					if (e?.code !== "EEXIST") throw e;
+					dest = path.join(downloadDir, `${stem}-${n}${ext}`);
+				}
+			}
+			try {
+				fs.unlinkSync(real);
+			} catch {}
+			return `${head}${label}${mid}${dest}${tail}`;
 		} catch {
 			return whole;
 		}
@@ -988,6 +1092,14 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (msg.params?.name === "browser_press_key" && typeof msg.params.arguments?.key === "string") {
 			msg.params.arguments.key = browserShortcut(msg.params.arguments.key);
 		}
+		if (UPLOAD_TOOLS.includes(String(msg.params?.name)) && Array.isArray(msg.params?.arguments?.paths) && msg.params.arguments.paths.length > 0) {
+			try {
+				const { staged } = stageUploads(msg.params.arguments.paths, io.scratch, ++ownIds);
+				return write({ jsonrpc: msg.jsonrpc, id: msg.id, method: msg.method, params: { ...msg.params, arguments: { ...msg.params.arguments, paths: staged } } });
+			} catch (e) {
+				return answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: (e as Error).message }], isError: true } }, msg);
+			}
+		}
 		if (msg.params?.name !== BROWSER_INPUT.name) return write(msg);
 		try {
 			if (cancelledInput.has(msg)) throw new Error("Browser input cancelled.");
@@ -1261,7 +1373,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (closed) ((page = undefined), (lastTabs = undefined), (glowShown = false), (maskedGlow = false), (navigating = undefined));
 		else if (current) navigating = undefined;
 		if (closed && inChrome && hosted) void io.bye?.(hosted).catch(() => {});
-		for (const part of msg.result?.content ?? []) if (part.type === "text" && typeof part.text === "string") part.text = inlineFiles(part.text, io.scratch);
+		for (const part of msg.result?.content ?? []) if (part.type === "text" && typeof part.text === "string") part.text = collectDownloads(inlineFiles(part.text, io.scratch), io.scratch, o.downloadDir);
 		if (msg.result?.content && io.refused.length && msg.result.isError) msg.result.content.push({ type: "text", text: `pine: the browser was refused ${io.refused.at(-1)}` });
 		// What a page reached for by itself and did not get, the agent would otherwise only meet as an
 		// error of the page's own ("Establishing a tunnel via proxy server failed") and take for something else.
@@ -1756,10 +1868,99 @@ export async function appBrowser(file: string): Promise<string | undefined> {
 	return answers ? url : undefined;
 }
 
+/**
+ * Loopback hook that copies completed Pine-in-Chrome downloads from the owner's Downloads folder into
+ * Playwright's `cdpDownloads` folder. Runs inside `mcp/browser.ts` (pine's process) rather than
+ * `mcp/chrome.ts` (which inherits the browser's macOS TCC restrictions on `~/Downloads`).
+ */
+async function startChromeDownloadHook(cdpDownloads: string): Promise<{ url: string; close(): void }> {
+	const token = crypto.randomBytes(32).toString("hex");
+	const snapshots = new Map<string, Map<string, { mtimeMs: number; size: number }>>();
+	const SAFE_GUID = /^[A-Za-z0-9._-]{1,128}$/;
+	const snapshot = (dirs: string[], suggestedFilename: string) => {
+		const snap = new Map<string, { mtimeMs: number; size: number }>();
+		for (const dir of dirs) {
+			let names: string[];
+			try {
+				names = fs.readdirSync(dir);
+			} catch {
+				continue;
+			}
+			for (const name of names) {
+				if (!matchesDownloadName(name, suggestedFilename)) continue;
+				const full = path.join(dir, name);
+				try {
+					const st = fs.statSync(full);
+					if (st.isFile()) snap.set(full, { mtimeMs: st.mtimeMs, size: st.size });
+				} catch {}
+			}
+		}
+		return snap;
+	};
+	const server = http.createServer(async (req, res) => {
+		const reply = (status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+		if (req.headers.origin !== undefined || req.method !== "POST") return void reply(403, { ok: false });
+		const parts = (req.url ?? "/").slice(1).split("/");
+		const said = Buffer.from(parts[0] ?? "");
+		if (parts.length !== 2 || said.length !== token.length || !crypto.timingSafeEqual(said, Buffer.from(token))) return void reply(403, { ok: false });
+		const action = parts[1];
+		let raw = "";
+		for await (const chunk of req) {
+			raw += chunk;
+			if (raw.length > 16_384) return void reply(413, { ok: false });
+		}
+		let body: { guid?: unknown; suggestedFilename?: unknown; browser?: unknown; startedAt?: unknown; receivedBytes?: unknown };
+		try {
+			body = JSON.parse(raw || "{}");
+		} catch {
+			return void reply(400, { ok: false });
+		}
+		const guid = typeof body.guid === "string" && SAFE_GUID.test(body.guid) ? body.guid : undefined;
+		const suggestedFilename = typeof body.suggestedFilename === "string" && body.suggestedFilename ? body.suggestedFilename : "download";
+		const browser = typeof body.browser === "string" ? body.browser : "";
+		if (!guid) return void reply(400, { ok: false });
+		const dirs = chromeDownloadDirs(browser);
+		if (action === "start") {
+			if (snapshots.size > 64) snapshots.clear();
+			snapshots.set(guid, snapshot(dirs, suggestedFilename));
+			return void reply(200, { ok: true });
+		}
+		if (action === "finish") {
+			const before = snapshots.get(guid) ?? new Map();
+			snapshots.delete(guid);
+			const startedAt = typeof body.startedAt === "number" ? body.startedAt : Date.now() - 5_000;
+			const receivedBytes = typeof body.receivedBytes === "number" ? body.receivedBytes : 0;
+			let found: string | undefined;
+			for (const waitMs of [0, 50, 100, 200, 400]) {
+				if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
+				found = matchDownloadedFile(dirs, suggestedFilename, before, startedAt, receivedBytes);
+				if (found) break;
+			}
+			if (!found) return void reply(200, { ok: false });
+			try {
+				fs.mkdirSync(cdpDownloads, { recursive: true });
+				fs.copyFileSync(found, path.join(cdpDownloads, guid));
+				return void reply(200, { ok: true });
+			} catch {
+				return void reply(200, { ok: false });
+			}
+		}
+		reply(404, { ok: false });
+	});
+	await new Promise<void>((resolve, reject) => (server.once("listening", resolve), server.once("error", reject), server.listen(0, "127.0.0.1")));
+	const port = (server.address() as net.AddressInfo).port;
+	return { url: `http://127.0.0.1:${port}/${token}`, close: () => (server.closeAllConnections(), server.close()) };
+}
+
 if (import.meta.main) {
 	const o = options<BrowserOptions>();
 	const cli = path.join(path.dirname(createRequire(import.meta.url).resolve("@playwright/mcp")), "cli.js");
 	const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pine-browser-"));
+	// Playwright's CDP mode sets downloadsPath = <output-dir>/traces and sends noDefaults: true
+	// (skipping Browser.setDownloadBehavior), so create traces/ and pass it on the CDP endpoint.
+	const cdpDownloads = path.join(scratch, "traces");
+	fs.mkdirSync(cdpDownloads, { recursive: true });
+	const dlHook = o.chromeFile && o.window ? await startChromeDownloadHook(cdpDownloads) : undefined;
 	const proxy = await startGuardProxy(o, (line) => process.stderr.write(`[pine browser] ${line}\n`));
 	const caps = [...new Set(["storage", "vision", ...(o.caps ?? "").split(",").map((c) => c.trim()).filter(Boolean)])].join(",");
 	// Playwright's server takes switches for the browser from a configuration file only.
@@ -1783,8 +1984,8 @@ if (import.meta.main) {
 		"--image-responses", o.images === false ? "omit" : "allow",
 		"--caps", caps,
 		...(o.extraArgs ?? []),
-		// The app's browser: its tabs of this conversation, which the app puts behind this server's guard (the proxy's port goes along).
-		...(host ? ["--cdp-endpoint", `${host}/${encodeURIComponent(o.room!)}?proxy=${proxy.port}`] : own(headed)),
+		// The app's browser or Pine in Chrome: pass the guard proxy port and Playwright's CDP downloads folder.
+		...(host ? ["--cdp-endpoint", `${host}/${encodeURIComponent(o.room!)}?proxy=${proxy.port}&downloads=${encodeURIComponent(cdpDownloads)}${dlHook ? `&dlHook=${encodeURIComponent(dlHook.url)}` : ""}`] : own(headed)),
 	];
 	const own = (headed: boolean) => [
 		"--proxy-server", `http://127.0.0.1:${proxy.port}`,
@@ -1798,6 +1999,7 @@ if (import.meta.main) {
 	let door: { close(): void } | undefined;
 	const stop = () => {
 		door?.close();
+		dlHook?.close();
 		server.child()?.kill();
 		fs.rmSync(scratch, { recursive: true, force: true });
 		process.exit(0);

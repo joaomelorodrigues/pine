@@ -190,6 +190,8 @@ const BROWSER_BRIEF: Record<string, string> = {
 	browser_take_screenshot: "a picture of the page or of one element",
 	browser_console_messages: "what the page wrote to the console",
 	browser_handle_dialog: "answer a dialog the page opened",
+	browser_file_upload: "upload local files when a file chooser is open (paths: array of file paths; omit paths to cancel the chooser)",
+	browser_drop: "drop local files or text data onto an element (target from page text; paths and/or data)",
 	browser_close: "close the page, when your owner asks for that (a page you have read can stay open)",
 	browser_show: "show the browser as a window on your owner's screen",
 	browser_hide: "take the browser's window off your owner's screen again",
