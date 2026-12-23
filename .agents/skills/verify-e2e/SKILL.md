@@ -1,6 +1,6 @@
 ---
 name: verify-e2e
-description: Verify the current branch or a PR end-to-end in a throwaway `.scratch/` proof against the real running system (daemon, CLI, HTTP/MCP, Desktop preview/Electron via `pine-driver`, web, or mobile), update the PR `## Evidence` section to replace the `Not verified end-to-end yet` warning, and delete the scratch script. Use when the owner asks to verify a branch or PR end-to-end before marking it ready or merging.
+description: Verify the current branch or a PR end-to-end in a throwaway `.scratch/` proof against the real running system (daemon, CLI, HTTP/MCP, Desktop preview/Electron via `pine-driver`, web, or mobile), capture visual evidence via `pr-evidence` by default when UI changes are visible, update the PR `## Evidence` section to replace the `Not verified end-to-end yet` warning, and delete the scratch script. Use when the owner asks to verify a branch or PR end-to-end before marking it ready or merging.
 argument-hint: "[<ref|#PR>]"
 ---
 
@@ -41,15 +41,21 @@ Choose the lowest real runtime that exercises the full touched path:
 - Leave `.scratch/<feature>/` specs and tickets untouched.
 - Never commit anything from `.scratch/` and never add unsolicited tests to `test/` or `desktop/test/`.
 
-## 5. Update PR `## Evidence`
+## 5. Capture visual evidence (UI changes)
+
+- When the diff touches visible UI (`desktop/src/`, `web/`, `mobile/`) and the PR's `## Evidence` does not already include captures (`### Visual evidence` / images), `<!-- pr-reel -->`, or `no-visual-change`, run `/skill:pr-evidence` by default (lighter and faster than `/skill:pr-reel`; restore pinned `pr-evidence` via `npm run skills:install` if absent) unless the owner explicitly asked to skip captures.
+- If UI files changed without any visible effect (types, validation, or telemetry only), record `no-visual-change` with a one-line reason instead.
+- Never run `/skill:pr-reel` automatically — only when explicitly requested.
+
+## 6. Update PR `## Evidence`
 
 - Check whether an open PR exists for the current branch (`gh pr view --json number,body` or the passed `#PR`).
-- If present, update the PR body (`gh pr edit`) to replace the `> [!WARNING]` `Not verified end-to-end yet.` block with a concise bullet list of the verified scenarios, runtime mode used, and results (keep existing checks and visual evidence intact).
+- If present, update the PR body (`gh pr edit`) to replace the `> [!WARNING]` `Not verified end-to-end yet.` block with a concise bullet list of the verified scenarios, runtime mode used, and results, and include any `pr-evidence` visual captures (keep existing checks and visual evidence intact).
 
-## 6. Report
+## 7. Report
 
 Reply concisely with:
 - Runtime path used (`pine-driver` `preview`/`electron`, CLI, HTTP, mobile, etc.).
 - Scenarios verified and outcomes (including `0 console/page errors` for UI).
-- Confirmation that the `.scratch/` script was deleted and PR `## Evidence` updated (if a PR exists).
-- If the diff includes visible UI changes and `## Evidence` has no captures, `<!-- pr-reel -->`, or `no-visual-change` yet, add a one-line reminder to attach clean UI captures (or run `/skill:pr-evidence` — restore via `npm run skills:install` if absent — or `/skill:pr-reel`; do not run them automatically).
+- Visual evidence attached (or `no-visual-change` / already present) when UI was touched.
+- Confirmation that temporary scratch/harness files were deleted and PR `## Evidence` updated (if a PR exists).
